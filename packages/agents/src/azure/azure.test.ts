@@ -2448,7 +2448,7 @@ describe("a script approves a Azure plan by the hash --plan-only printed (#86)",
 
     const first = await run({ planOnly: true });
     const hash = first.planSummary.planHash;
-    const saved = await findSavedPlan(deps.paths.files.plansDir, hash);
+    const saved = await findSavedPlan(deps.paths, hash);
     expect(saved?.planFile.endsWith(".azure.tfplan")).toBe(true);
     expect(engine.applyCalls).toBe(0);
 
@@ -2460,7 +2460,7 @@ describe("a script approves a Azure plan by the hash --plan-only printed (#86)",
     expect(
       vi.mocked(engine.plan).mock.invocationCallOrder[1] ?? Number.POSITIVE_INFINITY,
     ).toBeGreaterThan(vi.mocked(engine.apply).mock.invocationCallOrder[0] ?? 0);
-    expect((await findSavedPlan(deps.paths.files.plansDir, hash))?.appliedAt).toBeDefined();
+    expect((await findSavedPlan(deps.paths, hash))?.appliedAt).toBeDefined();
   });
 
   it("a binding round the script didn't approve gives its saved hash, and --approve with it binds the domain", async () => {
@@ -2512,7 +2512,7 @@ describe("a script approves a Azure plan by the hash --plan-only printed (#86)",
     expect(first.domainBound).toBe(false);
     const binding = first.bindingPlanHash as string;
     expect(binding).toMatch(/^[0-9a-f]{64}$/);
-    const saved = await findSavedPlan(deps.paths.files.plansDir, binding);
+    const saved = await findSavedPlan(deps.paths, binding);
     expect(saved?.planFile.endsWith(".azure.tfplan")).toBe(true);
     expect(saved?.appliedAt).toBeUndefined();
     expect(vi.mocked(deps.reporter.info).mock.calls.flat().join("\n")).toContain(

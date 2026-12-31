@@ -274,6 +274,7 @@ export async function runGcpDrift(
   options: GcpPlanInput & {
     readonly engine: IacEngine;
     readonly githubRepo: string;
+    readonly githubRepoId?: string;
   },
 ): Promise<DriftReport> {
   const { plan, target } = await resolvePlanAndTarget(deps, options);
@@ -293,6 +294,7 @@ export async function runGcpDrift(
     ...(plan.dns.domain === undefined ? {} : { domain: plan.dns.domain }),
     dnsProvider: plan.dns.provider,
     githubRepo: options.githubRepo,
+    ...(options.githubRepoId === undefined ? {} : { githubRepoId: options.githubRepoId }),
     branch: plan.cicd.branch,
     containerPort: port,
     ...dataTaskInput(plugin, target),

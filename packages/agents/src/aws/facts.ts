@@ -6,6 +6,7 @@ import {
   isAwsSesEmailService,
 } from "@opscrew/plan-schema";
 import { outputText } from "../clouds/outputs";
+import { BY_SUBJECT } from "../clouds/repo-trust";
 import type { CloudFacts } from "../clouds/types";
 
 const DEPLOY_ROLE = "aws_iam_role_policy.github_deploy_least_privilege";
@@ -43,7 +44,7 @@ export const AWS_FACTS: CloudFacts = {
   recreatePause: undefined,
   applyStartsStopped: true,
   plannedAccount: () => undefined,
-  trustsTokenSubject: ({ compute }) => compute !== "ec2-compose",
+  repoTrust: ({ compute }) => (compute === "ec2-compose" ? undefined : BY_SUBJECT),
 
   bucketClient: () => ({}),
   bucketSignInText: ", which the app signs in to as itself, so there is no key",

@@ -22,6 +22,7 @@ import {
 import { lostWritesNote, requireNoCopiesElsewhere, requireNoRemovedServers } from "../move/copies";
 import { requireNoSharedPreviews } from "../previews/host";
 import { requireNoCloudflareMove } from "../provision/guard";
+import { settleRecoveryKeys } from "../secrets/recipients";
 import { platformBesideGitHub } from "../shared/git-platform";
 import { withMoveHostKeys } from "../shared/host-keys";
 import { refuseMailServer } from "../shared/mail-server";
@@ -381,6 +382,8 @@ export async function runRetarget(
     `moving ${name} away from ${placeWords(plan.target)}`,
     again,
   );
+  // What would stop the recovery copy's update in the middle of the move stops its start.
+  if (plan.retarget === undefined) await settleRecoveryKeys(deps);
   return runPhase(deps, "retarget", async () => {
     // A site moves between site hosts, in steps of its own (plan.md "6."); an app with a server
     // never moves to one.

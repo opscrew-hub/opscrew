@@ -1,6 +1,7 @@
+import { realpathSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { OpsCrewError } from "@opscrew/core";
+import { OpsCrewError, PlantedRepositoryError } from "@opscrew/core";
 import { fakeFetch, fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
@@ -23,6 +24,20 @@ describe("requireGitRepo", () => {
       message: "This project is not a git repository.",
       hint: "Run OpsCrew from a clone of your GitHub repository, or run `git init`, commit your code and add your GitHub remote, then try again.",
     });
+  });
+
+  it("passes on Git's refusal of a folder that looks like a repository of its own", async () => {
+    const runner = new ScriptedRunner(() => ({
+      exitCode: 128,
+      stdout: "",
+      stderr:
+        "fatal: cannot use bare repository '/repo/apps/web' (safe.bareRepository is 'explicit')\n",
+    }));
+    const deps = await createTestPhaseDeps({ runner });
+    const error = await requireGitRepo(deps).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(PlantedRepositoryError);
+    expect((error as Error).message).toContain("/repo/apps/web holds files that look like");
+    expect((error as PlantedRepositoryError).hint).not.toContain("git init");
   });
 
   it("returns the client of the project's repository", async () => {
@@ -87,6 +102,20 @@ describe("trackedFiles", () => {
       command: "git",
       args: ["-C", deps.paths.root, "ls-files", "--deleted", "--", "opscrew/infra"],
     });
+  });
+
+  it("points Git at the checkout's top, with its fsmonitor off", async () => {
+    const runner = new ScriptedRunner(() => ({ exitCode: 0, stdout: "Dockerfile\n", stderr: "" }));
+    const deps = await createTestPhaseDeps({ runner });
+    await mkdir(join(deps.paths.root, ".git"));
+    expect(await trackedFiles(deps, ["Dockerfile"])).toEqual(["Dockerfile"]);
+    const env = runner.calls[0]?.options?.env ?? {};
+    expect(env.GIT_DIR).toBe(join(realpathSync.native(deps.paths.root), ".git"));
+    const count = Number(env.GIT_CONFIG_COUNT) - 1;
+    expect([env[`GIT_CONFIG_KEY_${count}`], env[`GIT_CONFIG_VALUE_${count}`]]).toEqual([
+      "core.fsmonitor",
+      "false",
+    ]);
   });
 
   it("asks git nothing for no paths (which would list every file), and lists none when git fails", async () => {

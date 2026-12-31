@@ -131,10 +131,11 @@ export class DataTaskWorld {
   }
 
   #task(env: Record<string, string>, script: string) {
-    const all = { DATA_USER: "opscrew", DATA_PASSWORD: PASSWORD, ...env };
+    // In a variable: with its quoting, a long script is over what Windows takes as a command line.
+    const all = { DATA_USER: "opscrew", DATA_PASSWORD: PASSWORD, ...env, DATA_PROGRAM: script };
     const names = Object.keys(all).flatMap((one) => ["-e", one]);
     // With --init, or a script that is process 1 would survive its own kill -9.
-    const args = ["run", "--rm", "--init", "--network", this.#id, "-v", `${this.#id}:/data`, ...names, "--entrypoint", "sh", this.#image, "-c", script];
+    const args = ["run", "--rm", "--init", "--network", this.#id, "-v", `${this.#id}:/data`, ...names, "--entrypoint", "sh", this.#image, "-c", 'eval "$DATA_PROGRAM"'];
     return { args, all };
   }
 

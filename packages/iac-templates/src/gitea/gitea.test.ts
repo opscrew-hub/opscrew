@@ -85,6 +85,8 @@ describe("renderGiteaCompose", () => {
     // Joins shared edge under alias opscrew-gitea
     expect(doc.networks["opscrew-edge"]).toEqual({ external: true });
     expect(doc.networks["gitea-internal"]).toEqual({ internal: true });
+    // Only its SSH port, off here, needs a network of its own.
+    expect(yamlText).not.toContain("opscrew-gitea-public");
     expect(doc.volumes).toHaveProperty("gitea_data");
     expect(doc.volumes).toHaveProperty("gitea_config");
   });
@@ -104,6 +106,7 @@ describe("renderGiteaCompose", () => {
     const yamlText = renderGiteaCompose(plan, gitea);
     const doc = parse(yamlText) as {
       services: Record<string, Record<string, unknown>>;
+      networks: Record<string, unknown>;
       volumes: Record<string, unknown>;
     };
 
@@ -118,6 +121,8 @@ describe("renderGiteaCompose", () => {
     expect(dbSvc.ports).toBeUndefined();
     expect(dbSvc.networks).toEqual(["gitea-internal"]);
     expect(giteaSvc.ports).toEqual(["2222:2222"]);
+    expect(giteaSvc.networks).toHaveProperty("opscrew-gitea-public");
+    expect(doc.networks["opscrew-gitea-public"]).toEqual({ external: true });
     expect(doc.volumes).toHaveProperty("gitea_db");
 
     const env = giteaSvc.environment as Record<string, string>;

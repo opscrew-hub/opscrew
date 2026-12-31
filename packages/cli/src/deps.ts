@@ -243,6 +243,11 @@ interface PhaseDepsOptions {
   wrapApprovals?: (handler: ApprovalHandler, clock: Clock) => ApprovalHandler;
   /** Reporter override, for example a quiet one for `--json` output. Default `ctx.reporter`. */
   reporter?: Reporter;
+  /**
+   * `unused`: the command reads no record of `.opscrew/`, so it goes on where records that came with
+   * the repository stop every other command (`buildPhaseDeps`).
+   */
+  localState?: "unused";
 }
 
 /** Credentials or flags that make the Claude Agent SDK usable. */
@@ -364,6 +369,9 @@ export function createPhaseDeps(ctx: CliContext, options: PhaseDepsOptions = {})
     ...(extra.homedir === undefined ? {} : { homedir: extra.homedir }),
     ...(options.app === undefined ? {} : { app: options.app }),
     ...(options.environment === undefined ? {} : { environment: options.environment }),
+    ...(options.localState === undefined ? {} : { localState: options.localState }),
+    // Only here: an MCP server's environment can come from a file in the repository.
+    stateRestored: ctx.env.OPSCREW_STATE_RESTORED === "1",
     reporter: options.reporter ?? ctx.reporter,
     redactor: ctx.redactor,
     approvalHandler,

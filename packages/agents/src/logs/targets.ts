@@ -10,10 +10,15 @@ import { readFile } from "node:fs/promises";
 import { join, posix } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
+  askedFor,
   type ContainerLogLine,
   incompleteLogWarning,
+  joinedLogLines,
+  LogLineJoiner,
+  type PortainerClient,
   type ServiceLogResult,
   sinceAfter,
+  withoutCutStart,
 } from "@opscrew/connector-portainer";
 import {
   followSwarmServiceLogs,
@@ -24,7 +29,13 @@ import {
   swarmStackName,
 } from "@opscrew/connector-ssh-host";
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
-import { listText, OpsCrewError, type Redactor, redactOutput } from "@opscrew/core";
+import {
+  listText,
+  OpsCrewError,
+  type Redactor,
+  redactOutput,
+  TRUNCATED_MARKER,
+} from "@opscrew/core";
 import { appDir, portainerTarget, shellQuote } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan, isCloudProvider } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
@@ -112,6 +123,12 @@ export interface DockerLogs {
 /** Retention explanation shown in the first line for Docker Swarm service logs. */
 const SWARM_KEPT =
   "Swarm combines the service's tasks across all nodes, the finished ones Swarm still keeps included, and each keeps up to 30 MB of logs.";
+
+/**
+ * The fewest entries a follow asks Docker for before it goes on with new ones: enough that the
+ * lines logged since the read before it, which its `since` leaves in, are never cut short.
+ */
+const FOLLOW_TAIL = 10_000;
 
 /** How often a follow asks Portainer for new lines (it buffers `follow=1`, spike result 7). */
 const POLL_MS = 2_000;
@@ -201,8 +218,9 @@ function streamLogs(
 ): Pick<DockerLogs, "read" | "follow"> {
   return {
     async read(target, query) {
+      const asked = askedFor(query.tail);
       const result = await readCmd(target, {
-        tail: query.tail,
+        tail: asked,
         ...(query.since === undefined ? {} : { since: query.since }),
       });
       if (result.exitCode !== 0) {
@@ -210,18 +228,22 @@ function streamLogs(
         if (partial === undefined) throw failed(result);
         query.onWarning?.(partial);
       }
-      return resultLines(result);
+      const cut = [result.stdout, result.stderr].some((text) => text.endsWith(TRUNCATED_MARKER));
+      return withoutCutStart(resultLines(result), asked, cut);
     },
     async follow(target, query, push, signal) {
       let result: CommandResult;
+      const joiner = new LogLineJoiner();
       try {
         result = await followCmd(
           target,
-          { tail: query.tail, ...(query.since === undefined ? {} : { since: query.since }) },
+          {
+            tail: Math.max(query.tail, FOLLOW_TAIL),
+            ...(query.since === undefined ? {} : { since: query.since }),
+          },
           {
             onLine: (stream, text) => {
-              const line = dockerLogLine(stream, text);
-              if (line !== undefined) push(line);
+              for (const line of joiner.push(stream, text) ?? []) push(line);
             },
             signal,
           },
@@ -231,6 +253,7 @@ function streamLogs(
         throw error;
       }
       if (result.exitCode !== 0 && !signal.aborted) throw failed(result);
+      for (const line of [...joiner.end("stdout"), ...joiner.end("stderr")]) push(line);
     },
   };
 }
@@ -253,15 +276,16 @@ function pollPortainerLogs(
   },
 ): Pick<DockerLogs, "read" | "follow"> {
   const { now, sleep, overlapSeconds, minTail } = options;
-  const effectiveTail = (tail: number) => (minTail === undefined ? tail : Math.max(tail, minTail));
+  const askedTail = (tail: number) => askedFor(Math.max(tail, minTail ?? 0));
   return {
     async read(target, query) {
+      const asked = askedTail(query.tail);
       const result = await read(target, {
-        tail: effectiveTail(query.tail),
+        tail: asked,
         ...(query.since === undefined ? {} : { since: query.since }),
       });
       if (result.warning !== undefined) query.onWarning?.(result.warning);
-      return result.lines;
+      return withoutCutStart(result.lines, asked);
     },
     async follow(target, query, push, signal) {
       const keyOf = (line: ContainerLogLine) => `${line.time}\0${line.stream}\0${line.line}`;
@@ -285,20 +309,21 @@ function pollPortainerLogs(
         overlapSeconds > 0 && newestTime !== undefined
           ? clampSince(shiftBack(newestTime, overlapSeconds), query.minSince).since
           : (query.since ?? String(Math.floor(now().getTime() / 1000)));
-      const tail = effectiveTail(query.tail);
+      const tail = askedTail(query.tail);
       for (;;) {
         await sleep(POLL_MS, signal);
         if (signal.aborted) return;
         const result = await read(target, { tail, since });
         if (result.warning !== undefined) query.onWarning?.(result.warning);
+        const lines = withoutCutStart(result.lines, tail);
         if (overlapSeconds === 0) {
-          for (const line of result.lines) push(line);
-          const last = result.lines.at(-1);
+          for (const line of lines) push(line);
+          const last = lines.at(-1);
           if (last !== undefined) since = sinceAfter(last.time);
           continue;
         }
         const inPoll = new Map<string, number>();
-        for (const line of result.lines) {
+        for (const line of lines) {
           const key = keyOf(line);
           const count = (inPoll.get(key) ?? 0) + 1;
           inPoll.set(key, count);
@@ -333,8 +358,14 @@ type DockerExec = (
 /** The lines of a `docker logs --timestamps` result, both streams, by time. */
 function resultLines(result: CommandResult): ContainerLogLine[] {
   const of = (stream: "stdout" | "stderr", text: string) =>
-    text.split(/\r?\n/).flatMap((line) => dockerLogLine(stream, line) ?? []);
+    joinedLogLines(stream, withoutCutEnd(text));
   return [...of("stdout", result.stdout), ...of("stderr", result.stderr)].sort(byTime);
+}
+
+/** `text` without the line the runner's output limit cut, and its marker. */
+export function withoutCutEnd(text: string): string {
+  if (!text.endsWith(TRUNCATED_MARKER)) return text;
+  return text.slice(0, text.lastIndexOf("\n", text.length - TRUNCATED_MARKER.length - 1) + 1);
 }
 
 /** Docker's timestamps are fixed-width UTC, so text order is time order. */
@@ -375,7 +406,7 @@ function commandLogs(
  * Docker's (or ssh's) own last words on stderr, redacted, for a failed command's message: never a
  * line the container logged, which carries Docker's timestamp.
  */
-function dockerSaid(result: CommandResult, redactor: Redactor): string {
+export function dockerSaid(result: CommandResult, redactor: Redactor): string {
   const own = result.stderr
     .split(/\r?\n/)
     .map((line) => line.trim())
@@ -430,6 +461,66 @@ function sshLogs(
           { hint: "Run `opscrew status` to see what runs there, then try again." },
         ),
   );
+}
+
+/** The latest `tail` lines of `container` on the preview server, over its deploy login `remote`. */
+export function previewLines(
+  deps: Pick<PhaseDeps, "redactor">,
+  remote: RemoteExec,
+  container: string,
+  tail: number,
+): Promise<ContainerLogLine[]> {
+  const words = {
+    where: "on the preview server",
+    audit: "server",
+    server: "The preview server",
+  };
+  return sshLogs(deps, { remote, sudo: false, journalSudo: false, words })
+    .read(container, { tail })
+    .then((lines) => lines.slice(-tail));
+}
+
+/**
+ * The latest `tail` lines of one service of a preview's stack on a Docker Swarm, over the preview
+ * server's login `remote`.
+ */
+export function previewSwarmLines(
+  deps: Pick<PhaseDeps, "redactor">,
+  remote: RemoteExec,
+  stack: string,
+  service: string,
+  tail: number,
+  onWarning: (warning: string) => void,
+): Promise<ContainerLogLine[]> {
+  return streamLogs(
+    (name, query) => readSwarmServiceLogs(remote, stack, name, query),
+    (name, query, options) => followSwarmServiceLogs(remote, stack, name, query, options),
+    (result) =>
+      result.exitCode === 255 || result.timedOut === true
+        ? noAnswer("The preview server")
+        : new OpsCrewError(
+            "COMMAND_FAILED",
+            `Docker on the preview server could not read the app's logs (exit code ${result.exitCode})${dockerSaid(result, deps.redactor)}.`,
+            { hint: "Check that Docker runs there, then try again." },
+          ),
+    { incomplete: (result) => sshIncompleteWarning(result, deps.redactor) },
+  )
+    .read(service, { tail, onWarning })
+    .then((lines) => lines.sort(byTime).slice(-tail));
+}
+
+/** The latest `tail` lines of one service of a preview on a Docker Swarm, read through Portainer. */
+export async function previewGateLines(
+  client: Pick<PortainerClient, "serviceLogs">,
+  environmentId: number,
+  serviceId: string,
+  tail: number,
+  onWarning: (warning: string) => void,
+): Promise<ContainerLogLine[]> {
+  const asked = askedFor(tail);
+  const { lines, warning } = await client.serviceLogs(environmentId, serviceId, { tail: asked });
+  if (warning !== undefined) onWarning(warning);
+  return withoutCutStart(lines, asked).slice(-tail);
 }
 
 /**

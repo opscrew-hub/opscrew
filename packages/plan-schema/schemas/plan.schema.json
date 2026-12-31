@@ -283,6 +283,11 @@
           },
           "description": "Extra public TCP/UDP ports exposed on the server outside the web edge (such as mail or game ports)."
         },
+        "publicPortsIpv6": {
+          "type": "boolean",
+          "const": true,
+          "description": "Visitors over IPv6 reach app.publicPorts and companions[].publicPorts with their own address. The app must listen on :: too, or those ports stop answering over IPv6. Leave it out to keep IPv4 only inside Docker."
+        },
         "capAdd": {
           "description": "Allowlisted Linux capabilities added back to the app's container after cap_drop: [ALL] (never SYS_ADMIN, NET_ADMIN, or ALL).",
           "minItems": 1,
@@ -904,6 +909,10 @@
                     },
                     "records": {
                       "type": "boolean"
+                    },
+                    "ipv6": {
+                      "type": "boolean",
+                      "const": true
                     }
                   },
                   "required": ["mode"],
@@ -7993,6 +8002,10 @@
                             },
                             "records": {
                               "type": "boolean"
+                            },
+                            "ipv6": {
+                              "type": "boolean",
+                              "const": true
                             }
                           },
                           "required": ["mode"],

@@ -587,6 +587,11 @@ export async function runDataTask(input: {
   readonly password: string;
   /** Another login than the app's. */
   readonly user?: string;
+  /**
+   * The password of `app_owner`, where the database has its own administrator: a `copy` and a
+   * `load` load the app's objects as that login (ADR 0037 D5).
+   */
+  readonly ownerPassword?: string | undefined;
   /** Names the run: at most 60 letters, digits and hyphens. */
   readonly run: string;
   readonly job: DataTaskJob;
@@ -596,6 +601,17 @@ export async function runDataTask(input: {
   const { job } = input;
   const { database, task, runs } = requireDataTask(input.connector, input.outputs);
   const program = programOf(task);
+  const its = variables(job, database);
+  const asOwner = its.DATA_OWNER_USER !== undefined && (job.job === "copy" || job.job === "load");
+  if (asOwner && input.ownerPassword === undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "This computer doesn't have the password of the database's login app_owner, which loads the app's data. Nothing was changed.",
+      {
+        hint: "Run `opscrew provision` here first, which sets it. Then run this command again.",
+      },
+    );
+  }
   const end = await runs({
     region: input.region,
     appName: input.appName,
@@ -603,10 +619,11 @@ export async function runDataTask(input: {
     task,
     run: input.run,
     variables: {
-      ...variables(job, database),
+      ...its,
       ...(input.user === undefined ? {} : { DATA_USER: input.user }),
     },
-    password: input.password,
+    // A second line of the same secret, so it takes the administrator's way and no other.
+    password: asOwner ? `${input.password}\n${input.ownerPassword}` : input.password,
     ...(program === undefined ? {} : { program }),
     ...(input.stop === undefined ? {} : { stop: input.stop }),
   });

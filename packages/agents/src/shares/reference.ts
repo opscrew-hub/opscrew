@@ -8,6 +8,7 @@ import {
   type OpsCrewError,
   type ProjectPaths,
   prepareProjectHome,
+  requireOwnLocalState,
   resolveProjectPaths,
 } from "@opscrew/core";
 import { refusedBeforeChange } from "../previews/host";
@@ -33,17 +34,20 @@ export async function readShares(paths: ServerRecordPaths): Promise<OwnShares | 
  * as every phase lays out a project's, with the OpsCrew home of `paths` (this computer's: the
  * first app's deploy key and pinned host key are there). Prepares the first app's project home
  * so a pre-upgrade legacy home is migrated and its preserved `projectId` is forwarded (#274 B1).
- * @throws OpsCrewError `INVALID_INPUT` when the app key or the environment is not a valid name.
+ * @throws OpsCrewError `INVALID_INPUT` when the app key or the environment is not a valid name;
+ * `PHASE_PRECONDITION` when the records in that folder came with its repository.
  */
 export function firstAppPaths(paths: Pick<ProjectPaths, "homeDir">, ref: SharesReference) {
   const prepared = prepareProjectHome(ref.root, { env: { OPSCREW_HOME: paths.homeDir } });
-  return resolveProjectPaths(ref.root, {
+  const first = resolveProjectPaths(ref.root, {
     env: { OPSCREW_HOME: paths.homeDir },
     projectHomeId: prepared.projectHomeId,
     projectId: prepared.projectId,
     ...(ref.app === undefined ? {} : { app: ref.app }),
     environment: ref.environment,
   });
+  requireOwnLocalState(first);
+  return first;
 }
 
 /**

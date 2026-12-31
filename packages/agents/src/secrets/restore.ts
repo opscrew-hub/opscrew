@@ -25,6 +25,7 @@ import {
   registerGeneratedValues,
   SECRET_DATES_PATH,
 } from "./files";
+import { restoredRecipients } from "./recipients";
 import { readRecord, readRepositoryCopy, sopsBinary, writeRecord } from "./store";
 
 const PlaintextSchema = z.object({ files: z.record(z.string(), z.string()) });
@@ -157,10 +158,13 @@ export async function restoreRecoveryCopy(
   if (dates === undefined && !kept.has(SECRET_DATES_PATH)) {
     await rm(localPath(deps.paths, SECRET_DATES_PATH), { force: true });
   }
+  const recipients = await restoredRecipients(deps.paths, encrypted, identity);
   await writeRecord(deps.paths, {
     ...(await readRecord(deps.paths)),
     hashes: Object.fromEntries(Object.entries(copy).map(([path, text]) => [path, sha256Hex(text)])),
     copySha256: sha256Hex(encrypted),
+    namesKeys: true,
+    ...(recipients === undefined ? {} : { recipients }),
   });
   return { restored };
 }

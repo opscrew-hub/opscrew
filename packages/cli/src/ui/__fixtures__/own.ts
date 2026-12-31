@@ -23,7 +23,7 @@ import {
   ownCloudflare,
 } from "@opscrew/agents/testing";
 import type { CommandOptions, CommandResult, CommandRunner, RemoteExec } from "@opscrew/contracts";
-import { NodeCommandRunner, resolveProjectPaths } from "@opscrew/core";
+import { claimLocalState, NodeCommandRunner, resolveProjectPaths } from "@opscrew/core";
 import type { TempProject } from "./harness";
 
 /** The admin login's shell: answers the test login (`true`); nothing else may run on it. */
@@ -102,6 +102,7 @@ export async function recordOwnLogin(
   login: Partial<OwnServerConnectionInput> = {},
 ): Promise<void> {
   const paths = resolveProjectPaths(project.root, { env: project.env });
+  claimLocalState(paths);
   await recordOwnServer(paths, {
     host: OWN_IPV4,
     port: 22,

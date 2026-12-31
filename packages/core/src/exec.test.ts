@@ -111,6 +111,15 @@ describe("NodeCommandRunner", () => {
     expect(result.stdout.length).toBeLessThan(1100);
   });
 
+  it("holds no more than maxOutputBytes of a line, and goes on with the next one", async () => {
+    const small = new NodeCommandRunner({ maxOutputBytes: 1024 });
+    const lines: string[] = [];
+    await small.run(node, ["-e", "process.stdout.write('x'.repeat(200000) + '\\nnext\\n')"], {
+      onLine: (line) => lines.push(line),
+    });
+    expect(lines).toEqual(["[output truncated]", "next"]);
+  });
+
   it("lets one call raise the output limit, leaving the runner's default for the others", async () => {
     const small = new NodeCommandRunner({ maxOutputBytes: 1024 });
     const print = ["-e", "process.stdout.write('x'.repeat(100000))"];

@@ -335,8 +335,9 @@ export function edgeSection(
     "",
     ...(proxy === "openlitespeed"
       ? [
-          `- **Your own rules:** \`${additions}\` holds this app's own ${label} contexts for its paths (headers, rewrites,`,
+          `- **Your own rules:** \`${additions}\` holds this app's own ${label} contexts for its paths (headers,`,
           "  access rules). OpsCrew checks them with its rules and with the proxy's own check before they go live.",
+          "- **WebSockets** reach the app through a small nginx beside OpenLiteSpeed, the edge's service `openlitespeed-relay`.",
           `- **The proxy:** \`target.edge\` in \`${runbookFolders(plan, undefined).artefacts}/plan.yaml\` (\`caddy\`, \`nginx\` or \`openlitespeed\`). Every app on a server uses the same one;`,
         ]
       : [
@@ -407,7 +408,7 @@ export function recoverySection(plan: DeployPlan, environments?: readonly string
     "",
     `\`${copy}\` is an encrypted copy of what OpsCrew keeps for this app on the machine that ran`,
     `\`${provision}\`: the generated passwords and keys, the deploy key, the infrastructure state and its passphrase,`,
-    "and OpsCrew's records. Only your age key (or your backup key) opens it, and OpsCrew keeps no copy of the key.",
+    "and OpsCrew's records. Only the age keys `opscrew/.sops.yaml` names open it, and OpsCrew keeps no copy of a key.",
     `\`${provision}\` updates it in its pull request whenever one of those files changes; \`${opscrew(plan, "secrets status", environments)}\``,
     "shows when it was last updated and whether it is behind.",
     "",

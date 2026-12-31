@@ -3,17 +3,26 @@
  * its checks, in `<app folder>/.failed-deploy/` (`about` and `<service>.log`), read-only through the
  * access `logs` uses and masked as every line.
  */
-import { listText, OpsCrewError } from "@opscrew/core";
-import { FAILED_DEPLOY_DIR, linuxGsmService } from "@opscrew/iac-templates";
+import { joinedLogLines, withoutCutStart } from "@opscrew/connector-portainer";
+import { listText, OpsCrewError, TRUNCATED_MARKER } from "@opscrew/core";
+import { FAILED_DEPLOY_DIR, FAILED_LINES, linuxGsmService } from "@opscrew/iac-templates";
 import { type DeployPlan, isServerlessProvider, linuxGsmOf } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
+import { gameServices } from "../provision/docker-first-password";
 import { shortImage } from "../rollback/versions";
-import { dockerLogLine, isContainerName } from "./commands";
-import { type LogLine, type LogRead, logRead, maskedLines } from "./lines";
+import { isContainerName } from "./commands";
+import {
+  addSplitLiterals,
+  gameLineText,
+  type LogLine,
+  type LogRead,
+  logRead,
+  maskedLines,
+} from "./lines";
 import { isSwarmPlan, logPart, logParts } from "./parts";
 import type { LogOptions } from "./read";
-import { appFiles } from "./targets";
+import { appFiles, withoutCutEnd } from "./targets";
 
 /** What sends the user back to the running version's lines. */
 const RUNNING_NOW = "`opscrew logs` shows the version running now.";
@@ -112,13 +121,19 @@ export async function readFailedLogs(
   const none = log === undefined ? [`It kept no lines of ${part.what}.`] : [];
   const first = deps.redactor.redact([copy, ...none, RUNNING_NOW].join(" "));
   // `keep_failed` writes both streams into one file, so each line is read as stdout.
-  const kept = (log ?? "").split(/\r?\n/).flatMap((text) => dockerLogLine("stdout", text) ?? []);
+  const kept = withoutCutStart(
+    joinedLogLines("stdout", withoutCutEnd(log ?? "")),
+    FAILED_LINES,
+    log?.endsWith(TRUNCATED_MARKER),
+  );
+  addSplitLiterals(deps.redactor);
+  const games = await gameServices(deps, plan);
   const lines = kept.slice(-(options.tail ?? kept.length)).map(
     (raw): LogLine => ({
       time: raw.time,
       service: part.service,
       stream: raw.stream,
-      text: raw.line,
+      text: gameLineText(games, part.service, raw.line),
     }),
   );
   return logRead(first, maskedLines(lines, deps.redactor.redact));

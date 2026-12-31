@@ -211,6 +211,7 @@ address): statements come only from `pg_stat_statements`, with their values repl
 | **Slow statements** (`db.app.slow-queries`): among the 5 with the most time, those of 500 ms or more on average with 50 calls or more | 500 ms | 2 seconds |
 | **The database's size** (`db.app.size`) | half of its server's disk or more | the same, with the disk 85% full |
 | **No answer in time** (`db.app.timeout`): a question took longer than 3 seconds, so the database is under strain now; advise stops reading it | | always |
+| **A device that may create objects** (`db.app.device-creates`): every login may create in the schema `public`, as PostgreSQL 14 lets them, and a device has [a login of its own](database-access.md#never-let-a-devices-login-create-objects). It names the `npx opscrew vpn grant` to run again | always | |
 
 Each says when it was read: one reading shows a moment, so a lock seen once may already be gone.
 Ending a session is your decision; advise names the `pg_terminate_backend` or `pg_cancel_backend`

@@ -99,9 +99,15 @@ export const GUARD_FUNCTIONS = [
   'image_digest() { case "$2" in "$3"@sha256:*) ;; *) refuse_value "$1" ;; esac; _hex="${2#"$3"@sha256:}"; case "$_hex" in "" | *[!0123456789abcdef]*) refuse_value "$1" ;; esac; if [ "${#_hex}" -ne 64 ]; then refuse_value "$1"; fi; }',
 ].join("\n");
 
-/** Prints the variable `varName`'s value, or the file's content when it names a file. */
-export function readVar(varName: string): string {
-  return `if [ -f "\${${varName}:-}" ]; then cat "\${${varName}}"; else printf '%s\\n' "\${${varName}:-}"; fi`;
+/**
+ * Prints the variable `varName`'s value. With `files` (GitLab's File variables, Azure's secure
+ * file), a value that names a file stands for that file's content; without, a value is always the
+ * text itself, so a value a run brings can't make the job read one of the machine's files.
+ */
+export function readVar(varName: string, files: boolean): string {
+  return files
+    ? `if [ -f "\${${varName}:-}" ]; then cat "\${${varName}}"; else printf '%s\\n' "\${${varName}:-}"; fi`
+    : `printf '%s\\n' "\${${varName}:-}"`;
 }
 
 /**
@@ -113,14 +119,15 @@ export type PinnedSshTarget = { host: string; knownHosts: string } | "unpinned";
 
 /**
  * The SSH connection to the server: `before`, then the deploy key and the known hosts (each a
- * value or a file) in `dir` (`~/.ssh`, or a folder of the job's own: a shell word without spaces),
- * `$SSH_OPTS`, and `$DEPLOY_HOST`. When `pinnedTarget` is set, the host and `known_hosts` are
- * written directly from the rendered pipeline file and never read from environment variables.
+ * value, or with `files` a value or a file: {@link readVar}) in `dir` (`~/.ssh`, or a folder of
+ * the job's own: a shell word without spaces), `$SSH_OPTS`, and `$DEPLOY_HOST`. When
+ * `pinnedTarget` is set, the host and `known_hosts` are written directly from the rendered
+ * pipeline file and never read from environment variables.
  */
 export function sshPreamble(
   plan: DeployPlan,
   sshPort: number,
-  o: { dir?: string; before?: string[]; pinnedTarget?: PinnedSshTarget } = {},
+  o: { files: boolean; dir?: string; before?: string[]; pinnedTarget?: PinnedSshTarget },
 ): string[] {
   const dir = o.dir ?? "~/.ssh";
   const hostVar = deploySecretName(plan, DEPLOY_SECRETS.host);
@@ -133,23 +140,25 @@ export function sshPreamble(
       "exit 1",
     ];
   }
+  const write = (name: string, file: string) =>
+    o.files
+      ? `if [ -f "\${${name}:-}" ]; then cp "\${${name}}" ${file}; else printf '%s\\n' "\${${name}:-}" > ${file}; fi`
+      : `printf '%s\\n' "\${${name}:-}" > ${file}`;
   const knownHostsLines =
     o.pinnedTarget !== undefined
       ? [
           `cat <<'OPSCREW_PINNED_HOSTS_EOF' > ${dir}/known_hosts\n${o.pinnedTarget.knownHosts.trim()}\nOPSCREW_PINNED_HOSTS_EOF`,
         ]
-      : [
-          `if [ -f "\${${knownVar}:-}" ]; then cp "\${${knownVar}}" ${dir}/known_hosts; else printf '%s\\n' "\${${knownVar}:-}" > ${dir}/known_hosts; fi`,
-        ];
+      : [write(knownVar, `${dir}/known_hosts`)];
   const deployHostLine =
     o.pinnedTarget !== undefined
       ? `DEPLOY_HOST=${shellQuote(o.pinnedTarget.host.trim())}`
-      : `DEPLOY_HOST="$(${readVar(hostVar)} | tr -d '\\r\\n')"`;
+      : `DEPLOY_HOST="$(${readVar(hostVar, o.files)} | tr -d '\\r\\n')"`;
   return [
     "set -eu",
     ...(o.before ?? []),
     `mkdir -p ${dir} && chmod 700 ${dir}`,
-    `if [ -f "\${${keyVar}:-}" ]; then cp "\${${keyVar}}" ${dir}/id_deploy; else printf '%s\\n' "\${${keyVar}:-}" > ${dir}/id_deploy; fi`,
+    write(keyVar, `${dir}/id_deploy`),
     `chmod 600 ${dir}/id_deploy`,
     ...knownHostsLines,
     `chmod 644 ${dir}/known_hosts`,
@@ -231,14 +240,15 @@ export function pipelineEnvFiles(plan: DeployPlan): PipelineEnvFile[] {
 /**
  * A container game's agent (#589): its address and token into `game-agent.env`, and its folders,
  * audit file and ids, as GitHub's upload prepares them ({@link gameAgentUploadLines}). Each value
- * may be a variable or a file (GitLab's File type), whose line end is left out; without one it is
- * empty, and the agent stands by. On Bitbucket one variable holds both, which `check`, run before
- * anything reaches the server, has read ({@link gameAgentConnectionLines}).
+ * is printed by `read` ({@link readVar}), whose line end is left out; without one it is empty, and
+ * the agent stands by. On Bitbucket one variable holds both, which `check`, run before anything
+ * reaches the server, has read ({@link gameAgentConnectionLines}).
  */
 function gameAgentLines(
   plan: DeployPlan,
   dir: string,
   on: (cmd: string) => string,
+  read: (name: string) => string,
 ): { check: string[]; write: string[] } {
   const [url, token] = linuxGsmOf(plan) === undefined ? gameAgentVariables(plan) : [];
   if (url === undefined) return { check: [], write: [] };
@@ -251,7 +261,7 @@ function gameAgentLines(
     };
   }
   // Spaced: `$((` would start an arithmetic expansion.
-  const value = (name: string) => `$( (${readVar(name)}) | tr -d '\\r\\n')`;
+  const value = (name: string) => `$( (${read(name)}) | tr -d '\\r\\n')`;
   return { check: [], write: write({ url: value(url), token: value(token) }) };
 }
 
@@ -266,10 +276,11 @@ function serverAgentLines(
   plan: DeployPlan,
   dir: string,
   on: (cmd: string) => string,
+  readFrom: (name: string) => string,
 ): { check: string[]; guard: string[]; write: string[] } {
   const { runId } = PIPELINE_FACTS[plan.cicd.provider];
   const [url = "", token] = agentVariables(plan);
-  const value = (name: string) => `$( (${readVar(name)}) | tr -d '\\r\\n')`;
+  const value = (name: string) => `$( (${readFrom(name)}) | tr -d '\\r\\n')`;
   const read =
     token === undefined
       ? { url: "$_dashboard_url", token: "$_dashboard_token" }
@@ -302,12 +313,16 @@ function runtimeUploadPaths(
 /**
  * The image's build, tagged `imageTag`: `OPSCREW_BUILD_ENV`'s lines as build arguments and
  * `OPSCREW_BUILD_SECRETS`' as BuildKit secret mounts, from files that are removed on exit, when
- * `onExit` runs too (the exit has one trap). With `commit`, a shell word, the image says its commit
+ * `onExit` runs too (the exit has one trap). Each is read as {@link readVar} does with `files`. A
+ * build argument named like BuildKit's own settings (`BUILDKIT_*`, such as `BUILDKIT_SYNTAX`, which
+ * chooses the program that builds the image) stops the build: whoever may start a run can give it
+ * its own `OPSCREW_BUILD_ENV`. With `commit`, a shell word, the image says its commit
  * ({@link COMMIT_LABEL}), which a later rollback to it prints.
  */
 export function dockerBuildLines(
   plan: DeployPlan,
   imageTag: string,
+  files: boolean,
   onExit?: string,
   commit?: string,
 ): string[] {
@@ -323,7 +338,7 @@ export function dockerBuildLines(
     "trap cleanup_build_secrets EXIT",
     "set --",
     `if [ -n "\${${buildEnvVar}:-}" ]; then`,
-    `  (umask 077 && (${readVar(buildEnvVar)}) > "$BUILD_SECRETS_DIR/_env")`,
+    `  (umask 077 && (${readVar(buildEnvVar, files)}) > "$BUILD_SECRETS_DIR/_env")`,
     '  while IFS= read -r line || [ -n "$line" ]; do',
     '    case "$line" in',
     '      "" | "#"*) continue ;;',
@@ -331,6 +346,7 @@ export function dockerBuildLines(
     '        arg_key="${line%%=*}"',
     '        case "$arg_key" in',
     '          "" | [0-9]* | *[!A-Za-z0-9_]*) echo "Invalid build arg name: $arg_key" >&2; exit 1 ;;',
+    `          BUILDKIT_*) echo "The build argument $arg_key is one of the build tool's own settings, so nothing was built. Remove it from the build's values." >&2; exit 1 ;;`,
     "        esac",
     '        set -- "$@" --build-arg "$line"',
     "        ;;",
@@ -338,7 +354,7 @@ export function dockerBuildLines(
     '  done < "$BUILD_SECRETS_DIR/_env"',
     "fi",
     `if [ -n "\${${buildSecretsVar}:-}" ]; then`,
-    `  (umask 077 && (${readVar(buildSecretsVar)}) > "$BUILD_SECRETS_DIR/_secrets")`,
+    `  (umask 077 && (${readVar(buildSecretsVar, files)}) > "$BUILD_SECRETS_DIR/_secrets")`,
     '  while IFS= read -r line || [ -n "$line" ]; do',
     '    case "$line" in',
     '      "" | "#"*) continue ;;',
@@ -360,12 +376,12 @@ export function dockerBuildLines(
   return [lines.join("\n")];
 }
 
-function releaseDbEnvCheckLines(plan: DeployPlan): string[] {
+function releaseDbEnvCheckLines(plan: DeployPlan, read: (name: string) => string): string[] {
   if (!hasReleaseDbEnv(plan)) return [];
   const variable = deploySecretName(plan, RELEASE_DB_ENV.secret);
   return [
     [
-      `RELEASE_DB_ENV_CONTENT="$(${readVar(variable)})"`,
+      `RELEASE_DB_ENV_CONTENT="$(${read(variable)})"`,
       'case "$RELEASE_DB_ENV_CONTENT" in',
       "  *[![:space:]]*) ;;",
       `  *) echo "Missing or empty ${variable}: stopped before replacing any credential files. Run \\\`${provisionCommand(plan)}\\\` again to restore it, then deploy again." >&2; exit 1 ;;`,
@@ -375,12 +391,16 @@ function releaseDbEnvCheckLines(plan: DeployPlan): string[] {
   ];
 }
 
-function originTlsWriteLines(plan: DeployPlan, on: (cmd: string) => string): string[] {
+function originTlsWriteLines(
+  plan: DeployPlan,
+  on: (cmd: string) => string,
+  read: (name: string) => string,
+): string[] {
   const originVar = deploySecretName(plan, DEPLOY_SECRETS.originTls);
   const tlsDir = `${EDGE_DIR}/tls/${plan.app.name}`;
   return [
     [
-      `ORIGIN_TLS_CONTENT="$(${readVar(originVar)})"`,
+      `ORIGIN_TLS_CONTENT="$(${read(originVar)})"`,
       'case "$ORIGIN_TLS_CONTENT" in',
       '  *"-----BEGIN CERTIFICATE-----"*"PRIVATE KEY-----"*) ;;',
       `  *) echo "Missing or invalid ${originVar} (expected origin certificate and private key PEM)" >&2; exit 1 ;;`,
@@ -391,7 +411,11 @@ function originTlsWriteLines(plan: DeployPlan, on: (cmd: string) => string): str
   ];
 }
 
-function basicAuthWriteLines(plan: DeployPlan, on: (cmd: string) => string): string[] {
+function basicAuthWriteLines(
+  plan: DeployPlan,
+  on: (cmd: string) => string,
+  read: (name: string) => string,
+): string[] {
   const proxy = edgeProxy(plan);
   const site = basicAuthSiteFor(plan, proxy);
   if (site === undefined) return [];
@@ -402,7 +426,7 @@ function basicAuthWriteLines(plan: DeployPlan, on: (cmd: string) => string): str
   const render = basicAuthShellRender(proxy, site, [], canClose(plan) ? plan.app.name : undefined);
   return [
     [
-      `BASIC_AUTH_CONTENT="$(${readVar(authVar)})"`,
+      `BASIC_AUTH_CONTENT="$(${read(authVar)})"`,
       "IFS=: read -r _ba_user _ba_hash <<OPSCREW_BA_EOF\n$BASIC_AUTH_CONTENT\nOPSCREW_BA_EOF",
       basicAuthShellCheck(`echo "${missing}" >&2; exit 1`),
       `${render} | ${on(`umask 077 && mkdir -p ${tlsDir} && chmod 700 ${tlsDir} && cat > ${tlsDir}/${file}.new`)}`,
@@ -418,12 +442,19 @@ export interface ServerStepsOptions {
   /** The shell variables holding the registry's user and its token (or password). */
   registryUser: string;
   registryToken: string;
+  /** Whether a stored value may name a file that holds it ({@link readVar}). */
+  files: boolean;
   /** The folder of the deploy key and known hosts ({@link sshPreamble}); `~/.ssh` without. */
   sshDir?: string;
   /** A command the exit's cleanup runs after the registry's logout (removing `sshDir`). */
   onExit?: string;
   /** Pin target SSH host and `known_hosts` inline so runtime variables cannot redirect deploys. */
   pinnedTarget?: PinnedSshTarget;
+  /**
+   * Lines that mask the text joined from the decrypted values file (`word`, a shell word), run
+   * right after the decryption, on a host that masks by a command of its own.
+   */
+  maskDecrypted?: (word: string) => string[];
 }
 
 /** The deploy's and the rollback's steps on the server ({@link serverSteps}). */
@@ -507,6 +538,7 @@ export function serverSteps(
   const initSteps = initStepsFor(plan);
   const startScript = switchCommands(plan, initSteps, edgeFiles, {
     deployedLine: saysDeployed(plan),
+    imageRegistry: true,
     gameAgent: ctx.gameAgent,
     serverAgent: ctx.serverAgent,
   });
@@ -525,6 +557,7 @@ export function serverSteps(
   const onSsh = (cmd: string) => `ssh $SSH_OPTS "deploy@$DEPLOY_HOST" '${cmd}'`;
   const onTarget = onServer ? onLocal : onSsh;
 
+  const read = (name: string) => readVar(name, o.files);
   const hasEncryptedEnv = plan.environment?.encryptedEnvFile !== undefined;
   const joinedAppEnvVar = "_OPSCREW_JOINED_APP_ENV";
   const appEnvVar = deploySecretName(plan, DEPLOY_SECRETS.appEnv);
@@ -537,9 +570,10 @@ export function serverSteps(
         decryptEncryptedEnvLines(plan, {
           baseVar: appEnvVar,
           outVar: joinedAppEnvVar,
-          readBase: readVar(appEnvVar),
+          readBase: read(appEnvVar),
           rollback: { kind: "none" },
         }).join("\n"),
+        ...(o.maskDecrypted?.(`"$${joinedAppEnvVar}"`) ?? []),
       ]
     : [];
   const decryptForRollback = hasEncryptedEnv
@@ -547,19 +581,20 @@ export function serverSteps(
         decryptEncryptedEnvLines(plan, {
           baseVar: appEnvVar,
           outVar: joinedAppEnvVar,
-          readBase: readVar(appEnvVar),
+          readBase: read(appEnvVar),
           rollback: { kind: "image-label", readLabel: readImageLabel('"$TARGET_IMAGE"') },
         }).join("\n"),
+        ...(o.maskDecrypted?.(`"$${joinedAppEnvVar}"`) ?? []),
       ]
     : [];
 
   const envWriteLines = envFiles.flatMap(({ file, variable }) => {
     if (file !== "app.env") {
-      return [`(${readVar(variable)}) | ${onTarget(`umask 077 && cat > ${targetDir}/${file}`)}`];
+      return [`(${read(variable)}) | ${onTarget(`umask 077 && cat > ${targetDir}/${file}`)}`];
     }
     if (!hasEncryptedEnv) {
       return [
-        `(${readVar(variable)}) | ${onTarget(appEnvWrite(targetDir))}`,
+        `(${read(variable)}) | ${onTarget(appEnvWrite(targetDir))}`,
         ...encryptedEnvNamesRemoval(plan, targetDir).map(onTarget),
       ];
     }
@@ -569,12 +604,12 @@ export function serverSteps(
       `printf '%s\\n' "$${joinedAppEnvVar}" | ${onTarget(appEnvWrite(targetDir))}`,
     ];
   });
-  const agent = gameAgentLines(plan, targetDir, onTarget);
+  const agent = gameAgentLines(plan, targetDir, onTarget, read);
   const serverAgent = dashboard
-    ? serverAgentLines(plan, targetDir, onTarget)
+    ? serverAgentLines(plan, targetDir, onTarget, read)
     : { check: [], guard: [], write: [] };
-  const originTlsLines = edgeFiles.originTls ? originTlsWriteLines(plan, onTarget) : [];
-  const basicAuthLines = edgeFiles.basicAuth ? basicAuthWriteLines(plan, onTarget) : [];
+  const originTlsLines = edgeFiles.originTls ? originTlsWriteLines(plan, onTarget, read) : [];
+  const basicAuthLines = edgeFiles.basicAuth ? basicAuthWriteLines(plan, onTarget, read) : [];
   const savePreviousLine = onTarget(
     // An agent's upload writes the deploy user's ids into `.env` before the first deploy's image:
     // a `.env` without `APP_IMAGE=` holds no previous version.
@@ -587,8 +622,8 @@ export function serverSteps(
       `(umask 077 && mkdir -p ${targetDockerConfig} && chmod 700 ${targetDockerConfig} && printf '%s\\n' "${token}" | DOCKER_CONFIG=${targetDockerConfig} docker login "$REGISTRY_HOST" -u "${user}" --password-stdin)`
     : `printf '%s\\n' "${token}" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "umask 077 && mkdir -p ${targetDockerConfig} && chmod 700 ${targetDockerConfig} && DOCKER_CONFIG=${targetDockerConfig} docker login '$REGISTRY_HOST' -u '${user}' --password-stdin"`;
   const serverLogoutFunc = onServer
-    ? `cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; DOCKER_CONFIG=${targetDockerConfig} docker logout "$REGISTRY_HOST" > /dev/null 2>&1 || true;${onExit} }`
-    : `cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=${targetDockerConfig} docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true" || true;${onExit} }`;
+    ? `cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; DOCKER_CONFIG=${targetDockerConfig} docker logout "$REGISTRY_HOST" > /dev/null 2>&1 || true; rm -f ${targetDockerConfig}/config.json;${onExit} }`
+    : `cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=${targetDockerConfig} docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true; rm -f ${targetDockerConfig}/config.json" || true;${onExit} }`;
   const pauseCheckLines = [
     [
       `_paused="$( ${onTarget(pausedProbe(targetDir))} )"`,
@@ -637,6 +672,7 @@ export function serverSteps(
     onServer
       ? ["set -eu", ...before]
       : sshPreamble(plan, sshPort, {
+          files: o.files,
           dir: sshDir,
           before,
           ...(o.pinnedTarget !== undefined ? { pinnedTarget: o.pinnedTarget } : {}),
@@ -648,7 +684,7 @@ export function serverSteps(
       const sh = onServer ? "sh" : 'ssh $SSH_OPTS "deploy@$DEPLOY_HOST" sh';
       // One entry: some platforms run each as a script of its own.
       const release = gameReleaseLines(plan, onTarget);
-      const native = nativeGameAgentLines(plan, onTarget, readVar);
+      const native = nativeGameAgentLines(plan, onTarget, read);
       return [
         ...connect([...before, ...native.take]),
         ...(onServer ? [] : [HOST_GUARDS, 'safe_word DEPLOY_HOST "$DEPLOY_HOST"']),
@@ -679,7 +715,7 @@ export function serverSteps(
         `rm -f ${ROLLBACK_TARGET_FILE}`,
         ...agent.check,
         ...serverAgent.check,
-        ...releaseDbEnvCheckLines(plan),
+        ...releaseDbEnvCheckLines(plan, read),
         ...guards,
         ...serverAgent.guard,
         ...checks,

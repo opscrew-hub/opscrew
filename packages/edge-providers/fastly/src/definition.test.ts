@@ -65,6 +65,21 @@ describe("@opscrew/edge-provider-fastly", () => {
     expect(main).not.toContain("ssl_client_key");
   });
 
+  it("always writes the visitor's address in Fastly-Client-IP, whatever the request has", () => {
+    const main = FASTLY_EDGE_MODULE_FILES["main.tf"] ?? "";
+    const header = /\n {2}header \{\n([^}]*)\n {2}\}\n/.exec(main)?.[1];
+    expect(header?.split("\n").map((line) => line.trim().replace(/ +/g, " "))).toEqual([
+      'name = "OpsCrew visitor address"',
+      'type = "request"',
+      'action = "set"',
+      'destination = "http.Fastly-Client-IP"',
+      'source = "client.ip"',
+      "ignore_if_set = false",
+    ]);
+    // `client.ip` is the visitor only on the first Fastly server.
+    expect(main).not.toContain("shield ");
+  });
+
   it("falls back to ipv6Expr for origin_host, emits fastly_tls_subscription_validation, and uses moduleName consistently", () => {
     const root = renderFastlyRoot({
       moduleName: "dns",

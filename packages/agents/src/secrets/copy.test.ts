@@ -265,6 +265,7 @@ describe("refreshRecoveryCopy", () => {
       copiedAt: "2026-10-11T12:00:00.000Z",
       repositoryCopyAt: "2026-10-11T12:00:00.000Z",
       recipients: [recipient, backup],
+      namesKeys: true,
     });
 
     // The key and the files' contents are nowhere but in the key file and on stdin.
@@ -739,6 +740,19 @@ describe("rotateRecoveryKey", () => {
     });
     expect(handler.requests.map((request) => request.kind)).toEqual(["repo-write"]);
     expect(yes.files.map((file) => file.path)).toContain("opscrew/secrets.sops.json");
+    expect(handler.requests[0]?.details).toContain("makes now opens it.");
+
+    // A backup key is named.
+    const backup = generateAgeIdentity().recipient;
+    const no = new ScriptedApprovalHandler([false]);
+    const named = await recoveryWorld({ interactive: true, approvalHandler: no });
+    await writeLocal(named.deps, provisionedFiles());
+    await failure(
+      rotateRecoveryKey(named.deps, { ...options, keyOut: join(named.keys, "new.txt"), backup }),
+    );
+    expect(no.requests[0]?.details).toMatch(
+      new RegExp(`makes now and your backup key \\(.*${backup.slice(-8)}\\) open it\\.`),
+    );
   });
 
   it("an existing key file with a folder set: refused up front, the folder copy and the record as they were", async () => {

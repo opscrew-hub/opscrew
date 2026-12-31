@@ -28,6 +28,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { keepDatabasePassword, storeManagedValues } from "../provision/managed-values";
 import { rotateCloudDatabase } from "../rotate/cloud-database";
+import { changeGenerated } from "../shared/app-secrets";
 import { isPgScramSha256Verifier } from "../shared/scram";
 import { drillSnapshot } from "../snapshot/drill";
 import { restoreSnapshot } from "../snapshot/restore";
@@ -575,6 +576,14 @@ describe("114 Wave 3 — 6-dimension gate for Amazon Aurora Serverless v2 (T1140
       "postgres",
       fakeSecret("generic-password", "aurora-pitr"),
     );
+    // app_owner's, which provision keeps for a database with its own administrator.
+    await changeGenerated(project.deps, (values) => ({
+      ...values,
+      services: {
+        ...values.services,
+        "database-owner": { password: fakeSecret("generic-password", "aurora-pitr-owner") },
+      },
+    }));
 
     const github = { listWorkflowRuns: async () => [] } as unknown as NonNullable<
       NonNullable<Parameters<typeof restoreSnapshot>[2]>["services"]

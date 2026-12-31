@@ -9,15 +9,27 @@
  * read-only files the edge mounts in `/etc/opscrew` into its own folder first, and OpenLiteSpeed
  * loads those copies.
  */
+
+import {
+  SITE_HEADERS,
+  UNDERSCORED_ADDRESS_HEADERS,
+  UNDERSCORED_SITE_HEADERS,
+} from "@opscrew/contracts";
 import { escapeRegExp } from "@opscrew/core";
 import { edgeProvider } from "@opscrew/edge-providers";
 import type { EdgeProviderId } from "@opscrew/plan-schema";
 import { BASELINE_HEADERS, HSTS, shellQuote, splitByOrigin } from "../runtime/services";
 import type { BasicAuthSite } from "./basic-auth";
+import {
+  type EdgeAddressHeader,
+  removedAddressHeaders,
+  TUNNEL_ADDRESS_HEADER,
+} from "./client-address";
 import { openlitespeedClosed } from "./closed";
 import { appProxyAlias, appProxyUpstream } from "./index";
 import { httpsPortSuffix, LOCALHOST_TLS } from "./localhost";
 import { ACME_WEBROOT, certbotLive, MOZILLA_CIPHERS, RELOAD_DIR } from "./nginx";
+import { RELAY_CONTEXT, type RelayedRequest, relayAddress, relayPath } from "./openlitespeed-relay";
 import type { SharedOriginHeader } from "./origin-token";
 
 /** OpenLiteSpeed's folder in its image. */
@@ -165,10 +177,27 @@ const TLS_LINES = [
   set("ciphers", MOZILLA_CIPHERS),
 ];
 
+/**
+ * OpenLiteSpeed's name for every address of both families (`*` is IPv4's), one socket for the two:
+ * a visitor over IPv4 keeps an IPv4 address there.
+ */
+const ANY = "[ANY]";
+
+/** The one header besides `X-Real-IP` OpenLiteSpeed reads a trusted peer's visitor from. */
+const CLOUDFLARE_HEADER = "CF-Connecting-IP";
+
+/** OpenLiteSpeed's own listener inside its container for {@link addressRules}, and its handler. */
+const AGAIN = {
+  listener: "AGAIN",
+  name: "opscrew-again",
+  port: 8088,
+  path: "/.opscrew-again",
+} as const;
+
 /** A listener on `port`: the apps' hostnames, then every other name to the catch-all. */
-function listener(name: string, port: number, tls: readonly string[]): string[] {
+function listener(name: string, port: number, tls: readonly string[], ipv6: boolean): string[] {
   return block(`listener ${name}`, [
-    set("address", `*:${port}`),
+    set("address", `${ipv6 ? ANY : "*"}:${port}`),
     set("secure", tls.length > 0 ? 1 : 0),
     ...tls,
     `  include ${SITES}/*.map`,
@@ -186,15 +215,21 @@ function listener(name: string, port: number, tls: readonly string[]): string[] 
  * this computer (`local`), where the edge publishes no UDP port. With Cloudflare's `ranges`,
  * requests from them carry the visitor's address in `CF-Connecting-IP`, which OpenLiteSpeed then
  * uses as the client's (`useIpInProxyHeader 2`, those ranges marked trusted with `T`), as Caddy
- * and nginx do; from any other address the header is ignored.
+ * and nginx do; from any other address the header is ignored. Behind a `tunnel` the ranges are its
+ * connector's addresses. A provider whose address is in another header gets none of this:
+ * OpenLiteSpeed reads only that header and `X-Real-IP`, the last of the two in the request. For a
+ * request with both, the listener {@link AGAIN} takes it a second time without `X-Real-IP`
+ * ({@link addressRules}). With `ipv6`, the listeners take visitors over IPv6 too.
  */
 export function openlitespeedConf(
   local: boolean,
   ranges: readonly string[] = [],
   edgeId: EdgeProviderId = "cloudflare",
+  ipv6 = false,
+  tunnel = false,
 ): string {
-  const trusted = ranges.length > 0;
   const edge = edgeProvider(edgeId);
+  const trusted = ranges.length > 0 && edge.capabilities.realIpHeader === CLOUDFLARE_HEADER;
   return [
     "# OpsCrew's shared edge: each OpsCrew app on this server has its virtual host in /srv/edge/sites/<app>.vhost,",
     "# its hostnames in <app>.map and its configuration in <app>.vhconf.",
@@ -210,7 +245,7 @@ export function openlitespeedConf(
     "disableWebAdmin           1",
     ...(trusted
       ? [
-          `# Requests from ${edge.displayName}'s addresses (marked T below) carry the visitor's in ${edge.capabilities.realIpHeader}.`,
+          `# Requests from ${tunnel ? "the tunnel's connector" : `${edge.displayName}'s addresses`} (marked T below) carry the visitor's address in ${edge.capabilities.realIpHeader}.`,
           "useIpInProxyHeader        2",
         ]
       : []),
@@ -228,7 +263,12 @@ export function openlitespeedConf(
       ...(local ? [set("quicEnable", 0)] : [set("quicEnable", 1), set("quicShmDir", QUIC_SHM_DIR)]),
     ]),
     ...block("accessControl", [
-      set("allow", ["ALL", ...ranges.map((range) => `${range}T`)].join(", ")),
+      set(
+        "allow",
+        ["ALL", ...(trusted ? ["127.0.0.1", ...ranges] : []).map((range) => `${range}T`)].join(
+          ", ",
+        ),
+      ),
     ]),
     "# Off: an app's answer is kept only when it asks for it (X-LiteSpeed-Cache-Control).",
     ...block("module cache", [
@@ -244,12 +284,24 @@ export function openlitespeedConf(
       set("vhRoot", `${VH_ROOT}/`),
       set("configFile", `${CONF}/catchall.conf`),
     ]),
-    ...listener("HTTP", 80, []),
-    ...listener("HTTPS", 443, [
-      set("keyFile", PLACEHOLDER.key),
-      set("certFile", PLACEHOLDER.certificate),
-      ...TLS_LINES,
-    ]),
+    ...listener("HTTP", 80, [], ipv6),
+    ...listener(
+      "HTTPS",
+      443,
+      [set("keyFile", PLACEHOLDER.key), set("certFile", PLACEHOLDER.certificate), ...TLS_LINES],
+      ipv6,
+    ),
+    ...(trusted
+      ? [
+          "# A request whose address came from X-Real-IP comes here again without it.",
+          ...block(`listener ${AGAIN.listener}`, [
+            set("address", `127.0.0.1:${AGAIN.port}`),
+            set("secure", 0),
+            `  include ${SITES}/*.map`,
+            set("map", `${CATCH_ALL} *`),
+          ]),
+        ]
+      : []),
   ].join("\n");
 }
 
@@ -346,6 +398,15 @@ export interface OpenLiteSpeedSite {
    * inside top-level `rewrite` (before `context /` and `websocket /`) and strips the secret header.
    */
   sharedOriginHeader?: SharedOriginHeader | undefined;
+  /** The edge provider in front of the site, whose own client-address header the app keeps. */
+  edgeAddress?: EdgeAddressHeader | undefined;
+  /**
+   * No edge provider or tunnel is in front of the site, on an edge that may trust Cloudflare's
+   * addresses for its other sites ({@link noEdgeRules}).
+   */
+  noEdge?: boolean | undefined;
+  /** The app's health path, which OpsCrew's uptime check asks for from Cloudflare's addresses. */
+  healthPath?: string | undefined;
   /**
    * Additional web copy upstreams (`<wg_ip>:18090`) balanced beside local `<app>-kamal-proxy:80`
    * over WireGuard (033). Absent for single-copy apps.
@@ -449,21 +510,224 @@ function serving(site: OpenLiteSpeedSite): Serving {
   };
 }
 
+/** The provider's own client-address header the app keeps on `site`. */
+function keptAddressHeader(site: OpenLiteSpeedSite): EdgeAddressHeader | undefined {
+  return site.mode === "tunnel" ? TUNNEL_ADDRESS_HEADER : site.edgeAddress;
+}
+
+/** Whether the provider in front of `site` proves itself and adds the address to `X-Forwarded-For`. */
+function inForwardedFor(site: OpenLiteSpeedSite): boolean {
+  return site.sharedOriginHeader?.realIpHeader === "X-Forwarded-For";
+}
+
+/**
+ * The client-address headers `site` takes out: all but the edge provider's own, since
+ * `RequestHeader` can't depend on where a request comes from. OpenLiteSpeed applies it to requests
+ * of a `proxy` context, not to a WebSocket's or to a `loadbalancer` context's.
+ */
+function droppedAddressHeaders(site: OpenLiteSpeedSite): string[] {
+  return [
+    ...(site.sharedOriginHeader?.realIpHeader === "X-Real-IP" ? [] : ["X-Real-IP"]),
+    ...removedAddressHeaders(keptAddressHeader(site)),
+    ...UNDERSCORED_ADDRESS_HEADERS,
+  ];
+}
+
+/**
+ * Matches a request whose address OpenLiteSpeed took from a header, as it does on every request from
+ * an address the edge trusts; the variable then holds the address the request came from.
+ */
+const FROM_HEADER = "RewriteCond %{ENV:PROXY_REMOTE_ADDR} !^$";
+
+/** Whether `site` is behind Cloudflare or a tunnel's connector, whose header OpenLiteSpeed reads. */
+const readsCloudflare = (site: OpenLiteSpeedSite) =>
+  keptAddressHeader(site)?.name === CLOUDFLARE_HEADER;
+
+/**
+ * The address OpenLiteSpeed gives the app behind Cloudflare, or a tunnel's connector, is always the
+ * one in Cloudflare's header. OpenLiteSpeed takes the last of that header and `X-Real-IP`, and no
+ * setting names one, so a request where `X-Real-IP` won goes to OpenLiteSpeed's own listener once
+ * more, under the path {@link AGAIN}`.path`: that context takes `X-Real-IP` out, only Cloudflare's
+ * header is left on the way back, and the path is taken off again. (A `[P]` rule can't do it: it
+ * skips the context's headers.) A `%2F` in that path arrives as `/`, and a `%3F` as `%253F`. A
+ * WebSocket's headers can't be changed before the user's own rules see its address, so such a
+ * WebSocket gets a 403, as does a request without Cloudflare's header, which Cloudflare never
+ * sends. Only the listener inside the container takes that path.
+ *
+ * Where the last `X-Real-IP` holds no address, OpenLiteSpeed keeps the connection's, which is that of
+ * Cloudflare's server, and `PROXY_REMOTE_ADDR` is empty. Where only Cloudflare or the connector
+ * reaches the site, such a request gets a 403. An empty `X-Real-IP` looks like none to a rule.
+ * Elsewhere it may be from a visitor who came directly, whose address is right.
+ */
+function addressRules(site: OpenLiteSpeedSite): string[] {
+  const onlyCloudflare = keptAddressHeader(site)?.ranges === undefined || site.mode === "tunnel";
+  const otherAddress = [
+    FROM_HEADER,
+    "RewriteCond %{HTTP:X-Real-IP} !^$",
+    `RewriteCond %{REMOTE_ADDR}=%{HTTP:${CLOUDFLARE_HEADER}} !^(.*)=\\1$`,
+  ];
+  const outside = `RewriteCond %{SERVER_PORT} !^${AGAIN.port}$`;
+  const path = escapeRegExp(AGAIN.path);
+  return [
+    outside,
+    `RewriteRule ^${path}(/|$) - [F]`,
+    ...(onlyCloudflare
+      ? [
+          "RewriteCond %{ENV:PROXY_REMOTE_ADDR} ^$",
+          "RewriteCond %{HTTP:X-Real-IP} !^$",
+          "RewriteRule ^ - [F]",
+        ]
+      : []),
+    ...otherAddress,
+    `RewriteCond %{HTTP:${CLOUDFLARE_HEADER}} !^$`,
+    outside,
+    "RewriteCond %{HTTP:Upgrade} !websocket [NC]",
+    `RewriteRule ^(.*)$ ${AGAIN.path}$1 [L]`,
+    ...otherAddress,
+    "RewriteRule ^ - [F]",
+    `RewriteRule ^${path}(/.*)$ $1`,
+  ];
+}
+
+/** `cidr` without its prefix length where it names a single address. */
+const bareAddress = (cidr: string) => cidr.replace(cidr.includes(":") ? /\/128$/ : /\/32$/, "");
+
+/** The requests of certbot's challenges. */
+export const ACME_CHALLENGES = "^/\\.well-known/acme-challenge/";
+
+/**
+ * The header the app gets as the provider sent it: its own client-address header, or
+ * `X-Forwarded-For` where the provider adds the address to it.
+ */
+function keptHeader(site: OpenLiteSpeedSite): string | undefined {
+  return site.sharedOriginHeader?.realIpHeader ?? keptAddressHeader(site)?.name;
+}
+
+/** What the relay is told about a request of `site` to `upstream` from `client`. */
+function relayedRequest(
+  site: OpenLiteSpeedSite,
+  how: Serving,
+  upstream: string,
+  client: string,
+): RelayedRequest {
+  return { scheme: how.httpOnly ? "http" : "https", keep: keptHeader(site), upstream, client };
+}
+
+/**
+ * Sends a WebSocket to the app through the edge's relay (`openlitespeed-relay.ts`), with the path
+ * and query as they came. A rule, and the last one: OpenLiteSpeed opens a `websocket` context's
+ * WebSockets before it looks at any rule. `served` are patterns of the paths where OpenLiteSpeed
+ * serves its own files, open to everyone: an Upgrade request there stays with it.
+ */
+export function webSocketRules(request: RelayedRequest, served: readonly string[] = []): string[] {
+  const path = relayPath(request);
+  return [
+    "RewriteCond %{HTTP:Upgrade} ^websocket$ [NC]",
+    ...served.map((file) => `RewriteCond %{REQUEST_URI} !${file}`),
+    "RewriteCond %{THE_REQUEST} ^\\S+\\s(/\\S*)",
+    // Through a variable: OpenLiteSpeed writes the `?` of a `%1` in the target as `%3F`.
+    `RewriteRule ^ ws://${relayAddress(request.upstream)}${path}%{ENV:OPSCREW_ASKED} [E=OPSCREW_ASKED:%1,P,NE]`,
+  ];
+}
+
+/**
+ * On a site with no provider in front, a request from Cloudflare's addresses is somebody's Worker,
+ * and the address in its headers is whatever the Worker's author wrote. OpenLiteSpeed reads those
+ * headers for every site of the server, and its own proxy sends only the address it read, so such a
+ * request goes to the app through the relay, with the address it came from. That skips the contexts
+ * in the user's additions, whose rules would see the address the author wrote; no setting gives them
+ * the other one. So a site with additions refuses such a request, except at the health path, which
+ * is open to everyone. With several web copies they go to the first one.
+ */
+function noEdgeRules(site: OpenLiteSpeedSite, how: Serving, upstream: string): string[] {
+  // An allow list judges the address in those headers, so such a request never gets past it.
+  if ((site.allowedCidrs?.length ?? 0) > 0) {
+    return [
+      "# From Cloudflare's addresses, which other sites here are behind: the address in the headers",
+      "# could be anyone's, and the allow list would judge it.",
+      FROM_HEADER,
+      "RewriteRule ^ - [F]",
+    ];
+  }
+  const from = "%{ENV:PROXY_REMOTE_ADDR}";
+  return [
+    "# From Cloudflare's addresses, which other sites here are behind: a Worker, with its real address.",
+    ...(site.additions === undefined
+      ? []
+      : [
+          FROM_HEADER,
+          ...(site.healthPath === undefined
+            ? []
+            : [`RewriteCond %{REQUEST_URI} !^${escapeRegExp(site.healthPath)}$`]),
+          "RewriteRule ^ - [F]",
+        ]),
+    FROM_HEADER,
+    ...webSocketRules(relayedRequest(site, how, upstream, from), how.acme ? [ACME_CHALLENGES] : []),
+    FROM_HEADER,
+    `RewriteRule ^(.*)$ ${RELAY_CONTEXT}${relayPath(relayedRequest(site, how, upstream, from))}$1 [L]`,
+  ];
+}
+
+/**
+ * The contexts {@link noEdgeRules} sends requests to: for this app's `upstream` alone, with
+ * `protect`'s lines (Basic Auth), and at the health path without them. With the user's additions
+ * only the latter, so that a rule of theirs that rewrites a path never leads to the other.
+ */
+function noEdgeContexts(
+  site: OpenLiteSpeedSite,
+  how: Serving,
+  upstream: string,
+  { headers, protect }: { headers: readonly string[]; protect: readonly string[] },
+): string[] {
+  const handler = `${site.app}-opscrew-relay`;
+  const context = (path: string, more: readonly string[]) =>
+    block(`context ${path}`, [
+      set("type", "proxy"),
+      set("handler", handler),
+      set("addDefaultCharset", "off"),
+      ...more,
+      ...heredoc("extraHeaders", headers),
+    ]);
+  const path = `${RELAY_CONTEXT}${relayPath(relayedRequest(site, how, upstream, ""))}`;
+  const open = site.additions === undefined ? site.basicAuth?.healthPath : site.healthPath;
+  return [
+    "# The edge's relay, whose address OpenLiteSpeed looks up when it loads its configuration.",
+    ...block(`extprocessor ${handler}`, [
+      set("type", "proxy"),
+      set("address", relayAddress(upstream)),
+      set("maxConns", 1000),
+      set("pcKeepAliveTimeout", 60),
+      set("initTimeout", 60),
+      set("retryTimeout", 0),
+      set("respBuffer", 0),
+    ]),
+    ...(site.additions === undefined ? context(path, protect) : []),
+    ...(open === undefined
+      ? []
+      : context(`exp:^${escapeRegExp(path)}[^/]+${escapeRegExp(open)}$`, [])),
+  ];
+}
+
 /**
  * The rewrite rules of the app's virtual host, before anything reaches the app: a hostname it does
  * not serve (OpenLiteSpeed maps `www.<name>` with `<name>` and the other way round) gets a 403,
- * as does HTTPS when it serves plain HTTP only; then the redirects to HTTPS, and `www` to the
- * domain. certbot's challenges are never redirected.
+ * as does HTTPS when it serves plain HTTP only. Where the provider adds
+ * the address to `X-Forwarded-For`, a request whose header is longer than the 160 characters
+ * OpenLiteSpeed passes on gets a 403 too, since they would cut that address off. Then the redirects
+ * to HTTPS, and `www` to the domain. certbot's challenges are never redirected.
  */
 function rewriteRules(
   site: OpenLiteSpeedSite & { upstream?: { name: string; address: string } | undefined },
   how: Serving,
 ): string[] {
-  const acme = how.acme ? ["RewriteCond %{REQUEST_URI} !^/\\.well-known/acme-challenge/"] : [];
+  const acme = how.acme ? [`RewriteCond %{REQUEST_URI} !${ACME_CHALLENGES}`] : [];
   const rules: string[] = [];
   if (site.hosts.length > 0) {
     const names = site.hosts.map(escapeRegExp).join("|");
     rules.push(`RewriteCond %{HTTP_HOST} !^(${names})(:[0-9]+)?$ [NC]`, "RewriteRule ^ - [F]");
+  }
+  if (inForwardedFor(site)) {
+    rules.push("RewriteCond %{HTTP:X-Forwarded-For} ^.{161}", "RewriteRule ^ - [F]");
   }
   if (how.httpOnly) {
     rules.push("RewriteCond %{HTTPS} on", "RewriteRule ^ - [F]");
@@ -517,9 +781,10 @@ function rewriteRules(
  * The files of an app's site on the OpenLiteSpeed edge, by their names in `/srv/edge/sites`:
  * `<app>.vhost` declares its virtual host, `<app>.map` maps its hostnames to it on both listeners,
  * and `<app>.vhconf` configures it: OpsCrew's error page instead of OpenLiteSpeed's, the app's
- * traffic and its WebSockets to kamal-proxy, the security headers on every answer (HSTS where it
- * serves HTTPS), the client's own `X-Forwarded-For`, `X-Forwarded-Host` and `X-Forwarded-Proto`
- * dropped (OpenLiteSpeed appends to them otherwise, and sends its own), the page cache in the app's
+ * traffic to kamal-proxy, its WebSockets through the edge's relay, the security headers on every
+ * answer (HSTS where it serves HTTPS), the client's own `X-Forwarded-For`, `X-Forwarded-Host` and
+ * `X-Forwarded-Proto` dropped (OpenLiteSpeed appends to them otherwise, and sends its own; `X-Forwarded-For` stays
+ * behind a provider that adds the address to it), the page cache in the app's
  * own folder and off, then the user's additions. OpenLiteSpeed drops the client's `X-Forwarded-For`
  * by blanking its name, so that value still reaches the app under a name of `x`s, which no app
  * reads; the other two are gone.
@@ -551,9 +816,11 @@ export function openlitespeedSite(
     ...(site.sharedOriginHeader === undefined
       ? []
       : [`RequestHeader unset ${site.sharedOriginHeader.headerName}`]),
-    "RequestHeader unset X-Forwarded-For",
+    ...droppedAddressHeaders(site).map((name) => `RequestHeader unset ${name}`),
+    ...(inForwardedFor(site) ? [] : ["RequestHeader unset X-Forwarded-For"]),
     "RequestHeader unset X-Forwarded-Host",
     "RequestHeader unset X-Forwarded-Proto",
+    ...[...SITE_HEADERS, ...UNDERSCORED_SITE_HEADERS].map((name) => `RequestHeader unset ${name}`),
   ];
   const extraUpstreams = site.loadBalance?.upstreams ?? [];
   const multiCopy = site.upstream === undefined && extraUpstreams.length > 0;
@@ -624,11 +891,20 @@ export function openlitespeedSite(
     site.allowedCidrs !== undefined && site.allowedCidrs.length > 0
       ? [
           "  accessControl {",
-          `    allow                   ${site.allowedCidrs.join(", ")}`,
+          // A single address bare: OpenLiteSpeed matches no one with its `/32` (IPv4) or `/128`.
+          `    allow                   ${site.allowedCidrs.map(bareAddress).join(", ")}`,
           "    deny                    ALL",
           "  }",
         ]
       : [];
+  const protect =
+    basicAuth === undefined
+      ? []
+      : [
+          set("realm", "opscrew_basic_auth"),
+          set("authName", basicAuth.realm),
+          set("required", "valid-user"),
+        ];
   const vhconf = [
     set("docRoot", `${SERVED}/`).trim(),
     set("enableGzip", 0).trim(),
@@ -648,13 +924,7 @@ export function openlitespeedSite(
       set("handler", alias),
       set("addDefaultCharset", "off"),
       ...allowControl,
-      ...(basicAuth === undefined
-        ? []
-        : [
-            set("realm", "opscrew_basic_auth"),
-            set("authName", basicAuth.realm),
-            set("required", "valid-user"),
-          ]),
+      ...protect,
       ...heredoc("extraHeaders", headers),
     ]),
     ...healthContext,
@@ -671,15 +941,41 @@ export function openlitespeedSite(
           ]),
         ]
       : []),
-    "# WebSockets: an Upgrade request reaches the app as one.",
-    ...(basicAuth === undefined
-      ? []
-      : [
-          "# OpenLiteSpeed's websocket block does not take realm/authName directives; initial HTTP",
-          "# Upgrade handshakes are authenticated by the matching `context /` realm above.",
-        ]),
-    ...block("websocket /", [set("address", primaryAddress)]),
-    ...rewrite([...(closed?.rules ?? []), ...rewriteRules(site, how)]),
+    ...(readsCloudflare(site)
+      ? [
+          "# A request whose address came from X-Real-IP, on its way to OpenLiteSpeed's own listener.",
+          ...block(`extprocessor ${app}-${AGAIN.name}`, [
+            set("type", "proxy"),
+            set("address", `127.0.0.1:${AGAIN.port}`),
+            set("maxConns", 1000),
+            set("pcKeepAliveTimeout", 60),
+            set("initTimeout", 60),
+            set("retryTimeout", 0),
+            set("respBuffer", 0),
+          ]),
+          ...block(`context ${AGAIN.path}/`, [
+            set("type", "proxy"),
+            set("handler", `${app}-${AGAIN.name}`),
+            set("addDefaultCharset", "off"),
+            ...heredoc("extraHeaders", headers),
+          ]),
+        ]
+      : []),
+    ...(site.noEdge === true && allowControl.length === 0
+      ? noEdgeContexts(site, how, primaryAddress, { headers, protect })
+      : []),
+    ...rewrite([
+      ...(readsCloudflare(site) ? addressRules(site) : []),
+      ...(site.noEdge === true ? [`RewriteRule ^${escapeRegExp(RELAY_CONTEXT)}(/|$) - [F]`] : []),
+      ...(closed?.rules ?? []),
+      ...rewriteRules(site, how),
+      ...(site.noEdge === true ? noEdgeRules(site, how, primaryAddress) : []),
+      "# WebSockets: an Upgrade request reaches the app as one, through the relay.",
+      ...webSocketRules(
+        relayedRequest(site, how, primaryAddress, "%{REMOTE_ADDR}"),
+        how.acme ? [ACME_CHALLENGES] : [],
+      ),
+    ]),
     ...(how.tls.length > 0 ? block("vhssl", [...how.tls, ...TLS_LINES]) : []),
     "# Off: an answer is kept only when the app asks for it (X-LiteSpeed-Cache-Control).",
     ...block("module cache", [
@@ -721,14 +1017,20 @@ const RUNNING = "pgrep -f '^openlitespeed \\(lshttpd - main\\)' > /dev/null";
  * configuration and the old one ends once its connections have, at most 300 seconds later. Its pid
  * file is empty for a moment while it does. `locked` runs one of them, or `reload` (both), holding
  * {@link LOCK}: the check rewrites the files OpenLiteSpeed loads, so the loop's restart after a
- * renewal and a deploy's never load each other's half-copied sites.
+ * renewal and a deploy's never load each other's half-copied sites. With `ipv6`, a kernel without
+ * IPv6 gets listeners on IPv4 only: OpenLiteSpeed can't open the others there.
  */
-const FUNCTIONS = [
+const functions = (ipv6: boolean) => [
   `running() { ${RUNNING}; }`,
   "check() {",
   `  mkdir -p ${WORK} ${SERVED}`,
   `  install -d -m 0755 -o nobody -g nogroup ${QUIC_SHM_DIR}`,
   `  cp ${OPENLITESPEED_INPUT.conf} ${CONF}/httpd_config.conf`,
+  ...(ipv6
+    ? [
+        `  if [ ! -e /proc/net/if_inet6 ]; then sed -i 's/\\[ANY\\]:/*:/' ${CONF}/httpd_config.conf; fi`,
+      ]
+    : []),
   `  cp ${OPENLITESPEED_INPUT.catchAll} ${CONF}/catchall.conf`,
   `  cat ${OPENLITESPEED_INPUT.errorPage} > ${SERVED}${ERROR_PAGE}`,
   `  rm -rf ${SITES} ${AUTH_DIR}`,
@@ -780,14 +1082,22 @@ const FUNCTIONS = [
  * certificate and key there, and nothing `openlitespeed -t` calls an error. A refusal prints the
  * reason and exits non-zero; the running configuration stays.
  */
-export const OPENLITESPEED_CHECK = [...FUNCTIONS, "locked check"].join("\n");
+export const openlitespeedCheck = (ipv6: boolean): string =>
+  [...functions(ipv6), "locked check"].join("\n");
+
+/** {@link openlitespeedCheck} on IPv4 only. */
+export const OPENLITESPEED_CHECK = openlitespeedCheck(false);
 
 /**
  * The checked graceful restart (a shell script, the edge's `reload.sh`, run in the running
  * container): {@link OPENLITESPEED_CHECK}, then the restart, which keeps open connections up to
  * 300 seconds. A refusal leaves the running configuration in place, as nginx's does.
  */
-export const OPENLITESPEED_RELOAD = [...FUNCTIONS, "locked reload"].join("\n");
+export const openlitespeedReload = (ipv6: boolean): string =>
+  [...functions(ipv6), "locked reload"].join("\n");
+
+/** {@link openlitespeedReload} on IPv4 only. */
+export const OPENLITESPEED_RELOAD = openlitespeedReload(false);
 
 /**
  * The OpenLiteSpeed container's command (`sh -c`, under Docker's init): the check, then
@@ -797,24 +1107,28 @@ export const OPENLITESPEED_RELOAD = [...FUNCTIONS, "locked reload"].join("\n");
  * the container exits, and Docker starts it again. A configuration the check refuses stops the
  * container before OpenLiteSpeed starts.
  */
-export const OPENLITESPEED_LOOP = [
-  ...FUNCTIONS,
-  "locked check || exit 1",
-  `rm -f ${PID_FILE}`,
-  BIN,
-  "for i in $(seq 1 30); do if running; then break; fi; sleep 1; done",
-  `stop() { kill -TERM "$(cat ${PID_FILE})"; while running; do sleep 1; done; exit 0; }`,
-  "trap stop TERM INT QUIT",
-  "while running; do",
-  "  sleep 5 &",
-  "  wait $!",
-  `  if [ -e ${RELOAD_DIR}/flag ]; then`,
-  `    rm -f ${RELOAD_DIR}/flag`,
-  "    locked reload",
-  "  fi",
-  "done",
-  "exit 1",
-].join("\n");
+export const openlitespeedLoop = (ipv6: boolean): string =>
+  [
+    ...functions(ipv6),
+    "locked check || exit 1",
+    `rm -f ${PID_FILE}`,
+    BIN,
+    "for i in $(seq 1 30); do if running; then break; fi; sleep 1; done",
+    `stop() { kill -TERM "$(cat ${PID_FILE})"; while running; do sleep 1; done; exit 0; }`,
+    "trap stop TERM INT QUIT",
+    "while running; do",
+    "  sleep 5 &",
+    "  wait $!",
+    `  if [ -e ${RELOAD_DIR}/flag ]; then`,
+    `    rm -f ${RELOAD_DIR}/flag`,
+    "    locked reload",
+    "  fi",
+    "done",
+    "exit 1",
+  ].join("\n");
+
+/** {@link openlitespeedLoop} on IPv4 only. */
+export const OPENLITESPEED_LOOP = openlitespeedLoop(false);
 
 /** The OpenLiteSpeed container is healthy while its main process runs. */
 export const OPENLITESPEED_HEALTHCHECK = {

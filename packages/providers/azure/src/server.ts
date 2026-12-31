@@ -5,7 +5,11 @@
  * reads the app's values from the Key Vault and its image from the registry with its own managed
  * identity, so the workflow holds no value and no password.
  */
-import type { ManagedCloudProcesses } from "@opscrew/contracts";
+import {
+  CLIENT_ADDRESS_HEADERS,
+  type ManagedCloudProcesses,
+  SITE_HEADERS,
+} from "@opscrew/contracts";
 import { AzureProviderError } from "./connector";
 import type { AzureSecretReference } from "./services";
 
@@ -62,6 +66,10 @@ function composeFile(
   const configs = Object.entries(processes?.configs ?? {}).map(([name, config]) =>
     block(name, config),
   );
+  // The app gets the client's address in X-Forwarded-For and X-Real-IP only.
+  const removed = [...CLIENT_ADDRESS_HEADERS, ...SITE_HEADERS].map(
+    (name) => `          request_header -${name}`,
+  );
   const stopGraceLine =
     stopGraceSeconds === undefined ? "" : `\n    stop_grace_period: ${stopGraceSeconds}s`;
   return `# Written by OpsCrew's deploy workflow, which gives the values: don't start it by hand.
@@ -88,7 +96,9 @@ ${LOGGING}
           reverse_proxy app:${port} {
             lb_try_duration 30s
             lb_try_interval 250ms
+            header_up X-Real-IP {client_ip}
           }
+${removed.join("\n")}
         }
     command:
       - sh

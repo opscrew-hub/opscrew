@@ -106,10 +106,15 @@ async function everyPlan(): Promise<HostPlan[]> {
   const fresh = new FakeHost({ os: "debian-13", arch: "arm64" });
   fresh.packages.delete("ufw");
   fresh.dpkgInterrupted = true;
+  fresh.ipv6 = { route: true, forwarding: false };
   plans.push(
     planHost(
       await inspectHost(fresh),
-      desiredFor(fresh, { portainer: portainerDesired(), sysctl: MAX_MAP_COUNT }),
+      desiredFor(fresh, {
+        portainer: portainerDesired(),
+        sysctl: MAX_MAP_COUNT,
+        ipv6Forwarding: true,
+      }),
       "opscrew provision",
     ),
   );
@@ -122,10 +127,12 @@ async function everyPlan(): Promise<HostPlan[]> {
   );
 
   const used = new FakeHost();
+  used.ipv6 = { route: true, forwarding: false };
   const tokens = { runnerToken: async () => runnerToken() };
   const withRunner = {
     portainer: portainerDesired(),
     sysctl: MAX_MAP_COUNT,
+    ipv6Forwarding: true as const,
     runner: runnerDesired(),
   };
   plans.push(
@@ -383,6 +390,7 @@ describe("generated scripts", () => {
         "setup/fail2ban",
         "setup/unattended-upgrades",
         "setup/sysctl",
+        "setup/ipv6-forwarding",
         "setup/runtime-dirs",
         "setup/app-dirs",
         "setup/app-record",
@@ -409,6 +417,7 @@ describe("generated scripts", () => {
         "undo/runtime-dirs",
         "undo/unattended-upgrades",
         "undo/sysctl",
+        "undo/ipv6-forwarding",
         "undo/fail2ban",
         "undo/ufw",
         "undo/ssh-firewall",
@@ -929,6 +938,29 @@ esac`;
     expect(Buffer.from(jail, "base64").toString("utf8")).toBe(
       "# Managed by OpsCrew: brute-force protection for SSH.\n[sshd]\nenabled = true\nport = 22,2222\nbackend = systemd\nmaxretry = 5\nbantime = 1h\n",
     );
+  });
+
+  it("ipv6-forwarding: only writes the file a deploy looks for", async () => {
+    const scripts = await stepOf(
+      (f) => desiredFor(f, { ipv6Forwarding: true }),
+      "ipv6-forwarding",
+      (f) => {
+        f.ipv6 = { route: true, forwarding: false };
+      },
+    );
+    const h = new ShellHarness();
+    try {
+      h.write("/var/lib/keep", "");
+      expect(h.run(scripts.check).stdout).toContain("state=change");
+      expect(h.run(scripts.apply).status).toBe(0);
+      expect(h.read("/var/lib/opscrew-ipv6")).toBe(
+        "# Managed by OpsCrew: deploys may turn IPv6 forwarding on.\n",
+      );
+      expect(h.run(scripts.verify).status).toBe(0);
+      expect(h.run(scripts.check).stdout).toContain("state=in-place");
+    } finally {
+      h.dispose();
+    }
   });
 
   it("sysctl: raises vm.max_map_count in OpsCrew's file and now, never lowering a higher value", async () => {

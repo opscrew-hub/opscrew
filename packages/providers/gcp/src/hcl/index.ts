@@ -29,7 +29,7 @@ import type {
 } from "@opscrew/contracts";
 import type { GcpTarget } from "@opscrew/plan-schema";
 import { gcpAppServiceOutputs, gcpDatabaseDiskGb, requireGcpAppServices } from "../app-services";
-import { serverMetadata } from "../compute-engine";
+import { serverCaddyfile, serverMetadata } from "../compute-engine";
 import { GcpProviderError, gcpDbInstanceName, gcpSecretId, gcpServiceName } from "../connector";
 import { gcpBucketUsed } from "../file-access";
 import { type GcpProcesses, renderProcesses } from "../processes";
@@ -86,6 +86,8 @@ export interface RenderGcpHclContext extends GcpProcesses {
   readonly github: {
     readonly owner: string;
     readonly repo: string;
+    /** The repository's own numeric id, which it keeps when it is renamed or transferred. */
+    readonly id?: string;
     readonly environmentName?: string;
     readonly branch?: string;
   };
@@ -137,6 +139,11 @@ function validateWifGithub(github: RenderGcpHclContext["github"]): {
       `Invalid GitHub repository "${github.owner}/${github.repo}" for GCP WIF CEL condition: only letters, digits, ".", "_", and "-" are permitted.`,
     );
   }
+  if (github.id !== undefined && !/^\d+$/.test(github.id)) {
+    throw new Error(
+      `Invalid GitHub repository id "${github.id}" for GCP WIF CEL condition: only digits are permitted.`,
+    );
+  }
   const env = github.environmentName?.trim();
   if (env !== undefined && env.length > 0) {
     if (!GITHUB_ENV_RE.test(env)) {
@@ -155,14 +162,18 @@ function validateWifGithub(github: RenderGcpHclContext["github"]): {
   return { owner, repo, branch };
 }
 
-/** Builds a strict CEL attribute_condition pinning GitHub repository and environment/branch. */
+/**
+ * Builds a strict CEL attribute_condition pinning the GitHub repository, its id where that is known,
+ * and the environment/branch.
+ */
 export function gcpWifAttributeCondition(github: RenderGcpHclContext["github"]): string {
   const checked = validateWifGithub(github);
-  const repoFull = `${checked.owner}/${checked.repo}`;
+  const id = github.id === undefined ? "" : ` && assertion.repository_id == '${github.id}'`;
+  const pinned = `assertion.repository == '${checked.owner}/${checked.repo}'${id}`;
   if (checked.env !== undefined) {
-    return `assertion.repository == '${repoFull}' && assertion.environment == '${checked.env}'`;
+    return `${pinned} && assertion.environment == '${checked.env}'`;
   }
-  return `assertion.repository == '${repoFull}' && assertion.ref == 'refs/heads/${checked.branch ?? "main"}'`;
+  return `${pinned} && assertion.ref == 'refs/heads/${checked.branch ?? "main"}'`;
 }
 
 function wantsActiveAlb(ctx: RenderGcpHclContext): boolean {
@@ -554,24 +565,22 @@ function renderComputeTf(ctx: RenderGcpHclContext): string {
 
   if (ctx.target.compute === "compute-engine") {
     const machineType = typeof cfg.machineType === "string" ? cfg.machineType : "e2-small";
-    const metadata = Object.entries(
-      serverMetadata({
-        port: ctx.containerPort ?? 3000,
-        ...(ctx.domain === undefined ? {} : { domain: ctx.domain }),
-        ...(ctx.stopGraceSeconds === undefined ? {} : { stopGraceSeconds: ctx.stopGraceSeconds }),
-      }),
-    ).map(([key, value]) => `\n    ${key} = ${hclString(value)}`);
-    const caddySite = ctx.domain?.trim() || ":80";
+    const site = {
+      port: ctx.containerPort ?? 3000,
+      ...(ctx.domain === undefined ? {} : { domain: ctx.domain }),
+      ...(ctx.stopGraceSeconds === undefined ? {} : { stopGraceSeconds: ctx.stopGraceSeconds }),
+    };
+    const caddyfile = serverCaddyfile(site);
+    const metadata = Object.entries(serverMetadata(site)).map(
+      ([key, value]) => `\n    ${key} = ${hclString(value)}`,
+    );
     const startupScript = `#!/usr/bin/env bash
 set -euo pipefail
 apt-get update && apt-get install -y docker.io docker-compose-v2
 systemctl enable --now docker
 mkdir -p /opt/opscrew
 cat <<'EOF' >/opt/opscrew/Caddyfile
-${caddySite} {
-  reverse_proxy app:${ctx.containerPort ?? 3000}
-}
-EOF
+${caddyfile}EOF
 cat <<'EOF' >/opt/opscrew/compose.yml
 services:
   caddy:

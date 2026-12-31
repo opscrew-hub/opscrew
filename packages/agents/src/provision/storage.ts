@@ -43,6 +43,7 @@ import type { PhaseDeps } from "../context";
 import { orderedStorageAt } from "../design/storage";
 import { vpsConnector } from "../providers";
 import type { RefreshRecoveryOptions } from "../secrets";
+import { sealingRecipients } from "../secrets/recipients";
 import { keyFilePath, knownRecipients } from "../secrets/store";
 import {
   backupsStateFile,
@@ -1157,7 +1158,7 @@ export function offsiteValues(
 /** What the recovery copy's first age key needs (`ProvisionOptions.recovery`). */
 type RecoveryAnswers = Pick<
   RefreshRecoveryOptions,
-  "recipient" | "keyOut" | "sealFirstKey" | "backup"
+  "recipient" | "keyOut" | "sealFirstKey" | "backup" | "given"
 >;
 
 /** The plain stop when the off-server copies have no age key to be encrypted to. */
@@ -1255,7 +1256,7 @@ export async function offsiteSetup(
     rotate?: boolean | undefined;
   },
 ): Promise<{ values: Record<string, string>; recoveryCopy?: RecoveryCopy }> {
-  let recipient = (await knownRecipients(deps.paths))?.[0];
+  let recipient = (await sealingRecipients(deps, input.recovery?.given))?.[0];
   let recoveryCopy: RecoveryCopy | undefined;
   if (recipient === undefined && input.github !== undefined) {
     recoveryCopy = await recoveryCopyFiles(deps, {

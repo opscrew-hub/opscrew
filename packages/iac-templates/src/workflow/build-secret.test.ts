@@ -182,7 +182,7 @@ describe("GitLab CI, Azure Pipelines and Bitbucket Pipelines: the build of a pla
    */
   function runBuild(exit: number) {
     const plan = on(platforms[0]?.[1] ?? {}, true);
-    const [script] = dockerBuildLines(plan, "registry.example.com/acme/shop:test");
+    const [script] = dockerBuildLines(plan, "registry.example.com/acme/shop:test", true);
     const dir = mkdtempSync(join(tmpdir(), "opscrew-build-secret-"));
     const posix = (path: string) => path.replace(/\\/g, "/");
     try {

@@ -34,7 +34,7 @@ stages:
         jobs:
           - job: build
             displayName: Build the image
-            condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+            condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'), eq('', coalesce(variables['BASH_ENV'], variables['BASH.ENV'], variables['BASH ENV'], variables['SHELLOPTS'], variables['NODE_OPTIONS'], variables['NODE.OPTIONS'], variables['NODE OPTIONS'], variables['GIT_CONFIG_COUNT'], variables['GIT_CONFIG.COUNT'], variables['GIT_CONFIG COUNT'], variables['GIT.CONFIG_COUNT'], variables['GIT.CONFIG.COUNT'], variables['GIT.CONFIG COUNT'], variables['GIT CONFIG_COUNT'], variables['GIT CONFIG.COUNT'], variables['GIT CONFIG COUNT'], variables['GIT_CONFIG_PARAMETERS'], variables['GIT_CONFIG.PARAMETERS'], variables['GIT_CONFIG PARAMETERS'], variables['GIT.CONFIG_PARAMETERS'], variables['GIT.CONFIG.PARAMETERS'], variables['GIT.CONFIG PARAMETERS'], variables['GIT CONFIG_PARAMETERS'], variables['GIT CONFIG.PARAMETERS'], variables['GIT CONFIG PARAMETERS'], variables['DOCKER_HOST'], variables['DOCKER.HOST'], variables['DOCKER HOST'], variables['GODEBUG'])))
             steps:
               - checkout: self
                 clean: true
@@ -54,8 +54,8 @@ stages:
                     }
                   }
                   { sub(/\\r$/, "") }
-                  /-BEGIN [A-Z ]*PRIVATE KEY-/ { key = 1; next }
-                  /-END [A-Z ]*PRIVATE KEY-/ { key = 0; next }
+                  !/^[A-Za-z_][A-Za-z0-9_]*=/ && /-BEGIN [A-Z ]*PRIVATE KEY-/ { key = 1; next }
+                  !/^[A-Za-z_][A-Za-z0-9_]*=/ && /-END [A-Z ]*PRIVATE KEY-/ { key = 0; next }
                   key { mask($0); next }
                   /^[A-Za-z_][A-Za-z0-9_]*=/ {
                     name = $0
@@ -104,6 +104,7 @@ stages:
                           arg_key="\${line%%=*}"
                           case "$arg_key" in
                             "" | [0-9]* | *[!A-Za-z0-9_]*) echo "Invalid build arg name: $arg_key" >&2; exit 1 ;;
+                            BUILDKIT_*) echo "The build argument $arg_key is one of the build tool's own settings, so nothing was built. Remove it from the build's values." >&2; exit 1 ;;
                           esac
                           set -- "$@" --build-arg "$line"
                           ;;
@@ -179,7 +180,7 @@ stages:
         jobs:
           - deployment: deploy
             displayName: Deploy to the server
-            condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+            condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'), eq('', coalesce(variables['BASH_ENV'], variables['BASH.ENV'], variables['BASH ENV'], variables['SHELLOPTS'], variables['NODE_OPTIONS'], variables['NODE.OPTIONS'], variables['NODE OPTIONS'], variables['GIT_CONFIG_COUNT'], variables['GIT_CONFIG.COUNT'], variables['GIT_CONFIG COUNT'], variables['GIT.CONFIG_COUNT'], variables['GIT.CONFIG.COUNT'], variables['GIT.CONFIG COUNT'], variables['GIT CONFIG_COUNT'], variables['GIT CONFIG.COUNT'], variables['GIT CONFIG COUNT'], variables['GIT_CONFIG_PARAMETERS'], variables['GIT_CONFIG.PARAMETERS'], variables['GIT_CONFIG PARAMETERS'], variables['GIT.CONFIG_PARAMETERS'], variables['GIT.CONFIG.PARAMETERS'], variables['GIT.CONFIG PARAMETERS'], variables['GIT CONFIG_PARAMETERS'], variables['GIT CONFIG.PARAMETERS'], variables['GIT CONFIG PARAMETERS'], variables['DOCKER_HOST'], variables['DOCKER.HOST'], variables['DOCKER HOST'], variables['GODEBUG'])))
             environment: opscrew-shop-production
             cancelTimeoutInMinutes: 18
             variables:
@@ -211,8 +212,8 @@ stages:
                           }
                         }
                         { sub(/\\r$/, "") }
-                        /-BEGIN [A-Z ]*PRIVATE KEY-/ { key = 1; next }
-                        /-END [A-Z ]*PRIVATE KEY-/ { key = 0; next }
+                        !/^[A-Za-z_][A-Za-z0-9_]*=/ && /-BEGIN [A-Z ]*PRIVATE KEY-/ { key = 1; next }
+                        !/^[A-Za-z_][A-Za-z0-9_]*=/ && /-END [A-Z ]*PRIVATE KEY-/ { key = 0; next }
                         key { mask($0); next }
                         /^[A-Za-z_][A-Za-z0-9_]*=/ {
                           name = $0
@@ -307,7 +308,7 @@ stages:
                             exit 1
                             ;;
                         esac
-                        cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/bot/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true" || true; remove_ssh_dir; }
+                        cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/bot/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true; rm -f /srv/apps/bot/.docker/config.json" || true; remove_ssh_dir; }
                         printf '%s\\n' "$OPSCREW_REGISTRY_TOKEN" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "umask 077 && mkdir -p /srv/apps/bot/.docker && chmod 700 /srv/apps/bot/.docker && DOCKER_CONFIG=/srv/apps/bot/.docker docker login '$REGISTRY_HOST' -u '$OPSCREW_REGISTRY_USER' --password-stdin"
                         trap cleanup_logout EXIT
                         ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched /srv/apps/bot/app.env.previous'
@@ -323,7 +324,9 @@ stages:
                         EDGE_DIR="\${OPSCREW_EDGE_DIR:-/srv/edge}"
                         set -eu
                         export DOCKER_CONFIG="$APPS_DIR"/bot/.docker
-                        trap 'docker logout ghcr.io > /dev/null 2>&1' EXIT
+                        _registry="\${1:-}"
+                        _registry="\${_registry%%/*}"
+                        trap 'docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
                         cd "$APPS_DIR"/bot
                         if [ "\${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ] || [ "\${2:-deploy}" != rollback ]; then
                           exec 7> .start.lock
@@ -764,7 +767,7 @@ stages:
         jobs:
           - job: verify
             displayName: Check the app
-            condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+            condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'), eq('', coalesce(variables['BASH_ENV'], variables['BASH.ENV'], variables['BASH ENV'], variables['SHELLOPTS'], variables['NODE_OPTIONS'], variables['NODE.OPTIONS'], variables['NODE OPTIONS'], variables['GIT_CONFIG_COUNT'], variables['GIT_CONFIG.COUNT'], variables['GIT_CONFIG COUNT'], variables['GIT.CONFIG_COUNT'], variables['GIT.CONFIG.COUNT'], variables['GIT.CONFIG COUNT'], variables['GIT CONFIG_COUNT'], variables['GIT CONFIG.COUNT'], variables['GIT CONFIG COUNT'], variables['GIT_CONFIG_PARAMETERS'], variables['GIT_CONFIG.PARAMETERS'], variables['GIT_CONFIG PARAMETERS'], variables['GIT.CONFIG_PARAMETERS'], variables['GIT.CONFIG.PARAMETERS'], variables['GIT.CONFIG PARAMETERS'], variables['GIT CONFIG_PARAMETERS'], variables['GIT CONFIG.PARAMETERS'], variables['GIT CONFIG PARAMETERS'], variables['DOCKER_HOST'], variables['DOCKER.HOST'], variables['DOCKER HOST'], variables['GODEBUG'])))
             steps:
               - checkout: none
               - script: 'echo "The app has no web process: the start step checked it on the server."'
@@ -780,7 +783,7 @@ stages:
         jobs:
           - deployment: rollback
             displayName: Roll back on the server
-            condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+            condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'), eq('', coalesce(variables['BASH_ENV'], variables['BASH.ENV'], variables['BASH ENV'], variables['SHELLOPTS'], variables['NODE_OPTIONS'], variables['NODE.OPTIONS'], variables['NODE OPTIONS'], variables['GIT_CONFIG_COUNT'], variables['GIT_CONFIG.COUNT'], variables['GIT_CONFIG COUNT'], variables['GIT.CONFIG_COUNT'], variables['GIT.CONFIG.COUNT'], variables['GIT.CONFIG COUNT'], variables['GIT CONFIG_COUNT'], variables['GIT CONFIG.COUNT'], variables['GIT CONFIG COUNT'], variables['GIT_CONFIG_PARAMETERS'], variables['GIT_CONFIG.PARAMETERS'], variables['GIT_CONFIG PARAMETERS'], variables['GIT.CONFIG_PARAMETERS'], variables['GIT.CONFIG.PARAMETERS'], variables['GIT.CONFIG PARAMETERS'], variables['GIT CONFIG_PARAMETERS'], variables['GIT CONFIG.PARAMETERS'], variables['GIT CONFIG PARAMETERS'], variables['DOCKER_HOST'], variables['DOCKER.HOST'], variables['DOCKER HOST'], variables['GODEBUG'])))
             environment: opscrew-shop-production
             cancelTimeoutInMinutes: 18
             strategy:
@@ -810,8 +813,8 @@ stages:
                           }
                         }
                         { sub(/\\r$/, "") }
-                        /-BEGIN [A-Z ]*PRIVATE KEY-/ { key = 1; next }
-                        /-END [A-Z ]*PRIVATE KEY-/ { key = 0; next }
+                        !/^[A-Za-z_][A-Za-z0-9_]*=/ && /-BEGIN [A-Z ]*PRIVATE KEY-/ { key = 1; next }
+                        !/^[A-Za-z_][A-Za-z0-9_]*=/ && /-END [A-Z ]*PRIVATE KEY-/ { key = 0; next }
                         key { mask($0); next }
                         /^[A-Za-z_][A-Za-z0-9_]*=/ {
                           name = $0
@@ -867,7 +870,7 @@ stages:
                           echo "The server already runs $OPSCREW_ROLLBACK_TO, so this rollback would change nothing. Choose an earlier version." >&2
                           exit 1
                         fi
-                        cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/bot/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true" || true; remove_ssh_dir; }
+                        cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/bot/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true; rm -f /srv/apps/bot/.docker/config.json" || true; remove_ssh_dir; }
                         printf '%s\\n' "$OPSCREW_REGISTRY_TOKEN" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "umask 077 && mkdir -p /srv/apps/bot/.docker && chmod 700 /srv/apps/bot/.docker && DOCKER_CONFIG=/srv/apps/bot/.docker docker login '$REGISTRY_HOST' -u '$OPSCREW_REGISTRY_USER' --password-stdin"
                         trap cleanup_logout EXIT
                         if ! ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/bot/.docker docker pull -q '$TARGET_IMAGE' > /dev/null"; then
@@ -888,7 +891,9 @@ stages:
                         EDGE_DIR="\${OPSCREW_EDGE_DIR:-/srv/edge}"
                         set -eu
                         export DOCKER_CONFIG="$APPS_DIR"/bot/.docker
-                        trap 'docker logout ghcr.io > /dev/null 2>&1' EXIT
+                        _registry="\${1:-}"
+                        _registry="\${_registry%%/*}"
+                        trap 'docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
                         cd "$APPS_DIR"/bot
                         if [ "\${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ] || [ "\${2:-deploy}" != rollback ]; then
                           exec 7> .start.lock
@@ -1124,7 +1129,7 @@ stages:
                         OPSCREW_REGISTRY_USER: $(OPSCREW_REGISTRY_USER)
                         OPSCREW_SSH_KNOWN_HOSTS: $(OPSCREW_SSH_KNOWN_HOSTS)
                         OPSCREW_SSH_PRIVATE_KEY: $(deployKey.secureFilePath)
-                        OPSCREW_ROLLBACK_TO: \${{ parameters.rollback_to }}
+                        OPSCREW_ROLLBACK_TO: \${{ replace(parameters.rollback_to, '$', '') }}
                       target:
                         commands: restricted
                         settableVariables: none
@@ -1360,7 +1365,7 @@ stages:
         jobs:
           - job: build
             displayName: Build the image
-            condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+            condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'), eq('', coalesce(variables['BASH_ENV'], variables['BASH.ENV'], variables['BASH ENV'], variables['SHELLOPTS'], variables['NODE_OPTIONS'], variables['NODE.OPTIONS'], variables['NODE OPTIONS'], variables['GIT_CONFIG_COUNT'], variables['GIT_CONFIG.COUNT'], variables['GIT_CONFIG COUNT'], variables['GIT.CONFIG_COUNT'], variables['GIT.CONFIG.COUNT'], variables['GIT.CONFIG COUNT'], variables['GIT CONFIG_COUNT'], variables['GIT CONFIG.COUNT'], variables['GIT CONFIG COUNT'], variables['GIT_CONFIG_PARAMETERS'], variables['GIT_CONFIG.PARAMETERS'], variables['GIT_CONFIG PARAMETERS'], variables['GIT.CONFIG_PARAMETERS'], variables['GIT.CONFIG.PARAMETERS'], variables['GIT.CONFIG PARAMETERS'], variables['GIT CONFIG_PARAMETERS'], variables['GIT CONFIG.PARAMETERS'], variables['GIT CONFIG PARAMETERS'], variables['DOCKER_HOST'], variables['DOCKER.HOST'], variables['DOCKER HOST'], variables['GODEBUG'])))
             steps:
               - checkout: self
                 clean: true
@@ -1380,8 +1385,8 @@ stages:
                     }
                   }
                   { sub(/\\r$/, "") }
-                  /-BEGIN [A-Z ]*PRIVATE KEY-/ { key = 1; next }
-                  /-END [A-Z ]*PRIVATE KEY-/ { key = 0; next }
+                  !/^[A-Za-z_][A-Za-z0-9_]*=/ && /-BEGIN [A-Z ]*PRIVATE KEY-/ { key = 1; next }
+                  !/^[A-Za-z_][A-Za-z0-9_]*=/ && /-END [A-Z ]*PRIVATE KEY-/ { key = 0; next }
                   key { mask($0); next }
                   /^[A-Za-z_][A-Za-z0-9_]*=/ {
                     name = $0
@@ -1430,6 +1435,7 @@ stages:
                           arg_key="\${line%%=*}"
                           case "$arg_key" in
                             "" | [0-9]* | *[!A-Za-z0-9_]*) echo "Invalid build arg name: $arg_key" >&2; exit 1 ;;
+                            BUILDKIT_*) echo "The build argument $arg_key is one of the build tool's own settings, so nothing was built. Remove it from the build's values." >&2; exit 1 ;;
                           esac
                           set -- "$@" --build-arg "$line"
                           ;;
@@ -1505,7 +1511,7 @@ stages:
         jobs:
           - deployment: deploy
             displayName: Deploy to the server
-            condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+            condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'), eq('', coalesce(variables['BASH_ENV'], variables['BASH.ENV'], variables['BASH ENV'], variables['SHELLOPTS'], variables['NODE_OPTIONS'], variables['NODE.OPTIONS'], variables['NODE OPTIONS'], variables['GIT_CONFIG_COUNT'], variables['GIT_CONFIG.COUNT'], variables['GIT_CONFIG COUNT'], variables['GIT.CONFIG_COUNT'], variables['GIT.CONFIG.COUNT'], variables['GIT.CONFIG COUNT'], variables['GIT CONFIG_COUNT'], variables['GIT CONFIG.COUNT'], variables['GIT CONFIG COUNT'], variables['GIT_CONFIG_PARAMETERS'], variables['GIT_CONFIG.PARAMETERS'], variables['GIT_CONFIG PARAMETERS'], variables['GIT.CONFIG_PARAMETERS'], variables['GIT.CONFIG.PARAMETERS'], variables['GIT.CONFIG PARAMETERS'], variables['GIT CONFIG_PARAMETERS'], variables['GIT CONFIG.PARAMETERS'], variables['GIT CONFIG PARAMETERS'], variables['DOCKER_HOST'], variables['DOCKER.HOST'], variables['DOCKER HOST'], variables['GODEBUG'])))
             environment: opscrew-shop-production
             cancelTimeoutInMinutes: 18
             variables:
@@ -1537,8 +1543,8 @@ stages:
                           }
                         }
                         { sub(/\\r$/, "") }
-                        /-BEGIN [A-Z ]*PRIVATE KEY-/ { key = 1; next }
-                        /-END [A-Z ]*PRIVATE KEY-/ { key = 0; next }
+                        !/^[A-Za-z_][A-Za-z0-9_]*=/ && /-BEGIN [A-Z ]*PRIVATE KEY-/ { key = 1; next }
+                        !/^[A-Za-z_][A-Za-z0-9_]*=/ && /-END [A-Z ]*PRIVATE KEY-/ { key = 0; next }
                         key { mask($0); next }
                         /^[A-Za-z_][A-Za-z0-9_]*=/ {
                           name = $0
@@ -1633,7 +1639,7 @@ stages:
                             exit 1
                             ;;
                         esac
-                        cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/bot/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true" || true; remove_ssh_dir; }
+                        cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/bot/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true; rm -f /srv/apps/bot/.docker/config.json" || true; remove_ssh_dir; }
                         printf '%s\\n' "$OPSCREW_REGISTRY_TOKEN" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "umask 077 && mkdir -p /srv/apps/bot/.docker && chmod 700 /srv/apps/bot/.docker && DOCKER_CONFIG=/srv/apps/bot/.docker docker login '$REGISTRY_HOST' -u '$OPSCREW_REGISTRY_USER' --password-stdin"
                         trap cleanup_logout EXIT
                         ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched /srv/apps/bot/app.env.previous'
@@ -1649,7 +1655,9 @@ stages:
                         EDGE_DIR="\${OPSCREW_EDGE_DIR:-/srv/edge}"
                         set -eu
                         export DOCKER_CONFIG="$APPS_DIR"/bot/.docker
-                        trap 'docker logout ghcr.io > /dev/null 2>&1' EXIT
+                        _registry="\${1:-}"
+                        _registry="\${_registry%%/*}"
+                        trap 'docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
                         cd "$APPS_DIR"/bot
                         if [ "\${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ] || [ "\${2:-deploy}" != rollback ]; then
                           exec 7> .start.lock
@@ -2046,7 +2054,7 @@ stages:
         jobs:
           - job: verify
             displayName: Check the app
-            condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+            condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'), eq('', coalesce(variables['BASH_ENV'], variables['BASH.ENV'], variables['BASH ENV'], variables['SHELLOPTS'], variables['NODE_OPTIONS'], variables['NODE.OPTIONS'], variables['NODE OPTIONS'], variables['GIT_CONFIG_COUNT'], variables['GIT_CONFIG.COUNT'], variables['GIT_CONFIG COUNT'], variables['GIT.CONFIG_COUNT'], variables['GIT.CONFIG.COUNT'], variables['GIT.CONFIG COUNT'], variables['GIT CONFIG_COUNT'], variables['GIT CONFIG.COUNT'], variables['GIT CONFIG COUNT'], variables['GIT_CONFIG_PARAMETERS'], variables['GIT_CONFIG.PARAMETERS'], variables['GIT_CONFIG PARAMETERS'], variables['GIT.CONFIG_PARAMETERS'], variables['GIT.CONFIG.PARAMETERS'], variables['GIT.CONFIG PARAMETERS'], variables['GIT CONFIG_PARAMETERS'], variables['GIT CONFIG.PARAMETERS'], variables['GIT CONFIG PARAMETERS'], variables['DOCKER_HOST'], variables['DOCKER.HOST'], variables['DOCKER HOST'], variables['GODEBUG'])))
             steps:
               - checkout: none
               - script: 'echo "The app has no web process: the start step checked it on the server."'
@@ -2062,7 +2070,7 @@ stages:
         jobs:
           - deployment: rollback
             displayName: Roll back on the server
-            condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+            condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'), eq('', coalesce(variables['BASH_ENV'], variables['BASH.ENV'], variables['BASH ENV'], variables['SHELLOPTS'], variables['NODE_OPTIONS'], variables['NODE.OPTIONS'], variables['NODE OPTIONS'], variables['GIT_CONFIG_COUNT'], variables['GIT_CONFIG.COUNT'], variables['GIT_CONFIG COUNT'], variables['GIT.CONFIG_COUNT'], variables['GIT.CONFIG.COUNT'], variables['GIT.CONFIG COUNT'], variables['GIT CONFIG_COUNT'], variables['GIT CONFIG.COUNT'], variables['GIT CONFIG COUNT'], variables['GIT_CONFIG_PARAMETERS'], variables['GIT_CONFIG.PARAMETERS'], variables['GIT_CONFIG PARAMETERS'], variables['GIT.CONFIG_PARAMETERS'], variables['GIT.CONFIG.PARAMETERS'], variables['GIT.CONFIG PARAMETERS'], variables['GIT CONFIG_PARAMETERS'], variables['GIT CONFIG.PARAMETERS'], variables['GIT CONFIG PARAMETERS'], variables['DOCKER_HOST'], variables['DOCKER.HOST'], variables['DOCKER HOST'], variables['GODEBUG'])))
             environment: opscrew-shop-production
             cancelTimeoutInMinutes: 18
             strategy:
@@ -2092,8 +2100,8 @@ stages:
                           }
                         }
                         { sub(/\\r$/, "") }
-                        /-BEGIN [A-Z ]*PRIVATE KEY-/ { key = 1; next }
-                        /-END [A-Z ]*PRIVATE KEY-/ { key = 0; next }
+                        !/^[A-Za-z_][A-Za-z0-9_]*=/ && /-BEGIN [A-Z ]*PRIVATE KEY-/ { key = 1; next }
+                        !/^[A-Za-z_][A-Za-z0-9_]*=/ && /-END [A-Z ]*PRIVATE KEY-/ { key = 0; next }
                         key { mask($0); next }
                         /^[A-Za-z_][A-Za-z0-9_]*=/ {
                           name = $0
@@ -2149,7 +2157,7 @@ stages:
                           echo "The server already runs $OPSCREW_ROLLBACK_TO, so this rollback would change nothing. Choose an earlier version." >&2
                           exit 1
                         fi
-                        cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/bot/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true" || true; remove_ssh_dir; }
+                        cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/bot/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true; rm -f /srv/apps/bot/.docker/config.json" || true; remove_ssh_dir; }
                         printf '%s\\n' "$OPSCREW_REGISTRY_TOKEN" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "umask 077 && mkdir -p /srv/apps/bot/.docker && chmod 700 /srv/apps/bot/.docker && DOCKER_CONFIG=/srv/apps/bot/.docker docker login '$REGISTRY_HOST' -u '$OPSCREW_REGISTRY_USER' --password-stdin"
                         trap cleanup_logout EXIT
                         if ! ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/bot/.docker docker pull -q '$TARGET_IMAGE' > /dev/null"; then
@@ -2170,7 +2178,9 @@ stages:
                         EDGE_DIR="\${OPSCREW_EDGE_DIR:-/srv/edge}"
                         set -eu
                         export DOCKER_CONFIG="$APPS_DIR"/bot/.docker
-                        trap 'docker logout ghcr.io > /dev/null 2>&1' EXIT
+                        _registry="\${1:-}"
+                        _registry="\${_registry%%/*}"
+                        trap 'docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
                         cd "$APPS_DIR"/bot
                         if [ "\${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ] || [ "\${2:-deploy}" != rollback ]; then
                           exec 7> .start.lock
@@ -2383,7 +2393,7 @@ stages:
                         OPSCREW_REGISTRY_USER: $(OPSCREW_REGISTRY_USER)
                         OPSCREW_SSH_KNOWN_HOSTS: $(OPSCREW_SSH_KNOWN_HOSTS)
                         OPSCREW_SSH_PRIVATE_KEY: $(deployKey.secureFilePath)
-                        OPSCREW_ROLLBACK_TO: \${{ parameters.rollback_to }}
+                        OPSCREW_ROLLBACK_TO: \${{ replace(parameters.rollback_to, '$', '') }}
                       target:
                         commands: restricted
                         settableVariables: none
@@ -2582,8 +2592,31 @@ pipelines:
                   - docker
                 script:
                   - set -eu
+                  - |-
+                    trap 'exit 143' HUP INT TERM
+                    export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+                    unset IFS
+                    _dropped=
+                    for _name in $(env | sed -nE 's/^((DOCKER|BUILDX|BUILDKIT|EXPERIMENTAL_BUILDKIT|OTEL|LD|GIT)_[A-Za-z0-9_]*|SSL_CERT_FILE|SSL_CERT_DIR|GODEBUG|TMPDIR|BASH_ENV|XDG_CONFIG_HOME)=.*/\\1/p'); do
+                      case "$_name" in DOCKER_HOST | DOCKER_VERSION | DOCKER_BUILDX_VERSION | DOCKER_COMPOSE_VERSION | DOCKER_TLS_CERTDIR | DOCKER_BUILDKIT) continue ;; esac
+                      eval "_set=\\\${$_name+set}"
+                      if [ "$_set" = set ]; then unset "$_name"; _dropped="$_dropped $_name"; fi
+                    done
+                    if [ -n "$_dropped" ]; then echo "OpsCrew doesn't use these settings of this pipeline, because whoever starts a run can change them:$_dropped. The step goes on with the defaults. Behind a company proxy, see OpsCrew's Bitbucket guide." >&2; fi
+                  - |-
+                    other_docker() { echo 'DOCKER_HOST points this step at a Docker that isn'\\''t its own, so nothing changed. Start the pipeline without DOCKER_HOST, and remove it from the repository'\\''s, the workspace'\\''s and the deployment environment'\\''s variables.' >&2; exit 1; }
+                    _docker="\${DOCKER_HOST:-}"
+                    case "$_docker" in
+                      "" | unix:///var/run/docker.sock | unix:///run/docker.sock) ;;
+                      tcp://localhost:*) _docker="\${_docker#tcp://localhost:}" ;;
+                      tcp://127.0.0.1:*) _docker="\${_docker#tcp://127.0.0.1:}" ;;
+                      *) other_docker ;;
+                    esac
+                    case "\${DOCKER_HOST:-}" in tcp:*) case "$_docker" in "" | *[!0123456789]*) other_docker ;; esac ;; esac
                   - case "$(uname -m)" in x86_64 | amd64) ;; *) echo 'The server is x86-64 and this runner is not, so the image it builds would not run there. Bitbucket'\\''s own runners build it, so deploy to a server with this runner'\\''s CPU type, or from a repository on another Git host.' >&2; exit 1 ;; esac
-                  - export DOCKER_CONFIG="\${BITBUCKET_CLONE_DIR}/.opscrew-docker"
+                  - |-
+                    OPSCREW_LOGIN_DIR="$(mktemp -d /tmp/opscrew-docker.XXXXXX)"
+                    export DOCKER_CONFIG="$OPSCREW_LOGIN_DIR"
                   - REGISTRY_HOST='ghcr.io'
                   - APP_IMAGE_BASE='ghcr.io/acme/shop'
                   - |-
@@ -2605,7 +2638,7 @@ pipelines:
                     trap cleanup_build_secrets EXIT
                     set --
                     if [ -n "\${OPSCREW_BUILD_ENV:-}" ]; then
-                      (umask 077 && (if [ -f "\${OPSCREW_BUILD_ENV:-}" ]; then cat "\${OPSCREW_BUILD_ENV}"; else printf '%s\\n' "\${OPSCREW_BUILD_ENV:-}"; fi) > "$BUILD_SECRETS_DIR/_env")
+                      (umask 077 && (printf '%s\\n' "\${OPSCREW_BUILD_ENV:-}") > "$BUILD_SECRETS_DIR/_env")
                       while IFS= read -r line || [ -n "$line" ]; do
                         case "$line" in
                           "" | "#"*) continue ;;
@@ -2613,6 +2646,7 @@ pipelines:
                             arg_key="\${line%%=*}"
                             case "$arg_key" in
                               "" | [0-9]* | *[!A-Za-z0-9_]*) echo "Invalid build arg name: $arg_key" >&2; exit 1 ;;
+                              BUILDKIT_*) echo "The build argument $arg_key is one of the build tool's own settings, so nothing was built. Remove it from the build's values." >&2; exit 1 ;;
                             esac
                             set -- "$@" --build-arg "$line"
                             ;;
@@ -2620,7 +2654,7 @@ pipelines:
                       done < "$BUILD_SECRETS_DIR/_env"
                     fi
                     if [ -n "\${OPSCREW_BUILD_SECRETS:-}" ]; then
-                      (umask 077 && (if [ -f "\${OPSCREW_BUILD_SECRETS:-}" ]; then cat "\${OPSCREW_BUILD_SECRETS}"; else printf '%s\\n' "\${OPSCREW_BUILD_SECRETS:-}"; fi) > "$BUILD_SECRETS_DIR/_secrets")
+                      (umask 077 && (printf '%s\\n' "\${OPSCREW_BUILD_SECRETS:-}") > "$BUILD_SECRETS_DIR/_secrets")
                       while IFS= read -r line || [ -n "$line" ]; do
                         case "$line" in
                           "" | "#"*) continue ;;
@@ -2659,6 +2693,27 @@ pipelines:
                 services:
                   - docker
                 script:
+                  - |-
+                    trap 'exit 143' HUP INT TERM
+                    export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+                    unset IFS
+                    _dropped=
+                    for _name in $(env | sed -nE 's/^((DOCKER|BUILDX|BUILDKIT|EXPERIMENTAL_BUILDKIT|OTEL|LD|GIT)_[A-Za-z0-9_]*|SSL_CERT_FILE|SSL_CERT_DIR|GODEBUG|TMPDIR|BASH_ENV|XDG_CONFIG_HOME)=.*/\\1/p'); do
+                      case "$_name" in DOCKER_HOST | DOCKER_VERSION | DOCKER_BUILDX_VERSION | DOCKER_COMPOSE_VERSION | DOCKER_TLS_CERTDIR | DOCKER_BUILDKIT) continue ;; esac
+                      eval "_set=\\\${$_name+set}"
+                      if [ "$_set" = set ]; then unset "$_name"; _dropped="$_dropped $_name"; fi
+                    done
+                    if [ -n "$_dropped" ]; then echo "OpsCrew doesn't use these settings of this pipeline, because whoever starts a run can change them:$_dropped. The step goes on with the defaults. Behind a company proxy, see OpsCrew's Bitbucket guide." >&2; fi
+                  - |-
+                    other_docker() { echo 'DOCKER_HOST points this step at a Docker that isn'\\''t its own, so nothing changed. Start the pipeline without DOCKER_HOST, and remove it from the repository'\\''s, the workspace'\\''s and the deployment environment'\\''s variables.' >&2; exit 1; }
+                    _docker="\${DOCKER_HOST:-}"
+                    case "$_docker" in
+                      "" | unix:///var/run/docker.sock | unix:///run/docker.sock) ;;
+                      tcp://localhost:*) _docker="\${_docker#tcp://localhost:}" ;;
+                      tcp://127.0.0.1:*) _docker="\${_docker#tcp://127.0.0.1:}" ;;
+                      *) other_docker ;;
+                    esac
+                    case "\${DOCKER_HOST:-}" in tcp:*) case "$_docker" in "" | *[!0123456789]*) other_docker ;; esac ;; esac
                   - set -eu
                   - echo "Server host and SSH host key are not pinned in this pipeline file yet. Run opscrew provision to pin them before deploying." >&2
                   - exit 1
@@ -2728,14 +2783,14 @@ pipelines:
                         exit 1
                         ;;
                     esac
-                  - cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/bot/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true" || true; remove_ssh_dir; }
+                  - cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/bot/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true; rm -f /srv/apps/bot/.docker/config.json" || true; remove_ssh_dir; }
                   - printf '%s\\n' "$OPSCREW_REGISTRY_TOKEN" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "umask 077 && mkdir -p /srv/apps/bot/.docker && chmod 700 /srv/apps/bot/.docker && DOCKER_CONFIG=/srv/apps/bot/.docker docker login '$REGISTRY_HOST' -u '$OPSCREW_REGISTRY_USER' --password-stdin"
                   - trap cleanup_logout EXIT
                   - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched /srv/apps/bot/app.env.previous'
                   - printf 'IMAGE=%s\\nMODE=%s\\n' "$APP_IMAGE" deploy > .opscrew-rollback.target
                   - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
                   - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
-                  - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
+                  - (printf '%s\\n' "\${OPSCREW_APP_ENV:-}") | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
                   - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
                   - |-
                     START_SCRIPT_TMP="$(umask 077 && mktemp)"
@@ -2745,7 +2800,9 @@ pipelines:
                     EDGE_DIR="\${OPSCREW_EDGE_DIR:-/srv/edge}"
                     set -eu
                     export DOCKER_CONFIG="$APPS_DIR"/bot/.docker
-                    trap 'docker logout ghcr.io > /dev/null 2>&1' EXIT
+                    _registry="\${1:-}"
+                    _registry="\${_registry%%/*}"
+                    trap 'docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
                     cd "$APPS_DIR"/bot
                     if [ "\${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ] || [ "\${2:-deploy}" != rollback ]; then
                       exec 7> .start.lock
@@ -2975,8 +3032,10 @@ pipelines:
                       "$APP_IMAGE_BASE"@sha256:*) ;;
                       *) echo "The deploy gave no image digest of $APP_IMAGE_BASE, so OpsCrew tagged nothing." >&2; exit 1 ;;
                     esac
-                  - export DOCKER_CONFIG="\${BITBUCKET_CLONE_DIR}/.opscrew-docker"
-                  - agent_logout() { docker logout "$REGISTRY_HOST" > /dev/null 2>&1 || true; rm -rf "$DOCKER_CONFIG"; }
+                  - |-
+                    OPSCREW_LOGIN_DIR="$(mktemp -d /tmp/opscrew-docker.XXXXXX)"
+                    export DOCKER_CONFIG="$OPSCREW_LOGIN_DIR"
+                  - agent_logout() { docker logout "$REGISTRY_HOST" > /dev/null 2>&1 || true; rm -rf "$DOCKER_CONFIG"; cleanup_logout; }
                   - trap agent_logout EXIT
                   - printf '%s\\n' "$OPSCREW_REGISTRY_TOKEN" | docker login "$REGISTRY_HOST" -u "$OPSCREW_REGISTRY_USER" --password-stdin
                   - "# Tag-only: the image keeps its digest. The running label first, so a failed previous label never leaves it stale."
@@ -2999,6 +3058,27 @@ pipelines:
                 after-script:
                   - set -eu
                   - if [ "\${BITBUCKET_EXIT_CODE:-1}" -eq 0 ]; then rm -f .opscrew-rollback.target; exit 0; fi
+                  - |-
+                    trap 'exit 143' HUP INT TERM
+                    export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+                    unset IFS
+                    _dropped=
+                    for _name in $(env | sed -nE 's/^((DOCKER|BUILDX|BUILDKIT|EXPERIMENTAL_BUILDKIT|OTEL|LD|GIT)_[A-Za-z0-9_]*|SSL_CERT_FILE|SSL_CERT_DIR|GODEBUG|TMPDIR|BASH_ENV|XDG_CONFIG_HOME)=.*/\\1/p'); do
+                      case "$_name" in DOCKER_HOST | DOCKER_VERSION | DOCKER_BUILDX_VERSION | DOCKER_COMPOSE_VERSION | DOCKER_TLS_CERTDIR | DOCKER_BUILDKIT) continue ;; esac
+                      eval "_set=\\\${$_name+set}"
+                      if [ "$_set" = set ]; then unset "$_name"; _dropped="$_dropped $_name"; fi
+                    done
+                    if [ -n "$_dropped" ]; then echo "OpsCrew doesn't use these settings of this pipeline, because whoever starts a run can change them:$_dropped. The step goes on with the defaults. Behind a company proxy, see OpsCrew's Bitbucket guide." >&2; fi
+                  - |-
+                    other_docker() { echo 'DOCKER_HOST points this step at a Docker that isn'\\''t its own, so nothing changed. Start the pipeline without DOCKER_HOST, and remove it from the repository'\\''s, the workspace'\\''s and the deployment environment'\\''s variables.' >&2; exit 1; }
+                    _docker="\${DOCKER_HOST:-}"
+                    case "$_docker" in
+                      "" | unix:///var/run/docker.sock | unix:///run/docker.sock) ;;
+                      tcp://localhost:*) _docker="\${_docker#tcp://localhost:}" ;;
+                      tcp://127.0.0.1:*) _docker="\${_docker#tcp://127.0.0.1:}" ;;
+                      *) other_docker ;;
+                    esac
+                    case "\${DOCKER_HOST:-}" in tcp:*) case "$_docker" in "" | *[!0123456789]*) other_docker ;; esac ;; esac
                   - if [ ! -f .opscrew-rollback.target ]; then exit 0; fi
                   - IMAGE="$(sed -n 's/^IMAGE=//p' .opscrew-rollback.target)"
                   - MODE="$(sed -n 's/^MODE=//p' .opscrew-rollback.target)"
@@ -3143,6 +3223,27 @@ pipelines:
           services:
             - docker
           script:
+            - |-
+              trap 'exit 143' HUP INT TERM
+              export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+              unset IFS
+              _dropped=
+              for _name in $(env | sed -nE 's/^((DOCKER|BUILDX|BUILDKIT|EXPERIMENTAL_BUILDKIT|OTEL|LD|GIT)_[A-Za-z0-9_]*|SSL_CERT_FILE|SSL_CERT_DIR|GODEBUG|TMPDIR|BASH_ENV|XDG_CONFIG_HOME)=.*/\\1/p'); do
+                case "$_name" in DOCKER_HOST | DOCKER_VERSION | DOCKER_BUILDX_VERSION | DOCKER_COMPOSE_VERSION | DOCKER_TLS_CERTDIR | DOCKER_BUILDKIT) continue ;; esac
+                eval "_set=\\\${$_name+set}"
+                if [ "$_set" = set ]; then unset "$_name"; _dropped="$_dropped $_name"; fi
+              done
+              if [ -n "$_dropped" ]; then echo "OpsCrew doesn't use these settings of this pipeline, because whoever starts a run can change them:$_dropped. The step goes on with the defaults. Behind a company proxy, see OpsCrew's Bitbucket guide." >&2; fi
+            - |-
+              other_docker() { echo 'DOCKER_HOST points this step at a Docker that isn'\\''t its own, so nothing changed. Start the pipeline without DOCKER_HOST, and remove it from the repository'\\''s, the workspace'\\''s and the deployment environment'\\''s variables.' >&2; exit 1; }
+              _docker="\${DOCKER_HOST:-}"
+              case "$_docker" in
+                "" | unix:///var/run/docker.sock | unix:///run/docker.sock) ;;
+                tcp://localhost:*) _docker="\${_docker#tcp://localhost:}" ;;
+                tcp://127.0.0.1:*) _docker="\${_docker#tcp://127.0.0.1:}" ;;
+                *) other_docker ;;
+              esac
+              case "\${DOCKER_HOST:-}" in tcp:*) case "$_docker" in "" | *[!0123456789]*) other_docker ;; esac ;; esac
             - set -eu
             - echo "Server host and SSH host key are not pinned in this pipeline file yet. Run opscrew provision to pin them before deploying." >&2
             - exit 1
@@ -3175,7 +3276,7 @@ pipelines:
                 echo "The server already runs $OPSCREW_ROLLBACK_TO, so this rollback would change nothing. Choose an earlier version." >&2
                 exit 1
               fi
-            - cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/bot/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true" || true; remove_ssh_dir; }
+            - cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/bot/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true; rm -f /srv/apps/bot/.docker/config.json" || true; remove_ssh_dir; }
             - printf '%s\\n' "$OPSCREW_REGISTRY_TOKEN" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "umask 077 && mkdir -p /srv/apps/bot/.docker && chmod 700 /srv/apps/bot/.docker && DOCKER_CONFIG=/srv/apps/bot/.docker docker login '$REGISTRY_HOST' -u '$OPSCREW_REGISTRY_USER' --password-stdin"
             - trap cleanup_logout EXIT
             - |-
@@ -3188,7 +3289,7 @@ pipelines:
             - printf 'IMAGE=%s\\nMODE=%s\\n' "$TARGET_IMAGE" rollback > .opscrew-rollback.target
             - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
             - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
-            - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
+            - (printf '%s\\n' "\${OPSCREW_APP_ENV:-}") | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
             - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
             - |-
               START_SCRIPT_TMP="$(umask 077 && mktemp)"
@@ -3198,7 +3299,9 @@ pipelines:
               EDGE_DIR="\${OPSCREW_EDGE_DIR:-/srv/edge}"
               set -eu
               export DOCKER_CONFIG="$APPS_DIR"/bot/.docker
-              trap 'docker logout ghcr.io > /dev/null 2>&1' EXIT
+              _registry="\${1:-}"
+              _registry="\${_registry%%/*}"
+              trap 'docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
               cd "$APPS_DIR"/bot
               if [ "\${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ] || [ "\${2:-deploy}" != rollback ]; then
                 exec 7> .start.lock
@@ -3428,8 +3531,10 @@ pipelines:
                 "$APP_IMAGE_BASE"@sha256:*) ;;
                 *) echo "The deploy gave no image digest of $APP_IMAGE_BASE, so OpsCrew tagged nothing." >&2; exit 1 ;;
               esac
-            - export DOCKER_CONFIG="\${BITBUCKET_CLONE_DIR}/.opscrew-docker"
-            - agent_logout() { docker logout "$REGISTRY_HOST" > /dev/null 2>&1 || true; rm -rf "$DOCKER_CONFIG"; }
+            - |-
+              OPSCREW_LOGIN_DIR="$(mktemp -d /tmp/opscrew-docker.XXXXXX)"
+              export DOCKER_CONFIG="$OPSCREW_LOGIN_DIR"
+            - agent_logout() { docker logout "$REGISTRY_HOST" > /dev/null 2>&1 || true; rm -rf "$DOCKER_CONFIG"; cleanup_logout; }
             - trap agent_logout EXIT
             - printf '%s\\n' "$OPSCREW_REGISTRY_TOKEN" | docker login "$REGISTRY_HOST" -u "$OPSCREW_REGISTRY_USER" --password-stdin
             - "# Tag-only: the image keeps its digest. The running label first, so a failed previous label never leaves it stale."
@@ -3452,6 +3557,27 @@ pipelines:
           after-script:
             - set -eu
             - if [ "\${BITBUCKET_EXIT_CODE:-1}" -eq 0 ]; then rm -f .opscrew-rollback.target; exit 0; fi
+            - |-
+              trap 'exit 143' HUP INT TERM
+              export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+              unset IFS
+              _dropped=
+              for _name in $(env | sed -nE 's/^((DOCKER|BUILDX|BUILDKIT|EXPERIMENTAL_BUILDKIT|OTEL|LD|GIT)_[A-Za-z0-9_]*|SSL_CERT_FILE|SSL_CERT_DIR|GODEBUG|TMPDIR|BASH_ENV|XDG_CONFIG_HOME)=.*/\\1/p'); do
+                case "$_name" in DOCKER_HOST | DOCKER_VERSION | DOCKER_BUILDX_VERSION | DOCKER_COMPOSE_VERSION | DOCKER_TLS_CERTDIR | DOCKER_BUILDKIT) continue ;; esac
+                eval "_set=\\\${$_name+set}"
+                if [ "$_set" = set ]; then unset "$_name"; _dropped="$_dropped $_name"; fi
+              done
+              if [ -n "$_dropped" ]; then echo "OpsCrew doesn't use these settings of this pipeline, because whoever starts a run can change them:$_dropped. The step goes on with the defaults. Behind a company proxy, see OpsCrew's Bitbucket guide." >&2; fi
+            - |-
+              other_docker() { echo 'DOCKER_HOST points this step at a Docker that isn'\\''t its own, so nothing changed. Start the pipeline without DOCKER_HOST, and remove it from the repository'\\''s, the workspace'\\''s and the deployment environment'\\''s variables.' >&2; exit 1; }
+              _docker="\${DOCKER_HOST:-}"
+              case "$_docker" in
+                "" | unix:///var/run/docker.sock | unix:///run/docker.sock) ;;
+                tcp://localhost:*) _docker="\${_docker#tcp://localhost:}" ;;
+                tcp://127.0.0.1:*) _docker="\${_docker#tcp://127.0.0.1:}" ;;
+                *) other_docker ;;
+              esac
+              case "\${DOCKER_HOST:-}" in tcp:*) case "$_docker" in "" | *[!0123456789]*) other_docker ;; esac ;; esac
             - if [ ! -f .opscrew-rollback.target ]; then exit 0; fi
             - IMAGE="$(sed -n 's/^IMAGE=//p' .opscrew-rollback.target)"
             - MODE="$(sed -n 's/^MODE=//p' .opscrew-rollback.target)"
@@ -3607,8 +3733,31 @@ pipelines:
                   - docker
                 script:
                   - set -eu
+                  - |-
+                    trap 'exit 143' HUP INT TERM
+                    export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+                    unset IFS
+                    _dropped=
+                    for _name in $(env | sed -nE 's/^((DOCKER|BUILDX|BUILDKIT|EXPERIMENTAL_BUILDKIT|OTEL|LD|GIT)_[A-Za-z0-9_]*|SSL_CERT_FILE|SSL_CERT_DIR|GODEBUG|TMPDIR|BASH_ENV|XDG_CONFIG_HOME)=.*/\\1/p'); do
+                      case "$_name" in DOCKER_HOST | DOCKER_VERSION | DOCKER_BUILDX_VERSION | DOCKER_COMPOSE_VERSION | DOCKER_TLS_CERTDIR | DOCKER_BUILDKIT) continue ;; esac
+                      eval "_set=\\\${$_name+set}"
+                      if [ "$_set" = set ]; then unset "$_name"; _dropped="$_dropped $_name"; fi
+                    done
+                    if [ -n "$_dropped" ]; then echo "OpsCrew doesn't use these settings of this pipeline, because whoever starts a run can change them:$_dropped. The step goes on with the defaults. Behind a company proxy, see OpsCrew's Bitbucket guide." >&2; fi
+                  - |-
+                    other_docker() { echo 'DOCKER_HOST points this step at a Docker that isn'\\''t its own, so nothing changed. Start the pipeline without DOCKER_HOST, and remove it from the repository'\\''s, the workspace'\\''s and the deployment environment'\\''s variables.' >&2; exit 1; }
+                    _docker="\${DOCKER_HOST:-}"
+                    case "$_docker" in
+                      "" | unix:///var/run/docker.sock | unix:///run/docker.sock) ;;
+                      tcp://localhost:*) _docker="\${_docker#tcp://localhost:}" ;;
+                      tcp://127.0.0.1:*) _docker="\${_docker#tcp://127.0.0.1:}" ;;
+                      *) other_docker ;;
+                    esac
+                    case "\${DOCKER_HOST:-}" in tcp:*) case "$_docker" in "" | *[!0123456789]*) other_docker ;; esac ;; esac
                   - case "$(uname -m)" in x86_64 | amd64) ;; *) echo 'The server is x86-64 and this runner is not, so the image it builds would not run there. Bitbucket'\\''s own runners build it, so deploy to a server with this runner'\\''s CPU type, or from a repository on another Git host.' >&2; exit 1 ;; esac
-                  - export DOCKER_CONFIG="\${BITBUCKET_CLONE_DIR}/.opscrew-docker"
+                  - |-
+                    OPSCREW_LOGIN_DIR="$(mktemp -d /tmp/opscrew-docker.XXXXXX)"
+                    export DOCKER_CONFIG="$OPSCREW_LOGIN_DIR"
                   - REGISTRY_HOST='ghcr.io'
                   - APP_IMAGE_BASE='ghcr.io/acme/shop'
                   - |-
@@ -3630,7 +3779,7 @@ pipelines:
                     trap cleanup_build_secrets EXIT
                     set --
                     if [ -n "\${OPSCREW_BUILD_ENV:-}" ]; then
-                      (umask 077 && (if [ -f "\${OPSCREW_BUILD_ENV:-}" ]; then cat "\${OPSCREW_BUILD_ENV}"; else printf '%s\\n' "\${OPSCREW_BUILD_ENV:-}"; fi) > "$BUILD_SECRETS_DIR/_env")
+                      (umask 077 && (printf '%s\\n' "\${OPSCREW_BUILD_ENV:-}") > "$BUILD_SECRETS_DIR/_env")
                       while IFS= read -r line || [ -n "$line" ]; do
                         case "$line" in
                           "" | "#"*) continue ;;
@@ -3638,6 +3787,7 @@ pipelines:
                             arg_key="\${line%%=*}"
                             case "$arg_key" in
                               "" | [0-9]* | *[!A-Za-z0-9_]*) echo "Invalid build arg name: $arg_key" >&2; exit 1 ;;
+                              BUILDKIT_*) echo "The build argument $arg_key is one of the build tool's own settings, so nothing was built. Remove it from the build's values." >&2; exit 1 ;;
                             esac
                             set -- "$@" --build-arg "$line"
                             ;;
@@ -3645,7 +3795,7 @@ pipelines:
                       done < "$BUILD_SECRETS_DIR/_env"
                     fi
                     if [ -n "\${OPSCREW_BUILD_SECRETS:-}" ]; then
-                      (umask 077 && (if [ -f "\${OPSCREW_BUILD_SECRETS:-}" ]; then cat "\${OPSCREW_BUILD_SECRETS}"; else printf '%s\\n' "\${OPSCREW_BUILD_SECRETS:-}"; fi) > "$BUILD_SECRETS_DIR/_secrets")
+                      (umask 077 && (printf '%s\\n' "\${OPSCREW_BUILD_SECRETS:-}") > "$BUILD_SECRETS_DIR/_secrets")
                       while IFS= read -r line || [ -n "$line" ]; do
                         case "$line" in
                           "" | "#"*) continue ;;
@@ -3684,6 +3834,27 @@ pipelines:
                 services:
                   - docker
                 script:
+                  - |-
+                    trap 'exit 143' HUP INT TERM
+                    export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+                    unset IFS
+                    _dropped=
+                    for _name in $(env | sed -nE 's/^((DOCKER|BUILDX|BUILDKIT|EXPERIMENTAL_BUILDKIT|OTEL|LD|GIT)_[A-Za-z0-9_]*|SSL_CERT_FILE|SSL_CERT_DIR|GODEBUG|TMPDIR|BASH_ENV|XDG_CONFIG_HOME)=.*/\\1/p'); do
+                      case "$_name" in DOCKER_HOST | DOCKER_VERSION | DOCKER_BUILDX_VERSION | DOCKER_COMPOSE_VERSION | DOCKER_TLS_CERTDIR | DOCKER_BUILDKIT) continue ;; esac
+                      eval "_set=\\\${$_name+set}"
+                      if [ "$_set" = set ]; then unset "$_name"; _dropped="$_dropped $_name"; fi
+                    done
+                    if [ -n "$_dropped" ]; then echo "OpsCrew doesn't use these settings of this pipeline, because whoever starts a run can change them:$_dropped. The step goes on with the defaults. Behind a company proxy, see OpsCrew's Bitbucket guide." >&2; fi
+                  - |-
+                    other_docker() { echo 'DOCKER_HOST points this step at a Docker that isn'\\''t its own, so nothing changed. Start the pipeline without DOCKER_HOST, and remove it from the repository'\\''s, the workspace'\\''s and the deployment environment'\\''s variables.' >&2; exit 1; }
+                    _docker="\${DOCKER_HOST:-}"
+                    case "$_docker" in
+                      "" | unix:///var/run/docker.sock | unix:///run/docker.sock) ;;
+                      tcp://localhost:*) _docker="\${_docker#tcp://localhost:}" ;;
+                      tcp://127.0.0.1:*) _docker="\${_docker#tcp://127.0.0.1:}" ;;
+                      *) other_docker ;;
+                    esac
+                    case "\${DOCKER_HOST:-}" in tcp:*) case "$_docker" in "" | *[!0123456789]*) other_docker ;; esac ;; esac
                   - set -eu
                   - echo "Server host and SSH host key are not pinned in this pipeline file yet. Run opscrew provision to pin them before deploying." >&2
                   - exit 1
@@ -3753,14 +3924,14 @@ pipelines:
                         exit 1
                         ;;
                     esac
-                  - cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/bot/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true" || true; remove_ssh_dir; }
+                  - cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/bot/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true; rm -f /srv/apps/bot/.docker/config.json" || true; remove_ssh_dir; }
                   - printf '%s\\n' "$OPSCREW_REGISTRY_TOKEN" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "umask 077 && mkdir -p /srv/apps/bot/.docker && chmod 700 /srv/apps/bot/.docker && DOCKER_CONFIG=/srv/apps/bot/.docker docker login '$REGISTRY_HOST' -u '$OPSCREW_REGISTRY_USER' --password-stdin"
                   - trap cleanup_logout EXIT
                   - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched /srv/apps/bot/app.env.previous'
                   - printf 'IMAGE=%s\\nMODE=%s\\n' "$APP_IMAGE" deploy > .opscrew-rollback.target
                   - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
                   - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
-                  - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
+                  - (printf '%s\\n' "\${OPSCREW_APP_ENV:-}") | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
                   - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
                   - |-
                     START_SCRIPT_TMP="$(umask 077 && mktemp)"
@@ -3770,7 +3941,9 @@ pipelines:
                     EDGE_DIR="\${OPSCREW_EDGE_DIR:-/srv/edge}"
                     set -eu
                     export DOCKER_CONFIG="$APPS_DIR"/bot/.docker
-                    trap 'docker logout ghcr.io > /dev/null 2>&1' EXIT
+                    _registry="\${1:-}"
+                    _registry="\${_registry%%/*}"
+                    trap 'docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
                     cd "$APPS_DIR"/bot
                     if [ "\${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ] || [ "\${2:-deploy}" != rollback ]; then
                       exec 7> .start.lock
@@ -3977,8 +4150,10 @@ pipelines:
                       "$APP_IMAGE_BASE"@sha256:*) ;;
                       *) echo "The deploy gave no image digest of $APP_IMAGE_BASE, so OpsCrew tagged nothing." >&2; exit 1 ;;
                     esac
-                  - export DOCKER_CONFIG="\${BITBUCKET_CLONE_DIR}/.opscrew-docker"
-                  - agent_logout() { docker logout "$REGISTRY_HOST" > /dev/null 2>&1 || true; rm -rf "$DOCKER_CONFIG"; }
+                  - |-
+                    OPSCREW_LOGIN_DIR="$(mktemp -d /tmp/opscrew-docker.XXXXXX)"
+                    export DOCKER_CONFIG="$OPSCREW_LOGIN_DIR"
+                  - agent_logout() { docker logout "$REGISTRY_HOST" > /dev/null 2>&1 || true; rm -rf "$DOCKER_CONFIG"; cleanup_logout; }
                   - trap agent_logout EXIT
                   - printf '%s\\n' "$OPSCREW_REGISTRY_TOKEN" | docker login "$REGISTRY_HOST" -u "$OPSCREW_REGISTRY_USER" --password-stdin
                   - "# Tag-only: the image keeps its digest. The running label first, so a failed previous label never leaves it stale."
@@ -4001,6 +4176,27 @@ pipelines:
                 after-script:
                   - set -eu
                   - if [ "\${BITBUCKET_EXIT_CODE:-1}" -eq 0 ]; then rm -f .opscrew-rollback.target; exit 0; fi
+                  - |-
+                    trap 'exit 143' HUP INT TERM
+                    export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+                    unset IFS
+                    _dropped=
+                    for _name in $(env | sed -nE 's/^((DOCKER|BUILDX|BUILDKIT|EXPERIMENTAL_BUILDKIT|OTEL|LD|GIT)_[A-Za-z0-9_]*|SSL_CERT_FILE|SSL_CERT_DIR|GODEBUG|TMPDIR|BASH_ENV|XDG_CONFIG_HOME)=.*/\\1/p'); do
+                      case "$_name" in DOCKER_HOST | DOCKER_VERSION | DOCKER_BUILDX_VERSION | DOCKER_COMPOSE_VERSION | DOCKER_TLS_CERTDIR | DOCKER_BUILDKIT) continue ;; esac
+                      eval "_set=\\\${$_name+set}"
+                      if [ "$_set" = set ]; then unset "$_name"; _dropped="$_dropped $_name"; fi
+                    done
+                    if [ -n "$_dropped" ]; then echo "OpsCrew doesn't use these settings of this pipeline, because whoever starts a run can change them:$_dropped. The step goes on with the defaults. Behind a company proxy, see OpsCrew's Bitbucket guide." >&2; fi
+                  - |-
+                    other_docker() { echo 'DOCKER_HOST points this step at a Docker that isn'\\''t its own, so nothing changed. Start the pipeline without DOCKER_HOST, and remove it from the repository'\\''s, the workspace'\\''s and the deployment environment'\\''s variables.' >&2; exit 1; }
+                    _docker="\${DOCKER_HOST:-}"
+                    case "$_docker" in
+                      "" | unix:///var/run/docker.sock | unix:///run/docker.sock) ;;
+                      tcp://localhost:*) _docker="\${_docker#tcp://localhost:}" ;;
+                      tcp://127.0.0.1:*) _docker="\${_docker#tcp://127.0.0.1:}" ;;
+                      *) other_docker ;;
+                    esac
+                    case "\${DOCKER_HOST:-}" in tcp:*) case "$_docker" in "" | *[!0123456789]*) other_docker ;; esac ;; esac
                   - if [ ! -f .opscrew-rollback.target ]; then exit 0; fi
                   - IMAGE="$(sed -n 's/^IMAGE=//p' .opscrew-rollback.target)"
                   - MODE="$(sed -n 's/^MODE=//p' .opscrew-rollback.target)"
@@ -4124,6 +4320,27 @@ pipelines:
           services:
             - docker
           script:
+            - |-
+              trap 'exit 143' HUP INT TERM
+              export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+              unset IFS
+              _dropped=
+              for _name in $(env | sed -nE 's/^((DOCKER|BUILDX|BUILDKIT|EXPERIMENTAL_BUILDKIT|OTEL|LD|GIT)_[A-Za-z0-9_]*|SSL_CERT_FILE|SSL_CERT_DIR|GODEBUG|TMPDIR|BASH_ENV|XDG_CONFIG_HOME)=.*/\\1/p'); do
+                case "$_name" in DOCKER_HOST | DOCKER_VERSION | DOCKER_BUILDX_VERSION | DOCKER_COMPOSE_VERSION | DOCKER_TLS_CERTDIR | DOCKER_BUILDKIT) continue ;; esac
+                eval "_set=\\\${$_name+set}"
+                if [ "$_set" = set ]; then unset "$_name"; _dropped="$_dropped $_name"; fi
+              done
+              if [ -n "$_dropped" ]; then echo "OpsCrew doesn't use these settings of this pipeline, because whoever starts a run can change them:$_dropped. The step goes on with the defaults. Behind a company proxy, see OpsCrew's Bitbucket guide." >&2; fi
+            - |-
+              other_docker() { echo 'DOCKER_HOST points this step at a Docker that isn'\\''t its own, so nothing changed. Start the pipeline without DOCKER_HOST, and remove it from the repository'\\''s, the workspace'\\''s and the deployment environment'\\''s variables.' >&2; exit 1; }
+              _docker="\${DOCKER_HOST:-}"
+              case "$_docker" in
+                "" | unix:///var/run/docker.sock | unix:///run/docker.sock) ;;
+                tcp://localhost:*) _docker="\${_docker#tcp://localhost:}" ;;
+                tcp://127.0.0.1:*) _docker="\${_docker#tcp://127.0.0.1:}" ;;
+                *) other_docker ;;
+              esac
+              case "\${DOCKER_HOST:-}" in tcp:*) case "$_docker" in "" | *[!0123456789]*) other_docker ;; esac ;; esac
             - set -eu
             - echo "Server host and SSH host key are not pinned in this pipeline file yet. Run opscrew provision to pin them before deploying." >&2
             - exit 1
@@ -4156,7 +4373,7 @@ pipelines:
                 echo "The server already runs $OPSCREW_ROLLBACK_TO, so this rollback would change nothing. Choose an earlier version." >&2
                 exit 1
               fi
-            - cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/bot/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true" || true; remove_ssh_dir; }
+            - cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/bot/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true; rm -f /srv/apps/bot/.docker/config.json" || true; remove_ssh_dir; }
             - printf '%s\\n' "$OPSCREW_REGISTRY_TOKEN" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "umask 077 && mkdir -p /srv/apps/bot/.docker && chmod 700 /srv/apps/bot/.docker && DOCKER_CONFIG=/srv/apps/bot/.docker docker login '$REGISTRY_HOST' -u '$OPSCREW_REGISTRY_USER' --password-stdin"
             - trap cleanup_logout EXIT
             - |-
@@ -4169,7 +4386,7 @@ pipelines:
             - printf 'IMAGE=%s\\nMODE=%s\\n' "$TARGET_IMAGE" rollback > .opscrew-rollback.target
             - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
             - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
-            - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
+            - (printf '%s\\n' "\${OPSCREW_APP_ENV:-}") | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
             - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
             - |-
               START_SCRIPT_TMP="$(umask 077 && mktemp)"
@@ -4179,7 +4396,9 @@ pipelines:
               EDGE_DIR="\${OPSCREW_EDGE_DIR:-/srv/edge}"
               set -eu
               export DOCKER_CONFIG="$APPS_DIR"/bot/.docker
-              trap 'docker logout ghcr.io > /dev/null 2>&1' EXIT
+              _registry="\${1:-}"
+              _registry="\${_registry%%/*}"
+              trap 'docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
               cd "$APPS_DIR"/bot
               if [ "\${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ] || [ "\${2:-deploy}" != rollback ]; then
                 exec 7> .start.lock
@@ -4386,8 +4605,10 @@ pipelines:
                 "$APP_IMAGE_BASE"@sha256:*) ;;
                 *) echo "The deploy gave no image digest of $APP_IMAGE_BASE, so OpsCrew tagged nothing." >&2; exit 1 ;;
               esac
-            - export DOCKER_CONFIG="\${BITBUCKET_CLONE_DIR}/.opscrew-docker"
-            - agent_logout() { docker logout "$REGISTRY_HOST" > /dev/null 2>&1 || true; rm -rf "$DOCKER_CONFIG"; }
+            - |-
+              OPSCREW_LOGIN_DIR="$(mktemp -d /tmp/opscrew-docker.XXXXXX)"
+              export DOCKER_CONFIG="$OPSCREW_LOGIN_DIR"
+            - agent_logout() { docker logout "$REGISTRY_HOST" > /dev/null 2>&1 || true; rm -rf "$DOCKER_CONFIG"; cleanup_logout; }
             - trap agent_logout EXIT
             - printf '%s\\n' "$OPSCREW_REGISTRY_TOKEN" | docker login "$REGISTRY_HOST" -u "$OPSCREW_REGISTRY_USER" --password-stdin
             - "# Tag-only: the image keeps its digest. The running label first, so a failed previous label never leaves it stale."
@@ -4410,6 +4631,27 @@ pipelines:
           after-script:
             - set -eu
             - if [ "\${BITBUCKET_EXIT_CODE:-1}" -eq 0 ]; then rm -f .opscrew-rollback.target; exit 0; fi
+            - |-
+              trap 'exit 143' HUP INT TERM
+              export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+              unset IFS
+              _dropped=
+              for _name in $(env | sed -nE 's/^((DOCKER|BUILDX|BUILDKIT|EXPERIMENTAL_BUILDKIT|OTEL|LD|GIT)_[A-Za-z0-9_]*|SSL_CERT_FILE|SSL_CERT_DIR|GODEBUG|TMPDIR|BASH_ENV|XDG_CONFIG_HOME)=.*/\\1/p'); do
+                case "$_name" in DOCKER_HOST | DOCKER_VERSION | DOCKER_BUILDX_VERSION | DOCKER_COMPOSE_VERSION | DOCKER_TLS_CERTDIR | DOCKER_BUILDKIT) continue ;; esac
+                eval "_set=\\\${$_name+set}"
+                if [ "$_set" = set ]; then unset "$_name"; _dropped="$_dropped $_name"; fi
+              done
+              if [ -n "$_dropped" ]; then echo "OpsCrew doesn't use these settings of this pipeline, because whoever starts a run can change them:$_dropped. The step goes on with the defaults. Behind a company proxy, see OpsCrew's Bitbucket guide." >&2; fi
+            - |-
+              other_docker() { echo 'DOCKER_HOST points this step at a Docker that isn'\\''t its own, so nothing changed. Start the pipeline without DOCKER_HOST, and remove it from the repository'\\''s, the workspace'\\''s and the deployment environment'\\''s variables.' >&2; exit 1; }
+              _docker="\${DOCKER_HOST:-}"
+              case "$_docker" in
+                "" | unix:///var/run/docker.sock | unix:///run/docker.sock) ;;
+                tcp://localhost:*) _docker="\${_docker#tcp://localhost:}" ;;
+                tcp://127.0.0.1:*) _docker="\${_docker#tcp://127.0.0.1:}" ;;
+                *) other_docker ;;
+              esac
+              case "\${DOCKER_HOST:-}" in tcp:*) case "$_docker" in "" | *[!0123456789]*) other_docker ;; esac ;; esac
             - if [ ! -f .opscrew-rollback.target ]; then exit 0; fi
             - IMAGE="$(sed -n 's/^IMAGE=//p' .opscrew-rollback.target)"
             - MODE="$(sed -n 's/^MODE=//p' .opscrew-rollback.target)"
@@ -8848,6 +9090,7 @@ build:
               arg_key="\${line%%=*}"
               case "$arg_key" in
                 "" | [0-9]* | *[!A-Za-z0-9_]*) echo "Invalid build arg name: $arg_key" >&2; exit 1 ;;
+                BUILDKIT_*) echo "The build argument $arg_key is one of the build tool's own settings, so nothing was built. Remove it from the build's values." >&2; exit 1 ;;
               esac
               set -- "$@" --build-arg "$line"
               ;;
@@ -8983,7 +9226,7 @@ deploy:
           exit 1
           ;;
       esac
-    - cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/bot/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true" || true; }
+    - cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/bot/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true; rm -f /srv/apps/bot/.docker/config.json" || true; }
     - printf '%s\\n' "$CI_JOB_TOKEN" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "umask 077 && mkdir -p /srv/apps/bot/.docker && chmod 700 /srv/apps/bot/.docker && DOCKER_CONFIG=/srv/apps/bot/.docker docker login '$REGISTRY_HOST' -u '$CI_REGISTRY_USER' --password-stdin"
     - trap cleanup_logout EXIT
     - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched /srv/apps/bot/app.env.previous'
@@ -9000,7 +9243,9 @@ deploy:
       EDGE_DIR="\${OPSCREW_EDGE_DIR:-/srv/edge}"
       set -eu
       export DOCKER_CONFIG="$APPS_DIR"/bot/.docker
-      trap 'docker logout ghcr.io > /dev/null 2>&1' EXIT
+      _registry="\${1:-}"
+      _registry="\${_registry%%/*}"
+      trap 'docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
       cd "$APPS_DIR"/bot
       if [ "\${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ] || [ "\${2:-deploy}" != rollback ]; then
         exec 7> .start.lock
@@ -9443,7 +9688,7 @@ rollback:
         echo "The server already runs $OPSCREW_ROLLBACK_TO, so this rollback would change nothing. Choose an earlier version." >&2
         exit 1
       fi
-    - cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/bot/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true" || true; }
+    - cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/bot/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true; rm -f /srv/apps/bot/.docker/config.json" || true; }
     - printf '%s\\n' "$CI_JOB_TOKEN" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "umask 077 && mkdir -p /srv/apps/bot/.docker && chmod 700 /srv/apps/bot/.docker && DOCKER_CONFIG=/srv/apps/bot/.docker docker login '$REGISTRY_HOST' -u '$CI_REGISTRY_USER' --password-stdin"
     - trap cleanup_logout EXIT
     - |-
@@ -9466,7 +9711,9 @@ rollback:
       EDGE_DIR="\${OPSCREW_EDGE_DIR:-/srv/edge}"
       set -eu
       export DOCKER_CONFIG="$APPS_DIR"/bot/.docker
-      trap 'docker logout ghcr.io > /dev/null 2>&1' EXIT
+      _registry="\${1:-}"
+      _registry="\${_registry%%/*}"
+      trap 'docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
       cd "$APPS_DIR"/bot
       if [ "\${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ] || [ "\${2:-deploy}" != rollback ]; then
         exec 7> .start.lock
@@ -9996,6 +10243,7 @@ build:
               arg_key="\${line%%=*}"
               case "$arg_key" in
                 "" | [0-9]* | *[!A-Za-z0-9_]*) echo "Invalid build arg name: $arg_key" >&2; exit 1 ;;
+                BUILDKIT_*) echo "The build argument $arg_key is one of the build tool's own settings, so nothing was built. Remove it from the build's values." >&2; exit 1 ;;
               esac
               set -- "$@" --build-arg "$line"
               ;;
@@ -10131,7 +10379,7 @@ deploy:
           exit 1
           ;;
       esac
-    - cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/bot/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true" || true; }
+    - cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/bot/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true; rm -f /srv/apps/bot/.docker/config.json" || true; }
     - printf '%s\\n' "$CI_JOB_TOKEN" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "umask 077 && mkdir -p /srv/apps/bot/.docker && chmod 700 /srv/apps/bot/.docker && DOCKER_CONFIG=/srv/apps/bot/.docker docker login '$REGISTRY_HOST' -u '$CI_REGISTRY_USER' --password-stdin"
     - trap cleanup_logout EXIT
     - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched /srv/apps/bot/app.env.previous'
@@ -10148,7 +10396,9 @@ deploy:
       EDGE_DIR="\${OPSCREW_EDGE_DIR:-/srv/edge}"
       set -eu
       export DOCKER_CONFIG="$APPS_DIR"/bot/.docker
-      trap 'docker logout ghcr.io > /dev/null 2>&1' EXIT
+      _registry="\${1:-}"
+      _registry="\${_registry%%/*}"
+      trap 'docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
       cd "$APPS_DIR"/bot
       if [ "\${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ] || [ "\${2:-deploy}" != rollback ]; then
         exec 7> .start.lock
@@ -10547,7 +10797,7 @@ rollback:
         echo "The server already runs $OPSCREW_ROLLBACK_TO, so this rollback would change nothing. Choose an earlier version." >&2
         exit 1
       fi
-    - cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/bot/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true" || true; }
+    - cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/bot/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true; rm -f /srv/apps/bot/.docker/config.json" || true; }
     - printf '%s\\n' "$CI_JOB_TOKEN" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "umask 077 && mkdir -p /srv/apps/bot/.docker && chmod 700 /srv/apps/bot/.docker && DOCKER_CONFIG=/srv/apps/bot/.docker docker login '$REGISTRY_HOST' -u '$CI_REGISTRY_USER' --password-stdin"
     - trap cleanup_logout EXIT
     - |-
@@ -10570,7 +10820,9 @@ rollback:
       EDGE_DIR="\${OPSCREW_EDGE_DIR:-/srv/edge}"
       set -eu
       export DOCKER_CONFIG="$APPS_DIR"/bot/.docker
-      trap 'docker logout ghcr.io > /dev/null 2>&1' EXIT
+      _registry="\${1:-}"
+      _registry="\${_registry%%/*}"
+      trap 'docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
       cd "$APPS_DIR"/bot
       if [ "\${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ] || [ "\${2:-deploy}" != rollback ]; then
         exec 7> .start.lock
@@ -11039,7 +11291,7 @@ secret). Password login and root login are disabled on the server.
 
 \`opscrew/secrets.sops.json\` is an encrypted copy of what OpsCrew keeps for this app on the machine that ran
 \`opscrew provision\`: the generated passwords and keys, the deploy key, the infrastructure state and its passphrase,
-and OpsCrew's records. Only your age key (or your backup key) opens it, and OpsCrew keeps no copy of the key.
+and OpsCrew's records. Only the age keys \`opscrew/.sops.yaml\` names open it, and OpsCrew keeps no copy of a key.
 \`opscrew provision\` updates it in its pull request whenever one of those files changes; \`opscrew secrets status\`
 shows when it was last updated and whether it is behind.
 
@@ -11213,7 +11465,7 @@ secret). Password login and root login are disabled on the server.
 
 \`opscrew/secrets.sops.json\` is an encrypted copy of what OpsCrew keeps for this app on the machine that ran
 \`opscrew provision\`: the generated passwords and keys, the deploy key, the infrastructure state and its passphrase,
-and OpsCrew's records. Only your age key (or your backup key) opens it, and OpsCrew keeps no copy of the key.
+and OpsCrew's records. Only the age keys \`opscrew/.sops.yaml\` names open it, and OpsCrew keeps no copy of a key.
 \`opscrew provision\` updates it in its pull request whenever one of those files changes; \`opscrew secrets status\`
 shows when it was last updated and whether it is behind.
 

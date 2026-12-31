@@ -15,6 +15,10 @@ Set-Cookie session=1
   websocket /ws {
 # refused above: not-allowed
   }
+  rewrite {
+# refused above: not-allowed
+    enable                1
+  }
 }
 errorPage 404 {
 # refused above: not-allowed

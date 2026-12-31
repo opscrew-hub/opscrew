@@ -5,6 +5,7 @@
  */
 import {
   ContainerGoneError,
+  type ContainerInspect,
   type ContainerSummary,
   type DockerApi,
   DockerUnavailableError,
@@ -53,6 +54,11 @@ function failure(error: unknown): string {
   return error instanceof UnmaskedError ? REFUSALS.unmasked : REFUSALS.unavailable;
 }
 
+/** Whether a container runs a game; a later look can find that it does. */
+interface Game {
+  runs: boolean;
+}
+
 /** Why a request stopped before its end. `closed`: the connection went, so nothing is sent. */
 type StopReason = "cancelled" | "limit" | "closed";
 
@@ -79,7 +85,10 @@ export interface RequestDeps {
    * one can't be read: the request then answers `unavailable` and reads nothing.
    */
   refresh(): Promise<void>;
-  redact(text: string): string;
+  /** Whether `service`'s container, as Docker inspected it, runs a game. */
+  runsGame(service: string, inspected: Pick<ContainerInspect, "game">): boolean;
+  /** A line, masked; a game's also without the secrets among its start parameters. */
+  redactLine(game: boolean, text: string): string;
   /** A capped line's text without the end where the cap could have cut a value to mask. */
   withoutSplitValue(text: string): string;
 }
@@ -162,9 +171,12 @@ export class Requests {
     const stopTimer = request.follow
       ? clock.after(FOLLOW_MS, () => this.stop(running, "limit"))
       : () => {};
-    const masksFor = () =>
+    const masksFor = (game: Game) =>
       new LineMasks((line) =>
-        this.deps.redact(line.capped ? this.deps.withoutSplitValue(line.text) : line.text),
+        this.deps.redactLine(
+          game.runs,
+          line.capped ? this.deps.withoutSplitValue(line.text) : line.text,
+        ),
       );
     /**
      * Sends `line`, masked by its container's `masks` unless it already is, once the outbox has
@@ -200,6 +212,8 @@ export class Requests {
         const containers = (await docker.containers(this.deps.project)).filter(
           (container) => container.service === service,
         );
+        const askGames = () => Promise.all(containers.map((container) => this.runsGame(container)));
+        const before = await askGames();
         const tails = await Promise.all(
           containers.map((container) =>
             collect(
@@ -207,19 +221,22 @@ export class Requests {
             ),
           ),
         );
-        const masks = containers.map(masksFor);
+        // Asked again after the read: a deploy can have put a game behind the name meanwhile.
+        const after = await askGames();
+        const games = before.map((runs, i): Game => ({ runs: runs || after[i] === true }));
+        const masks = games.map(masksFor);
         const masked = tails.map((lines, i) => masks[i]?.tail(lines) ?? []);
         for (const line of mergeTail(masked, tail)) {
           if (signal.aborted) break;
           await emit(line);
         }
-        return { readAt, containers, tails, masks };
+        return { readAt, containers, tails, games, masks };
       });
       if (read !== undefined && request.follow && !signal.aborted) {
         const from = Math.max(since ?? 0, Math.floor(read.readAt / 1000) - 1);
         await Promise.all(
           read.containers.map((container, i) =>
-            this.follow(container, read.tails[i]?.at(-1), from, signal, (line) =>
+            this.follow(container, read.games[i], read.tails[i]?.at(-1), from, signal, (line) =>
               emit(line, read.masks[i]),
             ),
           ),
@@ -251,17 +268,22 @@ export class Requests {
   /** One container's new lines, after `last` (the tail's newest line from it). */
   private async follow(
     container: ContainerSummary,
+    game: Game | undefined,
     last: LogLine | undefined,
     from: number,
     signal: AbortSignal,
     emit: (line: LogLine) => Promise<void>,
   ): Promise<void> {
     const after = last === undefined ? undefined : tsNanos(last.ts);
+    let asked = false;
     for await (const line of this.deps.docker.logs(
       container.name,
       { since: from, follow: true },
       signal,
     )) {
+      // Asked once the stream is open, so the answer is of its container or a newer one.
+      if (!asked && game !== undefined) game.runs = (await this.runsGame(container)) || game.runs;
+      asked = true;
       if (after === undefined || tsNanos(line.ts) > after) await emit(line);
     }
   }
@@ -282,6 +304,19 @@ export class Requests {
     });
     this.running.delete(id);
     if (reply !== undefined) this.deps.outbox.push(reply);
+  }
+
+  /**
+   * Whether `container` runs a game. One Docker no longer finds counts as a game, the safe side:
+   * lines can still come under its name.
+   */
+  private async runsGame(container: ContainerSummary): Promise<boolean> {
+    try {
+      return this.deps.runsGame(container.service, await this.deps.docker.inspect(container.name));
+    } catch (error) {
+      if (error instanceof ContainerGoneError) return true;
+      throw error;
+    }
   }
 
   /** The env files read again; {@link UnmaskedError} when one can't be. */

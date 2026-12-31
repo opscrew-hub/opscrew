@@ -299,8 +299,10 @@ async function project(account: Account, o: ProjectOptions = {}) {
   const tmp = tmpdir();
   const root = await mkdtemp(join(tmp, "opscrew-hosting-provision-"));
   const bare = await mkdtemp(join(tmp, "opscrew-hosting-remote-"));
+  // The bare remote is named: OpsCrew's Git never takes a folder for a repository by itself.
   const git = async (cwd: string, ...args: string[]) => {
-    const result = await runner.run("git", ["-C", cwd, ...args]);
+    const where = cwd === bare ? [`--git-dir=${bare}`] : ["-C", cwd];
+    const result = await runner.run("git", [...where, ...args]);
     if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
     return result.stdout.trim();
   };

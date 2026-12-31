@@ -7,7 +7,7 @@
  * On a Docker Swarm in the user's Portainer (feature 113) the same command runs in the preview
  * gate's runner, through Portainer with the user's own token: no SSH, and not the token GitHub has.
  */
-import { runInPreviewGate } from "@opscrew/connector-portainer";
+import { type PortainerClient, runInPreviewGate } from "@opscrew/connector-portainer";
 import { previewCommand, swarmPreviewCommand } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
@@ -115,22 +115,32 @@ export async function previewShell(
   );
 }
 
-/** The runner of `plan`'s preview gate, reached through Portainer with the user's own token. */
-async function gateShell(
+/** The user's Portainer with `plan`'s preview gate, with the user's own token. */
+export async function previewGatePortainer(
   deps: PhaseDeps,
   plan: DeployPlan,
-  services: PreviewServices,
-): Promise<RemoteExec> {
+  services: PreviewServices = {},
+): Promise<{ client: PortainerClient; environmentId: number }> {
   const connection = await requirePortainerConnection(deps, plan);
   const client = portainerClientFor(deps, {
     connection,
     token: requirePortainerToken(deps),
     client: services.portainer?.client,
   });
+  return { client, environmentId: connection.environmentId };
+}
+
+/** The runner of `plan`'s preview gate, reached through Portainer with the user's own token. */
+async function gateShell(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  services: PreviewServices,
+): Promise<RemoteExec> {
+  const { client, environmentId } = await previewGatePortainer(deps, plan, services);
   return {
     host: "preview gate",
     run: async (command, options) => {
-      const ran = await runInPreviewGate(client, connection.environmentId, plan.app.name, {
+      const ran = await runInPreviewGate(client, environmentId, plan.app.name, {
         // Fixed words and a checked number (`runPreviewCommand`): no shell reads them.
         command: command.split(" "),
         ...(options?.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),

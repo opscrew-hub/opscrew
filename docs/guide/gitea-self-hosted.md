@@ -16,6 +16,10 @@ reaches your server's reverse proxy:
 - **Direct DNS (A/AAAA):** point `git.example.com` to your server's public IPv4 (and IPv6, if enabled)
   at your DNS provider. Your server's reverse proxy (Caddy, nginx, or OpenLiteSpeed) will obtain and
   renew the TLS certificate automatically.
+- **Cloudflare's proxy:** when your app's plan has `security.httpAllowedFrom: any` and you turn the proxy
+  on for `git.example.com`, Gitea sees the address of Cloudflare's server for every visitor. OpsCrew
+  doesn't manage that record, and anyone can send the hostname a request with a false address through
+  Cloudflare.
 - **Cloudflare Tunnel:** if your server is served through a Cloudflare Tunnel rather than a public
   HTTP/HTTPS port, add a public hostname route for `git.example.com` pointing to your edge proxy
   container/port and matching DNS CNAME record.

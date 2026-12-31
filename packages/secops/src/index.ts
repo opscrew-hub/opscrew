@@ -111,6 +111,7 @@ export {
   type TunnelRoute,
 } from "./policies";
 export {
+  nginxSendsHeader,
   type ProxyAdditionsContext,
   type ProxyRefusal,
   runGixy,

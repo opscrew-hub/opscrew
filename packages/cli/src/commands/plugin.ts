@@ -25,7 +25,7 @@ export function register(program: Command, ctx: CliContext): void {
     .description("List official managed-cloud provider plugins and their install status")
     .option("--json", "Print plugin status as JSON")
     .action(async (flags: { json?: boolean }) => {
-      const deps = createPhaseDeps(ctx, { ai: false });
+      const deps = createPhaseDeps(ctx, { ai: false, localState: "unused" });
       const installed = await listInstalledPlugins(deps.paths.homeDir);
       const byId = new Map(installed.map((rec) => [rec.id, rec]));
       const rows = Object.values(OFFICIAL_PROVIDER_PLUGINS).map((spec) => {
@@ -72,7 +72,7 @@ export function register(program: Command, ctx: CliContext): void {
         );
         return;
       }
-      const deps = createPhaseDeps(ctx, { ai: false });
+      const deps = createPhaseDeps(ctx, { ai: false, localState: "unused" });
       const record = await installProviderPlugin(id, {
         homeDir: deps.paths.homeDir,
         runner: deps.runner,
@@ -90,7 +90,7 @@ export function register(program: Command, ctx: CliContext): void {
     .description("Remove an installed managed-cloud provider plugin")
     .action(async (id: string) => {
       const spec = officialPluginSpec(id);
-      const deps = createPhaseDeps(ctx, { ai: false });
+      const deps = createPhaseDeps(ctx, { ai: false, localState: "unused" });
       const removed = await removeProviderPlugin(id, deps.paths.homeDir);
       ctx.stdout(
         removed

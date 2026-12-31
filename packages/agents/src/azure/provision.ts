@@ -85,6 +85,7 @@ import { subjectChangeText, subjectInput } from "../shared/token-subject";
 import { fileRulesInput } from "../snapshot/cloud-files-rules";
 import { deletesOldVersions, fileVersionsText } from "../snapshot/cloud-files-text";
 import { deletedParts, deployedParts, partsOfTarget, plannedChanges } from "./deployed";
+import { AZURE_FACTS } from "./facts";
 import {
   type AzurePluginOptions,
   azureEngineEnv,
@@ -680,7 +681,7 @@ async function provision(
       ...resizedServerTexts(planSummary),
       ...(first === undefined ? [] : [first]),
     ].join(" ");
-    const signIn = subjectChangeText(planSummary.planJson);
+    const signIn = subjectChangeText(planSummary.planJson, AZURE_FACTS.repoTrust(target));
     if (options.planOnly === true || nothing) {
       // The approval of a later run may only have this plan's hash.
       if (lost !== "") deps.reporter.warn(`This plan changes the app that is deployed. ${lost}`);

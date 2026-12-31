@@ -566,9 +566,9 @@ describe("typed config bounds (feature 089, T8909)", () => {
     }).toMatchInlineSnapshot(`
       {
         "console": {
-          "installation": "fb95b595ce7298aed4fa2a05a5f6b7cb03e759615e37be212bec06d5a882d89c",
-          "payload": "5de3cc194f3c05e92297ae56fc418e2f41e3b5f02db76a41c799a86b8c70803f",
-          "plan": "1510815b7e9e48cac68b105bdbba4ede3669a63b8bd64fc9a5d4577527d9e331",
+          "installation": "833f5eae1dd24850033a9b5992de17ee8bd50f0762f3b270cbcb7277061947df",
+          "payload": "77ee91c815f08cd308d906247ca0b09e2ae0256c16696c854ea584116e46618d",
+          "plan": "a34735acaeb21b7c51c8753ef7a4e3a6e0288229fa0848047c22041e19cd80ea",
           "script": "803f488169e5de8ca3e07947c6c10407991d0c6d2c306faa264ad21c7f5508d9",
         },
         "data": {

@@ -9,7 +9,7 @@ import {
   SERVER_IPV4,
   testPlan,
 } from "@opscrew/agents/testing";
-import { ProjectStateStore, resolveProjectPaths } from "@opscrew/core";
+import { claimLocalState, ProjectStateStore, resolveProjectPaths } from "@opscrew/core";
 import {
   type Architecture,
   DeployPlanSchema,
@@ -83,7 +83,9 @@ describe("CLI multi-copy scaling (T3313)", () => {
 
   it("opscrew status renders multi-copy web servers, load-balancer policy, worker copies, and front server label", async () => {
     scratchDir = await mkdtemp(path.join(tmpdir(), "opscrew-cli-scaling-status-"));
-    const paths = resolveProjectPaths(scratchDir, { env: {} });
+    const env = { OPSCREW_HOME: path.join(scratchDir, "home") };
+    const paths = resolveProjectPaths(scratchDir, { env });
+    claimLocalState(paths);
     const base = testPlan({ deployed: true, userSecret: false });
     const multiCopy = DeployPlanSchema.parse({
       ...base,
@@ -139,7 +141,7 @@ describe("CLI multi-copy scaling (T3313)", () => {
     await recordServerAddress(paths, { ipv4: SERVER_IPV4 });
     await new ProjectStateStore(paths.files.state).markPhase("provision", "ok");
 
-    const ctx = createTestContext({ cwd: scratchDir });
+    const ctx = createTestContext({ cwd: scratchDir, env });
     expect(await main(argv("status"), ctx)).toBe(0);
     expect(ctx.output).toContain(
       "Scaling: 2 web servers (app, web2; edge load balancer: least_conn).",
@@ -152,7 +154,9 @@ describe("CLI multi-copy scaling (T3313)", () => {
 
   it("opscrew advise surfaces scale-out blockers from architecture.json cleanly in text and JSON", async () => {
     scratchDir = await mkdtemp(path.join(tmpdir(), "opscrew-cli-scaling-advise-"));
-    const paths = resolveProjectPaths(scratchDir, { env: {} });
+    const env = { OPSCREW_HOME: path.join(scratchDir, "home") };
+    const paths = resolveProjectPaths(scratchDir, { env });
+    claimLocalState(paths);
     const base = testPlan({ deployed: true, userSecret: false });
     const ceilingPlan = DeployPlanSchema.parse({
       ...base,
@@ -188,13 +192,13 @@ describe("CLI multi-copy scaling (T3313)", () => {
     await writeFile(paths.files.deployKey, "placeholder key\n");
 
     const remote = figuresRemote(figuresOutput("shop", { cpus: 48, load15: 60, memory: 0.5 }));
-    const textCtx = createTestContext({ cwd: scratchDir });
+    const textCtx = createTestContext({ cwd: scratchDir, env });
     withServices(textCtx, { provision: { remote } });
     expect(await main(argv("advise"), textCtx)).toBe(0);
     expect(textCtx.output).toContain("[size.app.scale-out-blocked]");
     expect(textCtx.output).toContain("express-session MemoryStore detected");
 
-    const jsonCtx = createTestContext({ cwd: scratchDir });
+    const jsonCtx = createTestContext({ cwd: scratchDir, env });
     withServices(jsonCtx, { provision: { remote } });
     expect(await main(argv("advise", "--json"), jsonCtx)).toBe(0);
     const parsed = JSON.parse(jsonCtx.output) as { proposals: Array<{ id: string }> };

@@ -33,7 +33,23 @@ example.com {
 	encode zstd gzip
 	reverse_proxy shop-kamal-proxy:80 {
 		flush_interval -1
+		header_up X-Forwarded-For {client_ip}
+		header_up X-Real-IP {http.request.header.X-Real-IP}
 	}
+	# The app gets the client's address in X-Forwarded-For and X-Real-IP only.
+	request_header X-Real-IP {client_ip}
+	request_header X-Forwarded-For {client_ip}
+	request_header -X-Forwarded-Host
+	request_header -X-Forwarded-Proto
+	request_header -X-Forwarded-Scheme
+	request_header -X-Forwarded-Ssl
+	request_header -X-Forwarded-Port
+	request_header -Forwarded
+	request_header -X-Client-IP
+	request_header -X-Cluster-Client-IP
+	request_header -True-Client-IP
+	request_header -CF-Connecting-IPv6
+	request_header -Fastly-Client-IP
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		-Server

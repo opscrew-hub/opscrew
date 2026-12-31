@@ -48,7 +48,7 @@ import { offsiteEnvFile, offsiteValues } from "../provision/storage";
 import type { ProvisionServices } from "../provision/types";
 import { runDeployWorkflow } from "../retarget/site-steps";
 import { type AppValues, withAppEnv } from "../rotate/app-values";
-import { knownRecipients } from "../secrets/store";
+import { sealingRecipients } from "../secrets/recipients";
 import { r2Endpoint, readValidJson, requestApproval, type StorageLogin } from "../shared";
 import {
   appEnvText,
@@ -304,7 +304,7 @@ async function serverSecrets(
   }
   const backups = await bucketLogin(session, environment, "backups", side);
   if (backups !== undefined) {
-    const recipient = (await knownRecipients(environment.paths))?.[0];
+    const recipient = (await sealingRecipients(deps))?.[0];
     if (recipient === undefined) {
       throw new OpsCrewError(
         "PHASE_PRECONDITION",

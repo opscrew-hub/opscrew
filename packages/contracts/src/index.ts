@@ -1,3 +1,4 @@
+export * from "./client-address";
 export * from "./common";
 export * from "./connector";
 export * from "./edge-provider";
@@ -9,9 +10,11 @@ export * from "./iac";
 export * from "./io";
 export * from "./managed-provider";
 export * from "./provider";
+export * from "./public-network";
 export * from "./registrar";
 export * from "./run-report";
 export * from "./runtime";
 export * from "./safety";
 export * from "./secops";
 export * from "./server-pool";
+export * from "./site-headers";

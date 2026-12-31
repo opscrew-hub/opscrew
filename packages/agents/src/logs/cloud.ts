@@ -3,9 +3,10 @@ import { OpsCrewError, plural } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { type CloudTarget, cloudOfPlan } from "../clouds";
 import type { PhaseDeps } from "../context";
+import { gameServices } from "../provision/docker-first-password";
 import { managedCloudName } from "../shared/managed-cloud";
 import { parseSince } from "./commands";
-import { type LogRead, logRead, maskedLines } from "./lines";
+import { gameLineText, type LogRead, logRead, maskedLines, withoutOpenEnd } from "./lines";
 import type { LogOptions } from "./read";
 import { byTime } from "./targets";
 
@@ -59,12 +60,14 @@ export async function cloudLogs(
     ...(options.service === undefined ? {} : { service: options.service }),
     ...(engine === undefined ? {} : { engine }),
   });
+  // On a server, a line's stream is the Compose service that printed it.
+  const games = await gameServices(deps, plan);
   const inOrder = read
     .map((line) => ({
       time: line.timestamp,
       service: line.stream,
       stream: "stdout" as const,
-      text: line.message,
+      text: gameLineText(games, line.stream, withoutOpenEnd(line.message, deps.redactor)),
     }))
     .sort(byTime);
   const lines = maskedLines(inOrder, deps.redactor.redact);

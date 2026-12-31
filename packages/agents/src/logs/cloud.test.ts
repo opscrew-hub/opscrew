@@ -93,4 +93,44 @@ describe("cloudLogs", () => {
       for (const line of key.slice(1, -1)) expect(texts.join("\n")).not.toContain(line);
     },
   );
+
+  it.each(["azure", "gcp"] as const)(
+    "drops the open end of a line the server cut short on %s",
+    async (provider) => {
+      const token = fakeSecret("github-pat", "cloud-cut");
+      const phrase = "correct horse battery staple";
+      const marker = " [cut by OpsCrew]";
+      store.lines = logged([
+        `token is ${token.slice(0, 12)}${marker}`,
+        `phrase ${phrase.slice(0, 17)}${marker}`,
+        "a whole line",
+      ]);
+      const base = testPlan({ deployed: true });
+      const plan = { ...base, target: { ...base.target, provider } } as unknown as DeployPlan;
+      const deps = await createTestPhaseDeps();
+      deps.redactor.addLiteral(phrase, "phrase");
+      const texts: string[] = [];
+      for await (const line of await cloudLogs(deps, plan, { tail: 100 })) texts.push(line.text);
+      expect(texts).toEqual([`token is ${marker}`, `phrase ${marker}`, "a whole line"]);
+    },
+  );
+
+  it.each(["azure", "gcp"] as const)(
+    "leaves out what follows a game's password parameter on %s, in the game's lines only",
+    async (provider) => {
+      const line = "run ./game -adminpassword sesame1";
+      store.lines = logged([line, line]).map((one, i) => ({
+        ...one,
+        stream: i === 0 ? "app" : "db",
+      }));
+      const base = testPlan({ deployed: true });
+      const target = { ...base.target, provider };
+      const gameServer = { runtime: "docker" as const };
+      const plan = { ...base, target, gameServer } as unknown as DeployPlan;
+      const texts: string[] = [];
+      const deps = await createTestPhaseDeps();
+      for await (const one of await cloudLogs(deps, plan, { tail: 100 })) texts.push(one.text);
+      expect(texts).toEqual(["run ./game -adminpassword [REDACTED]", line]);
+    },
+  );
 });

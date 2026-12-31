@@ -352,7 +352,7 @@ describe("snapshots of a PostgreSQL with its own logins (047)", () => {
       `umask 077 && export PGPASSWORD="$POSTGRES_PASSWORD" && ${loginsLoad({ host: "db", file: FILE, setup: true })}`,
     );
     expect(partRestore(plain).load?.(FILE)).toBe(
-      `umask 077 && export PGPASSWORD="$POSTGRES_PASSWORD" && psql -X -q -h db -U app -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS app WITH (FORCE)" -c "CREATE DATABASE app OWNER app" && pg_restore -h db -U app -d app --no-owner --single-transaction ${FILE}`,
+      `umask 077 && export PGPASSWORD="$POSTGRES_PASSWORD" && psql -X -q -h db -U app -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS app WITH (FORCE)" -c "CREATE DATABASE app OWNER app TEMPLATE template0" && pg_restore -h db -U app -d app --no-owner --single-transaction ${FILE}`,
     );
   });
 

@@ -34,6 +34,7 @@ import {
   AGE_IDENTITY_LINE,
   ageKeyKind,
   agePostQuantumAvailable,
+  generateAgeIdentity,
   prepareProjectHome,
   resolveProjectPaths,
   tfstateFile,
@@ -649,6 +650,33 @@ describe("opscrew rotate", () => {
       expect(second.code, second.ctx.errors).toBe(0);
       expect(engine.calls.filter((call) => call === "plan")).toHaveLength(1);
       expect(engine.applied.map((applied) => applied.approval.approvedPlanHash)).toEqual([hash]);
+    },
+  );
+
+  it.skipIf(GIT === undefined)(
+    "stops before any change for an age key this computer doesn't know, or another computer's copy",
+    async () => {
+      const p = await setup();
+      const sops = new FakeSops();
+      await withCopy(p, sops);
+      const rule = path.join(p.root, "opscrew", ".sops.yaml");
+      const own = await readFile(rule, "utf8");
+      const stops = async (text: string) => {
+        for (const names of [["db"], ["deploy-key"], ["storage-links"], ["--all"]]) {
+          const approvals = new ApproveAll();
+          const { ctx, github } = context(p, sops, { approvals });
+          expect(await run(ctx, "rotate", ...names), names.join()).not.toBe(0);
+          expect(ctx.errors, names.join()).toContain(text);
+          expect(approvals.requests).toEqual([]);
+          expect(github.secrets.size).toBe(0);
+        }
+      };
+      const other = generateAgeIdentity().recipient;
+      await writeFile(rule, own.replace(/(age: )(\S+)/, `$1$2,${other}`));
+      await stops("now names the age key");
+      await writeFile(rule, own);
+      await writeFile(path.join(p.root, "opscrew", "secrets.sops.json"), "{}\n");
+      await stops("is not the copy this computer last wrote");
     },
   );
 

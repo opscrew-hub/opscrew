@@ -1,14 +1,7 @@
 import { join } from "node:path";
 import { CloudflareClient } from "@opscrew/connector-cloudflare";
+import { listText, OpsCrewError, projectHomeFolderId, toPosixRelative } from "@opscrew/core";
 import {
-  exists,
-  listText,
-  OpsCrewError,
-  projectHomeFolderId,
-  toPosixRelative,
-} from "@opscrew/core";
-import {
-  additionsPath,
   hasPreviewGate,
   homeMode,
   isOwnSwarmPlan,
@@ -83,6 +76,7 @@ import { githubClientFromToken } from "../shared/github";
 import { readOwnServerRecord, requireOwnServerRecord } from "../shared/own-server";
 import { siteForProbeRule } from "../shared/wordpress-site";
 import { letsIn } from "../shares/web-ports";
+import { additionsContext } from "./additions";
 import { type AgentSource, previewServerAgent } from "./agent";
 import { platformAgentSource } from "./agent-source";
 import { buildFilesContext } from "./build-files";
@@ -128,12 +122,13 @@ export interface OwnRenderInput {
  * ranges, which every app on a server passes so the shared edge is the same for all.
  */
 export function siteContext(
-  edge: Pick<RuntimeContext, "originTls" | "additions"> | undefined,
+  edge: Pick<RuntimeContext, "originTls" | "additions" | "additionsRealIp"> | undefined,
   ipRanges: { ipv4: readonly string[]; ipv6: readonly string[] } | undefined,
-): Pick<RuntimeContext, "originTls" | "additions" | "cloudflareRanges"> {
+): Pick<RuntimeContext, "originTls" | "additions" | "additionsRealIp" | "cloudflareRanges"> {
   return {
     ...(edge?.originTls !== undefined ? { originTls: edge.originTls } : {}),
     ...(edge?.additions === true ? { additions: true } : {}),
+    ...(edge?.additionsRealIp === true ? { additionsRealIp: true } : {}),
     ...(ipRanges !== undefined ? { cloudflareRanges: [...ipRanges.ipv4, ...ipRanges.ipv6] } : {}),
   };
 }
@@ -246,7 +241,7 @@ export async function deploymentRenderContext(
     /** A server the user owns: see {@link OwnRenderInput}. */
     own?: OwnRenderInput;
     /** The app's site: its origin TLS and its own additions (see {@link recordedEdge}). */
-    edge?: Pick<RuntimeContext, "originTls" | "additions">;
+    edge?: Pick<RuntimeContext, "originTls" | "additions" | "additionsRealIp">;
     /**
      * A promoted plan's builder's branch (`builderBranch`), which its workflow checks; `undefined`
      * for a plan that follows a branch.
@@ -446,16 +441,18 @@ export function deploymentFiles(
 export async function recordedEdge(
   deps: Pick<PhaseDeps, "paths" | "redactor">,
   plan: DeployPlan,
-): Promise<{ edge: Pick<RuntimeContext, "originTls" | "additions">; values: OriginTlsValues }> {
+): Promise<{
+  edge: Pick<RuntimeContext, "originTls" | "additions" | "additionsRealIp">;
+  values: OriginTlsValues;
+}> {
   const values = await readOriginTlsValues(deps);
   const originTls = originTlsFor(plan, await readCloudflareRecord(deps.paths), values);
   const additions =
-    plan.target.provider !== "portainer" &&
-    (await exists(join(deps.paths.root, additionsPath(plan))));
+    plan.target.provider === "portainer" ? {} : await additionsContext(deps.paths.root, plan);
   return {
     edge: {
       ...(originTls !== undefined ? { originTls } : {}),
-      ...(additions ? { additions } : {}),
+      ...additions,
     },
     values,
   };

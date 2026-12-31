@@ -540,7 +540,9 @@ describe("114 Wave 1 — scripts & connector invariants (B2, B3, B4, B5, B6, B7,
     expect(pgScript).not.toContain("aws ssm get-parameter");
     expect(pgScript).toContain("python3 -");
     expect(pgScript).toContain("export NEW_PW");
-    expect(pgScript).toContain("docker exec -i -e NEW_PW 'opscrew-db'");
+    // The password goes into the container by its variable's name, never as a value in argv.
+    expect(pgScript).toMatch(/docker exec -i -e NEW_PW [^\n]*'opscrew-db' psql/);
+    expect(pgScript).not.toMatch(/-e ["']?NEW_PW=/);
     expect(pgScript).not.toContain('NEW_PW="$NEW_PW"');
     expect(pgScript).toContain(".initialized");
     expect(pgScript).toContain(": > '/var/lib/opscrew-db/.bootstrap'");

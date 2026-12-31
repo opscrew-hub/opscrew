@@ -35,6 +35,7 @@ import {
   type DeployPlan,
   gameNeedsSteamLogin,
   isCloudTarget,
+  linuxGsmFirstPassword,
   linuxGsmOf,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
@@ -212,6 +213,11 @@ function linuxGsmDetails(plan: DeployPlan, step: HostStep, current: LinuxGsmFact
         : "The game's Steam login on the server differs from the one set on this computer (OPSCREW_GAME_STEAM_USER and OPSCREW_GAME_STEAM_PASSWORD), or others can read its file.",
     );
   }
+  if (current.firstPassword === "preset" || current.firstPassword === "empty") {
+    out.push(
+      `The game's ${linuxGsmFirstPassword(String(step.params.serverScript))} is empty or the one LinuxGSM gives every server, so others can guess it.`,
+    );
+  }
   out.push(
     ...portDetails(app, step, current),
     ...startScriptDetails(app, step, current),
@@ -272,6 +278,48 @@ export function linuxGsmDifferences(
 }
 
 /**
+ * Reads the bare-metal LinuxGSM state of the plan's game server, read-only and audited, with the
+ * login the app's server has. Undefined when that login is neither root nor has passwordless sudo.
+ */
+export async function inspectGameHost(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  services: ComponentStatusOptions["services"],
+): Promise<LinuxGsmFacts | undefined> {
+  const lgsm = linuxGsmOf(plan);
+  const { remote, login } = await loginShell(
+    deps,
+    plan,
+    APP_SERVER,
+    services?.remote === undefined ? {} : { remote: services.remote },
+  );
+  // A second app's login is deploy, as the first app's: root only through Docker.
+  const shared = sharesOf(plan) !== undefined;
+  const probed: HostPrivilege | "sudo-password" | "none" =
+    login.own && !shared ? await probePrivilege(remote) : "docker";
+  if (probed === "sudo-password" || probed === "none") return undefined;
+  const current = await inspectLinuxGsm(
+    remote,
+    plan.app.name,
+    lgsm?.serverScript,
+    probed,
+    shared ? SECOND_APP_ROOT_IMAGE : probed === "docker" ? IMAGES.caddy.ref : undefined,
+    // As provision reads them, so the ports are compared with the step's.
+    lgsm === undefined ? undefined : linuxGsmPortsOf(plan),
+    // Without the values on this computer, only whether the server has a login of OpsCrew's.
+    gameNeedsSteamLogin(plan) ? ((await knownSteamLogin(deps, plan)) ?? "needed") : undefined,
+  );
+  await deps.audit.append({
+    kind: "remote-exec",
+    actor: "opscrew",
+    action: "inspect bare-metal LinuxGSM runtime state on the server (read-only)",
+    target: "server",
+    decision: "allow",
+  });
+  return current;
+}
+
+/**
  * Checks the bare-metal LinuxGSM game server on the app's server (a server the user owns as root
  * or with passwordless sudo; one OpsCrew created, a second app's too, as deploy through Docker),
  * read-only, for a game server's environment. When the server of a LinuxGSM game server cannot be
@@ -289,40 +337,13 @@ export async function linuxGsmDrift(
   if (plan.target.provider !== "own" && !isCloudTarget(plan.target)) return [];
   const cannot = "OpsCrew could not compare the bare-metal LinuxGSM game server on the server.";
   try {
-    const { remote, login } = await loginShell(
-      deps,
-      plan,
-      APP_SERVER,
-      services?.remote === undefined ? {} : { remote: services.remote },
-    );
-    // A second app's login is deploy, as the first app's: root only through Docker.
-    const shared = sharesOf(plan) !== undefined;
-    const probed: HostPrivilege | "sudo-password" | "none" =
-      login.own && !shared ? await probePrivilege(remote) : "docker";
-    if (probed === "sudo-password" || probed === "none") {
+    const current = await inspectGameHost(deps, plan, services);
+    if (current === undefined) {
       if (lgsm !== undefined) {
         notes.push(`${cannot} Its login is not root and has no passwordless sudo.`);
       }
       return [];
     }
-    const current = await inspectLinuxGsm(
-      remote,
-      plan.app.name,
-      lgsm?.serverScript,
-      probed,
-      shared ? SECOND_APP_ROOT_IMAGE : probed === "docker" ? IMAGES.caddy.ref : undefined,
-      // As provision reads them, so the ports are compared with the step's.
-      lgsm === undefined ? undefined : linuxGsmPortsOf(plan),
-      // Without the values on this computer, only whether the server has a login of OpsCrew's.
-      gameNeedsSteamLogin(plan) ? ((await knownSteamLogin(deps, plan)) ?? "needed") : undefined,
-    );
-    await deps.audit.append({
-      kind: "remote-exec",
-      actor: "opscrew",
-      action: "inspect bare-metal LinuxGSM runtime state on the server (read-only)",
-      target: "server",
-      decision: "allow",
-    });
     // With extra servers, each difference names the game host too (093).
     const startScript = await readStartScript(deps, plan);
     return namedDifferences(plan, APP_SERVER, linuxGsmDifferences(plan, current, startScript));

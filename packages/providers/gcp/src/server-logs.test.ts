@@ -132,6 +132,17 @@ finally: json.dump(out, open(${JSON.stringify(file("out.json"))}, "w"))
     expect(second.docker.join("\n")).toContain(`--since ${at(2)} id-0`);
   });
 
+  it("leaves out the oldest lines when the tail may have started inside them", () => {
+    // 2,003 entries, as many as are asked for: the last line is 2,001 of them.
+    const long = `${at(3)} a${` ${at(3)} b`.repeat(2_000)}`;
+    const lines = [`${at(1)} the end of a long line`, `${at(2)} two`, long];
+    const run = send([{ part: "app", lines }]);
+    expect(run.docker.join("\n")).toContain("--tail 2003");
+    expect(
+      run.lines.map(({ severity, textPayload }) => severity ?? textPayload?.slice(0, 1)),
+    ).toEqual(["WARNING", "a"]);
+  });
+
   it.each([0, 403, 503])("sends a minute's lines again that got the answer %s", (status) => {
     const app = [{ part: "app", lines: [`${at(1)} one`] }];
     const failed = send(app, status);

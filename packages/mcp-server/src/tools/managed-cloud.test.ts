@@ -2,6 +2,7 @@
  * The tools on an app that AWS, Azure or Google Cloud runs (issue #531), each called as a client
  * calls it: the reads go to the cloud, and what OpsCrew doesn't do there is refused plainly.
  */
+import { mkdir } from "node:fs/promises";
 import { Client } from "@modelcontextprotocol/client";
 import type { CallToolResult } from "@modelcontextprotocol/server";
 import { InMemoryTransport, McpServer } from "@modelcontextprotocol/server";
@@ -41,6 +42,7 @@ async function connect(
     outputs: { log_analytics_workspace_id: "workspace-1", ...options.outputs },
   });
   const { deps, services } = project;
+  await mkdir(deps.paths.projectHomeDir, { recursive: true });
   const input: OpscrewMcpDeps = {
     version: "0.0.0-test",
     env: deps.env,

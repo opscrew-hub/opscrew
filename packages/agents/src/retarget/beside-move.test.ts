@@ -28,6 +28,7 @@ import {
   KEPT_FILES,
   KEPT_FOLDER,
   limitedBot,
+  mergeDeployFiles,
   mountKeptFolder,
   OLD_FIRST,
   type OldSide,
@@ -128,12 +129,18 @@ describe.skipIf(!findExecutable("git"))(
         mountKeptFolder(h, ip, IMAGE_FILES);
         return deployed;
       };
-      const result = await runRetarget(h.deps, {
+      const proposed = await runRetarget(h.deps, {
         services: h.services,
         to: "own",
         sharedServer: h.first.ref,
         confirmStart: async () => true,
       });
+      // The site there says whose header it believes, so GitHub's files change first.
+      expect(proposed).toMatchObject({ step: "created", done: false });
+      const site = "refs/heads/opscrew/deploy-setup:opscrew/runtime/edge/sites/shop.caddy";
+      expect(await h.git(h.bare, "show", site)).toContain("request_header @opscrew_not_from_edge");
+      await mergeDeployFiles(h);
+      const result = await runRetarget(h.deps, { services: h.services });
       expect(result).toMatchObject({ step: "switched", done: true });
       expectGated(h.events);
 
@@ -224,15 +231,16 @@ describe.skipIf(!findExecutable("git"))(
 
     it("--abort before the switch removes only the app's parts there, and DNS stays on the old server", async () => {
       const h = await besideStart("hetzner");
+      const proposed = await runRetarget(h.deps, {
+        services: h.services,
+        to: "own",
+        sharedServer: h.first.ref,
+        confirmStart: async () => true,
+      });
+      expect(proposed).toMatchObject({ step: "created", done: false });
+      await mergeDeployFiles(h);
       crashAfter(h, "deployed");
-      await expect(
-        runRetarget(h.deps, {
-          services: h.services,
-          to: "own",
-          sharedServer: h.first.ref,
-          confirmStart: async () => true,
-        }),
-      ).rejects.toThrow("interrupted");
+      await expect(runRetarget(h.deps, { services: h.services })).rejects.toThrow("interrupted");
       const calls = sshCalls(h);
       const result = await abortRetarget(h.deps, { services: h.services, confirm: h.confirm });
       expect(result).toMatchObject({ step: "aborted", done: true });
@@ -288,7 +296,9 @@ describe.skipIf(!findExecutable("git"))("a website's move beside a bot (108)", (
 
   it("behind Cloudflare: the summary, the switch and --finish name the step that closes the way past it", async () => {
     const h = await besideStart("hetzner", { first: { bot: true } });
-    const result = await runRetarget(h.deps, beside(h));
+    await runRetarget(h.deps, beside(h));
+    await mergeDeployFiles(h);
+    const result = await runRetarget(h.deps, { services: h.services });
     expect(result).toMatchObject({ step: "switched", done: true });
     expect(h.reporter.text()).toContain(
       `Once ${APP} runs there, everyone can also reach it past Cloudflare's proxy: the firewall of the server of "${FIRST}" lets everyone reach ports 80 and 443. After the switch, i${limit(h)}`,

@@ -112,7 +112,7 @@ describe("collectDeclarations", () => {
       credentials: { envPrefixes: ["FIXTURECLOUD"] },
     });
     const pattern = declaration?.credentials.redaction[0]?.pattern;
-    expect(pattern).toEqual(/\bfxc_[A-Za-z0-9]{40}\b/g);
+    expect(pattern).toEqual(/(?<![A-Za-z0-9_])fxc_[A-Za-z0-9]{40}(?![A-Za-z0-9_])/g);
     expect(Object.getPrototypeOf(pattern)).toBe(RegExp.prototype);
   });
 
@@ -614,7 +614,9 @@ describe("the rendered outputs", () => {
       'export const CLOUD_PROVIDER_IDS = [\n  "fixturecloud",\n] as const;',
     );
     expect(contracts).toContain('id: "fixturecloud",');
-    expect(contracts).toContain("pattern: /\\bfxc_[A-Za-z0-9]{40}\\b/g,");
+    expect(contracts).toContain(
+      "pattern: /(?<![A-Za-z0-9_])fxc_[A-Za-z0-9]{40}(?![A-Za-z0-9_])/g,",
+    );
     expect(contracts).toContain('sample: "fxc_{{alnum:40}}",');
 
     const registry = renderRegistryList(declarations);

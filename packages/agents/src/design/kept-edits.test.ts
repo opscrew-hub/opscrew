@@ -394,6 +394,14 @@ describe("keptEdits: companions (070, FR-7006)", () => {
       "Kept companions (postfix) from opscrew/plan.yaml. To remove them, remove companions in opscrew/plan.yaml.",
     );
 
+    const ipv6 = { ...prev, app: { ...prev.app, publicPortsIpv6: true as const } };
+    const withIpv6 = keptEdits(testPlan(), ipv6, ipv6);
+    expect(withIpv6.plan.app.publicPortsIpv6).toBe(true);
+    expect(withIpv6.lines).toContain(
+      "Kept app.publicPortsIpv6 from opscrew/plan.yaml. To turn it off, remove app.publicPortsIpv6 in opscrew/plan.yaml.",
+    );
+    expect(kept.plan.app).not.toHaveProperty("publicPortsIpv6");
+
     const onSite = keptEdits(sitePlan(), undefined, needs);
     expect(onSite.plan.companions).toBeUndefined();
     expect(onSite.plan.app).not.toHaveProperty("dependsOn");

@@ -6,6 +6,7 @@ exports[`the deploy on the OpenLiteSpeed edge > matches the snapshots of the fir
 (
   flock 9
   docker network inspect opscrew-edge > /dev/null 2>&1 || docker network create opscrew-edge > /dev/null
+  public_network opscrew-edge-public opscrew-edge
   printf 'OPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n' "$(id -u)" "$(id -g)" > "$EDGE_DIR"/.env
   uploaded="$(sed -n 's/^x-opscrew-edge-version: //p' edge/compose.yaml)"
   current="$(sed -n 's/^x-opscrew-edge-version: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
@@ -13,7 +14,7 @@ exports[`the deploy on the OpenLiteSpeed edge > matches the snapshots of the fir
   case "$proxy" in caddy) from='Caddy' ;; nginx) from='nginx' ;; *) from="$proxy" ;; esac
   _edge_file=edge/compose.yaml
   if ! grep -Fq 'opscrew-edge-host' "$_edge_file" 2> /dev/null && { grep -Fq 'opscrew-edge-host' "$EDGE_DIR"/compose.yaml 2> /dev/null || [ "$(docker network inspect opscrew-edge-host --format '{{(index .IPAM.Config 0).Subnet}}' 2> /dev/null || true)" = '172.30.254.0/28' ]; }; then
-    awk '/^  [a-z0-9-]+:$/ { s = ($1 == "openlitespeed:") } /^[^ ]/ { s = 0; n = ($0 == "networks:") } s && /^      - opscrew-edge$/ { print; print "      - opscrew-edge-host"; next } n && /^    external: true$/ { print; print "  opscrew-edge-host:\\n    external: true"; n = 0; next } { print }' "$_edge_file" > .edge.resolved.hostnet && mv -f .edge.resolved.hostnet .edge.resolved
+    awk '/^  [a-z0-9-]+:$/ { s = ($1 == "openlitespeed:") || ($1 == "openlitespeed-relay:") } /^[^ ]/ { s = 0; n = ($0 == "networks:") } s && /^      - opscrew-edge$/ { print; print "      - opscrew-edge-host"; next } n && /^    external: true$/ { print; print "  opscrew-edge-host:\\n    external: true"; n = 0; next } { print }' "$_edge_file" > .edge.resolved.hostnet && mv -f .edge.resolved.hostnet .edge.resolved
     if ! grep -Fxq '      - opscrew-edge-host' .edge.resolved 2> /dev/null || ! grep -Fxq '  opscrew-edge-host:' .edge.resolved; then echo "::error::Could not preserve opscrew-edge-host in the shared edge Compose file." >&2; exit 1; fi
     _edge_file=.edge.resolved
   fi
@@ -81,6 +82,7 @@ exports[`the deploy on the OpenLiteSpeed edge > matches the snapshots of the fir
     echo '::error::OpsCrew'\\''s shared edge on the server (OpenLiteSpeed and kamal-proxy, in '"$EDGE_DIR"') did not start or did not accept this app'\\''s site (opscrew/runtime/edge/sites/shop.vhconf) or your additions (opscrew/proxy/additions.openlitespeed), so the new version was not started, the previous version keeps serving and OpenLiteSpeed keeps the site it had. The error is above: fix its cause (for example a port another program uses, or a hostname another app on the server serves) and push again.'
     exit 1
   fi
+  public_network_check opscrew-edge-public opscrew-edge
   status=0
   out="$(edge run --rm --no-deps -T --entrypoint certbot certbot certonly --config-dir /etc/letsencrypt --work-dir /tmp/certbot/work --logs-dir /tmp/certbot/logs --non-interactive --agree-tos --email 'ops@example.com' --keep-until-expiring --webroot --webroot-path /var/www/acme --cert-name shop --domains shop.example.com --deploy-hook 'touch /var/www/reload/flag' < /dev/null 2>&1)" || status=$?
   case "$status:$out" in
@@ -217,6 +219,7 @@ exports[`the deploy on the OpenLiteSpeed edge > matches the snapshots of the fir
 (
   flock 9
   docker network inspect opscrew-edge > /dev/null 2>&1 || docker network create opscrew-edge > /dev/null
+  public_network opscrew-edge-public opscrew-edge
   printf 'OPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n' "$(id -u)" "$(id -g)" > "$EDGE_DIR"/.env
   uploaded="$(sed -n 's/^x-opscrew-edge-version: //p' edge/compose.yaml)"
   current="$(sed -n 's/^x-opscrew-edge-version: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
@@ -224,7 +227,7 @@ exports[`the deploy on the OpenLiteSpeed edge > matches the snapshots of the fir
   case "$proxy" in caddy) from='Caddy' ;; nginx) from='nginx' ;; *) from="$proxy" ;; esac
   _edge_file=edge/compose.yaml
   if ! grep -Fq 'opscrew-edge-host' "$_edge_file" 2> /dev/null && { grep -Fq 'opscrew-edge-host' "$EDGE_DIR"/compose.yaml 2> /dev/null || [ "$(docker network inspect opscrew-edge-host --format '{{(index .IPAM.Config 0).Subnet}}' 2> /dev/null || true)" = '172.30.254.0/28' ]; }; then
-    awk '/^  [a-z0-9-]+:$/ { s = ($1 == "openlitespeed:") } /^[^ ]/ { s = 0; n = ($0 == "networks:") } s && /^      - opscrew-edge$/ { print; print "      - opscrew-edge-host"; next } n && /^    external: true$/ { print; print "  opscrew-edge-host:\\n    external: true"; n = 0; next } { print }' "$_edge_file" > .edge.resolved.hostnet && mv -f .edge.resolved.hostnet .edge.resolved
+    awk '/^  [a-z0-9-]+:$/ { s = ($1 == "openlitespeed:") || ($1 == "openlitespeed-relay:") } /^[^ ]/ { s = 0; n = ($0 == "networks:") } s && /^      - opscrew-edge$/ { print; print "      - opscrew-edge-host"; next } n && /^    external: true$/ { print; print "  opscrew-edge-host:\\n    external: true"; n = 0; next } { print }' "$_edge_file" > .edge.resolved.hostnet && mv -f .edge.resolved.hostnet .edge.resolved
     if ! grep -Fxq '      - opscrew-edge-host' .edge.resolved 2> /dev/null || ! grep -Fxq '  opscrew-edge-host:' .edge.resolved; then echo "::error::Could not preserve opscrew-edge-host in the shared edge Compose file." >&2; exit 1; fi
     _edge_file=.edge.resolved
   fi
@@ -294,6 +297,7 @@ exports[`the deploy on the OpenLiteSpeed edge > matches the snapshots of the fir
     echo '::error::OpsCrew'\\''s shared edge on the server (OpenLiteSpeed and kamal-proxy, in '"$EDGE_DIR"') did not start or did not accept this app'\\''s site (opscrew/runtime/edge/sites/shop.vhconf), so the new version was not started, the previous version keeps serving and OpenLiteSpeed keeps the site it had. The error is above: fix its cause (for example a port another program uses, or a hostname another app on the server serves) and push again.'
     exit 1
   fi
+  public_network_check opscrew-edge-public opscrew-edge
   rm -f "$EDGE_DIR"/sites/shop.caddy "$EDGE_DIR"/sites/shop.conf
   rm -f "$EDGE_DIR"/tls/shop/origin.pem.previous "$EDGE_DIR"/tls/shop/origin.key.previous "$EDGE_DIR"/tls/shop/pull.pem.previous
 ",

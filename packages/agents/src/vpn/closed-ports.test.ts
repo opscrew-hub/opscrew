@@ -55,7 +55,7 @@ async function savePlan(
   const call = (module: string) => ({
     expressions: open.includes(module) ? { wireguard_port: { constant_value: PORT } } : {},
   });
-  await writePlanSidecar(deps.redactor, {
+  await writePlanSidecar(deps, {
     planHash: HASH,
     planFile: join(plansDir, "applied.tfplan"),
     dir: "opscrew/infra",

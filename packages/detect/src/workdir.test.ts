@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { detectProject } from "./detect";
 import { makeTree, removeTree } from "./test-helpers";
 import {
+  dockerfileBase,
   dockerfileStorage,
   dockerfileUser,
   dockerfileWorkdir,
@@ -376,5 +377,18 @@ describe("dockerfileUser", () => {
     expect(dockerfileUser("FROM node:24\nCMD node server.js\n")).toBeUndefined();
     expect(dockerfileUser("FROM node:24 AS build\nUSER node\nFROM nginx\n")).toBeUndefined();
     expect(dockerfileUser("FROM node:24\nUSER $APP_USER\n")).toBeUndefined();
+  });
+});
+
+describe("dockerfileBase", () => {
+  it("follows stages and ARG defaults to the image, and reads the last ENV value", () => {
+    expect(
+      dockerfileBase(
+        "ARG T=pz\nFROM a/b:$T AS base\nENV X=1 G='one'\nFROM base\nENV G two\n# ENV G=three\n",
+        "G",
+      ),
+    ).toEqual({ image: "a/b:pz", value: "two" });
+    expect(dockerfileBase("FROM a/b\nENV OTHERG=1 G=$X\n", "G")).toEqual({ image: "a/b" });
+    expect(dockerfileBase("RUN x\n", "G")).toBeUndefined();
   });
 });

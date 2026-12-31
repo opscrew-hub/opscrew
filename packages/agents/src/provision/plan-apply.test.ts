@@ -27,6 +27,7 @@ import {
   MOVE_PLAN_SUFFIX,
   planAndApply,
   REMOVAL_PLAN_SUFFIX,
+  writePlanSidecar,
 } from "./plan-apply";
 import type { SavedPlan } from "./types";
 
@@ -122,7 +123,7 @@ describe("planAndApply with state renames (moved blocks)", () => {
     expect(handler.requests).toEqual([]);
     expect(deps.reporter.text()).toContain(`Saved the plan (hash ${planned.planHash})`);
     expect(deps.reporter.text()).not.toContain("already up to date");
-    const saved = await findSavedPlan(deps.paths.files.plansDir, planned.planHash as string);
+    const saved = await findSavedPlan(deps.paths, planned.planHash as string);
     expect(saved?.moves).toEqual(MOVES);
 
     const applied = await planAndApply(deps, {
@@ -145,7 +146,7 @@ describe("planAndApply with state renames (moved blocks)", () => {
     expect(deps.reporter.text()).toContain(
       `Saved the plan (hash ${planned.planHash}); it changes nothing, nothing was changed.`,
     );
-    const saved = await findSavedPlan(deps.paths.files.plansDir, planned.planHash as string);
+    const saved = await findSavedPlan(deps.paths, planned.planHash as string);
     expect(saved?.changes).toEqual([]);
 
     const approved = await planAndApply(deps, {
@@ -172,9 +173,7 @@ describe("planAndApply with state renames (moved blocks)", () => {
     expect(result.applied).toBe(false);
     const names = await readdir(deps.paths.files.plansDir);
     expect(names.filter((name) => name.endsWith(".tfplan.json"))).toEqual([]);
-    expect(
-      await findSavedPlan(deps.paths.files.plansDir, result.planHash as string),
-    ).toBeUndefined();
+    expect(await findSavedPlan(deps.paths, result.planHash as string)).toBeUndefined();
   });
 
   it("keeps the usual title and cost for a plan with changes and lists its renames too", async () => {
@@ -463,7 +462,7 @@ describe("findSavedPlan validation", () => {
 
   it("returns a complete saved plan", async () => {
     const { deps, hash } = await planned();
-    const saved = await findSavedPlan(deps.paths.files.plansDir, hash);
+    const saved = await findSavedPlan(deps.paths, hash);
     expect(saved?.planHash).toBe(hash);
     expect(saved?.changes).toHaveLength(3);
     expect(saved?.planJson).toBeDefined();
@@ -481,7 +480,7 @@ describe("findSavedPlan validation", () => {
     const { deps, engine, handler, options, hash, sidecar, content } = await planned();
     damage(content);
     await writeFile(sidecar, JSON.stringify(content));
-    const error = await findSavedPlan(deps.paths.files.plansDir, hash).catch((e: unknown) => e);
+    const error = await findSavedPlan(deps.paths, hash).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(OpsCrewError);
     expect(error).toMatchObject({ code: "PLAN_HASH_MISMATCH" });
     expect((error as OpsCrewError).message).toContain(
@@ -498,6 +497,61 @@ describe("findSavedPlan validation", () => {
     expect(handler.requests).toEqual([]);
   });
 
+  const OWNERS: [string, object | undefined, string][] = [
+    ["of another project", { projectId: "copied-from", environment: "prod" }, "another project"],
+    ["of another environment", { environment: "staging" }, "the repository's first app in staging"],
+    ["of another app", { app: "api", environment: "prod" }, "the app api in prod"],
+    ["that names no app and environment", undefined, "an earlier OpsCrew saved it"],
+  ];
+
+  it.each(OWNERS)("refuses a plan %s, whatever it changes", async (_what, owner, named) => {
+    for (const edit of [{}, { changes: [], moves: [] }]) {
+      const { deps, engine, handler, options, hash, sidecar, content } = await planned();
+      const { projectId } = deps.paths;
+      expect(content.target).toEqual({ projectId, environment: "prod" });
+      const target = owner && { projectId, ...owner };
+      await writeFile(sidecar, JSON.stringify({ ...content, ...edit, target }));
+      const error = await findSavedPlan(deps.paths, hash).catch((e: unknown) => e);
+      expect(error).toMatchObject({ code: "PLAN_HASH_MISMATCH" });
+      expect((error as OpsCrewError).message).toContain(named);
+      if (named !== "another project") {
+        expect((error as OpsCrewError).message).toContain(
+          "this is the repository's first app in prod",
+        );
+      }
+      expect((error as OpsCrewError).hint).toContain("plan again");
+      const applying = planAndApply(deps, { ...options, approvePlanHash: hash });
+      await expect(applying).rejects.toMatchObject({ code: "PLAN_HASH_MISMATCH" });
+      expect(engine.calls).not.toContain("apply");
+      expect(handler.requests).toEqual([]);
+      // Only read, by the hash the app's own plan records: an earlier OpsCrew's plan still counts.
+      const read = findSavedPlan(deps.paths, hash, { lastApplied: true }).then(
+        (saved) => saved?.planHash,
+        () => "refused",
+      );
+      expect(await read).toBe(target === undefined ? hash : "refused");
+    }
+  });
+
+  it("keeps the app and the environment as they are, although the redactor knows their names", async () => {
+    const { deps, hash, sidecar } = await planned();
+    const saved = await findSavedPlan(deps.paths, hash);
+    if (saved === undefined) throw new Error("no saved plan");
+    const paths = { ...deps.paths, app: "storefront", environment: "staging" };
+    const { projectId } = paths;
+    for (const name of ["storefront", "staging", projectId])
+      deps.redactor.addLiteral(name, "test-name");
+    await writePlanSidecar({ redactor: deps.redactor, paths }, saved);
+    expect(JSON.parse(await readFile(sidecar, "utf8"))).toMatchObject({
+      target: { projectId, app: "storefront", environment: "staging" },
+    });
+    expect((await findSavedPlan(paths, hash))?.planHash).toBe(hash);
+    await expect(findSavedPlan(deps.paths, hash)).rejects.toMatchObject({
+      code: "PLAN_HASH_MISMATCH",
+      message: expect.stringContaining("the app storefront in staging"),
+    });
+  });
+
   it("ignores unreadable sidecars of other plans", async () => {
     const { deps, hash } = await planned();
     await writeFile(join(deps.paths.files.plansDir, "0-broken.tfplan.json"), "{ not json");
@@ -505,8 +559,8 @@ describe("findSavedPlan validation", () => {
       join(deps.paths.files.plansDir, "1-other.tfplan.json"),
       JSON.stringify({ planHash: "b".repeat(64) }),
     );
-    expect((await findSavedPlan(deps.paths.files.plansDir, hash))?.planHash).toBe(hash);
-    expect(await findSavedPlan(deps.paths.files.plansDir, "c".repeat(64))).toBeUndefined();
+    expect((await findSavedPlan(deps.paths, hash))?.planHash).toBe(hash);
+    expect(await findSavedPlan(deps.paths, "c".repeat(64))).toBeUndefined();
   });
 });
 
@@ -792,7 +846,7 @@ describe("planAndApply and the firewalls a provider's connector applies (ADR 002
     expect(s.engine.applied).toHaveLength(1);
     // The apply is recorded, so naming its hash again plans afresh.
     const hash = s.engine.applied[0]?.approval.approvedPlanHash ?? "";
-    expect((await findSavedPlan(s.deps.paths.files.plansDir, hash))?.appliedAt).toBeDefined();
+    expect((await findSavedPlan(s.deps.paths, hash))?.appliedAt).toBeDefined();
 
     s.contabo.syncError = undefined;
     s.engine.scenario.changes = [];
@@ -1076,7 +1130,7 @@ describe("saved plan sidecars pass through the redactor", () => {
     expect(text).toContain('"[REDACTED:portainer-address]": {');
     expect(JSON.parse(text).planHash).toBe(planned.planHash);
 
-    const saved = await findSavedPlan(deps.paths.files.plansDir, planned.planHash as string);
+    const saved = await findSavedPlan(deps.paths, planned.planHash as string);
     expect(saved?.planFile).toBe(planFile);
     expect(saved?.changes).toEqual(TUNNEL_DELETE);
     const applied = await planAndApply(deps, {
@@ -1101,7 +1155,7 @@ describe("saved plan sidecars pass through the redactor", () => {
     expect(stored.planFile).not.toBe(planFile);
     expect(stored.planFile).toContain("[REDACTED:host]");
 
-    const saved = await findSavedPlan(deps.paths.files.plansDir, planned.planHash as string);
+    const saved = await findSavedPlan(deps.paths, planned.planHash as string);
     expect(saved?.planFile).toBe(planFile);
     await planAndApply(deps, { ...options, approvePlanHash: planned.planHash as string });
     expect(engine.applied.map((a) => a.planFile)).toEqual([planFile]);

@@ -132,6 +132,7 @@ import { fileRulesInput } from "../snapshot/cloud-files-rules";
 import { deletesOldVersions, fileVersionsText } from "../snapshot/cloud-files-text";
 import { readAppValues, writeAppValues } from "../values/record";
 import { requireAtlasAccess, withAtlasOrg } from "./atlas-env";
+import { AWS_FACTS } from "./facts";
 import { awsHostFiles } from "./host";
 import {
   type AwsPluginOptions,
@@ -2861,7 +2862,7 @@ async function provision(
     if (old !== undefined) deps.reporter.warn(old);
   }
   const volumeGrowthWarnings = grownEc2DbVolumeTexts(planSummary);
-  const signIn = subjectChangeText(planSummary.planJson);
+  const signIn = subjectChangeText(planSummary.planJson, AWS_FACTS.repoTrust(target));
   const effects = [
     ...(mergeFirst === undefined ? [] : [mergeFirst]),
     ...(signIn === undefined ? [] : [signIn]),

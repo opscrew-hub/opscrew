@@ -1,5 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are shell syntax, not JavaScript templates.
-import { APP_MARKERS, closedTest, holdTest, otherHoldTest } from "@opscrew/core";
+
+import { APP_MARKERS, closedTest, holdTest, otherHoldTest, POSTGRES_SESSION } from "@opscrew/core";
 import {
   APP_SERVER,
   appFolderSnapshotOf,
@@ -517,8 +518,8 @@ interface DatabaseCommands {
   restore: (host: string, file: string) => string;
 }
 
-/** For a row larger than MySQL's and MariaDB's tools take by default. */
-const LARGE_ROWS = "--max-allowed-packet=1G";
+/** For a row larger than MySQL's and MariaDB's tools and servers take by default. */
+export const LARGE_ROWS = "--max-allowed-packet=1G";
 /** Prints the statement that gives a database the character set and collation `app` has. */
 const CHARACTER_SET =
   "SELECT CONCAT('ALTER DATABASE CHARACTER SET ', DEFAULT_CHARACTER_SET_NAME, ' COLLATE ', DEFAULT_COLLATION_NAME, ';') FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = 'app'";
@@ -567,13 +568,14 @@ export const DATABASES: Record<(typeof DATABASE_KINDS)[number], DatabaseCommands
       file === "-"
         ? `pg_dump -h ${host} -U app -Fc app`
         : `pg_dump -h ${host} -U app -Fc -f ${file} app`,
-    // `--clean` would drop only the objects in the dump: the database is made anew instead.
+    // `--clean` would drop only the objects in the dump: the database is made anew instead, from
+    // `template0`, which nobody can change: PostgreSQL 14 lets every login create in `template1`.
     restore: (host, file) => {
       const load =
         file === "-"
           ? `pg_restore -h ${host} -U app -d app --no-owner --single-transaction`
           : `pg_restore -h ${host} -U app -d app --no-owner --single-transaction ${file}`;
-      return `psql -X -q -h ${host} -U app -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS app WITH (FORCE)" -c "CREATE DATABASE app OWNER app" && ${load}`;
+      return `psql -X -q -h ${host} -U app -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS app WITH (FORCE)" -c "CREATE DATABASE app OWNER app TEMPLATE template0" && ${load}`;
     },
   },
   mysql: mysqlCommands("mysql", "mysqldump", "MYSQL_ROOT_PASSWORD"),
@@ -649,7 +651,7 @@ export function databaseCount(part: SnapshotPart, host: string = part.name): str
       // on a transaction's length is for the check's alone to lift; this one short read may keep it.
       const logins =
         part.logins === true
-          ? `export PGOPTIONS='-c search_path=pg_catalog -c role=none -c statement_timeout=0 -c lock_timeout=0' && ${loginsCheck(host)} && `
+          ? `export PGOPTIONS='${POSTGRES_SESSION} -c statement_timeout=0 -c lock_timeout=0' && ${loginsCheck(host)} && `
           : "";
       return `${login} && pg_isready -q -h ${host} -U app -d app && ${logins}psql -X -q -At -h ${host} -U app -d app -c "${tables} WHERE table_schema NOT IN ('pg_catalog', 'information_schema')"`;
     }

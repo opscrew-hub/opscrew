@@ -63,7 +63,7 @@ import {
   ProbeRuleSchema,
   StreamingSchema,
 } from "./plan";
-import { PublicPortsSchema } from "./public-ports";
+import { PublicPortsIpv6Schema, PublicPortsSchema } from "./public-ports";
 import { PYTHON_BUILD_FIELDS, pythonBuildIssues } from "./python-runtime";
 import { ReleaseTimeoutMinutesSchema } from "./release-timeout";
 import { RUBY_BUILD_FIELDS, rubyBuildIssues } from "./ruby-runtime";
@@ -287,6 +287,7 @@ const DeclaredWebSchema = z
     publicPorts: PublicPortsSchema.optional().describe(
       "Extra public TCP/UDP ports exposed on the server outside the web edge (such as mail or game ports).",
     ),
+    publicPortsIpv6: PublicPortsIpv6Schema.optional(),
     buildContext: RepoPathSchema.optional().describe(
       "The folder the image is built from, relative to the repository.",
     ),

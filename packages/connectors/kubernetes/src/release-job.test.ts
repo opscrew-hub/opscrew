@@ -2,7 +2,7 @@ import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import { applyK8s } from "./apply";
 import { K8S_PLAN_SCHEMA_VERSION, type K8sPlan, k8sPlanHash } from "./hash";
-import { K8sReleaseJobError, runReleaseJob } from "./release-job";
+import { fetchJobPodLogs, K8sReleaseJobError, runReleaseJob } from "./release-job";
 import { createK8sClient } from "./transport";
 import type { K8sResource, K8sTransport } from "./types";
 
@@ -685,5 +685,40 @@ describe("runReleaseJob & applyK8s release Job gating (SC-11104)", () => {
       hint: expect.stringMatching(/check the database[\s\S]*half of it/),
     });
     expect(clock.now()).toBe(2 * minute);
+  });
+});
+
+describe("fetchJobPodLogs", () => {
+  it("leaves out a line the tail may start inside", async () => {
+    const long = "x".repeat(16_385);
+    const client = createK8sClient({
+      clusterServer: "https://k8s.example.com:6443",
+      clusterCaSha256: "a".repeat(64),
+      request: async (req) => ({
+        status: 200,
+        headers: {},
+        body: req.path.endsWith("/log")
+          ? `end of a line\n${long}\nlast\n`
+          : JSON.stringify({ items: [{ apiVersion: "v1", kind: "Pod", metadata: { name: "p" } }] }),
+      }),
+    });
+    expect(await fetchJobPodLogs(client, "shop-prod", "release", 2)).toBe("last");
+  });
+
+  it("leaves out what follows a game's password parameter", async () => {
+    const client = createK8sClient({
+      clusterServer: "https://k8s.example.com:6443",
+      clusterCaSha256: "a".repeat(64),
+      request: async (req) => ({
+        status: 200,
+        headers: {},
+        body: req.path.endsWith("/log")
+          ? "./server -adminpassword hunter2 -port 1\n"
+          : JSON.stringify({ items: [{ apiVersion: "v1", kind: "Pod", metadata: { name: "p" } }] }),
+      }),
+    });
+    expect(await fetchJobPodLogs(client, "shop-prod", "release")).toBe(
+      "./server -adminpassword [REDACTED]",
+    );
   });
 });

@@ -15,15 +15,25 @@
  *   (`OPSCREW_ORIGIN_TLS` decoded into a folder in memory, never in Swarm `configs:`), and
  *   a `dataNodeId`-pinned `certbot` webroot TLS renewal sidecar (`replicas: 1`, `stop-first`).
  */
+import {
+  SITE_HEADERS,
+  UNDERSCORED_ADDRESS_HEADERS,
+  UNDERSCORED_SITE_HEADERS,
+} from "@opscrew/contracts";
 import { escapeRegExp } from "@opscrew/core";
 import type { DeployPlan, PortainerWeb } from "@opscrew/plan-schema";
-import { caddyMemoryMb, type EdgeProxy } from "../edge";
+import { caddyMemoryMb, type EdgeProxy, NGINX_MEMORY_MB, relayService } from "../edge";
 import {
   BASIC_AUTH_FILE,
   basicAuthShellCheck,
   basicAuthShellRender,
   basicAuthSiteFor,
 } from "../edge/basic-auth";
+import {
+  type EdgeAddressHeader,
+  removedAddressHeaders,
+  TUNNEL_ADDRESS_HEADER,
+} from "../edge/client-address";
 import {
   ACME_WEBROOT,
   CERTBOT_LOOP,
@@ -37,11 +47,14 @@ import {
   RELOAD_DIR,
 } from "../edge/nginx";
 import {
+  ACME_CHALLENGES,
   OPENLITESPEED_CAPABILITIES,
   OPENLITESPEED_ERROR_PAGE,
   OPENLITESPEED_HEALTHCHECK,
   QUIC_SHM_DIR,
+  webSocketRules,
 } from "../edge/openlitespeed";
+import { RELAY_CONF, RELAY_SERVICE } from "../edge/openlitespeed-relay";
 import { IMAGES } from "../pins";
 import { PORTAINER_STACK_VARIABLES } from "../portainer-target/stack";
 import { type RuntimeContext, siteHosts } from "../runtime";
@@ -287,6 +300,12 @@ export interface RenderedSwarmEdge {
     service: Record<string, unknown>;
     memoryMb: number;
   };
+  /** OpenLiteSpeed's relay, which its WebSockets go through. */
+  relay?: {
+    name: string;
+    service: Record<string, unknown>;
+    memoryMb: number;
+  };
   /** Config files bound into the Swarm stack (`configs:` map entries). */
   configs: Map<string, string>;
   /** Named volumes to declare at top level (`version` plus optional certbot volumes). */
@@ -300,15 +319,85 @@ function nginxSecurityHeaders(httpsOrTunnel: boolean): string[] {
   ];
 }
 
-function nginxProxyLocationLines(appPort: number): string[] {
+/** The addresses a connector or the user's own proxy reaches the Swarm edge from. */
+const PRIVATE_RANGES = [
+  "127.0.0.0/8",
+  "10.0.0.0/8",
+  "172.16.0.0/12",
+  "192.168.0.0/16",
+  "::1/128",
+  "fc00::/7",
+] as const;
+
+/**
+ * The Cloudflare header the app keeps getting: behind a tunnel from its connector in the stack, and
+ * with Cloudflare's client certificate, which every request served then shows. None otherwise.
+ */
+function swarmEdgeAddressHeader(web: PortainerWeb, originTls: boolean) {
+  if (web.mode === "tunnel") return { ...TUNNEL_ADDRESS_HEADER, ranges: PRIVATE_RANGES };
+  return originTls ? { ...TUNNEL_ADDRESS_HEADER, ranges: ["0.0.0.0/0", "::/0"] } : undefined;
+}
+
+/**
+ * How nginx works out the visitor's address (`$remote_addr`): from Cloudflare's header where
+ * `edge` names one, and behind the user's own proxy from the end of `X-Forwarded-For`, which
+ * `$opscrew_forwarded` then extends as that proxy sent it.
+ */
+function nginxClientAddressLines(edge: EdgeAddressHeader | undefined, ownProxy: boolean): string[] {
+  if (edge?.ranges !== undefined) {
+    return [
+      ...edge.ranges.map((range) => `\tset_real_ip_from ${range};`),
+      `\treal_ip_header ${edge.name};`,
+      "",
+    ];
+  }
+  if (!ownProxy) return [];
+  return [
+    ...PRIVATE_RANGES.map((range) => `\tset_real_ip_from ${range};`),
+    "\treal_ip_header X-Forwarded-For;",
+    "\treal_ip_recursive on;",
+    "\tgeo $realip_remote_addr $opscrew_from_proxy {",
+    "\t\tdefault 0;",
+    ...PRIVATE_RANGES.map((range) => `\t\t${range} 1;`),
+    "\t}",
+    '\tmap "$opscrew_from_proxy:$http_x_forwarded_for" $opscrew_forwarded {',
+    '\t\t"~^1:(.+)$" "$1, $realip_remote_addr";',
+    "\t\tdefault $realip_remote_addr;",
+    "\t}",
+    "",
+  ];
+}
+
+/**
+ * The headers about the visitor and the site that nginx sends the app, as the shared edge's do
+ * (`edge/client-address.ts`). Behind the user's own proxy the site's headers are that proxy's.
+ */
+function nginxForwardedLines(web: PortainerWeb, edge: EdgeAddressHeader | undefined): string[] {
+  const ownProxy = web.mode === "proxy";
+  return [
+    "\t\t\tproxy_set_header X-Real-IP $remote_addr;",
+    `\t\t\tproxy_set_header X-Forwarded-For ${ownProxy ? "$opscrew_forwarded" : "$remote_addr"};`,
+    ...removedAddressHeaders(edge).map((name) => `\t\t\tproxy_set_header ${name} "";`),
+    `\t\t\tproxy_set_header X-Forwarded-Proto ${web.mode === "tunnel" ? "https" : "$scheme"};`,
+    ...(ownProxy
+      ? []
+      : [
+          "\t\t\tproxy_set_header X-Forwarded-Host $host;",
+          ...SITE_HEADERS.map((name) => `\t\t\tproxy_set_header ${name} "";`),
+        ]),
+  ];
+}
+
+function nginxProxyLocationLines(appPort: number, forwarded: readonly string[]): string[] {
   return [
     `\t\t\tset $upstream http://app:${appPort};`,
     "\t\t\tproxy_pass $upstream;",
     "\t\t\tproxy_http_version 1.1;",
+    // As they come: Nginx's temporary files are in the service's memory, which a large one fills.
+    "\t\t\tproxy_request_buffering off;",
+    "\t\t\tproxy_buffering off;",
     "\t\t\tproxy_set_header Host $host;",
-    "\t\t\tproxy_set_header X-Real-IP $remote_addr;",
-    "\t\t\tproxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;",
-    "\t\t\tproxy_set_header X-Forwarded-Proto $scheme;",
+    ...forwarded,
     "\t\t\tproxy_set_header Upgrade $http_upgrade;",
     "\t\t\tproxy_set_header Connection $connection_upgrade;",
   ];
@@ -318,6 +407,7 @@ function nginxProxyLocationLines(appPort: number): string[] {
  * Renders the Swarm Nginx edge service (`target.edge: "nginx"`, FR-11319):
  * - Dedicated `nginx` service on the `edge` overlay network
  * - `resolver 127.0.0.11 valid=10s ipv6=off;` + dynamic `$upstream` proxy to `app:<port>`
+ * - Request bodies and answers go on as they come, never to a file in memory
  * - HTTP Basic Auth in memory (`/tmp/opscrew-auth/basic-auth.htpasswd`) when `security.basicAuth` is set
  * - `/.well-known/opscrew-version` served from `${VERSION_VOLUME}:ro` without Basic Auth
  * - Supports Cloudflare Tunnel, proxy port, tmpfs Origin Cert (`OPSCREW_ORIGIN_TLS`), and
@@ -337,6 +427,8 @@ export function renderSwarmNginxEdge(
   const usesHttps = usesOriginTls || usesCertbot;
   const httpsOrTunnel = usesHttps || web.mode === "tunnel";
   const maxBodyMb = plan.app.maxBodyMb ?? 10;
+  const edgeAddress = swarmEdgeAddressHeader(web, usesOriginTls);
+  const forwarded = nginxForwardedLines(web, edgeAddress);
 
   const versionLocation = [
     `\t\tlocation = ${PORTAINER_VERSION_PATH} {`,
@@ -352,7 +444,7 @@ export function renderSwarmNginxEdge(
       : [
           `\t\tlocation = ${basicAuth.healthPath} {`,
           "\t\t\tauth_basic off;",
-          ...nginxProxyLocationLines(appPort),
+          ...nginxProxyLocationLines(appPort, forwarded),
           "\t\t}",
         ];
 
@@ -364,7 +456,7 @@ export function renderSwarmNginxEdge(
           `\t\t\tauth_basic "${basicAuth.realm}";`,
           `\t\t\tauth_basic_user_file ${SWARM_NGINX_AUTH_DIR}/${BASIC_AUTH_FILE.nginx};`,
         ]),
-    ...nginxProxyLocationLines(appPort),
+    ...nginxProxyLocationLines(appPort, forwarded),
     "\t\t}",
   ];
 
@@ -466,6 +558,7 @@ export function renderSwarmNginxEdge(
           "",
         ]
       : []),
+    ...nginxClientAddressLines(edgeAddress, web.mode === "proxy"),
     "\t# Docker Swarm embedded DNS for dynamic upstream re-resolution across rolling updates.",
     "\tresolver 127.0.0.11 valid=10s ipv6=off;",
     "",
@@ -569,9 +662,17 @@ export function renderSwarmOpenLiteSpeedEdge(
   const headers = [
     ...(httpsOrTunnel ? [`Header set Strict-Transport-Security "${HSTS}"`] : []),
     ...BASELINE_HEADERS.map(([name, value]) => `Header set ${name} "${value}"`),
-    "RequestHeader unset X-Forwarded-For",
-    "RequestHeader unset X-Forwarded-Host",
-    "RequestHeader unset X-Forwarded-Proto",
+    // As the shared edge's: OpenLiteSpeed sends `X-Forwarded-For` itself and no `X-Real-IP`.
+    ...[
+      "X-Real-IP",
+      ...removedAddressHeaders(swarmEdgeAddressHeader(web, usesOriginTls)),
+      ...UNDERSCORED_ADDRESS_HEADERS,
+      "X-Forwarded-For",
+      "X-Forwarded-Host",
+      "X-Forwarded-Proto",
+      ...(web.mode === "proxy" ? [] : SITE_HEADERS),
+      ...UNDERSCORED_SITE_HEADERS,
+    ].map((name) => `RequestHeader unset ${name}`),
   ];
 
   const certPath = usesOriginTls
@@ -744,22 +845,27 @@ export function renderSwarmOpenLiteSpeedEdge(
     "  END_extraHeaders",
     "}",
     "",
-    "websocket / {",
-    `  address                 app:${appPort}`,
+    "rewrite {",
+    "  enable                  1",
+    "  autoLoadHtaccess        0",
+    "  rules                   <<<END_rules",
+    ...rewriteRules,
+    "# WebSockets: an Upgrade request reaches the app as one.",
+    ...webSocketRules(
+      {
+        scheme: httpsOrTunnel || web.mode === "proxy" ? "https" : "http",
+        // Behind your own proxy its `X-Forwarded-For` goes on, the connection's address after it.
+        keep:
+          swarmEdgeAddressHeader(web, usesOriginTls)?.name ??
+          (web.mode === "proxy" ? "X-Forwarded-For" : undefined),
+        upstream: `app:${appPort}`,
+        client: "%{REMOTE_ADDR}",
+      },
+      [`^${escapeRegExp(PORTAINER_VERSION_PATH)}$`, ...(usesCertbot ? [ACME_CHALLENGES] : [])],
+    ),
+    "  END_rules",
     "}",
     "",
-    ...(rewriteRules.length === 0
-      ? []
-      : [
-          "rewrite {",
-          "  enable                  1",
-          "  autoLoadHtaccess        0",
-          "  rules                   <<<END_rules",
-          ...rewriteRules,
-          "  END_rules",
-          "}",
-          "",
-        ]),
     ...(usesHttps
       ? [
           "vhssl {",
@@ -894,12 +1000,14 @@ export function renderSwarmOpenLiteSpeedEdge(
     ["ols_httpd", httpdConf],
     ["ols_vhconf", vhconf],
     ["ols_error", OPENLITESPEED_ERROR_PAGE],
+    [RELAY_SERVICE, RELAY_CONF],
   ]);
   const namedVolumes = [versionVolume, ...(usesCertbot ? SWARM_CERTBOT_VOLUMES : [])];
   return {
     serviceName: "openlitespeed",
     service,
     memoryMb: Math.max(caddyMemoryMb(plan), OPENLITESPEED_MIN_MEMORY_MB),
+    relay: { name: RELAY_SERVICE, service: { ...relayService() }, memoryMb: NGINX_MEMORY_MB },
     stopFirst: web.mode === "caddy",
     ...(usesCertbot
       ? {

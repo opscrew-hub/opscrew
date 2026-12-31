@@ -57,6 +57,13 @@ export type { PortainerFacts, PortainerStackFacts } from "./facts";
 export { normalizeCertFingerprint, sameCertFingerprint } from "./fingerprint";
 export { dockerArchitecture, environmentKind, inspectPortainer } from "./inspect";
 export {
+  askedFor,
+  joinedLogLines,
+  LINE_LEFT_OUT,
+  LogLineJoiner,
+  withoutCutStart,
+} from "./log-parts";
+export {
   COMPOSE_PROJECT_LABEL,
   COMPOSE_SERVICE_LABEL,
   DEPLOY_BRANCH,

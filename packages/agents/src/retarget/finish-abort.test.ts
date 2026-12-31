@@ -129,8 +129,7 @@ describe.skipIf(!findExecutable("git"))("finishRetarget", () => {
       expect.objectContaining({ head: "opscrew/deploy-setup", base: "main" }),
     ]);
     const tree = await git.run("git", [
-      "-C",
-      h.bare,
+      `--git-dir=${h.bare}`,
       "ls-tree",
       "-r",
       "--name-only",
@@ -140,10 +139,9 @@ describe.skipIf(!findExecutable("git"))("finishRetarget", () => {
     expect(tree.stdout).not.toContain("hetzner-vps");
     expect(tree.stdout).toContain("opscrew/plan.yaml");
     // Neither the published files nor the pull request name either server's address.
-    const published = await git.run("git", ["-C", h.bare, "show", "opscrew/deploy-setup"]);
+    const published = await git.run("git", [`--git-dir=${h.bare}`, "show", "opscrew/deploy-setup"]);
     const files = await git.run("git", [
-      "-C",
-      h.bare,
+      `--git-dir=${h.bare}`,
       "grep",
       "-I",
       "-e",

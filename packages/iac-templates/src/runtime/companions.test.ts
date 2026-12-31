@@ -22,6 +22,7 @@ const DIGEST_C = `sha256:${"c".repeat(64)}`;
 
 interface ComposeDoc {
   services: Record<string, Record<string, unknown>>;
+  networks?: Record<string, object>;
   volumes?: Record<string, object>;
 }
 
@@ -36,6 +37,7 @@ function mailSuitePlan() {
         { name: "MAIL_RELAY_PASS", secret: true, source: "user", optional: false },
       ],
       publicPorts: [{ port: 4190, protocol: "tcp", purpose: "ManageSieve" }],
+      publicPortsIpv6: true,
     },
     deploy: { ...base.deploy, strategy: "recreate" },
     storage: {
@@ -161,12 +163,16 @@ describe("renderCompose companions (Feature 070 Wave 2)", () => {
       security_opt: ["no-new-privileges:true"],
       logging: { driver: "json-file", options: { "max-size": "10m", "max-file": "3" } },
       cap_drop: ["ALL"],
-      networks: ["internal"],
+      networks: ["internal", "shop-public"],
       cap_add: ["NET_BIND_SERVICE", "CHOWN"],
     });
 
     // app keeps only app.publicPorts; companions carry their own ports.
     expect(doc.services.app?.ports).toEqual(["4190:4190/tcp"]);
+    // Only the containers that publish ports join the network the deploy makes for them.
+    expect(doc.services.app?.networks).toEqual(["internal", "shop-public"]);
+    expect(doc.services.db?.networks).toEqual(["internal"]);
+    expect(doc.networks).toMatchObject({ "shop-public": { external: true } });
 
     // Top-level volumes include companion-mounted storage.volumes.
     expect(doc.volumes).toMatchObject({

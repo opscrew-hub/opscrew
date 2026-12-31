@@ -97,8 +97,9 @@ traffic with an unpredictable custom request header rather than static firewall 
   `X-OpsCrew-Origin-Token` so your app never sees it. Because Gcore appends the connecting visitor's
   IP to any incoming `X-Forwarded-For` header (rather than exposing a dedicated single-IP header),
   apps that parse `X-Forwarded-For` should use the rightmost Gcore-appended hop rather than blindly
-  trusting an arbitrary leftmost client-supplied entry. On OpenLiteSpeed, OpsCrew strips untrusted
-  `X-Forwarded-*` headers after verifying the origin token.
+  trusting an arbitrary leftmost client-supplied entry. On OpenLiteSpeed,
+  Gcore's own address and the proxy's follow it, so the visitor's is third from the end, and a
+  request whose `X-Forwarded-For` is longer than 160 characters gets a 403.
 
 ## The connection from Gcore to your server
 

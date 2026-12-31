@@ -220,6 +220,10 @@ characters, a value that is part of the image's address or the environment's nam
 addresses (`APP_URL`, `DEFAULT_URI`, `ALLOWED_HOSTS` and `CSRF_TRUSTED_ORIGINS`). The values of
 `OPSCREW_BUILD_ENV` are public, since the build writes them into the site.
 
+A build value named like one of BuildKit's own settings
+(`BUILDKIT_*`, such as `BUILDKIT_SYNTAX`, which picks the program that builds the image) stops the
+build with a message that names it.
+
 ### The dashboard's agent
 
 For [OpsCrew's agent on the server](server-agent.md), which shows the hosted dashboard the app's logs
@@ -248,6 +252,58 @@ The next deploy brings them to the server. A later `opscrew provision` keeps bot
 A LinuxGSM game on bare metal takes the same two. When its agent has
 [RCON](game-server-agent.md#the-rcon-password), `opscrew provision` stores the password in the group
 as the secret `OPSCREW_GAME_RCON_PASSWORD`; don't set it yourself.
+
+### Who may edit OpsCrew's pipeline
+
+The checks above limit which pipeline and branch reach the app's secrets, not what the pipeline is
+given. Whoever may edit OpsCrew's pipeline in Azure DevOps can save variables on it, and some variables
+run a command inside its steps, where the secrets are. By default that is everyone in the project's
+**Contributors**, **Build Administrators** and **Project Administrators** groups.
+
+What OpsCrew does about it:
+
+- Provision, and each deploy or rollback that OpsCrew starts, first reads the pipeline. It stops
+  when the pipeline runs another file, or has variables or variable groups of its own (except
+  `system.debug`), and names them.
+- The pipeline's jobs don't start while one of these variables is set: `BASH_ENV`, `SHELLOPTS`,
+  `NODE_OPTIONS`, `GIT_CONFIG_COUNT`, `GIT_CONFIG_PARAMETERS`, `DOCKER_HOST` or `GODEBUG` (which can make
+  Docker's tools print the registry login into the log). The run then shows them as skipped, and nothing
+  is deployed. A variable your agent's own machine sets doesn't count.
+
+That list can't hold every variable that could do harm, and a push deploys without OpsCrew reading the
+pipeline first. So let only people you trust with the app's secrets edit it. After the first provision:
+
+1. Open **Pipelines > All**, and on the folder **OpsCrew** choose **More actions > Security**.
+2. Select **Contributors** and set **Edit build pipeline** and **Delete build pipeline** to **Deny**. Do the
+   same for any other group that doesn't need them.
+
+A **Deny** wins over what another group allows. If the account of your `AZURE_DEVOPS_TOKEN` is in that
+group too, OpsCrew may no longer register a pipeline for another environment or app; set both to
+**Allow** again while you add one. People who may push to the deploy branch can change the pipeline's
+file, so protect that branch as well.
+
+### A new deploy key or registry token
+
+`opscrew rotate` doesn't replace either on Azure DevOps. Do it by hand, for example when someone
+may have read them.
+
+**The registry token:** make a new one at the registry and revoke the old one. Set
+`OPSCREW_REGISTRY_USER` and `OPSCREW_REGISTRY_TOKEN` to the new values and run `opscrew provision`.
+
+**The deploy key:**
+
+1. Open OpsCrew's folder for the app, `~/.opscrew/projects/<id>/` (for another environment its
+   `environments/<env>/` folder, for a further app `apps/<app>/`). Rename `deploy_key` to
+   `old_deploy_key` and `deploy_key.pub` to `old_deploy_key.pub`.
+2. There, run `ssh-keygen -t ed25519 -f deploy_key` and leave the passphrase empty.
+3. On each server of the app, connect with the old key
+   (`ssh -i old_deploy_key deploy@<server>`), and in `~/.ssh/authorized_keys` add the line of
+   `deploy_key.pub` and delete the line of `old_deploy_key.pub`. Delete any other line you don't
+   know.
+4. Run `opscrew provision`, which stores the new key in the pipeline's secure file. Read its plan
+   before you approve: it must not replace a server.
+5. Delete `old_deploy_key` and `old_deploy_key.pub`. `opscrew secrets status` says whether the
+   [recovery copy](secrets-recovery.md) still needs the new key.
 
 ### Other settings worth turning on
 

@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { testContext, testPlan } from "../__fixtures__/plans";
 import { IMAGES } from "../pins";
 import { renderEdgeSite } from "../runtime";
+import { nginxSiteFiles } from "./__fixtures__/nginx-sites";
 import { NGINX_CONF, NGINX_LOOP } from "./nginx";
 
 /*
@@ -151,6 +152,41 @@ describe.skipIf(reason !== undefined)("the nginx edge (OPSCREW_DOCKER_TESTS=1)",
 
   const https = (host: string, extra = "", path = "/") =>
     `curl -sSk -D - -o /dev/null --connect-to ${host}:443:nginx:8443 ${extra} https://${host}${path}`;
+
+  it("loads each kind of site a plan can have, alone on its server", () => {
+    const dir = join(work, "alone");
+    mkdirSync(dir);
+    const names = new Map<string, string>();
+    for (const { name, content } of nginxSiteFiles()) {
+      if ([...names.values()].includes(content)) continue;
+      writeFileSync(join(dir, `${names.size}.site`), content);
+      names.set(name, content);
+    }
+    // Each file's certificates and includes are the ones it names, made here: a placeholder's, or
+    // an empty file. nginx resolves no upstream's name in the configuration of `-t`.
+    const script = [
+      "mkdir -p /tmp/one && cd /tmp",
+      "sed 's|/etc/nginx/sites|/tmp/one|; s|^pid .*|pid /tmp/t.pid;|' /etc/nginx/nginx.conf > /tmp/nginx.conf",
+      "for file in /etc/nginx/alone/*.site; do",
+      "  rm -rf /tmp/one/*",
+      `  sed -E 's#(ssl_certificate|ssl_client_certificate) [^;]*;#\\1 /etc/nginx/tls/shop/origin.pem;#; s#ssl_certificate_key [^;]*;#ssl_certificate_key /etc/nginx/tls/shop/origin.key;#; s#include /etc/nginx/[^;]*;##' "$file" > /tmp/one/site.conf`,
+      '  nginx -t -q -c /tmp/nginx.conf > /tmp/out 2>&1 || { echo "FAILED $(basename "$file" .site)"; cat /tmp/out; }',
+      "done",
+      "echo looked",
+    ].join("\n");
+    const run = spawnSync(
+      "docker",
+      [
+        ...["run", "--rm", "--user", "1000:1000", "--network", id],
+        ...["-v", `${join(work, "nginx.conf")}:/etc/nginx/nginx.conf:ro`],
+        ...["-v", `${join(work, "tls")}:/etc/nginx/tls:ro`, "-v", `${dir}:/etc/nginx/alone:ro`],
+        ...["--entrypoint", "sh", IMAGES.nginx.ref, "-c", script],
+      ],
+      { encoding: "utf8", timeout: 240_000 },
+    );
+    const said = run.stdout.replace(/FAILED (\d+)/g, (_, n) => `FAILED ${[...names.keys()][n]}`);
+    expect(said, run.stderr).toBe("looked\n");
+  }, 300_000);
 
   it("refuses an unknown hostname on HTTP and in the TLS handshake", () => {
     const http = curl("curl -sS -o /dev/null -H 'Host: other.example.com' http://nginx:8080/");

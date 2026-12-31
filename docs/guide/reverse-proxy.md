@@ -116,8 +116,8 @@ location /docs/ {
 location = /old-pricing { return 301 /pricing; }
 ```
 
-The same with OpenLiteSpeed: each `context` sends its requests on to the app with `type proxy` and
-`handler <app>-kamal-proxy`:
+The header with OpenLiteSpeed: each `context` sends its requests on to the app with `type proxy` and
+`handler <app>-kamal-proxy`. A redirect [doesn't work there](#openlitespeed), so let your app send it:
 
 ```text
 context /docs/ {
@@ -126,16 +126,6 @@ context /docs/ {
   extraHeaders            <<<END_extraHeaders
 Header set Cache-Control "public, max-age=3600"
   END_extraHeaders
-}
-context /old-pricing {
-  type                    proxy
-  handler                 <app>-kamal-proxy
-  rewrite {
-    enable                1
-    rules                 <<<END_rules
-RewriteRule ^ /pricing [R=301,L]
-    END_rules
-  }
 }
 ```
 
@@ -155,22 +145,41 @@ the reason, while the running configuration stays as it was:
 A file for another proxy (an `additions.nginx` on a Caddy server, for instance) is refused with
 how to convert it.
 
+When an edit of `additions.nginx` adds or removes `proxy_set_header X-Real-IP`, run
+`npx opscrew provision` before you push. OpsCrew leaves its own line out when yours is there, so that
+nginx sends the header once. A deploy without that provision stops before it uploads anything.
+
 ### What additions may contain
 
 | Proxy | Allowed |
 |---|---|
 | nginx | `location`, `if`, `add_header`, `proxy_set_header` (at server level), `proxy_hide_header`, `proxy_redirect`, `proxy_pass` (to the app only), `proxy_intercept_errors`, the `proxy_*_timeout` settings, `proxy_buffering`, `proxy_request_buffering`, `error_page`, `return`, `rewrite`, `break`, `internal`, `limit_req` (with a zone named `opscrew_…`), `limit_req_status`, `allow`, `deny`, `client_max_body_size`, `expires`, `etag`, `charset` and the `gzip` settings |
 | Caddy | `header`, `request_header`, `redir`, `rewrite`, `uri`, `respond`, `error`, `abort`, `handle`, `handle_path`, `route`, `handle_response`, `encode`, `basic_auth`, `request_body`, `reverse_proxy` (to the app only), `copy_response`, `copy_response_headers`, and `@name` matchers on path, header, method, query, host, client address and protocol |
-| OpenLiteSpeed | `context` blocks with `type proxy` and `handler <app>-kamal-proxy`, and in them `extraHeaders` (`Header`, `RequestHeader`), `rewrite` (`enable`, `inherit`, `rules` with `RewriteCond` and `RewriteRule`), `accessControl` (`allow`, `deny`), `addDefaultCharset`, `enableExpires`, `expiresDefault` and `expiresByType` |
+| OpenLiteSpeed | `context` blocks with `type proxy` and `handler <app>-kamal-proxy`, and in them `extraHeaders` (`Header`, `RequestHeader`), `accessControl` (`allow`, `deny`), `addDefaultCharset`, `enableExpires`, `expiresDefault` and `expiresByType` |
 
 Anything else is refused as "not supported in additions yet". Tell OpsCrew if you need a directive
 that is missing.
 
+### Rules on the visitor's address
+
+On Caddy, which matcher holds the visitor's address depends on what is in front of your site:
+
+- **Cloudflare's proxy, [Fastly](fastly.md) or a Cloudflare Tunnel:** use `client_ip`.
+- **Nothing** (a DNS-only record, for example)**:** use `remote_ip`, and `{remote_host}` instead of
+  `{client_ip}`. The server may trust Cloudflare for its other apps, and anyone can send your site a
+  request from Cloudflare's addresses with a Worker, naming any address they like. `client_ip` would
+  believe it.
+- **[Bunny.net](bunny.md) or [Gcore](gcore.md):** neither holds it. Both see the provider's server,
+  which many visitors share, so set rules on addresses at the provider.
+
+On nginx, `allow` and `deny` see the visitor's address, except behind Bunny.net and Gcore, where they
+see the provider's server too. `limit_req` with your app's zone counts each visitor everywhere.
+
 ## OpenLiteSpeed
 
 OpenLiteSpeed runs from LiteSpeed's official image, `litespeedtech/openlitespeed`, pinned by its
-digest. Its admin console is off, and nothing names the server: no `Server` header, and OpsCrew's
-own error pages. Before every reload OpsCrew checks that each certificate the configuration names
+digest. Its admin console is off, and nothing names it: no `Server` header (only an answer that came
+through the relay below may have one, `nginx`), and OpsCrew's own error pages. Before every reload OpsCrew checks that each certificate the configuration names
 is there, and runs `openlitespeed -t`; when either fails, the running configuration stays.
 
 **The page cache is off.** Turned on, OpenLiteSpeed's cache would keep every page, a signed-in
@@ -190,12 +199,55 @@ Where it differs from Caddy and nginx:
 - **`name` and `www.name` share one virtual host** and one certificate. When the plan lists only
   one of them, the other gets a 403.
 - **Size:** the image is about 1.1 GB, since every OpenLiteSpeed image carries PHP. Its container
-  gets 128 MB of memory, which design counts.
+  gets 128 MB of memory, and the relay below 64 MB; design counts both.
+- **WebSockets go through a relay,** a small nginx beside it (the edge's container
+  `openlitespeed-relay`, without a published port). OpenLiteSpeed passes everything on a WebSocket's
+  connection straight on, whether or not your app accepted the WebSocket. The relay ends the
+  connection when it didn't, so Basic Auth and the `accessControl` of your own contexts hold for
+  every request. About 2,000 WebSockets can be open at once on the server, all its apps together.
+- **No `rewrite` in your own contexts:** OpenLiteSpeed skips a context's rewrite rules when the
+  context sends its requests on to an app, as all of yours do, so OpsCrew refuses the block. If an
+  app already deployed has one, the next `npx opscrew provision` names the line and changes nothing:
+  remove the block and run it again. To refuse addresses use `accessControl`, and do everything else
+  in your app, or use Caddy or nginx.
 - **Cloudflare's authenticated origin pulls:** a request without Cloudflare's client certificate
   fails its handshake instead of getting a 400. OpenLiteSpeed accepts only a client certificate
   that may sign certificates (`keyCertSign`), so the one OpsCrew makes for it carries that. One made
   earlier for Caddy or nginx doesn't: provision then stops before any change and says how to
   replace it.
+- **The headers about the visitor:** it doesn't send `X-Real-IP`. With several
+  [web copies](scaling.md), your app also gets such headers as the visitor sent them, so
+  read `X-Forwarded-For` from its end: the last address is the proxy's own, the one before it the
+  visitor's. Behind a Cloudflare Tunnel `X-Forwarded-Proto` says `http`, except on a WebSocket.
+- **`X-Real-IP` behind Cloudflare or a tunnel:** your app gets Cloudflare's address for the visitor
+  whether or not the visitor sends this header. Browsers never do. When it comes after Cloudflare's
+  `CF-Connecting-IP`:
+  - a WebSocket gets a 403 if it names another address, because your own rules would see that one;
+  - another request goes through, with an encoded slash (`%2F`) in the path as `/`;
+  - when it is empty, your app gets the address of Cloudflare's server.
+
+  Where only Cloudflare or the tunnel reaches your server, a request with this header also gets a 403
+  when the header holds something that isn't an address, or when the request comes from an address
+  OpenLiteSpeed doesn't know as Cloudflare's, such as [one of Docker's](#visitors-over-ipv6). With
+  `security.httpAllowedFrom: any`, and for a [second app](shared-server.md) on a server OpsCrew
+  created for another one, your app then gets the address the request came from instead.
+- **`CF-Connecting-IP`, when visitors can also reach the server directly** (the same two cases): your
+  app gets this header from them too, with whatever they wrote in it. Read the visitor's address from
+  `X-Forwarded-For`.
+- **A Cloudflare Worker that calls a site Cloudflare doesn't proxy** (for a webhook, say):
+  OpenLiteSpeed reads the visitor's address from such a request's headers, where a Worker can write
+  any address. Your app gets the address the request came from instead. With several
+  [web copies](scaling.md), such requests go to the first copy only. A site with your own
+  additions refuses such a request with a 403, except at your app's health path, because your rules
+  would see the address the Worker named and OpenLiteSpeed has no way to show them the other one. If
+  a Worker has to call your app, leave the additions out, put the site behind Cloudflare's proxy, or
+  use Caddy or nginx. An `app.healthPath` with a query string (`/up?full=1`) isn't exempt, so use
+  one without: OpsCrew's own check from Cloudflare would get the 403 too.
+- **Behind [Fastly](fastly.md)** `X-Forwarded-For` holds Fastly's address, because OpenLiteSpeed
+  doesn't know Fastly's header. Read the visitor's from `Fastly-Client-IP`.
+- **Behind [Bunny.net](bunny.md) and [Gcore](gcore.md)** the last two addresses in
+  `X-Forwarded-For` are the provider's and the proxy's. The visitor's is in `X-Real-IP` behind
+  Bunny.net, and third from the end of `X-Forwarded-For` behind Gcore.
 - **Not in a Portainer stack or on a [preview](previews.md) server:** both keep Caddy.
 
 ## Coming from Vercel: `vercel.json`
@@ -233,7 +285,19 @@ together, an unknown path tries `<path>.html`, and then gets the app's own 404 i
 For apps deployed on servers behind OpsCrew's shared edge proxy (cloud VPS providers, your own
 server, Portainer, or localhost — not managed cloud targets, serverless sites, or shared hosting),
 the edge terminates TLS and forwards `X-Forwarded-Proto`, `X-Forwarded-Host`, and
-`X-Forwarded-For` to your app container over the private Docker bridge network. Your app should
+`X-Forwarded-For` to your app container over the private Docker bridge network.
+`X-Real-IP` (which OpenLiteSpeed doesn't send) holds the visitor's address, also behind a Cloudflare
+Tunnel. `X-Forwarded-For` holds it too, with the proxy's own private address after it, which a
+framework that trusts the private ranges below skips. Other such headers are removed, except your
+edge provider's own: `CF-Connecting-IP` behind Cloudflare. With `security.httpAllowedFrom: any`, and
+for a [second app](shared-server.md) on a server OpsCrew created for another one, your app on Caddy
+and nginx gets that one only on requests from Cloudflare's addresses. It is missing there where
+Cloudflare reaches the server over IPv6 [from an address of Docker's](#visitors-over-ipv6), which
+`X-Forwarded-For` then holds too. OpenLiteSpeed passes it on from everyone, so read
+`X-Forwarded-For` there.
+`X-Forwarded-Host` and `X-Forwarded-Proto` hold the site's hostname and `https`; `X-Forwarded-Scheme`, `X-Forwarded-Ssl` and `X-Forwarded-Port` are removed,
+except behind a reverse proxy of your own. [OpenLiteSpeed](#openlitespeed) has limits
+here, and so has a server [behind a tunnel](#known-limits) whose Docker has address pools of its own. Your app should
 trust **only private/Docker proxy ranges** (`127.0.0.0/8`, `::1/128`, `10.0.0.0/8`,
 `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`) — **never wildcard `"*"`** or Express
 `trust proxy: true`, which would allow external clients to spoof `X-Forwarded-For` or
@@ -259,6 +323,104 @@ applies safe private-range configuration automatically for these frameworks:
 - **Ruby on Rails and Next.js:** Rails' `ActionDispatch::RemoteIp::TRUSTED_PROXIES` already trusts
   loopback and RFC 1918/ULA private ranges by default; Next.js reads forwarded headers directly, so
   neither requires an automatic edit.
+
+### Behind a reverse proxy of your own
+
+In a [Portainer stack](portainer-target.md#how-visitors-reach-your-app) behind your own proxy,
+OpsCrew's Caddy takes the visitor's address from `X-Forwarded-For`: the last address there that
+isn't a private one. An `X-Real-IP` that reaches it is never used, since your proxy may have passed
+on what a visitor wrote.
+
+So your proxy has to add the visitor's address to the end of `X-Forwarded-For`, as nginx does with
+`$proxy_add_x_forwarded_for` and Caddy and Traefik do by themselves. If Cloudflare is in front of
+your proxy, that address is Cloudflare's until you tell your proxy to trust it. List all of
+[Cloudflare's ranges](https://www.cloudflare.com/ips/) where these examples show one.
+
+nginx:
+
+```nginx
+set_real_ip_from 173.245.48.0/20;
+real_ip_header CF-Connecting-IP;
+location / {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+}
+```
+
+Caddy:
+
+```caddyfile
+{
+	servers {
+		trusted_proxies static 173.245.48.0/20
+		client_ip_headers CF-Connecting-IP
+	}
+}
+shop.example.com {
+	reverse_proxy 127.0.0.1:8080 {
+		header_up X-Forwarded-For {client_ip}
+	}
+}
+```
+
+What your app sees otherwise:
+
+- **your proxy sends no `X-Forwarded-For`:** your proxy's own address for everyone;
+- **your proxy doesn't know the service in front of it:** that service's address, for example
+  Cloudflare's;
+- **a visitor from your home network:** your proxy's address, because every address on the way is a
+  private one.
+
+## Visitors over IPv6
+
+On your own server or one OpsCrew created, the reverse proxy is also on a Docker network of its own
+with IPv6 (`opscrew-edge-public`), so your app sees the visitor's own address over IPv6 too. The
+same goes for Gitea's SSH port and the storage server's proxy. An app's
+[public ports](public-ports.md#visitors-over-ipv6) get such a network (`<app>-public`) only when you
+ask for it. Your app's other containers keep IPv4 only. A site behind a Cloudflare Tunnel needs none
+of this.
+
+**What changes on the server.** With its first network with IPv6, Docker turns on IPv6 forwarding for
+the whole server and sets the policy of ip6tables' `FORWARD` chain to `DROP`, so the server forwards
+IPv6 traffic only for Docker. If you use `ufw`, its rules no longer apply over IPv6 to the ports
+Docker publishes on that network, as they never do over IPv4; the deploy says so once.
+
+- **On your own server** (also one OpsCrew sets up with a plan of its own on it, on netcup
+  for example) you approve this first: `npx opscrew provision` shows it as a step of the
+  server's plan. Until then deploys change nothing there. Forwarding that is already on needs no
+  approval. You approve or decline that plan as a whole: if you decline it, its other steps don't
+  run either.
+- **On a server OpsCrew created** the next deploy does it, and `npx opscrew provision` says so.
+- **Gitea's and the storage server's plans** say it in their own steps.
+
+The deploy sets it up, without stopping other apps, when:
+
+- **the server has an IPv6 route to the internet**;
+- **Docker can make such a network** (Docker 27 and newer do by themselves);
+- **with nginx, every app on the server listens over IPv6.** An app last deployed by an older
+  OpsCrew doesn't yet: update OpsCrew in every app on the server, deploy each, and enable Gitea or
+  Headscale again if you use them. Deploy none of them with the older version afterwards: visitors
+  over IPv6 couldn't reach that app until its next deploy with the new one.
+
+Otherwise the site still works over IPv6, but your app sees an address of Docker's instead of the
+visitor's, and the deploy's log says why when there is something to do. So a limit per visitor
+address counts everyone over IPv6 together there.
+
+**A server whose kernel gets its IPv6 route from router advertisements** stays without it: a Docker
+network with IPv6 turns on IPv6 forwarding, and Linux then drops such a route unless the
+network interface accepts advertisements anyway. OpsCrew never changes that. To change it yourself,
+with `eth0` replaced by the interface the deploy's log names, run this on the server and deploy again:
+
+```bash
+echo 'net.ipv6.conf.eth0.accept_ra = 2' | sudo tee /etc/sysctl.d/60-accept-ra.conf
+sudo sysctl -p /etc/sysctl.d/60-accept-ra.conf
+```
+
+Keep a way in over IPv4 while you try it.
+
+On a Portainer, see [How visitors reach your app](portainer-target.md#how-visitors-reach-your-app).
 
 ## Environment password protection (HTTP Basic Auth)
 
@@ -293,7 +455,8 @@ How each proxy enforces it:
   can read it without exposing it world-readable, binds a `realm` and `userDB` to `context /`, and
   adds an unauthenticated exact-match regex context for `app.healthPath`.
 
-HTTP Basic Auth's health-check exemption matches only the exact `app.healthPath`. (By contrast, if
+HTTP Basic Auth's health-check exemption matches only the exact `app.healthPath`. No proxy can
+match one with a query string, so OpsCrew refuses such a plan while Basic Auth is on. (By contrast, if
 you use Cloudflare Access instead, its bypass application covers `app.healthPath` and every path
 under that prefix — see [Previews](previews.md#password-or-cloudflare-access-protection).)
 
@@ -337,4 +500,6 @@ Apps that expose a Server-Sent Events (SSE) stream or a remote **MCP Streamable 
 
 - **Portainer:** the stack's Caddy does not use your additions yet; provision warns when you have
   them.
+- **Behind a Cloudflare Tunnel on your own server**, when its Docker has address pools of its own
+  (`default-address-pools`), the visitor's address isn't in `X-Forwarded-For` and `X-Real-IP`.
 - **[Apache](https://httpd.apache.org/) and [Traefik](https://traefik.io/)** are not offered.

@@ -434,9 +434,12 @@ export interface ProvisionOptions {
   /**
    * What the recovery copy's first key needs, asked only when the first copy is made: the user's
    * own age recipient, or the file to write a new key to (a prompt or `--key-out`), and a backup
-   * recipient.
+   * recipient. `given`: every recipient the user named, for keys the repository brought with it.
    */
-  recovery?: Pick<RefreshRecoveryOptions, "recipient" | "keyOut" | "sealFirstKey" | "backup">;
+  recovery?: Pick<
+    RefreshRecoveryOptions,
+    "recipient" | "keyOut" | "sealFirstKey" | "backup" | "given"
+  >;
   /**
    * GitHub Pages: `--pages-verification <value>`, the value of GitHub's domain verification record
    * from the GitHub account's Pages settings. It replaces the one an earlier run recorded.

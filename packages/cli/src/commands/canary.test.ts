@@ -20,6 +20,8 @@ const SHA = "d".repeat(64);
 const DIGEST = `${REPO}@sha256:${SHA}`;
 const WORKFLOW_CONTENT = "name: OpsCrew deploy\non: workflow_dispatch\n";
 const dirs: string[] = [];
+/** The environment with OpsCrew's folder for the project at `cwd`. */
+const homeOf = (cwd: string) => ({ OPSCREW_HOME: join(cwd, "opscrew-home") });
 
 afterEach(async () => {
   for (const dir of dirs.splice(0)) {
@@ -110,7 +112,7 @@ async function setup() {
   dirs.push(cwd);
   execFileSync("git", ["init", "-q"], { cwd });
   execFileSync("git", ["remote", "add", "origin", "https://github.com/acme/shop.git"], { cwd });
-  const paths = resolveProjectPaths(cwd);
+  const paths = resolveProjectPaths(cwd, { env: homeOf(cwd) });
   const base = testPlan();
   const plan = {
     ...base,
@@ -129,7 +131,7 @@ async function setup() {
 describe("opscrew canary (Feature 058 Wave A)", () => {
   it("lists start, set, promote, abort, and status in --help", async () => {
     const { cwd } = await setup();
-    const ctx = createTestContext({ cwd });
+    const ctx = createTestContext({ cwd, env: homeOf(cwd) });
     expect(await main(["node", "opscrew", "canary", "--help"], ctx)).toBe(0);
     expect(ctx.output).toContain("start");
     expect(ctx.output).toContain("set");
@@ -169,7 +171,7 @@ describe("opscrew canary (Feature 058 Wave A)", () => {
       },
     };
     const canary = async (...args: string[]) => {
-      const ctx = withServices(createTestContext({ cwd }), services);
+      const ctx = withServices(createTestContext({ cwd, env: homeOf(cwd) }), services);
       const file = join(cwd, "report.json");
       const code = await main(["node", "opscrew", "--report", file, "canary", ...args], ctx);
       const report = RunReportSchema.parse(JSON.parse(await readFile(file, "utf8")));
@@ -240,7 +242,7 @@ describe("opscrew canary (Feature 058 Wave A)", () => {
       },
     };
     const first = async () => {
-      const ctx = withServices(createTestContext({ cwd }), services);
+      const ctx = withServices(createTestContext({ cwd, env: homeOf(cwd) }), services);
       expect(await main(["node", "opscrew", "canary", "status"], ctx), ctx.errors).toBe(0);
       return ctx.output.split("\n")[0];
     };
@@ -278,7 +280,7 @@ describe("opscrew canary (Feature 058 Wave A)", () => {
       },
     };
     const run = async (...args: string[]) => {
-      const ctx = withServices(createTestContext({ cwd }), services);
+      const ctx = withServices(createTestContext({ cwd, env: homeOf(cwd) }), services);
       const code = await main(["node", "opscrew", "canary", ...args], ctx);
       return { code, ctx };
     };
@@ -330,7 +332,7 @@ describe("opscrew canary (Feature 058 Wave A)", () => {
     };
 
     // 1. Without --approve in non-TTY script, refuses and prints the exact hash
-    const first = withServices(createTestContext({ cwd }), services);
+    const first = withServices(createTestContext({ cwd, env: homeOf(cwd) }), services);
     expect(
       await main(
         ["node", "opscrew", "canary", "start", "--image", DIGEST, "--percent", "20"],
@@ -342,7 +344,7 @@ describe("opscrew canary (Feature 058 Wave A)", () => {
     expect(match?.[1]).toMatch(/^[0-9a-f]{64}$/);
 
     // 2. With --approve <hash>, dispatches the deploy workflow in canary mode
-    const second = withServices(createTestContext({ cwd }), services);
+    const second = withServices(createTestContext({ cwd, env: homeOf(cwd) }), services);
     expect(
       await main(
         [
@@ -375,21 +377,21 @@ describe("opscrew canary (Feature 058 Wave A)", () => {
     canaryActive = true;
 
     // 3. Read-only status prints structured canary and rollout info
-    const third = withServices(createTestContext({ cwd }), services);
+    const third = withServices(createTestContext({ cwd, env: homeOf(cwd) }), services);
     expect(await main(["node", "opscrew", "canary", "status"], third)).toBe(0);
     expect(third.output).toContain("Server app: canary=running");
     expect(third.output).toContain("rollout=enabled (20%)");
     expect(third.output).toContain("shop-canary-1:3000");
 
     // 4. Promote with --approve <hash> clears rollout via host plan and dispatches deploy workflow
-    const promoteDry = withServices(createTestContext({ cwd }), services);
+    const promoteDry = withServices(createTestContext({ cwd, env: homeOf(cwd) }), services);
     expect(await main(["node", "opscrew", "canary", "promote"], promoteDry)).toBe(1);
     const promoteHash = /--approve ([0-9a-f]{64})/.exec(
       `${promoteDry.output}\n${promoteDry.errors}`,
     )?.[1];
     expect(promoteHash).toMatch(/^[0-9a-f]{64}$/);
 
-    const promoteRun = withServices(createTestContext({ cwd }), services);
+    const promoteRun = withServices(createTestContext({ cwd, env: homeOf(cwd) }), services);
     expect(
       await main(
         ["node", "opscrew", "canary", "promote", "--approve", promoteHash as string],

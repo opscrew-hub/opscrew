@@ -54,6 +54,17 @@ import {
 import { GAME_MIGRATE_SEED_HELPERS } from "./game-migrate-copy";
 import { DOCKER_LINUXGSM_HOME } from "./game-migrate-layout";
 import {
+  FIRST_PASSWORD_CHECK,
+  FIRST_PASSWORD_FUNCTIONS,
+  FIRST_PASSWORD_INSPECTION,
+  FIRST_PASSWORD_VERIFY,
+  firstPasswordApply,
+  firstPasswordParams,
+  LINUXGSM_FIRST_PASSWORD_FACTS,
+  LINUXGSM_FIRST_PASSWORD_SETTINGS,
+  parseFirstPasswordFacts,
+} from "./linuxgsm-first-password";
+import {
   ADMIN_EDGE_OWN_FUNCTION,
   ADMIN_EDGE_SITE_FUNCTIONS,
   checkLinuxGsmPortParams,
@@ -81,6 +92,7 @@ import {
   retainPortsParam,
   retainPortsScriptParams,
   retainPortsTitle,
+  stopGameLines,
   UFW_RULES_FUNCTION,
 } from "./linuxgsm-ports";
 import {
@@ -520,7 +532,17 @@ export function renderLinuxGsmSendHelper(
     "  exit 3",
     "fi",
     ...(capture
-      ? [`/usr/bin/tmux -S "$sock" capture-pane -p -J -S -200 -t "${paneTarget}"`]
+      ? [
+          `text=$(/usr/bin/tmux -S "$sock" capture-pane -p -J -S -200 -t "${paneTarget}")`,
+          // Read after the lines, so it is never too small for them.
+          `history=$(/usr/bin/tmux -S "$sock" display-message -p -t "${paneTarget}" '#{history_size}')`,
+          "# With more lines above them, the first can be the rest of a line the pane wrapped.",
+          'if [ "${history:-0}" -gt 200 ]; then',
+          "  printf '%s\\n' \"$text\" | /usr/bin/sed 1d",
+          "else",
+          "  printf '%s\\n' \"$text\"",
+          "fi",
+        ]
       : [
           `/usr/bin/tmux -S "$sock" send-keys -t "${paneTarget}" -l -- "$line"`,
           `/usr/bin/tmux -S "$sock" send-keys -t "${paneTarget}" Enter`,
@@ -641,6 +663,8 @@ const LinuxGsmInstallParamsSchema = z
     ...START_SCRIPT_PARAMS,
     /** The game's Steam login (#636): never its values, which follow on standard input. */
     steamLogin: SteamLoginParamSchema.optional(),
+    /** The server makes the game's first password, in place of LinuxGSM's public one. */
+    firstPassword: z.literal("written").optional(),
     ...BEDROCK_PUBLIC_IP_PARAMS,
   })
   .superRefine((p, ctx) => {
@@ -648,6 +672,13 @@ const LinuxGsmInstallParamsSchema = z
     const startIssue = startScriptParamsIssue(startScriptGame(p.app, p.serverScript), p);
     if (startIssue !== undefined) {
       ctx.addIssue({ code: "custom", path: ["startScript"], message: startIssue });
+    }
+    if (p.firstPassword !== undefined && !LINUXGSM_FIRST_PASSWORD_SETTINGS.has(p.serverScript)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["firstPassword"],
+        message: "is only for a game with a public first password",
+      });
     }
     const bedrockIssue = bedrockPublicIpParamsIssue(
       { app: p.app, home: linuxGsmHomeDir(p.app), serverScript: p.serverScript },
@@ -770,6 +801,7 @@ export const LinuxGsmFactsSchema = z.strictObject({
   ...LINUXGSM_PORT_FACTS,
   ...START_SCRIPT_FACTS,
   ...LINUXGSM_STEAM_FACTS,
+  ...LINUXGSM_FIRST_PASSWORD_FACTS,
   ...BEDROCK_PUBLIC_IP_FACTS,
 });
 export type LinuxGsmFacts = z.infer<typeof LinuxGsmFactsSchema>;
@@ -821,6 +853,7 @@ export function parseLinuxGsmFacts(stdout: string): LinuxGsmFacts {
     ...parseLinuxGsmPortFacts(map),
     ...parseStartScriptFacts(map),
     ...parseSteamFacts(map),
+    ...parseFirstPasswordFacts(map),
     ...parseBedrockPublicIpFacts(map),
   });
 }
@@ -885,6 +918,12 @@ export async function inspectLinuxGsm(
       : serverScript === undefined
         ? `\n${STEAM_ANY_INSPECTION}`
         : "";
+  // A game with a public first password also says whether it still has it.
+  const firstParams =
+    serverScript === undefined
+      ? {}
+      : firstPasswordParams(linuxGsmConfigDir(app, serverScript), serverScript);
+  const first = Object.keys(firstParams).length > 0 ? `\n${FIRST_PASSWORD_INSPECTION}` : "";
   const script = buildScript(
     "linuxgsm.inspect",
     {
@@ -916,6 +955,7 @@ export async function inspectLinuxGsm(
         : steamLogin === undefined
           ? {}
           : steamLoginScriptParams(linuxGsmConfigDir(app, serverScript), serverScript)),
+      ...firstParams,
       ...bedrockPublicIpPaths(app),
     },
     `${GAME_FILES_PROBE}
@@ -991,7 +1031,7 @@ fi
 if admin_edge_sites_present; then echo "admin_edge_site=present"; else echo "admin_edge_site=absent"; fi
 ${INSPECT_START_SCRIPT}
 ${INSPECT_BEDROCK_PUBLIC_IP}
-${nativeAgentProbe}${steam}`,
+${nativeAgentProbe}${steam}${first}`,
   );
   const res = await readAsRoot(
     remote,
@@ -1176,6 +1216,16 @@ export function linuxGsmUndoSteps(facts: HostFacts): HostStep[] {
 }
 
 /**
+ * Whether the step has to replace the game's public first password. An `unclear` one blocks nothing:
+ * provision's note and verify say what to look at.
+ */
+function firstPasswordDue(serverScript: string, current: LinuxGsmFacts | undefined): boolean {
+  if (!LINUXGSM_FIRST_PASSWORD_SETTINGS.has(serverScript)) return false;
+  const state = current?.firstPassword;
+  return state === undefined || state === "preset" || state === "empty" || state === "absent";
+}
+
+/**
  * Builds a deterministic, hash-bindable {@link HostPlan} to install, update, or remove a
  * bare-metal LinuxGSM game server on a Linux host.
  */
@@ -1267,6 +1317,7 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
               : "written",
         }
       : {}),
+    ...(firstPasswordDue(options.serverScript, current) ? { firstPassword: "written" } : {}),
     ...bedrockPublicIpParams(options.app, linuxGsmHomeDir(options.app), options.serverScript),
   };
 
@@ -1291,6 +1342,7 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
     ports.inPlace &&
     startScriptInPlace(parsed.data, cur) &&
     parsed.data.steamLogin !== "written" &&
+    parsed.data.firstPassword === undefined &&
     bedrockPublicIpInPlace(parsed.data, cur) &&
     cur?.userPresent === true &&
     cur.userIds !== undefined &&
@@ -1314,7 +1366,8 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
         cur.sendHelperSha256 === undefined));
 
   // An installed game stops for a changed port (Q10); a new one gets its ports before it starts.
-  const restart = ports.portsChange && cur?.gameFilesPresent === true;
+  const installed = cur?.gameFilesPresent === true;
+  const restart = ports.portsChange && installed;
   const nodejs = parsed.data.installNodejs === true ? " and nodejs" : "";
   const portWords = linuxGsmPortTitle(
     parsed.data,
@@ -1327,6 +1380,12 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
     parsed.data.steamLogin === "written"
       ? `, write the game's Steam login to ${linuxGsmConfigDir(options.app, options.serverScript)}/secrets-${options.serverScript}.cfg (only ${linuxGsmUser(options.app)} can read it)`
       : "";
+  const firstSetting = LINUXGSM_FIRST_PASSWORD_SETTINGS.get(options.serverScript);
+  const firstTitle =
+    parsed.data.firstPassword === undefined
+      ? ""
+      : `, have the server make a random ${firstSetting} in ${linuxGsmConfigDir(options.app, options.serverScript)}/secrets-${options.serverScript}.cfg if the game still has LinuxGSM's public one or none (only ${linuxGsmUser(options.app)} and root can read it${installed ? "; a running game restarts" : ""})`;
+  const restarts = restart || (parsed.data.firstPassword !== undefined && installed);
   // A migration's verified backup seeds the game files instead of LinuxGSM's auto-install (092).
   const gameFiles =
     parsed.data.seedFrom === undefined
@@ -1336,9 +1395,9 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
     id: "linuxgsm",
     title: inPlace
       ? `Keep bare-metal LinuxGSM runtime (${options.serverScript}) for "${options.app}"`
-      : `Install bare-metal LinuxGSM and dependencies (including sudo${nodejs}) for "${options.app}", ${gameFiles}, install a read-only journal helper that deploy may run through sudo${portWords}${startScriptTitle(parsed.data, linuxGsmUser(options.app))}${bedrockPublicIpTitle(parsed.data)}${steamTitle}, then enable and start the service${
+      : `Install bare-metal LinuxGSM and dependencies (including sudo${nodejs}) for "${options.app}", ${gameFiles}, install a read-only journal helper that deploy may run through sudo${portWords}${startScriptTitle(parsed.data, linuxGsmUser(options.app))}${bedrockPublicIpTitle(parsed.data)}${steamTitle}${firstTitle}, then enable and start the service${
           parsed.data.afterPrivateNetwork === true
-            ? restart
+            ? restarts
               ? ", which starts after the private network"
               : ", which starts after the private network (a running game isn't restarted: systemd only reloads its unit)"
             : ""
@@ -1591,12 +1650,18 @@ fi${steam.verify}`,
     ...(data.steamLogin === undefined
       ? {}
       : steamLoginScriptParams(linuxGsmConfigDir(data.app, data.serverScript), data.serverScript)),
+    ...(data.firstPassword === undefined
+      ? {}
+      : firstPasswordParams(linuxGsmConfigDir(data.app, data.serverScript), data.serverScript)),
     ...bedrockPublicIpVariables(data.app, homeDir, data),
   };
   // Empty for a game without a Steam login, whose scripts stay as they were.
   const steam = data.steamLogin !== undefined;
   const steamWrites = data.steamLogin === "written";
   const steamFunctions = steam ? `${STEAM_FUNCTIONS}\n` : "";
+  // Empty for every plan that makes no first password.
+  const first = data.firstPassword !== undefined;
+  const firstFunctions = first ? `${FIRST_PASSWORD_FUNCTIONS}\n` : "";
   // Empty for a plan without ports and public ports, whose scripts stay as they were.
   const ports = linuxGsmPortScripts(data);
   // So is this one without a start script.
@@ -1844,7 +1909,7 @@ done' opscrew "$HOME_DIR" "$SERVER_SCRIPT" 8<&- 9<&- </dev/null >/dev/null 2>&1 
       checkAndVerifyParams,
       `${GAME_FILES_PROBE}
 ${LGSM_SHA_FUNCTION}
-${ports.functions}${steamFunctions}ok=1
+${ports.functions}${steamFunctions}${firstFunctions}ok=1
 game_ready || ok=0${seedCheckLine}
 # A successful 'stop' is intentional. Only repair missing, disabled or failed units.
 systemctl is-enabled --quiet "$UNIT_NAME" 2>/dev/null || ok=0
@@ -1910,7 +1975,7 @@ ${ports.check}${start.check}${bedrock.check}${
     : steam
       ? "steam_block_last && steam_mode_ok || ok=0\n"
       : ""
-}if [ "$ok" = "1" ]; then
+}${first ? FIRST_PASSWORD_CHECK : ""}if [ "$ok" = "1" ]; then
   echo state=in-place
   exit 0
 fi
@@ -1922,7 +1987,7 @@ echo state=change`,
       `${APT_FUNCTIONS}
 ${GAME_FILES_PROBE}
 ${LGSM_SHA_FUNCTION}${seedHelpersHeader}
-${ports.functions}${steamFunctions}${steamWrites ? `${STEAM_READ_VALUES}\n` : ""}${ports.applyStart}${start.read}[ ! -L "$ROOT_DIR" ] || fail "$ROOT_DIR must not be a symlink."
+${ports.functions}${steamFunctions}${firstFunctions}${steamWrites ? `${STEAM_READ_VALUES}\n` : ""}${ports.applyStart}${start.read}[ ! -L "$ROOT_DIR" ] || fail "$ROOT_DIR must not be a symlink."
 [ ! -L "$HOME_DIR" ] || fail "$HOME_DIR must not be a symlink."
 [ ! -L "$ETC_DIR" ] || fail "$ETC_DIR must not be a symlink."
 [ ! -L "$PENDING_INSTALL" ] || fail "$PENDING_INSTALL must not be a symlink."
@@ -2013,7 +2078,9 @@ fi
 
 ${installOrSeedBlock}${steamSeed}
 
-${ports.applyPorts}${data.startScript === undefined ? "" : start.apply}${bedrock.apply}tmp_unit="$UNIT_PATH.tmp.$$"
+${ports.applyPorts}${
+  first ? firstPasswordApply(stopGameLines("change its first password")) : ""
+}${data.startScript === undefined ? "" : start.apply}${bedrock.apply}tmp_unit="$UNIT_PATH.tmp.$$"
 rm -f "$tmp_unit"
 printf '%s' "$UNIT_B64" | base64 -d > "$tmp_unit"
 chown root:root "$tmp_unit"
@@ -2055,7 +2122,7 @@ ${data.startScript === undefined ? start.apply : ""}systemctl enable --now "$UNI
       `${FAIL_FUNCTION}
 ${GAME_FILES_PROBE}
 ${LGSM_SHA_FUNCTION}
-${ports.functions}${steamFunctions}id -u "$GAME_USER" >/dev/null 2>&1 || fail "Game user $GAME_USER was not created." 5
+${ports.functions}${steamFunctions}${firstFunctions}id -u "$GAME_USER" >/dev/null 2>&1 || fail "Game user $GAME_USER was not created." 5
 g_uid=$(id -u "$GAME_USER")
 g_gid=$(id -g "$GAME_USER")
 [ -d "$HOME_DIR" ] && [ ! -L "$HOME_DIR" ] || fail "Game home $HOME_DIR is missing." 5
@@ -2090,7 +2157,7 @@ fi${ports.verify}${start.verify}${bedrock.verify}${
         steam
           ? "\nsteam_block_last && steam_mode_ok || fail \"The game's Steam login isn't in $STEAM_SECRETS, or others can read it. Run the command again.\" 5"
           : ""
-      }`,
+      }${first ? FIRST_PASSWORD_VERIFY : ""}`,
     ),
     ...(steamWrites
       ? { secrets: { names: ["steamUser", "steamPassword"] as const, required: true } }

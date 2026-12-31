@@ -2,10 +2,17 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { FetchLike, ManagedCloudProcesses } from "@opscrew/contracts";
+import {
+  CLIENT_ADDRESS_HEADERS,
+  type FetchLike,
+  type ManagedCloudProcesses,
+  SITE_HEADERS,
+  UNDERSCORED_ADDRESS_HEADERS,
+  UNDERSCORED_SITE_HEADERS,
+} from "@opscrew/contracts";
 import type { GcpTarget, ProjectFacts, Requirements } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { deployProgram } from "./compute-engine";
+import { deployProgram, serverCaddyfile } from "./compute-engine";
 import {
   applyGcpOverrides,
   createGcpConnector,
@@ -440,6 +447,22 @@ describe("the app on a Compute Engine server (#540)", () => {
     expect(hcl).toMatch(/opscrew-caddyfile = "shop\.example\.com \{/);
     expect(hcl).toMatch(/opscrew-compose = .*PORT: \\"8080\\"/);
     expect(target.components.edge?.service).toBe("caddy-tls");
+  });
+
+  it("gives the app the client's address in X-Real-IP, and no other header that names one", () => {
+    const caddyfile = serverCaddyfile({ port: 8080, domain: "shop.example.com" });
+    expect(caddyfile).toContain("    header_up X-Real-IP {client_ip}\n");
+    for (const name of [
+      ...CLIENT_ADDRESS_HEADERS,
+      ...UNDERSCORED_ADDRESS_HEADERS,
+      ...SITE_HEADERS,
+      ...UNDERSCORED_SITE_HEADERS,
+    ]) {
+      expect(caddyfile).toContain(`\n  request_header -${name}\n`);
+    }
+    // The metadata and the first start's script hold the same file.
+    const hcl = render(target, { domain: "shop.example.com", containerPort: 8080 })("compute.tf");
+    expect(hcl?.split("request_header -True-Client-IP")).toHaveLength(3);
   });
 
   it("lets the deploy sign in to it, and gives it only the secrets' names", () => {

@@ -696,7 +696,12 @@ describe.skipIf(!git)("GitClient (real temporary repositories)", () => {
     const sha = await client.commit("chore(opscrew): add Dockerfile");
     expect(sha).toMatch(/^[0-9a-f]{40}$/);
     await client.push("opscrew/prepare-deploy", { setUpstream: true });
-    const remote = await exec(bare, "rev-parse", "refs/heads/opscrew/prepare-deploy");
+    const remote = await exec(
+      dir,
+      `--git-dir=${bare}`,
+      "rev-parse",
+      "refs/heads/opscrew/prepare-deploy",
+    );
     expect(remote.stdout.trim()).toBe(sha);
     expect(await client.remoteUrl()).toBe(bare);
     expect(await client.defaultBranch()).toBe("main");

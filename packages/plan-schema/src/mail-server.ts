@@ -112,6 +112,7 @@ export interface MailServerPlanFields {
     build?: unknown;
     releaseCommand?: unknown;
     publicPorts?: unknown;
+    publicPortsIpv6?: unknown;
     capAdd?: unknown;
     servers?: readonly string[] | undefined;
   };
@@ -242,6 +243,7 @@ export function checkMailServer(plan: MailServerPlanFields, ctx: z.RefinementCtx
   unused("app.build", app.build !== undefined);
   unused("app.releaseCommand", app.releaseCommand !== undefined);
   unused("app.publicPorts", app.publicPorts !== undefined);
+  unused("app.publicPortsIpv6", app.publicPortsIpv6 !== undefined);
   unused("app.capAdd", app.capAdd !== undefined);
   unused("app.servers", (app.servers ?? []).length > 0);
   unused("services", plan.services.length > 0);

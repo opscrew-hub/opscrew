@@ -42,7 +42,7 @@ import { runDns } from "../dns";
 import { swarmPlan, swarmPortainer } from "../portainer/__fixtures__/swarm";
 import { keepPendingRotation } from "../rotate/values-pending";
 import { planAndCopyFiles } from "../secrets/__fixtures__/world";
-import { knownRecipients, sopsConfigFile } from "../secrets/store";
+import { knownRecipients, sopsConfigFile, writeRecord } from "../secrets/store";
 import {
   type PortainerConnection,
   type PortainerConnectionInput,
@@ -1569,6 +1569,7 @@ describe.skipIf(!findExecutable("git"))("the off-server copy in the user's Porta
     const file = sopsConfigFile([recipient]);
     await mkdir(join(s.root, "opscrew"), { recursive: true });
     await writeFile(join(s.root, file.path), file.content);
+    await writeRecord(s.deps.paths, { recipients: [recipient] });
   };
 
   it("fills the offsite service's variables: the bucket's endpoint, region and key, and the recovery copy's recipient", async () => {

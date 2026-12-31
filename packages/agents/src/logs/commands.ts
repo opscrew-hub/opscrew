@@ -30,19 +30,23 @@ function checkedName(name: string): string {
 
 /**
  * `docker ps` arguments that list the containers of Compose project `project` and service
- * `service` (one-off containers left out), by name.
+ * `service` (one-off containers left out), or all of the project's, by name.
  * @throws OpsCrewError `INTERNAL` for a project or service that is no container name.
  */
-export function listArgs(project: string, service: string): string[] {
+export function listArgs(project: string, service?: string): string[] {
   return [
     "ps",
     "-a",
     "--filter",
     `label=com.docker.compose.project=${checkedName(project)}`,
-    "--filter",
-    `label=com.docker.compose.service=${checkedName(service)}`,
-    "--filter",
-    "label=com.docker.compose.oneoff=False",
+    ...(service === undefined
+      ? []
+      : [
+          "--filter",
+          `label=com.docker.compose.service=${checkedName(service)}`,
+          "--filter",
+          "label=com.docker.compose.oneoff=False",
+        ]),
     "--format",
     NAMES_FORMAT,
   ];

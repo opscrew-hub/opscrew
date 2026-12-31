@@ -20,6 +20,8 @@ export interface AgentConfig {
   services: string[];
   /** `OPSCREW_SCALED_SERVICES`: those of them that autoscale; absent for an app without scaling. */
   scaled?: string[];
+  /** `OPSCREW_GAME_SERVICE`: the service that runs the game; absent for an app without one. */
+  game?: string;
   /** The proxy's socket, from `DOCKER_HOST` (`unix:///…`). */
   dockerSocket: string;
 }
@@ -39,6 +41,7 @@ const wssUrl = z.string().check(
 );
 const text = z.string().check(z.regex(/\S/));
 const name = "[a-zA-Z0-9][a-zA-Z0-9_.-]*";
+const serviceName = z.string().check(z.regex(new RegExp(`^${name}$`)));
 const names = z.string().check(z.regex(new RegExp(`^${name}(,${name})*$`)));
 
 /** Each variable: its check, what it must hold, and where it comes from. */
@@ -99,6 +102,13 @@ export function readAgentEnv(env: Record<string, string | undefined>): AgentEnvR
       message: `OpsCrew's agent can't start: OPSCREW_SCALED_SERVICES ${VARIABLES.OPSCREW_SERVICES.must}. ${FROM_COMPOSE}`,
     };
   }
+  const game = env.OPSCREW_GAME_SERVICE;
+  if (game !== undefined && !serviceName.safeParse(game).success) {
+    return {
+      ok: false,
+      message: `OpsCrew's agent can't start: OPSCREW_GAME_SERVICE must name the game's service. ${FROM_COMPOSE}`,
+    };
+  }
   return {
     ok: true,
     config: {
@@ -110,6 +120,7 @@ export function readAgentEnv(env: Record<string, string | undefined>): AgentEnvR
       project: values.OPSCREW_PROJECT,
       services: values.OPSCREW_SERVICES.split(","),
       ...(scaled !== undefined && { scaled: scaled.split(",") }),
+      ...(game !== undefined && { game }),
       dockerSocket: values.DOCKER_HOST.slice("unix://".length),
     },
   };

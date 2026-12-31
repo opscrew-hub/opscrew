@@ -10,6 +10,7 @@ context /x/ {
   type                    proxy
   handler                 kamal-proxy
   rewrite {
+# refused above: not-allowed
     rules                 <<<END_rules
 RewriteMap lb rnd:/srv/map.txt
 # refused above: filesystem

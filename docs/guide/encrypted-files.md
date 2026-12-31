@@ -88,9 +88,12 @@ secrets store.
   runner masks them if any later command echoes one. It leaves out `true`, `false`, lines under 4
   characters and parts of the image's own name: a mask on such a common text would make GitHub drop
   the job's results. A variable named like a secret (`…_TOKEN`, `…_PASSWORD`) with a value that short
-  gets a warning, so give it a longer one. GitLab CI cannot add dynamic log masks while a job
-  runs, so OpsCrew suppresses command output (`set +x` and silent pipes) during decryption; Grafana
-  Alloy still masks all decrypted values in server logs.
+  gets a warning, so give it a longer one. On Azure DevOps, the step asks the agent to mask
+  the decrypted values (8 characters or longer; not the app's own addresses) right after it decrypts
+  them. GitLab CI and Bitbucket Pipelines cannot add log masks while a job runs: there the step
+  decrypts with `set +x` through pipes and prints variable names at most, and the output of the
+  release command and of failed containers stays on the server. Grafana Alloy still masks all
+  decrypted values in server logs.
 - **Seeing the runner's public key later:** `opscrew status` shows the runner's `age1…` public key
   beside `encrypted values: <file>` whenever it can read the runner.
 - **Changing a value:** `opscrew provision` and `opscrew values` do not ask for or overwrite variables

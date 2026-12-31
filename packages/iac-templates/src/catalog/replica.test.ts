@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { POSTGRES_NO_TRANSACTION_LIMIT } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { type DeployPlan, DeployPlanSchema, type PlanService } from "@opscrew/plan-schema";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -32,6 +33,7 @@ import {
   serviceSpec,
   workerVariables,
 } from "./index";
+import { SESSION_OPTIONS } from "./postgres-extensions";
 import {
   DEFAULT_MAX_SLOT_WAL_KEEP_GB,
   HBA_FILE,
@@ -383,9 +385,10 @@ describe("the replication login", () => {
     );
     // The SQL psql reads, as the shell's printf writes it.
     const [printf, psql] = (step?.run[2] ?? "").split(" | ");
-    expect(psql).toBe("psql -X -q -v ON_ERROR_STOP=1 -U app -d app");
+    expect(psql).toBe(`${SESSION_OPTIONS} psql -X -q -v ON_ERROR_STOP=1 -U app -d app`);
     const sql = spawnSync("sh", ["-c", printf ?? ""], { encoding: "utf8" }).stdout.split("\n");
-    expect(sql.slice(0, 3)).toEqual([
+    expect(sql.slice(0, 4)).toEqual([
+      POSTGRES_NO_TRANSACTION_LIMIT,
       "BEGIN;",
       "SET LOCAL log_statement = 'none';",
       "SET LOCAL log_min_error_statement = 'panic';",

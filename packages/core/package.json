@@ -9,6 +9,7 @@
     ".": "./src/index.ts",
     "./key-lines": "./src/key-lines.ts",
     "./redact": "./src/redact.ts",
+    "./start-secrets": "./src/start-secrets.ts",
     "./testing": "./src/testing/index.ts"
   },
   "scripts": {

@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { cloudflareConnector } from "@opscrew/connector-cloudflare";
 import { githubConnector, type PagesHealth } from "@opscrew/connector-github";
-import { listText, OpsCrewError, type ProjectPaths } from "@opscrew/core";
+import { listText, OpsCrewError } from "@opscrew/core";
 import {
   pagesVerificationRootDir,
   renderPagesVerification,
@@ -15,7 +15,12 @@ import type { PhaseDeps } from "../../context";
 import { missing, setupCloudflare, setupGitHub } from "../../provision/credentials";
 import { deploySetupDependabot } from "../../provision/dependabot";
 import { onlyPlans } from "../../provision/known-values";
-import { findSavedPlan, planAndApply, ROTATION_PLAN_SUFFIX } from "../../provision/plan-apply";
+import {
+  findSavedPlan,
+  type PlanOwner,
+  planAndApply,
+  ROTATION_PLAN_SUFFIX,
+} from "../../provision/plan-apply";
 import { follows } from "../../provision/plan-steps";
 import { deploymentFiles, deploymentRenderContext } from "../../provision/render";
 import {
@@ -68,12 +73,12 @@ export const VERIFICATION_PLAN_SUFFIX = "-pages-verification.tfplan";
  * infrastructure plan (the Pages plan's) is left to the approval handler.
  */
 async function savedRoots(
-  paths: Pick<ProjectPaths, "files">,
+  paths: PlanOwner,
   hashes: readonly string[],
 ): Promise<{ dns?: string; verification?: string }> {
   const found: { dns?: string; verification?: string } = {};
   for (const hash of hashes) {
-    const saved = await findSavedPlan(paths.files.plansDir, hash);
+    const saved = await findSavedPlan(paths, hash);
     if (saved === undefined || saved.appliedAt !== undefined) continue;
     // A credential rotation's saved plan is only ever applied by that rotation.
     if (saved.planFile.endsWith(ROTATION_PLAN_SUFFIX)) continue;

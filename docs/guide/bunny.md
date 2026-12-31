@@ -117,9 +117,8 @@ frequently — too many for cloud provider firewalls. Instead:
   `X-OpsCrew-Origin-Token` value receives **HTTP 403** before reaching `kamal-proxy` and before
   trusting `X-Real-IP`. After verification, every proxy strips `X-OpsCrew-Origin-Token` so your app
   never sees it. Caddy and nginx also forward Bunny's `X-Real-IP` as `X-Forwarded-For`; on
-  OpenLiteSpeed, OpsCrew strips untrusted `X-Forwarded-*` headers without copying `X-Real-IP` into
-  `X-Forwarded-For` (your app can read `X-Real-IP` directly once OpenLiteSpeed has verified the
-  origin token).
+  OpenLiteSpeed, `X-Forwarded-For` holds Bunny.net's address, and your app reads the visitor's from
+  `X-Real-IP`.
 
 ## Zero-downtime rotation
 

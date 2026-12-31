@@ -88,7 +88,7 @@ async function approvedPending(
   const again = `Run \`${session.command}\` without --approve to plan again, review the plan and approve the new hash.`;
   let saved: SavedPlan | undefined;
   try {
-    saved = await findSavedPlan(deps.paths.files.plansDir, pending.planHash, { hint: again });
+    saved = await findSavedPlan(deps.paths, pending.planHash, { hint: again });
   } catch (error) {
     await clearPending(deps, key);
     throw error;

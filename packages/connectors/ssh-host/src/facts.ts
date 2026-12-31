@@ -763,6 +763,13 @@ export const HostFactsSchema = z.object({
     })
     .default({ live: {}, file: {} }),
   /**
+   * The server has an IPv6 route to the internet, IPv6 forwarding is on, and the user approved it
+   * for OpsCrew's Docker networks (`IPV6_APPROVED_FILE`).
+   */
+  ipv6: z
+    .object({ route: z.boolean(), forwarding: z.boolean(), approved: z.boolean() })
+    .default({ route: false, forwarding: false, approved: false }),
+  /**
    * The shared folders (`/srv/edge`, `/srv/apps`, `/srv/data`) and the runners' parent
    * (`/srv/runners`), always listed, then every app's folder found in `/srv/apps` and `/srv/data`
    * (only those that exist).

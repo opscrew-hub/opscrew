@@ -58,7 +58,7 @@ const answers: GateExec = (command) => {
   if (command.at(-2) === "logs") {
     return {
       exitCode: 0,
-      output: `app started with ${STRIPE}\nopscrew-swarm-preview: listed ok\n`,
+      output: `== ${PREVIEW}_app ==\nas the command read it\nopscrew-swarm-preview: listed ok\n`,
     };
   }
   return { exitCode: 0 };
@@ -83,7 +83,24 @@ it("names the gate the same where it is rendered and where Portainer is asked fo
 
 describe.skipIf(!findExecutable("git"))("previews behind the gate (113, D7)", () => {
   it("lists, reads and removes one through Portainer with the user's token, never with GitHub's", async () => {
-    const w = await provisioned();
+    // Docker keeps a long line in parts, each with its time.
+    const long = `${"a".repeat(16_380)}${STRIPE} end`;
+    const time = "2026-10-11T11:00:01.000000123Z";
+    const labels = { [LABEL]: "shop-preview" };
+    const log = `${time} ${long.slice(0, 16_384)}${time} ${long.slice(16_384)}\n`;
+    const w = await provisioned({
+      portainer: {
+        services: [
+          { name: `${PREVIEW}_app`, stack: PREVIEW, labels, log },
+          {
+            name: `${PREVIEW}1_app`,
+            stack: `${PREVIEW}1`,
+            labels,
+            log: `${time} another preview's\n`,
+          },
+        ],
+      },
+    });
     const services = { portainer: w.portainer };
     expect(await listPreviews(w.deps, w.plan, { services })).toMatchObject({
       count: 1,
@@ -91,9 +108,10 @@ describe.skipIf(!findExecutable("git"))("previews behind the gate (113, D7)", ()
       previews: [{ number: 42, state: "running", address: `https://${HOST}` }],
     });
     const lines = await previewLogs(w.deps, w.plan, "42", { services });
-    expect(lines).toHaveLength(1);
-    expect(lines[0]).toMatch(/^app started with /);
-    expect(lines[0]).not.toContain(STRIPE);
+    expect(lines).toEqual([
+      `== ${PREVIEW}_app ==`,
+      expect.stringMatching(/^a+\[REDACTED:.+\] end$/),
+    ]);
 
     await destroyPreview(w.deps, w.plan, "42", { services });
     expect(w.handler.requests.at(-1)).toMatchObject({

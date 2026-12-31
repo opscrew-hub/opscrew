@@ -319,7 +319,7 @@ async function approvedStoragePlan(
 ): Promise<string | undefined> {
   const hash = session.approve;
   if (hash === undefined) return undefined;
-  const saved = await findSavedPlan(session.deps.paths.files.plansDir, hash);
+  const saved = await findSavedPlan(session.deps.paths, hash);
   if (saved === undefined || !saved.planFile.endsWith(suffix)) return undefined;
   session.approve = undefined;
   try {

@@ -52,6 +52,7 @@ const MOVED = [
   "/home",
   "/run/sshd",
   "/var/lib/opscrew-ready",
+  "/var/lib/opscrew-ipv6",
   "/var/lib/dpkg",
   "/var/lib/systemd/linger",
   "/var/log/opscrew",

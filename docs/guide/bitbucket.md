@@ -65,7 +65,18 @@ deployment variable (`secured: true`), masked in logs and unreadable via the UI 
   requires running `opscrew provision` again so OpsCrew re-pins `bitbucket-pipelines.yml`. Note that
   anyone allowed to trigger a custom pipeline run can still override other non-pinned values at run
   time (such as `OPSCREW_APP_ENV` or Docker build arguments), though not the target server or its
-  host key.
+  host key. A build argument named like one of BuildKit's own settings (`BUILDKIT_*`, such as
+  `BUILDKIT_SYNTAX`, which picks the program that builds the image) is refused, and nothing is built.
+  Every value is taken as the text itself, never as the name of a file to read.
+- **Your app's values in logs:** OpsCrew stores them together in one variable, and Bitbucket masks a
+  variable only as a whole. So don't let the app's build or start print one of them. If one shows up in
+  a step's log, give the app a new value with `npx opscrew values set <name>`, revoke the old one where it
+  came from, and don't share that log: everyone who can see the repository's pipelines can read it.
+- **Tool settings are cleared:** whoever starts a run can give it variables. So each step first clears
+  Docker's and Git's own settings (`DOCKER_*`, `BUILDX_*`, `BUILDKIT_*`, `GIT_*`), `SSL_CERT_FILE`,
+  `SSL_CERT_DIR`, `GODEBUG`, `XDG_CONFIG_HOME` and `TMPDIR`, also when you stored them yourself, and its
+  log names each one it cleared. `PATH` and `HOME` are always the step's own. It stops when `DOCKER_HOST` names a
+  Docker other than the step's own. Proxy settings stay ([behind a company proxy](#behind-a-company-proxy)).
 - **No shared Docker cache:** `bitbucket-pipelines.yml` does not enable `caches: [docker]`, because
   Bitbucket's repository cache is shared across all branches.
 - **Important Free & Standard workspace limit:** On Bitbucket Cloud **Free** and **Standard**
@@ -77,7 +88,8 @@ deployment variable (`secured: true`), masked in logs and unreadable via the UI 
   `opscrew provision`:
   1. Open **Repository settings > Deployments > `opscrew-production` > Deployment permissions**.
   2. Under **Branches allowed to deploy**, allow only your deploy branch (for example `main`).
-  3. Restrict deployment permissions to **Admins only**.
+  3. Restrict deployment permissions to **Admins only**. A branch alone isn't enough: anyone who may run
+     a pipeline on it can still start one with values of their own.
 
 ### The dashboard's agent
 
@@ -176,6 +188,21 @@ What to know:
 
 To go back to Bitbucket's machines, remove `cicd.runnerLabels` from `opscrew/plan.yaml` and run
 `npx opscrew provision`. A server at home can't: Bitbucket's machines don't reach it.
+
+### Behind a company proxy
+
+- **The runner:** start it with `HTTP_PROXY` and `HTTPS_PROXY`, as
+  [Atlassian describes](https://support.atlassian.com/bitbucket-cloud/docs/configure-a-runner-to-use-a-proxy/).
+  It doesn't pass them on to the steps.
+- **The steps:** store `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` as repository or workspace variables,
+  in capitals. OpsCrew's steps leave them as they are, and the registry's login goes through the proxy
+  only inside HTTPS. The Docker service takes the runner's proxy, unless these variables name another.
+- **A proxy that asks for a password:** Bitbucket's runners don't support one.
+- **What doesn't use the proxy:** SSH to your server. The machine must reach that directly.
+- **A proxy that opens HTTPS with your company's own certificate:** OpsCrew's steps trust only the public
+  certificate authorities, and clear `SSL_CERT_FILE` and `SSL_CERT_DIR`. Ask for your registry and your
+  app's address to be left out of that inspection.
+- **`TMPDIR`:** the steps use `/tmp` in their own container, so it needs room there.
 
 ## The dashboard's part of the pipeline file
 

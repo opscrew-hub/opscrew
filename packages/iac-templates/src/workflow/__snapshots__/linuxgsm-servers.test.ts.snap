@@ -2,38 +2,38 @@
 
 exports[`today's renders stay byte for byte (093 D8) > a Docker app with extra servers 1`] = `
 "secrets: OPSCREW_HOST OPSCREW_SSH_PRIVATE_KEY OPSCREW_SSH_KNOWN_HOSTS OPSCREW_SERVER_DATA_HOST OPSCREW_SERVER_DATA_KNOWN_HOSTS OPSCREW_SERVER_BOX_2_HOST OPSCREW_SERVER_BOX_2_KNOWN_HOSTS OPSCREW_APP_ENV OPSCREW_SERVICE_DB_ENV OPSCREW_SERVICE_DOCS_ENV OPSCREW_SERVICE_ORDERS_ENV OPSCREW_SERVICE_CACHE_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
-.github/workflows/opscrew-deploy.yml sha256:cfdebda5477f4b8a7ecdcc383153cb16863bfdc36e5f0179745bebc40ef2f9c0
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:ea98580a09b40e1fd3e5babb6bdda1095766f8b78630db789da32b0ae0e97bf3
+.github/workflows/opscrew-deploy.yml sha256:4f3775fdba7a4a929b2fd08a6bd5d5de2194103812d8539eee57596bccc1f267
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:dc4e38aa86711fb9bae57cb64c2395bf23aa91a0a2cdee0d8381847d75905ec1
 opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:765f074a982005698465ec070d442e569f21d6ac7975dc6c4df2f8ab4838621f
 opscrew/deploy-steps/deploy-upload.sh sha256:36d69c7a5feb22bd074d060cc6e808472fa4f5aa1309214cb39df4f86048109b
-opscrew/deploy-steps/deploy-start.sh sha256:b5c8d520b6be1900cd931df08f29eb12012d0d30787b9613feb5451ab65dc9b9
+opscrew/deploy-steps/deploy-start.sh sha256:9e654676d6e966de5a62251d153f25f32a631c29e9297cd7ec9964d8c254a335
 opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:4062a4544d2800462d43328a5cbe7ce23f1d4d107948c933f71818b5d178ed0e
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
 `;
 
 exports[`today's renders stay byte for byte (093 D8) > a Docker app with extra servers and public SSH closed 1`] = `
 "secrets: OPSCREW_SSH_PRIVATE_KEY OPSCREW_SERVER_DATA_KNOWN_HOSTS OPSCREW_SERVER_BOX_2_KNOWN_HOSTS OPSCREW_APP_ENV OPSCREW_SERVICE_DB_ENV OPSCREW_SERVICE_DOCS_ENV OPSCREW_SERVICE_ORDERS_ENV OPSCREW_SERVICE_CACHE_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
-.github/workflows/opscrew-deploy.yml sha256:54a2c1f99d3e3ec4dc00c5b1e77b62f4059878148140e2164a776ca693ade0f8
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:ea98580a09b40e1fd3e5babb6bdda1095766f8b78630db789da32b0ae0e97bf3
+.github/workflows/opscrew-deploy.yml sha256:33d4a48df7c942606dea6d4bcba9c14725b2ad98f33900669dc8ecb39768cb32
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:dc4e38aa86711fb9bae57cb64c2395bf23aa91a0a2cdee0d8381847d75905ec1
 opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:765f074a982005698465ec070d442e569f21d6ac7975dc6c4df2f8ab4838621f
 opscrew/deploy-steps/deploy-upload.sh sha256:607953be14e7e372c4a74e7927d5574031fc675f790bb1188cbd15e8f2802feb
-opscrew/deploy-steps/deploy-start.sh sha256:184b2f3606362cc4e8df4458f00fde374673b2b887fffae1a11f9b212d1a429f
+opscrew/deploy-steps/deploy-start.sh sha256:94ca159c23b7f34cc22d0615238065ad9e431ff1b0bff027d1b12ab88aeaf092
 opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:0b0728851d299b06ca6ef5261ba4f5074d6a5f529c10d1c7b48433b4fbb62968
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
 `;
 
 exports[`today's renders stay byte for byte (093 D8) > a Docker app with extra servers on Forgejo 1`] = `
 "secrets: OPSCREW_HOST OPSCREW_SSH_PRIVATE_KEY OPSCREW_SSH_KNOWN_HOSTS OPSCREW_SERVER_DATA_HOST OPSCREW_SERVER_DATA_KNOWN_HOSTS OPSCREW_SERVER_BOX_2_HOST OPSCREW_SERVER_BOX_2_KNOWN_HOSTS OPSCREW_REGISTRY_TOKEN OPSCREW_APP_ENV OPSCREW_SERVICE_DB_ENV OPSCREW_SERVICE_DOCS_ENV OPSCREW_SERVICE_ORDERS_ENV OPSCREW_SERVICE_CACHE_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
-.forgejo/workflows/opscrew-deploy.yml sha256:99d35a47a6d0dfcd29e08ebe56a0cec59bf89b731ed75b3595610992a3812beb"
+.forgejo/workflows/opscrew-deploy.yml sha256:da5486df510525fbf28178d27957e0d2cb0ed23a0568dc7eb0b4ef8a5a224672"
 `;
 
 exports[`today's renders stay byte for byte (093 D8) > a Docker app with extra servers on the server's runner 1`] = `
 "secrets: OPSCREW_SSH_PRIVATE_KEY OPSCREW_SERVER_DATA_HOST OPSCREW_SERVER_DATA_KNOWN_HOSTS OPSCREW_SERVER_BOX_2_HOST OPSCREW_SERVER_BOX_2_KNOWN_HOSTS OPSCREW_APP_ENV OPSCREW_SERVICE_DB_ENV OPSCREW_SERVICE_DOCS_ENV OPSCREW_SERVICE_ORDERS_ENV OPSCREW_SERVICE_CACHE_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
-.github/workflows/opscrew-deploy.yml sha256:cf6115716a5a015274f242ecdf802b2752f335868e8e67b3d21379f5af6e00d2
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:ea98580a09b40e1fd3e5babb6bdda1095766f8b78630db789da32b0ae0e97bf3
+.github/workflows/opscrew-deploy.yml sha256:2e1478b619c643584dd0db607ac3c11be60fe04ce36d8bd931c42778b1080c1d
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:dc4e38aa86711fb9bae57cb64c2395bf23aa91a0a2cdee0d8381847d75905ec1
 opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:765f074a982005698465ec070d442e569f21d6ac7975dc6c4df2f8ab4838621f
 opscrew/deploy-steps/deploy-upload.sh sha256:607953be14e7e372c4a74e7927d5574031fc675f790bb1188cbd15e8f2802feb
-opscrew/deploy-steps/deploy-start.sh sha256:184b2f3606362cc4e8df4458f00fde374673b2b887fffae1a11f9b212d1a429f
+opscrew/deploy-steps/deploy-start.sh sha256:94ca159c23b7f34cc22d0615238065ad9e431ff1b0bff027d1b12ab88aeaf092
 opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:0b0728851d299b06ca6ef5261ba4f5074d6a5f529c10d1c7b48433b4fbb62968
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
 `;
@@ -48,11 +48,11 @@ opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4
 
 exports[`today's renders stay byte for byte (093 D8) > a Docker game server with extra servers 1`] = `
 "secrets: OPSCREW_HOST OPSCREW_SSH_PRIVATE_KEY OPSCREW_SSH_KNOWN_HOSTS OPSCREW_SERVER_DATA_HOST OPSCREW_SERVER_DATA_KNOWN_HOSTS OPSCREW_SERVER_BOX_2_HOST OPSCREW_SERVER_BOX_2_KNOWN_HOSTS OPSCREW_APP_ENV OPSCREW_SERVICE_DB_ENV OPSCREW_SERVICE_DOCS_ENV OPSCREW_SERVICE_ORDERS_ENV OPSCREW_SERVICE_CACHE_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
-.github/workflows/opscrew-deploy.yml sha256:ffa7d9920f432e34832e464c3ebfcd0af527d805651f5cd59f615040eff2d1bb
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:ea98580a09b40e1fd3e5babb6bdda1095766f8b78630db789da32b0ae0e97bf3
+.github/workflows/opscrew-deploy.yml sha256:f81270a2c4878705cafaebc4ab94a2094805d825f9a5ee5050cdc0009150752d
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:dc4e38aa86711fb9bae57cb64c2395bf23aa91a0a2cdee0d8381847d75905ec1
 opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:765f074a982005698465ec070d442e569f21d6ac7975dc6c4df2f8ab4838621f
 opscrew/deploy-steps/deploy-upload.sh sha256:8f3def2916d944d7f2bf29eda89b33dbc0b368ee535e9dbbe056a5616f29308e
-opscrew/deploy-steps/deploy-start.sh sha256:cfa7a0683bf45d0f5f88f4b223caf08de29d4c38745092206732cacaf5228710
+opscrew/deploy-steps/deploy-start.sh sha256:a35c4dbbb33526688b39e8b4e342746e33e4ff8ea22692d7a3062bc79a57d047
 opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:ddc109466b95462635cde2f977a0faa4b5a90f550ee52f25a3a94c17c637dd7b
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
 `;
@@ -459,7 +459,7 @@ part_restore() {
   fi
   case "$1" in
     db)
-      snapshot_run "$2" ro db 'umask 077 && export PGPASSWORD="$POSTGRES_PASSWORD" && psql -X -q -h db -U app -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS app WITH (FORCE)" -c "CREATE DATABASE app OWNER app" && pg_restore -h db -U app -d app --no-owner --single-transaction /snapshot/db.dump'
+      snapshot_run "$2" ro db 'umask 077 && export PGPASSWORD="$POSTGRES_PASSWORD" && psql -X -q -h db -U app -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS app WITH (FORCE)" -c "CREATE DATABASE app OWNER app TEMPLATE template0" && pg_restore -h db -U app -d app --no-owner --single-transaction /snapshot/db.dump'
       ;;
     *) return 1 ;;
   esac
@@ -795,7 +795,7 @@ snapshot_cmd_drill() (
     fi
     case "$1" in
       db)
-        snapshot_run "$2" ro db 'umask 077 && export PGPASSWORD="$POSTGRES_PASSWORD" && psql -X -q -h db -U app -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS app WITH (FORCE)" -c "CREATE DATABASE app OWNER app" && pg_restore -h db -U app -d app --no-owner --single-transaction /snapshot/db.dump'
+        snapshot_run "$2" ro db 'umask 077 && export PGPASSWORD="$POSTGRES_PASSWORD" && psql -X -q -h db -U app -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS app WITH (FORCE)" -c "CREATE DATABASE app OWNER app TEMPLATE template0" && pg_restore -h db -U app -d app --no-owner --single-transaction /snapshot/db.dump'
         ;;
       *) return 1 ;;
     esac
@@ -1471,7 +1471,7 @@ part_restore() {
   fi
   case "$1" in
     db)
-      snapshot_run "$2" ro db 'umask 077 && export PGPASSWORD="$POSTGRES_PASSWORD" && psql -X -q -h db -U app -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS app WITH (FORCE)" -c "CREATE DATABASE app OWNER app" && pg_restore -h db -U app -d app --no-owner --single-transaction /snapshot/db.dump'
+      snapshot_run "$2" ro db 'umask 077 && export PGPASSWORD="$POSTGRES_PASSWORD" && psql -X -q -h db -U app -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS app WITH (FORCE)" -c "CREATE DATABASE app OWNER app TEMPLATE template0" && pg_restore -h db -U app -d app --no-owner --single-transaction /snapshot/db.dump'
       ;;
     *) return 1 ;;
   esac
@@ -1796,7 +1796,7 @@ snapshot_cmd_drill() (
     fi
     case "$1" in
       db)
-        snapshot_run "$2" ro db 'umask 077 && export PGPASSWORD="$POSTGRES_PASSWORD" && psql -X -q -h db -U app -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS app WITH (FORCE)" -c "CREATE DATABASE app OWNER app" && pg_restore -h db -U app -d app --no-owner --single-transaction /snapshot/db.dump'
+        snapshot_run "$2" ro db 'umask 077 && export PGPASSWORD="$POSTGRES_PASSWORD" && psql -X -q -h db -U app -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS app WITH (FORCE)" -c "CREATE DATABASE app OWNER app TEMPLATE template0" && pg_restore -h db -U app -d app --no-owner --single-transaction /snapshot/db.dump'
         ;;
       *) return 1 ;;
     esac

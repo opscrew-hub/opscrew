@@ -1,5 +1,6 @@
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
 import { renderEdgeCompose } from "../edge";
 import { renderEdgeSite } from "../runtime";
 import { renderInfra } from "./index";
@@ -166,14 +167,18 @@ describe("Fastly infrastructure and reverse-proxy rendering (036 PR 4)", () => {
     expect(tfvars.http_allowed_cidrs).toEqual(FASTLY_RANGES);
   });
 
-  it("uses Fastly-Client-IP and Fastly's compact CIDRs in Caddy, nginx, and OpenLiteSpeed without shared-header snippets", () => {
+  it("uses Fastly-Client-IP and Fastly's compact CIDRs in Caddy and nginx, without shared-header snippets", () => {
     const caddyCompose = renderEdgeCompose(makeFastlyPlan({ proxy: "caddy" }), FASTLY_RANGES);
     expect(caddyCompose.content).toContain("trusted_proxies static 23.235.32.0/20");
     expect(caddyCompose.content).toContain("client_ip_headers Fastly-Client-IP");
 
     const olsCompose = renderEdgeCompose(makeFastlyPlan({ proxy: "openlitespeed" }), FASTLY_RANGES);
-    expect(olsCompose.content).toContain("Fastly-Client-IP");
-    expect(olsCompose.content).toContain("23.235.32.0/20T");
+    // OpenLiteSpeed can't read that header, so it trusts none of these ranges for an address.
+    expect(olsCompose.content).not.toMatch(/23\.235\.32\.0|useIpInProxyHeader/);
+    // The relay's configuration names every provider's header; OpenLiteSpeed's own names none.
+    const olsConfigs = parse(olsCompose.content).configs as Record<string, { content: string }>;
+    expect(olsConfigs["openlitespeed-conf"]?.content).toBeDefined();
+    expect(olsConfigs["openlitespeed-conf"]?.content).not.toContain("Fastly-Client-IP");
 
     const nginxFiles = renderEdgeSite(makeFastlyPlan({ proxy: "nginx" }), {
       edgeRanges: FASTLY_RANGES,

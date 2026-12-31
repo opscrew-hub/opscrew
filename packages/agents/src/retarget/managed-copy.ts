@@ -47,8 +47,10 @@ export interface CloudDatabase {
   readonly region: string;
   /** The infrastructure's outputs. */
   readonly outputs: Readonly<Record<string, unknown>>;
-  /** The app's password there. */
+  /** The app's password there, or the administrator's where the database has one of its own. */
   readonly password: string;
+  /** The password of `app_owner` there, which loads the data then. */
+  readonly ownerPassword?: string | undefined;
   readonly diskGb: number;
   /** The cloud's name, for messages. */
   readonly cloud: string;
@@ -65,8 +67,11 @@ export interface OldDump {
 }
 
 function task(db: CloudDatabase, run: string, job: DataTaskJob): Promise<DataTaskResult> {
-  const { connector, appName, environment, region, outputs, password } = db;
-  return runDataTask({ connector, appName, environment, region, outputs, password, run, job });
+  const { connector, appName, environment, region, outputs, password, ownerPassword } = db;
+  return runDataTask({
+    ...{ connector, appName, environment, region, outputs, password, run, job },
+    ownerPassword,
+  });
 }
 
 /** Runs `job` and throws what it says when it didn't do it. */

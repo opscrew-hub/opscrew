@@ -32,6 +32,7 @@ export const QUIET: Record<DatabaseQuery, string> = {
   ),
   size: rows(row(8_000_000)),
   tables: rows(row("orders", 12, 3000, 400, 900)),
+  publicCreates: rows(row(0)),
 };
 
 /**
@@ -54,6 +55,7 @@ export const TROUBLED: Record<DatabaseQuery, string> = {
   ),
   size: rows(row(30 * 1024 ** 3)),
   tables: rows(row("orders", 5000, 5000 * 80_000, 20, 90_000)),
+  publicCreates: rows(row(1)),
 };
 
 /** What the shell answers one query: its output, or a whole result (a failure, a timeout). */

@@ -260,6 +260,7 @@ export {
   renderLinuxGsmPortsHelper,
 } from "./runtime/linuxgsm-ports";
 export { renderNativeGameAgentScript } from "./runtime/native-game-agent-script";
+export { makesIpv6Network } from "./runtime/public-network";
 export { companionWaitSeconds, releaseCompanionsStay } from "./runtime/release-companions";
 export { runtimeDir } from "./runtime-dir";
 export * from "./serverless";
@@ -279,6 +280,8 @@ export {
 } from "./workflow/agent";
 export { azureImageBase } from "./workflow/azure-pipelines";
 export {
+  BITBUCKET_CLEARED_NAMES,
+  BITBUCKET_CLEARED_PREFIXES,
   bitbucketEnvironmentName,
   bitbucketImageBase,
   renderBitbucketPipeline,
@@ -425,6 +428,7 @@ export {
   CONTROLLER_PAUSED_FILE,
   CONTROLLERS_DIR,
   FAILED_DEPLOY_DIR,
+  FAILED_LINES,
   IDLE_WORKERS_DIR,
   KEPT_START_SCRIPT,
   MOVE_COPIED,

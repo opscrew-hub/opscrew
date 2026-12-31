@@ -115,6 +115,17 @@ export const PublicPortsSchema = z
     "Extra public TCP/UDP ports exposed on the server outside the web edge (such as mail or game ports).",
   );
 
+/**
+ * `app.publicPortsIpv6`: the app's and its companions' public ports are on a Docker network with
+ * IPv6 too, so visitors over IPv6 keep their own address. The user's to turn on, since a port the
+ * app listens on over IPv4 only then doesn't answer over IPv6. Only `true` is written.
+ */
+export const PublicPortsIpv6Schema = z
+  .literal(true)
+  .describe(
+    "Visitors over IPv6 reach app.publicPorts and companions[].publicPorts with their own address. The app must listen on :: too, or those ports stop answering over IPv6. Leave it out to keep IPv4 only inside Docker.",
+  );
+
 /** Returns the plan's declared public ports, or an empty array when none are declared (FR-6704). */
 export function publicPortsOf(plan: {
   readonly app: { readonly publicPorts?: readonly PublicPort[] | undefined };
@@ -340,8 +351,11 @@ export interface PublicPortsPlanFields {
   readonly app: {
     readonly port?: number | undefined;
     readonly publicPorts?: readonly PublicPort[] | undefined;
+    readonly publicPortsIpv6?: true | undefined;
     readonly servers?: readonly string[] | undefined;
   };
+  readonly companions?: Parameters<typeof allPublicPortsOf>[0]["companions"];
+  readonly gameServer?: { readonly runtime?: string | undefined } | undefined;
   readonly target: {
     readonly provider: string;
     readonly access?: string | undefined;
@@ -349,7 +363,6 @@ export interface PublicPortsPlanFields {
     readonly swarm?: true | undefined;
     readonly web?: { readonly mode: string; readonly port?: number | undefined } | undefined;
   };
-  readonly gameServer?: unknown;
   readonly deploy: {
     readonly strategy: string;
   };
@@ -387,12 +400,28 @@ export function swarmProxyPortOf(
  * Called from `DeployPlanObjectSchema`.
  */
 export function checkPublicPorts(plan: PublicPortsPlanFields, ctx: z.RefinementCtx): void {
-  const ports = plan.app.publicPorts;
-  if (ports === undefined || ports.length === 0) return;
-
   const issue = (path: (string | number)[], message: string) =>
     ctx.addIssue({ code: "custom", path, message });
+  const ports = plan.app.publicPorts;
   const onSwarm = plan.target.swarm === true;
+  if (plan.app.publicPortsIpv6 === true && onSwarm) {
+    issue(
+      ["app", "publicPortsIpv6"],
+      "does nothing here: a Docker Swarm (target.swarm) publishes ports through its own networks; remove it",
+    );
+  } else if (plan.app.publicPortsIpv6 === true) {
+    const native = plan.gameServer?.runtime === "linuxgsm";
+    const { companions } = plan;
+    if (allPublicPortsOf({ app: native ? {} : plan.app, companions }).length === 0) {
+      issue(
+        ["app", "publicPortsIpv6"],
+        native
+          ? "does nothing here: the game runs on the server itself, not in Docker, and sees every player's own address; remove it"
+          : "needs a port in app.publicPorts or companions[].publicPorts; add one, or remove it",
+      );
+    }
+  }
+  if (ports === undefined || ports.length === 0) return;
 
   if (!onSwarm) {
     for (let i = 0; i < ports.length; i += 1) {

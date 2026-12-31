@@ -379,7 +379,11 @@ describe("renderPhpImage", () => {
   });
 
   it("refuses an rr binary the repository has, not one only on this computer", async () => {
-    const dir = await octaneApp({ "spiral/roadrunner-http": "v4.2.3" }, { rr: "\u007fELF" });
+    // A checkout, so that git can be asked.
+    const dir = await octaneApp(
+      { "spiral/roadrunner-http": "v4.2.3" },
+      { rr: "\u007fELF", ".git/HEAD": "ref: refs/heads/main\n" },
+    );
     const plan = phpPlan({ phpRuntime: "roadrunner" });
     const render = (untracked: string) =>
       renderPhpImage(

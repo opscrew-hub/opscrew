@@ -21,6 +21,7 @@ import type {
 } from "@opscrew/contracts";
 import { sanitizeAgentEnv } from "./env";
 import { findExecutable } from "./exec";
+import { plantedRepository, withGitSafety } from "./git-safety";
 import { redactOutput } from "./key-lines";
 import { placeholderProblem } from "./placeholders";
 import { isSecretPath, nodeRealpath } from "./policy";
@@ -959,6 +960,15 @@ async function runBash(
   if (typeof input.command !== "string" || input.command.trim() === "") {
     return { ok: false, output: "The `command` argument is missing or empty." };
   }
+  // The shell's Git gets `safe.bareRepository=explicit`, which Git before 2.38 ignores: no shell
+  // runs where Git would take a folder for a repository of its own.
+  const planted = plantedRepository(ctx.projectRoot);
+  if (planted !== undefined) {
+    return {
+      ok: false,
+      output: `Bash denied: ${planted} holds files that look like a Git repository of its own (HEAD, refs), which could make Git run a program. Ask the user to remove or rename them.`,
+    };
+  }
   const shell = resolveBashCommand(
     input.command,
     ctx.env,
@@ -978,7 +988,7 @@ async function runBash(
   const sanitizedEnv = sanitizeBashToolEnv(ctx.env);
   const result = await ctx.runner.run(shell.command, shell.args, {
     cwd: ctx.projectRoot,
-    env: sanitizedEnv,
+    env: withGitSafety(sanitizedEnv),
     timeoutMs: requestedTimeout,
     ...(ctx.signal === undefined ? {} : { signal: ctx.signal }),
   });

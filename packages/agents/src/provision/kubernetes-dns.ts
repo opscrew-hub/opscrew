@@ -184,7 +184,7 @@ async function savedPlan(
   hashes: readonly string[],
 ): Promise<string | undefined> {
   for (const hash of hashes) {
-    const saved = await findSavedPlan(deps.paths.files.plansDir, hash);
+    const saved = await findSavedPlan(deps.paths, hash);
     if (saved === undefined || saved.appliedAt !== undefined) continue;
     if (!saved.planFile.endsWith(ROTATION_PLAN_SUFFIX)) return hash;
   }

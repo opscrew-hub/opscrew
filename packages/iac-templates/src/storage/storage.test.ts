@@ -188,7 +188,10 @@ describe("renderStorageEdge, s3", () => {
   it("reaches Garage on the external network opscrew-storage, with no verifier or files folder", () => {
     const { services, networks } = compose(S3);
     expect(STORAGE_EDGE_NETWORK).toBe("opscrew-storage");
-    expect(networks).toEqual({ [STORAGE_EDGE_NETWORK]: { external: true } });
+    expect(networks).toEqual({
+      default: { name: "opscrew-storage-public", external: true },
+      [STORAGE_EDGE_NETWORK]: { external: true },
+    });
     expect(Object.keys(services)).toEqual(["caddy"]);
     expect(services.caddy?.networks).toEqual(["default", STORAGE_EDGE_NETWORK]);
     expect(services.caddy?.volumes).toEqual([

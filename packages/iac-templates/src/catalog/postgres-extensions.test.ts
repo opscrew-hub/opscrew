@@ -265,6 +265,56 @@ describe("PostgreSQL extensions (045)", () => {
     expect(setup).toContain('CREATE EXTENSION IF NOT EXISTS "uuid-ossp" CASCADE;');
   });
 
+  it("installs and updates nothing beside names of PostgreSQL's own in public, with separate logins", () => {
+    for (const [script, change] of [
+      [
+        (guardEventTriggers: boolean) => extensionsSetup("db", ["citext"], { guardEventTriggers }),
+        'CREATE EXTENSION IF NOT EXISTS "citext" CASCADE;',
+      ],
+      [
+        (guardEventTriggers: boolean) => extensionsUpdate("db", ["vector"], { guardEventTriggers }),
+        'ALTER EXTENSION "vector" UPDATE;',
+      ],
+    ] as const) {
+      // The shell's quoting of the SQL's own quotes is no part of it.
+      const guarded = script(true).replaceAll("'\\''", "'");
+      // Nobody makes such a name, or another schema `public`, from the lock to the end, and the look
+      // comes after whoever may have done so before it.
+      const order = [
+        "BEGIN ISOLATION LEVEL READ COMMITTED;",
+        "LOCK TABLE pg_catalog.pg_namespace, pg_catalog.pg_proc, pg_catalog.pg_operator IN SHARE ROW EXCLUSIVE MODE;",
+        "PERFORM pg_catalog.pg_stat_clear_snapshot();",
+        "a.backend_xid IS NOT NULL",
+        // Every login's but a superuser's, whatever its rights.
+        "AND u.rolsuper IS NOT TRUE",
+        "FROM pg_catalog.pg_prepared_xacts p WHERE p.database = pg_catalog.current_database()",
+        // After the first look, only what that one found.
+        "WHERE round = 0 OR o.xid = ANY (held);",
+        "EXIT WHEN waiting IS NULL OR round = 60;",
+        "PERFORM pg_catalog.pg_sleep(0.5);",
+        "IF waiting IS NOT NULL THEN RAISE EXCEPTION 'PostgreSQL db still has a transaction open after 30 seconds ",
+        "Open: %', waiting; END IF;",
+        "FROM pg_catalog.pg_proc o WHERE o.pronamespace = 'public'::pg_catalog.regnamespace",
+        "FROM pg_catalog.pg_operator o WHERE o.oprnamespace = 'public'::pg_catalog.regnamespace",
+        "IF names IS NOT NULL THEN RAISE EXCEPTION 'PostgreSQL db has functions or operators in the schema public that are named like PostgreSQL''s own. ",
+        // The names end the message, however many there are.
+        "Then try again. Their names: %', names; END IF;",
+        change,
+        "COMMIT;",
+      ].map((part) => guarded.indexOf(part));
+      expect(order).not.toContain(-1);
+      expect(order).toEqual([...order].sort((a, b) => a - b));
+      // What to do has to work while the plan asks for the extension.
+      expect(guarded).toContain(
+        "as app_owner, by hand on the server or with a migration you deploy",
+      );
+      expect(script(false)).not.toMatch(/LOCK TABLE|named like|pg_sleep/);
+      if (!shWorks()) continue;
+      const check = spawnSync("sh", ["-n"], { input: `${script(true)}\n`, encoding: "utf8" });
+      expect(check.status, check.stderr).toBe(0);
+    }
+  });
+
   it("emits a fail-closed pre-upgrade snapshot step only for pgvector plans and executes branch logic (#336)", () => {
     expect(pgvectorUpgradeSnapshotStep(testPlan(), "/srv/apps/shop")).toEqual([]);
     const vecPlan = withExtensions(testPlan(), ["vector"]);

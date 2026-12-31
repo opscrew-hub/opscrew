@@ -38,19 +38,71 @@ function isPlaceholder(value: string): boolean {
   return /^(?:\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|<[^>]*>|\*+)$/.test(value);
 }
 
+/** `(?<![…])` at a pattern's start: the characters that make a token right after one a longer one. */
+const NOT_AFTER = /^\(\?<!\[([^\]]+)\]\)/;
+const HEX = [..."0123456789ABCDEF"];
+
+/** The hex digits `digits` in either letter case, as a character class. */
+function hexClass(digits: readonly string[]): string {
+  if (digits.length === HEX.length) return "[0-9A-Fa-f]";
+  return `[${digits.map((d) => (d < "A" ? d : `${d}${d.toLowerCase()}`)).join("")}]`;
+}
+
+/** The two hex digits of every byte that is none of the characters in `within`, as a pattern. */
+function hexOfOthers(within: string): string {
+  const inside = new RegExp(`[${within}]`);
+  const highsOf = new Map<string, string[]>();
+  for (const high of HEX) {
+    const lows = HEX.filter(
+      (low) => !inside.test(String.fromCharCode(Number.parseInt(high + low, 16))),
+    );
+    if (lows.length === 0) continue;
+    const key = hexClass(lows);
+    highsOf.set(key, [...(highsOf.get(key) ?? []), high]);
+  }
+  return [...highsOf].map(([lows, highs]) => `${hexClass(highs)}${lows}`).join("|");
+}
+
+/**
+ * The written forms (`\n`, `\t`, `\x20`, `\u000a`, `\012`, `%0A`) of a character that isn't one of
+ * `within` (the inside of a character class), as a pattern without a capture group, which RE2 takes
+ * too. The character counts, not its written form: `%2F` is left out where `within` has the `/`.
+ */
+export function writtenEscape(within: string): string {
+  const other = "\\\\u(?:0[1-9A-Fa-f]|[1-9A-Fa-f][0-9A-Fa-f])[0-9A-Fa-f]{2}";
+  // A terminal's colour code, raw or written: it ends in `m`, before the token.
+  const colour = "(?:\\x1b|\\\\u001[bB])\\[[0-9;]{0,8}m";
+  return `(?:\\\\[nrtbfv0]|\\\\0[0-3][0-7]|(?:\\\\x|\\\\u00|%)(?:${hexOfOthers(within)})|${other}|${colour})`;
+}
+
+/**
+ * `pattern`, which starts with `(?<![…])`, also right after a written escape
+ * ({@link writtenEscape}): in text with its line ends written `\n`, the `n` before a token isn't
+ * part of it. A pattern that starts otherwise is returned as it is.
+ */
+export function afterEscape(pattern: RegExp): RegExp {
+  const start = NOT_AFTER.exec(pattern.source);
+  if (start === null) return pattern;
+  const [behind, within] = start as unknown as [string, string];
+  const rest = pattern.source.slice(behind.length);
+  return new RegExp(`(?:${behind}|(?<=${writtenEscape(within)}))${rest}`, pattern.flags);
+}
+
 /**
  * Patterns for the token families with a recognisable shape, by id: the redactor masks them and
  * the secret scanner reports them. Each has the global flag; `aws-secret-access-key` captures the
  * key in group 1 (the match includes its label). Use them with `matchAll` or `replace`, or copy
  * them (`new RegExp(pattern)`) before calling `exec` or `test`, which keep state in `lastIndex`.
+ * Each also finds its token right after a written escape ({@link afterEscape}).
  * A cloud server provider's token patterns are in its declaration's `credentials.redaction`.
  */
 export const TOKEN_PATTERNS = {
-  "github-token": /(?<![A-Za-z0-9_])gh[pousr]_[A-Za-z0-9]{36,251}(?![A-Za-z0-9])/g,
-  "github-pat": /(?<![A-Za-z0-9_])github_pat_[A-Za-z0-9_]{22,255}/g,
+  "github-token": afterEscape(/(?<![A-Za-z0-9_])gh[pousr]_[A-Za-z0-9]{36,251}(?![A-Za-z0-9])/g),
+  "github-pat": afterEscape(/(?<![A-Za-z0-9_])github_pat_[A-Za-z0-9_]{22,255}/g),
   /** GitLab personal/project/group (`glpat-`), runner (`glrt-`), deploy (`gldt-`), and trigger (`glptt-`) tokens. */
-  "gitlab-token":
+  "gitlab-token": afterEscape(
     /(?<![A-Za-z0-9_-])(?:gl(?:pat|rt|dt)-[A-Za-z0-9_-]{20,}|glptt-[0-9a-f]{40})(?![A-Za-z0-9_-])/g,
+  ),
   /**
    * Azure DevOps personal access tokens: "PATs are 84 characters long" with "the fixed `AZDO`
    * signature at positions 76 through 80"
@@ -60,36 +112,45 @@ export const TOKEN_PATTERNS = {
    * or digit beside it means a longer string. The older 52-character form has no signature to
    * match on.
    */
-  "azure-devops-token": /(?<![A-Za-z0-9])[A-Za-z0-9]{76}AZDO[A-Za-z0-9]{4}(?![A-Za-z0-9])/g,
+  "azure-devops-token": afterEscape(
+    /(?<![A-Za-z0-9])[A-Za-z0-9]{76}AZDO[A-Za-z0-9]{4}(?![A-Za-z0-9])/g,
+  ),
   /**
    * Bitbucket Cloud Repository/Project/Workspace Access Tokens (`ATCTT…`, observed format;
    * Atlassian does not document official token prefixes). Excludes `+` and `/` before the prefix
    * so base64 payloads containing `/ATCTT…` or `+ATCTT…` are not falsely redacted.
    */
-  "bitbucket-token": /(?<![A-Za-z0-9_+/-])ATCTT[A-Za-z0-9_=:-]{20,}(?![A-Za-z0-9_-])/g,
-  "anthropic-api-key": /(?<![A-Za-z0-9_-])sk-ant-[A-Za-z0-9_-]{20,}/g,
-  "openai-api-key":
+  "bitbucket-token": afterEscape(/(?<![A-Za-z0-9_+/-])ATCTT[A-Za-z0-9_=:-]{20,}(?![A-Za-z0-9_-])/g),
+  "anthropic-api-key": afterEscape(/(?<![A-Za-z0-9_-])sk-ant-[A-Za-z0-9_-]{20,}/g),
+  "openai-api-key": afterEscape(
     /(?<![A-Za-z0-9_-])sk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|[A-Za-z0-9]{32,}(?![A-Za-z0-9_-]))/g,
-  "aws-access-key-id": /(?<![A-Za-z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9])/g,
+  ),
+  "aws-access-key-id": afterEscape(/(?<![A-Za-z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9])/g),
   "aws-secret-access-key":
     /aws_?secret_?access_?key["']?\s*[=:]\s*["']?([A-Za-z0-9/+=]{40})(?![A-Za-z0-9/+=])/gi,
-  "stripe-secret-key": /(?<![A-Za-z0-9_])(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}/g,
-  "slack-token": /(?<![A-Za-z0-9_-])xox[abposr]-[A-Za-z0-9-]{10,}/g,
+  "stripe-secret-key": afterEscape(/(?<![A-Za-z0-9_])(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}/g),
+  "slack-token": afterEscape(/(?<![A-Za-z0-9_-])xox[abposr]-[A-Za-z0-9-]{10,}/g),
   /** Tailscale & Headscale auth, API, and OAuth client keys (`tskey-*`, `hskey-*`). */
-  "tailscale-key":
+  "tailscale-key": afterEscape(
     /(?<![A-Za-z0-9_-])(?:tskey-(?:auth|api|client)|hskey-(?:auth|api))-[A-Za-z0-9_-]{16,}/g,
-  jwt: /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-])/g,
+  ),
+  jwt: afterEscape(
+    /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-])/g,
+  ),
   /**
    * `AIza` and 35 of `[0-9A-Za-z_-]`. A dash beside the key separates it (`x-AIza…`); a letter,
    * digit or `_` means a longer token. After `jwt`, so a JWT holding a key-shaped part is masked
    * whole.
    */
-  "google-api-key": /(?<![A-Za-z0-9_])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_])/g,
+  "google-api-key": afterEscape(/(?<![A-Za-z0-9_])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_])/g),
   /** OpsCrew Managed DNS CLI (`dnssrv_cli_…`) and scoped ACME DNS-01 (`dnssrv_acme_…`) bearer tokens (#187). */
-  "dnssrv-token":
+  "dnssrv-token": afterEscape(
     /(?<![A-Za-z0-9_])dnssrv_(?:cli|acme)_[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}_[0-9a-fA-F]{64}(?![0-9a-fA-F])/g,
+  ),
   /** MongoDB Atlas OAuth 2.0 Service Account secret (`mdb_sa_sk_…`, Feature 114 Wave 4). */
-  "mongodb-atlas-sa-secret": /(?<![A-Za-z0-9_-])mdb_sa_sk_[A-Za-z0-9_-]{16,}(?![A-Za-z0-9_-])/g,
+  "mongodb-atlas-sa-secret": afterEscape(
+    /(?<![A-Za-z0-9_-])mdb_sa_sk_[A-Za-z0-9_-]{16,}(?![A-Za-z0-9_-])/g,
+  ),
   /** MongoDB Atlas labelled OAuth client secret or API private key (`MONGODB_ATLAS_CLIENT_SECRET=…`). */
   "mongodb-atlas-client-secret":
     /mongodb_atlas_(?:client_secret|private_key)["']?\s*[=:]\s*["']?([^\s"'`,;]{12,})/gi,
@@ -114,7 +175,9 @@ export const DEFAULT_REDACTION_RULES: readonly RedactionRule[] = [
       /PuTTY-User-Key-File-\d{1,3}:[\s\S]{0,400}?Encryption:(?:[\s\S]*?Private-MAC:[ \t]*[0-9a-fA-F]*|[\s\S]*$)/g,
   },
   // age keys: the legacy X25519 identity and the post-quantum hybrid one (age 1.3, the default in 1.4).
-  { id: "age-secret-key", pattern: /(?<![A-Za-z0-9_])AGE-SECRET-KEY-(?:PQ-)?1[A-Z0-9]{50,}/g },
+  // Also right after a letter or digit, as in text with its line ends written `\n`: nothing else has
+  // this prefix.
+  { id: "age-secret-key", pattern: /AGE-SECRET-KEY-(?:PQ-)?1[A-Z0-9]{50,}/g },
   { id: "github-token", pattern: TOKEN_PATTERNS["github-token"] },
   { id: "github-pat", pattern: TOKEN_PATTERNS["github-pat"] },
   { id: "gitlab-token", pattern: TOKEN_PATTERNS["gitlab-token"] },
@@ -137,7 +200,12 @@ export const DEFAULT_REDACTION_RULES: readonly RedactionRule[] = [
     group: 1,
     validate: (secret) => !isPlaceholder(secret),
   },
-  ...CLOUD_PROVIDER_DECLARATIONS.flatMap((declaration) => declaration.credentials.redaction),
+  ...CLOUD_PROVIDER_DECLARATIONS.flatMap((declaration) =>
+    declaration.credentials.redaction.map((rule) => ({
+      ...rule,
+      pattern: afterEscape(rule.pattern),
+    })),
+  ),
   {
     id: "url-password",
     pattern: /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:\/\/[^\s:/?#@]*:([^\s/?#@]+)@/gi,
@@ -158,7 +226,9 @@ export const DEFAULT_REDACTION_RULES: readonly RedactionRule[] = [
     // npm's login for a registry (`_auth=<base64 of name:password>`), which no other rule's words
     // name either: not `_authToken`, nor a longer name (`basic_auth`). Code's own values aren't it.
     id: "npm-auth",
-    pattern: /(?<![A-Za-z0-9])_auth(?:\\*["'])?[ \t]*[:=][ \t]*(?:\\*["'])?([^\s"'\\,;&]{8,})/g,
+    pattern: afterEscape(
+      /(?<![A-Za-z0-9])_auth(?:\\*["'])?[ \t]*[:=][ \t]*(?:\\*["'])?([^\s"'\\,;&]{8,})/g,
+    ),
     group: 1,
     validate: (secret) => !LABELLED_FORBIDDEN.test(secret) && !/^[a-z]+$/.test(secret),
   },

@@ -1,3 +1,4 @@
+import { POSTGRES_SESSION } from "@opscrew/core";
 import { shellQuote } from "@opscrew/iac-templates";
 
 /**
@@ -8,6 +9,7 @@ import { shellQuote } from "@opscrew/iac-templates";
 export function databaseFingerprint(id: '"$frozen"' | '"$final"'): string {
   const child = [
     "set -eu",
+    `export PGOPTIONS='${POSTGRES_SESSION} -c default_transaction_read_only=off'`,
     "umask 077",
     'work="$(mktemp -d)"',
     'trap \'rm -f "$work/input" "$work/digest"; rmdir "$work"\' EXIT',

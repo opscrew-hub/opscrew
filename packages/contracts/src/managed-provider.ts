@@ -1373,6 +1373,11 @@ export interface ManagedCloudProviderDefinition {
      * numeric ids. Absent: `githubRepo`.
      */
     readonly githubSubjectRepo?: string;
+    /**
+     * The repository's own numeric id on GitHub, for a cloud whose login checks it beside the name.
+     * Absent: it isn't known, and the login checks the name alone.
+     */
+    readonly githubRepoId?: string;
     readonly branch?: string;
     /** The app's container port (the plan's `app.port`). */
     readonly containerPort?: number;

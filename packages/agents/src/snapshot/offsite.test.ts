@@ -45,7 +45,7 @@ async function world(plan: DeployPlan, options: TestPhaseDepsOptions = {}) {
 const PROVISION =
   "Run `opscrew provision` to create the bucket after you approve its plan; it asks for the bucket's access key, which you create.";
 const ENCRYPTED =
-  "Each snapshot taken by hand or on the schedule is encrypted to the recovery copy's age key before it leaves the machine that holds the data, so only your key opens the copies.";
+  "Each snapshot taken by hand or on the schedule is encrypted to the recovery copy's age key before it leaves the machine that holds the data, so only that key opens the copies.";
 
 describe("opscrew snapshot offsite on", () => {
   it("plans the bucket at the server's location on Hetzner, with its price, and says to provision", async () => {

@@ -59,7 +59,10 @@ describe("opscrew_drift", () => {
     });
     const planFile = path.join(dir, "opscrew", "plan.yaml");
     const before = await readFile(planFile, "utf8");
-    const filesBefore = await readdir(dir, { recursive: true });
+    // OpsCrew's home is in the same folder here: a command may make the project's own folder there.
+    const files = async () =>
+      (await readdir(dir, { recursive: true })).filter((file) => !/^home\b/.test(file)).sort();
+    const filesBefore = await files();
 
     const result = (await client.callTool({
       name: "opscrew_drift",
@@ -76,7 +79,7 @@ describe("opscrew_drift", () => {
       error: { code: "PHASE_PRECONDITION", message: "A move to DigitalOcean is in progress." },
     });
     expect(await readFile(planFile, "utf8")).toBe(before);
-    expect((await readdir(dir, { recursive: true })).sort()).toEqual(filesBefore.sort());
+    expect(await files()).toEqual(filesBefore);
     expect(runner.calls).toEqual([]);
   });
 });

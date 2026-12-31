@@ -3,6 +3,7 @@ import { OpsCrewError } from "@opscrew/core";
 import {
   APP_SERVER,
   type DeployPlan,
+  gameServerRuntimeOf,
   isHostingTarget,
   isServerlessTarget,
   servicesOn,
@@ -179,6 +180,9 @@ export function agentServices(
       OPSCREW_PROJECT: plan.app.name,
       OPSCREW_SERVICES: offeredServices(plan).join(","),
       ...(scaled.length > 0 && { OPSCREW_SCALED_SERVICES: scaled.join(",") }),
+      // A bare-metal game has no container here.
+      ...(plan.gameServer !== undefined &&
+        gameServerRuntimeOf(plan) === "docker" && { OPSCREW_GAME_SERVICE: "app" }),
       OPSCREW_VERSION: opscrewVersion,
       DOCKER_HOST: PROXY_SOCKET,
     },

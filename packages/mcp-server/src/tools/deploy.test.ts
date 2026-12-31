@@ -43,8 +43,10 @@ import {
   AGE_IDENTITY_LINE,
   ageKeyKind,
   agePostQuantumAvailable,
+  claimLocalState,
   findExecutable,
   OpsCrewError,
+  resolveProjectPaths,
 } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { DeployPlanSchema, readArtifact, writeArtifact } from "@opscrew/plan-schema";
@@ -132,6 +134,8 @@ async function connect(options: HarnessOptions = {}) {
     HCLOUD_TOKEN: HCLOUD,
     ...options.env,
   };
+  // The records in `.opscrew/` are this computer's.
+  claimLocalState(resolveProjectPaths(project.root, { env }), true);
   const deps = resolveMcpDeps({
     version: "0.0.0-test",
     env,

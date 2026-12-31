@@ -396,9 +396,7 @@ export async function provisionMailServer(
       : undefined;
   const cloudflare = await setupCloudflare(deps, plan, services);
   const approvedPlan =
-    approveHash === undefined
-      ? undefined
-      : await findSavedPlan(deps.paths.files.plansDir, approveHash);
+    approveHash === undefined ? undefined : await findSavedPlan(deps.paths, approveHash);
   if (approvedPlan !== undefined) {
     await requireSavedWebPorts(deps, { saved: approvedPlan, plan, cloudflare, command });
   }

@@ -13,7 +13,13 @@
 import { join } from "node:path";
 import type { GitHubClient } from "@opscrew/connector-github";
 import type { HostingFiles, HostingPanel } from "@opscrew/contracts";
-import { OpsCrewError, readTextIfExists, sha256Hex, upperFirst } from "@opscrew/core";
+import {
+  OpsCrewError,
+  PlantedRepositoryError,
+  readTextIfExists,
+  sha256Hex,
+  upperFirst,
+} from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { generatedByNote, uncommittedPlan } from "../drift/infra";
@@ -208,7 +214,8 @@ async function deployKeyDifferences(
   let coordinates: { owner: string; repo: string };
   try {
     coordinates = await githubCoordinates(gitClient(deps), deps.env);
-  } catch {
+  } catch (error) {
+    if (error instanceof PlantedRepositoryError) throw error;
     return {
       differences: [],
       notes: [

@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { ApprovalRequest, RemoteExec } from "@opscrew/contracts";
+import { POSTGRES_NO_TRANSACTION_LIMIT } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { POSTGRES_OWNER_SECRET } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema, type PostgresExtension } from "@opscrew/plan-schema";
@@ -209,13 +210,27 @@ describe("same-image trusted PostgreSQL extension enablement (045)", () => {
       planned: ["pg_trgm", "pgcrypto"],
       facts: requireFacts(look),
     });
-    expect(script).toContain("BEGIN;");
     expect(script).toContain("pg_available_extension_versions");
     expect(script).toContain("SET LOCAL ROLE app_owner;");
     expect(script).toContain('CREATE EXTENSION IF NOT EXISTS "pg_trgm" CASCADE;');
     expect(script).toContain("pg_extension");
     expect(script).toContain("pg_event_trigger");
     expect(script).toContain("rolsuper");
+    // The superuser looks for PostgreSQL's own names in public, and keeps others from making any.
+    const order = [
+      // Neither a limit nor a transaction level set on the database counts here.
+      POSTGRES_NO_TRANSACTION_LIMIT,
+      "BEGIN ISOLATION LEVEL READ COMMITTED;",
+      "SET LOCAL search_path = pg_catalog;",
+      "LOCK TABLE pg_catalog.pg_namespace, pg_catalog.pg_proc, pg_catalog.pg_operator IN SHARE ROW EXCLUSIVE MODE;",
+      "PostgreSQL db still has a transaction open after 30 seconds that has written to the database",
+      "PostgreSQL db has functions or operators in the schema public that are named like",
+      "SET LOCAL ROLE app_owner;",
+      "COMMIT;",
+    ].map((part) => script.replaceAll("'\\''", "'").indexOf(part));
+    expect(order).not.toContain(-1);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect(script).toContain("-c statement_timeout=0 -c lock_timeout=0' ");
   });
 
   it("plans read-only with --plan-only, then approves by hash, applies in place, and records generated_values.json", async () => {

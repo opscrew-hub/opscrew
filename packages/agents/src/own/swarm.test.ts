@@ -168,7 +168,7 @@ describe("own Swarm helpers (T7507 / ADR 0045)", () => {
   async function tempPaths() {
     const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-"));
     dirs.push(dir);
-    return resolveProjectPaths(dir);
+    return resolveProjectPaths(dir, { env: { OPSCREW_HOME: join(dir, "home") } });
   }
 
   it("identifies own Swarm plans and records/reads/removes .opscrew/own-swarm.json", async () => {

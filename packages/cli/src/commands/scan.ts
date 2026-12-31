@@ -81,6 +81,7 @@ async function scan(
   // Progress is dropped for `--json` so stdout holds only the JSON; problems go to stderr.
   const deps = createPhaseDeps(ctx, {
     ai: false,
+    localState: "unused",
     ...(options.json ? { reporter: quietReporter(ctx.reporter) } : {}),
   });
   const { paths, reporter } = deps;

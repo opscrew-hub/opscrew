@@ -1,5 +1,5 @@
 import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
-import { TOKEN_PATTERNS } from "@opscrew/core";
+import { TOKEN_PATTERNS, writtenEscape } from "@opscrew/core";
 
 /** One of OpsCrew's token patterns as Alloy's `stage.replace` takes it. */
 export interface Re2TokenPattern {
@@ -9,8 +9,17 @@ export interface Re2TokenPattern {
   expression: string;
 }
 
-/** A leading negative lookbehind on one character class: `(?<![…])`. */
-const LOOKBEHIND = /^\(\?<!\[([^\]]+)\]\)/;
+/**
+ * What a token may not follow, as core's `afterEscape` writes it: a negative lookbehind on one
+ * character class, or right after a written escape. A declared rule has the lookbehind alone.
+ */
+const LOOKBEHIND = /^(?:\(\?:)?\(\?<!\[([^\]]+)\]\)/;
+/**
+ * A written escape before a token, shorter than core's `writtenEscape`, since every pattern repeats
+ * it and a server's add-on file may have 16 KiB: any two or four characters stand for the hex digits
+ * and any character for the one they name, which can only mask more.
+ */
+const WRITTEN = String.raw`\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\x1b|\\u001.)\[[0-9;]*m`;
 /** A negative lookahead on one character class: `(?![…])`. */
 const LOOKAHEAD = /\(\?!\[[^\]]+\]\)/g;
 
@@ -19,7 +28,7 @@ const LOOKAHEAD = /\(\?!\[[^\]]+\]\)/g;
  * redactor's order, ADR 0041 D5), in RE2 syntax, for Alloy's `stage.replace` (Go's `regexp`,
  * which has no lookaround). `stage.replace` masks only capture groups, so each token is the one
  * capture group:
- * - a leading lookbehind becomes a non-capturing `(?:^|[^…])` before the group;
+ * - a leading lookbehind becomes a non-capturing `(?:^|[^…]|<a written escape>)` before the group;
  * - a lookahead is dropped, which can only mask more (the greedy run before it already stops at
  *   the characters it refused), never less;
  * - a pattern that masks a group of its own (the AWS secret key's value) keeps it;
@@ -33,10 +42,11 @@ export function re2TokenPatterns(): Re2TokenPattern[] {
   return [...Object.entries(TOKEN_PATTERNS), ...declared].map(([id, pattern]) => {
     let source = pattern.source;
     let prefix = "";
-    const behind = LOOKBEHIND.exec(source);
-    if (behind) {
-      prefix = `(?:^|[^${behind[1]}])`;
-      source = source.slice(behind[0].length);
+    const [behind, within] = LOOKBEHIND.exec(source) ?? [];
+    if (behind !== undefined && within !== undefined) {
+      prefix = `(?:^|[^${within}]|${WRITTEN})`;
+      const whole = `${behind}|(?<=${writtenEscape(within)}))`;
+      source = source.slice(source.startsWith(whole) ? whole.length : behind.length);
     }
     source = source.replace(LOOKAHEAD, "");
     if (/\(\?<?[=!]/.test(source)) {

@@ -146,6 +146,9 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
       '/usr/bin/tmux -S "$sock" capture-pane -p -J -S -200 -t "=armarserver:"',
     );
     expect(tail).not.toContain("send-keys");
+    // More lines above the 200: the first is left out, as it can start inside a wrapped line.
+    expect(tail).toContain("'#{history_size}')");
+    expect(tail).toContain("| /usr/bin/sed 1d");
   });
 
   it("runs the game user's commands with runuser, passing $0 before positional args (N1)", () => {

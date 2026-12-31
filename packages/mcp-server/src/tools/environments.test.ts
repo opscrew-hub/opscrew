@@ -13,7 +13,7 @@ import {
   projectRunner,
   testPlan,
 } from "@opscrew/agents/testing";
-import { exists, resolveProjectPaths, sha256Hex } from "@opscrew/core";
+import { claimLocalState, exists, resolveProjectPaths, sha256Hex } from "@opscrew/core";
 import {
   type DeployPlan,
   DeployPlanSchema,
@@ -170,6 +170,8 @@ async function connect(options: { dialogs?: boolean; typed?: string } = {}) {
   await mkdir(path.dirname(workflow), { recursive: true });
   await writeFile(workflow, PROD_WORKFLOW);
   const home = path.join(project.root, "..", `${path.basename(project.root)}-home`);
+  // The records in `.opscrew/` are this computer's.
+  claimLocalState(resolveProjectPaths(project.root, { env: { OPSCREW_HOME: home } }), true);
   cleanups.push(() => rm(home, { recursive: true, force: true, maxRetries: 3 }));
   const deps = resolveMcpDeps({
     version: "0.0.0-test",

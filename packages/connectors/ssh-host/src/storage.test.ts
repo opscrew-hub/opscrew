@@ -362,6 +362,7 @@ describe.skipIf(!BASH_AVAILABLE)("the storage step in a real shell", { timeout: 
       "sshd -t",
       "chown root:root /srv/storage-edge",
       "chown deploy:deploy /srv/storage-edge/keys",
+      "docker network create opscrew-storage-public --label com.docker.compose.project=opscrew-storage",
       "docker compose -p opscrew-storage -f /srv/storage-edge/compose.yaml up -d --wait --wait-timeout 300 --remove-orphans --quiet-pull",
     ]);
     expect(calls(s)).toContain("systemctl try-reload-or-restart ssh.service");
@@ -422,6 +423,7 @@ describe.skipIf(!BASH_AVAILABLE)("the storage step in a real shell", { timeout: 
       "chown root:root /srv/storage/shop/garage",
       "chown root:root /srv/storage-edge",
       "docker network create opscrew-storage",
+      "docker network create opscrew-storage-public --label com.docker.compose.project=opscrew-storage",
       "docker compose -p opscrew-storage -f /srv/storage-edge/compose.yaml up -d --wait --wait-timeout 300 --remove-orphans --quiet-pull",
     ]);
     expect(s.exists("/srv/storage/shop/garage")).toBe(true);

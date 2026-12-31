@@ -15,6 +15,7 @@ import {
   isRecord,
   NodeCommandRunner,
   redactDeep,
+  requireNoPlantedRepository,
   resolveOpenAIOidcConfig,
   type SecretRegistrar,
   validateOidcBaseUrl,
@@ -225,6 +226,7 @@ export class OpenAIAgentRuntime implements AgentRuntime {
   }
 
   async runPhase<T>(request: PhaseRequest<T>): Promise<PhaseResult<T>> {
+    requireNoPlantedRepository(request.projectRoot);
     const env = this.#env();
     return new OpenAIPhaseRun(
       this.#options,

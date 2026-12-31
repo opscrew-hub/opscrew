@@ -1,9 +1,10 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { CommandRunner } from "@opscrew/contracts";
-import { findExecutable } from "@opscrew/core";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { findExecutable, NodeCommandRunner } from "@opscrew/core";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createScanContext } from "./context";
 import { failingRunner, gitIn, gitRunner, isolatedGit, noFetch } from "./test-utils";
 
@@ -178,7 +179,7 @@ describe("createScanContext", () => {
     expect(warnings[0]).not.toContain(root);
   });
 
-  it("leaves gitTracked undefined when git is missing or fails", async () => {
+  it("leaves gitTracked undefined when git is missing or fails, and says so", async () => {
     await mkdir(path.join(root, ".git"));
     const throwing: CommandRunner = {
       run: async () => {
@@ -186,10 +187,64 @@ describe("createScanContext", () => {
       },
     };
     for (const runner of [failingRunner, throwing]) {
-      const context = await createScanContext(root, { offline: true, fetch: noFetch, runner });
+      const warnings: string[] = [];
+      const context = await createScanContext(root, {
+        offline: true,
+        fetch: noFetch,
+        runner,
+        onWarning: (message) => warnings.push(message),
+      });
       expect(context.gitTracked).toBeUndefined();
+      expect(warnings).toEqual([
+        expect.stringMatching(/^Git couldn't list the files it tracks in .*`git status`/),
+      ]);
+      expect(warnings[0]).toContain("a committed file that .gitignore hides wasn't checked");
     }
   });
+
+  it.skipIf(GIT === undefined || process.platform === "win32")(
+    "lists a folder whose tracked files look like a bare repository, and starts no program of a config",
+    async () => {
+      const web = path.join(root, "apps", "web");
+      const marker = path.join(root, "..", `${path.basename(root)}-marker`);
+      const program = path.join(root, "..", `${path.basename(root)}-program.sh`);
+      await writeFile(program, `#!/bin/sh\necho ran >> '${marker}'\nexit 1\n`);
+      await chmod(program, 0o755);
+      for (const file of ["objects/x", "refs/heads/x"]) {
+        await mkdir(path.dirname(path.join(web, file)), { recursive: true });
+        await writeFile(path.join(web, file), "");
+      }
+      await writeFile(path.join(web, "HEAD"), "ref: refs/heads/main\n");
+      await writeFile(
+        path.join(web, "config"),
+        `[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = ..\n\tfsmonitor = ${program}\n`,
+      );
+      await gitIn(root, root, ["init", "-q"], ["add", "-A", "-f"], ["commit", "-q", "-m", "app"]);
+      // A checkout that isn't the user's own, with a program of its own: Git pointed at it doesn't
+      // check its owner.
+      await gitIn(root, root, ["config", "core.fsmonitor", program]);
+      vi.stubEnv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1");
+      try {
+        const context = await createScanContext(web, {
+          offline: true,
+          fetch: noFetch,
+          runner: new NodeCommandRunner(),
+        });
+        expect([...(context.gitTracked ?? [])].sort()).toEqual([
+          "HEAD",
+          "config",
+          "objects/x",
+          "refs/heads/x",
+        ]);
+        expect(existsSync(marker)).toBe(false);
+      } finally {
+        vi.unstubAllEnvs();
+        await rm(program, { force: true });
+        await rm(marker, { force: true });
+      }
+    },
+    60_000,
+  );
 
   it("reads UTF-8 relative to the root and refuses paths outside it", async () => {
     await writeFile(path.join(root, "src", "u.txt"), "héllo ✓\n", "utf8");

@@ -19,7 +19,7 @@ const PROGRAM_PATH = "/opt/opscrew-logs/send.py";
 export const sendProgram = (
   names: readonly string[],
 ): string => `"""Sends the new log lines of the app's containers to Cloud Logging. Written by OpsCrew's deploy."""
-import collections, hashlib, http.client, json, os, re, subprocess, sys, urllib.error, urllib.request
+import hashlib, http.client, json, os, re, subprocess, sys, urllib.error, urllib.request
 
 NAMES = ${JSON.stringify(names)}
 METADATA = "http://metadata.google.internal/computeMetadata/v1/"
@@ -30,6 +30,9 @@ LINES, BYTES = 2000, 1000000
 LINE = 4000
 SENT = os.path.join(os.environ["STATE_DIRECTORY"], "sent.json")
 STAMP = re.compile(r"(\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d(?:\\.\\d+)?Z) ?(.*)", re.S)
+
+# Docker's own timestamps inside a line: one for each further part, and for each later start glued on.
+INNER = re.compile(r"\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{9}Z(?= )")
 
 
 def warn(text):
@@ -55,19 +58,39 @@ def containers():
     return [one for one in found if one["part"] in NAMES]
 
 
+def whole(kept, asked):
+    """Without the lines whose start --tail may have cut off: Docker counts a long line's parts."""
+    kept = sorted(kept, key=lambda line: line[0])
+    entries = sum(line[2] for line in kept)
+    reach = min(asked, entries) if sum(line[2] * 32 + line[3] for line in kept) > 2097152 else asked
+    longest, out = 0, []
+    for line in kept:
+        cut = entries + longest >= reach
+        entries -= line[2]
+        longest = max(longest, line[2])
+        if not cut:
+            out.append(line)
+    if kept and not out:
+        out = [(kept[-1][0], "[OpsCrew left this line out: it is very long, and only a part of it could be read]", 1, 0)]
+    return out
+
+
 def lines_of(container, after, most):
     """Its lines after the time \`after\`, the newest \`most\` of them, and whether there were more."""
-    command = ["docker", "logs", "--timestamps", "--tail", str(most + 1), *(["--since", after] if after else []), container]
-    kept = collections.deque(maxlen=most + 1)
+    asked_for = most + 3
+    command = ["docker", "logs", "--timestamps", "--tail", str(asked_for), *(["--since", after] if after else []), container]
+    kept = []
     with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace") as asked:
         for line in asked.stdout:
             found = STAMP.match(line)
             if found and found[1] > after:
                 text = found[2].rstrip("\\r\\n")
-                kept.append((found[1], text[:LINE] + (" [cut by OpsCrew]" if len(text) > LINE else "")))
+                parts = 1 + sum(stamp >= found[1] for stamp in INNER.findall(text))
+                kept.append((found[1], text[:LINE] + (" [cut by OpsCrew]" if len(text) > LINE else ""), parts, len(text)))
     # Both of its streams come through one pipe each, so they can be out of order.
-    kept = sorted(kept, key=lambda line: line[0])
-    return kept[-most:], len(kept) > most
+    read = whole(kept, asked_for)
+    lines = [(line[0], line[1]) for line in read[-most:]]
+    return lines, len(read) > most or len(read) < len(kept)
 
 
 def size(entry):

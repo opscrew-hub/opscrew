@@ -3,7 +3,8 @@
  * PostgreSQL service's statistics shows, as Reliability findings with their figures and the time of
  * the reading: a session waiting for a lock, a transaction left open, a long query, connections near
  * the limit, slow statements, the database's share of its disk, a query that timed out, and tables
- * read in full that may miss an index (named, never an index to apply).
+ * read in full that may miss an index (named, never an index to apply). And as a Security finding, a
+ * device's login that may create objects.
  */
 import { plural } from "@opscrew/core";
 import { STANDBY_ALERTS } from "@opscrew/iac-templates";
@@ -39,6 +40,7 @@ function databaseFindings(db: DatabaseReading, readings: Readings): Proposal[] {
     ...slowFinding(db),
     ...sizeFinding(db, readings),
     ...indexProposals(db),
+    ...grantFinding(db, readings),
   ];
 }
 
@@ -321,6 +323,33 @@ function indexProposals(db: DatabaseReading): Proposal[] {
       },
     };
   });
+}
+
+/**
+ * Every login may create in `public`, a device's too (PostgreSQL 14 before OpsCrew's grant took that
+ * away, or a snapshot from before it): one grant run again takes it from all of them.
+ */
+function grantFinding(db: DatabaseReading, { plan, flags }: Readings): Proposal[] {
+  const grant = plan.network?.grants.find((g) => g.service === db.service);
+  if (db.publicCreates !== true || grant === undefined) return [];
+  const full = grant.access === "full" ? " --full" : "";
+  return [
+    {
+      ...finding(db, "device-creates", "soon"),
+      category: "security",
+      title: `Run a device's grant to ${databaseWords(db.server, db.service)} again`,
+      reasons: [
+        measured(
+          db,
+          "Every login may create functions in the schema `public`, a device's too, and the next restore or move would run them with more rights than the device has. Running one device's grant again takes that right from every login that wasn't given it by name",
+        ),
+      ],
+      apply: {
+        kind: "command",
+        command: `opscrew vpn grant ${grant.device} ${db.service}${flags}${full}`,
+      },
+    },
+  ];
 }
 
 /**

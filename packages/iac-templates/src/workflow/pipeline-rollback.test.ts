@@ -100,7 +100,11 @@ interface HostSpec {
     rollback: string;
     manualRollback: string;
     manualRollbackUndo: string;
-    env: (workDir: string, image: string, extra?: Record<string, string>) => Record<string, string>;
+    env: (
+      workDir: string,
+      image: string,
+      extra?: Record<string, string>,
+    ) => Record<string, string | undefined>;
   };
 }
 
@@ -109,6 +113,28 @@ function planForHost(base: DeployPlan, host: HostSpec): DeployPlan {
     ...base,
     cicd: { ...base.cicd, workflowPath: undefined, ...host.cicd },
   });
+}
+
+/** The line of a Bitbucket step that takes only its image's own programs, not the fakes here. */
+const BITBUCKET_PATH =
+  "export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root";
+
+/** The settings a Bitbucket step clears and names on stderr (`TOOL_SETTINGS`). */
+const TOOL_SETTING =
+  /^(?:(?:DOCKER|BUILDX|BUILDKIT|EXPERIMENTAL_BUILDKIT|OTEL|LD|GIT)_.*|SSL_CERT_FILE|SSL_CERT_DIR|GODEBUG|TMPDIR|BASH_ENV|XDG_CONFIG_HOME)$/;
+
+/** Bitbucket's own steps start without them, so the ones of the machine that runs the tests go. */
+const NO_TOOL_SETTINGS: Record<string, undefined> = Object.fromEntries(
+  Object.keys(process.env)
+    .filter((name) => TOOL_SETTING.test(name))
+    .map((name) => [name, undefined]),
+);
+
+/** A Bitbucket step's script with the fakes' `PATH` and `HOME` kept. */
+function withFakes(lines: unknown): string {
+  const script = ((lines as string[] | undefined) ?? []).join("\n");
+  expect(script).toContain(BITBUCKET_PATH);
+  return script.replace(BITBUCKET_PATH, ":");
 }
 
 const HOSTS: readonly HostSpec[] = [
@@ -169,12 +195,10 @@ const HOSTS: readonly HostSpec[] = [
       const deployStep = parsed.pipelines.branches.main?.[0]?.stage.steps[1]?.step;
       const rollbackStep = parsed.pipelines.custom.rollback.find((e) => e.step !== undefined)?.step;
       return {
-        deploy: ((deployStep?.script as string[] | undefined) ?? []).join("\n"),
-        rollback: ((deployStep?.["after-script"] as string[] | undefined) ?? []).join("\n"),
-        manualRollback: ((rollbackStep?.script as string[] | undefined) ?? []).join("\n"),
-        manualRollbackUndo: ((rollbackStep?.["after-script"] as string[] | undefined) ?? []).join(
-          "\n",
-        ),
+        deploy: withFakes(deployStep?.script),
+        rollback: withFakes(deployStep?.["after-script"]),
+        manualRollback: withFakes(rollbackStep?.script),
+        manualRollbackUndo: withFakes(rollbackStep?.["after-script"]),
         env: (workDir, image, extra = {}) => ({
           BITBUCKET_CLONE_DIR: workDir,
           BITBUCKET_PACKAGES_USERNAME: "bb-user",
@@ -183,7 +207,7 @@ const HOSTS: readonly HostSpec[] = [
           OPSCREW_APP_ENV: "APP_MODE=prod",
           OPSCREW_SERVICE_DB_ENV: "POSTGRES_PASSWORD=pw",
           HOME: workDir,
-          TMPDIR: `${workDir}/tmp`,
+          ...NO_TOOL_SETTINGS,
           ...extra,
           _BB_IMAGE: image,
         }),
@@ -555,7 +579,7 @@ function processStatusOf(app = "shop"): Record<string, string> {
 function runScript(
   script: string,
   app: string,
-  env: Record<string, string>,
+  env: Record<string, string | undefined>,
 ): { status: number | null; output: string } {
   const repoDir = join(work, "repos", app);
   if (env._BB_IMAGE !== undefined) {

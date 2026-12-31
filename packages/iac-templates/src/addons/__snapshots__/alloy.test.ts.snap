@@ -135,37 +135,42 @@ loki.process "mask" {
     expression = convert.nonsensitive(local.file.mask.content)
     replace    = "<opscrew:known-value>"
   }
+  // A space between a container's last words and the timestamp of its next start's first line.
+  stage.replace {
+    expression = "(?:[A-Za-z0-9_+/-]|[A-Za-z0-9_+/-]{16}=|==)(\\\\d{4}-\\\\d{2}-\\\\d{2}T\\\\d{2}:\\\\d{2}:\\\\d{2}\\\\.\\\\d{9}Z )"
+    replace    = " {{ .Value }}"
+  }
   // Values shaped like known kinds of token (OpsCrew's own patterns).
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_])(gh[pousr]_[A-Za-z0-9]{36,251})"
+    expression = "(?:^|[^A-Za-z0-9_]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)(gh[pousr]_[A-Za-z0-9]{36,251})"
     replace    = "<opscrew:github-token>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_])(github_pat_[A-Za-z0-9_]{22,255})"
+    expression = "(?:^|[^A-Za-z0-9_]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)(github_pat_[A-Za-z0-9_]{22,255})"
     replace    = "<opscrew:github-pat>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_-])((?:gl(?:pat|rt|dt)-[A-Za-z0-9_-]{20,}|glptt-[0-9a-f]{40}))"
+    expression = "(?:^|[^A-Za-z0-9_-]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)((?:gl(?:pat|rt|dt)-[A-Za-z0-9_-]{20,}|glptt-[0-9a-f]{40}))"
     replace    = "<opscrew:gitlab-token>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9])([A-Za-z0-9]{76}AZDO[A-Za-z0-9]{4})"
+    expression = "(?:^|[^A-Za-z0-9]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)([A-Za-z0-9]{76}AZDO[A-Za-z0-9]{4})"
     replace    = "<opscrew:azure-devops-token>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_+/-])(ATCTT[A-Za-z0-9_=:-]{20,})"
+    expression = "(?:^|[^A-Za-z0-9_+/-]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)(ATCTT[A-Za-z0-9_=:-]{20,})"
     replace    = "<opscrew:bitbucket-token>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_-])(sk-ant-[A-Za-z0-9_-]{20,})"
+    expression = "(?:^|[^A-Za-z0-9_-]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)(sk-ant-[A-Za-z0-9_-]{20,})"
     replace    = "<opscrew:anthropic-api-key>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_-])(sk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|[A-Za-z0-9]{32,}))"
+    expression = "(?:^|[^A-Za-z0-9_-]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)(sk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|[A-Za-z0-9]{32,}))"
     replace    = "<opscrew:openai-api-key>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9])((?:AKIA|ASIA)[A-Z0-9]{16})"
+    expression = "(?:^|[^A-Za-z0-9]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)((?:AKIA|ASIA)[A-Z0-9]{16})"
     replace    = "<opscrew:aws-access-key-id>"
   }
   stage.replace {
@@ -173,31 +178,31 @@ loki.process "mask" {
     replace    = "<opscrew:aws-secret-access-key>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_])((?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,})"
+    expression = "(?:^|[^A-Za-z0-9_]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)((?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,})"
     replace    = "<opscrew:stripe-secret-key>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_-])(xox[abposr]-[A-Za-z0-9-]{10,})"
+    expression = "(?:^|[^A-Za-z0-9_-]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)(xox[abposr]-[A-Za-z0-9-]{10,})"
     replace    = "<opscrew:slack-token>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_-])((?:tskey-(?:auth|api|client)|hskey-(?:auth|api))-[A-Za-z0-9_-]{16,})"
+    expression = "(?:^|[^A-Za-z0-9_-]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)((?:tskey-(?:auth|api|client)|hskey-(?:auth|api))-[A-Za-z0-9_-]{16,})"
     replace    = "<opscrew:tailscale-key>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_-])(eyJ[A-Za-z0-9_-]{5,}\\\\.eyJ[A-Za-z0-9_-]{5,}\\\\.[A-Za-z0-9_-]{10,})"
+    expression = "(?:^|[^A-Za-z0-9_-]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)(eyJ[A-Za-z0-9_-]{5,}\\\\.eyJ[A-Za-z0-9_-]{5,}\\\\.[A-Za-z0-9_-]{10,})"
     replace    = "<opscrew:jwt>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_])(AIza[0-9A-Za-z_-]{35})"
+    expression = "(?:^|[^A-Za-z0-9_]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)(AIza[0-9A-Za-z_-]{35})"
     replace    = "<opscrew:google-api-key>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_])(dnssrv_(?:cli|acme)_[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}_[0-9a-fA-F]{64})"
+    expression = "(?:^|[^A-Za-z0-9_]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)(dnssrv_(?:cli|acme)_[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}_[0-9a-fA-F]{64})"
     replace    = "<opscrew:dnssrv-token>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_-])(mdb_sa_sk_[A-Za-z0-9_-]{16,})"
+    expression = "(?:^|[^A-Za-z0-9_-]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)(mdb_sa_sk_[A-Za-z0-9_-]{16,})"
     replace    = "<opscrew:mongodb-atlas-sa-secret>"
   }
   stage.replace {
@@ -205,19 +210,19 @@ loki.process "mask" {
     replace    = "<opscrew:mongodb-atlas-client-secret>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_])(do[por]_v1_[0-9a-f]{64})"
+    expression = "(?:^|[^A-Za-z0-9_]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)(do[por]_v1_[0-9a-f]{64})"
     replace    = "<opscrew:digitalocean-token>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9])(SCW[A-Z0-9]{17})"
+    expression = "(?:^|[^A-Za-z0-9]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)(SCW[A-Z0-9]{17})"
     replace    = "<opscrew:scaleway-access-key>"
   }
   stage.replace {
-    expression = "(?i)(?:^|[^A-Za-z0-9_])(ucat_[0-9A-HJKMNP-TV-Z]{26})"
+    expression = "(?i)(?:^|[^A-Za-z0-9_]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)(ucat_[0-9A-HJKMNP-TV-Z]{26})"
     replace    = "<opscrew:upcloud-token>"
   }
   stage.replace {
-    expression = "(?i)(?:^|[^A-Za-z0-9._-])([A-Za-z0-9._-]+@[A-Za-z0-9._-]+![A-Za-z0-9._-]+=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"
+    expression = "(?i)(?:^|[^A-Za-z0-9._-]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)([A-Za-z0-9._-]+@[A-Za-z0-9._-]+![A-Za-z0-9._-]+=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"
     replace    = "<opscrew:proxmox-api-token>"
   }
   forward_to = [loki.secretfilter.default.receiver]
@@ -658,37 +663,42 @@ loki.process "mask" {
     expression = convert.nonsensitive(local.file.mask.content)
     replace    = "<opscrew:known-value>"
   }
+  // A space between a container's last words and the timestamp of its next start's first line.
+  stage.replace {
+    expression = "(?:[A-Za-z0-9_+/-]|[A-Za-z0-9_+/-]{16}=|==)(\\\\d{4}-\\\\d{2}-\\\\d{2}T\\\\d{2}:\\\\d{2}:\\\\d{2}\\\\.\\\\d{9}Z )"
+    replace    = " {{ .Value }}"
+  }
   // Values shaped like known kinds of token (OpsCrew's own patterns).
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_])(gh[pousr]_[A-Za-z0-9]{36,251})"
+    expression = "(?:^|[^A-Za-z0-9_]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)(gh[pousr]_[A-Za-z0-9]{36,251})"
     replace    = "<opscrew:github-token>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_])(github_pat_[A-Za-z0-9_]{22,255})"
+    expression = "(?:^|[^A-Za-z0-9_]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)(github_pat_[A-Za-z0-9_]{22,255})"
     replace    = "<opscrew:github-pat>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_-])((?:gl(?:pat|rt|dt)-[A-Za-z0-9_-]{20,}|glptt-[0-9a-f]{40}))"
+    expression = "(?:^|[^A-Za-z0-9_-]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)((?:gl(?:pat|rt|dt)-[A-Za-z0-9_-]{20,}|glptt-[0-9a-f]{40}))"
     replace    = "<opscrew:gitlab-token>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9])([A-Za-z0-9]{76}AZDO[A-Za-z0-9]{4})"
+    expression = "(?:^|[^A-Za-z0-9]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)([A-Za-z0-9]{76}AZDO[A-Za-z0-9]{4})"
     replace    = "<opscrew:azure-devops-token>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_+/-])(ATCTT[A-Za-z0-9_=:-]{20,})"
+    expression = "(?:^|[^A-Za-z0-9_+/-]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)(ATCTT[A-Za-z0-9_=:-]{20,})"
     replace    = "<opscrew:bitbucket-token>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_-])(sk-ant-[A-Za-z0-9_-]{20,})"
+    expression = "(?:^|[^A-Za-z0-9_-]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)(sk-ant-[A-Za-z0-9_-]{20,})"
     replace    = "<opscrew:anthropic-api-key>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_-])(sk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|[A-Za-z0-9]{32,}))"
+    expression = "(?:^|[^A-Za-z0-9_-]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)(sk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|[A-Za-z0-9]{32,}))"
     replace    = "<opscrew:openai-api-key>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9])((?:AKIA|ASIA)[A-Z0-9]{16})"
+    expression = "(?:^|[^A-Za-z0-9]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)((?:AKIA|ASIA)[A-Z0-9]{16})"
     replace    = "<opscrew:aws-access-key-id>"
   }
   stage.replace {
@@ -696,31 +706,31 @@ loki.process "mask" {
     replace    = "<opscrew:aws-secret-access-key>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_])((?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,})"
+    expression = "(?:^|[^A-Za-z0-9_]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)((?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,})"
     replace    = "<opscrew:stripe-secret-key>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_-])(xox[abposr]-[A-Za-z0-9-]{10,})"
+    expression = "(?:^|[^A-Za-z0-9_-]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)(xox[abposr]-[A-Za-z0-9-]{10,})"
     replace    = "<opscrew:slack-token>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_-])((?:tskey-(?:auth|api|client)|hskey-(?:auth|api))-[A-Za-z0-9_-]{16,})"
+    expression = "(?:^|[^A-Za-z0-9_-]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)((?:tskey-(?:auth|api|client)|hskey-(?:auth|api))-[A-Za-z0-9_-]{16,})"
     replace    = "<opscrew:tailscale-key>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_-])(eyJ[A-Za-z0-9_-]{5,}\\\\.eyJ[A-Za-z0-9_-]{5,}\\\\.[A-Za-z0-9_-]{10,})"
+    expression = "(?:^|[^A-Za-z0-9_-]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)(eyJ[A-Za-z0-9_-]{5,}\\\\.eyJ[A-Za-z0-9_-]{5,}\\\\.[A-Za-z0-9_-]{10,})"
     replace    = "<opscrew:jwt>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_])(AIza[0-9A-Za-z_-]{35})"
+    expression = "(?:^|[^A-Za-z0-9_]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)(AIza[0-9A-Za-z_-]{35})"
     replace    = "<opscrew:google-api-key>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_])(dnssrv_(?:cli|acme)_[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}_[0-9a-fA-F]{64})"
+    expression = "(?:^|[^A-Za-z0-9_]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)(dnssrv_(?:cli|acme)_[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}_[0-9a-fA-F]{64})"
     replace    = "<opscrew:dnssrv-token>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_-])(mdb_sa_sk_[A-Za-z0-9_-]{16,})"
+    expression = "(?:^|[^A-Za-z0-9_-]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)(mdb_sa_sk_[A-Za-z0-9_-]{16,})"
     replace    = "<opscrew:mongodb-atlas-sa-secret>"
   }
   stage.replace {
@@ -728,19 +738,19 @@ loki.process "mask" {
     replace    = "<opscrew:mongodb-atlas-client-secret>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_])(do[por]_v1_[0-9a-f]{64})"
+    expression = "(?:^|[^A-Za-z0-9_]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)(do[por]_v1_[0-9a-f]{64})"
     replace    = "<opscrew:digitalocean-token>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9])(SCW[A-Z0-9]{17})"
+    expression = "(?:^|[^A-Za-z0-9]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)(SCW[A-Z0-9]{17})"
     replace    = "<opscrew:scaleway-access-key>"
   }
   stage.replace {
-    expression = "(?i)(?:^|[^A-Za-z0-9_])(ucat_[0-9A-HJKMNP-TV-Z]{26})"
+    expression = "(?i)(?:^|[^A-Za-z0-9_]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)(ucat_[0-9A-HJKMNP-TV-Z]{26})"
     replace    = "<opscrew:upcloud-token>"
   }
   stage.replace {
-    expression = "(?i)(?:^|[^A-Za-z0-9._-])([A-Za-z0-9._-]+@[A-Za-z0-9._-]+![A-Za-z0-9._-]+=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"
+    expression = "(?i)(?:^|[^A-Za-z0-9._-]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)([A-Za-z0-9._-]+@[A-Za-z0-9._-]+![A-Za-z0-9._-]+=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"
     replace    = "<opscrew:proxmox-api-token>"
   }
   forward_to = [loki.secretfilter.default.receiver]
@@ -1098,37 +1108,42 @@ loki.process "mask" {
     expression = convert.nonsensitive(local.file.mask.content)
     replace    = "<opscrew:known-value>"
   }
+  // A space between a container's last words and the timestamp of its next start's first line.
+  stage.replace {
+    expression = "(?:[A-Za-z0-9_+/-]|[A-Za-z0-9_+/-]{16}=|==)(\\\\d{4}-\\\\d{2}-\\\\d{2}T\\\\d{2}:\\\\d{2}:\\\\d{2}\\\\.\\\\d{9}Z )"
+    replace    = " {{ .Value }}"
+  }
   // Values shaped like known kinds of token (OpsCrew's own patterns).
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_])(gh[pousr]_[A-Za-z0-9]{36,251})"
+    expression = "(?:^|[^A-Za-z0-9_]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)(gh[pousr]_[A-Za-z0-9]{36,251})"
     replace    = "<opscrew:github-token>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_])(github_pat_[A-Za-z0-9_]{22,255})"
+    expression = "(?:^|[^A-Za-z0-9_]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)(github_pat_[A-Za-z0-9_]{22,255})"
     replace    = "<opscrew:github-pat>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_-])((?:gl(?:pat|rt|dt)-[A-Za-z0-9_-]{20,}|glptt-[0-9a-f]{40}))"
+    expression = "(?:^|[^A-Za-z0-9_-]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)((?:gl(?:pat|rt|dt)-[A-Za-z0-9_-]{20,}|glptt-[0-9a-f]{40}))"
     replace    = "<opscrew:gitlab-token>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9])([A-Za-z0-9]{76}AZDO[A-Za-z0-9]{4})"
+    expression = "(?:^|[^A-Za-z0-9]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)([A-Za-z0-9]{76}AZDO[A-Za-z0-9]{4})"
     replace    = "<opscrew:azure-devops-token>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_+/-])(ATCTT[A-Za-z0-9_=:-]{20,})"
+    expression = "(?:^|[^A-Za-z0-9_+/-]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)(ATCTT[A-Za-z0-9_=:-]{20,})"
     replace    = "<opscrew:bitbucket-token>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_-])(sk-ant-[A-Za-z0-9_-]{20,})"
+    expression = "(?:^|[^A-Za-z0-9_-]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)(sk-ant-[A-Za-z0-9_-]{20,})"
     replace    = "<opscrew:anthropic-api-key>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_-])(sk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|[A-Za-z0-9]{32,}))"
+    expression = "(?:^|[^A-Za-z0-9_-]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)(sk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|[A-Za-z0-9]{32,}))"
     replace    = "<opscrew:openai-api-key>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9])((?:AKIA|ASIA)[A-Z0-9]{16})"
+    expression = "(?:^|[^A-Za-z0-9]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)((?:AKIA|ASIA)[A-Z0-9]{16})"
     replace    = "<opscrew:aws-access-key-id>"
   }
   stage.replace {
@@ -1136,31 +1151,31 @@ loki.process "mask" {
     replace    = "<opscrew:aws-secret-access-key>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_])((?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,})"
+    expression = "(?:^|[^A-Za-z0-9_]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)((?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,})"
     replace    = "<opscrew:stripe-secret-key>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_-])(xox[abposr]-[A-Za-z0-9-]{10,})"
+    expression = "(?:^|[^A-Za-z0-9_-]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)(xox[abposr]-[A-Za-z0-9-]{10,})"
     replace    = "<opscrew:slack-token>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_-])((?:tskey-(?:auth|api|client)|hskey-(?:auth|api))-[A-Za-z0-9_-]{16,})"
+    expression = "(?:^|[^A-Za-z0-9_-]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)((?:tskey-(?:auth|api|client)|hskey-(?:auth|api))-[A-Za-z0-9_-]{16,})"
     replace    = "<opscrew:tailscale-key>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_-])(eyJ[A-Za-z0-9_-]{5,}\\\\.eyJ[A-Za-z0-9_-]{5,}\\\\.[A-Za-z0-9_-]{10,})"
+    expression = "(?:^|[^A-Za-z0-9_-]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)(eyJ[A-Za-z0-9_-]{5,}\\\\.eyJ[A-Za-z0-9_-]{5,}\\\\.[A-Za-z0-9_-]{10,})"
     replace    = "<opscrew:jwt>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_])(AIza[0-9A-Za-z_-]{35})"
+    expression = "(?:^|[^A-Za-z0-9_]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)(AIza[0-9A-Za-z_-]{35})"
     replace    = "<opscrew:google-api-key>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_])(dnssrv_(?:cli|acme)_[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}_[0-9a-fA-F]{64})"
+    expression = "(?:^|[^A-Za-z0-9_]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)(dnssrv_(?:cli|acme)_[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}_[0-9a-fA-F]{64})"
     replace    = "<opscrew:dnssrv-token>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_-])(mdb_sa_sk_[A-Za-z0-9_-]{16,})"
+    expression = "(?:^|[^A-Za-z0-9_-]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)(mdb_sa_sk_[A-Za-z0-9_-]{16,})"
     replace    = "<opscrew:mongodb-atlas-sa-secret>"
   }
   stage.replace {
@@ -1168,19 +1183,19 @@ loki.process "mask" {
     replace    = "<opscrew:mongodb-atlas-client-secret>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_])(do[por]_v1_[0-9a-f]{64})"
+    expression = "(?:^|[^A-Za-z0-9_]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)(do[por]_v1_[0-9a-f]{64})"
     replace    = "<opscrew:digitalocean-token>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9])(SCW[A-Z0-9]{17})"
+    expression = "(?:^|[^A-Za-z0-9]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)(SCW[A-Z0-9]{17})"
     replace    = "<opscrew:scaleway-access-key>"
   }
   stage.replace {
-    expression = "(?i)(?:^|[^A-Za-z0-9_])(ucat_[0-9A-HJKMNP-TV-Z]{26})"
+    expression = "(?i)(?:^|[^A-Za-z0-9_]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)(ucat_[0-9A-HJKMNP-TV-Z]{26})"
     replace    = "<opscrew:upcloud-token>"
   }
   stage.replace {
-    expression = "(?i)(?:^|[^A-Za-z0-9._-])([A-Za-z0-9._-]+@[A-Za-z0-9._-]+![A-Za-z0-9._-]+=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"
+    expression = "(?i)(?:^|[^A-Za-z0-9._-]|\\\\\\\\(?:[nrtbfv0]|0..|x..|u.{4})|%..|(?:\\\\x1b|\\\\\\\\u001.)\\\\[[0-9;]*m)([A-Za-z0-9._-]+@[A-Za-z0-9._-]+![A-Za-z0-9._-]+=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"
     replace    = "<opscrew:proxmox-api-token>"
   }
   forward_to = [loki.secretfilter.default.receiver]

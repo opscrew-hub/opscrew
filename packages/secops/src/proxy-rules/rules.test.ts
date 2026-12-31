@@ -1,7 +1,12 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
-import { MAX_ADDITIONS_BYTES, type ProxyAdditionsContext, scanProxyAdditions } from "./rules";
+import {
+  MAX_ADDITIONS_BYTES,
+  nginxSendsHeader,
+  type ProxyAdditionsContext,
+  scanProxyAdditions,
+} from "./rules";
 
 const COMMON_RULES = [
   "tls",
@@ -158,6 +163,33 @@ describe("scanProxyAdditions", () => {
     expect(scanProxyAdditions("proxy_set_header X-Real-IP $remote_addr;\n", ctx("nginx"))).toEqual(
       [],
     );
+  });
+
+  it("knows which request header an nginx file sends the app from its top level", () => {
+    const sends = (text: string) => nginxSendsHeader(text, "X-Real-IP");
+    expect(sends("client_max_body_size 1m;\nproxy_set_header x-real-ip $remote_addr;\n")).toBe(
+      true,
+    );
+    expect(sends("# proxy_set_header X-Real-IP $remote_addr;\n")).toBe(false);
+    expect(sends("proxy_set_header X-Other $remote_addr;\n")).toBe(false);
+    expect(sends("location /a { proxy_set_header X-Real-IP $remote_addr; }\n")).toBe(false);
+  });
+
+  it("refuses rewrite in OpenLiteSpeed additions, which never runs there, and says what to use", () => {
+    const rules = "    rules <<<END_rules\nRewriteRule ^ - [F]\n    END_rules\n";
+    expect(
+      scanProxyAdditions(
+        `context /x/ {\n  type proxy\n  handler kamal-proxy\n  Rewrite {\n${rules}  }\n}\n`,
+        ctx("openlitespeed"),
+      ),
+    ).toEqual([
+      {
+        line: 4,
+        rule: "not-allowed",
+        message:
+          "`Rewrite` has no effect here: OpenLiteSpeed skips the rewrite rules of a context that sends requests on to an app. Remove the block. To refuse addresses use `accessControl`; do everything else in your app, or use Caddy or nginx.",
+      },
+    ]);
   });
 
   it("refuses a directive that is not on the list with the contract's message", () => {

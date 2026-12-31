@@ -256,7 +256,7 @@ GRANT ${RIGHTS} ON *.* TO opscrew WITH GRANT OPTION;`,
     ["before the database is filled", '  cat "$work/anew"', true, undefined],
     ["while it loads", `  echo "SELECT 'loaded';"`, true, false],
     ["before the app may come back", "opened() {", true, false],
-    ["before the app comes back", "  let_in\n}\n\n# Goes on", true, undefined],
+    ["before the app comes back", "  let_in\n}\n\nresumed() {", true, undefined],
   ])("goes on after a cut %s", (_name, at, lockedOut, wayBack) => {
     fresh(live, 40);
     const before = look();
@@ -315,7 +315,7 @@ GRANT ${RIGHTS} ON *.* TO opscrew WITH GRANT OPTION;`,
     "finish other": "other-run 25",
     check: "done 25",
   };
-  const LETS_IN = "  let_in\n}\n\n# Goes on";
+  const LETS_IN = "  let_in\n}\n\nresumed() {";
   const cuts: [name: string, at: string, app: string, after: After, half?: true][] = [
     ["while the source is tried", "  loads=$?", "40", whole],
     ["before its own user is made", "make_keeper() {", "40", whole],
@@ -524,7 +524,7 @@ ALTER DATABASE app CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;`,
       ["while the source is tried", "  loads=$?"],
       ["with the app locked out and nothing changed", "  note emptied"],
       ["while it loads", `  echo "SELECT 'loaded';"`],
-      ["before the app comes back", "  let_in\n}\n\n# Goes on"],
+      ["before the app comes back", "  let_in\n}\n\nresumed() {"],
     ])("does so after a cut %s", async (_name, at) => {
       const has = wants();
       expect(copies({}, cut(world.script, at)).status).not.toBe(0);

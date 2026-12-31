@@ -8,6 +8,7 @@
  * or OpenLiteSpeed) when a native LinuxGSM game serves a public admin page (feature 120 wave 2,
  * B2). Neither `kamal-proxy`, `certbot`, nor any app container joins this network, so ufw rules
  * scoped to {@link EDGE_HOST_SUBNET} admit only the front edge proxy to the host admin port.
+ * OpenLiteSpeed's relay, which takes its WebSockets, counts as part of it.
  */
 export const EDGE_HOST_NETWORK = "opscrew-edge-host";
 

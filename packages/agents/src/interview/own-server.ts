@@ -488,7 +488,7 @@ export function buildServerQuestions(given: OwnServerContext = {}): ServerQuesti
     {
       id: "server.host",
       prompt: "What is your server's address?",
-      help: "Its IP address or host name, for example 203.0.113.10 or server.example.com. OpsCrew keeps it on this computer only, never in your repository.",
+      help: "Its IP address or host name, for example 203.0.113.10 or server.example.com. OpsCrew keeps it on this computer, and never in your repository, unless Bitbucket runs your deploys: its pipeline file needs it.",
       kind: "text",
       ...withDefault(previous?.host),
       required: true,
@@ -1104,7 +1104,7 @@ export function buildCreatedServerQuestions(context: CreatedServerContext): Serv
     {
       id: "server.address",
       prompt: `What address should the ${noun} on ${displayName} have?`,
-      help: "Its IPv4 address with the network's prefix, for example 192.168.1.50/24, or `dhcp` to take one from your network's DHCP server (OpsCrew then reads it from the guest agent, which your template needs). OpsCrew keeps it on this computer only, never in your repository.",
+      help: "Its IPv4 address with the network's prefix, for example 192.168.1.50/24, or `dhcp` to take one from your network's DHCP server (OpsCrew then reads it from the guest agent, which your template needs). OpsCrew keeps it on this computer, and never in your repository, unless Bitbucket runs your deploys: its pipeline file needs it.",
       kind: "text",
       ...withDefault(previous?.address),
       required: true,

@@ -542,7 +542,7 @@ services:
     image: <pin:IMAGES.caddy>
     restart: unless-stopped
     labels:
-      dev.opscrew.caddyfile-sha256: 8e9c2a7ee875a12ff597a177425949d4661c83f93ca0056912744b7a3b6f6466
+      dev.opscrew.caddyfile-sha256: 1709b92a4b28c9a779d6000fdb5307e0ddfa76389eca73666b62ff3865be64c8
     configs:
       - source: caddyfile
         target: /etc/caddy/Caddyfile
@@ -602,6 +602,14 @@ configs:
   caddyfile:
     content: |
       # Served through a Cloudflare Tunnel: Cloudflare terminates TLS, Caddy serves plain HTTP.
+      # Requests from the tunnel's connector carry the visitor's address in CF-Connecting-IP.
+      {
+      	servers {
+      		trusted_proxies static private_ranges
+      		client_ip_headers CF-Connecting-IP
+      	}
+      }
+
       http://shop.example.com {
       	@http_visitor header Cf-Visitor \`*"http"*\`
       	redir @http_visitor https://{host}{uri} 308
@@ -613,9 +621,28 @@ configs:
       	encode zstd gzip
       	reverse_proxy app:3000 {
       		flush_interval -1
+      		header_up X-Forwarded-For {client_ip}
+      		header_up X-Forwarded-Proto https
+      		header_up X-Real-IP {http.request.header.X-Real-IP}
       		lb_try_duration 30s
       		lb_try_interval 250ms
       	}
+      	# The app gets the client's address in X-Forwarded-For and X-Real-IP only.
+      	request_header X-Real-IP {client_ip}
+      	request_header X-Forwarded-For {client_ip}
+      	request_header -X-Forwarded-Host
+      	request_header X-Forwarded-Proto https
+      	request_header -X-Forwarded-Scheme
+      	request_header -X-Forwarded-Ssl
+      	request_header -X-Forwarded-Port
+      	request_header -Forwarded
+      	request_header -X-Client-IP
+      	request_header -X-Cluster-Client-IP
+      	request_header -True-Client-IP
+      	request_header -CF-Connecting-IPv6
+      	request_header -Fastly-Client-IP
+      	@opscrew_not_from_edge not remote_ip private_ranges
+      	request_header @opscrew_not_from_edge -CF-Connecting-IP
       	header {
       		Strict-Transport-Security "max-age=31536000; includeSubDomains"
       		-Server
@@ -713,7 +740,7 @@ drill() {
     sleep 1
   done
   drill_t="$$(date +%s)"
-  (umask 077 && export PGPASSWORD="$$POSTGRES_PASSWORD" && psql -X -q -h localhost -U app -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS app WITH (FORCE)" -c "CREATE DATABASE app OWNER app" && pg_restore -h localhost -U app -d app --no-owner --single-transaction /snapshots/"$$drill_id"/db.dump) < /dev/null >> "$$S"/log 2>&1 || { drill_end not-restored db; return; }
+  (umask 077 && export PGPASSWORD="$$POSTGRES_PASSWORD" && psql -X -q -h localhost -U app -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS app WITH (FORCE)" -c "CREATE DATABASE app OWNER app TEMPLATE template0" && pg_restore -h localhost -U app -d app --no-owner --single-transaction /snapshots/"$$drill_id"/db.dump) < /dev/null >> "$$S"/log 2>&1 || { drill_end not-restored db; return; }
   drill_parts="db:$$drill_bytes:$$(( $$(date +%s) - drill_t ))"
   drill_n="$$( (export PGPASSWORD="$$POSTGRES_PASSWORD" && pg_isready -q -h localhost -U app -d app && psql -X -q -At -h localhost -U app -d app -c "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema NOT IN ('pg_catalog', 'information_schema')") < /dev/null 2>> "$$S"/log | tr -d ' \\r' | tail -n 1)"
   case "$$drill_n" in "" | *[!0-9]*) drill_n=failed ;; esac
@@ -1500,7 +1527,7 @@ services:
     image: <pin:IMAGES.caddy>
     restart: unless-stopped
     labels:
-      dev.opscrew.caddyfile-sha256: 8e9c2a7ee875a12ff597a177425949d4661c83f93ca0056912744b7a3b6f6466
+      dev.opscrew.caddyfile-sha256: 1709b92a4b28c9a779d6000fdb5307e0ddfa76389eca73666b62ff3865be64c8
     configs:
       - source: caddyfile
         target: /etc/caddy/Caddyfile
@@ -1559,6 +1586,14 @@ configs:
   caddyfile:
     content: |
       # Served through a Cloudflare Tunnel: Cloudflare terminates TLS, Caddy serves plain HTTP.
+      # Requests from the tunnel's connector carry the visitor's address in CF-Connecting-IP.
+      {
+      	servers {
+      		trusted_proxies static private_ranges
+      		client_ip_headers CF-Connecting-IP
+      	}
+      }
+
       http://shop.example.com {
       	@http_visitor header Cf-Visitor \`*"http"*\`
       	redir @http_visitor https://{host}{uri} 308
@@ -1570,9 +1605,28 @@ configs:
       	encode zstd gzip
       	reverse_proxy app:3000 {
       		flush_interval -1
+      		header_up X-Forwarded-For {client_ip}
+      		header_up X-Forwarded-Proto https
+      		header_up X-Real-IP {http.request.header.X-Real-IP}
       		lb_try_duration 30s
       		lb_try_interval 250ms
       	}
+      	# The app gets the client's address in X-Forwarded-For and X-Real-IP only.
+      	request_header X-Real-IP {client_ip}
+      	request_header X-Forwarded-For {client_ip}
+      	request_header -X-Forwarded-Host
+      	request_header X-Forwarded-Proto https
+      	request_header -X-Forwarded-Scheme
+      	request_header -X-Forwarded-Ssl
+      	request_header -X-Forwarded-Port
+      	request_header -Forwarded
+      	request_header -X-Client-IP
+      	request_header -X-Cluster-Client-IP
+      	request_header -True-Client-IP
+      	request_header -CF-Connecting-IPv6
+      	request_header -Fastly-Client-IP
+      	@opscrew_not_from_edge not remote_ip private_ranges
+      	request_header @opscrew_not_from_edge -CF-Connecting-IP
       	header {
       		Strict-Transport-Security "max-age=31536000; includeSubDomains"
       		-Server

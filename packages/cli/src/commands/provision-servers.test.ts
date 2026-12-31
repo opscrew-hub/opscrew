@@ -337,6 +337,7 @@ describe("opscrew provision --confirm in a script, without --approve", () => {
       path.join(paths.files.plansDir, "2026-10-31T08-00-00-000Z.tfplan.json"),
       JSON.stringify({
         planHash: DELETION,
+        target: { projectId: paths.projectId, environment: "prod" },
         planFile: path.join(paths.files.plansDir, "2026-10-31T08-00-00-000Z.tfplan"),
         dir: "infra",
         engine: { name: "tofu", version: "1.10.0", binary: "tofu" },

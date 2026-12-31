@@ -1,5 +1,6 @@
 import { canonicalJson, OpsCrewError } from "@opscrew/core";
 import { z } from "zod";
+import { LogLineJoiner } from "./log-parts";
 
 /** One line of a container's or Swarm service's log (`containerLogs` / `serviceLogs`). */
 export interface ContainerLogLine {
@@ -7,6 +8,8 @@ export interface ContainerLogLine {
   /** Docker's timestamp of the line (RFC 3339, nanoseconds); {@link sinceAfter} reads past it. */
   time: string;
   line: string;
+  /** How many log entries Docker kept the line in, when more than one. */
+  parts?: number;
 }
 
 /** Result of {@link PortainerClient.serviceLogs}: lines read and any partial-stream warning. */
@@ -28,7 +31,6 @@ export interface ContainerFigures {
 }
 
 const TIMESTAMP = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$/;
-const LINE = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})) ?/;
 const INCOMPLETE_STREAM = /incomplete log stream\b/i;
 const INCOMPLETE_REASONS = /for the following reasons:\s*(.+)$/i;
 
@@ -56,7 +58,8 @@ export function incompleteLogWarning(
 /**
  * Demultiplexes Docker's `…/logs?timestamps=1` answer, sorted by time. A container/task without a
  * TTY answers in Docker's framing: 8-byte headers (stream in byte 0, big-endian size in bytes
- * 4–7) before each chunk, and a line may span frames. A TTY answers a raw stream (CRLF) as stdout.
+ * 4–7) before each chunk, and a line may span frames ({@link LogLineJoiner} joins its entries).
+ * A TTY answers a raw stream (CRLF) as stdout.
  * When `kind === "service"`, a type-3 frame reporting an incomplete log stream (e.g. a down node)
  * becomes a redacted `warning` while keeping all lines already parsed; any other type-3 frame
  * throws redacted with `redact`.
@@ -68,9 +71,11 @@ function parseLogStream(
 ): ServiceLogResult {
   const out: ContainerLogLine[] = [];
   if (body.length === 0) return { lines: out };
+  const joiner = new LogLineJoiner();
   if ((body[0] ?? 0) > 3) {
-    const rest = splitLines(Buffer.from(body), "stdout", out);
-    if (rest.length > 0) out.push(parseLine(rest, "stdout"));
+    const rest = splitLines(Buffer.from(body), "stdout", joiner, out);
+    if (rest.length > 0) out.push(...timed(joiner.push("stdout", rest.toString("utf8"))));
+    out.push(...joiner.end("stdout"));
     return { lines: out };
   }
   const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
@@ -92,7 +97,7 @@ function parseLogStream(
     offset = end;
     if (type === 1 || type === 2) {
       const stream = type === 1 ? "stdout" : "stderr";
-      pending[stream] = splitLines(Buffer.concat([pending[stream], payload]), stream, out);
+      pending[stream] = splitLines(Buffer.concat([pending[stream], payload]), stream, joiner, out);
     } else if (type === 3) {
       const detail = payload.toString("utf8").trim();
       const partial = kind === "service" ? incompleteLogWarning(detail, redact) : undefined;
@@ -110,7 +115,9 @@ function parseLogStream(
     }
   }
   for (const stream of ["stdout", "stderr"] as const) {
-    if (pending[stream].length > 0) out.push(parseLine(pending[stream], stream));
+    const rest = pending[stream];
+    if (rest.length > 0) out.push(...timed(joiner.push(stream, rest.toString("utf8"))));
+    out.push(...joiner.end(stream));
   }
   // Oldest first, so polling after the last line's time repeats none. Docker's timestamps are
   // fixed-width UTC, so text order is time order; the sort is stable for equal times.
@@ -151,24 +158,28 @@ export function execOutput(body: Uint8Array): string {
 }
 
 /** Appends each complete line of `data` to `out`; returns what follows the last newline. */
-function splitLines(data: Buffer, stream: ContainerLogLine["stream"], out: ContainerLogLine[]) {
+function splitLines(
+  data: Buffer,
+  stream: ContainerLogLine["stream"],
+  joiner: LogLineJoiner,
+  out: ContainerLogLine[],
+) {
   let start = 0;
   for (let index = data.indexOf(10); index !== -1; index = data.indexOf(10, start)) {
-    out.push(parseLine(data.subarray(start, index), stream));
+    out.push(...timed(joiner.push(stream, data.subarray(start, index).toString("utf8"))));
     start = index + 1;
   }
   return data.subarray(start);
 }
 
-function parseLine(bytes: Buffer, stream: ContainerLogLine["stream"]): ContainerLogLine {
-  const text = bytes.toString("utf8").replace(/\r$/, "");
-  const match = LINE.exec(text);
-  if (match === null) {
+/** `lines`, or the error of a line that had no timestamp. */
+function timed(lines: ContainerLogLine[] | undefined): ContainerLogLine[] {
+  if (lines === undefined) {
     throw new OpsCrewError("PROVIDER_ERROR", "Portainer returned a log line without a timestamp.", {
       hint: "OpsCrew supports Portainer 2.45 or newer; if yours is, please report this to OpsCrew.",
     });
   }
-  return { stream, time: match[1] as string, line: text.slice(match[0].length) };
+  return lines;
 }
 
 /**

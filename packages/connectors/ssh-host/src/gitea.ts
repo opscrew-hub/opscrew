@@ -1,4 +1,5 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: shell scripts for remote host execution.
+import { DOCKER_IPV6_TEXT, GITEA_PUBLIC_NETWORK, publicNetworkShell } from "@opscrew/contracts";
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import { z } from "zod";
 import {
@@ -55,6 +56,9 @@ export interface PlanGiteaOptions {
   enable?: GiteaEnablePlanInput;
   disable?: GiteaDisablePlanInput;
 }
+
+/** Gitea's SSH port is published, on a Docker network of its own. */
+const publishesSsh = (composeYaml: string) => composeYaml.includes(`${GITEA_PUBLIC_NETWORK}:`);
 
 /**
  * Builds a deterministic, hash-bindable {@link HostPlan} to install, update, or remove self-hosted
@@ -141,6 +145,7 @@ export function planGitea(options: PlanGiteaOptions): HostPlan {
       ...(input.rewrite === true ? { rewrite: true } : {}),
       ...proxyParams,
     },
+    ...(publishesSsh(input.composeYaml) ? { reason: DOCKER_IPV6_TEXT } : {}),
   };
 
   return {
@@ -209,6 +214,7 @@ export function giteaStepScripts(step: HostStep): {
         "else",
         `  docker compose -p ${GITEA_HOST_PROJECT} down${downFlags} >/dev/null 2>&1 || true`,
         "fi",
+        `docker network rm ${GITEA_PUBLIC_NETWORK} >/dev/null 2>&1 || true`,
         ...(keepData
           ? []
           : [`docker volume rm -f ${dataVolumes.join(" ")} >/dev/null 2>&1 || true`]),
@@ -235,6 +241,8 @@ export function giteaStepScripts(step: HostStep): {
   const usePostgres = step.params.usePostgres === true;
   const appIntegrationEnabled = step.params.appIntegrationEnabled !== false;
   const rewrite = step.params.rewrite === true;
+  /** Gitea's SSH port is published: its Compose file names the network. */
+  const sshNetwork = publishesSsh(composeYaml);
 
   const proxyEntries = Object.entries(step.params)
     .filter(([key]) => key.startsWith(GITEA_PROXY_PARAM_PREFIX))
@@ -315,7 +323,14 @@ export function giteaStepScripts(step: HostStep): {
       ];
     }),
     'cd "$DIR"',
+    ...(sshNetwork
+      ? [
+          ...publicNetworkShell({ notice: "opscrew.note=" }),
+          `public_network ${GITEA_PUBLIC_NETWORK} ${GITEA_HOST_PROJECT}`,
+        ]
+      : []),
     `docker compose -p ${GITEA_HOST_PROJECT} -f "$DIR/compose.yaml" up -d --wait >/dev/null`,
+    ...(sshNetwork ? [`public_network_check ${GITEA_PUBLIC_NETWORK} ${GITEA_HOST_PROJECT}`] : []),
     'rm -f "$DIR/.bootstrapped"',
     `printf '%s' ${shellQuote(b64Bootstrap)} | base64 -d > "$DIR/bootstrap.sh"`,
     'chmod 700 "$DIR/bootstrap.sh"',

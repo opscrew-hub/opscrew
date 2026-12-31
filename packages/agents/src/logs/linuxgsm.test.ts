@@ -19,6 +19,7 @@ import {
   testPlan,
 } from "../testing";
 import { journalHelperCommand, journalLogLine } from "./commands";
+import { gameLineText } from "./lines";
 import { logPart, logParts } from "./parts";
 import { readLogs } from "./read";
 
@@ -142,6 +143,37 @@ describe("native LinuxGSM systemd journal logs (#376)", () => {
       services: { remote: () => remote },
     });
     expect(await collectLines(explicit)).toHaveLength(3);
+  });
+
+  it("hides a game's first password when LinuxGSM prints the start command", async () => {
+    const root = await mkdtemp(join(tmpdir(), "opscrew-lgsm-first-"));
+    const deps = await createTestPhaseDeps({ root });
+    const base = nativeLinuxGsmPlan();
+    const plan: DeployPlan = {
+      ...base,
+      gameServer: { runtime: "linuxgsm", linuxgsm: { serverScript: "pzserver" } },
+    };
+    await recordServerAddress(deps.paths, { ipv4: "203.0.113.42" });
+    const password = "Zq3x".repeat(8);
+    const { remote } = fakeRemote(() => ({
+      exitCode: 0,
+      stdout: `2026-12-15T11:50:02.000000+0000 vps pzserver[912]: tmux -L "pz" new-session -d "./start-server.sh -servername pzserver -adminpassword ${password}"\n`,
+      stderr: "",
+    }));
+    const read = await readLogs(deps, plan, { tail: 2, services: { remote: () => remote } });
+    const [line] = await collectLines(read);
+    expect(line?.text).toContain("-adminpassword [REDACTED]");
+    expect(line?.text).not.toContain(password);
+  });
+
+  it("hides start parameters in the parts that run a game only", () => {
+    const line = "usage: --password sesame --port 5432";
+    const games = new Set(["app", "zomboid"]);
+    for (const service of games) {
+      expect(gameLineText(games, service, line)).toBe("usage: --password [REDACTED]");
+    }
+    expect(gameLineText(games, "db", line)).toBe(line);
+    expect(gameLineText(new Set(), "app", line)).toBe(line);
   });
 
   it("reads through the root-owned helper on an own server", async () => {

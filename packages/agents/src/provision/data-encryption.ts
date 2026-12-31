@@ -65,7 +65,8 @@ import type { PhaseDeps } from "../context";
 import { requireOneCopy, wayBack } from "../crypt/copies";
 import { lockedSentenceForPlan } from "../crypt/sentence";
 import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy";
-import { knownRecipients, sopsBinary } from "../secrets/store";
+import { type SealingDeps, sealingRecipients } from "../secrets/recipients";
+import { sopsBinary } from "../secrets/store";
 import { PlanRefusedError, refusalReason } from "../shared/approvals";
 import {
   approveAndApplyHostPlan,
@@ -390,7 +391,7 @@ export function headerBackupPath(paths: Pick<ProjectPaths, "stateDir">, now: Dat
  * `<stateDir>/crypt/header-<UTC>.img.age` (mode 0600).
  */
 export async function writeEncryptedHeaderBackup(
-  deps: Pick<PhaseDeps, "paths" | "clock" | "fetch" | "env" | "runner" | "redactor">,
+  deps: SealingDeps & Pick<PhaseDeps, "clock" | "fetch" | "runner" | "redactor">,
   input: {
     headerBase64: string;
     recipients?: readonly string[] | undefined;
@@ -400,7 +401,7 @@ export async function writeEncryptedHeaderBackup(
   const recipients =
     input.recipients !== undefined && input.recipients.length > 0
       ? [...input.recipients]
-      : ((await knownRecipients(deps.paths)) ?? []);
+      : ((await sealingRecipients(deps)) ?? []);
   if (recipients.length === 0) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",

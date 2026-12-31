@@ -499,7 +499,7 @@ describe("native LinuxGSM action agent (#381)", () => {
         }),
       );
     const script = renderFor("arma3server");
-    expect(renderFor("armarserver")).not.toMatch(/steam/i);
+    expect(renderFor("armarserver")).not.toMatch(/steam(?!account)/i);
     const main = script.indexOf("// Start the approved service or one of its fixed helpers.");
     const file = join(dir, "steam-agent.mjs");
     writeFileSync(file, `${script.slice(0, main)}export { createAgent };\n`);
@@ -858,6 +858,8 @@ describe("native LinuxGSM action agent (#381)", () => {
       expect.any(Number),
       `${command}\n`,
     ]);
+    // Before the console, the agent asks for the running game's processes.
+    s.execute.mockResolvedValueOnce({ code: 0, stdout: "\n" });
     s.execute.mockResolvedValueOnce({
       code: 0,
       stdout: `prior\nTOKEN=hidden\n${s.agentToken}\n`,
@@ -933,8 +935,10 @@ describe("console-stream with a key over several lines", () => {
     const s = setup();
     const socket = s.open();
     const { lines, masked } = keyInConsole();
+    s.execute.mockResolvedValueOnce({ code: 0, stdout: "\n" });
     s.execute.mockResolvedValueOnce({ code: 0, stdout: `${lines.join("\n")}\n` });
     expect((await socket.ask("console-stream", { tail: 200 }))?.lines).toEqual(masked);
+    s.execute.mockResolvedValueOnce({ code: 0, stdout: "\n" });
     s.execute.mockResolvedValueOnce({ code: 0, stdout: `${lines.join("\n")}\n` });
     expect((await socket.ask("console-stream", { tail: 4 }))?.lines).toEqual(masked.slice(-4));
   });

@@ -94,6 +94,51 @@ export function azureImageBase(plan: Pick<DeployPlan, "app" | "cicd">, repo: str
 const DEPLOY_IF = "${{ if eq(parameters.mode, 'deploy') }}";
 const ROLLBACK_IF = "${{ if eq(parameters.mode, 'rollback') }}";
 
+/**
+ * The `rollback_to` parameter without its `$`, taken out when the run is compiled: Azure would read
+ * `$(NAME)` in it as a variable. No digest has one.
+ */
+const ROLLBACK_TO = "${{ replace(parameters.rollback_to, '$', '') }}";
+
+/**
+ * Variables whose value alone makes a step run a command, or sends its registry login elsewhere or
+ * into the log (`GODEBUG`: Docker's tools are Go programs, which `http2debug` makes print their
+ * requests).
+ * One saved on the pipeline reaches every step's environment, and a step's own `env` doesn't win
+ * over it (the agent adds the pipeline's variables last: `NodeHandler.cs`), so the jobs don't start
+ * while one is set. An agent's own environment isn't a pipeline variable and stays as it is.
+ */
+const COMMAND_VARIABLES = [
+  "BASH_ENV",
+  "SHELLOPTS",
+  "NODE_OPTIONS",
+  "GIT_CONFIG_COUNT",
+  "GIT_CONFIG_PARAMETERS",
+  "DOCKER_HOST",
+  "GODEBUG",
+];
+
+/** `name` in each form the agent turns into it: it writes `.` and a space as `_`. */
+function writtenForms(name: string): string[] {
+  return name
+    .split("_")
+    .reduce<string[]>(
+      (forms, part) =>
+        forms.length === 0
+          ? [part]
+          : forms.flatMap((form) => ["_", ".", " "].map((sep) => `${form}${sep}${part}`)),
+      [],
+    );
+}
+
+/**
+ * True for a run with none of {@link COMMAND_VARIABLES}: Azure checks it before a job starts. The
+ * empty string comes first, since Azure turns the second value, null without them, into its type.
+ */
+const NO_COMMAND_VARIABLES = `eq('', coalesce(${COMMAND_VARIABLES.flatMap(writtenForms)
+  .map((name) => `variables['${name}']`)
+  .join(", ")}))`;
+
 /** `NAME: $(NAME)` for each secret of the variable group: Azure maps secrets into a step only so. */
 function secretEnv(names: string[]): Record<string, string> {
   return Object.fromEntries(names.map((name) => [name, `$(${name})`]));
@@ -124,8 +169,8 @@ const MASK_VALUES = String.raw`function mask(value, parts, count, at) {
   }
 }
 { sub(/\r$/, "") }
-/-BEGIN [A-Z ]*PRIVATE KEY-/ { key = 1; next }
-/-END [A-Z ]*PRIVATE KEY-/ { key = 0; next }
+!/^[A-Za-z_][A-Za-z0-9_]*=/ && /-BEGIN [A-Z ]*PRIVATE KEY-/ { key = 1; next }
+!/^[A-Za-z_][A-Za-z0-9_]*=/ && /-END [A-Z ]*PRIVATE KEY-/ { key = 0; next }
 key { mask($0); next }
 /^[A-Za-z_][A-Za-z0-9_]*=/ {
   name = $0
@@ -224,7 +269,7 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
   const group = azureVariableGroupName(plan, ctx.github.repo);
   const label = `opscrew-${environmentName(plan)}`;
   const branch = plan.cicd.branch;
-  const condition = `and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/${branch.replaceAll("'", "''")}'))`;
+  const condition = `and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/${branch.replaceAll("'", "''")}'), ${NO_COMMAND_VARIABLES})`;
   const secret = (name: string) => deploySecretName(plan, name);
   const user = secret(REGISTRY_USER_SECRET);
   const token = secret(FORGE_REGISTRY_TOKEN_SECRET);
@@ -240,8 +285,11 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
     onServer: false,
     registryUser: user,
     registryToken: token,
+    // The deploy key comes as the path of its secure file.
+    files: true,
     sshDir: "$OPSCREW_SSH_DIR",
     onExit: "remove_ssh_dir",
+    maskDecrypted: (word) => maskParts(plan, [word]),
   });
 
   const dockerConfig = 'export DOCKER_CONFIG="$AGENT_TEMPDIRECTORY/opscrew-docker"';
@@ -269,7 +317,7 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
 
   // At home the pool's machine has to be in the home's network: found out before the build.
   const target = [secret(DEPLOY_SECRETS.host), secret(DEPLOY_SECRETS.knownHosts)];
-  const deployHost = `DEPLOY_HOST="$( (${readVar(target[0] as string)}) | tr -d '\\r\\n')"`;
+  const deployHost = `DEPLOY_HOST="$( (${readVar(target[0] as string, true)}) | tr -d '\\r\\n')"`;
   const reachStep = homeMode(plan)
     ? [
         scriptStep(
@@ -283,7 +331,7 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
             `safe_word ${target[0]} "$DEPLOY_HOST"`,
             reachCheck(
               {
-                known: readVar(target[1] as string),
+                known: readVar(target[1] as string, true),
                 dir: '"$AGENT_TEMPDIRECTORY/opscrew-reach"',
                 whose: "agent",
               },
@@ -322,7 +370,7 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
           ...guards(commitGuard),
           ...agentLogin,
           // Its trap replaces agent_logout's, so it runs agent_logout too.
-          ...dockerBuildLines(plan, commitTag, "agent_logout", "$BUILD_SOURCEVERSION"),
+          ...dockerBuildLines(plan, commitTag, true, "agent_logout", "$BUILD_SOURCEVERSION"),
           `docker push "${commitTag}"`,
         ],
         secretEnv([...registry, ...build]),
@@ -576,7 +624,7 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
             report: "rollback.env",
           })
           .concat(`rm -f ${ROLLBACK_TARGET_FILE}`, server.deployed('"$TARGET_IMAGE"')),
-        { ...toServerEnv, OPSCREW_ROLLBACK_TO: "${{ parameters.rollback_to }}" },
+        { ...toServerEnv, OPSCREW_ROLLBACK_TO: ROLLBACK_TO },
       ),
       restoreStep(),
       labelStep("rollback.env", false),

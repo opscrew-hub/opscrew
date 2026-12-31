@@ -177,10 +177,9 @@ function nativeAgentCommands(plan: DeployPlan, on: (command: string) => string) 
  * {@link nativeGameAgentStep} for a pipeline outside GitHub (#637), in POSIX sh, with the same
  * rules. `take`, before the job starts its other tools, moves the values out of the variables
  * ({@link gameAgentVariables}) into shell variables that no program inherits; `deliver` then
- * checks them and gives them to the server on standard input. `read` prints a variable's value, or
- * the content of the file it names (GitLab's File type), whose line end is left out; a line end
- * inside a value is refused. None for a
- * plan without a native game's agent.
+ * checks them and gives them to the server on standard input. `read` prints a variable's value (or,
+ * where the platform's values may be files, the content of a file it names), whose line end is left
+ * out; a line end inside a value is refused. None for a plan without a native game's agent.
  */
 export function nativeGameAgentLines(
   plan: DeployPlan,

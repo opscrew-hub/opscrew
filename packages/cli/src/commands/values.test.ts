@@ -71,6 +71,21 @@ async function setup() {
   return project;
 }
 
+/** An age key in `opscrew/.sops.yaml` that this computer's record knows as the user's own. */
+async function commitOwnKey(p: DeployProject): Promise<void> {
+  const recipient = generateAgeIdentity(undefined, { postQuantum: false }).recipient;
+  await writeFile(
+    path.join(p.root, "opscrew", ".sops.yaml"),
+    `creation_rules:\n  - path_regex: 'secrets\\.sops\\.json$'\n    age: ${recipient}\n`,
+  );
+  const { stateDir } = resolveProjectPaths(p.root, { env: p.env });
+  await mkdir(stateDir, { recursive: true });
+  await writeFile(
+    path.join(stateDir, "recovery.json"),
+    `${JSON.stringify({ confirmedRecipients: [recipient] })}\n`,
+  );
+}
+
 /** A script's run with `stdin` piped in (a terminal's prompt with `prompts`). */
 function context(
   p: DeployProject,
@@ -586,11 +601,7 @@ describe.skipIf(!GIT)("opscrew values", () => {
 
     it("refreshes the encrypted recovery copy and checks git before prompting when a recovery copy is configured", async () => {
       const p = await setup();
-      const recipient = generateAgeIdentity(undefined, { postQuantum: false }).recipient;
-      await writeFile(
-        path.join(p.root, "opscrew", ".sops.yaml"),
-        `creation_rules:\n  - path_regex: 'secrets\\.sops\\.json$'\n    age: ${recipient}\n`,
-      );
+      await commitOwnKey(p);
       await git(p.env, p.root, "add", "opscrew/.sops.yaml");
       await git(p.env, p.root, "commit", "-q", "-m", "add sops config");
 
@@ -621,6 +632,39 @@ describe.skipIf(!GIT)("opscrew values", () => {
       expect(committed).not.toContain("opscrew/plan.yaml");
     });
 
+    it("checks whose keys the recovery copy goes to, and whose copy it is, before it asks for the value", async () => {
+      const p = await setup();
+      const [known, other] = [1, 2].map(
+        () => generateAgeIdentity(undefined, { postQuantum: false }).recipient,
+      );
+      const rule = path.join(p.root, "opscrew", ".sops.yaml");
+      await commitOwnKey(p);
+      const own = await readFile(rule, "utf8");
+      await writeFile(rule, own.replace(/age: .*/, `age: ${known},${other}`));
+      const home = resolveProjectPaths(p.root, { env: p.env }).projectHomeDir;
+      const before = await readFile(path.join(home, "app_values.json"), "utf8");
+      const stops = async (command: "set" | "unset", ...says: string[]) => {
+        const prompts = new ScriptedPrompts([]);
+        const c = context(p, { prompts });
+        expect(await run(c.ctx, "values", command, "STRIPE_SECRET_KEY")).not.toBe(0);
+        expect(prompts.calls).toEqual([]);
+        for (const text of says) expect(c.ctx.errors).toContain(text);
+        expect(c.github.secrets.size).toBe(0);
+        expect(c.approvals.requests).toEqual([]);
+        expect(await readFile(path.join(home, "app_values.json"), "utf8")).toBe(before);
+      };
+      const key = ["`opscrew provision --recipient <key>` once", "then run this command again"];
+      await stops("set", ...key);
+      await stops("unset", ...key);
+      // A plan alone neither asks nor stops.
+      const planned = context(p, { stdin: `${NEW_KEY}\n` });
+      expect(await run(planned.ctx, "values", "set", "STRIPE_SECRET_KEY", "--plan-only")).toBe(0);
+
+      await writeFile(rule, own);
+      await writeFile(path.join(p.root, "opscrew", "secrets.sops.json"), "{}\n");
+      await stops("set", "is not the copy this computer last wrote", "opscrew secrets restore");
+    });
+
     it("refreshes a folder-only recovery copy (publicConfirmed: false) without requiring a fresh git base (B1)", async () => {
       const p = await setup();
       const recipient = generateAgeIdentity(undefined, { postQuantum: false }).recipient;
@@ -642,13 +686,29 @@ describe.skipIf(!GIT)("opscrew values", () => {
       expect(files.some((file) => file.endsWith(".sops.json"))).toBe(true);
     });
 
-    it("handles an unchanged recovery copy cleanly even when unrelated files are staged (B2)", async () => {
+    it("asks whose key a folder-only copy goes to before the value is stored", async () => {
       const p = await setup();
       const recipient = generateAgeIdentity(undefined, { postQuantum: false }).recipient;
+      const paths = resolveProjectPaths(p.root, { env: p.env });
+      await setRecoveryFolder({ paths }, path.join(p.dir, "recovery-folder"));
+      await mkdir(paths.stateDir, { recursive: true });
+      await writeFile(
+        path.join(paths.stateDir, "recovery.json"),
+        `${JSON.stringify({ publicConfirmed: false })}\n`,
+      );
       await writeFile(
         path.join(p.root, "opscrew", ".sops.yaml"),
         `creation_rules:\n  - path_regex: 'secrets\\.sops\\.json$'\n    age: ${recipient}\n`,
       );
+      const c = context(p, { stdin: `${NEW_KEY}\n` });
+      expect(await run(c.ctx, "values", "set", "STRIPE_SECRET_KEY")).not.toBe(0);
+      expect(c.ctx.errors).toContain("`opscrew provision --recipient <key>` once");
+      expect(c.github.secrets.size).toBe(0);
+    });
+
+    it("handles an unchanged recovery copy cleanly even when unrelated files are staged (B2)", async () => {
+      const p = await setup();
+      await commitOwnKey(p);
       await git(p.env, p.root, "add", "opscrew/.sops.yaml");
       await git(p.env, p.root, "commit", "-q", "-m", "add sops config");
       await git(p.env, p.root, "push", "-q", "origin", "main");
@@ -701,15 +761,11 @@ describe.skipIf(!GIT)("opscrew values", () => {
 
     it("proposes a recovery copy in the repository when the value is there already", async () => {
       const p = await setup();
-      const recipient = generateAgeIdentity(undefined, { postQuantum: false }).recipient;
       const first = context(p, { stdin: `${NEW_KEY}\n` });
       expect(await run(first.ctx, "values", "set", "STRIPE_SECRET_KEY"), first.ctx.errors).toBe(0);
       expect(first.github.pulls).toEqual([]);
 
-      await writeFile(
-        path.join(p.root, "opscrew", ".sops.yaml"),
-        `creation_rules:\n  - path_regex: 'secrets\\.sops\\.json$'\n    age: ${recipient}\n`,
-      );
+      await commitOwnKey(p);
       await git(p.env, p.root, "add", "opscrew/.sops.yaml");
       await git(p.env, p.root, "commit", "-q", "-m", "add sops config");
       await git(p.env, p.root, "push", "-q", "origin", "main");
@@ -744,11 +800,7 @@ describe.skipIf(!GIT)("opscrew values", () => {
 
     it("refreshes the recovery copy on `values unset` of a declared variable (L3)", async () => {
       const p = await setup();
-      const recipient = generateAgeIdentity(undefined, { postQuantum: false }).recipient;
-      await writeFile(
-        path.join(p.root, "opscrew", ".sops.yaml"),
-        `creation_rules:\n  - path_regex: 'secrets\\.sops\\.json$'\n    age: ${recipient}\n`,
-      );
+      await commitOwnKey(p);
       await git(p.env, p.root, "add", "opscrew/.sops.yaml");
       await git(p.env, p.root, "commit", "-q", "-m", "add sops config");
       await git(p.env, p.root, "push", "-q", "origin", "main");
@@ -787,11 +839,7 @@ describe.skipIf(!GIT)("opscrew values", () => {
         path.join(home, "deploy_secrets.json"),
         JSON.stringify({ repo: "acme/shop", names: ["OPSCREW_APP_ENV"] }),
       );
-      const recipient = generateAgeIdentity(undefined, { postQuantum: false }).recipient;
-      await writeFile(
-        path.join(project.root, "opscrew", ".sops.yaml"),
-        `creation_rules:\n  - path_regex: 'secrets\\.sops\\.json$'\n    age: ${recipient}\n`,
-      );
+      await commitOwnKey(project);
       await git(project.env, project.root, "add", "opscrew/.sops.yaml");
       await git(project.env, project.root, "commit", "-q", "-m", "add sops config");
 
@@ -877,11 +925,7 @@ describe.skipIf(!GIT)("opscrew values", () => {
     }
 
     async function enableSops(p: DeployProject) {
-      const recipient = generateAgeIdentity(undefined, { postQuantum: false }).recipient;
-      await writeFile(
-        path.join(p.root, "opscrew", ".sops.yaml"),
-        `creation_rules:\n  - path_regex: 'secrets\\.sops\\.json$'\n    age: ${recipient}\n`,
-      );
+      await commitOwnKey(p);
       await git(p.env, p.root, "add", "opscrew/.sops.yaml");
       await git(p.env, p.root, "commit", "-q", "-m", "add sops");
       await git(p.env, p.root, "push", "-q", "origin", "main");

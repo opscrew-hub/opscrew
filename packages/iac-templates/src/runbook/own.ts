@@ -1,6 +1,7 @@
 import { formatMoney, listText, taxLabel } from "@opscrew/core";
 import {
   APP_SERVER,
+  cicdHost,
   type DeployPlan,
   ghcrImageFor,
   linuxGsmOf,
@@ -45,9 +46,9 @@ import {
   cell,
   cloudExtraServers,
   cloudServerLines,
-  DATABASE_DUMP,
   dataAccessSection,
   databaseAccess,
+  databaseDump,
   deployAgain,
   deployKeyStored,
   deployRows,
@@ -119,11 +120,14 @@ export function renderOwnRunbook(
       `\`${opscrew(plan, "destroy", environments)}\` deletes the server \`${server.name}\`, which OpsCrew created; "Tear it down" says when it takes a snapshot first.`,
   );
 
+  const inPipeline = cicdHost(plan.cicd.provider)?.addressInWorkflow === true;
   const addresses = tunnel
     ? "none needed: the server is reached through a Cloudflare Tunnel"
-    : proxied
-      ? `kept private behind Cloudflare: \`${status}\` shows them`
-      : `kept out of this repository: \`${status}\` shows them`;
+    : inPipeline
+      ? `in \`${plan.cicd.workflowPath}\`; \`${status}\` shows them too`
+      : proxied
+        ? `kept private behind Cloudflare: \`${status}\` shows them`
+        : `kept out of this repository: \`${status}\` shows them`;
   const db = dataCell(
     plan,
     `snapshots with \`${opscrew(plan, "snapshot", environments)}\` (see Backups)`,
@@ -185,9 +189,9 @@ export function renderOwnRunbook(
       ctx.serverSshPorts,
     ),
     "",
-    plan.cicd.runnerLabels === undefined
+    !inPipeline
       ? `\`<server>\` is the address you gave OpsCrew; it is not written in this repository. \`${status}\` shows it on the`
-      : `\`<server>\` is the address you gave OpsCrew; \`${plan.cicd.workflowPath}\` holds it too, for your runner. \`${status}\` shows it on the`,
+      : `\`<server>\` is the address you gave OpsCrew; \`${plan.cicd.workflowPath}\` holds it too. \`${status}\` shows it on the`,
     `machine that ran \`${provision}\`.`,
     ...(tunnel
       ? [
@@ -243,7 +247,7 @@ export function renderOwnRunbook(
         ? "You can also dump the database by hand, for example:"
         : `You can also dump the database by hand on the server \`${db.server}\`, in \`${appDir(plan)}\`, for example:`,
       "",
-      ...DATABASE_DUMP,
+      ...databaseDump(plan, environments),
       ...databaseAccess(plan, serviceOf(plan, "postgres")?.name ?? "db", environments),
     );
   } else {
@@ -430,7 +434,7 @@ function homeSection(plan: DeployPlan, environments: readonly string[] | undefin
   const router = ipv4
     ? [
         "- Forward TCP 80 and TCP 443 to the server's address on your home network, and reserve that address for the",
-        `  server in the router's DHCP settings so it stays fixed. \`${status}\` shows the address; it is not written here.`,
+        `  server in the router's DHCP settings so it stays fixed. \`${status}\` shows the address; ${cicdHost(plan.cicd.provider)?.addressInWorkflow === true ? `\`${plan.cicd.workflowPath}\` holds it too` : "it is not written here"}.`,
         "  When the server has its public IPv4 address on its own interface, no forwards are needed.",
         ...(proxied
           ? []

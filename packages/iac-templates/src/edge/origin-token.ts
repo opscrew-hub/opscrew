@@ -98,8 +98,8 @@ export function originTokenSnippet(
     const variable = nginxHeaderVar(headerName);
     return [`if (${variable} !~ "^(${pattern})$") {`, "\treturn 403;", "}", ""].join("\n");
   }
-  // OpenLiteSpeed rewriteFile loaded inside top-level `rewrite { rules ... }` (runs before both
-  // `context /` and `websocket /`). Only exact single-segment ACME challenge tokens — which
+  // OpenLiteSpeed rewriteFile loaded inside top-level `rewrite { rules ... }` (runs before
+  // `context /` and the WebSockets' rule). Only exact single-segment ACME challenge tokens — which
   // `context exp:^/(\.well-known/acme-challenge/[^/]+)$` serves strictly from the static webroot —
   // bypass the header check; no other path can reach `context /` without the header.
   return [

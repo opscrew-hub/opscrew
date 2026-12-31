@@ -3,7 +3,7 @@
  * new ones as they arrive until the caller's signal aborts or it stops iterating.
  */
 
-import { redactKeyLinesIn } from "@opscrew/core";
+import { maskStartSecrets, type Redactor, redactKeyLinesIn } from "@opscrew/core";
 
 /** One line of the app's logs. `text` has passed the redactor. */
 export interface LogLine {
@@ -13,6 +13,60 @@ export interface LogLine {
   service: string;
   stream: "stdout" | "stderr" | "edge";
   text: string;
+}
+
+/** The most non-ASCII characters of a value that {@link addSplitLiterals} reads. */
+const MOST_SPLITS = 256;
+
+/**
+ * Registers each known value again with one of its non-ASCII characters read as U+FFFD: Docker can
+ * split a long line inside such a character. A value with over {@link MOST_SPLITS} of them is left
+ * as it is: each would be one more text as long as the value.
+ */
+export function addSplitLiterals(redactor: Redactor): void {
+  for (const [literal, placeholder] of redactor.literalsByLength()) {
+    if (literal.includes("\uFFFD")) continue;
+    const label = placeholder.slice("[REDACTED:".length, -1);
+    const matches = [...literal.matchAll(/[\u{80}-\u{10ffff}]/gu)];
+    if (matches.length > MOST_SPLITS) continue;
+    for (const match of matches) {
+      const after = match.index + match[0].length;
+      const split = `${literal.slice(0, match.index)}\uFFFD${literal.slice(after)}`;
+      // Eight units with an emoji become seven, which is too short for `addLiteral`.
+      if (split.length < 8) redactor.addName(split, label);
+      else redactor.addLiteral(split, label);
+    }
+  }
+}
+
+/** What a server's own log program writes after a line it cut short. */
+export const CUT_SHORT = " [cut by OpsCrew]";
+
+/**
+ * `text`, a line cut short, without what the cut may have left of a secret: its last word, and the
+ * start of a known value, which can hold spaces. A secret cut there matches no value or pattern.
+ */
+export function withoutOpenEnd(text: string, redactor: Redactor): string {
+  if (!text.endsWith(CUT_SHORT)) return text;
+  let body = text.slice(0, -CUT_SHORT.length).replace(/[^\s"'`,;{}()<>|]+$/u, "");
+  for (const [literal] of redactor.literalsByLength()) {
+    for (let length = literal.length - 1; length >= 4; length--) {
+      if (!body.endsWith(literal.slice(0, length))) continue;
+      body = body.slice(0, -length);
+      break;
+    }
+  }
+  return `${body}${CUT_SHORT}`;
+}
+
+/**
+ * A line of `service` without the secrets among a game's start parameters: LinuxGSM or a game can
+ * print its start command. Only the parts that run a game (`games`, from `gameServices`) print
+ * one, so a database's lines stay whole. In a game's, everything after such a parameter goes, a
+ * harmless port too: quoting makes the secret's end a guess, and hiding too much is the safe side.
+ */
+export function gameLineText(games: ReadonlySet<string>, service: string, line: string): string {
+  return games.has(service) ? maskStartSecrets(line) : line;
 }
 
 /**

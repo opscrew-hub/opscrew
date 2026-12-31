@@ -829,6 +829,8 @@ describe("DefaultToolPolicy: file tools", () => {
 
   it("denies writes to protected locations but allows reads where not secret", () => {
     for (const rel of [
+      "HEAD",
+      "head",
       ".git/hooks/pre-commit",
       "vendor/lib/.git/config",
       ".opscrew/state.json",
@@ -880,6 +882,7 @@ describe("DefaultToolPolicy: file tools", () => {
     expect(write(".gitlab/issue_templates/bug.md")).toBe("allow");
     expect(write("docs/gitlab-ci.yml.md")).toBe("allow");
     expect(write("src/opscrew/helper.ts")).toBe("allow");
+    expect(write("docs/HEAD")).toBe("allow");
     expect(write("/home/dev/app/src/new.ts")).toBe("allow");
     expect(write(".gitignore")).toBe("allow");
     expect(write("/home/dev/app")).toBe("deny");

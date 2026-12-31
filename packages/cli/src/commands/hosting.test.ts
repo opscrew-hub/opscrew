@@ -15,7 +15,7 @@ import type {
   RunProvisionOptions,
 } from "@opscrew/agents";
 import type { ApprovalDecision, ApprovalRequest } from "@opscrew/contracts";
-import { OpsCrewError, resolveProjectPaths } from "@opscrew/core";
+import { claimLocalState, OpsCrewError, resolveProjectPaths } from "@opscrew/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { FlagConfirmation, NonInteractiveApprovalHandler } from "../approval";
 import { CliExit } from "../exit";
@@ -285,12 +285,16 @@ describe("opscrew provision on a hosting account", () => {
   it("labels the hostname's DNS records on Cloudflare as the infrastructure plan", async () => {
     const p = await hostingProject();
     const DNS_PLAN = "d4".repeat(32);
-    const dir = resolveProjectPaths(p.root, { env: p.env }).files.plansDir;
+    const paths = resolveProjectPaths(p.root, { env: p.env });
+    claimLocalState(paths);
+    const { files, projectId } = paths;
+    const dir = files.plansDir;
     await mkdir(dir, { recursive: true });
     await writeFile(
       path.join(dir, "20261112T120000-dns.tfplan.json"),
       JSON.stringify({
         planHash: DNS_PLAN,
+        target: { projectId, environment: "prod" },
         planFile: path.join(dir, "20261112T120000-dns.tfplan"),
         dir: "opscrew/infra",
         engine: { name: "tofu", version: "1.10.6", binary: "tofu" },

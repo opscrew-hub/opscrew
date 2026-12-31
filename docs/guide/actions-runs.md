@@ -174,6 +174,14 @@ The copy brings the pinned SSH host keys of your own servers too. For a server a
 without the copy, set `OPSCREW_HOST_KEY` to the fingerprint you checked: see
 [The host key in a script or job](own-server.md#the-host-key-in-a-script-or-job).
 
+### A saved .opscrew folder
+
+A job that unpacks a `.opscrew/` folder an earlier job saved, before any OpsCrew command ran in the
+checkout, sets `OPSCREW_STATE_RESTORED=1` in its environment. Without it, OpsCrew can stop because
+nothing on the runner shows where those records came from. Set it only in a job that puts the folder
+there itself, from a place only your own jobs write to. It never covers records that Git tracks, and
+OpsCrew's MCP server ignores it. A job that starts with `opscrew secrets restore` doesn't need it.
+
 ## Provisioning a server that already exists
 
 Before it changes a server OpsCrew created that is already deployed, `opscrew provision` logs in to

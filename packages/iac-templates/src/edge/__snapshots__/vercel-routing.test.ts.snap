@@ -77,12 +77,14 @@ redir @redirect7 /plans 308
 }
 handle @rewrite0 {
 	reverse_proxy kamal-proxy:80 {
-		header_up X-Forwarded-For {client_ip}
+		header_up X-Forwarded-For {http.request.header.X-Real-IP}
+		header_up X-Real-IP {http.request.header.X-Real-IP}
 		@rewrite0_404 status 404
 		handle_response @rewrite0_404 {
 			rewrite * /{re.rewrite0.1}.html
 			reverse_proxy kamal-proxy:80 {
-				header_up X-Forwarded-For {client_ip}
+				header_up X-Forwarded-For {http.request.header.X-Real-IP}
+				header_up X-Real-IP {http.request.header.X-Real-IP}
 			}
 		}
 	}
@@ -99,12 +101,14 @@ exports[`translateVercelRouting on caddy > turns a Vite SPA's catch-all rewrite 
 }
 handle @rewrite0 {
 	reverse_proxy kamal-proxy:80 {
-		header_up X-Forwarded-For {client_ip}
+		header_up X-Forwarded-For {http.request.header.X-Real-IP}
+		header_up X-Real-IP {http.request.header.X-Real-IP}
 		@rewrite0_404 status 404
 		handle_response @rewrite0_404 {
 			rewrite * /index.html
 			reverse_proxy kamal-proxy:80 {
-				header_up X-Forwarded-For {client_ip}
+				header_up X-Forwarded-For {http.request.header.X-Real-IP}
+				header_up X-Real-IP {http.request.header.X-Real-IP}
 			}
 		}
 	}

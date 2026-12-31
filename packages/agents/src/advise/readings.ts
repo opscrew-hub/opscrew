@@ -285,6 +285,7 @@ async function readDatabases(
             server,
             service: service.name,
             major: Number.parseInt(service.version, 10),
+            granted: plan.network?.grants.some((g) => g.service === service.name) === true,
             now: () => deps.clock.now(),
             redact: (text) => deps.redactor.redact(text),
           });

@@ -190,8 +190,9 @@ const CADDY_UPSTREAMS = new Set(["reverse_proxy", "php_fastcgi", "forward_auth"]
 /**
  * The directives OpenLiteSpeed additions may use, lower-case, by the block they are in (`""`: the
  * top of the file, which the app's virtual host includes at its end): contexts that send requests
- * to the app (`type proxy`, `handler` the app's upstream) with headers, rewrite rules and access
- * rules. `extraHeaders` and `rules` are the lines of those values.
+ * to the app (`type proxy`, `handler` the app's upstream) with headers and access rules. No
+ * `rewrite`: OpenLiteSpeed skips a context's rewrite rules when it sends requests on to an app.
+ * `extraHeaders` and `rules` are the lines of those values.
  */
 const OPENLITESPEED_ALLOWED: Record<string, ReadonlySet<string>> = {
   "": new Set(["context"]),
@@ -199,13 +200,13 @@ const OPENLITESPEED_ALLOWED: Record<string, ReadonlySet<string>> = {
     "type",
     "handler",
     "extraheaders",
-    "rewrite",
     "accesscontrol",
     "adddefaultcharset",
     "enableexpires",
     "expiresdefault",
     "expiresbytype",
   ]),
+  // Refused with its `context`, and kept so the other rules still read what is in it.
   rewrite: new Set(["enable", "inherit", "rules"]),
   accesscontrol: new Set(["allow", "deny"]),
   extraheaders: new Set(["header", "requestheader"]),
@@ -428,6 +429,9 @@ const RULES: Record<string, Check> = {
 const CONTROL = /[^\P{Cc}\t\r]|\r(?!$)|[^\P{Z} ]|\uFEFF/u;
 
 function notAllowedMessage(name: string): string {
+  if (name.toLowerCase() === "rewrite") {
+    return `\`${name}\` has no effect here: OpenLiteSpeed skips the rewrite rules of a context that sends requests on to an app. Remove the block. To refuse addresses use \`accessControl\`; do everything else in your app, or use Caddy or nginx.`;
+  }
   if (name === "limit_req") {
     return "`limit_req` may use only this app's own zone, `zone=opscrew_<app>`, which OpsCrew defines. Use that zone.";
   }
@@ -438,6 +442,16 @@ function notAllowedMessage(name: string): string {
     return "`proxy_set_header` inside a `location` or `if` block makes nginx drop the headers OpsCrew sends the app there (Host and X-Forwarded-*). Put it at the top of the file, outside any block, where it adds to them.";
   }
   return `\`${name}\` is not supported in additions yet; tell OpsCrew if you need it.`;
+}
+
+/** Whether an nginx additions file sends the app the request header `name` from its top level. */
+export function nginxSendsHeader(text: string, name: string): boolean {
+  return parseNginx(text).some(
+    ({ words, parents }) =>
+      parents.length === 0 &&
+      words[0]?.text === "proxy_set_header" &&
+      words[1]?.text.toLowerCase() === name.toLowerCase(),
+  );
 }
 
 /**

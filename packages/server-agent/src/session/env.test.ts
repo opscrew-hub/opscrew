@@ -44,6 +44,18 @@ describe("readAgentEnv", () => {
     });
   });
 
+  it("reads the game's service, and refuses what is no name", () => {
+    expect(readAgentEnv({ ...goodEnv(), OPSCREW_GAME_SERVICE: "app" })).toMatchObject({
+      config: { game: "app" },
+    });
+    for (const value of ["", "app,worker"]) {
+      expect(readAgentEnv({ ...goodEnv(), OPSCREW_GAME_SERVICE: value })).toMatchObject({
+        ok: false,
+        message: expect.stringContaining("OPSCREW_GAME_SERVICE"),
+      });
+    }
+  });
+
   it.each(AGENT_VARIABLES)("refuses a missing or empty %s, naming it", (name) => {
     for (const value of [undefined, ""]) {
       const env = { ...goodEnv(), [name]: value };

@@ -59,8 +59,8 @@ function connectionNeverOpened(result: CommandResult): boolean {
 
 /**
  * `ssh` arguments shared by every OpsCrew connection: key only (a key file, or the SSH agent),
- * pinned host key, no prompts. Options a caller does not set add no arguments, so the deploy
- * user's connections stay exactly as they were.
+ * pinned host key, no prompts, no agent forwarding. Options a caller does not set add no
+ * arguments, so the deploy user's connections stay exactly as they were.
  */
 export function sshArgs(options: Omit<SshRemoteExecOptions, "runner" | "userKey">): string[] {
   const identity =
@@ -85,6 +85,9 @@ export function sshArgs(options: Omit<SshRemoteExecOptions, "runner" | "userKey"
     `UserKnownHostsFile=${options.knownHostsFile}`,
     "-o",
     "ConnectTimeout=10",
+    // Whatever the user's own ssh configuration says: no server needs their agent.
+    "-o",
+    "ForwardAgent=no",
     ...fresh,
     ...keepAlive,
     "-p",

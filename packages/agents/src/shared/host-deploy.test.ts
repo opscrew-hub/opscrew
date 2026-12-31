@@ -153,8 +153,14 @@ const HOSTS: Host[] = [
         };
       }
       if (url.pathname.endsWith("/_apis/build/definitions")) {
+        return { value: [{ id: 3, name: "opscrew-deploy" }] };
+      }
+      if (url.pathname.endsWith("/_apis/build/definitions/3")) {
         return {
-          value: [{ id: 3, name: "opscrew-deploy", repository: { id: "guid-shop" } }],
+          id: 3,
+          name: "opscrew-deploy",
+          repository: { id: "guid-shop" },
+          process: { type: 2, yamlFilename: "/.azure-pipelines/opscrew-deploy.yml" },
         };
       }
       return url.pathname.endsWith("/_apis/build/builds") &&

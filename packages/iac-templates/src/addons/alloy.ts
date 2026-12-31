@@ -536,9 +536,16 @@ function appLogs(plan: DeployPlan, labels: string, { id }: AlloyPipelineTarget):
 const PROXY_QUERY_EXPRESSION = String.raw`"query":"((?:[^"\\]|\\.)+\\?)`;
 
 /**
+ * Docker's timestamp (always nine digits after the seconds, in UTC) right after a word, in its capture
+ * group (RE2): last words without a newline, then the next start's first line. A single `=` counts
+ * only after 16 characters, so `ts=<time>` in an app's own line stays as it is.
+ */
+const GLUED_TIME_EXPRESSION = String.raw`(?:[A-Za-z0-9_+/-]|[A-Za-z0-9_+/-]{16}=|==)(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{9}Z )`;
+
+/**
  * The masking file under `root` (the server's `/`) and the masking stages: the app's kamal-proxy's
- * request queries, the known values, then OpsCrew's token patterns (core's redactor masks
- * registered values first too), then the `sampling` stages, if any.
+ * request queries, the known values, a space before a glued timestamp, then OpsCrew's token patterns
+ * (core's redactor masks registered values first too), then the `sampling` stages, if any.
  */
 function masking(
   plan: DeployPlan,
@@ -574,6 +581,11 @@ function masking(
     "  stage.replace {",
     `    expression = convert.nonsensitive(local.file.${id("mask")}.content)`,
     '    replace    = "<opscrew:known-value>"',
+    "  }",
+    "  // A space between a container's last words and the timestamp of its next start's first line.",
+    "  stage.replace {",
+    `    expression = ${str(GLUED_TIME_EXPRESSION)}`,
+    '    replace    = " {{ .Value }}"',
     "  }",
     "  // Values shaped like known kinds of token (OpsCrew's own patterns).",
     ...tokenStages,

@@ -18,6 +18,7 @@ import {
   switchHarness,
 } from "@opscrew/agents/testing";
 import type { ApprovalHandler } from "@opscrew/contracts";
+import { claimLocalState, resolveProjectPaths } from "@opscrew/core";
 import { DeployPlanSchema, readArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { InteractiveApprovalHandler } from "../../src/approval";
@@ -78,6 +79,8 @@ async function opscrew(
   args: readonly string[],
   terminal?: ReturnType<typeof agreeingTerminal>,
 ) {
+  // The world wrote the records in `.opscrew/` as this computer's.
+  claimLocalState(resolveProjectPaths(w.root, { env: w.deps.env }), true);
   const ctx: TestContext = createTestContext({
     cwd: w.root,
     env: w.deps.env,

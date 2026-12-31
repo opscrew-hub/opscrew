@@ -647,7 +647,11 @@ class CloudflarePlanGate implements ApprovalHandler {
       hash: string | undefined;
       /** The `backups` root's plan hash given (`backupsPlanHash`). */
       backups: string | undefined;
-      plansDir: string;
+      /**
+       * The app's paths once the phase prepared the project's folder: only then is its id the one
+       * the folder records, which a saved plan names.
+       */
+      paths: () => ProjectPaths;
     },
     private readonly pagesHash: string | undefined,
     /** The hashes given as `otherPlanHashes`: the uptime check's Cloudflare plan is among them. */
@@ -677,7 +681,7 @@ class CloudflarePlanGate implements ApprovalHandler {
     // A bucket root's saved plan, by its file's ending, is shown only under the hash given for it.
     const saved =
       request.kind === "iac-apply" && planHash !== undefined
-        ? await findSavedPlan(this.storage.plansDir, planHash)
+        ? await findSavedPlan(this.storage.paths(), planHash)
         : undefined;
     if (saved !== undefined) {
       if (saved.planFile.endsWith(STORAGE_PLAN_SUFFIX) && planHash !== this.storage.hash) {
@@ -1301,7 +1305,8 @@ export function registerDeployTools(
           {
             hash: storageHash,
             backups: backupsHash,
-            plansDir: paths.files.plansDir,
+            // A dialog comes only after phaseDeps, which prepares the project's folder.
+            paths: () => phase.paths,
           },
           pagesHash,
           otherHashes,
@@ -1312,8 +1317,7 @@ export function registerDeployTools(
           app: appKey,
           environment: name,
         });
-        const saved =
-          hash === undefined ? undefined : await findSavedPlan(phase.paths.files.plansDir, hash);
+        const saved = hash === undefined ? undefined : await findSavedPlan(phase.paths, hash);
         const plan = await readArtifact("plan", phase.paths.files.plan);
         const own = plan.target.provider === "own";
         const portainer = plan.target.provider === "portainer";
@@ -1362,20 +1366,20 @@ export function registerDeployTools(
         // The storage of a provider that sells it apart is ordered first, under a plan of its own.
         if (
           storageHash !== undefined &&
-          (await findSavedPlan(phase.paths.files.plansDir, storageHash)) === undefined &&
+          (await findSavedPlan(phase.paths, storageHash)) === undefined &&
           !(await isStorageOrder(phase.paths, storageHash))
         ) {
           throw noSavedPlan("bucket plan", storageHash);
         }
         if (
           backupsHash !== undefined &&
-          (await findSavedPlan(phase.paths.files.plansDir, backupsHash)) === undefined
+          (await findSavedPlan(phase.paths, backupsHash)) === undefined
         ) {
           throw noSavedPlan("plan of the off-server copies' bucket", backupsHash);
         }
         if (
           verificationHash !== undefined &&
-          (await findSavedPlan(phase.paths.files.plansDir, verificationHash)) === undefined
+          (await findSavedPlan(phase.paths, verificationHash)) === undefined
         ) {
           throw noSavedPlan("plan of GitHub's verification record", verificationHash);
         }

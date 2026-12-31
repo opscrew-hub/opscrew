@@ -1,4 +1,5 @@
-import { rm } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import {
   applyCiImageUpdate,
   OPSCREW_APP_LABEL,
@@ -28,6 +29,94 @@ import {
 const TEST_VALUE_KEY = new Uint8Array(32).fill(0x55);
 
 describe("Kubernetes day-to-day operations: status, logs, drift (T11110)", () => {
+  describe("logs", () => {
+    it("leaves out the oldest line when the tail may have started inside it", async () => {
+      const plan = testKubernetesPlan({
+        namespace: "shop-prod",
+        clusterKind: "eks",
+        deployed: true,
+      });
+      const deps = await createTestPhaseDeps();
+      await writeArtifact("plan", deps.paths.files.plan, plan);
+      const pod = {
+        apiVersion: "v1",
+        kind: "Pod",
+        metadata: {
+          name: "shop-web-1",
+          namespace: "shop-prod",
+          labels: {
+            [OPSCREW_APP_LABEL]: "shop",
+            [OPSCREW_ENV_LABEL]: "prod",
+            [OPSCREW_COMPONENT_LABEL]: "web",
+          },
+        },
+      };
+      // Four entries for a tail of 2: the first is what is left of a longer line.
+      const long = "x".repeat(16_385);
+      const current = [
+        "2026-10-11T12:00:01Z the end of a long line",
+        "2026-10-11T12:00:02Z one",
+        `2026-10-11T12:00:03Z ${long}`,
+      ].join("\n");
+      const cluster = new FakeK8sCluster({
+        namespace: "shop-prod",
+        liveObjects: [pod],
+        podLogs: { "shop-web-1": { current, previous: "" } },
+      });
+      const read = await readLogs(deps, plan, {
+        tail: 2,
+        services: { kubernetes: { client: cluster.createClient(deps.redactor) } },
+      });
+      const lines: string[] = [];
+      for await (const line of read) lines.push(line.text);
+      expect(lines).toEqual([long]);
+    });
+
+    it("leaves out what follows a game's password parameter", async () => {
+      const plan = testKubernetesPlan({
+        namespace: "shop-prod",
+        clusterKind: "eks",
+        deployed: true,
+      });
+      const deps = await createTestPhaseDeps();
+      await writeArtifact("plan", deps.paths.files.plan, plan);
+      const dockerfile = join(deps.paths.root, plan.app.buildContext, plan.app.dockerfile);
+      await mkdir(dirname(dockerfile), { recursive: true });
+      await writeFile(dockerfile, "FROM gameservermanagers/gameserver:pz\n");
+      const cluster = new FakeK8sCluster({
+        namespace: "shop-prod",
+        liveObjects: [
+          {
+            apiVersion: "v1",
+            kind: "Pod",
+            metadata: {
+              name: "shop-web-1",
+              namespace: "shop-prod",
+              labels: {
+                [OPSCREW_APP_LABEL]: "shop",
+                [OPSCREW_ENV_LABEL]: "prod",
+                [OPSCREW_COMPONENT_LABEL]: "web",
+              },
+            },
+          },
+        ],
+        podLogs: {
+          "shop-web-1": {
+            current: "2026-10-11T12:00:01Z ./server -adminpassword hunter2 -port 1",
+            previous: "",
+          },
+        },
+      });
+      const read = await readLogs(deps, plan, {
+        tail: 5,
+        services: { kubernetes: { client: cluster.createClient(deps.redactor) } },
+      });
+      const lines: string[] = [];
+      for await (const line of read) lines.push(line.text);
+      expect(lines).toEqual(["./server -adminpassword [REDACTED]"]);
+    });
+  });
+
   describe("status", () => {
     it("reports Deployments, Pod waiting/terminated reasons, HPA, CronJobs, and Warning events", async () => {
       const secretVal = fakeSecret("stripe-live-key");
@@ -205,7 +294,7 @@ describe("Kubernetes day-to-day operations: status, logs, drift (T11110)", () =>
       expect(currentLines.join("\n")).toContain("listening on 3000");
       expect(currentLines.join("\n")).not.toContain(secretVal);
       expect(cluster.logRequests.at(-1)?.query).toMatchObject({
-        tailLines: 50,
+        tailLines: 52,
         sinceSeconds: 900,
       });
 

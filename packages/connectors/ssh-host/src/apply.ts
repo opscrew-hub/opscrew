@@ -914,7 +914,9 @@ const NOTED_STEPS: ReadonlySet<HostStepId> = new Set([
   "admin-ports",
   "autoscale",
   "copy-control",
+  "gitea",
   "pool-rehearsal",
+  "storage",
   "sysctl",
 ]);
 

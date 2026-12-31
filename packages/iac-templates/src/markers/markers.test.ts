@@ -213,7 +213,7 @@ describe("classifyCopy", () => {
 describe("TEMPLATE_REVISIONS", () => {
   it("lists every template at its current revision", () => {
     expect(TEMPLATE_REVISIONS).toEqual({
-      "gha-deploy": 27,
+      "gha-deploy": 28,
       "gha-preview": 3,
       "gha-check": 3,
       "gha-outside-check": 1,
@@ -223,15 +223,15 @@ describe("TEMPLATE_REVISIONS", () => {
       "gha-pages": 2,
       "gha-hosting": 2,
       "gha-sftp": 4,
-      "gitlab-deploy": 26,
-      "forgejo-gitea-deploy": 33,
-      "azure-pipelines-deploy": 27,
-      "bitbucket-deploy": 26,
-      "deploy-steps": 33,
-      "check-script": 13,
+      "gitlab-deploy": 27,
+      "forgejo-gitea-deploy": 34,
+      "azure-pipelines-deploy": 28,
+      "bitbucket-deploy": 27,
+      "deploy-steps": 34,
+      "check-script": 14,
       "linuxgsm-ports": 3,
       "gha-kubernetes": 1,
-      "gitlab-kubernetes": 1,
+      "gitlab-kubernetes": 2,
     });
   });
 });

@@ -226,7 +226,7 @@ describe("the app's site on this computer", () => {
       "\nhttp://shop.localhost {\n\tredir https://{host}{uri} 308\n}\n\nshop.localhost {\n\ttls /etc/caddy/tls/shop/local.pem /etc/caddy/tls/shop/local.key\n\tencode zstd gzip\n",
     );
     expect(content).toContain(
-      "\treverse_proxy shop-kamal-proxy:80 {\n\t\tflush_interval -1\n\t}\n",
+      "\treverse_proxy shop-kamal-proxy:80 {\n\t\tflush_interval -1\n\t\theader_up X-Forwarded-For {client_ip}\n\t\theader_up X-Real-IP {http.request.header.X-Real-IP}\n\t}\n",
     );
     // No ACME: the site's email is not used, and there is no other hostname.
     expect(content).not.toContain("ops@example.com");
@@ -302,7 +302,7 @@ describe("the app's site on this computer", () => {
     for (const plan of [shop, shopOnNginx]) {
       expect(site(plan, server)).toEqual(site(plan, ctx));
       expect(site(plan, server).join("\n")).not.toMatch(
-        /origin\.(pem|key)|pull\.pem|client_auth|ssl_verify_client|real_ip|client_ip/,
+        /origin\.(pem|key)|pull\.pem|client_auth|ssl_verify_client|real_ip|trusted_proxies|from_edge/,
       );
     }
   });

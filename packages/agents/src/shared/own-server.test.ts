@@ -71,6 +71,8 @@ describe("sshArgs for servers the user owns", () => {
       "UserKnownHostsFile=kh",
       "-o",
       "ConnectTimeout=10",
+      "-o",
+      "ForwardAgent=no",
       "-p",
       "22",
       "deploy@203.0.113.10",

@@ -24,7 +24,7 @@ export function registerPluginsTool(server: McpServer, deps: ResolvedMcpDeps): v
     },
     ({ projectDir }, ctx) =>
       runTool(deps, ctx, "opscrew_plugins", projectDir, async (call) => {
-        const phase = await call.phaseDeps();
+        const phase = await call.phaseDeps({ localState: "unused" });
         const installed = await listInstalledPlugins(phase.paths.homeDir);
         const byId = new Map(installed.map((rec) => [rec.id, rec]));
         const plugins = Object.values(OFFICIAL_PROVIDER_PLUGINS).map((spec) => {

@@ -196,6 +196,7 @@ const SHARED_ROOT_STEPS = [
   "fail2ban",
   "unattended-upgrades",
   "sysctl",
+  "ipv6-forwarding",
   "runtime-dirs",
   "tunnel-connector",
   "portainer",

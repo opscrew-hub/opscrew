@@ -140,17 +140,21 @@ adminPorts:
   domain and other add-ons, and **either** `cloudflareAccess` (one-time PIN for listed emails,
   requiring Cloudflare proxying with `security.httpAllowedFrom: edge` or a Cloudflare Tunnel so
   nobody can bypass Access by calling the server IP directly) **or** `allowedCidrs` (specific
-  specific IPv4 (`/16` to `/32`) or IPv6 (`/32` to `/128`) CIDR ranges; broader ranges and
+  IPv4 (`/16` to `/32`) or IPv6 (`/32` to `/128`) CIDR ranges; broader ranges and
   wildcards are refused). HTTP Basic Auth is not accepted here because admin pages may use the
   `Authorization` header for their own login.
+- **Behind Cloudflare's proxy** the site of a page with `cloudflareAccess` also asks for Cloudflare's
+  client certificate, as your app's does, so another Cloudflare account can't send requests to it
+  past Access.
 - **Port stays closed around the edge:** the page's own TCP port (such as `8080`) is never opened
   in the server's cloud firewall or public `ufw` rules. For a Docker app or companion, the container
   stays isolated on its own `internal` network and traffic flows through the app's own
   `kamal-proxy` (`app-proxy`), never directly onto `opscrew-edge` and with no published host port.
   For a native LinuxGSM game, OpsCrew installs its edge proxy on the game host, attaches only the
-  edge proxy to a dedicated fixed-subnet Docker network (`opscrew-edge-host`, `172.30.254.0/28`),
-  and allows only that subnet (never other containers and never the internet) to reach that TCP
-  port in `ufw`.
+  edge proxy (on OpenLiteSpeed also its relay, for WebSockets) to a dedicated fixed-subnet Docker
+  network (`opscrew-edge-host`, `172.30.254.0/28`), and allows only that subnet (never other
+  containers and never the internet) to reach that TCP port in `ufw`. The relay sends only
+  OpenLiteSpeed's own requests there, and answers 404 to any other container that asks for it.
 - **Changing a gate or hostname takes two steps:** to switch a public page between
   `cloudflareAccess` and `allowedCidrs` (or to change its hostname), remove `public`, run
   `npx opscrew provision` and let the deploy finish, then add `public` back with the new gate or

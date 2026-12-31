@@ -26,6 +26,7 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
           }
           trap remove_check_volumes EXIT
           docker network inspect opscrew-edge > /dev/null 2>&1 || docker network create opscrew-edge > /dev/null
+          docker network inspect opscrew-edge-public > /dev/null 2>&1 || docker network create opscrew-edge-public --label com.docker.compose.project=opscrew-edge > /dev/null 2>&1 || docker network inspect opscrew-edge-public > /dev/null
           cp opscrew/runtime/edge/sites/shop.caddy "$RUNNER_TEMP/opscrew-edge"/sites/shop.caddy
           if ! docker compose -p opscrew-edge-check -f "$RUNNER_TEMP/opscrew-edge"/compose.yaml run --rm --no-deps -T caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile < /dev/null; then
             echo '::error::Caddy refused this app'\\''s edge configuration (opscrew/runtime/edge/sites/shop.caddy) for the reason above. Nothing was sent to the server, which keeps serving the previous version: fix the cause (opscrew provision renders the site again), then push again.'
@@ -265,7 +266,7 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
             fi
             case "$1" in
               db)
-                snapshot_run "$2" ro db 'umask 077 && export PGPASSWORD="$POSTGRES_PASSWORD" && psql -X -q -h db -U app -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS app WITH (FORCE)" -c "CREATE DATABASE app OWNER app" && pg_restore -h db -U app -d app --no-owner --single-transaction /snapshot/db.dump'
+                snapshot_run "$2" ro db 'umask 077 && export PGPASSWORD="$POSTGRES_PASSWORD" && psql -X -q -h db -U app -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS app WITH (FORCE)" -c "CREATE DATABASE app OWNER app TEMPLATE template0" && pg_restore -h db -U app -d app --no-owner --single-transaction /snapshot/db.dump'
                 ;;
               docs)
                 snapshot_run "$2" ro docs 'umask 077 && printf "password: '\\''%s'\\''\\n" "$MONGO_INITDB_ROOT_PASSWORD" > /tmp/opscrew-mongo.yaml && HOME=/tmp mongosh --quiet --nodb --eval '\\''const c = connect("mongodb://docs:27017/admin"); c.auth("app", process.env.MONGO_INITDB_ROOT_PASSWORD); c.getSiblingDB("app").dropDatabase()'\\'' && mongorestore --host docs --username app --authenticationDatabase admin --config /tmp/opscrew-mongo.yaml --nsInclude="app.*" --archive=/snapshot/docs.dump --gzip'
@@ -2468,6 +2469,119 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
             flock 7
           fi
           if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; case "$held" in "held rotation "*) printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" ;; *) printf '::error::OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
+          _pn_default_routes() { awk '$1 == "00000000000000000000000000000000" && $2 == "00" && $NF != "lo" { print $9 ":" $NF }' "$@"; }
+          _pn_passing_addresses() { awk '$4 == "00" && $1 ~ /^[23]/ && $5 !~ /^[89a-f]/ && $6 != "lo" { print $6 }' "$@"; }
+          _pn_ipv6_here() {
+            _pn_routes=$(_pn_default_routes /proc/net/ipv6_route 2> /dev/null) || return 1
+            [ -n "$_pn_routes" ] || return 1
+            if [ "$(cat /proc/sys/net/ipv6/conf/all/forwarding 2> /dev/null)" = 1 ]; then return 0; fi
+            _pn_risky=
+            for _pn_route in $_pn_routes; do
+              case "$_pn_route" in
+                ???[4-7c-f]*)
+                  _pn_dev="\${_pn_route#*:}"
+                  if [ "$(cat "/proc/sys/net/ipv6/conf/$_pn_dev/accept_ra" 2> /dev/null)" != 2 ]; then _pn_risky=$_pn_dev; fi
+                  ;;
+              esac
+            done
+            for _pn_dev in $(_pn_passing_addresses /proc/net/if_inet6 2> /dev/null); do
+              if [ "$(cat "/proc/sys/net/ipv6/conf/$_pn_dev/accept_ra" 2> /dev/null)" = 1 ]; then _pn_risky=$_pn_dev; fi
+            done
+            if [ -n "$_pn_risky" ]; then
+              echo "::notice::This server gets its IPv6 route or address from router advertisements on $_pn_risky, which its kernel would drop with IPv6 on in Docker, so visitors over IPv6 reach the app from an address of Docker's. OpsCrew's guide, \\"Visitors over IPv6\\", says what you can do."
+              return 1
+            fi
+            if [ ! -e /var/lib/opscrew-ipv6 ] && [ ! -e /usr/local/sbin/opscrew-install-docker ]; then
+              echo "::notice::Visitors over IPv6 reach the app from an address of Docker's until you run opscrew provision and approve IPv6 forwarding on this server."
+              return 1
+            fi
+          }
+          public_network() {
+            _pn_now=$(docker network inspect "$1" --format '{{.EnableIPv6}}' 2> /dev/null) || _pn_now=
+            _pn_want=false
+            _pn_mark=
+            case "\${3:-}" in
+              no) ;;
+              off) _pn_mark=$(docker version --format '{{.Server.Version}}' 2> /dev/null) || _pn_mark= ;;
+              *)
+                if [ -e /proc/net/if_inet6 ]; then
+                  if [ "$_pn_now" = true ]; then return 0; fi
+                  _pn_off=$(docker network inspect "$1" --format '{{index .Labels "dev.opscrew.ipv6-off"}}' 2> /dev/null) || _pn_off=
+                  if [ -n "$_pn_off" ] && [ "$_pn_off" = "$(docker version --format '{{.Server.Version}}' 2> /dev/null)" ]; then
+                    if [ "$_pn_now" = false ]; then return 0; fi
+                  elif _pn_ipv6_here; then
+                    docker network rm "$1-try" > /dev/null 2>&1 || true
+                    if docker network create "$1-try" --ipv6 --label "com.docker.compose.project=$2" > /dev/null 2>&1; then
+                      docker network rm "$1-try" > /dev/null
+                      _pn_want=true
+                    else
+                      _pn_mark=$(docker version --format '{{.Server.Version}}' 2> /dev/null) || _pn_mark=
+                      echo "::notice::Docker on this server can't make a network with IPv6 (Docker 27 and newer can), so visitors over IPv6 reach the app from an address of Docker's."
+                    fi
+                  fi
+                fi
+                ;;
+            esac
+            if [ "$_pn_now" = "$_pn_want" ]; then return 0; fi
+            _pn_containers=
+            if [ -n "$_pn_now" ]; then
+              _pn_containers=$(docker ps -aq --filter "network=$1") || _pn_containers=
+              for _pn_c in $_pn_containers; do docker network disconnect -f "$1" "$_pn_c" > /dev/null 2>&1 || true; done
+              if ! docker network rm "$1" > /dev/null; then
+                echo "::notice::The Docker network $1 could not be replaced, so it stays as it is."
+                _pn_want=keep
+              fi
+            fi
+            _pn_project="com.docker.compose.project=$2"
+            if [ "$_pn_want" = true ]; then
+              docker network create "$1" --ipv6 --label "$_pn_project" > /dev/null
+              if grep -qi '^ENABLED=yes' /etc/ufw/ufw.conf 2> /dev/null; then
+                echo "::notice::ufw is on here, and its rules no longer apply over IPv6 to the ports of the network $1, as they never do over IPv4: Docker passes that traffic on before them."
+              fi
+            elif [ "$_pn_want" = keep ]; then
+              :
+            elif [ -n "$_pn_mark" ]; then
+              docker network create "$1" --label "$_pn_project" --label "dev.opscrew.ipv6-off=$_pn_mark" > /dev/null
+            else
+              docker network create "$1" --label "$_pn_project" > /dev/null
+            fi
+            _pn_status=0
+            for _pn_c in $_pn_containers; do docker network connect "$1" "$_pn_c" > /dev/null || _pn_status=1; done
+            return "$_pn_status"
+          }
+          public_network_check() {
+            for _pn_c in $(docker ps -q --filter "label=com.docker.compose.project=$2"); do
+              _pn_open=$(docker inspect "$_pn_c" --format '{{if not (index .NetworkSettings.Networks "'"$1"'")}}{{range .HostConfig.PortBindings}}{{range .}}{{if or (eq .HostIp "") (eq .HostIp "0.0.0.0") (eq .HostIp "::")}}open{{end}}{{end}}{{end}}{{end}}' 2> /dev/null) || continue
+              if [ -n "$_pn_open" ] && ! docker network connect "$1" "$_pn_c" > /dev/null 2>&1; then
+                echo "::notice::A container of $2 that publishes ports is not on the Docker network $1, so its visitors may not reach it: deploy again, and if this stays, restart Docker."
+              fi
+            done
+            _pn_now=$(docker network inspect "$1" --format '{{.EnableIPv6}}' 2> /dev/null) || _pn_now=
+            if [ "$_pn_now" != true ]; then return 0; fi
+            for _pn_c in $(docker ps -q --filter "network=$1"); do
+              _pn_routes=$(docker exec "$_pn_c" cat /proc/net/ipv6_route 2> /dev/null < /dev/null) || continue
+              if [ -z "$(printf '%s\\n' "$_pn_routes" | _pn_default_routes)" ]; then
+                echo "::notice::Docker does not publish these ports through the network with IPv6 ($1), so visitors over IPv6 reach the app from an address of Docker's."
+                public_network "$1" "$2" off
+                return
+              fi
+            done
+          }
+          public_network_ports() {
+            if [ "$(docker network inspect "$1" --format '{{.EnableIPv6}}' 2> /dev/null)" != true ]; then return 0; fi
+            for _pn_c in $(docker ps -q --filter "network=$1"); do
+              if ! docker exec "$_pn_c" cat /proc/net/tcp6 > /dev/null 2>&1 < /dev/null; then
+                echo "::notice::OpsCrew could not check in the container $_pn_c whether its public ports answer over IPv6."
+                continue
+              fi
+              for _pn_port in $(docker inspect "$_pn_c" --format '{{range $port, $to := .NetworkSettings.Ports}}{{range $to}}{{if eq .HostIp "::"}}{{$port}} {{end}}{{end}}{{end}}'); do
+                _pn_state=0A; if [ "\${_pn_port#*/}" = udp ]; then _pn_state=07; fi
+                if ! docker exec "$_pn_c" cat "/proc/net/\${_pn_port#*/}6" 2> /dev/null < /dev/null | awk -v p="$(printf %04X "\${_pn_port%/*}")" -v s="$_pn_state" '{ split($2, a, ":") } a[2] == p && $4 == s && a[1] != "00000000000000000000000001000000" && a[1] !~ /^0000000000000000FFFF0000/ { found = 1 } END { exit !found }'; then
+                  echo "::notice::Nothing listens over IPv6 on the port $_pn_port in $(docker inspect "$_pn_c" --format '{{.Name}}' | tr -d /), so visitors over IPv6 can't use it: make the app listen on :: as well, or remove app.publicPortsIpv6."
+                fi
+              done
+            done
+          }
           if [ -f .maintenance ]; then
             trap 'if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
             trap 'exit 129' HUP
@@ -2606,6 +2720,7 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
           (
             flock 9
             docker network inspect opscrew-edge > /dev/null 2>&1 || docker network create opscrew-edge > /dev/null
+            public_network opscrew-edge-public opscrew-edge
             uploaded="$(sed -n 's/^x-opscrew-edge-version: //p' edge/compose.yaml)"
             current="$(sed -n 's/^x-opscrew-edge-version: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
             proxy="$(sed -n 's/^x-opscrew-edge-proxy: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
@@ -2684,6 +2799,7 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
               echo '::error::OpsCrew'\\''s shared edge on the server (Caddy and kamal-proxy, in '"$EDGE_DIR"') did not start or did not accept this app'\\''s site (opscrew/runtime/edge/sites/shop.caddy), so the new version was not started, the previous version keeps serving and Caddy keeps the site it had. The error is above: fix its cause (for example a port another program uses, or a hostname another app on the server serves) and push again.'
               exit 1
             fi
+            public_network_check opscrew-edge-public opscrew-edge
             rm -f "$EDGE_DIR"/sites/shop.conf
             rm -rf "$EDGE_DIR"/tls/shop
           ) 9> "$EDGE_DIR"/.lock

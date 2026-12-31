@@ -6,6 +6,7 @@
  * in `/srv/apps/<app>`, its data in `/srv/data/<app>`. On the user's own computer (the localhost
  * target) the same edge listens on 127.0.0.1 with leaf certificates from OpsCrew's local CA.
  */
+import { EDGE_PUBLIC_NETWORK } from "@opscrew/contracts";
 import { sha256Hex } from "@opscrew/core";
 import { edgeProvider } from "@opscrew/edge-providers";
 import {
@@ -20,6 +21,7 @@ import {
   isManagedCloudTarget,
   isServerlessTarget,
   type LoadBalancerPolicy,
+  onOneServer,
   poolServers,
 } from "@opscrew/plan-schema";
 import { stringify } from "yaml";
@@ -30,9 +32,11 @@ import { memoryLimit } from "../runtime/components";
 import { hasPublicNativeAdminPage, privateAddress } from "../runtime/network";
 import { CATCH_ALL_SITES, composeLiteral, hardened, shellQuote } from "../runtime/services";
 import { artefactsFolder, runtimeDir } from "../runtime-dir";
+import { onSwarm } from "../swarm/own";
 import {
   CONNECTOR_MEMORY_MB,
   homeIpv6Proxied,
+  TUNNEL_CONNECTOR_ADDRESSES,
   TUNNEL_ORIGIN_PORT,
   tunnelMode,
   webFilterMode,
@@ -50,25 +54,26 @@ import {
   ACME_WEBROOT,
   CERTBOT_LOOP,
   LETSENCRYPT,
-  NGINX_CONF,
   NGINX_HEALTHCHECK,
-  NGINX_LOOP,
   NGINX_PORTS,
   NGINX_UPSTREAM,
+  nginxConf,
+  nginxLoop,
   RELOAD_DIR,
 } from "./nginx";
 import {
   OPENLITESPEED_CAPABILITIES,
   OPENLITESPEED_CATCH_ALL,
-  OPENLITESPEED_CHECK,
   OPENLITESPEED_ERROR_PAGE,
   OPENLITESPEED_HEALTHCHECK,
   OPENLITESPEED_INPUT,
-  OPENLITESPEED_LOOP,
-  OPENLITESPEED_RELOAD,
   OPENLITESPEED_UPSTREAM,
+  openlitespeedCheck,
   openlitespeedConf,
+  openlitespeedLoop,
+  openlitespeedReload,
 } from "./openlitespeed";
+import { RELAY_CONF, RELAY_SERVICE } from "./openlitespeed-relay";
 
 export {
   BASIC_AUTH_ENTRY_ERE,
@@ -113,6 +118,7 @@ export {
   OPENLITESPEED_INPUT,
   openlitespeedCachePurge,
 } from "./openlitespeed";
+export { RELAY_SERVICE, RELAY_TO_HOST } from "./openlitespeed-relay";
 export {
   nginxHeaderVar,
   ORIGIN_TOKEN_FILE,
@@ -147,7 +153,7 @@ export function appDir(plan: DeployPlan): string {
  * A deploy replaces the server's edge only with a larger one, or with the other proxy. Change it
  * with every change of the edge's Compose file; a test fails until it is changed.
  */
-export const EDGE_VERSION = 2026123001;
+export const EDGE_VERSION = 2026123102;
 
 /** The key of {@link EDGE_VERSION} in the edge's Compose file (a Compose extension field). */
 export const EDGE_VERSION_KEY = "x-opscrew-edge-version";
@@ -286,7 +292,7 @@ export function otherProxies(proxy: EdgeProxy): EdgeProxy[] {
 /** The memory limits of the edge's containers, in MB: Caddy's when the plan sets none. */
 export const CADDY_MEMORY_MB = 128;
 export const KAMAL_PROXY_MEMORY_MB = 32;
-const NGINX_MEMORY_MB = 64;
+export const NGINX_MEMORY_MB = 64;
 /** OpenLiteSpeed idles at 11 MB and buffers up to 60 MB of request bodies in memory (`inMemBufSize`). */
 const OPENLITESPEED_MEMORY_MB = 128;
 /** certbot used under 48 MB to obtain and renew certificates (certbot 5.8, 2026-10-21). */
@@ -341,11 +347,14 @@ export function kamalProxyBase(): {
  */
 export const EDGE_MEMORY_MB = CADDY_MEMORY_MB + KAMAL_PROXY_MEMORY_MB + CONNECTOR_MEMORY_MB;
 
-/** The memory of each proxy's containers, in MB: the proxy, and certbot beside nginx and OpenLiteSpeed. */
+/**
+ * The memory of each proxy's containers, in MB: the proxy, OpenLiteSpeed's relay (an nginx), and
+ * certbot beside nginx and OpenLiteSpeed.
+ */
 const PROXY_MEMORY_MB: Record<EdgeProxy, number> = {
   caddy: CADDY_MEMORY_MB,
   nginx: NGINX_MEMORY_MB + CERTBOT_MEMORY_MB,
-  openlitespeed: OPENLITESPEED_MEMORY_MB + CERTBOT_MEMORY_MB,
+  openlitespeed: OPENLITESPEED_MEMORY_MB + NGINX_MEMORY_MB + CERTBOT_MEMORY_MB,
 };
 
 /**
@@ -362,7 +371,7 @@ export function caddyMemoryMb(plan: DeployPlan): number {
 /**
  * The edge's memory design counts for `proxy`, in MB: {@link EDGE_MEMORY_MB} for Caddy (with
  * Caddy's `caddyMb`, {@link CADDY_MEMORY_MB} by default), and the same with nginx and certbot in
- * Caddy's place for nginx (192 MB), or OpenLiteSpeed and certbot (256 MB).
+ * Caddy's place for nginx (192 MB), or OpenLiteSpeed, its relay and certbot (320 MB).
  */
 export function edgeMemoryMb(proxy: EdgeProxy, caddyMb = CADDY_MEMORY_MB): number {
   const front = proxy === "caddy" ? caddyMb : PROXY_MEMORY_MB[proxy];
@@ -387,9 +396,10 @@ export function originPullPem(plan: DeployPlan): string {
 }
 
 /**
- * Caddy's main configuration: with Cloudflare's `ranges`, global options that take the client's
- * address from `CF-Connecting-IP` on requests from them; on this computer (`local`), global
- * options without HTTP/3, whose UDP port the edge does not publish there; on every edge, Caddy's
+ * Caddy's main configuration: with Cloudflare's `ranges` (behind a `tunnel` its connector's),
+ * global options that take the client's address from `CF-Connecting-IP` on requests from them; on
+ * this computer (`local`), global options without HTTP/3, whose UDP port the edge does not publish
+ * there; on every edge, Caddy's
  * figures per hostname (`observe_catchall_hosts` stays off: hosts nobody configured would be an
  * unbounded label). Then the apps' site files, the site on {@link CADDY_METRICS_PORT} that serves
  * only the figures, and {@link CATCH_ALL_SITES}. The figures are on with or without monitoring, so
@@ -399,6 +409,7 @@ function caddyfile(
   ranges: readonly string[],
   local: boolean,
   edgeId: EdgeProviderId = "cloudflare",
+  tunnel = false,
 ): string {
   const comments: string[] = [];
   const options: string[] = [];
@@ -410,7 +421,7 @@ function caddyfile(
     const edge = edgeProvider(edgeId);
     const header = edge.capabilities.realIpHeader;
     option(
-      `# Requests from ${edge.displayName}'s addresses carry the visitor's in ${header}.`,
+      `# Requests from ${tunnel ? "the tunnel's connector carry the visitor's address" : `${edge.displayName}'s addresses carry the visitor's`} in ${header}.`,
       "servers",
       [`trusted_proxies static ${ranges.join(" ")}`, `client_ip_headers ${header}`],
     );
@@ -458,6 +469,38 @@ function edgePorts(plan: DeployPlan, http: number, https: number): string[] {
   if (tunnelMode(plan)) return [`127.0.0.1:${TUNNEL_ORIGIN_PORT}:${http}`];
   const host = webFilterMode(plan) && !homeIpv6Proxied(plan) ? "0.0.0.0:" : "";
   return [`${host}80:${http}`, `${host}443:${https}`, `${host}443:${https}/udp`];
+}
+
+/**
+ * Whether the front proxy takes visitors over IPv6 itself, on the network
+ * {@link EDGE_PUBLIC_NETWORK}: where it publishes its ports on every address of a server. Not in
+ * tunnel mode (the connector reaches it on the loopback), behind OpsCrew's web filter over IPv4
+ * only, on this computer or on a managed cloud's host.
+ */
+export function ipv6Edge(plan: DeployPlan): boolean {
+  return (
+    onOwnedServer(plan) && !tunnelMode(plan) && !(webFilterMode(plan) && !homeIpv6Proxied(plan))
+  );
+}
+
+/**
+ * A server of the user's own or one OpsCrew creates at a provider: its deploy runs on the host.
+ * A Docker Swarm publishes through its own networks, so it isn't one.
+ */
+export function onOwnedServer(plan: DeployPlan): boolean {
+  return onOneServer(plan.target.provider) && !onSwarm(plan);
+}
+
+/**
+ * The networks of the front proxy: the edge's, with a native game's public admin page the one to
+ * the host, and with {@link ipv6Edge} its public one.
+ */
+function frontNetworks(plan: DeployPlan): string[] {
+  return [
+    EDGE_PROJECT,
+    ...(hasPublicNativeAdminPage(plan) ? [EDGE_HOST_NETWORK] : []),
+    ...(ipv6Edge(plan) ? [EDGE_PUBLIC_NETWORK] : []),
+  ];
 }
 
 /**
@@ -536,9 +579,10 @@ function caddyEdge(plan: DeployPlan, ranges: readonly string[]) {
   const edgeId = trustsCompactEdgeRealIp(plan)
     ? (activeEdgeProvider(plan) ?? "cloudflare")
     : "cloudflare";
-  const main = caddyfile(local ? [] : ranges, local, edgeId);
+  const main = tunnelMode(plan)
+    ? caddyfile(TUNNEL_CONNECTOR_ADDRESSES, local, "cloudflare", true)
+    : caddyfile(local ? [] : ranges, local, edgeId);
   const dnsModule = caddyDnsModule(plan);
-  const nativeAdmin = hasPublicNativeAdminPage(plan);
   return {
     services: {
       caddy: {
@@ -565,7 +609,7 @@ function caddyEdge(plan: DeployPlan, ranges: readonly string[]) {
         labels: { "dev.opscrew.caddyfile-sha256": sha256Hex(main) },
         depends_on: ["kamal-proxy"],
         ...hardened(),
-        networks: nativeAdmin ? [EDGE_PROJECT, EDGE_HOST_NETWORK] : [EDGE_PROJECT],
+        networks: frontNetworks(plan),
       },
     },
     configs: { caddyfile: { content: composeLiteral(main) } },
@@ -587,7 +631,8 @@ const DEPLOY_USER =
  */
 function nginxEdge(plan: DeployPlan) {
   const certbot = plan.target.provider !== "localhost";
-  const nativeAdmin = hasPublicNativeAdminPage(plan);
+  const ipv6 = ipv6Edge(plan);
+  const conf = nginxConf(ipv6);
   return {
     services: {
       nginx: {
@@ -598,7 +643,7 @@ function nginxEdge(plan: DeployPlan) {
         ...memoryLimit(NGINX_MEMORY_MB),
         ports: edgePorts(plan, NGINX_PORTS.http, NGINX_PORTS.https),
         configs: [{ source: "nginx-conf", target: "/etc/nginx/nginx.conf" }],
-        entrypoint: ["sh", "-c", composeLiteral(NGINX_LOOP)],
+        entrypoint: ["sh", "-c", composeLiteral(nginxLoop(ipv6))],
         volumes: [
           "./sites:/etc/nginx/sites:ro",
           "./tls:/etc/nginx/tls:ro",
@@ -607,14 +652,14 @@ function nginxEdge(plan: DeployPlan) {
         ],
         healthcheck: NGINX_HEALTHCHECK,
         // A changed main configuration changes this label, so Compose recreates nginx with it.
-        labels: { "dev.opscrew.nginx-conf-sha256": sha256Hex(NGINX_CONF) },
+        labels: { "dev.opscrew.nginx-conf-sha256": sha256Hex(conf) },
         depends_on: ["kamal-proxy"],
         ...hardened({ noCapabilities: true }),
-        networks: nativeAdmin ? [EDGE_PROJECT, EDGE_HOST_NETWORK] : [EDGE_PROJECT],
+        networks: frontNetworks(plan),
       },
       ...(certbot ? { certbot: certbotService() } : {}),
     },
-    configs: { "nginx-conf": { content: composeLiteral(NGINX_CONF) } },
+    configs: { "nginx-conf": { content: composeLiteral(conf) } },
     volumes: certbot ? CERTBOT_VOLUMES : {},
   };
 }
@@ -647,13 +692,31 @@ function certbotService() {
 }
 
 /**
+ * OpenLiteSpeed's relay: an nginx only the edge's network reaches, without a published port. With a
+ * native game's public admin page it is on the network to the host too, for that page's WebSockets.
+ */
+export function relayService({ toHost = false }: { toHost?: boolean } = {}) {
+  return {
+    image: IMAGES.nginx.ref,
+    restart: "unless-stopped",
+    ...memoryLimit(NGINX_MEMORY_MB),
+    configs: [{ source: RELAY_SERVICE, target: "/etc/nginx/nginx.conf" }],
+    entrypoint: ["nginx", "-g", "daemon off;"],
+    healthcheck: NGINX_HEALTHCHECK,
+    labels: { "dev.opscrew.nginx-conf-sha256": sha256Hex(RELAY_CONF) },
+    ...hardened({ noCapabilities: true }),
+    networks: [EDGE_PROJECT, ...(toHost ? [EDGE_HOST_NETWORK] : [])],
+  };
+}
+
+/**
  * OpenLiteSpeed (ADR 0031) under Docker's init with OpsCrew's loop, on 80 and 443, reading its
  * configuration, the catch-all, the error page and the scripts of its check and checked graceful
  * restart from the Compose configs, the apps' site files from `/srv/edge/sites` and their origin
  * certificates from `/srv/edge/tls/<app>` (all read-only, in `/etc/opscrew`), with certbot as on
- * nginx, and trusting Cloudflare's `ranges` for the visitor's address. Its main process runs as
- * root with only {@link OPENLITESPEED_CAPABILITIES}. On this computer there is no certbot, no
- * HTTP/3 and no Cloudflare.
+ * nginx, and trusting Cloudflare's `ranges`, or a tunnel's connector, for the visitor's address. Its main process runs as
+ * root with only {@link OPENLITESPEED_CAPABILITIES}. Its WebSockets go through the relay beside it
+ * ({@link RELAY_CONF}). On this computer there is no certbot, no HTTP/3 and no Cloudflare.
  */
 function openlitespeedEdge(plan: DeployPlan, ranges: readonly string[]) {
   const local = plan.target.provider === "localhost";
@@ -661,7 +724,10 @@ function openlitespeedEdge(plan: DeployPlan, ranges: readonly string[]) {
   const edgeId = trustsCompactEdgeRealIp(plan)
     ? (activeEdgeProvider(plan) ?? "cloudflare")
     : "cloudflare";
-  const conf = openlitespeedConf(local, local ? [] : ranges, edgeId);
+  const ipv6 = ipv6Edge(plan);
+  const conf = tunnelMode(plan)
+    ? openlitespeedConf(local, TUNNEL_CONNECTOR_ADDRESSES, "cloudflare", ipv6, true)
+    : openlitespeedConf(local, local ? [] : ranges, edgeId, ipv6);
   const files = {
     "openlitespeed-conf": { target: OPENLITESPEED_INPUT.conf, content: conf },
     "openlitespeed-catchall": {
@@ -672,10 +738,13 @@ function openlitespeedEdge(plan: DeployPlan, ranges: readonly string[]) {
       target: OPENLITESPEED_INPUT.errorPage,
       content: OPENLITESPEED_ERROR_PAGE,
     },
-    "openlitespeed-check": { target: OPENLITESPEED_INPUT.check, content: OPENLITESPEED_CHECK },
-    "openlitespeed-reload": { target: OPENLITESPEED_INPUT.reload, content: OPENLITESPEED_RELOAD },
+    "openlitespeed-check": { target: OPENLITESPEED_INPUT.check, content: openlitespeedCheck(ipv6) },
+    "openlitespeed-reload": {
+      target: OPENLITESPEED_INPUT.reload,
+      content: openlitespeedReload(ipv6),
+    },
   };
-  const nativeAdmin = hasPublicNativeAdminPage(plan);
+  const relay = relayService({ toHost: hasPublicNativeAdminPage(plan) });
   return {
     services: {
       openlitespeed: {
@@ -685,7 +754,7 @@ function openlitespeedEdge(plan: DeployPlan, ranges: readonly string[]) {
         ...memoryLimit(OPENLITESPEED_MEMORY_MB),
         ports: edgePorts(plan, 80, 443),
         configs: Object.entries(files).map(([source, { target }]) => ({ source, target })),
-        entrypoint: ["sh", "-c", composeLiteral(OPENLITESPEED_LOOP)],
+        entrypoint: ["sh", "-c", composeLiteral(openlitespeedLoop(ipv6))],
         volumes: [
           `./sites:${OPENLITESPEED_INPUT.sites}:ro`,
           `./tls:${OPENLITESPEED_INPUT.tls}:ro`,
@@ -693,27 +762,32 @@ function openlitespeedEdge(plan: DeployPlan, ranges: readonly string[]) {
         ],
         healthcheck: OPENLITESPEED_HEALTHCHECK,
         // A changed configuration, catch-all, error page or script changes this label, so Compose
-        // recreates OpenLiteSpeed with it.
+        // recreates OpenLiteSpeed with it. So does a changed relay, whose address OpenLiteSpeed
+        // looks up only when it starts.
         labels: {
           "dev.opscrew.openlitespeed-conf-sha256": sha256Hex(
-            Object.values(files)
-              .map((file) => file.content)
-              .join("\n"),
+            [...Object.values(files).map((file) => file.content), relay.image, RELAY_CONF].join(
+              "\n",
+            ),
           ),
         },
-        depends_on: ["kamal-proxy"],
+        depends_on: ["kamal-proxy", RELAY_SERVICE],
         ...hardened({ noCapabilities: true }),
         cap_add: OPENLITESPEED_CAPABILITIES,
-        networks: nativeAdmin ? [EDGE_PROJECT, EDGE_HOST_NETWORK] : [EDGE_PROJECT],
+        networks: frontNetworks(plan),
       },
+      [RELAY_SERVICE]: relay,
       ...(certbot ? { certbot: certbotService() } : {}),
     },
-    configs: Object.fromEntries(
-      Object.entries(files).map(([source, { content }]) => [
-        source,
-        { content: composeLiteral(content) },
-      ]),
-    ),
+    configs: {
+      ...Object.fromEntries(
+        Object.entries(files).map(([source, { content }]) => [
+          source,
+          { content: composeLiteral(content) },
+        ]),
+      ),
+      [RELAY_SERVICE]: { content: composeLiteral(RELAY_CONF) },
+    },
     volumes: certbot ? CERTBOT_VOLUMES : {},
   };
 }
@@ -733,7 +807,7 @@ function header(plan: DeployPlan): string {
     ].join("\n");
   }
   // certbot runs beside nginx and OpenLiteSpeed on a server.
-  const front = `${label}${proxy === "caddy" ? "" : ", certbot"} and kamal-proxy`;
+  const front = `${label}${proxy === "openlitespeed" ? ", its relay (nginx)" : ""}${proxy === "caddy" ? "" : ", certbot"} and kamal-proxy`;
   return [
     "# Generated by OpsCrew and shared by every OpsCrew app on this server; any app's `opscrew provision` regenerates it.",
     "# OpsCrew's shared edge on the server (/srv/edge, Compose project opscrew-edge), in front of",
@@ -755,7 +829,8 @@ function header(plan: DeployPlan): string {
  * proxy ({@link EDGE_PROXY_KEY}). kamal-proxy keeps the apps' routes on a named volume, so they
  * survive a recreate; the proxy publishes the ports the server's access mode needs (the same for
  * every app on the server). Caddy and OpenLiteSpeed trust Cloudflare's `cloudflareRanges` for the
- * visitor's address (nginx does it in each app's site).
+ * visitor's address (nginx does it in each app's site). With {@link ipv6Edge} the proxy also joins
+ * the external network `opscrew-edge-public`, on which visitors over IPv6 keep their address.
  */
 export function renderEdgeCompose(
   plan: DeployPlan,
@@ -792,10 +867,7 @@ export function renderEdgeCompose(
       ...front.services,
     },
     configs: front.configs,
-    networks: {
-      [EDGE_PROJECT]: { external: true },
-      ...(hasPublicNativeAdminPage(plan) ? { [EDGE_HOST_NETWORK]: { external: true } } : {}),
-    },
+    networks: Object.fromEntries(frontNetworks(plan).map((name) => [name, { external: true }])),
     volumes: { ...front.volumes, "kamal-proxy-config": {} },
   };
   return {

@@ -86,6 +86,31 @@ same time during a rolling deploy.
    declared in `app.publicPorts` on the app server while continuing to block any undeclared port,
    wrong protocol, or public database/admin port.
 
+## Visitors over IPv6
+
+Your ports answer over IPv6 too, but by default the app sees an address of Docker's instead of the
+visitor's. That's fine for most apps. Turn this on when your app decides by address, for example a
+mail server that checks who connects, or a server that bans or limits addresses:
+
+```yaml
+app:
+  publicPortsIpv6: true
+```
+
+Then run `npx opscrew provision` and deploy. The containers that publish ports, your companions'
+included, join a Docker network of their own with IPv6 (`<app>-public`), and Docker passes an IPv6
+visitor straight on to your app.
+
+**Your app must listen on IPv6 for that**, usually by listening on `::` instead of `0.0.0.0`. If it
+doesn't, visitors over IPv6 can't connect at all. After the health check each deploy looks whether
+every published port listens over IPv6, and names the ones that don't. Fix those, or remove the
+field.
+
+It needs what the reverse proxy's network needs, and changes the same on the server: see
+[Visitors over IPv6](reverse-proxy.md#visitors-over-ipv6). A native LinuxGSM game runs without
+Docker and always sees the visitor's address, so it doesn't take the field, and neither does a
+Docker Swarm, which publishes ports through its own networks.
+
 ## Apps that share a server
 
 Several apps can run on one server, and two of them can't use the same port. OpsCrew keeps a small

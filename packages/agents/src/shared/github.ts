@@ -4,7 +4,7 @@ import {
   parseGitHubRepo,
   resolveGitHubToken,
 } from "@opscrew/connector-github";
-import { OpsCrewError } from "@opscrew/core";
+import { checkoutEnv, checkoutTop, OpsCrewError } from "@opscrew/core";
 import { detectGitPlatform } from "@opscrew/git-platforms";
 import type { PhaseDeps } from "../context";
 import { detectProjectGitPlatform, gitPlatformConnectorFor } from "./git-platform";
@@ -150,7 +150,10 @@ export async function repositoryPrivate(
 
 /**
  * The paths git tracks under `paths` (`git ls-files`; with `deleted`, only those deleted in the
- * working copy), as git lists them. None when `paths` is empty or git fails.
+ * working copy), as git lists them. None when `paths` is empty or git fails. Git is pointed at the
+ * checkout's top (`checkoutTop`), so tracked files in the project's folder that look like a bare
+ * repository are listed, not taken for the repository, with `core.fsmonitor` off, since Git doesn't
+ * check who owns a repository it is pointed at.
  */
 export async function trackedFiles(
   deps: Pick<PhaseDeps, "paths" | "runner">,
@@ -158,14 +161,19 @@ export async function trackedFiles(
   options: { deleted?: boolean } = {},
 ): Promise<string[]> {
   if (paths.length === 0) return [];
-  const listed = await deps.runner.run("git", [
+  const args = [
     "-C",
     deps.paths.root,
     "ls-files",
     ...(options.deleted === true ? ["--deleted"] : []),
     "--",
     ...paths,
-  ]);
+  ];
+  const top = checkoutTop(deps.paths.root);
+  const listed =
+    top === undefined
+      ? await deps.runner.run("git", args)
+      : await deps.runner.run("git", args, { env: checkoutEnv(top) });
   if (listed.exitCode !== 0) return [];
   return listed.stdout
     .split(/\r?\n/)

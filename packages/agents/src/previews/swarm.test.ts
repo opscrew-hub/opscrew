@@ -786,14 +786,31 @@ describe("Own Swarm pull-request previews (Feature 113, T11312, FR-11314)", () =
     expect(list.cap).toBe(3);
     expect(list.previews[0]?.number).toBe(42);
 
+    const service = "opscrew-shop-preview-pr-42_app";
+    const token = fakeSecret("github-token", "swarm-preview-parts");
+    deps.redactor.addName(token, "test-token");
+    const long = `${"a".repeat(16_363)} ${token} end`;
+    const time = "2026-10-11T11:00:01.000000123Z";
+    const read = `docker service logs --raw --timestamps --tail 202 ${service}`;
     const logs = await previewLogs(deps, plan, "42", {
       services: {
-        remote: makeRemote(
-          "== opscrew-shop-preview-pr-42_app ==\nready\nopscrew-swarm-preview: listed 42\n",
-        ),
+        remote: () => ({
+          host: HOST,
+          async run(cmd: string) {
+            commands.push(cmd);
+            const stdout =
+              cmd === read
+                ? `${time} ${long.slice(0, 16_384)}${time} ${long.slice(16_384)}\n`
+                : `== ${service} ==\n${service}.1 | split\nopscrew-swarm-preview: listed 42\n`;
+            return { exitCode: 0, stdout, stderr: "" };
+          },
+        }),
       },
     });
-    expect(logs).toContain("ready");
+    expect(logs).toEqual([
+      `== ${service} ==`,
+      expect.stringMatching(/ \[REDACTED:github-token\] end$/),
+    ]);
 
     await destroyPreview(deps, plan, "42", {
       services: {
@@ -804,6 +821,7 @@ describe("Own Swarm pull-request previews (Feature 113, T11312, FR-11314)", () =
     expect(commands).toEqual([
       `${SWARM_PREVIEW_HELPER_PATH} shop-preview list`,
       `${SWARM_PREVIEW_HELPER_PATH} shop-preview logs 42`,
+      read,
       `${SWARM_PREVIEW_HELPER_PATH} shop-preview down 42`,
     ]);
 
@@ -816,5 +834,33 @@ describe("Own Swarm pull-request previews (Feature 113, T11312, FR-11314)", () =
       message: expect.stringContaining("Docker on the Swarm didn't answer"),
       hint: expect.stringMatching(/^(?!.*opscrew provision).*docker node ls/),
     });
+  });
+
+  it("leaves out what follows a game's password parameter in a Swarm preview's lines", async () => {
+    const { deps, plan: base } = await previewProject();
+    const plan = { ...ownSwarmPreviewPlan(base), gameServer: { runtime: "docker" as const } };
+    await recordOwnServer(deps.paths, {
+      host: HOST,
+      port: 22,
+      user: "root",
+      keyPath: deps.paths.files.deployKey,
+      agent: false,
+    });
+    await writeFile(deps.paths.files.knownHosts, `${HOST_KEY_LINE}\n`);
+    const service = "opscrew-shop-preview-pr-42_app";
+    const logs = await previewLogs(deps, plan, "42", {
+      services: {
+        remote: () => ({
+          host: HOST,
+          async run(cmd: string) {
+            const stdout = cmd.startsWith("docker service logs")
+              ? "2026-10-11T11:00:01.000000123Z ./game -adminpassword sesame1\n"
+              : `== ${service} ==\n${service}.1 | x\nopscrew-swarm-preview: listed 42\n`;
+            return { exitCode: 0, stdout, stderr: "" };
+          },
+        }),
+      },
+    });
+    expect(logs).toEqual([`== ${service} ==`, "./game -adminpassword [REDACTED]"]);
   });
 });

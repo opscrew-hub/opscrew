@@ -111,9 +111,12 @@ describe("renderWorkflow for an own server in tunnel mode", () => {
 });
 
 describe("renderWorkflow for an own server in public mode", () => {
-  it("is the workflow OpsCrew-created servers get", () => {
-    const own = workflowWithScripts(testPlan({ provider: "own", domain: "shop.example.com" }), ctx);
-    const hetzner = workflowWithScripts(testPlan({ domain: "shop.example.com" }), ctx);
+  it("is the workflow OpsCrew-created servers get, so a move between them needs no new one", () => {
+    // Not behind Cloudflare: there the web filter keeps an own server's ports on IPv4.
+    const workflow = (plan: ReturnType<typeof testPlan>) =>
+      workflowWithScripts({ ...plan, dns: { ...plan.dns, proxied: false } }, ctx);
+    const own = workflow(testPlan({ provider: "own", domain: "shop.example.com" }));
+    const hetzner = workflow(testPlan({ domain: "shop.example.com" }));
     expect(own).toEqual(hetzner);
     expect(own.content).not.toMatch(/cloudflared|TUNNEL_/);
   });

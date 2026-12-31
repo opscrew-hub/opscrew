@@ -23,6 +23,8 @@ export interface CompanionRenderOptions {
   readonly backingDependsOn: Readonly<Record<string, { condition: string }>>;
   /** Additional setup dependencies in Portainer stacks (for example `<service>-init`). */
   readonly ready?: Readonly<Record<string, { condition: string }>> | undefined;
+  /** On a server, the network the companions with public ports also join (`publicPortNetwork`). */
+  readonly publicNetwork?: string | undefined;
   /** The one-off service that gives new folders their owner: companions with one wait for it. */
   readonly folders?: string | undefined;
   /**
@@ -249,6 +251,9 @@ export function renderCompanions(
       // B1: keep every companion strictly off `opscrew-edge`; public admin pages route through
       // the app's own `app-proxy` (kamal-proxy), preserving feature 049 isolation.
       ...hardened({ noCapabilities: true, internal: true }),
+      ...(ports.length > 0 && options.publicNetwork !== undefined
+        ? { networks: ["internal", options.publicNetwork] }
+        : {}),
       ...(capAdd.length > 0 ? { cap_add: capAdd } : {}),
     };
   }

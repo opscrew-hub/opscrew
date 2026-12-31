@@ -4,10 +4,16 @@
  * the apps' site files, and the loops of the nginx and certbot containers. Both run as the deploy
  * user, so nginx reads the origin key the deploy writes (0600) and certbot's files.
  */
-import { edgeProvider } from "@opscrew/edge-providers";
+import { SITE_HEADERS } from "@opscrew/contracts";
 import type { LoadBalancerPolicy } from "@opscrew/plan-schema";
 import { BASELINE_HEADERS, HSTS, shellQuote, splitByOrigin } from "../runtime/services";
 import type { BasicAuthSite } from "./basic-auth";
+import {
+  type EdgeAddressHeader,
+  removedAddressHeaders,
+  sharedAddressPattern,
+  TUNNEL_ADDRESS_HEADER,
+} from "./client-address";
 import { nginxClosedLines } from "./closed";
 import { appProxyAlias } from "./index";
 import { httpsPortSuffix, LOCALHOST_TLS } from "./localhost";
@@ -36,6 +42,17 @@ export const ACME_WEBROOT = "/var/www/acme";
 export const RELOAD_DIR = "/var/www/reload";
 
 const RELOAD_FLAG = `${RELOAD_DIR}/flag`;
+
+/**
+ * The folder of nginx's IPv6 listeners, which {@link nginxLoop} writes where the container has IPv6.
+ * The main configuration and the sites include them as `<name>.con[f]`: nginx passes over a pattern
+ * that matches no file, so they are the same on every server, and `nginx -t` accepts them anywhere.
+ */
+export const NGINX_IPV6_DIR = "/tmp/opscrew-ipv6";
+
+/** The lines of a `server` that include its IPv6 listeners. */
+const ipv6Listeners = (name: "http" | "https" | "default") =>
+  `\tinclude ${NGINX_IPV6_DIR}/${name}.con[f];`;
 
 /** nginx's pid file: it exists once the master runs and handles signals. */
 const NGINX_PID = "/tmp/nginx.pid";
@@ -84,86 +101,109 @@ const MOZILLA_INTERMEDIATE = [
  * nginx's main configuration: no version in `Server`, no access log (as Caddy), HTTP/2, TLS 1.2
  * and 1.3 with Mozilla's intermediate profile, kamal-proxy as an upstream nginx looks up again
  * while it runs (a recreated kamal-proxy can get another address), a `default_server` that refuses
- * every hostname no app serves on 80 and 443, then the apps' site files.
+ * every hostname no app serves on 80 and 443, then the apps' site files. With `ipv6`, it listens on
+ * IPv6 too where the container has it ({@link NGINX_IPV6_DIR}).
  */
-export const NGINX_CONF = [
-  "# OpsCrew's shared edge: each OpsCrew app on this server has its site in /srv/edge/sites/<app>.conf.",
-  "worker_processes auto;",
-  `pid ${NGINX_PID};`,
-  "error_log stderr crit;",
-  "",
-  "events {",
-  "\tworker_connections 1024;",
-  "}",
-  "",
-  "http {",
-  "\tinclude /etc/nginx/mime.types;",
-  "\tdefault_type application/octet-stream;",
-  "\taccess_log off;",
-  "\tserver_tokens off;",
-  "\thttp2 on;",
-  "\t# A block with headers of its own (the user's additions) keeps the site's: HSTS and the rest.",
-  "\tadd_header_inherit merge;",
-  "\t# nginx runs as the deploy user, who can write only /tmp in the container.",
-  "\tclient_body_temp_path /tmp/client_temp;",
-  "\tproxy_temp_path /tmp/proxy_temp;",
-  "\tfastcgi_temp_path /tmp/fastcgi_temp;",
-  "\tuwsgi_temp_path /tmp/uwsgi_temp;",
-  "\tscgi_temp_path /tmp/scgi_temp;",
-  "",
-  "\t# Mozilla's intermediate configuration (version 6.0).",
-  ...MOZILLA_INTERMEDIATE,
-  "",
-  "\t# WebSockets: an Upgrade request reaches the app as one.",
-  "\tmap $http_upgrade $connection_upgrade {",
-  "\t\tdefault upgrade;",
-  '\t\t"" close;',
-  "\t}",
-  "",
-  "\t# kamal-proxy, looked up again in Docker's DNS every 10 seconds, and never set aside after a",
-  "\t# failed request: it is the only upstream.",
-  "\tresolver 127.0.0.11 valid=10s ipv6=off;",
-  `\tupstream ${NGINX_UPSTREAM} {`,
-  `\t\tzone ${NGINX_UPSTREAM} 64k;`,
-  "\t\tserver kamal-proxy:80 resolve max_fails=0;",
-  "\t}",
-  "",
-  "\t# Requests for any other hostname are refused: the connection is closed, and a TLS handshake",
-  "\t# for a name no site serves fails.",
-  "\tserver {",
-  `\t\tlisten ${NGINX_PORTS.http} default_server;`,
-  `\t\tlisten ${NGINX_PORTS.https} ssl default_server;`,
-  `\t\tlisten ${NGINX_PORTS.https} quic reuseport default_server;`,
-  "\t\tssl_reject_handshake on;",
-  "\t\treturn 444;",
-  "\t}",
-  "",
-  `\tinclude ${NGINX_SITES}/*.conf;`,
-  "}",
-  "",
-].join("\n");
+export const nginxConf = (ipv6: boolean): string =>
+  [
+    "# OpsCrew's shared edge: each OpsCrew app on this server has its site in /srv/edge/sites/<app>.conf.",
+    "worker_processes auto;",
+    `pid ${NGINX_PID};`,
+    "error_log stderr crit;",
+    "",
+    "events {",
+    "\tworker_connections 1024;",
+    "}",
+    "",
+    "http {",
+    "\tinclude /etc/nginx/mime.types;",
+    "\tdefault_type application/octet-stream;",
+    "\taccess_log off;",
+    "\tserver_tokens off;",
+    "\thttp2 on;",
+    "\t# A block with headers of its own (the user's additions) keeps the site's: HSTS and the rest.",
+    "\tadd_header_inherit merge;",
+    "\t# nginx runs as the deploy user, who can write only /tmp in the container.",
+    "\tclient_body_temp_path /tmp/client_temp;",
+    "\tproxy_temp_path /tmp/proxy_temp;",
+    "\tfastcgi_temp_path /tmp/fastcgi_temp;",
+    "\tuwsgi_temp_path /tmp/uwsgi_temp;",
+    "\tscgi_temp_path /tmp/scgi_temp;",
+    "",
+    "\t# Mozilla's intermediate configuration (version 6.0).",
+    ...MOZILLA_INTERMEDIATE,
+    "",
+    "\t# WebSockets: an Upgrade request reaches the app as one.",
+    "\tmap $http_upgrade $connection_upgrade {",
+    "\t\tdefault upgrade;",
+    '\t\t"" close;',
+    "\t}",
+    "",
+    "\t# kamal-proxy, looked up again in Docker's DNS every 10 seconds, and never set aside after a",
+    "\t# failed request: it is the only upstream.",
+    "\tresolver 127.0.0.11 valid=10s ipv6=off;",
+    `\tupstream ${NGINX_UPSTREAM} {`,
+    `\t\tzone ${NGINX_UPSTREAM} 64k;`,
+    "\t\tserver kamal-proxy:80 resolve max_fails=0;",
+    "\t}",
+    "",
+    "\t# Requests for any other hostname are refused: the connection is closed, and a TLS handshake",
+    "\t# for a name no site serves fails.",
+    "\tserver {",
+    `\t\tlisten ${NGINX_PORTS.http} default_server;`,
+    `\t\tlisten ${NGINX_PORTS.https} ssl default_server;`,
+    `\t\tlisten ${NGINX_PORTS.https} quic reuseport default_server;`,
+    ...(ipv6 ? [`\t${ipv6Listeners("default")}`] : []),
+    "\t\tssl_reject_handshake on;",
+    "\t\treturn 444;",
+    "\t}",
+    "",
+    `\tinclude ${NGINX_SITES}/*.conf;`,
+    "}",
+    "",
+  ].join("\n");
+
+/** {@link nginxConf} on IPv4 only. */
+export const NGINX_CONF = nginxConf(false);
+
+/** Writes the files {@link NGINX_IPV6_DIR} holds, or removes them. */
+const IPV6_LISTENERS = [
+  `rm -rf ${NGINX_IPV6_DIR}`,
+  "if [ -e /proc/net/if_inet6 ]; then",
+  `  mkdir -p ${NGINX_IPV6_DIR}`,
+  `  echo 'listen [::]:${NGINX_PORTS.http};' > ${NGINX_IPV6_DIR}/http.conf`,
+  `  echo 'listen [::]:${NGINX_PORTS.https} ssl; listen [::]:${NGINX_PORTS.https} quic;' > ${NGINX_IPV6_DIR}/https.conf`,
+  `  echo 'listen [::]:${NGINX_PORTS.http} default_server; listen [::]:${NGINX_PORTS.https} ssl default_server; listen [::]:${NGINX_PORTS.https} quic reuseport default_server;' > ${NGINX_IPV6_DIR}/default.conf`,
+  "fi",
+];
 
 /**
  * The nginx container's command (`sh -c`): nginx in the background, and every 5 seconds, when
  * certbot's deploy hook left the reload flag, `nginx -t` then a reload, which keeps the
  * connections and, with a configuration nginx refuses, the running one. A stop signal quits nginx
- * gracefully; when nginx exits, so does the container, and Docker starts it again.
+ * gracefully; when nginx exits, so does the container, and Docker starts it again. With `ipv6`, it
+ * first writes the IPv6 listeners where the container has IPv6 at all.
  */
-export const NGINX_LOOP = [
-  `rm -f ${NGINX_PID}`,
-  "nginx -g 'daemon off;' &",
-  "pid=$!",
-  `trap 'kill -QUIT "$pid"; wait "$pid"; exit 0' TERM INT QUIT`,
-  'while kill -0 "$pid" 2> /dev/null; do',
-  "  sleep 5 &",
-  "  wait $!",
-  `  if [ -e ${RELOAD_FLAG} ]; then`,
-  `    rm -f ${RELOAD_FLAG}`,
-  "    if nginx -t -q; then nginx -s reload; fi",
-  "  fi",
-  "done",
-  "exit 1",
-].join("\n");
+export const nginxLoop = (ipv6: boolean): string =>
+  [
+    `rm -f ${NGINX_PID}`,
+    ...(ipv6 ? IPV6_LISTENERS : []),
+    "nginx -g 'daemon off;' &",
+    "pid=$!",
+    `trap 'kill -QUIT "$pid"; wait "$pid"; exit 0' TERM INT QUIT`,
+    'while kill -0 "$pid" 2> /dev/null; do',
+    "  sleep 5 &",
+    "  wait $!",
+    `  if [ -e ${RELOAD_FLAG} ]; then`,
+    `    rm -f ${RELOAD_FLAG}`,
+    "    if nginx -t -q; then nginx -s reload; fi",
+    "  fi",
+    "done",
+    "exit 1",
+  ].join("\n");
+
+/** {@link nginxLoop} on IPv4 only. */
+export const NGINX_LOOP = nginxLoop(false);
 
 /** The nginx container is healthy once its master runs (the loop removes an old pid file first). */
 export const NGINX_HEALTHCHECK = {
@@ -237,6 +277,8 @@ export interface NginxSite {
   app: string;
   /** `tunnel`: plain HTTP behind a Cloudflare Tunnel; `direct`: nginx serves HTTPS itself. */
   mode: "tunnel" | "direct";
+  /** The edge takes visitors over IPv6 itself (`ipv6Edge`): the site includes its IPv6 listeners. */
+  ipv6?: boolean | undefined;
   hosts: readonly string[];
   /** `direct` mode: the hostnames among `hosts` served with the app's Cloudflare origin certificate. */
   origin?: readonly string[] | undefined;
@@ -252,6 +294,8 @@ export interface NginxSite {
    * `source` in the repository (`additionsPath`).
    */
   additions?: { file: string; source: string } | undefined;
+  /** The additions send `X-Real-IP` themselves, so the site doesn't send it a second time. */
+  additionsRealIp?: boolean | undefined;
   /**
    * The site before certbot's first certificate: the hostnames certbot serves are served over HTTP,
    * with the webroot, and the HTTPS server for them is left out.
@@ -261,6 +305,11 @@ export interface NginxSite {
   realIpFrom?: readonly string[] | undefined;
   /** Real-IP header name when `realIpFrom` is set (defaults to Cloudflare's `CF-Connecting-IP`). */
   realIpHeader?: string | undefined;
+  /**
+   * Only the edge provider reaches the server's web ports: the app keeps `realIpHeader` whatever
+   * address a request comes from, which over IPv6 can be Docker's.
+   */
+  onlyFromEdge?: boolean | undefined;
   /**
    * Shared-header edge protection (ADR 0038 D6, Bunny.net / Gcore): includes the 0600 token check
    * file before `location /` (`proxy_pass`) and before trusting `realIpHeader`.
@@ -322,6 +371,11 @@ export interface NginxSite {
    */
   skipPreamble?: boolean | undefined;
   /**
+   * With `skipPreamble`, in a file that has no preamble at all: the maps the server blocks read
+   * the client's address with, which the file holds once.
+   */
+  addressMaps?: boolean | undefined;
+  /**
    * Opt-in HTTP Basic Auth (055): enforced at server level with `tls/<app>/basic-auth.htpasswd`,
    * leaving exact `location = <healthPath>` (and ACME challenges) unauthenticated.
    */
@@ -334,6 +388,51 @@ export interface NginxSite {
   lockedApp?: string | undefined;
   /** The app whose page this site shows while `opscrew maintenance on` keeps it closed (107). */
   closedApp?: string | undefined;
+}
+
+/** A variable of the app's own: nginx's are the whole configuration's. */
+function nginxVar(name: string, app: string): string {
+  return `$opscrew_${name}_${app.replaceAll("-", "_")}`;
+}
+
+/** The own client-address header of the edge provider in front of the site, on its requests. */
+function edgeAddressHeader(site: NginxSite): EdgeAddressHeader | undefined {
+  if (site.mode === "tunnel") return TUNNEL_ADDRESS_HEADER;
+  const ranges = site.sharedOriginHeader === undefined ? (site.realIpFrom ?? []) : [];
+  if (ranges.length === 0) return undefined;
+  return { name: site.realIpHeader ?? TUNNEL_ADDRESS_HEADER.name, ranges };
+}
+
+/**
+ * The maps of what the site tells the app about the client's address: a shared-header edge's
+ * visitor, and the edge provider's own header, empty (nginx then leaves it out) on a request from
+ * anywhere else.
+ */
+function clientAddressMaps(site: NginxSite): string[] {
+  const shared = site.sharedOriginHeader;
+  if (shared !== undefined) {
+    return [
+      `map ${nginxHeaderVar(shared.realIpHeader)} ${nginxVar("client", site.app)} {`,
+      `\t"~${sharedAddressPattern(shared)}" $1;`,
+      '\tdefault "";',
+      "}",
+      "",
+    ];
+  }
+  const edge = edgeAddressHeader(site);
+  if (edge?.ranges === undefined || site.onlyFromEdge === true) return [];
+  const fromEdge = nginxVar("from_edge", site.app);
+  return [
+    `geo $realip_remote_addr ${fromEdge} {`,
+    "\tdefault 0;",
+    ...edge.ranges.map((range) => `\t${range} 1;`),
+    "}",
+    `map ${fromEdge} ${nginxVar("edge_address", site.app)} {`,
+    `\t1 ${nginxHeaderVar(edge.name)};`,
+    '\tdefault "";',
+    "}",
+    "",
+  ];
 }
 
 /** `hosts` split into those the site serves and those that redirect, and where they redirect. */
@@ -351,16 +450,17 @@ function byRedirect(site: NginxSite, hosts: readonly string[]) {
  * HTTP/3's `Alt-Svc` only with `h3`), on every response nginx sends (`always`, as Caddy's
  * `handle_errors`); the body limit; the request to kamal-proxy with the hostname, the
  * `X-Forwarded-*` headers (the client's own `X-Forwarded-For` is replaced, as Caddy does),
+ * `X-Real-IP` with the same address and no other header that names one (`client-address.ts`),
  * WebSockets and 300 seconds per request, streamed both ways; then the user's additions, whose
  * blocks keep these headers (`add_header_inherit merge` in {@link NGINX_CONF}). With `realIpFrom`,
  * the client's address is the one Cloudflare's `CF-Connecting-IP` names on requests from those
- * ranges, so `$remote_addr`, `X-Forwarded-For` and the request zone use the visitor's.
+ * ranges (behind a tunnel, from its connector), so `$remote_addr`, the address headers and the
+ * request zone use the visitor's.
  */
 function serve(site: NginxSite, o: { hsts: boolean; h3: boolean; acme?: boolean }): string[] {
   const header = (name: string, value: string) => `\tadd_header ${name} "${value}" always;`;
   const sharedHeader = site.sharedOriginHeader;
-  const realIp = sharedHeader === undefined ? (site.realIpFrom ?? []) : [];
-  const realIpHeader = site.realIpHeader ?? edgeProvider("cloudflare").capabilities.realIpHeader;
+  const edge = edgeAddressHeader(site);
   const proxyPassLines =
     site.upstream !== undefined
       ? site.staticUpstream === true
@@ -386,8 +486,8 @@ function serve(site: NginxSite, o: { hsts: boolean; h3: boolean; acme?: boolean 
       : [];
   return [
     ...(sharedHeader === undefined ? [] : [`\tinclude ${sharedHeader.file};`]),
-    ...realIp.map((range) => `\tset_real_ip_from ${range};`),
-    ...(realIp.length > 0 ? [`\treal_ip_header ${realIpHeader};`] : []),
+    ...(edge?.ranges ?? []).map((range) => `\tset_real_ip_from ${range};`),
+    ...(edge?.ranges === undefined ? [] : [`\treal_ip_header ${edge.name};`]),
     ...allowLines,
     ...(o.hsts ? [header("Strict-Transport-Security", HSTS)] : []),
     ...BASELINE_HEADERS.map(([name, value]) => header(name, value)),
@@ -413,8 +513,18 @@ function serve(site: NginxSite, o: { hsts: boolean; h3: boolean; acme?: boolean 
           `\tproxy_set_header ${sharedHeader.headerName} "";`,
           `\tproxy_set_header X-Forwarded-For ${nginxHeaderVar(sharedHeader.realIpHeader)};`,
         ]),
-    "\tproxy_set_header X-Forwarded-Proto $scheme;",
+    ...(site.additions !== undefined && site.additionsRealIp === true
+      ? []
+      : [
+          `\tproxy_set_header X-Real-IP ${sharedHeader === undefined ? "$remote_addr" : nginxVar("client", site.app)};`,
+        ]),
+    ...removedAddressHeaders(edge).map((name) => `\tproxy_set_header ${name} "";`),
+    ...(edge?.ranges === undefined || site.onlyFromEdge === true
+      ? []
+      : [`\tproxy_set_header ${edge.name} ${nginxVar("edge_address", site.app)};`]),
+    `\tproxy_set_header X-Forwarded-Proto ${site.mode === "tunnel" ? "https" : "$scheme"};`,
     "\tproxy_set_header X-Forwarded-Host $host;",
+    ...SITE_HEADERS.map((name) => `\tproxy_set_header ${name} "";`),
     "\tproxy_read_timeout 300s;",
     "\tproxy_send_timeout 300s;",
     "\tproxy_buffering off;",
@@ -462,7 +572,7 @@ function redirectedOverHttp(
 ): string[] {
   const { moved, to } = byRedirect(site, hosts);
   if (moved.length === 0 || to === undefined) return [];
-  return httpServer(moved.join(" "), [
+  return httpServer(site, moved.join(" "), [
     ...before,
     ...(site.closedApp === undefined ? [] : nginxClosedLines(site.closedApp, before.length > 0)),
     ...(site.lockedApp === undefined ? [] : nginxLockedLines(site.lockedApp)),
@@ -473,16 +583,29 @@ function redirectedOverHttp(
 }
 
 /** A `server` block on the HTTP port for `names`, with `body`. */
-function httpServer(names: string, body: readonly string[]): string[] {
-  return ["server {", `\tlisten ${NGINX_PORTS.http};`, `\tserver_name ${names};`, ...body, "}", ""];
+function httpServer(site: NginxSite, names: string, body: readonly string[]): string[] {
+  return [
+    "server {",
+    `\tlisten ${NGINX_PORTS.http};`,
+    ...(site.ipv6 === true ? [ipv6Listeners("http")] : []),
+    `\tserver_name ${names};`,
+    ...body,
+    "}",
+    "",
+  ];
 }
 
 /**
  * The HTTP server of `hosts` served over HTTPS (on `httpsPort`): certbot's challenges (with
  * `acme`), then a redirect.
  */
-function redirectServer(hosts: readonly string[], acme: boolean, httpsPort = 443): string[] {
-  return httpServer(hosts.join(" "), [
+function redirectServer(
+  site: NginxSite,
+  hosts: readonly string[],
+  acme: boolean,
+  httpsPort = 443,
+): string[] {
+  return httpServer(site, hosts.join(" "), [
     ...(acme ? ACME_LOCATION : []),
     "\tlocation / {",
     `\t\treturn 308 https://$host${httpsPortSuffix(httpsPort)}$request_uri;`,
@@ -502,6 +625,7 @@ function tlsServer(site: NginxSite, hosts: readonly string[], tls: readonly stri
     "server {",
     `\tlisten ${NGINX_PORTS.https} ssl;`,
     ...(local ? [] : [`\tlisten ${NGINX_PORTS.https} quic;`]),
+    ...(site.ipv6 === true ? [ipv6Listeners("https")] : []),
     `\tserver_name ${names.join(" ")};`,
     ...tls,
     ...body,
@@ -533,7 +657,11 @@ function tlsServer(site: NginxSite, hosts: readonly string[], tls: readonly stri
  *   Cloudflare's `Cf-Visitor` header, as Caddy does.
  */
 export function nginxSite(site: NginxSite): string[] {
-  const zone = `limit_req_zone $binary_remote_addr zone=${nginxRequestZone(site.app)}:1m rate=10r/s;`;
+  // Per visitor: behind an edge that proves itself with a header, the connection's address is one
+  // of that provider's servers.
+  const visitor =
+    site.sharedOriginHeader === undefined ? "$binary_remote_addr" : nginxVar("client", site.app);
+  const zone = `limit_req_zone ${visitor} zone=${nginxRequestZone(site.app)}:1m rate=10r/s;`;
   const upstream = appProxyAlias(site.app);
   const lb = site.loadBalance;
   const multiCopy = lb !== undefined && lb.upstreams.length > 0;
@@ -578,19 +706,22 @@ export function nginxSite(site: NginxSite): string[] {
       : [];
   const lines =
     site.skipPreamble === true
-      ? []
+      ? site.addressMaps === true
+        ? clientAddressMaps(site)
+        : []
       : [
           `# Your additions can limit requests with \`limit_req zone=${nginxRequestZone(site.app)};\`.`,
           zone,
           "",
           ...rolloutMaps,
+          ...clientAddressMaps(site),
           ...upstreamLines,
         ];
   if (site.mode === "tunnel") {
     return [
       ...lines,
       "# Served through a Cloudflare Tunnel: Cloudflare terminates TLS, nginx serves plain HTTP.",
-      ...httpServer(byRedirect(site, site.hosts).served.join(" "), [
+      ...httpServer(site, byRedirect(site, site.hosts).served.join(" "), [
         "\tif ($http_cf_visitor ~ '\"http\"') {",
         "\t\treturn 308 https://$host$request_uri;",
         "\t}",
@@ -603,14 +734,14 @@ export function nginxSite(site: NginxSite): string[] {
     return [
       ...lines,
       "# No domain yet: every hostname is served over plain HTTP.",
-      ...httpServer("~.", serve(site, { hsts: false, h3: false })),
+      ...httpServer(site, "~.", serve(site, { hsts: false, h3: false })),
     ];
   }
   const dir = nginxTlsDir(site.app);
   if (site.local !== undefined) {
     return [
       ...lines,
-      ...redirectServer(site.hosts, false, site.local.httpsPort),
+      ...redirectServer(site, site.hosts, false, site.local.httpsPort),
       ...tlsServer(site, site.hosts, [
         `\tssl_certificate ${dir}/${LOCALHOST_TLS.certificate};`,
         `\tssl_certificate_key ${dir}/${LOCALHOST_TLS.key};`,
@@ -621,7 +752,7 @@ export function nginxSite(site: NginxSite): string[] {
     const own = nginxTlsDir(site.ownCertificate);
     return [
       ...lines,
-      ...redirectServer(site.hosts, false),
+      ...redirectServer(site, site.hosts, false),
       ...tlsServer(site, site.hosts, [
         `\tssl_certificate ${own}/origin.pem;`,
         `\tssl_certificate_key ${own}/origin.key;`,
@@ -632,7 +763,7 @@ export function nginxSite(site: NginxSite): string[] {
   const live = certbotLive(site.app);
   if (origin.length > 0) {
     lines.push(
-      ...redirectServer(origin, false),
+      ...redirectServer(site, origin, false),
       ...tlsServer(site, origin, [
         `\tssl_certificate ${dir}/origin.pem;`,
         `\tssl_certificate_key ${dir}/origin.key;`,
@@ -650,6 +781,7 @@ export function nginxSite(site: NginxSite): string[] {
       ...(served.length === 0
         ? []
         : httpServer(
+            site,
             served.join(" "),
             site.httpsOnly === true
               ? [...ACME_LOCATION, "\tlocation / {", "\t\treturn 403;", "\t}"]
@@ -663,7 +795,7 @@ export function nginxSite(site: NginxSite): string[] {
   }
   return [
     ...lines,
-    ...redirectServer(certbot, true),
+    ...redirectServer(site, certbot, true),
     ...tlsServer(site, certbot, [
       `\tssl_certificate ${live}/fullchain.pem;`,
       `\tssl_certificate_key ${live}/privkey.pem;`,

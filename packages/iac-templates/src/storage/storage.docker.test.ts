@@ -209,6 +209,8 @@ class Edge {
         net === "default" ? { aliases: [HOST] } : {},
       ]),
     );
+    // Compose makes the run's own default network: the host step makes the server's.
+    delete compose.networks.default;
     if (external) compose.networks = { [external]: { external: true } };
     return stringify(compose);
   }

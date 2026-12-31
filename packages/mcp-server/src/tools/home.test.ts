@@ -24,7 +24,12 @@ import {
   ownRunner,
 } from "@opscrew/agents/testing";
 import type { FetchLike } from "@opscrew/contracts";
-import { findExecutable, NodeCommandRunner, resolveProjectPaths } from "@opscrew/core";
+import {
+  claimLocalState,
+  findExecutable,
+  NodeCommandRunner,
+  resolveProjectPaths,
+} from "@opscrew/core";
 import { fakeSecret, tempDir } from "@opscrew/core/testing";
 import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
@@ -169,6 +174,7 @@ async function connect() {
     OPSCREW_DNS_UPDATER_TOKEN: UPDATER_TOKEN,
   };
   const paths = resolveProjectPaths(root, { env });
+  claimLocalState(paths);
   await recordOwnServer(paths, {
     host: LAN_IPV4,
     port: 22,

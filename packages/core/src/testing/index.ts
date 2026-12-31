@@ -6,5 +6,6 @@ export * from "./fake-fetch";
 export * from "./fake-runtime";
 export * from "./fake-secrets";
 export * from "./id-lists";
+export * from "./postgres-names";
 export * from "./ppk";
 export * from "./temp-dir";

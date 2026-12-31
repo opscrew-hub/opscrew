@@ -601,6 +601,11 @@ describe("Own Swarm pull-request previews renderer (T11312, FR-11314)", () => {
     expect(rendered.recipeFiles["template/site.caddy"]).toContain(
       "reverse_proxy opscrew-shop-preview-pr-@N@_app:3000",
     );
+    // The preview's app gets the visitor's address as the app's own site does.
+    expect(rendered.recipeFiles["template/site.caddy"]).toContain("request_header X-Real-IP");
+    expect(rendered.recipeFiles["template/site.caddy"]).toContain(
+      "request_header -CF-Connecting-IP",
+    );
 
     // Forced-command key line matches ADR 0045.
     const keyLine = swarmPreviewKeyLine(

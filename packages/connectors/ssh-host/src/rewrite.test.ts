@@ -1,11 +1,12 @@
 // A change of secrets only reaches the server: the step's `rewrite` parameter (T2022).
-import { canonicalJson } from "@opscrew/core";
+import { canonicalJson, POSTGRES_NO_TRANSACTION_LIMIT } from "@opscrew/core";
 import { describe, expect, it } from "vitest";
 import {
   ALLOY_FILES,
   addonSecrets,
   applyApproved,
   BESZEL_AGENT_FILES,
+  CLOSE_PUBLIC,
   cloudServer,
   everythingButStdin,
   MONITOR_GRANT,
@@ -287,9 +288,9 @@ exit 0`,
       const sent = (h.read("/state/stdin") ?? "").split("\n---\n").filter(Boolean);
       expect(sent.at(-1)).toBe(
         [
-          "SET client_min_messages = error;",
-          `ALTER ROLE "opscrew_monitor" WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS INHERIT CONNECTION LIMIT 3 PASSWORD '${pw}';`,
-          `GRANT pg_monitor TO "opscrew_monitor";`,
+          `${POSTGRES_NO_TRANSACTION_LIMIT} SET client_min_messages = error;`,
+          `BEGIN; SET LOCAL log_statement = 'none'; SET LOCAL log_min_error_statement = 'panic'; ALTER ROLE "opscrew_monitor" WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS INHERIT CONNECTION LIMIT 3 PASSWORD '${pw}'; COMMIT;`,
+          `${CLOSE_PUBLIC} GRANT pg_monitor TO "opscrew_monitor";`,
         ].join("\n"),
       );
       expect(h.run(rewrite.verify).status).toBe(0);

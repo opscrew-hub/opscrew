@@ -59,7 +59,7 @@ describe("readLogs of an app on two servers", () => {
     expect(s.app.commands).toEqual([]);
     expect(s.data.commands).toEqual([
       "docker ps -a --filter label=com.docker.compose.project=shop --filter label=com.docker.compose.service=db --filter label=com.docker.compose.oneoff=False --format '{{.Names}}'",
-      "docker logs --timestamps --tail 200 shop-db-1",
+      "docker logs --timestamps --tail 202 shop-db-1",
     ]);
     expect(s.deps.audit.entries.at(-1)).toMatchObject({ target: "server data", detail: "db" });
   });

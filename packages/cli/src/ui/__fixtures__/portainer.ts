@@ -16,7 +16,7 @@ import {
   stackPlanFile,
 } from "@opscrew/agents";
 import { fakeCertificate, PORTAINER_URL } from "@opscrew/agents/testing";
-import { OpsCrewError, resolveProjectPaths } from "@opscrew/core";
+import { claimLocalState, OpsCrewError, resolveProjectPaths } from "@opscrew/core";
 import type { TempProject } from "./harness";
 
 /** Records how OpsCrew reaches the user's Portainer, as the interview does. */
@@ -27,7 +27,9 @@ export async function recordPortainer(
     volumes?: string[];
   } = {},
 ): Promise<void> {
-  await recordPortainerConnection(resolveProjectPaths(project.root, { env: project.env }), {
+  const paths = resolveProjectPaths(project.root, { env: project.env });
+  claimLocalState(paths);
+  await recordPortainerConnection(paths, {
     url: PORTAINER_URL,
     certFingerprint: fakeCertificate().fingerprint,
     environmentId: 3,
@@ -84,6 +86,7 @@ async function saveInfraPlan(deps: Pick<PhaseDeps, "paths">, hash: string): Prom
   await mkdir(dir, { recursive: true });
   const sidecar = {
     planHash: hash,
+    target: { projectId: deps.paths.projectId, environment: deps.paths.environment },
     planFile: path.join(dir, "20261015T120000.tfplan"),
     dir: "opscrew/infra/prod",
     engine: { name: "tofu", version: "1.10.0", binary: "tofu" },

@@ -77,6 +77,32 @@ describe("The host plan of a scaled app", () => {
   });
 });
 
+describe("The host plan's IPv6 forwarding", () => {
+  it("is asked for where a deploy makes a Docker network with IPv6", async () => {
+    const project = await createProject();
+    const deps = await createTestPhaseDeps({ root: project.root, runner: projectRunner() });
+    const asks = async (plan: ReturnType<typeof ownPlan>) => {
+      const desired = await desiredHost(
+        deps,
+        {
+          session: {
+            connection: { user: "root", host: OWN_IPV4, port: 22 },
+            hostKey: { type: "ssh-ed25519" },
+          } as never,
+          facts: freshFacts(),
+          target: plan.target as never,
+        },
+        { plan, deployPublicKey: "ssh-ed25519 AAAA deploy" },
+      );
+      return desired.ipv6Forwarding;
+    };
+    const plan = ownPlan({ domain: null });
+    expect(await asks(plan)).toBe(true);
+    const target = { ...plan.target, access: "tunnel" } as never;
+    expect(await asks({ ...plan, target })).toBeUndefined();
+  });
+});
+
 describe("The client for OpsCrew's shared Cloudflare resources", () => {
   it("reads the account's organization and login methods through Cloudflare's client, read-only", async () => {
     const { deps, calls } = await zeroTrustDeps((url) =>

@@ -4,9 +4,10 @@
  * proposals name a table and a statement, never a column, and never apply anything.
  */
 import { STANDBY_ALERTS } from "@opscrew/iac-templates";
+import type { DeployPlan } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import type { WalStatus } from "../../replica/readings";
-import { testPlan } from "../../testing";
+import { testPlan, withLaptop } from "../../testing";
 import type { DatabaseReading, Readings, ReplicaReading } from "../types";
 import { THRESHOLDS } from "../types";
 import { AT, GB, ids, reading, readingsOf, texts, validated } from "./__fixtures__/rule-readings";
@@ -57,6 +58,40 @@ describe("databaseRules", () => {
   it("proposes nothing for a quiet database, or without one", () => {
     expect(rules(readingsWith([db()]))).toEqual([]);
     expect(rules(readingsOf(testPlan()))).toEqual([]);
+  });
+
+  it("proposes a device's grant again while every login may create in public", () => {
+    const base = withLaptop(testPlan());
+    const at = (publicCreates: boolean, access?: "read-only" | "full") => {
+      const grants = access === undefined ? [] : [{ device: "laptop", service: "db", access }];
+      const plan = { ...base, network: { ...base.network, grants } } as DeployPlan;
+      return rules(
+        readingsOf(plan, { databases: [db({ publicCreates })], flags: " --env staging" }),
+      );
+    };
+    expect(at(true)).toEqual([]);
+    expect(at(false, "full")).toEqual([]);
+    expect(at(true, "read-only")).toEqual([
+      {
+        id: "db.app.device-creates",
+        category: "security",
+        urgency: "soon",
+        server: "app",
+        title: "Run a device's grant to PostgreSQL db on server app again",
+        reasons: [
+          {
+            text: "Every login may create functions in the schema `public`, a device's too, and the next restore or move would run them with more rights than the device has. Running one device's grant again takes that right from every login that wasn't given it by name",
+            figure: ONCE,
+            basis: { kind: "one-reading", at: AT },
+          },
+        ],
+        apply: { kind: "command", command: "opscrew vpn grant laptop db --env staging" },
+      },
+    ]);
+    expect(at(true, "full")[0]?.apply).toEqual({
+      kind: "command",
+      command: "opscrew vpn grant laptop db --env staging --full",
+    });
   });
 
   it("flags a session waiting for a lock from 30 seconds, now from 5 minutes", () => {

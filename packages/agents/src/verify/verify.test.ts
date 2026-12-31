@@ -325,6 +325,29 @@ describe("runVerify", () => {
     expect(commands.filter((command) => !command.startsWith("docker version"))).toHaveLength(1);
   });
 
+  it("warns about a game in Docker that runs with a public password, and still passes", async () => {
+    const deps = await setup({ proxied: false });
+    await mkdir(dirname(deps.paths.files.deployKey), { recursive: true });
+    await writeFile(deps.paths.files.deployKey, "placeholder for the deploy key file\n");
+    await writeFile(join(deps.paths.root, "Dockerfile"), "FROM gameservermanagers/gameserver:pz\n");
+    const result = await runVerify(deps, {
+      resolver: { resolve4: async () => [SERVER_IPV4], resolve6: async () => [SERVER_IPV6] },
+      fetch: fakeSite().fetch,
+      tlsConnect: cert(),
+      tcpConnect: async () => true,
+      remote: (host) => ({
+        host,
+        run: async (command) => ({
+          exitCode: 0,
+          stdout: command.includes("docker top") ? "pzserver public\n" : "",
+          stderr: "",
+        }),
+      }),
+    });
+    expect(byId(result.checks, "game-first-password").status).toBe("warn");
+    expect(result.passed).toBe(true);
+  });
+
   it("warns about Docker 29.4.2 on the server, and still passes (#653)", async () => {
     const deps = await setup({ proxied: false });
     await mkdir(dirname(deps.paths.files.deployKey), { recursive: true });

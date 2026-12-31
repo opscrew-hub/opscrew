@@ -43,6 +43,7 @@ import { SWARM_GATE_SHA256 } from "@opscrew/controllers";
 import {
   errorText,
   exists,
+  maskStartSecrets,
   OpsCrewError,
   readTextIfExists,
   sha256Hex,
@@ -87,6 +88,7 @@ import {
 import { type DeployedSwarmAddon, warnOfDownSwarmAddons } from "../addons/swarm-wait";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
+import { addSplitLiterals } from "../logs/lines";
 import {
   ownSwarmStack,
   ownSwarmStackEnv,
@@ -1524,13 +1526,15 @@ export async function provisionOwnSwarm(
       decision: "allow",
     });
   };
+  addSplitLiterals(deps.redactor);
   const watch: SwarmWatch = {
     remote: session.remote,
     stack: stackName,
     state: () => swarmStackState(session.remote, stackName),
     clock: deps.clock,
     sleep: options.services?.sleep ?? ((ms) => setTimeout(ms)),
-    redact: (text) => deps.redactor.redact(text),
+    // A release stage's output is masked as a game's whatever the app, as a failed deploy's is.
+    redact: (text) => deps.redactor.redact(maskStartSecrets(text)),
   };
   /** Publishes after a failure, which stays the error that the user sees. */
   const publishAfterFailure = async (app: DeployPlan) => {

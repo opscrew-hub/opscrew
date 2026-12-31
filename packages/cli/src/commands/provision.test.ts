@@ -1,4 +1,4 @@
-import { readdir, readFile, stat } from "node:fs/promises";
+import { readdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { readServerAddresses } from "@opscrew/agents";
 import {
@@ -680,6 +680,38 @@ describe.skipIf(GIT === undefined)("opscrew provision", () => {
         await git(project.env, project.root, "show", "opscrew/deploy-setup:opscrew/.sops.yaml"),
       ).toContain(own);
       expect(await filesWithAgeKey(project.dir)).toEqual([]);
+    });
+
+    it("--yes never approves an age key this computer doesn't know: a script stops, a terminal asks", async () => {
+      project = await deployProject();
+      project.env.OPSCREW_SOPS_BIN = FAKE_SOPS;
+      const other = generateAgeIdentity().recipient;
+      await writeFile(
+        path.join(project.root, "opscrew", ".sops.yaml"),
+        `creation_rules:\n  - path_regex: 'secrets\\.sops\\.json$'\n    age: ${other}\n`,
+      );
+      const { stateDir } = resolveProjectPaths(project.root, { env: project.env });
+      const script = context(project, { sops: new FakeSops() });
+      expect(await run(script.ctx, "provision", "--approve", "a".repeat(64), "--yes")).toBe(1);
+      expect(script.ctx.errors).toContain(`the age key ${shortAgeRecipient(other)}`);
+      expect(script.ctx.errors).toContain("OpsCrew stopped before it encrypted");
+      expect(script.engine.calls).toEqual([]);
+      expect(script.github.secrets.size).toBe(0);
+
+      const asked: ApprovalRequest[] = [];
+      const no: ApprovalHandler = {
+        request: async (request) => {
+          asked.push(request);
+          return { approved: false, approver: "test", decidedAt: "2026-12-31T12:00:00.000Z" };
+        },
+      };
+      const terminal = context(project, { sops: new FakeSops(), interactive: true, approvals: no });
+      expect(await run(terminal.ctx, "provision", "--yes")).toBe(1);
+      expect(asked.map((request) => request.title)).toEqual([
+        "Encrypt this app's secrets to an age key that came with this repository",
+      ]);
+      expect(terminal.engine.calls).toEqual([]);
+      expect(await readFile(path.join(stateDir, "recovery.json"), "utf8").catch(() => "")).toBe("");
     });
 
     it("two --recipient flags: the first is the main key, the second the backup key", async () => {

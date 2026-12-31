@@ -7,7 +7,7 @@ import {
   inspectHost,
   otherActiveApps,
 } from "@opscrew/connector-ssh-host";
-import type { IacEngine } from "@opscrew/contracts";
+import { DOCKER_IPV6_TEXT, type IacEngine } from "@opscrew/contracts";
 import {
   exists,
   isUserFacingError,
@@ -32,6 +32,7 @@ import {
   homeMode,
   KAMAL_PROXY_MEMORY_MB,
   loadBalancerCertificateName,
+  makesIpv6Network,
   previewRecipeDir,
   proxyingEdge,
   renderBackups,
@@ -196,7 +197,9 @@ import {
   provisionRunnerMachines,
   type RunnerRepository,
 } from "../runners";
+import { sealingRecipients } from "../secrets/recipients";
 import {
+  ownOrNoCopy,
   readRecord,
   readRepositoryCopy,
   requireOwnCopy,
@@ -319,7 +322,7 @@ import {
   storageServerOf,
 } from "../storage-server/provision";
 import { tuneCreatedServers, withTuned } from "../tuning";
-import { checkAdditions } from "./additions";
+import { additionsContext, checkAdditions } from "./additions";
 import { provisionedPublicAdminPagesOf, requireSafeAdminPageTransition } from "./admin-pages";
 import { adoptApproved, adoptedTarget, adoptionNotes, requireAdoptableServer } from "./adopted";
 import {
@@ -387,6 +390,7 @@ import {
   withoutEdge,
   withServedEdgeNames,
 } from "./dnssrv-edge";
+import { dockerFirstPasswordNotes } from "./docker-first-password";
 import { edgeOriginStep } from "./edge-origin-step";
 import { setupThirdPartyEdge } from "./edge-origin-token";
 import { dataEncryptionStep, refuseDataVolumeDeletion } from "./encryption-step";
@@ -837,7 +841,7 @@ async function savedInfrastructureHashes(
   for (const hash of (options.approveHashes ?? []).filter(
     (hash) => !cloudflare.includes(hash.toLowerCase()),
   )) {
-    const savedPlan = await findSavedPlan(deps.paths.files.plansDir, hash);
+    const savedPlan = await findSavedPlan(deps.paths, hash);
     // A credential rotation's saved plan is only ever applied by that rotation.
     if (savedPlan?.planFile.endsWith(ROTATION_PLAN_SUFFIX)) continue;
     // A managed cloud's saved plan (AWS, Azure, Google Cloud) is only ever applied in that cloud's
@@ -1130,6 +1134,10 @@ async function provisionFlow(
     });
   }
   if (linuxGsmOf(plan) === undefined) await requireDockerfile(deps, git, plan);
+  // A game in Docker that LinuxGSM would start with a public password.
+  if (phase === "provision") {
+    for (const note of await dockerFirstPasswordNotes(deps, plan)) deps.reporter.warn(note);
+  }
   if (plan.target.provider === "portainer") {
     if (plan.dns.provider === "dnssrv") {
       // Its records would need the Portainer host's public address, which OpsCrew doesn't record.
@@ -1461,7 +1469,7 @@ async function provisionFlow(
       cloudflare,
       edge: {
         ...(intended.length > 0 ? { originTls: { hostnames: intended } } : {}),
-        additions: true,
+        ...(await additionsContext(deps.paths.root, plan)),
       },
     }),
     services,
@@ -1600,9 +1608,7 @@ async function provisionFlow(
   ]);
   const approveHash = saved.apply;
   const approvedPlan =
-    approveHash === undefined
-      ? undefined
-      : await findSavedPlan(deps.paths.files.plansDir, approveHash);
+    approveHash === undefined ? undefined : await findSavedPlan(deps.paths, approveHash);
   if (approvedPlan !== undefined) {
     const { edgeRanges } = thirdPartyEdge ?? {};
     await requireSavedWebPorts(deps, {
@@ -4078,6 +4084,10 @@ async function provisionFlow(
       `Checked ${providerProfile(createdBy).displayName} before the engine ran: ${creator}`,
     );
   }
+  // On a server of the user's the host plan's `ipv6-forwarding` step says it.
+  if (plan.target.provider !== "own" && makesIpv6Network(plan)) {
+    deps.reporter.info(`The next deploy makes a Docker network for visitors. ${DOCKER_IPV6_TEXT}`);
+  }
   // A server at home: the router's settings, then the check from outside the home.
   for (const line of homeProvisionLines(plan, ownRun?.home)) deps.reporter.info(line);
   // A second app: the first app's step that opens its ports in the firewall (FR-9428).
@@ -4211,8 +4221,7 @@ async function appServerChanges(
   if (!isCloudTarget(plan.target) || !hasDeployment(plan)) return {};
   const root = deps.paths.root;
   const approved = (await savedInfrastructureHashes(deps, options, plan)).apply;
-  const saved =
-    approved === undefined ? undefined : await findSavedPlan(deps.paths.files.plansDir, approved);
+  const saved = approved === undefined ? undefined : await findSavedPlan(deps.paths, approved);
   const enablingLb = usesManagedLoadBalancer(plan) && plan.deployment.loadBalancer === undefined;
   const tfvars = await committedTfvars(root, plan);
   const web = await webSourcesOf(deps, plan, tfvars);
@@ -5058,6 +5067,17 @@ export async function runProvision(
         hint: `Finish the rotation first with \`opscrew rotate ${pendingStorageRotation}${flags}\`, then run \`opscrew provision${flags}\` again.`,
       },
     );
+  }
+  // Age keys this computer doesn't know are settled before any change. With another computer's copy
+  // in the checkout, `requireOwnCopy` stops first: before any change in `provisionFlow`, and on a
+  // managed cloud when the copy is due, so nothing is encrypted to a stranger's key.
+  if (
+    plan !== undefined &&
+    plan.target.provider !== "localhost" &&
+    options.planOnly !== true &&
+    ownOrNoCopy(await readRepositoryCopy(deps.paths), await readRecord(deps.paths))
+  ) {
+    await sealingRecipients(deps, options.recovery?.given);
   }
   if (plan !== undefined && isManagedCloudTarget(plan.target)) {
     return provisionManagedCloud(deps, plan, options);

@@ -204,12 +204,14 @@ export interface ToolCall {
   /**
    * Builds (once) the `PhaseDeps` for this call with the collecting reporter, for the app `app`
    * (a further app's key, {@link toolApp}; default the first app) at `environment`
-   * ({@link toolEnvironment}; default prod).
+   * ({@link toolEnvironment}; default prod). A tool that reads no record of `.opscrew/` says so
+   * with `localState`.
    */
   phaseDeps(extras?: {
     approvalHandler?: ApprovalHandler;
     app?: string | undefined;
     environment?: string;
+    localState?: "unused";
   }): Promise<PhaseDeps>;
 }
 

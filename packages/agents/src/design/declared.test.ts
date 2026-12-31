@@ -1038,6 +1038,18 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
       return { root, deps, deployedDocker };
     }
 
+    it("notes a game that LinuxGSM starts with a public password, and leaves the plan as it is", async () => {
+      const { root, deps } = await setupCatalogDockerGame();
+      const { plan: before } = await runDesign(deps, { catalog: euCatalog() });
+      expect(deps.reporter.text()).not.toContain("everybody can look up");
+      await writeFile(join(root, "Dockerfile"), "FROM gameservermanagers/gameserver:pz\n");
+      const { plan: after } = await runDesign(deps, { catalog: euCatalog() });
+      expect(deps.reporter.text()).toContain(
+        "a first password (adminpassword) that everybody can look up",
+      );
+      expect({ ...after, updatedAt: "" }).toEqual({ ...before, updatedAt: "" });
+    });
+
     it("allows a deployed catalog docker-linuxgsm game to switch to native and back, rebasing paths, dropping agent worker, and passing evaluatePlanRefusals in BOTH directions", async () => {
       const { deps, deployedDocker } = await setupCatalogDockerGame();
       expect(deployedDocker.processes.workers.map((w) => w.name)).toEqual(["agent"]);

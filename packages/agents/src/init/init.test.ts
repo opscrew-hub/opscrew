@@ -50,7 +50,8 @@ function whichOf(installed: readonly string[]): (name: string) => string | undef
 }
 
 interface RepoOptions {
-  isRepo?: boolean;
+  /** `planted`: Git refuses the folder, which looks like a repository of its own. */
+  isRepo?: boolean | "planted";
   origin?: string | null;
   tofuVersion?: string;
 }
@@ -63,6 +64,13 @@ function repoRunner(o: RepoOptions = {}): ScriptedRunner {
     if (command.endsWith("git")) {
       const sub = args.slice(2);
       if (sub[0] === "rev-parse") {
+        if (o.isRepo === "planted")
+          return {
+            exitCode: 128,
+            stdout: "",
+            stderr:
+              "fatal: cannot use bare repository '/repo/apps/web' (safe.bareRepository is 'explicit')\n",
+          };
         return o.isRepo === false
           ? { exitCode: 128, stdout: "", stderr: "fatal: not a git repository" }
           : ok("true\n");
@@ -323,6 +331,10 @@ describe("runInitChecks", () => {
     const notRepo = await check("repository", { repo: { isRepo: false } });
     expect(notRepo.status).toBe("fail");
     expect(notRepo.fix).toContain("git init");
+    const planted = await check("repository", { repo: { isRepo: "planted" } });
+    expect(planted.status).toBe("fail");
+    expect(planted.message).toContain("/repo/apps/web holds files that look like a Git repository");
+    expect(planted.fix).not.toContain("git init");
     const noOrigin = await check("repository", { repo: { origin: null } });
     expect(noOrigin.status).toBe("fail");
     expect(noOrigin.fix).toContain("git remote add origin");

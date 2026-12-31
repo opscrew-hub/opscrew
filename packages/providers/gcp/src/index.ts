@@ -172,6 +172,7 @@ export const GCP_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       github: {
         owner,
         repo,
+        ...(input.githubRepoId === undefined ? {} : { id: input.githubRepoId }),
         environmentName: input.environment,
         ...(input.branch === undefined ? {} : { branch: input.branch }),
       },
@@ -201,7 +202,7 @@ export const GCP_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
         : { deployServiceAccountVar: input.deployServiceAccountVar }),
       ...(input.projectIdVar === undefined ? {} : { projectIdVar: input.projectIdVar }),
     }),
-  workflowTemplate: { id: "gcp-deploy", revision: 4 },
+  workflowTemplate: { id: "gcp-deploy", revision: 5 },
 };
 
 export default GCP_MANAGED_PROVIDER;

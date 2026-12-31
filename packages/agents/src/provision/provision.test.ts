@@ -188,6 +188,26 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
     expect(connected).toEqual([]);
   });
 
+  it("notes a game in Docker that starts with a public password, and plans the same", async () => {
+    const { deps, services, root, git } = await setup();
+    // All that the infrastructure's plan, and so its hash, is made from.
+    const planned = async () => {
+      await runProvision(deps, { services, planOnly: true });
+      const { infra } = await readArtifact("plan", deps.paths.files.plan);
+      return Promise.all(
+        [join(root, infra.dir, "terraform.tfvars.json"), deps.paths.files.plan].map((file) =>
+          readFile(file, "utf8"),
+        ),
+      );
+    };
+    const before = await planned();
+    expect(deps.reporter.text()).not.toContain("everybody can look up");
+    await writeFile(join(root, "Dockerfile"), "FROM gameservermanagers/gameserver:pz\n");
+    await git(root, "commit", "-qm", "game", "Dockerfile");
+    expect(await planned()).toEqual(before);
+    expect(deps.reporter.text().split("everybody can look up")).toHaveLength(2);
+  });
+
   it("renders, plans, applies, waits, stores secrets, commits, pushes and opens a pull request", async () => {
     const { deps, engine, github, handler, services, root, bare, git } = await setup();
     const result = await runProvision(deps, { services });
@@ -1202,7 +1222,7 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
     expect(engine.calls).toEqual(["init", "validate", "plan"]);
     expect(github.secrets.size).toBe(0);
     expect(deps.reporter.text()).toContain(`Saved the plan (hash ${planned.planHash})`);
-    const saved = await findSavedPlan(deps.paths.files.plansDir, planned.planHash as string);
+    const saved = await findSavedPlan(deps.paths, planned.planHash as string);
     expect(saved?.planHash).toBe(planned.planHash);
 
     await expect(
@@ -1285,7 +1305,7 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
     const planned = await runProvision(deps, { services, planOnly: true });
     approved = planned.planHash as string;
     // That plan, kept where `opscrew rotate` keeps its own.
-    const saved = await findSavedPlan(deps.paths.files.plansDir, approved);
+    const saved = await findSavedPlan(deps.paths, approved);
     const rotation = join(
       deps.paths.files.plansDir,
       "2026-11-08T10-00-00-000Z-deploy-key-rotation.tfplan",
@@ -1312,7 +1332,7 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
     const planned = await runProvision(deps, { services, planOnly: true });
     approved = planned.planHash as string;
     // That plan, kept as an AWS run keeps its own (the target was redesigned since).
-    const saved = await findSavedPlan(deps.paths.files.plansDir, approved);
+    const saved = await findSavedPlan(deps.paths, approved);
     const aws = join(deps.paths.files.plansDir, "2026-11-08T10-00-00-000Z.aws.tfplan");
     await writeFile(aws, await readFile(saved?.planFile as string));
     await writeFile(`${aws}.json`, await readFile(`${saved?.planFile}.json`));

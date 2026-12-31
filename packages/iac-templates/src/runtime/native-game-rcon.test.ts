@@ -774,6 +774,18 @@ describe("the agent of a game with console: rcon", () => {
     );
   });
 
+  it("masks a secret among the start parameters an answer repeats", async () => {
+    const { port } = await sourceGame(
+      () => PASSWORD,
+      (socket, id) => socket.write(packet(id, 0, "./game -port 1 +sv_setsteamaccount sesame1\nok")),
+    );
+    const a = agent(planOf("cssserver", { rcon: port }), home("cssserver"), PASSWORD);
+    const socket = await a.open();
+    a.game.start = RESTARTED;
+    const { reply } = await socket.ask(command("status"));
+    expect(reply).toBe("./game -port 1 +sv_setsteamaccount [REDACTED]\nok");
+  });
+
   it("masks a long answer before it cuts it", async () => {
     const { port } = await sourceGame(
       () => PASSWORD,

@@ -1,3 +1,4 @@
+import { STORAGE_PUBLIC_NETWORK } from "@opscrew/contracts";
 import { sha256Hex } from "@opscrew/core";
 import { VERIFIER_KEYS_DIR, VERIFIER_SCRIPT } from "@opscrew/server-agent";
 import { composeFile } from "../addons/compose";
@@ -72,6 +73,8 @@ const VERIFIER_HEALTHCHECK = {
  *   It reads `keys/links.keys` through the `keys` folder, mounted read-only: the keys file is
  *   replaced by a rename, which a bind of the file alone would never show.
  *
+ * Caddy publishes its ports through the external network {@link STORAGE_PUBLIC_NETWORK}.
+ *
  * A changed Caddyfile or verifier changes its service's label, so Compose recreates it.
  */
 export function renderStorageCompose(input: StorageEdgeInput, caddyfile: string): string {
@@ -131,9 +134,13 @@ export function renderStorageCompose(input: StorageEdgeInput, caddyfile: string)
   return composeFile(header, {
     name: STORAGE_EDGE_PROJECT,
     services: links ? { caddy, [VERIFIER_SERVICE]: verifier } : { caddy },
-    networks: links
-      ? { [VERIFY]: { internal: true } }
-      : { [STORAGE_EDGE_NETWORK]: { external: true } },
+    networks: {
+      // Caddy's own, on which visitors over IPv6 keep their address: the `storage` step makes it.
+      default: { name: STORAGE_PUBLIC_NETWORK, external: true },
+      ...(links
+        ? { [VERIFY]: { internal: true } }
+        : { [STORAGE_EDGE_NETWORK]: { external: true } }),
+    },
     volumes: { caddy_data: {}, caddy_config: {} },
   });
 }

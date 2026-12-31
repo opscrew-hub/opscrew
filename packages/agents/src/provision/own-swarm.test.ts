@@ -311,7 +311,7 @@ function addonSwarm() {
 }
 
 async function makeDeps(dir: string, approve = true): Promise<PhaseDeps> {
-  const paths = resolveProjectPaths(dir);
+  const paths = resolveProjectPaths(dir, { env: { OPSCREW_HOME: join(dir, "home") } });
   const redactor = new Redactor();
   const audit = { append: async () => {} } as unknown as PhaseDeps["audit"];
   await recordOwnServer(paths, {

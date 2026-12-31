@@ -416,3 +416,7 @@ export function storageCheckLines() {
   }
   return { kept, rejected };
 }
+
+/** What each PostgreSQL grant sends first: nothing to take, and no failure, without the schema `public`. */
+export const CLOSE_PUBLIC =
+  "DO $$ BEGIN IF EXISTS (SELECT FROM pg_namespace n WHERE n.nspname = 'public' AND has_schema_privilege('public'::name, n.oid, 'CREATE')) THEN REVOKE CREATE ON SCHEMA public FROM PUBLIC; END IF; END $$;";

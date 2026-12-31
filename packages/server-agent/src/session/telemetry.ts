@@ -38,6 +38,7 @@ export interface DeployEndDeps {
   files: AgentFiles;
   /** Reads the env files again where they changed; throws when one can't be read. */
   refresh(): Promise<void>;
+  /** `text`, masked, and without the secrets among a game's start parameters it can hold. */
   redact(text: string): string;
 }
 
@@ -114,7 +115,10 @@ async function outputParts(deps: DeployEndDeps, deploy: string): Promise<OutputM
       const newline = tail.indexOf("\n");
       text = newline === -1 ? "" : tail.slice(newline + 1);
     }
-    return splitOutput(deploy, redactOutput(text, deps.redact));
+    return splitOutput(
+      deploy,
+      redactOutput(text, (all) => deps.redact(all)),
+    );
   } catch {
     return [];
   }

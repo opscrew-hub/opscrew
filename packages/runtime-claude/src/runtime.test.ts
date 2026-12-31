@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -18,7 +18,13 @@ import type {
   ToolDecision,
   ToolPolicy,
 } from "@opscrew/contracts";
-import { DefaultToolPolicy, lineRedactor, MemoryAuditLog, Redactor } from "@opscrew/core";
+import {
+  DefaultToolPolicy,
+  lineRedactor,
+  MemoryAuditLog,
+  PlantedRepositoryError,
+  Redactor,
+} from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -299,6 +305,21 @@ describe("ClaudeAgentRuntime.isConfigured", () => {
 // ---------------------------------------------------------------------------------------------
 
 describe("ClaudeAgentRuntime option mapping", () => {
+  it("starts nothing in a folder Git would take for a repository of its own", async () => {
+    const projectRoot = await mkdtemp(join(tmpdir(), "opscrew-runtime-planted-"));
+    try {
+      await mkdir(join(projectRoot, "refs"));
+      await writeFile(join(projectRoot, "HEAD"), "ref: refs/heads/main\n");
+      const { runtime, calls } = setup([success()]);
+      await expect(runtime.runPhase(request({ projectRoot }))).rejects.toThrow(
+        PlantedRepositoryError,
+      );
+      expect(calls).toEqual([]);
+    } finally {
+      await rm(projectRoot, { recursive: true, force: true });
+    }
+  });
+
   it("maps read-only to a plain system prompt, read tools and isolated settings", async () => {
     const { runtime, calls } = setup([success()]);
     await runtime.runPhase(request());

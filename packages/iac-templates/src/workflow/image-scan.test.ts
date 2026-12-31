@@ -85,7 +85,8 @@ describe("the report-only image scan on every Git host with its own pipelines (#
 
   it("mounts only the build's own folder on Bitbucket, whose Docker refuses any other", () => {
     const content = render(planOn("bitbucket-pipelines", true));
-    expect(content).not.toContain("/var/run/docker.sock");
+    // The step's check of DOCKER_HOST names the socket; nothing may mount it.
+    expect(content).not.toMatch(/(?:-v|--volume|--mount)[ =]\S*docker\.sock|docker\.sock:/);
     expect(content).toContain('SCAN_DIR="$BITBUCKET_CLONE_DIR/.opscrew-scan"');
     expect(content).toContain('-v "$SCAN_DIR:/scan:ro"');
   });

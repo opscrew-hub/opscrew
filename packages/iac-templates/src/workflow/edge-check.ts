@@ -1,4 +1,5 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are bash, not JavaScript templates.
+import { EDGE_PUBLIC_NETWORK } from "@opscrew/contracts";
 import { type DeployPlan, webProcessOf } from "@opscrew/plan-schema";
 import {
   additionsPath,
@@ -8,8 +9,11 @@ import {
   EDGE_PROXIES,
   type EdgeProxy,
   edgeProxy,
+  ipv6Edge,
   OPENLITESPEED_COMMAND,
   originPullPem,
+  RELAY_SERVICE,
+  RELAY_TO_HOST,
 } from "../edge";
 import { LOCALHOST_TLS } from "../edge/localhost";
 import { LETSENCRYPT } from "../edge/nginx";
@@ -39,6 +43,28 @@ function checkFailed(plan: DeployPlan, file: string, additions: boolean): string
   const { label } = EDGE_PROXIES[edgeProxy(plan)];
   const also = additions ? ` with your additions in ${additionsPath(plan)}` : "";
   return `::error::${label} refused this app's edge configuration (${file}${also}) for the reason above. Nothing was sent to the server, which keeps serving the previous version: fix the cause (${provisionCommand(plan)} renders the site again), then push again.`;
+}
+
+/**
+ * Refuses nginx additions edited since provision so that they and the site both send the app
+ * `X-Real-IP`, or neither does. nginx sends a header once for each line that sets it, and with none
+ * the one the visitor wrote. Provision leaves it out of the site when the additions set it.
+ */
+function realIpOnce(plan: DeployPlan, site: string, additions: string): string[] {
+  const refused = `::error::${additions} and the app's site must set X-Real-IP once between them, and an edit since the last provision changed that. Nothing was sent to the server, which keeps serving the previous version: run ${provisionCommand(plan)}, which renders the site to match, commit its files, then push again.`;
+  return [
+    "    sets_real_ip() {",
+    `      sed 's/#.*//' "$1" | tr '\\n' ' ' | grep -Eiq "proxy_set_header[[:space:]]+[\\"']?x-real-ip[\\"']?[[:space:]]"`,
+    "    }",
+    "    set_by=",
+    `    for file in ${site} ${additions}; do`,
+    '      if sets_real_ip "$file"; then set_by="x$set_by"; fi',
+    "    done",
+    '    if [ "$set_by" != x ]; then',
+    `      echo ${shellQuote(refused)}`,
+    "      exit 1",
+    "    fi",
+  ];
 }
 
 /**
@@ -76,9 +102,9 @@ const LETSENCRYPT_MOUNT = `-v ${CHECK}/letsencrypt:${LETSENCRYPT}:ro`;
 /**
  * The Compose words of each proxy's own checker, in a one-off container of its service.
  * OpenLiteSpeed's edge runs its own check (ADR 0031 D2). `openlitespeed -t` needs kamal-proxy's
- * name to resolve, so the container names it itself: a kamal-proxy started for the check would join
- * the edge's network, which on the server's or the local runner is the running edge's, and answer
- * for kamal-proxy's name there too.
+ * and the relay's names to resolve, so the container names them itself: a kamal-proxy started for
+ * the check would join the edge's network, which on the server's or the local runner is the running
+ * edge's, and answer for kamal-proxy's name there too.
  */
 function checkerFor(proxy: EdgeProxy, app: string): string {
   if (proxy === "caddy") {
@@ -87,7 +113,7 @@ function checkerFor(proxy: EdgeProxy, app: string): string {
   if (proxy === "nginx") {
     return `run --rm --no-deps -T ${LETSENCRYPT_MOUNT} --entrypoint nginx nginx -t`;
   }
-  return `run --rm --no-deps -T ${LETSENCRYPT_MOUNT} --entrypoint sh openlitespeed -c 'printf "127.0.0.1 ${appProxyAlias(app)} kamal-proxy\\n" >> /etc/hosts && ${OPENLITESPEED_COMMAND.check}'`;
+  return `run --rm --no-deps -T ${LETSENCRYPT_MOUNT} --entrypoint sh openlitespeed -c 'printf "127.0.0.1 ${appProxyAlias(app)} kamal-proxy ${RELAY_SERVICE} ${RELAY_TO_HOST}\\n" >> /etc/hosts && ${OPENLITESPEED_COMMAND.check}'`;
 }
 
 /**
@@ -126,6 +152,9 @@ export function edgeCheckStep(plan: DeployPlan, o: EdgeFiles): string[] {
       ? [`    cp ${dir}/edge/Dockerfile.caddy ${CHECK}/Dockerfile.caddy`]
       : []),
     ...(o.additions ? [`    cp ${additions} ${CHECK}/sites/${app}.additions`] : []),
+    ...(o.additions && proxy === "nginx"
+      ? realIpOnce(plan, `${dir}/edge/sites/${app}.${site}`, additions)
+      : []),
     ...(o.originTls
       ? [
           `    mkdir -p ${tls}`,
@@ -154,6 +183,12 @@ export function edgeCheckStep(plan: DeployPlan, o: EdgeFiles): string[] {
     onRunnerMachine(plan)
       ? `    docker network create ${EDGE_PROJECT} > /dev/null 2>&1 || docker network inspect ${EDGE_PROJECT} > /dev/null`
       : `    docker network inspect ${EDGE_PROJECT} > /dev/null 2>&1 || docker network create ${EDGE_PROJECT} > /dev/null`,
+    // The check opens no port, so it needs no IPv6; on the app's own server the deploy looks again.
+    ...(ipv6Edge(plan)
+      ? [
+          `    docker network inspect ${EDGE_PUBLIC_NETWORK} > /dev/null 2>&1 || docker network create ${EDGE_PUBLIC_NETWORK} --label com.docker.compose.project=${EDGE_PROJECT} > /dev/null 2>&1 || docker network inspect ${EDGE_PUBLIC_NETWORK} > /dev/null`,
+        ]
+      : []),
     ...shared.map((file) => `    cp ${dir}/edge/sites/${file} ${CHECK}/sites/${file}`),
     ...files.flatMap((file) => [
       `    cp ${dir}/edge/sites/${file} ${CHECK}/sites/${app}.${site}`,

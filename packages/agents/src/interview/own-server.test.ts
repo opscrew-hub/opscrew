@@ -78,6 +78,9 @@ describe("questions for a server the user already has", () => {
       // Same shape as every other interview question.
       expect(QuestionSchema.safeParse({ ...question, id: "notes" }).success).toBe(true);
     }
+    expect(questions.find((q) => q.id === "server.host")?.help).toMatch(
+      /on this computer.*unless Bitbucket runs your deploys/,
+    );
     expect(questions.find((q) => q.id === "server.port")?.default).toBe("22");
     // The login port: the forwarded one when a router forwards it, not necessarily sshd's.
     expect(questions.find((q) => q.id === "server.port")?.prompt).toBe(
@@ -1024,7 +1027,9 @@ describe("a new server OpsCrew creates on the user's own hardware (ADR 0029, D15
     expect(address?.prompt).toBe(
       `What address should the ${noun} on ${HOST_PLAN.displayName} have?`,
     );
-    expect(address?.help).toMatch(/192\.168\.1\.50\/24.*dhcp.*on this computer only/);
+    expect(address?.help).toMatch(
+      /192\.168\.1\.50\/24.*dhcp.*on this computer.*unless Bitbucket runs your deploys/,
+    );
     // Served directly, a private address is refused: the help never offers port forwards.
     const reachable = questions.find((q) => q.id === "server.reachable");
     expect(reachable?.help).toMatch(/^Yes when its address is a static public one\./);

@@ -294,7 +294,7 @@ describe("Postgres in a move", () => {
         "-c",
         "DROP DATABASE IF EXISTS app WITH (FORCE)",
         "-c",
-        "CREATE DATABASE app OWNER app",
+        "CREATE DATABASE app OWNER app TEMPLATE template0",
       ],
       [
         "pg_restore",
@@ -569,10 +569,12 @@ describe("Postgres in a move", () => {
   it("with two logins, empties the database as the logins' load makes it, the owner's set later", async () => {
     const next = fakeSide("opscrew-example-app");
     await emptyPostgres(next.docker, { ...next.db, ownerPassword: OWNER });
-    expect(next.ran.map((container) => container.cmd.at(-1))).toEqual(["CREATE DATABASE app"]);
+    expect(next.ran.map((container) => container.cmd.at(-1))).toEqual([
+      "CREATE DATABASE app TEMPLATE template0",
+    ]);
     expect(loginsLoad({ host: "db", file: "/dump/app.dump", setup: false })).toContain(
       // The load lets the app's logins in once its owners are set.
-      '-c "CREATE DATABASE app CONNECTION LIMIT 0" ',
+      '-c "CREATE DATABASE app TEMPLATE template0 CONNECTION LIMIT 0" ',
     );
   });
 

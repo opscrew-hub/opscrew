@@ -54,6 +54,8 @@ export interface ExtraService {
   stack?: string;
   image?: string;
   labels?: Record<string, string>;
+  /** Its log as Docker answers it for a service with a terminal: each line after its time. */
+  log?: string;
 }
 
 /** What a command run in the preview gate's runner answers. */
@@ -402,6 +404,12 @@ export function swarmPortainer(options: SwarmPortainerOptions): SwarmPortainer {
           },
         })),
       ]);
+    }
+    const logged = [...gates(), ...(options.services ?? [])].find(
+      ({ name }) => path === `${docker}/services/${sha256Hex(name).slice(0, 25)}/logs`,
+    );
+    if (authorized && init.method === "GET" && logged !== undefined) {
+      return { status: 200, body: "", bytes: Buffer.from(logged.log ?? "", "utf8") };
     }
     if (authorized && init.method === "GET" && path === `${docker}/tasks`) {
       const asked = stackAsked(init.path) ?? "";

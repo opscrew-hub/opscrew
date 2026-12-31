@@ -25,6 +25,7 @@ import {
   resolveGitBashWindows,
   type ToolExecResult,
   type ToolExecutionContext,
+  withGitSafety,
 } from "./index";
 import { fakeSecret } from "./testing";
 
@@ -446,7 +447,9 @@ describe("executeBuiltinTool", () => {
     expect(runner.calls[0]?.args).toEqual(["-c", "node -v"]);
     expect(runner.calls[0]?.options?.cwd).toBe(root);
     // As runtime-openai's former sanitizeOpenAiBashEnv: no model or provider credentials.
-    expect(runner.calls[0]?.options?.env).toEqual({ PATH: "/usr/bin", NODE_ENV: "test" });
+    expect(runner.calls[0]?.options?.env).toEqual(
+      withGitSafety({ PATH: "/usr/bin", NODE_ENV: "test" }),
+    );
 
     // Agent file tools must never read, edit, write, glob, or grep ANTHROPIC_IDENTITY_TOKEN_FILE,
     // opscrew-anthropic-oidc-*, or gha-creds-* files even if they live inside the project root.
@@ -550,6 +553,37 @@ describe("executeBuiltinTool", () => {
 
     const empty = await executeBuiltinTool("Bash", { command: "  " }, bashCtx);
     expect(empty.ok).toBe(false);
+    expect(runner.calls).toHaveLength(1);
+  });
+
+  it("gives the shell's Git safe.bareRepository, and runs no shell in a planted folder", async () => {
+    const root = await makeTempProject();
+    const runner = new RecordingRunner();
+    const bashCtx: ToolExecutionContext = {
+      projectRoot: root,
+      env: {
+        PATH: "/usr/bin",
+        GIT_CONFIG_COUNT: "1",
+        GIT_CONFIG_KEY_0: "a.b",
+        GIT_CONFIG_VALUE_0: "c",
+      },
+      runner,
+      platform: "linux",
+      findBin: (name) => (name === "bash" ? "/usr/bin/bash" : undefined),
+    };
+    expect((await executeBuiltinTool("Bash", { command: "git status" }, bashCtx)).ok).toBe(true);
+    expect(runner.calls[0]?.options?.env).toMatchObject({
+      GIT_CONFIG_COUNT: "2",
+      GIT_CONFIG_KEY_0: "a.b",
+      GIT_CONFIG_KEY_1: "safe.bareRepository",
+      GIT_CONFIG_VALUE_1: "explicit",
+    });
+
+    await mkdir(path.join(root, "refs"));
+    await writeFile(path.join(root, "HEAD"), "ref: refs/heads/main\n");
+    const denied = await executeBuiltinTool("Bash", { command: "git status" }, bashCtx);
+    expect(denied.ok).toBe(false);
+    expect(denied.output).toMatch(/^Bash denied: .* holds files that look like a Git repository/);
     expect(runner.calls).toHaveLength(1);
   });
 });

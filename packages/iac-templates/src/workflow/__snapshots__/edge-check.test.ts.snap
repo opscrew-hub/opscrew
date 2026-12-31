@@ -16,6 +16,7 @@ remove_check_volumes() {
 }
 trap remove_check_volumes EXIT
 docker network inspect opscrew-edge > /dev/null 2>&1 || docker network create opscrew-edge > /dev/null
+docker network inspect opscrew-edge-public > /dev/null 2>&1 || docker network create opscrew-edge-public --label com.docker.compose.project=opscrew-edge > /dev/null 2>&1 || docker network inspect opscrew-edge-public > /dev/null
 cp opscrew/runtime/edge/sites/shop.caddy "$RUNNER_TEMP/opscrew-edge"/sites/shop.caddy
 if ! docker compose -p opscrew-edge-check -f "$RUNNER_TEMP/opscrew-edge"/compose.yaml run --rm --no-deps -T caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile < /dev/null; then
   echo '::error::Caddy refused this app'\\''s edge configuration (opscrew/runtime/edge/sites/shop.caddy with your additions in opscrew/proxy/additions.caddy) for the reason above. Nothing was sent to the server, which keeps serving the previous version: fix the cause (opscrew provision renders the site again), then push again.'
@@ -26,6 +27,17 @@ fi
 mkdir -p "$RUNNER_TEMP/opscrew-edge"/sites "$RUNNER_TEMP/opscrew-edge"/letsencrypt
 cp opscrew/runtime/edge/compose.yaml "$RUNNER_TEMP/opscrew-edge"/compose.yaml
 cp opscrew/proxy/additions.nginx "$RUNNER_TEMP/opscrew-edge"/sites/shop.additions
+sets_real_ip() {
+  sed 's/#.*//' "$1" | tr '\\n' ' ' | grep -Eiq "proxy_set_header[[:space:]]+[\\"']?x-real-ip[\\"']?[[:space:]]"
+}
+set_by=
+for file in opscrew/runtime/edge/sites/shop.conf opscrew/proxy/additions.nginx; do
+  if sets_real_ip "$file"; then set_by="x$set_by"; fi
+done
+if [ "$set_by" != x ]; then
+  echo '::error::opscrew/proxy/additions.nginx and the app'\\''s site must set X-Real-IP once between them, and an edit since the last provision changed that. Nothing was sent to the server, which keeps serving the previous version: run opscrew provision, which renders the site to match, commit its files, then push again.'
+  exit 1
+fi
 mkdir -p "$RUNNER_TEMP/opscrew-edge"/tls/shop
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 -subj /CN=opscrew-placeholder -keyout "$RUNNER_TEMP/opscrew-edge"/tls/shop/origin.key -out "$RUNNER_TEMP/opscrew-edge"/tls/shop/origin.pem 2> /dev/null
 cp opscrew/runtime/edge/tls/pull.pem "$RUNNER_TEMP/opscrew-edge"/tls/shop/pull.pem
@@ -39,6 +51,7 @@ remove_check_volumes() {
 }
 trap remove_check_volumes EXIT
 docker network inspect opscrew-edge > /dev/null 2>&1 || docker network create opscrew-edge > /dev/null
+docker network inspect opscrew-edge-public > /dev/null 2>&1 || docker network create opscrew-edge-public --label com.docker.compose.project=opscrew-edge > /dev/null 2>&1 || docker network inspect opscrew-edge-public > /dev/null
 cp opscrew/runtime/edge/sites/shop.conf "$RUNNER_TEMP/opscrew-edge"/sites/shop.conf
 if ! docker compose -p opscrew-edge-check -f "$RUNNER_TEMP/opscrew-edge"/compose.yaml run --rm --no-deps -T -v "$RUNNER_TEMP/opscrew-edge"/letsencrypt:/etc/letsencrypt:ro --entrypoint nginx nginx -t < /dev/null; then
   echo '::error::nginx refused this app'\\''s edge configuration (opscrew/runtime/edge/sites/shop.conf with your additions in opscrew/proxy/additions.nginx) for the reason above. Nothing was sent to the server, which keeps serving the previous version: fix the cause (opscrew provision renders the site again), then push again.'
@@ -54,6 +67,17 @@ fi
 mkdir -p "$RUNNER_TEMP/opscrew-edge"/sites "$RUNNER_TEMP/opscrew-edge"/letsencrypt
 cp opscrew/runtime/edge/compose.yaml "$RUNNER_TEMP/opscrew-edge"/compose.yaml
 cp opscrew/proxy/additions.nginx "$RUNNER_TEMP/opscrew-edge"/sites/shop.additions
+sets_real_ip() {
+  sed 's/#.*//' "$1" | tr '\\n' ' ' | grep -Eiq "proxy_set_header[[:space:]]+[\\"']?x-real-ip[\\"']?[[:space:]]"
+}
+set_by=
+for file in opscrew/runtime/edge/sites/shop.conf opscrew/proxy/additions.nginx; do
+  if sets_real_ip "$file"; then set_by="x$set_by"; fi
+done
+if [ "$set_by" != x ]; then
+  echo '::error::opscrew/proxy/additions.nginx and the app'\\''s site must set X-Real-IP once between them, and an edit since the last provision changed that. Nothing was sent to the server, which keeps serving the previous version: run opscrew provision, which renders the site to match, commit its files, then push again.'
+  exit 1
+fi
 export OPSCREW_DEPLOY_UID="$(id -u)" OPSCREW_DEPLOY_GID="$(id -g)"
 remove_check_volumes() {
   for volume in $(docker volume ls -q --filter label=com.docker.compose.project=opscrew-edge-check); do

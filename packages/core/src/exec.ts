@@ -5,12 +5,14 @@ import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type { CommandOptions, CommandResult, CommandRunner } from "@opscrew/contracts";
 import { errorMessage, OpsCrewError } from "./errors";
+import { gitRefusal, isGitCommand, withGitSafety } from "./git-safety";
 
 /** Exit code reported when a command is killed because it exceeded its timeout (as in `timeout(1)`). */
 const TIMEOUT_EXIT_CODE = 124;
 /** After killing a process tree, how long to wait for its pipes to close before giving up on them. */
 const KILL_GRACE_MS = 5_000;
-const TRUNCATED_MARKER = "\n[output truncated]";
+/** Ends a stream's output when the rest was dropped (`maxOutputBytes`). */
+export const TRUNCATED_MARKER = "\n[output truncated]";
 
 export interface NodeCommandRunnerOptions {
   /** Timeout for commands that do not pass `timeoutMs`. Default 600000 (10 minutes). */
@@ -26,6 +28,8 @@ class StreamCollector {
   private truncated = false;
   private readonly decoder = new StringDecoder("utf8");
   private partial = "";
+  /** The line passed `maxBytes`: the marker stands for it. */
+  private tooLong = false;
 
   constructor(
     private readonly maxBytes: number,
@@ -50,17 +54,27 @@ class StreamCollector {
   finish(): string {
     if (this.onLine) {
       this.emitLines(this.decoder.end());
-      if (this.partial !== "") this.emit(this.partial);
-      this.partial = "";
+      if (this.partial !== "" || this.tooLong) this.endLine();
     }
     const text = Buffer.concat(this.chunks).toString("utf8");
     return this.truncated ? text + TRUNCATED_MARKER : text;
   }
 
   private emitLines(text: string): void {
-    const parts = (this.partial + text).split("\n");
-    this.partial = parts.pop() ?? "";
-    for (const line of parts) this.emit(line);
+    for (const [index, piece] of text.split("\n").entries()) {
+      if (index > 0) this.endLine();
+      this.partial += piece;
+      if (this.partial.length > this.maxBytes) {
+        this.partial = "";
+        this.tooLong = true;
+      }
+    }
+  }
+
+  private endLine(): void {
+    this.emit(this.tooLong ? TRUNCATED_MARKER.trim() : this.partial);
+    this.partial = "";
+    this.tooLong = false;
   }
 
   private emit(line: string): void {
@@ -213,7 +227,10 @@ function definedEnv(env: Record<string, string | undefined>): Record<string, str
 }
 
 /**
- * `CommandRunner` backed by `node:child_process.spawn` (no shell, hidden window on Windows).
+ * `CommandRunner` backed by `node:child_process.spawn` (no shell, hidden window on Windows). Git
+ * and `gh` get {@link withGitSafety}: they never take a folder for a bare repository by itself.
+ * Git isn't started where it would take one whatever its version ({@link gitRefusal}): the result
+ * is then Git's own refusal, exit code 128.
  * Non-zero exit codes resolve normally; only a failure to start the program rejects
  * (`OpsCrewError` `COMMAND_FAILED`) and an abort through `signal` rejects with an `AbortError`.
  * On timeout the whole process tree is killed and the result has `timedOut: true`, exit code 124.
@@ -234,6 +251,15 @@ export class NodeCommandRunner implements CommandRunner {
   ): Promise<CommandResult> {
     const { signal, onLine } = options;
     if (signal?.aborted) return Promise.reject(abortError(signal));
+    const refusal = gitRefusal(
+      command,
+      args,
+      options.cwd ?? process.cwd(),
+      options.env ?? process.env,
+    );
+    if (refusal !== undefined) {
+      return Promise.resolve({ exitCode: 128, stdout: "", stderr: `${refusal}\n` });
+    }
 
     return new Promise<CommandResult>((resolve, reject) => {
       let child: ChildProcess;
@@ -241,7 +267,11 @@ export class NodeCommandRunner implements CommandRunner {
         const [file, fileArgs] = launchTarget(command, args);
         child = spawn(file, fileArgs, {
           cwd: options.cwd,
-          env: options.env ? definedEnv(options.env) : process.env,
+          env: isGitCommand(command)
+            ? definedEnv(withGitSafety(options.env ?? process.env))
+            : options.env
+              ? definedEnv(options.env)
+              : process.env,
           shell: false,
           windowsHide: true,
           // Own process group on POSIX so a timeout can kill grandchildren too.

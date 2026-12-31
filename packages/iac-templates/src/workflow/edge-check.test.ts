@@ -105,8 +105,8 @@ describe("the deploy job's check of the edge with the proxy's own checker", () =
     const step = check(plan, { ...ctx, additions: true });
     expect(step.name).toBe("Validate the edge's configuration with OpenLiteSpeed");
     const run = step.run ?? "";
-    // kamal-proxy's name resolves in the check's own container, which starts nothing else.
-    const olsCheck = `if ! docker compose -p opscrew-edge-check -f "$RUNNER_TEMP/opscrew-edge"/compose.yaml run --rm --no-deps -T -v "$RUNNER_TEMP/opscrew-edge"/letsencrypt:/etc/letsencrypt:ro --entrypoint sh openlitespeed -c 'printf "127.0.0.1 shop-kamal-proxy kamal-proxy\\n" >> /etc/hosts && sh /etc/opscrew/check.sh' < /dev/null; then\n`;
+    // Every name resolves in the check's own container, which starts nothing else.
+    const olsCheck = `if ! docker compose -p opscrew-edge-check -f "$RUNNER_TEMP/opscrew-edge"/compose.yaml run --rm --no-deps -T -v "$RUNNER_TEMP/opscrew-edge"/letsencrypt:/etc/letsencrypt:ro --entrypoint sh openlitespeed -c 'printf "127.0.0.1 shop-kamal-proxy kamal-proxy openlitespeed-relay openlitespeed-relay.opscrew-edge-host\\n" >> /etc/hosts && sh /etc/opscrew/check.sh' < /dev/null; then\n`;
     expect(run.split(olsCheck)).toHaveLength(3);
     const at = (text: string) => run.indexOf(text);
     // The virtual host and its hostnames once, then each configuration in turn.
@@ -158,6 +158,53 @@ describe("the deploy job's check of the edge with the proxy's own checker", () =
     expect(check(planFor("caddy"), ctx).run).toContain(
       "::error::Caddy refused this app'\\''s edge configuration (opscrew/runtime/edge/sites/shop.caddy) for the reason above.",
     );
+  });
+
+  it("refuses nginx additions edited since provision that send X-Real-IP twice, or no longer", () => {
+    const plan = planFor("nginx");
+    const repo = mkdtempSync(join(tmpdir(), "opscrew-real-ip-"));
+    /** The step's own lines for it, over the site rendered for `rendered`'s additions. */
+    const run = (additions: string, rendered: object) => {
+      const c = { ...origin, ...rendered };
+      for (const [path, content] of [
+        ...renderEdgeSite(plan, c).map((file) => [file.path, file.content] as const),
+        [additionsPath(plan), additions] as const,
+      ]) {
+        mkdirSync(dirname(join(repo, path)), { recursive: true });
+        writeFileSync(join(repo, path), content);
+      }
+      const lines = /^sets_real_ip\(\) \{\n[\s\S]*?\n {2}exit 1\nfi\n/m.exec(
+        check(plan, c).run ?? "",
+      )?.[0];
+      const { status, stdout, stderr } = spawnSync("bash", ["-c", `set -euo pipefail\n${lines}`], {
+        cwd: repo,
+        encoding: "utf8",
+      });
+      return { status, output: `${stdout}${stderr}` };
+    };
+    try {
+      const none = "add_header X-A b;\n# proxy_set_header X-Real-IP $remote_addr;\n";
+      const theirs = { additionsRealIp: true };
+      for (const own of [
+        "proxy_set_header X-Real-IP $remote_addr;\n",
+        'add_header X-A b; proxy_set_header\n\t"x-real-ip" $remote_addr;\n',
+      ]) {
+        expect(run(own, theirs)).toEqual({ status: 0, output: "" });
+        const twice = run(own, {});
+        expect(twice.status).toBe(1);
+        expect(twice.output).toMatch(
+          /^::error::opscrew\/proxy\/additions\.nginx .*opscrew provision/,
+        );
+      }
+      expect(run(none, {})).toEqual({ status: 0, output: "" });
+      expect(run(none, theirs).status).toBe(1);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+    for (const other of [planFor("caddy"), planFor("openlitespeed")]) {
+      expect(check(other, origin).run).not.toContain("sets_real_ip");
+    }
+    expect(check(plan, ctx).run).not.toContain("sets_real_ip");
   });
 
   it("never sees a secret", () => {

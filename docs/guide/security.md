@@ -58,6 +58,9 @@ OpsCrew scan of habit-tracker: 2 critical, 2 high, 1 medium, 0 low, 0 info
 Full report: opscrew/SECURITY_SCAN.md
 ```
 
+To check someone else's code, clone it: an unpacked archive can carry its own `.git/config`, which
+Git reads, so run OpsCrew on a clone, not on an archive from someone you don't trust.
+
 `secure` also warns about:
 
 - a certificate with fewer than 30 days left;

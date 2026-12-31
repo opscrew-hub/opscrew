@@ -1090,7 +1090,7 @@ describe("DeployPlan target on an existing Portainer", () => {
       web:
         | { mode: "tunnel" }
         | { mode: "proxy"; port: number }
-        | { mode: "caddy"; records?: boolean | undefined };
+        | { mode: "caddy"; records?: boolean | undefined; ipv6?: true | undefined };
       caddyMemoryMb?: number | undefined;
       swarm?: true | undefined;
       overlayEncrypted?: true | undefined;

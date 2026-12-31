@@ -160,7 +160,7 @@ async function savedInfrastructureHash(
   const applied = plan.deployment.lastPlanHash?.toLowerCase();
   for (const hash of hashes) {
     if (hash.toLowerCase() === applied) continue;
-    const saved = await findSavedPlan(deps.paths.files.plansDir, hash);
+    const saved = await findSavedPlan(deps.paths, hash);
     const other = [REMOVAL_PLAN_SUFFIX, ROTATION_PLAN_SUFFIX];
     if (saved !== undefined && !other.some((suffix) => saved.planFile.endsWith(suffix))) {
       return hash;

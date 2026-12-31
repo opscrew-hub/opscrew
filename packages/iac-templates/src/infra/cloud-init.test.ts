@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { CREATED_SERVER_MARK } from "@opscrew/contracts";
 import { NodeCommandRunner, resolveGitBashWindows } from "@opscrew/core";
 import { detectEngines } from "@opscrew/iac-engine";
 import { type CloudProvider, DeployPlanSchema } from "@opscrew/plan-schema";
@@ -546,4 +547,8 @@ describe.each(
     );
     expect(renderInfra(withRunner, ctx)).toEqual(files);
   });
+});
+
+it("writes the file by which a deploy tells a server OpsCrew created", () => {
+  expect(file(CREATED_SERVER_MARK)).toBeDefined();
 });

@@ -45,6 +45,9 @@ services:
     cap_drop:
       - ALL
 networks:
+  default:
+    name: opscrew-storage-public
+    external: true
   opscrew-storage:
     external: true
 volumes:
@@ -158,6 +161,9 @@ services:
     cap_drop:
       - ALL
 networks:
+  default:
+    name: opscrew-storage-public
+    external: true
   verify:
     internal: true
 volumes:

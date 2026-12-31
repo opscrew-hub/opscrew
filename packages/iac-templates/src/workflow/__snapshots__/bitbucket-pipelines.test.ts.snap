@@ -18,8 +18,31 @@ pipelines:
                   - docker
                 script:
                   - set -eu
+                  - |-
+                    trap 'exit 143' HUP INT TERM
+                    export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+                    unset IFS
+                    _dropped=
+                    for _name in $(env | sed -nE 's/^((DOCKER|BUILDX|BUILDKIT|EXPERIMENTAL_BUILDKIT|OTEL|LD|GIT)_[A-Za-z0-9_]*|SSL_CERT_FILE|SSL_CERT_DIR|GODEBUG|TMPDIR|BASH_ENV|XDG_CONFIG_HOME)=.*/\\1/p'); do
+                      case "$_name" in DOCKER_HOST | DOCKER_VERSION | DOCKER_BUILDX_VERSION | DOCKER_COMPOSE_VERSION | DOCKER_TLS_CERTDIR | DOCKER_BUILDKIT) continue ;; esac
+                      eval "_set=\\\${$_name+set}"
+                      if [ "$_set" = set ]; then unset "$_name"; _dropped="$_dropped $_name"; fi
+                    done
+                    if [ -n "$_dropped" ]; then echo "OpsCrew doesn't use these settings of this pipeline, because whoever starts a run can change them:$_dropped. The step goes on with the defaults. Behind a company proxy, see OpsCrew's Bitbucket guide." >&2; fi
+                  - |-
+                    other_docker() { echo 'DOCKER_HOST points this step at a Docker that isn'\\''t its own, so nothing changed. Start the pipeline without DOCKER_HOST, and remove it from the repository'\\''s, the workspace'\\''s and the deployment environment'\\''s variables.' >&2; exit 1; }
+                    _docker="\${DOCKER_HOST:-}"
+                    case "$_docker" in
+                      "" | unix:///var/run/docker.sock | unix:///run/docker.sock) ;;
+                      tcp://localhost:*) _docker="\${_docker#tcp://localhost:}" ;;
+                      tcp://127.0.0.1:*) _docker="\${_docker#tcp://127.0.0.1:}" ;;
+                      *) other_docker ;;
+                    esac
+                    case "\${DOCKER_HOST:-}" in tcp:*) case "$_docker" in "" | *[!0123456789]*) other_docker ;; esac ;; esac
                   - case "$(uname -m)" in x86_64 | amd64) ;; *) echo 'The server is x86-64 and this runner is not, so the image it builds would not run there. Bitbucket'\\''s own runners build it, so deploy to a server with this runner'\\''s CPU type, or from a repository on another Git host.' >&2; exit 1 ;; esac
-                  - export DOCKER_CONFIG="\${BITBUCKET_CLONE_DIR}/.opscrew-docker"
+                  - |-
+                    OPSCREW_LOGIN_DIR="$(mktemp -d /tmp/opscrew-docker.XXXXXX)"
+                    export DOCKER_CONFIG="$OPSCREW_LOGIN_DIR"
                   - REGISTRY_HOST='crg.apkg.io'
                   - APP_IMAGE_BASE='crg.apkg.io/acme/shop'
                   - |-
@@ -41,7 +64,7 @@ pipelines:
                     trap cleanup_build_secrets EXIT
                     set --
                     if [ -n "\${OPSCREW_BUILD_ENV:-}" ]; then
-                      (umask 077 && (if [ -f "\${OPSCREW_BUILD_ENV:-}" ]; then cat "\${OPSCREW_BUILD_ENV}"; else printf '%s\\n' "\${OPSCREW_BUILD_ENV:-}"; fi) > "$BUILD_SECRETS_DIR/_env")
+                      (umask 077 && (printf '%s\\n' "\${OPSCREW_BUILD_ENV:-}") > "$BUILD_SECRETS_DIR/_env")
                       while IFS= read -r line || [ -n "$line" ]; do
                         case "$line" in
                           "" | "#"*) continue ;;
@@ -49,6 +72,7 @@ pipelines:
                             arg_key="\${line%%=*}"
                             case "$arg_key" in
                               "" | [0-9]* | *[!A-Za-z0-9_]*) echo "Invalid build arg name: $arg_key" >&2; exit 1 ;;
+                              BUILDKIT_*) echo "The build argument $arg_key is one of the build tool's own settings, so nothing was built. Remove it from the build's values." >&2; exit 1 ;;
                             esac
                             set -- "$@" --build-arg "$line"
                             ;;
@@ -56,7 +80,7 @@ pipelines:
                       done < "$BUILD_SECRETS_DIR/_env"
                     fi
                     if [ -n "\${OPSCREW_BUILD_SECRETS:-}" ]; then
-                      (umask 077 && (if [ -f "\${OPSCREW_BUILD_SECRETS:-}" ]; then cat "\${OPSCREW_BUILD_SECRETS}"; else printf '%s\\n' "\${OPSCREW_BUILD_SECRETS:-}"; fi) > "$BUILD_SECRETS_DIR/_secrets")
+                      (umask 077 && (printf '%s\\n' "\${OPSCREW_BUILD_SECRETS:-}") > "$BUILD_SECRETS_DIR/_secrets")
                       while IFS= read -r line || [ -n "$line" ]; do
                         case "$line" in
                           "" | "#"*) continue ;;
@@ -95,13 +119,34 @@ pipelines:
                 services:
                   - docker
                 script:
+                  - |-
+                    trap 'exit 143' HUP INT TERM
+                    export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+                    unset IFS
+                    _dropped=
+                    for _name in $(env | sed -nE 's/^((DOCKER|BUILDX|BUILDKIT|EXPERIMENTAL_BUILDKIT|OTEL|LD|GIT)_[A-Za-z0-9_]*|SSL_CERT_FILE|SSL_CERT_DIR|GODEBUG|TMPDIR|BASH_ENV|XDG_CONFIG_HOME)=.*/\\1/p'); do
+                      case "$_name" in DOCKER_HOST | DOCKER_VERSION | DOCKER_BUILDX_VERSION | DOCKER_COMPOSE_VERSION | DOCKER_TLS_CERTDIR | DOCKER_BUILDKIT) continue ;; esac
+                      eval "_set=\\\${$_name+set}"
+                      if [ "$_set" = set ]; then unset "$_name"; _dropped="$_dropped $_name"; fi
+                    done
+                    if [ -n "$_dropped" ]; then echo "OpsCrew doesn't use these settings of this pipeline, because whoever starts a run can change them:$_dropped. The step goes on with the defaults. Behind a company proxy, see OpsCrew's Bitbucket guide." >&2; fi
+                  - |-
+                    other_docker() { echo 'DOCKER_HOST points this step at a Docker that isn'\\''t its own, so nothing changed. Start the pipeline without DOCKER_HOST, and remove it from the repository'\\''s, the workspace'\\''s and the deployment environment'\\''s variables.' >&2; exit 1; }
+                    _docker="\${DOCKER_HOST:-}"
+                    case "$_docker" in
+                      "" | unix:///var/run/docker.sock | unix:///run/docker.sock) ;;
+                      tcp://localhost:*) _docker="\${_docker#tcp://localhost:}" ;;
+                      tcp://127.0.0.1:*) _docker="\${_docker#tcp://127.0.0.1:}" ;;
+                      *) other_docker ;;
+                    esac
+                    case "\${DOCKER_HOST:-}" in tcp:*) case "$_docker" in "" | *[!0123456789]*) other_docker ;; esac ;; esac
                   - set -eu
                   - . ./.opscrew-image.env
                   - OPSCREW_SSH_DIR="$(mktemp -d "\${TMPDIR:-/tmp}/opscrew-ssh.XXXXXX")"
                   - remove_ssh_dir() { rm -rf "$OPSCREW_SSH_DIR"; }
                   - trap remove_ssh_dir EXIT
                   - mkdir -p $OPSCREW_SSH_DIR && chmod 700 $OPSCREW_SSH_DIR
-                  - if [ -f "\${OPSCREW_SSH_PRIVATE_KEY:-}" ]; then cp "\${OPSCREW_SSH_PRIVATE_KEY}" $OPSCREW_SSH_DIR/id_deploy; else printf '%s\\n' "\${OPSCREW_SSH_PRIVATE_KEY:-}" > $OPSCREW_SSH_DIR/id_deploy; fi
+                  - printf '%s\\n' "\${OPSCREW_SSH_PRIVATE_KEY:-}" > $OPSCREW_SSH_DIR/id_deploy
                   - chmod 600 $OPSCREW_SSH_DIR/id_deploy
                   - |-
                     cat <<'OPSCREW_PINNED_HOSTS_EOF' > $OPSCREW_SSH_DIR/known_hosts
@@ -176,15 +221,15 @@ pipelines:
                         exit 1
                         ;;
                     esac
-                  - cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/shop/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true" || true; remove_ssh_dir; }
+                  - cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/shop/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true; rm -f /srv/apps/shop/.docker/config.json" || true; remove_ssh_dir; }
                   - printf '%s\\n' "$BITBUCKET_PACKAGES_TOKEN" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "umask 077 && mkdir -p /srv/apps/shop/.docker && chmod 700 /srv/apps/shop/.docker && DOCKER_CONFIG=/srv/apps/shop/.docker docker login '$REGISTRY_HOST' -u '$BITBUCKET_PACKAGES_USERNAME' --password-stdin"
                   - trap cleanup_logout EXIT
                   - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/shop/.start.switched /srv/apps/shop/app.env.previous'
                   - printf 'IMAGE=%s\\nMODE=%s\\n' "$APP_IMAGE" deploy > .opscrew-rollback.target
                   - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/shop'
                   - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' 'opscrew/runtime/edge' "deploy@$DEPLOY_HOST:/srv/apps/shop/"
-                  - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/shop/.start.switched && umask 077 && { if [ -f /srv/apps/shop/app.env ]; then cp -p /srv/apps/shop/app.env /srv/apps/shop/app.env.previous; else rm -f /srv/apps/shop/app.env.previous; fi; } && cat > /srv/apps/shop/app.env'
-                  - (if [ -f "\${OPSCREW_SERVICE_DB_ENV:-}" ]; then cat "\${OPSCREW_SERVICE_DB_ENV}"; else printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/shop/db.env'
+                  - (printf '%s\\n' "\${OPSCREW_APP_ENV:-}") | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/shop/.start.switched && umask 077 && { if [ -f /srv/apps/shop/app.env ]; then cp -p /srv/apps/shop/app.env /srv/apps/shop/app.env.previous; else rm -f /srv/apps/shop/app.env.previous; fi; } && cat > /srv/apps/shop/app.env'
+                  - (printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}") | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/shop/db.env'
                   - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/shop && rm -f .env.previous && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
                   - |-
                     START_SCRIPT_TMP="$(umask 077 && mktemp)"
@@ -194,15 +239,130 @@ pipelines:
                     EDGE_DIR="\${OPSCREW_EDGE_DIR:-/srv/edge}"
                     set -eu
                     export DOCKER_CONFIG="$APPS_DIR"/shop/.docker
-                    trap 'docker logout ghcr.io > /dev/null 2>&1' EXIT
+                    _registry="\${1:-}"
+                    _registry="\${_registry%%/*}"
+                    trap 'docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
                     cd "$APPS_DIR"/shop
                     if [ "\${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ] || [ "\${2:-deploy}" != rollback ]; then
                       exec 7> .start.lock
                       flock 7
                     fi
                     if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; case "$held" in "held rotation "*) printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" ;; *) printf '::error::OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
+                    _pn_default_routes() { awk '$1 == "00000000000000000000000000000000" && $2 == "00" && $NF != "lo" { print $9 ":" $NF }' "$@"; }
+                    _pn_passing_addresses() { awk '$4 == "00" && $1 ~ /^[23]/ && $5 !~ /^[89a-f]/ && $6 != "lo" { print $6 }' "$@"; }
+                    _pn_ipv6_here() {
+                      _pn_routes=$(_pn_default_routes /proc/net/ipv6_route 2> /dev/null) || return 1
+                      [ -n "$_pn_routes" ] || return 1
+                      if [ "$(cat /proc/sys/net/ipv6/conf/all/forwarding 2> /dev/null)" = 1 ]; then return 0; fi
+                      _pn_risky=
+                      for _pn_route in $_pn_routes; do
+                        case "$_pn_route" in
+                          ???[4-7c-f]*)
+                            _pn_dev="\${_pn_route#*:}"
+                            if [ "$(cat "/proc/sys/net/ipv6/conf/$_pn_dev/accept_ra" 2> /dev/null)" != 2 ]; then _pn_risky=$_pn_dev; fi
+                            ;;
+                        esac
+                      done
+                      for _pn_dev in $(_pn_passing_addresses /proc/net/if_inet6 2> /dev/null); do
+                        if [ "$(cat "/proc/sys/net/ipv6/conf/$_pn_dev/accept_ra" 2> /dev/null)" = 1 ]; then _pn_risky=$_pn_dev; fi
+                      done
+                      if [ -n "$_pn_risky" ]; then
+                        echo "::notice::This server gets its IPv6 route or address from router advertisements on $_pn_risky, which its kernel would drop with IPv6 on in Docker, so visitors over IPv6 reach the app from an address of Docker's. OpsCrew's guide, \\"Visitors over IPv6\\", says what you can do."
+                        return 1
+                      fi
+                      if [ ! -e /var/lib/opscrew-ipv6 ] && [ ! -e /usr/local/sbin/opscrew-install-docker ]; then
+                        echo "::notice::Visitors over IPv6 reach the app from an address of Docker's until you run opscrew provision and approve IPv6 forwarding on this server."
+                        return 1
+                      fi
+                    }
+                    public_network() {
+                      _pn_now=$(docker network inspect "$1" --format '{{.EnableIPv6}}' 2> /dev/null) || _pn_now=
+                      _pn_want=false
+                      _pn_mark=
+                      case "\${3:-}" in
+                        no) ;;
+                        off) _pn_mark=$(docker version --format '{{.Server.Version}}' 2> /dev/null) || _pn_mark= ;;
+                        *)
+                          if [ -e /proc/net/if_inet6 ]; then
+                            if [ "$_pn_now" = true ]; then return 0; fi
+                            _pn_off=$(docker network inspect "$1" --format '{{index .Labels "dev.opscrew.ipv6-off"}}' 2> /dev/null) || _pn_off=
+                            if [ -n "$_pn_off" ] && [ "$_pn_off" = "$(docker version --format '{{.Server.Version}}' 2> /dev/null)" ]; then
+                              if [ "$_pn_now" = false ]; then return 0; fi
+                            elif _pn_ipv6_here; then
+                              docker network rm "$1-try" > /dev/null 2>&1 || true
+                              if docker network create "$1-try" --ipv6 --label "com.docker.compose.project=$2" > /dev/null 2>&1; then
+                                docker network rm "$1-try" > /dev/null
+                                _pn_want=true
+                              else
+                                _pn_mark=$(docker version --format '{{.Server.Version}}' 2> /dev/null) || _pn_mark=
+                                echo "::notice::Docker on this server can't make a network with IPv6 (Docker 27 and newer can), so visitors over IPv6 reach the app from an address of Docker's."
+                              fi
+                            fi
+                          fi
+                          ;;
+                      esac
+                      if [ "$_pn_now" = "$_pn_want" ]; then return 0; fi
+                      _pn_containers=
+                      if [ -n "$_pn_now" ]; then
+                        _pn_containers=$(docker ps -aq --filter "network=$1") || _pn_containers=
+                        for _pn_c in $_pn_containers; do docker network disconnect -f "$1" "$_pn_c" > /dev/null 2>&1 || true; done
+                        if ! docker network rm "$1" > /dev/null; then
+                          echo "::notice::The Docker network $1 could not be replaced, so it stays as it is."
+                          _pn_want=keep
+                        fi
+                      fi
+                      _pn_project="com.docker.compose.project=$2"
+                      if [ "$_pn_want" = true ]; then
+                        docker network create "$1" --ipv6 --label "$_pn_project" > /dev/null
+                        if grep -qi '^ENABLED=yes' /etc/ufw/ufw.conf 2> /dev/null; then
+                          echo "::notice::ufw is on here, and its rules no longer apply over IPv6 to the ports of the network $1, as they never do over IPv4: Docker passes that traffic on before them."
+                        fi
+                      elif [ "$_pn_want" = keep ]; then
+                        :
+                      elif [ -n "$_pn_mark" ]; then
+                        docker network create "$1" --label "$_pn_project" --label "dev.opscrew.ipv6-off=$_pn_mark" > /dev/null
+                      else
+                        docker network create "$1" --label "$_pn_project" > /dev/null
+                      fi
+                      _pn_status=0
+                      for _pn_c in $_pn_containers; do docker network connect "$1" "$_pn_c" > /dev/null || _pn_status=1; done
+                      return "$_pn_status"
+                    }
+                    public_network_check() {
+                      for _pn_c in $(docker ps -q --filter "label=com.docker.compose.project=$2"); do
+                        _pn_open=$(docker inspect "$_pn_c" --format '{{if not (index .NetworkSettings.Networks "'"$1"'")}}{{range .HostConfig.PortBindings}}{{range .}}{{if or (eq .HostIp "") (eq .HostIp "0.0.0.0") (eq .HostIp "::")}}open{{end}}{{end}}{{end}}{{end}}' 2> /dev/null) || continue
+                        if [ -n "$_pn_open" ] && ! docker network connect "$1" "$_pn_c" > /dev/null 2>&1; then
+                          echo "::notice::A container of $2 that publishes ports is not on the Docker network $1, so its visitors may not reach it: deploy again, and if this stays, restart Docker."
+                        fi
+                      done
+                      _pn_now=$(docker network inspect "$1" --format '{{.EnableIPv6}}' 2> /dev/null) || _pn_now=
+                      if [ "$_pn_now" != true ]; then return 0; fi
+                      for _pn_c in $(docker ps -q --filter "network=$1"); do
+                        _pn_routes=$(docker exec "$_pn_c" cat /proc/net/ipv6_route 2> /dev/null < /dev/null) || continue
+                        if [ -z "$(printf '%s\\n' "$_pn_routes" | _pn_default_routes)" ]; then
+                          echo "::notice::Docker does not publish these ports through the network with IPv6 ($1), so visitors over IPv6 reach the app from an address of Docker's."
+                          public_network "$1" "$2" off
+                          return
+                        fi
+                      done
+                    }
+                    public_network_ports() {
+                      if [ "$(docker network inspect "$1" --format '{{.EnableIPv6}}' 2> /dev/null)" != true ]; then return 0; fi
+                      for _pn_c in $(docker ps -q --filter "network=$1"); do
+                        if ! docker exec "$_pn_c" cat /proc/net/tcp6 > /dev/null 2>&1 < /dev/null; then
+                          echo "::notice::OpsCrew could not check in the container $_pn_c whether its public ports answer over IPv6."
+                          continue
+                        fi
+                        for _pn_port in $(docker inspect "$_pn_c" --format '{{range $port, $to := .NetworkSettings.Ports}}{{range $to}}{{if eq .HostIp "::"}}{{$port}} {{end}}{{end}}{{end}}'); do
+                          _pn_state=0A; if [ "\${_pn_port#*/}" = udp ]; then _pn_state=07; fi
+                          if ! docker exec "$_pn_c" cat "/proc/net/\${_pn_port#*/}6" 2> /dev/null < /dev/null | awk -v p="$(printf %04X "\${_pn_port%/*}")" -v s="$_pn_state" '{ split($2, a, ":") } a[2] == p && $4 == s && a[1] != "00000000000000000000000001000000" && a[1] !~ /^0000000000000000FFFF0000/ { found = 1 } END { exit !found }'; then
+                            echo "::notice::Nothing listens over IPv6 on the port $_pn_port in $(docker inspect "$_pn_c" --format '{{.Name}}' | tr -d /), so visitors over IPv6 can't use it: make the app listen on :: as well, or remove app.publicPortsIpv6."
+                          fi
+                        done
+                      done
+                    }
                     if [ -f .maintenance ]; then
-                      trap 'if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
+                      trap 'if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
                       trap 'exit 129' HUP
                       trap 'exit 130' INT
                       trap 'exit 141' PIPE
@@ -331,6 +491,7 @@ pipelines:
                     (
                       flock 9
                       docker network inspect opscrew-edge > /dev/null 2>&1 || docker network create opscrew-edge > /dev/null
+                      public_network opscrew-edge-public opscrew-edge
                       uploaded="$(sed -n 's/^x-opscrew-edge-version: //p' edge/compose.yaml)"
                       current="$(sed -n 's/^x-opscrew-edge-version: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
                       proxy="$(sed -n 's/^x-opscrew-edge-proxy: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
@@ -409,6 +570,7 @@ pipelines:
                         echo '::error::OpsCrew'\\''s shared edge on the server (Caddy and kamal-proxy, in '"$EDGE_DIR"') did not start or did not accept this app'\\''s site (opscrew/runtime/edge/sites/shop.caddy), so the new version was not started, the previous version keeps serving and Caddy keeps the site it had. The error is above: fix its cause (for example a port another program uses, or a hostname another app on the server serves) and push again.'
                         exit 1
                       fi
+                      public_network_check opscrew-edge-public opscrew-edge
                       rm -f "$EDGE_DIR"/sites/shop.conf
                       rm -rf "$EDGE_DIR"/tls/shop
                     ) 9> "$EDGE_DIR"/.lock
@@ -471,7 +633,7 @@ pipelines:
                       saved=""
                       before="$(sed -n 's/^APP_IMAGE=//p' .env)"
                       (umask 077; printf 'target=%s\\nAPP_IMAGE=%s\\nsaved=%s\\nchanged=%s\\n' "$target" "$before" "$saved" 0 > .database.changed)
-                      trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
+                      trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
                       if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
                       docker compose stop app
                       parts=""
@@ -544,7 +706,7 @@ pipelines:
                         install_edge
                         _edge_installed=1
                       fi
-                      trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
+                      trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
                       if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
                       printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
                       docker compose up -d --no-deps --remove-orphans app
@@ -651,8 +813,10 @@ pipelines:
                       "$APP_IMAGE_BASE"@sha256:*) ;;
                       *) echo "The deploy gave no image digest of $APP_IMAGE_BASE, so OpsCrew tagged nothing." >&2; exit 1 ;;
                     esac
-                  - export DOCKER_CONFIG="\${BITBUCKET_CLONE_DIR}/.opscrew-docker"
-                  - agent_logout() { docker logout "$REGISTRY_HOST" > /dev/null 2>&1 || true; rm -rf "$DOCKER_CONFIG"; }
+                  - |-
+                    OPSCREW_LOGIN_DIR="$(mktemp -d /tmp/opscrew-docker.XXXXXX)"
+                    export DOCKER_CONFIG="$OPSCREW_LOGIN_DIR"
+                  - agent_logout() { docker logout "$REGISTRY_HOST" > /dev/null 2>&1 || true; rm -rf "$DOCKER_CONFIG"; cleanup_logout; }
                   - trap agent_logout EXIT
                   - printf '%s\\n' "$BITBUCKET_PACKAGES_TOKEN" | docker login "$REGISTRY_HOST" -u "$BITBUCKET_PACKAGES_USERNAME" --password-stdin
                   - "# Tag-only: the image keeps its digest. The running label first, so a failed previous label never leaves it stale."
@@ -675,6 +839,27 @@ pipelines:
                 after-script:
                   - set -eu
                   - if [ "\${BITBUCKET_EXIT_CODE:-1}" -eq 0 ]; then rm -f .opscrew-rollback.target; exit 0; fi
+                  - |-
+                    trap 'exit 143' HUP INT TERM
+                    export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+                    unset IFS
+                    _dropped=
+                    for _name in $(env | sed -nE 's/^((DOCKER|BUILDX|BUILDKIT|EXPERIMENTAL_BUILDKIT|OTEL|LD|GIT)_[A-Za-z0-9_]*|SSL_CERT_FILE|SSL_CERT_DIR|GODEBUG|TMPDIR|BASH_ENV|XDG_CONFIG_HOME)=.*/\\1/p'); do
+                      case "$_name" in DOCKER_HOST | DOCKER_VERSION | DOCKER_BUILDX_VERSION | DOCKER_COMPOSE_VERSION | DOCKER_TLS_CERTDIR | DOCKER_BUILDKIT) continue ;; esac
+                      eval "_set=\\\${$_name+set}"
+                      if [ "$_set" = set ]; then unset "$_name"; _dropped="$_dropped $_name"; fi
+                    done
+                    if [ -n "$_dropped" ]; then echo "OpsCrew doesn't use these settings of this pipeline, because whoever starts a run can change them:$_dropped. The step goes on with the defaults. Behind a company proxy, see OpsCrew's Bitbucket guide." >&2; fi
+                  - |-
+                    other_docker() { echo 'DOCKER_HOST points this step at a Docker that isn'\\''t its own, so nothing changed. Start the pipeline without DOCKER_HOST, and remove it from the repository'\\''s, the workspace'\\''s and the deployment environment'\\''s variables.' >&2; exit 1; }
+                    _docker="\${DOCKER_HOST:-}"
+                    case "$_docker" in
+                      "" | unix:///var/run/docker.sock | unix:///run/docker.sock) ;;
+                      tcp://localhost:*) _docker="\${_docker#tcp://localhost:}" ;;
+                      tcp://127.0.0.1:*) _docker="\${_docker#tcp://127.0.0.1:}" ;;
+                      *) other_docker ;;
+                    esac
+                    case "\${DOCKER_HOST:-}" in tcp:*) case "$_docker" in "" | *[!0123456789]*) other_docker ;; esac ;; esac
                   - if [ ! -f .opscrew-rollback.target ]; then exit 0; fi
                   - IMAGE="$(sed -n 's/^IMAGE=//p' .opscrew-rollback.target)"
                   - MODE="$(sed -n 's/^MODE=//p' .opscrew-rollback.target)"
@@ -684,7 +869,7 @@ pipelines:
                   - remove_ssh_dir() { rm -rf "$OPSCREW_SSH_DIR"; }
                   - trap remove_ssh_dir EXIT
                   - mkdir -p $OPSCREW_SSH_DIR && chmod 700 $OPSCREW_SSH_DIR
-                  - if [ -f "\${OPSCREW_SSH_PRIVATE_KEY:-}" ]; then cp "\${OPSCREW_SSH_PRIVATE_KEY}" $OPSCREW_SSH_DIR/id_deploy; else printf '%s\\n' "\${OPSCREW_SSH_PRIVATE_KEY:-}" > $OPSCREW_SSH_DIR/id_deploy; fi
+                  - printf '%s\\n' "\${OPSCREW_SSH_PRIVATE_KEY:-}" > $OPSCREW_SSH_DIR/id_deploy
                   - chmod 600 $OPSCREW_SSH_DIR/id_deploy
                   - |-
                     cat <<'OPSCREW_PINNED_HOSTS_EOF' > $OPSCREW_SSH_DIR/known_hosts
@@ -912,12 +1097,33 @@ pipelines:
           services:
             - docker
           script:
+            - |-
+              trap 'exit 143' HUP INT TERM
+              export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+              unset IFS
+              _dropped=
+              for _name in $(env | sed -nE 's/^((DOCKER|BUILDX|BUILDKIT|EXPERIMENTAL_BUILDKIT|OTEL|LD|GIT)_[A-Za-z0-9_]*|SSL_CERT_FILE|SSL_CERT_DIR|GODEBUG|TMPDIR|BASH_ENV|XDG_CONFIG_HOME)=.*/\\1/p'); do
+                case "$_name" in DOCKER_HOST | DOCKER_VERSION | DOCKER_BUILDX_VERSION | DOCKER_COMPOSE_VERSION | DOCKER_TLS_CERTDIR | DOCKER_BUILDKIT) continue ;; esac
+                eval "_set=\\\${$_name+set}"
+                if [ "$_set" = set ]; then unset "$_name"; _dropped="$_dropped $_name"; fi
+              done
+              if [ -n "$_dropped" ]; then echo "OpsCrew doesn't use these settings of this pipeline, because whoever starts a run can change them:$_dropped. The step goes on with the defaults. Behind a company proxy, see OpsCrew's Bitbucket guide." >&2; fi
+            - |-
+              other_docker() { echo 'DOCKER_HOST points this step at a Docker that isn'\\''t its own, so nothing changed. Start the pipeline without DOCKER_HOST, and remove it from the repository'\\''s, the workspace'\\''s and the deployment environment'\\''s variables.' >&2; exit 1; }
+              _docker="\${DOCKER_HOST:-}"
+              case "$_docker" in
+                "" | unix:///var/run/docker.sock | unix:///run/docker.sock) ;;
+                tcp://localhost:*) _docker="\${_docker#tcp://localhost:}" ;;
+                tcp://127.0.0.1:*) _docker="\${_docker#tcp://127.0.0.1:}" ;;
+                *) other_docker ;;
+              esac
+              case "\${DOCKER_HOST:-}" in tcp:*) case "$_docker" in "" | *[!0123456789]*) other_docker ;; esac ;; esac
             - set -eu
             - OPSCREW_SSH_DIR="$(mktemp -d "\${TMPDIR:-/tmp}/opscrew-ssh.XXXXXX")"
             - remove_ssh_dir() { rm -rf "$OPSCREW_SSH_DIR"; }
             - trap remove_ssh_dir EXIT
             - mkdir -p $OPSCREW_SSH_DIR && chmod 700 $OPSCREW_SSH_DIR
-            - if [ -f "\${OPSCREW_SSH_PRIVATE_KEY:-}" ]; then cp "\${OPSCREW_SSH_PRIVATE_KEY}" $OPSCREW_SSH_DIR/id_deploy; else printf '%s\\n' "\${OPSCREW_SSH_PRIVATE_KEY:-}" > $OPSCREW_SSH_DIR/id_deploy; fi
+            - printf '%s\\n' "\${OPSCREW_SSH_PRIVATE_KEY:-}" > $OPSCREW_SSH_DIR/id_deploy
             - chmod 600 $OPSCREW_SSH_DIR/id_deploy
             - |-
               cat <<'OPSCREW_PINNED_HOSTS_EOF' > $OPSCREW_SSH_DIR/known_hosts
@@ -955,7 +1161,7 @@ pipelines:
                 echo "The server already runs $OPSCREW_ROLLBACK_TO, so this rollback would change nothing. Choose an earlier version." >&2
                 exit 1
               fi
-            - cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/shop/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true" || true; remove_ssh_dir; }
+            - cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/shop/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true; rm -f /srv/apps/shop/.docker/config.json" || true; remove_ssh_dir; }
             - printf '%s\\n' "$BITBUCKET_PACKAGES_TOKEN" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "umask 077 && mkdir -p /srv/apps/shop/.docker && chmod 700 /srv/apps/shop/.docker && DOCKER_CONFIG=/srv/apps/shop/.docker docker login '$REGISTRY_HOST' -u '$BITBUCKET_PACKAGES_USERNAME' --password-stdin"
             - trap cleanup_logout EXIT
             - |-
@@ -968,8 +1174,8 @@ pipelines:
             - printf 'IMAGE=%s\\nMODE=%s\\n' "$TARGET_IMAGE" rollback > .opscrew-rollback.target
             - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/shop'
             - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' 'opscrew/runtime/edge' "deploy@$DEPLOY_HOST:/srv/apps/shop/"
-            - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/shop/.start.switched && umask 077 && { if [ -f /srv/apps/shop/app.env ]; then cp -p /srv/apps/shop/app.env /srv/apps/shop/app.env.previous; else rm -f /srv/apps/shop/app.env.previous; fi; } && cat > /srv/apps/shop/app.env'
-            - (if [ -f "\${OPSCREW_SERVICE_DB_ENV:-}" ]; then cat "\${OPSCREW_SERVICE_DB_ENV}"; else printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/shop/db.env'
+            - (printf '%s\\n' "\${OPSCREW_APP_ENV:-}") | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/shop/.start.switched && umask 077 && { if [ -f /srv/apps/shop/app.env ]; then cp -p /srv/apps/shop/app.env /srv/apps/shop/app.env.previous; else rm -f /srv/apps/shop/app.env.previous; fi; } && cat > /srv/apps/shop/app.env'
+            - (printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}") | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/shop/db.env'
             - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/shop && rm -f .env.previous && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
             - |-
               START_SCRIPT_TMP="$(umask 077 && mktemp)"
@@ -979,15 +1185,130 @@ pipelines:
               EDGE_DIR="\${OPSCREW_EDGE_DIR:-/srv/edge}"
               set -eu
               export DOCKER_CONFIG="$APPS_DIR"/shop/.docker
-              trap 'docker logout ghcr.io > /dev/null 2>&1' EXIT
+              _registry="\${1:-}"
+              _registry="\${_registry%%/*}"
+              trap 'docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
               cd "$APPS_DIR"/shop
               if [ "\${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ] || [ "\${2:-deploy}" != rollback ]; then
                 exec 7> .start.lock
                 flock 7
               fi
               if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; case "$held" in "held rotation "*) printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" ;; *) printf '::error::OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
+              _pn_default_routes() { awk '$1 == "00000000000000000000000000000000" && $2 == "00" && $NF != "lo" { print $9 ":" $NF }' "$@"; }
+              _pn_passing_addresses() { awk '$4 == "00" && $1 ~ /^[23]/ && $5 !~ /^[89a-f]/ && $6 != "lo" { print $6 }' "$@"; }
+              _pn_ipv6_here() {
+                _pn_routes=$(_pn_default_routes /proc/net/ipv6_route 2> /dev/null) || return 1
+                [ -n "$_pn_routes" ] || return 1
+                if [ "$(cat /proc/sys/net/ipv6/conf/all/forwarding 2> /dev/null)" = 1 ]; then return 0; fi
+                _pn_risky=
+                for _pn_route in $_pn_routes; do
+                  case "$_pn_route" in
+                    ???[4-7c-f]*)
+                      _pn_dev="\${_pn_route#*:}"
+                      if [ "$(cat "/proc/sys/net/ipv6/conf/$_pn_dev/accept_ra" 2> /dev/null)" != 2 ]; then _pn_risky=$_pn_dev; fi
+                      ;;
+                  esac
+                done
+                for _pn_dev in $(_pn_passing_addresses /proc/net/if_inet6 2> /dev/null); do
+                  if [ "$(cat "/proc/sys/net/ipv6/conf/$_pn_dev/accept_ra" 2> /dev/null)" = 1 ]; then _pn_risky=$_pn_dev; fi
+                done
+                if [ -n "$_pn_risky" ]; then
+                  echo "::notice::This server gets its IPv6 route or address from router advertisements on $_pn_risky, which its kernel would drop with IPv6 on in Docker, so visitors over IPv6 reach the app from an address of Docker's. OpsCrew's guide, \\"Visitors over IPv6\\", says what you can do."
+                  return 1
+                fi
+                if [ ! -e /var/lib/opscrew-ipv6 ] && [ ! -e /usr/local/sbin/opscrew-install-docker ]; then
+                  echo "::notice::Visitors over IPv6 reach the app from an address of Docker's until you run opscrew provision and approve IPv6 forwarding on this server."
+                  return 1
+                fi
+              }
+              public_network() {
+                _pn_now=$(docker network inspect "$1" --format '{{.EnableIPv6}}' 2> /dev/null) || _pn_now=
+                _pn_want=false
+                _pn_mark=
+                case "\${3:-}" in
+                  no) ;;
+                  off) _pn_mark=$(docker version --format '{{.Server.Version}}' 2> /dev/null) || _pn_mark= ;;
+                  *)
+                    if [ -e /proc/net/if_inet6 ]; then
+                      if [ "$_pn_now" = true ]; then return 0; fi
+                      _pn_off=$(docker network inspect "$1" --format '{{index .Labels "dev.opscrew.ipv6-off"}}' 2> /dev/null) || _pn_off=
+                      if [ -n "$_pn_off" ] && [ "$_pn_off" = "$(docker version --format '{{.Server.Version}}' 2> /dev/null)" ]; then
+                        if [ "$_pn_now" = false ]; then return 0; fi
+                      elif _pn_ipv6_here; then
+                        docker network rm "$1-try" > /dev/null 2>&1 || true
+                        if docker network create "$1-try" --ipv6 --label "com.docker.compose.project=$2" > /dev/null 2>&1; then
+                          docker network rm "$1-try" > /dev/null
+                          _pn_want=true
+                        else
+                          _pn_mark=$(docker version --format '{{.Server.Version}}' 2> /dev/null) || _pn_mark=
+                          echo "::notice::Docker on this server can't make a network with IPv6 (Docker 27 and newer can), so visitors over IPv6 reach the app from an address of Docker's."
+                        fi
+                      fi
+                    fi
+                    ;;
+                esac
+                if [ "$_pn_now" = "$_pn_want" ]; then return 0; fi
+                _pn_containers=
+                if [ -n "$_pn_now" ]; then
+                  _pn_containers=$(docker ps -aq --filter "network=$1") || _pn_containers=
+                  for _pn_c in $_pn_containers; do docker network disconnect -f "$1" "$_pn_c" > /dev/null 2>&1 || true; done
+                  if ! docker network rm "$1" > /dev/null; then
+                    echo "::notice::The Docker network $1 could not be replaced, so it stays as it is."
+                    _pn_want=keep
+                  fi
+                fi
+                _pn_project="com.docker.compose.project=$2"
+                if [ "$_pn_want" = true ]; then
+                  docker network create "$1" --ipv6 --label "$_pn_project" > /dev/null
+                  if grep -qi '^ENABLED=yes' /etc/ufw/ufw.conf 2> /dev/null; then
+                    echo "::notice::ufw is on here, and its rules no longer apply over IPv6 to the ports of the network $1, as they never do over IPv4: Docker passes that traffic on before them."
+                  fi
+                elif [ "$_pn_want" = keep ]; then
+                  :
+                elif [ -n "$_pn_mark" ]; then
+                  docker network create "$1" --label "$_pn_project" --label "dev.opscrew.ipv6-off=$_pn_mark" > /dev/null
+                else
+                  docker network create "$1" --label "$_pn_project" > /dev/null
+                fi
+                _pn_status=0
+                for _pn_c in $_pn_containers; do docker network connect "$1" "$_pn_c" > /dev/null || _pn_status=1; done
+                return "$_pn_status"
+              }
+              public_network_check() {
+                for _pn_c in $(docker ps -q --filter "label=com.docker.compose.project=$2"); do
+                  _pn_open=$(docker inspect "$_pn_c" --format '{{if not (index .NetworkSettings.Networks "'"$1"'")}}{{range .HostConfig.PortBindings}}{{range .}}{{if or (eq .HostIp "") (eq .HostIp "0.0.0.0") (eq .HostIp "::")}}open{{end}}{{end}}{{end}}{{end}}' 2> /dev/null) || continue
+                  if [ -n "$_pn_open" ] && ! docker network connect "$1" "$_pn_c" > /dev/null 2>&1; then
+                    echo "::notice::A container of $2 that publishes ports is not on the Docker network $1, so its visitors may not reach it: deploy again, and if this stays, restart Docker."
+                  fi
+                done
+                _pn_now=$(docker network inspect "$1" --format '{{.EnableIPv6}}' 2> /dev/null) || _pn_now=
+                if [ "$_pn_now" != true ]; then return 0; fi
+                for _pn_c in $(docker ps -q --filter "network=$1"); do
+                  _pn_routes=$(docker exec "$_pn_c" cat /proc/net/ipv6_route 2> /dev/null < /dev/null) || continue
+                  if [ -z "$(printf '%s\\n' "$_pn_routes" | _pn_default_routes)" ]; then
+                    echo "::notice::Docker does not publish these ports through the network with IPv6 ($1), so visitors over IPv6 reach the app from an address of Docker's."
+                    public_network "$1" "$2" off
+                    return
+                  fi
+                done
+              }
+              public_network_ports() {
+                if [ "$(docker network inspect "$1" --format '{{.EnableIPv6}}' 2> /dev/null)" != true ]; then return 0; fi
+                for _pn_c in $(docker ps -q --filter "network=$1"); do
+                  if ! docker exec "$_pn_c" cat /proc/net/tcp6 > /dev/null 2>&1 < /dev/null; then
+                    echo "::notice::OpsCrew could not check in the container $_pn_c whether its public ports answer over IPv6."
+                    continue
+                  fi
+                  for _pn_port in $(docker inspect "$_pn_c" --format '{{range $port, $to := .NetworkSettings.Ports}}{{range $to}}{{if eq .HostIp "::"}}{{$port}} {{end}}{{end}}{{end}}'); do
+                    _pn_state=0A; if [ "\${_pn_port#*/}" = udp ]; then _pn_state=07; fi
+                    if ! docker exec "$_pn_c" cat "/proc/net/\${_pn_port#*/}6" 2> /dev/null < /dev/null | awk -v p="$(printf %04X "\${_pn_port%/*}")" -v s="$_pn_state" '{ split($2, a, ":") } a[2] == p && $4 == s && a[1] != "00000000000000000000000001000000" && a[1] !~ /^0000000000000000FFFF0000/ { found = 1 } END { exit !found }'; then
+                      echo "::notice::Nothing listens over IPv6 on the port $_pn_port in $(docker inspect "$_pn_c" --format '{{.Name}}' | tr -d /), so visitors over IPv6 can't use it: make the app listen on :: as well, or remove app.publicPortsIpv6."
+                    fi
+                  done
+                done
+              }
               if [ -f .maintenance ]; then
-                trap 'if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
+                trap 'if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
                 trap 'exit 129' HUP
                 trap 'exit 130' INT
                 trap 'exit 141' PIPE
@@ -1116,6 +1437,7 @@ pipelines:
               (
                 flock 9
                 docker network inspect opscrew-edge > /dev/null 2>&1 || docker network create opscrew-edge > /dev/null
+                public_network opscrew-edge-public opscrew-edge
                 uploaded="$(sed -n 's/^x-opscrew-edge-version: //p' edge/compose.yaml)"
                 current="$(sed -n 's/^x-opscrew-edge-version: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
                 proxy="$(sed -n 's/^x-opscrew-edge-proxy: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
@@ -1194,6 +1516,7 @@ pipelines:
                   echo '::error::OpsCrew'\\''s shared edge on the server (Caddy and kamal-proxy, in '"$EDGE_DIR"') did not start or did not accept this app'\\''s site (opscrew/runtime/edge/sites/shop.caddy), so the new version was not started, the previous version keeps serving and Caddy keeps the site it had. The error is above: fix its cause (for example a port another program uses, or a hostname another app on the server serves) and push again.'
                   exit 1
                 fi
+                public_network_check opscrew-edge-public opscrew-edge
                 rm -f "$EDGE_DIR"/sites/shop.conf
                 rm -rf "$EDGE_DIR"/tls/shop
               ) 9> "$EDGE_DIR"/.lock
@@ -1256,7 +1579,7 @@ pipelines:
                 saved=""
                 before="$(sed -n 's/^APP_IMAGE=//p' .env)"
                 (umask 077; printf 'target=%s\\nAPP_IMAGE=%s\\nsaved=%s\\nchanged=%s\\n' "$target" "$before" "$saved" 0 > .database.changed)
-                trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
+                trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
                 if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
                 docker compose stop app
                 parts=""
@@ -1329,7 +1652,7 @@ pipelines:
                   install_edge
                   _edge_installed=1
                 fi
-                trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
+                trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
                 if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
                 printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
                 docker compose up -d --no-deps --remove-orphans app
@@ -1436,8 +1759,10 @@ pipelines:
                 "$APP_IMAGE_BASE"@sha256:*) ;;
                 *) echo "The deploy gave no image digest of $APP_IMAGE_BASE, so OpsCrew tagged nothing." >&2; exit 1 ;;
               esac
-            - export DOCKER_CONFIG="\${BITBUCKET_CLONE_DIR}/.opscrew-docker"
-            - agent_logout() { docker logout "$REGISTRY_HOST" > /dev/null 2>&1 || true; rm -rf "$DOCKER_CONFIG"; }
+            - |-
+              OPSCREW_LOGIN_DIR="$(mktemp -d /tmp/opscrew-docker.XXXXXX)"
+              export DOCKER_CONFIG="$OPSCREW_LOGIN_DIR"
+            - agent_logout() { docker logout "$REGISTRY_HOST" > /dev/null 2>&1 || true; rm -rf "$DOCKER_CONFIG"; cleanup_logout; }
             - trap agent_logout EXIT
             - printf '%s\\n' "$BITBUCKET_PACKAGES_TOKEN" | docker login "$REGISTRY_HOST" -u "$BITBUCKET_PACKAGES_USERNAME" --password-stdin
             - "# Tag-only: the image keeps its digest. The running label first, so a failed previous label never leaves it stale."
@@ -1460,6 +1785,27 @@ pipelines:
           after-script:
             - set -eu
             - if [ "\${BITBUCKET_EXIT_CODE:-1}" -eq 0 ]; then rm -f .opscrew-rollback.target; exit 0; fi
+            - |-
+              trap 'exit 143' HUP INT TERM
+              export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+              unset IFS
+              _dropped=
+              for _name in $(env | sed -nE 's/^((DOCKER|BUILDX|BUILDKIT|EXPERIMENTAL_BUILDKIT|OTEL|LD|GIT)_[A-Za-z0-9_]*|SSL_CERT_FILE|SSL_CERT_DIR|GODEBUG|TMPDIR|BASH_ENV|XDG_CONFIG_HOME)=.*/\\1/p'); do
+                case "$_name" in DOCKER_HOST | DOCKER_VERSION | DOCKER_BUILDX_VERSION | DOCKER_COMPOSE_VERSION | DOCKER_TLS_CERTDIR | DOCKER_BUILDKIT) continue ;; esac
+                eval "_set=\\\${$_name+set}"
+                if [ "$_set" = set ]; then unset "$_name"; _dropped="$_dropped $_name"; fi
+              done
+              if [ -n "$_dropped" ]; then echo "OpsCrew doesn't use these settings of this pipeline, because whoever starts a run can change them:$_dropped. The step goes on with the defaults. Behind a company proxy, see OpsCrew's Bitbucket guide." >&2; fi
+            - |-
+              other_docker() { echo 'DOCKER_HOST points this step at a Docker that isn'\\''t its own, so nothing changed. Start the pipeline without DOCKER_HOST, and remove it from the repository'\\''s, the workspace'\\''s and the deployment environment'\\''s variables.' >&2; exit 1; }
+              _docker="\${DOCKER_HOST:-}"
+              case "$_docker" in
+                "" | unix:///var/run/docker.sock | unix:///run/docker.sock) ;;
+                tcp://localhost:*) _docker="\${_docker#tcp://localhost:}" ;;
+                tcp://127.0.0.1:*) _docker="\${_docker#tcp://127.0.0.1:}" ;;
+                *) other_docker ;;
+              esac
+              case "\${DOCKER_HOST:-}" in tcp:*) case "$_docker" in "" | *[!0123456789]*) other_docker ;; esac ;; esac
             - if [ ! -f .opscrew-rollback.target ]; then exit 0; fi
             - IMAGE="$(sed -n 's/^IMAGE=//p' .opscrew-rollback.target)"
             - MODE="$(sed -n 's/^MODE=//p' .opscrew-rollback.target)"
@@ -1469,7 +1815,7 @@ pipelines:
             - remove_ssh_dir() { rm -rf "$OPSCREW_SSH_DIR"; }
             - trap remove_ssh_dir EXIT
             - mkdir -p $OPSCREW_SSH_DIR && chmod 700 $OPSCREW_SSH_DIR
-            - if [ -f "\${OPSCREW_SSH_PRIVATE_KEY:-}" ]; then cp "\${OPSCREW_SSH_PRIVATE_KEY}" $OPSCREW_SSH_DIR/id_deploy; else printf '%s\\n' "\${OPSCREW_SSH_PRIVATE_KEY:-}" > $OPSCREW_SSH_DIR/id_deploy; fi
+            - printf '%s\\n' "\${OPSCREW_SSH_PRIVATE_KEY:-}" > $OPSCREW_SSH_DIR/id_deploy
             - chmod 600 $OPSCREW_SSH_DIR/id_deploy
             - |-
               cat <<'OPSCREW_PINNED_HOSTS_EOF' > $OPSCREW_SSH_DIR/known_hosts
@@ -1708,8 +2054,31 @@ pipelines:
                   - docker
                 script:
                   - set -eu
+                  - |-
+                    trap 'exit 143' HUP INT TERM
+                    export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+                    unset IFS
+                    _dropped=
+                    for _name in $(env | sed -nE 's/^((DOCKER|BUILDX|BUILDKIT|EXPERIMENTAL_BUILDKIT|OTEL|LD|GIT)_[A-Za-z0-9_]*|SSL_CERT_FILE|SSL_CERT_DIR|GODEBUG|TMPDIR|BASH_ENV|XDG_CONFIG_HOME)=.*/\\1/p'); do
+                      case "$_name" in DOCKER_HOST | DOCKER_VERSION | DOCKER_BUILDX_VERSION | DOCKER_COMPOSE_VERSION | DOCKER_TLS_CERTDIR | DOCKER_BUILDKIT) continue ;; esac
+                      eval "_set=\\\${$_name+set}"
+                      if [ "$_set" = set ]; then unset "$_name"; _dropped="$_dropped $_name"; fi
+                    done
+                    if [ -n "$_dropped" ]; then echo "OpsCrew doesn't use these settings of this pipeline, because whoever starts a run can change them:$_dropped. The step goes on with the defaults. Behind a company proxy, see OpsCrew's Bitbucket guide." >&2; fi
+                  - |-
+                    other_docker() { echo 'DOCKER_HOST points this step at a Docker that isn'\\''t its own, so nothing changed. Start the pipeline without DOCKER_HOST, and remove it from the repository'\\''s, the workspace'\\''s and the deployment environment'\\''s variables.' >&2; exit 1; }
+                    _docker="\${DOCKER_HOST:-}"
+                    case "$_docker" in
+                      "" | unix:///var/run/docker.sock | unix:///run/docker.sock) ;;
+                      tcp://localhost:*) _docker="\${_docker#tcp://localhost:}" ;;
+                      tcp://127.0.0.1:*) _docker="\${_docker#tcp://127.0.0.1:}" ;;
+                      *) other_docker ;;
+                    esac
+                    case "\${DOCKER_HOST:-}" in tcp:*) case "$_docker" in "" | *[!0123456789]*) other_docker ;; esac ;; esac
                   - case "$(uname -m)" in x86_64 | amd64) ;; *) echo 'The server is x86-64 and this runner is not, so the image it builds would not run there. Bitbucket'\\''s own runners build it, so deploy to a server with this runner'\\''s CPU type, or from a repository on another Git host.' >&2; exit 1 ;; esac
-                  - export DOCKER_CONFIG="\${BITBUCKET_CLONE_DIR}/.opscrew-docker"
+                  - |-
+                    OPSCREW_LOGIN_DIR="$(mktemp -d /tmp/opscrew-docker.XXXXXX)"
+                    export DOCKER_CONFIG="$OPSCREW_LOGIN_DIR"
                   - REGISTRY_HOST='docker.io'
                   - APP_IMAGE_BASE='docker.io/acme/shop'
                   - |-
@@ -1731,7 +2100,7 @@ pipelines:
                     trap cleanup_build_secrets EXIT
                     set --
                     if [ -n "\${OPSCREW_BUILD_ENV:-}" ]; then
-                      (umask 077 && (if [ -f "\${OPSCREW_BUILD_ENV:-}" ]; then cat "\${OPSCREW_BUILD_ENV}"; else printf '%s\\n' "\${OPSCREW_BUILD_ENV:-}"; fi) > "$BUILD_SECRETS_DIR/_env")
+                      (umask 077 && (printf '%s\\n' "\${OPSCREW_BUILD_ENV:-}") > "$BUILD_SECRETS_DIR/_env")
                       while IFS= read -r line || [ -n "$line" ]; do
                         case "$line" in
                           "" | "#"*) continue ;;
@@ -1739,6 +2108,7 @@ pipelines:
                             arg_key="\${line%%=*}"
                             case "$arg_key" in
                               "" | [0-9]* | *[!A-Za-z0-9_]*) echo "Invalid build arg name: $arg_key" >&2; exit 1 ;;
+                              BUILDKIT_*) echo "The build argument $arg_key is one of the build tool's own settings, so nothing was built. Remove it from the build's values." >&2; exit 1 ;;
                             esac
                             set -- "$@" --build-arg "$line"
                             ;;
@@ -1746,7 +2116,7 @@ pipelines:
                       done < "$BUILD_SECRETS_DIR/_env"
                     fi
                     if [ -n "\${OPSCREW_BUILD_SECRETS:-}" ]; then
-                      (umask 077 && (if [ -f "\${OPSCREW_BUILD_SECRETS:-}" ]; then cat "\${OPSCREW_BUILD_SECRETS}"; else printf '%s\\n' "\${OPSCREW_BUILD_SECRETS:-}"; fi) > "$BUILD_SECRETS_DIR/_secrets")
+                      (umask 077 && (printf '%s\\n' "\${OPSCREW_BUILD_SECRETS:-}") > "$BUILD_SECRETS_DIR/_secrets")
                       while IFS= read -r line || [ -n "$line" ]; do
                         case "$line" in
                           "" | "#"*) continue ;;
@@ -1785,13 +2155,34 @@ pipelines:
                 services:
                   - docker
                 script:
+                  - |-
+                    trap 'exit 143' HUP INT TERM
+                    export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+                    unset IFS
+                    _dropped=
+                    for _name in $(env | sed -nE 's/^((DOCKER|BUILDX|BUILDKIT|EXPERIMENTAL_BUILDKIT|OTEL|LD|GIT)_[A-Za-z0-9_]*|SSL_CERT_FILE|SSL_CERT_DIR|GODEBUG|TMPDIR|BASH_ENV|XDG_CONFIG_HOME)=.*/\\1/p'); do
+                      case "$_name" in DOCKER_HOST | DOCKER_VERSION | DOCKER_BUILDX_VERSION | DOCKER_COMPOSE_VERSION | DOCKER_TLS_CERTDIR | DOCKER_BUILDKIT) continue ;; esac
+                      eval "_set=\\\${$_name+set}"
+                      if [ "$_set" = set ]; then unset "$_name"; _dropped="$_dropped $_name"; fi
+                    done
+                    if [ -n "$_dropped" ]; then echo "OpsCrew doesn't use these settings of this pipeline, because whoever starts a run can change them:$_dropped. The step goes on with the defaults. Behind a company proxy, see OpsCrew's Bitbucket guide." >&2; fi
+                  - |-
+                    other_docker() { echo 'DOCKER_HOST points this step at a Docker that isn'\\''t its own, so nothing changed. Start the pipeline without DOCKER_HOST, and remove it from the repository'\\''s, the workspace'\\''s and the deployment environment'\\''s variables.' >&2; exit 1; }
+                    _docker="\${DOCKER_HOST:-}"
+                    case "$_docker" in
+                      "" | unix:///var/run/docker.sock | unix:///run/docker.sock) ;;
+                      tcp://localhost:*) _docker="\${_docker#tcp://localhost:}" ;;
+                      tcp://127.0.0.1:*) _docker="\${_docker#tcp://127.0.0.1:}" ;;
+                      *) other_docker ;;
+                    esac
+                    case "\${DOCKER_HOST:-}" in tcp:*) case "$_docker" in "" | *[!0123456789]*) other_docker ;; esac ;; esac
                   - set -eu
                   - . ./.opscrew-image.env
                   - OPSCREW_SSH_DIR="$(mktemp -d "\${TMPDIR:-/tmp}/opscrew-ssh.XXXXXX")"
                   - remove_ssh_dir() { rm -rf "$OPSCREW_SSH_DIR"; }
                   - trap remove_ssh_dir EXIT
                   - mkdir -p $OPSCREW_SSH_DIR && chmod 700 $OPSCREW_SSH_DIR
-                  - if [ -f "\${OPSCREW_SSH_PRIVATE_KEY:-}" ]; then cp "\${OPSCREW_SSH_PRIVATE_KEY}" $OPSCREW_SSH_DIR/id_deploy; else printf '%s\\n' "\${OPSCREW_SSH_PRIVATE_KEY:-}" > $OPSCREW_SSH_DIR/id_deploy; fi
+                  - printf '%s\\n' "\${OPSCREW_SSH_PRIVATE_KEY:-}" > $OPSCREW_SSH_DIR/id_deploy
                   - chmod 600 $OPSCREW_SSH_DIR/id_deploy
                   - |-
                     cat <<'OPSCREW_PINNED_HOSTS_EOF' > $OPSCREW_SSH_DIR/known_hosts
@@ -1866,15 +2257,15 @@ pipelines:
                         exit 1
                         ;;
                     esac
-                  - cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/shop/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true" || true; remove_ssh_dir; }
+                  - cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/shop/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true; rm -f /srv/apps/shop/.docker/config.json" || true; remove_ssh_dir; }
                   - printf '%s\\n' "$OPSCREW_REGISTRY_TOKEN" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "umask 077 && mkdir -p /srv/apps/shop/.docker && chmod 700 /srv/apps/shop/.docker && DOCKER_CONFIG=/srv/apps/shop/.docker docker login '$REGISTRY_HOST' -u '$OPSCREW_REGISTRY_USER' --password-stdin"
                   - trap cleanup_logout EXIT
                   - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/shop/.start.switched /srv/apps/shop/app.env.previous'
                   - printf 'IMAGE=%s\\nMODE=%s\\n' "$APP_IMAGE" deploy > .opscrew-rollback.target
                   - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/shop'
                   - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' 'opscrew/runtime/edge' "deploy@$DEPLOY_HOST:/srv/apps/shop/"
-                  - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/shop/.start.switched && umask 077 && { if [ -f /srv/apps/shop/app.env ]; then cp -p /srv/apps/shop/app.env /srv/apps/shop/app.env.previous; else rm -f /srv/apps/shop/app.env.previous; fi; } && cat > /srv/apps/shop/app.env'
-                  - (if [ -f "\${OPSCREW_SERVICE_DB_ENV:-}" ]; then cat "\${OPSCREW_SERVICE_DB_ENV}"; else printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/shop/db.env'
+                  - (printf '%s\\n' "\${OPSCREW_APP_ENV:-}") | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/shop/.start.switched && umask 077 && { if [ -f /srv/apps/shop/app.env ]; then cp -p /srv/apps/shop/app.env /srv/apps/shop/app.env.previous; else rm -f /srv/apps/shop/app.env.previous; fi; } && cat > /srv/apps/shop/app.env'
+                  - (printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}") | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/shop/db.env'
                   - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/shop && rm -f .env.previous && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
                   - |-
                     START_SCRIPT_TMP="$(umask 077 && mktemp)"
@@ -1884,15 +2275,130 @@ pipelines:
                     EDGE_DIR="\${OPSCREW_EDGE_DIR:-/srv/edge}"
                     set -eu
                     export DOCKER_CONFIG="$APPS_DIR"/shop/.docker
-                    trap 'docker logout ghcr.io > /dev/null 2>&1' EXIT
+                    _registry="\${1:-}"
+                    _registry="\${_registry%%/*}"
+                    trap 'docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
                     cd "$APPS_DIR"/shop
                     if [ "\${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ] || [ "\${2:-deploy}" != rollback ]; then
                       exec 7> .start.lock
                       flock 7
                     fi
                     if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; case "$held" in "held rotation "*) printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" ;; *) printf '::error::OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
+                    _pn_default_routes() { awk '$1 == "00000000000000000000000000000000" && $2 == "00" && $NF != "lo" { print $9 ":" $NF }' "$@"; }
+                    _pn_passing_addresses() { awk '$4 == "00" && $1 ~ /^[23]/ && $5 !~ /^[89a-f]/ && $6 != "lo" { print $6 }' "$@"; }
+                    _pn_ipv6_here() {
+                      _pn_routes=$(_pn_default_routes /proc/net/ipv6_route 2> /dev/null) || return 1
+                      [ -n "$_pn_routes" ] || return 1
+                      if [ "$(cat /proc/sys/net/ipv6/conf/all/forwarding 2> /dev/null)" = 1 ]; then return 0; fi
+                      _pn_risky=
+                      for _pn_route in $_pn_routes; do
+                        case "$_pn_route" in
+                          ???[4-7c-f]*)
+                            _pn_dev="\${_pn_route#*:}"
+                            if [ "$(cat "/proc/sys/net/ipv6/conf/$_pn_dev/accept_ra" 2> /dev/null)" != 2 ]; then _pn_risky=$_pn_dev; fi
+                            ;;
+                        esac
+                      done
+                      for _pn_dev in $(_pn_passing_addresses /proc/net/if_inet6 2> /dev/null); do
+                        if [ "$(cat "/proc/sys/net/ipv6/conf/$_pn_dev/accept_ra" 2> /dev/null)" = 1 ]; then _pn_risky=$_pn_dev; fi
+                      done
+                      if [ -n "$_pn_risky" ]; then
+                        echo "::notice::This server gets its IPv6 route or address from router advertisements on $_pn_risky, which its kernel would drop with IPv6 on in Docker, so visitors over IPv6 reach the app from an address of Docker's. OpsCrew's guide, \\"Visitors over IPv6\\", says what you can do."
+                        return 1
+                      fi
+                      if [ ! -e /var/lib/opscrew-ipv6 ] && [ ! -e /usr/local/sbin/opscrew-install-docker ]; then
+                        echo "::notice::Visitors over IPv6 reach the app from an address of Docker's until you run opscrew provision and approve IPv6 forwarding on this server."
+                        return 1
+                      fi
+                    }
+                    public_network() {
+                      _pn_now=$(docker network inspect "$1" --format '{{.EnableIPv6}}' 2> /dev/null) || _pn_now=
+                      _pn_want=false
+                      _pn_mark=
+                      case "\${3:-}" in
+                        no) ;;
+                        off) _pn_mark=$(docker version --format '{{.Server.Version}}' 2> /dev/null) || _pn_mark= ;;
+                        *)
+                          if [ -e /proc/net/if_inet6 ]; then
+                            if [ "$_pn_now" = true ]; then return 0; fi
+                            _pn_off=$(docker network inspect "$1" --format '{{index .Labels "dev.opscrew.ipv6-off"}}' 2> /dev/null) || _pn_off=
+                            if [ -n "$_pn_off" ] && [ "$_pn_off" = "$(docker version --format '{{.Server.Version}}' 2> /dev/null)" ]; then
+                              if [ "$_pn_now" = false ]; then return 0; fi
+                            elif _pn_ipv6_here; then
+                              docker network rm "$1-try" > /dev/null 2>&1 || true
+                              if docker network create "$1-try" --ipv6 --label "com.docker.compose.project=$2" > /dev/null 2>&1; then
+                                docker network rm "$1-try" > /dev/null
+                                _pn_want=true
+                              else
+                                _pn_mark=$(docker version --format '{{.Server.Version}}' 2> /dev/null) || _pn_mark=
+                                echo "::notice::Docker on this server can't make a network with IPv6 (Docker 27 and newer can), so visitors over IPv6 reach the app from an address of Docker's."
+                              fi
+                            fi
+                          fi
+                          ;;
+                      esac
+                      if [ "$_pn_now" = "$_pn_want" ]; then return 0; fi
+                      _pn_containers=
+                      if [ -n "$_pn_now" ]; then
+                        _pn_containers=$(docker ps -aq --filter "network=$1") || _pn_containers=
+                        for _pn_c in $_pn_containers; do docker network disconnect -f "$1" "$_pn_c" > /dev/null 2>&1 || true; done
+                        if ! docker network rm "$1" > /dev/null; then
+                          echo "::notice::The Docker network $1 could not be replaced, so it stays as it is."
+                          _pn_want=keep
+                        fi
+                      fi
+                      _pn_project="com.docker.compose.project=$2"
+                      if [ "$_pn_want" = true ]; then
+                        docker network create "$1" --ipv6 --label "$_pn_project" > /dev/null
+                        if grep -qi '^ENABLED=yes' /etc/ufw/ufw.conf 2> /dev/null; then
+                          echo "::notice::ufw is on here, and its rules no longer apply over IPv6 to the ports of the network $1, as they never do over IPv4: Docker passes that traffic on before them."
+                        fi
+                      elif [ "$_pn_want" = keep ]; then
+                        :
+                      elif [ -n "$_pn_mark" ]; then
+                        docker network create "$1" --label "$_pn_project" --label "dev.opscrew.ipv6-off=$_pn_mark" > /dev/null
+                      else
+                        docker network create "$1" --label "$_pn_project" > /dev/null
+                      fi
+                      _pn_status=0
+                      for _pn_c in $_pn_containers; do docker network connect "$1" "$_pn_c" > /dev/null || _pn_status=1; done
+                      return "$_pn_status"
+                    }
+                    public_network_check() {
+                      for _pn_c in $(docker ps -q --filter "label=com.docker.compose.project=$2"); do
+                        _pn_open=$(docker inspect "$_pn_c" --format '{{if not (index .NetworkSettings.Networks "'"$1"'")}}{{range .HostConfig.PortBindings}}{{range .}}{{if or (eq .HostIp "") (eq .HostIp "0.0.0.0") (eq .HostIp "::")}}open{{end}}{{end}}{{end}}{{end}}' 2> /dev/null) || continue
+                        if [ -n "$_pn_open" ] && ! docker network connect "$1" "$_pn_c" > /dev/null 2>&1; then
+                          echo "::notice::A container of $2 that publishes ports is not on the Docker network $1, so its visitors may not reach it: deploy again, and if this stays, restart Docker."
+                        fi
+                      done
+                      _pn_now=$(docker network inspect "$1" --format '{{.EnableIPv6}}' 2> /dev/null) || _pn_now=
+                      if [ "$_pn_now" != true ]; then return 0; fi
+                      for _pn_c in $(docker ps -q --filter "network=$1"); do
+                        _pn_routes=$(docker exec "$_pn_c" cat /proc/net/ipv6_route 2> /dev/null < /dev/null) || continue
+                        if [ -z "$(printf '%s\\n' "$_pn_routes" | _pn_default_routes)" ]; then
+                          echo "::notice::Docker does not publish these ports through the network with IPv6 ($1), so visitors over IPv6 reach the app from an address of Docker's."
+                          public_network "$1" "$2" off
+                          return
+                        fi
+                      done
+                    }
+                    public_network_ports() {
+                      if [ "$(docker network inspect "$1" --format '{{.EnableIPv6}}' 2> /dev/null)" != true ]; then return 0; fi
+                      for _pn_c in $(docker ps -q --filter "network=$1"); do
+                        if ! docker exec "$_pn_c" cat /proc/net/tcp6 > /dev/null 2>&1 < /dev/null; then
+                          echo "::notice::OpsCrew could not check in the container $_pn_c whether its public ports answer over IPv6."
+                          continue
+                        fi
+                        for _pn_port in $(docker inspect "$_pn_c" --format '{{range $port, $to := .NetworkSettings.Ports}}{{range $to}}{{if eq .HostIp "::"}}{{$port}} {{end}}{{end}}{{end}}'); do
+                          _pn_state=0A; if [ "\${_pn_port#*/}" = udp ]; then _pn_state=07; fi
+                          if ! docker exec "$_pn_c" cat "/proc/net/\${_pn_port#*/}6" 2> /dev/null < /dev/null | awk -v p="$(printf %04X "\${_pn_port%/*}")" -v s="$_pn_state" '{ split($2, a, ":") } a[2] == p && $4 == s && a[1] != "00000000000000000000000001000000" && a[1] !~ /^0000000000000000FFFF0000/ { found = 1 } END { exit !found }'; then
+                            echo "::notice::Nothing listens over IPv6 on the port $_pn_port in $(docker inspect "$_pn_c" --format '{{.Name}}' | tr -d /), so visitors over IPv6 can't use it: make the app listen on :: as well, or remove app.publicPortsIpv6."
+                          fi
+                        done
+                      done
+                    }
                     if [ -f .maintenance ]; then
-                      trap 'if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
+                      trap 'if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
                       trap 'exit 129' HUP
                       trap 'exit 130' INT
                       trap 'exit 141' PIPE
@@ -2021,6 +2527,7 @@ pipelines:
                     (
                       flock 9
                       docker network inspect opscrew-edge > /dev/null 2>&1 || docker network create opscrew-edge > /dev/null
+                      public_network opscrew-edge-public opscrew-edge
                       uploaded="$(sed -n 's/^x-opscrew-edge-version: //p' edge/compose.yaml)"
                       current="$(sed -n 's/^x-opscrew-edge-version: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
                       proxy="$(sed -n 's/^x-opscrew-edge-proxy: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
@@ -2099,6 +2606,7 @@ pipelines:
                         echo '::error::OpsCrew'\\''s shared edge on the server (Caddy and kamal-proxy, in '"$EDGE_DIR"') did not start or did not accept this app'\\''s site (opscrew/runtime/edge/sites/shop.caddy), so the new version was not started, the previous version keeps serving and Caddy keeps the site it had. The error is above: fix its cause (for example a port another program uses, or a hostname another app on the server serves) and push again.'
                         exit 1
                       fi
+                      public_network_check opscrew-edge-public opscrew-edge
                       rm -f "$EDGE_DIR"/sites/shop.conf
                       rm -rf "$EDGE_DIR"/tls/shop
                     ) 9> "$EDGE_DIR"/.lock
@@ -2161,7 +2669,7 @@ pipelines:
                       saved=""
                       before="$(sed -n 's/^APP_IMAGE=//p' .env)"
                       (umask 077; printf 'target=%s\\nAPP_IMAGE=%s\\nsaved=%s\\nchanged=%s\\n' "$target" "$before" "$saved" 0 > .database.changed)
-                      trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
+                      trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
                       if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
                       docker compose stop app
                       parts=""
@@ -2234,7 +2742,7 @@ pipelines:
                         install_edge
                         _edge_installed=1
                       fi
-                      trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
+                      trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
                       if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
                       printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
                       docker compose up -d --no-deps --remove-orphans app
@@ -2341,8 +2849,10 @@ pipelines:
                       "$APP_IMAGE_BASE"@sha256:*) ;;
                       *) echo "The deploy gave no image digest of $APP_IMAGE_BASE, so OpsCrew tagged nothing." >&2; exit 1 ;;
                     esac
-                  - export DOCKER_CONFIG="\${BITBUCKET_CLONE_DIR}/.opscrew-docker"
-                  - agent_logout() { docker logout "$REGISTRY_HOST" > /dev/null 2>&1 || true; rm -rf "$DOCKER_CONFIG"; }
+                  - |-
+                    OPSCREW_LOGIN_DIR="$(mktemp -d /tmp/opscrew-docker.XXXXXX)"
+                    export DOCKER_CONFIG="$OPSCREW_LOGIN_DIR"
+                  - agent_logout() { docker logout "$REGISTRY_HOST" > /dev/null 2>&1 || true; rm -rf "$DOCKER_CONFIG"; cleanup_logout; }
                   - trap agent_logout EXIT
                   - printf '%s\\n' "$OPSCREW_REGISTRY_TOKEN" | docker login "$REGISTRY_HOST" -u "$OPSCREW_REGISTRY_USER" --password-stdin
                   - "# Tag-only: the image keeps its digest. The running label first, so a failed previous label never leaves it stale."
@@ -2365,6 +2875,27 @@ pipelines:
                 after-script:
                   - set -eu
                   - if [ "\${BITBUCKET_EXIT_CODE:-1}" -eq 0 ]; then rm -f .opscrew-rollback.target; exit 0; fi
+                  - |-
+                    trap 'exit 143' HUP INT TERM
+                    export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+                    unset IFS
+                    _dropped=
+                    for _name in $(env | sed -nE 's/^((DOCKER|BUILDX|BUILDKIT|EXPERIMENTAL_BUILDKIT|OTEL|LD|GIT)_[A-Za-z0-9_]*|SSL_CERT_FILE|SSL_CERT_DIR|GODEBUG|TMPDIR|BASH_ENV|XDG_CONFIG_HOME)=.*/\\1/p'); do
+                      case "$_name" in DOCKER_HOST | DOCKER_VERSION | DOCKER_BUILDX_VERSION | DOCKER_COMPOSE_VERSION | DOCKER_TLS_CERTDIR | DOCKER_BUILDKIT) continue ;; esac
+                      eval "_set=\\\${$_name+set}"
+                      if [ "$_set" = set ]; then unset "$_name"; _dropped="$_dropped $_name"; fi
+                    done
+                    if [ -n "$_dropped" ]; then echo "OpsCrew doesn't use these settings of this pipeline, because whoever starts a run can change them:$_dropped. The step goes on with the defaults. Behind a company proxy, see OpsCrew's Bitbucket guide." >&2; fi
+                  - |-
+                    other_docker() { echo 'DOCKER_HOST points this step at a Docker that isn'\\''t its own, so nothing changed. Start the pipeline without DOCKER_HOST, and remove it from the repository'\\''s, the workspace'\\''s and the deployment environment'\\''s variables.' >&2; exit 1; }
+                    _docker="\${DOCKER_HOST:-}"
+                    case "$_docker" in
+                      "" | unix:///var/run/docker.sock | unix:///run/docker.sock) ;;
+                      tcp://localhost:*) _docker="\${_docker#tcp://localhost:}" ;;
+                      tcp://127.0.0.1:*) _docker="\${_docker#tcp://127.0.0.1:}" ;;
+                      *) other_docker ;;
+                    esac
+                    case "\${DOCKER_HOST:-}" in tcp:*) case "$_docker" in "" | *[!0123456789]*) other_docker ;; esac ;; esac
                   - if [ ! -f .opscrew-rollback.target ]; then exit 0; fi
                   - IMAGE="$(sed -n 's/^IMAGE=//p' .opscrew-rollback.target)"
                   - MODE="$(sed -n 's/^MODE=//p' .opscrew-rollback.target)"
@@ -2374,7 +2905,7 @@ pipelines:
                   - remove_ssh_dir() { rm -rf "$OPSCREW_SSH_DIR"; }
                   - trap remove_ssh_dir EXIT
                   - mkdir -p $OPSCREW_SSH_DIR && chmod 700 $OPSCREW_SSH_DIR
-                  - if [ -f "\${OPSCREW_SSH_PRIVATE_KEY:-}" ]; then cp "\${OPSCREW_SSH_PRIVATE_KEY}" $OPSCREW_SSH_DIR/id_deploy; else printf '%s\\n' "\${OPSCREW_SSH_PRIVATE_KEY:-}" > $OPSCREW_SSH_DIR/id_deploy; fi
+                  - printf '%s\\n' "\${OPSCREW_SSH_PRIVATE_KEY:-}" > $OPSCREW_SSH_DIR/id_deploy
                   - chmod 600 $OPSCREW_SSH_DIR/id_deploy
                   - |-
                     cat <<'OPSCREW_PINNED_HOSTS_EOF' > $OPSCREW_SSH_DIR/known_hosts
@@ -2602,12 +3133,33 @@ pipelines:
           services:
             - docker
           script:
+            - |-
+              trap 'exit 143' HUP INT TERM
+              export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+              unset IFS
+              _dropped=
+              for _name in $(env | sed -nE 's/^((DOCKER|BUILDX|BUILDKIT|EXPERIMENTAL_BUILDKIT|OTEL|LD|GIT)_[A-Za-z0-9_]*|SSL_CERT_FILE|SSL_CERT_DIR|GODEBUG|TMPDIR|BASH_ENV|XDG_CONFIG_HOME)=.*/\\1/p'); do
+                case "$_name" in DOCKER_HOST | DOCKER_VERSION | DOCKER_BUILDX_VERSION | DOCKER_COMPOSE_VERSION | DOCKER_TLS_CERTDIR | DOCKER_BUILDKIT) continue ;; esac
+                eval "_set=\\\${$_name+set}"
+                if [ "$_set" = set ]; then unset "$_name"; _dropped="$_dropped $_name"; fi
+              done
+              if [ -n "$_dropped" ]; then echo "OpsCrew doesn't use these settings of this pipeline, because whoever starts a run can change them:$_dropped. The step goes on with the defaults. Behind a company proxy, see OpsCrew's Bitbucket guide." >&2; fi
+            - |-
+              other_docker() { echo 'DOCKER_HOST points this step at a Docker that isn'\\''t its own, so nothing changed. Start the pipeline without DOCKER_HOST, and remove it from the repository'\\''s, the workspace'\\''s and the deployment environment'\\''s variables.' >&2; exit 1; }
+              _docker="\${DOCKER_HOST:-}"
+              case "$_docker" in
+                "" | unix:///var/run/docker.sock | unix:///run/docker.sock) ;;
+                tcp://localhost:*) _docker="\${_docker#tcp://localhost:}" ;;
+                tcp://127.0.0.1:*) _docker="\${_docker#tcp://127.0.0.1:}" ;;
+                *) other_docker ;;
+              esac
+              case "\${DOCKER_HOST:-}" in tcp:*) case "$_docker" in "" | *[!0123456789]*) other_docker ;; esac ;; esac
             - set -eu
             - OPSCREW_SSH_DIR="$(mktemp -d "\${TMPDIR:-/tmp}/opscrew-ssh.XXXXXX")"
             - remove_ssh_dir() { rm -rf "$OPSCREW_SSH_DIR"; }
             - trap remove_ssh_dir EXIT
             - mkdir -p $OPSCREW_SSH_DIR && chmod 700 $OPSCREW_SSH_DIR
-            - if [ -f "\${OPSCREW_SSH_PRIVATE_KEY:-}" ]; then cp "\${OPSCREW_SSH_PRIVATE_KEY}" $OPSCREW_SSH_DIR/id_deploy; else printf '%s\\n' "\${OPSCREW_SSH_PRIVATE_KEY:-}" > $OPSCREW_SSH_DIR/id_deploy; fi
+            - printf '%s\\n' "\${OPSCREW_SSH_PRIVATE_KEY:-}" > $OPSCREW_SSH_DIR/id_deploy
             - chmod 600 $OPSCREW_SSH_DIR/id_deploy
             - |-
               cat <<'OPSCREW_PINNED_HOSTS_EOF' > $OPSCREW_SSH_DIR/known_hosts
@@ -2645,7 +3197,7 @@ pipelines:
                 echo "The server already runs $OPSCREW_ROLLBACK_TO, so this rollback would change nothing. Choose an earlier version." >&2
                 exit 1
               fi
-            - cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/shop/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true" || true; remove_ssh_dir; }
+            - cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/shop/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true; rm -f /srv/apps/shop/.docker/config.json" || true; remove_ssh_dir; }
             - printf '%s\\n' "$OPSCREW_REGISTRY_TOKEN" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "umask 077 && mkdir -p /srv/apps/shop/.docker && chmod 700 /srv/apps/shop/.docker && DOCKER_CONFIG=/srv/apps/shop/.docker docker login '$REGISTRY_HOST' -u '$OPSCREW_REGISTRY_USER' --password-stdin"
             - trap cleanup_logout EXIT
             - |-
@@ -2658,8 +3210,8 @@ pipelines:
             - printf 'IMAGE=%s\\nMODE=%s\\n' "$TARGET_IMAGE" rollback > .opscrew-rollback.target
             - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/shop'
             - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' 'opscrew/runtime/edge' "deploy@$DEPLOY_HOST:/srv/apps/shop/"
-            - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/shop/.start.switched && umask 077 && { if [ -f /srv/apps/shop/app.env ]; then cp -p /srv/apps/shop/app.env /srv/apps/shop/app.env.previous; else rm -f /srv/apps/shop/app.env.previous; fi; } && cat > /srv/apps/shop/app.env'
-            - (if [ -f "\${OPSCREW_SERVICE_DB_ENV:-}" ]; then cat "\${OPSCREW_SERVICE_DB_ENV}"; else printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/shop/db.env'
+            - (printf '%s\\n' "\${OPSCREW_APP_ENV:-}") | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/shop/.start.switched && umask 077 && { if [ -f /srv/apps/shop/app.env ]; then cp -p /srv/apps/shop/app.env /srv/apps/shop/app.env.previous; else rm -f /srv/apps/shop/app.env.previous; fi; } && cat > /srv/apps/shop/app.env'
+            - (printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}") | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/shop/db.env'
             - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/shop && rm -f .env.previous && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
             - |-
               START_SCRIPT_TMP="$(umask 077 && mktemp)"
@@ -2669,15 +3221,130 @@ pipelines:
               EDGE_DIR="\${OPSCREW_EDGE_DIR:-/srv/edge}"
               set -eu
               export DOCKER_CONFIG="$APPS_DIR"/shop/.docker
-              trap 'docker logout ghcr.io > /dev/null 2>&1' EXIT
+              _registry="\${1:-}"
+              _registry="\${_registry%%/*}"
+              trap 'docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
               cd "$APPS_DIR"/shop
               if [ "\${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ] || [ "\${2:-deploy}" != rollback ]; then
                 exec 7> .start.lock
                 flock 7
               fi
               if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; case "$held" in "held rotation "*) printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" ;; *) printf '::error::OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
+              _pn_default_routes() { awk '$1 == "00000000000000000000000000000000" && $2 == "00" && $NF != "lo" { print $9 ":" $NF }' "$@"; }
+              _pn_passing_addresses() { awk '$4 == "00" && $1 ~ /^[23]/ && $5 !~ /^[89a-f]/ && $6 != "lo" { print $6 }' "$@"; }
+              _pn_ipv6_here() {
+                _pn_routes=$(_pn_default_routes /proc/net/ipv6_route 2> /dev/null) || return 1
+                [ -n "$_pn_routes" ] || return 1
+                if [ "$(cat /proc/sys/net/ipv6/conf/all/forwarding 2> /dev/null)" = 1 ]; then return 0; fi
+                _pn_risky=
+                for _pn_route in $_pn_routes; do
+                  case "$_pn_route" in
+                    ???[4-7c-f]*)
+                      _pn_dev="\${_pn_route#*:}"
+                      if [ "$(cat "/proc/sys/net/ipv6/conf/$_pn_dev/accept_ra" 2> /dev/null)" != 2 ]; then _pn_risky=$_pn_dev; fi
+                      ;;
+                  esac
+                done
+                for _pn_dev in $(_pn_passing_addresses /proc/net/if_inet6 2> /dev/null); do
+                  if [ "$(cat "/proc/sys/net/ipv6/conf/$_pn_dev/accept_ra" 2> /dev/null)" = 1 ]; then _pn_risky=$_pn_dev; fi
+                done
+                if [ -n "$_pn_risky" ]; then
+                  echo "::notice::This server gets its IPv6 route or address from router advertisements on $_pn_risky, which its kernel would drop with IPv6 on in Docker, so visitors over IPv6 reach the app from an address of Docker's. OpsCrew's guide, \\"Visitors over IPv6\\", says what you can do."
+                  return 1
+                fi
+                if [ ! -e /var/lib/opscrew-ipv6 ] && [ ! -e /usr/local/sbin/opscrew-install-docker ]; then
+                  echo "::notice::Visitors over IPv6 reach the app from an address of Docker's until you run opscrew provision and approve IPv6 forwarding on this server."
+                  return 1
+                fi
+              }
+              public_network() {
+                _pn_now=$(docker network inspect "$1" --format '{{.EnableIPv6}}' 2> /dev/null) || _pn_now=
+                _pn_want=false
+                _pn_mark=
+                case "\${3:-}" in
+                  no) ;;
+                  off) _pn_mark=$(docker version --format '{{.Server.Version}}' 2> /dev/null) || _pn_mark= ;;
+                  *)
+                    if [ -e /proc/net/if_inet6 ]; then
+                      if [ "$_pn_now" = true ]; then return 0; fi
+                      _pn_off=$(docker network inspect "$1" --format '{{index .Labels "dev.opscrew.ipv6-off"}}' 2> /dev/null) || _pn_off=
+                      if [ -n "$_pn_off" ] && [ "$_pn_off" = "$(docker version --format '{{.Server.Version}}' 2> /dev/null)" ]; then
+                        if [ "$_pn_now" = false ]; then return 0; fi
+                      elif _pn_ipv6_here; then
+                        docker network rm "$1-try" > /dev/null 2>&1 || true
+                        if docker network create "$1-try" --ipv6 --label "com.docker.compose.project=$2" > /dev/null 2>&1; then
+                          docker network rm "$1-try" > /dev/null
+                          _pn_want=true
+                        else
+                          _pn_mark=$(docker version --format '{{.Server.Version}}' 2> /dev/null) || _pn_mark=
+                          echo "::notice::Docker on this server can't make a network with IPv6 (Docker 27 and newer can), so visitors over IPv6 reach the app from an address of Docker's."
+                        fi
+                      fi
+                    fi
+                    ;;
+                esac
+                if [ "$_pn_now" = "$_pn_want" ]; then return 0; fi
+                _pn_containers=
+                if [ -n "$_pn_now" ]; then
+                  _pn_containers=$(docker ps -aq --filter "network=$1") || _pn_containers=
+                  for _pn_c in $_pn_containers; do docker network disconnect -f "$1" "$_pn_c" > /dev/null 2>&1 || true; done
+                  if ! docker network rm "$1" > /dev/null; then
+                    echo "::notice::The Docker network $1 could not be replaced, so it stays as it is."
+                    _pn_want=keep
+                  fi
+                fi
+                _pn_project="com.docker.compose.project=$2"
+                if [ "$_pn_want" = true ]; then
+                  docker network create "$1" --ipv6 --label "$_pn_project" > /dev/null
+                  if grep -qi '^ENABLED=yes' /etc/ufw/ufw.conf 2> /dev/null; then
+                    echo "::notice::ufw is on here, and its rules no longer apply over IPv6 to the ports of the network $1, as they never do over IPv4: Docker passes that traffic on before them."
+                  fi
+                elif [ "$_pn_want" = keep ]; then
+                  :
+                elif [ -n "$_pn_mark" ]; then
+                  docker network create "$1" --label "$_pn_project" --label "dev.opscrew.ipv6-off=$_pn_mark" > /dev/null
+                else
+                  docker network create "$1" --label "$_pn_project" > /dev/null
+                fi
+                _pn_status=0
+                for _pn_c in $_pn_containers; do docker network connect "$1" "$_pn_c" > /dev/null || _pn_status=1; done
+                return "$_pn_status"
+              }
+              public_network_check() {
+                for _pn_c in $(docker ps -q --filter "label=com.docker.compose.project=$2"); do
+                  _pn_open=$(docker inspect "$_pn_c" --format '{{if not (index .NetworkSettings.Networks "'"$1"'")}}{{range .HostConfig.PortBindings}}{{range .}}{{if or (eq .HostIp "") (eq .HostIp "0.0.0.0") (eq .HostIp "::")}}open{{end}}{{end}}{{end}}{{end}}' 2> /dev/null) || continue
+                  if [ -n "$_pn_open" ] && ! docker network connect "$1" "$_pn_c" > /dev/null 2>&1; then
+                    echo "::notice::A container of $2 that publishes ports is not on the Docker network $1, so its visitors may not reach it: deploy again, and if this stays, restart Docker."
+                  fi
+                done
+                _pn_now=$(docker network inspect "$1" --format '{{.EnableIPv6}}' 2> /dev/null) || _pn_now=
+                if [ "$_pn_now" != true ]; then return 0; fi
+                for _pn_c in $(docker ps -q --filter "network=$1"); do
+                  _pn_routes=$(docker exec "$_pn_c" cat /proc/net/ipv6_route 2> /dev/null < /dev/null) || continue
+                  if [ -z "$(printf '%s\\n' "$_pn_routes" | _pn_default_routes)" ]; then
+                    echo "::notice::Docker does not publish these ports through the network with IPv6 ($1), so visitors over IPv6 reach the app from an address of Docker's."
+                    public_network "$1" "$2" off
+                    return
+                  fi
+                done
+              }
+              public_network_ports() {
+                if [ "$(docker network inspect "$1" --format '{{.EnableIPv6}}' 2> /dev/null)" != true ]; then return 0; fi
+                for _pn_c in $(docker ps -q --filter "network=$1"); do
+                  if ! docker exec "$_pn_c" cat /proc/net/tcp6 > /dev/null 2>&1 < /dev/null; then
+                    echo "::notice::OpsCrew could not check in the container $_pn_c whether its public ports answer over IPv6."
+                    continue
+                  fi
+                  for _pn_port in $(docker inspect "$_pn_c" --format '{{range $port, $to := .NetworkSettings.Ports}}{{range $to}}{{if eq .HostIp "::"}}{{$port}} {{end}}{{end}}{{end}}'); do
+                    _pn_state=0A; if [ "\${_pn_port#*/}" = udp ]; then _pn_state=07; fi
+                    if ! docker exec "$_pn_c" cat "/proc/net/\${_pn_port#*/}6" 2> /dev/null < /dev/null | awk -v p="$(printf %04X "\${_pn_port%/*}")" -v s="$_pn_state" '{ split($2, a, ":") } a[2] == p && $4 == s && a[1] != "00000000000000000000000001000000" && a[1] !~ /^0000000000000000FFFF0000/ { found = 1 } END { exit !found }'; then
+                      echo "::notice::Nothing listens over IPv6 on the port $_pn_port in $(docker inspect "$_pn_c" --format '{{.Name}}' | tr -d /), so visitors over IPv6 can't use it: make the app listen on :: as well, or remove app.publicPortsIpv6."
+                    fi
+                  done
+                done
+              }
               if [ -f .maintenance ]; then
-                trap 'if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
+                trap 'if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
                 trap 'exit 129' HUP
                 trap 'exit 130' INT
                 trap 'exit 141' PIPE
@@ -2806,6 +3473,7 @@ pipelines:
               (
                 flock 9
                 docker network inspect opscrew-edge > /dev/null 2>&1 || docker network create opscrew-edge > /dev/null
+                public_network opscrew-edge-public opscrew-edge
                 uploaded="$(sed -n 's/^x-opscrew-edge-version: //p' edge/compose.yaml)"
                 current="$(sed -n 's/^x-opscrew-edge-version: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
                 proxy="$(sed -n 's/^x-opscrew-edge-proxy: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
@@ -2884,6 +3552,7 @@ pipelines:
                   echo '::error::OpsCrew'\\''s shared edge on the server (Caddy and kamal-proxy, in '"$EDGE_DIR"') did not start or did not accept this app'\\''s site (opscrew/runtime/edge/sites/shop.caddy), so the new version was not started, the previous version keeps serving and Caddy keeps the site it had. The error is above: fix its cause (for example a port another program uses, or a hostname another app on the server serves) and push again.'
                   exit 1
                 fi
+                public_network_check opscrew-edge-public opscrew-edge
                 rm -f "$EDGE_DIR"/sites/shop.conf
                 rm -rf "$EDGE_DIR"/tls/shop
               ) 9> "$EDGE_DIR"/.lock
@@ -2946,7 +3615,7 @@ pipelines:
                 saved=""
                 before="$(sed -n 's/^APP_IMAGE=//p' .env)"
                 (umask 077; printf 'target=%s\\nAPP_IMAGE=%s\\nsaved=%s\\nchanged=%s\\n' "$target" "$before" "$saved" 0 > .database.changed)
-                trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
+                trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
                 if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
                 docker compose stop app
                 parts=""
@@ -3019,7 +3688,7 @@ pipelines:
                   install_edge
                   _edge_installed=1
                 fi
-                trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
+                trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
                 if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
                 printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
                 docker compose up -d --no-deps --remove-orphans app
@@ -3126,8 +3795,10 @@ pipelines:
                 "$APP_IMAGE_BASE"@sha256:*) ;;
                 *) echo "The deploy gave no image digest of $APP_IMAGE_BASE, so OpsCrew tagged nothing." >&2; exit 1 ;;
               esac
-            - export DOCKER_CONFIG="\${BITBUCKET_CLONE_DIR}/.opscrew-docker"
-            - agent_logout() { docker logout "$REGISTRY_HOST" > /dev/null 2>&1 || true; rm -rf "$DOCKER_CONFIG"; }
+            - |-
+              OPSCREW_LOGIN_DIR="$(mktemp -d /tmp/opscrew-docker.XXXXXX)"
+              export DOCKER_CONFIG="$OPSCREW_LOGIN_DIR"
+            - agent_logout() { docker logout "$REGISTRY_HOST" > /dev/null 2>&1 || true; rm -rf "$DOCKER_CONFIG"; cleanup_logout; }
             - trap agent_logout EXIT
             - printf '%s\\n' "$OPSCREW_REGISTRY_TOKEN" | docker login "$REGISTRY_HOST" -u "$OPSCREW_REGISTRY_USER" --password-stdin
             - "# Tag-only: the image keeps its digest. The running label first, so a failed previous label never leaves it stale."
@@ -3150,6 +3821,27 @@ pipelines:
           after-script:
             - set -eu
             - if [ "\${BITBUCKET_EXIT_CODE:-1}" -eq 0 ]; then rm -f .opscrew-rollback.target; exit 0; fi
+            - |-
+              trap 'exit 143' HUP INT TERM
+              export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+              unset IFS
+              _dropped=
+              for _name in $(env | sed -nE 's/^((DOCKER|BUILDX|BUILDKIT|EXPERIMENTAL_BUILDKIT|OTEL|LD|GIT)_[A-Za-z0-9_]*|SSL_CERT_FILE|SSL_CERT_DIR|GODEBUG|TMPDIR|BASH_ENV|XDG_CONFIG_HOME)=.*/\\1/p'); do
+                case "$_name" in DOCKER_HOST | DOCKER_VERSION | DOCKER_BUILDX_VERSION | DOCKER_COMPOSE_VERSION | DOCKER_TLS_CERTDIR | DOCKER_BUILDKIT) continue ;; esac
+                eval "_set=\\\${$_name+set}"
+                if [ "$_set" = set ]; then unset "$_name"; _dropped="$_dropped $_name"; fi
+              done
+              if [ -n "$_dropped" ]; then echo "OpsCrew doesn't use these settings of this pipeline, because whoever starts a run can change them:$_dropped. The step goes on with the defaults. Behind a company proxy, see OpsCrew's Bitbucket guide." >&2; fi
+            - |-
+              other_docker() { echo 'DOCKER_HOST points this step at a Docker that isn'\\''t its own, so nothing changed. Start the pipeline without DOCKER_HOST, and remove it from the repository'\\''s, the workspace'\\''s and the deployment environment'\\''s variables.' >&2; exit 1; }
+              _docker="\${DOCKER_HOST:-}"
+              case "$_docker" in
+                "" | unix:///var/run/docker.sock | unix:///run/docker.sock) ;;
+                tcp://localhost:*) _docker="\${_docker#tcp://localhost:}" ;;
+                tcp://127.0.0.1:*) _docker="\${_docker#tcp://127.0.0.1:}" ;;
+                *) other_docker ;;
+              esac
+              case "\${DOCKER_HOST:-}" in tcp:*) case "$_docker" in "" | *[!0123456789]*) other_docker ;; esac ;; esac
             - if [ ! -f .opscrew-rollback.target ]; then exit 0; fi
             - IMAGE="$(sed -n 's/^IMAGE=//p' .opscrew-rollback.target)"
             - MODE="$(sed -n 's/^MODE=//p' .opscrew-rollback.target)"
@@ -3159,7 +3851,7 @@ pipelines:
             - remove_ssh_dir() { rm -rf "$OPSCREW_SSH_DIR"; }
             - trap remove_ssh_dir EXIT
             - mkdir -p $OPSCREW_SSH_DIR && chmod 700 $OPSCREW_SSH_DIR
-            - if [ -f "\${OPSCREW_SSH_PRIVATE_KEY:-}" ]; then cp "\${OPSCREW_SSH_PRIVATE_KEY}" $OPSCREW_SSH_DIR/id_deploy; else printf '%s\\n' "\${OPSCREW_SSH_PRIVATE_KEY:-}" > $OPSCREW_SSH_DIR/id_deploy; fi
+            - printf '%s\\n' "\${OPSCREW_SSH_PRIVATE_KEY:-}" > $OPSCREW_SSH_DIR/id_deploy
             - chmod 600 $OPSCREW_SSH_DIR/id_deploy
             - |-
               cat <<'OPSCREW_PINNED_HOSTS_EOF' > $OPSCREW_SSH_DIR/known_hosts
@@ -3398,8 +4090,31 @@ pipelines:
                   - docker
                 script:
                   - set -eu
+                  - |-
+                    trap 'exit 143' HUP INT TERM
+                    export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+                    unset IFS
+                    _dropped=
+                    for _name in $(env | sed -nE 's/^((DOCKER|BUILDX|BUILDKIT|EXPERIMENTAL_BUILDKIT|OTEL|LD|GIT)_[A-Za-z0-9_]*|SSL_CERT_FILE|SSL_CERT_DIR|GODEBUG|TMPDIR|BASH_ENV|XDG_CONFIG_HOME)=.*/\\1/p'); do
+                      case "$_name" in DOCKER_HOST | DOCKER_VERSION | DOCKER_BUILDX_VERSION | DOCKER_COMPOSE_VERSION | DOCKER_TLS_CERTDIR | DOCKER_BUILDKIT) continue ;; esac
+                      eval "_set=\\\${$_name+set}"
+                      if [ "$_set" = set ]; then unset "$_name"; _dropped="$_dropped $_name"; fi
+                    done
+                    if [ -n "$_dropped" ]; then echo "OpsCrew doesn't use these settings of this pipeline, because whoever starts a run can change them:$_dropped. The step goes on with the defaults. Behind a company proxy, see OpsCrew's Bitbucket guide." >&2; fi
+                  - |-
+                    other_docker() { echo 'DOCKER_HOST points this step at a Docker that isn'\\''t its own, so nothing changed. Start the pipeline without DOCKER_HOST, and remove it from the repository'\\''s, the workspace'\\''s and the deployment environment'\\''s variables.' >&2; exit 1; }
+                    _docker="\${DOCKER_HOST:-}"
+                    case "$_docker" in
+                      "" | unix:///var/run/docker.sock | unix:///run/docker.sock) ;;
+                      tcp://localhost:*) _docker="\${_docker#tcp://localhost:}" ;;
+                      tcp://127.0.0.1:*) _docker="\${_docker#tcp://127.0.0.1:}" ;;
+                      *) other_docker ;;
+                    esac
+                    case "\${DOCKER_HOST:-}" in tcp:*) case "$_docker" in "" | *[!0123456789]*) other_docker ;; esac ;; esac
                   - case "$(uname -m)" in x86_64 | amd64) ;; *) echo 'The server is x86-64 and this runner is not, so the image it builds would not run there. Bitbucket'\\''s own runners build it, so deploy to a server with this runner'\\''s CPU type, or from a repository on another Git host.' >&2; exit 1 ;; esac
-                  - export DOCKER_CONFIG="\${BITBUCKET_CLONE_DIR}/.opscrew-docker"
+                  - |-
+                    OPSCREW_LOGIN_DIR="$(mktemp -d /tmp/opscrew-docker.XXXXXX)"
+                    export DOCKER_CONFIG="$OPSCREW_LOGIN_DIR"
                   - REGISTRY_HOST='ghcr.io'
                   - APP_IMAGE_BASE='ghcr.io/acme/shop'
                   - |-
@@ -3421,7 +4136,7 @@ pipelines:
                     trap cleanup_build_secrets EXIT
                     set --
                     if [ -n "\${OPSCREW_BUILD_ENV:-}" ]; then
-                      (umask 077 && (if [ -f "\${OPSCREW_BUILD_ENV:-}" ]; then cat "\${OPSCREW_BUILD_ENV}"; else printf '%s\\n' "\${OPSCREW_BUILD_ENV:-}"; fi) > "$BUILD_SECRETS_DIR/_env")
+                      (umask 077 && (printf '%s\\n' "\${OPSCREW_BUILD_ENV:-}") > "$BUILD_SECRETS_DIR/_env")
                       while IFS= read -r line || [ -n "$line" ]; do
                         case "$line" in
                           "" | "#"*) continue ;;
@@ -3429,6 +4144,7 @@ pipelines:
                             arg_key="\${line%%=*}"
                             case "$arg_key" in
                               "" | [0-9]* | *[!A-Za-z0-9_]*) echo "Invalid build arg name: $arg_key" >&2; exit 1 ;;
+                              BUILDKIT_*) echo "The build argument $arg_key is one of the build tool's own settings, so nothing was built. Remove it from the build's values." >&2; exit 1 ;;
                             esac
                             set -- "$@" --build-arg "$line"
                             ;;
@@ -3436,7 +4152,7 @@ pipelines:
                       done < "$BUILD_SECRETS_DIR/_env"
                     fi
                     if [ -n "\${OPSCREW_BUILD_SECRETS:-}" ]; then
-                      (umask 077 && (if [ -f "\${OPSCREW_BUILD_SECRETS:-}" ]; then cat "\${OPSCREW_BUILD_SECRETS}"; else printf '%s\\n' "\${OPSCREW_BUILD_SECRETS:-}"; fi) > "$BUILD_SECRETS_DIR/_secrets")
+                      (umask 077 && (printf '%s\\n' "\${OPSCREW_BUILD_SECRETS:-}") > "$BUILD_SECRETS_DIR/_secrets")
                       while IFS= read -r line || [ -n "$line" ]; do
                         case "$line" in
                           "" | "#"*) continue ;;
@@ -3475,13 +4191,34 @@ pipelines:
                 services:
                   - docker
                 script:
+                  - |-
+                    trap 'exit 143' HUP INT TERM
+                    export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+                    unset IFS
+                    _dropped=
+                    for _name in $(env | sed -nE 's/^((DOCKER|BUILDX|BUILDKIT|EXPERIMENTAL_BUILDKIT|OTEL|LD|GIT)_[A-Za-z0-9_]*|SSL_CERT_FILE|SSL_CERT_DIR|GODEBUG|TMPDIR|BASH_ENV|XDG_CONFIG_HOME)=.*/\\1/p'); do
+                      case "$_name" in DOCKER_HOST | DOCKER_VERSION | DOCKER_BUILDX_VERSION | DOCKER_COMPOSE_VERSION | DOCKER_TLS_CERTDIR | DOCKER_BUILDKIT) continue ;; esac
+                      eval "_set=\\\${$_name+set}"
+                      if [ "$_set" = set ]; then unset "$_name"; _dropped="$_dropped $_name"; fi
+                    done
+                    if [ -n "$_dropped" ]; then echo "OpsCrew doesn't use these settings of this pipeline, because whoever starts a run can change them:$_dropped. The step goes on with the defaults. Behind a company proxy, see OpsCrew's Bitbucket guide." >&2; fi
+                  - |-
+                    other_docker() { echo 'DOCKER_HOST points this step at a Docker that isn'\\''t its own, so nothing changed. Start the pipeline without DOCKER_HOST, and remove it from the repository'\\''s, the workspace'\\''s and the deployment environment'\\''s variables.' >&2; exit 1; }
+                    _docker="\${DOCKER_HOST:-}"
+                    case "$_docker" in
+                      "" | unix:///var/run/docker.sock | unix:///run/docker.sock) ;;
+                      tcp://localhost:*) _docker="\${_docker#tcp://localhost:}" ;;
+                      tcp://127.0.0.1:*) _docker="\${_docker#tcp://127.0.0.1:}" ;;
+                      *) other_docker ;;
+                    esac
+                    case "\${DOCKER_HOST:-}" in tcp:*) case "$_docker" in "" | *[!0123456789]*) other_docker ;; esac ;; esac
                   - set -eu
                   - . ./.opscrew-image.env
                   - OPSCREW_SSH_DIR="$(mktemp -d "\${TMPDIR:-/tmp}/opscrew-ssh.XXXXXX")"
                   - remove_ssh_dir() { rm -rf "$OPSCREW_SSH_DIR"; }
                   - trap remove_ssh_dir EXIT
                   - mkdir -p $OPSCREW_SSH_DIR && chmod 700 $OPSCREW_SSH_DIR
-                  - if [ -f "\${OPSCREW_SSH_PRIVATE_KEY:-}" ]; then cp "\${OPSCREW_SSH_PRIVATE_KEY}" $OPSCREW_SSH_DIR/id_deploy; else printf '%s\\n' "\${OPSCREW_SSH_PRIVATE_KEY:-}" > $OPSCREW_SSH_DIR/id_deploy; fi
+                  - printf '%s\\n' "\${OPSCREW_SSH_PRIVATE_KEY:-}" > $OPSCREW_SSH_DIR/id_deploy
                   - chmod 600 $OPSCREW_SSH_DIR/id_deploy
                   - |-
                     cat <<'OPSCREW_PINNED_HOSTS_EOF' > $OPSCREW_SSH_DIR/known_hosts
@@ -3556,15 +4293,15 @@ pipelines:
                         exit 1
                         ;;
                     esac
-                  - cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/shop/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true" || true; remove_ssh_dir; }
+                  - cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/shop/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true; rm -f /srv/apps/shop/.docker/config.json" || true; remove_ssh_dir; }
                   - printf '%s\\n' "$OPSCREW_REGISTRY_TOKEN" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "umask 077 && mkdir -p /srv/apps/shop/.docker && chmod 700 /srv/apps/shop/.docker && DOCKER_CONFIG=/srv/apps/shop/.docker docker login '$REGISTRY_HOST' -u '$OPSCREW_REGISTRY_USER' --password-stdin"
                   - trap cleanup_logout EXIT
                   - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/shop/.start.switched /srv/apps/shop/app.env.previous'
                   - printf 'IMAGE=%s\\nMODE=%s\\n' "$APP_IMAGE" deploy > .opscrew-rollback.target
                   - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/shop'
                   - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' 'opscrew/runtime/edge' "deploy@$DEPLOY_HOST:/srv/apps/shop/"
-                  - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/shop/.start.switched && umask 077 && { if [ -f /srv/apps/shop/app.env ]; then cp -p /srv/apps/shop/app.env /srv/apps/shop/app.env.previous; else rm -f /srv/apps/shop/app.env.previous; fi; } && cat > /srv/apps/shop/app.env'
-                  - (if [ -f "\${OPSCREW_SERVICE_DB_ENV:-}" ]; then cat "\${OPSCREW_SERVICE_DB_ENV}"; else printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/shop/db.env'
+                  - (printf '%s\\n' "\${OPSCREW_APP_ENV:-}") | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/shop/.start.switched && umask 077 && { if [ -f /srv/apps/shop/app.env ]; then cp -p /srv/apps/shop/app.env /srv/apps/shop/app.env.previous; else rm -f /srv/apps/shop/app.env.previous; fi; } && cat > /srv/apps/shop/app.env'
+                  - (printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}") | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/shop/db.env'
                   - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/shop && rm -f .env.previous && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
                   - |-
                     START_SCRIPT_TMP="$(umask 077 && mktemp)"
@@ -3574,15 +4311,130 @@ pipelines:
                     EDGE_DIR="\${OPSCREW_EDGE_DIR:-/srv/edge}"
                     set -eu
                     export DOCKER_CONFIG="$APPS_DIR"/shop/.docker
-                    trap 'docker logout ghcr.io > /dev/null 2>&1' EXIT
+                    _registry="\${1:-}"
+                    _registry="\${_registry%%/*}"
+                    trap 'docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
                     cd "$APPS_DIR"/shop
                     if [ "\${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ] || [ "\${2:-deploy}" != rollback ]; then
                       exec 7> .start.lock
                       flock 7
                     fi
                     if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; case "$held" in "held rotation "*) printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" ;; *) printf '::error::OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
+                    _pn_default_routes() { awk '$1 == "00000000000000000000000000000000" && $2 == "00" && $NF != "lo" { print $9 ":" $NF }' "$@"; }
+                    _pn_passing_addresses() { awk '$4 == "00" && $1 ~ /^[23]/ && $5 !~ /^[89a-f]/ && $6 != "lo" { print $6 }' "$@"; }
+                    _pn_ipv6_here() {
+                      _pn_routes=$(_pn_default_routes /proc/net/ipv6_route 2> /dev/null) || return 1
+                      [ -n "$_pn_routes" ] || return 1
+                      if [ "$(cat /proc/sys/net/ipv6/conf/all/forwarding 2> /dev/null)" = 1 ]; then return 0; fi
+                      _pn_risky=
+                      for _pn_route in $_pn_routes; do
+                        case "$_pn_route" in
+                          ???[4-7c-f]*)
+                            _pn_dev="\${_pn_route#*:}"
+                            if [ "$(cat "/proc/sys/net/ipv6/conf/$_pn_dev/accept_ra" 2> /dev/null)" != 2 ]; then _pn_risky=$_pn_dev; fi
+                            ;;
+                        esac
+                      done
+                      for _pn_dev in $(_pn_passing_addresses /proc/net/if_inet6 2> /dev/null); do
+                        if [ "$(cat "/proc/sys/net/ipv6/conf/$_pn_dev/accept_ra" 2> /dev/null)" = 1 ]; then _pn_risky=$_pn_dev; fi
+                      done
+                      if [ -n "$_pn_risky" ]; then
+                        echo "::notice::This server gets its IPv6 route or address from router advertisements on $_pn_risky, which its kernel would drop with IPv6 on in Docker, so visitors over IPv6 reach the app from an address of Docker's. OpsCrew's guide, \\"Visitors over IPv6\\", says what you can do."
+                        return 1
+                      fi
+                      if [ ! -e /var/lib/opscrew-ipv6 ] && [ ! -e /usr/local/sbin/opscrew-install-docker ]; then
+                        echo "::notice::Visitors over IPv6 reach the app from an address of Docker's until you run opscrew provision and approve IPv6 forwarding on this server."
+                        return 1
+                      fi
+                    }
+                    public_network() {
+                      _pn_now=$(docker network inspect "$1" --format '{{.EnableIPv6}}' 2> /dev/null) || _pn_now=
+                      _pn_want=false
+                      _pn_mark=
+                      case "\${3:-}" in
+                        no) ;;
+                        off) _pn_mark=$(docker version --format '{{.Server.Version}}' 2> /dev/null) || _pn_mark= ;;
+                        *)
+                          if [ -e /proc/net/if_inet6 ]; then
+                            if [ "$_pn_now" = true ]; then return 0; fi
+                            _pn_off=$(docker network inspect "$1" --format '{{index .Labels "dev.opscrew.ipv6-off"}}' 2> /dev/null) || _pn_off=
+                            if [ -n "$_pn_off" ] && [ "$_pn_off" = "$(docker version --format '{{.Server.Version}}' 2> /dev/null)" ]; then
+                              if [ "$_pn_now" = false ]; then return 0; fi
+                            elif _pn_ipv6_here; then
+                              docker network rm "$1-try" > /dev/null 2>&1 || true
+                              if docker network create "$1-try" --ipv6 --label "com.docker.compose.project=$2" > /dev/null 2>&1; then
+                                docker network rm "$1-try" > /dev/null
+                                _pn_want=true
+                              else
+                                _pn_mark=$(docker version --format '{{.Server.Version}}' 2> /dev/null) || _pn_mark=
+                                echo "::notice::Docker on this server can't make a network with IPv6 (Docker 27 and newer can), so visitors over IPv6 reach the app from an address of Docker's."
+                              fi
+                            fi
+                          fi
+                          ;;
+                      esac
+                      if [ "$_pn_now" = "$_pn_want" ]; then return 0; fi
+                      _pn_containers=
+                      if [ -n "$_pn_now" ]; then
+                        _pn_containers=$(docker ps -aq --filter "network=$1") || _pn_containers=
+                        for _pn_c in $_pn_containers; do docker network disconnect -f "$1" "$_pn_c" > /dev/null 2>&1 || true; done
+                        if ! docker network rm "$1" > /dev/null; then
+                          echo "::notice::The Docker network $1 could not be replaced, so it stays as it is."
+                          _pn_want=keep
+                        fi
+                      fi
+                      _pn_project="com.docker.compose.project=$2"
+                      if [ "$_pn_want" = true ]; then
+                        docker network create "$1" --ipv6 --label "$_pn_project" > /dev/null
+                        if grep -qi '^ENABLED=yes' /etc/ufw/ufw.conf 2> /dev/null; then
+                          echo "::notice::ufw is on here, and its rules no longer apply over IPv6 to the ports of the network $1, as they never do over IPv4: Docker passes that traffic on before them."
+                        fi
+                      elif [ "$_pn_want" = keep ]; then
+                        :
+                      elif [ -n "$_pn_mark" ]; then
+                        docker network create "$1" --label "$_pn_project" --label "dev.opscrew.ipv6-off=$_pn_mark" > /dev/null
+                      else
+                        docker network create "$1" --label "$_pn_project" > /dev/null
+                      fi
+                      _pn_status=0
+                      for _pn_c in $_pn_containers; do docker network connect "$1" "$_pn_c" > /dev/null || _pn_status=1; done
+                      return "$_pn_status"
+                    }
+                    public_network_check() {
+                      for _pn_c in $(docker ps -q --filter "label=com.docker.compose.project=$2"); do
+                        _pn_open=$(docker inspect "$_pn_c" --format '{{if not (index .NetworkSettings.Networks "'"$1"'")}}{{range .HostConfig.PortBindings}}{{range .}}{{if or (eq .HostIp "") (eq .HostIp "0.0.0.0") (eq .HostIp "::")}}open{{end}}{{end}}{{end}}{{end}}' 2> /dev/null) || continue
+                        if [ -n "$_pn_open" ] && ! docker network connect "$1" "$_pn_c" > /dev/null 2>&1; then
+                          echo "::notice::A container of $2 that publishes ports is not on the Docker network $1, so its visitors may not reach it: deploy again, and if this stays, restart Docker."
+                        fi
+                      done
+                      _pn_now=$(docker network inspect "$1" --format '{{.EnableIPv6}}' 2> /dev/null) || _pn_now=
+                      if [ "$_pn_now" != true ]; then return 0; fi
+                      for _pn_c in $(docker ps -q --filter "network=$1"); do
+                        _pn_routes=$(docker exec "$_pn_c" cat /proc/net/ipv6_route 2> /dev/null < /dev/null) || continue
+                        if [ -z "$(printf '%s\\n' "$_pn_routes" | _pn_default_routes)" ]; then
+                          echo "::notice::Docker does not publish these ports through the network with IPv6 ($1), so visitors over IPv6 reach the app from an address of Docker's."
+                          public_network "$1" "$2" off
+                          return
+                        fi
+                      done
+                    }
+                    public_network_ports() {
+                      if [ "$(docker network inspect "$1" --format '{{.EnableIPv6}}' 2> /dev/null)" != true ]; then return 0; fi
+                      for _pn_c in $(docker ps -q --filter "network=$1"); do
+                        if ! docker exec "$_pn_c" cat /proc/net/tcp6 > /dev/null 2>&1 < /dev/null; then
+                          echo "::notice::OpsCrew could not check in the container $_pn_c whether its public ports answer over IPv6."
+                          continue
+                        fi
+                        for _pn_port in $(docker inspect "$_pn_c" --format '{{range $port, $to := .NetworkSettings.Ports}}{{range $to}}{{if eq .HostIp "::"}}{{$port}} {{end}}{{end}}{{end}}'); do
+                          _pn_state=0A; if [ "\${_pn_port#*/}" = udp ]; then _pn_state=07; fi
+                          if ! docker exec "$_pn_c" cat "/proc/net/\${_pn_port#*/}6" 2> /dev/null < /dev/null | awk -v p="$(printf %04X "\${_pn_port%/*}")" -v s="$_pn_state" '{ split($2, a, ":") } a[2] == p && $4 == s && a[1] != "00000000000000000000000001000000" && a[1] !~ /^0000000000000000FFFF0000/ { found = 1 } END { exit !found }'; then
+                            echo "::notice::Nothing listens over IPv6 on the port $_pn_port in $(docker inspect "$_pn_c" --format '{{.Name}}' | tr -d /), so visitors over IPv6 can't use it: make the app listen on :: as well, or remove app.publicPortsIpv6."
+                          fi
+                        done
+                      done
+                    }
                     if [ -f .maintenance ]; then
-                      trap 'if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
+                      trap 'if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
                       trap 'exit 129' HUP
                       trap 'exit 130' INT
                       trap 'exit 141' PIPE
@@ -3711,6 +4563,7 @@ pipelines:
                     (
                       flock 9
                       docker network inspect opscrew-edge > /dev/null 2>&1 || docker network create opscrew-edge > /dev/null
+                      public_network opscrew-edge-public opscrew-edge
                       uploaded="$(sed -n 's/^x-opscrew-edge-version: //p' edge/compose.yaml)"
                       current="$(sed -n 's/^x-opscrew-edge-version: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
                       proxy="$(sed -n 's/^x-opscrew-edge-proxy: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
@@ -3789,6 +4642,7 @@ pipelines:
                         echo '::error::OpsCrew'\\''s shared edge on the server (Caddy and kamal-proxy, in '"$EDGE_DIR"') did not start or did not accept this app'\\''s site (opscrew/runtime/edge/sites/shop.caddy), so the new version was not started, the previous version keeps serving and Caddy keeps the site it had. The error is above: fix its cause (for example a port another program uses, or a hostname another app on the server serves) and push again.'
                         exit 1
                       fi
+                      public_network_check opscrew-edge-public opscrew-edge
                       rm -f "$EDGE_DIR"/sites/shop.conf
                       rm -rf "$EDGE_DIR"/tls/shop
                     ) 9> "$EDGE_DIR"/.lock
@@ -3851,7 +4705,7 @@ pipelines:
                       saved=""
                       before="$(sed -n 's/^APP_IMAGE=//p' .env)"
                       (umask 077; printf 'target=%s\\nAPP_IMAGE=%s\\nsaved=%s\\nchanged=%s\\n' "$target" "$before" "$saved" 0 > .database.changed)
-                      trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
+                      trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
                       if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
                       docker compose stop app
                       parts=""
@@ -3924,7 +4778,7 @@ pipelines:
                         install_edge
                         _edge_installed=1
                       fi
-                      trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
+                      trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
                       if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
                       printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
                       docker compose up -d --no-deps --remove-orphans app
@@ -4031,8 +4885,10 @@ pipelines:
                       "$APP_IMAGE_BASE"@sha256:*) ;;
                       *) echo "The deploy gave no image digest of $APP_IMAGE_BASE, so OpsCrew tagged nothing." >&2; exit 1 ;;
                     esac
-                  - export DOCKER_CONFIG="\${BITBUCKET_CLONE_DIR}/.opscrew-docker"
-                  - agent_logout() { docker logout "$REGISTRY_HOST" > /dev/null 2>&1 || true; rm -rf "$DOCKER_CONFIG"; }
+                  - |-
+                    OPSCREW_LOGIN_DIR="$(mktemp -d /tmp/opscrew-docker.XXXXXX)"
+                    export DOCKER_CONFIG="$OPSCREW_LOGIN_DIR"
+                  - agent_logout() { docker logout "$REGISTRY_HOST" > /dev/null 2>&1 || true; rm -rf "$DOCKER_CONFIG"; cleanup_logout; }
                   - trap agent_logout EXIT
                   - printf '%s\\n' "$OPSCREW_REGISTRY_TOKEN" | docker login "$REGISTRY_HOST" -u "$OPSCREW_REGISTRY_USER" --password-stdin
                   - "# Tag-only: the image keeps its digest. The running label first, so a failed previous label never leaves it stale."
@@ -4055,6 +4911,27 @@ pipelines:
                 after-script:
                   - set -eu
                   - if [ "\${BITBUCKET_EXIT_CODE:-1}" -eq 0 ]; then rm -f .opscrew-rollback.target; exit 0; fi
+                  - |-
+                    trap 'exit 143' HUP INT TERM
+                    export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+                    unset IFS
+                    _dropped=
+                    for _name in $(env | sed -nE 's/^((DOCKER|BUILDX|BUILDKIT|EXPERIMENTAL_BUILDKIT|OTEL|LD|GIT)_[A-Za-z0-9_]*|SSL_CERT_FILE|SSL_CERT_DIR|GODEBUG|TMPDIR|BASH_ENV|XDG_CONFIG_HOME)=.*/\\1/p'); do
+                      case "$_name" in DOCKER_HOST | DOCKER_VERSION | DOCKER_BUILDX_VERSION | DOCKER_COMPOSE_VERSION | DOCKER_TLS_CERTDIR | DOCKER_BUILDKIT) continue ;; esac
+                      eval "_set=\\\${$_name+set}"
+                      if [ "$_set" = set ]; then unset "$_name"; _dropped="$_dropped $_name"; fi
+                    done
+                    if [ -n "$_dropped" ]; then echo "OpsCrew doesn't use these settings of this pipeline, because whoever starts a run can change them:$_dropped. The step goes on with the defaults. Behind a company proxy, see OpsCrew's Bitbucket guide." >&2; fi
+                  - |-
+                    other_docker() { echo 'DOCKER_HOST points this step at a Docker that isn'\\''t its own, so nothing changed. Start the pipeline without DOCKER_HOST, and remove it from the repository'\\''s, the workspace'\\''s and the deployment environment'\\''s variables.' >&2; exit 1; }
+                    _docker="\${DOCKER_HOST:-}"
+                    case "$_docker" in
+                      "" | unix:///var/run/docker.sock | unix:///run/docker.sock) ;;
+                      tcp://localhost:*) _docker="\${_docker#tcp://localhost:}" ;;
+                      tcp://127.0.0.1:*) _docker="\${_docker#tcp://127.0.0.1:}" ;;
+                      *) other_docker ;;
+                    esac
+                    case "\${DOCKER_HOST:-}" in tcp:*) case "$_docker" in "" | *[!0123456789]*) other_docker ;; esac ;; esac
                   - if [ ! -f .opscrew-rollback.target ]; then exit 0; fi
                   - IMAGE="$(sed -n 's/^IMAGE=//p' .opscrew-rollback.target)"
                   - MODE="$(sed -n 's/^MODE=//p' .opscrew-rollback.target)"
@@ -4064,7 +4941,7 @@ pipelines:
                   - remove_ssh_dir() { rm -rf "$OPSCREW_SSH_DIR"; }
                   - trap remove_ssh_dir EXIT
                   - mkdir -p $OPSCREW_SSH_DIR && chmod 700 $OPSCREW_SSH_DIR
-                  - if [ -f "\${OPSCREW_SSH_PRIVATE_KEY:-}" ]; then cp "\${OPSCREW_SSH_PRIVATE_KEY}" $OPSCREW_SSH_DIR/id_deploy; else printf '%s\\n' "\${OPSCREW_SSH_PRIVATE_KEY:-}" > $OPSCREW_SSH_DIR/id_deploy; fi
+                  - printf '%s\\n' "\${OPSCREW_SSH_PRIVATE_KEY:-}" > $OPSCREW_SSH_DIR/id_deploy
                   - chmod 600 $OPSCREW_SSH_DIR/id_deploy
                   - |-
                     cat <<'OPSCREW_PINNED_HOSTS_EOF' > $OPSCREW_SSH_DIR/known_hosts
@@ -4292,12 +5169,33 @@ pipelines:
           services:
             - docker
           script:
+            - |-
+              trap 'exit 143' HUP INT TERM
+              export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+              unset IFS
+              _dropped=
+              for _name in $(env | sed -nE 's/^((DOCKER|BUILDX|BUILDKIT|EXPERIMENTAL_BUILDKIT|OTEL|LD|GIT)_[A-Za-z0-9_]*|SSL_CERT_FILE|SSL_CERT_DIR|GODEBUG|TMPDIR|BASH_ENV|XDG_CONFIG_HOME)=.*/\\1/p'); do
+                case "$_name" in DOCKER_HOST | DOCKER_VERSION | DOCKER_BUILDX_VERSION | DOCKER_COMPOSE_VERSION | DOCKER_TLS_CERTDIR | DOCKER_BUILDKIT) continue ;; esac
+                eval "_set=\\\${$_name+set}"
+                if [ "$_set" = set ]; then unset "$_name"; _dropped="$_dropped $_name"; fi
+              done
+              if [ -n "$_dropped" ]; then echo "OpsCrew doesn't use these settings of this pipeline, because whoever starts a run can change them:$_dropped. The step goes on with the defaults. Behind a company proxy, see OpsCrew's Bitbucket guide." >&2; fi
+            - |-
+              other_docker() { echo 'DOCKER_HOST points this step at a Docker that isn'\\''t its own, so nothing changed. Start the pipeline without DOCKER_HOST, and remove it from the repository'\\''s, the workspace'\\''s and the deployment environment'\\''s variables.' >&2; exit 1; }
+              _docker="\${DOCKER_HOST:-}"
+              case "$_docker" in
+                "" | unix:///var/run/docker.sock | unix:///run/docker.sock) ;;
+                tcp://localhost:*) _docker="\${_docker#tcp://localhost:}" ;;
+                tcp://127.0.0.1:*) _docker="\${_docker#tcp://127.0.0.1:}" ;;
+                *) other_docker ;;
+              esac
+              case "\${DOCKER_HOST:-}" in tcp:*) case "$_docker" in "" | *[!0123456789]*) other_docker ;; esac ;; esac
             - set -eu
             - OPSCREW_SSH_DIR="$(mktemp -d "\${TMPDIR:-/tmp}/opscrew-ssh.XXXXXX")"
             - remove_ssh_dir() { rm -rf "$OPSCREW_SSH_DIR"; }
             - trap remove_ssh_dir EXIT
             - mkdir -p $OPSCREW_SSH_DIR && chmod 700 $OPSCREW_SSH_DIR
-            - if [ -f "\${OPSCREW_SSH_PRIVATE_KEY:-}" ]; then cp "\${OPSCREW_SSH_PRIVATE_KEY}" $OPSCREW_SSH_DIR/id_deploy; else printf '%s\\n' "\${OPSCREW_SSH_PRIVATE_KEY:-}" > $OPSCREW_SSH_DIR/id_deploy; fi
+            - printf '%s\\n' "\${OPSCREW_SSH_PRIVATE_KEY:-}" > $OPSCREW_SSH_DIR/id_deploy
             - chmod 600 $OPSCREW_SSH_DIR/id_deploy
             - |-
               cat <<'OPSCREW_PINNED_HOSTS_EOF' > $OPSCREW_SSH_DIR/known_hosts
@@ -4335,7 +5233,7 @@ pipelines:
                 echo "The server already runs $OPSCREW_ROLLBACK_TO, so this rollback would change nothing. Choose an earlier version." >&2
                 exit 1
               fi
-            - cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/shop/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true" || true; remove_ssh_dir; }
+            - cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/shop/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true; rm -f /srv/apps/shop/.docker/config.json" || true; remove_ssh_dir; }
             - printf '%s\\n' "$OPSCREW_REGISTRY_TOKEN" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "umask 077 && mkdir -p /srv/apps/shop/.docker && chmod 700 /srv/apps/shop/.docker && DOCKER_CONFIG=/srv/apps/shop/.docker docker login '$REGISTRY_HOST' -u '$OPSCREW_REGISTRY_USER' --password-stdin"
             - trap cleanup_logout EXIT
             - |-
@@ -4348,8 +5246,8 @@ pipelines:
             - printf 'IMAGE=%s\\nMODE=%s\\n' "$TARGET_IMAGE" rollback > .opscrew-rollback.target
             - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/shop'
             - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' 'opscrew/runtime/edge' "deploy@$DEPLOY_HOST:/srv/apps/shop/"
-            - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/shop/.start.switched && umask 077 && { if [ -f /srv/apps/shop/app.env ]; then cp -p /srv/apps/shop/app.env /srv/apps/shop/app.env.previous; else rm -f /srv/apps/shop/app.env.previous; fi; } && cat > /srv/apps/shop/app.env'
-            - (if [ -f "\${OPSCREW_SERVICE_DB_ENV:-}" ]; then cat "\${OPSCREW_SERVICE_DB_ENV}"; else printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/shop/db.env'
+            - (printf '%s\\n' "\${OPSCREW_APP_ENV:-}") | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/shop/.start.switched && umask 077 && { if [ -f /srv/apps/shop/app.env ]; then cp -p /srv/apps/shop/app.env /srv/apps/shop/app.env.previous; else rm -f /srv/apps/shop/app.env.previous; fi; } && cat > /srv/apps/shop/app.env'
+            - (printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}") | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/shop/db.env'
             - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/shop && rm -f .env.previous && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
             - |-
               START_SCRIPT_TMP="$(umask 077 && mktemp)"
@@ -4359,15 +5257,130 @@ pipelines:
               EDGE_DIR="\${OPSCREW_EDGE_DIR:-/srv/edge}"
               set -eu
               export DOCKER_CONFIG="$APPS_DIR"/shop/.docker
-              trap 'docker logout ghcr.io > /dev/null 2>&1' EXIT
+              _registry="\${1:-}"
+              _registry="\${_registry%%/*}"
+              trap 'docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
               cd "$APPS_DIR"/shop
               if [ "\${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ] || [ "\${2:-deploy}" != rollback ]; then
                 exec 7> .start.lock
                 flock 7
               fi
               if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; case "$held" in "held rotation "*) printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" ;; *) printf '::error::OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
+              _pn_default_routes() { awk '$1 == "00000000000000000000000000000000" && $2 == "00" && $NF != "lo" { print $9 ":" $NF }' "$@"; }
+              _pn_passing_addresses() { awk '$4 == "00" && $1 ~ /^[23]/ && $5 !~ /^[89a-f]/ && $6 != "lo" { print $6 }' "$@"; }
+              _pn_ipv6_here() {
+                _pn_routes=$(_pn_default_routes /proc/net/ipv6_route 2> /dev/null) || return 1
+                [ -n "$_pn_routes" ] || return 1
+                if [ "$(cat /proc/sys/net/ipv6/conf/all/forwarding 2> /dev/null)" = 1 ]; then return 0; fi
+                _pn_risky=
+                for _pn_route in $_pn_routes; do
+                  case "$_pn_route" in
+                    ???[4-7c-f]*)
+                      _pn_dev="\${_pn_route#*:}"
+                      if [ "$(cat "/proc/sys/net/ipv6/conf/$_pn_dev/accept_ra" 2> /dev/null)" != 2 ]; then _pn_risky=$_pn_dev; fi
+                      ;;
+                  esac
+                done
+                for _pn_dev in $(_pn_passing_addresses /proc/net/if_inet6 2> /dev/null); do
+                  if [ "$(cat "/proc/sys/net/ipv6/conf/$_pn_dev/accept_ra" 2> /dev/null)" = 1 ]; then _pn_risky=$_pn_dev; fi
+                done
+                if [ -n "$_pn_risky" ]; then
+                  echo "::notice::This server gets its IPv6 route or address from router advertisements on $_pn_risky, which its kernel would drop with IPv6 on in Docker, so visitors over IPv6 reach the app from an address of Docker's. OpsCrew's guide, \\"Visitors over IPv6\\", says what you can do."
+                  return 1
+                fi
+                if [ ! -e /var/lib/opscrew-ipv6 ] && [ ! -e /usr/local/sbin/opscrew-install-docker ]; then
+                  echo "::notice::Visitors over IPv6 reach the app from an address of Docker's until you run opscrew provision and approve IPv6 forwarding on this server."
+                  return 1
+                fi
+              }
+              public_network() {
+                _pn_now=$(docker network inspect "$1" --format '{{.EnableIPv6}}' 2> /dev/null) || _pn_now=
+                _pn_want=false
+                _pn_mark=
+                case "\${3:-}" in
+                  no) ;;
+                  off) _pn_mark=$(docker version --format '{{.Server.Version}}' 2> /dev/null) || _pn_mark= ;;
+                  *)
+                    if [ -e /proc/net/if_inet6 ]; then
+                      if [ "$_pn_now" = true ]; then return 0; fi
+                      _pn_off=$(docker network inspect "$1" --format '{{index .Labels "dev.opscrew.ipv6-off"}}' 2> /dev/null) || _pn_off=
+                      if [ -n "$_pn_off" ] && [ "$_pn_off" = "$(docker version --format '{{.Server.Version}}' 2> /dev/null)" ]; then
+                        if [ "$_pn_now" = false ]; then return 0; fi
+                      elif _pn_ipv6_here; then
+                        docker network rm "$1-try" > /dev/null 2>&1 || true
+                        if docker network create "$1-try" --ipv6 --label "com.docker.compose.project=$2" > /dev/null 2>&1; then
+                          docker network rm "$1-try" > /dev/null
+                          _pn_want=true
+                        else
+                          _pn_mark=$(docker version --format '{{.Server.Version}}' 2> /dev/null) || _pn_mark=
+                          echo "::notice::Docker on this server can't make a network with IPv6 (Docker 27 and newer can), so visitors over IPv6 reach the app from an address of Docker's."
+                        fi
+                      fi
+                    fi
+                    ;;
+                esac
+                if [ "$_pn_now" = "$_pn_want" ]; then return 0; fi
+                _pn_containers=
+                if [ -n "$_pn_now" ]; then
+                  _pn_containers=$(docker ps -aq --filter "network=$1") || _pn_containers=
+                  for _pn_c in $_pn_containers; do docker network disconnect -f "$1" "$_pn_c" > /dev/null 2>&1 || true; done
+                  if ! docker network rm "$1" > /dev/null; then
+                    echo "::notice::The Docker network $1 could not be replaced, so it stays as it is."
+                    _pn_want=keep
+                  fi
+                fi
+                _pn_project="com.docker.compose.project=$2"
+                if [ "$_pn_want" = true ]; then
+                  docker network create "$1" --ipv6 --label "$_pn_project" > /dev/null
+                  if grep -qi '^ENABLED=yes' /etc/ufw/ufw.conf 2> /dev/null; then
+                    echo "::notice::ufw is on here, and its rules no longer apply over IPv6 to the ports of the network $1, as they never do over IPv4: Docker passes that traffic on before them."
+                  fi
+                elif [ "$_pn_want" = keep ]; then
+                  :
+                elif [ -n "$_pn_mark" ]; then
+                  docker network create "$1" --label "$_pn_project" --label "dev.opscrew.ipv6-off=$_pn_mark" > /dev/null
+                else
+                  docker network create "$1" --label "$_pn_project" > /dev/null
+                fi
+                _pn_status=0
+                for _pn_c in $_pn_containers; do docker network connect "$1" "$_pn_c" > /dev/null || _pn_status=1; done
+                return "$_pn_status"
+              }
+              public_network_check() {
+                for _pn_c in $(docker ps -q --filter "label=com.docker.compose.project=$2"); do
+                  _pn_open=$(docker inspect "$_pn_c" --format '{{if not (index .NetworkSettings.Networks "'"$1"'")}}{{range .HostConfig.PortBindings}}{{range .}}{{if or (eq .HostIp "") (eq .HostIp "0.0.0.0") (eq .HostIp "::")}}open{{end}}{{end}}{{end}}{{end}}' 2> /dev/null) || continue
+                  if [ -n "$_pn_open" ] && ! docker network connect "$1" "$_pn_c" > /dev/null 2>&1; then
+                    echo "::notice::A container of $2 that publishes ports is not on the Docker network $1, so its visitors may not reach it: deploy again, and if this stays, restart Docker."
+                  fi
+                done
+                _pn_now=$(docker network inspect "$1" --format '{{.EnableIPv6}}' 2> /dev/null) || _pn_now=
+                if [ "$_pn_now" != true ]; then return 0; fi
+                for _pn_c in $(docker ps -q --filter "network=$1"); do
+                  _pn_routes=$(docker exec "$_pn_c" cat /proc/net/ipv6_route 2> /dev/null < /dev/null) || continue
+                  if [ -z "$(printf '%s\\n' "$_pn_routes" | _pn_default_routes)" ]; then
+                    echo "::notice::Docker does not publish these ports through the network with IPv6 ($1), so visitors over IPv6 reach the app from an address of Docker's."
+                    public_network "$1" "$2" off
+                    return
+                  fi
+                done
+              }
+              public_network_ports() {
+                if [ "$(docker network inspect "$1" --format '{{.EnableIPv6}}' 2> /dev/null)" != true ]; then return 0; fi
+                for _pn_c in $(docker ps -q --filter "network=$1"); do
+                  if ! docker exec "$_pn_c" cat /proc/net/tcp6 > /dev/null 2>&1 < /dev/null; then
+                    echo "::notice::OpsCrew could not check in the container $_pn_c whether its public ports answer over IPv6."
+                    continue
+                  fi
+                  for _pn_port in $(docker inspect "$_pn_c" --format '{{range $port, $to := .NetworkSettings.Ports}}{{range $to}}{{if eq .HostIp "::"}}{{$port}} {{end}}{{end}}{{end}}'); do
+                    _pn_state=0A; if [ "\${_pn_port#*/}" = udp ]; then _pn_state=07; fi
+                    if ! docker exec "$_pn_c" cat "/proc/net/\${_pn_port#*/}6" 2> /dev/null < /dev/null | awk -v p="$(printf %04X "\${_pn_port%/*}")" -v s="$_pn_state" '{ split($2, a, ":") } a[2] == p && $4 == s && a[1] != "00000000000000000000000001000000" && a[1] !~ /^0000000000000000FFFF0000/ { found = 1 } END { exit !found }'; then
+                      echo "::notice::Nothing listens over IPv6 on the port $_pn_port in $(docker inspect "$_pn_c" --format '{{.Name}}' | tr -d /), so visitors over IPv6 can't use it: make the app listen on :: as well, or remove app.publicPortsIpv6."
+                    fi
+                  done
+                done
+              }
               if [ -f .maintenance ]; then
-                trap 'if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
+                trap 'if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
                 trap 'exit 129' HUP
                 trap 'exit 130' INT
                 trap 'exit 141' PIPE
@@ -4496,6 +5509,7 @@ pipelines:
               (
                 flock 9
                 docker network inspect opscrew-edge > /dev/null 2>&1 || docker network create opscrew-edge > /dev/null
+                public_network opscrew-edge-public opscrew-edge
                 uploaded="$(sed -n 's/^x-opscrew-edge-version: //p' edge/compose.yaml)"
                 current="$(sed -n 's/^x-opscrew-edge-version: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
                 proxy="$(sed -n 's/^x-opscrew-edge-proxy: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
@@ -4574,6 +5588,7 @@ pipelines:
                   echo '::error::OpsCrew'\\''s shared edge on the server (Caddy and kamal-proxy, in '"$EDGE_DIR"') did not start or did not accept this app'\\''s site (opscrew/runtime/edge/sites/shop.caddy), so the new version was not started, the previous version keeps serving and Caddy keeps the site it had. The error is above: fix its cause (for example a port another program uses, or a hostname another app on the server serves) and push again.'
                   exit 1
                 fi
+                public_network_check opscrew-edge-public opscrew-edge
                 rm -f "$EDGE_DIR"/sites/shop.conf
                 rm -rf "$EDGE_DIR"/tls/shop
               ) 9> "$EDGE_DIR"/.lock
@@ -4636,7 +5651,7 @@ pipelines:
                 saved=""
                 before="$(sed -n 's/^APP_IMAGE=//p' .env)"
                 (umask 077; printf 'target=%s\\nAPP_IMAGE=%s\\nsaved=%s\\nchanged=%s\\n' "$target" "$before" "$saved" 0 > .database.changed)
-                trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
+                trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
                 if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
                 docker compose stop app
                 parts=""
@@ -4709,7 +5724,7 @@ pipelines:
                   install_edge
                   _edge_installed=1
                 fi
-                trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
+                trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
                 if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
                 printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
                 docker compose up -d --no-deps --remove-orphans app
@@ -4816,8 +5831,10 @@ pipelines:
                 "$APP_IMAGE_BASE"@sha256:*) ;;
                 *) echo "The deploy gave no image digest of $APP_IMAGE_BASE, so OpsCrew tagged nothing." >&2; exit 1 ;;
               esac
-            - export DOCKER_CONFIG="\${BITBUCKET_CLONE_DIR}/.opscrew-docker"
-            - agent_logout() { docker logout "$REGISTRY_HOST" > /dev/null 2>&1 || true; rm -rf "$DOCKER_CONFIG"; }
+            - |-
+              OPSCREW_LOGIN_DIR="$(mktemp -d /tmp/opscrew-docker.XXXXXX)"
+              export DOCKER_CONFIG="$OPSCREW_LOGIN_DIR"
+            - agent_logout() { docker logout "$REGISTRY_HOST" > /dev/null 2>&1 || true; rm -rf "$DOCKER_CONFIG"; cleanup_logout; }
             - trap agent_logout EXIT
             - printf '%s\\n' "$OPSCREW_REGISTRY_TOKEN" | docker login "$REGISTRY_HOST" -u "$OPSCREW_REGISTRY_USER" --password-stdin
             - "# Tag-only: the image keeps its digest. The running label first, so a failed previous label never leaves it stale."
@@ -4840,6 +5857,27 @@ pipelines:
           after-script:
             - set -eu
             - if [ "\${BITBUCKET_EXIT_CODE:-1}" -eq 0 ]; then rm -f .opscrew-rollback.target; exit 0; fi
+            - |-
+              trap 'exit 143' HUP INT TERM
+              export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+              unset IFS
+              _dropped=
+              for _name in $(env | sed -nE 's/^((DOCKER|BUILDX|BUILDKIT|EXPERIMENTAL_BUILDKIT|OTEL|LD|GIT)_[A-Za-z0-9_]*|SSL_CERT_FILE|SSL_CERT_DIR|GODEBUG|TMPDIR|BASH_ENV|XDG_CONFIG_HOME)=.*/\\1/p'); do
+                case "$_name" in DOCKER_HOST | DOCKER_VERSION | DOCKER_BUILDX_VERSION | DOCKER_COMPOSE_VERSION | DOCKER_TLS_CERTDIR | DOCKER_BUILDKIT) continue ;; esac
+                eval "_set=\\\${$_name+set}"
+                if [ "$_set" = set ]; then unset "$_name"; _dropped="$_dropped $_name"; fi
+              done
+              if [ -n "$_dropped" ]; then echo "OpsCrew doesn't use these settings of this pipeline, because whoever starts a run can change them:$_dropped. The step goes on with the defaults. Behind a company proxy, see OpsCrew's Bitbucket guide." >&2; fi
+            - |-
+              other_docker() { echo 'DOCKER_HOST points this step at a Docker that isn'\\''t its own, so nothing changed. Start the pipeline without DOCKER_HOST, and remove it from the repository'\\''s, the workspace'\\''s and the deployment environment'\\''s variables.' >&2; exit 1; }
+              _docker="\${DOCKER_HOST:-}"
+              case "$_docker" in
+                "" | unix:///var/run/docker.sock | unix:///run/docker.sock) ;;
+                tcp://localhost:*) _docker="\${_docker#tcp://localhost:}" ;;
+                tcp://127.0.0.1:*) _docker="\${_docker#tcp://127.0.0.1:}" ;;
+                *) other_docker ;;
+              esac
+              case "\${DOCKER_HOST:-}" in tcp:*) case "$_docker" in "" | *[!0123456789]*) other_docker ;; esac ;; esac
             - if [ ! -f .opscrew-rollback.target ]; then exit 0; fi
             - IMAGE="$(sed -n 's/^IMAGE=//p' .opscrew-rollback.target)"
             - MODE="$(sed -n 's/^MODE=//p' .opscrew-rollback.target)"
@@ -4849,7 +5887,7 @@ pipelines:
             - remove_ssh_dir() { rm -rf "$OPSCREW_SSH_DIR"; }
             - trap remove_ssh_dir EXIT
             - mkdir -p $OPSCREW_SSH_DIR && chmod 700 $OPSCREW_SSH_DIR
-            - if [ -f "\${OPSCREW_SSH_PRIVATE_KEY:-}" ]; then cp "\${OPSCREW_SSH_PRIVATE_KEY}" $OPSCREW_SSH_DIR/id_deploy; else printf '%s\\n' "\${OPSCREW_SSH_PRIVATE_KEY:-}" > $OPSCREW_SSH_DIR/id_deploy; fi
+            - printf '%s\\n' "\${OPSCREW_SSH_PRIVATE_KEY:-}" > $OPSCREW_SSH_DIR/id_deploy
             - chmod 600 $OPSCREW_SSH_DIR/id_deploy
             - |-
               cat <<'OPSCREW_PINNED_HOSTS_EOF' > $OPSCREW_SSH_DIR/known_hosts

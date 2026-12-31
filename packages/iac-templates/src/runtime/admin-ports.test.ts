@@ -22,6 +22,7 @@ import {
   renderEdgeSite,
   renderRuntimeFiles,
 } from "./index";
+import { makesIpv6Network } from "./public-network";
 
 const DASHBOARD = { name: "dashboard", port: 8080 };
 const SEARCH = { name: "search-admin", port: 9001, companion: "search" };
@@ -175,6 +176,102 @@ describe("public admin pages (feature 120, wave 2, T12007)", () => {
     });
   }
 
+  /** The same plan on a server that also accepts visitors who don't come through Cloudflare. */
+  const openToAll = (plan: DeployPlan) =>
+    DeployPlanSchema.parse({
+      ...plan,
+      security: { ...plan.security, httpAllowedFrom: "any" },
+    });
+
+  const gated = {
+    ...DASHBOARD,
+    public: { hostname: "admin.example.com", allowedCidrs: ["203.0.113.10/32"] },
+  };
+  const confOf = (plan: DeployPlan) =>
+    renderEdgeSite(plan, ctx).find(
+      (f) => f.path.endsWith(".conf") && !f.path.endsWith(".http.conf"),
+    )?.content ?? "";
+
+  it("tells a page the visitor's address as the app's site does, behind Cloudflare too", () => {
+    const [caddy] = renderEdgeSite(openToAll(webWithPublicPages("caddy", [gated])), ctx);
+    const page = caddy?.content.slice(caddy.content.indexOf("# Public admin page")) ?? "";
+    expect(page).toContain("request_header X-Real-IP {client_ip}");
+    expect(page).toContain("@opscrew_not_from_edge not remote_ip 173.245.48.0/20");
+    expect(page).not.toContain("request_header -CF-Connecting-IP\n");
+
+    const ols = renderEdgeSite(webWithPublicPages("openlitespeed", [gated]), ctx);
+    const vhost = ols.find((f) => f.path.endsWith("/shop_admin_dashboard.vhconf"))?.content ?? "";
+    // The allow list reads Cloudflare's address for the visitor, never a visitor's X-Real-IP.
+    expect(vhost).toContain("context /.opscrew-again/ {");
+  });
+
+  it("gives nginx's pages the maps once, and IPv6 listeners, with or without a web site", () => {
+    for (const plan of [
+      webWithPublicPages("nginx", [gated]),
+      nativeWithPublicPage("nginx", gated.public),
+    ].map(openToAll)) {
+      const conf = confOf(plan);
+      expect(conf.match(/^geo \$realip_remote_addr /gm)).toHaveLength(1);
+      const listeners = conf.match(/^\tlisten 8443 ssl;$/gm)?.length ?? 0;
+      expect(conf.match(/include \/tmp\/\S*\/https\.con\[f\];/g)).toHaveLength(listeners);
+    }
+  });
+
+  it("reads a page's visitor on nginx as the site does where only Cloudflare reaches the server", () => {
+    const access = {
+      ...DASHBOARD,
+      public: {
+        hostname: "admin.example.com",
+        cloudflareAccess: { allowedEmails: ["ops@example.com"] },
+      },
+    };
+    const onOwnServer = (plan: DeployPlan) =>
+      DeployPlanSchema.parse({
+        ...plan,
+        target: { ...testPlan({ provider: "own" }).target, edge: "nginx" },
+      });
+    for (const page of [gated, access]) {
+      const created = webWithPublicPages("nginx", [page]);
+      for (const plan of [created, onOwnServer(created)]) {
+        const conf = confOf(plan);
+        const [site = "", block = ""] = conf.split("# Public admin page ");
+        for (const part of [site, block]) {
+          expect(part).toContain("\treal_ip_header CF-Connecting-IP;\n");
+          expect(part).not.toContain("$opscrew_edge_address_");
+          expect(part).not.toContain("proxy_set_header CF-Connecting-IP ");
+        }
+      }
+    }
+  });
+
+  it("puts OpenLiteSpeed's relay on the network to the host for a game's page, for its WebSockets", () => {
+    const networks = (plan: DeployPlan) => {
+      const { services } = parse(renderEdgeCompose(plan).content) as {
+        services: Record<string, { networks: string[] }>;
+      };
+      return services["openlitespeed-relay"]?.networks;
+    };
+    expect(networks(nativeWithPublicPage("openlitespeed", gated.public))).toEqual([
+      "opscrew-edge",
+      "opscrew-edge-host",
+    ]);
+    expect(networks(webWithPublicPages("openlitespeed", [gated]))).toEqual(["opscrew-edge"]);
+  });
+
+  it("puts a game's public page on the edge's network with IPv6 too", () => {
+    const plan = nativeWithPublicPage("caddy", gated.public, false);
+    expect(makesIpv6Network(plan)).toBe(true);
+    const edge = parse(renderEdgeCompose(plan).content) as {
+      services: { caddy: { networks: string[] } };
+    };
+    expect(edge.services.caddy.networks).toEqual([
+      "opscrew-edge",
+      "opscrew-edge-host",
+      "opscrew-edge-public",
+    ]);
+    expect(renderWorkflow(plan, ctx).content).toContain("public_network() {");
+  });
+
   it("keeps app and companions off opscrew-edge (B1), routes via app-proxy without host ports (FR-12009), and gates Caddy with client_ip", () => {
     const plan = webWithPublicPages(
       "caddy",
@@ -302,7 +399,8 @@ describe("public admin pages (feature 120, wave 2, T12007)", () => {
       olsFiles.find((f) => f.path.endsWith("/shop_admin_dashboard.http.vhconf"))?.content ?? "";
     const mapFile = olsFiles.find((f) => f.path.endsWith("/shop.map"))?.content ?? "";
     expect(mapFile).toContain("map shop_admin_dashboard admin.example.com");
-    expect(adminVh).toContain("allow                   203.0.113.10/32, 2001:db8::/32");
+    // A single IPv4 address goes bare; `2001:db8::/32` is a network and keeps its length.
+    expect(adminVh).toContain("allow                   203.0.113.10, 2001:db8::/32\n");
     expect(adminVh).toContain("deny                    ALL");
     expect(adminVh).toContain("address                 shop-kamal-proxy:80");
     expect(adminHttpVh).toContain("RewriteRule ^ - [F]");
@@ -333,7 +431,11 @@ describe("public admin pages (feature 120, wave 2, T12007)", () => {
       networks: Record<string, unknown>;
     };
     // B2: only the front proxy joins opscrew-edge-host; kamal-proxy stays on opscrew-edge alone.
-    expect(edgeDoc.services.caddy?.networks).toEqual(["opscrew-edge", "opscrew-edge-host"]);
+    expect(edgeDoc.services.caddy?.networks).toEqual([
+      "opscrew-edge",
+      "opscrew-edge-host",
+      "opscrew-edge-public",
+    ]);
     expect(edgeDoc.services.caddy?.extra_hosts).toBeUndefined();
     expect(edgeDoc.services["kamal-proxy"]?.networks).toEqual(["opscrew-edge"]);
     expect(edgeDoc.networks["opscrew-edge-host"]).toEqual({ external: true });
@@ -344,7 +446,7 @@ describe("public admin pages (feature 120, wave 2, T12007)", () => {
       services: { caddy?: { networks?: string[] } };
       networks: Record<string, unknown>;
     };
-    expect(plainEdge.services.caddy?.networks).toEqual(["opscrew-edge"]);
+    expect(plainEdge.services.caddy?.networks).toEqual(["opscrew-edge", "opscrew-edge-public"]);
     expect(plainEdge.networks["opscrew-edge-host"]).toBeUndefined();
 
     const [site] = renderEdgeSite(plan, ctx);
@@ -371,7 +473,11 @@ describe("public admin pages (feature 120, wave 2, T12007)", () => {
         "kamal-proxy"?: { networks?: string[] };
       };
     };
-    expect(nginxEdgeDoc.services.nginx?.networks).toEqual(["opscrew-edge", "opscrew-edge-host"]);
+    expect(nginxEdgeDoc.services.nginx?.networks).toEqual([
+      "opscrew-edge",
+      "opscrew-edge-host",
+      "opscrew-edge-public",
+    ]);
     expect(nginxEdgeDoc.services.certbot?.networks).toEqual(["opscrew-edge"]);
     expect(nginxEdgeDoc.services["kamal-proxy"]?.networks).toEqual(["opscrew-edge"]);
     const nginxConf =
@@ -465,10 +571,17 @@ describe("public admin pages (feature 120, wave 2, T12007)", () => {
           expect(transformed.services[proxy]?.networks, proxy).toEqual([
             "opscrew-edge",
             "opscrew-edge-host",
+            "opscrew-edge-public",
           ]);
           expect(transformed.services["kamal-proxy"]?.networks, proxy).toEqual(["opscrew-edge"]);
           if (transformed.services.certbot !== undefined) {
             expect(transformed.services.certbot.networks, proxy).toEqual(["opscrew-edge"]);
+          }
+          if (proxy === "openlitespeed") {
+            expect(transformed.services["openlitespeed-relay"]?.networks).toEqual([
+              "opscrew-edge",
+              "opscrew-edge-host",
+            ]);
           }
           expect(transformed.networks["opscrew-edge-host"], proxy).toEqual({ external: true });
         }

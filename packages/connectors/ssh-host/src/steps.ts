@@ -5,6 +5,7 @@
  * `verify` that proves the change took effect. Parameters are validated here and shell-quoted by
  * `buildScript`; secrets never appear in a script, they arrive on stdin.
  */
+import { IPV6_APPROVED_FILE, publicNetworkShell, STORAGE_PUBLIC_NETWORK } from "@opscrew/contracts";
 import { OpsCrewError, sha256Hex, upperFirst } from "@opscrew/core";
 import { z } from "zod";
 import {
@@ -2315,6 +2316,7 @@ function grantScripts(plan: HostPlan, step: HostStep): StepScripts {
       SET_POST: engine.update[1],
       ACCESS: engine.access,
       DROP: engine.drop,
+      SESSIONS: engine.sessions ?? "",
     },
     helpers: `client() { docker compose -p "$PROJECT" exec -T "$SERVICE" ${engine.client}; }
 # Sets $state to the login's state (- when it does not exist); fails when the engine was not read.
@@ -2323,9 +2325,18 @@ read_state() {
   case "$out" in *opscrew-read*) ;; *) return 1 ;; esac
   state=$(printf '%s\\n' "$out" | sed -n 's/^.*opscrew-login=//p' | head -n 1)
   [ -n "$state" ] || state=-
+}
+# Sets $left to what ends the sessions a removed login still has open; fails when they were not read.
+read_sessions() {
+  left=''
+  [ -z "$SESSIONS" ] || left=$(printf '%s\\n' "$SESSIONS" | client)
 }`,
+    // A login that is gone while a session of it is open still has its rights there.
     verify: `  read_state || return 1
-  if [ "$REMOVE" = true ]; then [ "$state" = - ]; else [ "$state" = "$WANT" ]; fi`,
+  if [ "$REMOVE" != true ]; then [ "$state" = "$WANT" ]; return; fi
+  [ "$state" = - ] || return 1
+  read_sessions || return 1
+  [ -z "$left" ]`,
     apply: `pw=''
 if [ "$REMOVE" != true ]; then
   # The password, read before anything else can read the session's stdin. Only builtins see it.
@@ -2339,6 +2350,16 @@ if [ "$REMOVE" = true ]; then
   if [ "$state" != - ]; then
     printf '%s\\n' "$PRELUDE" "$DROP" | client >/dev/null || fail "OpsCrew could not remove the login $LOGIN from $SERVICE ($TITLE)."
   fi
+  # A session that ended by itself meanwhile fails its line: the next look says what is left.
+  tries=0
+  while :; do
+    read_sessions || fail "OpsCrew could not read the sessions of the login $LOGIN in $SERVICE ($TITLE)."
+    [ -n "$left" ] || break
+    tries=$((tries + 1))
+    [ "$tries" -le 20 ] || fail "The login $LOGIN is removed from $SERVICE ($TITLE), but a session of it is still open. Try again."
+    printf '%s\\n' "$left" | client >/dev/null 2>&1 || true
+    sleep 1
+  done
   exit 0
 fi
 if [ "$state" = - ]; then
@@ -2354,7 +2375,7 @@ if ! { printf '%s\\n' "$PRELUDE"; printf '%s%s%s\\n' "$pre" "$pw" "$post"; print
 fi
 pw=''`,
     failed: p.remove
-      ? `${upperFirst(login)} is still in the database.`
+      ? `${upperFirst(login)} is still in the database, or a session of it is still open.`
       : `${upperFirst(login)} does not have the planned access.`,
     rewrite: rewrite === true,
     secrets: p.remove
@@ -2475,6 +2496,26 @@ printf '# Managed by OpsCrew: kernel settings the services of its apps need.\\n%
 sysctl -p "$FILE" >/dev/null`,
     failed: "The kernel settings are not in effect after the change.",
     doing: "raising the kernel settings the app's services need",
+    timeoutMs: MINUTE,
+  });
+}
+
+// ---------------------------------------------------------------------------------------------
+// ipv6-forwarding: lets the apps' deploys make a Docker network with IPv6
+
+function ipv6ForwardingScripts(purpose: HostPlan["purpose"]): StepScripts {
+  const undo = purpose === "undo";
+  return scripts({
+    name: undo ? "ipv6-forwarding.undo" : "ipv6-forwarding",
+    params: { FILE: IPV6_APPROVED_FILE },
+    verify: undo ? '  [ ! -e "$FILE" ]' : '  [ -f "$FILE" ]',
+    apply: undo
+      ? 'rm -f "$FILE"'
+      : `printf '# Managed by OpsCrew: deploys may turn IPv6 forwarding on.\\n' | write_file "$FILE" 0644`,
+    failed: undo
+      ? `${IPV6_APPROVED_FILE} is still there.`
+      : `${IPV6_APPROVED_FILE} could not be written.`,
+    doing: undo ? "taking back IPv6 forwarding" : "allowing IPv6 forwarding",
     timeoutMs: MINUTE,
   });
 }
@@ -2701,6 +2742,7 @@ OPSCREW_UNDO`;
 
 /** Shell functions of the `storage` step, for both kinds. */
 const STORAGE_HELPERS = `${COMPOSE_HELPERS}
+${publicNetworkShell({ notice: "opscrew.note=" }).join("\n")}
 marker_ok() { [ "$(head -c 256 "$MARKER_FILE" 2>/dev/null | head -n 1)" = "$MARKER" ]; }
 owner_text() { head -c 256 "$OWNER_FILE" 2>/dev/null | head -n 1; }
 group_gid() { getent group "$GROUP" 2>/dev/null | cut -d: -f3; }
@@ -2788,6 +2830,7 @@ ${
 make_dir "$DIR/${STORAGE_KEYS_FOLDER}" "$DEPLOY:$(id -gn "$DEPLOY")" 0700`
     : `docker network inspect "$NETWORK" >/dev/null 2>&1 || docker network create "$NETWORK" >/dev/null`
 }
+public_network ${STORAGE_PUBLIC_NETWORK} "$PROJECT"
 for entry in $FILES; do
   path=\${entry%%:*}
   if [ -L "$DIR/$path" ]; then fail "$DIR/$path is a symbolic link; OpsCrew does not follow it."; fi
@@ -2795,6 +2838,9 @@ for entry in $FILES; do
 done
 sums_ok || fail "The storage edge's files on the server are not the planned ones, so OpsCrew stopped."
 compose up -d --wait --wait-timeout 300 --remove-orphans --quiet-pull >/dev/null 2>&1 || fail "The storage edge was not up within five minutes (docker compose up --wait failed). See docker compose -p $PROJECT ps and logs on the server."
+public_network_check ${STORAGE_PUBLIC_NETWORK} "$PROJECT"
+# Caddy's network before this one, which Compose no longer names.
+docker network rm "\${PROJECT}_default" >/dev/null 2>&1 || true
 tries=0
 until caddy_answers; do
   tries=$((tries + 1))
@@ -2831,6 +2877,7 @@ function storageScripts(plan: HostPlan, step: HostStep): StepScripts {
       "fi",
       'rm -rf "$DIR"',
       'docker network rm "$NETWORK" >/dev/null 2>&1 || true',
+      `docker network rm ${STORAGE_PUBLIC_NETWORK} >/dev/null 2>&1 || true`,
       'rm -f "$DROP_IN" "$KEYS_FILE"',
       'rmdir "$KEYS_DIR" >/dev/null 2>&1 || true',
       "if command -v sshd >/dev/null 2>&1 && sshd -t >/dev/null 2>&1; then",
@@ -6409,6 +6456,8 @@ export function stepScripts(plan: HostPlan, step: HostStep): StepScripts {
       return upgradesScripts(plan.purpose, step);
     case "sysctl":
       return isTuningStep(step) ? tuningStepScripts(step) : sysctlScripts(plan.purpose, step);
+    case "ipv6-forwarding":
+      return ipv6ForwardingScripts(plan.purpose);
     case "runtime-dirs":
       return runtimeScripts(plan, step);
     case "app-dirs":

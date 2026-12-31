@@ -190,6 +190,7 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "runners/machine.ts": { planned: 2, elsewhere: 3 },
   "scaling/canary.ts": { elsewhere: 2 },
   "secrets/copy.ts": { applying: 1 },
+  "secrets/recipients.ts": { applying: 1 },
   "secure/public-ssh.ts": { elsewhere: 1 },
   "serverless/pages/step.ts": { planned: 1 },
   "shared/approvals.ts": { shared: 1 },

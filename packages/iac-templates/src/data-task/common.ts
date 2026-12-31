@@ -21,7 +21,7 @@ step=start
 : "\${DATA_JOB:=}" "\${DATA_HOST:=}" "\${DATA_PORT:=}" "\${DATA_USER:=}" "\${DATA_NAME:=}" "\${DATA_RUN:=}"
 : "\${DATA_SOURCE_HOST:=}" "\${DATA_SOURCE_PORT:=$DATA_PORT}" "\${DATA_WAY:=beside}" "\${DATA_OWNERS:=keep}"
 : "\${DATA_DISK_BYTES:=}" "\${DATA_SOURCE_BYTES:=}" "\${DATA_FILE:=}" "\${DATA_SHA256:=}" "\${DATA_DIR:=/data}"
-: "\${DATA_PASSWORD:=}"
+: "\${DATA_PASSWORD:=}" "\${DATA_OWNER_USER:=}"
 export DATA_PASSWORD
 # Whether the app reaches its database now: in or out. A job that changes nothing leaves it as it is;
 # another one can't say before it has looked, since an earlier run may have been cut.
@@ -55,17 +55,21 @@ redacted() {
     found == "" && /ERROR|FATAL|error:|Error:|fatal:/ { found = $0 }
     END {
       text = found == "" ? first : found
-      secret = ENVIRON["DATA_PASSWORD"]
-      quoted = secret
-      gsub(/\047/, "\047\047", quoted)
-      slashed = secret
-      gsub(/\\/, "\\\\\\\\", slashed)
-      gsub(/\047/, "\\\047", slashed)
-      text = without(text, encoded(secret, "%02X"))
-      text = without(text, encoded(secret, "%02x"))
-      text = without(text, slashed)
-      text = without(text, quoted)
-      text = without(text, secret)
+      # Each line of it is a secret of its own.
+      lines = split(ENVIRON["DATA_PASSWORD"], secrets, "\n")
+      for (i = 1; i <= lines; i++) {
+        secret = secrets[i]
+        quoted = secret
+        gsub(/\047/, "\047\047", quoted)
+        slashed = secret
+        gsub(/\\/, "\\\\\\\\", slashed)
+        gsub(/\047/, "\\\047", slashed)
+        text = without(text, encoded(secret, "%02X"))
+        text = without(text, encoded(secret, "%02x"))
+        text = without(text, slashed)
+        text = without(text, quoted)
+        text = without(text, secret)
+      }
       sub(/: ".*/, "", text)
       gsub(/entry \047.*\047 for key/, "entry for key", text)
       gsub(/value: \047.*\047 for/, "value for", text)
@@ -235,3 +239,21 @@ fits() {
   if [ -n "$free" ] && more "$1" "$free"; then fail no-space "" "needs=$1 free=$free"; fi
 }
 `.replaceAll("\\${", "${");
+
+/** Strips standalone `# ...` comment lines outside heredocs to keep ECS task definitions well under AWS's 64 KB cap. */
+export function stripShellComments(script: string): string {
+  const out: string[] = [];
+  let heredocEnd: string | undefined;
+  for (const line of script.split("\n")) {
+    if (heredocEnd !== undefined) {
+      out.push(line);
+      if (line === heredocEnd) heredocEnd = undefined;
+      continue;
+    }
+    if (/^[ \t]*#(?!!).*$/.test(line)) continue;
+    const match = /<<\s*'?([A-Za-z_][A-Za-z0-9_]*)'?/.exec(line);
+    if (match?.[1] !== undefined) heredocEnd = match[1];
+    out.push(line);
+  }
+  return out.join("\n").replace(/\n{3,}/g, "\n\n");
+}

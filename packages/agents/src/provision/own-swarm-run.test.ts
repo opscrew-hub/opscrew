@@ -803,7 +803,11 @@ describe("provision onto the user's own Swarm, from the repository to the stack 
       const password = s.manager.services.get("db")?.env.OPSCREW_OWNER_PASSWORD ?? "";
       expect(password).not.toBe("");
       s.manager.ends.set("release", { state: "failed", exit: 3 });
-      s.manager.output.set("release", `could not log in with ${password}\ncolumn exists`);
+      const started = "./server -adminpassword sesame1";
+      s.manager.output.set(
+        "release",
+        `could not log in with ${password}\ncolumn exists\n${started}`,
+      );
       s.manager.calls.length = 0;
       const error = (await s.provision().catch((e: unknown) => e)) as OpsCrewError;
       expect(error.message).toContain(
@@ -812,6 +816,9 @@ describe("provision onto the user's own Swarm, from the repository to the stack 
       expect(error.message).toContain("the previous one keeps serving");
       expect(error.message).toContain("column exists");
       expect(error.message).not.toContain(password);
+      // A game's start parameters go too, whatever the app.
+      expect(error.message).toContain("./server -adminpassword [REDACTED]");
+      expect(error.message).not.toContain("sesame1");
       // The stack rests again without the owner's login, and the app wasn't touched.
       expect(s.deploys()).toEqual([
         "swarm-stack.before.yaml",

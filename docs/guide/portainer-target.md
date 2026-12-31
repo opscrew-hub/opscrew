@@ -240,7 +240,11 @@ See [Rolling back a release](rollback.md).
   stack. No port is opened on your host, and it works behind a router with no open ports.
 - **`proxy`**: the app listens on a port of your host that you choose, for example `8080`. You route
   your domain to it with the reverse proxy you already run ([Nginx Proxy Manager](https://nginxproxymanager.com/), [Traefik](https://traefik.io/), your NAS's
-  own proxy) and manage its certificate there.
+  own proxy) and manage its certificate there. The port listens on IPv4 only. OpsCrew's Caddy takes
+  the visitor's address, the hostname and the scheme from whoever connects to that port, so only
+  your proxy should be able to reach it: close it in the host's firewall for everything else.
+  [What your proxy has to send](reverse-proxy.md#behind-a-reverse-proxy-of-your-own) for your app to
+  see the visitor's address.
 - **`caddy`**: Caddy serves the app on ports 80 and 443 of the host with automatic certificates.
   OpsCrew checks that the ports are free first. Your NAS's own web interface often uses them, and
   only one app on the host can have them. OpsCrew also waits for your DNS record before it starts
@@ -250,6 +254,12 @@ See [Rolling back a release](rollback.md).
   to 30 minutes. Create the record, then run `npx opscrew provision` again: it continues from
   there. When you switch from the tunnel, that run first deletes the tunnel's record at the same
   name, so you create yours after it.
+
+  Over IPv6 your app sees an address of Docker's instead of the visitor's. To change that, set
+  `ipv6: true` under `target.web` in `opscrew/plan.yaml` and provision again. Check these on the host
+  first, since OpsCrew can't read them through Portainer: it runs Docker 27 or newer, and
+  `ip -6 route show default` prints a route without `proto ra`. With `proto ra`, the host can lose
+  its IPv6 route ([why](reverse-proxy.md#visitors-over-ipv6)). It isn't available on a Swarm.
 
 With `proxy` and `caddy`, OpsCrew creates no DNS record, because your home address can change and
 OpsCrew never stores it. It prints the record to create instead: an A record (and AAAA for IPv6) to

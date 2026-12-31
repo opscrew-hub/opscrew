@@ -28,6 +28,7 @@ import {
   refreshFolderRecoveryCopy,
   requireDecrypted,
   requireGitRepo,
+  settleRecoveryKeys,
   setupGitHub,
   setupGitPlatform,
   steamLoginRows,
@@ -301,9 +302,17 @@ async function change(
   const planPath = toPosixRelative(deps.paths.root, deps.paths.files.plan);
   const copy = copyPath(deps.paths);
   const [one] = setNames;
-  const readValues = async () =>
-    fromFile ??
-    (one === undefined ? {} : { [one]: await inputValueOf(ctx, one, flags, name, again) });
+  const readValues = async () => {
+    // What would stop the copy's update stops here, before a value is asked for or stored.
+    // A copy only in the user's own folder, and a site's changed plan, bring it up to date too.
+    if (flags.planOnly !== true && (needsPublish || checked.kind !== "site")) {
+      await settleRecoveryKeys(deps);
+    }
+    return (
+      fromFile ??
+      (one === undefined ? {} : { [one]: await inputValueOf(ctx, one, flags, name, again) })
+    );
+  };
   // FR-12100: check git, open PRs, deploy branch, and workflow paths BEFORE prompting for a secret.
   const git = await requireGitRepo(deps);
   if (usesDirectPlatformSecrets(plan.cicd.provider)) {

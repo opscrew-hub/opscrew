@@ -26,6 +26,7 @@ import { cloudOfPlan } from "../clouds";
 import { cloudFacts } from "../clouds/facts";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { signInPassword } from "../provision/dual-login";
+import { databaseOwnerPassword } from "../provision/managed-values";
 import {
   type DataTaskFailed,
   type DataTaskFound,
@@ -135,6 +136,8 @@ interface Session {
   readonly database: string;
   /** The app's own; undefined where the temporary login does all of it. */
   readonly password: string | undefined;
+  /** That of `app_owner`, which loads the data where the database has its own administrator. */
+  readonly ownerPassword: string | undefined;
   /** The temporary login, where the copy has no users of its own. */
   readonly login: CopyLogin | undefined;
   readonly account: string;
@@ -165,20 +168,20 @@ const undoing = ({ flags }: SnapshotRun) => `opscrew restore --undo${flags}`;
  * has no password.
  */
 async function signIn(
-  { login, password }: Pick<Session, "login" | "password">,
+  { login, password, ownerPassword }: Pick<Session, "login" | "password" | "ownerPassword">,
   job: DataTaskJob,
-): Promise<{ user?: string; password: string }> {
+): Promise<{ user?: string; password: string; ownerPassword?: string | undefined }> {
   const copies = job.job === "copy" && job.source.id !== undefined;
   if (login !== undefined && (copies || password === undefined)) {
     return login.open(copies ? ["copy", "app"] : ["app"]);
   }
   if (password === undefined) throw new Error("a database's job needs a login");
-  return { password };
+  return { password, ownerPassword };
 }
 
 /** Runs `job` of the data task as `name`. */
 async function task(
-  s: Pick<Session, "run" | "at" | "outputs" | "password" | "login">,
+  s: Pick<Session, "run" | "at" | "outputs" | "password" | "ownerPassword" | "login">,
   name: string,
   job: DataTaskJob,
   stop?: AbortSignal,
@@ -328,6 +331,10 @@ async function session(
     );
   }
   if (password !== undefined) deps.redactor.addLiteral(password, "database-password");
+  const ownerPassword = await databaseOwnerPassword(deps);
+  if (ownerPassword !== undefined) {
+    deps.redactor.addLiteral(ownerPassword, "database-owner-password");
+  }
   if (copies.unmarked.length > 0) {
     deps.reporter.warn(unmarkedText(copies.unmarked, plan.target.provider));
   }
@@ -339,7 +346,9 @@ async function session(
   deps.reporter.step(
     `Looking at the app's database ${place(plan)} with OpsCrew's data task, which changes nothing: this can take minutes`,
   );
-  const found = await task({ run, at, outputs, password, login }, "look", { job: "look" });
+  const found = await task({ run, at, outputs, password, ownerPassword, login }, "look", {
+    job: "look",
+  });
   if (!found.ok || found.found === undefined) {
     const { reason, message, hint } = found as DataTaskFailed;
     const refused = reason === "login";
@@ -350,7 +359,7 @@ async function session(
     );
   }
   return {
-    ...{ run, at, outputs, user, database, password, login, account, facts, copies },
+    ...{ run, at, outputs, user, database, password, ownerPassword, login, account, facts, copies },
     ...{ signInEndsAt, sleep },
     live: found.found,
     backups: newestFirst(await backupsOf(at)),

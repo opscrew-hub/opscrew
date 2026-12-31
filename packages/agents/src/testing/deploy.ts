@@ -1093,8 +1093,10 @@ export async function createProject(plan = testPlan()) {
   const runner = new NodeCommandRunner();
   const root = await mkdtemp(join(tmpdir(), "opscrew-provision-"));
   const bare = await mkdtemp(join(tmpdir(), "opscrew-provision-remote-"));
+  // The bare remote is named: OpsCrew's Git never takes a folder for a repository by itself.
   const git = async (cwd: string, ...args: string[]) => {
-    const result = await runner.run("git", ["-C", cwd, ...args]);
+    const where = cwd === bare ? [`--git-dir=${bare}`] : ["-C", cwd];
+    const result = await runner.run("git", [...where, ...args]);
     if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
     return result.stdout.trim();
   };

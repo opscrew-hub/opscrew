@@ -12,7 +12,7 @@ import { Client } from "@modelcontextprotocol/client";
 import type { CallToolResult } from "@modelcontextprotocol/server";
 import { InMemoryTransport, McpServer } from "@modelcontextprotocol/server";
 import { forbiddenFetch, ScriptedRunner, testPlan } from "@opscrew/agents/testing";
-import { resolveProjectPaths } from "@opscrew/core";
+import { type ProjectPaths, resolveProjectPaths } from "@opscrew/core";
 import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { resolveMcpDeps } from "../deps";
@@ -33,13 +33,18 @@ const HOSTNAME = "notes.example.com";
 const AGENT_PLAN = "a1".repeat(32);
 const DNS_PLAN = "d4".repeat(32);
 
-/** The engine's saved plan of the hostname's A record on Cloudflare, in `dir`. */
-async function saveDnsPlan(dir: string): Promise<void> {
+/** The engine's saved plan of the hostname's A record on Cloudflare. */
+async function saveDnsPlan({
+  projectId,
+  files,
+}: Pick<ProjectPaths, "projectId" | "files">): Promise<void> {
+  const dir = files.plansDir;
   await mkdir(dir, { recursive: true });
   await writeFile(
     path.join(dir, "20261112T120000-dns.tfplan.json"),
     JSON.stringify({
       planHash: DNS_PLAN,
+      target: { projectId, environment: "prod" },
       planFile: path.join(dir, "20261112T120000-dns.tfplan"),
       dir: "opscrew/infra",
       engine: { name: "tofu", version: "1.10.6", binary: "tofu" },
@@ -125,7 +130,7 @@ async function deployed(o: { dns?: boolean } = {}) {
         "Plan B, the app's part, is built from the agent's first report, so it comes once plan A is applied: run the command without --plan-only.",
       );
       if (o.dns !== true) return { applied: false, outputs: {}, hostingPlanHashes: [AGENT_PLAN] };
-      await saveDnsPlan(phase.paths.files.plansDir);
+      await saveDnsPlan(phase.paths);
       return { applied: false, outputs: {}, planHash: DNS_PLAN };
     },
   });

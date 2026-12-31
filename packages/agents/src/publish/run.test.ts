@@ -81,12 +81,21 @@ async function publish(platform: FakePlatform, { host, approvals, options, env }
 async function state(host: FakeGitHost, path = `ana/${NAME}`) {
   const bare = host.bare(path);
   return {
-    branches: await folder.git(["-C", bare, "for-each-ref", "--format=%(refname)"]),
+    branches: await folder.git([`--git-dir=${bare}`, "for-each-ref", "--format=%(refname)"]),
     atHead:
-      (await folder.git(["-C", bare, "rev-parse", "refs/heads/main"])) ===
+      (await folder.git([`--git-dir=${bare}`, "rev-parse", "refs/heads/main"])) ===
       (await folder.git(["rev-parse", "HEAD"])),
-    commits: await folder.git(["-C", bare, "rev-list", "--count", "refs/heads/main"]),
-    files: (await folder.git(["-C", bare, "ls-tree", "-r", "-z", "--name-only", "refs/heads/main"]))
+    commits: await folder.git([`--git-dir=${bare}`, "rev-list", "--count", "refs/heads/main"]),
+    files: (
+      await folder.git([
+        `--git-dir=${bare}`,
+        "ls-tree",
+        "-r",
+        "-z",
+        "--name-only",
+        "refs/heads/main",
+      ])
+    )
       .split("\0")
       .filter(Boolean),
     origin: await folder.git(["remote", "get-url", "origin"]),

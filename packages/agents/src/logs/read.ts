@@ -16,6 +16,7 @@ import {
 import { formatUtc } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
 import { hostingLogs } from "../hosting/logs";
+import { gameServices } from "../provision/docker-first-password";
 import { registerAppSecrets } from "../shared/app-secrets";
 import { createdCopiesLeftOut } from "../shared/created-copies";
 import { withHostKey } from "../shared/host-keys";
@@ -27,7 +28,15 @@ import { cloudflareLogs } from "./cloudflare";
 import { parseSince } from "./commands";
 import { readFailedLogs } from "./failed";
 import { kubernetesLogs } from "./kubernetes";
-import { type LogLine, type LogRead, lineMasker, logRead, maskedLines } from "./lines";
+import {
+  addSplitLiterals,
+  gameLineText,
+  type LogLine,
+  type LogRead,
+  lineMasker,
+  logRead,
+  maskedLines,
+} from "./lines";
 import { defaultPart, logPart } from "./parts";
 import { siteDeployRuns } from "./sites";
 import { byTime, dockerLogs, journalLogs, type LogServices } from "./targets";
@@ -171,11 +180,12 @@ export async function readLogs(
     seconds === undefined
       ? undefined
       : String(Math.floor(deps.clock.now().getTime() / 1000) - seconds);
+  const games = await gameServices(deps, plan);
   const line = (raw: ContainerLogLine): LogLine => ({
     time: raw.time,
     service: part.service,
     stream: raw.stream,
-    text: raw.line,
+    text: gameLineText(games, part.service, raw.line),
   });
   const masked = (lines: readonly ContainerLogLine[]) =>
     maskedLines(lines.map(line), deps.redactor.redact);
@@ -230,6 +240,7 @@ export async function readLogs(
     decision: "allow",
     detail: `${part.service}${options.follow === true ? ", following" : ""}`,
   });
+  addSplitLiterals(deps.redactor);
   const containers = await place.containers(part);
   if (containers.length === 0) {
     throw new OpsCrewError(

@@ -159,6 +159,17 @@ database's connection limit. OpsCrew names what it left out, never a setting's v
   again;
 - **a connection limit of 0**, which would keep your app out.
 
+A few objects can't be restored at all. A restore of a snapshot that has one fails with PostgreSQL's
+own message, and a [restore drill](snapshots.md) shows it before you need the snapshot:
+
+- **an operator class or an operator family,** which only a superuser may create;
+- **a check or a domain `app_runtime` made** whose function reads a table of `app_owner`'s;
+- **a reference (foreign key) `app_runtime` made** to a table it may no longer refer to;
+- **a partition `app_runtime` made** of a table that isn't its own.
+
+The last three need an app that changes the schema while it runs. Make such objects in a migration
+instead: they are `app_owner`'s then, and restore.
+
 A comment on the database itself (`COMMENT ON DATABASE`) isn't restored either, and OpsCrew doesn't
 name it. Comments on everything inside it are.
 
@@ -409,6 +420,41 @@ when `npx opscrew provision` creates it:
   with the extensions you need).
 - **Never-started databases:** if a database has never started yet (has no data), you can still
   adjust `options.extensions` before the first deploy.
+
+#### "functions or operators in the schema public that are named like PostgreSQL's own"
+
+An extension's setup runs as the superuser, in the schema `public`, which is `app_owner`'s with
+[separate logins](#two-logins). A function or an operator of your app's there with the name of one of
+PostgreSQL's, such as your own `gen_random_uuid()`, could be used by it instead of PostgreSQL's. So
+OpsCrew adds no extension and updates none while there is one, and the message names each. The
+extensions you already have keep working.
+
+Rename the function, or move it to another schema, then run the command or the deploy again:
+
+- **By hand,** on the server, in the app's folder. Open the database as `app_owner`:
+
+  ```bash
+  docker compose exec db psql -U app_owner -d app
+  ```
+
+  ```sql
+  ALTER FUNCTION public.gen_random_uuid() RENAME TO app_random_uuid;
+  ```
+
+  An operator can't be renamed, only moved: `ALTER OPERATOR public.= (text, text) SET SCHEMA mine;`.
+- **In a migration,** deployed before the extension is in `opscrew/plan.yaml`. While the plan has the
+  extension, the setup stops the deploy before your migrations run.
+
+Tables, views and indexes that use the function keep using it under its new name. Your app's own SQL
+and the text of other functions don't follow: change the name there too.
+
+#### "still has a transaction open after 30 seconds that has written to the database"
+
+With separate logins, before OpsCrew adds or updates an extension, it also waits for the transactions
+that are open at that moment and have written something: a migration you run by hand, or a long write of
+your app's. After 30 seconds it stops, installs and updates nothing, and names the session and login of
+each one. Run the command or the deploy again when it's done, or end it first. Short writes don't hold
+it up, however many your app makes. A deploy with no extension to add or update doesn't wait.
 
 ### Restores keep the extensions in your plan
 

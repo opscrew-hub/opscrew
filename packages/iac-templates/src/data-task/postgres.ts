@@ -1,4 +1,16 @@
-import { PRELUDE } from "./common";
+import { POSTGRES_SESSION } from "@opscrew/core";
+import {
+  entries,
+  FIRST,
+  LAST,
+  LOADER,
+  LOADER_PASSWORD,
+  LOADER_PASSWORD_ENV,
+  RUNS,
+  RUNTIME_ENTRY,
+  RUNTIME_SCHEMAS,
+} from "../catalog/postgres-logins";
+import { PRELUDE, stripShellComments } from "./common";
 
 /**
  * The data task on PostgreSQL. A copy or a load goes into a database of its own in the live
@@ -17,11 +29,12 @@ import { PRELUDE } from "./common";
  * still has all it had.
  */
 export const POSTGRES_SCRIPT = `${PRELUDE}${String.raw`
-export PGPASSWORD="$DATA_PASSWORD" PGUSER="$DATA_USER" PGCONNECT_TIMEOUT=15 PGAPPNAME=opscrew-data-task
+PGPASSWORD=$(printf '%s\n' "$DATA_PASSWORD" | sed -n 1p)
+export PGPASSWORD PGUSER="$DATA_USER" PGCONNECT_TIMEOUT=15 PGAPPNAME=opscrew-data-task
 export PGSSLMODE="\${PGSSLMODE:-require}" PGREQUIREAUTH="!password"
 # Over what the server, the database and the user set, which a load copies too: nothing of theirs ends a
-# connection of this script's.
-export PGOPTIONS="-c statement_timeout=0 -c lock_timeout=0 -c idle_in_transaction_session_timeout=0 -c idle_session_timeout=0 -c tcp_user_timeout=0 -c default_transaction_read_only=off -c default_transaction_isolation=read\ committed -c client_min_messages=warning"
+# connection of this script's, and the names in its SQL are PostgreSQL's own.
+export PGOPTIONS="${POSTGRES_SESSION} -c statement_timeout=0 -c lock_timeout=0 -c idle_in_transaction_session_timeout=0 -c idle_session_timeout=0 -c tcp_user_timeout=0 -c default_transaction_read_only=off -c default_transaction_isolation=read\ committed -c client_min_messages=warning"
 # PostgreSQL 16 doesn't know this one, and refuses a connection that names it. pg_dump turns it off itself.
 opening="SELECT set_config(name, '0', false) FROM pg_settings WHERE name = 'transaction_timeout' \g /dev/null"
 opened=
@@ -45,21 +58,36 @@ live() { sql -h "$DATA_HOST" -p "$DATA_PORT" -d "$(conn "$1")"; }
 origin() { sql -h "$DATA_SOURCE_HOST" -p "$DATA_SOURCE_PORT" -d "$(conn "$1")"; }
 
 # Every table's rows, but those of an extension's own tables, which come with the extension.
+# Planning a query runs the app's functions that an index's or a statistic's expression calls with
+# constants, as the login that asks: such a table's rows are copied out and counted here instead.
 cat > "$work/counts.sql" << 'SQL'
 SET row_security = off;
-SELECT format('SELECT %L, count(*) FROM ONLY %I.%I;', md5(format('%I.%I', n.nspname, c.relname)), n.nspname, c.relname)
-FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+SET constraint_exclusion = off;
+SELECT CASE WHEN own.code THEN format('SELECT %L;', chr(92) || '@' || md5(format('%I.%I', n.nspname, c.relname)))
+    ELSE format('SELECT %L, count(*) FROM ONLY %I.%I;', md5(format('%I.%I', n.nspname, c.relname)), n.nspname, c.relname) END,
+  CASE WHEN own.code THEN format('COPY %I.%I TO STDOUT;', n.nspname, c.relname) END
+FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace,
+LATERAL (SELECT EXISTS (SELECT 1 FROM pg_depend d
+  WHERE (d.classid = 'pg_class'::regclass AND d.objid IN (SELECT indexrelid FROM pg_index WHERE indrelid = c.oid)
+      OR d.classid = 'pg_statistic_ext'::regclass AND d.objid IN (SELECT oid FROM pg_statistic_ext WHERE stxrelid = c.oid))
+    AND (d.refclassid = 'pg_proc'::regclass AND d.refobjid IN (SELECT oid FROM pg_proc WHERE pronamespace <> 'pg_catalog'::regnamespace)
+      OR d.refclassid = 'pg_operator'::regclass AND d.refobjid IN (SELECT oid FROM pg_operator WHERE oprnamespace <> 'pg_catalog'::regnamespace))) AS code) own
 WHERE c.relkind = 'r' AND c.relpersistence <> 't'
   AND n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'
   AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')
+ORDER BY own.code
 \gexec
 SQL
 # $1: live or origin; $2: the database; $3: the file for its counts; $4: the snapshot to read, if any.
 counts() {
+  rm -f "$3.failed"
   {
     [ -z "\${4:-}" ] || echo "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET TRANSACTION SNAPSHOT '$4';"
     cat "$work/counts.sql"
-  } | "$1" "$2" > "$3.all" || broke "$err"
+  } | { "$1" "$2" || : > "$3.failed"; } |
+    awk '/^\\@/ { if (of != "") print of, rows; of = substr($0, 3); rows = 0; next }
+      of != "" { rows++; next } { print } END { if (of != "") print of, rows }' > "$3.all" || broke "$err"
+  [ ! -e "$3.failed" ] || broke "$err"
   sort "$3.all" > "$3"
 }
 # Sets snapshot to one of the database at $1 (live or origin), which a connection keeps.
@@ -93,7 +121,7 @@ SQL
 # "<the live one: open or closed> <new's comment> <old> <base> <live's comment>", "-" without one.
 state() { live postgres << 'SQL'
 SELECT coalesce((SELECT CASE WHEN datallowconn THEN 'open' ELSE 'closed' END FROM pg_database WHERE datname = :'db'), '-'),
-  coalesce((SELECT coalesce(substring(shobj_description(oid, 'pg_database') FROM '^opscrew:[A-Za-z0-9_-]+:[a-z]+$'), 'none') FROM pg_database WHERE datname = 'opscrew_data_new'), '-'),
+  coalesce((SELECT coalesce(substring(shobj_description(oid, 'pg_database') FROM '^(opscrew:[A-Za-z0-9_-]+:[a-z]+)(?: gives=.*)?$'), 'none') FROM pg_database WHERE datname = 'opscrew_data_new'), '-'),
   coalesce((SELECT 'old' FROM pg_database WHERE datname = 'opscrew_data_old'), '-'),
   coalesce((SELECT 'base' FROM pg_database WHERE datname = 'opscrew_data_base'), '-'),
   coalesce((SELECT substring(shobj_description(oid, 'pg_database') FROM '^opscrew:[A-Za-z0-9_-]+:[a-z]+$') FROM pg_database WHERE datname = :'db'), '-');
@@ -182,6 +210,7 @@ SQL
   live postgres << SQL > /dev/null || broke "$err"
 \set like '$1'
 $(cat "$work/new.sql")
+$(cat "$work/given.sql")
 SQL
 }
 cat > "$work/new.sql" << 'SQL'
@@ -202,6 +231,8 @@ SELECT format('GRANT %s ON DATABASE opscrew_data_new TO %s%s', a.privilege_type,
   CASE a.grantee WHEN 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(a.grantee)) END,
   CASE WHEN a.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END)
 FROM pg_database d, aclexplode(d.datacl) a WHERE d.datname = :'like'
+  AND NOT (coalesce(shobj_description(d.oid, 'pg_database'), '') ~ '^opscrew:[A-Za-z0-9_-]+:loading gives='
+    AND pg_get_userbyid(a.grantee) IN ('app_runtime', '${LOADER}'))
 \gexec
 SELECT format('BEGIN; SELECT set_config(%L, %L, false); %s SET %s FROM CURRENT; COMMIT; RESET %s;', s.name, s.value,
   CASE s.setrole WHEN 0 THEN 'ALTER DATABASE opscrew_data_new' ELSE format('ALTER ROLE %I IN DATABASE opscrew_data_new', pg_get_userbyid(s.setrole)) END, s.name, s.name)
@@ -209,6 +240,16 @@ FROM (SELECT r.setrole, split_part(c, '=', 1) AS name, substr(c, strpos(c, '=') 
   FROM pg_db_role_setting r JOIN pg_database d ON d.oid = r.setdatabase, unnest(r.setconfig) c
   WHERE d.datname = :'like') s
 WHERE s.name ~ '^[A-Za-z0-9_.]+$'
+\gexec
+SQL
+# What a load took from the logins that aren't its own, by the comment on the database "like": a run
+# that was cut before it gave that back leaves it there for the next one. What such a database itself
+# gives those logins is only lent for the load.
+cat > "$work/given.sql" << 'SQL'
+SELECT format('GRANT %s ON DATABASE opscrew_data_new TO %s', split_part(g, '.', 2), split_part(g, '.', 1))
+FROM pg_database d, unnest(string_to_array(substring(shobj_description(d.oid, 'pg_database')
+  FROM '^opscrew:[A-Za-z0-9_-]+:loading gives=(.*)$'), ',')) g
+WHERE d.datname = :'like' AND g IN ('PUBLIC.CONNECT', 'app_runtime.CONNECT', 'app_runtime.CREATE', 'app_runtime.TEMPORARY')
 \gexec
 SQL
 comment_new() { live postgres << SQL > /dev/null || broke "$err"
@@ -263,6 +304,11 @@ SQL
 
 # Loads the section $1 of the archive $2.
 section() { through pg_restore -f - --section="$1" $(owners) -L "$work/list" "$2"; }
+# A load: what comes before the rows of the archive $1, then the rows that "$@" writes, then what
+# comes after them.
+pre_data() { section pre-data "$1"; }
+rows() { through "$@"; }
+post_data() { section post-data "$1"; }
 
 # Makes the new database with the tables of the archive $1, and with in-place drops the live one, once
 # the archive has shown that it loads.
@@ -280,14 +326,14 @@ SQL
     step=schema
     cp "$work/list" "$work/whole"
     grep -v ' MATERIALIZED VIEW DATA ' "$work/whole" > "$work/list"
-    section pre-data "$1"
-    section post-data "$1"
+    pre_data "$1"
+    post_data "$1"
     cp "$work/whole" "$work/list"
     make_new "$like"
   fi
   step=load
   say "step load"
-  section pre-data "$1"
+  pre_data "$1"
   step=drop
   if [ "$DATA_WAY" = in-place ]; then
     still_alone
@@ -433,8 +479,8 @@ job_copy() {
   pg_dump -h "$DATA_SOURCE_HOST" -p "$DATA_SOURCE_PORT" --snapshot="$snapshot" -Fc --section=pre-data --section=post-data -f "$work/schema" "$DATA_NAME" 2> "$err" || broke "$err"
   listed "$work/schema"
   begin "$work/schema"
-  through pg_dump -h "$DATA_SOURCE_HOST" -p "$DATA_SOURCE_PORT" --snapshot="$snapshot" --section=data $(owners) "$DATA_NAME"
-  section post-data "$work/schema"
+  rows pg_dump -h "$DATA_SOURCE_HOST" -p "$DATA_SOURCE_PORT" --snapshot="$snapshot" --section=data $(owners) "$DATA_NAME"
+  post_data "$work/schema"
   step=compare
   counts live "$new" "$work/after"
   same "$work/before" "$work/after" || fail other-counts "" "$(totals "$work/after")"
@@ -454,8 +500,8 @@ job_load() {
   tables=$(awk '$4 == "TABLE" && $5 != "DATA" && $5 != "ATTACH" { n++ } END { print n + 0 }' "$work/list")
   may_load "$from" "$DATA_SOURCE_BYTES"
   begin "$file"
-  through pg_restore -f - --section=data $(owners) "$file"
-  section post-data "$file"
+  rows pg_restore -f - --section=data $(owners) "$file"
+  post_data "$file"
   step=compare
   has=$(live "$new" << 'SQL'
 SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -589,41 +635,41 @@ BEGIN;
 SET LOCAL lock_timeout = '15s';
 SELECT format('REVOKE TEMP ON DATABASE %I FROM PUBLIC', current_database()) \gexec
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
-GRANT app_owner TO CURRENT_USER;
+GRANT app_owner, app_runtime TO CURRENT_USER;
 SELECT format('ALTER DATABASE %I OWNER TO app_owner', datname)
 FROM pg_database WHERE datname = current_database() AND datdba <> 'app_owner'::regrole
 \gexec
 SELECT format('ALTER SCHEMA %I OWNER TO app_owner', n.nspname)
 FROM pg_namespace n
 WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_'
-  AND n.nspowner <> 'app_owner'::regrole
+  AND n.nspowner NOT IN ('app_owner'::regrole, 'app_runtime'::regrole)
   AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_namespace'::regclass AND d.objid = n.oid AND d.deptype = 'e')
 \gexec
 SELECT format('ALTER TABLE %I.%I OWNER TO app_owner', n.nspname, c.relname)
 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f')
   AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_'
-  AND c.relowner <> 'app_owner'::regrole
+  AND c.relowner NOT IN ('app_owner'::regrole, 'app_runtime'::regrole)
   AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')
 \gexec
 SELECT format('ALTER SEQUENCE %I.%I OWNER TO app_owner', n.nspname, c.relname)
 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE c.relkind = 'S'
   AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_'
-  AND c.relowner <> 'app_owner'::regrole
+  AND c.relowner NOT IN ('app_owner'::regrole, 'app_runtime'::regrole)
   AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')
 \gexec
 SELECT format('ALTER ROUTINE %s OWNER TO app_owner', p.oid::regprocedure)
 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
 WHERE p.prokind IN ('f', 'p', 'w', 'a')
   AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_'
-  AND p.proowner <> 'app_owner'::regrole
+  AND p.proowner NOT IN ('app_owner'::regrole, 'app_runtime'::regrole)
   AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e')
 \gexec
 SELECT format('ALTER %s %I.%I OWNER TO app_owner', CASE WHEN t.typtype = 'd' THEN 'DOMAIN' ELSE 'TYPE' END, n.nspname, t.typname)
 FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
 WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_'
-  AND t.typowner <> 'app_owner'::regrole
+  AND t.typowner NOT IN ('app_owner'::regrole, 'app_runtime'::regrole)
   AND NOT (t.typelem <> 0 AND t.typarray = 0)
   AND (t.typtype IN ('e', 'r', 'm', 'd') OR (t.typtype = 'c' AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = t.typrelid AND c.relkind = 'c')))
   AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_type'::regclass AND d.objid = t.oid AND d.deptype = 'e')
@@ -671,25 +717,226 @@ SQL
   apply_adr0037_grants "$DATA_NAME"
   say "done job=roles"
 }
-`;
 
-/** Strips standalone `# ...` comment lines outside heredocs to keep ECS task definitions well under AWS's 64 KB cap. */
-function stripShellComments(script: string): string {
-  const out: string[] = [];
-  let heredocEnd: string | undefined;
-  for (const line of script.split("\n")) {
-    if (heredocEnd !== undefined) {
-      out.push(line);
-      if (line === heredocEnd) heredocEnd = undefined;
-      continue;
-    }
-    if (/^[ \t]*#(?!!).*$/.test(line)) continue;
-    const match = /<<\s*'?([A-Za-z_][A-Za-z0-9_]*)'?/.exec(line);
-    if (match?.[1] !== undefined) heredocEnd = match[1];
-    out.push(line);
+# ADR 0037 D5: with two logins the administrator loads the schemas, the extensions, their own
+# tables' rows and the rights; everything else is loaded by app_owner, signed in as itself, and
+# what is app_runtime's by a login that is a member of it, so that what PostgreSQL calls while it
+# loads them has that login's rights.
+if [ -n "$DATA_OWNER_USER" ]; then
+  owner_password=$(printf '%s\n' "$DATA_PASSWORD" | sed -n 2p)
+  # "$@" signed in as app_owner, or as the runtime login's loader.
+  as_owner() ( export PGUSER="$DATA_OWNER_USER" PGPASSWORD="$owner_password"; "$@"; )
+  as_runtime() (
+    export PGUSER=${LOADER} PGPASSWORD="$${LOADER_PASSWORD_ENV}" PGOPTIONS="$PGOPTIONS -c role=app_runtime"
+    "$@"
+  )
+  owners() { [ "$DATA_OWNERS" = keep ] || echo "--no-privileges"; }
+
+  # The list of the archive in the parts that the logins load.
+  split_list() {
+    l="$work/l"
+    rm -rf "$l"
+    mkdir "$l" || exit 1
+    grep -E ${RUNTIME_SCHEMAS} "$work/list" > "$l/schemas"
+    grep -vE ${RUNTIME_SCHEMAS} "$work/list" > "$l/others"
+    grep -E ${entries(FIRST)} "$l/others" > "$l/first"
+    grep -vE ${entries(`${FIRST}|${LAST}`)} "$l/others" > "$l/owner"
+    grep -E ${entries(LAST)} "$work/list" > "$l/last"
+    own=
+    ! grep -q '${RUNTIME_ENTRY}' "$work/list" || own=yes
+    d="$l"
+    ${RUNS} || broke "$err"
   }
-  return out.join("\n").replace(/\n{3,}/g, "\n\n");
-}
+  # What a function made as the loader where every login may connect, dropped before the login is:
+  # with something of its own left there, PostgreSQL would drop it neither now nor in a later run.
+  disown() {
+    for one in template1 postgres; do
+      live "$one" << 'SQL' > /dev/null || return 1
+DO $$ BEGIN IF to_regrole('${LOADER}') IS NOT NULL THEN DROP OWNED BY ${LOADER}; END IF; END $$;
+SQL
+    done
+  }
+  # Until the load ends the new database is nobody's to connect to but its loading logins', and the
+  # administrator's while the extensions are made, so nothing gets into its public schema before them.
+  close_new() {
+    live "$new" << 'SQL' > /dev/null || broke "$err"
+SELECT coalesce(string_agg(DISTINCT format('%s.%s',
+  CASE a.grantee WHEN 0 THEN 'PUBLIC' ELSE 'app_runtime' END, a.privilege_type), ','), '') AS gives
+FROM pg_database d, aclexplode(coalesce(d.datacl, acldefault('d', d.datdba))) a
+WHERE d.datname = current_database()
+  AND (a.grantee = to_regrole('app_runtime') OR (a.grantee = 0 AND a.privilege_type = 'CONNECT'))
+\gset
+BEGIN;
+GRANT app_owner, app_runtime TO CURRENT_USER;
+SELECT format('ALTER DATABASE %I OWNER TO CURRENT_USER', current_database())
+\gexec
+SELECT format('COMMENT ON DATABASE %I IS %L', current_database(), 'opscrew:' || :'run' || ':loading gives=' || :'gives')
+\gexec
+SELECT format('REVOKE ALL ON DATABASE %I FROM PUBLIC, app_runtime', current_database())
+\gexec
+COMMIT;
+SQL
+  }
+  reopen_new() { live postgres << SQL > /dev/null || broke "$err"
+\set like '$new'
+$(cat "$work/given.sql")
+SQL
+  }
+  # What a run that was cut off left lent; the new database, with its rights there, is gone by now.
+  taken_back() { live postgres << 'SQL' > /dev/null || broke "$err"
+SELECT 'REVOKE app_runtime FROM app_owner' FROM pg_auth_members WHERE roleid = to_regrole('app_runtime') AND member = to_regrole('app_owner')
+\gexec
+ALTER ROLE app_owner NOINHERIT;
+SQL
+    disown || broke "$err"
+    printf '%s\n' 'DROP ROLE IF EXISTS ${LOADER};' | live postgres > /dev/null || broke "$err"
+  }
+  lend() {
+    : > "$work/lent"
+    ${LOADER_PASSWORD} || broke "$err"
+    live "$new" << 'SQL' > /dev/null || broke "$err"
+BEGIN;
+CREATE ROLE ${LOADER} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE INHERIT NOREPLICATION NOBYPASSRLS IN ROLE app_runtime;
+GRANT ${LOADER} TO CURRENT_USER;
+SELECT format('GRANT CONNECT ON DATABASE %I TO ${LOADER}', current_database())
+\gexec
+ALTER ROLE app_owner INHERIT;
+GRANT app_runtime TO app_owner;
+SELECT format('GRANT CREATE ON DATABASE %I TO app_runtime', current_database())
+\gexec
+SELECT format('GRANT USAGE, CREATE ON SCHEMA %I TO app_runtime', nspname) FROM pg_namespace
+WHERE nspname <> 'information_schema' AND nspname !~ '^pg_' AND nspowner <> 'app_runtime'::regrole
+\gexec
+COMMIT;
+SQL
+    # psql makes the verifier here, so the server and its log never see the password.
+    printf '%s\n%s\n' "$${LOADER_PASSWORD_ENV}" "$${LOADER_PASSWORD_ENV}" |
+      psql -X -q -v ON_ERROR_STOP=1 -h "$DATA_HOST" -p "$DATA_PORT" -d postgres -c '\password ${LOADER}' > /dev/null 2> "$err" || broke "$err"
+  }
+  take_rights() { live "$new" << 'SQL' > /dev/null || broke "$err"
+SELECT format('REVOKE CREATE ON DATABASE %I FROM app_runtime', current_database())
+\gexec
+SELECT format('REVOKE USAGE, CREATE ON SCHEMA %I FROM app_runtime', nspname) FROM pg_namespace
+WHERE nspname <> 'information_schema' AND nspname !~ '^pg_' AND nspowner <> 'app_runtime'::regrole
+\gexec
+SQL
+  }
+  drop_loader() {
+    disown || broke "$err"
+    live "$new" << 'SQL' > /dev/null || broke "$err"
+DROP OWNED BY ${LOADER};
+DROP ROLE ${LOADER};
+SQL
+  }
+  # $1: GRANT or REVOKE; $2: TO or FROM.
+  references() {
+    live "$new" << SQL > /dev/null || broke "$err"
+SELECT format('$1 REFERENCES ON ALL TABLES IN SCHEMA %I $2 app_runtime', nspname) FROM pg_namespace
+WHERE nspname <> 'information_schema' AND nspname !~ '^pg_' AND nspowner <> 'app_runtime'::regrole
+\\gexec
+SQL
+  }
+  take_membership() {
+    live postgres << 'SQL' > /dev/null || broke "$err"
+BEGIN;
+REVOKE app_runtime FROM app_owner;
+ALTER ROLE app_owner NOINHERIT;
+COMMIT;
+SQL
+    rm -f "$work/lent"
+  }
+  # A run that fails takes back what it lent; one that is killed leaves it for the next.
+  leave() {
+    [ -e "$work/lent" ] || return 0
+    printf '%s\n' 'REVOKE app_runtime FROM app_owner;' 'ALTER ROLE app_owner NOINHERIT;' | live postgres > /dev/null 2>&1
+    disown > /dev/null 2>&1
+    printf '%s\n' 'DROP OWNED BY ${LOADER};' 'DROP ROLE ${LOADER};' | live "$new" > /dev/null 2>&1
+  }
+  # The section $1 of the archive $2, each part by its login, in the archive's order.
+  runs() {
+    for one in "$work"/l/run.*; do
+      [ -e "$one" ] || continue
+      case "$one" in *.runtime) by=as_runtime ;; *) by=as_owner ;; esac
+      "$by" through pg_restore -f - --section="$1" --no-owner -L "$one" "$2" || exit 1
+    done
+  }
+  pre_data() {
+    split_list
+    taken_back
+    close_new
+    if [ -s "$l/schemas" ]; then
+      live postgres << 'SQL' > /dev/null || broke "$err"
+GRANT app_runtime TO CURRENT_USER;
+SQL
+      through pg_restore -f - --section=pre-data -L "$l/schemas" "$1"
+    fi
+    through pg_restore -f - --section=pre-data --no-owner -L "$l/first" "$1"
+    apply_adr0037_grants "$new"
+    [ -z "$own" ] || lend
+    runs pre-data "$1"
+  }
+  # The rows that "$@" writes, each table's by the login that owns it, by the comment that pg_dump
+  # and pg_restore put before them; an extension's own tables' by the administrator.
+  rows() {
+    live "$new" << 'SQL' > "$l/extension-tables" || broke "$err"
+SELECT 'Name: ' || c.relname || '; Type: ' || CASE c.relkind WHEN 'S' THEN 'SEQUENCE SET' ELSE 'TABLE DATA' END || '; Schema: ' || n.nspname
+FROM pg_extension e CROSS JOIN LATERAL unnest(e.extconfig) AS x(oid)
+JOIN pg_class c ON c.oid = x.oid JOIN pg_namespace n ON n.oid = c.relnamespace;
+SQL
+    mkfifo "$l/admin" "$l/owner-rows" "$l/runtime-rows" || exit 1
+    ( err="$l/admin.err"; fill < "$l/admin" ) &
+    admin_job=$!
+    ( err="$l/owner.err"; as_owner fill < "$l/owner-rows" ) &
+    owner_job=$!
+    runtime_job=
+    if [ -n "$own" ]; then
+      ( err="$l/runtime.err"; as_runtime fill < "$l/runtime-rows" ) &
+      runtime_job=$!
+    fi
+    rm -f "$work/made"
+    { "$@" 2> "$work/made.err" && : > "$work/made"; } | awk -v d="$l" -v own="$own" '
+      BEGIN {
+        while ((getline line < (d "/extension-tables")) > 0) extension[line]
+        admin = d "/admin"; owner = d "/owner-rows"; runtime = d "/runtime-rows"
+        printf "" > admin; printf "" > owner; if (own != "") printf "" > runtime
+      }
+      copying { print > to; if ($0 == "\\.") copying = 0; next }
+      /^-- (Data for )?Name: / {
+        of = $0; sub(/^-- (Data for )?/, "", of); sub(/; Owner: [^;]*$/, "", of)
+        to = (of in extension) ? admin : (own != "" && /; Owner: app_runtime$/) ? runtime : owner
+      }
+      to == "" { print > admin; print > owner; if (own != "") print > runtime; next }
+      { print > to }
+      /^COPY / { copying = 1 }'
+    split_status=$?
+    broken=
+    wait "$admin_job" || broken="$l/admin.err"
+    wait "$owner_job" || broken="$l/owner.err"
+    [ -z "$runtime_job" ] || wait "$runtime_job" || broken="$l/runtime.err"
+    if [ -n "$broken" ] || [ "$split_status" != 0 ] || [ ! -e "$work/made" ]; then
+      source_broke "$work/made.err"
+      [ -z "$broken" ] || [ ! -s "$broken" ] || broke "$broken"
+      broke "$work/made.err"
+    fi
+  }
+  post_data() {
+    runs post-data "$1"
+    [ -z "$own" ] || take_rights
+    [ "$DATA_OWNERS" != keep ] || through pg_restore -f - --no-owner -L "$l/last" "$1"
+    apply_adr0037_grants "$new"
+    if [ -e "$l/references" ]; then
+      # Without the dump's rights, app_runtime may not refer to app_owner's tables: lent for this.
+      [ "$DATA_OWNERS" = keep ] || references GRANT TO
+      as_runtime through pg_restore -f - --no-owner -L "$l/references" "$1" || exit 1
+      [ "$DATA_OWNERS" = keep ] || references REVOKE FROM
+    fi
+    [ -z "$own" ] || drop_loader
+    [ ! -e "$l/refresh" ] || as_owner through pg_restore -f - --no-owner -L "$l/refresh" "$1" || exit 1
+    [ -z "$own" ] || take_membership
+    reopen_new
+  }
+fi
+`;
 
 /** PostgreSQL data-task script with ADR 0037 `job_roles()` and post-restore ownership/grants restoration enabled (used by Aurora Serverless v2). */
 export const POSTGRES_ROLES_SCRIPT = stripShellComments(

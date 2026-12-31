@@ -255,7 +255,18 @@ const EnvironmentSchema = z.looseObject({
 const DefinitionSchema = z.looseObject({
   id: z.number(),
   name: z.string(),
+  /** The folder it is in. */
+  path: z.string().nullish(),
   repository: z.looseObject({ id: z.string() }).nullable().optional(),
+  /** What it runs: 2 is a pipeline with a YAML file, 1 a classic one, whose steps are in Azure. */
+  process: z
+    .looseObject({ type: z.number().optional(), yamlFilename: z.string().nullish() })
+    .nullish(),
+  /** Those saved on the pipeline itself, beside its file: every step of a run gets them. */
+  variables: z.record(z.string(), z.unknown()).nullish(),
+  variableGroups: z
+    .array(z.looseObject({ id: z.number().optional(), name: z.string().nullish() }))
+    .nullish(),
 });
 const QueueSchema = z.looseObject({ id: z.number(), name: z.string() });
 const PermissionsSchema = z.looseObject({
@@ -268,6 +279,8 @@ const PermissionsSchema = z.looseObject({
 const CheckSchema = z.looseObject({
   id: z.number(),
   type: z.looseObject({ id: z.string() }).optional(),
+  /** Switched off: Azure DevOps keeps the check but doesn't run it. */
+  isDisabled: z.boolean().nullish(),
   settings: z
     .looseObject({
       definitionRef: z.looseObject({ id: z.string() }).optional(),
@@ -336,6 +349,12 @@ const branchOf = (ref: string) => ref.replace(/^refs\/heads\//, "");
 const refOf = (branch: string) => (branch.startsWith("refs/") ? branch : `refs/heads/${branch}`);
 /** The pipeline's name: the file's base name without `.yml` (D18). */
 const pipelineName = (file: string) => (file.split("/").at(-1) as string).replace(/\.ya?ml$/i, "");
+/** The process type of a pipeline that runs a YAML file. */
+const YAML_PROCESS = 2;
+/** The file's path in the repository, which Azure DevOps may write with a leading `/`. */
+const pipelineFile = (file: string) => file.replace(/^\/+/, "");
+/** The one variable a user may save on OpsCrew's pipeline: it only makes the logs longer. */
+const HARMLESS_VARIABLE = "system.debug";
 
 function resultStatus(result: string | null | undefined): GitPlatformPipelineRun["status"] {
   switch (result) {
@@ -915,7 +934,7 @@ export class AzureDevOpsClient implements GitPlatformClient {
       await this.#deleteFile(remote, file.id, fileName);
       throw error;
     }
-    // A new file has no permissions: it gets the group's pipeline and its branch check.
+    // A new file has no permissions: it gets the group's branch check, then its pipeline.
     const group = await this.#group(remote, env);
     if (!group) return;
     const resource: Resource = { type: "securefile", id: file.id, name: fileName };
@@ -927,10 +946,13 @@ export class AzureDevOpsClient implements GitPlatformClient {
     const pipelines = (await this.#permissions(remote, groupResource)).pipelines
       ?.filter((p) => p.authorized)
       .map((p) => p.id);
-    if (pipelines && pipelines.length > 0) await this.#authorise(remote, resource, pipelines);
     // The newest is the current branch's: ensurePipeline adds it before deleting the others.
-    const current = (await this.#branchChecks(remote, groupResource)).at(-1);
-    if (current !== undefined) await this.#ensureBranchCheck(remote, resource, current.branches);
+    const checks = await this.#branchChecks(remote, groupResource);
+    const current = checks.findLast((c) => c.enabled) ?? checks.at(-1);
+    // Without a branch check to copy, no pipeline is let in: a run then waits for a permission.
+    if (current === undefined) return;
+    await this.#ensureBranchCheck(remote, resource, current.branches);
+    if (pipelines && pipelines.length > 0) await this.#authorise(remote, resource, pipelines);
   }
 
   async #deleteFile(remote: GitPlatformRemote, id: string, name: string) {
@@ -1035,38 +1057,90 @@ export class AzureDevOpsClient implements GitPlatformClient {
   }
 
   /**
-   * The id of this repository's pipeline `name` in its folder
-   * (https://learn.microsoft.com/en-us/rest/api/azure/devops/build/definitions/list?view=azure-devops-rest-7.1):
-   * filtered by the repository (Azure Repos Git is `TfsGit` there), with full definitions so each
-   * names its repository, and refused when one is another repository's.
+   * The id of this repository's pipeline for `workflowFile`, found by its name in its folder
+   * (https://learn.microsoft.com/en-us/rest/api/azure/devops/build/definitions/list?view=azure-devops-rest-7.1),
+   * filtered by the repository (Azure Repos Git is `TfsGit` there), then read in full
+   * (https://learn.microsoft.com/en-us/rest/api/azure/devops/build/definitions/get?view=azure-devops-rest-7.1).
+   * Refused when it is another repository's, runs anything but that file, or has variables or
+   * variable groups of its own, and when Azure DevOps doesn't say what it runs.
    */
   async #findDefinition(
     remote: GitPlatformRemote,
     repo: { id: string },
-    name: string,
+    workflowFile: string,
   ): Promise<number | undefined> {
+    const name = pipelineName(workflowFile);
     const folder = pipelineFolder(remote);
     const url = this.#url(remote, "build/definitions", API, {
       name,
       path: folder,
       repositoryId: repo.id,
       repositoryType: "TfsGit",
-      includeAllProperties: "true",
     });
     const op = { what: `find pipeline ${name}`, scope: SCOPES.build };
-    const found = (await this.#get(url, op, List(DefinitionSchema))).value.find(
-      (d) => d.name === name,
+    // In any letter case, so one that differs only in that gets the checks below.
+    const listed = (await this.#get(url, op, List(DefinitionSchema))).value.find(
+      (d) => d.name.toLowerCase() === name.toLowerCase(),
     );
-    if (found && found.repository?.id.toLowerCase() !== repo.id.toLowerCase()) {
+    if (listed === undefined) return undefined;
+    const found = await this.#get(
+      this.#url(remote, `build/definitions/${listed.id}`, API),
+      { what: `read pipeline ${name}`, scope: SCOPES.build },
+      DefinitionSchema,
+    );
+    // Where Azure DevOps says it is: the list may also reach into folders inside OpsCrew's.
+    const title = `${(found.path ?? folder).replace(/\\+$/, "")}\\${found.name}`;
+    const file = pipelineFile(workflowFile);
+    const { type, yamlFilename } = found.process ?? {};
+    const runs = yamlFilename ? pipelineFile(yamlFilename) : undefined;
+    if (!found.repository || type === undefined || (type === YAML_PROCESS && !runs)) {
       throw new OpsCrewError(
         "PROVIDER_ERROR",
-        `Azure DevOps returned the pipeline ${folder}\\${name} of another repository for ${remote.fullPath}, so OpsCrew stopped before using it: it would build the wrong repository.`,
+        `Azure DevOps doesn't say what the pipeline ${title} runs, so OpsCrew stopped before using it now.`,
+        {
+          hint: `In Azure DevOps (Pipelines > All), open that pipeline and choose Edit. If it isn't the file ${file} of the repository ${remote.repo}, or you didn't expect it, delete the pipeline. Then run \`opscrew provision\` again. If this message comes back, report it to OpsCrew.`,
+        },
+      );
+    }
+    if (found.repository.id.toLowerCase() !== repo.id.toLowerCase()) {
+      throw new OpsCrewError(
+        "PROVIDER_ERROR",
+        `Azure DevOps returned the pipeline ${title} of another repository for ${remote.fullPath}, so OpsCrew stopped before using it: it would build the wrong repository.`,
         {
           hint: `Move or rename that pipeline in Azure DevOps (Pipelines > All), then run \`opscrew provision\` again.`,
         },
       );
     }
-    return found?.id;
+    // An earlier OpsCrew didn't check these, so the pipeline may have the secrets already.
+    const exposed =
+      "If an earlier `opscrew provision` succeeded with it, that pipeline could read the app's secrets: give them new values, and replace the deploy key and the registry token by hand (\"A new deploy key or registry token\" in OpsCrew's Azure DevOps guide).";
+    if (type !== YAML_PROCESS || runs !== file) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `The pipeline ${title} in Azure DevOps doesn't run OpsCrew's file ${file} (${type === YAML_PROCESS ? `it runs ${yamlFilename}` : "its steps come from somewhere else"}), so OpsCrew stopped before using it now.`,
+        {
+          hint: `Delete it in Azure DevOps (Pipelines > All; renamed, it would keep any access it has), then run \`opscrew provision\` again: OpsCrew registers its own. ${exposed}`,
+        },
+      );
+    }
+    const added = [
+      ...Object.keys(found.variables ?? {})
+        .filter((key) => key.toLowerCase() !== HARMLESS_VARIABLE)
+        .map((key) => `the variable ${key}`),
+      ...(found.variableGroups ?? []).map(
+        (group) => `the variable group ${group.name ?? group.id}`,
+      ),
+    ];
+    if (added.length > 0) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `The pipeline ${title} in Azure DevOps has variables of its own, which can change what its steps do with the app's secrets (${added.join(", ")}). OpsCrew stopped before using it now.`,
+        {
+          hint: `Remove them in Azure DevOps (open the pipeline, Edit > Variables), then run \`opscrew provision\` again. If nobody on your team added them, delete the pipeline instead: OpsCrew registers its own. ${exposed}`,
+        },
+      );
+    }
+    return found.id;
   }
 
   async #permissions(remote: GitPlatformRemote, resource: Resource) {
@@ -1153,26 +1227,34 @@ export class AzureDevOpsClient implements GitPlatformClient {
         (c) => c.type?.id === TASK_CHECK.id && c.settings?.definitionRef?.id === BRANCH_CONTROL.id,
       )
       .sort((a, b) => a.id - b.id)
-      .map((c) => ({ id: c.id, branches: c.settings?.inputs?.allowedBranches ?? "" }));
+      .map((c) => ({
+        id: c.id,
+        branches: c.settings?.inputs?.allowedBranches ?? "",
+        enabled: c.isDisabled !== true,
+      }));
   }
 
   /**
    * Leaves exactly one Branch control check on `resource`, allowing only `branches`: it adds that
-   * check unless it is there, then deletes the others, which an earlier deploy branch left (the
-   * resource is OpsCrew's, so they are too). Adding first, the resource is never without one.
+   * check unless it is there and enabled, then deletes the others, which are disabled or which an
+   * earlier deploy branch left (the resource is OpsCrew's, so they are too). Adding first, the
+   * resource is never without one.
    */
   async #ensureBranchCheck(remote: GitPlatformRemote, resource: Resource, branches: string) {
     const checks = await this.#branchChecks(remote, resource);
-    if (!checks.some((c) => c.branches === branches))
-      await this.#addBranchCheck(remote, resource, branches);
-    for (const stale of checks.filter((c) => c.branches !== branches)) {
-      await this.#request(
-        "DELETE",
-        this.#url(remote, `pipelines/checks/configurations/${stale.id}`, CHECKS_API),
-        { what: `remove the old branch check from ${resource.name}`, scope: SCOPES.resources },
-        { ok: [404] },
-      );
-    }
+    const right = (c: (typeof checks)[number]) => c.enabled && c.branches === branches;
+    if (!checks.some(right)) await this.#addBranchCheck(remote, resource, branches);
+    for (const stale of checks.filter((c) => !right(c)))
+      await this.#deleteCheck(remote, resource, stale.id, "old branch check");
+  }
+
+  async #deleteCheck(remote: GitPlatformRemote, resource: Resource, id: number, what: string) {
+    await this.#request(
+      "DELETE",
+      this.#url(remote, `pipelines/checks/configurations/${id}`, CHECKS_API),
+      { what: `remove the ${what} from ${resource.name}`, scope: SCOPES.resources },
+      { ok: [404] },
+    );
   }
 
   async #addBranchCheck(remote: GitPlatformRemote, resource: Resource, branches: string) {
@@ -1203,12 +1285,17 @@ export class AzureDevOpsClient implements GitPlatformClient {
   }
 
   /**
-   * Adds an Exclusive lock check to the environment, unless it has one, so two deploys, or a deploy
-   * and a rollback, never run at once. Refuses unless the reply shows the lock.
+   * Adds an Exclusive lock check to the environment, unless it has an enabled one, so two deploys,
+   * or a deploy and a rollback, never run at once. A disabled one locks nothing, so it goes first.
+   * Refuses unless the reply shows the lock.
    */
   async #ensureExclusiveLock(remote: GitPlatformRemote, environment: Resource) {
-    const checks = await this.#checks(remote, environment);
-    if (checks.some((c) => c.type?.id === EXCLUSIVE_LOCK.id)) return;
+    const locks = (await this.#checks(remote, environment)).filter(
+      (c) => c.type?.id === EXCLUSIVE_LOCK.id,
+    );
+    if (locks.some((c) => c.isDisabled !== true)) return;
+    for (const lock of locks)
+      await this.#deleteCheck(remote, environment, lock.id, "disabled exclusive lock");
     const op = {
       what: `add an exclusive lock to environment ${environment.name}`,
       scope: SCOPES.resources,
@@ -1257,7 +1344,7 @@ export class AzureDevOpsClient implements GitPlatformClient {
     const resourceName = groupName(remote, env);
     const name = pipelineName(input.workflowFile);
     const repo = await this.#repo(remote);
-    let pipeline = await this.#findDefinition(remote, repo, name);
+    let pipeline = await this.#findDefinition(remote, repo, input.workflowFile);
     const owned = await this.#owned(remote, env);
     const environment = owned.environment ?? (await this.#ensureEnvironment(remote, resourceName));
     const environmentResource: Resource = {
@@ -1274,7 +1361,7 @@ export class AzureDevOpsClient implements GitPlatformClient {
           folder,
           configuration: {
             type: "yaml",
-            path: input.workflowFile.replace(/^\/+/, ""),
+            path: pipelineFile(input.workflowFile),
             repository: { id: repo.id, type: "azureReposGit" },
           },
         },
@@ -1289,8 +1376,9 @@ export class AzureDevOpsClient implements GitPlatformClient {
       environmentResource,
     ];
     for (const resource of resources) {
-      await this.#authorise(remote, resource, [pipeline]);
+      // The branch check first, so the pipeline never has access from another branch.
       await this.#ensureBranchCheck(remote, resource, refOf(input.branch));
+      await this.#authorise(remote, resource, [pipeline]);
     }
   }
 
@@ -1396,6 +1484,7 @@ export class AzureDevOpsClient implements GitPlatformClient {
       (await this.#group(remote, undefined)) ??
       (await this.#saveGroup(remote, undefined, undefined, {}));
     const resource: Resource = { type: "variablegroup", id: String(group.id), name: group.name };
+    await this.#ensureBranchCheck(remote, resource, refOf(input.branch));
     if (pipeline === undefined) {
       const { pipelines } = await this.#permissions(remote, resource);
       const kept = (pipelines ?? []).filter((p) => p.authorized).map((p) => p.id);
@@ -1403,7 +1492,6 @@ export class AzureDevOpsClient implements GitPlatformClient {
     } else {
       await this.#authorise(remote, resource, [pipeline], "this run's pipeline");
     }
-    await this.#ensureBranchCheck(remote, resource, refOf(input.branch));
   }
 
   async #pipelineFor(remote: GitPlatformRemote, workflowFile: string | undefined): Promise<number> {
@@ -1414,7 +1502,7 @@ export class AzureDevOpsClient implements GitPlatformClient {
       );
     }
     const name = pipelineName(workflowFile);
-    const id = await this.#findDefinition(remote, await this.#repo(remote), name);
+    const id = await this.#findDefinition(remote, await this.#repo(remote), workflowFile);
     if (id === undefined) {
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
@@ -1492,8 +1580,11 @@ export class AzureDevOpsClient implements GitPlatformClient {
   ): Promise<GitPlatformPipelineRun[]> {
     let definition: number | undefined;
     if (options?.workflowFile !== undefined) {
-      const name = pipelineName(options.workflowFile);
-      definition = await this.#findDefinition(remote, await this.#repo(remote), name);
+      definition = await this.#findDefinition(
+        remote,
+        await this.#repo(remote),
+        options.workflowFile,
+      );
       if (definition === undefined) return [];
     }
     const url = this.#url(remote, "build/builds", API, {

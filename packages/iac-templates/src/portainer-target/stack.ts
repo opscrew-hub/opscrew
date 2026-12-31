@@ -640,9 +640,13 @@ function caddySecretEntrypoint(
 /** Caddy's published ports: none behind the tunnel, the chosen port for a proxy, else 80/443. */
 function caddyPorts(web: PortainerWeb): string[] | undefined {
   if (web.mode === "tunnel") return undefined;
-  if (web.mode === "proxy") return [`${web.port}:80`];
+  // IPv4 only: the user's own proxy reaches it there, from the host or a machine beside it.
+  if (web.mode === "proxy") return [`0.0.0.0:${web.port}:80`];
   return ["80:80", "443:443", "443:443/udp"];
 }
+
+/** Caddy's second network with `web.ipv6`: Docker sends the ports through it. */
+const PUBLIC_NETWORK = "public";
 
 function yamlDocument(header: string, document: unknown): string {
   return `${header}\n${stringify(document, { lineWidth: 0, aliasDuplicateObjects: false })}`;
@@ -808,6 +812,7 @@ export function renderPortainerStack(plan: DeployPlan, ctx: RuntimeContext): Ren
     basicAuth,
   }).join("\n");
   const ports = caddyPorts(web);
+  const ipv6 = web.mode === "caddy" && web.ipv6 === true;
   const tlsVariable = PORTAINER_STACK_VARIABLES.originTls;
   const basicAuthVariable = PORTAINER_STACK_VARIABLES.basicAuth;
   const caddyEnv: Record<string, string> = {
@@ -851,6 +856,7 @@ export function renderPortainerStack(plan: DeployPlan, ctx: RuntimeContext): Ren
     // As the server edge's Caddy (FR-1325, SC-1304): `target.caddyMemoryMb`, else 128 MB.
     ...memoryLimit(caddyMemoryMb(plan)),
     ...hardened({ internal: true }),
+    ...(ipv6 ? { networks: ["internal", PUBLIC_NETWORK] } : {}),
   };
   if (web.mode === "tunnel") {
     // The connector reaches Caddy on the stack's network (http://caddy:80).
@@ -868,7 +874,7 @@ export function renderPortainerStack(plan: DeployPlan, ctx: RuntimeContext): Ren
   const document = {
     name: portainerStackName(plan),
     services,
-    networks: { internal: {} },
+    networks: { internal: {}, ...(ipv6 ? { [PUBLIC_NETWORK]: { enable_ipv6: true } } : {}) },
     volumes: Object.fromEntries(volumes.map((v) => [v, {}])),
     configs: {
       caddyfile: { content: composeLiteral(config) },

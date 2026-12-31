@@ -9,6 +9,8 @@ import { OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { cloudFacts } from "../clouds/facts";
+import { BY_SUBJECT } from "../clouds/repo-trust";
 import { runDrift } from "../drift";
 import { runProvision } from "../provision/run";
 import { FakeGitHub, projectRunner, ScriptedApprovalHandler, ScriptedRunner } from "../testing";
@@ -256,10 +258,12 @@ describe("a plan's change of the subject", () => {
       { before: null, after },
       { before, after: null },
     ]) {
-      expect(subjectChangeText({ resource_changes: [{ ...json, change }] })).toBeUndefined();
+      expect(
+        subjectChangeText({ resource_changes: [{ ...json, change }] }, BY_SUBJECT),
+      ).toBeUndefined();
     }
     for (const plan of [undefined, {}, { resource_changes: [null, {}] }]) {
-      expect(subjectChangeText(plan)).toBeUndefined();
+      expect(subjectChangeText(plan, BY_SUBJECT)).toBeUndefined();
     }
   });
 
@@ -267,7 +271,7 @@ describe("a plan's change of the subject", () => {
     const { json } = loginChange("aws", OLD_FORM, NEW_FORM);
     const { before, after } = json.change;
     const all = [{ change: { before, after: null } }, { change: { before: null, after } }];
-    expect(subjectChangeText({ resource_changes: all })).toContain(NEW_FORM);
+    expect(subjectChangeText({ resource_changes: all }, BY_SUBJECT)).toContain(NEW_FORM);
   });
 
   it("never shows a part of a longer text", () => {
@@ -275,31 +279,217 @@ describe("a plan's change of the subject", () => {
     const plan = {
       resource_changes: [{ change: { before: text(OLD_FORM), after: text(NEW_FORM) } }],
     };
-    expect(subjectChangeText(plan)).toBeUndefined();
+    expect(subjectChangeText(plan, BY_SUBJECT)).toBeUndefined();
   });
 });
 
-describe("clouds that don't look at the subject", () => {
-  it("ask GitHub nothing about it", async () => {
+/** Google's sign-in condition, for the repository `name` with `id`, or without one. */
+const condition = (id?: number, name = "acme/shop") =>
+  `assertion.repository == '${name}'${id === undefined ? "" : ` && assertion.repository_id == '${id}'`} && assertion.environment == 'prod'`;
+
+/** The infrastructure plan's entry for Google's sign-in, which had `before` and now has `after`. */
+function conditionChange(before: string, after: string) {
+  const type = "google_iam_workload_identity_pool_provider";
+  const values = (text: string) => ({
+    oidc: [{ issuer_uri: "https://token.actions.githubusercontent.com" }],
+    attribute_condition: text,
+  });
+  const at = { address: `${type}.github`, type, name: "github" };
+  const change = { actions: ["update"], before: values(before), after: values(after) };
+  return {
+    pending: { ...at, provider: "gcp", action: "update" as const },
+    json: { ...at, change },
+  };
+}
+
+describe("the login of the deploys on gcp", () => {
+  /** The app on Google Cloud, whose repository has the id 34, with what was warned. */
+  async function google() {
     const app = await project("gcp");
+    app.github.identity = identity(OLDER);
+    const warned: string[] = [];
+    app.deps.reporter.warn = (text: string) => {
+      warned.push(text);
+    };
+    const file = `${app.plan.infra.dir}/iam.tf`;
+    const conditions = async () => {
+      const text = await readFile(join(app.deps.paths.root, file), "utf8").catch(() => "");
+      return [...text.matchAll(/attribute_condition\s*= "([^"]*)"/g)].map(([, one]) => one);
+    };
+    return { ...app, warned, file, conditions };
+  }
+
+  it("trusts the repository's own id, whatever subject its tokens have", async () => {
+    const app = await google();
+    // A subject format of its own changes nothing: the claims beside it stay.
     app.github.subject = { ...WITH_IDS, claimKeys: ["actor"] };
     await app.provision();
     expect(app.github.subjectReads).toEqual([]);
-    expect(await app.trusted()).toEqual([]);
+    expect(await app.conditions()).toEqual([condition(34)]);
+    // The comparison finds nothing, also on a computer without GitHub, and so does a provision.
+    for (const github of [app.github, null]) {
+      const report = await runDrift(app.deps, { services: { ...app.services, github } });
+      expect(report.files).toEqual({ changed: [], created: [] });
+    }
+    await app.provision({ github: null });
+    expect(await app.conditions()).toEqual([condition(34)]);
+    expect(app.warned.filter((text) => text.includes("ID"))).toEqual([]);
+  });
+
+  it("trusts the name alone without GitHub, says how to fix it, and adds the id then", async () => {
+    const app = await google();
+    await app.provision({ github: null });
+    expect(await app.conditions()).toEqual([condition()]);
+    expect(app.warned).toContainEqual(
+      expect.stringMatching(
+        /couldn't read the ID of acme\/shop.*name and the environment only\. Set a GitHub token that can push to acme\/shop .*provision/,
+      ),
+    );
+    const report = await runDrift(app.deps, { services: app.services });
+    expect(report.files.changed).toEqual([app.file]);
+    await app.provision();
+    expect(await app.conditions()).toEqual([condition(34)]);
+  });
+
+  it("goes on with a token that can only read, and adds the id with one that can push", async () => {
+    const app = await google();
+    await app.provision({ github: null });
+    app.github.canPush = false;
+    app.warned.length = 0;
+    const report = await runDrift(app.deps, { services: app.services });
+    expect(report.files).toEqual({ changed: [], created: [] });
+    expect(app.warned.filter((text) => /can't confirm|\bID\b/.test(text))).toEqual([]);
+    await app.provision();
+    expect(await app.conditions()).toEqual([condition()]);
+    expect(app.warned).toContainEqual(
+      expect.stringMatching(/checks the ID of acme\/shop on GitHub as well once .* can push to/),
+    );
+    app.github.canPush = true;
+    await app.provision();
+    expect(await app.conditions()).toEqual([condition(34)]);
+  });
+
+  it("says in the approval and in a plan-only run that the id is checked from then on", async () => {
+    const app = await google();
+    const { pending, json } = conditionChange(condition(), condition(34));
+    app.engine.pending = [pending];
+    app.engine.pendingJson = [json];
+    const words = "also checked for the ID of acme/shop on GitHub (34). Its deploys go on working.";
+    await app.provision({ planOnly: true });
+    expect(app.warned.filter((text) => text.includes(words))).toHaveLength(1);
+    await app.provision();
+    const asked = app.approvalHandler.requests.filter(({ kind }) => kind === "iac-apply");
+    expect(asked[0]?.details).toContain(words);
+    expect(asked[0]?.allowDestroy).not.toBe(true);
+  });
+
+  it("isn't handed to another repository that has the name now, and drift says so", async () => {
+    const app = await google();
+    await app.provision();
+    const planned = app.engine.planned.length;
+    app.github.identity = identity(OLDER, "acme/shop", 77, 99);
+    await expect(app.provision()).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining(
+        "is another repository now than the one Google Cloud trusts (acme/shop (ID 34))",
+      ),
+      hint: expect.stringContaining(`delete ${app.file}`),
+    });
+    expect(app.engine.planned).toHaveLength(planned);
+    const report = await runDrift(app.deps, { services: app.services });
+    expect(report.files).toEqual({ changed: [], created: [] });
+    expect(app.warned).toContainEqual(expect.stringContaining("another repository now"));
+    expect(await app.conditions()).toEqual([condition(34)]);
+  });
+
+  it("stops for a renamed repository with what to run", async () => {
+    const app = await google();
+    await app.provision();
+    app.github.identity = identity(OLDER, "acme/store");
+    await expect(app.provision()).rejects.toMatchObject({
+      message: expect.stringContaining("calls this repository acme/store now"),
+      hint: expect.stringMatching(/^Point origin at acme\/store and run `opscrew analyze`/),
+    });
+    expect(await app.conditions()).toEqual([condition(34)]);
+  });
+});
+
+describe("the repository that Google trusts", () => {
+  const google = { cloud: "gcp" } as const;
+
+  it("follows the user's own repository to a new owner and name", async () => {
+    const given = { ...google, trusts: "acme/shop@34", githubRepo: "globex/store" };
+    const moved = saying("refused", identity(OLDER, "Globex/Store", 34, 56));
+    expect(await settled(moved, given)).toEqual({ repo: "Globex/Store@34", warned: [] });
+    for (const github of [null, saying("refused")]) {
+      await expect(settled(github, given)).rejects.toMatchObject({
+        message: expect.stringContaining("trust acme/shop, and this repository is globex/store"),
+      });
+    }
+  });
+
+  it("is only one the token can push to, unless the files have it already", async () => {
+    const readOnly = saying("refused", identity(OLDER));
+    readOnly.canPush = false;
+    // A first provision, and one after the name changed.
+    for (const trusts of [{}, { trusts: "acme/store" }]) {
+      await expect(settled(readOnly, { ...google, ...trusts })).rejects.toMatchObject({
+        message: expect.stringContaining("may only read it, or GitHub doesn't report"),
+      });
+    }
+    for (const trusts of ["acme/shop", "Acme/Shop"]) {
+      const { repo, warned } = await settled(readOnly, { ...google, trusts });
+      expect(repo).toBe(trusts);
+      expect(warned).toEqual([
+        expect.stringContaining("a GitHub token that can push to acme/shop"),
+      ]);
+    }
+    const known = { ...google, trusts: "acme/shop@34" };
+    expect((await settled(readOnly, known)).repo).toBe("acme/shop@34");
+  });
+
+  it("is never taken from an answer that isn't one", async () => {
+    for (const name of ["acme/x' || true", "acme@12/shop@34", ""]) {
+      const { repo, warned } = await settled(saying("refused", identity(OLDER, name)), google);
+      expect(repo).toBe("acme/shop");
+      expect(warned).toEqual([expect.stringContaining("a form OpsCrew doesn't know")]);
+    }
+  });
+
+  it("is named in the approval when it changes", () => {
+    const trust = cloudFacts("gcp").repoTrust({ provider: "gcp" } as never);
+    const text = (before: string, after: string) =>
+      subjectChangeText({ resource_changes: [conditionChange(before, after).json] }, trust);
+    expect(text(condition(34), condition(34))).toBeUndefined();
+    expect(text(condition(34), condition(34, "acme/store"))).toContain(
+      "acme/shop (ID 34) until now, acme/store (ID 34) from then on",
+    );
+    expect(text(condition(34), condition(77))).toContain(
+      "acme/shop (ID 34) until now, acme/shop (ID 77) from then on",
+    );
+    expect(text(`x ${condition()}`, condition(34))).toBeUndefined();
   });
 });
 
 /** What a provision settles on, and what it warns of. */
 async function settled(
   github: TokenSubjectInput["github"],
-  given: Partial<TokenSubjectInput> & { readonly trusts?: string } = {},
+  given: Partial<TokenSubjectInput> & {
+    readonly cloud?: "aws" | "gcp";
+    readonly trusts?: string;
+  } = {},
 ) {
-  const { deps, plan } = await managedCloudProject("aws", { deployed: false });
-  const { trusts, ...rest } = given;
+  const { trusts, cloud = "aws", ...rest } = given;
+  const { deps, plan } = await managedCloudProject(cloud, { deployed: false });
   if (trusts !== undefined) {
     const dir = join(deps.paths.root, plan.infra.dir);
     await mkdir(dir, { recursive: true });
-    await writeFile(join(dir, "iam-oidc.tf"), `values = ["repo:${trusts}:environment:prod"]\n`);
+    const [name, id] = trusts.split("@");
+    const text =
+      cloud === "aws"
+        ? `values = ["repo:${trusts}:environment:prod"]`
+        : `attribute_condition = "${condition(id === undefined ? id : Number(id), name)}"`;
+    await writeFile(join(dir, cloud === "aws" ? "iam-oidc.tf" : "iam.tf"), `${text}\n`);
   }
   const input = { plan, githubRepo: "acme/shop", again: "opscrew provision", github, ...rest };
   const warned: string[] = [];

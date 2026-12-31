@@ -390,7 +390,7 @@ describe("database", () => {
     expect(await databaseSize(remote, { redact: identity, folder: FOLDER })).toBe(123_456_789);
     expect(remote.calls).toEqual([
       {
-        command: `cd /srv/apps/shop && docker compose exec -T db psql -U app -d app -tAc "select pg_database_size('app')"`,
+        command: `cd /srv/apps/shop && docker compose exec -T -e 'PGOPTIONS=-c search_path=pg_catalog -c role=none -c statement_timeout=0 -c lock_timeout=0' db psql -X -U app -d app -tAc "select pg_database_size('app')"`,
         timeoutMs: MIN,
       },
     ]);
@@ -464,7 +464,7 @@ describe("database", () => {
     expect(remote.calls).toEqual([
       {
         command:
-          "cd /srv/apps/shop && docker compose exec -T db psql -U app -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS app WITH (FORCE)' -c 'CREATE DATABASE app OWNER app'",
+          "cd /srv/apps/shop && docker compose exec -T db psql -U app -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS app WITH (FORCE)' -c 'CREATE DATABASE app OWNER app TEMPLATE template0'",
         timeoutMs: 2 * MIN,
       },
     ]);
@@ -553,6 +553,8 @@ describe("copyDump", () => {
           "UserKnownHostsFile=/home/u/.opscrew/known_hosts",
           "-o",
           "ConnectTimeout=10",
+          "-o",
+          "ForwardAgent=no",
           "-P",
           "22",
           "deploy@203.0.113.10:/srv/apps/shop/opscrew-move.dump",
@@ -786,7 +788,7 @@ describe("a service moving between the app's servers (feature 018)", () => {
     await recreateDatabase(remote, options);
     await restoreDatabase(remote, 0, options);
     const execs = remote.calls.map(
-      (call) => /docker compose exec -T (\S+)/.exec(call.command)?.[1],
+      (call) => /docker compose exec -T (?:-e '[^']*' )?(\S+)/.exec(call.command)?.[1],
     );
     expect(execs).toEqual(["orders", "orders", "orders", "orders", "orders"]);
 

@@ -273,3 +273,32 @@ export function dockerfileUser(text: string): DockerfileUser | undefined {
     (user === "node" && base.split("/").at(-1) === "node" ? 1000 : undefined);
   return uid === undefined ? { user } : { user, uid };
 }
+
+/**
+ * The image a Dockerfile's last stage builds on (followed through stage aliases, with the defaults
+ * of `ARG`s before the first `FROM`), and the last literal value its stages give the variable
+ * `name` with `ENV`. Undefined without a `FROM`.
+ */
+export function dockerfileBase(
+  text: string,
+  name: string,
+): { image: string; value?: string } | undefined {
+  const chain = finalStageChain(text);
+  const image = chain[0]?.image;
+  if (image === undefined) return undefined;
+  const args = new Map<string, string>();
+  for (const line of instructionsOf(text)) {
+    if (/^FROM\s/i.test(line)) break;
+    const arg = /^ARG\s+(\w+)=["']?([^"'\s]+)/i.exec(line);
+    if (arg?.[1] && arg[2]) args.set(arg[1], arg[2]);
+  }
+  const env = new RegExp(`^ENV\\s+(?:.*\\s)?${name}(?:=|\\s+)["']?([^"'\\s$]+)["']?(?:\\s|$)`, "i");
+  const value = chain
+    .flatMap((stage) => stage.lines)
+    .map((line) => env.exec(line)?.[1])
+    .findLast((found) => found !== undefined);
+  return {
+    image: image.replace(/\$\{(\w+)\}|\$(\w+)/g, (all, a, b) => args.get(a ?? b) ?? all),
+    ...(value === undefined ? {} : { value }),
+  };
+}

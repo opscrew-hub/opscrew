@@ -1,6 +1,7 @@
 /** What Azure calls things and how it behaves (`../clouds`). */
 import { formatUtc } from "@opscrew/secops";
 import { outputText } from "../clouds/outputs";
+import { BY_SUBJECT } from "../clouds/repo-trust";
 import type { CloudFacts } from "../clouds/types";
 
 const GROUP = "azurerm_resource_group.app";
@@ -24,7 +25,7 @@ export const AZURE_FACTS: CloudFacts = {
   recreatePause: undefined,
   applyStartsStopped: false,
   plannedAccount: () => undefined,
-  trustsTokenSubject: () => true,
+  repoTrust: () => BY_SUBJECT,
 
   bucketClient: () => ({}),
   bucketSignInText: undefined,

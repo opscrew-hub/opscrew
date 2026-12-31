@@ -21,6 +21,7 @@ import {
   formatMoney,
   listText,
   OpsCrewError,
+  type ProjectPaths,
   plural,
   type Redactor,
   redactOutput,
@@ -615,22 +616,38 @@ function redactJson(value: unknown, redact: (text: string) => string): unknown {
  * masked also where the engine does not mark them (a refreshed tunnel's `connections[].origin_ip`
  * is the address of the host running its connector). Only the plan hash is kept as it is: it is
  * what an approval binds to, and {@link findSavedPlan} takes the plan file from the sidecar's own
- * location, so a masked path cannot misdirect it.
+ * location, so a masked path cannot misdirect it. So are the project, app and environment it was
+ * made for: only that app's environment in that project may apply it.
  */
 export async function writePlanSidecar(
-  redactor: Pick<Redactor, "redact">,
+  deps: { redactor: Pick<Redactor, "redact">; paths: Omit<PlanOwner, "files"> },
   saved: SavedPlan,
 ): Promise<void> {
   const masked: SavedPlan = { ...saved, planJson: maskSensitivePlanJson(saved.planJson) };
-  const redacted = redactJson(masked, (text) => redactor.redact(text)) as SavedPlan;
-  const safe: SavedPlan = { ...redacted, planHash: saved.planHash };
+  const redacted = redactJson(masked, (text) => deps.redactor.redact(text)) as SavedPlan;
+  const { projectId, app, environment } = deps.paths;
+  const target = { projectId, ...(app === undefined ? {} : { app }), environment };
+  const safe = { ...redacted, planHash: saved.planHash, target };
   await writeFileAtomic(sidecarFor(saved.planFile), `${JSON.stringify(safe, null, 2)}\n`);
+}
+
+/** The project, app and environment a saved plan is looked up for, and where theirs are saved. */
+export interface PlanOwner {
+  projectId: string;
+  /** A further app's key, absent for the repository's first app. */
+  app?: string | undefined;
+  environment: string;
+  files: Pick<ProjectPaths["files"], "plansDir">;
 }
 
 const PlanHashSchema = z.string().regex(/^[0-9a-f]{64}$/i);
 
 /** Just enough of a sidecar to tell which plan it describes. */
 const SidecarHashSchema = z.looseObject({ planHash: z.string() });
+
+/** Whose plan it is, in words. */
+const ownerText = ({ app, environment }: { app?: string | undefined; environment: string }) =>
+  `${app === undefined ? "the repository's first app" : `the app ${app}`} in ${environment}`;
 
 /** A sidecar written by `--plan-only` (or a move's deletion step), checked before any use. */
 const SavedPlanSchema = z.object({
@@ -677,6 +694,10 @@ const SavedPlanSchema = z.object({
     .refine((value) => value !== undefined && value !== null, "the plan JSON is missing"),
   appliedAt: z.string().optional(),
   state: z.object({ lineage: z.string(), serial: z.number() }).optional(),
+  /** Whose plan it is: `app` is absent for the first app, all of it in an earlier OpsCrew's. */
+  target: z
+    .object({ projectId: z.string(), app: z.string().optional(), environment: z.string() })
+    .optional(),
 });
 
 /** The first problem zod found, as `changes.0.address: …`. */
@@ -696,12 +717,27 @@ function firstIssue(error: z.ZodError): string {
  * as it was (`options.unchanged`, default: nothing was changed). The returned `planFile`
  * is the file beside the sidecar (`<plan file>.json`), not the path stored in it (the redactor may
  * have masked part of that); callers still check that file's hash before applying it.
+ *
+ * A plan made for another project, app or environment than `owner`'s stops the same way, and so does one
+ * that doesn't say whose it is (an earlier OpsCrew saved it). `options.lastApplied` lets only the
+ * second through: a plan that is read, never applied, by the hash the app's own plan records.
  */
 export async function findSavedPlan(
-  plansDir: string,
+  owner: PlanOwner,
   planHash: string,
-  options: { hint?: string; unchanged?: string } = {},
+  options: { hint?: string; unchanged?: string; lastApplied?: boolean } = {},
 ): Promise<SavedPlan | undefined> {
+  const { plansDir } = owner.files;
+  const stop = (what: string) =>
+    new OpsCrewError(
+      "PLAN_HASH_MISMATCH",
+      `The saved plan with the hash ${planHash} ${what}, so OpsCrew will not use it. ${options.unchanged ?? "Nothing was changed."}`,
+      {
+        hint:
+          options.hint ??
+          "Run the command again without --approve to plan again, review the new plan and approve its hash.",
+      },
+    );
   let names: string[];
   try {
     names = await readdir(plansDir);
@@ -723,17 +759,23 @@ export async function findSavedPlan(
     if (!named.success || named.data.planHash.toLowerCase() !== wanted) continue;
     const saved = SavedPlanSchema.safeParse(raw);
     if (!saved.success) {
-      throw new OpsCrewError(
-        "PLAN_HASH_MISMATCH",
-        `The saved plan with the hash ${planHash} is incomplete or damaged (${firstIssue(saved.error)}), so OpsCrew will not use it. ${options.unchanged ?? "Nothing was changed."}`,
-        {
-          hint:
-            options.hint ??
-            "Run the command again without --approve to plan again, review the new plan and approve its hash.",
-        },
+      throw stop(`is incomplete or damaged (${firstIssue(saved.error)})`);
+    }
+    const { moves, planJson, state, target, ...rest } = saved.data;
+    if (target === undefined && options.lastApplied !== true) {
+      throw stop(
+        `doesn't say which app and environment it was made for (an earlier OpsCrew saved it), and this is ${ownerText(owner)}`,
       );
     }
-    const { moves, planJson, state, ...rest } = saved.data;
+    if (
+      target !== undefined &&
+      (target.app !== owner.app || target.environment !== owner.environment)
+    ) {
+      throw stop(`was made for ${ownerText(target)}, and this is ${ownerText(owner)}`);
+    }
+    if (target !== undefined && target.projectId !== owner.projectId) {
+      throw stop("was made for another project");
+    }
     const planFile = join(plansDir, name.slice(0, -SIDECAR_SUFFIX.length));
     return {
       ...rest,
@@ -998,7 +1040,7 @@ export async function planAndApply(
   let saved: SavedPlan;
   let serverFirewallsRead: ExistingServerFirewallsRead | undefined;
   if (options.approvePlanHash !== undefined) {
-    const found = await findSavedPlan(deps.paths.files.plansDir, options.approvePlanHash, {
+    const found = await findSavedPlan(deps.paths, options.approvePlanHash, {
       hint: `Run \`${command} --plan-only\` again, review the plan and approve the new hash.`,
     });
     if (!found) {
@@ -1082,7 +1124,7 @@ export async function planAndApply(
     // Saved with --plan-only all the same: the hash shown above can then be approved (a script
     // approves every hash it was shown), and that run lands here again.
     if (options.planOnly === true && options.approvePlanHash === undefined) {
-      await writePlanSidecar(deps.redactor, saved);
+      await writePlanSidecar(deps, saved);
       deps.reporter.info(
         `Saved the plan (hash ${saved.planHash}); it changes nothing, nothing was changed.`,
       );
@@ -1105,7 +1147,7 @@ export async function planAndApply(
     };
   }
 
-  if (options.approvePlanHash === undefined) await writePlanSidecar(deps.redactor, saved);
+  if (options.approvePlanHash === undefined) await writePlanSidecar(deps, saved);
   if (options.planOnly) {
     deps.reporter.info(`Saved the plan (hash ${saved.planHash}); nothing was changed.`);
     const serverFirewallPlans = await syncServerFirewalls(true);
@@ -1230,7 +1272,7 @@ export async function planAndApply(
     ? []
     : await markWantedBackups(connectorRun, saved.planJson, result.outputs);
   // Its sidecar records the apply, so a script that names the hash again plans afresh.
-  await writePlanSidecar(deps.redactor, { ...saved, appliedAt: deps.clock.now().toISOString() });
+  await writePlanSidecar(deps, { ...saved, appliedAt: deps.clock.now().toISOString() });
   deps.reporter.success(
     movesOnly
       ? "Renamed the resources in the infrastructure state; nothing changed in the cloud."

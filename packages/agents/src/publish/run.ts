@@ -24,6 +24,7 @@ import {
   plural,
   Redactor,
   sha256Hex,
+  shownPath,
 } from "@opscrew/core";
 import { parseGitRemote } from "@opscrew/detect";
 import { GIT_PLATFORMS, gitPlatform } from "@opscrew/git-platforms";
@@ -36,7 +37,6 @@ import {
   type PublishContents,
   type PublishSource,
   readContents,
-  shownPath,
   withPublishSource,
 } from "./contents";
 

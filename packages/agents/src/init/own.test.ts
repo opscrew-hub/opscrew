@@ -2,6 +2,7 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { FAKE_ZONE_ID, FakeZone } from "@opscrew/connector-cloudflare/testing";
 import type { CommandResult, FetchLike } from "@opscrew/contracts";
+import { claimLocalState } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { type Requirements, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -86,6 +87,7 @@ async function checks(o: Setup = {}): Promise<{ checks: InitCheck[]; hosts: stri
     runner: repoRunner(),
     fetch,
   });
+  claimLocalState(deps.paths);
   await writeFile(join(deps.paths.root, ".gitignore"), ".opscrew/\n.terraform/\n");
   const requirements: Requirements = {
     schemaVersion: 1,
@@ -187,6 +189,7 @@ describe("opscrew init for a server the user owns", () => {
       fetch,
     });
     await writeArtifact("plan", deps.paths.files.plan, ownPlan());
+    claimLocalState(deps.paths);
     await recordOwnServer(deps.paths, { host: OWN_IPV4, port: 22, user: "root", agent: true });
     await writeFile(serverAddressesFile(deps.paths), "{ broken");
     const list = await runInitChecks(deps, {

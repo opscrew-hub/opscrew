@@ -71,6 +71,17 @@ describe("EnvRedaction", () => {
     expect(files.opened.every((path) => path.startsWith("/run/opscrew/env"))).toBe(true);
   });
 
+  it("masks a value one of whose characters Docker split between two parts of a line", async () => {
+    const { root, env } = await envDir();
+    await writeFile(join(env, "app.env"), "SESSION_SIGNING=sëssion-€-välue\n");
+    const redaction = new EnvRedaction(filesUnder(root), token);
+    await redaction.refresh();
+    const split = "s\uFFFD\uFFFDssion-€-välue then sëssion-\uFFFD\uFFFD\uFFFD-välue";
+    expect(redaction.redact(split)).toBe(
+      "[REDACTED:SESSION_SIGNING] then [REDACTED:SESSION_SIGNING]",
+    );
+  });
+
   it("leaves the app's own address and values under 8 characters alone", async () => {
     const { root, env } = await envDir();
     await writeFile(join(env, "app.env"), appEnv());

@@ -1,6 +1,7 @@
 /** Google Cloud, as the commands ask it (`../clouds`). */
 import { OpsCrewError } from "@opscrew/core";
 import { outputTexts } from "../clouds/outputs";
+import { readRepoWithId } from "../clouds/repo-trust";
 import type { Cloud } from "../clouds/types";
 import { GCP_FACTS } from "./facts";
 import {
@@ -23,10 +24,16 @@ import { gcpApp, gcpDatabase } from "./operations";
 import { appliedProject, withOwnProject } from "./project";
 import { gcpValueStore } from "./provision";
 
+/** The repository that the sign-in's condition names, from what `shared/token-subject` settled. */
+function trusted(githubRepo: string, settled: string | undefined) {
+  const { name, id } = readRepoWithId(settled ?? githubRepo);
+  return { githubRepo: name, ...(id === undefined ? {} : { githubRepoId: id }) };
+}
+
 export const GCP_CLOUD: Cloud = {
   ...GCP_FACTS,
   design: (deps, input) => runGcpDesign(deps, input),
-  provision: async (deps, { githubRepo, githubSubjectRepo: _subject, ...input }) => {
+  provision: async (deps, { githubRepo, githubSubjectRepo, ...input }) => {
     if (githubRepo === undefined) {
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
@@ -36,10 +43,11 @@ export const GCP_CLOUD: Cloud = {
         },
       );
     }
-    return runGcpProvision(deps, { ...input, githubRepo });
+    return runGcpProvision(deps, { ...input, ...trusted(githubRepo, githubSubjectRepo) });
   },
   destroy: (deps, input) => runGcpDestroy(deps, input),
-  drift: (deps, input) => runGcpDrift(deps, input),
+  drift: (deps, { githubRepo, githubSubjectRepo, ...input }) =>
+    runGcpDrift(deps, { ...input, ...trusted(githubRepo, githubSubjectRepo) }),
   status: (deps, input) => runGcpStatus(deps, input),
   verify: (deps, input) => runGcpVerify(deps, input),
   logs: async (deps, { service: _service, ...input }) => {

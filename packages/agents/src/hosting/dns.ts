@@ -76,7 +76,7 @@ async function savedDnsPlan(
   hashes: readonly string[],
 ): Promise<string | undefined> {
   for (const hash of hashes) {
-    const saved = await findSavedPlan(deps.paths.files.plansDir, hash);
+    const saved = await findSavedPlan(deps.paths, hash);
     if (saved === undefined || saved.appliedAt !== undefined) continue;
     // A credential rotation's saved plan is only ever applied by that rotation.
     if (!saved.planFile.endsWith(ROTATION_PLAN_SUFFIX)) return hash;

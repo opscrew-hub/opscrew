@@ -366,6 +366,16 @@ export async function besideStart(
 export type BesideStart = Awaited<ReturnType<typeof besideStart>>;
 
 /**
+ * Merges the pull request with the new side's deploy files, as the user does on GitHub: behind
+ * Cloudflare, the app's site beside another app names the addresses whose header it believes.
+ */
+export async function mergeDeployFiles(h: BesideStart): Promise<void> {
+  await h.git(h.bare, "update-ref", "refs/heads/main", "refs/heads/opscrew/deploy-setup");
+  await h.git(h.root, "fetch", h.bare, "main");
+  await h.git(h.root, "checkout", "-B", "main", "FETCH_HEAD");
+}
+
+/**
  * A move from `from` beside `blog`, recorded at `step` (default `deployed`) over the pair
  * harness's fakes ({@link pairHarness}): the new side is `blog`'s server at the pair's new
  * address, its login the second app's (joined from step `created` on), its host adapter the

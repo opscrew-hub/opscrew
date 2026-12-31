@@ -1,4 +1,5 @@
-import type { DeployPlan, GiteaSettings } from "@opscrew/plan-schema";
+import { GITEA_PUBLIC_NETWORK } from "@opscrew/contracts";
+import { type DeployPlan, type GiteaSettings, onOneServer } from "@opscrew/plan-schema";
 import { addonImage, composeFile } from "../addons/compose";
 import { EDGE_PROJECT } from "../edge";
 import { IMAGES } from "../pins";
@@ -70,12 +71,15 @@ export function giteaWebhookAllowedHostList(plan: DeployPlan, gitea: GiteaSettin
  *   and restricted `ALLOWED_HOST_LIST`.
  * - Never publishes port 3000 to the host; joins `opscrew-edge` as alias `opscrew-gitea` so Caddy,
  *   nginx, or OpenLiteSpeed terminates TLS and proxies to `opscrew-gitea:3000`.
+ * - Publishes Gitea's SSH port (`gitea.ssh.enabled`) through the external network
+ *   `opscrew-gitea-public`, on which users over IPv6 keep their address.
  * - Supports `database: "sqlite"` (single container) or `database: "postgres"` (dedicated isolated
  *   `postgres:17-alpine` container on `gitea-internal`).
  */
 export function renderGiteaCompose(plan: DeployPlan, gitea: GiteaSettings): string {
   const giteaImage = addonImage(IMAGES.gitea.ref, `${gitea.version}-rootless`);
   const usePostgres = gitea.database === "postgres";
+  const sshNetwork = gitea.ssh.enabled && onOneServer(plan.target.provider);
 
   const environment: Record<string, string> = {
     GITEA__security__INSTALL_LOCK: "true",
@@ -134,6 +138,7 @@ export function renderGiteaCompose(plan: DeployPlan, gitea: GiteaSettings): stri
     networks: {
       [GITEA_INTERNAL_NETWORK]: {},
       [EDGE_PROJECT]: { aliases: [GITEA_EDGE_ALIAS] },
+      ...(sshNetwork ? { [GITEA_PUBLIC_NETWORK]: {} } : {}),
     },
     ...memoryLimit(gitea.memoryMb.gitea),
     ...hardened({ noCapabilities: true }),
@@ -182,6 +187,7 @@ export function renderGiteaCompose(plan: DeployPlan, gitea: GiteaSettings): stri
     networks: {
       [GITEA_INTERNAL_NETWORK]: { internal: true },
       [EDGE_PROJECT]: { external: true },
+      ...(sshNetwork ? { [GITEA_PUBLIC_NETWORK]: { external: true } } : {}),
     },
     volumes,
   });

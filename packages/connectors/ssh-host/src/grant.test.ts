@@ -3,11 +3,12 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { canonicalJson } from "@opscrew/core";
+import { canonicalJson, POSTGRES_NO_TRANSACTION_LIMIT } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import {
   applyApproved,
+  CLOSE_PUBLIC,
   cloudServer,
   MONITOR_GRANT,
   onlyStep,
@@ -81,18 +82,50 @@ describe("the grant step's parameters", () => {
 describe("the grant step's statements (research R6a)", { timeout: 120_000 }, () => {
   it("make a read-only and a full login for each kind, and remove it", () => {
     const pg = grantEngine(grant());
-    expect(pg.create).toEqual([`CREATE ROLE "laptop" WITH LOGIN PASSWORD '`, "';"]);
+    expect(pg.create).toEqual([
+      `BEGIN; SET LOCAL log_statement = 'none'; SET LOCAL log_min_error_statement = 'panic'; CREATE ROLE "laptop" WITH LOGIN PASSWORD '`,
+      "'; COMMIT;",
+    ]);
+    for (const { create, update } of [pg, grantEngine(MONITOR_GRANT)]) {
+      // The same transaction, for a login that is there.
+      expect(update).toEqual(create.map((half) => half.replace("CREATE ROLE", "ALTER ROLE")));
+    }
     expect(pg.access).toBe(
-      `REVOKE pg_write_all_data FROM "laptop"; GRANT pg_read_all_data TO "laptop";`,
+      `${CLOSE_PUBLIC} REVOKE pg_write_all_data FROM "laptop"; GRANT pg_read_all_data TO "laptop";`,
     );
     // Full access is all the data, never the app's login: `app` is the superuser.
     const pgFull = grantEngine(grant({ access: "full" }));
-    expect(pgFull.access).toBe(`GRANT pg_read_all_data, pg_write_all_data TO "laptop";`);
+    expect(pgFull.access).toBe(
+      `${CLOSE_PUBLIC} GRANT pg_read_all_data, pg_write_all_data TO "laptop";`,
+    );
     expect(`${pgFull.access} ${pgFull.state}`).not.toMatch(/GRANT app|SET role/);
     expect(pgFull.state).toContain("r.rolsuper OR pg_has_role(r.oid, 'app', 'MEMBER')");
-    expect(pg.drop).toBe(
-      `REASSIGN OWNED BY "laptop" TO app; DROP OWNED BY "laptop"; DROP ROLE "laptop";`,
-    );
+    // While every login may create in public (PostgreSQL 14's default), no login is as planned.
+    for (const { state } of [pg, pgFull, grantEngine(MONITOR_GRANT)]) {
+      expect(state).toContain(
+        " OR EXISTS (SELECT FROM pg_namespace n WHERE n.nspname = 'public' AND has_schema_privilege('public'::name, n.oid, 'CREATE')) THEN 'other' ",
+      );
+    }
+    // Closed, then without sessions, and only then what it made: never the superuser's.
+    for (const [login, { drop }] of [
+      ["laptop", pg],
+      [MONITOR_LOGIN, grantEngine(MONITOR_GRANT)],
+    ] as const) {
+      const order = [
+        `ALTER ROLE "${login}" NOLOGIN; DO $$`,
+        `PERFORM pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '${login}';`,
+        "RAISE EXCEPTION 'The sessions of the login",
+        "EXECUTE 'DROP ROUTINE '",
+        `REASSIGN OWNED BY "${login}" TO app_owner;`,
+        `DROP OWNED BY "${login}"; DROP ROLE "${login}";`,
+      ].map((part) => drop.indexOf(part));
+      expect(order).not.toContain(-1);
+      expect(order).toEqual([...order].sort((a, b) => a - b));
+      expect(drop).not.toMatch(/ TO app\b(?!_)/);
+      // Another database's, which this session can't see, keep the login too.
+      expect(drop).toContain("objects it made in this or another database are still there");
+      expect(drop).not.toContain("\n");
+    }
 
     for (const kind of ["mysql", "mariadb"] as const) {
       const engine = grantEngine(grant({ kind }));
@@ -102,6 +135,9 @@ describe("the grant step's statements (research R6a)", { timeout: 120_000 }, () 
         "GRANT ALL PRIVILEGES ON app.* TO 'laptop'@'%';",
       );
       expect(engine.drop).toBe("DROP USER IF EXISTS 'laptop'@'%';");
+      expect(engine.sessions).toBe(
+        "SELECT CONCAT('KILL ', id, ';') FROM information_schema.processlist WHERE user = 'laptop';",
+      );
       expect(engine.want).toBe("YNNNNNNNNNNNYNNNNN");
       expect(grantEngine(grant({ kind, access: "full" })).want).toBe("Y".repeat(18));
     }
@@ -204,6 +240,8 @@ printf '%s\\n---\\n' "$stdin" >> "$S/stdin"
 [ ! -e "$S/down" ] || { echo 'service "db" is not running' >&2; exit 1; }
 case "$stdin" in
   *opscrew-*) echo opscrew-read; cat "$S/state" 2>/dev/null ;;
+  *processlist*) cat "$S/sessions" 2>/dev/null ;;
+  *KILL*) rm -f "$S/sessions" ;;
 esac
 exit 0`;
 
@@ -225,14 +263,14 @@ exit 0`;
       expect(run.stderr).toBe("");
       expect(run.status).toBe(0);
       const client =
-        "docker compose -p shop exec -T db psql -X -q -t -A -v ON_ERROR_STOP=1 -U app -d app";
+        "docker compose -p shop exec -T db env PGOPTIONS=-c search_path=pg_catalog -c role=none -c default_transaction_read_only=off -c statement_timeout=0 -c lock_timeout=0 psql -X -q -t -A -v ON_ERROR_STOP=1 -U app -d app";
       expect(h.calls()).toEqual([client, client, client]);
       const statements = sent(h).at(-1);
       expect(statements).toBe(
         [
-          "SET client_min_messages = error;",
-          `CREATE ROLE "laptop" WITH LOGIN PASSWORD '${pw}';`,
-          `REVOKE pg_write_all_data FROM "laptop"; GRANT pg_read_all_data TO "laptop";`,
+          `${POSTGRES_NO_TRANSACTION_LIMIT} SET client_min_messages = error;`,
+          `BEGIN; SET LOCAL log_statement = 'none'; SET LOCAL log_min_error_statement = 'panic'; CREATE ROLE "laptop" WITH LOGIN PASSWORD '${pw}'; COMMIT;`,
+          `${CLOSE_PUBLIC} REVOKE pg_write_all_data FROM "laptop"; GRANT pg_read_all_data TO "laptop";`,
         ].join("\n"),
       );
       expect(h.calls().join("\n")).not.toContain(pw);
@@ -255,9 +293,9 @@ exit 0`;
       expect(h.run(scripts.apply, `${pw}\n`).status).toBe(0);
       expect(sent(h).at(-1)).toBe(
         [
-          "SET client_min_messages = error;",
-          `CREATE ROLE "opscrew_monitor" WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS INHERIT CONNECTION LIMIT 3 PASSWORD '${pw}';`,
-          `GRANT pg_monitor TO "opscrew_monitor";`,
+          `${POSTGRES_NO_TRANSACTION_LIMIT} SET client_min_messages = error;`,
+          `BEGIN; SET LOCAL log_statement = 'none'; SET LOCAL log_min_error_statement = 'panic'; CREATE ROLE "opscrew_monitor" WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS INHERIT CONNECTION LIMIT 3 PASSWORD '${pw}'; COMMIT;`,
+          `${CLOSE_PUBLIC} GRANT pg_monitor TO "opscrew_monitor";`,
         ].join("\n"),
       );
       expect(h.calls().join("\n")).not.toContain(pw);
@@ -301,6 +339,51 @@ exit 0`;
       expect(sent(h)).toHaveLength(before + 1);
     } finally {
       h.dispose();
+    }
+  });
+
+  it("ends the sessions of a login it removed from MySQL and MariaDB", () => {
+    for (const kind of ["mysql", "mariadb"] as const) {
+      const h = harness("YNNNNNNNNNNNYNNNNN");
+      try {
+        h.write("/state/sessions", "KILL 7;\nKILL 9;\n");
+        const run = h.run(scriptsOf(grant({ kind, remove: true })).apply);
+        expect(run).toMatchObject({ status: 0, stderr: "" });
+        const { drop, sessions } = grantEngine(grant({ kind }));
+        expect(
+          sent(h)
+            .slice(1)
+            .map((text) => text.trim()),
+        ).toEqual([drop, sessions, "KILL 7;\nKILL 9;", sessions]);
+      } finally {
+        h.dispose();
+      }
+    }
+  });
+
+  it("counts a login as removed from MySQL and MariaDB only once its sessions are over", () => {
+    for (const kind of ["mysql", "mariadb"] as const) {
+      // The login went in a run that could not end its session.
+      const h = harness();
+      try {
+        const scripts = scriptsOf(grant({ kind, remove: true }));
+        h.write("/state/sessions", "KILL 7;\n");
+        expect(h.run(scripts.check).stdout).toContain("state=change");
+        expect(h.run(scripts.verify).status).not.toBe(0);
+        const before = sent(h).length;
+        expect(h.run(scripts.apply)).toMatchObject({ status: 0, stderr: "" });
+        const { sessions } = grantEngine(grant({ kind }));
+        // The state, then the sessions alone: there is no login to drop.
+        expect(
+          sent(h)
+            .slice(before + 1)
+            .map((text) => text.trim()),
+        ).toEqual([sessions, "KILL 7;", sessions]);
+        expect(h.run(scripts.check).stdout).toContain("state=in-place");
+        expect(h.run(scripts.verify).status).toBe(0);
+      } finally {
+        h.dispose();
+      }
     }
   });
 
@@ -393,6 +476,10 @@ describe("planning and applying a grant", () => {
         params: grant(),
       }),
     ]);
+    // What it takes from other logins is said before the approval.
+    expect(onlyStep(plan).reason).toContain(
+      "Where every login may create in `public`, those never given that right by name lose it.",
+    );
     expect(
       planGrant(await inspectHost(fake), { app: "shop", grant: grant({ remove: true }) }, COMMAND)
         .steps[0]?.title,

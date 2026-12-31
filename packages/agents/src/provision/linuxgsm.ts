@@ -18,6 +18,7 @@ import {
   type HostPrivilege,
   inspectLinuxGsm,
   type LinuxGsmFacts,
+  linuxGsmConfigDir,
   linuxGsmHomeDir,
   linuxGsmInstalled,
   linuxGsmUnitName,
@@ -45,6 +46,7 @@ import {
   isMeshOnlyNetwork,
   isNativeGamePage,
   type LinuxGsmRconGame,
+  linuxGsmFirstPassword,
   linuxGsmOf,
   linuxGsmPortSpecs,
   linuxGsmRconGame,
@@ -59,6 +61,7 @@ import { planFile } from "../runners/words";
 import { approveAndApplyHostPlan, type HostAdapterApi, type HostPlanOutcome } from "../shared";
 import { SECOND_APP_ROOT_IMAGE } from "../shared/own-server";
 import { deployShell } from "../status/certificates";
+import { firstPasswordNote } from "./first-password";
 import { requireValidGameServerPolicies } from "./game-agent";
 import { follows } from "./plan-steps";
 import { otherReleaseWaitsNote, readStartScript, startScriptApprovalNote } from "./start-script";
@@ -131,6 +134,12 @@ export function droppedRconNote(
     agent?.controls !== undefined &&
     agent.allowedActions.some((action) => action === "config-edit" || action === "world-backup");
   if (empties) return undefined;
+  const script = linuxGsmOf(plan)?.serverScript;
+  // LinuxGSM starts these games with RCON always, and with its public password without the block.
+  if (game !== undefined && script !== undefined && linuxGsmFirstPassword(script) !== undefined) {
+    const file = `${linuxGsmConfigDir(plan.app.name, script)}/secrets-${script}.cfg`;
+    return `Note: this plan no longer has gameServer.agent.rcon. OpsCrew takes the RCON password out of the agent's credentials file, but LinuxGSM always starts this game with RCON on, with its last password. Leave OpsCrew's block at the end of ${file}: without it, the game starts with a password that everybody can look up. For a new password, stop the game, remove that block and run \`opscrew provision\` before the game starts again: the server then makes a random one.`;
+  }
   if (game !== undefined) {
     return `Note: this plan no longer has gameServer.agent.rcon. OpsCrew takes the RCON password out of the agent's credentials file, but the game's own config keeps RCON on with its last password. To turn RCON off in the game too, stop the game, ${rconOffWords(game, linuxGsmHomeDir(plan.app.name))}, and start the game. Or keep an empty controls list (controls: []) with world-backup or config-edit in the plan, and the agent does it.`;
   }
@@ -415,6 +424,7 @@ async function applyLinuxGsmOnRemote(
           otherReleaseWaitsNote(startScript, current),
           droppedRconNote(plan, current),
           steamLogin === undefined ? undefined : STEAM_LOGIN_NOTE,
+          firstPasswordNote(plan, current, hostPlan),
           bedrockPreexecutableNote(plan, current),
           ...adminPageApprovalNotes(plan),
         ]

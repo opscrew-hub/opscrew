@@ -50,6 +50,80 @@ const SCAN_MEMORY_MB = 768;
 const PRIVATE_ONLY = `case "\${BITBUCKET_REPO_IS_PRIVATE:-}" in [Tt]rue | TRUE | 1) ;; *) echo ${shellQuote("This repository is not private, and OpsCrew runs a pipeline on your own runner only for a private one, so nothing changed. Make it private in Repository settings, or remove cicd.runnerLabels from opscrew/plan.yaml and run `opscrew provision`.")} >&2; exit 1 ;; esac`;
 
 /**
+ * The settings of the tools a run may not bring: every name starting with one of these prefixes and
+ * `_`, and these names. A Bitbucket step clears them ({@link TOOL_SETTINGS}), and a job of the
+ * dashboard's refuses a run that has one.
+ */
+export const BITBUCKET_CLEARED_PREFIXES = [
+  "DOCKER",
+  "BUILDX",
+  "BUILDKIT",
+  "EXPERIMENTAL_BUILDKIT",
+  "OTEL",
+  "LD",
+  "GIT",
+] as const;
+export const BITBUCKET_CLEARED_NAMES = [
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+  "GODEBUG",
+  "TMPDIR",
+  "BASH_ENV",
+  "XDG_CONFIG_HOME",
+] as const;
+
+/**
+ * Before anything else in a step: whoever starts a run can give it variables, which win over the
+ * stored ones, so the settings that could lead a tool elsewhere are cleared, whatever their source,
+ * and the step names them. `GIT_*` too: `docker build` runs git in the clone, and Bitbucket sets no
+ * such name (https://support.atlassian.com/bitbucket-cloud/docs/variables-and-secrets/). And
+ * `GODEBUG`: Docker's tools are Go programs, and with `http2debug` Go prints each request's headers,
+ * the registry's login among them. Not cleared:
+ * - the proxy's (`HTTPS_PROXY` and its like). A runner doesn't pass its own on to a step, so an owner
+ *   behind one stores them as variables
+ *   (https://support.atlassian.com/bitbucket-cloud/docs/configure-a-runner-to-use-a-proxy/), and
+ *   nothing tells those from a run's. The registry's login goes through one only inside TLS, checked
+ *   against the image's own certificates: `SSL_CERT_FILE` and `SSL_CERT_DIR` are cleared.
+ * - what the Docker image itself sets, and `DOCKER_BUILDKIT`, which the build sets again.
+ * A stopped step ends through its exit trap too, which removes its logins and keys. The stored
+ * values are read as plain text (`readVar` without `files`), so none can name a runner's file.
+ *
+ * The hosted dashboard's jobs refuse such settings instead (`TOOL_SETTINGS` in
+ * `packages/agents/src/provision/bitbucket-run.ts`), built from the same two lists.
+ */
+const TOOL_SETTINGS = [
+  "trap 'exit 143' HUP INT TERM",
+  // Those of the step's own image, whose user is root: no program or settings file of the clone's.
+  "export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root",
+  "unset IFS",
+  "_dropped=",
+  `for _name in $(env | sed -nE 's/^((${BITBUCKET_CLEARED_PREFIXES.join("|")})_[A-Za-z0-9_]*|${BITBUCKET_CLEARED_NAMES.join("|")})=.*/\\1/p'); do`,
+  '  case "$_name" in DOCKER_HOST | DOCKER_VERSION | DOCKER_BUILDX_VERSION | DOCKER_COMPOSE_VERSION | DOCKER_TLS_CERTDIR | DOCKER_BUILDKIT) continue ;; esac',
+  // A line of a stored value can look like a setting.
+  '  eval "_set=\\${$_name+set}"',
+  '  if [ "$_set" = set ]; then unset "$_name"; _dropped="$_dropped $_name"; fi',
+  "done",
+  `if [ -n "$_dropped" ]; then echo "OpsCrew doesn't use these settings of this pipeline, because whoever starts a run can change them:$_dropped. The step goes on with the defaults. Behind a company proxy, see OpsCrew's Bitbucket guide." >&2; fi`,
+].join("\n");
+
+/**
+ * Stops a step whose `DOCKER_HOST` isn't its own Docker service: Docker gets the registry's login and
+ * the build's secrets. Bitbucket sets the variable itself, so it can't just be cleared.
+ */
+const OWN_DOCKER = [
+  `other_docker() { echo ${shellQuote("DOCKER_HOST points this step at a Docker that isn't its own, so nothing changed. Start the pipeline without DOCKER_HOST, and remove it from the repository's, the workspace's and the deployment environment's variables.")} >&2; exit 1; }`,
+  '_docker="${DOCKER_HOST:-}"',
+  'case "$_docker" in',
+  '  "" | unix:///var/run/docker.sock | unix:///run/docker.sock) ;;',
+  '  tcp://localhost:*) _docker="${_docker#tcp://localhost:}" ;;',
+  '  tcp://127.0.0.1:*) _docker="${_docker#tcp://127.0.0.1:}" ;;',
+  "  *) other_docker ;;",
+  "esac",
+  // What is left of an address on this machine is its port.
+  'case "${DOCKER_HOST:-}" in tcp:*) case "$_docker" in "" | *[!0123456789]*) other_docker ;; esac ;; esac',
+].join("\n");
+
+/**
  * OpsCrew-owned Bitbucket Cloud deployment environment name: `opscrew-<env>` (e.g.
  * `opscrew-production`), so OpsCrew never adopts or modifies a user-created environment. The
  * hosted dashboard's jobs have one of their own ({@link DASHBOARD_ENVIRONMENT}), which no app's
@@ -124,6 +198,9 @@ function bitbucketRegistryHost(plan: DeployPlan): string {
  * - Pins the non-secret target `host` and `known_hosts` directly in the rendered file (never
  *   reading `$OPSCREW_HOST` or `$OPSCREW_KNOWN_HOSTS`) so a run-time pipeline variable can never
  *   redirect a deploy or exfiltrate `app.env` and registry credentials.
+ * - Clears the tools' own settings first and stops on a `DOCKER_HOST` elsewhere
+ *   ({@link TOOL_SETTINGS}, {@link OWN_DOCKER}), and keeps the registry's login outside the clone,
+ *   which is the image's build context.
  * - With `cicd.runnerLabels`, every step names the user's own Linux Docker runner by literal labels
  *   (`runs-on`), stops unless the repository is private, and the build first checks that the runner
  *   reaches the server ({@link reachCheck}).
@@ -170,7 +247,7 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
     runnerLabels === undefined
       ? []
       : pinnedTarget === undefined
-        ? sshPreamble(plan, 22, { pinnedTarget: "unpinned" }).slice(1)
+        ? sshPreamble(plan, 22, { files: false, pinnedTarget: "unpinned" }).slice(1)
         : [
             `DEPLOY_HOST=${shellQuote(pinnedTarget.host.trim())}`,
             reachCheck(
@@ -183,7 +260,10 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
             ),
           ];
 
-  const dockerConfig = 'export DOCKER_CONFIG="${BITBUCKET_CLONE_DIR}/.opscrew-docker"';
+  // Never in the clone: it is the build's context, so `COPY . .` would take the login along.
+  const dockerConfig =
+    'OPSCREW_LOGIN_DIR="$(mktemp -d /tmp/opscrew-docker.XXXXXX)"\nexport DOCKER_CONFIG="$OPSCREW_LOGIN_DIR"';
+  const start = [TOOL_SETTINGS, OWN_DOCKER];
   const registrySetup = [
     `REGISTRY_HOST=${shellQuote(registryHost)}`,
     `APP_IMAGE_BASE=${shellQuote(image)}`,
@@ -200,8 +280,8 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
     "trap agent_logout EXIT",
     `printf '%s\\n' "$${registryTokenVar}" | docker login "$REGISTRY_HOST" -u "$${registryUserVar}" --password-stdin`,
   ];
-  // The login's trap replaces the SSH folder's, so on the user's own runner it removes that too.
-  const keyGone = runnerLabels === undefined ? "" : " remove_ssh_dir;";
+  // The login's trap replaces the server's, so it also logs the server out and removes the SSH folder.
+  const serverDone = " cleanup_logout;";
   const commitTag = `\${APP_IMAGE_BASE}:${environmentTag("$BITBUCKET_COMMIT", environmentName(plan))}`;
 
   const sshDirLines = [
@@ -213,6 +293,8 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
     onServer: false,
     registryUser: registryUserVar,
     registryToken: registryTokenVar,
+    // No File variables on Bitbucket: a value is the text itself.
+    files: false,
     sshDir: "$OPSCREW_SSH_DIR",
     onExit: "remove_ssh_dir",
     pinnedTarget: ctx.pinnedTarget ?? "unpinned",
@@ -263,6 +345,7 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
     services: ["docker"],
     script: [
       "set -eu",
+      ...start,
       ...privateOnly,
       cpuCheck(plan, (cpu) =>
         runnerLabels === undefined
@@ -274,7 +357,7 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
       ...registrySetup,
       ...guards('safe_word BITBUCKET_COMMIT "$BITBUCKET_COMMIT"'),
       ...agentLogin(),
-      ...dockerBuildLines(plan, commitTag, "agent_logout", "$BITBUCKET_COMMIT"),
+      ...dockerBuildLines(plan, commitTag, false, "agent_logout", "$BITBUCKET_COMMIT"),
       `docker push "${commitTag}"`,
       `PUSHED="$(docker inspect --format='{{index .RepoDigests 0}}' "${commitTag}")"`,
       'APP_IMAGE="${APP_IMAGE_BASE}@${PUSHED##*@}"',
@@ -305,7 +388,10 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
     guards: rollbackGuards,
     when: [
       ...privateOnly,
+      // A successful deploy's after-script ends here and says nothing.
       `if [ "\${BITBUCKET_EXIT_CODE:-1}" -eq 0 ]; then rm -f ${ROLLBACK_TARGET_FILE}; exit 0; fi`,
+      // A script of its own, with the run's variables again.
+      ...start,
     ],
   });
 
@@ -317,6 +403,7 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
     ...onOwnRunner(),
     services: ["docker"],
     script: [
+      ...start,
       ...privateOnly,
       ...server.toServer({
         before: [". ./.opscrew-image.env", ...sshDirLines],
@@ -333,7 +420,7 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
       `rm -f ${ROLLBACK_TARGET_FILE}`,
       labels.image,
       dockerConfig,
-      ...agentLogin(keyGone),
+      ...agentLogin(serverDone),
       ...labels.tags,
       server.deployed('"$APP_IMAGE"'),
     ],
@@ -346,6 +433,7 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
     ...onOwnRunner(),
     services: ["docker"],
     script: [
+      ...start,
       ...privateOnly,
       ...server.toServer({
         before: sshDirLines,
@@ -362,7 +450,7 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
       labels.switched,
       labels.image,
       dockerConfig,
-      ...agentLogin(keyGone),
+      ...agentLogin(serverDone),
       ...labels.tags,
       server.deployed('"$TARGET_IMAGE"'),
     ],
@@ -380,6 +468,7 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
               deployment: envName,
               ...onOwnRunner(),
               script: [
+                TOOL_SETTINGS,
                 ...privateOnly,
                 "apk add --no-cache openssh-client",
                 ...server.checkLinuxGsm(sshDirLines),

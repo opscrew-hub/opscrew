@@ -3,7 +3,8 @@
  * 2026-12-04): `hello` first, then the dashboard's requests, the deploy's progress and its end's
  * telemetry, the containers' own restarts, and nothing once the connection closes.
  */
-import type { DockerApi } from "../docker/api";
+import { maskStartSecrets } from "@opscrew/core/start-secrets";
+import type { ContainerInspect, DockerApi } from "../docker/api";
 import { PROTOCOL_VERSION, parseDashboardMessage } from "../protocol";
 import type { Connection, Incoming, SessionHandlers } from "../ws/client";
 import type { AgentConfig } from "./env";
@@ -23,7 +24,10 @@ const PROGRESS_POLL_MS = 1000;
 export const BINARY_REFUSAL = "That message is binary; send one JSON object as a text message.";
 
 export interface SessionDeps {
-  config: Pick<AgentConfig, "app" | "environment" | "opscrew" | "project" | "services" | "scaled">;
+  config: Pick<
+    AgentConfig,
+    "app" | "environment" | "opscrew" | "project" | "services" | "scaled" | "game"
+  >;
   /** `hello.agent`. */
   agentVersion: string;
   docker: DockerApi;
@@ -39,6 +43,14 @@ export interface SessionDeps {
 export function startSession(deps: SessionDeps, connection: Connection): SessionHandlers {
   const { config, clock } = deps;
   const outbox = new Outbox(connection, deps.redaction.redact);
+  // LinuxGSM or a game can print its start command, whose parameters can hold a password that is in
+  // no env file. Only a game's own lines: the rule hides the rest of a line, the safe side. A game
+  // runs in the service OPSCREW_GAME_SERVICE names, or in a container whose own environment sets
+  // GAMESERVER, as LinuxGSM's image does: a game in Docker often has no `gameServer` in the plan.
+  const runsGame = (service: string, inspected: Pick<ContainerInspect, "game">) =>
+    service === config.game || inspected.game === true;
+  const redactLine = (game: boolean, text: string) =>
+    deps.redaction.redact(game ? maskStartSecrets(text) : text);
   const scaled = config.scaled ?? [];
   const stopped = async (service: string) =>
     scaled.includes(service) ? stoppedByAutoscaling(deps.files, service) : undefined;
@@ -52,7 +64,8 @@ export function startSession(deps: SessionDeps, connection: Connection): Session
     clock,
     outbox,
     refresh: () => deps.redaction.refresh(),
-    redact: deps.redaction.redact,
+    runsGame,
+    redactLine,
     withoutSplitValue: deps.redaction.withoutSplitValue,
   });
   outbox.sendNow({
@@ -73,10 +86,13 @@ export function startSession(deps: SessionDeps, connection: Connection): Session
     deploying: () => progress.deploying(),
     stoppedByAutoscaling: stopped,
     refresh,
-    redact: deps.redaction.redact,
+    runsGame,
+    redactLine,
     withoutSplitValue: deps.redaction.withoutSplitValue,
   });
-  const ending = { files: deps.files, refresh, redact: deps.redaction.redact };
+  // A failed deploy's output can hold a game's last lines among its own, whichever container
+  // printed them: always masked as a game's.
+  const ending = { files: deps.files, refresh, redact: (text: string) => redactLine(true, text) };
   const progress = new ProgressFollower(
     deps.files,
     () => clock.now(),

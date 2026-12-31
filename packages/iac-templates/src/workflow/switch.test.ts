@@ -136,6 +136,88 @@ describe("the failed copy's folder", () => {
   });
 });
 
+describe("the networks for visitors over IPv6", () => {
+  const on = (edge: "caddy" | "nginx" | "openlitespeed", o = {}) => {
+    const plan = testPlan({ domain: "shop.example.com", ...o });
+    return DeployPlanSchema.parse({ ...plan, target: { ...plan.target, edge } });
+  };
+  const text = (plan: DeployPlan) => switchCommands(plan, []).join("\n");
+
+  it("makes the front proxy's before the edge starts, and looks at it after", () => {
+    for (const edge of ["caddy", "nginx", "openlitespeed"] as const) {
+      const script = text(on(edge));
+      const make = script.indexOf("  public_network opscrew-edge-public opscrew-edge");
+      const up = script.indexOf("edge up -d --wait");
+      const check = script.indexOf("  public_network_check opscrew-edge-public opscrew-edge");
+      expect(make, edge).toBeGreaterThan(0);
+      expect(up, edge).toBeGreaterThan(make);
+      expect(check, edge).toBeGreaterThan(up);
+    }
+  });
+
+  it("leaves IPv6 out on nginx while another app's site has no listeners for it", () => {
+    const nginx = text(on("nginx"));
+    expect(nginx).toContain('case "$f" in */shop.conf) continue ;; esac');
+    expect(nginx).toContain("grep -Fq /tmp/opscrew-ipv6/");
+    expect(nginx).toContain("    public_network opscrew-edge-public opscrew-edge no\n");
+    for (const edge of ["caddy", "openlitespeed"] as const) {
+      expect(text(on(edge))).not.toContain("/tmp/opscrew-ipv6");
+    }
+  });
+
+  it("makes none in tunnel mode, on this computer or behind the web filter over IPv4", () => {
+    for (const plan of [
+      on("caddy", { provider: "own", access: "tunnel" }),
+      on("nginx", { provider: "own", access: "tunnel" }),
+      on("openlitespeed", { provider: "own", access: "tunnel" }),
+      on("caddy", { provider: "own" }),
+      localhostPlan(),
+    ]) {
+      const script = switchCommands(plan, [], {
+        originTls: false,
+        additions: false,
+        ...(plan.target.provider === "localhost"
+          ? { localhost: { hostname: "shop.localhost" } }
+          : {}),
+      });
+      expect(script.join("\n")).not.toContain("public_network");
+    }
+  });
+
+  it("asks the server whether OpsCrew created it, or its host plan allows IPv6 forwarding", () => {
+    const gate =
+      "if [ ! -e /var/lib/opscrew-ipv6 ] && [ ! -e /usr/local/sbin/opscrew-install-docker ]; then";
+    for (const plan of [on("caddy", { provider: "own", domain: null }), on("caddy")]) {
+      expect(text(plan)).toContain(gate);
+    }
+  });
+
+  it("makes the app's own for its public ports before any Compose command, when they take IPv6", () => {
+    const plan = on("caddy");
+    const publicPorts = [{ port: 2525, protocol: "tcp", purpose: "SMTP" }];
+    const script = switchCommands(
+      DeployPlanSchema.parse({
+        ...plan,
+        app: { ...plan.app, publicPorts, publicPortsIpv6: true },
+        deploy: { ...plan.deploy, strategy: "recreate" },
+      }),
+      [],
+    );
+    const make = script.indexOf("public_network shop-public shop");
+    expect(make).toBeGreaterThan(0);
+    expect(make).toBeLessThan(script.findIndex((line) => line.trim() === "docker compose pull"));
+    const check = script.indexOf("public_network_check shop-public shop");
+    expect(check).toBeGreaterThan(make);
+    expect(script[check + 1]).toBe("public_network_ports shop-public");
+    const without = DeployPlanSchema.parse({
+      ...plan,
+      app: { ...plan.app, publicPorts },
+      deploy: { ...plan.deploy, strategy: "recreate" },
+    });
+    for (const other of [plan, without]) expect(text(other)).not.toContain("shop-public");
+  });
+});
+
 describe("the start script on this computer", () => {
   it("has no origin TLS and no certbot, whatever the edge files say", () => {
     const site = { hostname: "shop.localhost" };
@@ -339,6 +421,12 @@ describe.skipIf(!shWorks())(
       expect(existsSync(`${edgeDir()}/sites/landing.caddy`)).toBe(true);
       const docker = read(`${work}/docker.log`) ?? "";
       expect(docker).toContain("docker network create opscrew-edge\n");
+      expect(docker).toMatch(
+        /^docker network create opscrew-edge-public .*--label com\.docker\.compose\.project=opscrew-edge/m,
+      );
+      expect(docker.indexOf("create opscrew-edge-public")).toBeLessThan(
+        docker.indexOf("-p opscrew-edge"),
+      );
       expect(docker).toContain(
         `docker compose -p opscrew-edge -f ${edgeDir()}/compose.yaml up -d --wait --remove-orphans\n`,
       );

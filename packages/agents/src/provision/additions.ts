@@ -30,13 +30,21 @@ import {
   OPENLITESPEED_CHECK,
   OPENLITESPEED_INPUT,
   otherProxies,
+  RELAY_SERVICE,
+  RELAY_TO_HOST,
   type RuntimeContext,
   renderEdgeCompose,
   renderEdgeSite,
   siteHosts,
 } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
-import { localDocker, localDockerProblem, runGixy, scanProxyAdditions } from "@opscrew/secops";
+import {
+  localDocker,
+  localDockerProblem,
+  nginxSendsHeader,
+  runGixy,
+  scanProxyAdditions,
+} from "@opscrew/secops";
 import { parse } from "yaml";
 import type { PhaseDeps } from "../context";
 import { planFile } from "../runners/words";
@@ -54,6 +62,17 @@ function lastLines(redactor: Pick<Redactor, "redact">, result: CommandResult): s
     .split("\n")
     .slice(-8)
     .join("\n");
+}
+
+/** What the app's site is rendered with for its additions for the plan's proxy, if it has any. */
+export async function additionsContext(
+  root: string,
+  plan: DeployPlan,
+): Promise<Pick<RuntimeContext, "additions" | "additionsRealIp">> {
+  const text = await readTextIfExists(join(root, additionsPath(plan)));
+  if (text === undefined) return {};
+  const realIp = edgeProxy(plan) === "nginx" && nginxSendsHeader(text, "X-Real-IP");
+  return { additions: true, ...(realIp ? { additionsRealIp: true } : {}) };
 }
 
 /**
@@ -186,6 +205,8 @@ async function runProxyChecker(
           : [
               ...["--add-host", `${appProxyAlias(app)}:127.0.0.1`],
               ...["--add-host", "kamal-proxy:127.0.0.1"],
+              ...["--add-host", `${RELAY_SERVICE}:127.0.0.1`],
+              ...["--add-host", `${RELAY_TO_HOST}:127.0.0.1`],
               ...mains,
               ...mount(join(dir, "sites"), OPENLITESPEED_INPUT.sites),
               ...mount(join(dir, "tls"), OPENLITESPEED_INPUT.tls),

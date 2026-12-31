@@ -261,6 +261,7 @@ function provisionRecovery(
   return {
     recovery: {
       ...base.recovery,
+      given: recipients,
       ...(main === undefined ? {} : { recipient: async () => main }),
       ...(backup === undefined ? {} : { backup: async () => backup }),
     },

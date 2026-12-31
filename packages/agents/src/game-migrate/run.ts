@@ -97,6 +97,7 @@ import {
   setupGitHub,
   storeNativeRconPassword,
 } from "../provision";
+import { firstPasswordNote } from "../provision/first-password";
 import { requireValidGameServerPolicies } from "../provision/game-agent";
 import { gameUfwPorts, linuxGsmPortsOf } from "../provision/linuxgsm";
 import { readStartScript, startScriptApprovalNote } from "../provision/start-script";
@@ -107,6 +108,7 @@ import {
   proposeRenderedDeployFiles,
 } from "../retarget/steps";
 import type { RetargetGitHubApi } from "../retarget/types";
+import { settleRecoveryKeys } from "../secrets/recipients";
 import {
   describeHostPlan,
   type EngineFactory,
@@ -1838,6 +1840,9 @@ export async function runGameMigration(
   const app = destination.app.name;
   const environment = destination.environment?.name ?? "prod";
 
+  // What would stop the recovery copy's update at the migration's end stops its start.
+  if (recorded === undefined) await settleRecoveryKeys(deps);
+
   // 2. Resolve SSH shell and host adapter.
   const remote =
     options.remote ??
@@ -2697,10 +2702,17 @@ export async function runGameMigration(
   // 7e. Save and print EVERY host plan with its SHA-256 hash before asking for approval.
   const rconLine = await rconSecretDisclosure(deps, destination);
   const startScriptLine = startScriptApprovalNote(destination);
+  const firstPasswordLine = firstPasswordNote(
+    destination,
+    linuxGsmFacts ?? {},
+    cutoverEntry.plan,
+    true,
+  );
   const disclosure = [
     formatDisclosure(app, migrationId),
     ...(rconLine === undefined ? [] : [rconLine]),
     ...(startScriptLine === undefined ? [] : [startScriptLine]),
+    ...(firstPasswordLine === undefined ? [] : [firstPasswordLine]),
   ].join(" ");
   await saveAndShowPlans(deps, allPlans, disclosure);
   if (options.planOnly === true) {

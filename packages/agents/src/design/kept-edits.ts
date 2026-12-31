@@ -1,6 +1,7 @@
 import { canonicalJson } from "@opscrew/core";
 import {
   adminPortsOf,
+  allPublicPortsOf,
   type CompanionService,
   type DeployPlan,
   formatPublicPort,
@@ -293,6 +294,17 @@ export function keptEdits(
           );
         }
       }
+    }
+    if (
+      shared.app.publicPortsIpv6 === true &&
+      app.publicPortsIpv6 === undefined &&
+      !("swarm" in fresh.target && fresh.target.swarm === true) &&
+      allPublicPortsOf({ app, companions: companions ?? fresh.companions }).length > 0
+    ) {
+      app = { ...app, publicPortsIpv6: true };
+      lines.push(
+        `Kept app.publicPortsIpv6 from ${file}. To turn it off, remove app.publicPortsIpv6 in ${file}.`,
+      );
     }
   }
 

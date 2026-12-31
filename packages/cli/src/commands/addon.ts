@@ -165,9 +165,7 @@ async function plannedHashes(deps: PhaseDeps, result: AddonResult): Promise<Plan
   }
   // A saved plan that changes nothing can be approved too, but needs no approving.
   const saved =
-    result.planHash === undefined
-      ? undefined
-      : await findSavedPlan(deps.paths.files.plansDir, result.planHash);
+    result.planHash === undefined ? undefined : await findSavedPlan(deps.paths, result.planHash);
   if (result.planHash !== undefined && saved !== undefined && !changesNothing(saved)) {
     planned.push({ label: "infrastructure (Cloudflare Tunnel and Access)", hash: result.planHash });
   }

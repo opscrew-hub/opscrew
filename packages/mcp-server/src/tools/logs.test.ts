@@ -25,7 +25,7 @@ import {
   SERVER_IPV4,
   testPlan,
 } from "@opscrew/agents/testing";
-import { resolveProjectPaths } from "@opscrew/core";
+import { claimLocalState, resolveProjectPaths } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -58,6 +58,7 @@ async function call(
   const planFile = path.join(dir, "opscrew", "plan.yaml");
   const env = { OPSCREW_HOME: path.join(dir, "home") };
   const paths = resolveProjectPaths(dir, { env });
+  claimLocalState(paths);
   const connected: string[] = [];
   if (options.own === true) {
     await writeArtifact("plan", planFile, ownPlan({ deployed: true }));
@@ -156,7 +157,7 @@ describe("opscrew_logs", () => {
     expect(data.lines).toHaveLength(MAX_LOG_LINES);
     expect(data.lines.at(-1)?.text).toBe("line 699");
     expect(data.truncated).toBe(true);
-    expect(docker.commands).toContain("docker logs --timestamps --tail 500 shop-app-1");
+    expect(docker.commands).toContain("docker logs --timestamps --tail 502 shop-app-1");
   });
 
   it("masks a secret the app printed, in the text and the data", async () => {
@@ -228,6 +229,7 @@ describe("opscrew_logs", () => {
         deploy: { ...base.deploy, snapshots: false },
       }),
     );
+    claimLocalState(paths);
     await recordPortainerConnection(paths, {
       url: PORTAINER_URL,
       certFingerprint: fakeCertificate().fingerprint,

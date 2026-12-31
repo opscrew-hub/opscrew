@@ -41,6 +41,7 @@ import {
   EC2_DB_POSTGRES_ADMIN,
   EC2_DB_POSTGRES_OWNER,
   EC2_DB_POSTGRES_RUNTIME,
+  EC2_DB_SESSION,
   EC2_DB_SPECS,
   ebsVolumeByIdPath,
   ec2DbCopyMemoryMb,
@@ -429,7 +430,7 @@ export function buildEc2DbPasswordScript(input: {
   const readyCheck = input.isMongoDb
     ? mongoReadyCheck(shellSingleQuote(containerName))
     : input.isPostgres
-      ? `docker exec ${shellSingleQuote(containerName)} pg_isready -h 127.0.0.1 -p 5432 -U ${EC2_DB_POSTGRES_ADMIN} -d app >/dev/null 2>&1 && docker exec ${shellSingleQuote(containerName)} psql -U ${EC2_DB_POSTGRES_ADMIN} -d app -tAc "SELECT 1" >/dev/null 2>&1`
+      ? `docker exec ${shellSingleQuote(containerName)} pg_isready -h 127.0.0.1 -p 5432 -U ${EC2_DB_POSTGRES_ADMIN} -d app >/dev/null 2>&1 && docker exec ${EC2_DB_SESSION} ${shellSingleQuote(containerName)} psql -U ${EC2_DB_POSTGRES_ADMIN} -d app -tAc "SELECT 1" >/dev/null 2>&1`
       : `[ "$(docker exec ${shellSingleQuote(containerName)} ${clientBin} --protocol=socket -u root -Nse "SELECT @@skip_networking" 2>/dev/null | tr -d '[:space:]')" = "0" ]`;
 
   const waitInit = [
@@ -482,7 +483,7 @@ export function buildEc2DbPasswordScript(input: {
     return [
       waitInit,
       fetchPw,
-      `docker exec -i -e NEW_PW ${shellSingleQuote(containerName)} psql -U ${EC2_DB_POSTGRES_ADMIN} -d app -v ON_ERROR_STOP=1 <<'SQL'`,
+      `docker exec -i -e NEW_PW ${EC2_DB_SESSION} ${shellSingleQuote(containerName)} psql -U ${EC2_DB_POSTGRES_ADMIN} -d app -v ON_ERROR_STOP=1 <<'SQL'`,
       "SET log_statement = 'none';",
       "\\getenv pw NEW_PW",
       "DO $$",
@@ -1011,7 +1012,7 @@ export function buildEc2DbCopyStartScript(input: {
       `  ${shellSingleQuote(spec.image)}`,
       "READY=0",
       "for _i in $(seq 1 60); do",
-      `  if docker exec ${shellSingleQuote(input.containerName)} psql -U ${EC2_DB_POSTGRES_ADMIN} -d app -tAc "SELECT 1" >/dev/null 2>&1; then READY=1; break; fi`,
+      `  if docker exec ${EC2_DB_SESSION} ${shellSingleQuote(input.containerName)} psql -U ${EC2_DB_POSTGRES_ADMIN} -d app -tAc "SELECT 1" >/dev/null 2>&1; then READY=1; break; fi`,
       "  sleep 2",
       "done",
       'if [ "$READY" -ne 1 ]; then echo "Copy database container did not become ready." >&2; exit 1; fi',

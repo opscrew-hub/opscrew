@@ -1,4 +1,4 @@
-import type { CommandResult, RemoteExec } from "@opscrew/contracts";
+import { type CommandResult, GITEA_PUBLIC_NETWORK, type RemoteExec } from "@opscrew/contracts";
 import { describe, expect, it } from "vitest";
 import { applyHostPlan } from "./apply";
 import { giteaStepScripts, planGitea } from "./gitea";
@@ -39,6 +39,27 @@ function stubRemote(): {
 }
 
 describe("planGitea & applyHostPlan(gitea)", () => {
+  it("says what the network for a published SSH port changes on the server", () => {
+    const reason = (composeYaml: string) =>
+      planGitea({
+        app: "shop",
+        runAs: "root",
+        enable: {
+          composeYaml,
+          proxy: "caddy",
+          proxyFiles: SAMPLE_PROXY,
+          bootstrapScript: "echo ok\n",
+          usePostgres: false,
+          hostname: "git.example.com",
+          version: "28.4.0",
+        },
+      }).steps[0]?.reason;
+    expect(reason(SAMPLE_COMPOSE)).toBeUndefined();
+    expect(reason(`${SAMPLE_COMPOSE}\nnetworks:\n  ${GITEA_PUBLIC_NETWORK}:\n`)).toContain(
+      "IPv6 forwarding goes on for the whole server",
+    );
+  });
+
   it("builds a deterministic hash-bound plan without secrets and refuses wrong hash or missing secrets", async () => {
     const plan = planGitea({
       app: "shop",
@@ -131,6 +152,37 @@ describe("planGitea & applyHostPlan(gitea)", () => {
     expect(Buffer.from(stdinLines[0] ?? "", "base64").toString("utf8")).toBe(giteaEnv);
     expect(Buffer.from(stdinLines[1] ?? "", "base64").toString("utf8")).toBe(giteaPostgresEnv);
     expect(Buffer.from(stdinLines[2] ?? "", "base64").toString("utf8")).toBe(giteaBootstrapEnv);
+  });
+
+  it("makes the SSH port's network before the start and looks at it after, only with that port", () => {
+    const apply = (composeYaml: string) => {
+      const plan = planGitea({
+        app: "shop",
+        runAs: "login",
+        enable: {
+          composeYaml,
+          proxy: "caddy",
+          proxyFiles: SAMPLE_PROXY,
+          bootstrapScript: "echo ok\n",
+          usePostgres: false,
+          hostname: "git.example.com",
+          version: "28.4.0",
+        },
+      });
+      const step = plan.steps[0];
+      if (!step) throw new Error("expected step");
+      return giteaStepScripts(step).apply;
+    };
+    const lines = apply(
+      `${SAMPLE_COMPOSE}\nnetworks:\n  opscrew-gitea-public:\n    external: true\n`,
+    ).split("\n");
+    const make = lines.indexOf("public_network opscrew-gitea-public opscrew-gitea");
+    const up = lines.findIndex((line) => line.includes(" --wait >/dev/null"));
+    expect(make).toBeGreaterThan(0);
+    expect(up).toBeGreaterThan(make);
+    expect(lines.indexOf("public_network_check opscrew-gitea-public opscrew-gitea")).toBe(up + 1);
+    expect(lines.join("\n")).toContain('echo "opscrew.note=');
+    expect(apply(SAMPLE_COMPOSE)).not.toContain("public_network");
   });
 
   it("enforces owner lock on disable, keeps volumes by default, and verifies volumes are gone when keepData is false", () => {

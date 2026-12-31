@@ -84,7 +84,7 @@ describe("the scripts", () => {
 
   it("runs them read-only in the database's container, bounded", () => {
     expect(readingCommand({ app: "shop", db: "db" })).toBe(
-      "cd '/srv/apps/shop' && docker compose exec -T -e 'PGOPTIONS=-c statement_timeout=3000 -c lock_timeout=500 -c idle_in_transaction_session_timeout=5000 -c default_transaction_read_only=on' 'db' psql -X -q -At -z -v ON_ERROR_STOP=1 -U app -d app",
+      "cd '/srv/apps/shop' && docker compose exec -T -e 'PGOPTIONS=-c search_path=pg_catalog -c role=none -c statement_timeout=3000 -c lock_timeout=500 -c idle_in_transaction_session_timeout=5000 -c default_transaction_read_only=on' 'db' psql -X -q -At -z -v ON_ERROR_STOP=1 -U app -d app",
     );
     expect(() => readingCommand({ app: "shop", db: "db x" })).toThrow(/database/);
   });

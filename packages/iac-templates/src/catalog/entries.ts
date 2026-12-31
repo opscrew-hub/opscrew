@@ -8,7 +8,12 @@
  * Memory: each default and minimum leaves room above the idle memory the spike measured (the
  * comment at each entry). Design refuses a service on a server below its smallest one.
  */
-import { OpsCrewError, sha256Hex } from "@opscrew/core";
+import {
+  OpsCrewError,
+  POSTGRES_LOGGING_OFF,
+  POSTGRES_NO_TRANSACTION_LIMIT,
+  sha256Hex,
+} from "@opscrew/core";
 import {
   APP_SERVER,
   type DeployPlan,
@@ -34,6 +39,7 @@ import {
   extensionsSetup,
   extensionsUpdate,
   extensionsUpdateCheck,
+  SESSION_OPTIONS,
 } from "./postgres-extensions";
 import {
   loginPassword,
@@ -380,7 +386,8 @@ const LOOPBACK = "127.0.0.1";
  * extensions must not count as done.
  */
 function postgresReady(host: string, extensions: readonly PostgresExtension[]): string {
-  const ask = (sql: string) => `"$(psql -X -At -w -h ${host} -U app -d app -c ${shellQuote(sql)})"`;
+  const ask = (sql: string) =>
+    `"$(${SESSION_OPTIONS} psql -X -At -w -h ${host} -U app -d app -c ${shellQuote(sql)})"`;
   return [
     'export PGPASSWORD="$POSTGRES_PASSWORD"',
     // `postgres (PostgreSQL) 17.6 (Debian …)`, which the server says as `PostgreSQL 17.6 (Debian …) on …`.
@@ -508,7 +515,8 @@ const POSTGRES: ServiceSpec = {
     secrets: [
       swap(PASSWORD.name, 1, () => [
         sh(
-          `printf "ALTER ROLE app PASSWORD '%s';\\n" ${NEW} | psql -X -q -v ON_ERROR_STOP=1 -U app -d app`,
+          // Not bound with `\getenv`, which psql has only from PostgreSQL 15 on.
+          `{ printf '%s\\n' ${shellQuote([POSTGRES_NO_TRANSACTION_LIMIT, "BEGIN;", ...POSTGRES_LOGGING_OFF].join("\n"))}; printf "ALTER ROLE app PASSWORD '%s';\\nCOMMIT;\\n" ${NEW}; } | ${SESSION_OPTIONS} psql -X -q -v ON_ERROR_STOP=1 -U app -d app`,
         ),
       ]),
     ],

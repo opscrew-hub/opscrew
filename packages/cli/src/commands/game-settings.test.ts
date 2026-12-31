@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { recordServerAddress } from "@opscrew/agents";
 import { SERVER_IPV4, testPlan } from "@opscrew/agents/testing";
-import { resolveProjectPaths } from "@opscrew/core";
+import { claimLocalState, resolveProjectPaths } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
@@ -35,7 +35,9 @@ async function run(args: string[], options: { game?: boolean; text?: string } = 
         });
   await writeArtifact("plan", path.join(dir, "opscrew", "plan.yaml"), plan);
   const env = { OPSCREW_HOME: path.join(dir, "home") };
-  await recordServerAddress(resolveProjectPaths(dir, { env }), { ipv4: SERVER_IPV4 });
+  const paths = resolveProjectPaths(dir, { env });
+  claimLocalState(paths);
+  await recordServerAddress(paths, { ipv4: SERVER_IPV4 });
   const ctx = withServices(createTestContext({ cwd: dir, env }), {
     gameSettings: {
       remote: (host) => ({

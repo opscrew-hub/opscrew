@@ -672,6 +672,19 @@ function lines(text: string): string {
   return text === "" ? "" : `${text}\n`;
 }
 
+/** Apply lines that stop a running game to `why`; one that ran starts again after a failure. */
+export function stopGameLines(why: string): string {
+  return [
+    '  if systemctl is-active --quiet "$UNIT_NAME" 2>/dev/null; then',
+    "    # A failure from here to the start below starts a game that ran again, or says it is stopped.",
+    `    trap 'rc=$?; [ "$rc" = 0 ] || systemctl start "$UNIT_NAME" >/dev/null 2>&1 || echo "opscrew: The game is stopped now: $UNIT_NAME did not start again after this failure. Run the command again, which starts it." >&2; exit "$rc"' EXIT`,
+    "    trap 'exit 1' HUP INT TERM",
+    '    systemctl stop "$UNIT_NAME" ||',
+    `      fail "Could not stop $UNIT_NAME to ${why}. Check its journal, then run the command again."`,
+    "  fi",
+  ].join("\n");
+}
+
 /** The check, apply and verify lines of a `linuxgsm` install step with the port parameters `p`. */
 export function linuxGsmPortScripts(p: LinuxGsmPortParams): LinuxGsmPortScripts {
   const vars = p.portVariables !== undefined;
@@ -778,13 +791,7 @@ esac`;
           ...(vars ? [secretsApply] : []),
           ...(files ? [helperApply] : []),
           'if [ "$ports_differ" = 1 ]; then',
-          '  if systemctl is-active --quiet "$UNIT_NAME" 2>/dev/null; then',
-          "    # A failure from here to the start below starts a game that ran again, or says it is stopped.",
-          `    trap 'rc=$?; [ "$rc" = 0 ] || systemctl start "$UNIT_NAME" >/dev/null 2>&1 || echo "opscrew: The game is stopped now: $UNIT_NAME did not start again after this failure. Run the command again, which starts it." >&2; exit "$rc"' EXIT`,
-          "    trap 'exit 1' HUP INT TERM",
-          '    systemctl stop "$UNIT_NAME" ||',
-          '      fail "Could not stop $UNIT_NAME to change the game\'s ports. Check its journal, then run the command again."',
-          "  fi",
+          stopGameLines("change the game's ports"),
           ...(vars ? [blockWrite] : []),
           ...(files ? [filesWrite] : []),
           "fi",

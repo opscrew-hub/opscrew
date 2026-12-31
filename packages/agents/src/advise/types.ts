@@ -284,6 +284,8 @@ export interface DatabaseReading {
   statements?: SlowStatement[];
   sizeBytes?: number;
   tables?: TableScans[];
+  /** Whether every login may create in the schema `public`; read only when a device has a login. */
+  publicCreates?: boolean;
   /** A query hit its time limit, which stopped the check. */
   timedOut?: boolean;
 }

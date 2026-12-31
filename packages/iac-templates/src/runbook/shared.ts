@@ -7,8 +7,10 @@ import {
   ghcrImageFor,
   linuxGsmOf,
   type PlanService,
+  postgresLogins,
   publicPortsOf,
   serverOfService,
+  serviceOf,
   servicesOn,
   webProcessOf,
 } from "@opscrew/plan-schema";
@@ -593,19 +595,39 @@ export function deployKeyStored(
   return `The deploy key is stored only on the machine where you ran \`${opscrew(plan, "provision", environments)}\` (and as a GitHub Actions`;
 }
 
-/** Dumping and restoring the database on the server. */
-export const DATABASE_DUMP = [
-  "```bash",
-  "# On the server: dump the database to a file",
-  'docker compose exec -T db sh -c \'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"\' > backup.sql',
-  "# Restore a dump",
-  'docker compose exec -T db sh -c \'psql -U "$POSTGRES_USER" "$POSTGRES_DB"\' < backup.sql',
-  "```",
-  "",
-];
+/**
+ * Dumping the database on the server and, while the app has the one login, restoring the file. With
+ * separate logins each object is restored as the login it belongs to, which `opscrew restore` does.
+ */
+export function databaseDump(
+  plan: DeployPlan,
+  environments: readonly string[] | undefined,
+): string[] {
+  const database = serviceOf(plan, "postgres");
+  const separate = database !== undefined && postgresLogins(database);
+  return [
+    "```bash",
+    "# On the server: dump the database to a file",
+    'docker compose exec -T db sh -c \'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"\' > backup.sql',
+    ...(separate
+      ? []
+      : [
+          "# Restore a dump",
+          'docker compose exec -T db sh -c \'psql -U "$POSTGRES_USER" "$POSTGRES_DB"\' < backup.sql',
+        ]),
+    "```",
+    "",
+    ...(separate
+      ? [
+          `That file is a copy to keep or to read. To put data back, take a snapshot with \`${opscrew(plan, "snapshot", environments)}\` and restore it with \`${opscrew(plan, "restore <id>", environments)}\`: it loads each table as the login it belongs to, which loading the file by hand doesn't.`,
+          "",
+        ]
+      : []),
+  ];
+}
 
 /**
- * After {@link DATABASE_DUMP}: how to look at the data of the PostgreSQL `service` from a computer
+ * After {@link databaseDump}: how to look at the data of the PostgreSQL `service` from a computer
  * (#736); nothing where no device can reach it (a Docker Swarm, a server behind a Cloudflare Tunnel).
  */
 export function databaseAccess(

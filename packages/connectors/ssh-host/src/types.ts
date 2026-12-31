@@ -47,6 +47,7 @@ export const HOST_STEP_IDS = [
   "fail2ban",
   "unattended-upgrades",
   "sysctl",
+  "ipv6-forwarding",
   "runtime-dirs",
   "app-dirs",
   "app-record",
@@ -1032,6 +1033,12 @@ export const DesiredHostSchema = z
      * them, keeping a value the server already has that is at least as high.
      */
     sysctl: z.partialRecord(z.enum(HOST_SYSCTL_KEYS), z.string().regex(/^\d{1,10}$/)).optional(),
+    /**
+     * The app's deploys make a Docker network with IPv6 for the reverse proxy or the public ports,
+     * and Docker then turns IPv6 forwarding on for the whole server: the `ipv6-forwarding` step
+     * asks for that. Without it a deploy leaves such a network without IPv6.
+     */
+    ipv6Forwarding: z.literal(true).optional(),
     /**
      * The settings of the whole server the user accepted (`plan.tuning`, feature 106), by name:
      * the `sysctl` step sets them. Absent: what the app asked for before is taken back.

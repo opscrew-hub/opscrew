@@ -553,6 +553,7 @@ export function applyDeclared(
           healthCheck,
           single,
           publicPorts,
+          publicPortsIpv6: own.publicPortsIpv6,
           buildContext: own.buildContext,
           dockerfile: own.dockerfile,
           releaseCommand: own.releaseCommand,

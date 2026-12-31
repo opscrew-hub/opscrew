@@ -552,7 +552,7 @@ describe("Swarm snapshots, crash-safe scale-to-0, restore, and drills (T11309)",
 
     // Without a database it restored nothing, which is never "healthy"; a cache alone tests nothing.
     const logged = () =>
-      cmds.findLast((c) => c.includes("drills.log") && c.includes("drill-record")) ?? "";
+      cmds.findLast((c) => c.includes("drills.log") && c.includes(" manual ")) ?? "";
     const folder = await drillSnapshot(deps, taken.id, { only: "files", services });
     expect(folder.outcome).toBe("skipped");
     expect(folder.summary).toBe(
@@ -691,6 +691,9 @@ describe("Swarm snapshots, crash-safe scale-to-0, restore, and drills (T11309)",
     const abouts: string[] = [];
     let failFilesRestores = 0;
     let drillCountStdout = "5\n";
+    /** What the drill of the database, or the read of the files' archive, ends with. */
+    let drillEnd: Partial<CommandResult> = {};
+    let tarEnd: Partial<CommandResult> = {};
     const live: Record<string, number> = { app: 2 };
 
     const remote: RemoteExec = {
@@ -759,7 +762,8 @@ describe("Swarm snapshots, crash-safe scale-to-0, restore, and drills (T11309)",
         if (cmd.includes("docker service ps"))
           return { exitCode: 0, stdout: "Shutdown 1s ago\n", stderr: "" };
         if (cmd.includes("information_schema.tables"))
-          return { exitCode: 0, stdout: drillCountStdout, stderr: "" };
+          return { exitCode: 0, stdout: drillCountStdout, stderr: "", ...drillEnd };
+        if (cmd.includes(" tar -t")) return { exitCode: 0, stdout: "", stderr: "", ...tarEnd };
         if (cmd.includes("stat -c %s")) return { exitCode: 0, stdout: "1024\n", stderr: "" };
         return { exitCode: 0, stdout: "", stderr: "" };
       },
@@ -840,10 +844,57 @@ describe("Swarm snapshots, crash-safe scale-to-0, restore, and drills (T11309)",
     for (const bad of ["0\n", "\n", "ERR\n"]) {
       drillCountStdout = bad;
       const badDrill = await drillSnapshot(deps, taken.id, { only: "db", services });
-      expect(badDrill.outcome, `manual drill with stdout=${JSON.stringify(bad)}`).toBe("failed");
+      expect(badDrill.outcome, `manual drill with stdout=${JSON.stringify(bad)}`).toBe(
+        "not-restored",
+      );
     }
     drillCountStdout = "5\n";
     const okDrill = await drillSnapshot(deps, taken.id, { only: "db", services });
     expect(okDrill.outcome).toBe("healthy");
+
+    // 6. Every copy that is bad is named, beside what else the drill found.
+    const archived =
+      "The copies of sqlite and files can be read as archives; the drill restored none of them.";
+    const unread = "sqlite can't be read as an archive; files can't be read as an archive. ";
+    drillEnd = { exitCode: 1 };
+    const bad = await drillSnapshot(deps, taken.id, { services });
+    expect(bad.summary).toContain(`The snapshot ${taken.id} did not pass: db did not restore. `);
+    expect(bad.summary).toContain(archived);
+    tarEnd = { exitCode: 1 };
+    const both = await drillSnapshot(deps, taken.id, { services });
+    expect(both).toMatchObject({ outcome: "not-restored", reason: "db" });
+    expect(both.summary).toContain(`db did not restore; ${unread}`);
+    expect(both.summary).not.toContain(archived);
+    drillEnd = { exitCode: 77 };
+    const unstarted = await drillSnapshot(deps, taken.id, { services });
+    expect(unstarted).toMatchObject({ outcome: "not-restored", reason: "sqlite" });
+    expect(unstarted.summary).toContain("since the drill's container did not start: db.");
+    drillEnd = {};
+    const files = await drillSnapshot(deps, taken.id, { services });
+    expect(files.summary).toContain(`did not pass: ${unread}`);
+    expect(files.summary).toContain("Restored: db with 5 tables.");
+    tarEnd = {};
+
+    // 7. A lost connection or a drill cut at its limit says nothing about the snapshot.
+    const said = deps.reporter.text().length;
+    for (const [end, words] of [
+      [{ exitCode: 255 }, "stopped answering over SSH during the drill of db"],
+      [{ exitCode: 124, timedOut: true }, "The drill of db did not end within 10 minutes"],
+    ] as const) {
+      drillEnd = end;
+      const error = await drillSnapshot(deps, taken.id, { services }).catch((e: Error) => e);
+      expect(error).toMatchObject({ code: "COMMAND_FAILED" });
+      expect((error as Error).message).toContain(words);
+      expect((error as Error).message).toContain("says nothing about the snapshot");
+    }
+    expect(deps.reporter.text().slice(said)).not.toContain("did not pass");
+    // Beyond the parts it had found bad by then.
+    drillEnd = { exitCode: 1 };
+    tarEnd = { exitCode: 255 };
+    const cut = await drillSnapshot(deps, taken.id, { services }).catch((e: Error) => e);
+    expect(cut).toMatchObject({ code: "COMMAND_FAILED" });
+    expect((cut as Error).message).toContain("over SSH during the drill of sqlite");
+    expect((cut as Error).message).toContain(`${taken.id} is bad, since db did not restore.`);
+    expect((cut as Error).message).not.toContain("says nothing");
   });
 });

@@ -58,6 +58,7 @@ import {
   rotatesNativeRcon,
   rotateTunnelToken,
   type SshKeyName,
+  settleRecoveryKeys,
   setupGitHub,
   setupGitPlatform,
   tokenExpiries,
@@ -790,6 +791,10 @@ async function rotate(
     }
     request = { kind: "services", names };
   }
+  /** What would stop the recovery copy's update after a rotation stops it before any change. */
+  const settleCopy = async () => {
+    if (flags.planOnly !== true && request.kind !== "token") await settleRecoveryKeys(deps);
+  };
   // The one rotation outside GitHub that needs a deploy: a native game's RCON password.
   if (
     !onGitHub(plan.cicd) &&
@@ -800,12 +805,14 @@ async function rotate(
     const platform = await setupGitPlatform(deps, plan, {
       ...(provision.gitPlatform === undefined ? {} : { client: provision.gitPlatform }),
     });
+    await settleCopy();
     const { copy } = await rotateSiteAppSecrets(deps, plan, request.names, { platform, undo });
     if (!undo || copy.changed) await publish(ctx, deps, undefined, copy);
     printNextSteps(ctx, others);
     return;
   }
   const repository = await repositoryOf(ctx, deps, plan, flag);
+  await settleCopy();
   const github = () => {
     if (repository === undefined) {
       throw new OpsCrewError(

@@ -52,9 +52,12 @@ function portainerBlocked(
   });
 }
 
+/** The first Docker that gives a network with IPv6 its addresses by itself. */
+const IPV6_DOCKER = 27;
+
 /**
- * Stops on blocking findings of the inspection or an environment of another architecture; the
- * hints run `command` again (default `opscrew provision`).
+ * Stops on blocking findings of the inspection, an environment of another architecture, or one
+ * that can't do `target.web.ipv6`; the hints run `command` again (default `opscrew provision`).
  */
 export function requireUsableFacts(
   facts: PortainerFacts,
@@ -72,6 +75,15 @@ export function requireUsableFacts(
       },
     );
   }
+  if (target.web.mode !== "caddy" || target.web.ipv6 !== true) return;
+  const docker = facts.environment?.dockerVersion;
+  const old = docker !== undefined && Number.parseInt(docker, 10) < IPV6_DOCKER;
+  if (target.swarm !== true && !old) return;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `opscrew/plan.yaml sets target.web.ipv6, which ${target.swarm === true ? "a Docker Swarm's published ports don't support" : `needs Docker ${IPV6_DOCKER} or newer, and your Portainer environment runs Docker ${docker}`}. Nothing was changed.`,
+    { hint: `Remove target.web.ipv6 from opscrew/plan.yaml, then run \`${command}\` again.` },
+  );
 }
 
 /** Stops on a stack plan with findings or blocked changes; the hint runs `command` again. */
@@ -86,8 +98,13 @@ export function requireNoStackBlockers(plan: StackPlan, command?: string): void 
  * Plain-English stack plan shown before the `stack-apply` approval: every change, its state and
  * reason, the findings, then the hash. No value, token, webhook or Portainer address.
  */
-export function describeStackPlan(plan: StackPlan, hash: string, environment?: string): string {
-  return describeAdapterPlan({
+export function describeStackPlan(
+  plan: StackPlan,
+  hash: string,
+  environment?: string,
+  target?: PortainerDeployTarget,
+): string {
+  const text = describeAdapterPlan({
     heading: `Stack plan for your Portainer${environment === undefined ? "" : ` (environment "${environment}")`}`,
     items: plan.changes,
     findings: plan.findings,
@@ -95,6 +112,13 @@ export function describeStackPlan(plan: StackPlan, hash: string, environment?: s
     hashLabel: "Stack plan hash",
     hash,
   });
+  const web = target?.swarm === true ? target.web : undefined;
+  return web?.mode === "proxy" ? `${text}\n\n${swarmProxyNote(web.port)}` : text;
+}
+
+/** What the approval of a Swarm stack behind the user's own proxy says of its port. */
+export function swarmProxyNote(port: number): string {
+  return `Only your own reverse proxy may be able to reach port ${port}: the Swarm publishes it on every node, and everyone who can reach it directly can choose the visitor's address, the hostname and the scheme (http or https) your app sees. Close the port in your firewall for everything but your proxy before you approve.`;
 }
 
 /** Actions of a change that send the app stack's values (and the repository token). */

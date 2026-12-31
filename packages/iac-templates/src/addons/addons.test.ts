@@ -397,6 +397,11 @@ describe("Grafana Alloy", () => {
         "    expression = convert.nonsensitive(local.file.mask.content)",
         '    replace    = "<opscrew:known-value>"',
         "  }",
+        "  // A space between a container's last words and the timestamp of its next start's first line.",
+        "  stage.replace {",
+        `    expression = ${JSON.stringify(gluedTimeExpression(text))}`,
+        '    replace    = " {{ .Value }}"',
+        "  }",
         "  // Values shaped like known kinds of token (OpsCrew's own patterns).",
         "  stage.replace {",
       ].join("\n"),
@@ -406,6 +411,28 @@ describe("Grafana Alloy", () => {
     );
     expect(text).toContain("  forward_to  = [loki.write.grafana_cloud.receiver]");
     expect(text).not.toContain("stage.sampling");
+  });
+
+  it("puts a space before the timestamp that follows a container's last words", () => {
+    const expression = gluedTimeExpression(config());
+    const spaced = (line: string) =>
+      line.replace(new RegExp(expression, "g"), (match, time: string) =>
+        match.replace(time, ` ${time}`),
+      );
+    const time = "2026-12-26T19:50:27.123456789Z";
+    for (const word of ["bye", "code_1", `${"k".repeat(43)}=`, `${"k".repeat(22)}==`]) {
+      expect(spaced(`${word}${time} started`)).toBe(`${word} ${time} started`);
+    }
+    for (const line of [
+      `ts=${time} msg`,
+      `at ${time} x`,
+      `"${time} "`,
+      time,
+      "ts=2026-12-26T19:50:27.123Z caller=x",
+      "time=2026-12-26T19:50:27.123456789+01:00 level=info",
+    ]) {
+      expect(spaced(line)).toBe(line);
+    }
   });
 
   it("masks the query of the app's kamal-proxy's request lines, also in a line cut short", () => {
@@ -552,6 +579,13 @@ function proxyQueryExpression(config: string): string {
   return JSON.parse(match[1]) as string;
 }
 
+/** The RE2 expression of the stage that parts a glued timestamp in Alloy's `config`. */
+function gluedTimeExpression(config: string): string {
+  const match = config.match(/expression = (".*")\n {4}replace {4}= " \{\{ \.Value \}\}"\n/);
+  if (match?.[1] === undefined) throw new Error("No stage parting a glued timestamp.");
+  return JSON.parse(match[1]) as string;
+}
+
 /** What Alloy's `stage.replace` does: each match's capture groups replaced, the rest kept. */
 function alloyReplace(expression: string, line: string, replace: string): string {
   const insensitive = expression.startsWith("(?i)");
@@ -603,6 +637,14 @@ describe("OpsCrew's token patterns in RE2", () => {
     },
   );
 
+  it.each(patterns)("$id masks its token right after a written escape", ({ id, expression }) => {
+    const { secret, before } = sampleOf(id);
+    for (const written of ["\\n", "\\t", "\\u000a", "\\x20", "%0A"]) {
+      const line = `a${written}${before === "token " ? "" : before}${secret}`;
+      expect(alloyReplace(expression, line, "<masked>"), line).not.toContain(secret);
+    }
+  });
+
   it("masks a Google API key with a dash on either side", () => {
     const { expression } = patterns.find((p) => p.id === "google-api-key") ?? {};
     const { secret } = sampleOf("google-api-key");
@@ -620,6 +662,7 @@ describe("OpsCrew's token patterns in RE2", () => {
     const expressions = [
       ...patterns.map((p) => p.expression),
       proxyQueryExpression(files(plans["Grafana Cloud"](), "grafana-cloud")["config.alloy"] ?? ""),
+      gluedTimeExpression(files(plans["Grafana Cloud"](), "grafana-cloud")["config.alloy"] ?? ""),
       allowedPathPattern("beszel"),
       allowedPathPattern("grafana-cloud"),
     ];

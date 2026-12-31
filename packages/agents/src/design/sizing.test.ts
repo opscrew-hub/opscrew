@@ -349,13 +349,13 @@ describe("sizeFor", () => {
     expect(busy.limitsMb).toBe(512 + 512 + 512 + 1024);
     expect(busy.memoryGb).toBe((2560 + CADDY_EDGE + 384) / 1024);
     expect(busy.edgeMb).toBe(CADDY_EDGE);
-    // The OpenLiteSpeed edge's 256 MB (nginx's 192 MB equals Caddy's default edge):
-    // 2560 + 256 + 384 = 3200 MB.
+    // The OpenLiteSpeed edge's 320 MB (nginx's 192 MB equals Caddy's default edge):
+    // 2560 + 320 + 384 = 3264 MB.
     const openlitespeed = sizeFor(kafka, makeRequirements(), components, "openlitespeed");
     expect(openlitespeed).toMatchObject({
       edge: "openlitespeed",
-      edgeMb: 256,
-      memoryGb: 3200 / 1024,
+      edgeMb: 320,
+      memoryGb: 3264 / 1024,
     });
     // Caddy at 512 MB (target.caddyMemoryMb), so the edge's 576 MB: 2560 + 576 + 384 = 3520 MB.
     const caddy = sizeFor(

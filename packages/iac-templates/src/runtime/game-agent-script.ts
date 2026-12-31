@@ -14,6 +14,7 @@ import {
   GAME_RCON_SCRIPT,
 } from "@opscrew/server-agent";
 import { CONSOLE_RELAY_PIPE, CONSOLE_RELAY_REPLY } from "./console-relay-script";
+import { START_SECRETS } from "./game-start-secrets";
 
 /**
  * Feature 091's new mode (plan.md D7): `rcon.protocol`, `rcon.dialect` or `controls`, and #666's
@@ -583,7 +584,8 @@ function rconCommand(port, password, command) {
 
 /** The game's answer as a reply: redacted, and without a part of RCON's password at its end. */
 const RCON_REPLY = `function rconReply(answer, password) {
-  const text = redactString(answer);
+  // A game can answer with its start parameters.
+  const text = redactString(maskStartSecrets(String(answer)));
   // Quotes and whitespace may follow the part.
   for (let end = text.length; end >= 4; end--) {
     for (let length = Math.min(password.length, end); length >= 4; length--) {
@@ -1389,22 +1391,65 @@ function dockerAttachCommand(command, timeoutMs = 5_000) {
   });
 }
 
-function demuxDockerLogs(buf) {
+// The text of a tail of \`asked\` parts, without Docker's timestamps: Docker splits a longer line into
+// parts of 16 KiB, so the parts of one stream go together, and the tail can start or end inside a
+// line. The parts from such a line on, and those of one older line of the other stream, are all of them.
+function demuxDockerLogs(buf, asked = Infinity) {
   if (buf.length < 8) return buf.toString("utf8");
   const streamType = buf[0];
   if ((streamType === 1 || streamType === 2) && buf[1] === 0 && buf[2] === 0 && buf[3] === 0) {
-    const parts = [];
+    const lines = [];
+    const held = {};
+    let parts = 0;
     let offset = 0;
     while (offset + 8 <= buf.length) {
+      const stream = buf[offset];
       const size = buf.readUInt32BE(offset + 4);
       offset += 8;
       if (size === 0) continue;
       // A frame the answer's own limit cut is left out: the cut could split a secret.
       if (offset + size > buf.length) break;
-      parts.push(buf.subarray(offset, offset + size));
+      const stamp = /^(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{9}Z) /.exec(
+        buf.toString("latin1", offset, offset + Math.min(size, 31)),
+      );
+      const part = buf.subarray(offset + (stamp ? stamp[0].length : 0), offset + size);
       offset += size;
+      parts += 1;
+      held[stream] ??= { time: stamp ? stamp[1] : "", texts: [] };
+      held[stream].texts.push(part);
+      const ended = part.at(-1) === 10;
+      if (!ended && part.length >= 16_384) continue;
+      // A container that stopped can leave last words without a newline.
+      const { time, texts } = held[stream];
+      const text = Buffer.concat(texts).toString("utf8") + (ended ? "" : "\\n");
+      lines.push({ time, text, parts: texts.length });
+      delete held[stream];
     }
-    if (parts.length > 0) return Buffer.concat(parts).toString("utf8");
+    // The answer's own limit can stop it before all the parts asked for.
+    const reach = buf.length >= MAX_CONSOLE_OUTPUT_BYTES * 2 ? Math.min(asked, parts) : asked;
+    let after = parts;
+    let longestOlder = 0;
+    const cut = new Set();
+    for (const line of [...lines].sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0))) {
+      if (after + longestOlder >= reach) cut.add(line);
+      after -= line.parts;
+      longestOlder = Math.max(longestOlder, line.parts);
+    }
+    const kept = lines.filter((line) => !cut.has(line));
+    const text =
+      kept.length > 0 || parts === 0
+        ? kept.map((line) => line.text).join("")
+        : "[OpsCrew left this line out: only a part of it could be read]\\n";
+    // Docker keeps U+FFFD for each byte of a character it split: values are masked with those too. A
+    // value with over 256 such characters is left as it is: each adds one more text as long as it.
+    for (const value of text.includes("\\ufffd") ? [...secretValues] : []) {
+      const chars = value.includes("\\ufffd") ? [] : [...value.matchAll(/[\\u{80}-\\u{10ffff}]/gu)];
+      for (const { 0: char, index } of chars.length > 256 ? [] : chars) {
+        const split = "\\ufffd".repeat(Buffer.byteLength(char));
+        secretValues.add(value.slice(0, index) + split + value.slice(index + char.length));
+      }
+    }
+    if (parts > 0) return text;
   }
   return buf.toString("utf8");
 }
@@ -1416,6 +1461,7 @@ function capLines(lines) {
   return bytes.subarray(0, MAX_CONSOLE_OUTPUT_BYTES).toString("utf8").split("\\n");
 }
 
+${START_SECRETS}
 async function refreshSecretsFromContainer() {
   try {
     const res = await dockerRequest("GET", \`/containers/\${encodeURIComponent(CONTAINER_NAME)}/json\`);
@@ -1428,6 +1474,10 @@ async function refreshSecretsFromContainer() {
       if (eq <= 0) continue;
       const val = pair.slice(eq + 1);
       if (val.length >= 8) secretValues.add(val);
+    }
+    // A password in the container's own command, as its image or Compose file gives it.
+    for (const list of [info?.Config?.Entrypoint, info?.Config?.Cmd]) {
+      for (const val of Array.isArray(list) ? startSecretsOf(list) : []) secretValues.add(val);
     }
     return info;
   } catch {
@@ -1762,20 +1812,20 @@ ${query ? QUERY_STATUS : ""}      appendAudit({ requestId, action, outcome: "ok"
       const tail = Math.max(1, Math.min(500, requestedTail));
       const res = await dockerRequestRaw(
         "GET",
-        \`/containers/\${encodeURIComponent(CONTAINER_NAME)}/logs?stdout=1&stderr=1&tail=\${tail}\`,
+        \`/containers/\${encodeURIComponent(CONTAINER_NAME)}/logs?stdout=1&stderr=1&timestamps=1&tail=\${tail + 2}\`,
       );
       if (res.status < 200 || res.status >= 300) {
         appendAudit({ requestId, action, outcome: "failed", status: res.status });
         return { ok: false, requestId, status: res.status, error: "Could not read game container logs." };
       }
-      const rawText = demuxDockerLogs(res.body);
+      const rawText = demuxDockerLogs(res.body, tail + 2);
       const lines = capLines(
         maskKeyLines(
           rawText
             .split(/\\r?\\n/)
             .filter((line, idx, arr) => idx < arr.length - 1 || line.length > 0)
             .slice(-tail)
-            .map((line) => redactString(line)),
+            .map((line) => redactString(maskStartSecrets(line))),
         ),
       );
       appendAudit({ requestId, action, lines: lines.length, outcome: "ok" });

@@ -24,6 +24,7 @@
 import {
   listText,
   OpsCrewError,
+  POSTGRES_SESSION,
   SWARM_COMMAND_LOCK,
   SWARM_COMMAND_WAIT_SECONDS,
   SWARM_HOLD_STALE_SECONDS,
@@ -40,6 +41,7 @@ import {
 } from "@opscrew/plan-schema";
 import { stringify } from "yaml";
 import { enabledServices, serviceImageRef } from "../catalog";
+import { OWNER_PASSWORD_ENV, RUNTIME_PASSWORD_ENV } from "../catalog/postgres-logins";
 import { DRILL_NO_DATABASE, DRILL_RECORD_PREFIX } from "../drill/record";
 import { drillScheduleHours } from "../drill/script";
 import { IMAGES } from "../pins";
@@ -61,6 +63,7 @@ import {
   databaseCount,
   databaseRestore,
   dragonflySave,
+  LARGE_ROWS,
   onlineCopy,
   SNAPSHOT_GENERATIONS,
   type SnapshotPart,
@@ -388,12 +391,18 @@ export function swarmOnlineExecCountCommand(part: SnapshotPart): string | undefi
 
 /**
  * Environment flags passed to an ephemeral `--network none` drill container for `part` (R5).
- * Expects shell variable `$_drill_pw` to hold a random per-drill password.
+ * Expects shell variable `$_drill_pw` to hold a random per-drill password. With PostgreSQL's
+ * `logins: separate` it gives the two logins that password too, for the load that makes them.
  */
 export function swarmDrillContainerInitEnv(part: SnapshotPart): string | undefined {
   switch (part.kind) {
-    case "postgres":
-      return '-e POSTGRES_USER=app -e POSTGRES_DB=app -e "POSTGRES_PASSWORD=$_drill_pw"';
+    case "postgres": {
+      const logins =
+        part.logins === true
+          ? ` -e "${OWNER_PASSWORD_ENV}=$_drill_pw" -e "${RUNTIME_PASSWORD_ENV}=$_drill_pw"`
+          : "";
+      return `-e POSTGRES_USER=app -e POSTGRES_DB=app -e "POSTGRES_PASSWORD=$_drill_pw"${logins}`;
+    }
     case "mysql":
       return '-e MYSQL_DATABASE=app -e "MYSQL_ROOT_PASSWORD=$_drill_pw"';
     case "mariadb":
@@ -424,10 +433,49 @@ export function swarmDrillReadinessCommand(part: SnapshotPart): string | undefin
   }
 }
 
+/** The drill's PostgreSQL folder, made anew for its server. */
+const DRILL_PGDATA = "mkdir -p /scratch/pgdata && chown postgres:postgres /scratch/pgdata";
+/** Stops the drill's PostgreSQL however its subshell ends. */
+const DRILL_PG_STOP = `trap 'su -s /bin/sh postgres -c "pg_ctl -D /scratch/pgdata -m fast stop" >/dev/null 2>&1' EXIT`;
+/** Starts the drill's PostgreSQL, initialised with `options`. */
+function drillPostgres(options = ""): string {
+  return `su -s /bin/sh postgres -c "initdb ${options}-D /scratch/pgdata --auth=trust >/dev/null && pg_ctl -D /scratch/pgdata -o '-c listen_addresses=127.0.0.1 -k /tmp' -w start >/dev/null"`;
+}
+/** A drill's read passes only with a table or collection. */
+const DRILL_COUNTED =
+  'printf "%s" "$count" >/tmp/drill-count && case "$count" in ""|*[!0-9]*) false ;; *) [ "$count" -gt 0 ] ;; esac';
+/** Marks that the drill's server runs, so a failure from here on is the snapshot's. */
+const DRILL_UP = ": >/tmp/drill-up";
+
+/**
+ * {@link ephemeralLocalDrillCommand} of a PostgreSQL with the app's two logins (047): a throwaway
+ * server whose superuser is `app`, as the image makes it, the servers' own load
+ * (`databaseRestore`), which makes the logins with throwaway passwords and restores the app's
+ * objects as the owner, and the server drill's read (`databaseCount`), logins check included. It
+ * runs in the caller's subshell, so its settings and its trap end with it.
+ */
+function loginsLocalDrillCommand(part: SnapshotPart & { kind: "postgres" }): string {
+  return [
+    "set +u",
+    'count=""',
+    DRILL_PGDATA,
+    DRILL_PG_STOP,
+    drillPostgres("-U app "),
+    DRILL_UP,
+    'export POSTGRES_PASSWORD="$(od -An -tx1 -N16 /dev/urandom | tr -d " \\n")"',
+    `export ${OWNER_PASSWORD_ENV}="$POSTGRES_PASSWORD" ${RUNTIME_PASSWORD_ENV}="$POSTGRES_PASSWORD"`,
+    DATABASES.postgres.login,
+    `${databaseRestore(part, "127.0.0.1", '"$dump"')} >/dev/null`,
+    `count="$(${databaseCount(part, "127.0.0.1")})"`,
+    DRILL_COUNTED,
+  ].join(" && ");
+}
+
 /**
  * Shell snippet to run an isolated, ephemeral local database instance inside the Portainer Swarm
- * `drill-<part>` container (on `/scratch` with `drill_isolated` internal network), restore `$dump`,
- * verify table/collection count, and shut down + clean `/scratch` (B2).
+ * `drill-<part>` container (on `/scratch` with `drill_isolated` internal network), restore `$dump`
+ * and verify the table/collection count (B2). It runs in a subshell of its own, whose trap stops the
+ * server however it ends; the caller empties `/scratch` before and after.
  */
 function ephemeralLocalDrillCommand(part: SnapshotPart): string | undefined {
   // The server stops however the drill ends: one left running would keep the next drill's from
@@ -438,50 +486,66 @@ function ephemeralLocalDrillCommand(part: SnapshotPart): string | undefined {
     `tries=0 && until ${ask} >/dev/null 2>&1; do tries=$((tries+1)); [ "$tries" -lt 40 ] || exit 1; sleep 1; done`;
   switch (part.kind) {
     case "postgres":
+      if (part.logins === true) return loginsLocalDrillCommand({ ...part, kind: "postgres" });
       return [
         'count=""',
-        "rm -rf /scratch/pgdata && mkdir -p /scratch/pgdata && chown -R postgres:postgres /scratch/pgdata",
-        "trap 'su -s /bin/sh postgres -c \"pg_ctl -D /scratch/pgdata -m fast stop\" >/dev/null 2>&1' EXIT",
-        "su -s /bin/sh postgres -c \"initdb -D /scratch/pgdata --auth=trust >/dev/null && pg_ctl -D /scratch/pgdata -o '-c listen_addresses=127.0.0.1 -k /tmp' -w start >/dev/null\"",
+        DRILL_PGDATA,
+        DRILL_PG_STOP,
+        drillPostgres(),
         'su -s /bin/sh postgres -c "createuser -h 127.0.0.1 -s app >/dev/null 2>&1 || true; createdb -h 127.0.0.1 -O app app >/dev/null"',
+        DRILL_UP,
         'pg_restore -h 127.0.0.1 -U app -d app --no-owner --single-transaction "$dump" >/dev/null',
-        "count=\"$(psql -X -q -At -h 127.0.0.1 -U app -d app -c \"SELECT COUNT(*) FROM information_schema.tables WHERE table_schema NOT IN ('pg_catalog', 'information_schema')\")\"",
-        'case "$count" in ""|*[!0-9]*) false ;; *) [ "$count" -gt 0 ] ;; esac',
+        `count="$(PGOPTIONS='${POSTGRES_SESSION}' psql -X -q -At -h 127.0.0.1 -U app -d app -c "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema NOT IN ('pg_catalog', 'information_schema')")"`,
+        DRILL_COUNTED,
       ].join(" && ");
     case "mysql":
     case "mariadb": {
       const daemon = part.kind === "mysql" ? "mysqld" : "mariadbd";
       const client = part.kind === "mysql" ? "mysql" : "mariadb";
       const admin = part.kind === "mysql" ? "mysqladmin" : "mariadb-admin";
+      const socket = "--socket=/tmp/drill.sock";
       return [
         'count=""',
-        "rm -rf /scratch/db && mkdir -p /scratch/db && chown -R mysql:mysql /scratch/db",
+        "mkdir -p /scratch/db && chown mysql:mysql /scratch/db",
         `{ ${daemon} --initialize-insecure --datadir=/scratch/db --user=mysql >/dev/null 2>&1 || mariadb-install-db --datadir=/scratch/db --user=mysql >/dev/null 2>&1; }`,
         beside(
-          `${daemon} --datadir=/scratch/db --user=mysql --bind-address=127.0.0.1 --socket=/tmp/drill.sock --skip-networking=0`,
+          `${daemon} --datadir=/scratch/db --user=mysql --bind-address=127.0.0.1 ${socket} --skip-networking=0 ${LARGE_ROWS}`,
         ),
-        ready(`${admin} --socket=/tmp/drill.sock -u root ping`),
-        `${client} --socket=/tmp/drill.sock -u root -e "CREATE DATABASE app" && ${client} --socket=/tmp/drill.sock -u root app < "$dump"`,
-        `count="$(${client} --socket=/tmp/drill.sock -u root -N -B -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'app'")"`,
-        'case "$count" in ""|*[!0-9]*) false ;; *) [ "$count" -gt 0 ] ;; esac',
+        ready(`${admin} ${socket} -u root ping`),
+        DRILL_UP,
+        `${client} ${socket} -u root -e "CREATE DATABASE app" && ${client} ${socket} -u root ${LARGE_ROWS} app < "$dump"`,
+        `count="$(${client} ${socket} -u root -N -B -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'app'")"`,
+        DRILL_COUNTED,
       ].join(" && ");
     }
     case "mongodb":
       return [
         'count=""',
-        "rm -rf /scratch/mongo && mkdir -p /scratch/mongo",
+        "mkdir -p /scratch/mongo",
         beside(
           "mongod --dbpath /scratch/mongo --bind_ip 127.0.0.1 --port 27017 --logpath /tmp/mongod.log",
         ),
         ready('mongosh --quiet --eval "db.runCommand({ ping: 1 }).ok"'),
+        DRILL_UP,
         'mongorestore --host 127.0.0.1 --nsInclude="app.*" --archive="$dump" --gzip >/dev/null',
         'count="$(mongosh --quiet --eval \'print(db.getSiblingDB("app").getCollectionNames().length)\')"',
-        'case "$count" in ""|*[!0-9]*) false ;; *) [ "$count" -gt 0 ] ;; esac',
+        DRILL_COUNTED,
       ].join(" && ");
     default:
       return undefined;
   }
 }
+
+/**
+ * The drill loop's `empty_scratch`, true only once `/scratch` is empty, whatever an earlier run
+ * left.
+ */
+const EMPTY_SCRATCH = [
+  "empty_scratch() {",
+  "  rm -rf /scratch/* /scratch/.[!.]* 2>/dev/null",
+  '  left="$(ls -A /scratch)" && [ -z "$left" ]',
+  "}",
+];
 
 /**
  * What the scheduled snapshots of a Docker Swarm in Portainer copy of `plan`: each service copied
@@ -663,6 +727,7 @@ export function renderPortainerSwarmScheduleStack(
       const drillScript = [
         "set -u",
         `EVERY=${drillEverySeconds}`,
+        ...EMPTY_SCRATCH,
         "while true; do",
         '  latest=""',
         "  for d in /snapshots/[0-9]*Z; do",
@@ -671,13 +736,30 @@ export function renderPortainerSwarmScheduleStack(
         '  if [ -n "$latest" ]; then',
         `    dump="$latest/${part.file}"`,
         '    start="$(date -u +%Y-%m-%dT%H:%M:%SZ)"',
-        "    rm -rf /scratch/*",
-        `    if [ -s "$dump" ] && (${localDrill}); then`,
-        `      echo "${DRILL_RECORD_PREFIX}$(date -u +%Y-%m-%dT%H:%M:%SZ) scheduled healthy id=\${latest##*/} start=$start part=${part.name} cleaned=true"`,
+        '    began="$(date +%s)"',
+        // What an earlier run that was stopped partway left.
+        "    cleaned=no",
+        '    [ -z "$(ls -A /scratch)" ] || cleaned=yes',
+        "    rm -f /tmp/drill-up /tmp/drill-count",
+        "    tables=-",
+        "    if ! empty_scratch; then",
+        "      result=failed; reason=leftovers; removal=failed; cleaned=no",
         "    else",
-        `      echo "${DRILL_RECORD_PREFIX}$(date -u +%Y-%m-%dT%H:%M:%SZ) scheduled failed id=\${latest##*/} start=$start part=${part.name} cleaned=true"`,
+        `      if [ -s "$dump" ] && (${localDrill}); then`,
+        "        result=healthy; reason=-",
+        '      elif [ -s "$dump" ] && [ ! -e /tmp/drill-up ]; then',
+        "        result=failed; reason=start",
+        "      else",
+        `        result=not-restored; reason=${part.name}`,
+        "      fi",
+        "      if [ -f /tmp/drill-count ]; then",
+        '        counted="$(cat /tmp/drill-count)"',
+        `        case "$counted" in ""|*[!0-9]*) tables=${part.name}:failed ;; *) tables="${part.name}:$counted" ;; esac`,
+        "      fi",
+        "      if empty_scratch; then removal=removed; else removal=failed; fi",
         "    fi",
-        "    rm -rf /scratch/*",
+        `    parts="${part.name}:$(stat -c %s "$dump"):$(($(date +%s) - began))"`,
+        `    echo "${DRILL_RECORD_PREFIX}$(date -u +%Y-%m-%dT%H:%M:%SZ) scheduled $result id=\${latest##*/} start=$start parts=$parts tables=$tables removal=$removal cleaned=$cleaned reason=$reason"`,
         "  fi",
         '  sleep "$EVERY"',
         "done",
@@ -898,6 +980,60 @@ function aloneLines(volumes: readonly string[]): string[] {
     "      exit 14",
     "    fi",
     "  done",
+  ];
+}
+
+/** The label of every container a restore drill on your own Swarm starts; its value, the drill's name. */
+export const OWN_SWARM_DRILL_LABEL = "opscrew.drill";
+
+/** The file, in the app's `.snapshots`, one drill at a time holds locked on your own Swarm. */
+export const OWN_SWARM_DRILL_LOCK = ".drill.lock";
+
+/**
+ * The shell functions both drills on your own Swarm clean up with. `note_drill_volumes <container>`
+ * keeps the names of the container's volumes in the app's `.snapshots`. `remove_drill_copies`
+ * removes every container carrying the drill's label, or a drill container's exact name, with its
+ * volumes, and every noted volume; it fails while one of them is still there, and keeps its name for
+ * the next run. `_drill_found` says whether there was anything to remove.
+ */
+export function ownSwarmDrillCleanupShell(app: string, partNames: readonly string[]): string[] {
+  const drillStack = swarmDrillStackName(app);
+  const names = partNames.map((part) => shellQuote(`${drillStack}-${part}`)).join(" ");
+  return [
+    `DRILL_VOLUMES=${shellQuote(`/srv/apps/${app}/.snapshots/.drill-volumes`)}`,
+    "note_drill_volumes() {",
+    `  docker container inspect -f '{{range .Mounts}}{{if eq .Type "volume"}}{{println .Name}}{{end}}{{end}}' "$1" >>"$DRILL_VOLUMES" 2>/dev/null || true`,
+    "}",
+    "remove_drill_copies() {",
+    "  _drill_found=0; _drill_left=0",
+    `  _labelled="$(docker ps -a --filter ${shellQuote(`label=${OWN_SWARM_DRILL_LABEL}=${drillStack}`)} --format '{{.Names}}')" || return 1`,
+    `  for _n in $_labelled ${names}; do`,
+    `    _all="$(docker ps -a --format '{{.Names}}')" || return 1`,
+    `    printf '%s\\n' "$_all" | grep -Fxq -- "$_n" || continue`,
+    "    _drill_found=1",
+    '    note_drill_volumes "$_n"',
+    '    docker rm -fv "$_n" >/dev/null 2>&1 || true',
+    `    _all="$(docker ps -a --format '{{.Names}}')" || return 1`,
+    `    if printf '%s\\n' "$_all" | grep -Fxq -- "$_n"; then _drill_left=1; fi`,
+    "  done",
+    '  _kept=""',
+    '  if [ -f "$DRILL_VOLUMES" ]; then',
+    '    for _v in $(cat "$DRILL_VOLUMES"); do',
+    '      _all="$(docker volume ls -q)" || return 1',
+    `      printf '%s\\n' "$_all" | grep -Fxq -- "$_v" || continue`,
+    "      _drill_found=1",
+    '      docker volume rm "$_v" >/dev/null 2>&1 || true',
+    '      _all="$(docker volume ls -q)" || return 1',
+    `      if printf '%s\\n' "$_all" | grep -Fxq -- "$_v"; then _kept="$_kept $_v"; fi`,
+    "    done",
+    "  fi",
+    '  if [ -n "$_kept" ]; then',
+    `    printf '%s\\n' $_kept >"$DRILL_VOLUMES"`,
+    "    return 1",
+    "  fi",
+    '  [ "$_drill_left" = 0 ] || return 1',
+    '  rm -f "$DRILL_VOLUMES"',
+    "}",
   ];
 }
 
@@ -1207,13 +1343,17 @@ export function renderOwnSwarmSnapshotUnits(
     const drillStack = swarmDrillStackName(app);
 
     // Real ADR 0034 restore verification per part inside isolated --network none containers (B2).
+    const label = `--label ${OWN_SWARM_DRILL_LABEL}=${drillStack}`;
     const drillSteps: string[] = [];
+    const databaseParts: string[] = [];
     for (const part of allParts) {
       const svc = enabledServices(plan).find((s) => s.name === part.name);
       const restoreCmd = swarmOnlineExecRestoreCommand(part);
       const countCmd = swarmOnlineExecCountCommand(part);
       const initEnv = swarmDrillContainerInitEnv(part);
       const waitCmd = swarmDrillReadinessCommand(part);
+      const counted = `_tables="$_tables\${_tables:+,}${part.name}`;
+      const done = `  _parts="$_parts\${_parts:+,}${part.name}:$(stat -c %s "$latest/${part.file}"):$(($(date +%s) - _began))"`;
       if (
         svc !== undefined &&
         restoreCmd !== undefined &&
@@ -1222,28 +1362,33 @@ export function renderOwnSwarmSnapshotUnits(
         waitCmd !== undefined
       ) {
         const container = `${drillStack}-${part.name}`;
+        databaseParts.push(part.name);
         drillSteps.push(
           `if [ -f "$latest/${part.file}" ]; then`,
-          `  _c="${container}"`,
-          `  _containers="$_containers $_c"`,
-          `  docker rm -f "$_c" >/dev/null 2>&1 || true`,
-          `  docker run -d --network none --name "$_c" ${initEnv} ${serviceImageRef(svc)} >/dev/null`,
-          `  _tries=60; _ready=0`,
-          `  while [ "$_tries" -gt 0 ]; do`,
-          `    if docker exec "$_c" sh -c ${shellQuote(waitCmd)} >/dev/null 2>&1; then _ready=1; break; fi`,
-          `    _tries=$((_tries - 1)); sleep 1`,
-          `  done`,
-          `  [ "$_ready" = "1" ] || { _drill_ok=0; echo "Drill container $_c did not become ready" >&2; }`,
-          `  if [ "$_drill_ok" = "1" ]; then`,
-          `    if ! docker exec -i "$_c" sh -c ${shellQuote(restoreCmd)} < "$latest/${part.file}" >/dev/null 2>&1; then _drill_ok=0; fi`,
+          `  _c="${container}"; _began="$(date +%s)"; _ready=0`,
+          `  if docker run -d --network none ${label} --name "$_c" ${initEnv} ${serviceImageRef(svc)} >/dev/null; then`,
+          `    note_drill_volumes "$_c"`,
+          `    _tries=60`,
+          `    while [ "$_tries" -gt 0 ]; do`,
+          `      if docker exec "$_c" sh -c ${shellQuote(waitCmd)} >/dev/null 2>&1; then _ready=1; break; fi`,
+          `      _tries=$((_tries - 1)); sleep 1`,
+          `    done`,
           `  fi`,
-          `  if [ "$_drill_ok" = "1" ]; then`,
+          `  if [ "$_ready" != "1" ]; then`,
+          `    echo "Drill container $_c did not become ready" >&2; drill_result failed start`,
+          `  elif ! docker exec -i "$_c" sh -c ${shellQuote(restoreCmd)} < "$latest/${part.file}" >/dev/null 2>&1; then`,
+          `    drill_result not-restored ${part.name}`,
+          `  else`,
           `    _cnt="$(docker exec "$_c" sh -c ${shellQuote(countCmd)} 2>/dev/null || true)"`,
-          `    case "$_cnt" in ""|*[!0-9]*) _drill_ok=0 ;; *) if [ "$_cnt" -gt 0 ]; then _restored=1; else _drill_ok=0; fi ;; esac`,
+          `    case "$_cnt" in`,
+          `      ""|*[!0-9]*) ${counted}:failed"; drill_result not-restored ${part.name} ;;`,
+          `      *) ${counted}:$_cnt"; if [ "$_cnt" -gt 0 ]; then _restored=1; else drill_result not-restored ${part.name}; fi ;;`,
+          `    esac`,
           `  fi`,
-          `  docker rm -f "$_c" >/dev/null 2>&1 || true`,
+          done,
+          `  docker rm -fv "$_c" >/dev/null 2>&1 || true`,
           "else",
-          `  _drill_ok=0`,
+          `  drill_result not-restored ${part.name}`,
           "fi",
         );
       } else if (!part.online || swarmFolderPart(part)) {
@@ -1251,7 +1396,7 @@ export function renderOwnSwarmSnapshotUnits(
           part.file.endsWith(".gz") || part.file.endsWith(".tgz") ? "-tzf" : "-tf";
         drillSteps.push(
           `if [ -f "$latest/${part.file}" ]; then`,
-          `  if ! docker run --rm --network none -v "$latest:/snap:ro" ${IMAGES.busybox.ref} tar ${verifyFlags} "/snap/${part.file}" >/dev/null 2>&1; then _drill_ok=0; fi`,
+          `  docker run --rm --network none ${label} -v "$latest:/snap:ro" ${IMAGES.busybox.ref} tar ${verifyFlags} "/snap/${part.file}" >/dev/null 2>&1 || drill_result not-restored ${part.name}`,
           "fi",
         );
       }
@@ -1263,34 +1408,48 @@ export function renderOwnSwarmSnapshotUnits(
       `CLUSTER_ID="${options.clusterId}"`,
       `DATA_NODE_ID="${options.dataNodeId}"`,
       `DRILL_STACK="${drillStack}"`,
-      '_containers=""',
       "_info=\"$(docker info --format '{{.Swarm.LocalNodeState}} {{.Swarm.ControlAvailable}} {{if .Swarm.Cluster}}{{.Swarm.Cluster.ID}}{{end}} {{.Swarm.NodeID}}')\"",
       '[ "$_info" = "active true $CLUSTER_ID $DATA_NODE_ID" ] || { echo "Swarm manager/node guard failed" >&2; exit 3; }',
+      ...ownSwarmDrillCleanupShell(app, databaseParts),
+      `mkdir -p "${appRoot}/.snapshots"`,
+      // The line `drillRecord` reads goes to the log; stdout marks it with the prefix.
+      "record() {",
+      '  _line="$(date -u +%Y-%m-%dT%H:%M:%SZ) scheduled $*"',
+      `  echo "$_line" >>"${appRoot}/.snapshots/drills.log"`,
+      `  echo "${DRILL_RECORD_PREFIX}$_line"`,
+      "}",
+      'drill_result() { if [ "$_result" = healthy ]; then _result="$1"; _reason="$2"; fi; }',
+      // One drill at a time: a second one would remove the first one's containers.
+      `exec 8>"${appRoot}/.snapshots/${OWN_SWARM_DRILL_LOCK}"`,
+      'flock -w 600 8 || { record "skipped reason=locked"; exit 0; }',
       "cleanup() {",
-      '  for _c in $_containers; do docker rm -f "$_c" >/dev/null 2>&1 || true; done',
+      "  remove_drill_copies >/dev/null 2>&1 || true",
       '  docker stack rm "$DRILL_STACK" >/dev/null 2>&1 || true',
       "}",
-      "trap cleanup EXIT INT TERM",
+      "trap cleanup EXIT",
+      "trap 'exit 129' HUP",
+      "trap 'exit 130' INT",
+      "trap 'exit 143' TERM",
       `latest=""`,
       `for _d in ${appRoot}/.snapshots/[0-9]*; do`,
       '  if grep -qsF \'"kind":"scheduled"\' "$_d/about.json"; then latest="$_d"; fi',
       "done",
+      // What a drill that was killed left goes first, with a snapshot to drill or without.
+      "if ! remove_drill_copies; then",
+      '  record "failed removal=failed cleaned=no reason=leftovers"',
+      "  exit 1",
+      "fi",
+      '_cleaned=no; [ "$_drill_found" = 0 ] || _cleaned=yes',
       '[ -n "$latest" ] || exit 0',
       '_start="$(date -u +%Y-%m-%dT%H:%M:%SZ)"',
       '_drill_pw="$(od -An -tx1 -N16 /dev/urandom | tr -d " \\n")"',
-      "_drill_ok=1",
-      "_restored=0",
+      '_result=healthy; _reason=-; _restored=0; _parts=""; _tables=""',
       ...drillSteps,
-      "cleanup",
-      "# Nothing failed, but only a database that was restored makes the drill healthy",
-      'if [ "$_drill_ok$_restored" = "10" ]; then',
-      `  echo "${DRILL_RECORD_PREFIX}$(date -u +%Y-%m-%dT%H:%M:%SZ) scheduled skipped id=\${latest##*/} start=$_start stack=$DRILL_STACK cleaned=true reason=${DRILL_NO_DATABASE}" >> "${appRoot}/.snapshots/drills.log"`,
-      'elif [ "$_drill_ok" = "1" ]; then',
-      `  echo "${DRILL_RECORD_PREFIX}$(date -u +%Y-%m-%dT%H:%M:%SZ) scheduled healthy id=\${latest##*/} start=$_start stack=$DRILL_STACK cleaned=true" >> "${appRoot}/.snapshots/drills.log"`,
-      "else",
-      `  echo "${DRILL_RECORD_PREFIX}$(date -u +%Y-%m-%dT%H:%M:%SZ) scheduled failed id=\${latest##*/} start=$_start stack=$DRILL_STACK cleaned=true" >> "${appRoot}/.snapshots/drills.log"`,
-      "  exit 1",
-      "fi",
+      "if remove_drill_copies; then _removal=removed; else _removal=failed; fi",
+      // Nothing failed, but only a database that was restored makes the drill healthy.
+      `[ "$_restored" = 1 ] || drill_result skipped ${DRILL_NO_DATABASE}`,
+      'record "$_result id=${latest##*/} start=$_start parts=${_parts:--} tables=${_tables:--} removal=$_removal cleaned=$_cleaned reason=$_reason"',
+      'case "$_result" in healthy|skipped) [ "$_removal" = removed ] ;; *) false ;; esac || exit 1',
       "",
     ].join("\n");
     drill = {

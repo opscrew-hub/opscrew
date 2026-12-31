@@ -17,6 +17,7 @@ import { CONNECTOR_MEMORY_MB, TUNNEL_ORIGIN_PORT } from "../tunnel";
 import type { RenderedFile } from "../types";
 import { withMonitoring } from "../workflow/__fixtures__/plans";
 import { withoutClosed } from "./__fixtures__/closed";
+import { localhostPlan } from "./__fixtures__/localhost";
 import {
   CADDY_MEMORY_MB,
   CADDY_METRICS_PORT,
@@ -27,6 +28,7 @@ import {
   EDGE_VERSION_KEY,
   type EdgeProxy,
   edgeMemoryMb,
+  ipv6Edge,
   otherProxies,
   renderEdgeCompose,
 } from "./index";
@@ -71,13 +73,15 @@ describe("the edge's Compose project", () => {
     expect(edgeFile(shop).kind).toBe("runtime");
   });
 
-  it("runs pinned Caddy and kamal-proxy as opscrew-edge, both on the external network opscrew-edge", () => {
+  it("runs pinned Caddy and kamal-proxy as opscrew-edge, both on the external network opscrew-edge, Caddy also on its public one", () => {
     expect(doc.name).toBe("opscrew-edge");
     expect(Object.keys(doc.services)).toEqual(["kamal-proxy", "caddy"]);
     expect(doc.services["kamal-proxy"]?.image).toBe(IMAGES.kamalProxy.ref);
     expect(doc.services.caddy?.image).toBe(IMAGES.caddy.ref);
     for (const service of Object.values(doc.services)) {
-      expect(service.networks).toEqual(["opscrew-edge"]);
+      expect(service.networks).toEqual(
+        service === doc.services.caddy ? ["opscrew-edge", "opscrew-edge-public"] : ["opscrew-edge"],
+      );
       expect(service.restart).toBe("unless-stopped");
       expect(service.security_opt).toEqual(["no-new-privileges:true"]);
       expect(service.logging).toEqual({
@@ -85,7 +89,33 @@ describe("the edge's Compose project", () => {
         options: { "max-size": "10m", "max-file": "3" },
       });
     }
-    expect(doc.networks).toEqual({ "opscrew-edge": { external: true } });
+    expect(doc.networks).toEqual({
+      "opscrew-edge": { external: true },
+      "opscrew-edge-public": { external: true },
+    });
+  });
+
+  it("never gives an edge in tunnel mode a new network, whatever its proxy", () => {
+    for (const proxy of ["caddy", "nginx", "openlitespeed"] as const) {
+      const plan = DeployPlanSchema.parse({
+        ...tunnelled,
+        target: { ...tunnelled.target, edge: proxy },
+      });
+      expect(ipv6Edge(plan)).toBe(false);
+      expect(edge(plan).networks).toEqual({ "opscrew-edge": { external: true } });
+      expect(edge(plan).services[proxy]?.networks).toEqual(["opscrew-edge"]);
+    }
+  });
+
+  it("gives Caddy its public network only where it publishes its ports on every address of a server", () => {
+    for (const plan of [shop, homePlan({ ipv4: false }), homePlan({ proxied: false })]) {
+      expect(ipv6Edge(plan)).toBe(true);
+      expect(edge(plan).services.caddy?.ports?.[0]).toBe("80:80");
+    }
+    for (const plan of [filtered, homePlan(), localhostPlan()]) {
+      expect(ipv6Edge(plan)).toBe(false);
+      expect(edge(plan).networks).toEqual({ "opscrew-edge": { external: true } });
+    }
   });
 
   it("limits the memory of Caddy (128 MB) and kamal-proxy (32 MB), without swap", () => {
@@ -246,9 +276,9 @@ describe("the edge's Compose project", () => {
       sha256: hash([...modes, ...modes.map(on("nginx"))]),
       openlitespeed: hash(modes.map(on("openlitespeed"))),
     }).toEqual({
-      version: 2026123001,
-      sha256: "0f3b046d4f006d4a370c9f12dc8e507dd3b3d39436fa08fd0e4495ac6e55d14b",
-      openlitespeed: "3d0569f7c80d8a54ed95e5d3d593e5b698c0401b65ca21ceb983a22d369bee6e",
+      version: 2026123102,
+      sha256: "f7de8d256e6a2339e62c2da2cfddfdbdeec0f806314679b7586806e888f49081",
+      openlitespeed: "cbbc29dd9bdfb042b8bc6eca149b933a691600cef21d983ffa5b7120206496ca",
     });
   });
 });
@@ -307,7 +337,7 @@ describe("Caddy's figures, on every Caddy edge", () => {
   });
 
   it("has the global options hold only the figures when Caddy trusts no Cloudflare address", () => {
-    expect(caddyfileOf(tunnelled)).toContain(
+    expect(caddyfileOf(shop)).toContain(
       "\n{\n\tmetrics {\n\t\tper_host\n\t}\n}\n\nimport /etc/caddy/sites/*.caddy\n",
     );
   });
@@ -327,8 +357,7 @@ describe("Caddy's figures, on every Caddy edge", () => {
       const caddy = doc.services.caddy as Service;
       expect(JSON.stringify(caddy.ports)).not.toContain(String(CADDY_METRICS_PORT));
       expect(caddy.expose).toBeUndefined();
-      expect(caddy.networks).toEqual(["opscrew-edge"]);
-      expect(doc.networks).toEqual({ "opscrew-edge": { external: true } });
+      expect(caddy.networks?.[0]).toBe("opscrew-edge");
     }
   });
 
@@ -376,7 +405,7 @@ describe("edgeMemoryMb", () => {
     }
     expect(edgeMemoryMb("caddy")).toBe(EDGE_MEMORY_MB);
     expect(edgeMemoryMb("nginx")).toBe(192);
-    expect(edgeMemoryMb("openlitespeed")).toBe(256);
+    expect(edgeMemoryMb("openlitespeed")).toBe(320);
   });
 });
 
@@ -391,7 +420,7 @@ describe("the app's site file", () => {
       "\nwww.example.com {\n\ttls ops@example.com\n\tredir https://example.com{uri} 308\n}\n",
     );
     expect(site.content).toContain(
-      "\treverse_proxy shop-kamal-proxy:80 {\n\t\tflush_interval -1\n\t}\n",
+      "\treverse_proxy shop-kamal-proxy:80 {\n\t\tflush_interval -1\n\t\theader_up X-Forwarded-For {client_ip}\n\t\theader_up X-Real-IP {http.request.header.X-Real-IP}\n\t}\n",
     );
     expect(site.content).toContain("Strict-Transport-Security");
     // An imported file cannot have global options, so the email is the site's.
@@ -487,7 +516,7 @@ describe("the visitor's address behind Cloudflare's proxy, on Caddy", () => {
     const withRanges = { ...ctx, cloudflareRanges: ranges };
     const content = site(shop, withRanges);
     expect(content).toContain(
-      "\treverse_proxy shop-kamal-proxy:80 {\n\t\tflush_interval -1\n\t\theader_up X-Forwarded-For {client_ip}\n\t}\n",
+      "\treverse_proxy shop-kamal-proxy:80 {\n\t\tflush_interval -1\n\t\theader_up X-Forwarded-For {client_ip}\n\t\theader_up X-Real-IP {http.request.header.X-Real-IP}\n\t}\n",
     );
     expect(content).not.toMatch(/\treverse_proxy shop-kamal-proxy:80\n/);
     // An app Cloudflare does not proxy, or behind a tunnel, keeps today's site.

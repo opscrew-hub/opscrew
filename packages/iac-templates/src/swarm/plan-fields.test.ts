@@ -130,6 +130,9 @@ const REFUSED_BY_SCHEMA = [
   "dataEncryption.**",
   "tuning[].**",
   "adminPorts[].**",
+  // A Swarm publishes its ports through its own networks; provision refuses a stack's web.ipv6.
+  "target.web.ipv6",
+  "app.publicPortsIpv6",
   "app.healthCheck.installSeconds",
   // Each names one of `servers`.
   "app.servers",

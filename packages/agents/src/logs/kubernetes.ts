@@ -5,14 +5,23 @@ import {
   selectComponentPods,
   streamPodLogs,
 } from "@opscrew/connector-kubernetes";
+import { askedFor, type ContainerLogLine, withoutCutStart } from "@opscrew/connector-portainer";
 import { OpsCrewError } from "@opscrew/core";
 import { K8S_LABELS, kubernetesTarget, sanitizeK8sName } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
+import { gameServices } from "../provision/docker-first-password";
 import { type KubernetesServices, resolveK8sClient } from "../provision/kubernetes-client";
 import { parseSince } from "./commands";
-import { type LogLine, type LogRead, lineMasker, logRead, maskedLines } from "./lines";
+import {
+  gameLineText,
+  type LogLine,
+  type LogRead,
+  lineMasker,
+  logRead,
+  maskedLines,
+} from "./lines";
 
 /** Options for {@link kubernetesLogs}. */
 export interface KubernetesLogOptions {
@@ -79,7 +88,10 @@ function resolveKubernetesComponent(plan: DeployPlan, raw?: string): ResolvedCom
 const K8S_LOG_LINE_RE =
   /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))\s?(.*)$/;
 
-function parseK8sLogLine(raw: string, serviceLabel: string, fallbackTime: string): LogLine {
+/** A pod's line: a container's, never one of the edge. */
+type PodLogLine = LogLine & Pick<ContainerLogLine, "stream">;
+
+function parseK8sLogLine(raw: string, serviceLabel: string, fallbackTime: string): PodLogLine {
   const match = K8S_LOG_LINE_RE.exec(raw);
   if (match !== null) {
     return {
@@ -95,6 +107,27 @@ function parseK8sLogLine(raw: string, serviceLabel: string, fallbackTime: string
     stream: "stdout",
     text: raw,
   };
+}
+
+/** The bytes of every entry of a long line but its last, as the container runtime writes them. */
+const ENTRY_BYTES = 16_384;
+
+/**
+ * One pod's lines, without those whose start `tailLines: <asked>` may have cut off: it counts the
+ * runtime's entries, and a long line is several.
+ */
+function wholeLines(lines: readonly PodLogLine[], asked: number): PodLogLine[] {
+  const entries = lines.map(({ time, stream, text }) => {
+    const parts = Math.ceil(Buffer.byteLength(text) / ENTRY_BYTES);
+    return { time, stream, line: text, ...(parts > 1 && { parts }) };
+  });
+  const service = lines[0]?.service ?? "";
+  return withoutCutStart(entries, asked).map(({ time, stream, line }) => ({
+    time,
+    service,
+    stream,
+    text: line,
+  }));
 }
 
 function filterByProcess(
@@ -150,10 +183,17 @@ export async function kubernetesLogs(
     );
   }
 
+  // Every component but the tunnel runs the app's image.
+  const games = await gameServices(deps, plan);
+  const part = resolved.component === "tunnel" ? "tunnel" : "app";
+  const shown = <T extends LogLine>(line: T): T => ({
+    ...line,
+    text: gameLineText(games, part, line.text),
+  });
   const fallbackTime = deps.clock.now().toISOString();
   const logOpts = {
     ...(options.previous === true && { previous: true }),
-    tailLines: options.tail,
+    tailLines: askedFor(options.tail),
     ...(sinceSeconds !== undefined && { sinceSeconds }),
     timestamps: true,
     ...(options.signal !== undefined && { signal: options.signal }),
@@ -163,10 +203,11 @@ export async function kubernetesLogs(
   for (const pod of pods) {
     const rawText = await readPodLogs(client, target.namespace, pod.metadata.name, logOpts);
     const serviceLabel = pods.length > 1 ? pod.metadata.name : resolved.label;
-    for (const line of rawText.split(/\r?\n/)) {
-      if (line === "") continue;
-      collected.push(parseK8sLogLine(line, serviceLabel, fallbackTime));
-    }
+    const read = rawText
+      .split(/\r?\n/)
+      .filter((line) => line !== "")
+      .map((line) => parseK8sLogLine(line, serviceLabel, fallbackTime));
+    collected.push(...wholeLines(read, logOpts.tailLines).map(shown));
   }
   collected.sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0));
   const bounded = collected.slice(-options.tail);
@@ -199,7 +240,8 @@ export async function kubernetesLogs(
         for await (const rawLine of stream) {
           if (signal.aborted) return;
           if (rawLine === "") continue;
-          push(mask(parseK8sLogLine(rawLine, serviceLabel, deps.clock.now().toISOString())));
+          const now = deps.clock.now().toISOString();
+          push(mask(shown(parseK8sLogLine(rawLine, serviceLabel, now))));
         }
       }),
     );

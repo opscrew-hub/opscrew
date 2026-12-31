@@ -13,7 +13,9 @@
  *   without the logins;
  * - the same loads of a database whose runtime login made objects of its own, of every kind and with
  *   names that hold quotes, spaces, line breaks and SQL: each comes back with its owner and rights;
- * - the same loads of a database with settings of its own and of each login's, and a connection limit.
+ * - the same loads of a database with settings of its own and of each login's, and a connection limit;
+ * - every script on a database whose owner made some of PostgreSQL's names a second time: none uses
+ *   those.
  *
  * It needs Docker, so it runs only with OPSCREW_DOCKER_TESTS=1. The run removes every container
  * it started with its volume, and the images it pulled.
@@ -21,13 +23,25 @@
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { fakeSecret } from "@opscrew/core/testing";
+import {
+  fakeSecret,
+  OWN_NAMES_FIRST,
+  OWN_NAMES_IN_PUBLIC,
+  ownNamesUsed,
+} from "@opscrew/core/testing";
+import type { PlanService } from "@opscrew/plan-schema";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { docker, hasImage } from "../__fixtures__/docker";
 import { IMAGES } from "../pins";
 import { skipReason } from "../workflow/__fixtures__/sh";
 import { databaseCount, onlineCopy } from "../workflow/snapshots";
-import { extensionsSetup } from "./postgres-extensions";
+import { serviceSpec } from "./index";
+import {
+  extensionsCheck,
+  extensionsSetup,
+  extensionsUpdate,
+  extensionsUpdateCheck,
+} from "./postgres-extensions";
 import {
   loginPassword,
   loginsCheck,
@@ -40,6 +54,7 @@ import {
   type PostgresLogin,
   RUNTIME_PASSWORD_ENV,
 } from "./postgres-logins";
+import { REPLICATOR_PASSWORD_ENV, replicatorSetup } from "./replica";
 
 const reason = skipReason();
 if (reason) console.warn(`[iac-templates] skipping the PostgreSQL logins on Docker: ${reason}`);
@@ -378,7 +393,7 @@ const RUNTIME_SIDE = [
   "BEGIN",
   "  RAISE LOG 'opscrew-trap % %', current_user, session_user;",
   "  RAISE LOG 'opscrew-create %', has_schema_privilege('app_runtime', 'apart', 'CREATE');",
-  "  BEGIN EXECUTE 'RESET ROLE'; EXECUTE 'ALTER ROLE app_runtime SUPERUSER'; EXCEPTION WHEN OTHERS THEN NULL; END;",
+  "  BEGIN EXECUTE 'RESET ROLE'; RAISE LOG 'opscrew-after %', current_user; EXECUTE 'ALTER ROLE app_runtime SUPERUSER'; EXCEPTION WHEN OTHERS THEN NULL; END;",
   "  RETURN true;",
   "END $f$;",
   "CREATE FUNCTION boss.inner_fn(i int) RETURNS int LANGUAGE sql IMMUTABLE AS 'SELECT i + 1';",
@@ -394,6 +409,34 @@ const RUNTIME_SIDE = [
   "CREATE DOMAIN boss.qty AS int CHECK (boss.ok(VALUE));",
   "CREATE TABLE job (id serial PRIMARY KEY, state boss.state DEFAULT 'open', n boss.qty CHECK (boss.ok(n)), plain_id int REFERENCES plain, v text);",
   "CREATE INDEX job_outer ON job (boss.outer_fn(id));",
+  // A function of the table's own row type: the dump checks the rows after it loaded them.
+  "CREATE TABLE boss.looped (i int);",
+  "CREATE FUNCTION boss.loop_ok(r boss.looped) RETURNS boolean LANGUAGE plpgsql IMMUTABLE AS 'BEGIN RETURN boss.ok(r.i); END';",
+  "ALTER TABLE boss.looped ADD CONSTRAINT looped_ok CHECK (boss.loop_ok(looped));",
+  "INSERT INTO boss.looped VALUES (1);",
+  // The three kinds of entries besides rows and checks that call its functions while they are restored:
+  // a reference whose column has a cast, an aggregate's first value and a partition's bound.
+  "CREATE FUNCTION boss.trap(kind text) RETURNS boolean LANGUAGE plpgsql IMMUTABLE AS $f$",
+  "BEGIN",
+  "  RAISE LOG 'opscrew-trap % % %', current_user, session_user, kind;",
+  "  BEGIN EXECUTE 'RESET ROLE'; RAISE LOG 'opscrew-after %', current_user; EXCEPTION WHEN OTHERS THEN NULL; END;",
+  "  RETURN true;",
+  "END $f$;",
+  "CREATE TYPE boss.digit AS ENUM ('1', '2');",
+  "CREATE FUNCTION boss.digit_int(d boss.digit) RETURNS int LANGUAGE plpgsql IMMUTABLE AS $f$ BEGIN PERFORM boss.trap('reference'); RETURN d::text::int; END $f$;",
+  "CREATE CAST (boss.digit AS int) WITH FUNCTION boss.digit_int(boss.digit) AS IMPLICIT;",
+  "CREATE TABLE boss.digits (id int PRIMARY KEY);",
+  "INSERT INTO boss.digits VALUES (1), (2);",
+  "CREATE TABLE boss.refers (d boss.digit CONSTRAINT refers_digit REFERENCES boss.digits (id));",
+  "INSERT INTO boss.refers VALUES ('1'), ('2');",
+  "COMMENT ON CONSTRAINT refers_digit ON boss.refers IS 'a digit';",
+  "CREATE INDEX refers_some ON boss.refers (d) WHERE boss.trap('index');",
+  "CREATE DOMAIN boss.sum AS int CHECK (boss.trap('aggregate'));",
+  "CREATE FUNCTION boss.add(s boss.sum, i int) RETURNS boss.sum LANGUAGE sql AS 'SELECT s + i';",
+  "CREATE AGGREGATE boss.checked(int) (SFUNC = boss.add, STYPE = boss.sum, INITCOND = '1');",
+  "CREATE DOMAIN boss.part AS int CHECK (boss.trap('partition'));",
+  "CREATE TABLE boss.listed (p boss.part) PARTITION BY LIST (p);",
+  "CREATE TABLE boss.listed_one PARTITION OF boss.listed FOR VALUES IN (1);",
   "CREATE FUNCTION boss.fire() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN PERFORM boss.ok(1); RETURN NEW; END';",
   "CREATE TRIGGER fire BEFORE INSERT ON job FOR EACH ROW EXECUTE FUNCTION boss.fire();",
   "INSERT INTO job (n, plain_id, v) VALUES (1, 1, 'j1'), (2, 2, 'j2');",
@@ -527,6 +570,19 @@ function lentNothing(db: Database): void {
       "SELECT count(*) FROM pg_auth_members WHERE member IN ('app_owner'::regrole, 'app_runtime'::regrole); SELECT rolname FROM pg_roles WHERE rolinherit AND rolname LIKE 'app\\_%';",
     ),
   ).toBe("0");
+}
+
+/** The runtime login's functions ran with its rights alone in the loads, also without their role. */
+function ownRightsOnly(db: Database): void {
+  const runs = trapRuns(db).map((run) => run.split(" ").slice(1));
+  expect(runs.map(([, session]) => session)).toContain("app_runtime_load");
+  expect(runs.filter(([current]) => current !== "app_runtime")).toEqual([]);
+  for (const kind of ["reference", "index", "aggregate", "partition"]) {
+    expect(runs, kind).toContainEqual(["app_runtime", "app_runtime_load", kind]);
+  }
+  for (const run of trapRuns(db, "opscrew-after ")) {
+    expect(["opscrew-after app_runtime", "opscrew-after app_runtime_load"]).toContain(run);
+  }
 }
 
 /** A setting's value the runtime login chose, to look like SQL, psql's commands and shell. */
@@ -1041,6 +1097,7 @@ describe.skipIf(reason !== undefined).each(VERSIONS)(
         const sessions = trapRuns(target).map((run) => run.split(" ").at(-1));
         expect(sessions.length).toBeGreaterThan(0);
         expect(sessions).not.toContain("app");
+        ownRightsOnly(target);
         expect(new Set(trapRuns(target, "opscrew-create "))).toEqual(new Set(["opscrew-create f"]));
       }
 
@@ -1159,15 +1216,23 @@ describe.skipIf(reason !== undefined).each(VERSIONS)(
         const failed = copy.load(loginsLoad({ host: "db", file: "/tmp/broken.dump", setup: true }));
         expect(failed.status).not.toBe(0);
         expect(failed.output).toContain("breaks now");
-        expect(
-          copy.sql("SELECT count(*) FROM pg_proc WHERE proowner = 'app_owner'::regrole;"),
-        ).toBe("0");
+        // What came before the runtime login's rows stays, the owner login's own function with it. A
+        // range type's constructors are PostgreSQL's own code: only a load that ends moves them.
+        const owners =
+          "SELECT p.oid::regprocedure FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang WHERE p.proowner = 'app_owner'::regrole AND l.lanname <> 'internal' ORDER BY 1;";
+        expect(copy.sql(owners)).toBe(db.sql(owners));
         lentNothing(copy);
         same(copy, copy.load(loginsLoad({ host: "db", file: "/tmp/own.dump", setup: true })));
       });
 
       it("load again after a load that was cut off before it took its loan back", () => {
-        copy.sql("ALTER ROLE app_owner INHERIT; GRANT app_runtime TO app_owner;");
+        copy.sql(
+          "ALTER ROLE app_owner INHERIT; GRANT app_runtime TO app_owner; CREATE ROLE app_runtime_load LOGIN IN ROLE app_runtime; GRANT CONNECT ON DATABASE app TO app_runtime_load;",
+        );
+        // A function that ran as the load's login may have made these in other databases.
+        for (const database of ["postgres", "template1"]) {
+          copy.sql("SET ROLE app_runtime_load; SELECT lo_create(4712);", database);
+        }
         // A deploy before that says what to do, and changes nothing.
         const roles = "SELECT * FROM pg_roles ORDER BY 1; SELECT * FROM pg_auth_members;";
         const left = copy.sql(roles);
@@ -1504,6 +1569,206 @@ describe.skipIf(reason !== undefined).each(VERSIONS)(
         expect(result.status, result.output).toBe(0);
         expect(sums(copy)).toBe(before);
         expect(took).toBeLessThan(60_000);
+      });
+    });
+
+    describe("an extension's setup beside open transactions", { timeout: HOOK_MS }, () => {
+      const db = new Database(image, `${version}-open`);
+      const setup = () => db.sh(extensionsSetup("db", ["citext"], { guardEventTriggers: true }));
+      const made = () => db.sql("SELECT count(*) FROM pg_extension WHERE extname = 'citext';");
+      const LOWER =
+        "CREATE FUNCTION public.lower(character varying) RETURNS text LANGUAGE sql AS 'SELECT $1::text';";
+
+      const WRITE = "INSERT INTO written VALUES (1);";
+      /** One short write after the other, each in a transaction of its own, for five minutes. */
+      const WRITES =
+        "DO $$ BEGIN FOR i IN 1..3000 LOOP INSERT INTO written VALUES (i); PERFORM pg_sleep(0.1); COMMIT; END LOOP; END $$;";
+
+      /** Starts `sql` in a session of `login`'s, and waits until it has written something and sleeps. */
+      async function start(login: string, sql: string): Promise<void> {
+        docker(["exec", "-d", db.name, "psql", "-X", "-U", login, "-d", "app", "-c", sql]);
+        const asleep = `SELECT count(*) > 0 FROM pg_stat_activity WHERE usename = '${login}' AND query = $held$${sql}$held$ AND backend_xid IS NOT NULL AND wait_event = 'PgSleep';`;
+        const deadline = Date.now() + 60_000;
+        while (db.sql(asleep) !== "t") {
+          if (Date.now() > deadline) throw new Error(`The transaction of ${login} did not start.`);
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+      }
+      /** `sql` in a transaction of `login`'s that then stays open for `seconds`, and commits. */
+      const open = (login: string, sql: string, seconds: number) =>
+        start(login, `BEGIN; ${sql} SELECT pg_sleep(${seconds}); COMMIT;`);
+      const end = () =>
+        db.sql(
+          "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE datname = 'app' AND backend_type = 'client backend' AND pid <> pg_backend_pid();",
+        );
+
+      beforeAll(async () => {
+        await db.start();
+        // For a prepared transaction, which PostgreSQL has none of by default.
+        db.sql("ALTER SYSTEM SET max_prepared_transactions = 2;");
+        docker(["restart", db.name]);
+        const deadline = Date.now() + 60_000;
+        while (attempt(["exec", db.name, "pg_isready", "-q", "-h", "127.0.0.1"]).status !== 0) {
+          if (Date.now() > deadline) throw new Error(`${db.name} did not start again.`);
+          await new Promise((resolve) => setTimeout(resolve, 500));
+        }
+        expect(db.sh(loginsSetup("db")).output).toBe("");
+        expect(db.owner("CREATE TABLE written (i int);").output).toBe("");
+      }, HOOK_MS);
+
+      it.each([
+        [POSTGRES_OWNER, LOWER],
+        [POSTGRES_RUNTIME, WRITE],
+      ])("refuses while one of %s's stays open, and names it", async (login, sql) => {
+        await open(login, sql, 300);
+        const from = Date.now();
+        const refused = setup();
+        expect(Date.now() - from).toBeGreaterThan(29_000);
+        end();
+        expect(refused.status).not.toBe(0);
+        expect(refused.output).toContain("still has a transaction open after 30 seconds");
+        expect(refused.output).toMatch(new RegExp(`Open: session \\d+ of ${login}$`, "m"));
+        expect(made()).toBe("0");
+      });
+
+      it("finds what the owner's made when it ends during the wait", async () => {
+        await open(POSTGRES_OWNER, LOWER, 8);
+        const refused = setup();
+        expect(refused.status).not.toBe(0);
+        expect(refused.output).toMatch(/named like PostgreSQL's own\. .* Their names: lower$/m);
+        expect(made()).toBe("0");
+        expect(db.owner("DROP FUNCTION public.lower(character varying);").output).toBe("");
+      });
+
+      it("refuses beside a prepared one", () => {
+        expect(db.owner(`BEGIN; ${LOWER} PREPARE TRANSACTION 'left';`).output).toBe("");
+        const refused = setup();
+        db.sql("ROLLBACK PREPARED 'left';");
+        expect(refused.status).not.toBe(0);
+        expect(refused.output).toMatch(/Open: a prepared transaction of app_owner$/m);
+        expect(made()).toBe("0");
+      });
+
+      it("changes nothing in a database without the schema public", () => {
+        db.sql("ALTER SCHEMA public RENAME TO other;");
+        const refused = setup();
+        db.sql("ALTER SCHEMA other RENAME TO public;");
+        expect(refused.status).not.toBe(0);
+        expect(refused.output).toContain('schema "public" does not exist');
+        expect(made()).toBe("0");
+      });
+
+      it("waits for the app's write that was open, and for none it starts later", async () => {
+        await start(POSTGRES_RUNTIME, WRITES);
+        await open(POSTGRES_RUNTIME, WRITE, 8);
+        const from = Date.now();
+        const done = setup();
+        const took = Date.now() - from;
+        end();
+        expect(done).toMatchObject({ output: "", status: 0 });
+        expect(took).toBeGreaterThan(3_000);
+        expect(took).toBeLessThan(25_000);
+        expect(made()).toBe("1");
+        db.sql("DROP EXTENSION citext;");
+      });
+
+      it("doesn't wait for a superuser's", async () => {
+        await open("app", WRITE, 300);
+        const from = Date.now();
+        const done = setup();
+        const took = Date.now() - from;
+        end();
+        expect(done).toMatchObject({ output: "", status: 0 });
+        expect(took).toBeLessThan(20_000);
+        expect(made()).toBe("1");
+      });
+    });
+
+    describe("PostgreSQL's names, made a second time by the owner", { timeout: HOOK_MS }, () => {
+      const db = new Database(image, `${version}-names`);
+      /** The sessions that used one of them with the superuser's rights. */
+      const used = () =>
+        ownNamesUsed(attempt(["logs", db.name]).output).filter((run) => run.startsWith("app "));
+
+      beforeAll(async () => {
+        await db.start();
+        expect(db.sh(loginsSetup("db")).output).toBe("");
+        expect(db.owner(OWNER_SIDE).output).toBe("");
+        expect(db.runtime(RUNTIME_SIDE).output).toBe("7\nt\n");
+        expect(db.sh(loginsSetup("db")).output).toBe("");
+      }, HOOK_MS);
+
+      it("are used by none of the deploy's, a snapshot's or a load's sessions", () => {
+        for (const sql of [OWN_NAMES_IN_PUBLIC, OWN_NAMES_FIRST]) {
+          expect(db.owner(sql).output).toBe("");
+        }
+        const works = (script: string, env: Record<string, string> = {}) => {
+          const result = db.sh(`export PGPASSWORD="$POSTGRES_PASSWORD" && ${script}`, env);
+          expect({ status: result.status, output: result.output }).toEqual({
+            status: 0,
+            output: expect.not.stringContaining("ERROR"),
+          });
+        };
+        works(loginsSetup("db"));
+        works(loginsCheck());
+        works(extensionsSetup("db", ["pgcrypto"]));
+        // With separate logins, a further extension is not made beside those names.
+        for (const script of [
+          extensionsSetup("db", ["citext"], { guardEventTriggers: true }),
+          extensionsUpdate("db", ["pgcrypto"], { guardEventTriggers: true }),
+        ]) {
+          const beside = db.sh(script);
+          expect(beside.status).not.toBe(0);
+          expect(beside.output).toContain(
+            "functions or operators in the schema public that are named like PostgreSQL's own. ",
+          );
+        }
+        const citext = "SELECT count(*) FROM pg_extension WHERE extname = 'citext';";
+        expect(db.sql(`SET search_path = pg_catalog; ${citext}`)).toBe("0");
+        works(extensionsCheck(["pgcrypto"]));
+        works(extensionsUpdate("db", ["pgcrypto"]));
+        works(extensionsUpdateCheck(["pgcrypto"]));
+        for (const login of [POSTGRES_OWNER, POSTGRES_RUNTIME] as const) {
+          const password = login === POSTGRES_OWNER ? db.passwords.owner : db.passwords.runtime;
+          works(loginPassword(login), { OPSCREW_NEW: password });
+        }
+        for (const rotation of serviceSpec("postgres").rotation.secrets) {
+          for (const step of rotation.begin({} as never)) {
+            works((step as readonly string[]).at(-1) ?? "false", {
+              OPSCREW_NEW: db.passwords.superuser,
+            });
+          }
+        }
+        const standby = replicatorSetup({ name: "db" } as PlanService);
+        const replicator = fakeSecret("generic-password", `${db.name}-replicator`);
+        for (const step of [standby.run, standby.check]) {
+          works(step.at(-1) ?? "false", { [REPLICATOR_PASSWORD_ENV]: replicator });
+        }
+        const part = { name: "db", kind: "postgres", file: "db.dump", online: true, logins: true };
+        works(databaseCount(part as never) ?? "false");
+        works(onlineCopy(part as never, "/tmp/names.dump") ?? "false");
+        works(loginsLoad({ host: "db", file: "/tmp/names.dump", setup: true }));
+        works(loginsCheck());
+        expect(used()).toEqual([]);
+        // The same names in a session without the fixed settings, so that the log would show them.
+        db.sql("SELECT pg_is_in_recovery();");
+        expect(used()).toEqual(["app app"]);
+      });
+
+      it("change nothing in whose rights a load runs, nor in what it leaves", () => {
+        const load = loginsLoad({ host: "db", file: "/tmp/names.dump", setup: true });
+        const before = owned(db);
+        ownRightsOnly(db);
+        lentNothing(db);
+        // A load that fails, and one after a load that was cut off: the login made for it is gone.
+        const failed = db.load(`export ${OWNER_PASSWORD_ENV}=wrong && ${load}`);
+        expect(failed.output).toContain("password authentication failed");
+        lentNothing(db);
+        db.sql("CREATE ROLE app_runtime_load LOGIN IN ROLE app_runtime;", "postgres");
+        expect(db.load(load)).toMatchObject({ output: "", status: 0 });
+        lentNothing(db);
+        expect(owned(db)).toBe(before);
+        ownRightsOnly(db);
       });
     });
   },

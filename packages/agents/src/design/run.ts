@@ -202,6 +202,7 @@ import {
 } from "../providers";
 import { type AgentGitHub, previewServerAgent } from "../provision/agent";
 import { platformAgentSource } from "../provision/agent-source";
+import { dockerFirstPasswordNotes } from "../provision/docker-first-password";
 import { moveInProgress, requireNoMoveInProgress } from "../provision/guard";
 import { type KubernetesServices, readKubernetesRecord } from "../provision/kubernetes-client";
 import type { ProvisionServices } from "../provision/types";
@@ -3619,6 +3620,8 @@ async function design(
     ...sharedGameLines.warnings.map(say),
   ];
   for (const line of gameAgentLines) warn(line);
+  // A game in Docker that LinuxGSM would start with a public password.
+  for (const note of await dockerFirstPasswordNotes(deps, plan)) warn(say(note));
   // Feature 089: a line of its own for the typed config grants, each file with the fields owners
   // may change (spec FR-8940). None without them.
   const typedConfigLine = gameAgentTypedConfigLine(plan);

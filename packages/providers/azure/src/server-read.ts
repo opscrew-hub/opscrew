@@ -15,13 +15,16 @@ const MOST_LINES = 1_000;
 
 /** Its arguments: the Compose services with commas between, how many lines, and since when. */
 export const SERVER_READ_SCRIPT = `timeout --kill-after=5 45 python3 -I - "$@" 2>/dev/null <<'OPSCREW_READ'
-import base64, collections, gzip, json, re, subprocess, sys
+import base64, gzip, json, re, subprocess, sys
 
 names, most, since = sys.argv[1:4]
 if not re.fullmatch(r"[a-z0-9-]+(,[a-z0-9-]+)*", names) or not re.fullmatch(r"[0-9]{1,4}", most) or not re.fullmatch(r"[0-9]{1,12}", since):
     sys.exit(1)
 names, most = names.split(","), int(most)
 STAMP = re.compile(r"(\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d(?:\\.\\d+)?Z) ?(.*)", re.S)
+
+# Docker's own timestamps inside a line: one for each further part, and for each later start glued on.
+INNER = re.compile(r"\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{9}Z(?= )")
 
 
 def docker(*command):
@@ -34,17 +37,36 @@ form = '{"id":{{json .Id}},"part":{{json (index .Config.Labels "com.docker.compo
 ids = docker("ps", "--all", "--quiet", "--no-trunc", "--filter", "label=com.docker.compose.project=opscrew", "--filter", "label=com.docker.compose.oneoff=False")
 found = [json.loads(line) for line in docker("inspect", "--format", form, *ids)] if ids else []
 found = [one for one in found if one["part"] in names]
+def whole(kept, asked):
+    """Without the lines whose start --tail may have cut off: Docker counts a long line's parts."""
+    kept = sorted(kept, key=lambda line: line[0])
+    entries = sum(line[2] for line in kept)
+    reach = min(asked, entries) if sum(line[2] * 32 + line[3] for line in kept) > 2097152 else asked
+    longest, out = 0, []
+    for line in kept:
+        cut = entries + longest >= reach
+        entries -= line[2]
+        longest = max(longest, line[2])
+        if not cut:
+            out.append(line)
+    if kept and not out:
+        out = [(kept[-1][0], "[OpsCrew left this line out: it is very long, and only a part of it could be read]", 1, 0)]
+    return out
+
+
 lines = []
 for one in found if most else []:
-    command = ["docker", "logs", "--timestamps", "--tail", str(most), *(["--since", since] if int(since) else []), one["id"]]
-    kept = collections.deque(maxlen=most)
+    asked_for = most + 2
+    command = ["docker", "logs", "--timestamps", "--tail", str(asked_for), *(["--since", since] if int(since) else []), one["id"]]
+    kept = []
     with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace") as asked:
         for line in asked.stdout:
             read = STAMP.match(line)
             if read:
                 text = read[2].rstrip("\\r\\n")
-                kept.append([read[1], one["part"], text[:1000] + (" [cut by OpsCrew]" if len(text) > 1000 else "")])
-    lines += kept
+                parts = 1 + sum(stamp >= read[1] for stamp in INNER.findall(text))
+                kept.append((read[1], text[:1000] + (" [cut by OpsCrew]" if len(text) > 1000 else ""), parts, len(text)))
+    lines += [[line[0], one["part"], line[1]] for line in whole(kept, asked_for)[-most:]]
 lines = sorted(lines, key=lambda line: line[0])[-most:] if most else []
 parts = [{key: one[key] for key in ("part", "running", "restarting", "restarts")} for one in found]
 count = len(lines)

@@ -260,7 +260,7 @@ describe("Kubernetes CI/CD workflows (T11108)", () => {
       const plan = k8sGitLabPlan(clusterKind);
       const file = renderGitLabPipeline(plan, testContext());
       expect(file.path).toBe(".gitlab-ci.yml");
-      expect(file.template).toEqual({ id: "gitlab-kubernetes", revision: 1 });
+      expect(file.template).toEqual({ id: "gitlab-kubernetes", revision: 2 });
       // Also reachable via renderWorkflow(plan, ctx) through PIPELINES["gitlab-ci"].
       expect(renderWorkflow(plan, testContext())).toEqual(file);
 

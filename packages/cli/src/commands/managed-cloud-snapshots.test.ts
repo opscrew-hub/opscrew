@@ -14,7 +14,7 @@ import {
   managedCloudProject,
   ScriptedRunner,
 } from "@opscrew/agents/testing";
-import { resolveProjectPaths } from "@opscrew/core";
+import { claimLocalState, resolveProjectPaths } from "@opscrew/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type CliServices, withServices } from "../deps";
 import { projectContext, run, type TempProject, tempProject } from "../ui/__fixtures__/harness";
@@ -34,6 +34,7 @@ describe.each(MANAGED_CLOUDS)("the snapshot commands on %s", (id) => {
   /** The app deployed on the cloud with a data task, and its database servers. */
   async function deployed(options: Parameters<typeof fakeDatabaseServers>[0] = {}) {
     project = await tempProject();
+    claimLocalState(resolveProjectPaths(project.root, { env: project.env }));
     const fake = fakeDatabaseServers(options);
     const made = await managedCloudProject(id, {
       root: project.root,
@@ -123,6 +124,7 @@ describe("a restore of the app's own database, as typed", () => {
   /** The app on AWS, and a run of the command with `more` services. */
   async function deployed() {
     project = await tempProject();
+    claimLocalState(resolveProjectPaths(project.root, { env: project.env }));
     const fake = fakeRestorableDatabase();
     const made = await managedCloudProject("aws", {
       root: project.root,

@@ -12,8 +12,22 @@
  * enabled in place: they stay on the snapshot-backed rebuild or refusal path.
  */
 import type { ApprovalRequest, RemoteExec } from "@opscrew/contracts";
-import { canonicalJson, errorMessage, listText, OpsCrewError, sha256Hex } from "@opscrew/core";
-import { extensionsCheck, POSTGRES_OWNER, shellQuote } from "@opscrew/iac-templates";
+import {
+  canonicalJson,
+  errorMessage,
+  listText,
+  OpsCrewError,
+  POSTGRES_NO_TRANSACTION_LIMIT,
+  POSTGRES_SESSION,
+  sha256Hex,
+} from "@opscrew/core";
+import {
+  extensionsCheck,
+  ownNamesInPublic,
+  POSTGRES_OWNER,
+  READ_COMMITTED,
+  shellQuote,
+} from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   AppNameSchema,
@@ -41,8 +55,10 @@ const SUPPORTED: ReadonlySet<string> = new Set(POSTGRES_EXTENSIONS);
 const NAME = /^[a-z][a-z0-9-]*$/;
 const HEX = /^[0-9a-f]{64}$/;
 const PROBE_MS = 60_000;
-const APPLY_MS = 120_000;
-const STDERR_LIMIT = 300;
+/** With the wait for other transactions, half a minute at most ({@link ownNamesInPublic}). */
+const APPLY_MS = 150_000;
+/** Enough for the longest refusal here but its names, which end it ({@link ownNamesInPublic}). */
+const STDERR_LIMIT = 600;
 
 /** The CLI and MCP can accept an exact extension-enable hash in scripts. */
 export function isPostgresExtensionEnableRequest(request: ApprovalRequest): boolean {
@@ -196,7 +212,7 @@ export function enableProbeScript(
     `img="$(docker inspect -f '{{.Image}}' "$id")" || exit 3`,
     'echo "image=$img"',
     `docker image inspect -f '{{range .RepoDigests}}digest={{.}}{{println}}{{end}}arch={{.Architecture}}' "$img" || exit 3`,
-    `printf '%s\\n' ${shellQuote(sql)} | docker exec -i "$id" psql -X -q -At -v ON_ERROR_STOP=1 -U app -d app || exit 3`,
+    `printf '%s\\n' ${shellQuote(sql)} | docker exec -i -e ${shellQuote(`PGOPTIONS=${POSTGRES_SESSION}`)} "$id" psql -X -q -At -v ON_ERROR_STOP=1 -U app -d app || exit 3`,
   ].join("\n");
 }
 
@@ -454,7 +470,8 @@ export function enableExtensionText(plan: PostgresRebuild): string {
 /**
  * Generates the remote shell script that verifies container identity, verifies catalog invariants
  * (no event triggers, `app_owner` owns database and `public` and is not superuser, every missing
- * extension still has `pg_available_extension_versions.trusted = true`), runs
+ * extension still has `pg_available_extension_versions.trusted = true`, and none of PostgreSQL's own
+ * names in `public`, since a trusted extension's script runs as the superuser), runs
  * `SET LOCAL ROLE app_owner; CREATE EXTENSION IF NOT EXISTS "<name>" CASCADE;` in one transaction,
  * and verifies with {@link extensionsCheck}.
  */
@@ -475,7 +492,8 @@ export function enableExtensionScript(input: EnableExtensionInput): string {
 
   const list = toInstall.map(sqlString).join(", ");
   const sql = [
-    "BEGIN;",
+    POSTGRES_NO_TRANSACTION_LIMIT,
+    READ_COMMITTED,
     "SET LOCAL search_path = pg_catalog;",
     "DO $$",
     "DECLARE untrusted_count int;",
@@ -500,6 +518,7 @@ export function enableExtensionScript(input: EnableExtensionInput): string {
     "    RAISE EXCEPTION 'Refused: one or more requested extensions are missing or not marked trusted in pg_available_extension_versions.';",
     "  END IF;",
     "END $$;",
+    ...ownNamesInPublic(service),
     `SET LOCAL ROLE ${POSTGRES_OWNER};`,
     "SET LOCAL search_path = public, pg_catalog;",
     ...toInstall.map((name) => `CREATE EXTENSION IF NOT EXISTS ${sqlIdent(name)} CASCADE;`),
@@ -512,7 +531,7 @@ export function enableExtensionScript(input: EnableExtensionInput): string {
     `ids="$(docker ps --no-trunc -q --filter label=com.docker.compose.project=${plan.app.name} --filter label=com.docker.compose.service=${service})" || exit 1`,
     `[ "$ids" = ${shellQuote(facts.container)} ] || { echo 'The PostgreSQL container changed after approval. Generate a fresh plan.' >&2; exit 1; }`,
     `[ "$(docker inspect -f '{{.Image}}' ${shellQuote(facts.container)})" = ${shellQuote(facts.image)} ] || { echo 'The PostgreSQL image changed after approval. Generate a fresh plan.' >&2; exit 1; }`,
-    `printf '%s\\n' ${shellQuote(sql)} | docker exec -i ${shellQuote(facts.container)} psql -X -q -v ON_ERROR_STOP=1 -U app -d app`,
+    `printf '%s\\n' ${shellQuote(sql)} | docker exec -i -e ${shellQuote(`PGOPTIONS=${POSTGRES_SESSION} -c default_transaction_read_only=off -c statement_timeout=0 -c lock_timeout=0`)} ${shellQuote(facts.container)} psql -X -q -v ON_ERROR_STOP=1 -U app -d app`,
     `docker exec ${shellQuote(facts.container)} sh -c ${shellQuote(check)}`,
     `printf 'enabled %s\\n' ${shellQuote(allPlanned.join(","))}`,
   ].join("\n");

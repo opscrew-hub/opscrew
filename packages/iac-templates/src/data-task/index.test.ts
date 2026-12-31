@@ -26,7 +26,9 @@ describe("dataTask", () => {
     ];
     for (const { script, transferScript } of tasks) {
       // Amazon's is 64 KB as a whole; a line break or a quote takes two characters there.
-      expect(JSON.stringify(script).length).toBeLessThan(32_000);
+      // Only Amazon runs the one with two logins, and its program is the longer one.
+      const most = script.includes("apply_adr0037_grants") ? 48_000 : 32_000;
+      expect(JSON.stringify(script).length).toBeLessThan(most);
       expect(`${script}${transferScript}`).toMatch(/^[\n -~]*$/);
     }
   });
@@ -51,18 +53,18 @@ describe("dataTask", () => {
     expect(script).toContain("'SCRAM-SHA-256$'*");
     expect(script).toContain('apply_adr0037_grants "$new"');
     expect(script).toContain("SET LOCAL lock_timeout = '15s';");
-    expect(script).toContain("n.nspowner <> 'app_owner'::regrole");
+    expect(script).toContain("n.nspowner NOT IN ('app_owner'::regrole, 'app_runtime'::regrole)");
     expect(script).toContain("d.classid = 'pg_namespace'::regclass");
-    expect(script).toContain("c.relowner <> 'app_owner'::regrole");
+    expect(script).toContain("c.relowner NOT IN ('app_owner'::regrole, 'app_runtime'::regrole)");
     expect(script).toContain("ALTER TABLE %I.%I OWNER TO app_owner");
     expect(script).toContain("ALTER SEQUENCE %I.%I OWNER TO app_owner");
     expect(script).toContain(
       "SELECT format('ALTER ROUTINE %s OWNER TO app_owner', p.oid::regprocedure)",
     );
     expect(script).toContain("p.prokind IN ('f', 'p', 'w', 'a')");
-    expect(script).toContain("p.proowner <> 'app_owner'::regrole");
+    expect(script).toContain("p.proowner NOT IN ('app_owner'::regrole, 'app_runtime'::regrole)");
     expect(script).toContain("CASE WHEN t.typtype = 'd' THEN 'DOMAIN' ELSE 'TYPE' END");
-    expect(script).toContain("t.typowner <> 'app_owner'::regrole");
+    expect(script).toContain("t.typowner NOT IN ('app_owner'::regrole, 'app_runtime'::regrole)");
     expect(script).toContain("c.relkind = 'c'");
     expect(script).toContain(
       "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA %I TO app_runtime",

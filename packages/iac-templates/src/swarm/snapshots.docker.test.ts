@@ -87,7 +87,7 @@ const sqlDatabase = (
 });
 /** The four databases, by the service's name. */
 const DATABASES: Record<string, Database> = {
-  db: sqlDatabase("postgres", "pg_restore", psql),
+  db: sqlDatabase("postgres", "pg_restore -h 127.0.0.1 -U app -d", psql),
   mysql: sqlDatabase("mysql", "&& mysql -h", mysql("mysql", "MYSQL_ROOT_PASSWORD")),
   mariadb: sqlDatabase("mariadb", "&& mariadb -h", mysql("mariadb", "MARIADB_ROOT_PASSWORD")),
   mongodb: {
@@ -300,7 +300,7 @@ describe.skipIf(Boolean(reason))("scheduled snapshots on a real Swarm in Portain
           await until(`the drill of ${name} to say ${word}`, said, 300, () => log(`drill-${name}`));
         }
       };
-      await drillsSay(`failed id=${BROKEN} `);
+      await drillsSay(`not-restored id=${BROKEN} `);
       inSnapshots(`rm -r ${BROKEN}`);
       await drillsSay("healthy ");
 

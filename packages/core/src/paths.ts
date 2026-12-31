@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import {
   existsSync,
   readdirSync,
@@ -14,6 +13,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { OpsCrewError } from "./errors";
+import { gitSync } from "./git-safety";
 import { sha256Hex } from "./values";
 
 /** Absolute paths of every file and directory OpsCrew reads or writes for one project. */
@@ -394,7 +394,7 @@ const GIT_READ_TIMEOUT_MS = 10_000;
 /**
  * Default {@link GitRepoReader}: checks for `<absRoot>/.git` first so non-git directories do not
  * spawn `git`, then reads `--git-common-dir`, `remote.origin.url`, `worktree list --porcelain`,
- * and `rev-list --max-parents=0 HEAD` via `execFileSync` (argv only, no shell, 10 s timeout).
+ * and `rev-list --max-parents=0 HEAD` via {@link gitSync} (argv only, no shell, 10 s timeout).
  */
 export function readGitRepo(
   absRoot: string,
@@ -403,11 +403,7 @@ export function readGitRepo(
   if (!existsSync(path.join(absRoot, ".git"))) return undefined;
   const run = (args: string[]): string | undefined => {
     try {
-      return execFileSync("git", ["-C", absRoot, ...args], {
-        encoding: "utf8",
-        timeout: GIT_READ_TIMEOUT_MS,
-        stdio: ["ignore", "pipe", "ignore"],
-      });
+      return gitSync(["-C", absRoot, ...args], { timeout: GIT_READ_TIMEOUT_MS });
     } catch {
       return undefined;
     }

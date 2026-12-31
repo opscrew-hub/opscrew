@@ -23,6 +23,7 @@ import {
   openlitespeedConf,
   openlitespeedSite,
 } from "./openlitespeed";
+import { RELAY_CONF, RELAY_SERVICE } from "./openlitespeed-relay";
 
 /*
  * Runs the OpenLiteSpeed edge's pinned image as Compose runs it (Docker's init, OpsCrew's loop,
@@ -31,7 +32,8 @@ import {
  * certificates are placeholders made at test time; Cloudflare's client certificate is OpsCrew's
  * own as it makes it for an OpenLiteSpeed edge (`selfSignedClientCertificate` with keyCertSign,
  * which OpenLiteSpeed's BoringSSL needs to trust it). The check and the graceful restart are the
- * edge's own scripts, mounted where its Compose configs put them. Cloudflare's ranges are a part of the test network's, where one curl container stands
+ * edge's own scripts, mounted where its Compose configs put them, and its relay runs beside it.
+ * Cloudflare's ranges are a part of the test network's, where one curl container stands
  * in for Cloudflare. A small Node server stands in for kamal-proxy: it answers with the request it
  * got, and greets a WebSocket. A curl container on the same network checks what visitors get. Pulls
  * the images, so it runs only with OPSCREW_DOCKER_TESTS=1.
@@ -79,6 +81,8 @@ const BLOG = {
   app: "blog",
   mode: "direct",
   hosts: ["blog.example.com"],
+  noEdge: true,
+  healthPath: "/health",
   additions: {
     file: openlitespeedAdditionsFile("blog"),
     source: "opscrew/proxy/additions.openlitespeed",
@@ -180,6 +184,7 @@ describe.skipIf(reason !== undefined)("the OpenLiteSpeed edge (OPSCREW_DOCKER_TE
       "etc/error.html": OPENLITESPEED_ERROR_PAGE,
       "etc/check.sh": OPENLITESPEED_CHECK,
       "etc/reload.sh": OPENLITESPEED_RELOAD,
+      "etc/relay.conf": RELAY_CONF,
       ...Object.fromEntries(
         Object.entries(sites).map(([name, lines]) => [`sites/${name}`, lines.join("\n")]),
       ),
@@ -217,6 +222,13 @@ describe.skipIf(reason !== undefined)("the OpenLiteSpeed edge (OPSCREW_DOCKER_TE
     ]);
     expect(app.status, app.stderr).toBe(0);
     const mount = (from: string, to: string) => ["-v", `${join(work, from)}:${to}:ro`];
+    const relay = docker([
+      ...["run", "-d", "--name", `${id}-relay`, "--network", id],
+      ...["--network-alias", RELAY_SERVICE, "--cap-drop", "ALL"],
+      ...mount("etc/relay.conf", "/etc/nginx/nginx.conf"),
+      ...["--entrypoint", "nginx", IMAGES.nginx.ref, "-g", "daemon off;"],
+    ]);
+    expect(relay.status, relay.stderr).toBe(0);
     const started = docker(
       [
         "run",
@@ -260,7 +272,7 @@ describe.skipIf(reason !== undefined)("the OpenLiteSpeed edge (OPSCREW_DOCKER_TE
   }, 900_000);
 
   afterAll(() => {
-    docker(["rm", "-f", "-v", id, `${id}-app`]);
+    docker(["rm", "-f", "-v", id, `${id}-relay`, `${id}-app`]);
     docker(["network", "rm", id]);
     if (work) rmSync(work, { recursive: true, force: true });
   }, 180_000);
@@ -331,20 +343,32 @@ describe.skipIf(reason !== undefined)("the OpenLiteSpeed edge (OPSCREW_DOCKER_TE
     expect(run.stdout.toLowerCase()).toMatch(/^http\/2 200/);
   }, 180_000);
 
-  it("takes the visitor's address from CF-Connecting-IP only on requests from Cloudflare's ranges", () => {
-    /** The X-Forwarded-For the app got for a request from `ip` with Cloudflare's headers. */
-    const forwarded = (ip?: string) => {
+  it("takes the visitor's address from CF-Connecting-IP only on requests from Cloudflare's ranges, to a site behind it", () => {
+    /** The answer's status and the X-Forwarded-For the app got, with Cloudflare's headers sent. */
+    const asked = (host: string, ip?: string, path = "/") => {
+      const cert = "--cert /client/client.pem --key /client/client.key";
       const headers = "-H 'CF-Connecting-IP: 203.0.113.5' -H 'X-Forwarded-For: 198.51.100.7'";
-      const run = curl(`${https("blog.example.com", headers)} > /dev/null && cat /tmp/body`, ip);
+      const run = curl(`${https(host, `${cert} ${headers}`, path)} && cat /tmp/body`, ip);
       expect(run.status, run.stderr).toBe(0);
-      const sent = JSON.parse(run.stdout) as { headers: Record<string, string> };
-      return sent.headers["x-forwarded-for"];
+      const json = /^\{.*\}$/m.exec(run.stdout)?.[0];
+      const sent = json === undefined ? {} : (JSON.parse(json) as { headers: object }).headers;
+      return {
+        status: Number(/^HTTP\/2 (\d+)/.exec(run.stdout)?.[1]),
+        address: (sent as Record<string, string>)["x-forwarded-for"],
+      };
     };
-    expect(forwarded(cloudflare)).toBe("203.0.113.5");
-    const other = forwarded();
-    expect(other).toMatch(/^\d+\.\d+\.\d+\.\d+$/);
-    expect(other).not.toBe("203.0.113.5");
-    expect(other).not.toBe("198.51.100.7");
+    expect(asked("shop.example.com", cloudflare)).toEqual({ status: 200, address: "203.0.113.5" });
+    const other = asked("shop.example.com");
+    expect(other.address).toMatch(/^\d+\.\d+\.\d+\.\d+$/);
+    expect(["203.0.113.5", "198.51.100.7"]).not.toContain(other.address);
+    // The site nobody's proxy is in front of: there it was a Worker that wrote the header. Its
+    // additions would see that address, so only the health path answers, with the real one.
+    expect(asked("blog.example.com", cloudflare)).toEqual({ status: 403, address: undefined });
+    expect(asked("blog.example.com", cloudflare, "/health")).toEqual({
+      status: 200,
+      address: cloudflare,
+    });
+    expect(asked("blog.example.com").status).toBe(200);
   }, 180_000);
 
   it("shows `secure`'s checks from the server a refusal without the client certificate, and a 403 for an unknown name", () => {

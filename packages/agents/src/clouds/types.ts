@@ -33,6 +33,7 @@ import type { MovedAway } from "../shared/cloud-bucket-life";
 import type { ManagedAppAt, ManagedDatabaseAt } from "../shared/managed-cloud";
 import type { ManagedDnsRecord, ManagedDnsZone } from "../shared/managed-dns";
 import type { NewEnvironment } from "../shared/managed-environment";
+import type { RepoTrust } from "./repo-trust";
 
 /** A plan's target at a managed cloud. */
 export type CloudTarget = Extract<DeployPlan["target"], { provider: ManagedCloudProvider }>;
@@ -71,7 +72,7 @@ export interface CloudProvisionInput {
   readonly engine: IacEngine;
   /** The app's GitHub repository (`owner/repo`); absent when it isn't known. */
   readonly githubRepo?: string;
-  /** The repository in the subject of its tokens, from `shared/token-subject`. */
+  /** The repository as the cloud's login trusts it (`repoTrust`), from `shared/token-subject`. */
   readonly githubSubjectRepo: string | undefined;
   readonly cloudflare?: ManagedDnsZone;
   readonly planOnly?: boolean;
@@ -235,11 +236,8 @@ export interface CloudFacts {
   readonly applyStartsStopped: boolean;
   /** The account that the plan names; `undefined` where the credentials alone choose it. */
   readonly plannedAccount: (target: CloudTarget) => string | undefined;
-  /**
-   * Whether a deploy's login is bound to the subject of GitHub's token. False: it is bound to other
-   * claims, or the deploy signs in over SSH.
-   */
-  readonly trustsTokenSubject: (target: CloudTarget) => boolean;
+  /** How a deploy's login names the repository; `undefined`: the deploy signs in over SSH. */
+  readonly repoTrust: (target: CloudTarget) => RepoTrust | undefined;
 
   // The app's bucket.
   readonly bucketClient: (facts: ProjectFacts, keyed: boolean) => CloudBucketClient;

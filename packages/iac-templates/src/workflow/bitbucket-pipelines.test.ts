@@ -1,6 +1,18 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: shell and Bitbucket Pipelines syntax, not JavaScript templates.
 import { spawnSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { findExecutable } from "@opscrew/core";
+import { fakeSecret } from "@opscrew/core/testing";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { parseDocument } from "yaml";
@@ -135,8 +147,9 @@ describe("Bitbucket Cloud Pipelines renderer (Feature 062)", () => {
   it("stops the build on a runner without the server's CPU, before anything else", () => {
     const { content } = renderBitbucketPipeline(bitbucketPlan("bitbucket-packages"), testContext());
     const [build, ...others] = collectScripts(parsedDoc(content));
-    const [first, check] = build?.script.split("\n") ?? [];
-    expect(first).toBe("set -eu");
+    const lines = build?.script.split("\n") ?? [];
+    expect(lines[0]).toBe("set -eu");
+    const check = lines.find((line) => line.includes("uname -m"));
     expect(check).toContain("The server is x86-64 and this runner is not");
     expect(others.some((s) => s.script.includes("uname -m"))).toBe(false);
     if (SH_BIN === undefined) return;
@@ -324,7 +337,7 @@ describe("Bitbucket Pipelines on the user's own runner (#638)", () => {
       const [build] = collectScripts(parsedDoc(render(own(bitbucketPlan("bitbucket-packages")))));
       const script = build?.script ?? "";
       // Up to the registry's setup: nothing before it touches Docker.
-      const until = script.indexOf("export DOCKER_CONFIG");
+      const until = script.indexOf("OPSCREW_LOGIN_DIR=");
       expect(script.indexOf("REACHED=")).toBeGreaterThan(0);
       expect(script.indexOf("REACHED=")).toBeLessThan(until);
       const reach = script.slice(0, until);
@@ -380,15 +393,319 @@ describe("Bitbucket Pipelines on the user's own runner (#638)", () => {
     },
   );
 
-  it("removes the deploy key's folder with the registry login", () => {
-    const scripts = collectScripts(parsedDoc(render(own(bitbucketPlan("bitbucket-packages")))));
-    for (const each of scripts.slice(1)) {
-      if (each.label.endsWith(":after-script")) {
-        expect(each.script, each.label).toMatch(/cleanup_rollback\(\) \{.* remove_ssh_dir; \}/);
-      } else {
-        expect(each.script, each.label).toMatch(/agent_logout\(\) \{.* remove_ssh_dir; \}/);
+  it.skipIf(SH_BIN === undefined)(
+    "logs the server out and removes the deploy key's folder with its own registry login",
+    () => {
+      const plan = bitbucketPlan("docker-hub", "docker.io/acme");
+      for (const each of [plan, own(plan)]) {
+        const scripts = collectScripts(parsedDoc(render(each)));
+        const [build, ...onServer] = scripts.filter((s) => !s.label.endsWith(":after-script"));
+        for (const { label, script } of scripts) {
+          if (!label.endsWith(":after-script")) continue;
+          expect(script, label).toMatch(/cleanup_rollback\(\) \{.* remove_ssh_dir; \}/);
+        }
+        expect(build?.script).not.toContain("cleanup_logout");
+        expect(onServer).toHaveLength(2);
+        for (const { label, script } of onServer) {
+          const lines = script.split("\n");
+          const line = (start: string) => lines.find((l) => l.startsWith(start)) ?? "";
+          // The login's trap is the last one, so it is the one that runs.
+          expect(script.lastIndexOf("trap agent_logout EXIT"), label).toBe(
+            script.lastIndexOf("trap "),
+          );
+          const { status, stdout, stderr } = spawnSync(SH_BIN as string, ["-s"], {
+            input: [
+              'ssh() { echo "ssh $*"; }',
+              'docker() { echo "docker $*"; }',
+              'rm() { echo "rm $*"; }',
+              "REGISTRY_HOST=docker.io DOCKER_CONFIG=/login OPSCREW_SSH_DIR=/key SSH_OPTS=-q DEPLOY_HOST=server",
+              line("remove_ssh_dir()"),
+              line("cleanup_logout()"),
+              line("agent_logout()"),
+              "trap agent_logout EXIT",
+            ].join("\n"),
+            encoding: "utf8",
+          });
+          expect(status, `${label} ${stderr}`).toBe(0);
+          // The server's login file goes too: a logout by name may miss Docker Hub's login.
+          expect(stdout, label).toMatch(
+            /rm -rf \/login\n[\s\S]*ssh -q deploy@server DOCKER_CONFIG=(\S+) docker logout 'docker\.io' > \/dev\/null 2>&1 \|\| true; rm -f \1\/config\.json\n[\s\S]*rm -rf \/key\n$/,
+          );
+        }
       }
+    },
+  );
+
+  it.skipIf(SH_BIN === undefined)(
+    "the start script logs out of the image's own registry and removes the login file",
+    () => {
+      const image = `docker.io/acme/shop@sha256:${"a".repeat(64)}`;
+      const scripts = collectScripts(
+        parsedDoc(render(bitbucketPlan("docker-hub", "docker.io/acme"))),
+      )
+        .slice(1)
+        // The rollback after a failed step runs no start script.
+        .filter((each) => !each.label.endsWith(":after-script"));
+      expect(scripts).toHaveLength(2);
+      for (const { label, script } of scripts) {
+        expect(script, label).not.toContain("ghcr.io");
+        const from = script.indexOf('_registry="${1:-}"');
+        const trap = script.slice(from, script.indexOf("\n", script.indexOf("trap ", from)));
+        const config = mkdtempSync(path.join(tmpdir(), "opscrew-bitbucket-login-"));
+        try {
+          // As `docker login docker.io` leaves it: under Docker Hub's own name, not `docker.io`.
+          writeFileSync(
+            path.join(config, "config.json"),
+            '{"auths":{"https://index.docker.io/v1/":{"auth":"x"}}}',
+          );
+          const { stdout, stderr } = spawnSync(SH_BIN as string, ["-s", "--", image], {
+            // Its own output goes nowhere, so the fake speaks on another one.
+            input: `exec 3>&1\ndocker() { echo "docker $*" >&3; }\nset -eu\n${trap}\n`,
+            encoding: "utf8",
+            env: { ...process.env, DOCKER_CONFIG: config.replaceAll("\\", "/") },
+          });
+          expect(stdout, `${label} ${stderr}`).toBe("docker logout docker.io\n");
+          expect(existsSync(path.join(config, "config.json")), label).toBe(false);
+        } finally {
+          rmSync(config, { recursive: true, force: true });
+        }
+      }
+    },
+  );
+});
+
+describe("what a Bitbucket step does with its logins and its run's variables (#638)", () => {
+  const TOKEN = fakeSecret("bitbucket-token", "registry");
+  const plans = {
+    hosted: bitbucketPlan("docker-hub", "docker.io/acme"),
+    own: DeployPlanSchema.parse({
+      ...bitbucketPlan("docker-hub", "docker.io/acme"),
+      cicd: { ...bitbucketPlan("docker-hub", "docker.io/acme").cicd, runnerLabels: ["home"] },
+    }),
+  };
+  const scriptsOf = (plan: DeployPlan) =>
+    collectScripts(
+      parsedDoc(
+        renderBitbucketPipeline(plan, { ...testContext(), pinnedTarget: PINNED_TARGET }).content,
+      ),
+    );
+  /** The last line of a step's opening lines: the end of its check of `DOCKER_HOST`. */
+  const START_END = "other_docker ;; esac ;; esac";
+  /** A step's opening lines, which clear the tools' settings and check `DOCKER_HOST`. */
+  const startOf = (script: string) => {
+    const end = script.indexOf(START_END);
+    expect(end).toBeGreaterThan(0);
+    return script.slice(0, end + START_END.length);
+  };
+  /**
+   * Fakes for a build: the login writes its file as Docker does, the build notes its arguments
+   * and copies its context.
+   */
+  const FAKES = [
+    'ssh() { echo "deploy@198.51.100.10: Permission denied (publickey)."; return 255; }',
+    "uname() { echo x86_64; }",
+    "docker() {",
+    '  case "$1" in',
+    '    login) cat > "$DOCKER_CONFIG/config.json"; printf "%s" "$DOCKER_CONFIG" > "$WORK/login" ;;',
+    '    build) printf "%s\\n" "$@" > "$WORK/args"; cp -R . "$WORK/image"; if [ -n "${STOP:-}" ]; then kill -s "$STOP" $$; fi ;;',
+    "    inspect) echo \"docker.io/acme/shop@sha256:$(printf '%064d' 0)\" ;;",
+    "  esac",
+    "}",
+  ].join("\n");
+  /** Runs the build step in a clone; `files` are everything its image holds with `COPY . .`. */
+  const build = (plan: DeployPlan, env: Record<string, string> = {}) => {
+    const work = mkdtempSync(path.join(tmpdir(), "opscrew-bitbucket-step-"));
+    try {
+      const clone = path.join(work, "clone");
+      mkdirSync(clone);
+      writeFileSync(path.join(clone, "Dockerfile"), "FROM scratch\nCOPY . .\n");
+      const result = spawnSync(SH_BIN as string, ["-s"], {
+        input: `${FAKES}\n${scriptsOf(plan)[0]?.script}\n`,
+        encoding: "utf8",
+        cwd: clone,
+        env: {
+          ...process.env,
+          DOCKER_HOST: "tcp://localhost:2375",
+          WORK: work.replaceAll("\\", "/"),
+          BITBUCKET_CLONE_DIR: clone.replaceAll("\\", "/"),
+          BITBUCKET_COMMIT: "a".repeat(40),
+          BITBUCKET_REPO_IS_PRIVATE: "true",
+          OPSCREW_REGISTRY_USER: "acme",
+          OPSCREW_REGISTRY_TOKEN: TOKEN,
+          ...env,
+        },
+      });
+      const read = (name: string) => {
+        const file = path.join(work, name);
+        return existsSync(file) ? readFileSync(file, "utf8") : undefined;
+      };
+      const image = path.join(work, "image");
+      const files = existsSync(image)
+        ? readdirSync(image, { recursive: true, withFileTypes: true })
+            .filter((entry) => entry.isFile())
+            .map((entry) => readFileSync(path.join(entry.parentPath, entry.name), "utf8"))
+        : undefined;
+      const login = read("login");
+      const left =
+        login === undefined
+          ? undefined
+          : spawnSync(SH_BIN as string, ["-c", 'test -e "$1"', "sh", login]).status === 0;
+      return { result, files, login, left, args: read("args")?.split("\n") };
+    } finally {
+      rmSync(work, { recursive: true, force: true });
     }
-    expect(scripts[0]?.script).not.toContain("remove_ssh_dir");
+  };
+
+  it.skipIf(SH_BIN === undefined)(
+    "keeps the registry's login out of an image with COPY . .",
+    () => {
+      for (const [name, plan] of Object.entries(plans)) {
+        const { result, files, login, left } = build(plan);
+        expect(result.status, `${name} ${result.stderr}`).toBe(0);
+        expect(login, name).toMatch(/^\/tmp\/opscrew-docker\./);
+        expect(files?.length, name).toBeGreaterThan(0);
+        expect(files?.join("\n"), name).not.toContain(TOKEN);
+        expect(left, name).toBe(false);
+      }
+    },
+  );
+
+  it.skipIf(SH_BIN === undefined)("removes the login when the step is stopped", () => {
+    for (const STOP of ["TERM", "INT", "HUP"]) {
+      const { result, login, left } = build(plans.own, { STOP });
+      expect(result.status, STOP).toBe(143);
+      expect(login, STOP).toBeDefined();
+      expect(left, STOP).toBe(false);
+    }
   });
+
+  it.skipIf(SH_BIN === undefined)("stops before the login when Docker is another machine's", () => {
+    for (const DOCKER_HOST of [
+      "tcp://192.0.2.10:2375",
+      "tcp://localhost:2375@192.0.2.10:2375",
+      "tcp://localhost.example.com:2375",
+      "tcp://localhost:",
+      "tcp://localhost:tcp://127.0.0.1:99",
+      "ssh://deploy@192.0.2.10",
+      "unix:///tmp/other.sock",
+    ]) {
+      const { result, login } = build(plans.hosted, { DOCKER_HOST });
+      expect(result.status, DOCKER_HOST).toBe(1);
+      expect(result.stderr).toContain("DOCKER_HOST points this step at a Docker");
+      expect(login).toBeUndefined();
+    }
+    for (const DOCKER_HOST of ["", "unix:///var/run/docker.sock", "tcp://127.0.0.1:2375"]) {
+      expect(build(plans.hosted, { DOCKER_HOST }).result.status, DOCKER_HOST).toBe(0);
+    }
+  });
+
+  it.skipIf(SH_BIN === undefined)("clears the tools' settings a run brought, in every step", () => {
+    const brought = {
+      DOCKER_CONTEXT: "other",
+      DOCKER_CUSTOM_HEADERS: "a=b",
+      DOCKER_AUTH_CONFIG: "{}",
+      BUILDX_BUILDER: "other",
+      BUILDKIT_HOST: "tcp://192.0.2.10:1234",
+      SSL_CERT_FILE: "/tmp/other.pem",
+      SSL_CERT_DIR: "/tmp/others",
+      TMPDIR: "/nowhere",
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "core.fsmonitor",
+      GIT_OBJECT_DIRECTORY: "/tmp/none",
+      XDG_CONFIG_HOME: "/tmp/config",
+      GODEBUG: "http2debug=2",
+    };
+    for (const { label, script } of scriptsOf(plans.hosted)) {
+      const start = startOf(script);
+      const names = Object.keys(brought).join("|");
+      const { status, stdout, stderr } = spawnSync(SH_BIN as string, ["-s"], {
+        input: `${start}\necho "host=$DOCKER_HOST"\nenv | grep -E '^(${names})=' || true\necho "$HOME $PATH" >&2\n`,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          DOCKER_HOST: "tcp://localhost:2375",
+          ...brought,
+          HOME: "/tmp/home",
+          PATH: `/tmp/programs:${process.env.PATH}`,
+        },
+      });
+      expect(status, `${label} ${stderr}`).toBe(0);
+      expect(stdout.trim(), label).toBe("host=tcp://localhost:2375");
+      expect(stderr, label).toContain("OpsCrew doesn't use these settings of this pipeline");
+      for (const name of Object.keys(brought)) expect(stderr, label).toContain(` ${name}`);
+      expect(stderr, label).not.toContain("/tmp/other.pem");
+      expect(stderr, label).toMatch(/\n\/root \/usr\/local\/sbin:/);
+      expect(stderr, label).not.toContain("/tmp/programs");
+    }
+  });
+
+  it.skipIf(SH_BIN === undefined)("keeps an owner's proxy, and says nothing about it", () => {
+    const proxy = { HTTPS_PROXY: "http://proxy.example.com:3128", NO_PROXY: "registry.lan" };
+    const { TMPDIR: _tmp, ...clean } = process.env;
+    for (const { label, script } of scriptsOf(plans.own)) {
+      const start = startOf(script);
+      const { status, stdout, stderr } = spawnSync(SH_BIN as string, ["-s"], {
+        input: `${start}\necho "$HTTPS_PROXY $NO_PROXY $DOCKER_VERSION"\n`,
+        encoding: "utf8",
+        env: {
+          ...Object.fromEntries(
+            Object.entries(clean).filter(
+              ([name]) => !/^(?:DOCKER|LD|OTEL|SSL|BUILD|GIT|XDG|GODEBUG)/.test(name),
+            ),
+          ),
+          ...proxy,
+          DOCKER_VERSION: "28",
+          // The own runner's after-script asks for it before these lines.
+          BITBUCKET_REPO_IS_PRIVATE: "true",
+          // A line of a stored value that only looks like a setting.
+          OPSCREW_APP_ENV: "A=1\nDOCKER_CONTEXT=b",
+        },
+      });
+      expect(status, label).toBe(0);
+      expect(stdout.trim(), label).toBe(`${proxy.HTTPS_PROXY} ${proxy.NO_PROXY} 28`);
+      expect(stderr, label).toBe("");
+    }
+  });
+
+  it.skipIf(SH_BIN === undefined)("takes a value that names a file as the text itself", () => {
+    for (const [name, plan] of Object.entries(plans)) {
+      const content = renderBitbucketPipeline(plan, {
+        ...testContext(),
+        pinnedTarget: PINNED_TARGET,
+      }).content;
+      expect(content, name).not.toContain('[ -f "${');
+    }
+    const dir = mkdtempSync(path.join(tmpdir(), "opscrew-bitbucket-values-"));
+    try {
+      const values = path.join(dir, "values");
+      writeFileSync(values, "LEAKED=1\n");
+      const { result, args } = build(plans.hosted, {
+        OPSCREW_BUILD_ENV: values.replaceAll("\\", "/"),
+      });
+      expect(result.status, result.stderr).toBe(0);
+      expect(args).toBeDefined();
+      expect(args?.join("\n")).not.toContain("LEAKED");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(SH_BIN === undefined)(
+    "refuses a build argument that is one of BuildKit's own settings",
+    () => {
+      const refused = build(plans.hosted, {
+        OPSCREW_BUILD_ENV: "NODE_ENV=production\nBUILDKIT_SYNTAX=docker.io/them/frontend",
+      });
+      expect(refused.result.status).toBe(1);
+      expect(refused.result.stderr).toContain(
+        "The build argument BUILDKIT_SYNTAX is one of the build tool's own settings, so nothing was built.",
+      );
+      expect(refused.args).toBeUndefined();
+      expect(refused.left).toBe(false);
+      const ordinary = build(plans.hosted, { OPSCREW_BUILD_ENV: "NODE_ENV=production" });
+      expect(ordinary.result.status, ordinary.result.stderr).toBe(0);
+      const args = ordinary.args ?? [];
+      expect(args[args.indexOf("NODE_ENV=production") - 1]).toBe("--build-arg");
+    },
+  );
 });

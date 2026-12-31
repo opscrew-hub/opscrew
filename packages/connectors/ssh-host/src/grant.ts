@@ -13,6 +13,11 @@
  * Every statement here is fixed text around the validated login name; the password goes between a
  * statement's two halves, so it is never part of a plan or a script.
  */
+import {
+  POSTGRES_LOGGING_OFF,
+  POSTGRES_NO_TRANSACTION_LIMIT,
+  POSTGRES_SESSION,
+} from "@opscrew/core";
 import { z } from "zod";
 import { MONITOR_LOGIN } from "./constants";
 import { ServiceNameSchema } from "./types";
@@ -84,7 +89,7 @@ interface GrantEngine {
   client: string;
   /** For MySQL and MariaDB: the bash line that signs in as root from the container's environment. */
   rootClient?: string;
-  /** Sent first to every client call (MongoDB's sign-in as root, Postgres's quiet warnings). */
+  /** Sent first to every client call (MongoDB's sign-in as root, Postgres's settings). */
   prelude: string;
   /** Prints `opscrew-read`, then `opscrew-login=<state>` when the login exists. */
   state: string;
@@ -98,6 +103,11 @@ interface GrantEngine {
   access: string;
   /** The statements that remove the login. */
   drop: string;
+  /**
+   * Prints the statements that end the removed login's sessions, none when it has none left: for the
+   * engines whose removal of a login doesn't end or stop them.
+   */
+  sessions?: string;
 }
 
 /** MySQL's and MariaDB's database-level privileges, in the order the state lists them. */
@@ -125,13 +135,57 @@ const MYSQL_PRIVILEGES = [
 /** `pg_has_role` of the login's row `r` in `pg_roles` for the role `of`. */
 const member = (of: string) => `pg_has_role(r.oid, '${of}', 'MEMBER')`;
 
+/**
+ * Whether every login may create in the schema `public`, as PostgreSQL before 15 lets them. A device's
+ * would then make functions there that the next restore or move loads with the rights of the app's own
+ * login: the superuser, without separate logins.
+ */
+const PUBLIC_CREATES =
+  "EXISTS (SELECT FROM pg_namespace n WHERE n.nspname = 'public' AND has_schema_privilege('public'::name, n.oid, 'CREATE'))";
+/**
+ * Takes that away where they may: a database without the schema has nothing to take. The app's own login
+ * keeps it: it is the superuser, or `app_owner`, the schema's owner.
+ */
+const CLOSE_PUBLIC = `DO $$ BEGIN IF ${PUBLIC_CREATES} THEN REVOKE CREATE ON SCHEMA public FROM PUBLIC; END IF; END $$;`;
+
 /** Postgres's client and prelude, for every login. */
 const POSTGRES = {
   title: "PostgreSQL",
   // The image trusts its own socket, where `app` (the superuser) signs in without a password.
-  client: "psql -X -q -t -A -v ON_ERROR_STOP=1 -U app -d app",
-  prelude: "SET client_min_messages = error;",
+  client: `env PGOPTIONS='${POSTGRES_SESSION} -c default_transaction_read_only=off -c statement_timeout=0 -c lock_timeout=0' psql -X -q -t -A -v ON_ERROR_STOP=1 -U app -d app`,
+  prelude: `${POSTGRES_NO_TRANSACTION_LIMIT} SET client_min_messages = error;`,
 } as const;
+
+/** `role` and its password, in the two halves around it, in a transaction the server doesn't log. */
+function withPassword(role: string): [string, string] {
+  return [`BEGIN; ${POSTGRES_LOGGING_OFF.join(" ")} ${role} PASSWORD '`, "'; COMMIT;"];
+}
+
+/**
+ * The statements that remove Postgres's `login`. It can't log in any more first, its sessions are
+ * ended, and only then, in one transaction, does what it made go: its functions are dropped, and the
+ * rest becomes `app_owner`'s where the app has its own logins (047). Without that login the rest is
+ * dropped too, but not tables, whose rows may be the app's: then the removal stops and says so, as it
+ * does when something else uses what the login made. Nothing of a login's ever becomes `app`'s.
+ */
+function removed(login: string): string {
+  const role = `"${login}"`;
+  const name = `'${login}'`;
+  const sessions = `FROM pg_stat_activity WHERE usename = ${name}`;
+  const made = `RAISE EXCEPTION 'The login ${login} can no longer log in, but objects it made in this or another database are still there: tables, or something that others use. Drop them or give them another owner, then try again.'`;
+  return [
+    `ALTER ROLE ${role} NOLOGIN;`,
+    "DO $$ DECLARE made text; BEGIN",
+    `FOR i IN 1..300 LOOP PERFORM pg_terminate_backend(pid) ${sessions}; EXIT WHEN NOT FOUND; PERFORM pg_sleep(0.1); PERFORM pg_stat_clear_snapshot(); END LOOP;`,
+    `IF EXISTS (SELECT ${sessions}) THEN RAISE EXCEPTION 'The sessions of the login ${login} did not end. Try again.'; END IF;`,
+    `SELECT string_agg(oid::regprocedure::text, ', ') INTO made FROM pg_proc WHERE proowner = ${name}::regrole;`,
+    "IF made IS NOT NULL THEN EXECUTE 'DROP ROUTINE ' || made; END IF;",
+    `IF to_regrole('app_owner') IS NOT NULL THEN REASSIGN OWNED BY ${role} TO app_owner;`,
+    `ELSIF EXISTS (SELECT FROM pg_class WHERE relowner = ${name}::regrole AND relkind IN ('r', 'p', 'm', 'f', 'S') AND relpersistence <> 't') THEN ${made}; END IF;`,
+    `DROP OWNED BY ${role}; DROP ROLE ${role};`,
+    `EXCEPTION WHEN dependent_objects_still_exist THEN ${made}; END $$;`,
+  ].join(" ");
+}
 
 function postgres(login: string, access: DeviceAccess): GrantEngine {
   const role = `"${login}"`;
@@ -139,22 +193,23 @@ function postgres(login: string, access: DeviceAccess): GrantEngine {
   return {
     ...POSTGRES,
     // Full access is all the data, never `app`'s superuser rights (they reach the server itself).
-    state: `SELECT 'opscrew-read'; SELECT 'opscrew-login=' || CASE WHEN NOT r.rolcanlogin OR r.rolsuper OR ${member("app")} OR NOT ${member("pg_read_all_data")} THEN 'other' WHEN ${member("pg_write_all_data")} THEN 'full' ELSE 'read-only' END FROM pg_roles r WHERE r.rolname = ${name};`,
+    state: `SELECT 'opscrew-read'; SELECT 'opscrew-login=' || CASE WHEN NOT r.rolcanlogin OR r.rolsuper OR ${member("app")} OR NOT ${member("pg_read_all_data")} OR ${PUBLIC_CREATES} THEN 'other' WHEN ${member("pg_write_all_data")} THEN 'full' ELSE 'read-only' END FROM pg_roles r WHERE r.rolname = ${name};`,
     want: access,
-    create: [`CREATE ROLE ${role} WITH LOGIN PASSWORD '`, "';"],
-    update: [`ALTER ROLE ${role} WITH LOGIN PASSWORD '`, "';"],
+    create: withPassword(`CREATE ROLE ${role} WITH LOGIN`),
+    update: withPassword(`ALTER ROLE ${role} WITH LOGIN`),
     access:
       access === "read-only"
-        ? `REVOKE pg_write_all_data FROM ${role}; GRANT pg_read_all_data TO ${role};`
-        : `GRANT pg_read_all_data, pg_write_all_data TO ${role};`,
-    drop: `REASSIGN OWNED BY ${role} TO app; DROP OWNED BY ${role}; DROP ROLE ${role};`,
+        ? `${CLOSE_PUBLIC} REVOKE pg_write_all_data FROM ${role}; GRANT pg_read_all_data TO ${role};`
+        : `${CLOSE_PUBLIC} GRANT pg_read_all_data, pg_write_all_data TO ${role};`,
+    drop: removed(login),
   };
 }
 
 /**
  * The monitoring login (research R7 "Postgres"): `LOGIN`, at most 3 connections, the password and
  * `pg_monitor`, every other attribute off. Its state is `monitor` only while it has exactly that:
- * a superuser, a member of `app` or a login that reads or writes the app's data is `other`.
+ * a superuser, a member of `app` or a login that reads or writes the app's data is `other`, and so is
+ * any login while all of them may create in `public`.
  */
 function postgresMonitor(): GrantEngine {
   const role = `"${MONITOR_LOGIN}"`;
@@ -163,12 +218,12 @@ function postgresMonitor(): GrantEngine {
   const more = ["app", "pg_read_all_data", "pg_write_all_data"].map(member).join(" OR ");
   return {
     ...POSTGRES,
-    state: `SELECT 'opscrew-read'; SELECT 'opscrew-login=' || CASE WHEN NOT r.rolcanlogin OR r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls OR r.rolconnlimit <> 3 OR ${more} OR NOT ${member("pg_monitor")} THEN 'other' ELSE 'monitor' END FROM pg_roles r WHERE r.rolname = '${MONITOR_LOGIN}';`,
+    state: `SELECT 'opscrew-read'; SELECT 'opscrew-login=' || CASE WHEN NOT r.rolcanlogin OR r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls OR r.rolconnlimit <> 3 OR ${more} OR NOT ${member("pg_monitor")} OR ${PUBLIC_CREATES} THEN 'other' ELSE 'monitor' END FROM pg_roles r WHERE r.rolname = '${MONITOR_LOGIN}';`,
     want: "monitor",
-    create: [`CREATE ROLE ${role} WITH ${attributes} PASSWORD '`, "';"],
-    update: [`ALTER ROLE ${role} WITH ${attributes} PASSWORD '`, "';"],
-    access: `GRANT pg_monitor TO ${role};`,
-    drop: `REASSIGN OWNED BY ${role} TO app; DROP OWNED BY ${role}; DROP ROLE ${role};`,
+    create: withPassword(`CREATE ROLE ${role} WITH ${attributes}`),
+    update: withPassword(`ALTER ROLE ${role} WITH ${attributes}`),
+    access: `${CLOSE_PUBLIC} GRANT pg_monitor TO ${role};`,
+    drop: removed(MONITOR_LOGIN),
   };
 }
 
@@ -196,6 +251,7 @@ function mysql(kind: "mysql" | "mariadb", login: string, access: DeviceAccess): 
         ? `${reset} GRANT SELECT, SHOW VIEW ON app.* TO ${user};`
         : `${reset} GRANT ALL PRIVILEGES ON app.* TO ${user};`,
     drop: `DROP USER IF EXISTS ${user};`,
+    sessions: `SELECT CONCAT('KILL ', id, ';') FROM information_schema.processlist WHERE user = '${login}';`,
   };
 }
 

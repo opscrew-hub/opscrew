@@ -143,7 +143,7 @@ export class FakeServer implements RemoteExec {
       this.data.set(loaded, this.dump);
       return ok();
     }
-    const measured = match(/exec -T (\S+) psql .*pg_database_size/);
+    const measured = match(/exec -T (?:-e '[^']*' )?(\S+) psql .*pg_database_size/);
     if (measured !== undefined) return ok(`${(this.data.get(measured) ?? "").length}\n`);
     const dumped = match(/exec -T (\S+) pg_dump/);
     if (dumped !== undefined) {

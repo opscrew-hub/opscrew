@@ -131,6 +131,30 @@ describe("inspect", () => {
 
     expect(await docker.inspect("shop-worker-1")).toEqual({ restarts: 0, oomKilled: false });
   });
+
+  it("says only whether the container's own GAMESERVER is set, never a variable's value", async () => {
+    const { engine, docker } = setup();
+    const password = fakeSecret("generic-password", "game");
+    const inspectWith = (env: string[]) => {
+      engine.route("/containers/shop-app-1/json", {
+        json: {
+          RestartCount: 0,
+          State: { StartedAt: "0001-01-01T00:00:00Z" },
+          HostConfig: { Memory: 0 },
+          Config: { Env: env },
+        },
+      });
+      return docker.inspect("shop-app-1");
+    };
+
+    const game = await inspectWith(["GAMESERVER=pzserver", `ADMINPASSWORD=${password}`]);
+    expect(game).toEqual({ restarts: 0, oomKilled: false, game: true });
+    expect(JSON.stringify(game)).not.toContain("pzserver");
+    expect(JSON.stringify(game)).not.toContain(password);
+    for (const env of [["GAMESERVER="], ["MY_GAMESERVER=pzserver"], ["GAMESERVERS=x"]]) {
+      expect(await inspectWith(env)).toEqual({ restarts: 0, oomKilled: false });
+    }
+  });
 });
 
 describe("stats", () => {
@@ -239,7 +263,7 @@ describe("logs", () => {
       stderr: "1",
       timestamps: "1",
       follow: "0",
-      tail: "200",
+      tail: "202",
     });
   });
 
@@ -354,13 +378,13 @@ describe("a line Docker split into parts", () => {
     const lines = await linesOf([
       muxFrame(1, `${TS1} first part, `),
       muxFrame(2, `${TS2} an error between\n`),
-      muxFrame(1, `${TS2} second part, `),
-      muxFrame(1, `${TS3} last part\n${TS3} next line\n`),
+      muxFrame(1, `${TS1} second part, `),
+      muxFrame(1, `${TS1} last part\n${TS3} next line\n`),
     ]);
 
     expect(lines).toEqual([
       { stream: "stderr", ts: TS2, text: "an error between" },
-      { stream: "stdout", ts: TS1, text: "first part, second part, last part" },
+      { stream: "stdout", ts: TS1, text: "first part, second part, last part", parts: 3 },
       { stream: "stdout", ts: TS3, text: "next line" },
     ]);
   });
@@ -370,17 +394,17 @@ describe("a line Docker split into parts", () => {
     const cut = text.length - 1;
     const lines = await linesOf([
       muxFrame(1, Buffer.concat([Buffer.from(`${TS1} `), text.subarray(0, cut)])),
-      muxFrame(1, Buffer.concat([Buffer.from(`${TS2} `), text.subarray(cut), Buffer.from("\n")])),
+      muxFrame(1, Buffer.concat([Buffer.from(`${TS1} `), text.subarray(cut), Buffer.from("\n")])),
     ]);
 
-    expect(lines).toEqual([{ stream: "stdout", ts: TS1, text: "prix: 12 €" }]);
+    expect(lines).toEqual([{ stream: "stdout", ts: TS1, text: "prix: 12 €", parts: 2 }]);
   });
 
   it("holds at most 2 × 64 KiB of a line, and leaves out the rest of it", async () => {
     const part = "x".repeat(16 * 1024);
     const lines = await linesOf([
-      ...Array.from({ length: 10 }, (_, i) => muxFrame(1, `${i === 0 ? TS1 : TS2} ${part}`)),
-      muxFrame(1, `${TS3} end\n`),
+      ...Array.from({ length: 10 }, () => muxFrame(1, `${TS1} ${part}`)),
+      muxFrame(1, `${TS1} end\n`),
       muxFrame(1, `${TS3} next\n`),
     ]);
 
@@ -395,11 +419,12 @@ describe("a line Docker split into parts", () => {
     // 1 + 2 × 8,191 bytes, then parts of 8,192 two-byte characters: the cap falls inside one.
     const lines = await linesOf([
       muxFrame(1, `${TS1} x${"é".repeat(8191)}`),
-      ...Array.from({ length: 8 }, () => muxFrame(1, `${TS2} ${"é".repeat(8192)}`)),
+      ...Array.from({ length: 8 }, () => muxFrame(1, `${TS1} ${"é".repeat(8192)}`)),
+      muxFrame(1, `${TS1} cut short`),
     ]);
 
     expect(lines).toEqual([
-      { stream: "stdout", ts: TS1, text: `x${"é".repeat(65_535)}`, capped: true },
+      { stream: "stdout", ts: TS1, text: `x${"é".repeat(65_535)}`, capped: true, parts: 10 },
     ]);
   });
 
@@ -410,6 +435,54 @@ describe("a line Docker split into parts", () => {
       { stream: "stdout", ts: TS1, text: "written" },
       { stream: "stderr", ts: TS2, text: "cut short" },
     ]);
+  });
+
+  it("ends last words without a newline where the next start's first line follows", async () => {
+    const lines = await linesOf([
+      muxFrame(1, `${TS1} last words`),
+      muxFrame(1, `${TS2} starting\n`),
+    ]);
+    expect(lines.map((line) => line.text)).toEqual(["last words", "starting"]);
+  });
+
+  it("leaves out a held line whose last part is full, since more of it was coming", async () => {
+    const lines = await linesOf([
+      muxFrame(1, `${TS1} written\n`),
+      muxFrame(1, `${TS1} ${"x".repeat(16_383)}\uFFFD`),
+      muxFrame(2, `${TS2} ${"x".repeat(16_384)}`),
+    ]);
+    expect(lines).toEqual([{ stream: "stdout", ts: TS1, text: "written" }]);
+  });
+
+  it("leaves out the lines a tail starts inside, of either stream", async () => {
+    const { engine, docker } = setup();
+    const tailOf = (tail: number, chunks: Uint8Array[]) => {
+      engine.route("/containers/shop-app-1/logs", { chunks });
+      return collect(docker.logs("shop-app-1", { tail }, new AbortController().signal));
+    };
+    const rests = [muxFrame(1, `${TS1} rest of one\n`), muxFrame(2, `${TS2} rest of another\n`)];
+    const next = [1, 2, 3].map((n) => muxFrame(1, `2026-11-26T10:00:0${n}.000000000Z line ${n}\n`));
+    // Five parts for a tail of three: both lines may have begun before them.
+    expect((await tailOf(3, [...rests, ...next])).map((line) => line.text)).toEqual([
+      "line 1",
+      "line 2",
+      "line 3",
+    ]);
+    // Four: Docker had no more, so every line is whole; the last three are given.
+    expect((await tailOf(3, [...rests, ...next.slice(1)])).map((line) => line.text)).toEqual([
+      "rest of another",
+      "line 2",
+      "line 3",
+    ]);
+    // Nothing whole was read, and a rotated log is far longer than its tail.
+    const parts = ["a", "b"].map((c) => muxFrame(1, `${TS1} ${c.repeat(16_384)}`));
+    expect((await tailOf(1, [...parts, ...rests.slice(0, 1)])).map((line) => line.text)).toEqual([
+      expect.stringContaining("left this line out"),
+    ]);
+    const long = Array.from({ length: 140 }, () => muxFrame(1, `${TS2} ${"x".repeat(16_000)}\n`));
+    const rotated = await tailOf(1000, [...rests.slice(0, 1), ...long, ...next]);
+    expect(rotated.map((line) => line.text)).not.toContain("rest of one");
+    expect(rotated.at(-1)?.text).toBe("line 3");
   });
 });
 
@@ -641,15 +714,28 @@ describe("events", () => {
 });
 
 describe("logs of stderr only", () => {
-  it("asks Docker for stderr alone", async () => {
+  it("reads both streams, which Docker's tail counts, and gives stderr's lines alone", async () => {
     const { engine, docker } = setup();
-    engine.route("/containers/shop-app-1/logs", { chunks: [] });
-    await collect(
-      docker.logs("shop-app-1", { tail: 50, stderrOnly: true }, new AbortController().signal),
+    const line = (stream: 1 | 2, second: number, text: string) =>
+      muxFrame(stream, `2026-12-26T10:00:0${second}.000000000Z ${text}\n`);
+    // Docker's answer to a tail of 5 that starts inside stderr's first line.
+    engine.route("/containers/shop-app-1/logs", {
+      chunks: [
+        line(2, 1, "the rest of a line"),
+        line(1, 2, "out"),
+        line(1, 3, "out"),
+        line(2, 4, "Error: one"),
+        line(2, 5, "Error: two"),
+      ],
+    });
+    const lines = await collect(
+      docker.logs("shop-app-1", { tail: 3, stderrOnly: true }, new AbortController().signal),
     );
+    expect(lines.map((l) => l.text)).toEqual(["Error: one", "Error: two"]);
     const sent = query(engine.calls[0]?.path ?? "");
-    expect(sent.get("stdout")).toBe("0");
+    expect(sent.get("stdout")).toBe("1");
     expect(sent.get("stderr")).toBe("1");
+    expect(sent.get("tail")).toBe("5");
   });
 });
 

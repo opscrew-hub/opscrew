@@ -21,6 +21,7 @@ import {
   ScriptedRunner,
   testPlan,
 } from "../testing";
+import { additionsContext } from "./additions";
 import { runProvision } from "./run";
 import type { ProvisionServices } from "./types";
 
@@ -186,9 +187,13 @@ describe.skipIf(!findExecutable("git"))("opscrew provision: the app's own additi
     );
     expect(checked.message).toContain("Can not find handler");
     const [run] = s.docker.filter((args) => args[0] === "run");
-    // Without a network, kamal-proxy's name on the container's loopback for openlitespeed -t.
+    // Without a network, kamal-proxy's name and the relay's on the container's loopback for
+    // openlitespeed -t.
     expect(run).toEqual(
-      expect.arrayContaining(["--network", "none", "--add-host", "kamal-proxy:127.0.0.1"]),
+      expect.arrayContaining([
+        ...["--network", "none", "--add-host", "kamal-proxy:127.0.0.1"],
+        "openlitespeed-relay:127.0.0.1",
+      ]),
     );
     expect(run?.slice(-5)).toEqual([
       "--entrypoint",
@@ -222,6 +227,20 @@ describe.skipIf(!findExecutable("git"))("opscrew provision: the app's own additi
     expect(workflow).toContain(CADDY);
     // The additions are committed with the deployment files, so the deploy finds them.
     expect(await s.git(s.root, "show", "--name-only", "HEAD")).toContain(CADDY);
+  });
+
+  it("tells the site when nginx's additions send X-Real-IP themselves", async () => {
+    const s = await project({ docker: () => ok() });
+    const base = testPlan({ domain: "shop.example.com" });
+    const nginx = DeployPlanSchema.parse({ ...base, target: { ...base.target, edge: "nginx" } });
+    expect(await additionsContext(s.root, nginx)).toEqual({});
+    await write(s, NGINX, "gzip on;\n");
+    expect(await additionsContext(s.root, nginx)).toEqual({ additions: true });
+    await write(s, NGINX, "proxy_set_header X-Real-IP $remote_addr;\n");
+    expect(await additionsContext(s.root, nginx)).toEqual({
+      additions: true,
+      additionsRealIp: true,
+    });
   });
 
   it("does not download the proxy's image when this computer already has it", async () => {

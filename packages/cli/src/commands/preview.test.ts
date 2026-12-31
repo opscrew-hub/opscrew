@@ -130,13 +130,16 @@ describe("opscrew preview list", () => {
 
 describe("opscrew preview logs", () => {
   it("prints a preview's lines, redacted", async () => {
-    const { ctx, commands } = await previewProject(() => ({
+    const at = "2026-10-11T11:00:01.000000123Z";
+    const { ctx, commands } = await previewProject((command) => ({
       exitCode: 0,
-      stdout: `web-1 | listening on 3000\nweb-1 | token ${HCLOUD_TOKEN}\nopscrew-preview: listed 2\n`,
+      stdout: command.startsWith("docker ps")
+        ? "shop-preview-pr-42-web-1\n"
+        : `${at} listening on 3000\n${at} token ${HCLOUD_TOKEN}\n`,
     }));
     expect(await run(ctx, "preview", "logs", "42", "--env", "preview"), ctx.errors).toBe(0);
-    expect(commands).toEqual([`${COMMAND} logs 42`]);
-    expect(ctx.output).toContain("web-1 | listening on 3000");
+    expect(commands.at(-1)).toBe("docker logs --timestamps --tail 202 shop-preview-pr-42-web-1");
+    expect(ctx.output).toContain("== shop-preview-pr-42-web-1 ==\nlistening on 3000\n");
     expectNoLeak(ctx.output + ctx.errors);
   });
 

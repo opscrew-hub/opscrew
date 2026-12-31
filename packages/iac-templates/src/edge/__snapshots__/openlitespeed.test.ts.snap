@@ -69,9 +69,63 @@ context / {
 Header set X-Content-Type-Options "nosniff"
 Header set X-Frame-Options "SAMEORIGIN"
 Header set Referrer-Policy "strict-origin-when-cross-origin"
+RequestHeader unset X-Real-IP
+RequestHeader unset Forwarded
+RequestHeader unset X-Client-IP
+RequestHeader unset X-Cluster-Client-IP
+RequestHeader unset True-Client-IP
+RequestHeader unset CF-Connecting-IP
+RequestHeader unset CF-Connecting-IPv6
+RequestHeader unset Fastly-Client-IP
+RequestHeader unset X-Forwarded_For
+RequestHeader unset X_Forwarded-For
+RequestHeader unset X_Forwarded_For
+RequestHeader unset X-Real_IP
+RequestHeader unset X_Real-IP
+RequestHeader unset X_Real_IP
+RequestHeader unset X-Client_IP
+RequestHeader unset X_Client-IP
+RequestHeader unset X_Client_IP
+RequestHeader unset X-Cluster-Client_IP
+RequestHeader unset X-Cluster_Client-IP
+RequestHeader unset X-Cluster_Client_IP
+RequestHeader unset X_Cluster-Client-IP
+RequestHeader unset X_Cluster-Client_IP
+RequestHeader unset X_Cluster_Client-IP
+RequestHeader unset X_Cluster_Client_IP
+RequestHeader unset True-Client_IP
+RequestHeader unset True_Client-IP
+RequestHeader unset True_Client_IP
+RequestHeader unset CF-Connecting_IP
+RequestHeader unset CF_Connecting-IP
+RequestHeader unset CF_Connecting_IP
+RequestHeader unset CF-Connecting_IPv6
+RequestHeader unset CF_Connecting-IPv6
+RequestHeader unset CF_Connecting_IPv6
+RequestHeader unset Fastly-Client_IP
+RequestHeader unset Fastly_Client-IP
+RequestHeader unset Fastly_Client_IP
 RequestHeader unset X-Forwarded-For
 RequestHeader unset X-Forwarded-Host
 RequestHeader unset X-Forwarded-Proto
+RequestHeader unset X-Forwarded-Scheme
+RequestHeader unset X-Forwarded-Ssl
+RequestHeader unset X-Forwarded-Port
+RequestHeader unset X-Forwarded_Host
+RequestHeader unset X_Forwarded-Host
+RequestHeader unset X_Forwarded_Host
+RequestHeader unset X-Forwarded_Proto
+RequestHeader unset X_Forwarded-Proto
+RequestHeader unset X_Forwarded_Proto
+RequestHeader unset X-Forwarded_Scheme
+RequestHeader unset X_Forwarded-Scheme
+RequestHeader unset X_Forwarded_Scheme
+RequestHeader unset X-Forwarded_Ssl
+RequestHeader unset X_Forwarded-Ssl
+RequestHeader unset X_Forwarded_Ssl
+RequestHeader unset X-Forwarded_Port
+RequestHeader unset X_Forwarded-Port
+RequestHeader unset X_Forwarded_Port
   END_extraHeaders
 }
 
@@ -80,11 +134,6 @@ RequestHeader unset X-Forwarded-Proto
 context exp:^/(\\.well-known/acme-challenge/[^/]+)$ {
   location                /var/www/acme/$1
   allowBrowse             1
-}
-
-# WebSockets: an Upgrade request reaches the app as one.
-websocket / {
-  address                 blog-kamal-proxy:80
 }
 
 rewrite {
@@ -96,6 +145,11 @@ RewriteCond %{HTTP_HOST} !^(blog\\.example\\.com)(:[0-9]+)?$ [NC]
 RewriteRule ^ - [F]
 RewriteCond %{HTTPS} on
 RewriteRule ^ - [F]
+# WebSockets: an Upgrade request reaches the app as one, through the relay.
+RewriteCond %{HTTP:Upgrade} ^websocket$ [NC]
+RewriteCond %{REQUEST_URI} !^/\\.well-known/acme-challenge/
+RewriteCond %{THE_REQUEST} ^\\S+\\s(/\\S*)
+RewriteRule ^ ws://openlitespeed-relay:8080/http/-/blog-kamal-proxy:80/%{REMOTE_ADDR}%{ENV:OPSCREW_ASKED} [E=OPSCREW_ASKED:%1,P,NE]
   END_rules
 }
 
@@ -179,9 +233,63 @@ Header set Strict-Transport-Security "max-age=31536000; includeSubDomains"
 Header set X-Content-Type-Options "nosniff"
 Header set X-Frame-Options "SAMEORIGIN"
 Header set Referrer-Policy "strict-origin-when-cross-origin"
+RequestHeader unset X-Real-IP
+RequestHeader unset Forwarded
+RequestHeader unset X-Client-IP
+RequestHeader unset X-Cluster-Client-IP
+RequestHeader unset True-Client-IP
+RequestHeader unset CF-Connecting-IP
+RequestHeader unset CF-Connecting-IPv6
+RequestHeader unset Fastly-Client-IP
+RequestHeader unset X-Forwarded_For
+RequestHeader unset X_Forwarded-For
+RequestHeader unset X_Forwarded_For
+RequestHeader unset X-Real_IP
+RequestHeader unset X_Real-IP
+RequestHeader unset X_Real_IP
+RequestHeader unset X-Client_IP
+RequestHeader unset X_Client-IP
+RequestHeader unset X_Client_IP
+RequestHeader unset X-Cluster-Client_IP
+RequestHeader unset X-Cluster_Client-IP
+RequestHeader unset X-Cluster_Client_IP
+RequestHeader unset X_Cluster-Client-IP
+RequestHeader unset X_Cluster-Client_IP
+RequestHeader unset X_Cluster_Client-IP
+RequestHeader unset X_Cluster_Client_IP
+RequestHeader unset True-Client_IP
+RequestHeader unset True_Client-IP
+RequestHeader unset True_Client_IP
+RequestHeader unset CF-Connecting_IP
+RequestHeader unset CF_Connecting-IP
+RequestHeader unset CF_Connecting_IP
+RequestHeader unset CF-Connecting_IPv6
+RequestHeader unset CF_Connecting-IPv6
+RequestHeader unset CF_Connecting_IPv6
+RequestHeader unset Fastly-Client_IP
+RequestHeader unset Fastly_Client-IP
+RequestHeader unset Fastly_Client_IP
 RequestHeader unset X-Forwarded-For
 RequestHeader unset X-Forwarded-Host
 RequestHeader unset X-Forwarded-Proto
+RequestHeader unset X-Forwarded-Scheme
+RequestHeader unset X-Forwarded-Ssl
+RequestHeader unset X-Forwarded-Port
+RequestHeader unset X-Forwarded_Host
+RequestHeader unset X_Forwarded-Host
+RequestHeader unset X_Forwarded_Host
+RequestHeader unset X-Forwarded_Proto
+RequestHeader unset X_Forwarded-Proto
+RequestHeader unset X_Forwarded_Proto
+RequestHeader unset X-Forwarded_Scheme
+RequestHeader unset X_Forwarded-Scheme
+RequestHeader unset X_Forwarded_Scheme
+RequestHeader unset X-Forwarded_Ssl
+RequestHeader unset X_Forwarded-Ssl
+RequestHeader unset X_Forwarded_Ssl
+RequestHeader unset X-Forwarded_Port
+RequestHeader unset X_Forwarded-Port
+RequestHeader unset X_Forwarded_Port
   END_extraHeaders
 }
 
@@ -190,11 +298,6 @@ RequestHeader unset X-Forwarded-Proto
 context exp:^/(\\.well-known/acme-challenge/[^/]+)$ {
   location                /var/www/acme/$1
   allowBrowse             1
-}
-
-# WebSockets: an Upgrade request reaches the app as one.
-websocket / {
-  address                 blog-kamal-proxy:80
 }
 
 rewrite {
@@ -207,6 +310,11 @@ RewriteRule ^ - [F]
 RewriteCond %{HTTPS} !on
 RewriteCond %{REQUEST_URI} !^/\\.well-known/acme-challenge/
 RewriteRule ^(.*)$ https://%{HTTP_HOST}$1 [R=308,L]
+# WebSockets: an Upgrade request reaches the app as one, through the relay.
+RewriteCond %{HTTP:Upgrade} ^websocket$ [NC]
+RewriteCond %{REQUEST_URI} !^/\\.well-known/acme-challenge/
+RewriteCond %{THE_REQUEST} ^\\S+\\s(/\\S*)
+RewriteRule ^ ws://openlitespeed-relay:8080/https/-/blog-kamal-proxy:80/%{REMOTE_ADDR}%{ENV:OPSCREW_ASKED} [E=OPSCREW_ASKED:%1,P,NE]
   END_rules
 }
 
@@ -309,15 +417,64 @@ Header set Strict-Transport-Security "max-age=31536000; includeSubDomains"
 Header set X-Content-Type-Options "nosniff"
 Header set X-Frame-Options "SAMEORIGIN"
 Header set Referrer-Policy "strict-origin-when-cross-origin"
+RequestHeader unset X-Real-IP
+RequestHeader unset Forwarded
+RequestHeader unset X-Client-IP
+RequestHeader unset X-Cluster-Client-IP
+RequestHeader unset True-Client-IP
+RequestHeader unset CF-Connecting-IP
+RequestHeader unset CF-Connecting-IPv6
+RequestHeader unset Fastly-Client-IP
+RequestHeader unset X-Forwarded_For
+RequestHeader unset X_Forwarded-For
+RequestHeader unset X_Forwarded_For
+RequestHeader unset X-Real_IP
+RequestHeader unset X_Real-IP
+RequestHeader unset X_Real_IP
+RequestHeader unset X-Client_IP
+RequestHeader unset X_Client-IP
+RequestHeader unset X_Client_IP
+RequestHeader unset X-Cluster-Client_IP
+RequestHeader unset X-Cluster_Client-IP
+RequestHeader unset X-Cluster_Client_IP
+RequestHeader unset X_Cluster-Client-IP
+RequestHeader unset X_Cluster-Client_IP
+RequestHeader unset X_Cluster_Client-IP
+RequestHeader unset X_Cluster_Client_IP
+RequestHeader unset True-Client_IP
+RequestHeader unset True_Client-IP
+RequestHeader unset True_Client_IP
+RequestHeader unset CF-Connecting_IP
+RequestHeader unset CF_Connecting-IP
+RequestHeader unset CF_Connecting_IP
+RequestHeader unset CF-Connecting_IPv6
+RequestHeader unset CF_Connecting-IPv6
+RequestHeader unset CF_Connecting_IPv6
+RequestHeader unset Fastly-Client_IP
+RequestHeader unset Fastly_Client-IP
+RequestHeader unset Fastly_Client_IP
 RequestHeader unset X-Forwarded-For
 RequestHeader unset X-Forwarded-Host
 RequestHeader unset X-Forwarded-Proto
+RequestHeader unset X-Forwarded-Scheme
+RequestHeader unset X-Forwarded-Ssl
+RequestHeader unset X-Forwarded-Port
+RequestHeader unset X-Forwarded_Host
+RequestHeader unset X_Forwarded-Host
+RequestHeader unset X_Forwarded_Host
+RequestHeader unset X-Forwarded_Proto
+RequestHeader unset X_Forwarded-Proto
+RequestHeader unset X_Forwarded_Proto
+RequestHeader unset X-Forwarded_Scheme
+RequestHeader unset X_Forwarded-Scheme
+RequestHeader unset X_Forwarded_Scheme
+RequestHeader unset X-Forwarded_Ssl
+RequestHeader unset X_Forwarded-Ssl
+RequestHeader unset X_Forwarded_Ssl
+RequestHeader unset X-Forwarded_Port
+RequestHeader unset X_Forwarded-Port
+RequestHeader unset X_Forwarded_Port
   END_extraHeaders
-}
-
-# WebSockets: an Upgrade request reaches the app as one.
-websocket / {
-  address                 shop-kamal-proxy:80
 }
 
 rewrite {
@@ -331,6 +488,10 @@ RewriteCond %{HTTPS} !on
 RewriteRule ^(.*)$ https://%{HTTP_HOST}$1 [R=308,L]
 RewriteCond %{HTTP_HOST} ^www\\.example\\.com(:[0-9]+)?$ [NC]
 RewriteRule ^(.*)$ https://example.com$1 [R=308,L]
+# WebSockets: an Upgrade request reaches the app as one, through the relay.
+RewriteCond %{HTTP:Upgrade} ^websocket$ [NC]
+RewriteCond %{THE_REQUEST} ^\\S+\\s(/\\S*)
+RewriteRule ^ ws://openlitespeed-relay:8080/https/-/shop-kamal-proxy:80/%{REMOTE_ADDR}%{ENV:OPSCREW_ASKED} [E=OPSCREW_ASKED:%1,P,NE]
   END_rules
 }
 
@@ -370,11 +531,11 @@ include /usr/local/lsws/conf/sites/shop.additions
 exports[`snapshots > the OpenLiteSpeed edge 1`] = `
 "# Generated by OpsCrew and shared by every OpsCrew app on this server; any app's \`opscrew provision\` regenerates it.
 # OpsCrew's shared edge on the server (/srv/edge, Compose project opscrew-edge), in front of
-# every OpsCrew app there: OpenLiteSpeed, certbot and kamal-proxy. Each app's deploy brings this file and puts it
+# every OpsCrew app there: OpenLiteSpeed, its relay (nginx), certbot and kamal-proxy. Each app's deploy brings this file and puts it
 # in /srv/edge only when its x-opscrew-edge-version is larger than the server's, or when its
 # x-opscrew-edge-proxy differs (the switch, while the server holds one OpsCrew app).
 name: opscrew-edge
-x-opscrew-edge-version: 2026123001
+x-opscrew-edge-version: 2026123102
 x-opscrew-edge-proxy: openlitespeed
 services:
   kamal-proxy:
@@ -433,6 +594,7 @@ services:
           mkdir -p /tmp/lshttpd /var/www/opscrew
           install -d -m 0755 -o nobody -g nogroup /dev/shm/ols
           cp /etc/opscrew/httpd_config.conf /usr/local/lsws/conf/httpd_config.conf
+          if [ ! -e /proc/net/if_inet6 ]; then sed -i 's/\\[ANY\\]:/*:/' /usr/local/lsws/conf/httpd_config.conf; fi
           cp /etc/opscrew/catchall.conf /usr/local/lsws/conf/catchall.conf
           cat /etc/opscrew/error.html > /var/www/opscrew/opscrew-error.html
           rm -rf /usr/local/lsws/conf/sites /usr/local/lsws/conf/auth
@@ -507,9 +669,10 @@ services:
       start_period: 30s
       start_interval: 1s
     labels:
-      dev.opscrew.openlitespeed-conf-sha256: 4990fe9ef64ae65ea173ed0851ff9c19655a7e07a8a48b211ed9ce58b49dbd65
+      dev.opscrew.openlitespeed-conf-sha256: 3adf40cbebd97139801433f86e5dc75dc70eb5a1886809fc0a1a969c8723773c
     depends_on:
       - kamal-proxy
+      - openlitespeed-relay
     security_opt: *a1
     logging:
       driver: json-file
@@ -526,6 +689,39 @@ services:
       - NET_BIND_SERVICE
       - SETGID
       - SETUID
+    networks:
+      - opscrew-edge
+      - opscrew-edge-public
+  openlitespeed-relay:
+    image: <pin:IMAGES.nginx>
+    restart: unless-stopped
+    mem_limit: 64m
+    memswap_limit: 64m
+    configs:
+      - source: openlitespeed-relay
+        target: /etc/nginx/nginx.conf
+    entrypoint:
+      - nginx
+      - -g
+      - daemon off;
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - test -s /tmp/nginx.pid
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      start_interval: 1s
+    labels:
+      dev.opscrew.nginx-conf-sha256: 980de84ab9f8e4861a8eb5c2ad414e075e4983693eadf104186d75b2e2397fc9
+    security_opt: *a1
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    cap_drop:
+      - ALL
     networks:
       - opscrew-edge
   certbot:
@@ -614,14 +810,14 @@ configs:
       }
 
       listener HTTP {
-        address                 *:80
+        address                 [ANY]:80
         secure                  0
         include /usr/local/lsws/conf/sites/*.map
         map                     _catchall *
       }
 
       listener HTTPS {
-        address                 *:443
+        address                 [ANY]:443
         secure                  1
         keyFile                 /usr/local/lsws/conf/default.invalid.key
         certFile                /usr/local/lsws/conf/default.invalid.pem
@@ -705,6 +901,7 @@ configs:
         mkdir -p /tmp/lshttpd /var/www/opscrew
         install -d -m 0755 -o nobody -g nogroup /dev/shm/ols
         cp /etc/opscrew/httpd_config.conf /usr/local/lsws/conf/httpd_config.conf
+        if [ ! -e /proc/net/if_inet6 ]; then sed -i 's/\\[ANY\\]:/*:/' /usr/local/lsws/conf/httpd_config.conf; fi
         cp /etc/opscrew/catchall.conf /usr/local/lsws/conf/catchall.conf
         cat /etc/opscrew/error.html > /var/www/opscrew/opscrew-error.html
         rm -rf /usr/local/lsws/conf/sites /usr/local/lsws/conf/auth
@@ -757,6 +954,7 @@ configs:
         mkdir -p /tmp/lshttpd /var/www/opscrew
         install -d -m 0755 -o nobody -g nogroup /dev/shm/ols
         cp /etc/opscrew/httpd_config.conf /usr/local/lsws/conf/httpd_config.conf
+        if [ ! -e /proc/net/if_inet6 ]; then sed -i 's/\\[ANY\\]:/*:/' /usr/local/lsws/conf/httpd_config.conf; fi
         cp /etc/opscrew/catchall.conf /usr/local/lsws/conf/catchall.conf
         cat /etc/opscrew/error.html > /var/www/opscrew/opscrew-error.html
         rm -rf /usr/local/lsws/conf/sites /usr/local/lsws/conf/auth
@@ -802,8 +1000,141 @@ configs:
       reload() { check && restart; }
       locked() { mkdir -p /tmp/lshttpd; ( flock 9 && "$$@" ) 9> /tmp/lshttpd/opscrew.lock; }
       locked reload
+  openlitespeed-relay:
+    content: |
+      # OpsCrew's relay between OpenLiteSpeed and the apps, on the edge's network only.
+      worker_processes 1;
+      pid /tmp/nginx.pid;
+      error_log stderr crit;
+
+      events {
+      	worker_connections 4096;
+      }
+
+      http {
+      	access_log off;
+      	server_tokens off;
+      	client_body_temp_path /tmp/client_temp;
+      	proxy_temp_path /tmp/proxy_temp;
+      	fastcgi_temp_path /tmp/fastcgi_temp;
+      	uwsgi_temp_path /tmp/uwsgi_temp;
+      	scgi_temp_path /tmp/scgi_temp;
+      	resolver 127.0.0.11 valid=10s ipv6=off;
+
+      	map $$http_upgrade $$opscrew_upgrade {
+      		websocket websocket;
+      		default "";
+      	}
+      	map $$opscrew_upgrade $$opscrew_connection {
+      		websocket upgrade;
+      		default close;
+      	}
+      	# The provider's own header stays where the site names it. A provider that adds the address to
+      	# X-Forwarded-For has it there, with the connection's after it, which OpenLiteSpeed added.
+      	map $$opscrew_kept $$opscrew_kept_cf_connecting_ip {
+      		CF-Connecting-IP $$http_cf_connecting_ip;
+      		default "";
+      	}
+      	map $$opscrew_kept $$opscrew_kept_x_real_ip {
+      		X-Real-IP $$http_x_real_ip;
+      		default "";
+      	}
+      	map $$opscrew_kept $$opscrew_kept_fastly_client_ip {
+      		Fastly-Client-IP $$http_fastly_client_ip;
+      		default "";
+      	}
+      	map $$opscrew_kept $$opscrew_kept_x_forwarded_for {
+      		X-Forwarded-For $$http_x_forwarded_for;
+      		default $$opscrew_client;
+      	}
+
+      	# Whether the caller, and the address it called, are on the network to the host, and what the
+      	# relay may be sent to: only when both are, or neither is.
+      	geo $$opscrew_from_front {
+      		default 0;
+      		172.30.254.0/28 1;
+      	}
+      	geo $$server_addr $$opscrew_at_front {
+      		default 0;
+      		172.30.254.0/28 1;
+      	}
+      	map "$$opscrew_from_front$$opscrew_at_front:$$opscrew_upstream" $$opscrew_allowed {
+      		"~^11:172\\.30\\.254\\.1:[0-9]+$$" 1;
+      		"~^(?:00|11):(?:[a-z0-9]+-+)*[a-z][a-z0-9-]*:[0-9]+$$" 1;
+      		default 0;
+      	}
+      	map $$opscrew_from_front $$opscrew_source {
+      		1 "";
+      		default $$server_addr;
+      	}
+
+      	# What follows the segments below, as it came.
+      	map $$request_uri $$opscrew_asked {
+      		"~^(?:/\\.opscrew-relay)?/https?/[^/]+/[^/]+/[^/]+(?<opscrew_rest>/.*)$$" $$opscrew_rest;
+      		default "";
+      	}
+
+      	server {
+      		listen 8080;
+
+      		# /<scheme>/<kept header>/<the app's address>/<the client's address><path and query>
+      		set $$opscrew_upstream "";
+      		if ($$request_uri ~ "^(?:/\\.opscrew-relay)?/(https?)/([^/]+)/([^/]+)/([^/]+)/") {
+      			set $$opscrew_scheme $$1;
+      			set $$opscrew_kept $$2;
+      			set $$opscrew_upstream $$3;
+      			set $$opscrew_client $$4;
+      		}
+      		if ($$opscrew_allowed = 0) {
+      			return 404;
+      		}
+
+      		# One answer per connection.
+      		keepalive_timeout 0;
+      		large_client_header_buffers 4 64k;
+      		client_max_body_size 0;
+      		proxy_bind $$opscrew_source;
+      		proxy_http_version 1.1;
+      		proxy_request_buffering off;
+      		proxy_buffering off;
+      		proxy_buffers 8 16k;
+      		# An open WebSocket may be silent; OpenLiteSpeed ends every other request after 300 seconds.
+      		proxy_read_timeout 1d;
+      		proxy_send_timeout 1d;
+      		proxy_set_header Host $$http_host;
+      		proxy_set_header Upgrade $$opscrew_upgrade;
+      		proxy_set_header Connection $$opscrew_connection;
+      		proxy_set_header X-Forwarded-For $$opscrew_kept_x_forwarded_for;
+      		proxy_set_header X-Forwarded-Host $$http_host;
+      		proxy_set_header X-Forwarded-Proto $$opscrew_scheme;
+      		proxy_set_header CF-Connecting-IP $$opscrew_kept_cf_connecting_ip;
+      		proxy_set_header X-Real-IP $$opscrew_kept_x_real_ip;
+      		proxy_set_header Fastly-Client-IP $$opscrew_kept_fastly_client_ip;
+      		proxy_set_header Forwarded "";
+      		proxy_set_header X-Client-IP "";
+      		proxy_set_header X-Cluster-Client-IP "";
+      		proxy_set_header True-Client-IP "";
+      		proxy_set_header CF-Connecting-IPv6 "";
+      		proxy_set_header X-Forwarded-Scheme "";
+      		proxy_set_header X-Forwarded-Ssl "";
+      		proxy_set_header X-Forwarded-Port "";
+      		proxy_set_header X-OpsCrew-Origin-Token "";
+      		# WebSockets: each open one keeps two of these.
+      		location / {
+      			proxy_buffer_size 8k;
+      			proxy_pass http://$$opscrew_upstream$$opscrew_asked;
+      		}
+      		# Every other request, whose answer may have long headers.
+      		location /.opscrew-relay/ {
+      			proxy_buffer_size 16k;
+      			proxy_pass http://$$opscrew_upstream$$opscrew_asked;
+      		}
+      	}
+      }
 networks:
   opscrew-edge:
+    external: true
+  opscrew-edge-public:
     external: true
 volumes:
   letsencrypt: {}

@@ -67,11 +67,25 @@ export interface FakeAzureState {
   groups: Group[];
   secureFiles: { id: string; name: string; properties?: Record<string, string>; content: string }[];
   environments: { id: number; name: string; description?: string }[];
-  pipelines: { id: number; name: string; folder: string; configuration: unknown }[];
+  pipelines: {
+    id: number;
+    name: string;
+    folder: string;
+    configuration: unknown;
+    /** Saved on the pipeline itself, beside its file. */
+    variables?: Record<string, { value: string }>;
+    variableGroups?: { id: number; name: string }[];
+  }[];
   /** The project's queues, one per agent pool it may use. */
   queues: { id: number; name: string }[];
   permissions: Map<string, Permission>;
-  checks: { id: number; type: unknown; settings: unknown; resource: { type: string; id: string } }[];
+  checks: {
+    id: number;
+    type: unknown;
+    settings: unknown;
+    isDisabled?: boolean;
+    resource: { type: string; id: string };
+  }[];
   builds: Build[];
   pullRequests: {
     pullRequestId: number;
@@ -115,6 +129,11 @@ export function fakeAzureDevOps(options: { base: string; project: string }) {
   };
 
   const list = (value: unknown[]) => ({ count: value.length, value });
+  /** A pipeline's process as the Build API gives it: 1 is a classic pipeline, 2 one with a file. */
+  const processOf = (x: { configuration: unknown }) => {
+    const { type, path } = x.configuration as { type?: string; path?: string };
+    return type === "designerJson" ? { type: 1 } : { type: 2, yamlFilename: path ?? "" };
+  };
   const hide = (group: Group) => ({
     ...group,
     variables: Object.fromEntries(
@@ -231,6 +250,9 @@ export function fakeAzureDevOps(options: { base: string; project: string }) {
       const file = state.secureFiles[at] as FakeAzureState["secureFiles"][number];
       if (method === "DELETE") {
         state.secureFiles.splice(at, 1);
+        state.checks = state.checks.filter(
+          ({ resource }) => resource.type !== "securefile" || resource.id !== String(file.id),
+        );
         return { status: 204 };
       }
       if (method === "PATCH") {
@@ -262,23 +284,13 @@ export function fakeAzureDevOps(options: { base: string; project: string }) {
       const type = q.get("repositoryType");
       const found = state.pipelines.filter(
         (x) =>
-          x.name === q.get("name") &&
+          x.name.toLowerCase() === q.get("name")?.toLowerCase() &&
           x.folder === q.get("path") &&
           (repositoryId === null || repoOf(x) === repositoryId) &&
           (type === null || type === "TfsGit"),
       );
-      // Only full definitions (includeAllProperties) carry their repository.
-      const full = q.get("includeAllProperties") === "true";
-      return {
-        body: list(
-          found.map((x) => ({
-            id: x.id,
-            name: x.name,
-            path: x.folder,
-            ...(full ? { repository: { id: repoOf(x), type: "TfsGit" } } : {}),
-          })),
-        ),
-      };
+      // References only: what a pipeline runs is read by its id.
+      return { body: list(found.map((x) => ({ id: x.id, name: x.name, path: x.folder }))) };
     }
     if ((m = /^\/build\/definitions\/(\d+)$/.exec(p)) && method === "GET") {
       const found = state.pipelines.find((x) => x.id === Number(m?.[1]));
@@ -290,6 +302,10 @@ export function fakeAzureDevOps(options: { base: string; project: string }) {
           name: found.name,
           path: found.folder,
           repository: { id: repository?.id ?? "", type: "TfsGit" },
+          process: processOf(found),
+          // Left out when there are none.
+          ...(found.variables === undefined ? {} : { variables: found.variables }),
+          ...(found.variableGroups === undefined ? {} : { variableGroups: found.variableGroups }),
         },
       };
     }

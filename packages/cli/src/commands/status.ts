@@ -17,6 +17,7 @@ import {
 } from "@opscrew/agents";
 import { errorText, isUserFacingError, OpsCrewError, toPosixRelative } from "@opscrew/core";
 import {
+  cicdHost,
   type DeployPlan,
   hasRemoteAppCopies,
   isServerlessProvider,
@@ -68,10 +69,14 @@ async function addressLines(deps: PhaseDeps, plan: DeployPlan | undefined): Prom
     return ["", deps.redactor.redact(note)];
   }
   if (address === undefined) return [];
+  const kept =
+    plan !== undefined && cicdHost(plan.cicd.provider)?.addressInWorkflow === true
+      ? `also in ${plan.cicd.workflowPath}, where everyone who can read the repository sees it`
+      : "kept on this computer only, never in the repository";
   const heading =
     plan !== undefined && hasRemoteAppCopies(plan)
-      ? "Front server address (app; kept on this computer only, never in the repository):"
-      : "Server address (kept on this computer only, never in the repository):";
+      ? `Front server address (app; ${kept}):`
+      : `Server address (${kept}):`;
   return ["", heading, `  ${formatServerAddress(address)}`];
 }
 

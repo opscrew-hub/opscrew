@@ -31,7 +31,7 @@ import { z } from "zod";
 import { type Cloud, cloudOfPlan } from "../clouds";
 import type { PhaseDeps } from "../context";
 import { managedCloudflareZone } from "../provision/managed-dns";
-import { databasePassword } from "../provision/managed-values";
+import { databaseAdminPassword, databaseOwnerPassword } from "../provision/managed-values";
 import { chooseEngine, readValidJson, writePlan } from "../shared";
 import { stateHoldsNothing } from "../shared/infra-state";
 import { managedCloudName, managedDatabase, previousOutputs } from "../shared/managed-cloud";
@@ -467,9 +467,12 @@ export async function cloudDatabaseOf(side: CloudSide): Promise<CloudDatabase | 
   if (kind === undefined) return undefined;
   const moved = movedDatabase(base.plan);
   const outputs = await cloudOutputs(side);
-  const password = await databasePassword(fresh);
+  // Where the database has an administrator of its own, the data jobs sign in as it.
+  const password = await databaseAdminPassword(fresh);
   if (Object.keys(outputs).length === 0 || password === undefined) throw notHere(side);
   fresh.redactor.addLiteral(password, "app-env");
+  const ownerPassword = await databaseOwnerPassword(fresh);
+  if (ownerPassword !== undefined) fresh.redactor.addLiteral(ownerPassword, "app-env");
   const { connector, region, service, instance } = await databaseAt(
     fresh,
     plan,
@@ -495,6 +498,7 @@ export async function cloudDatabaseOf(side: CloudSide): Promise<CloudDatabase | 
     region,
     outputs,
     password,
+    ownerPassword,
     diskGb: storageGb,
     cloud,
     ...(moved === undefined

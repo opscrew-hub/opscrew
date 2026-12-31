@@ -8,6 +8,7 @@ import {
   portainerClient,
 } from "@opscrew/connector-portainer";
 import type { CommandResult, FetchLike } from "@opscrew/contracts";
+import { claimLocalState } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { type Requirements, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -130,6 +131,7 @@ async function checks(o: Setup = {}) {
     runner: repoRunner(),
     fetch,
   });
+  claimLocalState(deps.paths);
   await writeFile(join(deps.paths.root, ".gitignore"), ".opscrew/\n.terraform/\n");
   const requirements: Requirements = {
     schemaVersion: 1,

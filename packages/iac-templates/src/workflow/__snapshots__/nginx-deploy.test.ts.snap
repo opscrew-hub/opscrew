@@ -6,6 +6,17 @@ exports[`the deploy on the nginx edge > matches the snapshots of the first certi
 (
   flock 9
   docker network inspect opscrew-edge > /dev/null 2>&1 || docker network create opscrew-edge > /dev/null
+  _older=
+  for f in "$EDGE_DIR"/sites/*.conf; do
+    case "$f" in */shop.conf) continue ;; esac
+    if [ -f "$f" ] && ! grep -Fq /tmp/opscrew-ipv6/ "$f"; then _older="$_older $(basename "$f" .conf)"; fi
+  done
+  if [ -n "$_older" ]; then
+    if [ -e /proc/net/if_inet6 ]; then echo "::notice::Visitors over IPv6 reach this server's apps from an address of Docker's until each of these is deployed with this OpsCrew too:$_older."; fi
+    public_network opscrew-edge-public opscrew-edge no
+  else
+    public_network opscrew-edge-public opscrew-edge
+  fi
   printf 'OPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n' "$(id -u)" "$(id -g)" > "$EDGE_DIR"/.env
   uploaded="$(sed -n 's/^x-opscrew-edge-version: //p' edge/compose.yaml)"
   current="$(sed -n 's/^x-opscrew-edge-version: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
@@ -69,6 +80,7 @@ exports[`the deploy on the nginx edge > matches the snapshots of the first certi
       if [ -n "\${new:-}" ]; then docker rm -f "$new" > /dev/null 2>&1 || true; fi
     fi
     if [ -f .site.previous ]; then cp .site.previous "$EDGE_DIR"/sites/shop.conf; else rm -f "$EDGE_DIR"/sites/shop.conf; fi
+    if [ -f "$EDGE_DIR"/sites/shop.conf ] && ! grep -Fq /tmp/opscrew-ipv6/ "$EDGE_DIR"/sites/shop.conf; then public_network opscrew-edge-public opscrew-edge no || true; fi
     if [ -f .additions.previous ]; then cp .additions.previous "$EDGE_DIR"/sites/shop.additions; else rm -f "$EDGE_DIR"/sites/shop.additions; fi
     for f in origin.pem origin.key pull.pem; do
       if [ -f "$EDGE_DIR"/tls/shop/$f.previous ]; then mv -f "$EDGE_DIR"/tls/shop/$f.previous "$EDGE_DIR"/tls/shop/$f; else rm -f "$EDGE_DIR"/tls/shop/$f; fi
@@ -81,6 +93,7 @@ exports[`the deploy on the nginx edge > matches the snapshots of the first certi
     echo '::error::OpsCrew'\\''s shared edge on the server (nginx and kamal-proxy, in '"$EDGE_DIR"') did not start or did not accept this app'\\''s site (opscrew/runtime/edge/sites/shop.conf) or your additions (opscrew/proxy/additions.nginx), so the new version was not started, the previous version keeps serving and nginx keeps the site it had. The error is above: fix its cause (for example a port another program uses, or a hostname another app on the server serves) and push again.'
     exit 1
   fi
+  public_network_check opscrew-edge-public opscrew-edge
   status=0
   out="$(edge run --rm --no-deps -T --entrypoint certbot certbot certonly --config-dir /etc/letsencrypt --work-dir /tmp/certbot/work --logs-dir /tmp/certbot/logs --non-interactive --agree-tos --email 'ops@example.com' --keep-until-expiring --webroot --webroot-path /var/www/acme --cert-name shop --domains shop.example.com --deploy-hook 'touch /var/www/reload/flag' < /dev/null 2>&1)" || status=$?
   case "$status:$out" in
@@ -108,6 +121,7 @@ exports[`the deploy on the nginx edge > matches the snapshots of the first certi
         if [ -n "\${new:-}" ]; then docker rm -f "$new" > /dev/null 2>&1 || true; fi
       fi
       if [ -f .site.previous ]; then cp .site.previous "$EDGE_DIR"/sites/shop.conf; else rm -f "$EDGE_DIR"/sites/shop.conf; fi
+      if [ -f "$EDGE_DIR"/sites/shop.conf ] && ! grep -Fq /tmp/opscrew-ipv6/ "$EDGE_DIR"/sites/shop.conf; then public_network opscrew-edge-public opscrew-edge no || true; fi
       if [ -f .additions.previous ]; then cp .additions.previous "$EDGE_DIR"/sites/shop.additions; else rm -f "$EDGE_DIR"/sites/shop.additions; fi
       for f in origin.pem origin.key pull.pem; do
         if [ -f "$EDGE_DIR"/tls/shop/$f.previous ]; then mv -f "$EDGE_DIR"/tls/shop/$f.previous "$EDGE_DIR"/tls/shop/$f; else rm -f "$EDGE_DIR"/tls/shop/$f; fi
@@ -163,6 +177,7 @@ exports[`the deploy on the nginx edge > matches the snapshots of the first certi
         if [ -n "\${new:-}" ]; then docker rm -f "$new" > /dev/null 2>&1 || true; fi
       fi
       if [ -f .site.previous ]; then cp .site.previous "$EDGE_DIR"/sites/shop.conf; else rm -f "$EDGE_DIR"/sites/shop.conf; fi
+      if [ -f "$EDGE_DIR"/sites/shop.conf ] && ! grep -Fq /tmp/opscrew-ipv6/ "$EDGE_DIR"/sites/shop.conf; then public_network opscrew-edge-public opscrew-edge no || true; fi
       if [ -f .additions.previous ]; then cp .additions.previous "$EDGE_DIR"/sites/shop.additions; else rm -f "$EDGE_DIR"/sites/shop.additions; fi
       for f in origin.pem origin.key pull.pem; do
         if [ -f "$EDGE_DIR"/tls/shop/$f.previous ]; then mv -f "$EDGE_DIR"/tls/shop/$f.previous "$EDGE_DIR"/tls/shop/$f; else rm -f "$EDGE_DIR"/tls/shop/$f; fi
@@ -211,6 +226,17 @@ exports[`the deploy on the nginx edge > matches the snapshots of the first certi
 (
   flock 9
   docker network inspect opscrew-edge > /dev/null 2>&1 || docker network create opscrew-edge > /dev/null
+  _older=
+  for f in "$EDGE_DIR"/sites/*.conf; do
+    case "$f" in */shop.conf) continue ;; esac
+    if [ -f "$f" ] && ! grep -Fq /tmp/opscrew-ipv6/ "$f"; then _older="$_older $(basename "$f" .conf)"; fi
+  done
+  if [ -n "$_older" ]; then
+    if [ -e /proc/net/if_inet6 ]; then echo "::notice::Visitors over IPv6 reach this server's apps from an address of Docker's until each of these is deployed with this OpsCrew too:$_older."; fi
+    public_network opscrew-edge-public opscrew-edge no
+  else
+    public_network opscrew-edge-public opscrew-edge
+  fi
   printf 'OPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n' "$(id -u)" "$(id -g)" > "$EDGE_DIR"/.env
   uploaded="$(sed -n 's/^x-opscrew-edge-version: //p' edge/compose.yaml)"
   current="$(sed -n 's/^x-opscrew-edge-version: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
@@ -276,6 +302,7 @@ exports[`the deploy on the nginx edge > matches the snapshots of the first certi
       if [ -n "\${new:-}" ]; then docker rm -f "$new" > /dev/null 2>&1 || true; fi
     fi
     if [ -f .site.previous ]; then cp .site.previous "$EDGE_DIR"/sites/shop.conf; else rm -f "$EDGE_DIR"/sites/shop.conf; fi
+    if [ -f "$EDGE_DIR"/sites/shop.conf ] && ! grep -Fq /tmp/opscrew-ipv6/ "$EDGE_DIR"/sites/shop.conf; then public_network opscrew-edge-public opscrew-edge no || true; fi
     if [ -f .additions.previous ]; then cp .additions.previous "$EDGE_DIR"/sites/shop.additions; else rm -f "$EDGE_DIR"/sites/shop.additions; fi
     for f in origin.pem origin.key pull.pem; do
       if [ -f "$EDGE_DIR"/tls/shop/$f.previous ]; then mv -f "$EDGE_DIR"/tls/shop/$f.previous "$EDGE_DIR"/tls/shop/$f; else rm -f "$EDGE_DIR"/tls/shop/$f; fi
@@ -288,6 +315,7 @@ exports[`the deploy on the nginx edge > matches the snapshots of the first certi
     echo '::error::OpsCrew'\\''s shared edge on the server (nginx and kamal-proxy, in '"$EDGE_DIR"') did not start or did not accept this app'\\''s site (opscrew/runtime/edge/sites/shop.conf), so the new version was not started, the previous version keeps serving and nginx keeps the site it had. The error is above: fix its cause (for example a port another program uses, or a hostname another app on the server serves) and push again.'
     exit 1
   fi
+  public_network_check opscrew-edge-public opscrew-edge
   rm -f "$EDGE_DIR"/sites/shop.caddy
   rm -f "$EDGE_DIR"/tls/shop/origin.pem.previous "$EDGE_DIR"/tls/shop/origin.key.previous "$EDGE_DIR"/tls/shop/pull.pem.previous
 ",
@@ -295,6 +323,7 @@ exports[`the deploy on the nginx edge > matches the snapshots of the first certi
 (
   flock 9
   docker network inspect opscrew-edge > /dev/null 2>&1 || docker network create opscrew-edge > /dev/null
+  public_network opscrew-edge-public opscrew-edge
   uploaded="$(sed -n 's/^x-opscrew-edge-version: //p' edge/compose.yaml)"
   current="$(sed -n 's/^x-opscrew-edge-version: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
   proxy="$(sed -n 's/^x-opscrew-edge-proxy: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
@@ -373,6 +402,7 @@ exports[`the deploy on the nginx edge > matches the snapshots of the first certi
     echo '::error::OpsCrew'\\''s shared edge on the server (Caddy and kamal-proxy, in '"$EDGE_DIR"') did not start or did not accept this app'\\''s site (opscrew/runtime/edge/sites/shop.caddy), so the new version was not started, the previous version keeps serving and Caddy keeps the site it had. The error is above: fix its cause (for example a port another program uses, or a hostname another app on the server serves) and push again.'
     exit 1
   fi
+  public_network_check opscrew-edge-public opscrew-edge
   rm -f "$EDGE_DIR"/sites/shop.conf
   rm -rf "$EDGE_DIR"/tls/shop
 ",

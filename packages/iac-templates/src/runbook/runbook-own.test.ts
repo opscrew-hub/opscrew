@@ -71,6 +71,30 @@ describe("renderRunbook for a server the user owns", () => {
     expect(proxied).toContain("kept private behind Cloudflare");
   });
 
+  it("says that Bitbucket's pipeline file holds the address, at home too (#638)", () => {
+    for (const plan of [
+      testPlan({ provider: "own" }),
+      testPlan({ provider: "own", domain: "shop.example.com" }),
+      { ...homePlan(), environment: { runner: "github" } },
+    ]) {
+      const text = renderRunbook(
+        DeployPlanSchema.parse({
+          ...plan,
+          cicd: {
+            provider: "bitbucket-pipelines",
+            registry: "bitbucket-packages",
+            branch: "main",
+            runnerLabels: ["home"],
+          },
+        }),
+        ctx,
+      ).content;
+      expect(text).toContain("`bitbucket-pipelines.yml` holds it too");
+      expect(text).toContain("| IPv4 / IPv6 | in `bitbucket-pipelines.yml`;");
+      expect(text).not.toMatch(/not written (here|in this)|kept (out of|private)/);
+    }
+  });
+
   it("explains the tunnel and its SSH hostname in tunnel mode", () => {
     const text = runbook({ access: "tunnel", arch: "arm64", domain: "shop.example.com" });
     expect(text).toContain(

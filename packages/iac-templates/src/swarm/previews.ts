@@ -26,6 +26,11 @@ import {
 import { type DeployPlan, type Previews, webProcessOf } from "@opscrew/plan-schema";
 import { parse, stringify } from "yaml";
 import { isBuildValue } from "../docker";
+import {
+  CADDY_REAL_IP_UP,
+  caddyClientAddress,
+  STACK_TUNNEL_ADDRESS_HEADER,
+} from "../edge/client-address";
 import { IMAGES } from "../pins";
 import { type PreviewEnvTemplates, previewRecipeDir, previewTemplatePlan } from "../previews";
 import {
@@ -499,11 +504,21 @@ function renderSwarmPreviewStackTemplate(
 
   const port = appWeb?.port ?? 3000;
   // In Portainer visitors come through the gate's Cloudflare Tunnel, which ends TLS.
-  const scheme = plan.target.provider === "portainer" ? "http://" : "";
+  const tunnelMode = plan.target.provider === "portainer";
+  const scheme = tunnelMode ? "http://" : "";
   const siteCaddy = [
     `${scheme}pr-@N@-@R@.${previews.domain} {`,
     '\theader X-Robots-Tag "noindex, nofollow"',
-    `\treverse_proxy ${swarmPreviewStackPrefix(plan.app.name)}@N@_app:${port}`,
+    `\treverse_proxy ${swarmPreviewStackPrefix(plan.app.name)}@N@_app:${port} {`,
+    "\t\theader_up X-Forwarded-For {client_ip}",
+    ...(tunnelMode ? ["\t\theader_up X-Forwarded-Proto https"] : []),
+    `\t\t${CADDY_REAL_IP_UP}`,
+    "\t}",
+    ...caddyClientAddress({
+      edge: tunnelMode ? STACK_TUNNEL_ADDRESS_HEADER : undefined,
+      shared: undefined,
+      mode: tunnelMode ? "tunnel" : "direct",
+    }),
     "}",
     "",
   ].join("\n");

@@ -1,4 +1,11 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: Compose, OpenLiteSpeed and shell syntax, not JavaScript templates.
+
+import {
+  CLIENT_ADDRESS_HEADERS,
+  SITE_HEADERS,
+  UNDERSCORED_ADDRESS_HEADERS,
+  UNDERSCORED_SITE_HEADERS,
+} from "@opscrew/contracts";
 import { sha256Hex } from "@opscrew/core";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -7,7 +14,7 @@ import { testContext, testPlan } from "../__fixtures__/plans";
 import { IMAGES } from "../pins";
 import { certbotHosts, type RuntimeContext, renderEdgeSite } from "../runtime";
 import { composeLiteral } from "../runtime/services";
-import { TUNNEL_ORIGIN_PORT } from "../tunnel";
+import { TUNNEL_CONNECTOR_ADDRESSES, TUNNEL_ORIGIN_PORT } from "../tunnel";
 import { localhostPlan } from "./__fixtures__/localhost";
 import {
   EDGE_PROXIES,
@@ -16,7 +23,7 @@ import {
   EDGE_VERSION_KEY,
   renderEdgeCompose,
 } from "./index";
-import { CERTBOT_LOOP } from "./nginx";
+import { CERTBOT_LOOP, NGINX_HEALTHCHECK } from "./nginx";
 import {
   OPENLITESPEED_CAPABILITIES,
   OPENLITESPEED_CATCH_ALL,
@@ -30,9 +37,13 @@ import {
   type OpenLiteSpeedSite,
   openlitespeedAdditionsFile,
   openlitespeedCachePurge,
+  openlitespeedCheck,
   openlitespeedConf,
+  openlitespeedLoop,
+  openlitespeedReload,
   openlitespeedSite,
 } from "./openlitespeed";
+import { RELAY_CONF } from "./openlitespeed-relay";
 
 /** `testPlan` named `name` on the OpenLiteSpeed edge. */
 function ols(name: string, o: Parameters<typeof testPlan>[0] = {}): DeployPlan {
@@ -81,26 +92,43 @@ const vhconf = (site: OpenLiteSpeedSite) => files(site)[`${site.app}.vhconf`] ??
 /** certbot's challenges, by a pattern: the webroot's folder appears at the first challenge. */
 const ACME_CONTEXT = String.raw`context exp:^/(\.well-known/acme-challenge/[^/]+)$ {`;
 
-/** The rules of a virtual host's rewrite block, one per line. */
+/**
+ * The rules of a virtual host's rewrite block, one per line, without the visitor's address
+ * (`client-address.test.ts`) and the WebSockets' at their end.
+ */
 function rules(content: string): string[] {
-  const start = content.indexOf("  rules                   <<<END_rules\n");
+  // The last ones: a context may have its own before them.
+  const start = content.lastIndexOf("  rules                   <<<END_rules\n");
   const end = content.indexOf("  END_rules", start);
   if (start < 0) return [];
-  return content.slice(start, end).split("\n").slice(1, -1);
+  const all = content.slice(start, end).split("\n").slice(1, -1);
+  const webSockets = all.indexOf(
+    "# WebSockets: an Upgrade request reaches the app as one, through the relay.",
+  );
+  const address = all.findIndex((rule) => rule.endsWith(" $1") && rule.includes("opscrew-again"));
+  return [
+    ...all.slice(0, 1),
+    ...all.slice(address < 0 ? 1 : address + 1, webSockets < 0 ? undefined : webSockets),
+  ];
 }
 
 describe("the OpenLiteSpeed edge's Compose project", () => {
   const doc = edge(shop);
   const service = doc.services.openlitespeed as Service;
 
-  it("runs OpenLiteSpeed, certbot and kamal-proxy, stamped with its version and proxy", () => {
-    expect(Object.keys(doc.services)).toEqual(["kamal-proxy", "openlitespeed", "certbot"]);
+  it("runs OpenLiteSpeed, its relay, certbot and kamal-proxy, stamped with its version and proxy", () => {
+    expect(Object.keys(doc.services)).toEqual([
+      "kamal-proxy",
+      "openlitespeed",
+      "openlitespeed-relay",
+      "certbot",
+    ]);
     expect(Object.keys(doc).slice(0, 3)).toEqual(["name", EDGE_VERSION_KEY, EDGE_PROXY_KEY]);
     expect(doc[EDGE_VERSION_KEY]).toBe(EDGE_VERSION);
     // The deploy reads it with sed, so it is one plain line, as the version.
     expect(renderEdgeCompose(shop).content).toContain(`\n${EDGE_PROXY_KEY}: openlitespeed\n`);
     expect(renderEdgeCompose(shop).content).toContain(
-      "# every OpsCrew app there: OpenLiteSpeed, certbot and kamal-proxy.",
+      "# every OpsCrew app there: OpenLiteSpeed, its relay (nginx), certbot and kamal-proxy.",
     );
   });
 
@@ -111,7 +139,7 @@ describe("the OpenLiteSpeed edge's Compose project", () => {
     );
     expect(service.init).toBe(true);
     expect(service.user).toBeUndefined();
-    expect(service.entrypoint).toEqual(["sh", "-c", composeLiteral(OPENLITESPEED_LOOP)]);
+    expect(service.entrypoint).toEqual(["sh", "-c", composeLiteral(openlitespeedLoop(true))]);
     expect(service.ports).toEqual(["80:80", "443:443", "443:443/udp"]);
     expect(edge(filtered).services.openlitespeed?.ports).toEqual([
       "0.0.0.0:80:80",
@@ -121,7 +149,7 @@ describe("the OpenLiteSpeed edge's Compose project", () => {
     expect(edge(tunnelled).services.openlitespeed?.ports).toEqual([
       `127.0.0.1:${TUNNEL_ORIGIN_PORT}:80`,
     ]);
-    expect(service.depends_on).toEqual(["kamal-proxy"]);
+    expect(service.depends_on).toEqual(["kamal-proxy", "openlitespeed-relay"]);
     expect(service).toMatchObject({ mem_limit: "128m", memswap_limit: "128m" });
     expect(service.healthcheck).toEqual(OPENLITESPEED_HEALTHCHECK);
   });
@@ -135,11 +163,14 @@ describe("the OpenLiteSpeed edge's Compose project", () => {
       { source: "openlitespeed-reload", target: "/etc/opscrew/reload.sh" },
     ]);
     expect(doc.configs).toEqual({
-      "openlitespeed-conf": { content: composeLiteral(openlitespeedConf(false)) },
+      "openlitespeed-conf": {
+        content: composeLiteral(openlitespeedConf(false, [], "cloudflare", true)),
+      },
       "openlitespeed-catchall": { content: composeLiteral(OPENLITESPEED_CATCH_ALL) },
       "openlitespeed-error": { content: composeLiteral(OPENLITESPEED_ERROR_PAGE) },
-      "openlitespeed-check": { content: composeLiteral(OPENLITESPEED_CHECK) },
-      "openlitespeed-reload": { content: composeLiteral(OPENLITESPEED_RELOAD) },
+      "openlitespeed-check": { content: composeLiteral(openlitespeedCheck(true)) },
+      "openlitespeed-reload": { content: composeLiteral(openlitespeedReload(true)) },
+      "openlitespeed-relay": { content: composeLiteral(RELAY_CONF) },
     });
     // Every app's deploy runs the scripts of the edge the server has.
     expect(OPENLITESPEED_COMMAND).toEqual({
@@ -149,11 +180,14 @@ describe("the OpenLiteSpeed edge's Compose project", () => {
     expect(service.labels).toEqual({
       "dev.opscrew.openlitespeed-conf-sha256": sha256Hex(
         [
-          openlitespeedConf(false),
+          openlitespeedConf(false, [], "cloudflare", true),
           OPENLITESPEED_CATCH_ALL,
           OPENLITESPEED_ERROR_PAGE,
-          OPENLITESPEED_CHECK,
-          OPENLITESPEED_RELOAD,
+          openlitespeedCheck(true),
+          openlitespeedReload(true),
+          // It looks the relay's address up when it starts, so a changed relay restarts it too.
+          IMAGES.nginx.ref,
+          RELAY_CONF,
         ].join("\n"),
       ),
     });
@@ -170,6 +204,33 @@ describe("the OpenLiteSpeed edge's Compose project", () => {
       "reload",
       "kamal-proxy-config",
     ]);
+  });
+
+  it("runs its relay on the edge's network alone: a pinned nginx without a port or a capability", () => {
+    expect(doc.services["openlitespeed-relay"]).toEqual({
+      image: IMAGES.nginx.ref,
+      restart: "unless-stopped",
+      mem_limit: "64m",
+      memswap_limit: "64m",
+      configs: [{ source: "openlitespeed-relay", target: "/etc/nginx/nginx.conf" }],
+      entrypoint: ["nginx", "-g", "daemon off;"],
+      healthcheck: NGINX_HEALTHCHECK,
+      labels: { "dev.opscrew.nginx-conf-sha256": sha256Hex(RELAY_CONF) },
+      security_opt: ["no-new-privileges:true"],
+      logging: service.logging,
+      cap_drop: ["ALL"],
+      networks: ["opscrew-edge"],
+    });
+    expect(NGINX_HEALTHCHECK.test).toContain("test -s /tmp/nginx.pid");
+    expect(RELAY_CONF).toContain("\npid /tmp/nginx.pid;\n");
+    // Everywhere the edge runs OpenLiteSpeed, and beside no other proxy.
+    for (const plan of [tunnelled, filtered, localhostPlan({ edge: "openlitespeed" })]) {
+      expect(Object.keys(edge(plan).services)).toContain("openlitespeed-relay");
+    }
+    for (const proxy of ["caddy", "nginx"] as const) {
+      const plan = DeployPlanSchema.parse({ ...shop, target: { ...shop.target, edge: proxy } });
+      expect(renderEdgeCompose(plan).content).not.toContain("openlitespeed-relay");
+    }
   });
 
   it("runs certbot as nginx's edge does", () => {
@@ -194,7 +255,9 @@ describe("the OpenLiteSpeed edge's Compose project", () => {
     expect(OPENLITESPEED_CAPABILITIES).not.toContain("NET_RAW");
     for (const s of Object.values(doc.services)) {
       expect(s.security_opt).toEqual(["no-new-privileges:true"]);
-      expect(s.networks).toEqual(["opscrew-edge"]);
+      expect(s.networks).toEqual(
+        s === service ? ["opscrew-edge", "opscrew-edge-public"] : ["opscrew-edge"],
+      );
     }
   });
 
@@ -204,7 +267,7 @@ describe("the OpenLiteSpeed edge's Compose project", () => {
       (parse(renderEdgeCompose(plan, ranges).content) as ReturnType<typeof edge>).configs[
         "openlitespeed-conf"
       ]?.content;
-    expect(conf(shop)).toBe(composeLiteral(openlitespeedConf(false, ranges)));
+    expect(conf(shop)).toBe(composeLiteral(openlitespeedConf(false, ranges, "cloudflare", true)));
     expect(conf(localhostPlan({ edge: "openlitespeed" }))).toBe(
       composeLiteral(openlitespeedConf(true)),
     );
@@ -220,7 +283,11 @@ describe("the OpenLiteSpeed edge's Compose project", () => {
     const local = edge(
       localhostPlan({ edge: "openlitespeed", ports: { https: 8443, http: 8080 } }),
     );
-    expect(Object.keys(local.services)).toEqual(["kamal-proxy", "openlitespeed"]);
+    expect(Object.keys(local.services)).toEqual([
+      "kamal-proxy",
+      "openlitespeed",
+      "openlitespeed-relay",
+    ]);
     expect(local.services.openlitespeed?.ports).toEqual([
       "127.0.0.1:8080:80",
       "127.0.0.1:8443:443",
@@ -235,6 +302,46 @@ describe("the OpenLiteSpeed edge's Compose project", () => {
     );
     expect(openlitespeedConf(true)).toContain("\n  quicEnable              0\n");
     expect(openlitespeedConf(true)).not.toContain("quicShmDir");
+  });
+});
+
+describe("OpenLiteSpeed on IPv6", () => {
+  it("listens on every address of both families, on IPv4 alone where the kernel has no IPv6", () => {
+    const conf = openlitespeedConf(false, [], "cloudflare", true);
+    expect(conf.match(/^ {2}address .*$/gm)?.map((line) => line.split(/ +/).at(-1))).toEqual([
+      "[ANY]:80",
+      "[ANY]:443",
+    ]);
+    expect(conf.replaceAll("[ANY]:", "*:")).toBe(openlitespeedConf(false));
+    for (const script of [openlitespeedCheck, openlitespeedReload, openlitespeedLoop]) {
+      expect(script(true)).toContain(
+        String.raw`if [ ! -e /proc/net/if_inet6 ]; then sed -i 's/\[ANY\]:/*:/' /usr/local/lsws/conf/httpd_config.conf; fi`,
+      );
+      expect(script(false)).not.toContain("if_inet6");
+    }
+  });
+
+  it("stays on IPv4 behind a tunnel, whose connector it trusts, and behind OpsCrew's web filter", () => {
+    const tunnelConf = openlitespeedConf(
+      false,
+      TUNNEL_CONNECTOR_ADDRESSES,
+      "cloudflare",
+      false,
+      true,
+    );
+    for (const [plan, conf] of [
+      [tunnelled, tunnelConf],
+      [filtered, openlitespeedConf(false)],
+    ] as const) {
+      const { services, configs, networks } = edge(plan);
+      expect(services.openlitespeed?.entrypoint).toEqual([
+        "sh",
+        "-c",
+        composeLiteral(OPENLITESPEED_LOOP),
+      ]);
+      expect(configs["openlitespeed-conf"]?.content).toBe(composeLiteral(conf));
+      expect(networks).toEqual({ "opscrew-edge": { external: true } });
+    }
   });
 });
 
@@ -257,10 +364,10 @@ describe("OpenLiteSpeed's main configuration", () => {
     expect(conf).toContain("\naccessControl {\n  allow                   ALL\n}\n");
     const trusted = openlitespeedConf(false, ["173.245.48.0/20", "2400:cb00::/32"]);
     expect(trusted).toContain(
-      "\n# Requests from Cloudflare's addresses (marked T below) carry the visitor's in CF-Connecting-IP.\nuseIpInProxyHeader        2\n",
+      "\n# Requests from Cloudflare's addresses (marked T below) carry the visitor's address in CF-Connecting-IP.\nuseIpInProxyHeader        2\n",
     );
     expect(trusted).toContain(
-      "\naccessControl {\n  allow                   ALL, 173.245.48.0/20T, 2400:cb00::/32T\n}\n",
+      "\naccessControl {\n  allow                   ALL, 127.0.0.1T, 173.245.48.0/20T, 2400:cb00::/32T\n}\n",
     );
   });
 
@@ -356,14 +463,22 @@ describe("the app's site on OpenLiteSpeed", () => {
         'Header set X-Content-Type-Options "nosniff"',
         'Header set X-Frame-Options "SAMEORIGIN"',
         'Header set Referrer-Policy "strict-origin-when-cross-origin"',
+        ...["X-Real-IP", ...CLIENT_ADDRESS_HEADERS, ...UNDERSCORED_ADDRESS_HEADERS].map(
+          (name) => `RequestHeader unset ${name}`,
+        ),
         "RequestHeader unset X-Forwarded-For",
         "RequestHeader unset X-Forwarded-Host",
         "RequestHeader unset X-Forwarded-Proto",
+        ...[...SITE_HEADERS, ...UNDERSCORED_SITE_HEADERS].map(
+          (name) => `RequestHeader unset ${name}`,
+        ),
         "  END_extraHeaders",
         "}",
       ].join("\n"),
     );
-    expect(content).toContain("websocket / {\n  address                 blog-kamal-proxy:80\n}");
+    expect(content).toContain(
+      "RewriteRule ^ ws://openlitespeed-relay:8080/https/-/blog-kamal-proxy:80/%{REMOTE_ADDR}%{ENV:OPSCREW_ASKED} [E=OPSCREW_ASKED:%1,P,NE]\n",
+    );
     expect(content).toContain("\n  respBuffer              0\n");
   });
 
@@ -557,6 +672,8 @@ describe("the app's site files on OpenLiteSpeed, as renderEdgeSite writes them",
       origin: ["example.com", "www.example.com"],
       redirects: ["www.example.com"],
       beforeCertificate: false,
+      // Only Cloudflare reaches the server.
+      edgeAddress: { name: "CF-Connecting-IP" },
       closedApp: "shop",
     });
     for (const file of files) {
@@ -708,5 +825,18 @@ describe("snapshots", () => {
       ...files(BLOG),
       "blog.http.vhconf": vhconf({ ...BLOG, beforeCertificate: true }),
     }).toMatchSnapshot();
+  });
+
+  it("writes a single address in an allow list without its prefix length, and a network with it", () => {
+    const vhost = openlitespeedSite({
+      app: "shop",
+      mode: "direct",
+      hosts: ["example.com"],
+      beforeCertificate: false,
+      allowedCidrs: ["192.0.2.7/32", "2001:db8::7/128", "2001:db8::/32", "198.51.100.0/24"],
+    })["shop.vhconf"]?.join("\n");
+    expect(vhost).toContain(
+      "allow                   192.0.2.7, 2001:db8::7, 2001:db8::/32, 198.51.100.0/24\n",
+    );
   });
 });

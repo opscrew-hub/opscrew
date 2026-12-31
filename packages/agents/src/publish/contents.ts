@@ -15,7 +15,14 @@ import {
   plainGitEnv,
 } from "@opscrew/connector-github";
 import type { Finding } from "@opscrew/contracts";
-import { encryptedFile, OpsCrewError, recoveryCopyProblem } from "@opscrew/core";
+import {
+  checkoutTop,
+  encryptedFile,
+  isAgeRecipient,
+  OpsCrewError,
+  recoveryCopyProblem,
+  shownPath,
+} from "@opscrew/core";
 import { applyIgnores, findSecrets, isUncheckedBinary, readScanIgnores } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
 
@@ -106,7 +113,7 @@ const PLAIN_ON_PURPOSE_RULE = "secrets/plain-on-purpose-in-encrypted-file";
 const PLAIN_VALUE_RULES = ["secrets/plain-in-encrypted-file", PLAIN_ON_PURPOSE_RULE];
 /** OpsCrew's recovery copy of the secrets: committed by design, once every value is encrypted. */
 const SOPS_COPY = /(?:^|\/)secrets\.sops\.json$/i;
-const AGE_KEY = /(?<![A-Za-z0-9_])AGE-SECRET-KEY-(?:PQ-)?1[A-Z0-9]{50,}/;
+const AGE_KEY = /AGE-SECRET-KEY-(?:PQ-)?1[A-Z0-9]{50,}/;
 
 const ENV_KIND = "a .env file";
 const ENCRYPTED_ENV_KIND = `${ENV_KIND} encrypted with`;
@@ -136,15 +143,6 @@ export function neverSent(path: string, text?: string): string | undefined {
   }
   if (PUBLIC_KEY_STORE.test(path)) return undefined;
   return NEVER_SENT.find(({ pattern }) => pattern.test(path))?.kind;
-}
-
-/** `text` with characters that could disguise it in a terminal written as `\u…`. */
-export function shownPath(text: string): string {
-  return text.replace(
-    // biome-ignore lint/suspicious/noControlCharactersInRegex: these are the characters to show.
-    /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/g,
-    (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
-  );
 }
 
 /** Runs `use` with the project's {@link PublishSource}, then removes its temporary repository. */
@@ -191,10 +189,11 @@ export async function withPublishSource<T>(
 export async function readContents(source: PublishSource): Promise<PublishContents> {
   const { git, root } = source;
   const isRepo = await git.isRepo();
-  if (!isRepo && existsSync(join(root, ".git"))) {
+  const top = isRepo ? undefined : checkoutTop(root);
+  if (top !== undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `This folder has a .git entry, but Git can't use it as a repository. ${NOTHING_SENT}`,
+      `This folder is in the Git checkout ${shownPath(top)}, but Git can't use it as a repository. ${NOTHING_SENT}`,
       { hint: "Run `git status` here: it says what is wrong. Fix that, then try again." },
     );
   }

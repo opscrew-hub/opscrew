@@ -23,6 +23,10 @@ import {
   tempProject,
 } from "../ui/__fixtures__/harness";
 
+// Without OPSCREW_HOME a command writes below the user's home: here a folder of this test run.
+process.env.HOME = join(tmpdir(), "opscrew-test-home");
+process.env.USERPROFILE = process.env.HOME;
+
 const dirs: string[] = [];
 const projects: TempProject[] = [];
 afterEach(async () => {

@@ -7,6 +7,12 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import {
+  CREATED_SERVER_MARK,
+  EDGE_PUBLIC_NETWORK,
+  IPV6_APPROVED_FILE,
+  publicNetworkShell,
+} from "@opscrew/contracts";
+import {
   initStepsFor,
   type LocalhostSite,
   type RuntimeContext,
@@ -194,6 +200,16 @@ const LOCAL_SITE_CLOSE_BRACE = new RegExp(`^${SITE}: \\}$`);
 const LOCAL_HTTP_REDIRECT_ITEM =
   "R4: the edge binds to 127.0.0.1, on 443 or 8443 and 80 or 8080 (TCP only: no HTTP/3)";
 
+/** The lines of the functions that make a network with IPv6, as {@link comparable} leaves them. */
+const NETWORK_SHELL = publicNetworkShell({
+  approved: IPV6_APPROVED_FILE,
+  created: CREATED_SERVER_MARK,
+})
+  .flatMap((lines) => lines.split("\n"))
+  .map((line) => line.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+  .filter((line) => line !== "" && !line.startsWith("#"))
+  .join("|");
+
 /** The local differences FR-1504 and research.md R4 list, as the lines they change. */
 const LISTED: readonly ListedDifference[] = [
   {
@@ -239,6 +255,12 @@ const LISTED: readonly ListedDifference[] = [
     ),
   },
   {
+    item: "R4: the edge binds to 127.0.0.1, so it needs no network of its own for visitors over IPv6",
+    server: new RegExp(
+      `^(?:${EDGE}: (?:services\\.[\\w-]+\\.networks\\[\\] = ${EDGE_PUBLIC_NETWORK}|networks\\.${EDGE_PUBLIC_NETWORK}\\.external = true)|${SCRIPT}: (?:public_network(?:_check)? ${EDGE_PUBLIC_NETWORK} \\S+|${NETWORK_SHELL}))$`,
+    ),
+  },
+  {
     // Server-side shared edge preserves `opscrew-edge-host` when another native game on the server
     // has a public admin page; localhost never runs bare-metal native games with public admin pages (120).
     item: "120: no native game public admin pages on localhost, so switch script omits the shared-edge opscrew-edge-host preservation check",
@@ -279,8 +301,9 @@ const LISTED: readonly ListedDifference[] = [
   {
     item: "FR-1504: no Cloudflare (the visitor's address is not read from Cloudflare's header)",
     server: new RegExp(
-      `^(?:${EDGE}: configs\\.caddyfile\\.content \\| (?:trusted_proxies static|client_ip_headers CF-Connecting-IP)|${SITE}: header_up X-Forwarded-For \\{client_ip\\}$)`,
+      `^(?:${EDGE}: configs\\.caddyfile\\.content \\| (?:trusted_proxies static|client_ip_headers CF-Connecting-IP)|${SITE}: (?:@opscrew_not_from_edge not remote_ip [\\da-f.:/ ]+|request_header @opscrew_not_from_edge -CF-Connecting-IP)$)`,
     ),
+    local: new RegExp(`^${SITE}: request_header -CF-Connecting-IP$`),
   },
   {
     item: "FR-1504: the Compose project is opscrew-<app>, apart from the user's own projects",

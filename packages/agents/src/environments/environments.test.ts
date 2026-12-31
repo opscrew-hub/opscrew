@@ -287,6 +287,24 @@ describe("the shared parts", () => {
     expect(withSharedParts(own, prod)).not.toHaveProperty("storage");
   });
 
+  it("takes the source's public ports with their IPv6 setting", () => {
+    const withPorts = DeployPlanSchema.parse({
+      ...prod,
+      app: {
+        ...prod.app,
+        publicPorts: [{ port: 25, protocol: "tcp" }],
+        publicPortsIpv6: true,
+      },
+      deploy: { ...prod.deploy, strategy: "recreate" },
+    });
+    const staging = inEnvironment(testPlan(), "staging");
+    expect(sharedPartsDiffer(withPorts, staging)).toEqual(
+      expect.arrayContaining(["app.publicPorts", "app.publicPortsIpv6"]),
+    );
+    expect(withSharedParts(staging, withPorts).app.publicPortsIpv6).toBe(true);
+    expect(withSharedParts(withPorts, prod).app).not.toHaveProperty("publicPortsIpv6");
+  });
+
   it("takes the source's companions, and drops ones the source has not (070, FR-7006)", () => {
     const companions = [
       {

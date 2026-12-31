@@ -102,9 +102,7 @@ export async function closedWireGuardPorts(
   const hash = plan.deployment.lastPlanHash;
   // A damaged saved plan says nothing here; the commands that need it refuse it.
   const applied =
-    hash === undefined
-      ? undefined
-      : await findSavedPlan(deps.paths.files.plansDir, hash).catch(() => undefined);
+    hash === undefined ? undefined : await findSavedPlan(deps.paths, hash).catch(() => undefined);
   const main = await readTextIfExists(join(deps.paths.root, rootMainFile(plan)));
   const closed: ClosedPort[] = [];
   for (const { name, port } of network.members) {

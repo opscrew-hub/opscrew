@@ -53,9 +53,12 @@ Like Cloudflare, Fastly gives OpsCrew both layers of origin protection:
 
 - **Compact CIDR cloud firewall:** Fastly publishes ~18 IPv4 and 2 IPv6 CIDRs at
   `https://api.fastly.com/public-ip-list`. OpsCrew restricts cloud firewall ports 80 and 443 to
-  Fastly's CIDRs only, configures Caddy and nginx to trust `Fastly-Client-IP` strictly from those
-  CIDRs, and configures OpenLiteSpeed (`useIpInProxyHeader 2`) to trust `X-Forwarded-For` from
-  those CIDRs.
+  Fastly's CIDRs only, and configures Caddy and nginx to trust `Fastly-Client-IP` strictly from
+  those CIDRs. The Fastly service writes the visitor's address in that header on every request,
+  whatever the visitor sent in it.
+- **OpenLiteSpeed can't read that header.** Behind Fastly, `X-Forwarded-For` holds Fastly's address
+  there, followed by the proxy's own. Read the visitor's from `Fastly-Client-IP`, and limit the
+  requests per visitor in your app, not by `X-Forwarded-For`.
 - **Origin TLS & mTLS (`pull.pem`):** Because the cloud firewall blocks public port 80 (so the
   origin cannot run HTTP-01 ACME), OpsCrew generates a per-app P-256 origin server certificate
   (signed by a per-app CA) and client certificate (`pull.pem`) locally in `generated_values.json`

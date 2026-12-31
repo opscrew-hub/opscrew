@@ -1,7 +1,7 @@
 import { readFile as readFileFs, stat } from "node:fs/promises";
 import path from "node:path";
 import type { CommandRunner, FetchLike, ScanContext } from "@opscrew/contracts";
-import { OpsCrewError } from "@opscrew/core";
+import { checkoutEnv, checkoutTop, OpsCrewError } from "@opscrew/core";
 import { listProjectFiles } from "@opscrew/detect";
 
 /** Options for {@link createScanContext}. */
@@ -22,38 +22,31 @@ export interface ScanContextOptions {
 const GIT_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_FILES = 20_000;
 
-/** True when `dir` or one of its ancestors has a `.git` entry (directory, or file for worktrees). */
-async function insideGitCheckout(dir: string): Promise<boolean> {
-  for (let current = dir; ; ) {
-    const found = await stat(path.join(current, ".git")).then(
-      () => true,
-      () => false,
-    );
-    if (found) return true;
-    const parent = path.dirname(current);
-    if (parent === current) return false;
-    current = parent;
-  }
-}
-
 /**
- * Paths tracked by git under `root`, relative to `root` (`git ls-files -z` run in `root`, which
- * also works when `root` is a subfolder of the repository), those of its submodules included, or
- * `undefined` when no `.git` entry exists in `root` or above it, git is not installed or the
- * command fails.
+ * Paths tracked by git under `root`, relative to `root`, those of its submodules included;
+ * `undefined` outside any checkout, `"unreadable"` in one whose Git can't list them (no Git, a
+ * damaged index). Git is pointed at the checkout's top (`.git` found from `root` up), never left to
+ * find a repository itself: tracked files in `root` can look like a bare repository of their own,
+ * whose `config` could start a program. Pointed at it, Git doesn't check who owns it, so the
+ * `core.fsmonitor` of its `config` is switched off ({@link checkoutEnv}).
  */
 async function readGitTracked(
   root: string,
   runner: CommandRunner,
-): Promise<ReadonlySet<string> | undefined> {
-  if (!(await insideGitCheckout(root))) return undefined;
+): Promise<ReadonlySet<string> | "unreadable" | undefined> {
+  const top = checkoutTop(root);
+  if (top === undefined) return undefined;
   // Without its submodules where git can't read one, or is too old to list them.
   for (const args of [
     ["ls-files", "-z", "--recurse-submodules"],
     ["ls-files", "-z"],
   ]) {
     try {
-      const result = await runner.run("git", args, { cwd: root, timeoutMs: GIT_TIMEOUT_MS });
+      const result = await runner.run("git", args, {
+        cwd: root,
+        env: checkoutEnv(top),
+        timeoutMs: GIT_TIMEOUT_MS,
+      });
       if (result.exitCode !== 0 || result.timedOut) continue;
       return new Set(
         result.stdout
@@ -62,10 +55,10 @@ async function readGitTracked(
           .filter((file) => file !== ""),
       );
     } catch {
-      return undefined;
+      return "unreadable";
     }
   }
-  return undefined;
+  return "unreadable";
 }
 
 /** Absolute path for a repo-relative path; rejects paths that escape `root`. */
@@ -89,7 +82,8 @@ function resolveInside(root: string, relativePath: string): string {
 /**
  * Builds the {@link ScanContext} for `root`: files from `listProjectFiles` (gitignore-aware,
  * dotfiles such as `.env` included; `onWarning` is told when the listing stops at `maxFiles`),
- * `gitTracked` from `git ls-files -z` when `root` is inside a git repository, and `readFile`
+ * `gitTracked` from `git ls-files -z` when `root` is inside a git repository (`onWarning` is told
+ * when Git can't list them there), and `readFile`
  * reading UTF-8 text relative to the root.
  */
 export async function createScanContext(
@@ -123,6 +117,15 @@ export async function createScanContext(
     }
   }
   const gitTracked = await readGitTracked(rootDir, options.runner);
+  if (gitTracked === "unreadable") {
+    try {
+      options.onWarning?.(
+        `Git couldn't list the files it tracks in ${checkoutTop(rootDir)} (\`git status\` there shows why), so the scan read this folder as one without Git: a committed file that .gitignore hides wasn't checked, and no file is reported as committed.`,
+      );
+    } catch {
+      // A failing warning callback must not break the scan.
+    }
+  }
   const context: ScanContext = {
     rootDir,
     files: [...files],
@@ -131,6 +134,6 @@ export async function createScanContext(
     fetch: options.fetch,
     runner: options.runner,
   };
-  if (gitTracked) context.gitTracked = gitTracked;
+  if (typeof gitTracked === "object") context.gitTracked = gitTracked;
   return context;
 }

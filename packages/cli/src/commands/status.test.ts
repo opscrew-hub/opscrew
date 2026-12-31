@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -20,7 +21,7 @@ import {
   testPlan,
 } from "@opscrew/agents/testing";
 import type { RemoteExec } from "@opscrew/contracts";
-import { ProjectStateStore, resolveProjectPaths, sha256Hex } from "@opscrew/core";
+import { claimLocalState, ProjectStateStore, resolveProjectPaths, sha256Hex } from "@opscrew/core";
 import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { withServices } from "../deps";
@@ -30,8 +31,13 @@ import { createTestContext } from "../test-context";
 const argv = (...args: string[]) => ["node", "opscrew", ...args];
 
 let dir: string;
+/** The environment with OpsCrew's folder for this test. */
+let home: { OPSCREW_HOME: string };
 beforeEach(async () => {
   dir = await mkdtemp(path.join(tmpdir(), "opscrew-status-"));
+  home = { OPSCREW_HOME: path.join(dir, "opscrew-home") };
+  execFileSync("git", ["init", "-q", dir]);
+  claimLocalState(resolveProjectPaths(dir, { env: home }));
 });
 afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
@@ -39,7 +45,7 @@ afterEach(async () => {
 
 /** A provisioned project: the plan (without any address) and the address in the local state. */
 async function provisioned(): Promise<void> {
-  const paths = resolveProjectPaths(dir, { env: {} });
+  const paths = resolveProjectPaths(dir, { env: home });
   await writeArtifact("plan", paths.files.plan, testPlan({ deployed: true, userSecret: false }));
   await recordServerAddress(paths, { ipv4: SERVER_IPV4, ipv6: SERVER_IPV6 });
   await new ProjectStateStore(paths.files.state).markPhase("provision", "ok");
@@ -48,7 +54,7 @@ async function provisioned(): Promise<void> {
 describe("opscrew status and the server's address", () => {
   it("shows the address from OpsCrew's local state", async () => {
     await provisioned();
-    const ctx = createTestContext({ cwd: dir });
+    const ctx = createTestContext({ cwd: dir, env: home });
     expect(await main(argv("status"), ctx)).toBe(0);
     expect(ctx.output).toMatch(/provision\s+ok/);
     expect(ctx.output).toContain(
@@ -56,24 +62,42 @@ describe("opscrew status and the server's address", () => {
     );
   });
 
+  it("says that Bitbucket's pipeline file holds the address too (#638)", async () => {
+    await provisioned();
+    const paths = resolveProjectPaths(dir, { env: home });
+    const plan = testPlan({ deployed: true, userSecret: false });
+    await writeArtifact(
+      "plan",
+      paths.files.plan,
+      DeployPlanSchema.parse({
+        ...plan,
+        cicd: { provider: "bitbucket-pipelines", registry: "bitbucket-packages", branch: "main" },
+      }),
+    );
+    const ctx = createTestContext({ cwd: dir, env: home });
+    await main(argv("status"), ctx);
+    expect(ctx.output).toContain("Server address (also in bitbucket-pipelines.yml, where everyone");
+    expect(ctx.output).not.toContain("never in the repository");
+  });
+
   it("still shows a plan with web copies on demand and no pool, and says what to add (100)", async () => {
     await provisioned();
-    const { plan } = resolveProjectPaths(dir, { env: {} }).files;
+    const { plan } = resolveProjectPaths(dir, { env: home }).files;
     await writeFile(
       plan,
       `${await readFile(plan, "utf8")}scaling:\n  autoscale:\n    app: shop\n    environment: prod\n    poolMode: on-demand\n    statelessCopies: [pool-1, pool-2]\n    minCopies: 1\n    maxCopies: 3\n    triggers:\n      - { metric: cpu_percent, scaleOutAbove: 70, scaleInBelow: 25 }\n    monthlyBudgetCap: { amount: 40, currency: EUR }\n`,
     );
-    const ctx = createTestContext({ cwd: dir });
+    const ctx = createTestContext({ cwd: dir, env: home });
     expect(await main(argv("status"), ctx)).toBe(0);
     expect(ctx.errors).toMatch(/scaling\.pool is required.*name the provider.*goes on without it/);
     expect(ctx.output).toContain("\nImage signing: off (the default).");
-    const ip = createTestContext({ cwd: dir });
+    const ip = createTestContext({ cwd: dir, env: home });
     expect(await main(argv("status", "--ip"), ip)).toBe(0);
     expect(ip.output).toBe(`${SERVER_IPV4}\n`);
   });
 
   it("shows the image builder and the deploy strategy with their reasons", async () => {
-    const paths = resolveProjectPaths(dir, { env: {} });
+    const paths = resolveProjectPaths(dir, { env: home });
     const plan = testPlan({ userSecret: false });
     const build = {
       builder: "railpack" as const,
@@ -84,7 +108,7 @@ describe("opscrew status and the server's address", () => {
     };
     await writeArtifact("plan", paths.files.plan, { ...plan, app: { ...plan.app, build } });
     await new ProjectStateStore(paths.files.state).markPhase("design", "ok");
-    const ctx = createTestContext({ cwd: dir });
+    const ctx = createTestContext({ cwd: dir, env: home });
     expect(await main(argv("status"), ctx)).toBe(0);
     expect(ctx.output).toContain("\nImage builder: railpack. Rust: Railpack builds it.\n");
     expect(ctx.output).toContain("\nDeploys: rolling. New versions start next to the running one");
@@ -97,7 +121,7 @@ describe("opscrew status and the server's address", () => {
   });
 
   it("shows signing, deploy tags and image retention as plan.yaml sets them", async () => {
-    const paths = resolveProjectPaths(dir, { env: {} });
+    const paths = resolveProjectPaths(dir, { env: home });
     const plan = testPlan({ userSecret: false });
     await writeArtifact("plan", paths.files.plan, {
       ...plan,
@@ -108,7 +132,7 @@ describe("opscrew status and the server's address", () => {
         imageRetention: { enabled: false, keep: 10 },
       },
     });
-    const ctx = createTestContext({ cwd: dir });
+    const ctx = createTestContext({ cwd: dir, env: home });
     expect(await main(argv("status"), ctx)).toBe(0);
     expect(ctx.output).toContain(
       "\nImage signing: on. Each image gets a keyless cosign signature.",
@@ -122,16 +146,16 @@ describe("opscrew status and the server's address", () => {
 
   it("prints only the IPv4 address with --ip, for ssh deploy@$(opscrew status --ip)", async () => {
     await provisioned();
-    const ctx = createTestContext({ cwd: dir });
+    const ctx = createTestContext({ cwd: dir, env: home });
     expect(await main(argv("status", "--ip"), ctx)).toBe(0);
     expect(ctx.output).toBe(`${SERVER_IPV4}\n`);
   });
 
   it("still shows the phases when .opscrew/server.json is damaged, with a note on what to do", async () => {
     await provisioned();
-    const paths = resolveProjectPaths(dir, { env: {} });
+    const paths = resolveProjectPaths(dir, { env: home });
     await writeFile(serverAddressesFile(paths), "{ not json");
-    const ctx = createTestContext({ cwd: dir });
+    const ctx = createTestContext({ cwd: dir, env: home });
     expect(await main(argv("status"), ctx)).toBe(0);
     expect(ctx.output).toMatch(/provision\s+ok/);
     const note = ctx.output
@@ -143,21 +167,21 @@ describe("opscrew status and the server's address", () => {
     expect(ctx.output).not.toContain(SERVER_IPV4);
 
     // --ip has nothing to print: it stops with the same explanation.
-    const ip = createTestContext({ cwd: dir });
+    const ip = createTestContext({ cwd: dir, env: home });
     expect(await main(argv("status", "--ip"), ip)).not.toBe(0);
     expect(ip.output).toBe("");
     expect(ip.errors).toContain("is damaged");
   });
 
   it("shows the proxy, each certificate's expiry and the recovery copy (FR-1462)", async () => {
-    const paths = resolveProjectPaths(dir, { env: {} });
+    const paths = resolveProjectPaths(dir, { env: home });
     const plan = testPlan({ deployed: true, domain: "shop.example.com", userSecret: false });
     await writeArtifact("plan", paths.files.plan, {
       ...plan,
       dns: { ...plan.dns, proxied: false },
       deployment: { ...plan.deployment, firstDeployAt: "2026-10-11T12:00:00.000Z" },
     });
-    const ctx = createTestContext({ cwd: dir });
+    const ctx = createTestContext({ cwd: dir, env: home });
     withServices(ctx, {
       clock: { now: () => new Date("2026-10-21T12:00:00.000Z") },
       verify: {
@@ -181,7 +205,7 @@ describe("opscrew status and the server's address", () => {
     /** A deployed plan with a worker and MySQL, after a deploy `opscrew verify` saw. */
     async function deployedWithComponents(): Promise<void> {
       await provisioned();
-      const paths = resolveProjectPaths(dir, { env: {} });
+      const paths = resolveProjectPaths(dir, { env: home });
       const base = testPlan({ deployed: true, userSecret: false });
       await writeArtifact(
         "plan",
@@ -210,7 +234,7 @@ describe("opscrew status and the server's address", () => {
     }
 
     it("shows the private network: each device's last handshake, the grants and public SSH", async () => {
-      const paths = resolveProjectPaths(dir, { env: {} });
+      const paths = resolveProjectPaths(dir, { env: home });
       const base = testPlan({ deployed: true, userSecret: false });
       const plan = DeployPlanSchema.parse({
         ...base,
@@ -240,7 +264,7 @@ describe("opscrew status and the server's address", () => {
       );
       await recordServerAddress(paths, { ipv4: SERVER_IPV4 });
       const now = new Date("2026-10-12T12:00:00.000Z");
-      const ctx = withServices(createTestContext({ cwd: dir }), {
+      const ctx = withServices(createTestContext({ cwd: dir, env: home }), {
         clock: { now: () => now },
         provision: { remote: shell("shop-app-1|running\nshop-db-1|running\n").remote },
         // The login becomes root through Docker; the laptop's last handshake was a minute ago.
@@ -273,7 +297,7 @@ describe("opscrew status and the server's address", () => {
     it("lists each component and whether it runs, read over SSH as the deploy user", async () => {
       await deployedWithComponents();
       const ssh = shell("shop-app-1|running\nshop-worker-1|exited\nshop-db-1|running\n");
-      const ctx = withServices(createTestContext({ cwd: dir }), {
+      const ctx = withServices(createTestContext({ cwd: dir, env: home }), {
         provision: { remote: ssh.remote },
       });
       expect(await main(argv("status"), ctx)).toBe(0);
@@ -291,8 +315,7 @@ describe("opscrew status and the server's address", () => {
     });
 
     it("shows the resource figures with their flags, and the scheduled check's state and alerts", async () => {
-      const env = { OPSCREW_HOME: path.join(dir, "home") };
-      const paths = resolveProjectPaths(dir, { env });
+      const paths = resolveProjectPaths(dir, { env: home });
       const base = testPlan({ deployed: true, userSecret: false });
       await writeArtifact(
         "plan",
@@ -363,7 +386,7 @@ describe("opscrew status and the server's address", () => {
           createdAt: "2026-10-11T11:00:00Z",
         },
       ]);
-      const ctx = withServices(createTestContext({ cwd: dir, env }), {
+      const ctx = withServices(createTestContext({ cwd: dir, env: home }), {
         clock: { now: () => new Date("2026-10-11T12:00:00.000Z") },
         // The repository's GitHub remote, for the scheduled check.
         runner: new ScriptedRunner((_command, args) =>
@@ -404,7 +427,7 @@ describe("opscrew status and the server's address", () => {
     it("a server it cannot read leaves a note, and the rest of status is shown", async () => {
       await deployedWithComponents();
       const ssh = shell("", 255);
-      const ctx = withServices(createTestContext({ cwd: dir }), {
+      const ctx = withServices(createTestContext({ cwd: dir, env: home }), {
         provision: { remote: ssh.remote },
       });
       expect(await main(argv("status"), ctx)).toBe(0);
@@ -418,7 +441,7 @@ describe("opscrew status and the server's address", () => {
     it("before a deploy was seen, lists them from the plan without connecting; --ip never connects", async () => {
       await provisioned();
       const ssh = shell("");
-      const ctx = withServices(createTestContext({ cwd: dir }), {
+      const ctx = withServices(createTestContext({ cwd: dir, env: home }), {
         provision: { remote: ssh.remote },
       });
       expect(await main(argv("status"), ctx)).toBe(0);
@@ -426,7 +449,7 @@ describe("opscrew status and the server's address", () => {
         "Components (from opscrew/plan.yaml):\n  The web process (app)\n  PostgreSQL (db)\n",
       );
       await deployedWithComponents();
-      const ip = withServices(createTestContext({ cwd: dir }), {
+      const ip = withServices(createTestContext({ cwd: dir, env: home }), {
         provision: { remote: ssh.remote },
       });
       expect(await main(argv("status", "--ip"), ip)).toBe(0);
@@ -436,7 +459,7 @@ describe("opscrew status and the server's address", () => {
 
   it("with self-hosted monitoring, a line on whether every server sent within 5 minutes", async () => {
     await provisioned();
-    const paths = resolveProjectPaths(dir, { env: {} });
+    const paths = resolveProjectPaths(dir, { env: home });
     const base = testPlan({ deployed: true, userSecret: false });
     await writeArtifact(
       "plan",
@@ -482,7 +505,7 @@ describe("opscrew status and the server's address", () => {
             }
           : { exitCode: 255, stdout: "", stderr: "" },
     });
-    const sending = withServices(createTestContext({ cwd: dir }), {
+    const sending = withServices(createTestContext({ cwd: dir, env: home }), {
       clock: { now: () => now },
       provision: { remote: stack(20) },
     });
@@ -490,7 +513,7 @@ describe("opscrew status and the server's address", () => {
     expect(sending.output).toContain(
       "\nMonitoring: 1 server sending to the monitoring stack on server app, each within the last 5 minutes.\n",
     );
-    const silent = withServices(createTestContext({ cwd: dir }), {
+    const silent = withServices(createTestContext({ cwd: dir, env: home }), {
       clock: { now: () => now },
       provision: { remote: stack(900) },
     });
@@ -501,7 +524,7 @@ describe("opscrew status and the server's address", () => {
   });
 
   it("shows a due renewal of a domain OpsCrew bought, and nothing without one (FR-3113)", async () => {
-    const paths = resolveProjectPaths(dir, { env: {} });
+    const paths = resolveProjectPaths(dir, { env: home });
     const plan = testPlan({ domain: "example.com", userSecret: false });
     const renewal = {
       item: "example.com",
@@ -513,7 +536,7 @@ describe("opscrew status and the server's address", () => {
     const cf = new FakeCloudflare();
     cf.own("example.com", { expiresAt: renewal.next, autoRenew: false });
     const run = async () => {
-      const ctx = createTestContext({ cwd: dir });
+      const ctx = createTestContext({ cwd: dir, env: home });
       withServices(ctx, {
         clock: { now: () => new Date("2026-11-20T12:00:00.000Z") },
         domain: cf.services(),
@@ -537,21 +560,21 @@ describe("opscrew status and the server's address", () => {
   });
 
   it("says where the address is when this computer does not know it", async () => {
-    const paths = resolveProjectPaths(dir, { env: {} });
+    const paths = resolveProjectPaths(dir, { env: home });
     await writeArtifact("plan", paths.files.plan, testPlan({ deployed: true, userSecret: false }));
-    const ctx = createTestContext({ cwd: dir });
+    const ctx = createTestContext({ cwd: dir, env: home });
     expect(await main(argv("status", "--ip"), ctx)).toBe(1);
     expect(ctx.output).toBe("");
     expect(ctx.errors).toContain("OpsCrew does not know the server's address on this computer.");
     expect(ctx.errors).toContain("the computer that ran `opscrew provision`");
 
-    const plain = createTestContext({ cwd: dir });
+    const plain = createTestContext({ cwd: dir, env: home });
     expect(await main(argv("status"), plain)).toBe(0);
     expect(plain.output).not.toContain("Server address");
   });
 
   it("shows the managed load balancer cutover stage in prepare, active, and rollback states", async () => {
-    const paths = resolveProjectPaths(dir, { env: {} });
+    const paths = resolveProjectPaths(dir, { env: home });
     const base = testPlan({ domain: "shop.example.com", deployed: true, userSecret: false });
     const withCopy = (kind: "provider" | "edge", stage: "prepare" | "active" | "rollback") =>
       DeployPlanSchema.parse({
@@ -601,15 +624,14 @@ describe("opscrew status and the server's address", () => {
       ["edge", "rollback", "edge load balancer (provider load balancer rollback): least_conn"],
     ] as const) {
       await writeArtifact("plan", paths.files.plan, withCopy(kind, stage));
-      const ctx = createTestContext({ cwd: dir });
+      const ctx = createTestContext({ cwd: dir, env: home });
       expect(await main(argv("status"), ctx), ctx.errors).toBe(0);
       expect(ctx.output).toContain(expected);
     }
   });
 
   it("shows controller status in human and --json outputs and copies actions into audit log once", async () => {
-    const env = { OPSCREW_HOME: path.join(dir, "home") };
-    const paths = resolveProjectPaths(dir, { env });
+    const paths = resolveProjectPaths(dir, { env: home });
     const base = testPlan({ deployed: true, userSecret: false });
     await writeArtifact(
       "plan",
@@ -671,7 +693,7 @@ describe("opscrew status and the server's address", () => {
     });
 
     // Human output (syncs action into audit log on first call)
-    const human = withServices(createTestContext({ cwd: dir, env }), {
+    const human = withServices(createTestContext({ cwd: dir, env: home }), {
       clock: { now: () => new Date("2026-12-04T20:15:00.000Z") },
       runner: new ScriptedRunner(),
       provision: { remote },
@@ -682,7 +704,7 @@ describe("opscrew status and the server's address", () => {
     expect(human.output).toContain("Open alert: rollback-once at 2026-12-04 20:10 UTC");
 
     // JSON output (second call must not duplicate audit entries)
-    const jsonCtx = withServices(createTestContext({ cwd: dir, env }), {
+    const jsonCtx = withServices(createTestContext({ cwd: dir, env: home }), {
       clock: { now: () => new Date("2026-12-04T20:16:00.000Z") },
       runner: new ScriptedRunner(),
       provision: { remote },
@@ -704,14 +726,13 @@ describe("opscrew status and the server's address", () => {
     expect(jsonCtx.output).not.toContain(SERVER_IPV4);
 
     // --json refuses --ip
-    const bad = createTestContext({ cwd: dir, env });
+    const bad = createTestContext({ cwd: dir, env: home });
     expect(await main(argv("status", "--json", "--ip"), bad)).toBe(2);
     expect(bad.errors).toContain("--json does not go with --ip.");
   });
 
   it("reports 'the app's process' and Docker health status in --json for a no-web plan", async () => {
-    const env = { OPSCREW_HOME: path.join(dir, "home-noweb") };
-    const paths = resolveProjectPaths(dir, { env });
+    const paths = resolveProjectPaths(dir, { env: home });
     const base = testPlan({ deployed: true, userSecret: false });
     const { port: _port, healthPath: _healthPath, ...appRest } = base.app;
     await writeArtifact(
@@ -745,7 +766,7 @@ describe("opscrew status and the server's address", () => {
       }),
     });
 
-    const jsonCtx = withServices(createTestContext({ cwd: dir, env }), {
+    const jsonCtx = withServices(createTestContext({ cwd: dir, env: home }), {
       runner: new ScriptedRunner(),
       provision: { remote },
     });
@@ -759,7 +780,7 @@ describe("opscrew status and the server's address", () => {
   });
 
   it("shows the app stopped on purpose with its start command and expected site check (T7910)", async () => {
-    const paths = resolveProjectPaths(dir, { env: {} });
+    const paths = resolveProjectPaths(dir, { env: home });
     const base = testPlan({ deployed: true, userSecret: false });
     await writeArtifact(
       "plan",
@@ -799,7 +820,7 @@ describe("opscrew status and the server's address", () => {
       }),
     });
 
-    const ctx = withServices(createTestContext({ cwd: dir }), {
+    const ctx = withServices(createTestContext({ cwd: dir, env: home }), {
       runner: new ScriptedRunner(),
       provision: { remote },
     });
@@ -812,7 +833,7 @@ describe("opscrew status and the server's address", () => {
     );
 
     // The hosted dashboard reads this field (#590).
-    const json = withServices(createTestContext({ cwd: dir }), {
+    const json = withServices(createTestContext({ cwd: dir, env: home }), {
       runner: new ScriptedRunner(),
       provision: { remote },
     });
@@ -824,7 +845,7 @@ describe("opscrew status and the server's address", () => {
   });
 
   it("shows a canary's promotion that never finished, and what to run (#611)", async () => {
-    const paths = resolveProjectPaths(dir, { env: {} });
+    const paths = resolveProjectPaths(dir, { env: home });
     const base = testPlan({ deployed: true, userSecret: false });
     await writeArtifact(
       "plan",
@@ -864,13 +885,13 @@ describe("opscrew status and the server's address", () => {
         }),
       },
     };
-    const ctx = withServices(createTestContext({ cwd: dir }), services);
+    const ctx = withServices(createTestContext({ cwd: dir, env: home }), services);
     expect(await main(argv("status"), ctx), ctx.errors).toBe(0);
     expect(ctx.output).toContain(`Canary promotion: not finished for ${image("2")}`);
     expect(ctx.output).toContain("run `opscrew canary promote`");
 
     // The hosted dashboard reads this field.
-    const json = withServices(createTestContext({ cwd: dir }), services);
+    const json = withServices(createTestContext({ cwd: dir, env: home }), services);
     expect(await main(argv("status", "--json"), json), json.errors).toBe(0);
     expect(JSON.parse(json.output).canary).toBeUndefined();
     expect(JSON.parse(json.output).unfinishedPromotion).toEqual({
@@ -886,10 +907,10 @@ describe("opscrew status and the server's address", () => {
       "false||0|",
       `true|${image("2")}|7|/shop-canary-1|${at}|true|${at}|\n${at}`,
     );
-    const text = withServices(createTestContext({ cwd: dir }), services);
+    const text = withServices(createTestContext({ cwd: dir, env: home }), services);
     expect(await main(argv("status"), text), text.errors).toBe(0);
     expect(text.output).toContain("Canary on server app: restarting (7 restarts).");
-    const restarting = withServices(createTestContext({ cwd: dir }), services);
+    const restarting = withServices(createTestContext({ cwd: dir, env: home }), services);
     expect(await main(argv("status", "--json"), restarting), restarting.errors).toBe(0);
     expect(JSON.parse(restarting.output).canary).toEqual([
       { server: "app", state: "restarting", restarts: 7, image: image("2") },

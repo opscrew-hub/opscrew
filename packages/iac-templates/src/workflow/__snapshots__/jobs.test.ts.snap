@@ -511,6 +511,7 @@ jobs:
           }
           trap remove_check_volumes EXIT
           docker network inspect opscrew-edge > /dev/null 2>&1 || docker network create opscrew-edge > /dev/null
+          docker network inspect opscrew-edge-public > /dev/null 2>&1 || docker network create opscrew-edge-public --label com.docker.compose.project=opscrew-edge > /dev/null 2>&1 || docker network inspect opscrew-edge-public > /dev/null
           cp opscrew/runtime/edge/sites/shop.caddy "$RUNNER_TEMP/opscrew-edge"/sites/shop.caddy
           if ! docker compose -p opscrew-edge-check -f "$RUNNER_TEMP/opscrew-edge"/compose.yaml run --rm --no-deps -T caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile < /dev/null; then
             echo '::error::Caddy refused this app'\\''s edge configuration (opscrew/runtime/edge/sites/shop.caddy) for the reason above. Nothing was sent to the server, which keeps serving the previous version: fix the cause (opscrew provision renders the site again), then push again.'

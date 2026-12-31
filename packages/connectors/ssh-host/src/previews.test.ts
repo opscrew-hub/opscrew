@@ -171,6 +171,10 @@ describe('planAddon("previews")', () => {
     expect(step.reason).toContain(`${TLS_DIR}/origin.pem`);
     expect(canonicalJson(plan)).not.toContain("-----BEGIN");
     expect(onlyStep(previewsPlan({ runAs: "login" })).reason).not.toContain("cron installed");
+    // On the user's own server the host plan's `ipv6-forwarding` step says it.
+    const forwarding = "IPv6 forwarding goes on for the whole server";
+    expect(onlyStep(previewsPlan({ runAs: "login" })).reason).toContain(forwarding);
+    expect(step.reason).not.toContain(forwarding);
   });
 
   it("refuses a recipe without the preview command, odd paths, reserved names and files over 64 KiB", () => {

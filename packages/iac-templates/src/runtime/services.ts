@@ -1,6 +1,14 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are Compose syntax, not JavaScript templates.
 import type { LoadBalancerPolicy } from "@opscrew/plan-schema";
 import type { BasicAuthSite } from "../edge/basic-auth";
+import {
+  CADDY_REAL_IP_UP,
+  caddyClient,
+  caddyClientAddress,
+  type EdgeAddressHeader,
+  STACK_TUNNEL_ADDRESS_HEADER,
+  TUNNEL_ADDRESS_HEADER,
+} from "../edge/client-address";
 import { caddyClosedLines } from "../edge/closed";
 import { httpsPortSuffix, LOCALHOST_TLS } from "../edge/localhost";
 import { caddyLockedDirectives } from "../edge/locked";
@@ -134,10 +142,17 @@ export interface CaddySite {
    */
   redirects?: readonly string[] | undefined;
   /**
-   * Cloudflare's proxy serves the site and the edge trusts Cloudflare's addresses: the app gets the
-   * visitor's address (Caddy's `{client_ip}`, from `CF-Connecting-IP`) as `X-Forwarded-For`.
+   * Cloudflare's proxy serves the site and the edge trusts Cloudflare's addresses, so Caddy's
+   * `{client_ip}` is the visitor's address, from `CF-Connecting-IP`.
    */
   realIp?: boolean | undefined;
+  /**
+   * No edge provider or tunnel is in front of the site, on an edge that may trust one for its other
+   * sites: the client's address is the connection's ({@link caddyClient}).
+   */
+  noEdge?: boolean | undefined;
+  /** The edge provider in front of the site, whose own client-address header the app keeps. */
+  edgeAddress?: EdgeAddressHeader | undefined;
   /** A preview's site: every response also carries `X-Robots-Tag: noindex`. */
   noindex?: boolean | undefined;
   /**
@@ -258,19 +273,32 @@ export const CATCH_ALL_SITES: readonly string[] = [
  * (`{"scheme":"http"}` or `{"scheme":"https"}`, see
  * https://developers.cloudflare.com/fundamentals/reference/http-headers/), which can be trusted
  * because only Cloudflare reaches Caddy there. Behind the user's proxy Caddy serves `:80` and keeps
- * the `X-Forwarded-*` headers of a proxy on a private address. In `direct` mode the configuration
+ * the `X-Forwarded-*` headers of a proxy on a private address; the client's address is then the last
+ * one in `X-Forwarded-For` that isn't private. In `direct` mode the configuration
  * ends with {@link CATCH_ALL_SITES}.
  */
 export function caddyfile(site: CaddySite): string[] {
   const lines: string[] = [];
   if (site.mode === "tunnel") {
-    lines.push(TUNNEL_NOTE);
+    const { name, ranges } = STACK_TUNNEL_ADDRESS_HEADER;
+    lines.push(
+      TUNNEL_NOTE,
+      `# Requests from the tunnel's connector carry the visitor's address in ${name}.`,
+      "{",
+      "\tservers {",
+      `\t\ttrusted_proxies static ${ranges.join(" ")}`,
+      `\t\tclient_ip_headers ${name}`,
+      "\t}",
+      "}",
+      "",
+    );
   } else if (site.mode === "proxy") {
     lines.push(
       "# Behind your own reverse proxy: it terminates TLS and forwards to Caddy over plain HTTP.",
       "{",
       "\tservers {",
       "\t\ttrusted_proxies static private_ranges",
+      "\t\ttrusted_proxies_strict",
       "\t}",
       "}",
       "",
@@ -280,7 +308,10 @@ export function caddyfile(site: CaddySite): string[] {
   }
   return [
     ...lines,
-    ...siteBlocks(site, []),
+    ...siteBlocks(
+      site.mode === "tunnel" ? { ...site, edgeAddress: STACK_TUNNEL_ADDRESS_HEADER } : site,
+      [],
+    ),
     // Caddy is the origin visitors reach directly: it refuses every other hostname (FR-1404).
     ...(site.mode === "direct" ? CATCH_ALL_SITES : []),
   ];
@@ -429,7 +460,8 @@ function siteBlock(site: CaddySite, hosts: readonly string[], first: readonly st
       ? [site.upstream, ...lb.upstreams].join(" ")
       : site.upstream;
   const primaryHost = hosts[0];
-  const caddyLbPolicy = lb?.policy === "ip_hash" && site.realIp ? "client_ip_hash" : lb?.policy;
+  const caddyLbPolicy =
+    lb?.policy === "ip_hash" && (site.realIp || mode === "tunnel") ? "client_ip_hash" : lb?.policy;
   const lbLines =
     lb !== undefined && lb.upstreams.length > 0
       ? [
@@ -455,9 +487,11 @@ function siteBlock(site: CaddySite, hosts: readonly string[], first: readonly st
           `\t\theader_up -${sharedHeader.headerName}`,
           `\t\theader_up X-Forwarded-For {http.request.header.${sharedHeader.realIpHeader}}`,
         ]
-      : site.realIp
-        ? ["\t\theader_up X-Forwarded-For {client_ip}"]
-        : []),
+      : mode === "proxy"
+        ? []
+        : [`\t\theader_up X-Forwarded-For ${caddyClient(site)}`]),
+    ...(mode === "tunnel" ? ["\t\theader_up X-Forwarded-Proto https"] : []),
+    `\t\t${CADDY_REAL_IP_UP}`,
     ...(site.versionDir === undefined
       ? []
       : ["\t\tlb_try_duration 30s", "\t\tlb_try_interval 250ms"]),
@@ -466,7 +500,8 @@ function siteBlock(site: CaddySite, hosts: readonly string[], first: readonly st
   const allowedCidrsLines =
     site.allowedCidrs !== undefined && site.allowedCidrs.length > 0
       ? [
-          `\t@opscrew_admin_denied not client_ip ${site.allowedCidrs.join(" ")}`,
+          // The connection's address where `client_ip` could be one a visitor wrote (`noEdge`).
+          `\t@opscrew_admin_denied not ${site.noEdge === true ? "remote_ip" : "client_ip"} ${site.allowedCidrs.join(" ")}`,
           '\trespond @opscrew_admin_denied "403 Forbidden" 403',
         ]
       : [];
@@ -495,6 +530,12 @@ function siteBlock(site: CaddySite, hosts: readonly string[], first: readonly st
       ? [`\treverse_proxy ${targets}`]
       : [`\treverse_proxy ${targets} {`, ...proxy, "\t}"]),
     ...rolloutCookie,
+    ...caddyClientAddress({
+      edge: site.edgeAddress ?? (mode === "tunnel" ? TUNNEL_ADDRESS_HEADER : undefined),
+      shared: sharedHeader,
+      mode,
+      noEdge: site.noEdge,
+    }),
   ];
   const lockedDirectives =
     site.lockedApp === undefined ? undefined : caddyLockedDirectives(site.lockedApp);

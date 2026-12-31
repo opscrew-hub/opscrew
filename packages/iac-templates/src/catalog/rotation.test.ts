@@ -1,5 +1,7 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: shell syntax in expected values, not JavaScript templates.
 import { spawnSync } from "node:child_process";
+import { POSTGRES_NO_TRANSACTION_LIMIT } from "@opscrew/core";
+import { fakeSecret } from "@opscrew/core/testing";
 import {
   type DeployPlan,
   type SelfHostedServiceKind,
@@ -9,6 +11,7 @@ import { describe, expect, it } from "vitest";
 import { shWorks } from "../workflow/__fixtures__/sh";
 import { GARAGE_STORAGE, withPlacement, withServices } from "./__fixtures__/plans";
 import { appVariables, renderContext, SERVICE_SPECS, serviceSpec } from "./index";
+import { SESSION_OPTIONS } from "./postgres-extensions";
 import type { RotationCommand, RotationStep, SecretRotation, ServiceContext } from "./types";
 
 /** The container's own copy of the app's current password, and of MySQL's and MariaDB's root's. */
@@ -187,7 +190,9 @@ describe("the catalog's rotation recipes", () => {
     for (const { kind, command } of commands) {
       const text = command.join(" ");
       for (const [, name] of text.matchAll(/\$\{?([A-Za-z_][A-Za-z0-9_]*)/g)) {
-        expect(["OPSCREW_OLD", "OPSCREW_NEW", "h"], `${kind}: ${name}`).toContain(name);
+        expect(["OPSCREW_OLD", "OPSCREW_NEW", "h", "PGOPTIONS"], `${kind}: ${name}`).toContain(
+          name,
+        );
       }
     }
   });
@@ -235,9 +240,23 @@ describe("the databases' recipes", () => {
     expect(r.recreate).toBe(false);
     const [begin, ...more] = r.begin(only("postgres"));
     expect(more).toEqual([]);
-    expect(script(begin)).toBe(
-      `printf "ALTER ROLE app PASSWORD '%s';\\n" "$OPSCREW_NEW" | psql -X -q -v ON_ERROR_STOP=1 -U app -d app`,
-    );
+    const [sql, psql] = script(begin).split(" | ");
+    expect(psql).toBe(`${SESSION_OPTIONS} psql -X -q -v ON_ERROR_STOP=1 -U app -d app`);
+    // What psql reads: no limit of the database's own ends it, and the password is in no log.
+    const password = fakeSecret("generic-password", "rotation");
+    const read = spawnSync("sh", ["-c", sql ?? ""], {
+      env: { ...process.env, OPSCREW_NEW: password },
+      encoding: "utf8",
+    });
+    expect(read.stdout.split("\n")).toEqual([
+      POSTGRES_NO_TRANSACTION_LIMIT,
+      "BEGIN;",
+      "SET LOCAL log_statement = 'none';",
+      "SET LOCAL log_min_error_statement = 'panic';",
+      `ALTER ROLE app PASSWORD '${password}';`,
+      "COMMIT;",
+      "",
+    ]);
   });
 
   it("MySQL and MariaDB: root's password in a file of the container, from the env at its first start", () => {

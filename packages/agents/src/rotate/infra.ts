@@ -273,13 +273,13 @@ async function discardRotationPlans(plansDir: string, label: string): Promise<vo
  * is missing or changed (the plan is removed), or when its sidecar is damaged.
  */
 async function approvedRotationPlan(
-  plansDir: string,
+  paths: PhaseDeps["paths"],
   input: Pick<RotationPlanInput, "engine" | "label" | "approveHashes" | "again" | "unchanged">,
 ): Promise<SavedPlan | undefined> {
   const unchanged = input.unchanged ?? "Nothing was changed.";
   for (const hash of input.approveHashes ?? []) {
     const retry = `Run \`${input.again}\` again without --approve ${hash}: it plans again, and you approve the new plan's hash.`;
-    const saved = await findSavedPlan(plansDir, hash, { hint: retry, unchanged });
+    const saved = await findSavedPlan(paths, hash, { hint: retry, unchanged });
     if (saved === undefined || !saved.planFile.endsWith(rotationPlanSuffix(input.label))) continue;
     const engine = input.engine.info.name;
     if (saved.engine.name !== engine) {
@@ -334,7 +334,7 @@ async function planRotation(
   };
   const { plansDir } = deps.paths.files;
   await mkdir(plansDir, { recursive: true });
-  const approved = await approvedRotationPlan(plansDir, input);
+  const approved = await approvedRotationPlan(deps.paths, input);
   deps.reporter.step(
     approved === undefined
       ? `Planning the rotation's change in ${toPosixRelative(deps.paths.root, dir)}`
@@ -415,7 +415,7 @@ async function planRotation(
       blocking.map((p) => p.message).join(" "),
     );
   }
-  await writePlanSidecar(deps.redactor, saved);
+  await writePlanSidecar(deps, saved);
   return saved;
 }
 

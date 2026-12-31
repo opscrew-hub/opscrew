@@ -1,5 +1,13 @@
 import * as z from "zod/mini";
-import { FrameDecoder, LineJoiner, type LogLine, STDERR, STDOUT } from "./logs";
+import {
+  askedFor,
+  FrameDecoder,
+  LineJoiner,
+  type LogLine,
+  STDERR,
+  STDOUT,
+  withoutCutStart,
+} from "./logs";
 
 export type { LogLine } from "./logs";
 
@@ -36,6 +44,8 @@ export interface ContainerInspect {
   stopGraceSeconds?: number;
   /** The signal `docker stop` sends, by name or number. Absent for `SIGTERM`. */
   stopSignal?: string;
+  /** Its own environment sets `GAMESERVER` (LinuxGSM's image): it runs a game. */
+  game?: true;
 }
 
 export interface ContainerStats {
@@ -159,7 +169,10 @@ const ListingSchema = z.array(
   }),
 );
 
-/** Only these fields survive parsing; `Config.Env` and everything else are stripped. */
+/**
+ * Only these fields survive parsing, everything else is stripped. `Config.Env` is only checked for
+ * `GAMESERVER`: no variable's value leaves {@link DockerApi.inspect}.
+ */
 const InspectSchema = z.object({
   RestartCount: z.number().check(z.int(), z.nonnegative()),
   State: z.object({
@@ -171,7 +184,11 @@ const InspectSchema = z.object({
   }),
   HostConfig: z.object({ Memory: z.number().check(z.nonnegative()) }),
   Config: z.optional(
-    z.object({ StopTimeout: z.nullish(z.number()), StopSignal: z.nullish(z.string()) }),
+    z.object({
+      StopTimeout: z.nullish(z.number()),
+      StopSignal: z.nullish(z.string()),
+      Env: z.nullish(z.array(z.string())),
+    }),
   ),
 });
 
@@ -279,6 +296,17 @@ export function dockerApi(options: DockerApiOptions): DockerApi {
     yield* lines.end();
   }
 
+  /** The last `tail` lines (stderr's alone with `stderrOnly`) of an answer to {@link askedFor} them. */
+  function tailLines(tail: number, stderrOnly = false) {
+    return async function* (body: AsyncIterable<Uint8Array>): AsyncGenerator<LogLine> {
+      const lines: LogLine[] = [];
+      for await (const line of logLines(body)) lines.push(line);
+      yield* withoutCutStart(lines, askedFor(tail))
+        .filter((line) => !stderrOnly || line.stream === "stderr")
+        .slice(-tail);
+    };
+  }
+
   /** Docker's events, one JSON object a line; only the offered services' containers are kept. */
   async function* containerEvents(body: AsyncIterable<Uint8Array>): AsyncGenerator<ContainerEvent> {
     let pending: Buffer = Buffer.alloc(0);
@@ -343,7 +371,7 @@ export function dockerApi(options: DockerApiOptions): DockerApi {
       const path = containerPath(name, "json");
       const inspected = await getJson(path, InspectSchema);
       const memory = inspected.HostConfig.Memory;
-      const { StopTimeout: grace, StopSignal: stopSignal } = inspected.Config ?? {};
+      const { StopTimeout: grace, StopSignal: stopSignal, Env: env } = inspected.Config ?? {};
       const { Running: running, Restarting: restarting } = inspected.State;
       return {
         restarts: inspected.RestartCount,
@@ -354,6 +382,7 @@ export function dockerApi(options: DockerApiOptions): DockerApi {
         ...(memory > 0 && { memoryLimitMb: toMb(memory) }),
         ...(typeof grace === "number" && grace >= 0 && { stopGraceSeconds: grace }),
         ...(stopSignal && { stopSignal }),
+        ...(env?.some((entry) => /^GAMESERVER=./.test(entry)) && { game: true as const }),
       };
     },
 
@@ -374,14 +403,16 @@ export function dockerApi(options: DockerApiOptions): DockerApi {
 
     logs(name, query, signal) {
       const params = new URLSearchParams({
-        stdout: query.stderrOnly ? "0" : "1",
+        // Docker counts a tail in both streams, so both are read to know where it starts.
+        stdout: query.stderrOnly && query.tail === undefined ? "0" : "1",
         stderr: "1",
         timestamps: "1",
         follow: query.follow ? "1" : "0",
       });
-      if (query.tail !== undefined) params.set("tail", String(query.tail));
+      if (query.tail !== undefined) params.set("tail", String(askedFor(query.tail)));
       if (query.since !== undefined) params.set("since", String(query.since));
-      return readStream(`${containerPath(name, "logs")}?${params}`, signal, logLines);
+      const read = query.tail === undefined ? logLines : tailLines(query.tail, query.stderrOnly);
+      return readStream(`${containerPath(name, "logs")}?${params}`, signal, read);
     },
 
     events(signal) {

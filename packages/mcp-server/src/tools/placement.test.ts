@@ -13,7 +13,7 @@ import {
   testPlan,
 } from "@opscrew/agents/testing";
 import type { FetchLike } from "@opscrew/contracts";
-import { resolveProjectPaths } from "@opscrew/core";
+import { claimLocalState, resolveProjectPaths } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import {
   CLOUD_TARGET_PROVIDER_IDS,
@@ -65,7 +65,9 @@ async function connect(
     const text = (result.content as Array<{ type: string; text: string }>)[0]?.text ?? "";
     return { result, text, data: result.structuredContent as Record<string, unknown> };
   };
-  return { client, call, paths: resolveProjectPaths(dir, { env }) };
+  const paths = resolveProjectPaths(dir, { env });
+  claimLocalState(paths);
+  return { client, call, paths };
 }
 
 describe("opscrew_placement_estimate", () => {

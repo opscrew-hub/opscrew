@@ -196,6 +196,12 @@ describe("with the agent on", () => {
   });
 });
 
+it("names the service of a game in Docker, and none for another app", () => {
+  const env = (plan: DeployPlan) => compose(plan, "on").services["opscrew-agent"]?.environment;
+  const game: DeployPlan = { ...testPlan(), gameServer: { runtime: "docker" } };
+  expect(env(game)).toEqual({ ...env(testPlan()), OPSCREW_GAME_SERVICE: "app" });
+});
+
 describe("with autoscaling (feature 100)", () => {
   const agentOf = (plan: DeployPlan) => compose(plan, "on").services["opscrew-agent"] as Service;
 

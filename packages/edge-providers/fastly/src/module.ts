@@ -104,6 +104,17 @@ resource "fastly_service_vcl" "this" {
     force_ssl = true
   }
 
+  # Fastly adds this header only when a request has none, so the service always writes it. With
+  # shielding, a second Fastly server would write the first one's address.
+  header {
+    name          = "OpsCrew visitor address"
+    type          = "request"
+    action        = "set"
+    destination   = "http.Fastly-Client-IP"
+    source        = "client.ip"
+    ignore_if_set = false
+  }
+
   # Included free on every Fastly tier: blocks common secret and admin-panel probes at the edge.
   # A WordPress site signs in at /wp-login.php and is run from /wp-admin: open for it alone.
   # Its xmlrpc.php stays blocked at any depth (Bedrock serves WordPress from /wp), and is open

@@ -562,7 +562,7 @@ function copyCommands({ move, from, to }: MoveRun, ops: ServerOpOptions): string
           `  docker compose exec -T ${db} sh -c '…' < ${dump}, which makes the database anew owned by ${POSTGRES_OWNER}, restores the dump with its owners and grants (pg_restore --single-transaction) and grants again what the dump lacks`,
         ]
       : [
-          `  docker compose exec -T ${db} psql -U app -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS app WITH (FORCE)' -c 'CREATE DATABASE app OWNER app'`,
+          `  docker compose exec -T ${db} psql -U app -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS app WITH (FORCE)' -c 'CREATE DATABASE app OWNER app TEMPLATE template0'`,
           `  docker compose exec -T ${db} pg_restore -U app -d app --no-owner --single-transaction < ${dump}`,
         ]),
     `  rm -f ${dump} (on both servers)`,

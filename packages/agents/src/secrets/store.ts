@@ -73,11 +73,18 @@ const RecoveryRecordSchema = z.object({
   /** The answer to committing the copy to a public repository (FR-1415). */
   publicConfirmed: z.boolean().optional(),
   /**
-   * The age recipients (`age1…`, public keys) the copy this computer last wrote is encrypted to,
-   * as `opscrew/.sops.yaml` names them: read when that file is not in this checkout yet (a first
-   * provision that stopped before its pull request, 024 D16).
+   * The age recipients (`age1…`, public keys) the copy this computer last wrote or restored is
+   * encrypted to, those it knows (`restoredRecipients`): read when that file is not in this
+   * checkout yet (a first provision that stopped before its pull request, 024 D16).
    */
   recipients: z.array(z.string()).optional(),
+  /**
+   * Set with each `copySha256` since 0.2.18, whose restore keeps `recipients` too. Without it the
+   * copy's own list is all that says which keys an earlier restore left here.
+   */
+  namesKeys: z.literal(true).optional(),
+  /** The recipients `opscrew/.sops.yaml` brought with it, once the user said they know them. */
+  confirmedRecipients: z.array(z.string()).optional(),
 });
 
 /** `.opscrew/recovery.json`: hashes, times and public keys, never a value. */
@@ -165,6 +172,11 @@ export async function restoreCommand(
   return (await readTextIfExists(copy)) === undefined ? undefined : `${restore} --from "${copy}"`;
 }
 
+/** True unless the repository has a copy other than the one this computer last wrote or restored. */
+export function ownOrNoCopy(repositoryCopy: string | undefined, record: RecoveryRecord): boolean {
+  return repositoryCopy === undefined || sha256Hex(repositoryCopy) === record.copySha256;
+}
+
 /**
  * Stops with `SECRETS_COPY_CHANGED_ELSEWHERE` when the environment's copy in the repository is not
  * the one this computer last wrote or restored from: another computer updated it, so writing this
@@ -175,12 +187,16 @@ export function requireOwnCopy(
   repositoryCopy: string | undefined,
   record: RecoveryRecord,
 ): void {
-  if (repositoryCopy === undefined || sha256Hex(repositoryCopy) === record.copySha256) return;
+  if (ownOrNoCopy(repositoryCopy, record)) return;
   throw new OpsCrewError(
     "SECRETS_COPY_CHANGED_ELSEWHERE",
     `${copyPath(paths)} in the repository is not the copy this computer last wrote: another computer updated it, so OpsCrew did not update it from this computer's files.`,
     {
-      hint: "Run `opscrew secrets restore` first: it shows which files and generated values differ, by name only, and lets you choose which side to keep.",
+      hint:
+        "Run `opscrew secrets restore` first: it shows which files and generated values differ, by name only, and lets you choose which side to keep." +
+        (record.copySha256 === undefined
+          ? ` If someone else set this app up and the copy is theirs, delete it and ${SOPS_CONFIG_PATH} instead: your next \`opscrew provision\` makes your own.`
+          : ""),
     },
   );
 }

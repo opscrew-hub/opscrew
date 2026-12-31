@@ -124,6 +124,7 @@ import {
   checkPublicPorts,
   checkSharedPorts,
   checkSharedWeb,
+  PublicPortsIpv6Schema,
   PublicPortsSchema,
   SharedPortsSchema,
   SharedWebSchema,
@@ -513,6 +514,12 @@ export const PortainerWebSchema = z.discriminatedUnion("mode", [
      * the user's.
      */
     records: z.boolean().optional(),
+    /**
+     * Caddy's network in the stack has IPv6, so visitors over IPv6 keep their own address (Docker
+     * 27 or newer). The user's to turn on: OpsCrew can't read through Portainer whether the host
+     * would keep its own IPv6 route.
+     */
+    ipv6: z.literal(true).optional(),
   }),
 ]);
 
@@ -3402,6 +3409,7 @@ const DeployPlanFieldsSchema = z.strictObject({
      * ports (25/465/587/993) or game server ports. Requires `deploy.strategy: "recreate"`.
      */
     publicPorts: PublicPortsSchema.optional(),
+    publicPortsIpv6: PublicPortsIpv6Schema.optional(),
     /**
      * Linux capabilities added back to the app's container after `cap_drop: [ALL]`, from the
      * companions' allowlist (for example a LinuxGSM game image's CHOWN, SETUID, SETGID,

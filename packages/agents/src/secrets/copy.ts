@@ -11,6 +11,7 @@ import {
   generateAgeIdentity,
   isActionsRun,
   isAgeRecipient,
+  listText,
   OpsCrewError,
   PROJECT_ID_MARKER,
   type ProjectPaths,
@@ -33,6 +34,7 @@ import { formatUtc } from "@opscrew/secops";
 import type { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { COPY_PATH, copyPath, isMetadataCopyPath, readLocalFiles } from "./files";
+import { sealingRecipients } from "./recipients";
 import {
   CopyMetadataSchema,
   checkedRecipients,
@@ -45,7 +47,6 @@ import {
   type RecoveryRecord,
   readCopyRule,
   readFolder,
-  readRecipients,
   readRecord,
   readRepositoryCopy,
   readSopsConfig,
@@ -80,6 +81,11 @@ export interface RefreshRecoveryOptions {
    * seal it into `report.json`'s `secrets[]` (`OPSCREW_RECOVERY_KEY`) once encryption succeeds.
    */
   sealFirstKey?: (identity: string) => Promise<void>;
+  /**
+   * Every recipient the user named (`--recipient`): keys `opscrew/.sops.yaml` brought with it are
+   * theirs when it names all of them ({@link sealingRecipients}).
+   */
+  given?: readonly string[];
   /** A backup recipient (`age1…`) offered with the first key; `undefined` for none. */
   backup?: () => Promise<string | undefined>;
   /** The copy this run made before, not in the checkout yet: this one takes its place. */
@@ -134,14 +140,21 @@ async function mayCommit(
   record: RecoveryRecord,
   options: Pick<RefreshRecoveryOptions, "repositoryPrivate">,
   hasCopy: boolean,
+  /** Whom it is encrypted to; absent for the key a rotation makes now, with the `backup` it keeps. */
+  recipients: readonly string[] | undefined,
+  backup?: string,
 ): Promise<{ commit: boolean; record: RecoveryRecord }> {
   if (hasCopy || record.publicConfirmed === true) return { commit: true, record };
   if ((await options.repositoryPrivate?.()) === true) return { commit: true, record };
   if (record.publicConfirmed === false || !deps.interactive) return { commit: false, record };
+  const who =
+    recipients === undefined
+      ? `Only the new age key OpsCrew makes now${backup === undefined ? " opens" : ` and your backup key (${shortAgeRecipient(backup)}) open`} it.`
+      : `Only the age ${recipients.length === 1 ? "key" : "keys"} of ${listText(recipients.map(shortAgeRecipient))} ${recipients.length === 1 ? "opens" : "open"} it.`;
   const decision = await deps.approvals.request({
     kind: "repo-write",
     title: `Commit the encrypted recovery copy of this app's secrets (${copyPath(deps.paths)}) to this public repository`,
-    details: `${PUBLIC_WARNING} Only your age key opens it.`,
+    details: `${PUBLIC_WARNING} ${who}`,
   });
   const answered = { ...record, publicConfirmed: decision.approved };
   await writeRecord(deps.paths, answered);
@@ -323,6 +336,7 @@ async function placeCopy(
       copySha256: sha256Hex(copy),
       copiedAt: now,
       recipients: plan.recipients,
+      namesKeys: true,
     });
   }
   const gitattributes = await gitattributesFile(deps.paths);
@@ -444,6 +458,8 @@ export async function refreshRecoveryCopy(
       warning: `OpsCrew made the recovery copy of this app's secrets before, but ${SOPS_CONFIG_PATH}, which names the keys that open it, is not in this checkout or has no rule for this app's copy, so the copy was not updated. Merge the pull request that adds it (or switch to its branch), then run the command again.`,
     };
   }
+  // Keys that came with the repository, on a computer that has no copy of its own yet.
+  if (inCheckout !== undefined) await sealingRecipients(deps, options.given);
   // The first copy's key first, so a run without one asks nothing else.
   // A further app that still follows the first app's rule gets its own now.
   const newRule = inCheckout?.own !== true;
@@ -484,7 +500,7 @@ export async function refreshRecoveryCopy(
   }
 
   const folderCopy = await folderCopyFor(deps, async () => plan.app.name);
-  const decided = await mayCommit(deps, record, options, repositoryCopy !== undefined);
+  const decided = await mayCommit(deps, record, options, repositoryCopy !== undefined, recipients);
   const command = "opscrew provision";
   if (!decided.commit && folderCopy === undefined) {
     return {
@@ -584,7 +600,7 @@ export async function rotateRecoveryKey(
       ? undefined
       : input.backup !== undefined
         ? checkRecipient(input.backup, "backup key")
-        : (await readRecipients(deps.paths))?.[1];
+        : (await sealingRecipients(deps))?.[1];
   const kind = newKeyKind(deps);
   if (backup !== undefined) {
     requireBackupKind(
@@ -596,7 +612,8 @@ export async function rotateRecoveryKey(
   }
   const wasPostQuantum = kind === "legacy" && (await rulePostQuantum(deps));
   const folderCopy = await folderCopyFor(deps, () => planApp(deps));
-  const decided = await mayCommit(deps, record, input, repositoryCopy !== undefined);
+  const inRepository = repositoryCopy !== undefined;
+  const decided = await mayCommit(deps, record, input, inRepository, undefined, backup);
   const command = "opscrew rotate recovery-key";
   if (!decided.commit && folderCopy === undefined) {
     throw new OpsCrewError(

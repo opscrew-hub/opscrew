@@ -267,7 +267,7 @@ async function approvedSavedPlan(session: PlanSession, planHash: string): Promis
   const { deps } = session;
   let saved: SavedPlan | undefined;
   try {
-    saved = await findSavedPlan(deps.paths.files.plansDir, planHash, {
+    saved = await findSavedPlan(deps.paths, planHash, {
       hint: `Run \`${session.command}\` without --approve to plan again, review the plan and approve the new hash.`,
     });
   } catch (error) {
@@ -489,7 +489,7 @@ export async function deletionStep(
       await discardSaved(fresh.planFile);
       throw error;
     }
-    await writePlanSidecar(deps.redactor, savedPlanOf(fresh, []));
+    await writePlanSidecar(deps, savedPlanOf(fresh, []));
     await writePending(deps, input.action, fresh.planHash);
     if (!deps.interactive) {
       const request = input.request(fresh);

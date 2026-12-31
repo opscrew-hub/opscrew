@@ -20,10 +20,18 @@ import { OpsCrewError, RunReportSchema, resolveProjectPaths } from "@opscrew/cor
 import { fakeSecret } from "@opscrew/core/testing";
 import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { CliContext } from "../context";
 import { createPhaseDeps, withServices } from "../deps";
 import { main } from "../program";
 import { createTestContext } from "../test-context";
 import { flagProblems, resolveGitHubWiring } from "./game";
+
+/** A test's context with OpsCrew's home in its own temporary folder, never the user's. */
+const contextOf = (options: Partial<CliContext> & { cwd: string }) =>
+  createTestContext({
+    ...options,
+    env: { OPSCREW_HOME: path.join(options.cwd, "home"), ...options.env },
+  });
 
 const HASH_A = "a".repeat(64);
 const HASH_B = "b".repeat(64);
@@ -108,11 +116,11 @@ async function tempProject(options: { envs?: string[] } = {}): Promise<string> {
 describe("opscrew game migrate --help", () => {
   it("explains migrate, --finish, --abort, and --discard in plain English and lists all required flags", async () => {
     const dir = await tempProject();
-    const parentCtx = createTestContext({ cwd: dir });
+    const parentCtx = contextOf({ cwd: dir });
     expect(await main(argv("game", "--help"), parentCtx)).toBe(0);
     expect(parentCtx.output).toContain("migrate");
 
-    const ctx = createTestContext({ cwd: dir });
+    const ctx = contextOf({ cwd: dir });
     expect(await main(argv("game", "migrate", "--help"), ctx)).toBe(0);
     for (const flag of [
       "--plan-only",
@@ -171,7 +179,7 @@ describe("opscrew game migrate flag validation", () => {
       ["--finish", "--abort", "--discard"],
     ]) {
       const reportFile = path.join(dir, `report-${flags.join("_").replaceAll("--", "")}.json`);
-      const ctx = withServices(createTestContext({ cwd: dir }), {
+      const ctx = withServices(contextOf({ cwd: dir }), {
         gameMigrate: {
           owner: "acme",
           repo: "armar",
@@ -200,7 +208,7 @@ describe("opscrew game migrate flag validation", () => {
     const dir = await tempProject();
     const runSpy = vi.fn();
 
-    const ctx1 = withServices(createTestContext({ cwd: dir }), {
+    const ctx1 = withServices(contextOf({ cwd: dir }), {
       gameMigrate: {
         owner: "acme",
         repo: "armar",
@@ -211,7 +219,7 @@ describe("opscrew game migrate flag validation", () => {
     expect(await main(argv("game", "migrate", "--plan-only", "--approve", HASH_A), ctx1)).toBe(2);
     expect(ctx1.errors).toContain("Use either --plan-only or --approve");
 
-    const ctx2 = withServices(createTestContext({ cwd: dir }), {
+    const ctx2 = withServices(contextOf({ cwd: dir }), {
       gameMigrate: {
         owner: "acme",
         repo: "armar",
@@ -222,7 +230,7 @@ describe("opscrew game migrate flag validation", () => {
     expect(await main(argv("game", "migrate", "--approve", "not-a-hash"), ctx2)).toBe(2);
     expect(ctx2.errors).toContain("64-character SHA-256");
 
-    const ctx3 = withServices(createTestContext({ cwd: dir }), {
+    const ctx3 = withServices(contextOf({ cwd: dir }), {
       gameMigrate: {
         owner: "acme",
         repo: "armar",
@@ -238,7 +246,7 @@ describe("opscrew game migrate flag validation", () => {
       ["game", "migrate", "--confirm", APP],
       ["game", "migrate", "--abort", "--confirm", APP],
     ]) {
-      const ctxConfirm = withServices(createTestContext({ cwd: dir }), {
+      const ctxConfirm = withServices(contextOf({ cwd: dir }), {
         gameMigrate: {
           owner: "acme",
           repo: "armar",
@@ -296,7 +304,7 @@ describe("opscrew game migrate non-interactive approvals", () => {
       };
 
     // Missing one of the three hashes -> refused (exit 1).
-    const missingCtx = withServices(createTestContext({ cwd: dir, isInteractive: false }), {
+    const missingCtx = withServices(contextOf({ cwd: dir, isInteractive: false }), {
       gameMigrate: {
         owner: "acme",
         repo: "armar",
@@ -328,7 +336,7 @@ describe("opscrew game migrate non-interactive approvals", () => {
     expect(missingCtx.errors).toContain(HASH_C);
 
     // Passing all three hashes -> approved and exits 0.
-    const okCtx = withServices(createTestContext({ cwd: dir, isInteractive: false }), {
+    const okCtx = withServices(contextOf({ cwd: dir, isInteractive: false }), {
       gameMigrate: {
         owner: "acme",
         repo: "armar",
@@ -436,7 +444,7 @@ describe("opscrew game migrate non-interactive approvals", () => {
       };
 
     // --finish without --confirm -> refused (exit 1).
-    const noConfirmCtx = withServices(createTestContext({ cwd: dir, isInteractive: false }), {
+    const noConfirmCtx = withServices(contextOf({ cwd: dir, isInteractive: false }), {
       gameMigrate: { finishGameMigration: makeFinish() },
     });
     expect(await main(argv("game", "migrate", "--finish", "--approve", HASH_A), noConfirmCtx)).toBe(
@@ -445,7 +453,7 @@ describe("opscrew game migrate non-interactive approvals", () => {
     expect(noConfirmCtx.errors).toContain(`--confirm ${APP}`);
 
     // --finish with wrong --confirm -> refused (exit 1).
-    const wrongConfirmCtx = withServices(createTestContext({ cwd: dir, isInteractive: false }), {
+    const wrongConfirmCtx = withServices(contextOf({ cwd: dir, isInteractive: false }), {
       gameMigrate: { finishGameMigration: makeFinish() },
     });
     expect(
@@ -456,7 +464,7 @@ describe("opscrew game migrate non-interactive approvals", () => {
     ).toBe(1);
 
     // --finish with --confirm but wrong --approve -> refused (exit 1).
-    const wrongHashCtx = withServices(createTestContext({ cwd: dir, isInteractive: false }), {
+    const wrongHashCtx = withServices(contextOf({ cwd: dir, isInteractive: false }), {
       gameMigrate: { finishGameMigration: makeFinish() },
     });
     expect(
@@ -467,7 +475,7 @@ describe("opscrew game migrate non-interactive approvals", () => {
     ).toBe(1);
 
     // --finish with --confirm <app> and exact --approve <hash> -> approved and exits 0.
-    const okFinishCtx = withServices(createTestContext({ cwd: dir, isInteractive: false }), {
+    const okFinishCtx = withServices(contextOf({ cwd: dir, isInteractive: false }), {
       gameMigrate: { finishGameMigration: makeFinish() },
     });
     expect(
@@ -478,18 +486,15 @@ describe("opscrew game migrate non-interactive approvals", () => {
     ).toBe(0);
 
     // --discard without --confirm -> refused (exit 1).
-    const noConfirmDiscardCtx = withServices(
-      createTestContext({ cwd: dir, isInteractive: false }),
-      {
-        gameMigrate: { discardGameMigration: makeDiscard() },
-      },
-    );
+    const noConfirmDiscardCtx = withServices(contextOf({ cwd: dir, isInteractive: false }), {
+      gameMigrate: { discardGameMigration: makeDiscard() },
+    });
     expect(
       await main(argv("game", "migrate", "--discard", "--approve", HASH_B), noConfirmDiscardCtx),
     ).toBe(1);
 
     // --discard with --confirm <app> and exact --approve <hash> -> approved and exits 0.
-    const okDiscardCtx = withServices(createTestContext({ cwd: dir, isInteractive: false }), {
+    const okDiscardCtx = withServices(contextOf({ cwd: dir, isInteractive: false }), {
       gameMigrate: { discardGameMigration: makeDiscard() },
     });
     expect(
@@ -505,7 +510,7 @@ describe("opscrew game migrate non-interactive approvals", () => {
 
     // 1. `run` mode: approves multiple host-apply plans by --approve <hash> alone, and refuses
     //    any destructive host-apply request (proving FlagConfirmation is NOT attached on `run`).
-    const runCtx = withServices(createTestContext({ cwd: dir, isInteractive: false }), {
+    const runCtx = withServices(contextOf({ cwd: dir, isInteractive: false }), {
       gameMigrate: {
         owner: "acme",
         repo: "armar",
@@ -556,7 +561,7 @@ describe("opscrew game migrate non-interactive approvals", () => {
 
     // 2. `--abort` mode: approves release host-apply by --approve <hash> alone (no --confirm),
     //    and refuses any destructive host-apply request (proving FlagConfirmation is NOT attached).
-    const abortCtx = withServices(createTestContext({ cwd: dir, isInteractive: false }), {
+    const abortCtx = withServices(contextOf({ cwd: dir, isInteractive: false }), {
       gameMigrate: {
         abortGameMigration: async (deps) => {
           const release = await deps.approvals.request({
@@ -618,7 +623,7 @@ describe("opscrew game migrate non-interactive approvals", () => {
       },
     );
 
-    const ctx = withServices(createTestContext({ cwd: dir, isInteractive: false }), {
+    const ctx = withServices(contextOf({ cwd: dir, isInteractive: false }), {
       gameMigrate: { abortGameMigration: abortMock },
     });
     expect(await main(argv("game", "migrate", "--abort", "--approve", HASH_C), ctx)).toBe(0);
@@ -632,7 +637,7 @@ describe("opscrew game migrate GitHub wiring, --env, --plan-only, exit codes, an
     const fakeToken = fakeSecret("github-pat");
 
     let capturedRunOptions: RunGameMigrationOptions | undefined;
-    const runCtx = withServices(createTestContext({ cwd: dir, env: { GITHUB_TOKEN: fakeToken } }), {
+    const runCtx = withServices(contextOf({ cwd: dir, env: { GITHUB_TOKEN: fakeToken } }), {
       gameMigrate: {
         owner: "acme",
         repo: "armar",
@@ -660,74 +665,65 @@ describe("opscrew game migrate GitHub wiring, --env, --plan-only, exit codes, an
     expect(runCtx.errors).not.toContain(fakeToken);
 
     let capturedFinishOptions: FinishGameMigrationOptions | undefined;
-    const finishCtx = withServices(
-      createTestContext({ cwd: dir, env: { GITHUB_TOKEN: fakeToken } }),
-      {
-        gameMigrate: {
-          owner: "acme",
-          repo: "armar",
-          finishGameMigration: async (_deps, options) => {
-            capturedFinishOptions = options;
-            return {
-              outcome: "finished",
-              done: true,
-              migrationId: "m-20261220-abcdef",
-              plans: [],
-              deletedFolders: [],
-              next: ["Finished."],
-            };
-          },
+    const finishCtx = withServices(contextOf({ cwd: dir, env: { GITHUB_TOKEN: fakeToken } }), {
+      gameMigrate: {
+        owner: "acme",
+        repo: "armar",
+        finishGameMigration: async (_deps, options) => {
+          capturedFinishOptions = options;
+          return {
+            outcome: "finished",
+            done: true,
+            migrationId: "m-20261220-abcdef",
+            plans: [],
+            deletedFolders: [],
+            next: ["Finished."],
+          };
         },
       },
-    );
+    });
     expect(await main(argv("game", "migrate", "--finish"), finishCtx)).toBe(0);
     expect(capturedFinishOptions?.github).toBeDefined();
     expect(typeof capturedFinishOptions?.services?.findOpenPullRequest).toBe("function");
 
     let capturedAbortOptions: AbortGameMigrationOptions | undefined;
-    const abortCtx = withServices(
-      createTestContext({ cwd: dir, env: { GITHUB_TOKEN: fakeToken } }),
-      {
-        gameMigrate: {
-          owner: "acme",
-          repo: "armar",
-          abortGameMigration: async (_deps, options) => {
-            capturedAbortOptions = options;
-            return {
-              outcome: "no-migration",
-              done: true,
-              plans: [],
-              next: ["No game migration is recorded."],
-            };
-          },
+    const abortCtx = withServices(contextOf({ cwd: dir, env: { GITHUB_TOKEN: fakeToken } }), {
+      gameMigrate: {
+        owner: "acme",
+        repo: "armar",
+        abortGameMigration: async (_deps, options) => {
+          capturedAbortOptions = options;
+          return {
+            outcome: "no-migration",
+            done: true,
+            plans: [],
+            next: ["No game migration is recorded."],
+          };
         },
       },
-    );
+    });
     expect(await main(argv("game", "migrate", "--abort"), abortCtx)).toBe(0);
     expect(capturedAbortOptions?.github).toBeDefined();
     expect(typeof capturedAbortOptions?.services?.findOpenPullRequest).toBe("function");
 
     let capturedDiscardOptions: DiscardGameMigrationOptions | undefined;
-    const discardCtx = withServices(
-      createTestContext({ cwd: dir, env: { GITHUB_TOKEN: fakeToken } }),
-      {
-        gameMigrate: {
-          owner: "acme",
-          repo: "armar",
-          discardGameMigration: async (_deps, options) => {
-            capturedDiscardOptions = options;
-            return {
-              outcome: "discarded",
-              done: true,
-              migrationId: "m-20261220-abcdef",
-              plans: [],
-              deletedFolders: [],
-              next: ["Discarded."],
-            };
-          },
+    const discardCtx = withServices(contextOf({ cwd: dir, env: { GITHUB_TOKEN: fakeToken } }), {
+      gameMigrate: {
+        owner: "acme",
+        repo: "armar",
+        discardGameMigration: async (_deps, options) => {
+          capturedDiscardOptions = options;
+          return {
+            outcome: "discarded",
+            done: true,
+            migrationId: "m-20261220-abcdef",
+            plans: [],
+            deletedFolders: [],
+            next: ["Discarded."],
+          };
         },
       },
-    );
+    });
     expect(await main(argv("game", "migrate", "--discard"), discardCtx)).toBe(0);
     expect(capturedDiscardOptions?.github).toBeDefined();
   });
@@ -737,7 +733,7 @@ describe("opscrew game migrate GitHub wiring, --env, --plan-only, exit codes, an
 
     // 0: plan-only (records hashes in report.json with needs-approval)
     const reportFile = path.join(dir, "plan-only-report.json");
-    const planOnlyCtx = withServices(createTestContext({ cwd: dir }), {
+    const planOnlyCtx = withServices(contextOf({ cwd: dir }), {
       gameMigrate: {
         owner: "acme",
         repo: "armar",
@@ -765,7 +761,7 @@ describe("opscrew game migrate GitHub wiring, --env, --plan-only, exit codes, an
     expect(rep.plans.map((p) => p.planHash)).toEqual([HASH_A, HASH_B]);
 
     // 1: pr-pending (done: false)
-    const prPendingCtx = withServices(createTestContext({ cwd: dir }), {
+    const prPendingCtx = withServices(contextOf({ cwd: dir }), {
       gameMigrate: {
         owner: "acme",
         repo: "armar",
@@ -783,7 +779,7 @@ describe("opscrew game migrate GitHub wiring, --env, --plan-only, exit codes, an
     expect(await main(argv("game", "migrate"), prPendingCtx)).toBe(1);
 
     // 1: rolled-back (done: false)
-    const rolledBackCtx = withServices(createTestContext({ cwd: dir }), {
+    const rolledBackCtx = withServices(contextOf({ cwd: dir }), {
       gameMigrate: {
         owner: "acme",
         repo: "armar",
@@ -801,7 +797,7 @@ describe("opscrew game migrate GitHub wiring, --env, --plan-only, exit codes, an
     expect(await main(argv("game", "migrate"), rolledBackCtx)).toBe(1);
 
     // 1: marker-workflow-stop (done: false)
-    const markerStopCtx = withServices(createTestContext({ cwd: dir }), {
+    const markerStopCtx = withServices(contextOf({ cwd: dir }), {
       gameMigrate: {
         owner: "acme",
         repo: "armar",
@@ -818,7 +814,7 @@ describe("opscrew game migrate GitHub wiring, --env, --plan-only, exit codes, an
     expect(await main(argv("game", "migrate"), markerStopCtx)).toBe(1);
 
     // 1: resumed-rollback on --finish (done: false)
-    const resumedFinishCtx = withServices(createTestContext({ cwd: dir }), {
+    const resumedFinishCtx = withServices(contextOf({ cwd: dir }), {
       gameMigrate: {
         finishGameMigration: async () => ({
           outcome: "resumed-rollback",
@@ -833,7 +829,7 @@ describe("opscrew game migrate GitHub wiring, --env, --plan-only, exit codes, an
     expect(await main(argv("game", "migrate", "--finish"), resumedFinishCtx)).toBe(1);
 
     // 1: PHASE_PRECONDITION refusal
-    const refusedCtx = withServices(createTestContext({ cwd: dir }), {
+    const refusedCtx = withServices(contextOf({ cwd: dir }), {
       gameMigrate: {
         owner: "acme",
         repo: "armar",
@@ -846,7 +842,7 @@ describe("opscrew game migrate GitHub wiring, --env, --plan-only, exit codes, an
     expect(await main(argv("game", "migrate"), refusedCtx)).toBe(1);
 
     // 2: CREDENTIALS_MISSING / COMMAND_FAILED error
-    const credsCtx = withServices(createTestContext({ cwd: dir }), {
+    const credsCtx = withServices(contextOf({ cwd: dir }), {
       gameMigrate: {
         owner: "acme",
         repo: "armar",
@@ -859,7 +855,7 @@ describe("opscrew game migrate GitHub wiring, --env, --plan-only, exit codes, an
     expect(await main(argv("game", "migrate"), credsCtx)).toBe(2);
 
     // 0: --abort when no migration recorded
-    const noMigCtx = withServices(createTestContext({ cwd: dir }), {
+    const noMigCtx = withServices(contextOf({ cwd: dir }), {
       gameMigrate: {
         abortGameMigration: async () => ({
           outcome: "no-migration",
@@ -890,7 +886,7 @@ describe("opscrew game migrate GitHub wiring, --env, --plan-only, exit codes, an
       >,
     ) => {
       const requestedHeads: string[] = [];
-      const ctx = withServices(createTestContext({ cwd: dir, env: { GITHUB_TOKEN: fakeToken } }), {
+      const ctx = withServices(contextOf({ cwd: dir, env: { GITHUB_TOKEN: fakeToken } }), {
         fetch: async (input) => {
           const url = new URL(String(input));
           const headParam = url.searchParams.get("head") ?? "";
@@ -1051,7 +1047,7 @@ describe("opscrew game migrate GitHub wiring, --env, --plan-only, exit codes, an
   it("prints --confirm <app> placeholder in --finish --plan-only when opscrew/plan.yaml is unreadable", async () => {
     const emptyDir = await mkdtemp(path.join(tmpdir(), "opscrew-game-empty-"));
     dirs.push(emptyDir);
-    const ctx = withServices(createTestContext({ cwd: emptyDir }), {
+    const ctx = withServices(contextOf({ cwd: emptyDir }), {
       gameMigrate: {
         finishGameMigration: async () => ({
           outcome: "plan-only",
@@ -1074,7 +1070,7 @@ describe("opscrew game migrate GitHub wiring, --env, --plan-only, exit codes, an
     const secret = fakeSecret("generic-password");
     let seenEnv: string | undefined;
 
-    const ctx = withServices(createTestContext({ cwd: dir, env: { GAME_SECRET: secret } }), {
+    const ctx = withServices(contextOf({ cwd: dir, env: { GAME_SECRET: secret } }), {
       gameMigrate: {
         owner: "acme",
         repo: "armar",

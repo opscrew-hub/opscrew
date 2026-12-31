@@ -94,6 +94,21 @@ you: anyone can keep the encrypted file and try to open it later, and the names 
 holds are readable, though not their contents. A terminal asks once and remembers your answer. A
 script writes only the folder copy (when you set a folder) and says how to commit it.
 
+**Keys that are in the repository already.** `opscrew/.sops.yaml` names the public keys the copy is
+encrypted to. OpsCrew asks once, before it changes anything, about each key there that your computer
+doesn't know:
+
+- **A computer that never wrote or restored a copy of the app** knows none of them. If you don't
+  know them either, delete `opscrew/.sops.yaml`: OpsCrew then encrypts to your own key.
+- **A key added later**, on a computer that knows the others: only the new one is asked about. If
+  you don't know it, put the file back as it was; `git log -p -- opscrew/.sops.yaml` shows who
+  added it.
+
+`--yes` never answers this. A script stops, unless `npx opscrew provision` names each key it doesn't
+know with `--recipient`: a key it knows already needs none. A CI runner that starts empty and
+restores the copy first has nothing to compare it with, so review changes to `opscrew/.sops.yaml`
+and to the copy in pull requests.
+
 ## Keeping it current
 
 Whenever one of these files changes, the next pull request from `npx opscrew provision` (or from

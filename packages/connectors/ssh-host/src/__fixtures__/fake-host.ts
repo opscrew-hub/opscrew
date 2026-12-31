@@ -5,7 +5,12 @@
  * check which commands ran, what reached stdin, and that each script passes `sh -n`.
  */
 import { createPrivateKey, createPublicKey } from "node:crypto";
-import type { CommandResult, RemoteExec, RemoteRunOptions } from "@opscrew/contracts";
+import {
+  type CommandResult,
+  IPV6_APPROVED_FILE,
+  type RemoteExec,
+  type RemoteRunOptions,
+} from "@opscrew/contracts";
 import { generateAgeIdentity, sha256Hex as sha256 } from "@opscrew/core";
 import {
   ADDON_KINDS,
@@ -425,6 +430,8 @@ export class FakeHost implements RemoteExec {
   appFiles = new Map<string, Map<string, FakeFile>>();
   /** The kernel's live settings (`sysctl -n`), the distribution's default first. */
   sysctl = new Map<string, number>([["vm.max_map_count", 65530]]);
+  /** An IPv6 route to the internet, and IPv6 forwarding on. */
+  ipv6 = { route: false, forwarding: false };
   /** The live values of the settings OpsCrew tunes, a distribution's defaults (feature 106). */
   tuned = new Map<string, string>([
     ["vm.overcommit_memory", "0"],
@@ -1218,6 +1225,14 @@ export class FakeHost implements RemoteExec {
       [
         ...[...this.sysctl].map(([key, value]) => `live ${key} ${value}`),
         ...[...this.sysctlFile()].map(([key, value]) => `file ${key} ${value}`),
+      ].join("\n"),
+    );
+    add(
+      "ipv6",
+      [
+        ...(this.ipv6.route ? ["route"] : []),
+        ...(this.ipv6.forwarding ? ["forwarding"] : []),
+        ...(this.files.has(IPV6_APPROVED_FILE) ? ["approved"] : []),
       ].join("\n"),
     );
     add("tuning", this.tuningLines(root));
@@ -2559,6 +2574,22 @@ export class FakeHost implements RemoteExec {
           this.sysctl.set(key, Number(value));
         }
         return result();
+
+      // IPv6 forwarding for Docker
+      case "ipv6-forwarding.check":
+        return this.check(this.files.has(p.FILE ?? ""));
+      case "ipv6-forwarding.apply":
+        this.files.set(p.FILE ?? "", "# Managed by OpsCrew.\n");
+        return result();
+      case "ipv6-forwarding.verify":
+        return this.verify(this.files.has(p.FILE ?? ""), p);
+      case "ipv6-forwarding.undo.check":
+        return this.check(!this.files.has(p.FILE ?? ""));
+      case "ipv6-forwarding.undo.apply":
+        this.files.delete(p.FILE ?? "");
+        return result();
+      case "ipv6-forwarding.undo.verify":
+        return this.verify(!this.files.has(p.FILE ?? ""), p);
 
       // docker daemon settings
       case "docker-daemon.check":

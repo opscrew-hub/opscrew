@@ -109,13 +109,15 @@ describe("a cloud's rules", () => {
     expect(about("gcp")).toEqual([true, false, true]);
   });
 
-  it("binds a deploy's login to the subject of GitHub's token, or to other claims", () => {
-    const { trustsTokenSubject } = cloudFacts("aws");
-    expect(trustsTokenSubject(target("ecs-fargate"))).toBe(true);
+  it("binds a deploy's login to the subject of GitHub's token, or to the repository's id", () => {
+    const by = (id: "aws" | "azure" | "gcp", compute: string) =>
+      cloudFacts(id).repoTrust(target(compute))?.by;
+    expect(by("aws", "ecs-fargate")).toBe("subject");
     // Its deploys sign in over SSH.
-    expect(trustsTokenSubject(target("ec2-compose"))).toBe(false);
-    expect(cloudFacts("azure").trustsTokenSubject(target("vm-compose"))).toBe(true);
-    expect(cloudFacts("gcp").trustsTokenSubject(target("cloud-run"))).toBe(false);
+    expect(by("aws", "ec2-compose")).toBeUndefined();
+    expect(by("azure", "vm-compose")).toBe("subject");
+    expect(by("gcp", "cloud-run")).toBe("id");
+    expect(by("gcp", "compute-engine")).toBe("id");
   });
 
   it("has OpsCrew's probe rule at AWS alone, once CloudFront is in front", () => {

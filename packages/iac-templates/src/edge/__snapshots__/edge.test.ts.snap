@@ -33,7 +33,24 @@ blog.example.com {
 	encode zstd gzip
 	reverse_proxy blog-kamal-proxy:80 {
 		flush_interval -1
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Real-IP {http.request.header.X-Real-IP}
 	}
+	# The app gets the client's address in X-Forwarded-For and X-Real-IP only.
+	request_header X-Real-IP {remote_host}
+	request_header X-Forwarded-For {remote_host}
+	request_header -X-Forwarded-Host
+	request_header -X-Forwarded-Proto
+	request_header -X-Forwarded-Scheme
+	request_header -X-Forwarded-Ssl
+	request_header -X-Forwarded-Port
+	request_header -Forwarded
+	request_header -X-Client-IP
+	request_header -X-Cluster-Client-IP
+	request_header -True-Client-IP
+	request_header -CF-Connecting-IP
+	request_header -CF-Connecting-IPv6
+	request_header -Fastly-Client-IP
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		-Server
@@ -99,7 +116,23 @@ example.com {
 	encode zstd gzip
 	reverse_proxy shop-kamal-proxy:80 {
 		flush_interval -1
+		header_up X-Forwarded-For {client_ip}
+		header_up X-Real-IP {http.request.header.X-Real-IP}
 	}
+	# The app gets the client's address in X-Forwarded-For and X-Real-IP only.
+	request_header X-Real-IP {client_ip}
+	request_header X-Forwarded-For {client_ip}
+	request_header -X-Forwarded-Host
+	request_header -X-Forwarded-Proto
+	request_header -X-Forwarded-Scheme
+	request_header -X-Forwarded-Ssl
+	request_header -X-Forwarded-Port
+	request_header -Forwarded
+	request_header -X-Client-IP
+	request_header -X-Cluster-Client-IP
+	request_header -True-Client-IP
+	request_header -CF-Connecting-IPv6
+	request_header -Fastly-Client-IP
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		-Server
@@ -240,7 +273,7 @@ volumes:
 # Caddy's memory limit is the app's target.caddyMemoryMb (128 MB unless set); while other
 # OpsCrew apps have sites here, a deploy keeps the server's limit when it is larger.
 name: opscrew-edge
-x-opscrew-edge-version: 2026123001
+x-opscrew-edge-version: 2026123102
 x-opscrew-edge-proxy: caddy
 services:
   kamal-proxy:
@@ -298,7 +331,7 @@ services:
       start_period: 30s
       start_interval: 1s
     labels:
-      dev.opscrew.caddyfile-sha256: 2e6164fcb283cc075d8c81ea72f6e017775e824f62352f2f3c996b620359be5f
+      dev.opscrew.caddyfile-sha256: 361a2b84b1a11faa10cb7c2a656f847a09e37146df7a601e0be39ae3f5cf1022
     depends_on:
       - kamal-proxy
     security_opt: *a1
@@ -313,8 +346,13 @@ configs:
   caddyfile:
     content: |
       # OpsCrew's shared edge: each OpsCrew app on this server has its site in /srv/edge/sites/<app>.caddy.
+      # Requests from the tunnel's connector carry the visitor's address in CF-Connecting-IP.
       # Caddy's figures per hostname: the \`metrics\` handler below, on the edge's network only.
       {
+      	servers {
+      		trusted_proxies static 172.17.0.1 172.18.0.1 172.19.0.1 172.20.0.1 172.21.0.1 172.22.0.1 172.23.0.1 172.24.0.1 172.25.0.1 172.26.0.1 172.27.0.1 172.28.0.1 172.29.0.1 172.30.0.1 172.31.0.1 192.168.0.1 192.168.16.1 192.168.32.1 192.168.48.1 192.168.64.1 192.168.80.1 192.168.96.1 192.168.112.1 192.168.128.1 192.168.144.1 192.168.160.1 192.168.176.1 192.168.192.1 192.168.208.1 192.168.224.1 192.168.240.1
+      		client_ip_headers CF-Connecting-IP
+      	}
       	metrics {
       		per_host
       	}
@@ -376,7 +414,26 @@ http://shop.example.com {
 	encode zstd gzip
 	reverse_proxy shop-kamal-proxy:80 {
 		flush_interval -1
+		header_up X-Forwarded-For {client_ip}
+		header_up X-Forwarded-Proto https
+		header_up X-Real-IP {http.request.header.X-Real-IP}
 	}
+	# The app gets the client's address in X-Forwarded-For and X-Real-IP only.
+	request_header X-Real-IP {client_ip}
+	request_header X-Forwarded-For {client_ip}
+	request_header -X-Forwarded-Host
+	request_header X-Forwarded-Proto https
+	request_header -X-Forwarded-Scheme
+	request_header -X-Forwarded-Ssl
+	request_header -X-Forwarded-Port
+	request_header -Forwarded
+	request_header -X-Client-IP
+	request_header -X-Cluster-Client-IP
+	request_header -True-Client-IP
+	request_header -CF-Connecting-IPv6
+	request_header -Fastly-Client-IP
+	@opscrew_not_from_edge not remote_ip 172.17.0.1 172.18.0.1 172.19.0.1 172.20.0.1 172.21.0.1 172.22.0.1 172.23.0.1 172.24.0.1 172.25.0.1 172.26.0.1 172.27.0.1 172.28.0.1 172.29.0.1 172.30.0.1 172.31.0.1 192.168.0.1 192.168.16.1 192.168.32.1 192.168.48.1 192.168.64.1 192.168.80.1 192.168.96.1 192.168.112.1 192.168.128.1 192.168.144.1 192.168.160.1 192.168.176.1 192.168.192.1 192.168.208.1 192.168.224.1 192.168.240.1
+	request_header @opscrew_not_from_edge -CF-Connecting-IP
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		-Server
@@ -498,7 +555,7 @@ volumes:
 # Caddy's memory limit is the app's target.caddyMemoryMb (128 MB unless set); while other
 # OpsCrew apps have sites here, a deploy keeps the server's limit when it is larger.
 name: opscrew-edge
-x-opscrew-edge-version: 2026123001
+x-opscrew-edge-version: 2026123102
 x-opscrew-edge-proxy: caddy
 services:
   kamal-proxy:
@@ -569,6 +626,7 @@ services:
         max-file: "3"
     networks:
       - opscrew-edge
+      - opscrew-edge-public
 configs:
   caddyfile:
     content: |
@@ -596,6 +654,8 @@ configs:
       }
 networks:
   opscrew-edge:
+    external: true
+  opscrew-edge-public:
     external: true
 volumes:
   caddy_data: {}
@@ -634,7 +694,23 @@ example.com {
 	encode zstd gzip
 	reverse_proxy shop-kamal-proxy:80 {
 		flush_interval -1
+		header_up X-Forwarded-For {client_ip}
+		header_up X-Real-IP {http.request.header.X-Real-IP}
 	}
+	# The app gets the client's address in X-Forwarded-For and X-Real-IP only.
+	request_header X-Real-IP {client_ip}
+	request_header X-Forwarded-For {client_ip}
+	request_header -X-Forwarded-Host
+	request_header -X-Forwarded-Proto
+	request_header -X-Forwarded-Scheme
+	request_header -X-Forwarded-Ssl
+	request_header -X-Forwarded-Port
+	request_header -Forwarded
+	request_header -X-Client-IP
+	request_header -X-Cluster-Client-IP
+	request_header -True-Client-IP
+	request_header -CF-Connecting-IPv6
+	request_header -Fastly-Client-IP
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		-Server
@@ -682,7 +758,7 @@ exports[`snapshots > two apps: two site files, one edge 1`] = `
 # Caddy's memory limit is the app's target.caddyMemoryMb (128 MB unless set); while other
 # OpsCrew apps have sites here, a deploy keeps the server's limit when it is larger.
 name: opscrew-edge
-x-opscrew-edge-version: 2026123001
+x-opscrew-edge-version: 2026123102
 x-opscrew-edge-proxy: caddy
 services:
   kamal-proxy:
@@ -753,6 +829,7 @@ services:
         max-file: "3"
     networks:
       - opscrew-edge
+      - opscrew-edge-public
 configs:
   caddyfile:
     content: |
@@ -780,6 +857,8 @@ configs:
       }
 networks:
   opscrew-edge:
+    external: true
+  opscrew-edge-public:
     external: true
 volumes:
   caddy_data: {}
@@ -819,7 +898,23 @@ blog.example.com {
 	encode zstd gzip
 	reverse_proxy blog-kamal-proxy:80 {
 		flush_interval -1
+		header_up X-Forwarded-For {client_ip}
+		header_up X-Real-IP {http.request.header.X-Real-IP}
 	}
+	# The app gets the client's address in X-Forwarded-For and X-Real-IP only.
+	request_header X-Real-IP {client_ip}
+	request_header X-Forwarded-For {client_ip}
+	request_header -X-Forwarded-Host
+	request_header -X-Forwarded-Proto
+	request_header -X-Forwarded-Scheme
+	request_header -X-Forwarded-Ssl
+	request_header -X-Forwarded-Port
+	request_header -Forwarded
+	request_header -X-Client-IP
+	request_header -X-Cluster-Client-IP
+	request_header -True-Client-IP
+	request_header -CF-Connecting-IPv6
+	request_header -Fastly-Client-IP
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		-Server
@@ -873,7 +968,23 @@ example.com {
 	encode zstd gzip
 	reverse_proxy shop-kamal-proxy:80 {
 		flush_interval -1
+		header_up X-Forwarded-For {client_ip}
+		header_up X-Real-IP {http.request.header.X-Real-IP}
 	}
+	# The app gets the client's address in X-Forwarded-For and X-Real-IP only.
+	request_header X-Real-IP {client_ip}
+	request_header X-Forwarded-For {client_ip}
+	request_header -X-Forwarded-Host
+	request_header -X-Forwarded-Proto
+	request_header -X-Forwarded-Scheme
+	request_header -X-Forwarded-Ssl
+	request_header -X-Forwarded-Port
+	request_header -Forwarded
+	request_header -X-Client-IP
+	request_header -X-Cluster-Client-IP
+	request_header -True-Client-IP
+	request_header -CF-Connecting-IPv6
+	request_header -Fastly-Client-IP
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		-Server

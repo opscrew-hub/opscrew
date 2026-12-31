@@ -26,7 +26,7 @@ import {
   parseGameMigrateStepParams,
 } from "@opscrew/connector-ssh-host";
 import type { ApprovalRequest, RemoteExec } from "@opscrew/contracts";
-import { OpsCrewError, sha256Hex } from "@opscrew/core";
+import { generateAgeIdentity, OpsCrewError, sha256Hex } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import {
   appDir,
@@ -962,6 +962,20 @@ describe("T9211: marker workflow check (Core Lead tightened markerWorkflowStop)"
 });
 
 describe("T9211: Accept #1 — Native to Docker, first run", () => {
+  it("settles whose keys the recovery copy goes to before any work", async () => {
+    const h = await createRunHarness({ gameId: "vhserver", direction: "native-to-docker" });
+    await writeFile(
+      join(h.deps.paths.root, "opscrew/.sops.yaml"),
+      `creation_rules:\n  - path_regex: 'secrets\\.sops\\.json$'\n    age: ${generateAgeIdentity().recipient}\n`,
+    );
+    const deps = { ...h.deps, interactive: false };
+    await expect(runGameMigration(deps, h.buildOptions())).rejects.toThrow(
+      "opscrew/.sops.yaml in this repository names the age key",
+    );
+    expect(h.server.marker).toBe("absent");
+    expect(h.server.appliedPlans).toHaveLength(0);
+  });
+
   it("stops before any work when the server's Docker is 29.4.2 (#653)", async () => {
     const h = await createRunHarness({ gameId: "vhserver", direction: "native-to-docker" });
     const remote = {
@@ -2756,6 +2770,36 @@ describe("094: a game migration's ports and ufw rules (the core lead's 092 rulin
     });
     expect(resumed.outcome).toBe("cut-over");
     expect(resumed.migrationId).toBe(first.migrationId);
+  });
+});
+
+describe("a game that LinuxGSM starts with a public password", () => {
+  it("says before the approval who may still have rights from its time in Docker", async () => {
+    for (const [script, words] of [
+      ["pzserver", "check the game's list of admins"],
+      ["armarserver", undefined],
+    ] as const) {
+      const h = await createRunHarness({
+        gameId: "armarserver",
+        direction: "docker-to-native",
+        destination: (plan) =>
+          DeployPlanSchema.parse({
+            ...plan,
+            gameServer: {
+              ...plan.gameServer,
+              linuxgsm: { ...plan.gameServer?.linuxgsm, serverScript: script },
+            },
+          }),
+      });
+      h.server.serverScript = script;
+      await runGameMigration(h.deps, { ...h.buildOptions(), planOnly: true });
+      const shown = h.deps.reporter.text();
+      if (words === undefined) expect(shown).not.toContain("everybody can look up");
+      else {
+        expect(shown).toContain("a new one takes no rights back");
+        expect(shown).toContain(words);
+      }
+    }
   });
 });
 

@@ -55,6 +55,7 @@ import {
   basicAuthShellRender,
   basicAuthSiteFor,
 } from "../edge/basic-auth";
+import { RELAY_SERVICE } from "../edge/openlitespeed-relay";
 import { jsRuntimeEnvironment } from "../js/server";
 import { PHP_DEPLOY_TIMEOUT_SECONDS, phpRuntimeOf } from "../php/server";
 import { IMAGES } from "../pins";
@@ -344,7 +345,10 @@ export function swarmOneShots(plan: DeployPlan): string[] {
 }
 
 /** What serves the site or tells its version in a stack, by any of its web modes: it writes no data. */
-const EDGE_SERVICES = ["caddy", "nginx", "openlitespeed", "certbot", "cloudflared", "stamp"];
+const EDGE_SERVICES = [
+  ...["caddy", "nginx", "openlitespeed", RELAY_SERVICE],
+  ...["certbot", "cloudflared", "stamp"],
+];
 
 /**
  * The names of every service `plan`'s stack may have. One that runs under another name is left from an
@@ -1347,6 +1351,15 @@ export function renderSwarmStack(
         dataNodeId,
         networks: ["edge"],
       });
+      const { relay } = renderedEdge;
+      if (relay !== undefined) {
+        services[relay.name] = toSwarmService(relay.service, {
+          fallbackMemoryMb: relay.memoryMb,
+          placement: { replicas: 1, stopFirst: false, pinned: true },
+          dataNodeId,
+          networks: ["edge"],
+        });
+      }
       if (renderedEdge.certbot !== undefined) {
         services.certbot = toSwarmService(renderedEdge.certbot.service, {
           fallbackMemoryMb: renderedEdge.certbot.memoryMb,

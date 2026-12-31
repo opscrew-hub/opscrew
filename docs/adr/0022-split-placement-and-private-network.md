@@ -47,6 +47,9 @@ plus Compose first.
   app server.
 - **Device logins:**
   - The four databases get theirs from fixed statements in a host step.
+  - None of them may create an object. PostgreSQL 14 lets every login create in the schema `public`,
+    so a grant takes that right from `PUBLIC` there: a restore or a move would otherwise run what a
+    device's login made with the rights of the login that loads it (ADR 0037 D5).
   - Valkey, Redis and Dragonfly declare theirs in the service's environment, as password hashes,
     and the start wrapper writes a fresh ACL file at every start, so nothing can be lost or
     revived (R6a).

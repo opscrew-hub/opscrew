@@ -19,8 +19,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { testContext } from "../__fixtures__/plans";
 import { serviceSpec } from "../catalog";
-import { withServices } from "../catalog/__fixtures__/plans";
-import { DRILL_NO_DATABASE, drillRecordsIn } from "../drill/record";
+import { withLogins, withServices } from "../catalog/__fixtures__/plans";
+import { DRILL_NO_DATABASE, drillRecord } from "../drill/record";
 import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
 import { withOwnDatabase } from "../workflow/__fixtures__/own-database";
 import { withBuild } from "../workflow/__fixtures__/plans";
@@ -625,10 +625,11 @@ describe("Swarm snapshots, schedules, and drills templates (T11309, FR-11309..11
     expect(units.drill?.serviceName).toBe("opscrew-swarm-drill-shop.service");
     expect(units.drill?.script).toContain('DRILL_STACK="opscrew-shop-drill"');
     // B2: Own Swarm drill restores into an isolated --network none container and counts tables before logging healthy.
-    expect(units.drill?.script).toContain("docker run -d --network none --name");
+    expect(units.drill?.script).toContain("if docker run -d --network none --label");
     expect(units.drill?.script).toContain("pg_restore");
     expect(units.drill?.script).toContain("information_schema.tables");
-    expect(units.drill?.script).toContain("scheduled failed");
+    expect(units.drill?.script).toContain(' scheduled $*"');
+    expect(units.drill?.script).toContain('record "failed removal=failed');
   });
 
   it("stops for a scheduled copy what a single server stops, and starts it the other way round", () => {
@@ -779,6 +780,9 @@ describe("Swarm snapshots, schedules, and drills templates (T11309, FR-11309..11
     const docker = `#!/bin/sh\ncase "$1 $*" in info*) echo "active true ${CLUSTER} ${NODE}" ;; exec*) echo 7 ;; run*" tar "*) exit ${tar} ;; esac\n`;
     writeFileSync(join(dir, "bin", "docker"), docker);
     chmodSync(join(dir, "bin", "docker"), 0o755);
+    // Git's sh on Windows has no util-linux.
+    writeFileSync(join(dir, "bin", "flock"), "#!/bin/sh\nexit 0\n");
+    chmodSync(join(dir, "bin", "flock"), 0o755);
     const script = join(dir, "swarm-drill.sh");
     writeFileSync(
       script,
@@ -797,6 +801,8 @@ describe("Swarm snapshots, schedules, and drills templates (T11309, FR-11309..11
     });
     return { status, stderr, log: readFileSync(join(snapshots, "drills.log"), "utf8") };
   };
+  /** The records in `log`, as `status` reads each line. */
+  const recordsIn = (log: string) => log.trimEnd().split("\n").map(drillRecord);
 
   it("drills the schedule's own latest snapshot, not a newer one by hand", () => {
     const { status, stderr, log } = runDrill(ownSwarmPostgres(DRILLED), ["db.dump"]);
@@ -812,13 +818,13 @@ describe("Swarm snapshots, schedules, and drills templates (T11309, FR-11309..11
     });
     const { status, stderr, log } = runDrill(plan, ["files.tar"]);
     expect(status, stderr).toBe(0);
-    expect(drillRecordsIn(log)).toMatchObject([
+    expect(recordsIn(log)).toMatchObject([
       { result: "skipped", id: "20261228T120000Z", reason: DRILL_NO_DATABASE },
     ]);
     // A folder's copy that is no whole archive still fails it.
     const broken = runDrill(plan, ["files.tar"], 1);
     expect(broken.status).toBe(1);
-    expect(drillRecordsIn(broken.log)).toMatchObject([{ result: "failed" }]);
+    expect(recordsIn(broken.log)).toMatchObject([{ result: "not-restored", reason: "files" }]);
   });
 
   it("stops and copies nothing when a folder's volume isn't there", () => {
@@ -1102,7 +1108,7 @@ describe("Swarm snapshots, schedules, and drills templates (T11309, FR-11309..11
         'printf "\\n" >> "$LOG"',
         'case "$1" in',
         `  info) echo "active true ${CLUSTER} ${NODE}" ;;`,
-        '  ps) echo "cid-123" ;;',
+        '  ps) [ "${2:-}" = "-a" ] || echo "cid-123" ;;',
         "  exec)",
         "    shift",
         '    [ "${1:-}" = "-i" ] && shift',
@@ -1261,6 +1267,9 @@ describe("Swarm snapshots, schedules, and drills templates (T11309, FR-11309..11
       const dockerPath = join(binDir, "docker");
       writeFileSync(dockerPath, stubDocker);
       chmodSync(dockerPath, 0o755);
+      const flockPath = join(binDir, "flock");
+      writeFileSync(flockPath, "#!/bin/sh\nexit 0\n");
+      chmodSync(flockPath, 0o755);
       const drillPath = join(dir, "swarm-drill.sh");
       writeFileSync(
         drillPath,
@@ -1279,7 +1288,7 @@ describe("Swarm snapshots, schedules, and drills templates (T11309, FR-11309..11
       expect(failed, `Own Swarm drill with count=${JSON.stringify(badCount)}`).toBe(true);
       const log = readFileSync(join(appDir, ".snapshots", "drills.log"), "utf8");
       expect(log, `Own Swarm drills.log with count=${JSON.stringify(badCount)}`).toContain(
-        "scheduled failed",
+        "scheduled not-restored",
       );
       expect(log).not.toContain("scheduled healthy");
     }
@@ -1311,6 +1320,67 @@ describe("Swarm snapshots, schedules, and drills templates (T11309, FR-11309..11
       stdio: "pipe",
       timeout: 10_000,
     });
+  });
+
+  it("drills a PostgreSQL with the app's two logins through the servers' own load, on both Swarms", () => {
+    const snapshots = { schedule: { every: "daily", keep: 3 }, drills: { schedule: "weekly" } };
+    const portainer = renderPortainerSwarmScheduleStack(
+      withLogins(portainerSwarmPostgres({ snapshots })),
+      { dataNodeId: NODE },
+    );
+    const doc = parse(portainer.compose) as { services: Record<string, { entrypoint: string[] }> };
+    const script = (doc.services["drill-db"]?.entrypoint[2] ?? "").replaceAll("$$", () => "$");
+    expect(script).toContain("initdb -U app ");
+    expect(script).toContain("export OPSCREW_OWNER_PASSWORD=");
+    // Emptied before and after; `removal` is what that check found.
+    expect(script).toContain("if empty_scratch; then removal=removed; else removal=failed; fi");
+    expect(script).toContain("removal=$removal cleaned=$cleaned reason=$reason");
+    // The shared load and the server drill's read, logins check included.
+    expect(script).toContain('pg_restore -l "$dump"');
+    expect(script).toContain("-U app_owner -d app --no-owner");
+    expect(script).toContain(
+      '= t ] && psql -X -q -At -h 127.0.0.1 -U app -d app -c "SELECT COUNT(*)',
+    );
+    expect(script).not.toContain(
+      'pg_restore -h 127.0.0.1 -U app -d app --no-owner --single-transaction "$dump"',
+    );
+    execFileSync(posixSh(), ["-n"], { input: script, stdio: "pipe", timeout: 15_000 });
+
+    const own = renderOwnSwarmSnapshotUnits(withLogins(ownSwarmPostgres({ snapshots })), {
+      clusterId: CLUSTER,
+      dataNodeId: NODE,
+    });
+    expect(own.drill?.script).toContain(
+      '-e "OPSCREW_OWNER_PASSWORD=$_drill_pw" -e "OPSCREW_RUNTIME_PASSWORD=$_drill_pw"',
+    );
+  });
+
+  it("drills a PostgreSQL with one login as before", () => {
+    const snapshots = { schedule: { every: "daily", keep: 3 }, drills: { schedule: "weekly" } };
+    const portainer = renderPortainerSwarmScheduleStack(portainerSwarmPostgres({ snapshots }), {
+      dataNodeId: NODE,
+    });
+    expect(portainer.compose).toContain("createuser -h 127.0.0.1 -s app");
+    expect(portainer.compose).not.toContain("OPSCREW_OWNER_PASSWORD");
+    const own = renderOwnSwarmSnapshotUnits(ownSwarmPostgres({ snapshots }), {
+      clusterId: CLUSTER,
+      dataNodeId: NODE,
+    });
+    expect(own.drill?.script).not.toContain("OPSCREW_OWNER_PASSWORD");
+  });
+
+  it("drills MySQL with a restore's packet limit, on the server and the client", () => {
+    const base = portainerTestPlan({ web: { mode: "caddy" } });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      target: { ...base.target, swarm: true },
+      services: withServices([{ name: "db", kind: "mysql" }]).services,
+      snapshots: { schedule: { every: "daily", keep: 3 }, drills: { schedule: "weekly" } },
+    });
+    const { compose } = renderPortainerSwarmScheduleStack(plan, { dataNodeId: NODE });
+    expect(compose).toContain("--skip-networking=0 --max-allowed-packet=1G");
+    expect(compose).toContain("-u root --max-allowed-packet=1G app");
+    expect(compose).toContain("trap '");
   });
 
   it("round-trips the single canonical .swarm-scale format including # status=partial-restore and # partial-volumes (B3, R1, S1)", () => {

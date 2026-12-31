@@ -22,7 +22,15 @@ also Memorystore for Valkey and Network Connectivity; for a domain on Cloud Run 
 Manager; for a Compute Engine server also Cloud Identity-Aware Proxy; for cron jobs on Cloud Run also
 Cloud Scheduler.
 
-Deployments from GitHub Actions never use static service account JSON keys — OpsCrew configures **keyless Workload Identity Federation** (`google-github-actions/auth@v2`) with `attribute_condition` pinned strictly to `assertion.repository == '<owner>/<repo>'` and `assertion.environment == '<env>'`.
+Deployments from GitHub Actions never use static service account JSON keys: OpsCrew configures
+**keyless Workload Identity Federation** (`google-github-actions/auth@v2`). Google lets a deploy sign
+in only when its GitHub token has your repository's name, the repository's own numeric ID on GitHub
+and the environment (`assertion.repository`, `assertion.repository_id` and `assertion.environment` in
+the `attribute_condition`). Provision asks GitHub for the ID, for which it needs a GitHub token that
+can push to the repository (or `gh auth login`); without one, it says that Google checks the name and
+the environment only until you run it again with such a token. If you rename or transfer the
+repository later, point origin at its new address, then run `npx opscrew analyze` and
+`npx opscrew provision`, or Google refuses its deploys.
 
 The deploy workflow reads `GCP_WIF_PROVIDER`, `GCP_DEPLOY_SERVICE_ACCOUNT` and `GCP_PROJECT_ID`, GitHub Actions
 variables that you add before the first merge: the deploy setup pull request says where each value
@@ -588,7 +596,7 @@ On a server:
 
 Every GCP plan is checked deterministically by `@opscrew/secops` before you are asked to approve it:
 
-- **Strict Workload Identity Federation:** Fails closed if `google_iam_workload_identity_pool_provider` omits `https://token.actions.githubusercontent.com` or lacks a strict `attribute_condition` pinning `assertion.repository`.
+- **Strict Workload Identity Federation:** Fails closed if `google_iam_workload_identity_pool_provider` omits `https://token.actions.githubusercontent.com` or lacks a strict `attribute_condition` pinning `assertion.repository`, `assertion.repository_id` and the environment. A condition without the ID passes only when it had none before the plan.
 - **Zero static SA keys:** Blocks `google_service_account_key` resources completely.
 - **No primitive roles:** Refuses `roles/owner`, `roles/editor`, and `roles/viewer` IAM bindings.
 - **Direct VPC Egress only:** Blocks legacy `google_vpc_access_connector`.

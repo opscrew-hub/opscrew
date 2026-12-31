@@ -37,6 +37,7 @@ async function project() {
       path.join(paths.files.plansDir, `plan-${value.slice(0, 12)}.tfplan.json`),
       JSON.stringify({
         planHash: value,
+        target: { projectId: paths.projectId, environment: "prod" },
         planFile: path.join(paths.files.plansDir, `plan-${value.slice(0, 12)}.tfplan`),
         dir: root,
         engine: { name: "tofu", version: "1.10.0", binary: "tofu" },

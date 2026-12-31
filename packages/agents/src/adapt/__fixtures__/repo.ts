@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -52,7 +53,9 @@ export async function git(
   cwd: string,
   ...args: string[]
 ): Promise<string> {
-  const result = await new NodeCommandRunner().run(GIT ?? "git", ["-C", cwd, ...args], { env });
+  // A bare repository (its `HEAD` in the folder itself) is named: OpsCrew's Git never finds one.
+  const where = existsSync(join(cwd, "HEAD")) ? [`--git-dir=${cwd}`] : ["-C", cwd];
+  const result = await new NodeCommandRunner().run(GIT ?? "git", [...where, ...args], { env });
   if (result.exitCode !== 0) {
     throw new Error(`git ${args.join(" ")} failed: ${result.stderr || result.stdout}`);
   }

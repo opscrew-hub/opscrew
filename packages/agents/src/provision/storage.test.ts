@@ -716,10 +716,7 @@ describe.skipIf(!findExecutable("git"))("provision with a bucket at a provider (
     expect(planned.storagePlanHash).toMatch(/^[0-9a-f]{64}$/);
     expect(planned.planHash).toMatch(/^[0-9a-f]{64}$/);
     expect(followingPlans(planned)).toEqual([]);
-    const saved = await findSavedPlan(
-      f.deps.paths.files.plansDir,
-      planned.storagePlanHash as string,
-    );
+    const saved = await findSavedPlan(f.deps.paths, planned.storagePlanHash as string);
     expect(saved?.planFile.endsWith(STORAGE_PLAN_SUFFIX)).toBe(true);
 
     // The bucket's hash first: it is still only ever applied as the bucket's plan.
@@ -729,7 +726,7 @@ describe.skipIf(!findExecutable("git"))("provision with a bucket at a provider (
     expect(f.engine.storage.applied[0]?.planFile).toBe(saved?.planFile);
     expect(f.engine.storage.calls.filter((c) => c === "plan")).toHaveLength(1);
     expect(f.main.applied[0]?.planFile.endsWith(STORAGE_PLAN_SUFFIX)).toBe(false);
-    const bucketPlan = await findSavedPlan(f.deps.paths.files.plansDir, approved[0] as string);
+    const bucketPlan = await findSavedPlan(f.deps.paths, approved[0] as string);
     expect(bucketPlan?.appliedAt).toBe("2026-10-11T12:00:00.000Z");
 
     // The same script again after a half-finished run: neither applied plan is applied twice (a
@@ -1558,7 +1555,7 @@ describe.skipIf(!findExecutable("git"))("provision with the off-server copy (024
     const planned = await o.run({ planOnly: true });
     expect(planned.backupsPlanHash).toMatch(/^[0-9a-f]{64}$/);
     expect(o.backups.applied).toHaveLength(0);
-    const saved = await findSavedPlan(o.f.deps.paths.files.plansDir, planned.backupsPlanHash ?? "");
+    const saved = await findSavedPlan(o.f.deps.paths, planned.backupsPlanHash ?? "");
     expect(saved?.planFile.endsWith(BACKUPS_PLAN_SUFFIX)).toBe(true);
     await o.run({ approveHashes: [planned.backupsPlanHash ?? "", planned.planHash ?? ""] });
     expect(o.backups.applied[0]?.approval.approvedPlanHash).toBe(planned.backupsPlanHash);

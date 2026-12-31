@@ -1525,6 +1525,56 @@ describe("planHost: the web filter behind Cloudflare's proxy", () => {
   });
 });
 
+describe("planHost: IPv6 forwarding for Docker's networks", () => {
+  const wants = { ipv6Forwarding: true as const };
+  const stepIn = (plan: HostPlan) => plan.steps.find((item) => item.id === "ipv6-forwarding");
+
+  it("is a shared step that says what Docker changes on the whole server, and only allows it", async () => {
+    const fake = new FakeHost();
+    fake.ipv6 = { route: true, forwarding: false };
+    const plan = await planFor(fake, desiredFor(fake, wants));
+    expect(stepIn(plan)).toMatchObject({ state: "change", scope: "shared" });
+    expect(stepIn(plan)?.reason).toContain("IPv6 forwarding goes on for the whole server");
+    expect(stepIn(plan)?.reason).toContain("ip6tables' FORWARD chain becomes DROP");
+    expect(stepIn(plan)?.reason).toContain("declined, none of its steps run");
+    await applyApproved(fake, plan);
+    expect(fake.files.has("/var/lib/opscrew-ipv6")).toBe(true);
+    expect(stepIn(await planFor(fake, desiredFor(fake, wants)))?.state).toBe("in-place");
+  });
+
+  it("changes nothing where forwarding is already on", async () => {
+    const fake = new FakeHost();
+    fake.ipv6 = { route: true, forwarding: true };
+    const plan = await planFor(fake, desiredFor(fake, wants));
+    expect(stepIn(plan)).toMatchObject({
+      state: "in-place",
+      reason: "IPv6 forwarding is already on.",
+    });
+  });
+
+  it("is no step on a server without IPv6 to the internet, nor for an app that needs none", async () => {
+    const fake = new FakeHost();
+    expect(stepIn(await planFor(fake, desiredFor(fake, wants)))).toBeUndefined();
+    fake.ipv6 = { route: true, forwarding: false };
+    expect(stepIn(await planFor(fake, desiredFor(fake)))).toBeUndefined();
+  });
+
+  it("is taken back with the host", async () => {
+    const fake = new FakeHost();
+    fake.ipv6 = { route: true, forwarding: false };
+    await provision(fake, desiredFor(fake, wants));
+    await removeApp(fake);
+    const undo = planUndo(
+      await inspectHost(fake),
+      { repositoryUrl: SHOP_REPOSITORY },
+      "opscrew destroy --undo-host",
+    );
+    expect(stepIn(undo)?.reason).toContain("Removes /var/lib/opscrew-ipv6");
+    await applyApproved(fake, undo, { command: "opscrew destroy --undo-host" });
+    expect(fake.files.has("/var/lib/opscrew-ipv6")).toBe(false);
+  });
+});
+
 describe("planHost: the kernel settings the app's services need", () => {
   const sysctl = { "vm.max_map_count": "262144" };
 

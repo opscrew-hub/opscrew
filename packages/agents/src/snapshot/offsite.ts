@@ -479,7 +479,7 @@ export async function snapshotOffsiteOn(
             `The machine's host key, which you confirmed: ${copy.hostKey.split(" ")[0]} ${hostKeyFingerprint(copy.hostKey.split(" ")[1] ?? "")}; the copies go only to a machine that presents it.`,
           ]
         : []),
-      "Each snapshot taken by hand or on the schedule is encrypted to the recovery copy's age key before it leaves the machine that holds the data, so only your key opens the copies.",
+      "Each snapshot taken by hand or on the schedule is encrypted to the recovery copy's age key before it leaves the machine that holds the data, so only that key opens the copies.",
       offsitePriceText(to),
       ...(before !== undefined && before !== place
         ? [

@@ -229,6 +229,13 @@ describe("the preview gate's stack", () => {
     expect(caddyfile).toContain("reverse_proxy opscrew-shop-preview-preview-gate_gate:8080");
     expect(caddyfile).toContain("max_size 1KB");
     expect(caddyfile).toContain("auto_https off");
+    // The visitor's address comes from the tunnel's connector, and reaches the app as its own site's.
+    expect(caddyfile).toContain("client_ip_headers CF-Connecting-IP");
+    const site = gate.recipe.recipeFiles["template/site.caddy"];
+    expect(site).toContain("request_header X-Real-IP {client_ip}");
+    expect(site).toContain("header_up X-Forwarded-For {client_ip}");
+    expect(site).toContain("header_up X-Forwarded-Proto https");
+    expect(site).not.toMatch(/request_header -CF-Connecting-IP$/m);
   });
 
   it("is only for a Portainer Swarm behind a Cloudflare Tunnel", () => {

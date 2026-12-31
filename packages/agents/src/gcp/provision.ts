@@ -76,8 +76,10 @@ import { GCP_RENDERED_FILES, removedText, removeUnrendered } from "../shared/man
 import { placeOf } from "../shared/managed-place";
 import { releaseTaskText, serverReleaseText } from "../shared/release-task";
 import { type RunEnd, sayingAtTheEnd } from "../shared/run-end";
+import { subjectChangeText } from "../shared/token-subject";
 import { fileRulesInput } from "../snapshot/cloud-files-rules";
 import { deletesOldVersions, fileVersionsText } from "../snapshot/cloud-files-text";
+import { GCP_FACTS } from "./facts";
 import { planFileKey, writeFileKey } from "./file-key";
 import {
   type GcpPluginOptions,
@@ -118,6 +120,8 @@ const SERVER_SETTINGS = "/opt/opscrew/compose.yml on the app's server";
 export interface RunGcpProvisionOptions extends GcpPluginOptions {
   readonly engine: IacEngine;
   readonly githubRepo: string;
+  /** The repository's own id on GitHub, which the sign-in then checks beside the name. */
+  readonly githubRepoId?: string;
   readonly plan?: DeployPlan;
   readonly secrets?: readonly ManagedCloudSecretWrite[];
   /**
@@ -462,6 +466,7 @@ async function provision(
     ...(plan.dns.domain === undefined ? {} : { domain: plan.dns.domain }),
     dnsProvider: plan.dns.provider,
     githubRepo: options.githubRepo,
+    ...(options.githubRepoId === undefined ? {} : { githubRepoId: options.githubRepoId }),
     branch: plan.cicd.branch,
     containerPort: web.port,
     ...dataTaskInput(plugin, target),
@@ -616,8 +621,10 @@ async function provision(
   // Saved like a server target's plan, so the hash shown can be approved by a later run.
   await saveManagedPlan(deps, planned, policyResults);
   const mergeFirst = mergeFirstText(planSummary, plan.cicd.workflowPath);
+  const signIn = subjectChangeText(planSummary.planJson, GCP_FACTS.repoTrust(target));
   const effects = [
     ...(mergeFirst === undefined ? [] : [mergeFirst]),
+    ...(signIn === undefined ? [] : [signIn]),
     ...deletedDataTexts(planSummary.changes),
     ...resizedServerTexts(planSummary, { keepsAddress: address.unknown === undefined }),
     ...(target.compute === "cloud-run" &&

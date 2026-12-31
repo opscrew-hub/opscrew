@@ -25,6 +25,7 @@ SET_PRE='ALTER USER '\\''laptop'\\''@'\\''%'\\'' IDENTIFIED BY '\\'''
 SET_POST=''\\'';'
 ACCESS='GRANT SELECT ON app.* TO '\\''laptop'\\''@'\\''%'\\''; REVOKE ALL PRIVILEGES ON app.* FROM '\\''laptop'\\''@'\\''%'\\''; GRANT ALL PRIVILEGES ON app.* TO '\\''laptop'\\''@'\\''%'\\'';'
 DROP='DROP USER IF EXISTS '\\''laptop'\\''@'\\''%'\\'';'
+SESSIONS='SELECT CONCAT('\\''KILL '\\'', id, '\\'';'\\'') FROM information_schema.processlist WHERE user = '\\''laptop'\\'';'
 trap '' HUP PIPE
 apt_get() {
   install -d -m 0700 "$(dirname '/var/log/opscrew/apt.log')"
@@ -54,6 +55,11 @@ read_state() {
   state=$(printf '%s\\n' "$out" | sed -n 's/^.*opscrew-login=//p' | head -n 1)
   [ -n "$state" ] || state=-
 }
+# Sets $left to what ends the sessions a removed login still has open; fails when they were not read.
+read_sessions() {
+  left=''
+  [ -z "$SESSIONS" ] || left=$(printf '%s\\n' "$SESSIONS" | client)
+}
 pw=''
 if [ "$REMOVE" != true ]; then
   # The password, read before anything else can read the session's stdin. Only builtins see it.
@@ -67,6 +73,16 @@ if [ "$REMOVE" = true ]; then
   if [ "$state" != - ]; then
     printf '%s\\n' "$PRELUDE" "$DROP" | client >/dev/null || fail "OpsCrew could not remove the login $LOGIN from $SERVICE ($TITLE)."
   fi
+  # A session that ended by itself meanwhile fails its line: the next look says what is left.
+  tries=0
+  while :; do
+    read_sessions || fail "OpsCrew could not read the sessions of the login $LOGIN in $SERVICE ($TITLE)."
+    [ -n "$left" ] || break
+    tries=$((tries + 1))
+    [ "$tries" -le 20 ] || fail "The login $LOGIN is removed from $SERVICE ($TITLE), but a session of it is still open. Try again."
+    printf '%s\\n' "$left" | client >/dev/null 2>&1 || true
+    sleep 1
+  done
   exit 0
 fi
 if [ "$state" = - ]; then
@@ -105,6 +121,7 @@ SET_PRE='ALTER USER '\\''laptop'\\''@'\\''%'\\'' IDENTIFIED BY '\\'''
 SET_POST=''\\'';'
 ACCESS='GRANT SELECT ON app.* TO '\\''laptop'\\''@'\\''%'\\''; REVOKE ALL PRIVILEGES ON app.* FROM '\\''laptop'\\''@'\\''%'\\''; GRANT ALL PRIVILEGES ON app.* TO '\\''laptop'\\''@'\\''%'\\'';'
 DROP='DROP USER IF EXISTS '\\''laptop'\\''@'\\''%'\\'';'
+SESSIONS='SELECT CONCAT('\\''KILL '\\'', id, '\\'';'\\'') FROM information_schema.processlist WHERE user = '\\''laptop'\\'';'
 apt_get() {
   install -d -m 0700 "$(dirname '/var/log/opscrew/apt.log')"
   if apt-get -q -y -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@" >>'/var/log/opscrew/apt.log' 2>&1; then return 0; fi
@@ -133,9 +150,17 @@ read_state() {
   state=$(printf '%s\\n' "$out" | sed -n 's/^.*opscrew-login=//p' | head -n 1)
   [ -n "$state" ] || state=-
 }
+# Sets $left to what ends the sessions a removed login still has open; fails when they were not read.
+read_sessions() {
+  left=''
+  [ -z "$SESSIONS" ] || left=$(printf '%s\\n' "$SESSIONS" | client)
+}
 verify_state() {
   read_state || return 1
-  if [ "$REMOVE" = true ]; then [ "$state" = - ]; else [ "$state" = "$WANT" ]; fi
+  if [ "$REMOVE" != true ]; then [ "$state" = "$WANT" ]; return; fi
+  [ "$state" = - ] || return 1
+  read_sessions || return 1
+  [ -z "$left" ]
 }
 
 if verify_state >/dev/null 2>&1; then echo state=in-place; else echo state=change; fi
@@ -163,6 +188,7 @@ SET_PRE='ALTER USER '\\''laptop'\\''@'\\''%'\\'' IDENTIFIED BY '\\'''
 SET_POST=''\\'';'
 ACCESS='GRANT SELECT ON app.* TO '\\''laptop'\\''@'\\''%'\\''; REVOKE ALL PRIVILEGES ON app.* FROM '\\''laptop'\\''@'\\''%'\\''; GRANT ALL PRIVILEGES ON app.* TO '\\''laptop'\\''@'\\''%'\\'';'
 DROP='DROP USER IF EXISTS '\\''laptop'\\''@'\\''%'\\'';'
+SESSIONS='SELECT CONCAT('\\''KILL '\\'', id, '\\'';'\\'') FROM information_schema.processlist WHERE user = '\\''laptop'\\'';'
 VERIFY_FAILED='The device'\\''s login does not have the planned access.'
 apt_get() {
   install -d -m 0700 "$(dirname '/var/log/opscrew/apt.log')"
@@ -192,9 +218,17 @@ read_state() {
   state=$(printf '%s\\n' "$out" | sed -n 's/^.*opscrew-login=//p' | head -n 1)
   [ -n "$state" ] || state=-
 }
+# Sets $left to what ends the sessions a removed login still has open; fails when they were not read.
+read_sessions() {
+  left=''
+  [ -z "$SESSIONS" ] || left=$(printf '%s\\n' "$SESSIONS" | client)
+}
 verify_state() {
   read_state || return 1
-  if [ "$REMOVE" = true ]; then [ "$state" = - ]; else [ "$state" = "$WANT" ]; fi
+  if [ "$REMOVE" != true ]; then [ "$state" = "$WANT" ]; return; fi
+  [ "$state" = - ] || return 1
+  read_sessions || return 1
+  [ -z "$left" ]
 }
 verify_state || fail "$VERIFY_FAILED" 5
 ",
@@ -221,6 +255,7 @@ SET_PRE='ALTER USER '\\''laptop'\\''@'\\''%'\\'' IDENTIFIED BY '\\'''
 SET_POST=''\\'';'
 ACCESS='GRANT SELECT ON app.* TO '\\''laptop'\\''@'\\''%'\\''; REVOKE ALL PRIVILEGES ON app.* FROM '\\''laptop'\\''@'\\''%'\\''; GRANT SELECT, SHOW VIEW ON app.* TO '\\''laptop'\\''@'\\''%'\\'';'
 DROP='DROP USER IF EXISTS '\\''laptop'\\''@'\\''%'\\'';'
+SESSIONS='SELECT CONCAT('\\''KILL '\\'', id, '\\'';'\\'') FROM information_schema.processlist WHERE user = '\\''laptop'\\'';'
 trap '' HUP PIPE
 apt_get() {
   install -d -m 0700 "$(dirname '/var/log/opscrew/apt.log')"
@@ -250,6 +285,11 @@ read_state() {
   state=$(printf '%s\\n' "$out" | sed -n 's/^.*opscrew-login=//p' | head -n 1)
   [ -n "$state" ] || state=-
 }
+# Sets $left to what ends the sessions a removed login still has open; fails when they were not read.
+read_sessions() {
+  left=''
+  [ -z "$SESSIONS" ] || left=$(printf '%s\\n' "$SESSIONS" | client)
+}
 pw=''
 if [ "$REMOVE" != true ]; then
   # The password, read before anything else can read the session's stdin. Only builtins see it.
@@ -263,6 +303,16 @@ if [ "$REMOVE" = true ]; then
   if [ "$state" != - ]; then
     printf '%s\\n' "$PRELUDE" "$DROP" | client >/dev/null || fail "OpsCrew could not remove the login $LOGIN from $SERVICE ($TITLE)."
   fi
+  # A session that ended by itself meanwhile fails its line: the next look says what is left.
+  tries=0
+  while :; do
+    read_sessions || fail "OpsCrew could not read the sessions of the login $LOGIN in $SERVICE ($TITLE)."
+    [ -n "$left" ] || break
+    tries=$((tries + 1))
+    [ "$tries" -le 20 ] || fail "The login $LOGIN is removed from $SERVICE ($TITLE), but a session of it is still open. Try again."
+    printf '%s\\n' "$left" | client >/dev/null 2>&1 || true
+    sleep 1
+  done
   exit 0
 fi
 if [ "$state" = - ]; then
@@ -301,6 +351,7 @@ SET_PRE='ALTER USER '\\''laptop'\\''@'\\''%'\\'' IDENTIFIED BY '\\'''
 SET_POST=''\\'';'
 ACCESS='GRANT SELECT ON app.* TO '\\''laptop'\\''@'\\''%'\\''; REVOKE ALL PRIVILEGES ON app.* FROM '\\''laptop'\\''@'\\''%'\\''; GRANT SELECT, SHOW VIEW ON app.* TO '\\''laptop'\\''@'\\''%'\\'';'
 DROP='DROP USER IF EXISTS '\\''laptop'\\''@'\\''%'\\'';'
+SESSIONS='SELECT CONCAT('\\''KILL '\\'', id, '\\'';'\\'') FROM information_schema.processlist WHERE user = '\\''laptop'\\'';'
 apt_get() {
   install -d -m 0700 "$(dirname '/var/log/opscrew/apt.log')"
   if apt-get -q -y -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@" >>'/var/log/opscrew/apt.log' 2>&1; then return 0; fi
@@ -329,9 +380,17 @@ read_state() {
   state=$(printf '%s\\n' "$out" | sed -n 's/^.*opscrew-login=//p' | head -n 1)
   [ -n "$state" ] || state=-
 }
+# Sets $left to what ends the sessions a removed login still has open; fails when they were not read.
+read_sessions() {
+  left=''
+  [ -z "$SESSIONS" ] || left=$(printf '%s\\n' "$SESSIONS" | client)
+}
 verify_state() {
   read_state || return 1
-  if [ "$REMOVE" = true ]; then [ "$state" = - ]; else [ "$state" = "$WANT" ]; fi
+  if [ "$REMOVE" != true ]; then [ "$state" = "$WANT" ]; return; fi
+  [ "$state" = - ] || return 1
+  read_sessions || return 1
+  [ -z "$left" ]
 }
 
 if verify_state >/dev/null 2>&1; then echo state=in-place; else echo state=change; fi
@@ -359,6 +418,7 @@ SET_PRE='ALTER USER '\\''laptop'\\''@'\\''%'\\'' IDENTIFIED BY '\\'''
 SET_POST=''\\'';'
 ACCESS='GRANT SELECT ON app.* TO '\\''laptop'\\''@'\\''%'\\''; REVOKE ALL PRIVILEGES ON app.* FROM '\\''laptop'\\''@'\\''%'\\''; GRANT SELECT, SHOW VIEW ON app.* TO '\\''laptop'\\''@'\\''%'\\'';'
 DROP='DROP USER IF EXISTS '\\''laptop'\\''@'\\''%'\\'';'
+SESSIONS='SELECT CONCAT('\\''KILL '\\'', id, '\\'';'\\'') FROM information_schema.processlist WHERE user = '\\''laptop'\\'';'
 VERIFY_FAILED='The device'\\''s login does not have the planned access.'
 apt_get() {
   install -d -m 0700 "$(dirname '/var/log/opscrew/apt.log')"
@@ -388,9 +448,17 @@ read_state() {
   state=$(printf '%s\\n' "$out" | sed -n 's/^.*opscrew-login=//p' | head -n 1)
   [ -n "$state" ] || state=-
 }
+# Sets $left to what ends the sessions a removed login still has open; fails when they were not read.
+read_sessions() {
+  left=''
+  [ -z "$SESSIONS" ] || left=$(printf '%s\\n' "$SESSIONS" | client)
+}
 verify_state() {
   read_state || return 1
-  if [ "$REMOVE" = true ]; then [ "$state" = - ]; else [ "$state" = "$WANT" ]; fi
+  if [ "$REMOVE" != true ]; then [ "$state" = "$WANT" ]; return; fi
+  [ "$state" = - ] || return 1
+  read_sessions || return 1
+  [ -z "$left" ]
 }
 verify_state || fail "$VERIFY_FAILED" 5
 ",
@@ -417,6 +485,7 @@ SET_PRE='ALTER USER '\\''laptop'\\''@'\\''%'\\'' IDENTIFIED BY '\\'''
 SET_POST=''\\'';'
 ACCESS='GRANT SELECT ON app.* TO '\\''laptop'\\''@'\\''%'\\''; REVOKE ALL PRIVILEGES ON app.* FROM '\\''laptop'\\''@'\\''%'\\''; GRANT SELECT, SHOW VIEW ON app.* TO '\\''laptop'\\''@'\\''%'\\'';'
 DROP='DROP USER IF EXISTS '\\''laptop'\\''@'\\''%'\\'';'
+SESSIONS='SELECT CONCAT('\\''KILL '\\'', id, '\\'';'\\'') FROM information_schema.processlist WHERE user = '\\''laptop'\\'';'
 trap '' HUP PIPE
 apt_get() {
   install -d -m 0700 "$(dirname '/var/log/opscrew/apt.log')"
@@ -446,6 +515,11 @@ read_state() {
   state=$(printf '%s\\n' "$out" | sed -n 's/^.*opscrew-login=//p' | head -n 1)
   [ -n "$state" ] || state=-
 }
+# Sets $left to what ends the sessions a removed login still has open; fails when they were not read.
+read_sessions() {
+  left=''
+  [ -z "$SESSIONS" ] || left=$(printf '%s\\n' "$SESSIONS" | client)
+}
 pw=''
 if [ "$REMOVE" != true ]; then
   # The password, read before anything else can read the session's stdin. Only builtins see it.
@@ -459,6 +533,16 @@ if [ "$REMOVE" = true ]; then
   if [ "$state" != - ]; then
     printf '%s\\n' "$PRELUDE" "$DROP" | client >/dev/null || fail "OpsCrew could not remove the login $LOGIN from $SERVICE ($TITLE)."
   fi
+  # A session that ended by itself meanwhile fails its line: the next look says what is left.
+  tries=0
+  while :; do
+    read_sessions || fail "OpsCrew could not read the sessions of the login $LOGIN in $SERVICE ($TITLE)."
+    [ -n "$left" ] || break
+    tries=$((tries + 1))
+    [ "$tries" -le 20 ] || fail "The login $LOGIN is removed from $SERVICE ($TITLE), but a session of it is still open. Try again."
+    printf '%s\\n' "$left" | client >/dev/null 2>&1 || true
+    sleep 1
+  done
   exit 0
 fi
 if [ "$state" = - ]; then
@@ -497,6 +581,7 @@ SET_PRE='ALTER USER '\\''laptop'\\''@'\\''%'\\'' IDENTIFIED BY '\\'''
 SET_POST=''\\'';'
 ACCESS='GRANT SELECT ON app.* TO '\\''laptop'\\''@'\\''%'\\''; REVOKE ALL PRIVILEGES ON app.* FROM '\\''laptop'\\''@'\\''%'\\''; GRANT SELECT, SHOW VIEW ON app.* TO '\\''laptop'\\''@'\\''%'\\'';'
 DROP='DROP USER IF EXISTS '\\''laptop'\\''@'\\''%'\\'';'
+SESSIONS='SELECT CONCAT('\\''KILL '\\'', id, '\\'';'\\'') FROM information_schema.processlist WHERE user = '\\''laptop'\\'';'
 apt_get() {
   install -d -m 0700 "$(dirname '/var/log/opscrew/apt.log')"
   if apt-get -q -y -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@" >>'/var/log/opscrew/apt.log' 2>&1; then return 0; fi
@@ -525,9 +610,17 @@ read_state() {
   state=$(printf '%s\\n' "$out" | sed -n 's/^.*opscrew-login=//p' | head -n 1)
   [ -n "$state" ] || state=-
 }
+# Sets $left to what ends the sessions a removed login still has open; fails when they were not read.
+read_sessions() {
+  left=''
+  [ -z "$SESSIONS" ] || left=$(printf '%s\\n' "$SESSIONS" | client)
+}
 verify_state() {
   read_state || return 1
-  if [ "$REMOVE" = true ]; then [ "$state" = - ]; else [ "$state" = "$WANT" ]; fi
+  if [ "$REMOVE" != true ]; then [ "$state" = "$WANT" ]; return; fi
+  [ "$state" = - ] || return 1
+  read_sessions || return 1
+  [ -z "$left" ]
 }
 
 if verify_state >/dev/null 2>&1; then echo state=in-place; else echo state=change; fi
@@ -555,7 +648,8 @@ SET_PRE='ALTER USER '\\''laptop'\\''@'\\''%'\\'' IDENTIFIED BY '\\'''
 SET_POST=''\\'';'
 ACCESS='GRANT SELECT ON app.* TO '\\''laptop'\\''@'\\''%'\\''; REVOKE ALL PRIVILEGES ON app.* FROM '\\''laptop'\\''@'\\''%'\\''; GRANT SELECT, SHOW VIEW ON app.* TO '\\''laptop'\\''@'\\''%'\\'';'
 DROP='DROP USER IF EXISTS '\\''laptop'\\''@'\\''%'\\'';'
-VERIFY_FAILED='The device'\\''s login is still in the database.'
+SESSIONS='SELECT CONCAT('\\''KILL '\\'', id, '\\'';'\\'') FROM information_schema.processlist WHERE user = '\\''laptop'\\'';'
+VERIFY_FAILED='The device'\\''s login is still in the database, or a session of it is still open.'
 apt_get() {
   install -d -m 0700 "$(dirname '/var/log/opscrew/apt.log')"
   if apt-get -q -y -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@" >>'/var/log/opscrew/apt.log' 2>&1; then return 0; fi
@@ -584,9 +678,17 @@ read_state() {
   state=$(printf '%s\\n' "$out" | sed -n 's/^.*opscrew-login=//p' | head -n 1)
   [ -n "$state" ] || state=-
 }
+# Sets $left to what ends the sessions a removed login still has open; fails when they were not read.
+read_sessions() {
+  left=''
+  [ -z "$SESSIONS" ] || left=$(printf '%s\\n' "$SESSIONS" | client)
+}
 verify_state() {
   read_state || return 1
-  if [ "$REMOVE" = true ]; then [ "$state" = - ]; else [ "$state" = "$WANT" ]; fi
+  if [ "$REMOVE" != true ]; then [ "$state" = "$WANT" ]; return; fi
+  [ "$state" = - ] || return 1
+  read_sessions || return 1
+  [ -z "$left" ]
 }
 verify_state || fail "$VERIFY_FAILED" 5
 ",
@@ -613,6 +715,7 @@ SET_PRE='a.updateUser("laptop", { pwd: "'
 SET_POST='", roles: [{ role: "readWrite", db: "app" }, { role: "dbAdmin", db: "app" }] });'
 ACCESS=''
 DROP='a.dropUser("laptop");'
+SESSIONS=''
 trap '' HUP PIPE
 apt_get() {
   install -d -m 0700 "$(dirname '/var/log/opscrew/apt.log')"
@@ -642,6 +745,11 @@ read_state() {
   state=$(printf '%s\\n' "$out" | sed -n 's/^.*opscrew-login=//p' | head -n 1)
   [ -n "$state" ] || state=-
 }
+# Sets $left to what ends the sessions a removed login still has open; fails when they were not read.
+read_sessions() {
+  left=''
+  [ -z "$SESSIONS" ] || left=$(printf '%s\\n' "$SESSIONS" | client)
+}
 pw=''
 if [ "$REMOVE" != true ]; then
   # The password, read before anything else can read the session's stdin. Only builtins see it.
@@ -655,6 +763,16 @@ if [ "$REMOVE" = true ]; then
   if [ "$state" != - ]; then
     printf '%s\\n' "$PRELUDE" "$DROP" | client >/dev/null || fail "OpsCrew could not remove the login $LOGIN from $SERVICE ($TITLE)."
   fi
+  # A session that ended by itself meanwhile fails its line: the next look says what is left.
+  tries=0
+  while :; do
+    read_sessions || fail "OpsCrew could not read the sessions of the login $LOGIN in $SERVICE ($TITLE)."
+    [ -n "$left" ] || break
+    tries=$((tries + 1))
+    [ "$tries" -le 20 ] || fail "The login $LOGIN is removed from $SERVICE ($TITLE), but a session of it is still open. Try again."
+    printf '%s\\n' "$left" | client >/dev/null 2>&1 || true
+    sleep 1
+  done
   exit 0
 fi
 if [ "$state" = - ]; then
@@ -693,6 +811,7 @@ SET_PRE='a.updateUser("laptop", { pwd: "'
 SET_POST='", roles: [{ role: "readWrite", db: "app" }, { role: "dbAdmin", db: "app" }] });'
 ACCESS=''
 DROP='a.dropUser("laptop");'
+SESSIONS=''
 apt_get() {
   install -d -m 0700 "$(dirname '/var/log/opscrew/apt.log')"
   if apt-get -q -y -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@" >>'/var/log/opscrew/apt.log' 2>&1; then return 0; fi
@@ -721,9 +840,17 @@ read_state() {
   state=$(printf '%s\\n' "$out" | sed -n 's/^.*opscrew-login=//p' | head -n 1)
   [ -n "$state" ] || state=-
 }
+# Sets $left to what ends the sessions a removed login still has open; fails when they were not read.
+read_sessions() {
+  left=''
+  [ -z "$SESSIONS" ] || left=$(printf '%s\\n' "$SESSIONS" | client)
+}
 verify_state() {
   read_state || return 1
-  if [ "$REMOVE" = true ]; then [ "$state" = - ]; else [ "$state" = "$WANT" ]; fi
+  if [ "$REMOVE" != true ]; then [ "$state" = "$WANT" ]; return; fi
+  [ "$state" = - ] || return 1
+  read_sessions || return 1
+  [ -z "$left" ]
 }
 
 if verify_state >/dev/null 2>&1; then echo state=in-place; else echo state=change; fi
@@ -751,6 +878,7 @@ SET_PRE='a.updateUser("laptop", { pwd: "'
 SET_POST='", roles: [{ role: "readWrite", db: "app" }, { role: "dbAdmin", db: "app" }] });'
 ACCESS=''
 DROP='a.dropUser("laptop");'
+SESSIONS=''
 VERIFY_FAILED='The device'\\''s login does not have the planned access.'
 apt_get() {
   install -d -m 0700 "$(dirname '/var/log/opscrew/apt.log')"
@@ -780,9 +908,17 @@ read_state() {
   state=$(printf '%s\\n' "$out" | sed -n 's/^.*opscrew-login=//p' | head -n 1)
   [ -n "$state" ] || state=-
 }
+# Sets $left to what ends the sessions a removed login still has open; fails when they were not read.
+read_sessions() {
+  left=''
+  [ -z "$SESSIONS" ] || left=$(printf '%s\\n' "$SESSIONS" | client)
+}
 verify_state() {
   read_state || return 1
-  if [ "$REMOVE" = true ]; then [ "$state" = - ]; else [ "$state" = "$WANT" ]; fi
+  if [ "$REMOVE" != true ]; then [ "$state" = "$WANT" ]; return; fi
+  [ "$state" = - ] || return 1
+  read_sessions || return 1
+  [ -z "$left" ]
 }
 verify_state || fail "$VERIFY_FAILED" 5
 ",
@@ -809,6 +945,7 @@ SET_PRE='a.updateUser("laptop", { pwd: "'
 SET_POST='", roles: [{ role: "read", db: "app" }] });'
 ACCESS=''
 DROP='a.dropUser("laptop");'
+SESSIONS=''
 trap '' HUP PIPE
 apt_get() {
   install -d -m 0700 "$(dirname '/var/log/opscrew/apt.log')"
@@ -838,6 +975,11 @@ read_state() {
   state=$(printf '%s\\n' "$out" | sed -n 's/^.*opscrew-login=//p' | head -n 1)
   [ -n "$state" ] || state=-
 }
+# Sets $left to what ends the sessions a removed login still has open; fails when they were not read.
+read_sessions() {
+  left=''
+  [ -z "$SESSIONS" ] || left=$(printf '%s\\n' "$SESSIONS" | client)
+}
 pw=''
 if [ "$REMOVE" != true ]; then
   # The password, read before anything else can read the session's stdin. Only builtins see it.
@@ -851,6 +993,16 @@ if [ "$REMOVE" = true ]; then
   if [ "$state" != - ]; then
     printf '%s\\n' "$PRELUDE" "$DROP" | client >/dev/null || fail "OpsCrew could not remove the login $LOGIN from $SERVICE ($TITLE)."
   fi
+  # A session that ended by itself meanwhile fails its line: the next look says what is left.
+  tries=0
+  while :; do
+    read_sessions || fail "OpsCrew could not read the sessions of the login $LOGIN in $SERVICE ($TITLE)."
+    [ -n "$left" ] || break
+    tries=$((tries + 1))
+    [ "$tries" -le 20 ] || fail "The login $LOGIN is removed from $SERVICE ($TITLE), but a session of it is still open. Try again."
+    printf '%s\\n' "$left" | client >/dev/null 2>&1 || true
+    sleep 1
+  done
   exit 0
 fi
 if [ "$state" = - ]; then
@@ -889,6 +1041,7 @@ SET_PRE='a.updateUser("laptop", { pwd: "'
 SET_POST='", roles: [{ role: "read", db: "app" }] });'
 ACCESS=''
 DROP='a.dropUser("laptop");'
+SESSIONS=''
 apt_get() {
   install -d -m 0700 "$(dirname '/var/log/opscrew/apt.log')"
   if apt-get -q -y -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@" >>'/var/log/opscrew/apt.log' 2>&1; then return 0; fi
@@ -917,9 +1070,17 @@ read_state() {
   state=$(printf '%s\\n' "$out" | sed -n 's/^.*opscrew-login=//p' | head -n 1)
   [ -n "$state" ] || state=-
 }
+# Sets $left to what ends the sessions a removed login still has open; fails when they were not read.
+read_sessions() {
+  left=''
+  [ -z "$SESSIONS" ] || left=$(printf '%s\\n' "$SESSIONS" | client)
+}
 verify_state() {
   read_state || return 1
-  if [ "$REMOVE" = true ]; then [ "$state" = - ]; else [ "$state" = "$WANT" ]; fi
+  if [ "$REMOVE" != true ]; then [ "$state" = "$WANT" ]; return; fi
+  [ "$state" = - ] || return 1
+  read_sessions || return 1
+  [ -z "$left" ]
 }
 
 if verify_state >/dev/null 2>&1; then echo state=in-place; else echo state=change; fi
@@ -947,6 +1108,7 @@ SET_PRE='a.updateUser("laptop", { pwd: "'
 SET_POST='", roles: [{ role: "read", db: "app" }] });'
 ACCESS=''
 DROP='a.dropUser("laptop");'
+SESSIONS=''
 VERIFY_FAILED='The device'\\''s login does not have the planned access.'
 apt_get() {
   install -d -m 0700 "$(dirname '/var/log/opscrew/apt.log')"
@@ -976,9 +1138,17 @@ read_state() {
   state=$(printf '%s\\n' "$out" | sed -n 's/^.*opscrew-login=//p' | head -n 1)
   [ -n "$state" ] || state=-
 }
+# Sets $left to what ends the sessions a removed login still has open; fails when they were not read.
+read_sessions() {
+  left=''
+  [ -z "$SESSIONS" ] || left=$(printf '%s\\n' "$SESSIONS" | client)
+}
 verify_state() {
   read_state || return 1
-  if [ "$REMOVE" = true ]; then [ "$state" = - ]; else [ "$state" = "$WANT" ]; fi
+  if [ "$REMOVE" != true ]; then [ "$state" = "$WANT" ]; return; fi
+  [ "$state" = - ] || return 1
+  read_sessions || return 1
+  [ -z "$left" ]
 }
 verify_state || fail "$VERIFY_FAILED" 5
 ",
@@ -1005,6 +1175,7 @@ SET_PRE='a.updateUser("laptop", { pwd: "'
 SET_POST='", roles: [{ role: "read", db: "app" }] });'
 ACCESS=''
 DROP='a.dropUser("laptop");'
+SESSIONS=''
 trap '' HUP PIPE
 apt_get() {
   install -d -m 0700 "$(dirname '/var/log/opscrew/apt.log')"
@@ -1034,6 +1205,11 @@ read_state() {
   state=$(printf '%s\\n' "$out" | sed -n 's/^.*opscrew-login=//p' | head -n 1)
   [ -n "$state" ] || state=-
 }
+# Sets $left to what ends the sessions a removed login still has open; fails when they were not read.
+read_sessions() {
+  left=''
+  [ -z "$SESSIONS" ] || left=$(printf '%s\\n' "$SESSIONS" | client)
+}
 pw=''
 if [ "$REMOVE" != true ]; then
   # The password, read before anything else can read the session's stdin. Only builtins see it.
@@ -1047,6 +1223,16 @@ if [ "$REMOVE" = true ]; then
   if [ "$state" != - ]; then
     printf '%s\\n' "$PRELUDE" "$DROP" | client >/dev/null || fail "OpsCrew could not remove the login $LOGIN from $SERVICE ($TITLE)."
   fi
+  # A session that ended by itself meanwhile fails its line: the next look says what is left.
+  tries=0
+  while :; do
+    read_sessions || fail "OpsCrew could not read the sessions of the login $LOGIN in $SERVICE ($TITLE)."
+    [ -n "$left" ] || break
+    tries=$((tries + 1))
+    [ "$tries" -le 20 ] || fail "The login $LOGIN is removed from $SERVICE ($TITLE), but a session of it is still open. Try again."
+    printf '%s\\n' "$left" | client >/dev/null 2>&1 || true
+    sleep 1
+  done
   exit 0
 fi
 if [ "$state" = - ]; then
@@ -1085,6 +1271,7 @@ SET_PRE='a.updateUser("laptop", { pwd: "'
 SET_POST='", roles: [{ role: "read", db: "app" }] });'
 ACCESS=''
 DROP='a.dropUser("laptop");'
+SESSIONS=''
 apt_get() {
   install -d -m 0700 "$(dirname '/var/log/opscrew/apt.log')"
   if apt-get -q -y -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@" >>'/var/log/opscrew/apt.log' 2>&1; then return 0; fi
@@ -1113,9 +1300,17 @@ read_state() {
   state=$(printf '%s\\n' "$out" | sed -n 's/^.*opscrew-login=//p' | head -n 1)
   [ -n "$state" ] || state=-
 }
+# Sets $left to what ends the sessions a removed login still has open; fails when they were not read.
+read_sessions() {
+  left=''
+  [ -z "$SESSIONS" ] || left=$(printf '%s\\n' "$SESSIONS" | client)
+}
 verify_state() {
   read_state || return 1
-  if [ "$REMOVE" = true ]; then [ "$state" = - ]; else [ "$state" = "$WANT" ]; fi
+  if [ "$REMOVE" != true ]; then [ "$state" = "$WANT" ]; return; fi
+  [ "$state" = - ] || return 1
+  read_sessions || return 1
+  [ -z "$left" ]
 }
 
 if verify_state >/dev/null 2>&1; then echo state=in-place; else echo state=change; fi
@@ -1143,7 +1338,8 @@ SET_PRE='a.updateUser("laptop", { pwd: "'
 SET_POST='", roles: [{ role: "read", db: "app" }] });'
 ACCESS=''
 DROP='a.dropUser("laptop");'
-VERIFY_FAILED='The device'\\''s login is still in the database.'
+SESSIONS=''
+VERIFY_FAILED='The device'\\''s login is still in the database, or a session of it is still open.'
 apt_get() {
   install -d -m 0700 "$(dirname '/var/log/opscrew/apt.log')"
   if apt-get -q -y -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@" >>'/var/log/opscrew/apt.log' 2>&1; then return 0; fi
@@ -1172,9 +1368,17 @@ read_state() {
   state=$(printf '%s\\n' "$out" | sed -n 's/^.*opscrew-login=//p' | head -n 1)
   [ -n "$state" ] || state=-
 }
+# Sets $left to what ends the sessions a removed login still has open; fails when they were not read.
+read_sessions() {
+  left=''
+  [ -z "$SESSIONS" ] || left=$(printf '%s\\n' "$SESSIONS" | client)
+}
 verify_state() {
   read_state || return 1
-  if [ "$REMOVE" = true ]; then [ "$state" = - ]; else [ "$state" = "$WANT" ]; fi
+  if [ "$REMOVE" != true ]; then [ "$state" = "$WANT" ]; return; fi
+  [ "$state" = - ] || return 1
+  read_sessions || return 1
+  [ -z "$left" ]
 }
 verify_state || fail "$VERIFY_FAILED" 5
 ",
@@ -1193,14 +1397,15 @@ TITLE='PostgreSQL'
 REMOVE='false'
 WANT='monitor'
 ROOT_CLIENT=''
-PRELUDE='SET client_min_messages = error;'
-STATE_QUERY='SELECT '\\''opscrew-read'\\''; SELECT '\\''opscrew-login='\\'' || CASE WHEN NOT r.rolcanlogin OR r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls OR r.rolconnlimit <> 3 OR pg_has_role(r.oid, '\\''app'\\'', '\\''MEMBER'\\'') OR pg_has_role(r.oid, '\\''pg_read_all_data'\\'', '\\''MEMBER'\\'') OR pg_has_role(r.oid, '\\''pg_write_all_data'\\'', '\\''MEMBER'\\'') OR NOT pg_has_role(r.oid, '\\''pg_monitor'\\'', '\\''MEMBER'\\'') THEN '\\''other'\\'' ELSE '\\''monitor'\\'' END FROM pg_roles r WHERE r.rolname = '\\''opscrew_monitor'\\'';'
-NEW_PRE='CREATE ROLE "opscrew_monitor" WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS INHERIT CONNECTION LIMIT 3 PASSWORD '\\'''
-NEW_POST=''\\'';'
-SET_PRE='ALTER ROLE "opscrew_monitor" WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS INHERIT CONNECTION LIMIT 3 PASSWORD '\\'''
-SET_POST=''\\'';'
-ACCESS='GRANT pg_monitor TO "opscrew_monitor";'
-DROP='REASSIGN OWNED BY "opscrew_monitor" TO app; DROP OWNED BY "opscrew_monitor"; DROP ROLE "opscrew_monitor";'
+PRELUDE='DO $$ BEGIN IF pg_catalog.current_setting('\\''server_version_num'\\'')::pg_catalog.int4 OPERATOR(pg_catalog.>=) 170000 THEN PERFORM pg_catalog.set_config('\\''transaction_timeout'\\'', '\\''0'\\'', false); END IF; END $$; SET client_min_messages = error;'
+STATE_QUERY='SELECT '\\''opscrew-read'\\''; SELECT '\\''opscrew-login='\\'' || CASE WHEN NOT r.rolcanlogin OR r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls OR r.rolconnlimit <> 3 OR pg_has_role(r.oid, '\\''app'\\'', '\\''MEMBER'\\'') OR pg_has_role(r.oid, '\\''pg_read_all_data'\\'', '\\''MEMBER'\\'') OR pg_has_role(r.oid, '\\''pg_write_all_data'\\'', '\\''MEMBER'\\'') OR NOT pg_has_role(r.oid, '\\''pg_monitor'\\'', '\\''MEMBER'\\'') OR EXISTS (SELECT FROM pg_namespace n WHERE n.nspname = '\\''public'\\'' AND has_schema_privilege('\\''public'\\''::name, n.oid, '\\''CREATE'\\'')) THEN '\\''other'\\'' ELSE '\\''monitor'\\'' END FROM pg_roles r WHERE r.rolname = '\\''opscrew_monitor'\\'';'
+NEW_PRE='BEGIN; SET LOCAL log_statement = '\\''none'\\''; SET LOCAL log_min_error_statement = '\\''panic'\\''; CREATE ROLE "opscrew_monitor" WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS INHERIT CONNECTION LIMIT 3 PASSWORD '\\'''
+NEW_POST=''\\''; COMMIT;'
+SET_PRE='BEGIN; SET LOCAL log_statement = '\\''none'\\''; SET LOCAL log_min_error_statement = '\\''panic'\\''; ALTER ROLE "opscrew_monitor" WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS INHERIT CONNECTION LIMIT 3 PASSWORD '\\'''
+SET_POST=''\\''; COMMIT;'
+ACCESS='DO $$ BEGIN IF EXISTS (SELECT FROM pg_namespace n WHERE n.nspname = '\\''public'\\'' AND has_schema_privilege('\\''public'\\''::name, n.oid, '\\''CREATE'\\'')) THEN REVOKE CREATE ON SCHEMA public FROM PUBLIC; END IF; END $$; GRANT pg_monitor TO "opscrew_monitor";'
+DROP='ALTER ROLE "opscrew_monitor" NOLOGIN; DO $$ DECLARE made text; BEGIN FOR i IN 1..300 LOOP PERFORM pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '\\''opscrew_monitor'\\''; EXIT WHEN NOT FOUND; PERFORM pg_sleep(0.1); PERFORM pg_stat_clear_snapshot(); END LOOP; IF EXISTS (SELECT FROM pg_stat_activity WHERE usename = '\\''opscrew_monitor'\\'') THEN RAISE EXCEPTION '\\''The sessions of the login opscrew_monitor did not end. Try again.'\\''; END IF; SELECT string_agg(oid::regprocedure::text, '\\'', '\\'') INTO made FROM pg_proc WHERE proowner = '\\''opscrew_monitor'\\''::regrole; IF made IS NOT NULL THEN EXECUTE '\\''DROP ROUTINE '\\'' || made; END IF; IF to_regrole('\\''app_owner'\\'') IS NOT NULL THEN REASSIGN OWNED BY "opscrew_monitor" TO app_owner; ELSIF EXISTS (SELECT FROM pg_class WHERE relowner = '\\''opscrew_monitor'\\''::regrole AND relkind IN ('\\''r'\\'', '\\''p'\\'', '\\''m'\\'', '\\''f'\\'', '\\''S'\\'') AND relpersistence <> '\\''t'\\'') THEN RAISE EXCEPTION '\\''The login opscrew_monitor can no longer log in, but objects it made in this or another database are still there: tables, or something that others use. Drop them or give them another owner, then try again.'\\''; END IF; DROP OWNED BY "opscrew_monitor"; DROP ROLE "opscrew_monitor"; EXCEPTION WHEN dependent_objects_still_exist THEN RAISE EXCEPTION '\\''The login opscrew_monitor can no longer log in, but objects it made in this or another database are still there: tables, or something that others use. Drop them or give them another owner, then try again.'\\''; END $$;'
+SESSIONS=''
 trap '' HUP PIPE
 apt_get() {
   install -d -m 0700 "$(dirname '/var/log/opscrew/apt.log')"
@@ -1222,13 +1427,18 @@ write_file() {
   chmod "$2" "$tmp"
   mv -f "$tmp" "$1"
 }
-client() { docker compose -p "$PROJECT" exec -T "$SERVICE" psql -X -q -t -A -v ON_ERROR_STOP=1 -U app -d app; }
+client() { docker compose -p "$PROJECT" exec -T "$SERVICE" env PGOPTIONS='-c search_path=pg_catalog -c role=none -c default_transaction_read_only=off -c statement_timeout=0 -c lock_timeout=0' psql -X -q -t -A -v ON_ERROR_STOP=1 -U app -d app; }
 # Sets $state to the login's state (- when it does not exist); fails when the engine was not read.
 read_state() {
   out=$(printf '%s\\n' "$PRELUDE" "$STATE_QUERY" | client) || return 1
   case "$out" in *opscrew-read*) ;; *) return 1 ;; esac
   state=$(printf '%s\\n' "$out" | sed -n 's/^.*opscrew-login=//p' | head -n 1)
   [ -n "$state" ] || state=-
+}
+# Sets $left to what ends the sessions a removed login still has open; fails when they were not read.
+read_sessions() {
+  left=''
+  [ -z "$SESSIONS" ] || left=$(printf '%s\\n' "$SESSIONS" | client)
 }
 pw=''
 if [ "$REMOVE" != true ]; then
@@ -1243,6 +1453,16 @@ if [ "$REMOVE" = true ]; then
   if [ "$state" != - ]; then
     printf '%s\\n' "$PRELUDE" "$DROP" | client >/dev/null || fail "OpsCrew could not remove the login $LOGIN from $SERVICE ($TITLE)."
   fi
+  # A session that ended by itself meanwhile fails its line: the next look says what is left.
+  tries=0
+  while :; do
+    read_sessions || fail "OpsCrew could not read the sessions of the login $LOGIN in $SERVICE ($TITLE)."
+    [ -n "$left" ] || break
+    tries=$((tries + 1))
+    [ "$tries" -le 20 ] || fail "The login $LOGIN is removed from $SERVICE ($TITLE), but a session of it is still open. Try again."
+    printf '%s\\n' "$left" | client >/dev/null 2>&1 || true
+    sleep 1
+  done
   exit 0
 fi
 if [ "$state" = - ]; then
@@ -1273,14 +1493,15 @@ TITLE='PostgreSQL'
 REMOVE='false'
 WANT='monitor'
 ROOT_CLIENT=''
-PRELUDE='SET client_min_messages = error;'
-STATE_QUERY='SELECT '\\''opscrew-read'\\''; SELECT '\\''opscrew-login='\\'' || CASE WHEN NOT r.rolcanlogin OR r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls OR r.rolconnlimit <> 3 OR pg_has_role(r.oid, '\\''app'\\'', '\\''MEMBER'\\'') OR pg_has_role(r.oid, '\\''pg_read_all_data'\\'', '\\''MEMBER'\\'') OR pg_has_role(r.oid, '\\''pg_write_all_data'\\'', '\\''MEMBER'\\'') OR NOT pg_has_role(r.oid, '\\''pg_monitor'\\'', '\\''MEMBER'\\'') THEN '\\''other'\\'' ELSE '\\''monitor'\\'' END FROM pg_roles r WHERE r.rolname = '\\''opscrew_monitor'\\'';'
-NEW_PRE='CREATE ROLE "opscrew_monitor" WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS INHERIT CONNECTION LIMIT 3 PASSWORD '\\'''
-NEW_POST=''\\'';'
-SET_PRE='ALTER ROLE "opscrew_monitor" WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS INHERIT CONNECTION LIMIT 3 PASSWORD '\\'''
-SET_POST=''\\'';'
-ACCESS='GRANT pg_monitor TO "opscrew_monitor";'
-DROP='REASSIGN OWNED BY "opscrew_monitor" TO app; DROP OWNED BY "opscrew_monitor"; DROP ROLE "opscrew_monitor";'
+PRELUDE='DO $$ BEGIN IF pg_catalog.current_setting('\\''server_version_num'\\'')::pg_catalog.int4 OPERATOR(pg_catalog.>=) 170000 THEN PERFORM pg_catalog.set_config('\\''transaction_timeout'\\'', '\\''0'\\'', false); END IF; END $$; SET client_min_messages = error;'
+STATE_QUERY='SELECT '\\''opscrew-read'\\''; SELECT '\\''opscrew-login='\\'' || CASE WHEN NOT r.rolcanlogin OR r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls OR r.rolconnlimit <> 3 OR pg_has_role(r.oid, '\\''app'\\'', '\\''MEMBER'\\'') OR pg_has_role(r.oid, '\\''pg_read_all_data'\\'', '\\''MEMBER'\\'') OR pg_has_role(r.oid, '\\''pg_write_all_data'\\'', '\\''MEMBER'\\'') OR NOT pg_has_role(r.oid, '\\''pg_monitor'\\'', '\\''MEMBER'\\'') OR EXISTS (SELECT FROM pg_namespace n WHERE n.nspname = '\\''public'\\'' AND has_schema_privilege('\\''public'\\''::name, n.oid, '\\''CREATE'\\'')) THEN '\\''other'\\'' ELSE '\\''monitor'\\'' END FROM pg_roles r WHERE r.rolname = '\\''opscrew_monitor'\\'';'
+NEW_PRE='BEGIN; SET LOCAL log_statement = '\\''none'\\''; SET LOCAL log_min_error_statement = '\\''panic'\\''; CREATE ROLE "opscrew_monitor" WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS INHERIT CONNECTION LIMIT 3 PASSWORD '\\'''
+NEW_POST=''\\''; COMMIT;'
+SET_PRE='BEGIN; SET LOCAL log_statement = '\\''none'\\''; SET LOCAL log_min_error_statement = '\\''panic'\\''; ALTER ROLE "opscrew_monitor" WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS INHERIT CONNECTION LIMIT 3 PASSWORD '\\'''
+SET_POST=''\\''; COMMIT;'
+ACCESS='DO $$ BEGIN IF EXISTS (SELECT FROM pg_namespace n WHERE n.nspname = '\\''public'\\'' AND has_schema_privilege('\\''public'\\''::name, n.oid, '\\''CREATE'\\'')) THEN REVOKE CREATE ON SCHEMA public FROM PUBLIC; END IF; END $$; GRANT pg_monitor TO "opscrew_monitor";'
+DROP='ALTER ROLE "opscrew_monitor" NOLOGIN; DO $$ DECLARE made text; BEGIN FOR i IN 1..300 LOOP PERFORM pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '\\''opscrew_monitor'\\''; EXIT WHEN NOT FOUND; PERFORM pg_sleep(0.1); PERFORM pg_stat_clear_snapshot(); END LOOP; IF EXISTS (SELECT FROM pg_stat_activity WHERE usename = '\\''opscrew_monitor'\\'') THEN RAISE EXCEPTION '\\''The sessions of the login opscrew_monitor did not end. Try again.'\\''; END IF; SELECT string_agg(oid::regprocedure::text, '\\'', '\\'') INTO made FROM pg_proc WHERE proowner = '\\''opscrew_monitor'\\''::regrole; IF made IS NOT NULL THEN EXECUTE '\\''DROP ROUTINE '\\'' || made; END IF; IF to_regrole('\\''app_owner'\\'') IS NOT NULL THEN REASSIGN OWNED BY "opscrew_monitor" TO app_owner; ELSIF EXISTS (SELECT FROM pg_class WHERE relowner = '\\''opscrew_monitor'\\''::regrole AND relkind IN ('\\''r'\\'', '\\''p'\\'', '\\''m'\\'', '\\''f'\\'', '\\''S'\\'') AND relpersistence <> '\\''t'\\'') THEN RAISE EXCEPTION '\\''The login opscrew_monitor can no longer log in, but objects it made in this or another database are still there: tables, or something that others use. Drop them or give them another owner, then try again.'\\''; END IF; DROP OWNED BY "opscrew_monitor"; DROP ROLE "opscrew_monitor"; EXCEPTION WHEN dependent_objects_still_exist THEN RAISE EXCEPTION '\\''The login opscrew_monitor can no longer log in, but objects it made in this or another database are still there: tables, or something that others use. Drop them or give them another owner, then try again.'\\''; END $$;'
+SESSIONS=''
 apt_get() {
   install -d -m 0700 "$(dirname '/var/log/opscrew/apt.log')"
   if apt-get -q -y -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@" >>'/var/log/opscrew/apt.log' 2>&1; then return 0; fi
@@ -1301,7 +1522,7 @@ write_file() {
   chmod "$2" "$tmp"
   mv -f "$tmp" "$1"
 }
-client() { docker compose -p "$PROJECT" exec -T "$SERVICE" psql -X -q -t -A -v ON_ERROR_STOP=1 -U app -d app; }
+client() { docker compose -p "$PROJECT" exec -T "$SERVICE" env PGOPTIONS='-c search_path=pg_catalog -c role=none -c default_transaction_read_only=off -c statement_timeout=0 -c lock_timeout=0' psql -X -q -t -A -v ON_ERROR_STOP=1 -U app -d app; }
 # Sets $state to the login's state (- when it does not exist); fails when the engine was not read.
 read_state() {
   out=$(printf '%s\\n' "$PRELUDE" "$STATE_QUERY" | client) || return 1
@@ -1309,9 +1530,17 @@ read_state() {
   state=$(printf '%s\\n' "$out" | sed -n 's/^.*opscrew-login=//p' | head -n 1)
   [ -n "$state" ] || state=-
 }
+# Sets $left to what ends the sessions a removed login still has open; fails when they were not read.
+read_sessions() {
+  left=''
+  [ -z "$SESSIONS" ] || left=$(printf '%s\\n' "$SESSIONS" | client)
+}
 verify_state() {
   read_state || return 1
-  if [ "$REMOVE" = true ]; then [ "$state" = - ]; else [ "$state" = "$WANT" ]; fi
+  if [ "$REMOVE" != true ]; then [ "$state" = "$WANT" ]; return; fi
+  [ "$state" = - ] || return 1
+  read_sessions || return 1
+  [ -z "$left" ]
 }
 
 if verify_state >/dev/null 2>&1; then echo state=in-place; else echo state=change; fi
@@ -1331,14 +1560,15 @@ TITLE='PostgreSQL'
 REMOVE='true'
 WANT='monitor'
 ROOT_CLIENT=''
-PRELUDE='SET client_min_messages = error;'
-STATE_QUERY='SELECT '\\''opscrew-read'\\''; SELECT '\\''opscrew-login='\\'' || CASE WHEN NOT r.rolcanlogin OR r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls OR r.rolconnlimit <> 3 OR pg_has_role(r.oid, '\\''app'\\'', '\\''MEMBER'\\'') OR pg_has_role(r.oid, '\\''pg_read_all_data'\\'', '\\''MEMBER'\\'') OR pg_has_role(r.oid, '\\''pg_write_all_data'\\'', '\\''MEMBER'\\'') OR NOT pg_has_role(r.oid, '\\''pg_monitor'\\'', '\\''MEMBER'\\'') THEN '\\''other'\\'' ELSE '\\''monitor'\\'' END FROM pg_roles r WHERE r.rolname = '\\''opscrew_monitor'\\'';'
-NEW_PRE='CREATE ROLE "opscrew_monitor" WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS INHERIT CONNECTION LIMIT 3 PASSWORD '\\'''
-NEW_POST=''\\'';'
-SET_PRE='ALTER ROLE "opscrew_monitor" WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS INHERIT CONNECTION LIMIT 3 PASSWORD '\\'''
-SET_POST=''\\'';'
-ACCESS='GRANT pg_monitor TO "opscrew_monitor";'
-DROP='REASSIGN OWNED BY "opscrew_monitor" TO app; DROP OWNED BY "opscrew_monitor"; DROP ROLE "opscrew_monitor";'
+PRELUDE='DO $$ BEGIN IF pg_catalog.current_setting('\\''server_version_num'\\'')::pg_catalog.int4 OPERATOR(pg_catalog.>=) 170000 THEN PERFORM pg_catalog.set_config('\\''transaction_timeout'\\'', '\\''0'\\'', false); END IF; END $$; SET client_min_messages = error;'
+STATE_QUERY='SELECT '\\''opscrew-read'\\''; SELECT '\\''opscrew-login='\\'' || CASE WHEN NOT r.rolcanlogin OR r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls OR r.rolconnlimit <> 3 OR pg_has_role(r.oid, '\\''app'\\'', '\\''MEMBER'\\'') OR pg_has_role(r.oid, '\\''pg_read_all_data'\\'', '\\''MEMBER'\\'') OR pg_has_role(r.oid, '\\''pg_write_all_data'\\'', '\\''MEMBER'\\'') OR NOT pg_has_role(r.oid, '\\''pg_monitor'\\'', '\\''MEMBER'\\'') OR EXISTS (SELECT FROM pg_namespace n WHERE n.nspname = '\\''public'\\'' AND has_schema_privilege('\\''public'\\''::name, n.oid, '\\''CREATE'\\'')) THEN '\\''other'\\'' ELSE '\\''monitor'\\'' END FROM pg_roles r WHERE r.rolname = '\\''opscrew_monitor'\\'';'
+NEW_PRE='BEGIN; SET LOCAL log_statement = '\\''none'\\''; SET LOCAL log_min_error_statement = '\\''panic'\\''; CREATE ROLE "opscrew_monitor" WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS INHERIT CONNECTION LIMIT 3 PASSWORD '\\'''
+NEW_POST=''\\''; COMMIT;'
+SET_PRE='BEGIN; SET LOCAL log_statement = '\\''none'\\''; SET LOCAL log_min_error_statement = '\\''panic'\\''; ALTER ROLE "opscrew_monitor" WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS INHERIT CONNECTION LIMIT 3 PASSWORD '\\'''
+SET_POST=''\\''; COMMIT;'
+ACCESS='DO $$ BEGIN IF EXISTS (SELECT FROM pg_namespace n WHERE n.nspname = '\\''public'\\'' AND has_schema_privilege('\\''public'\\''::name, n.oid, '\\''CREATE'\\'')) THEN REVOKE CREATE ON SCHEMA public FROM PUBLIC; END IF; END $$; GRANT pg_monitor TO "opscrew_monitor";'
+DROP='ALTER ROLE "opscrew_monitor" NOLOGIN; DO $$ DECLARE made text; BEGIN FOR i IN 1..300 LOOP PERFORM pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '\\''opscrew_monitor'\\''; EXIT WHEN NOT FOUND; PERFORM pg_sleep(0.1); PERFORM pg_stat_clear_snapshot(); END LOOP; IF EXISTS (SELECT FROM pg_stat_activity WHERE usename = '\\''opscrew_monitor'\\'') THEN RAISE EXCEPTION '\\''The sessions of the login opscrew_monitor did not end. Try again.'\\''; END IF; SELECT string_agg(oid::regprocedure::text, '\\'', '\\'') INTO made FROM pg_proc WHERE proowner = '\\''opscrew_monitor'\\''::regrole; IF made IS NOT NULL THEN EXECUTE '\\''DROP ROUTINE '\\'' || made; END IF; IF to_regrole('\\''app_owner'\\'') IS NOT NULL THEN REASSIGN OWNED BY "opscrew_monitor" TO app_owner; ELSIF EXISTS (SELECT FROM pg_class WHERE relowner = '\\''opscrew_monitor'\\''::regrole AND relkind IN ('\\''r'\\'', '\\''p'\\'', '\\''m'\\'', '\\''f'\\'', '\\''S'\\'') AND relpersistence <> '\\''t'\\'') THEN RAISE EXCEPTION '\\''The login opscrew_monitor can no longer log in, but objects it made in this or another database are still there: tables, or something that others use. Drop them or give them another owner, then try again.'\\''; END IF; DROP OWNED BY "opscrew_monitor"; DROP ROLE "opscrew_monitor"; EXCEPTION WHEN dependent_objects_still_exist THEN RAISE EXCEPTION '\\''The login opscrew_monitor can no longer log in, but objects it made in this or another database are still there: tables, or something that others use. Drop them or give them another owner, then try again.'\\''; END $$;'
+SESSIONS=''
 trap '' HUP PIPE
 apt_get() {
   install -d -m 0700 "$(dirname '/var/log/opscrew/apt.log')"
@@ -1360,13 +1590,18 @@ write_file() {
   chmod "$2" "$tmp"
   mv -f "$tmp" "$1"
 }
-client() { docker compose -p "$PROJECT" exec -T "$SERVICE" psql -X -q -t -A -v ON_ERROR_STOP=1 -U app -d app; }
+client() { docker compose -p "$PROJECT" exec -T "$SERVICE" env PGOPTIONS='-c search_path=pg_catalog -c role=none -c default_transaction_read_only=off -c statement_timeout=0 -c lock_timeout=0' psql -X -q -t -A -v ON_ERROR_STOP=1 -U app -d app; }
 # Sets $state to the login's state (- when it does not exist); fails when the engine was not read.
 read_state() {
   out=$(printf '%s\\n' "$PRELUDE" "$STATE_QUERY" | client) || return 1
   case "$out" in *opscrew-read*) ;; *) return 1 ;; esac
   state=$(printf '%s\\n' "$out" | sed -n 's/^.*opscrew-login=//p' | head -n 1)
   [ -n "$state" ] || state=-
+}
+# Sets $left to what ends the sessions a removed login still has open; fails when they were not read.
+read_sessions() {
+  left=''
+  [ -z "$SESSIONS" ] || left=$(printf '%s\\n' "$SESSIONS" | client)
 }
 pw=''
 if [ "$REMOVE" != true ]; then
@@ -1381,6 +1616,16 @@ if [ "$REMOVE" = true ]; then
   if [ "$state" != - ]; then
     printf '%s\\n' "$PRELUDE" "$DROP" | client >/dev/null || fail "OpsCrew could not remove the login $LOGIN from $SERVICE ($TITLE)."
   fi
+  # A session that ended by itself meanwhile fails its line: the next look says what is left.
+  tries=0
+  while :; do
+    read_sessions || fail "OpsCrew could not read the sessions of the login $LOGIN in $SERVICE ($TITLE)."
+    [ -n "$left" ] || break
+    tries=$((tries + 1))
+    [ "$tries" -le 20 ] || fail "The login $LOGIN is removed from $SERVICE ($TITLE), but a session of it is still open. Try again."
+    printf '%s\\n' "$left" | client >/dev/null 2>&1 || true
+    sleep 1
+  done
   exit 0
 fi
 if [ "$state" = - ]; then
@@ -1411,14 +1656,15 @@ TITLE='PostgreSQL'
 REMOVE='true'
 WANT='monitor'
 ROOT_CLIENT=''
-PRELUDE='SET client_min_messages = error;'
-STATE_QUERY='SELECT '\\''opscrew-read'\\''; SELECT '\\''opscrew-login='\\'' || CASE WHEN NOT r.rolcanlogin OR r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls OR r.rolconnlimit <> 3 OR pg_has_role(r.oid, '\\''app'\\'', '\\''MEMBER'\\'') OR pg_has_role(r.oid, '\\''pg_read_all_data'\\'', '\\''MEMBER'\\'') OR pg_has_role(r.oid, '\\''pg_write_all_data'\\'', '\\''MEMBER'\\'') OR NOT pg_has_role(r.oid, '\\''pg_monitor'\\'', '\\''MEMBER'\\'') THEN '\\''other'\\'' ELSE '\\''monitor'\\'' END FROM pg_roles r WHERE r.rolname = '\\''opscrew_monitor'\\'';'
-NEW_PRE='CREATE ROLE "opscrew_monitor" WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS INHERIT CONNECTION LIMIT 3 PASSWORD '\\'''
-NEW_POST=''\\'';'
-SET_PRE='ALTER ROLE "opscrew_monitor" WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS INHERIT CONNECTION LIMIT 3 PASSWORD '\\'''
-SET_POST=''\\'';'
-ACCESS='GRANT pg_monitor TO "opscrew_monitor";'
-DROP='REASSIGN OWNED BY "opscrew_monitor" TO app; DROP OWNED BY "opscrew_monitor"; DROP ROLE "opscrew_monitor";'
+PRELUDE='DO $$ BEGIN IF pg_catalog.current_setting('\\''server_version_num'\\'')::pg_catalog.int4 OPERATOR(pg_catalog.>=) 170000 THEN PERFORM pg_catalog.set_config('\\''transaction_timeout'\\'', '\\''0'\\'', false); END IF; END $$; SET client_min_messages = error;'
+STATE_QUERY='SELECT '\\''opscrew-read'\\''; SELECT '\\''opscrew-login='\\'' || CASE WHEN NOT r.rolcanlogin OR r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls OR r.rolconnlimit <> 3 OR pg_has_role(r.oid, '\\''app'\\'', '\\''MEMBER'\\'') OR pg_has_role(r.oid, '\\''pg_read_all_data'\\'', '\\''MEMBER'\\'') OR pg_has_role(r.oid, '\\''pg_write_all_data'\\'', '\\''MEMBER'\\'') OR NOT pg_has_role(r.oid, '\\''pg_monitor'\\'', '\\''MEMBER'\\'') OR EXISTS (SELECT FROM pg_namespace n WHERE n.nspname = '\\''public'\\'' AND has_schema_privilege('\\''public'\\''::name, n.oid, '\\''CREATE'\\'')) THEN '\\''other'\\'' ELSE '\\''monitor'\\'' END FROM pg_roles r WHERE r.rolname = '\\''opscrew_monitor'\\'';'
+NEW_PRE='BEGIN; SET LOCAL log_statement = '\\''none'\\''; SET LOCAL log_min_error_statement = '\\''panic'\\''; CREATE ROLE "opscrew_monitor" WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS INHERIT CONNECTION LIMIT 3 PASSWORD '\\'''
+NEW_POST=''\\''; COMMIT;'
+SET_PRE='BEGIN; SET LOCAL log_statement = '\\''none'\\''; SET LOCAL log_min_error_statement = '\\''panic'\\''; ALTER ROLE "opscrew_monitor" WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS INHERIT CONNECTION LIMIT 3 PASSWORD '\\'''
+SET_POST=''\\''; COMMIT;'
+ACCESS='DO $$ BEGIN IF EXISTS (SELECT FROM pg_namespace n WHERE n.nspname = '\\''public'\\'' AND has_schema_privilege('\\''public'\\''::name, n.oid, '\\''CREATE'\\'')) THEN REVOKE CREATE ON SCHEMA public FROM PUBLIC; END IF; END $$; GRANT pg_monitor TO "opscrew_monitor";'
+DROP='ALTER ROLE "opscrew_monitor" NOLOGIN; DO $$ DECLARE made text; BEGIN FOR i IN 1..300 LOOP PERFORM pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '\\''opscrew_monitor'\\''; EXIT WHEN NOT FOUND; PERFORM pg_sleep(0.1); PERFORM pg_stat_clear_snapshot(); END LOOP; IF EXISTS (SELECT FROM pg_stat_activity WHERE usename = '\\''opscrew_monitor'\\'') THEN RAISE EXCEPTION '\\''The sessions of the login opscrew_monitor did not end. Try again.'\\''; END IF; SELECT string_agg(oid::regprocedure::text, '\\'', '\\'') INTO made FROM pg_proc WHERE proowner = '\\''opscrew_monitor'\\''::regrole; IF made IS NOT NULL THEN EXECUTE '\\''DROP ROUTINE '\\'' || made; END IF; IF to_regrole('\\''app_owner'\\'') IS NOT NULL THEN REASSIGN OWNED BY "opscrew_monitor" TO app_owner; ELSIF EXISTS (SELECT FROM pg_class WHERE relowner = '\\''opscrew_monitor'\\''::regrole AND relkind IN ('\\''r'\\'', '\\''p'\\'', '\\''m'\\'', '\\''f'\\'', '\\''S'\\'') AND relpersistence <> '\\''t'\\'') THEN RAISE EXCEPTION '\\''The login opscrew_monitor can no longer log in, but objects it made in this or another database are still there: tables, or something that others use. Drop them or give them another owner, then try again.'\\''; END IF; DROP OWNED BY "opscrew_monitor"; DROP ROLE "opscrew_monitor"; EXCEPTION WHEN dependent_objects_still_exist THEN RAISE EXCEPTION '\\''The login opscrew_monitor can no longer log in, but objects it made in this or another database are still there: tables, or something that others use. Drop them or give them another owner, then try again.'\\''; END $$;'
+SESSIONS=''
 apt_get() {
   install -d -m 0700 "$(dirname '/var/log/opscrew/apt.log')"
   if apt-get -q -y -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@" >>'/var/log/opscrew/apt.log' 2>&1; then return 0; fi
@@ -1439,7 +1685,7 @@ write_file() {
   chmod "$2" "$tmp"
   mv -f "$tmp" "$1"
 }
-client() { docker compose -p "$PROJECT" exec -T "$SERVICE" psql -X -q -t -A -v ON_ERROR_STOP=1 -U app -d app; }
+client() { docker compose -p "$PROJECT" exec -T "$SERVICE" env PGOPTIONS='-c search_path=pg_catalog -c role=none -c default_transaction_read_only=off -c statement_timeout=0 -c lock_timeout=0' psql -X -q -t -A -v ON_ERROR_STOP=1 -U app -d app; }
 # Sets $state to the login's state (- when it does not exist); fails when the engine was not read.
 read_state() {
   out=$(printf '%s\\n' "$PRELUDE" "$STATE_QUERY" | client) || return 1
@@ -1447,9 +1693,17 @@ read_state() {
   state=$(printf '%s\\n' "$out" | sed -n 's/^.*opscrew-login=//p' | head -n 1)
   [ -n "$state" ] || state=-
 }
+# Sets $left to what ends the sessions a removed login still has open; fails when they were not read.
+read_sessions() {
+  left=''
+  [ -z "$SESSIONS" ] || left=$(printf '%s\\n' "$SESSIONS" | client)
+}
 verify_state() {
   read_state || return 1
-  if [ "$REMOVE" = true ]; then [ "$state" = - ]; else [ "$state" = "$WANT" ]; fi
+  if [ "$REMOVE" != true ]; then [ "$state" = "$WANT" ]; return; fi
+  [ "$state" = - ] || return 1
+  read_sessions || return 1
+  [ -z "$left" ]
 }
 
 if verify_state >/dev/null 2>&1; then echo state=in-place; else echo state=change; fi
@@ -1469,15 +1723,16 @@ TITLE='PostgreSQL'
 REMOVE='true'
 WANT='monitor'
 ROOT_CLIENT=''
-PRELUDE='SET client_min_messages = error;'
-STATE_QUERY='SELECT '\\''opscrew-read'\\''; SELECT '\\''opscrew-login='\\'' || CASE WHEN NOT r.rolcanlogin OR r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls OR r.rolconnlimit <> 3 OR pg_has_role(r.oid, '\\''app'\\'', '\\''MEMBER'\\'') OR pg_has_role(r.oid, '\\''pg_read_all_data'\\'', '\\''MEMBER'\\'') OR pg_has_role(r.oid, '\\''pg_write_all_data'\\'', '\\''MEMBER'\\'') OR NOT pg_has_role(r.oid, '\\''pg_monitor'\\'', '\\''MEMBER'\\'') THEN '\\''other'\\'' ELSE '\\''monitor'\\'' END FROM pg_roles r WHERE r.rolname = '\\''opscrew_monitor'\\'';'
-NEW_PRE='CREATE ROLE "opscrew_monitor" WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS INHERIT CONNECTION LIMIT 3 PASSWORD '\\'''
-NEW_POST=''\\'';'
-SET_PRE='ALTER ROLE "opscrew_monitor" WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS INHERIT CONNECTION LIMIT 3 PASSWORD '\\'''
-SET_POST=''\\'';'
-ACCESS='GRANT pg_monitor TO "opscrew_monitor";'
-DROP='REASSIGN OWNED BY "opscrew_monitor" TO app; DROP OWNED BY "opscrew_monitor"; DROP ROLE "opscrew_monitor";'
-VERIFY_FAILED='OpsCrew'\\''s monitoring login is still in the database.'
+PRELUDE='DO $$ BEGIN IF pg_catalog.current_setting('\\''server_version_num'\\'')::pg_catalog.int4 OPERATOR(pg_catalog.>=) 170000 THEN PERFORM pg_catalog.set_config('\\''transaction_timeout'\\'', '\\''0'\\'', false); END IF; END $$; SET client_min_messages = error;'
+STATE_QUERY='SELECT '\\''opscrew-read'\\''; SELECT '\\''opscrew-login='\\'' || CASE WHEN NOT r.rolcanlogin OR r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls OR r.rolconnlimit <> 3 OR pg_has_role(r.oid, '\\''app'\\'', '\\''MEMBER'\\'') OR pg_has_role(r.oid, '\\''pg_read_all_data'\\'', '\\''MEMBER'\\'') OR pg_has_role(r.oid, '\\''pg_write_all_data'\\'', '\\''MEMBER'\\'') OR NOT pg_has_role(r.oid, '\\''pg_monitor'\\'', '\\''MEMBER'\\'') OR EXISTS (SELECT FROM pg_namespace n WHERE n.nspname = '\\''public'\\'' AND has_schema_privilege('\\''public'\\''::name, n.oid, '\\''CREATE'\\'')) THEN '\\''other'\\'' ELSE '\\''monitor'\\'' END FROM pg_roles r WHERE r.rolname = '\\''opscrew_monitor'\\'';'
+NEW_PRE='BEGIN; SET LOCAL log_statement = '\\''none'\\''; SET LOCAL log_min_error_statement = '\\''panic'\\''; CREATE ROLE "opscrew_monitor" WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS INHERIT CONNECTION LIMIT 3 PASSWORD '\\'''
+NEW_POST=''\\''; COMMIT;'
+SET_PRE='BEGIN; SET LOCAL log_statement = '\\''none'\\''; SET LOCAL log_min_error_statement = '\\''panic'\\''; ALTER ROLE "opscrew_monitor" WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS INHERIT CONNECTION LIMIT 3 PASSWORD '\\'''
+SET_POST=''\\''; COMMIT;'
+ACCESS='DO $$ BEGIN IF EXISTS (SELECT FROM pg_namespace n WHERE n.nspname = '\\''public'\\'' AND has_schema_privilege('\\''public'\\''::name, n.oid, '\\''CREATE'\\'')) THEN REVOKE CREATE ON SCHEMA public FROM PUBLIC; END IF; END $$; GRANT pg_monitor TO "opscrew_monitor";'
+DROP='ALTER ROLE "opscrew_monitor" NOLOGIN; DO $$ DECLARE made text; BEGIN FOR i IN 1..300 LOOP PERFORM pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '\\''opscrew_monitor'\\''; EXIT WHEN NOT FOUND; PERFORM pg_sleep(0.1); PERFORM pg_stat_clear_snapshot(); END LOOP; IF EXISTS (SELECT FROM pg_stat_activity WHERE usename = '\\''opscrew_monitor'\\'') THEN RAISE EXCEPTION '\\''The sessions of the login opscrew_monitor did not end. Try again.'\\''; END IF; SELECT string_agg(oid::regprocedure::text, '\\'', '\\'') INTO made FROM pg_proc WHERE proowner = '\\''opscrew_monitor'\\''::regrole; IF made IS NOT NULL THEN EXECUTE '\\''DROP ROUTINE '\\'' || made; END IF; IF to_regrole('\\''app_owner'\\'') IS NOT NULL THEN REASSIGN OWNED BY "opscrew_monitor" TO app_owner; ELSIF EXISTS (SELECT FROM pg_class WHERE relowner = '\\''opscrew_monitor'\\''::regrole AND relkind IN ('\\''r'\\'', '\\''p'\\'', '\\''m'\\'', '\\''f'\\'', '\\''S'\\'') AND relpersistence <> '\\''t'\\'') THEN RAISE EXCEPTION '\\''The login opscrew_monitor can no longer log in, but objects it made in this or another database are still there: tables, or something that others use. Drop them or give them another owner, then try again.'\\''; END IF; DROP OWNED BY "opscrew_monitor"; DROP ROLE "opscrew_monitor"; EXCEPTION WHEN dependent_objects_still_exist THEN RAISE EXCEPTION '\\''The login opscrew_monitor can no longer log in, but objects it made in this or another database are still there: tables, or something that others use. Drop them or give them another owner, then try again.'\\''; END $$;'
+SESSIONS=''
+VERIFY_FAILED='OpsCrew'\\''s monitoring login is still in the database, or a session of it is still open.'
 apt_get() {
   install -d -m 0700 "$(dirname '/var/log/opscrew/apt.log')"
   if apt-get -q -y -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@" >>'/var/log/opscrew/apt.log' 2>&1; then return 0; fi
@@ -1498,7 +1753,7 @@ write_file() {
   chmod "$2" "$tmp"
   mv -f "$tmp" "$1"
 }
-client() { docker compose -p "$PROJECT" exec -T "$SERVICE" psql -X -q -t -A -v ON_ERROR_STOP=1 -U app -d app; }
+client() { docker compose -p "$PROJECT" exec -T "$SERVICE" env PGOPTIONS='-c search_path=pg_catalog -c role=none -c default_transaction_read_only=off -c statement_timeout=0 -c lock_timeout=0' psql -X -q -t -A -v ON_ERROR_STOP=1 -U app -d app; }
 # Sets $state to the login's state (- when it does not exist); fails when the engine was not read.
 read_state() {
   out=$(printf '%s\\n' "$PRELUDE" "$STATE_QUERY" | client) || return 1
@@ -1506,9 +1761,17 @@ read_state() {
   state=$(printf '%s\\n' "$out" | sed -n 's/^.*opscrew-login=//p' | head -n 1)
   [ -n "$state" ] || state=-
 }
+# Sets $left to what ends the sessions a removed login still has open; fails when they were not read.
+read_sessions() {
+  left=''
+  [ -z "$SESSIONS" ] || left=$(printf '%s\\n' "$SESSIONS" | client)
+}
 verify_state() {
   read_state || return 1
-  if [ "$REMOVE" = true ]; then [ "$state" = - ]; else [ "$state" = "$WANT" ]; fi
+  if [ "$REMOVE" != true ]; then [ "$state" = "$WANT" ]; return; fi
+  [ "$state" = - ] || return 1
+  read_sessions || return 1
+  [ -z "$left" ]
 }
 verify_state || fail "$VERIFY_FAILED" 5
 ",
@@ -1527,14 +1790,15 @@ TITLE='PostgreSQL'
 REMOVE='false'
 WANT='monitor'
 ROOT_CLIENT=''
-PRELUDE='SET client_min_messages = error;'
-STATE_QUERY='SELECT '\\''opscrew-read'\\''; SELECT '\\''opscrew-login='\\'' || CASE WHEN NOT r.rolcanlogin OR r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls OR r.rolconnlimit <> 3 OR pg_has_role(r.oid, '\\''app'\\'', '\\''MEMBER'\\'') OR pg_has_role(r.oid, '\\''pg_read_all_data'\\'', '\\''MEMBER'\\'') OR pg_has_role(r.oid, '\\''pg_write_all_data'\\'', '\\''MEMBER'\\'') OR NOT pg_has_role(r.oid, '\\''pg_monitor'\\'', '\\''MEMBER'\\'') THEN '\\''other'\\'' ELSE '\\''monitor'\\'' END FROM pg_roles r WHERE r.rolname = '\\''opscrew_monitor'\\'';'
-NEW_PRE='CREATE ROLE "opscrew_monitor" WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS INHERIT CONNECTION LIMIT 3 PASSWORD '\\'''
-NEW_POST=''\\'';'
-SET_PRE='ALTER ROLE "opscrew_monitor" WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS INHERIT CONNECTION LIMIT 3 PASSWORD '\\'''
-SET_POST=''\\'';'
-ACCESS='GRANT pg_monitor TO "opscrew_monitor";'
-DROP='REASSIGN OWNED BY "opscrew_monitor" TO app; DROP OWNED BY "opscrew_monitor"; DROP ROLE "opscrew_monitor";'
+PRELUDE='DO $$ BEGIN IF pg_catalog.current_setting('\\''server_version_num'\\'')::pg_catalog.int4 OPERATOR(pg_catalog.>=) 170000 THEN PERFORM pg_catalog.set_config('\\''transaction_timeout'\\'', '\\''0'\\'', false); END IF; END $$; SET client_min_messages = error;'
+STATE_QUERY='SELECT '\\''opscrew-read'\\''; SELECT '\\''opscrew-login='\\'' || CASE WHEN NOT r.rolcanlogin OR r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls OR r.rolconnlimit <> 3 OR pg_has_role(r.oid, '\\''app'\\'', '\\''MEMBER'\\'') OR pg_has_role(r.oid, '\\''pg_read_all_data'\\'', '\\''MEMBER'\\'') OR pg_has_role(r.oid, '\\''pg_write_all_data'\\'', '\\''MEMBER'\\'') OR NOT pg_has_role(r.oid, '\\''pg_monitor'\\'', '\\''MEMBER'\\'') OR EXISTS (SELECT FROM pg_namespace n WHERE n.nspname = '\\''public'\\'' AND has_schema_privilege('\\''public'\\''::name, n.oid, '\\''CREATE'\\'')) THEN '\\''other'\\'' ELSE '\\''monitor'\\'' END FROM pg_roles r WHERE r.rolname = '\\''opscrew_monitor'\\'';'
+NEW_PRE='BEGIN; SET LOCAL log_statement = '\\''none'\\''; SET LOCAL log_min_error_statement = '\\''panic'\\''; CREATE ROLE "opscrew_monitor" WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS INHERIT CONNECTION LIMIT 3 PASSWORD '\\'''
+NEW_POST=''\\''; COMMIT;'
+SET_PRE='BEGIN; SET LOCAL log_statement = '\\''none'\\''; SET LOCAL log_min_error_statement = '\\''panic'\\''; ALTER ROLE "opscrew_monitor" WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS INHERIT CONNECTION LIMIT 3 PASSWORD '\\'''
+SET_POST=''\\''; COMMIT;'
+ACCESS='DO $$ BEGIN IF EXISTS (SELECT FROM pg_namespace n WHERE n.nspname = '\\''public'\\'' AND has_schema_privilege('\\''public'\\''::name, n.oid, '\\''CREATE'\\'')) THEN REVOKE CREATE ON SCHEMA public FROM PUBLIC; END IF; END $$; GRANT pg_monitor TO "opscrew_monitor";'
+DROP='ALTER ROLE "opscrew_monitor" NOLOGIN; DO $$ DECLARE made text; BEGIN FOR i IN 1..300 LOOP PERFORM pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '\\''opscrew_monitor'\\''; EXIT WHEN NOT FOUND; PERFORM pg_sleep(0.1); PERFORM pg_stat_clear_snapshot(); END LOOP; IF EXISTS (SELECT FROM pg_stat_activity WHERE usename = '\\''opscrew_monitor'\\'') THEN RAISE EXCEPTION '\\''The sessions of the login opscrew_monitor did not end. Try again.'\\''; END IF; SELECT string_agg(oid::regprocedure::text, '\\'', '\\'') INTO made FROM pg_proc WHERE proowner = '\\''opscrew_monitor'\\''::regrole; IF made IS NOT NULL THEN EXECUTE '\\''DROP ROUTINE '\\'' || made; END IF; IF to_regrole('\\''app_owner'\\'') IS NOT NULL THEN REASSIGN OWNED BY "opscrew_monitor" TO app_owner; ELSIF EXISTS (SELECT FROM pg_class WHERE relowner = '\\''opscrew_monitor'\\''::regrole AND relkind IN ('\\''r'\\'', '\\''p'\\'', '\\''m'\\'', '\\''f'\\'', '\\''S'\\'') AND relpersistence <> '\\''t'\\'') THEN RAISE EXCEPTION '\\''The login opscrew_monitor can no longer log in, but objects it made in this or another database are still there: tables, or something that others use. Drop them or give them another owner, then try again.'\\''; END IF; DROP OWNED BY "opscrew_monitor"; DROP ROLE "opscrew_monitor"; EXCEPTION WHEN dependent_objects_still_exist THEN RAISE EXCEPTION '\\''The login opscrew_monitor can no longer log in, but objects it made in this or another database are still there: tables, or something that others use. Drop them or give them another owner, then try again.'\\''; END $$;'
+SESSIONS=''
 VERIFY_FAILED='OpsCrew'\\''s monitoring login does not have the planned access.'
 apt_get() {
   install -d -m 0700 "$(dirname '/var/log/opscrew/apt.log')"
@@ -1556,7 +1820,7 @@ write_file() {
   chmod "$2" "$tmp"
   mv -f "$tmp" "$1"
 }
-client() { docker compose -p "$PROJECT" exec -T "$SERVICE" psql -X -q -t -A -v ON_ERROR_STOP=1 -U app -d app; }
+client() { docker compose -p "$PROJECT" exec -T "$SERVICE" env PGOPTIONS='-c search_path=pg_catalog -c role=none -c default_transaction_read_only=off -c statement_timeout=0 -c lock_timeout=0' psql -X -q -t -A -v ON_ERROR_STOP=1 -U app -d app; }
 # Sets $state to the login's state (- when it does not exist); fails when the engine was not read.
 read_state() {
   out=$(printf '%s\\n' "$PRELUDE" "$STATE_QUERY" | client) || return 1
@@ -1564,9 +1828,17 @@ read_state() {
   state=$(printf '%s\\n' "$out" | sed -n 's/^.*opscrew-login=//p' | head -n 1)
   [ -n "$state" ] || state=-
 }
+# Sets $left to what ends the sessions a removed login still has open; fails when they were not read.
+read_sessions() {
+  left=''
+  [ -z "$SESSIONS" ] || left=$(printf '%s\\n' "$SESSIONS" | client)
+}
 verify_state() {
   read_state || return 1
-  if [ "$REMOVE" = true ]; then [ "$state" = - ]; else [ "$state" = "$WANT" ]; fi
+  if [ "$REMOVE" != true ]; then [ "$state" = "$WANT" ]; return; fi
+  [ "$state" = - ] || return 1
+  read_sessions || return 1
+  [ -z "$left" ]
 }
 verify_state || fail "$VERIFY_FAILED" 5
 ",
@@ -1593,6 +1865,7 @@ SET_PRE='ALTER USER '\\''laptop'\\''@'\\''%'\\'' IDENTIFIED BY '\\'''
 SET_POST=''\\'';'
 ACCESS='GRANT SELECT ON app.* TO '\\''laptop'\\''@'\\''%'\\''; REVOKE ALL PRIVILEGES ON app.* FROM '\\''laptop'\\''@'\\''%'\\''; GRANT ALL PRIVILEGES ON app.* TO '\\''laptop'\\''@'\\''%'\\'';'
 DROP='DROP USER IF EXISTS '\\''laptop'\\''@'\\''%'\\'';'
+SESSIONS='SELECT CONCAT('\\''KILL '\\'', id, '\\'';'\\'') FROM information_schema.processlist WHERE user = '\\''laptop'\\'';'
 trap '' HUP PIPE
 apt_get() {
   install -d -m 0700 "$(dirname '/var/log/opscrew/apt.log')"
@@ -1622,6 +1895,11 @@ read_state() {
   state=$(printf '%s\\n' "$out" | sed -n 's/^.*opscrew-login=//p' | head -n 1)
   [ -n "$state" ] || state=-
 }
+# Sets $left to what ends the sessions a removed login still has open; fails when they were not read.
+read_sessions() {
+  left=''
+  [ -z "$SESSIONS" ] || left=$(printf '%s\\n' "$SESSIONS" | client)
+}
 pw=''
 if [ "$REMOVE" != true ]; then
   # The password, read before anything else can read the session's stdin. Only builtins see it.
@@ -1635,6 +1913,16 @@ if [ "$REMOVE" = true ]; then
   if [ "$state" != - ]; then
     printf '%s\\n' "$PRELUDE" "$DROP" | client >/dev/null || fail "OpsCrew could not remove the login $LOGIN from $SERVICE ($TITLE)."
   fi
+  # A session that ended by itself meanwhile fails its line: the next look says what is left.
+  tries=0
+  while :; do
+    read_sessions || fail "OpsCrew could not read the sessions of the login $LOGIN in $SERVICE ($TITLE)."
+    [ -n "$left" ] || break
+    tries=$((tries + 1))
+    [ "$tries" -le 20 ] || fail "The login $LOGIN is removed from $SERVICE ($TITLE), but a session of it is still open. Try again."
+    printf '%s\\n' "$left" | client >/dev/null 2>&1 || true
+    sleep 1
+  done
   exit 0
 fi
 if [ "$state" = - ]; then
@@ -1673,6 +1961,7 @@ SET_PRE='ALTER USER '\\''laptop'\\''@'\\''%'\\'' IDENTIFIED BY '\\'''
 SET_POST=''\\'';'
 ACCESS='GRANT SELECT ON app.* TO '\\''laptop'\\''@'\\''%'\\''; REVOKE ALL PRIVILEGES ON app.* FROM '\\''laptop'\\''@'\\''%'\\''; GRANT ALL PRIVILEGES ON app.* TO '\\''laptop'\\''@'\\''%'\\'';'
 DROP='DROP USER IF EXISTS '\\''laptop'\\''@'\\''%'\\'';'
+SESSIONS='SELECT CONCAT('\\''KILL '\\'', id, '\\'';'\\'') FROM information_schema.processlist WHERE user = '\\''laptop'\\'';'
 apt_get() {
   install -d -m 0700 "$(dirname '/var/log/opscrew/apt.log')"
   if apt-get -q -y -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@" >>'/var/log/opscrew/apt.log' 2>&1; then return 0; fi
@@ -1701,9 +1990,17 @@ read_state() {
   state=$(printf '%s\\n' "$out" | sed -n 's/^.*opscrew-login=//p' | head -n 1)
   [ -n "$state" ] || state=-
 }
+# Sets $left to what ends the sessions a removed login still has open; fails when they were not read.
+read_sessions() {
+  left=''
+  [ -z "$SESSIONS" ] || left=$(printf '%s\\n' "$SESSIONS" | client)
+}
 verify_state() {
   read_state || return 1
-  if [ "$REMOVE" = true ]; then [ "$state" = - ]; else [ "$state" = "$WANT" ]; fi
+  if [ "$REMOVE" != true ]; then [ "$state" = "$WANT" ]; return; fi
+  [ "$state" = - ] || return 1
+  read_sessions || return 1
+  [ -z "$left" ]
 }
 
 if verify_state >/dev/null 2>&1; then echo state=in-place; else echo state=change; fi
@@ -1731,6 +2028,7 @@ SET_PRE='ALTER USER '\\''laptop'\\''@'\\''%'\\'' IDENTIFIED BY '\\'''
 SET_POST=''\\'';'
 ACCESS='GRANT SELECT ON app.* TO '\\''laptop'\\''@'\\''%'\\''; REVOKE ALL PRIVILEGES ON app.* FROM '\\''laptop'\\''@'\\''%'\\''; GRANT ALL PRIVILEGES ON app.* TO '\\''laptop'\\''@'\\''%'\\'';'
 DROP='DROP USER IF EXISTS '\\''laptop'\\''@'\\''%'\\'';'
+SESSIONS='SELECT CONCAT('\\''KILL '\\'', id, '\\'';'\\'') FROM information_schema.processlist WHERE user = '\\''laptop'\\'';'
 VERIFY_FAILED='The device'\\''s login does not have the planned access.'
 apt_get() {
   install -d -m 0700 "$(dirname '/var/log/opscrew/apt.log')"
@@ -1760,9 +2058,17 @@ read_state() {
   state=$(printf '%s\\n' "$out" | sed -n 's/^.*opscrew-login=//p' | head -n 1)
   [ -n "$state" ] || state=-
 }
+# Sets $left to what ends the sessions a removed login still has open; fails when they were not read.
+read_sessions() {
+  left=''
+  [ -z "$SESSIONS" ] || left=$(printf '%s\\n' "$SESSIONS" | client)
+}
 verify_state() {
   read_state || return 1
-  if [ "$REMOVE" = true ]; then [ "$state" = - ]; else [ "$state" = "$WANT" ]; fi
+  if [ "$REMOVE" != true ]; then [ "$state" = "$WANT" ]; return; fi
+  [ "$state" = - ] || return 1
+  read_sessions || return 1
+  [ -z "$left" ]
 }
 verify_state || fail "$VERIFY_FAILED" 5
 ",
@@ -1789,6 +2095,7 @@ SET_PRE='ALTER USER '\\''laptop'\\''@'\\''%'\\'' IDENTIFIED BY '\\'''
 SET_POST=''\\'';'
 ACCESS='GRANT SELECT ON app.* TO '\\''laptop'\\''@'\\''%'\\''; REVOKE ALL PRIVILEGES ON app.* FROM '\\''laptop'\\''@'\\''%'\\''; GRANT SELECT, SHOW VIEW ON app.* TO '\\''laptop'\\''@'\\''%'\\'';'
 DROP='DROP USER IF EXISTS '\\''laptop'\\''@'\\''%'\\'';'
+SESSIONS='SELECT CONCAT('\\''KILL '\\'', id, '\\'';'\\'') FROM information_schema.processlist WHERE user = '\\''laptop'\\'';'
 trap '' HUP PIPE
 apt_get() {
   install -d -m 0700 "$(dirname '/var/log/opscrew/apt.log')"
@@ -1818,6 +2125,11 @@ read_state() {
   state=$(printf '%s\\n' "$out" | sed -n 's/^.*opscrew-login=//p' | head -n 1)
   [ -n "$state" ] || state=-
 }
+# Sets $left to what ends the sessions a removed login still has open; fails when they were not read.
+read_sessions() {
+  left=''
+  [ -z "$SESSIONS" ] || left=$(printf '%s\\n' "$SESSIONS" | client)
+}
 pw=''
 if [ "$REMOVE" != true ]; then
   # The password, read before anything else can read the session's stdin. Only builtins see it.
@@ -1831,6 +2143,16 @@ if [ "$REMOVE" = true ]; then
   if [ "$state" != - ]; then
     printf '%s\\n' "$PRELUDE" "$DROP" | client >/dev/null || fail "OpsCrew could not remove the login $LOGIN from $SERVICE ($TITLE)."
   fi
+  # A session that ended by itself meanwhile fails its line: the next look says what is left.
+  tries=0
+  while :; do
+    read_sessions || fail "OpsCrew could not read the sessions of the login $LOGIN in $SERVICE ($TITLE)."
+    [ -n "$left" ] || break
+    tries=$((tries + 1))
+    [ "$tries" -le 20 ] || fail "The login $LOGIN is removed from $SERVICE ($TITLE), but a session of it is still open. Try again."
+    printf '%s\\n' "$left" | client >/dev/null 2>&1 || true
+    sleep 1
+  done
   exit 0
 fi
 if [ "$state" = - ]; then
@@ -1869,6 +2191,7 @@ SET_PRE='ALTER USER '\\''laptop'\\''@'\\''%'\\'' IDENTIFIED BY '\\'''
 SET_POST=''\\'';'
 ACCESS='GRANT SELECT ON app.* TO '\\''laptop'\\''@'\\''%'\\''; REVOKE ALL PRIVILEGES ON app.* FROM '\\''laptop'\\''@'\\''%'\\''; GRANT SELECT, SHOW VIEW ON app.* TO '\\''laptop'\\''@'\\''%'\\'';'
 DROP='DROP USER IF EXISTS '\\''laptop'\\''@'\\''%'\\'';'
+SESSIONS='SELECT CONCAT('\\''KILL '\\'', id, '\\'';'\\'') FROM information_schema.processlist WHERE user = '\\''laptop'\\'';'
 apt_get() {
   install -d -m 0700 "$(dirname '/var/log/opscrew/apt.log')"
   if apt-get -q -y -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@" >>'/var/log/opscrew/apt.log' 2>&1; then return 0; fi
@@ -1897,9 +2220,17 @@ read_state() {
   state=$(printf '%s\\n' "$out" | sed -n 's/^.*opscrew-login=//p' | head -n 1)
   [ -n "$state" ] || state=-
 }
+# Sets $left to what ends the sessions a removed login still has open; fails when they were not read.
+read_sessions() {
+  left=''
+  [ -z "$SESSIONS" ] || left=$(printf '%s\\n' "$SESSIONS" | client)
+}
 verify_state() {
   read_state || return 1
-  if [ "$REMOVE" = true ]; then [ "$state" = - ]; else [ "$state" = "$WANT" ]; fi
+  if [ "$REMOVE" != true ]; then [ "$state" = "$WANT" ]; return; fi
+  [ "$state" = - ] || return 1
+  read_sessions || return 1
+  [ -z "$left" ]
 }
 
 if verify_state >/dev/null 2>&1; then echo state=in-place; else echo state=change; fi
@@ -1927,6 +2258,7 @@ SET_PRE='ALTER USER '\\''laptop'\\''@'\\''%'\\'' IDENTIFIED BY '\\'''
 SET_POST=''\\'';'
 ACCESS='GRANT SELECT ON app.* TO '\\''laptop'\\''@'\\''%'\\''; REVOKE ALL PRIVILEGES ON app.* FROM '\\''laptop'\\''@'\\''%'\\''; GRANT SELECT, SHOW VIEW ON app.* TO '\\''laptop'\\''@'\\''%'\\'';'
 DROP='DROP USER IF EXISTS '\\''laptop'\\''@'\\''%'\\'';'
+SESSIONS='SELECT CONCAT('\\''KILL '\\'', id, '\\'';'\\'') FROM information_schema.processlist WHERE user = '\\''laptop'\\'';'
 VERIFY_FAILED='The device'\\''s login does not have the planned access.'
 apt_get() {
   install -d -m 0700 "$(dirname '/var/log/opscrew/apt.log')"
@@ -1956,9 +2288,17 @@ read_state() {
   state=$(printf '%s\\n' "$out" | sed -n 's/^.*opscrew-login=//p' | head -n 1)
   [ -n "$state" ] || state=-
 }
+# Sets $left to what ends the sessions a removed login still has open; fails when they were not read.
+read_sessions() {
+  left=''
+  [ -z "$SESSIONS" ] || left=$(printf '%s\\n' "$SESSIONS" | client)
+}
 verify_state() {
   read_state || return 1
-  if [ "$REMOVE" = true ]; then [ "$state" = - ]; else [ "$state" = "$WANT" ]; fi
+  if [ "$REMOVE" != true ]; then [ "$state" = "$WANT" ]; return; fi
+  [ "$state" = - ] || return 1
+  read_sessions || return 1
+  [ -z "$left" ]
 }
 verify_state || fail "$VERIFY_FAILED" 5
 ",
@@ -1985,6 +2325,7 @@ SET_PRE='ALTER USER '\\''laptop'\\''@'\\''%'\\'' IDENTIFIED BY '\\'''
 SET_POST=''\\'';'
 ACCESS='GRANT SELECT ON app.* TO '\\''laptop'\\''@'\\''%'\\''; REVOKE ALL PRIVILEGES ON app.* FROM '\\''laptop'\\''@'\\''%'\\''; GRANT SELECT, SHOW VIEW ON app.* TO '\\''laptop'\\''@'\\''%'\\'';'
 DROP='DROP USER IF EXISTS '\\''laptop'\\''@'\\''%'\\'';'
+SESSIONS='SELECT CONCAT('\\''KILL '\\'', id, '\\'';'\\'') FROM information_schema.processlist WHERE user = '\\''laptop'\\'';'
 trap '' HUP PIPE
 apt_get() {
   install -d -m 0700 "$(dirname '/var/log/opscrew/apt.log')"
@@ -2014,6 +2355,11 @@ read_state() {
   state=$(printf '%s\\n' "$out" | sed -n 's/^.*opscrew-login=//p' | head -n 1)
   [ -n "$state" ] || state=-
 }
+# Sets $left to what ends the sessions a removed login still has open; fails when they were not read.
+read_sessions() {
+  left=''
+  [ -z "$SESSIONS" ] || left=$(printf '%s\\n' "$SESSIONS" | client)
+}
 pw=''
 if [ "$REMOVE" != true ]; then
   # The password, read before anything else can read the session's stdin. Only builtins see it.
@@ -2027,6 +2373,16 @@ if [ "$REMOVE" = true ]; then
   if [ "$state" != - ]; then
     printf '%s\\n' "$PRELUDE" "$DROP" | client >/dev/null || fail "OpsCrew could not remove the login $LOGIN from $SERVICE ($TITLE)."
   fi
+  # A session that ended by itself meanwhile fails its line: the next look says what is left.
+  tries=0
+  while :; do
+    read_sessions || fail "OpsCrew could not read the sessions of the login $LOGIN in $SERVICE ($TITLE)."
+    [ -n "$left" ] || break
+    tries=$((tries + 1))
+    [ "$tries" -le 20 ] || fail "The login $LOGIN is removed from $SERVICE ($TITLE), but a session of it is still open. Try again."
+    printf '%s\\n' "$left" | client >/dev/null 2>&1 || true
+    sleep 1
+  done
   exit 0
 fi
 if [ "$state" = - ]; then
@@ -2065,6 +2421,7 @@ SET_PRE='ALTER USER '\\''laptop'\\''@'\\''%'\\'' IDENTIFIED BY '\\'''
 SET_POST=''\\'';'
 ACCESS='GRANT SELECT ON app.* TO '\\''laptop'\\''@'\\''%'\\''; REVOKE ALL PRIVILEGES ON app.* FROM '\\''laptop'\\''@'\\''%'\\''; GRANT SELECT, SHOW VIEW ON app.* TO '\\''laptop'\\''@'\\''%'\\'';'
 DROP='DROP USER IF EXISTS '\\''laptop'\\''@'\\''%'\\'';'
+SESSIONS='SELECT CONCAT('\\''KILL '\\'', id, '\\'';'\\'') FROM information_schema.processlist WHERE user = '\\''laptop'\\'';'
 apt_get() {
   install -d -m 0700 "$(dirname '/var/log/opscrew/apt.log')"
   if apt-get -q -y -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@" >>'/var/log/opscrew/apt.log' 2>&1; then return 0; fi
@@ -2093,9 +2450,17 @@ read_state() {
   state=$(printf '%s\\n' "$out" | sed -n 's/^.*opscrew-login=//p' | head -n 1)
   [ -n "$state" ] || state=-
 }
+# Sets $left to what ends the sessions a removed login still has open; fails when they were not read.
+read_sessions() {
+  left=''
+  [ -z "$SESSIONS" ] || left=$(printf '%s\\n' "$SESSIONS" | client)
+}
 verify_state() {
   read_state || return 1
-  if [ "$REMOVE" = true ]; then [ "$state" = - ]; else [ "$state" = "$WANT" ]; fi
+  if [ "$REMOVE" != true ]; then [ "$state" = "$WANT" ]; return; fi
+  [ "$state" = - ] || return 1
+  read_sessions || return 1
+  [ -z "$left" ]
 }
 
 if verify_state >/dev/null 2>&1; then echo state=in-place; else echo state=change; fi
@@ -2123,7 +2488,8 @@ SET_PRE='ALTER USER '\\''laptop'\\''@'\\''%'\\'' IDENTIFIED BY '\\'''
 SET_POST=''\\'';'
 ACCESS='GRANT SELECT ON app.* TO '\\''laptop'\\''@'\\''%'\\''; REVOKE ALL PRIVILEGES ON app.* FROM '\\''laptop'\\''@'\\''%'\\''; GRANT SELECT, SHOW VIEW ON app.* TO '\\''laptop'\\''@'\\''%'\\'';'
 DROP='DROP USER IF EXISTS '\\''laptop'\\''@'\\''%'\\'';'
-VERIFY_FAILED='The device'\\''s login is still in the database.'
+SESSIONS='SELECT CONCAT('\\''KILL '\\'', id, '\\'';'\\'') FROM information_schema.processlist WHERE user = '\\''laptop'\\'';'
+VERIFY_FAILED='The device'\\''s login is still in the database, or a session of it is still open.'
 apt_get() {
   install -d -m 0700 "$(dirname '/var/log/opscrew/apt.log')"
   if apt-get -q -y -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@" >>'/var/log/opscrew/apt.log' 2>&1; then return 0; fi
@@ -2152,9 +2518,17 @@ read_state() {
   state=$(printf '%s\\n' "$out" | sed -n 's/^.*opscrew-login=//p' | head -n 1)
   [ -n "$state" ] || state=-
 }
+# Sets $left to what ends the sessions a removed login still has open; fails when they were not read.
+read_sessions() {
+  left=''
+  [ -z "$SESSIONS" ] || left=$(printf '%s\\n' "$SESSIONS" | client)
+}
 verify_state() {
   read_state || return 1
-  if [ "$REMOVE" = true ]; then [ "$state" = - ]; else [ "$state" = "$WANT" ]; fi
+  if [ "$REMOVE" != true ]; then [ "$state" = "$WANT" ]; return; fi
+  [ "$state" = - ] || return 1
+  read_sessions || return 1
+  [ -z "$left" ]
 }
 verify_state || fail "$VERIFY_FAILED" 5
 ",
@@ -2173,14 +2547,15 @@ TITLE='PostgreSQL'
 REMOVE='false'
 WANT='full'
 ROOT_CLIENT=''
-PRELUDE='SET client_min_messages = error;'
-STATE_QUERY='SELECT '\\''opscrew-read'\\''; SELECT '\\''opscrew-login='\\'' || CASE WHEN NOT r.rolcanlogin OR r.rolsuper OR pg_has_role(r.oid, '\\''app'\\'', '\\''MEMBER'\\'') OR NOT pg_has_role(r.oid, '\\''pg_read_all_data'\\'', '\\''MEMBER'\\'') THEN '\\''other'\\'' WHEN pg_has_role(r.oid, '\\''pg_write_all_data'\\'', '\\''MEMBER'\\'') THEN '\\''full'\\'' ELSE '\\''read-only'\\'' END FROM pg_roles r WHERE r.rolname = '\\''laptop'\\'';'
-NEW_PRE='CREATE ROLE "laptop" WITH LOGIN PASSWORD '\\'''
-NEW_POST=''\\'';'
-SET_PRE='ALTER ROLE "laptop" WITH LOGIN PASSWORD '\\'''
-SET_POST=''\\'';'
-ACCESS='GRANT pg_read_all_data, pg_write_all_data TO "laptop";'
-DROP='REASSIGN OWNED BY "laptop" TO app; DROP OWNED BY "laptop"; DROP ROLE "laptop";'
+PRELUDE='DO $$ BEGIN IF pg_catalog.current_setting('\\''server_version_num'\\'')::pg_catalog.int4 OPERATOR(pg_catalog.>=) 170000 THEN PERFORM pg_catalog.set_config('\\''transaction_timeout'\\'', '\\''0'\\'', false); END IF; END $$; SET client_min_messages = error;'
+STATE_QUERY='SELECT '\\''opscrew-read'\\''; SELECT '\\''opscrew-login='\\'' || CASE WHEN NOT r.rolcanlogin OR r.rolsuper OR pg_has_role(r.oid, '\\''app'\\'', '\\''MEMBER'\\'') OR NOT pg_has_role(r.oid, '\\''pg_read_all_data'\\'', '\\''MEMBER'\\'') OR EXISTS (SELECT FROM pg_namespace n WHERE n.nspname = '\\''public'\\'' AND has_schema_privilege('\\''public'\\''::name, n.oid, '\\''CREATE'\\'')) THEN '\\''other'\\'' WHEN pg_has_role(r.oid, '\\''pg_write_all_data'\\'', '\\''MEMBER'\\'') THEN '\\''full'\\'' ELSE '\\''read-only'\\'' END FROM pg_roles r WHERE r.rolname = '\\''laptop'\\'';'
+NEW_PRE='BEGIN; SET LOCAL log_statement = '\\''none'\\''; SET LOCAL log_min_error_statement = '\\''panic'\\''; CREATE ROLE "laptop" WITH LOGIN PASSWORD '\\'''
+NEW_POST=''\\''; COMMIT;'
+SET_PRE='BEGIN; SET LOCAL log_statement = '\\''none'\\''; SET LOCAL log_min_error_statement = '\\''panic'\\''; ALTER ROLE "laptop" WITH LOGIN PASSWORD '\\'''
+SET_POST=''\\''; COMMIT;'
+ACCESS='DO $$ BEGIN IF EXISTS (SELECT FROM pg_namespace n WHERE n.nspname = '\\''public'\\'' AND has_schema_privilege('\\''public'\\''::name, n.oid, '\\''CREATE'\\'')) THEN REVOKE CREATE ON SCHEMA public FROM PUBLIC; END IF; END $$; GRANT pg_read_all_data, pg_write_all_data TO "laptop";'
+DROP='ALTER ROLE "laptop" NOLOGIN; DO $$ DECLARE made text; BEGIN FOR i IN 1..300 LOOP PERFORM pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '\\''laptop'\\''; EXIT WHEN NOT FOUND; PERFORM pg_sleep(0.1); PERFORM pg_stat_clear_snapshot(); END LOOP; IF EXISTS (SELECT FROM pg_stat_activity WHERE usename = '\\''laptop'\\'') THEN RAISE EXCEPTION '\\''The sessions of the login laptop did not end. Try again.'\\''; END IF; SELECT string_agg(oid::regprocedure::text, '\\'', '\\'') INTO made FROM pg_proc WHERE proowner = '\\''laptop'\\''::regrole; IF made IS NOT NULL THEN EXECUTE '\\''DROP ROUTINE '\\'' || made; END IF; IF to_regrole('\\''app_owner'\\'') IS NOT NULL THEN REASSIGN OWNED BY "laptop" TO app_owner; ELSIF EXISTS (SELECT FROM pg_class WHERE relowner = '\\''laptop'\\''::regrole AND relkind IN ('\\''r'\\'', '\\''p'\\'', '\\''m'\\'', '\\''f'\\'', '\\''S'\\'') AND relpersistence <> '\\''t'\\'') THEN RAISE EXCEPTION '\\''The login laptop can no longer log in, but objects it made in this or another database are still there: tables, or something that others use. Drop them or give them another owner, then try again.'\\''; END IF; DROP OWNED BY "laptop"; DROP ROLE "laptop"; EXCEPTION WHEN dependent_objects_still_exist THEN RAISE EXCEPTION '\\''The login laptop can no longer log in, but objects it made in this or another database are still there: tables, or something that others use. Drop them or give them another owner, then try again.'\\''; END $$;'
+SESSIONS=''
 trap '' HUP PIPE
 apt_get() {
   install -d -m 0700 "$(dirname '/var/log/opscrew/apt.log')"
@@ -2202,13 +2577,18 @@ write_file() {
   chmod "$2" "$tmp"
   mv -f "$tmp" "$1"
 }
-client() { docker compose -p "$PROJECT" exec -T "$SERVICE" psql -X -q -t -A -v ON_ERROR_STOP=1 -U app -d app; }
+client() { docker compose -p "$PROJECT" exec -T "$SERVICE" env PGOPTIONS='-c search_path=pg_catalog -c role=none -c default_transaction_read_only=off -c statement_timeout=0 -c lock_timeout=0' psql -X -q -t -A -v ON_ERROR_STOP=1 -U app -d app; }
 # Sets $state to the login's state (- when it does not exist); fails when the engine was not read.
 read_state() {
   out=$(printf '%s\\n' "$PRELUDE" "$STATE_QUERY" | client) || return 1
   case "$out" in *opscrew-read*) ;; *) return 1 ;; esac
   state=$(printf '%s\\n' "$out" | sed -n 's/^.*opscrew-login=//p' | head -n 1)
   [ -n "$state" ] || state=-
+}
+# Sets $left to what ends the sessions a removed login still has open; fails when they were not read.
+read_sessions() {
+  left=''
+  [ -z "$SESSIONS" ] || left=$(printf '%s\\n' "$SESSIONS" | client)
 }
 pw=''
 if [ "$REMOVE" != true ]; then
@@ -2223,6 +2603,16 @@ if [ "$REMOVE" = true ]; then
   if [ "$state" != - ]; then
     printf '%s\\n' "$PRELUDE" "$DROP" | client >/dev/null || fail "OpsCrew could not remove the login $LOGIN from $SERVICE ($TITLE)."
   fi
+  # A session that ended by itself meanwhile fails its line: the next look says what is left.
+  tries=0
+  while :; do
+    read_sessions || fail "OpsCrew could not read the sessions of the login $LOGIN in $SERVICE ($TITLE)."
+    [ -n "$left" ] || break
+    tries=$((tries + 1))
+    [ "$tries" -le 20 ] || fail "The login $LOGIN is removed from $SERVICE ($TITLE), but a session of it is still open. Try again."
+    printf '%s\\n' "$left" | client >/dev/null 2>&1 || true
+    sleep 1
+  done
   exit 0
 fi
 if [ "$state" = - ]; then
@@ -2253,14 +2643,15 @@ TITLE='PostgreSQL'
 REMOVE='false'
 WANT='full'
 ROOT_CLIENT=''
-PRELUDE='SET client_min_messages = error;'
-STATE_QUERY='SELECT '\\''opscrew-read'\\''; SELECT '\\''opscrew-login='\\'' || CASE WHEN NOT r.rolcanlogin OR r.rolsuper OR pg_has_role(r.oid, '\\''app'\\'', '\\''MEMBER'\\'') OR NOT pg_has_role(r.oid, '\\''pg_read_all_data'\\'', '\\''MEMBER'\\'') THEN '\\''other'\\'' WHEN pg_has_role(r.oid, '\\''pg_write_all_data'\\'', '\\''MEMBER'\\'') THEN '\\''full'\\'' ELSE '\\''read-only'\\'' END FROM pg_roles r WHERE r.rolname = '\\''laptop'\\'';'
-NEW_PRE='CREATE ROLE "laptop" WITH LOGIN PASSWORD '\\'''
-NEW_POST=''\\'';'
-SET_PRE='ALTER ROLE "laptop" WITH LOGIN PASSWORD '\\'''
-SET_POST=''\\'';'
-ACCESS='GRANT pg_read_all_data, pg_write_all_data TO "laptop";'
-DROP='REASSIGN OWNED BY "laptop" TO app; DROP OWNED BY "laptop"; DROP ROLE "laptop";'
+PRELUDE='DO $$ BEGIN IF pg_catalog.current_setting('\\''server_version_num'\\'')::pg_catalog.int4 OPERATOR(pg_catalog.>=) 170000 THEN PERFORM pg_catalog.set_config('\\''transaction_timeout'\\'', '\\''0'\\'', false); END IF; END $$; SET client_min_messages = error;'
+STATE_QUERY='SELECT '\\''opscrew-read'\\''; SELECT '\\''opscrew-login='\\'' || CASE WHEN NOT r.rolcanlogin OR r.rolsuper OR pg_has_role(r.oid, '\\''app'\\'', '\\''MEMBER'\\'') OR NOT pg_has_role(r.oid, '\\''pg_read_all_data'\\'', '\\''MEMBER'\\'') OR EXISTS (SELECT FROM pg_namespace n WHERE n.nspname = '\\''public'\\'' AND has_schema_privilege('\\''public'\\''::name, n.oid, '\\''CREATE'\\'')) THEN '\\''other'\\'' WHEN pg_has_role(r.oid, '\\''pg_write_all_data'\\'', '\\''MEMBER'\\'') THEN '\\''full'\\'' ELSE '\\''read-only'\\'' END FROM pg_roles r WHERE r.rolname = '\\''laptop'\\'';'
+NEW_PRE='BEGIN; SET LOCAL log_statement = '\\''none'\\''; SET LOCAL log_min_error_statement = '\\''panic'\\''; CREATE ROLE "laptop" WITH LOGIN PASSWORD '\\'''
+NEW_POST=''\\''; COMMIT;'
+SET_PRE='BEGIN; SET LOCAL log_statement = '\\''none'\\''; SET LOCAL log_min_error_statement = '\\''panic'\\''; ALTER ROLE "laptop" WITH LOGIN PASSWORD '\\'''
+SET_POST=''\\''; COMMIT;'
+ACCESS='DO $$ BEGIN IF EXISTS (SELECT FROM pg_namespace n WHERE n.nspname = '\\''public'\\'' AND has_schema_privilege('\\''public'\\''::name, n.oid, '\\''CREATE'\\'')) THEN REVOKE CREATE ON SCHEMA public FROM PUBLIC; END IF; END $$; GRANT pg_read_all_data, pg_write_all_data TO "laptop";'
+DROP='ALTER ROLE "laptop" NOLOGIN; DO $$ DECLARE made text; BEGIN FOR i IN 1..300 LOOP PERFORM pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '\\''laptop'\\''; EXIT WHEN NOT FOUND; PERFORM pg_sleep(0.1); PERFORM pg_stat_clear_snapshot(); END LOOP; IF EXISTS (SELECT FROM pg_stat_activity WHERE usename = '\\''laptop'\\'') THEN RAISE EXCEPTION '\\''The sessions of the login laptop did not end. Try again.'\\''; END IF; SELECT string_agg(oid::regprocedure::text, '\\'', '\\'') INTO made FROM pg_proc WHERE proowner = '\\''laptop'\\''::regrole; IF made IS NOT NULL THEN EXECUTE '\\''DROP ROUTINE '\\'' || made; END IF; IF to_regrole('\\''app_owner'\\'') IS NOT NULL THEN REASSIGN OWNED BY "laptop" TO app_owner; ELSIF EXISTS (SELECT FROM pg_class WHERE relowner = '\\''laptop'\\''::regrole AND relkind IN ('\\''r'\\'', '\\''p'\\'', '\\''m'\\'', '\\''f'\\'', '\\''S'\\'') AND relpersistence <> '\\''t'\\'') THEN RAISE EXCEPTION '\\''The login laptop can no longer log in, but objects it made in this or another database are still there: tables, or something that others use. Drop them or give them another owner, then try again.'\\''; END IF; DROP OWNED BY "laptop"; DROP ROLE "laptop"; EXCEPTION WHEN dependent_objects_still_exist THEN RAISE EXCEPTION '\\''The login laptop can no longer log in, but objects it made in this or another database are still there: tables, or something that others use. Drop them or give them another owner, then try again.'\\''; END $$;'
+SESSIONS=''
 apt_get() {
   install -d -m 0700 "$(dirname '/var/log/opscrew/apt.log')"
   if apt-get -q -y -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@" >>'/var/log/opscrew/apt.log' 2>&1; then return 0; fi
@@ -2281,7 +2672,7 @@ write_file() {
   chmod "$2" "$tmp"
   mv -f "$tmp" "$1"
 }
-client() { docker compose -p "$PROJECT" exec -T "$SERVICE" psql -X -q -t -A -v ON_ERROR_STOP=1 -U app -d app; }
+client() { docker compose -p "$PROJECT" exec -T "$SERVICE" env PGOPTIONS='-c search_path=pg_catalog -c role=none -c default_transaction_read_only=off -c statement_timeout=0 -c lock_timeout=0' psql -X -q -t -A -v ON_ERROR_STOP=1 -U app -d app; }
 # Sets $state to the login's state (- when it does not exist); fails when the engine was not read.
 read_state() {
   out=$(printf '%s\\n' "$PRELUDE" "$STATE_QUERY" | client) || return 1
@@ -2289,9 +2680,17 @@ read_state() {
   state=$(printf '%s\\n' "$out" | sed -n 's/^.*opscrew-login=//p' | head -n 1)
   [ -n "$state" ] || state=-
 }
+# Sets $left to what ends the sessions a removed login still has open; fails when they were not read.
+read_sessions() {
+  left=''
+  [ -z "$SESSIONS" ] || left=$(printf '%s\\n' "$SESSIONS" | client)
+}
 verify_state() {
   read_state || return 1
-  if [ "$REMOVE" = true ]; then [ "$state" = - ]; else [ "$state" = "$WANT" ]; fi
+  if [ "$REMOVE" != true ]; then [ "$state" = "$WANT" ]; return; fi
+  [ "$state" = - ] || return 1
+  read_sessions || return 1
+  [ -z "$left" ]
 }
 
 if verify_state >/dev/null 2>&1; then echo state=in-place; else echo state=change; fi
@@ -2311,14 +2710,15 @@ TITLE='PostgreSQL'
 REMOVE='false'
 WANT='full'
 ROOT_CLIENT=''
-PRELUDE='SET client_min_messages = error;'
-STATE_QUERY='SELECT '\\''opscrew-read'\\''; SELECT '\\''opscrew-login='\\'' || CASE WHEN NOT r.rolcanlogin OR r.rolsuper OR pg_has_role(r.oid, '\\''app'\\'', '\\''MEMBER'\\'') OR NOT pg_has_role(r.oid, '\\''pg_read_all_data'\\'', '\\''MEMBER'\\'') THEN '\\''other'\\'' WHEN pg_has_role(r.oid, '\\''pg_write_all_data'\\'', '\\''MEMBER'\\'') THEN '\\''full'\\'' ELSE '\\''read-only'\\'' END FROM pg_roles r WHERE r.rolname = '\\''laptop'\\'';'
-NEW_PRE='CREATE ROLE "laptop" WITH LOGIN PASSWORD '\\'''
-NEW_POST=''\\'';'
-SET_PRE='ALTER ROLE "laptop" WITH LOGIN PASSWORD '\\'''
-SET_POST=''\\'';'
-ACCESS='GRANT pg_read_all_data, pg_write_all_data TO "laptop";'
-DROP='REASSIGN OWNED BY "laptop" TO app; DROP OWNED BY "laptop"; DROP ROLE "laptop";'
+PRELUDE='DO $$ BEGIN IF pg_catalog.current_setting('\\''server_version_num'\\'')::pg_catalog.int4 OPERATOR(pg_catalog.>=) 170000 THEN PERFORM pg_catalog.set_config('\\''transaction_timeout'\\'', '\\''0'\\'', false); END IF; END $$; SET client_min_messages = error;'
+STATE_QUERY='SELECT '\\''opscrew-read'\\''; SELECT '\\''opscrew-login='\\'' || CASE WHEN NOT r.rolcanlogin OR r.rolsuper OR pg_has_role(r.oid, '\\''app'\\'', '\\''MEMBER'\\'') OR NOT pg_has_role(r.oid, '\\''pg_read_all_data'\\'', '\\''MEMBER'\\'') OR EXISTS (SELECT FROM pg_namespace n WHERE n.nspname = '\\''public'\\'' AND has_schema_privilege('\\''public'\\''::name, n.oid, '\\''CREATE'\\'')) THEN '\\''other'\\'' WHEN pg_has_role(r.oid, '\\''pg_write_all_data'\\'', '\\''MEMBER'\\'') THEN '\\''full'\\'' ELSE '\\''read-only'\\'' END FROM pg_roles r WHERE r.rolname = '\\''laptop'\\'';'
+NEW_PRE='BEGIN; SET LOCAL log_statement = '\\''none'\\''; SET LOCAL log_min_error_statement = '\\''panic'\\''; CREATE ROLE "laptop" WITH LOGIN PASSWORD '\\'''
+NEW_POST=''\\''; COMMIT;'
+SET_PRE='BEGIN; SET LOCAL log_statement = '\\''none'\\''; SET LOCAL log_min_error_statement = '\\''panic'\\''; ALTER ROLE "laptop" WITH LOGIN PASSWORD '\\'''
+SET_POST=''\\''; COMMIT;'
+ACCESS='DO $$ BEGIN IF EXISTS (SELECT FROM pg_namespace n WHERE n.nspname = '\\''public'\\'' AND has_schema_privilege('\\''public'\\''::name, n.oid, '\\''CREATE'\\'')) THEN REVOKE CREATE ON SCHEMA public FROM PUBLIC; END IF; END $$; GRANT pg_read_all_data, pg_write_all_data TO "laptop";'
+DROP='ALTER ROLE "laptop" NOLOGIN; DO $$ DECLARE made text; BEGIN FOR i IN 1..300 LOOP PERFORM pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '\\''laptop'\\''; EXIT WHEN NOT FOUND; PERFORM pg_sleep(0.1); PERFORM pg_stat_clear_snapshot(); END LOOP; IF EXISTS (SELECT FROM pg_stat_activity WHERE usename = '\\''laptop'\\'') THEN RAISE EXCEPTION '\\''The sessions of the login laptop did not end. Try again.'\\''; END IF; SELECT string_agg(oid::regprocedure::text, '\\'', '\\'') INTO made FROM pg_proc WHERE proowner = '\\''laptop'\\''::regrole; IF made IS NOT NULL THEN EXECUTE '\\''DROP ROUTINE '\\'' || made; END IF; IF to_regrole('\\''app_owner'\\'') IS NOT NULL THEN REASSIGN OWNED BY "laptop" TO app_owner; ELSIF EXISTS (SELECT FROM pg_class WHERE relowner = '\\''laptop'\\''::regrole AND relkind IN ('\\''r'\\'', '\\''p'\\'', '\\''m'\\'', '\\''f'\\'', '\\''S'\\'') AND relpersistence <> '\\''t'\\'') THEN RAISE EXCEPTION '\\''The login laptop can no longer log in, but objects it made in this or another database are still there: tables, or something that others use. Drop them or give them another owner, then try again.'\\''; END IF; DROP OWNED BY "laptop"; DROP ROLE "laptop"; EXCEPTION WHEN dependent_objects_still_exist THEN RAISE EXCEPTION '\\''The login laptop can no longer log in, but objects it made in this or another database are still there: tables, or something that others use. Drop them or give them another owner, then try again.'\\''; END $$;'
+SESSIONS=''
 VERIFY_FAILED='The device'\\''s login does not have the planned access.'
 apt_get() {
   install -d -m 0700 "$(dirname '/var/log/opscrew/apt.log')"
@@ -2340,7 +2740,7 @@ write_file() {
   chmod "$2" "$tmp"
   mv -f "$tmp" "$1"
 }
-client() { docker compose -p "$PROJECT" exec -T "$SERVICE" psql -X -q -t -A -v ON_ERROR_STOP=1 -U app -d app; }
+client() { docker compose -p "$PROJECT" exec -T "$SERVICE" env PGOPTIONS='-c search_path=pg_catalog -c role=none -c default_transaction_read_only=off -c statement_timeout=0 -c lock_timeout=0' psql -X -q -t -A -v ON_ERROR_STOP=1 -U app -d app; }
 # Sets $state to the login's state (- when it does not exist); fails when the engine was not read.
 read_state() {
   out=$(printf '%s\\n' "$PRELUDE" "$STATE_QUERY" | client) || return 1
@@ -2348,9 +2748,17 @@ read_state() {
   state=$(printf '%s\\n' "$out" | sed -n 's/^.*opscrew-login=//p' | head -n 1)
   [ -n "$state" ] || state=-
 }
+# Sets $left to what ends the sessions a removed login still has open; fails when they were not read.
+read_sessions() {
+  left=''
+  [ -z "$SESSIONS" ] || left=$(printf '%s\\n' "$SESSIONS" | client)
+}
 verify_state() {
   read_state || return 1
-  if [ "$REMOVE" = true ]; then [ "$state" = - ]; else [ "$state" = "$WANT" ]; fi
+  if [ "$REMOVE" != true ]; then [ "$state" = "$WANT" ]; return; fi
+  [ "$state" = - ] || return 1
+  read_sessions || return 1
+  [ -z "$left" ]
 }
 verify_state || fail "$VERIFY_FAILED" 5
 ",
@@ -2369,14 +2777,15 @@ TITLE='PostgreSQL'
 REMOVE='false'
 WANT='read-only'
 ROOT_CLIENT=''
-PRELUDE='SET client_min_messages = error;'
-STATE_QUERY='SELECT '\\''opscrew-read'\\''; SELECT '\\''opscrew-login='\\'' || CASE WHEN NOT r.rolcanlogin OR r.rolsuper OR pg_has_role(r.oid, '\\''app'\\'', '\\''MEMBER'\\'') OR NOT pg_has_role(r.oid, '\\''pg_read_all_data'\\'', '\\''MEMBER'\\'') THEN '\\''other'\\'' WHEN pg_has_role(r.oid, '\\''pg_write_all_data'\\'', '\\''MEMBER'\\'') THEN '\\''full'\\'' ELSE '\\''read-only'\\'' END FROM pg_roles r WHERE r.rolname = '\\''laptop'\\'';'
-NEW_PRE='CREATE ROLE "laptop" WITH LOGIN PASSWORD '\\'''
-NEW_POST=''\\'';'
-SET_PRE='ALTER ROLE "laptop" WITH LOGIN PASSWORD '\\'''
-SET_POST=''\\'';'
-ACCESS='REVOKE pg_write_all_data FROM "laptop"; GRANT pg_read_all_data TO "laptop";'
-DROP='REASSIGN OWNED BY "laptop" TO app; DROP OWNED BY "laptop"; DROP ROLE "laptop";'
+PRELUDE='DO $$ BEGIN IF pg_catalog.current_setting('\\''server_version_num'\\'')::pg_catalog.int4 OPERATOR(pg_catalog.>=) 170000 THEN PERFORM pg_catalog.set_config('\\''transaction_timeout'\\'', '\\''0'\\'', false); END IF; END $$; SET client_min_messages = error;'
+STATE_QUERY='SELECT '\\''opscrew-read'\\''; SELECT '\\''opscrew-login='\\'' || CASE WHEN NOT r.rolcanlogin OR r.rolsuper OR pg_has_role(r.oid, '\\''app'\\'', '\\''MEMBER'\\'') OR NOT pg_has_role(r.oid, '\\''pg_read_all_data'\\'', '\\''MEMBER'\\'') OR EXISTS (SELECT FROM pg_namespace n WHERE n.nspname = '\\''public'\\'' AND has_schema_privilege('\\''public'\\''::name, n.oid, '\\''CREATE'\\'')) THEN '\\''other'\\'' WHEN pg_has_role(r.oid, '\\''pg_write_all_data'\\'', '\\''MEMBER'\\'') THEN '\\''full'\\'' ELSE '\\''read-only'\\'' END FROM pg_roles r WHERE r.rolname = '\\''laptop'\\'';'
+NEW_PRE='BEGIN; SET LOCAL log_statement = '\\''none'\\''; SET LOCAL log_min_error_statement = '\\''panic'\\''; CREATE ROLE "laptop" WITH LOGIN PASSWORD '\\'''
+NEW_POST=''\\''; COMMIT;'
+SET_PRE='BEGIN; SET LOCAL log_statement = '\\''none'\\''; SET LOCAL log_min_error_statement = '\\''panic'\\''; ALTER ROLE "laptop" WITH LOGIN PASSWORD '\\'''
+SET_POST=''\\''; COMMIT;'
+ACCESS='DO $$ BEGIN IF EXISTS (SELECT FROM pg_namespace n WHERE n.nspname = '\\''public'\\'' AND has_schema_privilege('\\''public'\\''::name, n.oid, '\\''CREATE'\\'')) THEN REVOKE CREATE ON SCHEMA public FROM PUBLIC; END IF; END $$; REVOKE pg_write_all_data FROM "laptop"; GRANT pg_read_all_data TO "laptop";'
+DROP='ALTER ROLE "laptop" NOLOGIN; DO $$ DECLARE made text; BEGIN FOR i IN 1..300 LOOP PERFORM pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '\\''laptop'\\''; EXIT WHEN NOT FOUND; PERFORM pg_sleep(0.1); PERFORM pg_stat_clear_snapshot(); END LOOP; IF EXISTS (SELECT FROM pg_stat_activity WHERE usename = '\\''laptop'\\'') THEN RAISE EXCEPTION '\\''The sessions of the login laptop did not end. Try again.'\\''; END IF; SELECT string_agg(oid::regprocedure::text, '\\'', '\\'') INTO made FROM pg_proc WHERE proowner = '\\''laptop'\\''::regrole; IF made IS NOT NULL THEN EXECUTE '\\''DROP ROUTINE '\\'' || made; END IF; IF to_regrole('\\''app_owner'\\'') IS NOT NULL THEN REASSIGN OWNED BY "laptop" TO app_owner; ELSIF EXISTS (SELECT FROM pg_class WHERE relowner = '\\''laptop'\\''::regrole AND relkind IN ('\\''r'\\'', '\\''p'\\'', '\\''m'\\'', '\\''f'\\'', '\\''S'\\'') AND relpersistence <> '\\''t'\\'') THEN RAISE EXCEPTION '\\''The login laptop can no longer log in, but objects it made in this or another database are still there: tables, or something that others use. Drop them or give them another owner, then try again.'\\''; END IF; DROP OWNED BY "laptop"; DROP ROLE "laptop"; EXCEPTION WHEN dependent_objects_still_exist THEN RAISE EXCEPTION '\\''The login laptop can no longer log in, but objects it made in this or another database are still there: tables, or something that others use. Drop them or give them another owner, then try again.'\\''; END $$;'
+SESSIONS=''
 trap '' HUP PIPE
 apt_get() {
   install -d -m 0700 "$(dirname '/var/log/opscrew/apt.log')"
@@ -2398,13 +2807,18 @@ write_file() {
   chmod "$2" "$tmp"
   mv -f "$tmp" "$1"
 }
-client() { docker compose -p "$PROJECT" exec -T "$SERVICE" psql -X -q -t -A -v ON_ERROR_STOP=1 -U app -d app; }
+client() { docker compose -p "$PROJECT" exec -T "$SERVICE" env PGOPTIONS='-c search_path=pg_catalog -c role=none -c default_transaction_read_only=off -c statement_timeout=0 -c lock_timeout=0' psql -X -q -t -A -v ON_ERROR_STOP=1 -U app -d app; }
 # Sets $state to the login's state (- when it does not exist); fails when the engine was not read.
 read_state() {
   out=$(printf '%s\\n' "$PRELUDE" "$STATE_QUERY" | client) || return 1
   case "$out" in *opscrew-read*) ;; *) return 1 ;; esac
   state=$(printf '%s\\n' "$out" | sed -n 's/^.*opscrew-login=//p' | head -n 1)
   [ -n "$state" ] || state=-
+}
+# Sets $left to what ends the sessions a removed login still has open; fails when they were not read.
+read_sessions() {
+  left=''
+  [ -z "$SESSIONS" ] || left=$(printf '%s\\n' "$SESSIONS" | client)
 }
 pw=''
 if [ "$REMOVE" != true ]; then
@@ -2419,6 +2833,16 @@ if [ "$REMOVE" = true ]; then
   if [ "$state" != - ]; then
     printf '%s\\n' "$PRELUDE" "$DROP" | client >/dev/null || fail "OpsCrew could not remove the login $LOGIN from $SERVICE ($TITLE)."
   fi
+  # A session that ended by itself meanwhile fails its line: the next look says what is left.
+  tries=0
+  while :; do
+    read_sessions || fail "OpsCrew could not read the sessions of the login $LOGIN in $SERVICE ($TITLE)."
+    [ -n "$left" ] || break
+    tries=$((tries + 1))
+    [ "$tries" -le 20 ] || fail "The login $LOGIN is removed from $SERVICE ($TITLE), but a session of it is still open. Try again."
+    printf '%s\\n' "$left" | client >/dev/null 2>&1 || true
+    sleep 1
+  done
   exit 0
 fi
 if [ "$state" = - ]; then
@@ -2449,14 +2873,15 @@ TITLE='PostgreSQL'
 REMOVE='false'
 WANT='read-only'
 ROOT_CLIENT=''
-PRELUDE='SET client_min_messages = error;'
-STATE_QUERY='SELECT '\\''opscrew-read'\\''; SELECT '\\''opscrew-login='\\'' || CASE WHEN NOT r.rolcanlogin OR r.rolsuper OR pg_has_role(r.oid, '\\''app'\\'', '\\''MEMBER'\\'') OR NOT pg_has_role(r.oid, '\\''pg_read_all_data'\\'', '\\''MEMBER'\\'') THEN '\\''other'\\'' WHEN pg_has_role(r.oid, '\\''pg_write_all_data'\\'', '\\''MEMBER'\\'') THEN '\\''full'\\'' ELSE '\\''read-only'\\'' END FROM pg_roles r WHERE r.rolname = '\\''laptop'\\'';'
-NEW_PRE='CREATE ROLE "laptop" WITH LOGIN PASSWORD '\\'''
-NEW_POST=''\\'';'
-SET_PRE='ALTER ROLE "laptop" WITH LOGIN PASSWORD '\\'''
-SET_POST=''\\'';'
-ACCESS='REVOKE pg_write_all_data FROM "laptop"; GRANT pg_read_all_data TO "laptop";'
-DROP='REASSIGN OWNED BY "laptop" TO app; DROP OWNED BY "laptop"; DROP ROLE "laptop";'
+PRELUDE='DO $$ BEGIN IF pg_catalog.current_setting('\\''server_version_num'\\'')::pg_catalog.int4 OPERATOR(pg_catalog.>=) 170000 THEN PERFORM pg_catalog.set_config('\\''transaction_timeout'\\'', '\\''0'\\'', false); END IF; END $$; SET client_min_messages = error;'
+STATE_QUERY='SELECT '\\''opscrew-read'\\''; SELECT '\\''opscrew-login='\\'' || CASE WHEN NOT r.rolcanlogin OR r.rolsuper OR pg_has_role(r.oid, '\\''app'\\'', '\\''MEMBER'\\'') OR NOT pg_has_role(r.oid, '\\''pg_read_all_data'\\'', '\\''MEMBER'\\'') OR EXISTS (SELECT FROM pg_namespace n WHERE n.nspname = '\\''public'\\'' AND has_schema_privilege('\\''public'\\''::name, n.oid, '\\''CREATE'\\'')) THEN '\\''other'\\'' WHEN pg_has_role(r.oid, '\\''pg_write_all_data'\\'', '\\''MEMBER'\\'') THEN '\\''full'\\'' ELSE '\\''read-only'\\'' END FROM pg_roles r WHERE r.rolname = '\\''laptop'\\'';'
+NEW_PRE='BEGIN; SET LOCAL log_statement = '\\''none'\\''; SET LOCAL log_min_error_statement = '\\''panic'\\''; CREATE ROLE "laptop" WITH LOGIN PASSWORD '\\'''
+NEW_POST=''\\''; COMMIT;'
+SET_PRE='BEGIN; SET LOCAL log_statement = '\\''none'\\''; SET LOCAL log_min_error_statement = '\\''panic'\\''; ALTER ROLE "laptop" WITH LOGIN PASSWORD '\\'''
+SET_POST=''\\''; COMMIT;'
+ACCESS='DO $$ BEGIN IF EXISTS (SELECT FROM pg_namespace n WHERE n.nspname = '\\''public'\\'' AND has_schema_privilege('\\''public'\\''::name, n.oid, '\\''CREATE'\\'')) THEN REVOKE CREATE ON SCHEMA public FROM PUBLIC; END IF; END $$; REVOKE pg_write_all_data FROM "laptop"; GRANT pg_read_all_data TO "laptop";'
+DROP='ALTER ROLE "laptop" NOLOGIN; DO $$ DECLARE made text; BEGIN FOR i IN 1..300 LOOP PERFORM pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '\\''laptop'\\''; EXIT WHEN NOT FOUND; PERFORM pg_sleep(0.1); PERFORM pg_stat_clear_snapshot(); END LOOP; IF EXISTS (SELECT FROM pg_stat_activity WHERE usename = '\\''laptop'\\'') THEN RAISE EXCEPTION '\\''The sessions of the login laptop did not end. Try again.'\\''; END IF; SELECT string_agg(oid::regprocedure::text, '\\'', '\\'') INTO made FROM pg_proc WHERE proowner = '\\''laptop'\\''::regrole; IF made IS NOT NULL THEN EXECUTE '\\''DROP ROUTINE '\\'' || made; END IF; IF to_regrole('\\''app_owner'\\'') IS NOT NULL THEN REASSIGN OWNED BY "laptop" TO app_owner; ELSIF EXISTS (SELECT FROM pg_class WHERE relowner = '\\''laptop'\\''::regrole AND relkind IN ('\\''r'\\'', '\\''p'\\'', '\\''m'\\'', '\\''f'\\'', '\\''S'\\'') AND relpersistence <> '\\''t'\\'') THEN RAISE EXCEPTION '\\''The login laptop can no longer log in, but objects it made in this or another database are still there: tables, or something that others use. Drop them or give them another owner, then try again.'\\''; END IF; DROP OWNED BY "laptop"; DROP ROLE "laptop"; EXCEPTION WHEN dependent_objects_still_exist THEN RAISE EXCEPTION '\\''The login laptop can no longer log in, but objects it made in this or another database are still there: tables, or something that others use. Drop them or give them another owner, then try again.'\\''; END $$;'
+SESSIONS=''
 apt_get() {
   install -d -m 0700 "$(dirname '/var/log/opscrew/apt.log')"
   if apt-get -q -y -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@" >>'/var/log/opscrew/apt.log' 2>&1; then return 0; fi
@@ -2477,7 +2902,7 @@ write_file() {
   chmod "$2" "$tmp"
   mv -f "$tmp" "$1"
 }
-client() { docker compose -p "$PROJECT" exec -T "$SERVICE" psql -X -q -t -A -v ON_ERROR_STOP=1 -U app -d app; }
+client() { docker compose -p "$PROJECT" exec -T "$SERVICE" env PGOPTIONS='-c search_path=pg_catalog -c role=none -c default_transaction_read_only=off -c statement_timeout=0 -c lock_timeout=0' psql -X -q -t -A -v ON_ERROR_STOP=1 -U app -d app; }
 # Sets $state to the login's state (- when it does not exist); fails when the engine was not read.
 read_state() {
   out=$(printf '%s\\n' "$PRELUDE" "$STATE_QUERY" | client) || return 1
@@ -2485,9 +2910,17 @@ read_state() {
   state=$(printf '%s\\n' "$out" | sed -n 's/^.*opscrew-login=//p' | head -n 1)
   [ -n "$state" ] || state=-
 }
+# Sets $left to what ends the sessions a removed login still has open; fails when they were not read.
+read_sessions() {
+  left=''
+  [ -z "$SESSIONS" ] || left=$(printf '%s\\n' "$SESSIONS" | client)
+}
 verify_state() {
   read_state || return 1
-  if [ "$REMOVE" = true ]; then [ "$state" = - ]; else [ "$state" = "$WANT" ]; fi
+  if [ "$REMOVE" != true ]; then [ "$state" = "$WANT" ]; return; fi
+  [ "$state" = - ] || return 1
+  read_sessions || return 1
+  [ -z "$left" ]
 }
 
 if verify_state >/dev/null 2>&1; then echo state=in-place; else echo state=change; fi
@@ -2507,14 +2940,15 @@ TITLE='PostgreSQL'
 REMOVE='false'
 WANT='read-only'
 ROOT_CLIENT=''
-PRELUDE='SET client_min_messages = error;'
-STATE_QUERY='SELECT '\\''opscrew-read'\\''; SELECT '\\''opscrew-login='\\'' || CASE WHEN NOT r.rolcanlogin OR r.rolsuper OR pg_has_role(r.oid, '\\''app'\\'', '\\''MEMBER'\\'') OR NOT pg_has_role(r.oid, '\\''pg_read_all_data'\\'', '\\''MEMBER'\\'') THEN '\\''other'\\'' WHEN pg_has_role(r.oid, '\\''pg_write_all_data'\\'', '\\''MEMBER'\\'') THEN '\\''full'\\'' ELSE '\\''read-only'\\'' END FROM pg_roles r WHERE r.rolname = '\\''laptop'\\'';'
-NEW_PRE='CREATE ROLE "laptop" WITH LOGIN PASSWORD '\\'''
-NEW_POST=''\\'';'
-SET_PRE='ALTER ROLE "laptop" WITH LOGIN PASSWORD '\\'''
-SET_POST=''\\'';'
-ACCESS='REVOKE pg_write_all_data FROM "laptop"; GRANT pg_read_all_data TO "laptop";'
-DROP='REASSIGN OWNED BY "laptop" TO app; DROP OWNED BY "laptop"; DROP ROLE "laptop";'
+PRELUDE='DO $$ BEGIN IF pg_catalog.current_setting('\\''server_version_num'\\'')::pg_catalog.int4 OPERATOR(pg_catalog.>=) 170000 THEN PERFORM pg_catalog.set_config('\\''transaction_timeout'\\'', '\\''0'\\'', false); END IF; END $$; SET client_min_messages = error;'
+STATE_QUERY='SELECT '\\''opscrew-read'\\''; SELECT '\\''opscrew-login='\\'' || CASE WHEN NOT r.rolcanlogin OR r.rolsuper OR pg_has_role(r.oid, '\\''app'\\'', '\\''MEMBER'\\'') OR NOT pg_has_role(r.oid, '\\''pg_read_all_data'\\'', '\\''MEMBER'\\'') OR EXISTS (SELECT FROM pg_namespace n WHERE n.nspname = '\\''public'\\'' AND has_schema_privilege('\\''public'\\''::name, n.oid, '\\''CREATE'\\'')) THEN '\\''other'\\'' WHEN pg_has_role(r.oid, '\\''pg_write_all_data'\\'', '\\''MEMBER'\\'') THEN '\\''full'\\'' ELSE '\\''read-only'\\'' END FROM pg_roles r WHERE r.rolname = '\\''laptop'\\'';'
+NEW_PRE='BEGIN; SET LOCAL log_statement = '\\''none'\\''; SET LOCAL log_min_error_statement = '\\''panic'\\''; CREATE ROLE "laptop" WITH LOGIN PASSWORD '\\'''
+NEW_POST=''\\''; COMMIT;'
+SET_PRE='BEGIN; SET LOCAL log_statement = '\\''none'\\''; SET LOCAL log_min_error_statement = '\\''panic'\\''; ALTER ROLE "laptop" WITH LOGIN PASSWORD '\\'''
+SET_POST=''\\''; COMMIT;'
+ACCESS='DO $$ BEGIN IF EXISTS (SELECT FROM pg_namespace n WHERE n.nspname = '\\''public'\\'' AND has_schema_privilege('\\''public'\\''::name, n.oid, '\\''CREATE'\\'')) THEN REVOKE CREATE ON SCHEMA public FROM PUBLIC; END IF; END $$; REVOKE pg_write_all_data FROM "laptop"; GRANT pg_read_all_data TO "laptop";'
+DROP='ALTER ROLE "laptop" NOLOGIN; DO $$ DECLARE made text; BEGIN FOR i IN 1..300 LOOP PERFORM pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '\\''laptop'\\''; EXIT WHEN NOT FOUND; PERFORM pg_sleep(0.1); PERFORM pg_stat_clear_snapshot(); END LOOP; IF EXISTS (SELECT FROM pg_stat_activity WHERE usename = '\\''laptop'\\'') THEN RAISE EXCEPTION '\\''The sessions of the login laptop did not end. Try again.'\\''; END IF; SELECT string_agg(oid::regprocedure::text, '\\'', '\\'') INTO made FROM pg_proc WHERE proowner = '\\''laptop'\\''::regrole; IF made IS NOT NULL THEN EXECUTE '\\''DROP ROUTINE '\\'' || made; END IF; IF to_regrole('\\''app_owner'\\'') IS NOT NULL THEN REASSIGN OWNED BY "laptop" TO app_owner; ELSIF EXISTS (SELECT FROM pg_class WHERE relowner = '\\''laptop'\\''::regrole AND relkind IN ('\\''r'\\'', '\\''p'\\'', '\\''m'\\'', '\\''f'\\'', '\\''S'\\'') AND relpersistence <> '\\''t'\\'') THEN RAISE EXCEPTION '\\''The login laptop can no longer log in, but objects it made in this or another database are still there: tables, or something that others use. Drop them or give them another owner, then try again.'\\''; END IF; DROP OWNED BY "laptop"; DROP ROLE "laptop"; EXCEPTION WHEN dependent_objects_still_exist THEN RAISE EXCEPTION '\\''The login laptop can no longer log in, but objects it made in this or another database are still there: tables, or something that others use. Drop them or give them another owner, then try again.'\\''; END $$;'
+SESSIONS=''
 VERIFY_FAILED='The device'\\''s login does not have the planned access.'
 apt_get() {
   install -d -m 0700 "$(dirname '/var/log/opscrew/apt.log')"
@@ -2536,7 +2970,7 @@ write_file() {
   chmod "$2" "$tmp"
   mv -f "$tmp" "$1"
 }
-client() { docker compose -p "$PROJECT" exec -T "$SERVICE" psql -X -q -t -A -v ON_ERROR_STOP=1 -U app -d app; }
+client() { docker compose -p "$PROJECT" exec -T "$SERVICE" env PGOPTIONS='-c search_path=pg_catalog -c role=none -c default_transaction_read_only=off -c statement_timeout=0 -c lock_timeout=0' psql -X -q -t -A -v ON_ERROR_STOP=1 -U app -d app; }
 # Sets $state to the login's state (- when it does not exist); fails when the engine was not read.
 read_state() {
   out=$(printf '%s\\n' "$PRELUDE" "$STATE_QUERY" | client) || return 1
@@ -2544,9 +2978,17 @@ read_state() {
   state=$(printf '%s\\n' "$out" | sed -n 's/^.*opscrew-login=//p' | head -n 1)
   [ -n "$state" ] || state=-
 }
+# Sets $left to what ends the sessions a removed login still has open; fails when they were not read.
+read_sessions() {
+  left=''
+  [ -z "$SESSIONS" ] || left=$(printf '%s\\n' "$SESSIONS" | client)
+}
 verify_state() {
   read_state || return 1
-  if [ "$REMOVE" = true ]; then [ "$state" = - ]; else [ "$state" = "$WANT" ]; fi
+  if [ "$REMOVE" != true ]; then [ "$state" = "$WANT" ]; return; fi
+  [ "$state" = - ] || return 1
+  read_sessions || return 1
+  [ -z "$left" ]
 }
 verify_state || fail "$VERIFY_FAILED" 5
 ",
@@ -2565,14 +3007,15 @@ TITLE='PostgreSQL'
 REMOVE='true'
 WANT='read-only'
 ROOT_CLIENT=''
-PRELUDE='SET client_min_messages = error;'
-STATE_QUERY='SELECT '\\''opscrew-read'\\''; SELECT '\\''opscrew-login='\\'' || CASE WHEN NOT r.rolcanlogin OR r.rolsuper OR pg_has_role(r.oid, '\\''app'\\'', '\\''MEMBER'\\'') OR NOT pg_has_role(r.oid, '\\''pg_read_all_data'\\'', '\\''MEMBER'\\'') THEN '\\''other'\\'' WHEN pg_has_role(r.oid, '\\''pg_write_all_data'\\'', '\\''MEMBER'\\'') THEN '\\''full'\\'' ELSE '\\''read-only'\\'' END FROM pg_roles r WHERE r.rolname = '\\''laptop'\\'';'
-NEW_PRE='CREATE ROLE "laptop" WITH LOGIN PASSWORD '\\'''
-NEW_POST=''\\'';'
-SET_PRE='ALTER ROLE "laptop" WITH LOGIN PASSWORD '\\'''
-SET_POST=''\\'';'
-ACCESS='REVOKE pg_write_all_data FROM "laptop"; GRANT pg_read_all_data TO "laptop";'
-DROP='REASSIGN OWNED BY "laptop" TO app; DROP OWNED BY "laptop"; DROP ROLE "laptop";'
+PRELUDE='DO $$ BEGIN IF pg_catalog.current_setting('\\''server_version_num'\\'')::pg_catalog.int4 OPERATOR(pg_catalog.>=) 170000 THEN PERFORM pg_catalog.set_config('\\''transaction_timeout'\\'', '\\''0'\\'', false); END IF; END $$; SET client_min_messages = error;'
+STATE_QUERY='SELECT '\\''opscrew-read'\\''; SELECT '\\''opscrew-login='\\'' || CASE WHEN NOT r.rolcanlogin OR r.rolsuper OR pg_has_role(r.oid, '\\''app'\\'', '\\''MEMBER'\\'') OR NOT pg_has_role(r.oid, '\\''pg_read_all_data'\\'', '\\''MEMBER'\\'') OR EXISTS (SELECT FROM pg_namespace n WHERE n.nspname = '\\''public'\\'' AND has_schema_privilege('\\''public'\\''::name, n.oid, '\\''CREATE'\\'')) THEN '\\''other'\\'' WHEN pg_has_role(r.oid, '\\''pg_write_all_data'\\'', '\\''MEMBER'\\'') THEN '\\''full'\\'' ELSE '\\''read-only'\\'' END FROM pg_roles r WHERE r.rolname = '\\''laptop'\\'';'
+NEW_PRE='BEGIN; SET LOCAL log_statement = '\\''none'\\''; SET LOCAL log_min_error_statement = '\\''panic'\\''; CREATE ROLE "laptop" WITH LOGIN PASSWORD '\\'''
+NEW_POST=''\\''; COMMIT;'
+SET_PRE='BEGIN; SET LOCAL log_statement = '\\''none'\\''; SET LOCAL log_min_error_statement = '\\''panic'\\''; ALTER ROLE "laptop" WITH LOGIN PASSWORD '\\'''
+SET_POST=''\\''; COMMIT;'
+ACCESS='DO $$ BEGIN IF EXISTS (SELECT FROM pg_namespace n WHERE n.nspname = '\\''public'\\'' AND has_schema_privilege('\\''public'\\''::name, n.oid, '\\''CREATE'\\'')) THEN REVOKE CREATE ON SCHEMA public FROM PUBLIC; END IF; END $$; REVOKE pg_write_all_data FROM "laptop"; GRANT pg_read_all_data TO "laptop";'
+DROP='ALTER ROLE "laptop" NOLOGIN; DO $$ DECLARE made text; BEGIN FOR i IN 1..300 LOOP PERFORM pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '\\''laptop'\\''; EXIT WHEN NOT FOUND; PERFORM pg_sleep(0.1); PERFORM pg_stat_clear_snapshot(); END LOOP; IF EXISTS (SELECT FROM pg_stat_activity WHERE usename = '\\''laptop'\\'') THEN RAISE EXCEPTION '\\''The sessions of the login laptop did not end. Try again.'\\''; END IF; SELECT string_agg(oid::regprocedure::text, '\\'', '\\'') INTO made FROM pg_proc WHERE proowner = '\\''laptop'\\''::regrole; IF made IS NOT NULL THEN EXECUTE '\\''DROP ROUTINE '\\'' || made; END IF; IF to_regrole('\\''app_owner'\\'') IS NOT NULL THEN REASSIGN OWNED BY "laptop" TO app_owner; ELSIF EXISTS (SELECT FROM pg_class WHERE relowner = '\\''laptop'\\''::regrole AND relkind IN ('\\''r'\\'', '\\''p'\\'', '\\''m'\\'', '\\''f'\\'', '\\''S'\\'') AND relpersistence <> '\\''t'\\'') THEN RAISE EXCEPTION '\\''The login laptop can no longer log in, but objects it made in this or another database are still there: tables, or something that others use. Drop them or give them another owner, then try again.'\\''; END IF; DROP OWNED BY "laptop"; DROP ROLE "laptop"; EXCEPTION WHEN dependent_objects_still_exist THEN RAISE EXCEPTION '\\''The login laptop can no longer log in, but objects it made in this or another database are still there: tables, or something that others use. Drop them or give them another owner, then try again.'\\''; END $$;'
+SESSIONS=''
 trap '' HUP PIPE
 apt_get() {
   install -d -m 0700 "$(dirname '/var/log/opscrew/apt.log')"
@@ -2594,13 +3037,18 @@ write_file() {
   chmod "$2" "$tmp"
   mv -f "$tmp" "$1"
 }
-client() { docker compose -p "$PROJECT" exec -T "$SERVICE" psql -X -q -t -A -v ON_ERROR_STOP=1 -U app -d app; }
+client() { docker compose -p "$PROJECT" exec -T "$SERVICE" env PGOPTIONS='-c search_path=pg_catalog -c role=none -c default_transaction_read_only=off -c statement_timeout=0 -c lock_timeout=0' psql -X -q -t -A -v ON_ERROR_STOP=1 -U app -d app; }
 # Sets $state to the login's state (- when it does not exist); fails when the engine was not read.
 read_state() {
   out=$(printf '%s\\n' "$PRELUDE" "$STATE_QUERY" | client) || return 1
   case "$out" in *opscrew-read*) ;; *) return 1 ;; esac
   state=$(printf '%s\\n' "$out" | sed -n 's/^.*opscrew-login=//p' | head -n 1)
   [ -n "$state" ] || state=-
+}
+# Sets $left to what ends the sessions a removed login still has open; fails when they were not read.
+read_sessions() {
+  left=''
+  [ -z "$SESSIONS" ] || left=$(printf '%s\\n' "$SESSIONS" | client)
 }
 pw=''
 if [ "$REMOVE" != true ]; then
@@ -2615,6 +3063,16 @@ if [ "$REMOVE" = true ]; then
   if [ "$state" != - ]; then
     printf '%s\\n' "$PRELUDE" "$DROP" | client >/dev/null || fail "OpsCrew could not remove the login $LOGIN from $SERVICE ($TITLE)."
   fi
+  # A session that ended by itself meanwhile fails its line: the next look says what is left.
+  tries=0
+  while :; do
+    read_sessions || fail "OpsCrew could not read the sessions of the login $LOGIN in $SERVICE ($TITLE)."
+    [ -n "$left" ] || break
+    tries=$((tries + 1))
+    [ "$tries" -le 20 ] || fail "The login $LOGIN is removed from $SERVICE ($TITLE), but a session of it is still open. Try again."
+    printf '%s\\n' "$left" | client >/dev/null 2>&1 || true
+    sleep 1
+  done
   exit 0
 fi
 if [ "$state" = - ]; then
@@ -2645,14 +3103,15 @@ TITLE='PostgreSQL'
 REMOVE='true'
 WANT='read-only'
 ROOT_CLIENT=''
-PRELUDE='SET client_min_messages = error;'
-STATE_QUERY='SELECT '\\''opscrew-read'\\''; SELECT '\\''opscrew-login='\\'' || CASE WHEN NOT r.rolcanlogin OR r.rolsuper OR pg_has_role(r.oid, '\\''app'\\'', '\\''MEMBER'\\'') OR NOT pg_has_role(r.oid, '\\''pg_read_all_data'\\'', '\\''MEMBER'\\'') THEN '\\''other'\\'' WHEN pg_has_role(r.oid, '\\''pg_write_all_data'\\'', '\\''MEMBER'\\'') THEN '\\''full'\\'' ELSE '\\''read-only'\\'' END FROM pg_roles r WHERE r.rolname = '\\''laptop'\\'';'
-NEW_PRE='CREATE ROLE "laptop" WITH LOGIN PASSWORD '\\'''
-NEW_POST=''\\'';'
-SET_PRE='ALTER ROLE "laptop" WITH LOGIN PASSWORD '\\'''
-SET_POST=''\\'';'
-ACCESS='REVOKE pg_write_all_data FROM "laptop"; GRANT pg_read_all_data TO "laptop";'
-DROP='REASSIGN OWNED BY "laptop" TO app; DROP OWNED BY "laptop"; DROP ROLE "laptop";'
+PRELUDE='DO $$ BEGIN IF pg_catalog.current_setting('\\''server_version_num'\\'')::pg_catalog.int4 OPERATOR(pg_catalog.>=) 170000 THEN PERFORM pg_catalog.set_config('\\''transaction_timeout'\\'', '\\''0'\\'', false); END IF; END $$; SET client_min_messages = error;'
+STATE_QUERY='SELECT '\\''opscrew-read'\\''; SELECT '\\''opscrew-login='\\'' || CASE WHEN NOT r.rolcanlogin OR r.rolsuper OR pg_has_role(r.oid, '\\''app'\\'', '\\''MEMBER'\\'') OR NOT pg_has_role(r.oid, '\\''pg_read_all_data'\\'', '\\''MEMBER'\\'') OR EXISTS (SELECT FROM pg_namespace n WHERE n.nspname = '\\''public'\\'' AND has_schema_privilege('\\''public'\\''::name, n.oid, '\\''CREATE'\\'')) THEN '\\''other'\\'' WHEN pg_has_role(r.oid, '\\''pg_write_all_data'\\'', '\\''MEMBER'\\'') THEN '\\''full'\\'' ELSE '\\''read-only'\\'' END FROM pg_roles r WHERE r.rolname = '\\''laptop'\\'';'
+NEW_PRE='BEGIN; SET LOCAL log_statement = '\\''none'\\''; SET LOCAL log_min_error_statement = '\\''panic'\\''; CREATE ROLE "laptop" WITH LOGIN PASSWORD '\\'''
+NEW_POST=''\\''; COMMIT;'
+SET_PRE='BEGIN; SET LOCAL log_statement = '\\''none'\\''; SET LOCAL log_min_error_statement = '\\''panic'\\''; ALTER ROLE "laptop" WITH LOGIN PASSWORD '\\'''
+SET_POST=''\\''; COMMIT;'
+ACCESS='DO $$ BEGIN IF EXISTS (SELECT FROM pg_namespace n WHERE n.nspname = '\\''public'\\'' AND has_schema_privilege('\\''public'\\''::name, n.oid, '\\''CREATE'\\'')) THEN REVOKE CREATE ON SCHEMA public FROM PUBLIC; END IF; END $$; REVOKE pg_write_all_data FROM "laptop"; GRANT pg_read_all_data TO "laptop";'
+DROP='ALTER ROLE "laptop" NOLOGIN; DO $$ DECLARE made text; BEGIN FOR i IN 1..300 LOOP PERFORM pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '\\''laptop'\\''; EXIT WHEN NOT FOUND; PERFORM pg_sleep(0.1); PERFORM pg_stat_clear_snapshot(); END LOOP; IF EXISTS (SELECT FROM pg_stat_activity WHERE usename = '\\''laptop'\\'') THEN RAISE EXCEPTION '\\''The sessions of the login laptop did not end. Try again.'\\''; END IF; SELECT string_agg(oid::regprocedure::text, '\\'', '\\'') INTO made FROM pg_proc WHERE proowner = '\\''laptop'\\''::regrole; IF made IS NOT NULL THEN EXECUTE '\\''DROP ROUTINE '\\'' || made; END IF; IF to_regrole('\\''app_owner'\\'') IS NOT NULL THEN REASSIGN OWNED BY "laptop" TO app_owner; ELSIF EXISTS (SELECT FROM pg_class WHERE relowner = '\\''laptop'\\''::regrole AND relkind IN ('\\''r'\\'', '\\''p'\\'', '\\''m'\\'', '\\''f'\\'', '\\''S'\\'') AND relpersistence <> '\\''t'\\'') THEN RAISE EXCEPTION '\\''The login laptop can no longer log in, but objects it made in this or another database are still there: tables, or something that others use. Drop them or give them another owner, then try again.'\\''; END IF; DROP OWNED BY "laptop"; DROP ROLE "laptop"; EXCEPTION WHEN dependent_objects_still_exist THEN RAISE EXCEPTION '\\''The login laptop can no longer log in, but objects it made in this or another database are still there: tables, or something that others use. Drop them or give them another owner, then try again.'\\''; END $$;'
+SESSIONS=''
 apt_get() {
   install -d -m 0700 "$(dirname '/var/log/opscrew/apt.log')"
   if apt-get -q -y -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@" >>'/var/log/opscrew/apt.log' 2>&1; then return 0; fi
@@ -2673,7 +3132,7 @@ write_file() {
   chmod "$2" "$tmp"
   mv -f "$tmp" "$1"
 }
-client() { docker compose -p "$PROJECT" exec -T "$SERVICE" psql -X -q -t -A -v ON_ERROR_STOP=1 -U app -d app; }
+client() { docker compose -p "$PROJECT" exec -T "$SERVICE" env PGOPTIONS='-c search_path=pg_catalog -c role=none -c default_transaction_read_only=off -c statement_timeout=0 -c lock_timeout=0' psql -X -q -t -A -v ON_ERROR_STOP=1 -U app -d app; }
 # Sets $state to the login's state (- when it does not exist); fails when the engine was not read.
 read_state() {
   out=$(printf '%s\\n' "$PRELUDE" "$STATE_QUERY" | client) || return 1
@@ -2681,9 +3140,17 @@ read_state() {
   state=$(printf '%s\\n' "$out" | sed -n 's/^.*opscrew-login=//p' | head -n 1)
   [ -n "$state" ] || state=-
 }
+# Sets $left to what ends the sessions a removed login still has open; fails when they were not read.
+read_sessions() {
+  left=''
+  [ -z "$SESSIONS" ] || left=$(printf '%s\\n' "$SESSIONS" | client)
+}
 verify_state() {
   read_state || return 1
-  if [ "$REMOVE" = true ]; then [ "$state" = - ]; else [ "$state" = "$WANT" ]; fi
+  if [ "$REMOVE" != true ]; then [ "$state" = "$WANT" ]; return; fi
+  [ "$state" = - ] || return 1
+  read_sessions || return 1
+  [ -z "$left" ]
 }
 
 if verify_state >/dev/null 2>&1; then echo state=in-place; else echo state=change; fi
@@ -2703,15 +3170,16 @@ TITLE='PostgreSQL'
 REMOVE='true'
 WANT='read-only'
 ROOT_CLIENT=''
-PRELUDE='SET client_min_messages = error;'
-STATE_QUERY='SELECT '\\''opscrew-read'\\''; SELECT '\\''opscrew-login='\\'' || CASE WHEN NOT r.rolcanlogin OR r.rolsuper OR pg_has_role(r.oid, '\\''app'\\'', '\\''MEMBER'\\'') OR NOT pg_has_role(r.oid, '\\''pg_read_all_data'\\'', '\\''MEMBER'\\'') THEN '\\''other'\\'' WHEN pg_has_role(r.oid, '\\''pg_write_all_data'\\'', '\\''MEMBER'\\'') THEN '\\''full'\\'' ELSE '\\''read-only'\\'' END FROM pg_roles r WHERE r.rolname = '\\''laptop'\\'';'
-NEW_PRE='CREATE ROLE "laptop" WITH LOGIN PASSWORD '\\'''
-NEW_POST=''\\'';'
-SET_PRE='ALTER ROLE "laptop" WITH LOGIN PASSWORD '\\'''
-SET_POST=''\\'';'
-ACCESS='REVOKE pg_write_all_data FROM "laptop"; GRANT pg_read_all_data TO "laptop";'
-DROP='REASSIGN OWNED BY "laptop" TO app; DROP OWNED BY "laptop"; DROP ROLE "laptop";'
-VERIFY_FAILED='The device'\\''s login is still in the database.'
+PRELUDE='DO $$ BEGIN IF pg_catalog.current_setting('\\''server_version_num'\\'')::pg_catalog.int4 OPERATOR(pg_catalog.>=) 170000 THEN PERFORM pg_catalog.set_config('\\''transaction_timeout'\\'', '\\''0'\\'', false); END IF; END $$; SET client_min_messages = error;'
+STATE_QUERY='SELECT '\\''opscrew-read'\\''; SELECT '\\''opscrew-login='\\'' || CASE WHEN NOT r.rolcanlogin OR r.rolsuper OR pg_has_role(r.oid, '\\''app'\\'', '\\''MEMBER'\\'') OR NOT pg_has_role(r.oid, '\\''pg_read_all_data'\\'', '\\''MEMBER'\\'') OR EXISTS (SELECT FROM pg_namespace n WHERE n.nspname = '\\''public'\\'' AND has_schema_privilege('\\''public'\\''::name, n.oid, '\\''CREATE'\\'')) THEN '\\''other'\\'' WHEN pg_has_role(r.oid, '\\''pg_write_all_data'\\'', '\\''MEMBER'\\'') THEN '\\''full'\\'' ELSE '\\''read-only'\\'' END FROM pg_roles r WHERE r.rolname = '\\''laptop'\\'';'
+NEW_PRE='BEGIN; SET LOCAL log_statement = '\\''none'\\''; SET LOCAL log_min_error_statement = '\\''panic'\\''; CREATE ROLE "laptop" WITH LOGIN PASSWORD '\\'''
+NEW_POST=''\\''; COMMIT;'
+SET_PRE='BEGIN; SET LOCAL log_statement = '\\''none'\\''; SET LOCAL log_min_error_statement = '\\''panic'\\''; ALTER ROLE "laptop" WITH LOGIN PASSWORD '\\'''
+SET_POST=''\\''; COMMIT;'
+ACCESS='DO $$ BEGIN IF EXISTS (SELECT FROM pg_namespace n WHERE n.nspname = '\\''public'\\'' AND has_schema_privilege('\\''public'\\''::name, n.oid, '\\''CREATE'\\'')) THEN REVOKE CREATE ON SCHEMA public FROM PUBLIC; END IF; END $$; REVOKE pg_write_all_data FROM "laptop"; GRANT pg_read_all_data TO "laptop";'
+DROP='ALTER ROLE "laptop" NOLOGIN; DO $$ DECLARE made text; BEGIN FOR i IN 1..300 LOOP PERFORM pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '\\''laptop'\\''; EXIT WHEN NOT FOUND; PERFORM pg_sleep(0.1); PERFORM pg_stat_clear_snapshot(); END LOOP; IF EXISTS (SELECT FROM pg_stat_activity WHERE usename = '\\''laptop'\\'') THEN RAISE EXCEPTION '\\''The sessions of the login laptop did not end. Try again.'\\''; END IF; SELECT string_agg(oid::regprocedure::text, '\\'', '\\'') INTO made FROM pg_proc WHERE proowner = '\\''laptop'\\''::regrole; IF made IS NOT NULL THEN EXECUTE '\\''DROP ROUTINE '\\'' || made; END IF; IF to_regrole('\\''app_owner'\\'') IS NOT NULL THEN REASSIGN OWNED BY "laptop" TO app_owner; ELSIF EXISTS (SELECT FROM pg_class WHERE relowner = '\\''laptop'\\''::regrole AND relkind IN ('\\''r'\\'', '\\''p'\\'', '\\''m'\\'', '\\''f'\\'', '\\''S'\\'') AND relpersistence <> '\\''t'\\'') THEN RAISE EXCEPTION '\\''The login laptop can no longer log in, but objects it made in this or another database are still there: tables, or something that others use. Drop them or give them another owner, then try again.'\\''; END IF; DROP OWNED BY "laptop"; DROP ROLE "laptop"; EXCEPTION WHEN dependent_objects_still_exist THEN RAISE EXCEPTION '\\''The login laptop can no longer log in, but objects it made in this or another database are still there: tables, or something that others use. Drop them or give them another owner, then try again.'\\''; END $$;'
+SESSIONS=''
+VERIFY_FAILED='The device'\\''s login is still in the database, or a session of it is still open.'
 apt_get() {
   install -d -m 0700 "$(dirname '/var/log/opscrew/apt.log')"
   if apt-get -q -y -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@" >>'/var/log/opscrew/apt.log' 2>&1; then return 0; fi
@@ -2732,7 +3200,7 @@ write_file() {
   chmod "$2" "$tmp"
   mv -f "$tmp" "$1"
 }
-client() { docker compose -p "$PROJECT" exec -T "$SERVICE" psql -X -q -t -A -v ON_ERROR_STOP=1 -U app -d app; }
+client() { docker compose -p "$PROJECT" exec -T "$SERVICE" env PGOPTIONS='-c search_path=pg_catalog -c role=none -c default_transaction_read_only=off -c statement_timeout=0 -c lock_timeout=0' psql -X -q -t -A -v ON_ERROR_STOP=1 -U app -d app; }
 # Sets $state to the login's state (- when it does not exist); fails when the engine was not read.
 read_state() {
   out=$(printf '%s\\n' "$PRELUDE" "$STATE_QUERY" | client) || return 1
@@ -2740,9 +3208,17 @@ read_state() {
   state=$(printf '%s\\n' "$out" | sed -n 's/^.*opscrew-login=//p' | head -n 1)
   [ -n "$state" ] || state=-
 }
+# Sets $left to what ends the sessions a removed login still has open; fails when they were not read.
+read_sessions() {
+  left=''
+  [ -z "$SESSIONS" ] || left=$(printf '%s\\n' "$SESSIONS" | client)
+}
 verify_state() {
   read_state || return 1
-  if [ "$REMOVE" = true ]; then [ "$state" = - ]; else [ "$state" = "$WANT" ]; fi
+  if [ "$REMOVE" != true ]; then [ "$state" = "$WANT" ]; return; fi
+  [ "$state" = - ] || return 1
+  read_sessions || return 1
+  [ -z "$left" ]
 }
 verify_state || fail "$VERIFY_FAILED" 5
 ",

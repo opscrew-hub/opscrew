@@ -81,6 +81,23 @@ describe("originTlsHostnames", () => {
     ]);
     expect(originTlsHostnames(portainerPlan({ web: { mode: "tunnel" } }))).toEqual([]);
   });
+
+  it("includes a public admin page behind Cloudflare Access, not one behind an allow list", () => {
+    const base = testPlan({ domain: "example.com", www: false });
+    const page = (name: string, port: number, gate: object) => ({
+      name,
+      port,
+      public: { hostname: `${name}.example.com`, ...gate },
+    });
+    const plan = {
+      ...base,
+      adminPorts: [
+        page("panel", 9000, { cloudflareAccess: { emails: ["admin@example.com"] } }),
+        page("stats", 9001, { allowedCidrs: ["203.0.113.7/32"] }),
+      ],
+    } as DeployPlan;
+    expect(originTlsHostnames(plan)).toEqual(["example.com", "panel.example.com"]);
+  });
 });
 
 describe("requiringHostnames: the hostnames a site requires the client certificate for", () => {

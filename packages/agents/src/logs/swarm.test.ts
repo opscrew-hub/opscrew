@@ -440,7 +440,7 @@ describe("readLogs on the user's own Docker Swarm over SSH (#619)", () => {
       "app GET /api/health 200",
     ]);
     expect(fake.commands.at(-1)).toBe(
-      "docker service logs --raw --timestamps --tail 200 opscrew-shop_app",
+      "docker service logs --raw --timestamps --tail 202 opscrew-shop_app",
     );
 
     const worker = await readLogs(deps, plan, {
@@ -493,7 +493,7 @@ describe("readLogs on the user's own Docker Swarm over SSH (#619)", () => {
       "migration complete",
     ]);
     expect(fake.commands.at(-1)).toBe(
-      "docker service logs --raw --timestamps --tail 200 opscrew-shop_release",
+      "docker service logs --raw --timestamps --tail 202 opscrew-shop_release",
     );
 
     const init = await readLogs(deps, plan, {
@@ -503,7 +503,7 @@ describe("readLogs on the user's own Docker Swarm over SSH (#619)", () => {
     });
     expect((await collect(init)).map((l) => l.text)).toEqual(["created separate logins"]);
     expect(fake.commands.at(-1)).toBe(
-      "docker service logs --raw --timestamps --tail 200 opscrew-shop_db-init",
+      "docker service logs --raw --timestamps --tail 202 opscrew-shop_db-init",
     );
     expect(JSON.stringify(deps.audit.entries)).not.toContain(OWN_IPV4);
   });
@@ -529,7 +529,7 @@ describe("readLogs on the user's own Docker Swarm over SSH (#619)", () => {
     const read = await readLogs(deps, plan, { services, hostKey: ED25519_FINGERPRINT });
     expect((await collect(read)).map((l) => l.text)).toEqual(["staging line"]);
     expect(fake.commands.at(-1)).toBe(
-      "docker service logs --raw --timestamps --tail 200 opscrew-shop-staging_app",
+      "docker service logs --raw --timestamps --tail 202 opscrew-shop-staging_app",
     );
   });
 
@@ -610,7 +610,7 @@ describe("readLogs on the user's own Docker Swarm over SSH (#619)", () => {
     });
     expect((await collect(sinceRead)).map((l) => l.text)).toEqual(["recent"]);
     expect(fake.commands.at(-1)).toBe(
-      `docker service logs --raw --timestamps --tail 200 --since ${NOW_SECONDS - 900} opscrew-shop_app`,
+      `docker service logs --raw --timestamps --tail 202 --since ${NOW_SECONDS - 900} opscrew-shop_app`,
     );
 
     const controller = new AbortController();
@@ -630,7 +630,7 @@ describe("readLogs on the user's own Docker Swarm over SSH (#619)", () => {
     }
     expect(seen).toEqual(["old", "recent", "GET /live 200"]);
     expect(fake.commands.at(-1)).toBe(
-      `docker service logs --raw --timestamps --tail 200 --since ${sinceAfter(at(50, "").time)} --follow opscrew-shop_app & p=$!; while kill -0 $PPID 2>/dev/null && kill -0 $p 2>/dev/null; do sleep 1; done; kill $p 2>/dev/null; wait $p`,
+      `docker service logs --raw --timestamps --tail 10000 --since ${sinceAfter(at(50, "").time)} --follow opscrew-shop_app & p=$!; while kill -0 $PPID 2>/dev/null && kill -0 $p 2>/dev/null; do sleep 1; done; kill $p 2>/dev/null; wait $p`,
     );
     expect(fake.following).toBe(0);
     expect(deps.audit.entries.at(-1)).toMatchObject({ detail: "app, following" });
@@ -1065,7 +1065,7 @@ describe("readLogs on a Docker Swarm in the user's Portainer (#619)", () => {
     const lines = await collect(read);
     expect(lines.map((l) => l.text)).toEqual(["initial latest", "burst 1", "burst 2", "burst 3"]);
     expect(calls.length).toBeGreaterThanOrEqual(2);
-    expect(calls.every((call) => call.tail === 1_000)).toBe(true);
+    expect(calls.every((call) => call.tail === 1_002)).toBe(true);
   });
 
   it("includes a redacted partial-stream warning on the first line when Portainer reports an unavailable node", async () => {

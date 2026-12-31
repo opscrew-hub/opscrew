@@ -115,7 +115,7 @@ describe("readLogs on a server OpsCrew created", () => {
       { time: at(2, "").time, service: "app", stream: "stderr", text: "slow query" },
     ]);
     expect(hosts).toEqual([SERVER_IPV4]);
-    expect(docker.commands).toEqual([LIST_APP, "docker logs --timestamps --tail 200 shop-app-1"]);
+    expect(docker.commands).toEqual([LIST_APP, "docker logs --timestamps --tail 202 shop-app-1"]);
     expect(deps.audit.entries).toEqual([
       expect.objectContaining({
         kind: "remote-exec",
@@ -125,6 +125,17 @@ describe("readLogs on a server OpsCrew created", () => {
       }),
     ]);
     expect(JSON.stringify(deps.audit.entries)).not.toContain(SERVER_IPV4);
+  });
+
+  it("hides the start parameters of a game in Docker that the plan has no gameServer for", async () => {
+    const start = "./start-server.sh -servername shop -adminpassword hunter4x -port 16261";
+    const docker = new FakeDocker([container("shop-app-1", "shop", "app", [at(0, start)])]);
+    const { deps, services } = await cloudServer(docker);
+    const plan = componentPlan();
+    expect((await collect(await readLogs(deps, plan, { services })))[0]?.text).toBe(start);
+    await writeFile(join(deps.paths.root, "Dockerfile"), "FROM gameservermanagers/gameserver:pz\n");
+    const [line] = await collect(await readLogs(deps, plan, { services }));
+    expect(line?.text).toBe("./start-server.sh -servername shop -adminpassword [REDACTED]");
   });
 
   it("masks a key the app printed over several lines, also one cut off by the tail", async () => {
@@ -165,8 +176,8 @@ describe("readLogs on a server OpsCrew created", () => {
     ]);
     expect(read.first).toContain("from 2026-10-11 11:02 UTC");
     expect(docker.commands.slice(1)).toEqual([
-      "docker logs --timestamps --tail 3 shop-worker-1",
-      "docker logs --timestamps --tail 3 shop-worker-2",
+      "docker logs --timestamps --tail 5 shop-worker-1",
+      "docker logs --timestamps --tail 5 shop-worker-2",
     ]);
   });
 
@@ -177,7 +188,7 @@ describe("readLogs on a server OpsCrew created", () => {
     const read = await readLogs(deps, componentPlan(), { services, since: "15m" });
 
     expect(docker.commands.at(-1)).toBe(
-      `docker logs --timestamps --tail 200 --since ${NOW_SECONDS - 900} shop-app-1`,
+      `docker logs --timestamps --tail 202 --since ${NOW_SECONDS - 900} shop-app-1`,
     );
     expect(await collect(read)).toEqual([]);
     expect(read.first).toBe(
@@ -266,7 +277,7 @@ describe("readLogs on a server OpsCrew created", () => {
     const lines = await collect(await readLogs(deps, componentPlan(), { services }));
 
     expect(lines.map((line) => line.text)).toEqual(["kept"]);
-    expect(docker.commands).toEqual([LIST_APP, "docker logs --timestamps --tail 200 shop-app-1"]);
+    expect(docker.commands).toEqual([LIST_APP, "docker logs --timestamps --tail 202 shop-app-1"]);
   });
 
   it("says so, and suggests verify, when the server does not answer over SSH", async () => {
@@ -372,7 +383,7 @@ describe("readLogs on a server OpsCrew created", () => {
 
     expect(seen).toEqual(["first", "second", "GET /new 200"]);
     expect(docker.commands.at(-1)).toBe(
-      `docker logs --timestamps --tail 200 --since ${sinceAfter(at(1, "").time)} --follow shop-app-1 & p=$!; while kill -0 $PPID 2>/dev/null && kill -0 $p 2>/dev/null; do sleep 1; done; kill $p 2>/dev/null; wait $p`,
+      `docker logs --timestamps --tail 10000 --since ${sinceAfter(at(1, "").time)} --follow shop-app-1 & p=$!; while kill -0 $PPID 2>/dev/null && kill -0 $p 2>/dev/null; do sleep 1; done; kill $p 2>/dev/null; wait $p`,
     );
     expect(docker.following).toBe(0);
     expect(deps.audit.entries.at(-1)).toMatchObject({ detail: "app, following" });
@@ -421,7 +432,7 @@ describe("readLogs on a server the user owns", () => {
     expect(docker.commands).toEqual([
       "true",
       `sudo -n ${LIST_APP}`,
-      "sudo -n docker logs --timestamps --tail 200 shop-app-1",
+      "sudo -n docker logs --timestamps --tail 202 shop-app-1",
     ]);
     expect(deps.audit.entries.map((entry) => [entry.action, entry.target])).toEqual([
       ["inspect host (read-only)", "own server"],
@@ -448,7 +459,7 @@ describe("readLogs on a server the user owns", () => {
     }
     expect(seen).toEqual(["hello", "next"]);
     expect(docker.commands.at(-1)).toBe(
-      `sudo -n sh -c 'docker logs --timestamps --tail 200 --since ${sinceAfter(at(0, "").time)} --follow shop-app-1 & p=$!; while kill -0 "$0" 2>/dev/null && kill -0 $p 2>/dev/null; do sleep 1; done; kill $p 2>/dev/null; wait $p' "$PPID"`,
+      `sudo -n sh -c 'docker logs --timestamps --tail 10000 --since ${sinceAfter(at(0, "").time)} --follow shop-app-1 & p=$!; while kill -0 "$0" 2>/dev/null && kill -0 $p 2>/dev/null; do sleep 1; done; kill $p 2>/dev/null; wait $p' "$PPID"`,
     );
   });
 
@@ -460,7 +471,7 @@ describe("readLogs on a server the user owns", () => {
     );
     expect(docker.commands.slice(1)).toEqual([
       LIST_APP,
-      "docker logs --timestamps --tail 200 shop-app-1",
+      "docker logs --timestamps --tail 202 shop-app-1",
     ]);
   });
 
@@ -511,7 +522,7 @@ describe("readLogs in the user's Portainer", () => {
       expect.objectContaining({ service: "app", stream: "stderr", text: "b" }),
     ]);
     expect(fake.calls).toEqual([
-      { environmentId: 3, containerId: fakeContainerId("opscrew-shop-app-1"), tail: 200 },
+      { environmentId: 3, containerId: fakeContainerId("opscrew-shop-app-1"), tail: 202 },
     ]);
     expect(deps.audit.entries).toEqual([
       expect.objectContaining({ kind: "remote-exec", target: "portainer" }),
@@ -606,8 +617,8 @@ describe("readLogs on this computer", () => {
     expect(seen).toEqual(["local", "more"]);
     expect(docker.commands).toEqual([
       "docker ps -a --filter label=com.docker.compose.project=opscrew-shop --filter label=com.docker.compose.service=app --filter label=com.docker.compose.oneoff=False --format {{.Names}}",
-      "docker logs --timestamps --tail 200 opscrew-shop-app-1",
-      `docker logs --timestamps --tail 200 --since ${sinceAfter(at(0, "").time)} --follow opscrew-shop-app-1`,
+      "docker logs --timestamps --tail 202 opscrew-shop-app-1",
+      `docker logs --timestamps --tail 10000 --since ${sinceAfter(at(0, "").time)} --follow opscrew-shop-app-1`,
     ]);
     expect(docker.following).toBe(0);
     expect(deps.audit.entries).toEqual([

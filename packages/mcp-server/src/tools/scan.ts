@@ -38,7 +38,7 @@ export function registerScanTool(server: McpServer, deps: ResolvedMcpDeps): void
     },
     ({ projectDir, offline, top }, ctx) =>
       runTool(deps, ctx, "opscrew_scan", projectDir, async (call) => {
-        const phase = await call.phaseDeps();
+        const phase = await call.phaseDeps({ localState: "unused" });
         const { paths } = phase;
         const limit = top ?? 10;
         const reportPath = toPosixRelative(paths.root, paths.files.scanReportMd);

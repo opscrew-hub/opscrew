@@ -2055,7 +2055,7 @@ describe("the scripts' database commands", () => {
 
   it("restore each exactly: the database made anew, then loaded", () => {
     expect(line("db", "ro")).toContain(
-      `-d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS app WITH (FORCE)" -c "CREATE DATABASE app OWNER app" && pg_restore -h db -U app -d app --no-owner --single-transaction /snapshot/db.dump`,
+      `-d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS app WITH (FORCE)" -c "CREATE DATABASE app OWNER app TEMPLATE template0" && pg_restore -h db -U app -d app --no-owner --single-transaction /snapshot/db.dump`,
     );
     for (const [service, client] of [
       ["orders", "mysql"],
@@ -2168,7 +2168,7 @@ describe("each part's exact restore, the same on servers and in Portainer", () =
     expect(db.stop).toBe(false);
     expect(db.put).toBeUndefined();
     expect(db.load?.(`${FROM}/db.dump`)).toBe(
-      `umask 077 && export PGPASSWORD="$POSTGRES_PASSWORD" && psql -X -q -h db -U app -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS app WITH (FORCE)" -c "CREATE DATABASE app OWNER app" && pg_restore -h db -U app -d app --no-owner --single-transaction ${FROM}/db.dump`,
+      `umask 077 && export PGPASSWORD="$POSTGRES_PASSWORD" && psql -X -q -h db -U app -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS app WITH (FORCE)" -c "CREATE DATABASE app OWNER app TEMPLATE template0" && pg_restore -h db -U app -d app --no-owner --single-transaction ${FROM}/db.dump`,
     );
   });
 

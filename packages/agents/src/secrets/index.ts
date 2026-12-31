@@ -14,6 +14,7 @@ export {
   willWriteRecoveryCopy,
 } from "./copy";
 export { COPY_PATH, copyPath } from "./files";
+export { type SealingDeps, sealingRecipients, settleRecoveryKeys } from "./recipients";
 export { type RestoreResult, restoreConflictText, restoreRecoveryCopy } from "./restore";
 export {
   type KeyHandover,

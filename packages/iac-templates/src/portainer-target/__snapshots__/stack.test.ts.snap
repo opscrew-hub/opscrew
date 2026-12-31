@@ -92,7 +92,7 @@ services:
       - 443:443
       - 443:443/udp
     labels:
-      dev.opscrew.caddyfile-sha256: add6a4c41175e5196f07f13053643602a8807396d2ceb75c50b985a0560c7acb
+      dev.opscrew.caddyfile-sha256: 1514c83da0aa2769571039c6201a42993a138f639d2c5006b8d4446ee16d5f9f
     configs:
       - source: caddyfile
         target: /etc/caddy/Caddyfile
@@ -135,9 +135,26 @@ configs:
       	encode zstd gzip
       	reverse_proxy app:3000 {
       		flush_interval -1
+      		header_up X-Forwarded-For {client_ip}
+      		header_up X-Real-IP {http.request.header.X-Real-IP}
       		lb_try_duration 30s
       		lb_try_interval 250ms
       	}
+      	# The app gets the client's address in X-Forwarded-For and X-Real-IP only.
+      	request_header X-Real-IP {client_ip}
+      	request_header X-Forwarded-For {client_ip}
+      	request_header -X-Forwarded-Host
+      	request_header -X-Forwarded-Proto
+      	request_header -X-Forwarded-Scheme
+      	request_header -X-Forwarded-Ssl
+      	request_header -X-Forwarded-Port
+      	request_header -Forwarded
+      	request_header -X-Client-IP
+      	request_header -X-Cluster-Client-IP
+      	request_header -True-Client-IP
+      	request_header -CF-Connecting-IP
+      	request_header -CF-Connecting-IPv6
+      	request_header -Fastly-Client-IP
       	header {
       		Strict-Transport-Security "max-age=31536000; includeSubDomains"
       		-Server
@@ -227,9 +244,9 @@ services:
     image: <pin:IMAGES.caddy>
     restart: unless-stopped
     ports:
-      - 8080:80
+      - 0.0.0.0:8080:80
     labels:
-      dev.opscrew.caddyfile-sha256: a7c0a6553c9ce1d155b9cfb8a5e7601d65d12a80d35417056013fdeaefa1de78
+      dev.opscrew.caddyfile-sha256: 2ac806c6f1fda99b772e3da76b0d1bccc9ae7d845b815ed2dbda84f2cf5ac0cd
     configs:
       - source: caddyfile
         target: /etc/caddy/Caddyfile
@@ -259,6 +276,7 @@ configs:
       {
       	servers {
       		trusted_proxies static private_ranges
+      		trusted_proxies_strict
       	}
       }
 
@@ -271,9 +289,19 @@ configs:
       	encode zstd gzip
       	reverse_proxy app:3000 {
       		flush_interval -1
+      		header_up X-Real-IP {http.request.header.X-Real-IP}
       		lb_try_duration 30s
       		lb_try_interval 250ms
       	}
+      	# The app gets the client's address in X-Forwarded-For and X-Real-IP only.
+      	request_header X-Real-IP {client_ip}
+      	request_header -Forwarded
+      	request_header -X-Client-IP
+      	request_header -X-Cluster-Client-IP
+      	request_header -True-Client-IP
+      	request_header -CF-Connecting-IP
+      	request_header -CF-Connecting-IPv6
+      	request_header -Fastly-Client-IP
       	header {
       		Strict-Transport-Security "max-age=31536000; includeSubDomains"
       		-Server
@@ -643,7 +671,7 @@ services:
     image: <pin:IMAGES.caddy>
     restart: unless-stopped
     labels:
-      dev.opscrew.caddyfile-sha256: 8e9c2a7ee875a12ff597a177425949d4661c83f93ca0056912744b7a3b6f6466
+      dev.opscrew.caddyfile-sha256: 1709b92a4b28c9a779d6000fdb5307e0ddfa76389eca73666b62ff3865be64c8
     configs:
       - source: caddyfile
         target: /etc/caddy/Caddyfile
@@ -700,6 +728,14 @@ configs:
   caddyfile:
     content: |
       # Served through a Cloudflare Tunnel: Cloudflare terminates TLS, Caddy serves plain HTTP.
+      # Requests from the tunnel's connector carry the visitor's address in CF-Connecting-IP.
+      {
+      	servers {
+      		trusted_proxies static private_ranges
+      		client_ip_headers CF-Connecting-IP
+      	}
+      }
+
       http://shop.example.com {
       	@http_visitor header Cf-Visitor \`*"http"*\`
       	redir @http_visitor https://{host}{uri} 308
@@ -711,9 +747,28 @@ configs:
       	encode zstd gzip
       	reverse_proxy app:3000 {
       		flush_interval -1
+      		header_up X-Forwarded-For {client_ip}
+      		header_up X-Forwarded-Proto https
+      		header_up X-Real-IP {http.request.header.X-Real-IP}
       		lb_try_duration 30s
       		lb_try_interval 250ms
       	}
+      	# The app gets the client's address in X-Forwarded-For and X-Real-IP only.
+      	request_header X-Real-IP {client_ip}
+      	request_header X-Forwarded-For {client_ip}
+      	request_header -X-Forwarded-Host
+      	request_header X-Forwarded-Proto https
+      	request_header -X-Forwarded-Scheme
+      	request_header -X-Forwarded-Ssl
+      	request_header -X-Forwarded-Port
+      	request_header -Forwarded
+      	request_header -X-Client-IP
+      	request_header -X-Cluster-Client-IP
+      	request_header -True-Client-IP
+      	request_header -CF-Connecting-IPv6
+      	request_header -Fastly-Client-IP
+      	@opscrew_not_from_edge not remote_ip private_ranges
+      	request_header @opscrew_not_from_edge -CF-Connecting-IP
       	header {
       		Strict-Transport-Security "max-age=31536000; includeSubDomains"
       		-Server
@@ -1334,7 +1389,7 @@ services:
     image: <pin:IMAGES.caddy>
     restart: unless-stopped
     labels:
-      dev.opscrew.caddyfile-sha256: 8e9c2a7ee875a12ff597a177425949d4661c83f93ca0056912744b7a3b6f6466
+      dev.opscrew.caddyfile-sha256: 1709b92a4b28c9a779d6000fdb5307e0ddfa76389eca73666b62ff3865be64c8
     configs:
       - source: caddyfile
         target: /etc/caddy/Caddyfile
@@ -1395,6 +1450,14 @@ configs:
   caddyfile:
     content: |
       # Served through a Cloudflare Tunnel: Cloudflare terminates TLS, Caddy serves plain HTTP.
+      # Requests from the tunnel's connector carry the visitor's address in CF-Connecting-IP.
+      {
+      	servers {
+      		trusted_proxies static private_ranges
+      		client_ip_headers CF-Connecting-IP
+      	}
+      }
+
       http://shop.example.com {
       	@http_visitor header Cf-Visitor \`*"http"*\`
       	redir @http_visitor https://{host}{uri} 308
@@ -1406,9 +1469,28 @@ configs:
       	encode zstd gzip
       	reverse_proxy app:3000 {
       		flush_interval -1
+      		header_up X-Forwarded-For {client_ip}
+      		header_up X-Forwarded-Proto https
+      		header_up X-Real-IP {http.request.header.X-Real-IP}
       		lb_try_duration 30s
       		lb_try_interval 250ms
       	}
+      	# The app gets the client's address in X-Forwarded-For and X-Real-IP only.
+      	request_header X-Real-IP {client_ip}
+      	request_header X-Forwarded-For {client_ip}
+      	request_header -X-Forwarded-Host
+      	request_header X-Forwarded-Proto https
+      	request_header -X-Forwarded-Scheme
+      	request_header -X-Forwarded-Ssl
+      	request_header -X-Forwarded-Port
+      	request_header -Forwarded
+      	request_header -X-Client-IP
+      	request_header -X-Cluster-Client-IP
+      	request_header -True-Client-IP
+      	request_header -CF-Connecting-IPv6
+      	request_header -Fastly-Client-IP
+      	@opscrew_not_from_edge not remote_ip private_ranges
+      	request_header @opscrew_not_from_edge -CF-Connecting-IP
       	header {
       		Strict-Transport-Security "max-age=31536000; includeSubDomains"
       		-Server
@@ -1906,7 +1988,7 @@ services:
     image: <pin:IMAGES.caddy>
     restart: unless-stopped
     labels:
-      dev.opscrew.caddyfile-sha256: 8e9c2a7ee875a12ff597a177425949d4661c83f93ca0056912744b7a3b6f6466
+      dev.opscrew.caddyfile-sha256: 1709b92a4b28c9a779d6000fdb5307e0ddfa76389eca73666b62ff3865be64c8
     configs:
       - source: caddyfile
         target: /etc/caddy/Caddyfile
@@ -1966,6 +2048,14 @@ configs:
   caddyfile:
     content: |
       # Served through a Cloudflare Tunnel: Cloudflare terminates TLS, Caddy serves plain HTTP.
+      # Requests from the tunnel's connector carry the visitor's address in CF-Connecting-IP.
+      {
+      	servers {
+      		trusted_proxies static private_ranges
+      		client_ip_headers CF-Connecting-IP
+      	}
+      }
+
       http://shop.example.com {
       	@http_visitor header Cf-Visitor \`*"http"*\`
       	redir @http_visitor https://{host}{uri} 308
@@ -1977,9 +2067,28 @@ configs:
       	encode zstd gzip
       	reverse_proxy app:3000 {
       		flush_interval -1
+      		header_up X-Forwarded-For {client_ip}
+      		header_up X-Forwarded-Proto https
+      		header_up X-Real-IP {http.request.header.X-Real-IP}
       		lb_try_duration 30s
       		lb_try_interval 250ms
       	}
+      	# The app gets the client's address in X-Forwarded-For and X-Real-IP only.
+      	request_header X-Real-IP {client_ip}
+      	request_header X-Forwarded-For {client_ip}
+      	request_header -X-Forwarded-Host
+      	request_header X-Forwarded-Proto https
+      	request_header -X-Forwarded-Scheme
+      	request_header -X-Forwarded-Ssl
+      	request_header -X-Forwarded-Port
+      	request_header -Forwarded
+      	request_header -X-Client-IP
+      	request_header -X-Cluster-Client-IP
+      	request_header -True-Client-IP
+      	request_header -CF-Connecting-IPv6
+      	request_header -Fastly-Client-IP
+      	@opscrew_not_from_edge not remote_ip private_ranges
+      	request_header @opscrew_not_from_edge -CF-Connecting-IP
       	header {
       		Strict-Transport-Security "max-age=31536000; includeSubDomains"
       		-Server

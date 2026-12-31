@@ -7,7 +7,7 @@ import {
   type PortainerEndpoint,
   portainerClient,
 } from "@opscrew/connector-portainer";
-import { isUserFacingError } from "@opscrew/core";
+import { isUserFacingError, requireOwnLocalState } from "@opscrew/core";
 import type { PhaseDeps } from "../context";
 import { hasEnv } from "../domain/registrars";
 import { PORTAINER_TOKEN_VAR } from "../providers";
@@ -46,6 +46,7 @@ const INTERVIEW_FIX =
  */
 export async function readPortainerRecord(deps: PhaseDeps): Promise<PortainerRecord> {
   try {
+    requireOwnLocalState(deps.paths);
     const connection = await readPortainerConnection(deps.paths);
     if (connection !== undefined) hidePortainerAddress(deps.redactor, connection.url);
     return { connection };

@@ -32,6 +32,7 @@ import {
   quietLook,
   type TestPhaseDeps,
   testPlan,
+  withLaptop,
 } from "../testing";
 import { sitePlan } from "../testing/serverless";
 import { tunable } from "../tuning";
@@ -975,6 +976,25 @@ describe("runAdvise: the database check", () => {
         target: "server app",
       }),
     );
+  });
+
+  it("asks what every login may create only for a device with a login of its own", async () => {
+    const plan = withLaptop(onePlan());
+    const granted = DeployPlanSchema.parse({
+      ...plan,
+      network: {
+        ...plan.network,
+        grants: [{ device: "laptop", service: "db", access: "read-only" }],
+      },
+    });
+    for (const [given, found] of [
+      [plan, false],
+      [granted, true],
+    ] as const) {
+      const s = await oneServer({ plan: given, host: { ...SHORT, database: TROUBLED } });
+      const report = valid(await runAdvise(s.deps, s.plan, s.options));
+      expect(ids(report).includes("db.app.device-creates")).toBe(found);
+    }
   });
 
   it("reads a database on an extra server there", async () => {

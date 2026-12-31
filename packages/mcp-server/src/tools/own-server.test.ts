@@ -35,6 +35,7 @@ import {
 } from "@opscrew/agents/testing";
 import type { RemoteExec, ResourceChange } from "@opscrew/contracts";
 import {
+  claimLocalState,
   findExecutable,
   NodeCommandRunner,
   OpsCrewError,
@@ -149,6 +150,7 @@ async function connect(options: Options = {}) {
     OPSCREW_HOME: home,
   };
   const paths = resolveProjectPaths(root, { env });
+  claimLocalState(paths);
   if (options.login !== false) {
     await recordOwnServer(paths, {
       host: OWN_IPV4,

@@ -13,7 +13,7 @@ import {
   testContext,
   testPlan,
 } from "../__fixtures__/plans";
-import { garageStoragePlan } from "../catalog/__fixtures__/plans";
+import { garageStoragePlan, withLogins } from "../catalog/__fixtures__/plans";
 import { renderCheck } from "../check";
 import { renderDependabot } from "../dependabot";
 import { ACTIONS } from "../pins";
@@ -47,6 +47,22 @@ function storagePlan(): DeployPlan {
   return withDrills(
     DeployPlanSchema.parse({ ...plan, deploy: { ...plan.deploy, snapshotStop: ["bucket"] } }),
   );
+}
+
+/**
+ * A database with the app's own logins (047) and an extension: the deploy's setup, and the loads of the
+ * rollback, the snapshots and the drill, are other scripts than with one login.
+ */
+function separateLoginsPlan(): DeployPlan {
+  const plan = withLogins(serverPlan());
+  return DeployPlanSchema.parse({
+    ...plan,
+    services: plan.services.map((service) =>
+      service.kind === "postgres"
+        ? { ...service, options: { ...service.options, extensions: ["vector"] } }
+        : service,
+    ),
+  });
 }
 
 /** `plan` on another CI provider, with that provider's default workflow path. */
@@ -157,6 +173,7 @@ const FIXTURES: readonly {
       ["several-servers", withDrills(splitPlan())],
       ["home-runner-machine", withDrills(homePlan({ runner: "host" }))],
       ["storage-server", storagePlan()],
+      ["separate-logins", withDrills(separateLoginsPlan())],
     ] as const
   ).map(([name, plan]) => ({
     name,
@@ -315,6 +332,36 @@ const FIXTURES: readonly {
       ),
     templates: [[/./, "bitbucket-deploy"]],
   },
+  ...(
+    [
+      ["gitlab", "gitlab-deploy", { provider: "gitlab-ci", registry: "gitlab-registry" }],
+      [
+        "forgejo",
+        "forgejo-gitea-deploy",
+        { provider: "forgejo-actions", registry: "forgejo-registry" },
+      ],
+      [
+        "azure-pipelines",
+        "azure-pipelines-deploy",
+        { provider: "azure-pipelines", registry: "acr", registryHost: "acmeshop.azurecr.io" },
+      ],
+      [
+        "bitbucket",
+        "bitbucket-deploy",
+        { provider: "bitbucket-pipelines", registry: "bitbucket-packages" },
+      ],
+    ] as const
+  ).map(([name, template, cicd]) => ({
+    name: `${name}-separate-logins`,
+    files: () =>
+      renderWorkflowFiles(
+        onCi(separateLoginsPlan(), cicd),
+        testContext(
+          name === "azure-pipelines" ? { github: { owner: "acme/Shop", repo: "Web" } } : {},
+        ),
+      ),
+    templates: [[/./, template]] as [RegExp, TemplateId][],
+  })),
   ...BEHIND_ACCESS.map(([name, plan, id]) => ({
     name: `${name}-access`,
     files: () => {

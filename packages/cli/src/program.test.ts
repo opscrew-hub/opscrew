@@ -16,6 +16,10 @@ import { eventClient } from "./ui/events/__fixtures__/client";
 import { eventSessionOf } from "./ui/events/context";
 import { clackPrompts } from "./ui/prompts";
 
+// Without OPSCREW_HOME a command writes below the user's home: here a folder of this test run.
+process.env.HOME = path.join(tmpdir(), "opscrew-test-home");
+process.env.USERPROFILE = process.env.HOME;
+
 const argv = (...args: string[]) => ["node", "opscrew", ...args];
 
 let dir: string;

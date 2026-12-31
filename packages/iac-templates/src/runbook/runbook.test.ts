@@ -1,6 +1,7 @@
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { noWebPlan, testContext, testServices } from "../__fixtures__/plans";
+import { withLogins } from "../catalog/__fixtures__/plans";
 import type { EdgeProxy } from "../edge";
 import {
   cell,
@@ -68,6 +69,17 @@ const ctx: RenderContext = {
 const deployed: RenderContext = { ...ctx, serverIpv4: IPV4, serverIpv6: IPV6 };
 
 describe("renderRunbook", () => {
+  it("loads a dump by hand only while the app has one login, and names the restore otherwise", () => {
+    const one = renderRunbook(plan(), deployed).content;
+    expect(one).toContain(`'psql -U "$POSTGRES_USER" "$POSTGRES_DB"' < backup.sql`);
+    const separate = renderRunbook(withLogins(plan()), deployed).content;
+    expect(separate).toContain("> backup.sql");
+    expect(separate).not.toContain("psql -U");
+    expect(separate).toMatch(
+      /take a snapshot with `[^`]+ snapshot` and restore it with `[^`]+ restore <id>`/,
+    );
+  });
+
   it("uses the real domain, SSH command and rollback steps (spec US4 scenario 3)", () => {
     const file = renderRunbook(plan({ domain: "shop.example.com" }), deployed);
     expect(file.path).toBe("opscrew/RUNBOOK.md");
@@ -101,6 +113,19 @@ describe("renderRunbook", () => {
       "€7.09 per month (excl. VAT, estimate from Hetzner's price list of 2026-06-15)",
     );
     expect(file.content).toMatchSnapshot();
+  });
+
+  it("says that Bitbucket's pipeline file holds the address, also behind the proxy (#638)", () => {
+    const base = plan({ domain: "shop.example.com" });
+    const bitbucket = DeployPlanSchema.parse({
+      ...base,
+      cicd: { provider: "bitbucket-pipelines", registry: "bitbucket-packages", branch: "main" },
+    });
+    const content = renderRunbook(bitbucket, deployed).content;
+    expect(content).toContain("`bitbucket-pipelines.yml` holds the server's IP address");
+    expect(content).toContain("hidden from visitors by Cloudflare: `opscrew status` shows them");
+    expect(content).not.toMatch(/not written in this repository|kept private/);
+    expect(content).not.toContain(IPV4);
   });
 
   it("never writes the server's address behind Cloudflare's proxy", () => {
@@ -379,6 +404,7 @@ describe("the runbook's shared rows", () => {
         "`opscrew/proxy/additions.openlitespeed` holds this app's own OpenLiteSpeed contexts for its paths",
       );
       expect(content).toContain("(`caddy`, `nginx` or `openlitespeed`)");
+      expect(content).toContain("the edge's service `openlitespeed-relay`");
       expect(content).toContain("certbot gets the first certificate from Let's Encrypt");
       expect(content).toContain(
         "OpenLiteSpeed restarts gracefully, ending only connections older than five minutes.",

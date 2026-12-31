@@ -19,7 +19,9 @@ import {
   exists,
   listText,
   OpsCrewError,
+  PlantedRepositoryError,
   type ProjectPaths,
+  plantedRefusal,
   plural,
   readTextIfExists,
   sha256Hex,
@@ -106,7 +108,8 @@ export function valuesFile(deps: Pick<PhaseDeps, "paths">): string {
 
 /**
  * Stops (`INVALID_INPUT`, before any change and before it is read) when `.env.<env>` is there
- * and git doesn't ignore it (`git check-ignore`): a commit could take the previews' values.
+ * and git doesn't ignore it (`git check-ignore`): a commit could take the previews' values. Stops
+ * too when Git can't say.
  */
 export async function requireIgnoredValues(
   deps: Pick<PhaseDeps, "paths" | "runner" | "env">,
@@ -121,6 +124,17 @@ export async function requireIgnoredValues(
     timeoutMs: 120_000,
   });
   if (ignored.exitCode === 0) return;
+  if (ignored.exitCode !== 1) {
+    const planted = plantedRefusal(ignored.stderr);
+    if (planted !== undefined) throw new PlantedRepositoryError(planted);
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      `Git couldn't say whether it ignores ${file}, which holds the previews' values. Nothing was changed.`,
+      {
+        hint: `Run \`git status\` in ${root}: it says what is wrong. Fix that, then run \`${command}\` again.`,
+      },
+    );
+  }
   throw new OpsCrewError(
     "INVALID_INPUT",
     `${file} holds the previews' values, and git doesn't ignore it, so a commit could take them. Nothing was changed.`,

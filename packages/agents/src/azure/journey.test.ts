@@ -12,6 +12,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { CLIENT_ADDRESS_HEADERS, SITE_HEADERS } from "@opscrew/contracts";
 import {
   loadManagedProviderPlugin,
   registerBundledManagedProvider,
@@ -601,7 +602,8 @@ ${filled(step.run)}`;
       name,
       filled(String(value)),
     ]);
-    const ran = await run("bash", ["-c", script], {
+    await writeFile(join(folder, "step.sh"), script);
+    const ran = await run("bash", [join(folder, "step.sh").replaceAll("\\", "/")], {
       env: {
         ...process.env,
         ...Object.fromEntries(env),
@@ -1008,6 +1010,10 @@ describe.skipIf(process.platform !== "linux")("an app on a virtual machine at Az
     expect(caddy.environment.CADDYFILE).toMatch(
       /^\{\$OPSCREW_SITES\} \{[^}]+reverse_proxy app:3000 /,
     );
+    expect(caddy.environment.CADDYFILE).toContain("    header_up X-Real-IP {client_ip}\n");
+    for (const name of [...CLIENT_ADDRESS_HEADERS, ...SITE_HEADERS]) {
+      expect(caddy.environment.CADDYFILE).toContain(`\n  request_header -${name}\n`);
+    }
     expect((await files())["network.tf"]).toMatch(/destination_port_range\s+= "80"/);
   });
 

@@ -4,7 +4,6 @@
  * The project may be anyone's, so nothing in it is followed out of its folder, waited for, or
  * written on as it is.
  */
-import { execFileSync } from "node:child_process";
 import {
   closeSync,
   constants,
@@ -16,6 +15,7 @@ import {
   realpathSync,
 } from "node:fs";
 import path from "node:path";
+import { gitSync } from "../git-safety";
 
 /** What a project's `.gitattributes` files and git-secret's list say about its files. */
 export interface OpenedFiles {
@@ -187,10 +187,8 @@ function gitFolder(top: string): string | undefined {
   try {
     if (lstatSync(own).isDirectory()) return own;
     // A linked worktree or a submodule: Git knows which folder it takes.
-    const folder = execFileSync("git", ["-C", top, "rev-parse", "--git-common-dir"], {
-      encoding: "utf8",
+    const folder = gitSync(["-C", top, "rev-parse", "--git-common-dir"], {
       timeout: 10_000,
-      stdio: ["ignore", "pipe", "ignore"],
     }).replace(/\r?\n$/, "");
     return path.resolve(top, folder);
   } catch {

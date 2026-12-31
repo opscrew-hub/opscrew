@@ -24,6 +24,7 @@ import {
   recordedSecretValues,
   refreshFolderRecoveryCopy,
   requireGitRepo,
+  settleRecoveryKeys,
   setupGitHub,
   setupGitPlatform,
   steamLoginRows,
@@ -329,6 +330,7 @@ export function registerValuesTools(
             openPrs,
             workflowPaths,
           });
+          if (checked.kind !== "site") await settleRecoveryKeys(callPhase);
           const changed = await changePlatformAppValues(callPhase, plan, checked, values, setup, {
             decision,
             deferNextStepNote: true,
@@ -410,6 +412,8 @@ export function registerValuesTools(
           openPrs,
           workflowPaths,
         });
+        // What would stop the copy's update, in the user's own folder too, stops before a value is stored.
+        if (checked.kind !== "site") await settleRecoveryKeys(callPhase);
         const changed = await changeAppValues(callPhase, plan, checked, values, github, {
           decision,
           deferNextStepNote: true,

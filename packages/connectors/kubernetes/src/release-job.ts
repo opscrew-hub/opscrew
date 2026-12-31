@@ -1,4 +1,10 @@
-import { durationText, OpsCrewError, realSleep } from "@opscrew/core";
+import {
+  durationText,
+  maskStartSecrets,
+  OpsCrewError,
+  realSleep,
+  withoutCutFirstLines,
+} from "@opscrew/core";
 import {
   K8sApiError,
   type K8sClient,
@@ -113,9 +119,12 @@ export async function fetchJobPodLogs(
       const raw = await client.requestText({
         method: "GET",
         path: `/api/v1/namespaces/${encodeURIComponent(namespace)}/pods/${encodeURIComponent(podName)}/log`,
-        query: { tailLines },
+        // Two more than are shown: a line the tail starts inside is left out.
+        query: { tailLines: tailLines + 2 },
       });
-      const redacted = client.redact(raw).trimEnd();
+      const whole = withoutCutFirstLines(raw, tailLines + 2).slice(-tailLines);
+      // A game's start parameters go too: the Job runs the app's image.
+      const redacted = client.redact(maskStartSecrets(whole.join("\n"))).trimEnd();
       if (redacted !== "") {
         sections.push(pods.length > 1 ? `[pod/${podName}]\n${redacted}` : redacted);
       }

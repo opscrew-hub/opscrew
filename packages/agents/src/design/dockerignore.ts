@@ -9,14 +9,13 @@
  * For an existing `.env.example`, reports missing detected variable names and appends only
  * `NAME=` lines (names only, never values) without overwriting existing lines.
  */
-import { listText, type OpenedFiles, OpsCrewError } from "@opscrew/core";
+import { listText, type OpenedFiles, OpsCrewError, shownPath } from "@opscrew/core";
 import {
   DOCKERIGNORE_PROTECTIVE_RULES,
   dockerIgnoreRules,
   ignorePattern,
   SECRET_FILE_PATTERNS,
 } from "@opscrew/iac-templates";
-import { shownPath } from "../publish/contents";
 
 /** OpsCrew's own `!` exception targets from {@link SECRET_FILE_PATTERNS} (always files, never folders). */
 const STARTER_EXCEPTION_TARGETS = new Set(

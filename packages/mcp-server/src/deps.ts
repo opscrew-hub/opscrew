@@ -74,6 +74,11 @@ export interface PhaseDepsExtras {
   app?: string | undefined;
   /** The app's environment the call acts on (its `environment` input, resolved); default prod. */
   environment?: string;
+  /**
+   * `unused`: the tool reads no record of `.opscrew/`, so it goes on where records that came with
+   * the repository stop every other tool (`buildPhaseDeps`).
+   */
+  localState?: "unused";
 }
 
 /** Builds the `PhaseDeps` for one tool call on the project at `projectDir` (absolute). */
@@ -201,6 +206,7 @@ function createDefaultPhaseDepsFactory(
       env: await deps.callEnv(extras.reporter),
       ...(extras.app === undefined ? {} : { app: extras.app }),
       ...(extras.environment === undefined ? {} : { environment: extras.environment }),
+      ...(extras.localState === undefined ? {} : { localState: extras.localState }),
       reporter: extras.reporter,
       redactor: extras.redactor,
       approvalHandler: extras.approvalHandler ?? new RefusingApprovalHandler(deps.clock),

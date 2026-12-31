@@ -42,7 +42,7 @@ import {
   tunnelMode,
   usesOriginMtls,
 } from "@opscrew/iac-templates";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { cloudflareAccessAdminPortsOf, type DeployPlan } from "@opscrew/plan-schema";
 import { CERTIFICATE_WARN_DAYS, daysLeft } from "@opscrew/secops";
 import { parse } from "yaml";
 import { z } from "zod";
@@ -205,14 +205,17 @@ export async function forgetNextOriginTls(deps: Pick<PhaseDeps, "paths">): Promi
 
 /**
  * The app's hostnames that get origin TLS: those Cloudflare's proxy serves when OpsCrew's proxy is
- * their public origin (a server, or OpsCrew's Caddy in a Portainer stack in web mode `caddy`).
+ * their public origin (a server, or OpsCrew's Caddy in a Portainer stack in web mode `caddy`), the
+ * public admin pages behind Cloudflare Access included: the client certificate is what keeps another
+ * account's requests, which come from Cloudflare's addresses too, from going past Access.
  * None behind a Cloudflare Tunnel (no public origin, FR-1409), for a DNS-only domain, or behind the
  * user's own proxy.
  */
 export function originTlsHostnames(plan: DeployPlan): string[] {
   if (plan.dns.provider !== "cloudflare" || !plan.dns.proxied || tunnelMode(plan)) return [];
   if (plan.target.provider === "portainer" && plan.target.web.mode !== "caddy") return [];
-  return [...siteHosts(plan)].sort();
+  const pages = cloudflareAccessAdminPortsOf(plan).map((page) => page.public.hostname);
+  return [...siteHosts(plan), ...pages].sort();
 }
 
 /**

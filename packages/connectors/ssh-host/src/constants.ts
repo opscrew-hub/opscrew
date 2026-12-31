@@ -1,4 +1,4 @@
-import { sha256Hex } from "@opscrew/core";
+import { POSTGRES_SESSION, sha256Hex } from "@opscrew/core";
 import { z } from "zod";
 
 /** The parent of each app's folder: its Compose project and env files (see {@link appDirs}). */
@@ -500,7 +500,7 @@ const STANDBY_READ = [
   "case $s in -*|*[!a-z0-9-]*) continue;; esac;",
   // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's parameter expansion.
   "e=${e:-$(($(date +%s)+30))}; n=$((e-$(date +%s))); test $n -gt 0 || continue; test $n -lt 20 || n=20;",
-  "timeout -s KILL $n docker compose -p $a exec -T -e PGOPTIONS='-c statement_timeout=5000 -c default_transaction_read_only=on' $s",
+  `timeout -s KILL $n docker compose -p $a exec -T -e PGOPTIONS='${POSTGRES_SESSION} -c statement_timeout=5000 -c default_transaction_read_only=on' $s`,
   "psql -X -q -At -v ON_ERROR_STOP=1 -U app -d app",
   "-c 'SELECT 1, application_name, state FROM pg_stat_replication'",
   "-c 'SELECT 2, slot_name, wal_status FROM pg_replication_slots'",

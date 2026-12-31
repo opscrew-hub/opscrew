@@ -15,7 +15,7 @@ import { drillCommandText } from "./drill-core";
 import type { DrillReport } from "./types";
 
 /** Where a drill ran: research R27's rows. */
-export type DrillTarget = "server" | "computer" | "portainer" | "hosting";
+export type DrillTarget = "server" | "swarm" | "computer" | "portainer" | "hosting";
 
 /** What to do on a server or this computer about a copy that could not be made or started. */
 const LOOK_AT_IT = (flags: string, id: string | undefined) =>
@@ -52,6 +52,14 @@ export const DRILL_TARGET_WORDS: Record<
     logged: IN_ITS_LOG,
     notRemoved: REMOVE_IT,
     failedHint: LOOK_AT_IT,
+  },
+  swarm: {
+    proves: () =>
+      "each database's dump loads into a throwaway server of its own with no network, and holds its tables; the app itself wasn't started",
+    logged: IN_ITS_LOG,
+    notRemoved: (flags) =>
+      `its copy could not be removed: the next \`${drillCommandText(flags)}\` removes it first`,
+    failedHint: FIX_IT,
   },
   computer: {
     proves: (app, health) =>
@@ -137,6 +145,7 @@ export function drillSummary(record: DrillRecord, o: DrillWords): string {
   const reason = record.reason ?? "";
   switch (record.result) {
     case "healthy": {
+      if (o.target === "swarm") return `${snapshot} restored, and its databases hold their tables.`;
       const state = record.health?.state === "healthy" ? "became healthy" : "started";
       return `${snapshot} restored, and the app ${state} on it${healthWords(record.health)}, with no internet and without your production .env.`;
     }
@@ -168,6 +177,9 @@ export function drillSummary(record: DrillRecord, o: DrillWords): string {
         case "timeout":
           return `The drill ran past its ${DRILL_LIMIT_SECONDS / 60}-minute limit, so OpsCrew stopped it and removed the copy.`;
         case "leftovers":
+          if (o.target === "swarm") {
+            return `OpsCrew could not remove what an earlier drill left, so it started no new one: ${DRILL_TARGET_WORDS.swarm.notRemoved(o.flags)}.`;
+          }
           return `OpsCrew could not remove what an earlier drill left, so it started no new one. Run \`${drillCommandText(o.flags, { remove: true })}\`, then the drill again.`;
         case "stopped":
           return "The drill was stopped before it ended, and its copy removed.";

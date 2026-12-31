@@ -922,7 +922,7 @@ Each snapshot taken by hand or on the schedule is encrypted on the machine that 
 then uploaded: to a bucket of its own that OpsCrew creates, to
 [your own S3-compatible bucket](#your-own-s3-compatible-bucket), or to
 [a folder on your own machine](#your-own-machine-over-sftp) over SFTP. The server holds only your
-age key's public half, never the key itself, so only your key opens the copies.
+age key's public half, never the key itself, so only that key opens the copies.
 
 A [Docker Swarm](docker-swarm.md#backups) has no such copy yet: OpsCrew refuses these commands there,
 and you copy the snapshots off its data node yourself.

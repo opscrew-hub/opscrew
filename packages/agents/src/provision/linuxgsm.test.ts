@@ -329,9 +329,15 @@ describe("cloud bare-metal LinuxGSM host plan (feature 082, ADR 0043)", () => {
     const starbound = note("sbserver");
     expect(starbound).toContain("set runRconServer to false");
     expect(starbound).toContain("change rconServerPassword");
-    expect(note("fctrserver")).toContain(
-      "remove OpsCrew's block at the end of HOME/lgsm/config-lgsm/fctrserver/secrets-fctrserver.cfg",
-    );
+    // Without the block, LinuxGSM's public password would open their RCON.
+    for (const script of ["fctrserver", "inssserver", "rustserver"]) {
+      const kept = note(script);
+      expect(kept).toContain(
+        `Leave OpsCrew's block at the end of HOME/lgsm/config-lgsm/${script}/secrets-${script}.cfg`,
+      );
+      expect(kept).toContain("run `opscrew provision` before the game starts again");
+      expect(kept).not.toContain("To turn RCON off");
+    }
     expect(note("dayzserver")).toContain("remove RConPassword and RConPort from");
     expect(note("q3server")).toContain(
       "empty rconpassword in HOME/serverfiles/baseq3/q3server.cfg",

@@ -2568,7 +2568,7 @@ describe("a script approves an AWS plan by the hash --plan-only printed (#86)", 
     const engine = filedEngine();
     const result = await run(deps, plan, engine, { planOnly: true });
 
-    const saved = await findSavedPlan(deps.paths.files.plansDir, result.planSummary.planHash);
+    const saved = await findSavedPlan(deps.paths, result.planSummary.planHash);
     expect(saved?.planFile.startsWith(deps.paths.files.plansDir)).toBe(true);
     expect(saved?.planFile.endsWith(".aws.tfplan")).toBe(true);
     expect(saved?.counts.create).toBe(1);
@@ -2591,7 +2591,7 @@ describe("a script approves an AWS plan by the hash --plan-only printed (#86)", 
     const [, planFile, applyOptions] = vi.mocked(engine.apply).mock.calls[0] ?? [];
     expect(planFile).toBe(first.planSummary.planFile);
     expect(applyOptions).toMatchObject({ approvedPlanHash: hash });
-    expect((await findSavedPlan(deps.paths.files.plansDir, hash))?.appliedAt).toBeDefined();
+    expect((await findSavedPlan(deps.paths, hash))?.appliedAt).toBeDefined();
   });
 
   it("plans again when the hash names a plan already applied, or none at all", async () => {

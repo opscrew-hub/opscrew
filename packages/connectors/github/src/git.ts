@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { delimiter, join } from "node:path";
 import type { CommandOptions, CommandResult, CommandRunner } from "@opscrew/contracts";
-import { OpsCrewError, Redactor } from "@opscrew/core";
+import { OpsCrewError, PlantedRepositoryError, plantedRefusal, Redactor } from "@opscrew/core";
 
 export interface GitStatusEntry {
   /** Two-letter porcelain status, e.g. ` M`, `??`, `A `. */
@@ -189,6 +189,9 @@ export class GitClient {
       timeoutMs: 120_000,
       ...options,
     });
+    // Whatever the call allows: Git refused a folder that looks like a repository of its own.
+    const planted = result.exitCode === 0 ? undefined : plantedRefusal(result.stderr);
+    if (planted !== undefined) throw new PlantedRepositoryError(planted);
     if (result.exitCode !== 0 && !allowFailure) {
       // Redacted before the last lines are taken, so no part of a secret is left.
       const detail = this.#redactor
@@ -214,11 +217,16 @@ export class GitClient {
     return result;
   }
 
+  /**
+   * True in a Git checkout. Throws `PlantedRepositoryError` when Git refuses the folder, which holds
+   * files that look like a repository of its own: no `git init` should follow.
+   */
   async isRepo(): Promise<boolean> {
     try {
       const result = await this.#run(["rev-parse", "--is-inside-work-tree"], true);
       return result.exitCode === 0 && result.stdout.trim() === "true";
-    } catch {
+    } catch (error) {
+      if (error instanceof PlantedRepositoryError) throw error;
       return false;
     }
   }

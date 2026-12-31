@@ -252,7 +252,7 @@ describe.skipIf(!findExecutable("git"))("an OVHcloud app through OpsCrew's flows
       "ovhcloud_project_id",
     );
     // SecOps's checks of the plan, on the instance and its security group, all pass.
-    const saved = await findSavedPlan(p.deps.paths.files.plansDir, provisioned.planHash ?? "");
+    const saved = await findSavedPlan(p.deps.paths, provisioned.planHash ?? "");
     const onInstance = saved?.policy.filter((r) => r.resource === OVH_ADDRESSES.server);
     expect(onInstance?.map((r) => [r.policyId, r.passed])).toEqual([
       ["firewall-attached", true],

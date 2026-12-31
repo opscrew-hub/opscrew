@@ -254,10 +254,13 @@ describe("renderCaddyfile (the app's site on the shared edge)", () => {
         .replaceAll(/\t+X-Robots-Tag "noindex"\n/g, "")
         .replaceAll("/tls/shop-preview/", "/tls/shop/"),
     ).toBe(
-      origin.replace(
-        / \{\n\t\tclient_auth \{\n\t\t\tmode require_and_verify\n\t\t\ttrust_pool file \S+\n\t\t\}\n\t\}\n/,
-        "\n",
-      ),
+      // A preview's web ports take only Cloudflare, so its header stays.
+      origin
+        .replace("\trequest_header -CF-Connecting-IP\n", "")
+        .replace(
+          / \{\n\t\tclient_auth \{\n\t\t\tmode require_and_verify\n\t\t\ttrust_pool file \S+\n\t\t\}\n\t\}\n/,
+          "\n",
+        ),
     );
   });
 
@@ -435,9 +438,20 @@ describe("the app's healthcheck", () => {
       },
       deploy: { ...base.deploy, strategy: "recreate" as const },
     };
-    const services = parse(renderCompose(withPorts).content).services;
+    const plain = parse(renderCompose(withPorts).content);
+    const { services, networks } = parse(
+      renderCompose({ ...withPorts, app: { ...withPorts.app, publicPortsIpv6: true } }).content,
+    );
     expect(services.app.ports).toEqual(["25:2525/tcp", "465:465/tcp", "27015:27015/udp"]);
     expect(services.release.ports).toBeUndefined();
+    const own = `${base.app.name}-public`;
+    expect(services.app.networks).toContain(own);
+    expect(services.release.networks).not.toContain(own);
+    expect(networks[own]).toEqual({ external: true });
+    // Without the setting the app stays on the networks it had.
+    expect(plain.services.app.ports).toEqual(services.app.ports);
+    expect(plain.services.app.networks).toEqual(["internal"]);
+    expect(plain.networks).not.toHaveProperty(own);
   });
 
   it("adds neither to the one-off release service", () => {
@@ -454,9 +468,12 @@ describe("the switch between app copies", () => {
       testPlan({ provider: "own", access: "tunnel", domain: "shop.example.com" }),
       testContext(),
     ).content;
-    for (const content of [direct, tunnel]) {
+    for (const [content, proto] of [
+      [direct, ""],
+      [tunnel, "\t\theader_up X-Forwarded-Proto https\n"],
+    ]) {
       expect(content).toContain(
-        "\treverse_proxy shop-kamal-proxy:80 {\n\t\tflush_interval -1\n\t}\n",
+        `\treverse_proxy shop-kamal-proxy:80 {\n\t\tflush_interval -1\n\t\theader_up X-Forwarded-For {client_ip}\n${proto}\t\theader_up X-Real-IP {http.request.header.X-Real-IP}\n\t}\n`,
       );
       expect(content).not.toContain("app:3000");
     }

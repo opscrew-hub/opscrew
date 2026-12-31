@@ -223,7 +223,7 @@ function confirmOf(
  * apply; one that changes nothing is left out. `hints` says what to do about a damaged plan file.
  */
 export async function pendingPlans(
-  paths: Pick<ProjectPaths, "root" | "files">,
+  paths: Pick<ProjectPaths, "root" | "projectId" | "app" | "environment" | "files">,
   plan: DeployPlan | undefined,
   result: ProvisionResult,
   hints: Record<SavedPlanKind | "local", string>,
@@ -246,7 +246,7 @@ export async function pendingPlans(
       } else if (kind === "local") {
         if (!(await savedLocalPlanChanges(paths, hash, hints.local))) continue;
       } else {
-        saved = await findSavedPlan(paths.files.plansDir, hash);
+        saved = await findSavedPlan(paths, hash);
         // A saved plan that changes nothing can be approved too, but is not listed.
         if (kind === "infrastructure" && (saved === undefined || changesNothing(saved))) continue;
       }
@@ -308,14 +308,14 @@ export async function keepShownHash(
 
 /** {@link keepShownHash} for each plan of a `--plan-only` run's `result` that has no other file. */
 export async function keepShownHashes(
-  paths: Pick<ProjectPaths, "files">,
+  paths: Pick<ProjectPaths, "projectId" | "app" | "environment" | "files">,
   result: ProvisionResult,
 ): Promise<void> {
   for (const field of PLAN_FIELDS) {
     if (RESULT_FIELDS[field] !== "listed") continue;
     const value = result[field];
     for (const hash of value === undefined ? [] : [value].flat()) {
-      if ((await findSavedPlan(paths.files.plansDir, hash)) === undefined) {
+      if ((await findSavedPlan(paths, hash)) === undefined) {
         await keepShownHash(paths, hash);
       }
     }

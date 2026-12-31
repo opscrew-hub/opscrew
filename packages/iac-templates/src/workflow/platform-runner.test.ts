@@ -84,11 +84,8 @@ describe("GitLab on a runner of the user's own", () => {
             expect.arrayContaining([expect.stringMatching(/^(image|services|before_script)$/)]),
           );
           const script = job.script?.join("\n") ?? "";
-          // The switch script's own logout names the registry of GitHub, on every platform; the
-          // job's `cleanup_logout` logs out of GitLab's. Nothing else names it.
-          expect(script.replaceAll("docker logout ghcr.io", ""), id).not.toMatch(
-            /\bapk\b|github|ghcr/i,
-          );
+          // Not even the switch script's own logout names GitHub's registry.
+          expect(script, id).not.toMatch(/\bapk\b|github|ghcr/i);
           if (BASH === undefined) continue;
           const syntax = spawnSync(BASH, ["-n"], { input: script, encoding: "utf8" });
           expect(syntax.stderr, id).toBe("");
@@ -108,6 +105,10 @@ describe("GitLab on a runner of the user's own", () => {
     // The server logs in to the registry with the job's token, in the app's own Docker settings.
     expect(server.deploy?.script?.join("\n")).toMatch(
       /"\$CI_JOB_TOKEN" \| DOCKER_CONFIG=\/srv\/apps\/shop\/\.docker docker login/,
+    );
+    // It ends with that login gone, whatever the logout by name did.
+    expect(server.deploy?.script?.find((line) => line.startsWith("cleanup_logout()"))).toContain(
+      "|| true; rm -f /srv/apps/shop/.docker/config.json;",
     );
   });
 

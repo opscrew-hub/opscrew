@@ -152,7 +152,7 @@ function homeRouterLines(plan: DeployPlan, flag: string): string[] {
 
 /** The pull request's line about the recovery copy at `path`, when it is in the pull request. */
 const recoveryCopyLine = (path: string) =>
-  `- \`${path}\`: the encrypted recovery copy of what OpsCrew keeps on your computer for this app (its generated secrets, the deploy key, the infrastructure state and its records). Only your age key opens it; the names of the files in it are readable. \`opscrew secrets restore\` rebuilds them on another computer.`;
+  `- \`${path}\`: the encrypted recovery copy of what OpsCrew keeps on your computer for this app (its generated secrets, the deploy key, the infrastructure state and its records). Only the age keys \`${SOPS_CONFIG_PATH}\` names open it; the names of the files in it are readable. \`opscrew secrets restore\` rebuilds them on another computer.`;
 
 export interface PublishResult {
   /** The branch holding the files: the current one when nothing was committed. */

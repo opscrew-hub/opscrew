@@ -7,6 +7,7 @@
  * `pg_stat_statements`, normalized, cut at 120 characters and redacted.
  */
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
+import { POSTGRES_SESSION } from "@opscrew/core";
 import { shellQuote } from "@opscrew/iac-templates";
 import { z } from "zod";
 import type {
@@ -37,8 +38,8 @@ export const PGOPTIONS = [
   .join(" ");
 
 /**
- * The fixed SQL texts (R21's six queries; the fourth in two steps), each one `SELECT` ending with
- * its only `;`. Durations are whole seconds, and a statement's text is on one line.
+ * The fixed SQL texts (R21's six queries, the fourth in two steps, and one more), each one `SELECT`
+ * ending with its only `;`. Durations are whole seconds, and a statement's text is on one line.
  */
 export const DATABASE_QUERIES = Object.freeze({
   /** 1. Sessions waiting for a lock, with the sessions holding it and the first one's app. */
@@ -57,12 +58,15 @@ export const DATABASE_QUERIES = Object.freeze({
    * normalized text of the data statements only (a utility statement keeps its literals).
    */
   statements:
-    "SELECT s.calls, s.total_exec_time, s.mean_exec_time, (SELECT sum(t.total_exec_time) FROM pg_stat_statements t WHERE t.dbid = s.dbid), left(regexp_replace(s.query, '\\s+', ' ', 'g'), 120) FROM pg_stat_statements s WHERE s.dbid = (SELECT oid FROM pg_database WHERE datname = current_database()) AND s.query ~* '^\\s*(select|insert|update|delete|with)\\M' ORDER BY s.total_exec_time DESC LIMIT 5;",
+    "SELECT s.calls, s.total_exec_time, s.mean_exec_time, (SELECT sum(t.total_exec_time) FROM :\"opscrew_statements\".pg_stat_statements t WHERE t.dbid = s.dbid), left(regexp_replace(s.query, '\\s+', ' ', 'g'), 120) FROM :\"opscrew_statements\".pg_stat_statements s WHERE s.dbid = (SELECT oid FROM pg_database WHERE datname = current_database()) AND s.query ~* '^\\s*(select|insert|update|delete|with)\\M' ORDER BY s.total_exec_time DESC LIMIT 5;",
   /** 5. The database's size. */
   size: "SELECT pg_database_size(current_database());",
   /** 6. The tables read in full the most (R23). */
   tables:
     "SELECT relname, seq_scan, seq_tup_read, coalesce(idx_scan, 0), n_live_tup FROM pg_stat_user_tables ORDER BY seq_tup_read DESC LIMIT 10;",
+  /** 7. Whether every login may create in the schema `public`; only with a device's login (018). */
+  publicCreates:
+    "SELECT count(*) FROM pg_namespace WHERE nspname = 'public' AND has_schema_privilege('public'::name, oid, 'CREATE');",
 });
 
 /** One of {@link DATABASE_QUERIES}. */
@@ -81,7 +85,7 @@ export const APPLICATION_NAME = "opscrew-advise";
  * name would win over one in `PGOPTIONS`.
  */
 export function databaseCommand(app: string, service: string): string {
-  return `docker compose -p ${shellQuote(app)} exec -T -e PGAPPNAME=${APPLICATION_NAME} -e ${shellQuote(`PGOPTIONS=${PGOPTIONS}`)} ${shellQuote(service)} psql -X -q -At -z -v ON_ERROR_STOP=1 -U app -d app`;
+  return `docker compose -p ${shellQuote(app)} exec -T -e PGAPPNAME=${APPLICATION_NAME} -e ${shellQuote(`PGOPTIONS=${POSTGRES_SESSION} ${PGOPTIONS}`)} ${shellQuote(service)} psql -X -q -At -z -v ON_ERROR_STOP=1 -U app -d app`;
 }
 
 /** What {@link readDatabase} reads. */
@@ -94,6 +98,8 @@ export interface DatabaseCheck {
   service: string;
   /** Its major version, from the plan. */
   major: number;
+  /** Whether the plan gives a device its own login to it. */
+  granted?: boolean;
   /** The clock: the check starts at its first reading. */
   now: () => Date;
   /** The redactor's, for every text the database gives. */
@@ -112,19 +118,46 @@ export const DATABASE_MARK = "==opscrew-db:";
 export const STATEMENTS_FAILED = "statements-failed";
 
 /**
- * The one `SELECT` besides {@link DATABASE_QUERIES}: whether the slow statements' query failed on
+ * The schema `pg_stat_statements` is installed in, as psql's `opscrew_statements`: the session finds
+ * no name outside `pg_catalog` by itself.
+ */
+export const STATEMENTS_SCHEMA =
+  "SELECT n.nspname AS opscrew_statements FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'pg_stat_statements' \\gset";
+
+/**
+ * Around the read of that name and its use: no schema is renamed, made or dropped in between, so the
+ * name still means the extension's. Reads go on, and only another session that makes, renames or drops
+ * a schema waits for it: at most while the one query runs (`statement_timeout`), or 5 seconds if this
+ * session stalls (`idle_in_transaction_session_timeout`). `lock_timeout` ends its own wait after half
+ * a second.
+ */
+export const HOLD_SCHEMAS = "BEGIN; LOCK TABLE pg_namespace IN SHARE MODE;";
+
+/**
+ * Right after the slow statements' query: how it ended, for psql (the `COMMIT` that lets the schemas
+ * go says how it went itself).
+ */
+export const STATEMENTS_ENDED = [
+  "\\set opscrew_failed :ERROR",
+  "\\set opscrew_state :SQLSTATE",
+  "COMMIT;",
+] as const;
+
+/**
+ * The other `SELECT` besides {@link DATABASE_QUERIES}: whether the slow statements' query failed on
  * the session's statement or lock limit (SQLSTATE `57014`, `55P03`), as psql's `opscrew_cancelled`.
  */
 export const CANCELLED_CHECK =
-  "SELECT :'SQLSTATE' IN ('57014', '55P03') AS opscrew_cancelled \\gset";
+  "SELECT :'opscrew_state' IN ('57014', '55P03') AS opscrew_cancelled \\gset";
 
 /**
  * The check's psql script for PostgreSQL `major`: the queries in order, each followed by its mark.
  * The slow statements run only when `pg_stat_statements` is installed (the extension's query has a
  * row) and from version 13; their failure doesn't stop the session (installed but not loaded, psql
- * says so), unless it hit the session's limit.
+ * says so), unless it hit the session's limit. What every login may create is asked only when a device
+ * has a login of its own (`granted`).
  */
-export function databaseScript(major: number): string {
+export function databaseScript(major: number, granted = false): string {
   const query = (name: DatabaseQuery) => [DATABASE_QUERIES[name], `\\echo ${DATABASE_MARK}${name}`];
   const statements =
     major < STATEMENTS_FROM
@@ -132,10 +165,13 @@ export function databaseScript(major: number): string {
       : [
           ...query("extension"),
           "\\if :ROW_COUNT",
+          HOLD_SCHEMAS,
+          STATEMENTS_SCHEMA,
           "\\set ON_ERROR_STOP 0",
           DATABASE_QUERIES.statements,
+          ...STATEMENTS_ENDED,
           "\\set ON_ERROR_STOP 1",
-          "\\if :ERROR",
+          "\\if :opscrew_failed",
           CANCELLED_CHECK,
           "\\if :opscrew_cancelled",
           "\\q",
@@ -153,6 +189,7 @@ export function databaseScript(major: number): string {
     ...statements,
     ...query("size"),
     ...query("tables"),
+    ...(granted ? query("publicCreates") : []),
     "",
   ].join("\n");
 }
@@ -218,7 +255,7 @@ export async function readDatabase(
   const text = (value: string) => check.redact(value);
 
   const result = await remote.run(command, {
-    input: databaseScript(check.major),
+    input: databaseScript(check.major, check.granted),
     timeoutMs: DATABASE_CHECK_CAP_MS,
   });
   const read = marked(result.stdout);
@@ -329,5 +366,11 @@ export async function readDatabase(
       }),
     ),
   );
+
+  if (check.granted === true) {
+    const creates = rowsOf("publicCreates");
+    if (creates === undefined) return { reading, notRead };
+    reading.publicCreates = parsed(creates, z.tuple([Int])).some(([count]) => count > 0);
+  }
   return { reading, notRead };
 }

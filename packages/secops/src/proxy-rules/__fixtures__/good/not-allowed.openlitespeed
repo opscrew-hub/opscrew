@@ -12,12 +12,4 @@ context /api/ {
 Header set Cache-Control "no-store"
 RequestHeader set X-From-Edge 1
   END_extraHeaders
-  rewrite {
-    enable                1
-    inherit               1
-    rules                 <<<END_rules
-RewriteCond %{REQUEST_METHOD} ^OPTIONS$
-RewriteRule ^ - [R=204,L]
-    END_rules
-  }
 }

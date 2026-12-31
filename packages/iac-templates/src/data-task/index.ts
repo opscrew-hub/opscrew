@@ -24,7 +24,7 @@
  * its database until another run ends well, and `app=unknown` that the task didn't get to see it.
  */
 import { IMAGES } from "../pins";
-import { DATA_TASK_MARK } from "./common";
+import { DATA_TASK_MARK, stripShellComments } from "./common";
 import { MONGODB_SCRIPT } from "./mongodb";
 import { EMPTY_MYSQL_DUMP, MYSQL_SCRIPT } from "./mysql";
 import { POSTGRES_ROLES_SCRIPT, POSTGRES_SCRIPT } from "./postgres";
@@ -66,7 +66,8 @@ export function dataTask(engine: DataTaskEngine, options?: { readonly roles?: bo
     engine,
     // The catalog's own: its programs read the databases of older versions too.
     image: byDigest(IMAGES[engine].ref),
-    script:
+    // Without its comments, which count against what a cloud takes for a task's definition.
+    script: stripShellComments(
       engine === "postgres"
         ? options?.roles === true
           ? POSTGRES_ROLES_SCRIPT
@@ -74,6 +75,7 @@ export function dataTask(engine: DataTaskEngine, options?: { readonly roles?: bo
         : engine === "mysql"
           ? MYSQL_SCRIPT
           : MONGODB_SCRIPT,
+    ),
     transferImage: byDigest(IMAGES.rclone.ref),
     transferScript: DATA_TASK_TRANSFER_SCRIPT,
   };

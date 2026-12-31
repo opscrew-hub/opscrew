@@ -1,9 +1,19 @@
 /** What the app's own server at Azure is asked, and says (feature 110). */
+import { execFileSync } from "node:child_process";
 import { gzipSync } from "node:zlib";
 import type { FetchLike } from "@opscrew/contracts";
 import { describe, expect, it } from "vitest";
 import { createAzureConnector } from "./connector";
-import { SERVER_READ_SCRIPT } from "./server-read";
+import { SERVER_READ_SCRIPT, serverSaid } from "./server-read";
+
+const python = ["python3", "python"].find((name) => {
+  try {
+    execFileSync(name, ["-c", "import sys; sys.exit(sys.version_info < (3, 8))"]);
+    return true;
+  } catch {
+    return false;
+  }
+});
 
 const SERVER =
   "https://management.azure.com/subscriptions/sub-1/resourceGroups/rg-opscrew-shop-prod/providers/Microsoft.Compute/virtualMachines/opscrew-shop-prod";
@@ -100,6 +110,41 @@ describe("the log lines of the app's server at Azure", () => {
     expect(commands.map(([, command]) => command)).toEqual(["ps", "inspect", "logs"]);
     expect(SERVER_READ_SCRIPT).not.toMatch(/Env|[^P]open\(|\.write/);
   });
+
+  it.skipIf(python === undefined)(
+    "leave out the oldest lines when the tail may have started inside them",
+    () => {
+      const program = SERVER_READ_SCRIPT.split("<<'OPSCREW_READ'\n")[1]?.split("\nOPSCREW_READ")[0];
+      const at = (second: number) => `2026-12-26T10:00:0${second}.000000001Z`;
+      // Five entries, as many as are asked for, the last line two of them.
+      const log = [
+        `${at(1)} the end of a long line`,
+        `${at(2)} two`,
+        `${at(3)} three`,
+        `${at(4)} four ${at(4)} more`,
+      ];
+      const fake = `
+import json, subprocess
+def run(command, **_):
+    if command[1] == "ps": text = "one"
+    else: text = json.dumps({"id": "one", "part": "app", "running": True, "restarting": False, "restarts": 0})
+    return subprocess.CompletedProcess(command, 0, text, "")
+subprocess.run = run
+class Popen:
+    def __init__(self, command, **_):
+        assert command[command.index("--tail") + 1] == "5"
+        self.stdout = [line + "\\n" for line in ${JSON.stringify(log)}]
+    def __enter__(self): return self
+    def __exit__(self, *_): pass
+subprocess.Popen = Popen
+`;
+      const printed = execFileSync(python ?? "", ["-I", "-c", fake + program, "app", "3", "0"], {
+        encoding: "utf8",
+      });
+      const said = serverSaid({ value: [{ message: printed }] });
+      expect(said?.lines.map(([, , text]) => text.split(" ")[0])).toEqual(["three", "four"]);
+    },
+  );
 
   it("are not read while Azure runs another script there, which is said at once", async () => {
     const message = "Run command extension execution is in progress. Please wait for completion.";

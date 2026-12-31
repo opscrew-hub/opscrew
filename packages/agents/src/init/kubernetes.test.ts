@@ -1,6 +1,7 @@
 // Feature 111 (T11115): `opscrew init` for a Kubernetes cluster the user already runs.
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { claimLocalState } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { type Requirements, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -36,9 +37,12 @@ async function checks(
     plan?: boolean;
     env?: Record<string, string>;
     answers?: Partial<Requirements>;
+    /** The record came with the project's folder. */
+    foreign?: boolean;
   } = {},
 ) {
   const deps = await createTestPhaseDeps({ runner: new ScriptedRunner() });
+  if (o.foreign !== true) claimLocalState(deps.paths);
   const file = join(deps.paths.root, "kubeconfig");
   await writeFile(file, KUBECONFIG);
   deps.env = { ...deps.env, KUBECONFIG: file, ...o.env };
@@ -73,6 +77,13 @@ describe("opscrew init for a Kubernetes cluster", () => {
       expect(check("ssh")?.status).toBe("skip");
       expect(check("engine")?.status).toBe("skip");
     }
+  });
+
+  it("doesn't read a record that nothing on this computer shows to be its own", async () => {
+    const check = (await checks({ context: "home", foreign: true }))("provider");
+    expect(check?.status).toBe("fail");
+    expect(check?.message).toContain("may be someone else's");
+    expect(check?.message).not.toContain('context "home"');
   });
 
   it("needs OpenTofu and a Cloudflare token only to create the domain's record or tunnel", async () => {

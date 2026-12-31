@@ -44,7 +44,13 @@ interface Harness {
 }
 
 async function harness(
-  options: { limiter?: EventLimiter; output?: string; scaled?: string[]; start?: number } = {},
+  options: {
+    limiter?: EventLimiter;
+    output?: string;
+    scaled?: string[];
+    start?: number;
+    game?: string;
+  } = {},
 ) {
   const root = await tempDir("agent-telemetry-");
   await mkdir(join(root, "env"));
@@ -56,6 +62,15 @@ async function harness(
   const engine = fakeEngine();
   const events = new FakeLogFeed();
   engine.route("/events", events);
+  engine.route("/containers/json", {
+    json: ["app", "worker"].map((service) => ({
+      Names: [`/shop-${service}-1`],
+      Image: "ghcr.io/example/shop:1.4.0",
+      Created: 1764150000,
+      State: "running",
+      Labels: { "com.docker.compose.project": "shop", "com.docker.compose.service": service },
+    })),
+  });
   for (const name of ["shop-app-1", "shop-worker-1"]) {
     engine.route(`/containers/${name}/json`, {
       json: {
@@ -85,6 +100,7 @@ async function harness(
         project: "shop",
         services: SERVICES,
         ...(options.scaled !== undefined && { scaled: options.scaled }),
+        ...(options.game !== undefined && { game: options.game }),
       },
       agentVersion: "1.0.2",
       docker: dockerApi({ transport: engine, project: "shop", services: SERVICES }),
@@ -392,8 +408,103 @@ describe("container_event", () => {
       },
     ]);
     const logs = h.engine.calls.find((call) => call.path.includes("/logs?"));
-    expect(new URLSearchParams(logs?.path.split("?")[1]).get("stdout")).toBe("0");
+    expect(new URLSearchParams(logs?.path.split("?")[1]).get("stdout")).toBe("1");
     expectNoLeak(h);
+    h.close();
+  });
+
+  it("masks a secret among a game's start parameters, in the game's own lines only", async () => {
+    const line = "run ./game -port 1 -adminpassword sesame1";
+    for (const game of ["app", undefined]) {
+      const h = await harness({ output: `${line}\n`, ...(game && { game }) });
+      for (const name of ["shop-app-1", "shop-worker-1"]) {
+        h.engine.route(`/containers/${name}/logs`, {
+          chunks: [muxFrame(2, `2026-11-26T09:59:59.000000000Z ${line}\n`)],
+        });
+        h.event("die", name, { exitCode: "1" });
+      }
+      await until(() => h.of("container_event").length === 2);
+      const masked = game ? "run ./game -port 1 -adminpassword [REDACTED]" : line;
+      const tails = h.of("container_event").map((m) => [m.service, m.stderrTail]);
+      expect(Object.fromEntries(tails)).toEqual({ app: masked, worker: line });
+      await h.progress(["800", "start", "failed", s(1)]);
+      await until(() => h.of("deploy_output").length > 0);
+      // Whichever container printed it.
+      expect(h.of("deploy_output")[0]?.text.trimEnd()).toBe(
+        "run ./game -port 1 -adminpassword [REDACTED]",
+      );
+      h.close();
+    }
+  });
+
+  it("masks them too for a container whose own GAMESERVER is set, and always in a failed deploy's output", async () => {
+    const line = "run ./game -port 1 -adminpassword sesame1";
+    const masked = "run ./game -port 1 -adminpassword [REDACTED]";
+    const h = await harness({ output: `${line}\n` });
+    h.engine.route("/containers/shop-app-1/json", {
+      json: {
+        RestartCount: 2,
+        State: { StartedAt: "2026-11-26T09:00:00.123456789Z", OOMKilled: false },
+        HostConfig: { Memory: 0 },
+        Config: { Env: ["GAMESERVER=pzserver"] },
+      },
+    });
+    for (const name of ["shop-app-1", "shop-worker-1"]) {
+      h.engine.route(`/containers/${name}/logs`, {
+        chunks: [muxFrame(2, `2026-11-26T09:59:59.000000000Z ${line}\n`)],
+      });
+      h.event("die", name, { exitCode: "1" });
+    }
+    await until(() => h.of("container_event").length === 2);
+    const tails = h.of("container_event").map((m) => [m.service, m.stderrTail]);
+    expect(Object.fromEntries(tails)).toEqual({ app: masked, worker: line });
+    await h.progress(["800", "start", "failed", s(1)]);
+    await until(() => h.of("deploy_output").length > 0);
+    expect(h.of("deploy_output")[0]?.text.trimEnd()).toBe(masked);
+    h.close();
+  });
+
+  it("masks them in a stderr tail and a failed deploy's output when Docker can't say whether a game runs", async () => {
+    const line = "run ./game -port 1 -adminpassword sesame1";
+    const masked = "run ./game -port 1 -adminpassword [REDACTED]";
+    const h = await harness({ output: `${line}\n` });
+    h.engine.route("/containers/shop-worker-1/json", { status: 500, json: { message: "busy" } });
+    h.engine.route("/containers/shop-worker-1/logs", {
+      chunks: [muxFrame(2, `2026-11-26T09:59:59.000000000Z ${line}\n`)],
+    });
+    h.event("die", "shop-worker-1", { exitCode: "1" });
+    await until(() => h.of("container_event").length === 1);
+    expect(h.of("container_event")[0]?.stderrTail).toBe(masked);
+    await h.progress(["800", "start", "failed", s(1)]);
+    await until(() => h.of("deploy_output").length > 0);
+    expect(h.of("deploy_output")[0]?.text.trimEnd()).toBe(masked);
+    h.close();
+  });
+
+  it("masks a stderr tail when a game is behind the name by the time it is read", async () => {
+    const h = await harness();
+    const inspect = (env: string[]) => ({
+      json: {
+        RestartCount: 1,
+        State: { StartedAt: "2026-11-26T09:00:00Z", OOMKilled: false },
+        HostConfig: { Memory: 0 },
+        Config: { Env: env },
+      },
+    });
+    h.engine.route("/containers/shop-worker-1/json", inspect([]));
+    h.engine.route("/containers/shop-worker-1/logs", {
+      chunks: [muxFrame(2, "2026-11-26T09:59:59.000000000Z ./game -adminpassword sesame1\n")],
+    });
+    const request = h.engine.request.bind(h.engine);
+    h.engine.request = (method, path, signal) => {
+      if (path.startsWith("/containers/shop-worker-1/logs")) {
+        h.engine.route("/containers/shop-worker-1/json", inspect(["GAMESERVER=pzserver"]));
+      }
+      return request(method, path, signal);
+    };
+    h.event("die", "shop-worker-1", { exitCode: "1" });
+    await until(() => h.of("container_event").length === 1);
+    expect(h.of("container_event")[0]?.stderrTail).toBe("./game -adminpassword [REDACTED]");
     h.close();
   });
 

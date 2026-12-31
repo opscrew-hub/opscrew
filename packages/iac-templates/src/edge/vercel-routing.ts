@@ -8,6 +8,7 @@
 import { escapeRegExp } from "@opscrew/core";
 import { type PlatformRouting, VercelSourceSchema } from "@opscrew/plan-schema";
 import { BASELINE_HEADERS } from "../runtime/services";
+import { CADDY_REAL_IP_UP } from "./client-address";
 import type { EdgeProxy } from "./index";
 
 /** What the translation is for: the proxy, the app's hostnames and its upstream (`EDGE_PROXIES`). */
@@ -463,7 +464,11 @@ function caddyRules({ headers, redirects, rewrites, upstream, attempt }: RenderI
       "",
     );
   }
-  const proxyTo = [`reverse_proxy ${upstream} {`, "\theader_up X-Forwarded-For {client_ip}"];
+  const proxyTo = [
+    `reverse_proxy ${upstream} {`,
+    "\theader_up X-Forwarded-For {http.request.header.X-Real-IP}",
+    `\t${CADDY_REAL_IP_UP}`,
+  ];
   count = 0;
   for (const rule of rewrites) {
     const name = `rewrite${count}`;

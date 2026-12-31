@@ -19,6 +19,10 @@ import { main } from "./program";
 import { checkActionsPlanFile, ReportCollector } from "./report";
 import { createTestContext } from "./test-context";
 
+// Without OPSCREW_HOME a command writes below the user's home: here a folder of this test run.
+process.env.HOME = path.join(tmpdir(), "opscrew-test-home");
+process.env.USERPROFILE = process.env.HOME;
+
 async function generateKeyPair() {
   await sodium.ready;
   const kp = sodium.crypto_box_keypair();

@@ -95,7 +95,7 @@ volumes:
 # OpsCrew's shared edge on this computer (Compose project opscrew-edge), in front of
 # every OpsCrew app there: Caddy and kamal-proxy. It listens on 127.0.0.1 only.
 name: opscrew-edge
-x-opscrew-edge-version: 2026123001
+x-opscrew-edge-version: 2026123102
 x-opscrew-edge-proxy: caddy
 services:
   kamal-proxy:
@@ -213,7 +213,24 @@ shop.localhost {
 	encode zstd gzip
 	reverse_proxy shop-kamal-proxy:80 {
 		flush_interval -1
+		header_up X-Forwarded-For {client_ip}
+		header_up X-Real-IP {http.request.header.X-Real-IP}
 	}
+	# The app gets the client's address in X-Forwarded-For and X-Real-IP only.
+	request_header X-Real-IP {client_ip}
+	request_header X-Forwarded-For {client_ip}
+	request_header -X-Forwarded-Host
+	request_header -X-Forwarded-Proto
+	request_header -X-Forwarded-Scheme
+	request_header -X-Forwarded-Ssl
+	request_header -X-Forwarded-Port
+	request_header -Forwarded
+	request_header -X-Client-IP
+	request_header -X-Cluster-Client-IP
+	request_header -True-Client-IP
+	request_header -CF-Connecting-IP
+	request_header -CF-Connecting-IPv6
+	request_header -Fastly-Client-IP
 	header {
 		-Server
 		-X-Powered-By
@@ -331,7 +348,7 @@ volumes:
 # OpsCrew's shared edge on this computer (Compose project opscrew-edge), in front of
 # every OpsCrew app there: nginx and kamal-proxy. It listens on 127.0.0.1 only.
 name: opscrew-edge
-x-opscrew-edge-version: 2026123001
+x-opscrew-edge-version: 2026123102
 x-opscrew-edge-proxy: nginx
 services:
   kamal-proxy:
@@ -516,8 +533,19 @@ server {
 	proxy_set_header Upgrade $http_upgrade;
 	proxy_set_header Connection $connection_upgrade;
 	proxy_set_header X-Forwarded-For $remote_addr;
+	proxy_set_header X-Real-IP $remote_addr;
+	proxy_set_header Forwarded "";
+	proxy_set_header X-Client-IP "";
+	proxy_set_header X-Cluster-Client-IP "";
+	proxy_set_header True-Client-IP "";
+	proxy_set_header CF-Connecting-IP "";
+	proxy_set_header CF-Connecting-IPv6 "";
+	proxy_set_header Fastly-Client-IP "";
 	proxy_set_header X-Forwarded-Proto $scheme;
 	proxy_set_header X-Forwarded-Host $host;
+	proxy_set_header X-Forwarded-Scheme "";
+	proxy_set_header X-Forwarded-Ssl "";
+	proxy_set_header X-Forwarded-Port "";
 	proxy_read_timeout 300s;
 	proxy_send_timeout 300s;
 	proxy_buffering off;
@@ -536,7 +564,7 @@ exports[`snapshots > two localhost environments of the app on one caddy edge 1`]
 # OpsCrew's shared edge on this computer (Compose project opscrew-edge), in front of
 # every OpsCrew app there: Caddy and kamal-proxy. It listens on 127.0.0.1 only.
 name: opscrew-edge
-x-opscrew-edge-version: 2026123001
+x-opscrew-edge-version: 2026123102
 x-opscrew-edge-proxy: caddy
 services:
   kamal-proxy:
@@ -655,7 +683,24 @@ staging.shop.localhost {
 	encode zstd gzip
 	reverse_proxy shop-staging-kamal-proxy:80 {
 		flush_interval -1
+		header_up X-Forwarded-For {client_ip}
+		header_up X-Real-IP {http.request.header.X-Real-IP}
 	}
+	# The app gets the client's address in X-Forwarded-For and X-Real-IP only.
+	request_header X-Real-IP {client_ip}
+	request_header X-Forwarded-For {client_ip}
+	request_header -X-Forwarded-Host
+	request_header -X-Forwarded-Proto
+	request_header -X-Forwarded-Scheme
+	request_header -X-Forwarded-Ssl
+	request_header -X-Forwarded-Port
+	request_header -Forwarded
+	request_header -X-Client-IP
+	request_header -X-Cluster-Client-IP
+	request_header -True-Client-IP
+	request_header -CF-Connecting-IP
+	request_header -CF-Connecting-IPv6
+	request_header -Fastly-Client-IP
 	header {
 		-Server
 		-X-Powered-By
@@ -686,7 +731,24 @@ prod.shop.localhost {
 	encode zstd gzip
 	reverse_proxy shop-kamal-proxy:80 {
 		flush_interval -1
+		header_up X-Forwarded-For {client_ip}
+		header_up X-Real-IP {http.request.header.X-Real-IP}
 	}
+	# The app gets the client's address in X-Forwarded-For and X-Real-IP only.
+	request_header X-Real-IP {client_ip}
+	request_header X-Forwarded-For {client_ip}
+	request_header -X-Forwarded-Host
+	request_header -X-Forwarded-Proto
+	request_header -X-Forwarded-Scheme
+	request_header -X-Forwarded-Ssl
+	request_header -X-Forwarded-Port
+	request_header -Forwarded
+	request_header -X-Client-IP
+	request_header -X-Cluster-Client-IP
+	request_header -True-Client-IP
+	request_header -CF-Connecting-IP
+	request_header -CF-Connecting-IPv6
+	request_header -Fastly-Client-IP
 	header {
 		-Server
 		-X-Powered-By
@@ -716,7 +778,7 @@ exports[`snapshots > two localhost environments of the app on one nginx edge 1`]
 # OpsCrew's shared edge on this computer (Compose project opscrew-edge), in front of
 # every OpsCrew app there: nginx and kamal-proxy. It listens on 127.0.0.1 only.
 name: opscrew-edge
-x-opscrew-edge-version: 2026123001
+x-opscrew-edge-version: 2026123102
 x-opscrew-edge-proxy: nginx
 services:
   kamal-proxy:
@@ -902,8 +964,19 @@ server {
 	proxy_set_header Upgrade $http_upgrade;
 	proxy_set_header Connection $connection_upgrade;
 	proxy_set_header X-Forwarded-For $remote_addr;
+	proxy_set_header X-Real-IP $remote_addr;
+	proxy_set_header Forwarded "";
+	proxy_set_header X-Client-IP "";
+	proxy_set_header X-Cluster-Client-IP "";
+	proxy_set_header True-Client-IP "";
+	proxy_set_header CF-Connecting-IP "";
+	proxy_set_header CF-Connecting-IPv6 "";
+	proxy_set_header Fastly-Client-IP "";
 	proxy_set_header X-Forwarded-Proto $scheme;
 	proxy_set_header X-Forwarded-Host $host;
+	proxy_set_header X-Forwarded-Scheme "";
+	proxy_set_header X-Forwarded-Ssl "";
+	proxy_set_header X-Forwarded-Port "";
 	proxy_read_timeout 300s;
 	proxy_send_timeout 300s;
 	proxy_buffering off;
@@ -946,8 +1019,19 @@ server {
 	proxy_set_header Upgrade $http_upgrade;
 	proxy_set_header Connection $connection_upgrade;
 	proxy_set_header X-Forwarded-For $remote_addr;
+	proxy_set_header X-Real-IP $remote_addr;
+	proxy_set_header Forwarded "";
+	proxy_set_header X-Client-IP "";
+	proxy_set_header X-Cluster-Client-IP "";
+	proxy_set_header True-Client-IP "";
+	proxy_set_header CF-Connecting-IP "";
+	proxy_set_header CF-Connecting-IPv6 "";
+	proxy_set_header Fastly-Client-IP "";
 	proxy_set_header X-Forwarded-Proto $scheme;
 	proxy_set_header X-Forwarded-Host $host;
+	proxy_set_header X-Forwarded-Scheme "";
+	proxy_set_header X-Forwarded-Ssl "";
+	proxy_set_header X-Forwarded-Port "";
 	proxy_read_timeout 300s;
 	proxy_send_timeout 300s;
 	proxy_buffering off;

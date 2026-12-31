@@ -7,6 +7,7 @@
  * and the old primary's server already has the standby's rendering. What tells them apart is the
  * data folder: the standby's holds `standby.signal`, which the copy (`pg_basebackup -R`) writes.
  */
+import { POSTGRES_LOGGING_OFF, POSTGRES_NO_TRANSACTION_LIMIT } from "@opscrew/core";
 import {
   APP_SERVER,
   type DeployPlan,
@@ -20,6 +21,7 @@ import { privateAddress } from "../runtime/network";
 import { shellQuote } from "../runtime/services";
 import { planFilePath } from "../workflow/shared";
 import type { ServiceInitStep } from "../workflow/switch";
+import { SESSION_OPTIONS } from "./postgres-extensions";
 import type { GeneratedSecret, ServiceConfigFile } from "./types";
 
 /** The login a standby copies and streams with: replication only, no database rights. */
@@ -120,7 +122,7 @@ function ipv4Number(address: string): number {
 }
 
 /** psql as the image's superuser `app` over the container's socket, stopping at the first error. */
-const PSQL = "psql -X -q -v ON_ERROR_STOP=1 -U app -d app";
+const PSQL = `${SESSION_OPTIONS} psql -X -q -v ON_ERROR_STOP=1 -U app -d app`;
 
 /**
  * The primary's one-time setup step for its standby (plan 18.), over the container's socket: its
@@ -132,9 +134,9 @@ const PSQL = "psql -X -q -v ON_ERROR_STOP=1 -U app -d app";
 export function replicatorSetup(service: PlanService): ServiceInitStep {
   const check = `SELECT EXISTS (SELECT FROM pg_roles WHERE rolname = '${REPLICATOR}' AND rolcanlogin AND rolreplication AND NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolbypassrls));`;
   const run = [
+    POSTGRES_NO_TRANSACTION_LIMIT,
     "BEGIN;",
-    "SET LOCAL log_statement = 'none';",
-    "SET LOCAL log_min_error_statement = 'panic';",
+    ...POSTGRES_LOGGING_OFF,
     "DO $$",
     "BEGIN",
     `  IF EXISTS (SELECT FROM pg_roles WHERE rolname = '${REPLICATOR}') THEN RAISE EXCEPTION 'The role ${REPLICATOR} already exists in ${service.name} with other rights than OpsCrew gives it. Drop or rename it, then deploy again.'; END IF;`,
@@ -145,7 +147,11 @@ export function replicatorSetup(service: PlanService): ServiceInitStep {
   ];
   return {
     service: service.name,
-    check: ["sh", "-c", `[ "$(printf '%s\\n' ${shellQuote(check)} | ${PSQL} -At)" = t ]`],
+    check: [
+      "sh",
+      "-c",
+      `[ "$(printf '%s\\n' ${shellQuote(`${POSTGRES_NO_TRANSACTION_LIMIT}\n${check}`)} | ${PSQL} -At)" = t ]`,
+    ],
     run: ["sh", "-c", `printf '%s\\n' ${shellQuote(run.join("\n"))} | ${PSQL}`],
   };
 }

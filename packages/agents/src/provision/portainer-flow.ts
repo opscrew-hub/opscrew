@@ -724,9 +724,10 @@ export function preparePortainerStacks(
       { mode: 0o600 },
     );
     const staged = deploysInStages(plan) ? ["", ...stagedDeployWords(plan)] : [];
-    const details = [describeStackPlan(stackPlan, hash, facts.environment?.name), ...staged].join(
-      "\n",
-    );
+    const details = [
+      describeStackPlan(stackPlan, hash, facts.environment?.name, target),
+      ...staged,
+    ].join("\n");
     deps.reporter.info(details);
     requireNoStackBlockers(stackPlan);
     requireTokens(

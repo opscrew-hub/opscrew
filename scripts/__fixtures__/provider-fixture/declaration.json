@@ -8,7 +8,7 @@
     "redaction": [
       {
         "id": "fixturecloud-token",
-        "pattern": { "source": "\\bfxc_[A-Za-z0-9]{40}\\b", "flags": "g" },
+        "pattern": { "source": "(?<![A-Za-z0-9_])fxc_[A-Za-z0-9]{40}(?![A-Za-z0-9_])", "flags": "g" },
         "sample": "fxc_{{alnum:40}}"
       }
     ]

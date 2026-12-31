@@ -92,11 +92,11 @@ describe("feature 049 (Option B): per-app kamal-proxy and network isolation", ()
     expect(olsSiteFile).toContain("handler                 shop-kamal-proxy");
     expect(olsSiteFile).toContain("address                 shop-kamal-proxy:80");
     expect(olsSiteFile).toContain(
-      "websocket / {\n  address                 shop-kamal-proxy:80\n}",
+      "RewriteRule ^ ws://openlitespeed-relay:8080/https/CF-Connecting-IP/shop-kamal-proxy:80/%{REMOTE_ADDR}%{ENV:OPSCREW_ASKED} [E=OPSCREW_ASKED:%1,P,NE]\n",
     );
 
     const check = edgeCheckStep(olsPlan, { originTls: false, additions: false }).join("\n");
-    expect(check).toContain("127.0.0.1 shop-kamal-proxy kamal-proxy");
+    expect(check).toContain("127.0.0.1 shop-kamal-proxy kamal-proxy openlitespeed-relay");
   });
 
   it("orders rolling deploy switch so per-app proxy deploys before install_edge and legacy shared route is removed last", () => {

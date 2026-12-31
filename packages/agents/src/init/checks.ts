@@ -30,9 +30,12 @@ import {
   findExecutable,
   isUserFacingError,
   listText,
+  localStateProblem,
   lowerFirst,
   OpsCrewError,
   orText,
+  PlantedRepositoryError,
+  requireOwnLocalState,
   resolveAnthropicOidcConfig,
   resolveOpenAIOidcConfig,
 } from "@opscrew/core";
@@ -295,6 +298,8 @@ function cloudflareUsage({ plan, requirements }: ProjectArtifacts): CloudflareUs
 interface RepoInfo {
   git?: string;
   isRepo: boolean;
+  /** Git refused the folder, which holds files that look like a repository of its own. */
+  planted?: PlantedRepositoryError;
   coordinates?: { owner: string; repo: string };
   detected?: { platform: GitPlatformDefinition; remote: GitPlatformRemote };
 }
@@ -641,7 +646,12 @@ async function inspectRepository(
   const git = which("git");
   if (git === undefined) return { isRepo: false };
   const client = gitClient(deps, git);
-  if (!(await client.isRepo())) return { git, isRepo: false };
+  try {
+    if (!(await client.isRepo())) return { git, isRepo: false };
+  } catch (error) {
+    if (error instanceof PlantedRepositoryError) return { git, isRepo: false, planted: error };
+    throw error;
+  }
   const remote = await client.remoteUrl("origin");
   const coordinates = remote ? parseGitHubRepo(remote) : undefined;
   const detected = remote ? detectGitPlatform(remote, deps.env) : undefined;
@@ -666,6 +676,7 @@ function checkRepository(info: RepoInfo): CheckResult {
   if (info.git === undefined) {
     return { status: "skip", message: "Not checked because git is not installed." };
   }
+  if (info.planted !== undefined) return failFrom(info.planted);
   if (!info.isRepo) {
     return {
       status: "fail",
@@ -834,6 +845,7 @@ function providerService(choice: ProviderChoice): string {
 async function checkOwnServerLogin(deps: PhaseDeps, choice: ServerChoice): Promise<CheckResult> {
   let connection: Awaited<ReturnType<typeof readOwnServerRecord>>;
   try {
+    requireOwnLocalState(deps.paths);
     connection = await readOwnServerRecord(deps.paths);
   } catch (error) {
     if (!isUserFacingError(error)) throw error;
@@ -1881,6 +1893,8 @@ function checkScanners(which: (name: string) => string | undefined): CheckResult
 }
 
 async function checkGitignore(deps: PhaseDeps): Promise<CheckResult> {
+  const theirs = localStateProblem(deps.paths);
+  if (theirs !== undefined) return failFrom(theirs);
   const text = await readGitignore(deps.paths.root);
   const missing = missingGitignoreEntries(text);
   if (missing.length === 0) {

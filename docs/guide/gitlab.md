@@ -38,12 +38,17 @@ token.
 | Deploy pipeline | `.gitlab-ci.yml` for the first app's prod, which includes `.gitlab/opscrew-deploy-<env>.yml`, `-<app>.yml` or `-<app>-<env>.yml` for every other environment and app (see below) |
 | Deploy history | One GitLab environment per app and environment: `production`, `<env>`, `<app>-production`, `<app>-<env>` |
 | Container registry | `registry.gitlab.com/<namespace>/<project>` (or `registry.<host>` / `cicd.registryHost` on self-managed GitLab), authenticated in CI with `$CI_JOB_TOKEN` |
-| Secrets & environment scoping | Project CI/CD variables (`masked: true`, `raw: true`), scoped to the app's environment's own GitLab environment — **works on GitLab Free** |
+| Secrets & environment scoping | Project CI/CD variables (`raw: true`, and `masked: true` when GitLab can mask the value, which it can't with several lines), scoped to the app's environment's own GitLab environment — **works on GitLab Free** |
 | Image labels | After each deploy or rollback, the running image is tagged `opscrew-<env>` and the one before it `opscrew-<env>-previous` in the project's registry (prod's are `opscrew-prod`); each build pushes its commit tag (`<commit>`, or `<commit>-<env>` outside prod) |
 | Multiline secrets (SSH deploy key, `.env` files) | Stored as `variable_type: file` (`raw: true`) per GitLab's SSH key guidelines, never echoed in logs |
 | Protected environments | Probed automatically; used when available (GitLab Premium/Ultimate) and skipped cleanly on Free |
 | Merge-request previews | Review Apps (`$CI_MERGE_REQUEST_IID` + `environment.on_stop`), excluding forks, invoking the same server-side `opscrew-preview` standing approval |
 | Self-hosted runner | GitLab Runner with its shell executor, for this project only, tagged `opscrew-<app>-<env>` ([below](#self-hosted-gitlab-runner)) |
+
+OpsCrew stores your app's values together in one CI/CD variable, and GitLab can't mask a variable with
+several lines. So don't let the app's build or start print one of them. If one shows up in a job's log,
+give the app a new value with `npx opscrew values set <name>`, revoke the old one where it came from, and
+erase that job's log.
 
 ## Plan fields
 
@@ -108,6 +113,11 @@ pipeline variables** to **No one allowed** (listed in the same approval). A pipe
 would override every other variable, GitLab's own too, and OpsCrew's pipelines take inputs
 instead. Changing that setting needs the Maintainer role (Owner when it is already Owner or No one
 allowed); when GitLab refuses, provision stops before it stores any secret and says so.
+
+A build value named like one of BuildKit's own settings
+(`BUILDKIT_*`, such as `BUILDKIT_SYNTAX`, which picks the program that builds the image) stops the
+build with a message that names it.
+
 `.gitlab/opscrew-cloud.yml` holds the jobs of OpsCrew's dashboard: in a pipeline it starts with
 the `cloud_job` input, every OpsCrew deploy job skips.
 

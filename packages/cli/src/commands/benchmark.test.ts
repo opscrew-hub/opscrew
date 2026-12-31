@@ -12,7 +12,7 @@ import {
   ScriptedApprovalHandler,
   SERVER_IPV4,
 } from "@opscrew/agents/testing";
-import { resolveProjectPaths } from "@opscrew/core";
+import { claimLocalState, resolveProjectPaths } from "@opscrew/core";
 import { describe, expect, it } from "vitest";
 import { withServices } from "../deps";
 import { projectContext, run } from "../ui/__fixtures__/harness";
@@ -27,9 +27,9 @@ const projects = stagingProjects();
 async function setup() {
   await projects.setup();
   const { root, env } = projects.project();
-  await recordServerAddress(resolveProjectPaths(root, { env, environment: "staging" }), {
-    ipv4: SERVER_IPV4,
-  });
+  const paths = resolveProjectPaths(root, { env, environment: "staging" });
+  claimLocalState(paths);
+  await recordServerAddress(paths, { ipv4: SERVER_IPV4 });
   const server = new BenchmarkTestServer();
   let ids = 0;
   /** One command: its exit code, what it printed, and stdout as JSON. */

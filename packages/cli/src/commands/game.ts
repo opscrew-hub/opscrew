@@ -33,7 +33,7 @@ import {
 } from "@opscrew/agents";
 import type { HostPrivilege } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
-import { isPlanHash, isUserFacingError, OpsCrewError } from "@opscrew/core";
+import { isPlanHash, isUserFacingError, OpsCrewError, PlantedRepositoryError } from "@opscrew/core";
 import {
   appBranch,
   type DeployPlan,
@@ -216,7 +216,8 @@ export async function resolveGitHubWiring(
               const current = await git.currentBranch();
               if (deployBranchRe.test(current)) candidates.push(current);
             }
-          } catch {
+          } catch (error) {
+            if (error instanceof PlantedRepositoryError) throw error;
             // No local git checkout is required to look up the primary deploy-setup branch.
           }
           if (!candidates.includes(primary)) candidates.push(primary);
@@ -265,7 +266,8 @@ export async function resolveGitHubWiring(
           owner = coords.owner;
           repo = coords.repo;
         }
-      } catch {
+      } catch (error) {
+        if (error instanceof PlantedRepositoryError) throw error;
         // End flows can still run on server state without a local GitHub origin.
       }
     }

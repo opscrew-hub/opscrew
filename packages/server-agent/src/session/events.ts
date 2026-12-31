@@ -6,7 +6,7 @@
  */
 import { constants } from "node:os";
 import { redactKeyLines } from "@opscrew/core/key-lines";
-import type { ContainerEvent, DockerApi } from "../docker/api";
+import type { ContainerEvent, ContainerInspect, DockerApi } from "../docker/api";
 import { type AgentMessage, LIMITS, PROTOCOL_VERSION } from "../protocol";
 import type { Clock, StopTimer } from "./io";
 import type { Outbox } from "./send";
@@ -125,7 +125,10 @@ export interface WatchDeps {
   stoppedByAutoscaling(service: string): Promise<boolean | undefined>;
   /** Reads the env files again where they changed; throws when one can't be read. */
   refresh(): Promise<void>;
-  redact(text: string): string;
+  /** Whether `service`'s container, as Docker inspected it, runs a game. */
+  runsGame(service: string, inspected: Pick<ContainerInspect, "game">): boolean;
+  /** A line, masked; a game's also without the secrets among its start parameters. */
+  redactLine(game: boolean, text: string): string;
   /** A capped line's text without the end where the cap could have cut a value to mask. */
   withoutSplitValue(text: string): string;
 }
@@ -241,7 +244,7 @@ export class ContainerWatch {
       stderrTail: "",
       suppressed: 0,
     };
-    const lines = await this.stderrLines(event.name);
+    const lines = await this.stderrLines(event, inspected);
     const tail = fittingTail(lines, LIMITS.stderrTailBytes, (stderrTail) =>
       // Room for any count: how many it stands for is known only when it goes.
       fits({ ...message, stderrTail, suppressed: Number.MAX_SAFE_INTEGER }),
@@ -278,15 +281,24 @@ export class ContainerWatch {
   }
 
   /** The container's last stderr lines, each masked; none when an env file can't be read. */
-  private async stderrLines(name: string): Promise<string> {
-    const lines: string[] = [];
+  private async stderrLines(
+    { name, service }: { name: string; service: string },
+    before: ContainerInspect | undefined,
+  ): Promise<string> {
+    const read: string[] = [];
     try {
       await this.deps.refresh();
       const query = { tail: STDERR_LINES, stderrOnly: true };
       for await (const line of this.deps.docker.logs(name, query, this.stopped.signal)) {
-        const text = line.capped ? this.deps.withoutSplitValue(line.text) : line.text;
-        lines.push(this.deps.redact(text));
+        read.push(line.capped ? this.deps.withoutSplitValue(line.text) : line.text);
       }
+      // Asked again after the read: a deploy can have put a game behind the name meanwhile.
+      // Docker couldn't say whether it runs a game: masked as a game's, the safe side.
+      const after = await this.deps.docker.inspect(name).catch(() => undefined);
+      const game = [before, after].some(
+        (seen) => seen === undefined || this.deps.runsGame(service, seen),
+      );
+      const lines = read.map((text) => this.deps.redactLine(game, text));
       return redactKeyLines(lines.join("\n"));
     } catch {
       return "";

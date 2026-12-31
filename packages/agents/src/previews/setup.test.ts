@@ -6,20 +6,27 @@ import {
   type HostPlan,
   hostPlanHash,
 } from "@opscrew/connector-ssh-host";
-import { generateP256 } from "@opscrew/core";
+import { generateP256, PlantedRepositoryError } from "@opscrew/core";
 import { fakeSecret, gitCryptBlob, sopsDotenv, sopsValue } from "@opscrew/core/testing";
 import { renderPreviewRecipe } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import type { NetworkServer } from "../provision/network";
 import { generatedValuesFile } from "../shared/app-secrets";
-import { freshFacts, type ScriptedApprovalHandler, type TestPhaseDeps } from "../testing";
+import {
+  createTestPhaseDeps,
+  freshFacts,
+  type ScriptedApprovalHandler,
+  ScriptedRunner,
+  type TestPhaseDeps,
+} from "../testing";
 import { previewProject } from "./__fixtures__/plan";
 import { ensurePreviewKey } from "./keys";
 import {
   applyPreviewsHostPlan,
   previewDeploySecrets,
   previewEnvironment,
+  requireIgnoredValues,
   requirePreviewValues,
 } from "./setup";
 
@@ -232,5 +239,39 @@ describe("an encrypted .env.preview (116)", () => {
     expect(() => requirePreviewValues(deps, env, "opscrew provision")).toThrow(
       `.env.preview is encrypted with ${file.tool}`,
     );
+  });
+});
+
+describe("requireIgnoredValues", () => {
+  it("says git doesn't ignore the values only when git answers so, and says why it can't tell", async () => {
+    const deps = async (result: { exitCode: number; stderr: string }) => {
+      const runner = new ScriptedRunner(() => ({ stdout: "", ...result }));
+      const made = await createTestPhaseDeps({ runner, environment: "preview" });
+      await writeFile(join(made.paths.root, ".env.preview"), "A=1\n");
+      return made;
+    };
+    await expect(
+      requireIgnoredValues(await deps({ exitCode: 1, stderr: "" }), "x"),
+    ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    const planted = await requireIgnoredValues(
+      await deps({
+        exitCode: 128,
+        stderr:
+          "fatal: cannot use bare repository '/repo/apps/web' (safe.bareRepository is 'explicit')\n",
+      }),
+      "x",
+    ).catch((e: unknown) => e);
+    expect(planted).toBeInstanceOf(PlantedRepositoryError);
+    await expect(
+      requireIgnoredValues(
+        await deps({ exitCode: 128, stderr: "fatal: not a git repository" }),
+        "x",
+      ),
+    ).rejects.toMatchObject({
+      code: "COMMAND_FAILED",
+      message:
+        "Git couldn't say whether it ignores .env.preview, which holds the previews' values. Nothing was changed.",
+    });
+    await requireIgnoredValues(await deps({ exitCode: 0, stderr: "" }), "x");
   });
 });

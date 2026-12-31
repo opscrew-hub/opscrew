@@ -56,7 +56,9 @@ interface Harness {
   breakEnv(): Promise<void>;
 }
 
-async function harness(options: { progress?: string; scaled?: string[] } = {}): Promise<Harness> {
+async function harness(
+  options: { progress?: string; scaled?: string[]; game?: string } = {},
+): Promise<Harness> {
   const root = await tempDir("agent-session-");
   await mkdir(join(root, "env"));
   await writeFile(join(root, "env", "app.env"), `SESSION_SIGNING=${appSecret}\n`);
@@ -139,6 +141,7 @@ async function harness(options: { progress?: string; scaled?: string[] } = {}): 
         project: "shop",
         services: SERVICES,
         ...(options.scaled !== undefined && { scaled: options.scaled }),
+        ...(options.game !== undefined && { game: options.game }),
       },
       agentVersion: "1.0.0",
       docker,
@@ -235,6 +238,16 @@ function last(h: Harness, id: string): AgentMessage | undefined {
 
 function droppedCount(messages: AgentMessage[]): number {
   return messages.reduce((sum, m) => sum + (m.type === "dropped" ? m.count : 0), 0);
+}
+
+/** Docker's inspect of a running container whose own environment is `env`. */
+function inspectAnswer(env: readonly string[]) {
+  return {
+    RestartCount: 0,
+    State: { StartedAt: "2026-11-26T09:00:00Z" },
+    HostConfig: { Memory: 0 },
+    Config: { Env: env },
+  };
 }
 
 /** The leak check: no secret in anything the session sent. */
@@ -495,9 +508,104 @@ describe("logs", () => {
     ]);
     const logs = h.engine.calls.find((call) => call.path.includes("/logs"));
     expect(Object.fromEntries(query(logs?.path ?? ""))).toMatchObject({
-      tail: String(DEFAULT_TAIL),
+      tail: String(DEFAULT_TAIL + 2),
       follow: "0",
     });
+    expectNoLeak(h);
+  });
+
+  it("masks a secret among a game's start parameters in the game's own lines only", async () => {
+    const line = "run ./game -port 1 -adminpassword sesame1";
+    for (const [game, shown] of [
+      ["app", "run ./game -port 1 -adminpassword [REDACTED]"],
+      ["worker", line],
+      [undefined, line],
+    ] as const) {
+      const h = await harness({ ...(game && { game }) });
+      h.engine.route("/containers/shop-app-1/json", { json: inspectAnswer([]) });
+      h.engine.route("/containers/shop-app-1/logs", {
+        chunks: [muxFrame(1, `2026-11-26T09:59:59.000000000Z ${line}\n`)],
+      });
+      h.message({ v: 1, type: "logs", id: "t1", service: "app" });
+      await until(() => finished(h, "t1"));
+      expect(lines(h.of("t1"))).toEqual([shown]);
+      h.close();
+    }
+  });
+
+  it("masks them too in the lines of a container whose own GAMESERVER is set, and only there", async () => {
+    const line = "run ./game -port 1 -adminpassword sesame1";
+    const h = await harness();
+    h.engine.route("/containers/json", {
+      json: [container("shop-app-1", "app"), container("shop-worker-1", "worker")],
+    });
+    for (const [name, env] of [
+      ["shop-app-1", ["GAMESERVER=pzserver"]],
+      ["shop-worker-1", ["NODE_ENV=production"]],
+    ] as const) {
+      h.engine.route(`/containers/${name}/json`, { json: inspectAnswer(env) });
+      h.engine.route(`/containers/${name}/logs`, { chunks: [frame(stamp(1), line)] });
+    }
+
+    h.message({ v: 1, type: "logs", id: "t1", service: "app" });
+    h.message({ v: 1, type: "logs", id: "t2", service: "worker" });
+    await until(() => finished(h, "t1") && finished(h, "t2"));
+
+    expect(lines(h.of("t1"))).toEqual(["run ./game -port 1 -adminpassword [REDACTED]"]);
+    expect(lines(h.of("t2"))).toEqual([line]);
+    expectNoLeak(h);
+  });
+
+  it("masks them when a deploy puts a game behind the name between the two looks", async () => {
+    const h = await harness();
+    h.engine.route("/containers/json", { json: [container("shop-app-1", "app")] });
+    h.engine.route("/containers/shop-app-1/json", { json: inspectAnswer([]) });
+    h.engine.route("/containers/shop-app-1/logs", {
+      chunks: [frame(stamp(1), "run ./game -port 1 -adminpassword sesame1")],
+    });
+    const request = h.engine.request.bind(h.engine);
+    h.engine.request = (method, path, signal) => {
+      if (path.startsWith("/containers/shop-app-1/logs")) {
+        const answer = { json: inspectAnswer(["GAMESERVER=pzserver"]) };
+        h.engine.route("/containers/shop-app-1/json", answer);
+      }
+      return request(method, path, signal);
+    };
+
+    h.message({ v: 1, type: "logs", id: "t1", service: "app" });
+    await until(() => finished(h, "t1"));
+
+    expect(lines(h.of("t1"))).toEqual(["run ./game -port 1 -adminpassword [REDACTED]"]);
+  });
+
+  it("masks them as a game's in the lines of a container Docker no longer finds", async () => {
+    const h = await harness();
+    h.engine.route("/containers/shop-app-1/json", {
+      status: 404,
+      json: { message: "No such container" },
+    });
+    h.engine.route("/containers/shop-app-1/logs", {
+      chunks: [frame(stamp(1), "run ./game -port 1 -adminpassword sesame1")],
+    });
+
+    h.message({ v: 1, type: "logs", id: "t1", service: "app" });
+    await until(() => finished(h, "t1"));
+
+    expect(lines(h.of("t1"))).toEqual(["run ./game -port 1 -adminpassword [REDACTED]"]);
+  });
+
+  it("answers unavailable, with no line, when Docker can't say whether a container runs a game", async () => {
+    const h = await harness();
+    h.engine.route("/containers/shop-app-1/logs", {
+      chunks: [frame(stamp(1), "run ./game -adminpassword sesame1")],
+    });
+    h.engine.route("/containers/shop-app-1/json", { status: 500, json: { message: "busy" } });
+
+    h.message({ v: 1, type: "logs", id: "t1", service: "app" });
+    await until(() => finished(h, "t1"));
+
+    expect(lines(h.of("t1"))).toEqual([]);
+    expect(last(h, "t1")).toMatchObject({ type: "error", code: "unavailable" });
     expectNoLeak(h);
   });
 
@@ -520,7 +628,7 @@ describe("logs", () => {
     const sent = h.engine.calls
       .filter((call) => call.path.includes("/logs"))
       .map((c) => query(c.path));
-    expect(sent.map((q) => q.get("tail"))).toEqual(["4", "4"]);
+    expect(sent.map((q) => q.get("tail"))).toEqual(["6", "6"]);
     expect(sent[0]?.get("since")).toBe(String(Math.floor(h.clock.now() / 1000) - 600));
     expectNoLeak(h);
   });
@@ -989,6 +1097,7 @@ describe("size", () => {
 describe("redaction", () => {
   it("never sends a value of app.env, of db.env or the token, in lines or in Docker's errors", async () => {
     const h = await harness();
+    h.engine.route("/containers/shop-app-1/json", { json: inspectAnswer([]) });
     h.engine.route("/containers/shop-app-1/logs", {
       chunks: [
         frame(stamp(1), `app ${appSecret}`),
@@ -1046,7 +1155,7 @@ describe("redaction", () => {
     h.engine.route("/containers/shop-app-1/logs", {
       chunks: [
         muxFrame(1, `${stamp(1)} signing ${head}`),
-        muxFrame(1, `${stamp(1, 1)} ${rest} done\n`),
+        muxFrame(1, `${stamp(1)} ${rest} done\n`),
       ],
     });
 

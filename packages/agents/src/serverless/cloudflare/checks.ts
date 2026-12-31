@@ -184,7 +184,7 @@ async function appliedWorker(
 ): Promise<string | undefined> {
   const hash = plan.deployment.lastPlanHash;
   if (hash === undefined) return undefined;
-  const saved = await findSavedPlan(deps.paths.files.plansDir, hash);
+  const saved = await findSavedPlan(deps.paths, hash, { lastApplied: true });
   const parsed = PlannedWorkerSchema.safeParse(saved?.planJson);
   if (!parsed.success) return undefined;
   return parsed.data.planned_values.root_module.child_modules

@@ -150,6 +150,7 @@ export const AREA_TITLES: Readonly<Record<HostStepId, string>> = {
   fail2ban: "Brute-force protection (fail2ban)",
   "unattended-upgrades": "Automatic security updates",
   sysctl: "Kernel settings for the app's services (/etc/sysctl.d/90-opscrew.conf)",
+  "ipv6-forwarding": "IPv6 forwarding for visitors' own addresses",
   "runtime-dirs": "Shared folders (/srv/edge, /srv/apps and /srv/data)",
   "app-dirs": "The app's folders (in /srv/apps and /srv/data)",
   "app-record": "The app's record (in /etc/opscrew/apps)",
@@ -688,7 +689,13 @@ export function expectedRuntimeFiles(
   plan: DeployPlan,
   ctx: Pick<
     RuntimeContext,
-    "opscrewVersion" | "acmeEmail" | "originTls" | "additions" | "cloudflareRanges" | "serverAgent"
+    | "opscrewVersion"
+    | "acmeEmail"
+    | "originTls"
+    | "additions"
+    | "additionsRealIp"
+    | "cloudflareRanges"
+    | "serverAgent"
   >,
   committedCompose = "",
 ): ExpectedRuntimeFiles {
@@ -964,6 +971,10 @@ function stepDetails(
     case "sysctl":
       return [
         `The kernel's ${String(step.params.settings).replaceAll("=", " is below the ")} the app's services need, or /etc/sysctl.d/90-opscrew.conf no longer keeps it.`,
+      ];
+    case "ipv6-forwarding":
+      return [
+        "Docker may not turn on IPv6 forwarding yet, so your app sees an address of Docker's for visitors over IPv6.",
       ];
     case "runtime-dirs":
       return dirDetails(facts, SHARED_DIRS);

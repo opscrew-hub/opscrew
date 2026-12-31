@@ -527,7 +527,7 @@ export function renderKubernetesGitLabPipeline(
       checkCpu,
       ...gitlabRegistrySetup(plan),
       ...buildLogin,
-      ...dockerBuildLines(plan, commitTag, buildExit, "$CI_COMMIT_SHA"),
+      ...dockerBuildLines(plan, commitTag, true, buildExit, "$CI_COMMIT_SHA"),
       `docker push "${commitTag}"`,
       `DIGEST="$(docker inspect --format='{{index .RepoDigests 0}}' "${commitTag}")"`,
       'echo "APP_IMAGE=$DIGEST" > build.env',

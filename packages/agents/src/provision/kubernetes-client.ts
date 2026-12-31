@@ -19,7 +19,14 @@ import {
   readWorkloadContainers,
   type TokenExpiryInfo,
 } from "@opscrew/connector-kubernetes";
-import { OpsCrewError, type ProjectPaths, readTextIfExists, writeFileAtomic } from "@opscrew/core";
+import {
+  OpsCrewError,
+  PlantedRepositoryError,
+  type ProjectPaths,
+  plantedRefusal,
+  readTextIfExists,
+  writeFileAtomic,
+} from "@opscrew/core";
 import {
   assertPinnedImageDigest,
   firstDeployImage,
@@ -249,18 +256,14 @@ function parseGenericGitRemote(remote: string): { owner: string; repo: string } 
 async function repositoryFromRemote(
   deps: Pick<PhaseDeps, "paths" | "runner">,
 ): Promise<{ owner: string; repo: string }> {
-  try {
-    const res = await deps.runner.run("git", ["remote", "get-url", "origin"], {
-      cwd: deps.paths.root,
-    });
-    const parsed =
-      res.exitCode === 0 && res.stdout.trim() !== ""
-        ? parseGenericGitRemote(res.stdout.trim())
-        : undefined;
-    if (parsed !== undefined) return parsed;
-  } catch {
-    // Not a git checkout.
-  }
+  // Undefined without Git on this computer.
+  const res = await deps.runner
+    .run("git", ["remote", "get-url", "origin"], { cwd: deps.paths.root })
+    .catch(() => undefined);
+  const planted = plantedRefusal(res?.stderr ?? "");
+  if (planted !== undefined) throw new PlantedRepositoryError(planted);
+  const parsed = res?.exitCode === 0 ? parseGenericGitRemote(res.stdout) : undefined;
+  if (parsed !== undefined) return parsed;
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
     "Could not determine the repository's owner and name from the git origin remote, so OpsCrew doesn't know the image the deploy workflow will build.",

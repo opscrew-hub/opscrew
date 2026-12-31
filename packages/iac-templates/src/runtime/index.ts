@@ -36,6 +36,7 @@ import {
   EDGE_PROJECT,
   type EdgeProxy,
   edgeProxy,
+  ipv6Edge,
   KAMAL_PROXY_MEMORY_MB,
   kamalProxyBase,
   type LocalhostSite,
@@ -45,6 +46,7 @@ import {
   renderEdgeCompose,
   type SharedOriginHeader,
 } from "../edge";
+import type { EdgeAddressHeader } from "../edge/client-address";
 import { localhostSite } from "../edge/localhost";
 import { type NginxSite, nginxAdditionsFile, nginxSite } from "../edge/nginx";
 import {
@@ -61,6 +63,7 @@ import {
   originCertificateFolder,
   trustsCompactEdgeRealIp,
   usesSharedOriginHeader,
+  webOnlyFromCloudflare,
 } from "../predicates";
 import { notOnServer, wrongTarget } from "../providers";
 import { appStopGraceSeconds, pythonRuntimeEnvironment, pythonTmpfs } from "../python/server";
@@ -125,6 +128,7 @@ import {
   pagePorts,
   publishablePrivateAddress,
 } from "./network";
+import { publicPortNetwork } from "./public-network";
 
 export { cloudProcesses } from "./cloud-processes";
 export {
@@ -228,6 +232,8 @@ export interface RuntimeContext extends RenderContext {
    * `opscrew/proxy/additions.caddy`, `.nginx` or `.openlitespeed`), which its site includes.
    */
   additions?: boolean | undefined;
+  /** The app's additions for nginx send `X-Real-IP` themselves (`nginxSendsHeader`). */
+  additionsRealIp?: boolean | undefined;
   /**
    * The localhost target: the app's hostname on this computer, which its site serves with the leaf
    * certificate of OpsCrew's local CA. Required there; origin TLS, the ACME email and Cloudflare's
@@ -249,6 +255,7 @@ export type SiteContext = Pick<
   | "acmeEmail"
   | "originTls"
   | "additions"
+  | "additionsRealIp"
   | "localhost"
   | "cloudflareRanges"
   | "edgeRanges"
@@ -411,8 +418,10 @@ export function renderCompose(
     env_file: ["app.env", ...files],
     ...(Object.keys(envMap).length > 0 ? { environment: { ...envMap } } : {}),
   });
+  const publicNetwork = publicPortNetwork(plan);
+  const publicPorts = publicPortsOf(plan);
   const ports = [
-    ...publicPortsOf(plan).map(
+    ...publicPorts.map(
       (entry) => `${entry.port}:${entry.containerPort ?? entry.port}/${entry.protocol}`,
     ),
     ...pagePorts(plan, "app"),
@@ -444,6 +453,9 @@ export function renderCompose(
     ...memoryLimit(plan.app.memoryMb),
     ...hardened({ noCapabilities: true, internal: true }),
     ...gameAgentAppNetworks(plan),
+    ...(publicPorts.length > 0 && publicNetwork !== undefined
+      ? { networks: [...(gameAgentAppNetworks(plan).networks ?? ["internal"]), publicNetwork] }
+      : {}),
     ...appCapAdd(plan),
     ...containerTuning(plan, "app"),
     ...(Object.keys(backing.dependsOn).length > 0 ? { depends_on: backing.dependsOn } : {}),
@@ -504,6 +516,7 @@ export function renderCompose(
   const companions = renderCompanions(plan, {
     kind: "server",
     backingDependsOn: backing.dependsOn,
+    publicNetwork,
   });
   Object.assign(
     services,
@@ -553,6 +566,7 @@ export function renderCompose(
   const networks: Record<string, object> = {
     internal: {},
     ...(needsAppProxy ? { [EDGE_PROJECT]: { external: true } } : {}),
+    ...(publicNetwork !== undefined ? { [publicNetwork]: { external: true } } : {}),
   };
   if (o.serverAgent === "on") {
     if (o.opscrewVersion === undefined) {
@@ -813,6 +827,39 @@ function realIpRanges(plan: DeployPlan, ctx: SiteContext): readonly string[] | u
   return ranges.length > 0 ? ranges : undefined;
 }
 
+/**
+ * True when the server's web ports surely accept only Cloudflare. Not on a server OpsCrew created for
+ * another app (`target.shares`): its firewall is that app's, whose plan may let everyone in.
+ */
+function onlyCloudflareReaches(plan: DeployPlan): boolean {
+  const shared = plan.target.provider === "own" && plan.target.shares !== undefined;
+  return !shared && webOnlyFromCloudflare(plan);
+}
+
+/**
+ * The own client-address header of the edge provider in front of the app, from the ranges the app's
+ * site trusts. Without ranges where {@link onlyCloudflareReaches} the server: visitors over
+ * IPv6 can then still arrive from an address of Docker's. None behind a tunnel, where the site
+ * itself knows the connector's (`TUNNEL_ADDRESS_HEADER`).
+ */
+function edgeAddressHeader(plan: DeployPlan, ctx: SiteContext): EdgeAddressHeader | undefined {
+  const edgeId = activeEdgeProvider(plan);
+  if (edgeId === undefined || tunnelMode(plan)) return undefined;
+  const name = edgeProvider(edgeId).capabilities.realIpHeader;
+  if (onlyCloudflareReaches(plan)) return { name };
+  const ranges = realIpRanges(plan, ctx);
+  return ranges === undefined ? undefined : { name, ranges };
+}
+
+/**
+ * True when visitors reach the app's site with no edge provider or tunnel in front of it: a
+ * provider's header there is whatever the visitor wrote, also in a request that comes from that
+ * provider's addresses.
+ */
+function noEdge(plan: DeployPlan): boolean {
+  return !tunnelMode(plan) && !trustsCompactEdgeRealIp(plan) && !usesSharedOriginHeader(plan);
+}
+
 /** Origin-verification header enforced by Caddy on AWS `ec2-compose` behind CloudFront (T3415). */
 export const AWS_CLOUDFRONT_ORIGIN_HEADER = "X-OpsCrew-Origin-Verify";
 
@@ -904,6 +951,8 @@ function caddyAdminPageLines(plan: DeployPlan, ctx: SiteContext): string[] {
         acmeEmail: ctx.acmeEmail,
         origin,
         realIp,
+        noEdge: noEdge(plan),
+        edgeAddress: edgeAddressHeader(plan, ctx),
         ...(page.public.allowedCidrs !== undefined
           ? { allowedCidrs: page.public.allowedCidrs }
           : {}),
@@ -962,6 +1011,8 @@ export function renderCaddyfile(plan: DeployPlan, ctx: SiteContext): RenderedFil
           origin: siteOrigin(plan, ctx),
           additions,
           realIp: realIpRanges(plan, ctx) !== undefined,
+          noEdge: noEdge(plan),
+          edgeAddress: edgeAddressHeader(plan, ctx),
           redirects: redirectedHosts(plan),
           noindex: ctx.preview !== undefined,
           sharedOriginHeader: sharedOriginHeaderFor(plan, "caddy"),
@@ -1014,18 +1065,25 @@ export function certbotHosts(plan: DeployPlan, ctx: SiteContext): string[] {
   return hosts.filter((host) => !ctx.originTls?.hostnames.includes(host));
 }
 
-function nginxAdminPageLines(plan: DeployPlan, ctx: SiteContext, before: boolean): string[] {
+function nginxAdminPageLines(
+  plan: DeployPlan,
+  ctx: SiteContext,
+  before: boolean,
+  addressMaps = false,
+): string[] {
   const pages = publicAdminPortsOf(plan);
   if (pages.length === 0 || plan.target.provider === "localhost" || ctx.preview !== undefined) {
     return [];
   }
   const activeEdge = activeEdgeProvider(plan);
   const mode = tunnelMode(plan) ? "tunnel" : "direct";
-  return pages.flatMap((page) => [
+  return pages.flatMap((page, index) => [
     adminPageComment(page),
     ...nginxSite({
       app: plan.app.name,
       mode,
+      ipv6: ipv6Edge(plan),
+      addressMaps: addressMaps && index === 0,
       hosts: [page.public.hostname],
       origin: ctx.originTls?.hostnames,
       ownCertificate: originCertificateFolder(plan),
@@ -1034,6 +1092,8 @@ function nginxAdminPageLines(plan: DeployPlan, ctx: SiteContext, before: boolean
       realIpFrom: realIpRanges(plan, ctx),
       realIpHeader:
         activeEdge === undefined ? undefined : edgeProvider(activeEdge).capabilities.realIpHeader,
+      // As on the app's own site, whose maps these pages read where there are any.
+      onlyFromEdge: !tunnelMode(plan) && onlyCloudflareReaches(plan),
       upstream: adminPageUpstream(plan, page),
       staticUpstream: isNativeGamePage(plan, page),
       httpsOnly: true,
@@ -1050,7 +1110,8 @@ function nginxAdminPageLines(plan: DeployPlan, ctx: SiteContext, before: boolean
 function nginxSiteFile(plan: DeployPlan, ctx: SiteContext, before: boolean): RenderedFile {
   const app = plan.app.name;
   const hasWebSite = linuxGsmOf(plan) === undefined && webProcessOf(plan) !== undefined;
-  const adminLines = nginxAdminPageLines(plan, ctx, before);
+  // Without a web site the file has no preamble, so the pages' first block brings the maps.
+  const adminLines = nginxAdminPageLines(plan, ctx, before, !hasWebSite);
   if (!hasWebSite && adminLines.length > 0) {
     return {
       path: `${runtimeDir(plan)}/edge/sites/${app}.${before ? "http.conf" : "conf"}`,
@@ -1083,22 +1144,26 @@ function nginxSiteFile(plan: DeployPlan, ctx: SiteContext, before: boolean): Ren
           local: { httpsPort: plan.target.ports.https },
           maxBodyMb: plan.app.maxBodyMb,
           additions,
+          additionsRealIp: ctx.additionsRealIp,
           basicAuth,
         }
       : {
           app,
           mode: tunnelMode(plan) ? "tunnel" : "direct",
+          ipv6: ipv6Edge(plan),
           hosts: siteHosts(plan),
           origin: ctx.originTls?.hostnames,
           ownCertificate: originCertificateFolder(plan),
           maxBodyMb: plan.app.maxBodyMb,
           additions,
+          additionsRealIp: ctx.additionsRealIp,
           beforeCertificate: before,
           realIpFrom: realIpRanges(plan, ctx),
           realIpHeader:
             activeEdge === undefined
               ? undefined
               : edgeProvider(activeEdge).capabilities.realIpHeader,
+          onlyFromEdge: !tunnelMode(plan) && onlyCloudflareReaches(plan),
           redirects: redirectedHosts(plan),
           sharedOriginHeader: sharedOriginHeaderFor(plan, "nginx"),
           loadBalance,
@@ -1165,6 +1230,8 @@ function openlitespeedSiteFiles(
         ownCertificate: originCertificateFolder(plan),
         beforeCertificate: before,
         upstream: { name: vhost, address: adminPageUpstream(plan, page) },
+        noEdge: noEdge(plan),
+        edgeAddress: edgeAddressHeader(plan, ctx),
         httpsOnly: true,
         ...(page.public.allowedCidrs !== undefined
           ? { allowedCidrs: page.public.allowedCidrs }
@@ -1220,6 +1287,9 @@ function openlitespeedSiteFiles(
           beforeCertificate: before,
           redirects: redirectedHosts(plan),
           sharedOriginHeader: sharedOriginHeaderFor(plan, "openlitespeed"),
+          edgeAddress: edgeAddressHeader(plan, ctx),
+          noEdge: noEdge(plan),
+          healthPath: requireWebProcess(plan, "the OpenLiteSpeed site").healthPath,
           loadBalance,
           basicAuth,
           rolloutCookie: ctx.preview === undefined && canaryEnabled(plan),

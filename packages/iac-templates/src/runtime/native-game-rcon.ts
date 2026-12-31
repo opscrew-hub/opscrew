@@ -574,7 +574,7 @@ ${RCON_ADDRESS_LOOKUP}  // One login and the command once. ok only when the game
   async function rconCommand(command, token, entry) {
     const password = rconPassword;
     // Masked before it is cut, or the cut could leave most of a secret.
-    const mask = (text) => maskKeyLines(redact(text.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, ""), token).split("\n")).join("\n");
+    const mask = (text) => maskKeyLines(redact(maskStartSecrets(text.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "")), token).split("\n")).join("\n");
     let result;
     if (rconGame.logsPassword && password !== undefined) {
       // Someone may have changed the game's configs since the last look.

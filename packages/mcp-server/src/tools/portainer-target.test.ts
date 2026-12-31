@@ -19,7 +19,12 @@ import {
 } from "@opscrew/agents";
 import { PORTAINER_HOST, PORTAINER_URL, ScriptedRunner } from "@opscrew/agents/testing";
 import type { FetchLike } from "@opscrew/contracts";
-import { OpsCrewError, resolveProjectPaths } from "@opscrew/core";
+import {
+  clearProjectHomeCache,
+  OpsCrewError,
+  PROJECT_ID_MARKER,
+  resolveProjectPaths,
+} from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import { resolveMcpDeps } from "../deps";
@@ -147,6 +152,7 @@ async function bucketProvision(
   const hash = root === "storage" ? BUCKET_HASH : BACKUPS_HASH;
   const sidecar = {
     planHash: hash,
+    target: { projectId: deps.paths.projectId, environment: "prod" },
     planFile: path.join(dir, `20261015T120000-${root}.tfplan`),
     dir: `opscrew/infra/${root}`,
     engine: { name: "tofu", version: "1.13.1", binary: "tofu" },
@@ -457,6 +463,35 @@ describe("the MCP tools for the user's existing Portainer", () => {
     const unknown = await h.call("opscrew_apply", { storagePlanHash: "ef".repeat(32) });
     expect(unknown.isError).toBe(true);
     expect(textOf(unknown)).toContain("No saved bucket plan has the hash");
+  });
+
+  it("applies a saved bucket plan as a new server's first call, in a folder that keeps an older id", async () => {
+    const h = await connect({ elicit: trust, bucket: true });
+    // An upgrade renamed the project's folder and kept its old id in `project-id`.
+    const before = resolveProjectPaths(h.root, { env: h.env });
+    await mkdir(before.projectHomeDir, { recursive: true });
+    await writeFile(path.join(before.projectHomeDir, PROJECT_ID_MARKER), "shop-0214\n");
+    expect(before.projectId).not.toBe("shop-0214");
+    clearProjectHomeCache();
+    await h.call("opscrew_save_requirements", { answers: ANSWERS });
+    const options = await h.call("opscrew_design_options");
+    const id = (options.structuredContent as { options: { id: string }[] }).options[0]?.id;
+    await h.call("opscrew_select_design", { optionId: id });
+    const planned = await h.call("opscrew_plan");
+    expect(planned.structuredContent).toMatchObject({ storagePlanHash: BUCKET_HASH });
+    const sidecar = JSON.parse(
+      await readFile(
+        path.join(before.files.plansDir, "20261015T120000-storage.tfplan.json"),
+        "utf8",
+      ),
+    ) as { target: { projectId: string } };
+    expect(sidecar.target.projectId).toBe("shop-0214");
+
+    // A new server: nothing has prepared the project's folder in this process yet.
+    clearProjectHomeCache();
+    const applied = await h.call("opscrew_apply", { storagePlanHash: BUCKET_HASH });
+    expect(applied.isError, textOf(applied)).toBeFalsy();
+    expect(textOf(applied)).toContain(`Applied the plan of the app's bucket ${BUCKET_HASH}.`);
   });
 
   it("returns the off-server copies' bucket plan with its own hash, and applies it after its own dialog", async () => {

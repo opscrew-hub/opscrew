@@ -39,6 +39,18 @@ function portainerPlan(target: Record<string, unknown>) {
   };
 }
 
+describe("target.web.ipv6 on a Portainer target", () => {
+  const web = (value: unknown) =>
+    DeployPlanSchema.safeParse(portainerPlan({ ...portainerTarget, web: value }));
+
+  it("is absent, or true with Caddy's own ports", () => {
+    const parsed = web({ mode: "caddy", ipv6: true });
+    expect(parsed.data?.target).toMatchObject({ web: { mode: "caddy", ipv6: true } });
+    expect(DeployPlanSchema.parse(portainerPlan(portainerTarget)).target).toEqual(portainerTarget);
+    expect(web({ mode: "caddy", ipv6: false }).success).toBe(false);
+  });
+});
+
 describe("target.swarm on a Portainer target (FR-7513)", () => {
   it("parses a plan without it as a standalone environment", () => {
     const plan = DeployPlanSchema.parse(portainerPlan(portainerTarget));

@@ -107,6 +107,14 @@ export class EnvRedaction {
 
   private add(value: string, name: string): void {
     this.redactor.addLiteral(value, name);
+    // Docker keeps U+FFFD for each byte of a character it split between two parts of a line. A value
+    // with over 256 such characters is left as it is: each adds one more text as long as the value.
+    const chars = [...value.matchAll(/[\u{80}-\u{10ffff}]/gu)];
+    for (const { 0: char, index } of chars.length > 256 ? [] : chars) {
+      const split = "\uFFFD".repeat(Buffer.byteLength(char));
+      const rest = value.slice(index + char.length);
+      this.redactor.addLiteral(`${value.slice(0, index)}${split}${rest}`, name);
+    }
     // The redactor leaves shorter values alone.
     if (value.length < 8) return;
     this.values.add(value);

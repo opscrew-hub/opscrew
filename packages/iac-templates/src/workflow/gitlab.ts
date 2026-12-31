@@ -240,6 +240,8 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
     onServer,
     registryUser: "CI_REGISTRY_USER",
     registryToken: "CI_JOB_TOKEN",
+    // GitLab's File variables: a value names the file that holds it.
+    files: true,
     ...(onMachine ? { sshDir: "$OPSCREW_SSH_DIR", onExit: "remove_ssh_dir" } : {}),
   });
   const guards = [...registrySetup(plan), ...guardLines(plan, !onServer)];
@@ -324,7 +326,7 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
       ...builderCheck,
       ...registrySetup(plan),
       ...buildLogin,
-      ...dockerBuildLines(plan, commitTag, buildExit, "$CI_COMMIT_SHA"),
+      ...dockerBuildLines(plan, commitTag, true, buildExit, "$CI_COMMIT_SHA"),
       `docker push "${commitTag}"`,
       `DIGEST="$(docker inspect --format='{{index .RepoDigests 0}}' "${commitTag}")"`,
       'echo "APP_IMAGE=$DIGEST" > build.env',
@@ -378,7 +380,7 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
       : onServer
         ? { before: "", resolve: ` --resolve ${plan.dns.domain}:443:127.0.0.1` }
         : {
-            before: `EDGE="$(${readVar(deploySecretName(plan, DEPLOY_SECRETS.host))} | tr -d '\\r\\n')"; case "$EDGE" in *:*) EDGE="[$EDGE]" ;; esac; `,
+            before: `EDGE="$(${readVar(deploySecretName(plan, DEPLOY_SECRETS.host), true)} | tr -d '\\r\\n')"; case "$EDGE" in *:*) EDGE="[$EDGE]" ;; esac; `,
             resolve: ` --connect-to "${plan.dns.domain}:443:$EDGE:443"`,
           };
   const verifyJob: Record<string, unknown> = {
@@ -499,7 +501,7 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
   if (previews) {
     const mrGuard =
       "$CI_MERGE_REQUEST_IID && $CI_MERGE_REQUEST_SOURCE_PROJECT_ID == $CI_PROJECT_ID";
-    const previewSsh = sshPreamble(plan, sshPort);
+    const previewSsh = sshPreamble(plan, sshPort, { files: true });
     const reviewEnvironment = ["review", ...parts, "mr-$CI_MERGE_REQUEST_IID"].join("/");
 
     pipeline[jobId("preview_up")] = {
@@ -523,7 +525,7 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
         'safe_word CI_MERGE_REQUEST_IID "$CI_MERGE_REQUEST_IID"',
         'safe_word CI_COMMIT_SHA "$CI_COMMIT_SHA"',
         ...buildLogin,
-        ...dockerBuildLines(plan, "${APP_IMAGE_BASE}:mr-$CI_MERGE_REQUEST_IID", buildExit),
+        ...dockerBuildLines(plan, "${APP_IMAGE_BASE}:mr-$CI_MERGE_REQUEST_IID", true, buildExit),
         'docker push "${APP_IMAGE_BASE}:mr-$CI_MERGE_REQUEST_IID"',
         'PREVIEW_IMAGE="$(docker inspect --format=\'{{index .RepoDigests 0}}\' "${APP_IMAGE_BASE}:mr-$CI_MERGE_REQUEST_IID")"',
         'image_digest PREVIEW_IMAGE "$PREVIEW_IMAGE" "$APP_IMAGE_BASE"',

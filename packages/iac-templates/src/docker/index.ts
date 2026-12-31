@@ -396,6 +396,7 @@ const DOCKERIGNORE = [
   ...SECRET_FILE_PATTERNS,
   "opscrew",
   ".opscrew",
+  ".opscrew-docker",
   ".terraform",
   "# Monorepo app folders have their own dependency and build folders too.",
   "node_modules",

@@ -23,7 +23,7 @@ npx opscrew logs --tail 50                # only the last 50 lines
 ```
 
 The lines come oldest first, newest last, each with its time in UTC. The first line says how far
-back they go.
+back they go. A very long line that was cut at the start of what was read is left out.
 
 | Flag | What it does |
 |---|---|

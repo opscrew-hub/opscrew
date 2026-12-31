@@ -25,7 +25,7 @@ import type {
   FetchLike,
   RemoteExec,
 } from "@opscrew/contracts";
-import { NodeCommandRunner } from "@opscrew/core";
+import { claimLocalState, NodeCommandRunner, resolveProjectPaths } from "@opscrew/core";
 import { type DeployPlan, writeArtifact } from "@opscrew/plan-schema";
 import { git, type TempProject, tempProject } from "./harness";
 
@@ -114,6 +114,7 @@ export async function deployProject(
 export async function writeProjectPlan(project: TempProject, plan: DeployPlan): Promise<string> {
   const planFile = path.join(project.root, "opscrew", "plan.yaml");
   await writeArtifact("plan", planFile, plan);
+  claimLocalState(resolveProjectPaths(project.root, { env: project.env }));
   await recordTestServer(project.root, plan);
   return planFile;
 }

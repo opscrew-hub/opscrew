@@ -4,8 +4,10 @@
  *
  * Every sensitive attribute in `after_unknown` fails closed:
  * 1. `gcp-wif-strict-condition`: `google_iam_workload_identity_pool_provider` requires GitHub OIDC
- *    issuer AND exact full-string CEL `attribute_condition` pinning `assertion.repository` and
- *    `assertion.environment` / `assertion.ref` (rejects `!=`, `||`, `startsWith`, wildcards).
+ *    issuer AND exact full-string CEL `attribute_condition` pinning `assertion.repository`,
+ *    `assertion.repository_id` and `assertion.environment` / `assertion.ref` (rejects `!=`, `||`,
+ *    `startsWith`, wildcards). Without the id it passes only while the condition before the plan
+ *    had none either.
  * 2. `gcp-no-sa-keys`: blocks `google_service_account_key`.
  * 3. `gcp-iam-least-privilege`: blocks primitive & privilege-escalation IAM roles on project/folder/
  *    org (`roles/owner`, `roles/editor`, `roles/viewer`, `roles/iam.securityAdmin`,
@@ -33,7 +35,17 @@ import type { DeployPlan } from "@opscrew/plan-schema";
 import { plannedResources } from "./plan";
 
 const STRICT_GITHUB_WIF_CEL_RE =
-  /^assertion\.repository == '[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+' && (?:assertion\.environment == '[A-Za-z0-9_. -]+'|assertion\.ref == 'refs\/heads\/[A-Za-z0-9_./-]+')$/;
+  /^assertion\.repository == '([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)'( && assertion\.repository_id == '\d+')? && (?:assertion\.environment == '[A-Za-z0-9_. -]+'|assertion\.ref == 'refs\/heads\/[A-Za-z0-9_./-]+')$/;
+
+/** Whether a sign-in condition checked the repository's id before the plan, at any address. */
+function checkedIdBefore(planJson: unknown): boolean {
+  const all = isRecord(planJson) ? planJson.resource_changes : undefined;
+  return (Array.isArray(all) ? all : []).some((one) => {
+    const change = isRecord(one) ? one.change : undefined;
+    const before = isRecord(change) && isRecord(change.before) ? change.before : {};
+    return String(before.attribute_condition).includes("assertion.repository_id");
+  });
+}
 
 const DANGEROUS_GCP_ROLES = new Set([
   "roles/owner",
@@ -106,7 +118,7 @@ function portHitsSensitive(spec: string): number | undefined {
   return SENSITIVE_PORTS.has(num) ? num : undefined;
 }
 
-function checkWifAndIam(resources: readonly PlannedResourceJson[]): PolicyResult[] {
+function checkWifAndIam(resources: readonly PlannedResourceJson[], hadId: boolean): PolicyResult[] {
   const out: PolicyResult[] = [];
   for (const r of resources) {
     if (r.type === "google_iam_workload_identity_pool_provider") {
@@ -121,13 +133,16 @@ function checkWifAndIam(resources: readonly PlannedResourceJson[]): PolicyResult
           : undefined;
       const issuer = typeof oidc?.issuer_uri === "string" ? oidc.issuer_uri : "";
 
+      const pinned = STRICT_GITHUB_WIF_CEL_RE.exec(cond);
       let violation: string | undefined;
       if (unknownCond) {
         violation = `${r.address} has unknown attribute_condition at plan time (fail-closed).`;
       } else if (issuer !== "https://token.actions.githubusercontent.com") {
         violation = `${r.address} OIDC issuer_uri must be "https://token.actions.githubusercontent.com" (got ${String(issuer)}).`;
-      } else if (!STRICT_GITHUB_WIF_CEL_RE.test(cond)) {
-        violation = `${r.address} attribute_condition must exactly match assertion.repository == '<owner>/<repo>' && (assertion.environment == '<env>' | assertion.ref == 'refs/heads/<branch>') (got ${JSON.stringify(cond)}).`;
+      } else if (pinned === null) {
+        violation = `${r.address} attribute_condition must exactly match assertion.repository == '<owner>/<repo>' && assertion.repository_id == '<id>' && (assertion.environment == '<env>' | assertion.ref == 'refs/heads/<branch>') (got ${JSON.stringify(cond)}).`;
+      } else if (pinned[2] === undefined && hadId) {
+        violation = `${r.address} attribute_condition no longer checks assertion.repository_id, as it did before this plan. Set a GitHub token that can push to ${pinned[1]} (or run \`gh auth login\`), then run provision again.`;
       }
       out.push(
         policy(
@@ -417,5 +432,8 @@ function checkDataAndNetwork(
 
 export function evaluateGcpPlanPolicies(planJson: unknown, deployPlan: DeployPlan): PolicyResult[] {
   const resources = plannedResources(planJson);
-  return [...checkWifAndIam(resources), ...checkDataAndNetwork(resources, deployPlan)];
+  return [
+    ...checkWifAndIam(resources, checkedIdBefore(planJson)),
+    ...checkDataAndNetwork(resources, deployPlan),
+  ];
 }

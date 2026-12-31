@@ -15,6 +15,7 @@ import {
 } from "@opscrew/agents/testing";
 import type { GitPlatformClient } from "@opscrew/contracts";
 import {
+  claimLocalState,
   findExecutable,
   generateAgeIdentity,
   prepareProjectHome,
@@ -42,6 +43,20 @@ async function tempDir(prefix: string): Promise<string> {
   const dir = await mkdtemp(path.join(tmpdir(), prefix));
   cleanups.push(() => rm(dir, { recursive: true, force: true, maxRetries: 3 }));
   return dir;
+}
+
+/** An age key in `opscrew/.sops.yaml` that this computer's record knows as the user's own. */
+async function writeOwnKey(root: string): Promise<void> {
+  const recipient = generateAgeIdentity(undefined, { postQuantum: false }).recipient;
+  await writeFile(
+    path.join(root, "opscrew", ".sops.yaml"),
+    `creation_rules:\n  - path_regex: 'secrets\\.sops\\.json$'\n    age: ${recipient}\n`,
+  );
+  await mkdir(path.join(root, ".opscrew"), { recursive: true });
+  await writeFile(
+    path.join(root, ".opscrew", "recovery.json"),
+    `${JSON.stringify({ confirmedRecipients: [recipient] })}\n`,
+  );
 }
 
 const textOf = (result: CallToolResult) =>
@@ -101,7 +116,10 @@ async function connect(
   // createProject cached the GitHub origin while recording the server. Resolve the
   // current remote before seeding values, just as the tool will at command entry.
   const ids = prepareProjectHome(project.root, { env });
-  const home = resolveProjectPaths(project.root, { env, ...ids }).projectHomeDir;
+  const paths = resolveProjectPaths(project.root, { env, ...ids });
+  // The records in `.opscrew/` are this computer's.
+  claimLocalState(paths, true);
+  const home = paths.projectHomeDir;
   const recordPath = path.join(home, "app_values.json");
   if (options.record !== null) {
     await mkdir(home, { recursive: true });
@@ -662,11 +680,7 @@ describe.skipIf(!findExecutable("git"))("app values MCP tools (#175)", () => {
 
   it("checks git with an `opscrew_values_set` hint and opens a copy-only PR when a recovery copy is configured (#717)", async () => {
     const h = await connect({ dialogs: true, sops: true });
-    const recipient = generateAgeIdentity(undefined, { postQuantum: false }).recipient;
-    await writeFile(
-      path.join(h.root, "opscrew", ".sops.yaml"),
-      `creation_rules:\n  - path_regex: 'secrets\\.sops\\.json$'\n    age: ${recipient}\n`,
-    );
+    await writeOwnKey(h.root);
     await h.git(h.root, "add", "opscrew/.sops.yaml");
     await h.git(h.root, "commit", "-q", "-m", "add sops config");
     await h.git(h.root, "push", "-q", "origin", "main");
@@ -690,6 +704,20 @@ describe.skipIf(!findExecutable("git"))("app values MCP tools (#175)", () => {
     expect(committed).not.toContain("opscrew/plan.yaml");
   });
 
+  it("stores no value while the recovery copy would go to a key this computer doesn't know", async () => {
+    const h = await connect({ dialogs: true, sops: true });
+    await writeOwnKey(h.root);
+    await rm(path.join(h.root, ".opscrew", "recovery.json"));
+    await h.git(h.root, "add", "opscrew/.sops.yaml");
+    await h.git(h.root, "commit", "-q", "-m", "add sops config");
+    await h.git(h.root, "push", "-q", "origin", "main");
+    const stopped = await h.call("opscrew_values_set", { values: { FEATURE_FLAG: "on" } });
+    expect(stopped.isError).toBe(true);
+    expect(textOf(stopped)).toContain("nothing on this computer says it is yours");
+    expect(h.github.secrets.size).toBe(0);
+    expect(h.github.pulls).toEqual([]);
+  });
+
   it("proposes the recovery copy when the values are there already but no copy has them", async () => {
     const h = await connect({ dialogs: true, sops: true });
     const first = await h.call("opscrew_values_set", { values: { FEATURE_FLAG: "on" } });
@@ -697,11 +725,7 @@ describe.skipIf(!findExecutable("git"))("app values MCP tools (#175)", () => {
     expect(h.github.pulls).toHaveLength(0);
     h.github.secrets.set("OPSCREW_APP_ENV", "not sent again");
 
-    const recipient = generateAgeIdentity(undefined, { postQuantum: false }).recipient;
-    await writeFile(
-      path.join(h.root, "opscrew", ".sops.yaml"),
-      `creation_rules:\n  - path_regex: 'secrets\\.sops\\.json$'\n    age: ${recipient}\n`,
-    );
+    await writeOwnKey(h.root);
     await h.git(h.root, "add", "opscrew/.sops.yaml");
     await h.git(h.root, "commit", "-q", "-m", "add sops config");
     await h.git(h.root, "push", "-q", "origin", "main");

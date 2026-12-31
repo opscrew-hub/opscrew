@@ -135,6 +135,26 @@ Running `vpn grant` again with or without `--full` changes the grant's kind and 
 one exception: a Valkey, Redis or Dragonfly login that goes from full back to read-only gets a new
 password, because the old one gives full access until the next deploy has run.
 
+### Never let a device's login create objects
+
+OpsCrew's grants let a device read and change rows, and create nothing. PostgreSQL 14 lets every login
+create objects in the schema `public`, so there a grant takes that right from all of them but your
+app's own. A login you made yourself that needs it gets it back by name:
+`GRANT CREATE ON SCHEMA public TO reports;`.
+
+Don't give that right to a device's login, on any schema and any version of PostgreSQL. The next
+restore, rollback or move loads what the device made together with the app's objects, its functions
+too, and runs them with the rights of the login that loads them: `app_owner` with
+[separate logins](databases.md#two-logins), and otherwise the app's superuser, which can run programs
+in the database's container. Whoever holds the device could then take over the whole database.
+
+If you already gave it, take it back as the superuser `app`, for each such schema:
+`REVOKE CREATE ON SCHEMA public FROM laptop;`. Then remove what the device made, with `vpn revoke`, and grant the
+access again.
+
+On PostgreSQL 14, a snapshot taken before the grant brings the old right back when you restore it. Run
+`npx opscrew vpn grant laptop db` again afterwards.
+
 ## Who has access
 
 `npx opscrew status` lists each grant under the private network, by device, service and kind of
@@ -155,6 +175,13 @@ Dragonfly, after `npx opscrew provision`) and the rule that lets the device reac
 device needs the service any more, it stops answering on the private network, unless the app needs
 it there. Revoke a device's grants before you remove the device: `vpn remove` refuses while it
 still has a login.
+
+On Postgres, MySQL and MariaDB, the sessions the device still has open end too. What a device's login
+made in Postgres itself, which it can only where you gave it more rights by hand, never goes to the
+app's superuser: its functions are deleted, and its tables become `app_owner`'s with
+[separate logins](databases.md#two-logins). Without separate logins, or when something else uses what it made,
+OpsCrew closes the login and ends its sessions, then stops and tells you: drop the objects or give
+them another owner, then run `vpn revoke` again.
 
 ## What can go wrong
 

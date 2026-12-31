@@ -1,6 +1,12 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are shell syntax, not JavaScript templates.
 
 import {
+  CREATED_SERVER_MARK,
+  EDGE_PUBLIC_NETWORK,
+  IPV6_APPROVED_FILE,
+  publicNetworkShell,
+} from "@opscrew/contracts";
+import {
   APP_MARKERS,
   besideHeldTest,
   CANARY_PROMOTED_FILE,
@@ -56,11 +62,13 @@ import {
   EDGE_VERSION_KEY,
   type EdgeProxy,
   edgeProxy,
+  ipv6Edge,
   type LocalhostSite,
   OPENLITESPEED_COMMAND,
   ORIGIN_TOKEN_FILE,
   openlitespeedCachePurge,
   otherProxies,
+  RELAY_SERVICE,
   remoteWebCopies,
   UNLOCKED_EDGE_MOUNT,
 } from "../edge";
@@ -72,6 +80,7 @@ import {
   certbotLive,
   certbotRenewBefore,
   LETSENCRYPT,
+  NGINX_IPV6_DIR,
   RELOAD_DIR,
 } from "../edge/nginx";
 import { OPENLITESPEED_SITE_FILES } from "../edge/openlitespeed";
@@ -120,6 +129,7 @@ import {
 import { commandHealthWaitSeconds, linuxgsmInstallSeconds } from "../runtime/healthcheck";
 import { servicesRunningOn } from "../runtime/move";
 import { adminPageOlsVhost, hasPublicNativeAdminPage, privateAddress } from "../runtime/network";
+import { makesIpv6Network, publicPortNetwork } from "../runtime/public-network";
 import {
   allCompanionLines,
   companionsStartedLines,
@@ -311,7 +321,7 @@ const NO_RELEASE = "A rollback runs no release command: the data and the schema 
 export const FAILED_DEPLOY_DIR = ".failed-deploy";
 
 /** How many of a failed container's last lines the deploy keeps. */
-const FAILED_LINES = 500;
+export const FAILED_LINES = 500;
 
 /**
  * Where the start script records how far this run got, in the app's folder: `started`, then
@@ -2319,6 +2329,14 @@ function goesOnFromHere(
 const LOGOUT = "docker logout ghcr.io > /dev/null 2>&1";
 
 /**
+ * {@link LOGOUT} of the registry in the image's own name (`ScriptOptions.imageRegistry`), and the
+ * login file removed: it holds only OpsCrew's login, and a logout by name may miss Docker Hub's,
+ * which Docker keeps under another name.
+ */
+const IMAGE_REGISTRY_LOGOUT =
+  'docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"';
+
+/**
  * kamal-proxy holds the app's requests (the requests in flight finish, new ones wait up to
  * {@link maxPauseSeconds}), and the script's EXIT trap, which also runs `onExit`, resumes them on
  * every exit, since kamal-proxy keeps a pause even across its restarts. A service kamal-proxy does
@@ -2910,15 +2928,18 @@ function cryptEdgeMountCommands(initializeEdgeFile: boolean): string[] {
 }
 
 /**
- * Preserves the dedicated `opscrew-edge-host` network on the shared edge proxy service (never
- * `kamal-proxy` or `certbot`) when another app on the same server deploys without a native public
- * admin page (feature 120 wave 2, Round-2 L1). Triggers if `opscrew-edge-host` already exists on
+ * Preserves the dedicated `opscrew-edge-host` network on the shared edge proxy service, and on
+ * OpenLiteSpeed's relay (never on `kamal-proxy` or `certbot`), when another app on the same server
+ * deploys without a native public admin page (feature 120 wave 2, Round-2 L1). Triggers if `opscrew-edge-host` already exists on
  * Docker or the server's `/srv/edge/compose.yaml` already attaches it. The proxy then stays on it
- * after the last such page is gone, on purpose: nothing but the proxy ever joins it, and closing a
- * page removes its firewall rules, so the network alone reaches nothing.
+ * after the last such page is gone, on purpose: nothing but the proxy and that relay ever joins it,
+ * the relay sends only the proxy's requests to the host, and closing a page removes its firewall
+ * rules, so the network alone reaches nothing.
  */
 function edgeHostNetworkCommands(proxy: EdgeProxy, initializeEdgeFile: boolean): string[] {
-  const awkProgram = `/^  [a-z0-9-]+:$/ { s = ($1 == "${proxy}:") } /^[^ ]/ { s = 0; n = ($0 == "networks:") } s && /^      - ${EDGE_PROJECT}$/ { print; print "      - ${EDGE_HOST_NETWORK}"; next } n && /^    external: true$/ { print; print "  ${EDGE_HOST_NETWORK}:\\n    external: true"; n = 0; next } { print }`;
+  // OpenLiteSpeed's relay takes the page's WebSockets there.
+  const relay = proxy === "openlitespeed" ? ` || ($1 == "${RELAY_SERVICE}:")` : "";
+  const awkProgram = `/^  [a-z0-9-]+:$/ { s = ($1 == "${proxy}:")${relay} } /^[^ ]/ { s = 0; n = ($0 == "networks:") } s && /^      - ${EDGE_PROJECT}$/ { print; print "      - ${EDGE_HOST_NETWORK}"; next } n && /^    external: true$/ { print; print "  ${EDGE_HOST_NETWORK}:\\n    external: true"; n = 0; next } { print }`;
   return [
     ...(initializeEdgeFile ? ["  _edge_file=edge/compose.yaml"] : []),
     `  if ! grep -Fq ${shellQuote(EDGE_HOST_NETWORK)} "$_edge_file" 2> /dev/null && { grep -Fq ${shellQuote(EDGE_HOST_NETWORK)} ${EDGE}/compose.yaml 2> /dev/null || [ "$(docker network inspect ${EDGE_HOST_NETWORK} --format '{{(index .IPAM.Config 0).Subnet}}' 2> /dev/null || true)" = ${shellQuote(EDGE_HOST_SUBNET)} ]; }; then`,
@@ -3169,6 +3190,42 @@ function filterActiveUpstreamsFunction(plan: DeployPlan): string[] {
   return ["filter_active_upstreams() {", '  _site="$1"', ...active, ...body, "}"];
 }
 
+/**
+ * The shell functions of the Docker networks with IPv6, for a script of a deploy that makes one. On
+ * a server OpsCrew didn't create they act only once the user approved what Docker changes there.
+ * The script decides that on the server, so a move between the two keeps the same workflow.
+ */
+function publicNetworkFunctions(plan: DeployPlan): string[] {
+  if (!makesIpv6Network(plan)) return [];
+  return publicNetworkShell({ approved: IPV6_APPROVED_FILE, created: CREATED_SERVER_MARK });
+}
+
+/** The front proxy's public network, as `public_network` and its check take it. */
+const EDGE_PUBLIC = `${EDGE_PUBLIC_NETWORK} ${EDGE_PROJECT}`;
+
+/**
+ * The front proxy's public network, before anything uses the edge. On nginx it has IPv6 only once
+ * every other app's site listens there (one an older OpsCrew wrote doesn't, and nginx would refuse
+ * its visitors over IPv6).
+ */
+function edgePublicNetwork(plan: DeployPlan): string[] {
+  if (!ipv6Edge(plan)) return [];
+  if (edgeProxy(plan) !== "nginx") return [`  public_network ${EDGE_PUBLIC}`];
+  return [
+    "  _older=",
+    `  for f in ${EDGE}/sites/*.conf; do`,
+    `    case "$f" in */${plan.app.name}.conf) continue ;; esac`,
+    `    if [ -f "$f" ] && ! grep -Fq ${NGINX_IPV6_DIR}/ "$f"; then _older="$_older $(basename "$f" .conf)"; fi`,
+    "  done",
+    '  if [ -n "$_older" ]; then',
+    `    if [ -e /proc/net/if_inet6 ]; then echo "::notice::Visitors over IPv6 reach this server's apps from an address of Docker's until each of these is deployed with this OpsCrew too:$_older."; fi`,
+    `    public_network ${EDGE_PUBLIC} no`,
+    "  else",
+    `    public_network ${EDGE_PUBLIC}`,
+    "  fi",
+  ];
+}
+
 function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
   const hasWebSite = linuxGsmOf(plan) === undefined && webProcessOf(plan) !== undefined;
   const publicPages = publicAdminPortsOf(plan);
@@ -3291,6 +3348,11 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
             `  ${restore(`${PREVIOUS_SITE}.$f`, `${EDGE}/sites/${app}.$f`)}`,
             "done",
           ]),
+      ...(proxy === "nginx" && ipv6Edge(plan)
+        ? [
+            `if [ -f ${site} ] && ! grep -Fq ${NGINX_IPV6_DIR}/ ${site}; then public_network ${EDGE_PUBLIC} no || true; fi`,
+          ]
+        : []),
       restore(PREVIOUS_ADDITIONS, additions),
       `for f in ${tlsFiles}; do`,
       `  if [ -f ${tls}/$f.previous ]; then mv -f ${tls}/$f.previous ${tls}/$f; else rm -f ${tls}/$f; fi`,
@@ -3422,6 +3484,7 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
           `  docker network inspect ${EDGE_HOST_NETWORK} > /dev/null 2>&1 || docker network create --subnet ${EDGE_HOST_SUBNET} --gateway ${EDGE_HOST_GATEWAY} ${EDGE_HOST_NETWORK} > /dev/null`,
         ]
       : []),
+    ...edgePublicNetwork(plan),
     ...deployUser,
     ...(replacesCertificate ? [`  ${NEW_CERTIFICATE}=`] : []),
     ...(usesSelfSignedOriginCertificate(plan) ? selfSignedCertificate(plan, restoreRoute) : []),
@@ -3548,6 +3611,7 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
     `    echo ${shellMessage(edgeFailed(plan, o.additions))}`,
     "    exit 1",
     "  fi",
+    ...(ipv6Edge(plan) ? [`  public_network_check ${EDGE_PUBLIC}`] : []),
     ...(replacesCertificate || usesSelfSignedOriginCertificate(plan)
       ? [`  rmdir ${marker} 2> /dev/null || true`]
       : []),
@@ -3591,8 +3655,14 @@ export interface ScriptOptions {
   gameAgent?: "removed" | undefined;
   /** No {@link rollbackCommands} runs after a failure: what stopped starts again in this script. */
   noRollbackStep?: boolean;
+  /** Logs out of the registry the image (`$1`) names, which isn't always GitHub's. */
+  imageRegistry?: boolean;
   /** A deploy job's script: it prints the `opscrew-deployed:` line when it puts nothing live. */
   deployedLine?: boolean;
+}
+
+function logout(o: ScriptOptions): string {
+  return o.imageRegistry === true ? IMAGE_REGISTRY_LOGOUT : LOGOUT;
 }
 
 /**
@@ -3605,7 +3675,7 @@ function exitCommands(plan: DeployPlan, o: ScriptOptions): string[] {
     ...(o.serverAgent === "on" ? [PROGRESS_EXIT] : []),
     ...(stopsProcessesFirst(plan) ? [PROCESSES_BACK] : []),
     ...(o.preview === true ? [] : closedExit(plan, APP_SERVER)),
-    LOGOUT,
+    logout(o),
   ];
 }
 
@@ -4073,6 +4143,7 @@ export function switchCommands(
   o: ScriptOptions = {},
 ): string[] {
   const steady = steadyServices(plan);
+  const publicNetwork = publicPortNetwork(plan);
   const agent = o.serverAgent === "on";
   const gameAgent = gameServerAgentOf(plan) !== undefined;
   const gameAgentDisabled =
@@ -4223,13 +4294,15 @@ export function switchCommands(
     "set -eu",
     // The same folder as `dockerConfig`, where the workflow logs in to the registry.
     `export DOCKER_CONFIG=${appFolder(plan)}/.docker`,
-    `trap '${LOGOUT}' EXIT`,
+    ...(o.imageRegistry === true ? ['_registry="${1:-}"', '_registry="${_registry%%/*}"'] : []),
+    `trap '${logout(o)}' EXIT`,
     `cd ${appFolder(plan)}`,
-    ...(agent ? [RUN_ID_OR_NONE, ...progressFunctions(LOGOUT)] : []),
+    ...(agent ? [RUN_ID_OR_NONE, ...progressFunctions(logout(o))] : []),
     ...startLock(plan),
     ...(autoscaleCopies
       ? [
           EDGE_FUNCTION,
+          ...publicNetworkFunctions(plan),
           ...filterActiveUpstreamsFunction(plan),
           "install_edge() {",
           ...edgeCommands(plan, edgeFiles),
@@ -4242,6 +4315,7 @@ export function switchCommands(
         ]
       : []),
     ...heldRefusal(plan, o),
+    ...(autoscaleCopies ? [] : publicNetworkFunctions(plan)),
     ...(single ? processesBack(plan, o.preview !== true && canClose(plan), { stays }) : []),
     ...(o.preview === true ? [] : staysClosed(plan, APP_SERVER, exitCommands(plan, o))),
     ...(single ? START_LEFT_PROCESSES : []),
@@ -4269,6 +4343,10 @@ export function switchCommands(
     ...takeoverFunctions(plan),
     ...forgetReplacedLines(plan),
     ...(autoscaleCopies ? [] : [EDGE_FUNCTION]),
+    // Before Compose starts anything: the app's file names this network as one already there.
+    ...(publicNetwork === undefined
+      ? []
+      : [`public_network ${publicNetwork} ${composeProject(plan)}`]),
     ...pull,
     ...linuxgsmImageCheck(plan),
     ...(canary && preReleaseServices.length > 0
@@ -4360,6 +4438,12 @@ export function switchCommands(
       true,
     ),
     ...(single ? [`rm -f ${STOPPED_PROCESSES}`] : []),
+    ...(publicNetwork === undefined
+      ? []
+      : [
+          `public_network_check ${publicNetwork} ${composeProject(plan)}`,
+          `public_network_ports ${publicNetwork}`,
+        ]),
     ...activateCreatedSet(plan),
     ...writeReleaseRecord(o, { includeSettingsHash: hasRemoteAppCopies(plan) }),
     ...(o.preview === true
@@ -4409,6 +4493,7 @@ export function nativeEdgeCommands(plan: DeployPlan, edgeFiles: EdgeFiles): stri
     "set -eu",
     hasPublic ? `cd ${appFolder(plan)}` : `[ ! -d ${appFolder(plan)} ] || cd ${appFolder(plan)}`,
     EDGE_FUNCTION,
+    ...publicNetworkFunctions(plan),
     ...(dockerPages.length > 0
       ? [...ensureAppProxy(plan), ...deployAdminPagesToProxy(plan)]
       : hadPublic

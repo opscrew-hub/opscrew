@@ -483,9 +483,33 @@ The address, SSH port, user, key path and the pinned host key are kept on your c
 `opscrew/plan.yaml`, other files in your repository, pull requests or commit messages. GitHub
 Actions gets the address it deploys to as an encrypted deploy secret; with the Cloudflare Tunnel
 it gets only the SSH hostname behind Cloudflare Access instead, never the server's address, and a
-[server at home](home-hosting.md) gives GitHub no address at all. If
+[server at home](home-hosting.md) gives GitHub no address at all. On Bitbucket, the pipeline file holds the server's address and host
+key, so everyone who can read the repository sees them ([more](bitbucket.md)). If
 `.opscrew/server.json` is damaged, fix it rather than deleting it: it holds the host key you
 confirmed.
+
+OpsCrew does not use records that came with the repository. If Git tracks files in `.opscrew/`,
+commands that use them stop and say how to go on:
+
+- **The app is yours:** `git rm -r --cached .opscrew` takes the files out of Git and keeps them on
+  this computer; then run `npx opscrew init --fix` and commit. Git still deletes them on every other
+  computer that pulls the commit, and `npx opscrew secrets restore` brings them back there from the
+  [recovery copy](secrets-recovery.md). The earlier commits still hold them.
+- **Someone you work with set it up:** ask them to do that. Don't delete the records yourself: your
+  commit would delete them on their computer too.
+- **It is a stranger's repository:** `git rm -r .opscrew` removes their records, and you start with
+  `npx opscrew interview`.
+
+Records that Git doesn't track can come from elsewhere too, a downloaded archive for example. When
+they name a server, a Portainer, a Kubernetes cluster or a key (`server.json`, `recovery.json`,
+`kubernetes.<environment>.json`, or a link), OpsCrew uses them only when it has run in the folder
+before they were there, which it notes in `~/.opscrew/local-state`, or has a folder for the project
+in `~/.opscrew/projects`. Otherwise it stops and says how to go on. In a Git repository, other
+records that Git doesn't track, such as a saved plan, are used as they are; where Git can't say (no
+repository), every record but a scan's needs the same. A CI job that brings its own saved
+`.opscrew/` [says so](actions-runs.md#a-saved-opscrew-folder). In a Git checkout where Git can't
+answer (Git isn't installed, or its index is damaged), records that name a server or an account
+stop every time, because a pull may have brought them; `git status` there shows what to fix.
 
 ## Day to day
 

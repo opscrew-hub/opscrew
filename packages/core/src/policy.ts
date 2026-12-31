@@ -524,6 +524,10 @@ function writeRule(rel: string, encrypts: boolean): { ask: boolean; reason: stri
     .map(normalizeSegment);
   const never = (reason: string) => ({ ask: false, reason });
   if (segments.includes(".git")) return never("git internals (.git/) are never edited by agents");
+  // With `refs/` beside it, Git would take the project's folder for a repository of its own.
+  if (segments.length === 1 && segments[0] === "head") {
+    return never("a HEAD file at the project's top could make Git take it for a repository");
+  }
   if (segments.includes(".opscrew")) {
     return never("OpsCrew state (.opscrew/) is never edited by agents");
   }

@@ -120,7 +120,9 @@ describe("runtime files in tunnel mode", () => {
       dns: { ...filtered.dns, proxied: false },
       security: { ...filtered.security, httpAllowedFrom: "any" },
     });
-    const hetzner = testPlan({ domain: "shop.example.com" });
+    // DNS-only too: behind a provider the site would take the visitor's address from it.
+    const created = testPlan({ domain: "shop.example.com" });
+    const hetzner = DeployPlanSchema.parse({ ...created, dns: { ...created.dns, proxied: false } });
     const context = testContext({ acmeEmail: "ops@example.com" });
     expect(renderCompose(own)).toEqual(renderCompose(hetzner));
     expect(renderCaddyfile(own, context)).toEqual(renderCaddyfile(hetzner, context));

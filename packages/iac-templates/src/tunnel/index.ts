@@ -10,6 +10,18 @@ import { usesCloudflare, webOnlyFromCloudflare } from "../predicates";
 export const TUNNEL_ORIGIN_PORT = 18080;
 
 /**
+ * The address the shared edge sees the connector at: a request to {@link TUNNEL_ORIGIN_PORT} on
+ * the server's loopback comes from the gateway of the edge's network, the first address of one of
+ * Docker's default pools (`172.17.0.0/16` to `172.31.0.0/16`, and `192.168.0.0/16` in `/20`s).
+ * No container has one of them. On a server whose Docker has pools of its own none matches, and
+ * the client's address stays the connector's.
+ */
+export const TUNNEL_CONNECTOR_ADDRESSES: readonly string[] = [
+  ...Array.from({ length: 15 }, (_, i) => `172.${17 + i}.0.1`),
+  ...Array.from({ length: 16 }, (_, i) => `192.168.${16 * i}.1`),
+];
+
+/**
  * Where cloudflared serves its metrics, diagnostics and pprof endpoints: loopback only. The
  * official image listens on 0.0.0.0:20241 by default, which on the host network is every interface.
  */

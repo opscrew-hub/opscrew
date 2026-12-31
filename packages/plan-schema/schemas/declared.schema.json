@@ -146,6 +146,11 @@
             "additionalProperties": false
           }
         },
+        "publicPortsIpv6": {
+          "type": "boolean",
+          "const": true,
+          "description": "Visitors over IPv6 reach app.publicPorts and companions[].publicPorts with their own address. The app must listen on :: too, or those ports stop answering over IPv6. Leave it out to keep IPv4 only inside Docker."
+        },
         "buildContext": {
           "description": "The folder the image is built from, relative to the repository.",
           "type": "string",

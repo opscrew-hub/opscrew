@@ -14,6 +14,7 @@ import {
   orText,
   parentDomain,
   plural,
+  shownPath,
   taxLabel,
   upperFirst,
 } from "./text";
@@ -159,4 +160,9 @@ describe("isoDateOr", () => {
   it("keeps text that is not a date as it is", () => {
     expect(isoDateOr("soon")).toBe("soon");
   });
+});
+
+it("shownPath shows characters that could disguise a name", () => {
+  expect(shownPath("a\u001b[2K\u202egpj.exe\nžaba")).toBe("a\\u001b[2K\\u202egpj.exe\\u000ažaba");
+  expect(shownPath("a\u00adb\u061cc\u2060d\u2064e")).toBe("a\\u00adb\\u061cc\\u2060d\\u2064e");
 });

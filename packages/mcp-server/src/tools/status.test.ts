@@ -25,7 +25,7 @@ import {
   testPlan,
 } from "@opscrew/agents/testing";
 import type { FetchLike, RemoteExec } from "@opscrew/contracts";
-import { resolveProjectPaths } from "@opscrew/core";
+import { claimLocalState, resolveProjectPaths } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { DeployPlanSchema, type Retarget, writeArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
@@ -231,6 +231,7 @@ describe("opscrew_status: the app's components (FR-1331)", () => {
     await appendFile(path.join(dir, "opscrew", "plan.yaml"), appended);
     const env = { OPSCREW_HOME: path.join(dir, "home") };
     const paths = resolveProjectPaths(dir, { env });
+    claimLocalState(paths);
     await recordServerAddress(paths, { ipv4: SERVER_IPV4 });
     await mkdir(path.dirname(paths.files.deployKey), { recursive: true });
     await writeFile(paths.files.deployKey, "placeholder for the deploy key file\n");
@@ -683,7 +684,9 @@ describe("opscrew_status on a server the user owns", () => {
     );
     const env = { OPSCREW_HOME: path.join(dir, "home") };
     // The interview recorded the login, but no host key was confirmed yet.
-    await recordOwnServer(resolveProjectPaths(dir, { env }), {
+    const paths = resolveProjectPaths(dir, { env });
+    claimLocalState(paths);
+    await recordOwnServer(paths, {
       host: OWN_IPV4,
       port: 22,
       user: "root",
@@ -917,7 +920,9 @@ describe("opscrew_status: the private network (FR-1821)", () => {
       }),
     );
     const env = { OPSCREW_HOME: path.join(dir, "home") };
-    await recordServerAddress(resolveProjectPaths(dir, { env }), { ipv4: SERVER_IPV4 });
+    const paths = resolveProjectPaths(dir, { env });
+    claimLocalState(paths);
+    await recordServerAddress(paths, { ipv4: SERVER_IPV4 });
     const now = new Date("2026-10-12T12:00:00.000Z");
     const shell =
       (stdout: string) =>

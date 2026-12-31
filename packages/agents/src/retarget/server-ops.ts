@@ -6,6 +6,7 @@ import {
   errorMessage,
   listText,
   OpsCrewError,
+  POSTGRES_SESSION,
   type Redactor,
 } from "@opscrew/core";
 import {
@@ -591,7 +592,7 @@ export async function databaseSize(remote: RemoteExec, options: ServerOpOptions)
   const step = { what: "read the database size", hint: dbHint(remote.host, options) };
   const result = await runStep(
     remote,
-    `cd ${options.folder} && docker compose exec -T ${databaseOf(options)} psql -U app -d app -tAc "select pg_database_size('app')"`,
+    `cd ${options.folder} && docker compose exec -T -e ${shellQuote(`PGOPTIONS=${POSTGRES_SESSION} -c statement_timeout=0 -c lock_timeout=0`)} ${databaseOf(options)} psql -X -U app -d app -tAc "select pg_database_size('app')"`,
     MINUTE,
     step,
     options.redact,
@@ -629,8 +630,9 @@ export async function dumpDatabase(
 
 /**
  * Drops the `app` database and creates it again empty (owner `app`, as the Postgres image's
- * first start did), from the `postgres` maintenance database. `WITH (FORCE)` ends any session
- * still connected. Everything goes: every schema, extension and migration table, so a restore
+ * first start did), from the `postgres` maintenance database, and from `template0`, which nobody can
+ * change: PostgreSQL 14 lets every login create in `template1`. `WITH (FORCE)` ends any session still
+ * connected. Everything goes: every schema, extension and migration table, so a restore
  * afterwards holds exactly the dump.
  */
 export async function recreateDatabase(
@@ -639,7 +641,7 @@ export async function recreateDatabase(
 ): Promise<void> {
   await runStep(
     remote,
-    `cd ${options.folder} && docker compose exec -T ${databaseOf(options)} psql -U app -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS app WITH (FORCE)' -c 'CREATE DATABASE app OWNER app'`,
+    `cd ${options.folder} && docker compose exec -T ${databaseOf(options)} psql -U app -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS app WITH (FORCE)' -c 'CREATE DATABASE app OWNER app TEMPLATE template0'`,
     2 * MINUTE,
     { what: "empty the database", hint: dbHint(remote.host, options), filter: withoutData },
     options.redact,

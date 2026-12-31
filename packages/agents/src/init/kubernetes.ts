@@ -1,4 +1,4 @@
-import { isUserFacingError } from "@opscrew/core";
+import { isUserFacingError, requireOwnLocalState } from "@opscrew/core";
 import type { PhaseDeps } from "../context";
 import { incompleteLogin, kubernetesQuestionContext } from "../interview/kubernetes";
 import { type CheckResult, failFrom } from "./check-result";
@@ -26,6 +26,7 @@ export async function checkKubernetesLogin(
 ): Promise<CheckResult> {
   let context: Awaited<ReturnType<typeof kubernetesQuestionContext>>;
   try {
+    requireOwnLocalState(deps.paths);
     context = await kubernetesQuestionContext(deps);
   } catch (error) {
     if (!isUserFacingError(error)) throw error;

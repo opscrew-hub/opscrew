@@ -119,6 +119,9 @@ export {
 } from "./scaler";
 export {
   formatSwarmScaleRecord,
+  OWN_SWARM_DRILL_LABEL,
+  OWN_SWARM_DRILL_LOCK,
+  ownSwarmDrillCleanupShell,
   parseSwarmScaleRecord,
   portainerSwarmScheduleHint,
   portainerSwarmScheduleParts,

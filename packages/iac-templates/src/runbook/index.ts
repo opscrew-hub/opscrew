@@ -3,6 +3,7 @@ import { formatMoney, listText, taxLabel } from "@opscrew/core";
 import {
   APP_SERVER,
   type CloudDeployTarget,
+  cicdHost,
   type DeployPlan,
   ghcrImageFor,
   linuxGsmOf,
@@ -34,9 +35,9 @@ import {
   cell,
   cloudExtraServers,
   cloudServerLines,
-  DATABASE_DUMP,
   dataAccessSection,
   databaseAccess,
+  databaseDump,
   deployAgain,
   deployKeyStored,
   deployRows,
@@ -124,8 +125,9 @@ export function renderRunbook(plan: DeployPlan, ctx: RunbookContext): RenderedFi
   const statusIp = opscrew(plan, "status --ip", environments);
   const provision = opscrew(plan, "provision", environments);
   const ssh = `ssh -i ${keyPath} deploy@${ip ?? `$(${statusIp})`}`;
+  const inPipeline = cicdHost(plan.cicd.provider)?.addressInWorkflow === true;
   const addresses = hidden
-    ? `kept private behind Cloudflare: \`${status}\` shows them`
+    ? `${inPipeline ? "hidden from visitors by" : "kept private behind"} Cloudflare: \`${status}\` shows them`
     : `${ip ?? PENDING} / ${ipv6 ?? PENDING}`;
   const repo = `${ctx.github.owner}/${ctx.github.repo}`;
   const snapshot = opscrew(plan, "snapshot", environments);
@@ -185,7 +187,13 @@ export function renderRunbook(plan: DeployPlan, ctx: RunbookContext): RenderedFi
     "",
     ...(ip === undefined
       ? [
-          ...(hidden
+          ...(hidden && inPipeline
+            ? [
+                `\`${plan.cicd.workflowPath}\` holds the server's IP address, so everyone who can read this repository sees it. Keep`,
+                "the repository private: with the address, anyone could go around Cloudflare's proxy.",
+              ]
+            : []),
+          ...(hidden && !inPipeline
             ? [
                 "The server's IP address is not written in this repository: Cloudflare's proxy hides it, and a published",
                 "address would let anyone go around Cloudflare.",
@@ -229,7 +237,7 @@ export function renderRunbook(plan: DeployPlan, ctx: RunbookContext): RenderedFi
               "You can also make your own backups:",
             ]),
       "",
-      ...DATABASE_DUMP,
+      ...databaseDump(plan, environments),
       ...databaseAccess(plan, serviceOf(plan, "postgres")?.name ?? "db", environments),
     );
   } else {
@@ -434,7 +442,7 @@ function remoteDatabaseBackups(
     "",
     `You can also dump the database by hand on the server \`${db.server}\`, in \`${appDir(plan)}\`:`,
     "",
-    ...DATABASE_DUMP,
+    ...databaseDump(plan, environments),
     ...databaseAccess(plan, db.service, environments),
   ];
 }

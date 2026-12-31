@@ -546,6 +546,42 @@ describe("DeployPlan app.publicPorts rules (FR-6702, FR-6703)", () => {
     expect(giteaCollision.some((i) => i.path === "app.publicPorts.0.port")).toBe(true);
   });
 
+  it("takes app.publicPortsIpv6 only beside a public port", async () => {
+    const app = (extra: object) => ({ schemaVersion: 1, app: { port: 8080, ...extra } });
+    const ports = [{ port: 25, protocol: "tcp" }];
+    expect(
+      DeclaredAppSchema.parse(app({ publicPorts: ports, publicPortsIpv6: true })).app
+        ?.publicPortsIpv6,
+    ).toBe(true);
+    // Leaving it out is the one way to turn it off.
+    expect(DeclaredAppSchema.safeParse(app({ publicPortsIpv6: false })).success).toBe(false);
+
+    const plan = parse(await fixture("plan.yaml"));
+    const issues = (extra: object, rest: object = {}) =>
+      DeployPlanSchema.safeParse({
+        ...plan,
+        ...rest,
+        app: { ...plan.app, ...extra },
+        deploy: { ...plan.deploy, strategy: "recreate" },
+      })
+        .error?.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`)
+        .filter((issue) => issue.startsWith("app.publicPortsIpv6")) ?? [];
+    expect(issues({ publicPorts: ports, publicPortsIpv6: true })).toEqual([]);
+    expect(issues({ publicPortsIpv6: true })).toEqual([
+      "app.publicPortsIpv6: needs a port in app.publicPorts or companions[].publicPorts; add one, or remove it",
+    ]);
+    const swarm = {
+      provider: "own",
+      mode: "vps-compose",
+      arch: "amd64",
+      access: "public",
+      swarm: true,
+    };
+    expect(issues({ publicPorts: ports, publicPortsIpv6: true }, { target: swarm })).toEqual([
+      "app.publicPortsIpv6: does nothing here: a Docker Swarm (target.swarm) publishes ports through its own networks; remove it",
+    ]);
+  });
+
   it("DeclaredAppSchema accepts valid app.publicPorts and refuses reserved/duplicate ports", () => {
     const ok = DeclaredAppSchema.parse({
       schemaVersion: 1,

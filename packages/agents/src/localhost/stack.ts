@@ -5,7 +5,7 @@
  * run: their containers, networks, volumes and memory limits.
  */
 import { join } from "node:path";
-import { exists, type ProjectPaths, readTextIfExists } from "@opscrew/core";
+import { type ProjectPaths, readTextIfExists } from "@opscrew/core";
 import {
   additionsPath,
   EDGE_PROJECT,
@@ -28,6 +28,7 @@ import { parse } from "yaml";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { builderBranch } from "../environments/branches";
+import { additionsContext } from "../provision/additions";
 import { buildFilesContext } from "../provision/build-files";
 import type { DeploymentPreview } from "../provision/render";
 import { diffRenderedFiles } from "../shared";
@@ -47,7 +48,7 @@ export async function localRenderContext(
   plan: DeployPlan,
   site: LocalhostSite,
 ): Promise<RuntimeContext> {
-  const additions = await exists(join(deps.paths.root, additionsPath(plan)));
+  const additions = await additionsContext(deps.paths.root, plan);
   const builder = await builderBranch(deps.paths, plan);
   const others = await otherAppDirs(deps.paths);
   const buildFiles = await buildFilesContext(deps, plan);
@@ -57,7 +58,7 @@ export async function localRenderContext(
     deploySshPublicKey: "",
     projectId: deps.paths.projectId,
     localhost: site,
-    ...(additions ? { additions: true } : {}),
+    ...additions,
     ...(builder !== undefined ? { builderBranch: builder } : {}),
     ...(others.length > 0 ? { otherAppDirs: others } : {}),
     ...buildFiles,

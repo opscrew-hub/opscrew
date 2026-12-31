@@ -322,7 +322,7 @@ const MAIN_NON_MONGODB_DIGESTS: Record<string, Record<string, string>> = {
     "secrets.tf": "d12b86493c24372db233fcab490090800ac85f1f1d26cbc46f3fd35be959fac8",
     "observability.tf": "7094e68562457c05644eea99a6ef8d602b4abf79177d2583e25d59d35a9be298",
     "outputs.tf": "b02d9e4a3f10add23b3c9aa449150b1f369c91106924ecacccc7bb1fbdcc6fba",
-    "database.tf": "ae6fa43a827c842054b1bbc858bd7e32e2f9c9469e78dc499d25dbfe200e6cca",
+    "database.tf": "8d3120e592a61e17311184dfaf779892d689ec9dd84b1bb07481dfee72b8d82b",
   },
   "ec2-ebs-mysql": {
     "providers.tf": "537952f586955c788b04dfbfb23eed01b252f88e2eb4496bcfd02df7b11bd86d",

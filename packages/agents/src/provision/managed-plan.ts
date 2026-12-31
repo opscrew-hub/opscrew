@@ -58,7 +58,7 @@ export async function managedPlan(
   const command = "opscrew provision";
   const suffix = planSuffix(options.cloud);
   for (const hash of options.approveHashes ?? []) {
-    const saved = await findSavedPlan(deps.paths.files.plansDir, hash, {
+    const saved = await findSavedPlan(deps.paths, hash, {
       hint: `Run \`${command} --plan-only\` again, review the plan and approve the new hash.`,
     });
     if (saved === undefined || !saved.planFile.endsWith(suffix) || saved.appliedAt !== undefined) {
@@ -93,21 +93,21 @@ const sidecarOf = ({ summary, state }: ManagedPlan, policy: PolicyResult[]): Sav
  * from a saved one keeps its sidecar as it is.
  */
 export async function saveManagedPlan(
-  deps: Pick<PhaseDeps, "redactor">,
+  deps: Pick<PhaseDeps, "redactor" | "paths">,
   plan: ManagedPlan,
   policy: PolicyResult[],
 ): Promise<void> {
   if (plan.saved === undefined) {
-    await writePlanSidecar(deps.redactor, sidecarOf(plan, policy));
+    await writePlanSidecar(deps, sidecarOf(plan, policy));
   }
 }
 
 /** Marks the plan's sidecar applied, so naming its hash again plans afresh. */
 export async function markManagedPlanApplied(
-  deps: Pick<PhaseDeps, "redactor" | "clock">,
+  deps: Pick<PhaseDeps, "redactor" | "paths" | "clock">,
   plan: ManagedPlan,
   policy: PolicyResult[],
 ): Promise<void> {
   const saved = plan.saved ?? sidecarOf(plan, policy);
-  await writePlanSidecar(deps.redactor, { ...saved, appliedAt: deps.clock.now().toISOString() });
+  await writePlanSidecar(deps, { ...saved, appliedAt: deps.clock.now().toISOString() });
 }

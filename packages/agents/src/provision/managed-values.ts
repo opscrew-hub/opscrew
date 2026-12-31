@@ -362,6 +362,13 @@ export async function databaseAdminPassword(
   return kept?.services?.["database-admin"]?.password ?? databasePassword(deps);
 }
 
+/** The password of `app_owner`, where this computer keeps one (ADR 0037, a cloud's database). */
+export async function databaseOwnerPassword(
+  deps: Pick<PhaseDeps, "paths">,
+): Promise<string | undefined> {
+  return (await generatedValues(deps))?.services?.["database-owner"]?.password;
+}
+
 /**
  * The app's variables whose value the store has, in the plan's order: what the last provision gave
  * the infrastructure's files, for a render that compares with them (drift). Without a connector

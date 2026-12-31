@@ -14,7 +14,7 @@
  * nothing: no container is started, stopped or created, and nothing is written on the server.
  */
 import type { RemoteExec } from "@opscrew/contracts";
-import { errorMessage, OpsCrewError, sha256Hex } from "@opscrew/core";
+import { errorMessage, OpsCrewError, POSTGRES_SESSION, sha256Hex } from "@opscrew/core";
 import { EARLIER_POSTGRES_PINS, IMAGES, shellQuote } from "@opscrew/iac-templates";
 import { AppNameSchema } from "@opscrew/plan-schema";
 import { z } from "zod";
@@ -90,7 +90,7 @@ function auxiliaryObjects(key: "postgresObjects" | "templateObjects"): string {
 
 /** psql as the image's superuser over the container's socket, reading SQL from stdin. */
 function psql(database: string): string {
-  return `docker exec -i "$id" psql -X -q -At -v ON_ERROR_STOP=1 -U app -d ${database}`;
+  return `docker exec -i -e ${shellQuote(`PGOPTIONS=${POSTGRES_SESSION}`)} "$id" psql -X -q -At -v ON_ERROR_STOP=1 -U app -d ${database}`;
 }
 
 /** The same supported-catalog checks run against the source and again against its frozen copy. */

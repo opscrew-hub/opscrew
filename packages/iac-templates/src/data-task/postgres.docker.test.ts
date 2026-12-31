@@ -257,7 +257,7 @@ CREATE ROLE reader LOGIN;`,
   /** Where a run is cut, or the ones after it are; `in-place` from the line on that says so. */
   const besides: Cut[] = [
     ["before the new database is made", [["copy", "begin() {"]], "40", whole],
-    ["while it loads", [["copy", "  through pg_dump -h"]], "40", beside],
+    ["while it loads", [["copy", "  rows pg_dump -h"]], "40", beside],
     ["before the names change", [["copy", TRADE]], "40", beside],
     ["between the lock and the new name", [["copy", AWAY]], "out", closed],
     ["once the app has it", [["copy", "finished() {"]], "25", swapped],
@@ -298,10 +298,10 @@ CREATE ROLE reader LOGIN;`,
   ];
   const placed: After = { ...swapped, undo: "no-way-back 25" };
   const inPlace: Cut[] = [
-    ["while the source is tried", [["copy", '    section post-data "$1"']], "40", beside],
+    ["while the source is tried", [["copy", '    post_data "$1"']], "40", beside],
     ["before the live one goes", [["copy", DROPS]], "40", beside],
-    ["once the live one is gone", [["copy", "  # The new one has its owner"]], "out", gone],
-    ["while it loads", [["copy", "  through pg_dump -h"]], "out", gone],
+    ["once the live one is gone", [["copy", "  drop_base\n  step=load"]], "out", gone],
+    ["while it loads", [["copy", "  rows pg_dump -h"]], "out", gone],
     [
       "before it has its name",
       [["copy", TRADE]],
@@ -312,7 +312,7 @@ CREATE ROLE reader LOGIN;`,
     [
       "twice, the second time with no new one",
       [
-        ["copy", "  through pg_dump -h"],
+        ["copy", "  rows pg_dump -h"],
         ["copy", '  make_new "$like"'],
       ],
       "out",
@@ -321,8 +321,8 @@ CREATE ROLE reader LOGIN;`,
     [
       "twice, the second time with both leftovers",
       [
-        ["copy", "  through pg_dump -h"],
-        ["copy", "  # The new one has its owner"],
+        ["copy", "  rows pg_dump -h"],
+        ["copy", "  drop_base\n  step=load"],
       ],
       "out",
       gone,
@@ -411,9 +411,9 @@ CREATE ROLE reader LOGIN;`,
       try {
         // Long statements on both sides, one of them in the copy's snapshot, and long waits between.
         const slow = [
-          ["SELECT format('SELECT %L, count(*)", "SELECT pg_sleep(2) \\g /dev/null\n"],
+          ["SELECT CASE WHEN own.code", "SELECT pg_sleep(2) \\g /dev/null\n"],
           ["ANALYZE;", "SELECT pg_sleep(2);\n"],
-          ["  through pg_dump -h", "  sleep 3\n"],
+          ["  rows pg_dump -h", "  sleep 3\n"],
         ].reduce((script, [at = "", more = ""]) => inject(script, at, more), world.script);
         expect(copies({ DATA_WAY: way }, slow).last).toBe("done job=copy tables=4 rows=75");
         expect(run("dump", { DATA_FILE: "slow.dump" }, slow).last).toContain("done job=dump");
@@ -495,8 +495,8 @@ CREATE ROLE reader LOGIN;`,
     fresh(live, 40);
     const env = { DATA_WAY: "in-place" };
     const lost = world.script.replace(
-      '  section post-data "$work/schema"',
-      '  DATA_HOST=nowhere\n  section post-data "$work/schema"',
+      '  post_data "$work/schema"',
+      '  DATA_HOST=nowhere\n  post_data "$work/schema"',
     );
     expect(copies(env, lost).last).toMatch(/app=out/);
     expect(copies({ ...env, DATA_HOST: "nowhere" }).last).toContain(
@@ -656,7 +656,7 @@ CREATE ROLE reader LOGIN;`,
 
   it.each([
     ["before the new database is made", "begin() {", 40],
-    ["while it loads", "  through pg_dump -h", 40],
+    ["while it loads", "  rows pg_dump -h", 40],
     ["before the names change", '  trade "$new" "$old"', 40],
   ])("goes on after a cut %s", (_name, at, had) => {
     fresh(live, had);
@@ -692,7 +692,7 @@ CREATE ROLE reader LOGIN;`,
 
   it.each([
     ["with the old one still there", "    live postgres << 'SQL' > /dev/null || lost"],
-    ["while it loads", "  through pg_dump -h"],
+    ["while it loads", "  rows pg_dump -h"],
     ["before it has its name", '  trade "$new" "$old"'],
   ])("goes on in place after a cut %s", (_name, at) => {
     fresh(live, 40);
@@ -743,7 +743,7 @@ CREATE ROLE reader LOGIN;`,
 
   it("keeps the app on its data when a load fails, and never prints the password or a row", () => {
     fresh(live, 40);
-    const at = "  through pg_dump -h";
+    const at = "  rows pg_dump -h";
     const failing = (text: string) =>
       copies(
         {},

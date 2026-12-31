@@ -8,7 +8,11 @@
 import type { FetchLike, GitPlatformRemote } from "@opscrew/contracts";
 import { errorText, isActionsRun, listText, OpsCrewError, type Redactor } from "@opscrew/core";
 import { gitPlatform } from "@opscrew/git-platforms";
-import { DASHBOARD_ENVIRONMENT } from "@opscrew/iac-templates";
+import {
+  BITBUCKET_CLEARED_NAMES,
+  BITBUCKET_CLEARED_PREFIXES,
+  DASHBOARD_ENVIRONMENT,
+} from "@opscrew/iac-templates";
 
 /** The token Bitbucket makes for each step, for its own repository and only while the step runs. */
 const STEP_TOKEN = "BITBUCKET_OAUTH_TOKEN";
@@ -22,6 +26,15 @@ const RUN_INPUT_PREFIX = "OPSCREW_RUN_";
 
 /** The run's id that OpsCrew's own deploy passes to its start script. */
 const DEPLOY_RUN_ID = "OPSCREW_RUN_ID";
+
+/**
+ * Settings that change how the job's own tools run: those a Bitbucket deploy step clears, and what
+ * a job also reads (Node.js and npm, the shell, OpenTofu and Terraform, SSH, where requests go).
+ */
+const TOOL_SETTINGS = new RegExp(
+  `^(?:(?:${[...BITBUCKET_CLEARED_PREFIXES, "DYLD", "TF", "TOFU", "SSL", "SSH", "OPENSSL"].join("|")})_.*|${BITBUCKET_CLEARED_NAMES.join("|")}|NODE_.*|npm_config_.*|(?:HTTPS?|FTP|ALL|NO)_PROXY|ENV|PATH|HOME|IFS)$`,
+  "i",
+);
 
 /** How long Bitbucket may take to answer. */
 const ANSWER_MS = 15_000;
@@ -76,7 +89,7 @@ interface CheckDeps {
 /**
  * Stops a job of the dashboard's in a Bitbucket pipeline when the repository isn't private, or when
  * the run was started with its own value for an `OPSCREW_*` name that isn't an input
- * ({@link RUN_INPUT_PREFIX}), or for one of `tokens` (the providers' token names). A job is one with
+ * ({@link RUN_INPUT_PREFIX}), for a tool's setting ({@link TOOL_SETTINGS}) or for one of `tokens` (the providers' token names). A job is one with
  * `OPSCREW_ACTIONS_RUN`, which a run could turn off, or in the environment `opscrew-cloud`. Does
  * nothing anywhere else.
  * @returns what to tell the user when Bitbucket doesn't say which variables the run has; the job
@@ -112,6 +125,7 @@ export async function checkBitbucketRun(
   }
   const refused = (name: string) =>
     name === STEP_TOKEN ||
+    TOOL_SETTINGS.test(name) ||
     tokens.includes(name) ||
     name === DEPLOY_RUN_ID ||
     (name.startsWith("OPSCREW_") && !name.startsWith(RUN_INPUT_PREFIX));

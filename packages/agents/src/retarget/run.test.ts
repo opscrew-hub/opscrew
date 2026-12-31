@@ -6,6 +6,7 @@ import type { CommandResult } from "@opscrew/contracts";
 import {
   findExecutable,
   fingerprintSha256,
+  generateAgeIdentity,
   generateP256,
   selfSignedClientCertificate,
 } from "@opscrew/core";
@@ -1746,6 +1747,19 @@ describe.skipIf(!findExecutable("git"))("runRetarget", () => {
     expect(error.code).toBe("PHASE_PRECONDITION");
     expect(error.message).toContain("deploy key is not on this computer");
     expect(await move(h)).toBeUndefined();
+  });
+
+  it("settles whose keys the recovery copy goes to before the move starts", async () => {
+    const h = await moveHarness({ interactive: false });
+    await writeFile(
+      join(h.root, "opscrew/.sops.yaml"),
+      `creation_rules:\n  - path_regex: 'secrets\\.sops\\.json$'\n    age: ${generateAgeIdentity().recipient}\n`,
+    );
+    const error = await caught(run(h));
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    expect(error.message).toContain("opscrew/.sops.yaml in this repository names the age key");
+    expect(await move(h)).toBeUndefined();
+    expect(h.events.filter((e) => e.type === "plan" || e.type === "remote")).toEqual([]);
   });
 
   it("refuses a move to the provider the deployment already uses", async () => {

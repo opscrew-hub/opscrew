@@ -28,6 +28,7 @@ const SHARED_PARTS = {
   "app.single": (plan) => plan.app.single,
   "app.streaming": (plan) => plan.app.streaming,
   "app.publicPorts": (plan) => plan.app.publicPorts,
+  "app.publicPortsIpv6": (plan) => plan.app.publicPortsIpv6,
   "app.releaseCommand": (plan) => plan.app.releaseCommand,
   "app.dependsOn": (plan) => plan.app.dependsOn,
   processes: (plan) => plan.processes,
@@ -100,6 +101,7 @@ export function withSharedParts(
     single: _single,
     streaming: _streaming,
     publicPorts: _publicPorts,
+    publicPortsIpv6: _publicPortsIpv6,
     ...app
   } = plan.app;
   const { storage: _storage, companions: _companions, ...rest } = plan;
@@ -114,6 +116,7 @@ export function withSharedParts(
       ...(source.app.single === undefined ? {} : { single: source.app.single }),
       ...(source.app.streaming === undefined ? {} : { streaming: source.app.streaming }),
       ...(source.app.publicPorts === undefined ? {} : { publicPorts: source.app.publicPorts }),
+      ...(source.app.publicPortsIpv6 === undefined ? {} : { publicPortsIpv6: true as const }),
       ...(source.app.build === undefined ? {} : { build: source.app.build }),
       ...(source.app.releaseCommand === undefined
         ? {}

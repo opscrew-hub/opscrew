@@ -388,13 +388,14 @@ describe.skipIf(!shWorks())("the load of a dump", () => {
   it("restores as the owner login, with only the extensions and ACLs as the superuser", () => {
     const ran = run(loginsLoad({ host: "db", file, setup: true }), DUMP);
     expect(ran.status).toBe(0);
-    const [toc, roles, database, superuser, moves, config, owner, later, grants, rights] =
+    const [toc, roles, template, database, superuser, moves, config, owner, later, grants, rights] =
       ran.calls;
-    expect(ran.calls).toHaveLength(14);
+    expect(ran.calls).toHaveLength(15);
     expect(toc).toBe(`pg_restore [-l] [${file}]`);
     expect(roles).toContain("[-h] [db] [-U] [app] [-d] [postgres]");
+    expect(template).toMatch(/\[-d\] \[template1\] \[-c\] \[DO \$\$ [^\]]+\]$/);
     expect(database).toContain(
-      "[-c] [DROP DATABASE IF EXISTS app WITH (FORCE)] [-c] [CREATE DATABASE app CONNECTION LIMIT 0]",
+      "END $$;] [-c] [DROP DATABASE IF EXISTS app WITH (FORCE)] [-c] [CREATE DATABASE app TEMPLATE template0 CONNECTION LIMIT 0]",
     );
     expect(superuser).toMatch(/^pg_restore \[-h\] \[db\] \[-U\] \[app\] .*\[--no-owner\] .*\[-L\]/);
     expect(moves).toContain("[-U] [app] [-d] [app]");
@@ -437,8 +438,8 @@ describe.skipIf(!shWorks())("the load of a dump", () => {
     expect(restores.filter((call) => call.includes("[--no-privileges]"))).toHaveLength(1);
     // The runtime login's object stays its own.
     expect(
-      restores.some((call) => call.includes("[app_owner]") && !call.includes("[--no-owner]")),
-    ).toBe(true);
+      restores.filter((call) => /\[app_runtime_load\] .*\[--role=app_runtime\]/.test(call)),
+    ).toHaveLength(1);
     expect(ran.psqlStdin).not.toContain("REVOKE CONNECT,TEMPORARY");
     expect(ran.psqlStdin).not.toContain("cloud_app");
     expect(ran.psqlStdin).toContain("SET \"TimeZone\" TO 'Europe/Belgrade';");
@@ -468,23 +469,42 @@ describe.skipIf(!shWorks())("the load of a dump", () => {
       "223; 1259 16475 MATERIALIZED VIEW own m app_runtime",
       "3471; 0 16475 MATERIALIZED VIEW DATA own m app_runtime",
       "3472; 0 0 ACL own TABLE a app_runtime",
+      "3480; 0 16471 TABLE DATA own a app_runtime",
+      "3481; 2606 16480 CHECK CONSTRAINT own a a_check app_runtime",
+      "3482; 0 16473 TABLE DATA public fake app_runtime app_owner",
+      "3483; 1259 16481 INDEX own a_i app_runtime",
+      "2100; 2605 16490 CAST - CAST (own.e AS integer) ",
+      "3484; 2606 16482 FK CONSTRAINT own a a_b_fkey app_runtime",
+      "3485; 0 0 COMMENT own CONSTRAINT a_b_fkey ON a app_runtime",
+      "3486; 0 0 COMMENT own TABLE a app_runtime",
+      "3487; 2606 16483 FK CONSTRAINT public fake b_fkey app_owner",
     ];
     const ran = run(loginsLoad({ host: "db", file, setup: true }), {
       ...DUMP,
       PG_RESTORE_PRINTS: [...TOC, ...own].join("\n"),
     });
     expect(ran.status, ran.output).toBe(0);
-    const [schemas, first, one, two, three, last, refresh, ...rest] = ran.lists.map(entries);
-    // The last list is the database's own rights, of which this dump has none.
-    expect(rest).toEqual([[]]);
+    const [schemas, first, one, two, three, four, five, six, seven, eight, nine, ...rest] =
+      ran.lists.map(entries);
     expect(schemas).toEqual([own[0]]);
     expect(first).toEqual([TOC[3], TOC[5], TOC[6], TOC[7], own[1]]);
-    expect(one).toEqual([TOC[8], TOC[9], TOC[11], TOC[13], TOC[15], own[2]]);
-    // The next run starts with the first object of the other kind; the owner login's fit in both.
-    expect(two).toEqual([own[3], own[4]]);
-    expect(three).toEqual([own[5], own[6]]);
+    // Everything of the runtime login's is its own run; the rest is the owner login's.
+    expect(one).toEqual([TOC[8], TOC[9], TOC[11], TOC[13], TOC[15]]);
+    expect(two).toEqual([own[2]]);
+    expect(three).toEqual([own[3], own[4]]);
+    expect(four).toEqual([own[5], own[6], own[9], own[10]]);
+    expect(five).toEqual([own[11]]);
+    expect(six).toEqual([own[12]]);
+    // A dump gives a cast no owner.
+    expect(seven).toEqual([own[13]]);
+    expect(eight).toEqual([own[16]]);
+    // The owner's reference is its own; the runtime login's, and what's on it, follow the rights.
+    const [last, references, ...others] = rest;
+    expect(nine).toEqual([own[17]]);
     expect(last).toEqual([TOC[4], TOC[10], TOC[16], own[8], TOC[12], TOC[14]]);
-    expect(refresh).toEqual([own[7]]);
+    expect(references).toEqual([own[14], own[15]]);
+    // The last list is the database's own rights, of which this dump has none.
+    expect(others).toEqual([[own[7]], []]);
     const restores = ran.calls.filter((call) => /^pg_restore \[-h\]/.test(call));
     expect(
       restores.map((call) => [
@@ -495,29 +515,64 @@ describe.skipIf(!shWorks())("the load of a dump", () => {
     ).toEqual([
       ["app", "keep", true],
       ["app", "drop", true],
-      ["app_owner", "keep", true],
       ["app_owner", "drop", true],
-      ["app_owner", "keep", true],
+      ["app_runtime_load", "drop", true],
+      ["app_owner", "drop", true],
+      ["app_runtime_load", "drop", true],
+      ["app_owner", "drop", true],
+      ["app_runtime_load", "drop", true],
+      ["app_owner", "drop", true],
+      ["app_runtime_load", "drop", true],
+      ["app_owner", "drop", true],
       ["app", "keep", true],
+      ["app_runtime_load", "drop", true],
       ["app_owner", "drop", true],
     ]);
+    // Whatever that login still has in the databases every login may connect to goes before the login
+    // does: first what a load before this one left, before anything is dropped, and at the end this
+    // one's own.
+    const disowned =
+      "[-c] [DO $$ BEGIN IF to_regrole('app_runtime_load') IS NOT NULL THEN DROP OWNED BY app_runtime_load; END IF; END $$;]";
+    const calls = ran.calls.flatMap((call, i) => (call.includes(disowned) ? [i] : []));
+    expect(calls.map((i) => /\[-d\] \[(\w+)\]/.exec(ran.calls[i] ?? "")?.[1])).toEqual([
+      "template1",
+      "postgres",
+      "template1",
+      "postgres",
+    ]);
+    const [, before, template, after] = calls as [number, number, number, number];
+    expect(after).toBe(template + 1);
+    expect(ran.calls[before]).toMatch(
+      /\[DROP DATABASE IF EXISTS app .*\[DROP ROLE IF EXISTS app_runtime_load\]$/,
+    );
+    expect(ran.calls[template - 1]).toMatch(/^pg_restore .*\[app_runtime_load\]/);
+    expect(ran.calls[after + 1]).toMatch(/^psql .*\[-U\] \[app\] \[-d\] \[app\]$/);
+    // That login gives up nothing it had: it has the runtime login's rights alone.
+    for (const call of restores) {
+      expect(call.includes("[--role=app_runtime]"), call).toBe(call.includes("_load]"));
+    }
     // The database is closed to the other logins before anything is lent, and opened at the end.
     const sql = ran.psqlStdin;
     const order = [
       "REVOKE CONNECT ON DATABASE app FROM PUBLIC;",
+      "CREATE ROLE app_runtime_load LOGIN ",
+      "GRANT CONNECT ON DATABASE app TO app_runtime_load;",
       "ALTER ROLE app_owner INHERIT;",
       "GRANT app_runtime TO app_owner;",
       "GRANT CREATE ON DATABASE app TO app_runtime;",
       "ALTER DATABASE app OWNER TO app_owner;",
       "REVOKE CREATE ON DATABASE app FROM app_runtime;",
       "ALTER DEFAULT PRIVILEGES FOR ROLE app_owner",
+      "DROP ROLE app_runtime_load;",
       "ALTER DATABASE app CONNECTION LIMIT 0;",
       "GRANT CONNECT, TEMPORARY ON DATABASE app TO PUBLIC;",
       "ALTER DATABASE app CONNECTION LIMIT :limit;",
     ].map((line) => sql.indexOf(line));
     expect(order).not.toContain(-1);
     expect(order).toEqual([...order].sort((a, b) => a - b));
-    expect(sql.match(/GRANT CONNECT[A-Z, ]* ON DATABASE/g)).toHaveLength(1);
+    expect(
+      sql.match(/GRANT CONNECT[A-Z, ]* ON DATABASE app TO (?!app_runtime_load;)/g),
+    ).toHaveLength(1);
     expect(sql.trim().endsWith("CONNECTION LIMIT :limit;\nCOMMIT;")).toBe(true);
     // The membership is taken back after the dump's rights, before the database opens.
     const back = sql.lastIndexOf("REVOKE app_runtime FROM app_owner;");
@@ -703,7 +758,7 @@ describe.skipIf(!shWorks())("the load of a dump", () => {
   it("without the setup, checks that both logins exist first", () => {
     const ran = run(loginsLoad({ host: "db", file, setup: false }), { ...DUMP, PSQL_PRINTS: "2" });
     expect(ran.status).toBe(0);
-    expect(ran.calls).toHaveLength(14);
+    expect(ran.calls).toHaveLength(15);
     expect(ran.calls[1]).toContain("[-d] [postgres]");
     expect(ran.calls[1]).toContain("app_owner");
     expect(ran.psqlStdin).not.toContain("getenv");
@@ -792,8 +847,8 @@ describe.skipIf(!shWorks())("the load of a dump", () => {
       // The fake psql prints 1 for every call: the availability count of one extension.
       const ran = run(load, { ...DUMP, PSQL_PRINTS: "1" });
       expect(ran.status, ran.output).toBe(0);
-      expect(ran.calls).toHaveLength(16);
-      const [toc, available, roles, database, first, install, moves] = ran.calls;
+      expect(ran.calls).toHaveLength(17);
+      const [toc, available, roles, , database, first, install, moves] = ran.calls;
       expect(toc).toBe(`pg_restore [-l] [${file}]`);
       expect(available).toContain("[-At] [-h] [db] [-U] [app] [-d] [postgres]");
       expect(roles).toContain("[-d] [postgres]");

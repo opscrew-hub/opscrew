@@ -77,6 +77,8 @@ export interface CicdHost {
   readonly registryLogin: (registry: string | undefined) => RegistryLogin | undefined;
   /** Whether its pipeline deploys over SSH to the app's own server alone. */
   readonly sshOnly: boolean;
+  /** Whether the pipeline's file has the server's address in it, for all who read the repository. */
+  readonly addressInWorkflow: boolean;
   /** Whether its pipelines can skip a push by the paths it changes (`cicd.skipPaths`). */
   readonly filtersPaths: boolean;
   /** Whether its pipelines support deploying to an existing Kubernetes cluster (ADR 0046). */
@@ -107,6 +109,7 @@ export const CICD_HOSTS: Readonly<Record<CicdProvider, CicdHost>> = {
     serverRunner: true,
     registryLogin: () => undefined,
     sshOnly: false,
+    addressInWorkflow: false,
     filtersPaths: true,
     kubernetes: true,
     // https://docs.github.com/en/actions/reference/limits
@@ -125,6 +128,7 @@ export const CICD_HOSTS: Readonly<Record<CicdProvider, CicdHost>> = {
     serverRunner: true,
     registryLogin: () => undefined,
     sshOnly: true,
+    addressInWorkflow: false,
     filtersPaths: false,
     kubernetes: true,
     // https://docs.gitlab.com/ci/runners/hosted_runners/ (3 hours, whatever the job says)
@@ -142,6 +146,7 @@ export const CICD_HOSTS: Readonly<Record<CicdProvider, CicdHost>> = {
     serverRunner: true,
     registryLogin: () => "optional-token",
     sshOnly: false,
+    addressInWorkflow: false,
     filtersPaths: true,
     kubernetes: false,
     // 3 hours unless their administrator set another limit
@@ -159,6 +164,7 @@ export const CICD_HOSTS: Readonly<Record<CicdProvider, CicdHost>> = {
     serverRunner: true,
     registryLogin: () => "optional-token",
     sshOnly: false,
+    addressInWorkflow: false,
     filtersPaths: true,
     kubernetes: false,
     // 3 hours unless their administrator set another limit
@@ -177,6 +183,7 @@ export const CICD_HOSTS: Readonly<Record<CicdProvider, CicdHost>> = {
     // Azure DevOps has no registry of its own.
     registryLogin: () => "user-and-token",
     sshOnly: true,
+    addressInWorkflow: false,
     filtersPaths: false,
     kubernetes: false,
     // https://learn.microsoft.com/azure/devops/pipelines/process/phases (a private
@@ -196,6 +203,7 @@ export const CICD_HOSTS: Readonly<Record<CicdProvider, CicdHost>> = {
     serverRunner: false,
     registryLogin: (registry) => (registry === "bitbucket-packages" ? undefined : "user-and-token"),
     sshOnly: true,
+    addressInWorkflow: true,
     filtersPaths: false,
     kubernetes: false,
     // https://support.atlassian.com/bitbucket-cloud/docs/step-options/ (`max-time`)

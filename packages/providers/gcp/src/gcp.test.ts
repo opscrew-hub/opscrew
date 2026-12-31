@@ -110,6 +110,19 @@ describe("@opscrew/provider-gcp (Wave 2: T3902, T3903, T3905)", () => {
     expect(gcpWifAttributeCondition({ owner: "acme", repo: "web", environmentName: "prod" })).toBe(
       "assertion.repository == 'acme/web' && assertion.environment == 'prod'",
     );
+    expect(
+      gcpWifAttributeCondition({ owner: "acme", repo: "web", id: "34", environmentName: "prod" }),
+    ).toBe(
+      "assertion.repository == 'acme/web' && assertion.repository_id == '34' && assertion.environment == 'prod'",
+    );
+    expect(gcpWifAttributeCondition({ owner: "acme", repo: "web", id: "34" })).toBe(
+      "assertion.repository == 'acme/web' && assertion.repository_id == '34' && assertion.ref == 'refs/heads/main'",
+    );
+    for (const id of ["", "x", "34' || true || '", "34\n"]) {
+      expect(() =>
+        gcpWifAttributeCondition({ owner: "acme", repo: "web", id, environmentName: "prod" }),
+      ).toThrow(/only digits/);
+    }
     expect(() =>
       gcpWifAttributeCondition({ owner: "acme", repo: "web", branch: "x' || true || '" }),
     ).toThrow(/unsafe characters/);

@@ -282,7 +282,7 @@ export async function emptyPostgres(docker: SideDocker, db: MovePostgres): Promi
       "-c",
       "DROP DATABASE IF EXISTS app WITH (FORCE)",
       "-c",
-      db.ownerPassword !== undefined ? "CREATE DATABASE app" : "CREATE DATABASE app OWNER app",
+      `CREATE DATABASE app${db.ownerPassword !== undefined ? "" : " OWNER app"} TEMPLATE template0`,
     ],
     true,
   );

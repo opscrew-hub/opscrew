@@ -21,6 +21,7 @@ import {
   AGE_IDENTITY_LINE,
   ageKeyKind,
   agePostQuantumAvailable,
+  claimLocalState,
   findExecutable,
   prepareProjectHome,
   resolveProjectPaths,
@@ -87,7 +88,10 @@ async function connect(
     prepareProjectHome(project.root, { env });
   }
   const sops = new FakeSops();
-  const home = resolveProjectPaths(project.root, { env }).projectHomeDir;
+  const paths = resolveProjectPaths(project.root, { env });
+  // The records in `.opscrew/` are this computer's.
+  claimLocalState(paths, true);
+  const home = paths.projectHomeDir;
   await mkdir(home, { recursive: true });
   await writeFile(
     path.join(home, "generated_values.json"),

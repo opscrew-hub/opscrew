@@ -21,7 +21,7 @@ import {
   SERVER_IPV4,
   testPlan,
 } from "@opscrew/agents/testing";
-import { resolveProjectPaths } from "@opscrew/core";
+import { claimLocalState, resolveProjectPaths } from "@opscrew/core";
 import { writeArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { resolveMcpDeps } from "../deps";
@@ -39,6 +39,7 @@ async function connect(answers?: ElicitResult[]) {
   const env = { OPSCREW_HOME: path.join(dir, "home") };
   const paths = resolveProjectPaths(dir, { env });
   await writeArtifact("plan", paths.files.plan, testPlan({ deployed: true }));
+  claimLocalState(paths);
   await recordServerAddress(paths, { ipv4: SERVER_IPV4 });
   const deps = resolveMcpDeps({
     version: "0.0.0-test",

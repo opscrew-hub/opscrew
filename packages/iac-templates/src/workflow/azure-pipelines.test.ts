@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { findExecutable } from "@opscrew/core";
+import { sopsDotenv, sopsValue } from "@opscrew/core/testing";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { parseDocument } from "yaml";
@@ -158,6 +159,9 @@ function stringsOf(node: unknown, path: string[] = []): Array<[string[], string]
 /** Azure's macro syntax, which it replaces with a variable's value before the shell runs. */
 const MACRO = /\$\([A-Za-z_][A-Za-z0-9_.]*\)/;
 
+/** The parameter as a step gets it: a `$(NAME)` in it would be read as a variable. */
+const ROLLBACK_TO = "${{ replace(parameters.rollback_to, '$', '') }}";
+
 describe("Azure Pipelines rendering (059)", () => {
   it("writes the environment's file with typed parameters, the group, the read-only image and the hosted pool", () => {
     const plan = azurePlan();
@@ -237,9 +241,26 @@ describe("Azure Pipelines rendering (059)", () => {
     const jobs = jobsOf(pipeline);
     expect([...jobs.keys()]).toEqual(["build", "deploy", "verify", "rollback"]);
     for (const [id, job] of jobs) {
-      expect(job.condition, id).toBe(
-        "and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))",
+      expect(job.condition, id).toMatch(
+        /^and\(succeeded\(\), eq\(variables\['Build\.SourceBranch'\], 'refs\/heads\/main'\), eq\('', coalesce\(variables\[.*'\]\)\)\)$/,
       );
+      // Not while a variable that alone runs a command is set, in any form the agent maps to it.
+      const checked = [...String(job.condition).matchAll(/variables\['([^']+)'\]/g)].map(
+        (m) => m[1],
+      );
+      for (const name of ["BASH_ENV", "bash.env", "BASH ENV", "SHELLOPTS", "GIT.CONFIG_COUNT"]) {
+        expect(checked, id).toContain(name.toUpperCase());
+      }
+      const mapped = checked.slice(1).map((name) => name?.replace(/[. ]/g, "_"));
+      expect([...new Set(mapped)], id).toEqual([
+        "BASH_ENV",
+        "SHELLOPTS",
+        "NODE_OPTIONS",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_PARAMETERS",
+        "DOCKER_HOST",
+        "GODEBUG",
+      ]);
     }
     // The deploy and the rollback are deployment jobs in the environment; the others aren't.
     expect(jobs.get("build")?.job).toBe("build");
@@ -314,7 +335,7 @@ describe("Azure Pipelines rendering (059)", () => {
             ...secrets.map((name) => `$(${name})`),
             "$(deployKey.secureFilePath)",
             "$(OPSCREW_BUILT_IMAGE)",
-            "${{ parameters.rollback_to }}",
+            ROLLBACK_TO,
           ],
           `${step.name}: ${key}`,
         ).toContain(value);
@@ -360,9 +381,7 @@ describe("Azure Pipelines rendering (059)", () => {
     ]);
     expect(envOf("rollback", "label")).toEqual(["OPSCREW_REGISTRY_TOKEN", "OPSCREW_REGISTRY_USER"]);
     expect(stepsOf(jobs.get("verify")).every((s) => s.env === undefined)).toBe(true);
-    expect(stepNamed(jobs.get("rollback"), "rollback").env?.OPSCREW_ROLLBACK_TO).toBe(
-      "${{ parameters.rollback_to }}",
-    );
+    expect(stepNamed(jobs.get("rollback"), "rollback").env?.OPSCREW_ROLLBACK_TO).toBe(ROLLBACK_TO);
   });
 
   it("restricts every script step's logging commands, and lets only the step that records the image's digest set a variable (APP_IMAGE)", () => {
@@ -644,7 +663,7 @@ describe("Azure Pipelines: values a run could forge (059 US3)", () => {
       const resolve = (value: string): string => {
         if (value === "$(deployKey.secureFilePath)") return `${root}/deploy-key`;
         if (value === "$(OPSCREW_BUILT_IMAGE)") return o.builtImage ?? "";
-        if (value === "${{ parameters.rollback_to }}") return o.rollbackTo ?? "";
+        if (value === ROLLBACK_TO) return (o.rollbackTo ?? "").replaceAll("$", "");
         const name = /^\$\(([A-Za-z0-9_]+)\)$/.exec(value)?.[1];
         return name !== undefined && name in o.values ? (o.values[name] as string) : value;
       };
@@ -733,6 +752,7 @@ describe("Azure Pipelines: values a run could forge (059 US3)", () => {
         "PHRASE='two words; and ]'",
         'LINES="first line\\nsecond \\"$$line\\\\"',
         "PORT=3000",
+        `SIGNING_KEY="${block("PRIVATE KEY", "env-key-line").replaceAll("\n", "\\n")}"`,
       ].join("\n"),
       OPSCREW_SERVICE_DB_ENV: "POSTGRES_PASSWORD=database-value",
       OPSCREW_ORIGIN_TLS: [
@@ -750,6 +770,9 @@ describe("Azure Pipelines: values a run could forge (059 US3)", () => {
       "two words; and ]",
       "first line",
       'second "$line\\',
+      "-----BEGIN PRIVATE KEY-----",
+      "env-key-line",
+      "-----END PRIVATE KEY-----",
       "database-value",
       "private-key-line",
       hash,
@@ -803,6 +826,74 @@ describe("Azure Pipelines: values a run could forge (059 US3)", () => {
       expect(at).toBeGreaterThan(0);
       expect(script.slice(0, at)).not.toMatch(/^\s*(ssh|scp|docker) /m);
     }
+  });
+
+  it.skipIf(!SH_BIN)("has the agent mask the decrypted values right after the decryption", () => {
+    const base = azurePlan();
+    // The plan's schema gives Azure no runner of its own yet, so this plan is built past it.
+    const plan: DeployPlan = {
+      ...base,
+      environment: {
+        ...base.environment,
+        name: "production",
+        runner: "server",
+        encryptedEnvFile: ".env.production",
+      },
+    } as DeployPlan;
+    const jobs = jobsOf(pipelineOf(renderWorkflow(plan, azureContext()).content));
+    const key = ["BEGIN", "END"].map((edge) => `-----${edge} PRIVATE KEY-----`);
+    const parts = [
+      "decrypted-plain-value",
+      key[0] as string,
+      "synthetic-key-body",
+      key[1] as string,
+      "value-after-the-key",
+    ];
+    const plain = [
+      `PLAIN_VALUE=${parts[0]}`,
+      `SIGNING_PEM="${parts.slice(1, 4).join("\\n")}"`,
+      `AFTER_KEY=${parts[4]}`,
+    ].join("\n");
+    const sops = mkdtempSync(join(tmpdir(), "opscrew-azure-sops-"));
+    try {
+      writeFileSync(join(sops, "age.key"), "key\n");
+      writeFileSync(
+        join(sops, "sops"),
+        `#!/bin/sh\ncat > /dev/null\ncat <<'PLAIN'\n${plain}\nPLAIN\n`,
+      );
+      chmodSync(join(sops, "sops"), 0o755);
+      const step = stepNamed(jobs.get("deploy"), "deploy");
+      const script = (step.script as string).replaceAll(
+        `/srv/runners/${plan.app.name}/.sops`,
+        slash(sops),
+      );
+      const deploy = runStep(
+        { ...step, script },
+        {
+          values: Object.fromEntries(
+            Object.entries(group()).map(([name, value]) => [deploySecretName(plan, name), value]),
+          ),
+          builtImage: `${IMAGE}@${DIGEST}`,
+          files: { ".env.production": sopsDotenv({ PLAIN_VALUE: sopsValue("plain") }) },
+        },
+      );
+      expect(deploy.status, deploy.stderr).toBe(0);
+      expect(masked(deploy.stdout)).toEqual(parts);
+      const printed = `${deploy.stdout}\n${deploy.stderr}`
+        .split("\n")
+        .filter((line) => !line.startsWith("##vso[task.setsecret]"))
+        .join("\n");
+      for (const part of parts) expect(printed).not.toContain(part);
+    } finally {
+      rmSync(sops, { recursive: true, force: true });
+    }
+    // A rollback decrypts on its own: its mask comes right after that too.
+    const rollback = stepNamed(jobs.get("rollback"), "rollback").script as string;
+    const decrypted = rollback.indexOf('" decrypt --input-type dotenv');
+    expect(decrypted).toBeGreaterThan(0);
+    const after = rollback.indexOf(`printf '%s\\n' "$_OPSCREW_JOINED_APP_ENV" | awk -v keep=`);
+    expect(after).toBeGreaterThan(decrypted);
+    expect(rollback.slice(decrypted, after)).not.toMatch(/^\s*(ssh|scp|docker) /m);
   });
 
   const hex63 = "b".repeat(63);

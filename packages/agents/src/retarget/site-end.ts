@@ -139,9 +139,7 @@ async function rootPlan(
     : undefined;
   const rules = removalDetails(removal);
   const saved =
-    prepared.kind === "unchanged"
-      ? undefined
-      : await findSavedPlan(deps.paths.files.plansDir, prepared.planHash);
+    prepared.kind === "unchanged" ? undefined : await findSavedPlan(deps.paths, prepared.planHash);
   const changes = saved?.changes ?? [];
   const deletes = changes.filter((change) => change.action === "delete");
   if (deletes.length > 0 || rules !== undefined) {

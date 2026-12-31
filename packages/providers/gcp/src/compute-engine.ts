@@ -5,13 +5,44 @@
  * Run does, so no value goes through GitHub or the infrastructure's plan.
  */
 
-import type { ManagedCloudProcesses } from "@opscrew/contracts";
+import {
+  CLIENT_ADDRESS_HEADERS,
+  type ManagedCloudProcesses,
+  SITE_HEADERS,
+  UNDERSCORED_ADDRESS_HEADERS,
+  UNDERSCORED_SITE_HEADERS,
+} from "@opscrew/contracts";
 import { GcpProviderError } from "./connector";
 import { installServerLogs, SEND_LAST_LINES } from "./server-logs";
 
 /** The server's metadata keys. */
 const COMPOSE_KEY = "opscrew-compose";
 const CADDY_KEY = "opscrew-caddyfile";
+
+/**
+ * Caddy in front of the app. It gets the domain's certificate itself; without a domain, the app is
+ * on plain HTTP. The app gets the client's address in X-Forwarded-For and X-Real-IP only. The
+ * image's tag moves, and a server's older Caddy passes on headers written with `_`.
+ */
+export function serverCaddyfile(input: {
+  readonly port: number;
+  readonly domain?: string;
+}): string {
+  return `${input.domain?.trim() || ":80"} {
+  reverse_proxy app:${input.port} {
+    header_up X-Real-IP {client_ip}
+  }
+${[
+  ...CLIENT_ADDRESS_HEADERS,
+  ...UNDERSCORED_ADDRESS_HEADERS,
+  ...SITE_HEADERS,
+  ...UNDERSCORED_SITE_HEADERS,
+]
+  .map((name) => `  request_header -${name}`)
+  .join("\n")}
+}
+`;
+}
 
 /** What the server's metadata holds for its deploys. */
 export function serverMetadata(input: {
@@ -32,13 +63,8 @@ export function serverMetadata(input: {
     input.stopGraceSeconds === undefined
       ? ""
       : `\n    stop_grace_period: ${input.stopGraceSeconds}s`;
-  // Caddy gets the domain's certificate itself. Without a domain, the app is on plain HTTP.
-  const site = input.domain?.trim() || ":80";
   return {
-    [CADDY_KEY]: `${site} {
-  reverse_proxy app:${input.port}
-}
-`,
+    [CADDY_KEY]: serverCaddyfile(input),
     [COMPOSE_KEY]: `services:
   caddy:
     image: caddy:2-alpine

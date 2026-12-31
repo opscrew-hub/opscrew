@@ -15,7 +15,7 @@ import {
   SWARM_NGINX_TLS_DIR,
   swarmEdgeProxy,
 } from "./edge";
-import { renderSwarmStack, requireSwarmStackSupport } from "./stack";
+import { renderSwarmStack, requireSwarmStackSupport, swarmStackServices } from "./stack";
 
 const NODE = "x7g2m9k4p1q8r5t3v6w0y2z4a";
 
@@ -278,6 +278,112 @@ describe("Non-Caddy web servers on Swarm (Feature 113, T11314, FR-11319)", () =>
           wrapper.indexOf("\nuntil check; do"),
         );
       }
+    }
+  });
+});
+
+describe("large bodies through a Swarm's nginx", () => {
+  it("go on as they come in every location that proxies, never to its folder in memory", () => {
+    const security = { basicAuth: { username: "ops" } };
+    for (const plan of [
+      ownSwarmEdgePlan("nginx", { security }),
+      portainerSwarmEdgePlan("nginx", { mode: "caddy" }, { security }),
+      portainerSwarmEdgePlan("nginx", { mode: "proxy", port: 8080 }, { security }),
+      portainerSwarmEdgePlan("nginx", { mode: "tunnel" }),
+    ]) {
+      const { configs } = renderSwarmStack(plan, testContext(), {
+        configs: "file",
+        dataNodeId: NODE,
+      });
+      const conf = configs.find((c) => c.path === "configs/nginx_conf")?.content ?? "";
+      const proxies = [...conf.matchAll(/^\t\tlocation [^\n]*\{\n([\s\S]*?)^\t\t\}/gm)]
+        .map(([, body = ""]) => body)
+        .filter((body) => body.includes("proxy_pass "));
+      expect(proxies.length).toBeGreaterThan(0);
+      expect(conf.match(/proxy_pass /g)).toHaveLength(proxies.length);
+      for (const body of proxies) {
+        expect(body).toContain("\t\t\tproxy_request_buffering off;\n");
+        expect(body).toContain("\t\t\tproxy_buffering off;\n");
+      }
+    }
+  });
+});
+
+describe("the visitor's address on a Swarm's nginx and OpenLiteSpeed", () => {
+  const configsOf = (plan: DeployPlan, ctx = testContext()) =>
+    renderSwarmStack(plan, ctx, { configs: "external", dataNodeId: NODE })
+      .configs.map((c) => c.content)
+      .join("\n");
+  const originCtx = { ...testContext(), originTls: { hostnames: ["shop.example.com"] } };
+
+  it("is the one nginx sees, in X-Forwarded-For and X-Real-IP only", () => {
+    const conf = configsOf(portainerSwarmEdgePlan("nginx"));
+    expect(conf).toContain("proxy_set_header X-Forwarded-For $remote_addr;");
+    expect(conf).not.toContain("$proxy_add_x_forwarded_for");
+    for (const name of ["Forwarded", "CF-Connecting-IP", "True-Client-IP", "X-Forwarded-Port"]) {
+      expect(conf).toContain(`proxy_set_header ${name} "";`);
+    }
+    expect(conf).toContain("proxy_set_header X-Forwarded-Host $host;");
+    expect(conf).not.toContain("real_ip_header");
+  });
+
+  it("comes from Cloudflare's header behind a tunnel or with its client certificate", () => {
+    const tunnel = configsOf(portainerSwarmEdgePlan("nginx", { mode: "tunnel" }));
+    expect(tunnel).toContain("set_real_ip_from 10.0.0.0/8;");
+    expect(tunnel).not.toContain("set_real_ip_from 0.0.0.0/0;");
+    expect(tunnel).toContain("proxy_set_header X-Forwarded-Proto https;");
+    const origin = configsOf(portainerSwarmEdgePlan("nginx"), originCtx);
+    expect(origin).toContain("set_real_ip_from 0.0.0.0/0;");
+    for (const conf of [tunnel, origin]) {
+      expect(conf).toContain("real_ip_header CF-Connecting-IP;");
+      expect(conf).not.toContain('proxy_set_header CF-Connecting-IP "";');
+    }
+  });
+
+  it("extends the user's own proxy's X-Forwarded-For and keeps its site headers", () => {
+    const conf = configsOf(portainerSwarmEdgePlan("nginx", { mode: "proxy", port: 8080 }));
+    expect(conf).toContain("real_ip_header X-Forwarded-For;");
+    expect(conf).toContain("proxy_set_header X-Forwarded-For $opscrew_forwarded;");
+    expect(conf).not.toContain("proxy_set_header X-Forwarded-Host");
+    expect(conf).not.toContain('proxy_set_header X-Forwarded-Port "";');
+  });
+
+  it("leaves OpenLiteSpeed's requests no other header that names an address", () => {
+    const conf = configsOf(portainerSwarmEdgePlan("openlitespeed"));
+    for (const name of ["X-Real-IP", "Forwarded", "CF-Connecting-IP", "X_Real_IP"]) {
+      expect(conf).toContain(`RequestHeader unset ${name}\n`);
+    }
+    const tunnel = configsOf(portainerSwarmEdgePlan("openlitespeed", { mode: "tunnel" }));
+    expect(tunnel).not.toContain("RequestHeader unset CF-Connecting-IP\n");
+    expect(tunnel).toContain("RequestHeader unset X-Real-IP\n");
+  });
+
+  it("knows every service of the stack by name with each web server, so a restore doesn't refuse one", () => {
+    for (const edge of ["caddy", "nginx", "openlitespeed"] as const) {
+      const plan = portainerSwarmEdgePlan(edge);
+      const known = swarmStackServices(plan);
+      const { stack } = renderSwarmStack(plan, testContext(), {
+        configs: "file",
+        dataNodeId: NODE,
+      });
+      const unknown = Object.keys((parse(stack.content) as SwarmDoc).services).filter(
+        (name) => !known.has(name),
+      );
+      expect(unknown, edge).toEqual([]);
+    }
+  });
+
+  it("sends OpenLiteSpeed's WebSockets to the app by the last rewrite rule, in every web mode", () => {
+    for (const web of [
+      { mode: "caddy" },
+      { mode: "tunnel" },
+      { mode: "proxy", port: 8080 },
+    ] as const) {
+      const vhconf = configsOf(portainerSwarmEdgePlan("openlitespeed", web));
+      expect(vhconf, web.mode).not.toContain("websocket /");
+      expect(vhconf, web.mode).toMatch(
+        /RewriteRule \^ ws:\/\/openlitespeed-relay:8080\/[^ ]*\/app:\d+\/%\{REMOTE_ADDR\}%\{ENV:OPSCREW_ASKED\} \[E=OPSCREW_ASKED:%1,P,NE\]\n {2}END_rules/,
+      );
     }
   });
 });

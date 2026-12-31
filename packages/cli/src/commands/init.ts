@@ -41,7 +41,7 @@ export function register(program: Command, ctx: CliContext): void {
     .option("--fix", "Add .opscrew/ and .terraform/ to .gitignore without asking")
     .option("--offline", "Do not verify tokens over the network (only check they are set)")
     .action(async (flags: InitFlags) => {
-      const deps = createPhaseDeps(ctx, { ai: false });
+      const deps = createPhaseDeps(ctx, { ai: false, localState: "unused" });
       const services = servicesOf(ctx).init;
       let checks = await runInitChecks(deps, {
         ...(flags.offline === true ? { offline: true } : {}),

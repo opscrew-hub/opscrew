@@ -86,14 +86,19 @@ const VERSION_BLOCK = [
 ].join("\n");
 
 /** The stack Caddy's proxy, which holds requests while the app restarts. */
-const HOLDING_PROXY = [
-  "\treverse_proxy app:3000 {",
-  "\t\tflush_interval -1",
-  "\t\tlb_try_duration 30s",
-  "\t\tlb_try_interval 250ms",
-  "\t}",
-  "",
-].join("\n");
+const holdingProxy = (mode: "tunnel" | "proxy" | "caddy") =>
+  [
+    "\treverse_proxy app:3000 {",
+    "\t\tflush_interval -1",
+    // Behind the user's own proxy its X-Forwarded-For stays.
+    ...(mode === "proxy" ? [] : ["\t\theader_up X-Forwarded-For {client_ip}"]),
+    ...(mode === "tunnel" ? ["\t\theader_up X-Forwarded-Proto https"] : []),
+    "\t\theader_up X-Real-IP {http.request.header.X-Real-IP}",
+    "\t\tlb_try_duration 30s",
+    "\t\tlb_try_interval 250ms",
+    "\t}",
+    "",
+  ].join("\n");
 
 const WEBS = [{ mode: "tunnel" }, { mode: "proxy", port: 8080 }, { mode: "caddy" }] as const;
 
@@ -400,14 +405,21 @@ describe("renderPortainerStack", () => {
     const inline = (fullStack.configs?.caddyfile?.content ?? "").replaceAll("$$", "$");
     // Only the stack serves the version file and holds requests while the app restarts.
     expect(inline).toContain(VERSION_BLOCK);
-    expect(inline).toContain(HOLDING_PROXY);
+    expect(inline).toContain(holdingProxy("tunnel"));
     const site = (text: string) =>
       text
         .replace(VERSION_BLOCK, "")
-        .replace(HOLDING_PROXY, "\treverse_proxy app:3000 {\n\t\tflush_interval -1\n\t}\n")
+        .replace("\t\tlb_try_duration 30s\n\t\tlb_try_interval 250ms\n", "")
+        // A stack's Caddyfile has its global options; a server's are in the edge's.
+        .replace(/^\{\n[\s\S]*?\n\}\n/m, "")
         .split("\n")
         .filter((line) => line.startsWith("\t"))
-        .map((line) => line.replace(/^\treverse_proxy .*$/, "\treverse_proxy <upstream>"));
+        .map((line) =>
+          line
+            .replace(/^\treverse_proxy .*$/, "\treverse_proxy <upstream>")
+            // The connector is a container of the stack, and on a server on the host's network.
+            .replace(/(not remote_ip) .*$/, "$1 <connector>"),
+        );
     // `opscrew maintenance` can't close a stack in Portainer.
     expect(inline).not.toContain("opscrew_closed");
     expect(site(inline)).toEqual(site(withoutClosed(server)));
@@ -419,7 +431,7 @@ describe("renderPortainerStack", () => {
     const doc = stack(
       renderPortainerStack(portainerTestPlan({ web: { mode: "proxy", port: 8080 } }), ctx).content,
     );
-    expect(doc.services.caddy?.ports).toEqual(["8080:80"]);
+    expect(doc.services.caddy?.ports).toEqual(["0.0.0.0:8080:80"]);
     expect(doc.services.app?.ports).toBeUndefined();
     expect(doc.services.cloudflared).toBeUndefined();
     const caddyfile = doc.configs?.caddyfile?.content ?? "";
@@ -450,6 +462,19 @@ describe("renderPortainerStack", () => {
     expect(caddyfile).toContain("shop.example.com, www.shop.example.com {");
     // The app's site is HTTPS; only the catch-all for other hostnames names http://.
     expect(caddyfile).not.toContain("http://shop.example.com");
+  });
+
+  it("caddy: joins a second network with IPv6 only with web.ipv6", () => {
+    const render = (web: { mode: "caddy"; ipv6?: true }) =>
+      parse(renderPortainerStack(portainerTestPlan({ web }), ctx).content) as {
+        services: Record<string, { networks?: string[] }>;
+        networks: object;
+      };
+    expect(render({ mode: "caddy" }).networks).toEqual({ internal: {} });
+    const doc = render({ mode: "caddy", ipv6: true });
+    expect(doc.networks).toEqual({ internal: {}, public: { enable_ipv6: true } });
+    expect(doc.services.caddy?.networks).toEqual(["internal", "public"]);
+    expect(doc.services.app?.networks).toEqual(["internal"]);
   });
 
   it("rotates every service's logs and sets no-new-privileges", () => {
@@ -556,7 +581,7 @@ describe("renderPortainerStack", () => {
         const blocks = web.mode === "caddy" && c !== ctx ? 2 : 1;
         expect(sites, `${web.mode} ${sites}`).toHaveLength(blocks);
         expect(caddyfile?.split(VERSION_BLOCK)).toHaveLength(blocks + 1);
-        expect(caddyfile?.split(HOLDING_PROXY)).toHaveLength(blocks + 1);
+        expect(caddyfile?.split(holdingProxy(web.mode))).toHaveLength(blocks + 1);
         expect(caddyfile).not.toMatch(/\treverse_proxy app:3000\n/);
       }
     }
@@ -597,7 +622,7 @@ describe("renderPortainerStack", () => {
     for (const image of images) expect(pinned.has(image)).toBe(true);
     expect(fullStack.services.proxy).toBeUndefined();
     expect(fullFile.content).not.toContain("kamal-proxy");
-    expect(fullStack.configs?.caddyfile?.content).toContain(HOLDING_PROXY);
+    expect(fullStack.configs?.caddyfile?.content).toContain(holdingProxy("tunnel"));
     expect(fullStack.services.app?.healthcheck).toBeUndefined();
   });
 

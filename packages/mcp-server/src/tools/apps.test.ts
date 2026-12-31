@@ -7,7 +7,7 @@ import type { CallToolResult, ElicitResult } from "@modelcontextprotocol/server"
 import { InMemoryTransport, McpServer } from "@modelcontextprotocol/server";
 import { pagesVerificationStateFile, recordOwnServer } from "@opscrew/agents";
 import { forbiddenFetch, projectRunner, testPlan } from "@opscrew/agents/testing";
-import { exists, resolveProjectPaths } from "@opscrew/core";
+import { claimLocalState, exists, resolveProjectPaths } from "@opscrew/core";
 import { materializeFixture } from "@opscrew/core/testing";
 import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
@@ -248,18 +248,17 @@ describe("app on the other tools", () => {
   it("never shows the address of a further app's server the user owns", async () => {
     const h = await withWeb();
     const host = path.basename(path.dirname(h.root));
-    await recordOwnServer(
-      resolveProjectPaths(h.root, { env: { OPSCREW_HOME: h.home }, app: "web" }),
-      {
-        host,
-        port: 22,
-        user: "root",
-        agent: true,
-        reachable: true,
-        serve: "dns-only",
-        hostKey: `SHA256:${"A".repeat(43)}`,
-      },
-    );
+    const paths = resolveProjectPaths(h.root, { env: { OPSCREW_HOME: h.home }, app: "web" });
+    claimLocalState(paths);
+    await recordOwnServer(paths, {
+      host,
+      port: 22,
+      user: "root",
+      agent: true,
+      reachable: true,
+      serve: "dns-only",
+      hostKey: `SHA256:${"A".repeat(43)}`,
+    });
     const result = await h.call("opscrew_status", { app: "." });
     expect(result.isError, textOf(result)).toBeFalsy();
     expect(textOf(result)).toContain("your server");
@@ -322,6 +321,7 @@ describe("opscrew_app_remove", () => {
   it("refuses without a dialog while GitHub Pages' verification record may be in DNS", async () => {
     const h = await withWeb({ dialogs: true, typed: "web" });
     const paths = resolveProjectPaths(h.root, { env: { OPSCREW_HOME: h.home }, app: "web" });
+    claimLocalState(paths);
     const state = pagesVerificationStateFile(paths);
     await mkdir(path.dirname(state), { recursive: true });
     await writeFile(state, "a state OpsCrew cannot read");

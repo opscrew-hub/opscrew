@@ -68,7 +68,10 @@ Swarm stack in the environment you picked") with `target.swarm: true` in `opscre
 - **How visitors reach the app** is one of the same three [web modes](portainer-target.md#how-visitors-reach-your-app):
   the Cloudflare Tunnel, your own reverse proxy, or direct HTTPS on ports 80 and 443 with Caddy
   (default), Nginx, or OpenLiteSpeed (`target.edge`). With your proxy or direct HTTPS, Swarm
-  publishes the port on every node of the Swarm.
+  publishes the port on every node of the Swarm. **With your own proxy, only that proxy may be able
+  to reach the port:** everyone who can reach it directly can choose the visitor's address, the
+  hostname and the scheme your app sees. Close it in the firewall of every node for everything but
+  your proxy.
 - **The updater or webhook connector** (how new versions reach Portainer) runs as its own small
   stack on the manager, where it reaches Portainer.
 
@@ -506,6 +509,15 @@ Both your own Swarm and a Portainer Swarm support `target.edge: nginx` and
   on the data node (`replicas: 1`, `stop-first`). It gets the first certificate through the running web
   server, asks again every 15 minutes if that fails, and the web server takes a new or renewed
   certificate by itself.
+- **The headers about the visitor:** all three send your app what
+  [the shared edge sends](reverse-proxy.md#trusting-opscrews-reverse-proxy-in-your-app) and remove
+  the other headers that name an address. With direct HTTPS or your own proxy, the address is the
+  one that reaches the Swarm edge: with Swarm's routing mesh that is an address of the Swarm's own.
+  Behind a Cloudflare Tunnel, and with Cloudflare's origin certificate, Nginx takes the visitor's
+  address from `CF-Connecting-IP`; OpenLiteSpeed leaves it in that header. OpenLiteSpeed sends no
+  `X-Real-IP`. A WebSocket's first request is asked for the password and redirected to HTTPS like
+  any other, but its headers reach your app as the visitor sent them, the ones that name an address
+  included.
 
 ## Public ports and containerized game servers
 
@@ -1193,6 +1205,11 @@ No new credential reaches GitHub Actions for this.
     a restore's copies included, stay until you delete their folders on the data node,
     `/srv/apps/<app>/.snapshots/<id>`: `npx opscrew snapshot list` and `delete` don't reach a Swarm
     yet, so they refuse and name that folder. `npx opscrew status` shows only the last one.
+  - **A drill removes its containers with their volumes;** what a stopped drill left, the next one
+    removes. Drills of an earlier OpsCrew could leave anonymous Docker volumes holding restored data on
+    the data node, and nothing marks them as OpsCrew's: `docker volume ls --filter dangling=true` lists
+    the volumes no container uses, and `docker volume rm <name>` removes one once you know it isn't
+    needed.
 - **In your Portainer:** scheduled online database/cache snapshots and scheduled restore drills
   of the databases (`snapshots.schedule` / `snapshots.drills.schedule`) are supported via a separate static
   stack (`opscrew-<app>-snapshots`) pinned to the data node with no Docker socket and no Portainer
@@ -1272,11 +1289,24 @@ stopped, and the app would write while you restore. Nothing copies this service 
    A database's dump loads into that container using the container's own environment variables (never
    passing a password on a command line):
 
-   - **PostgreSQL:**
+   - **PostgreSQL** without `logins: separate` under the service's `options` in `opscrew/plan.yaml`:
 
      ```sh
-     [ -s "$COPY" ] && docker exec -i "$DB_CID" sh -c 'export PGPASSWORD="$POSTGRES_PASSWORD" && psql -X -q -h 127.0.0.1 -U app -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS app WITH (FORCE)" -c "CREATE DATABASE app OWNER app" && pg_restore -h 127.0.0.1 -U app -d app --no-owner --single-transaction' < "$COPY" && echo Restored
+     [ -s "$COPY" ] && docker exec -i "$DB_CID" sh -c 'export PGPASSWORD="$POSTGRES_PASSWORD" && psql -X -q -h 127.0.0.1 -U app -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS app WITH (FORCE)" -c "CREATE DATABASE app OWNER app TEMPLATE template0" && pg_restore -h 127.0.0.1 -U app -d app --no-owner --single-transaction' < "$COPY" && echo Restored
      ```
+
+   - **PostgreSQL with [two logins](databases.md#two-logins)** (`logins: separate`): the dump loads as
+     `app_owner`, never as the superuser, so nothing in it runs with more rights than the app's own:
+
+     ```sh
+     [ -s "$COPY" ] && docker exec -i "$DB_CID" sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -q -h 127.0.0.1 -U app -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS app WITH (FORCE)" -c "CREATE DATABASE app OWNER app_owner TEMPLATE template0" && PGPASSWORD="$OPSCREW_OWNER_PASSWORD" pg_restore -h 127.0.0.1 -U app_owner -d app --no-owner --single-transaction' < "$COPY" && echo Restored
+     ```
+
+     The deploy in step 7 then gives `app_runtime`, the login the app uses, whatever right is missing.
+     Tables `app_runtime` had made itself, as pg-boss does, belong to `app_owner` now:
+     [hand them back](databases.md#repairing-a-database-an-earlier-version-restored) before you start the
+     app. An extension only a superuser may create, such as PostGIS, stops the load with
+     `permission denied to create extension`.
 
    - **MySQL:**
 
@@ -1363,6 +1393,9 @@ stopped, and the app would write while you restore. Nothing copies this service 
    ```sh
    docker service scale "opscrew-<app>-snapshots_snapshot-$SERVICE=1"
    ```
+
+   After you restored a PostgreSQL with two logins, also run the app's deploy workflow again: **Run
+   workflow** on its page in the repository's **Actions** tab.
 
 The copies of a service you took out of the plan stay: its schedule is gone, and OpsCrew deletes only
 copies of the services it still snapshots. Once you no longer need them, list them on the data node

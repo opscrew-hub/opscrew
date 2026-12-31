@@ -156,6 +156,7 @@ const run = async (
   job: DataTaskJob,
   given: Record<string, unknown> = outputs,
   lines = [line(`done job=${job.job}`)],
+  ownerPassword?: string,
 ) => {
   const runs: ManagedCloudDataTaskRun[] = [];
   const password = `made-${Math.random().toString(36).slice(2)}`;
@@ -171,6 +172,7 @@ const run = async (
     region: "eu-central-1",
     outputs: given,
     password,
+    ownerPassword,
     run: "snap-1",
     job,
   });
@@ -228,6 +230,29 @@ describe("runDataTask", () => {
       DATA_OWNERS: "drop",
       DATA_WAY: "in-place",
     });
+  });
+
+  it("loads as app_owner where the database has its own administrator", async () => {
+    const separate = { ...outputs, database_admin_user: "admin" };
+    const owner = `made-${Math.random().toString(36).slice(2)}`;
+    const load: DataTaskJob = {
+      job: "copy",
+      source: { host: "copy.internal", port: "5432" },
+      diskBytes: 1,
+    };
+    const loaded = await run(load, separate, undefined, owner);
+    expect(loaded.input?.variables).toMatchObject({
+      DATA_USER: "admin",
+      DATA_APP_USER: "opscrew",
+      DATA_OWNER_USER: "app_owner",
+    });
+    expect(loaded.input?.password).toBe(`${loaded.password}\n${owner}`);
+    expect(JSON.stringify(loaded.input?.variables)).not.toContain(owner);
+
+    const check = await run({ job: "check" }, separate, undefined, owner);
+    expect(check.input?.password).toBe(check.password);
+
+    await expect(run(load, separate)).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
   });
 
   it("asks for a provision when the infrastructure has none yet", async () => {

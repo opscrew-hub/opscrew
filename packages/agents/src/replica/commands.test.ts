@@ -4,6 +4,7 @@
  * socket. No text holds a password: the copy reads `OPSCREW_REPLICATOR_PASSWORD` inside the
  * container.
  */
+import { POSTGRES_SESSION } from "@opscrew/core";
 import { describe, expect, it } from "vitest";
 import {
   clearStandby,
@@ -104,7 +105,7 @@ describe("standbyFolder", () => {
 describe("dropSlot", () => {
   it("drops the slot on the primary only when it exists and is inactive", () => {
     expect(dropSlot({ app: "shop", db: "db", slot: "opscrew_standby" })).toEqual({
-      command: `cd '/srv/apps/shop' && docker compose exec -T -e 'PGOPTIONS=-c statement_timeout=10000' 'db' ${PSQL}`,
+      command: `cd '/srv/apps/shop' && docker compose exec -T -e 'PGOPTIONS=${POSTGRES_SESSION} -c statement_timeout=10000' 'db' ${PSQL}`,
       input:
         "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = 'opscrew_standby' AND NOT active;\n",
     });
@@ -142,7 +143,7 @@ describe("fence", () => {
 describe("promote", () => {
   it("promotes the standby and fails unless it left recovery", () => {
     expect(promote({ app: "shop", db: "db" })).toEqual({
-      command: `cd '/srv/apps/shop' && docker compose exec -T -e 'PGOPTIONS=-c statement_timeout=90000' 'db' ${PSQL}`,
+      command: `cd '/srv/apps/shop' && docker compose exec -T -e 'PGOPTIONS=${POSTGRES_SESSION} -c statement_timeout=90000' 'db' ${PSQL}`,
       input: `SELECT pg_promote(wait => true, wait_seconds => 60);\n${NOT_IN_RECOVERY_CHECK}\n`,
     });
     expect(NOT_IN_RECOVERY_CHECK).toBe(
@@ -158,7 +159,7 @@ describe("promote", () => {
 describe("proveWrite", () => {
   it("takes a transaction id (a standby refuses it), then checks recovery is over", () => {
     expect(proveWrite({ app: "shop", db: "db" })).toEqual({
-      command: `cd '/srv/apps/shop' && docker compose exec -T -e 'PGOPTIONS=-c statement_timeout=10000' 'db' ${PSQL}`,
+      command: `cd '/srv/apps/shop' && docker compose exec -T -e 'PGOPTIONS=${POSTGRES_SESSION} -c statement_timeout=10000' 'db' ${PSQL}`,
       input: `SELECT txid_current();\n${NOT_IN_RECOVERY_CHECK}\n`,
     });
   });

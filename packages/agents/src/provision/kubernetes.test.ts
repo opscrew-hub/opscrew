@@ -7,7 +7,7 @@ import {
   OPSCREW_MANAGED_BY_VALUE,
   OPSCREW_SECRET_HASH_ANNOTATION,
 } from "@opscrew/connector-kubernetes";
-import { OpsCrewError } from "@opscrew/core";
+import { OpsCrewError, PlantedRepositoryError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -25,6 +25,7 @@ import {
   makeRequirements,
   nextPostgresFacts,
   ScriptedApprovalHandler,
+  ScriptedRunner,
   TEST_K8S_IMAGE,
   testKubernetesPlan,
 } from "../testing";
@@ -34,6 +35,7 @@ import {
   provisionKubernetes,
   readKubernetesRecord,
 } from "./kubernetes";
+import { resolveKubernetesImage } from "./kubernetes-client";
 
 const TEST_VALUE_KEY = new Uint8Array(32).fill(0x33);
 
@@ -338,6 +340,32 @@ describe("provision/kubernetes", () => {
     await writeArtifact("plan", deps.paths.files.plan, plan);
     const { runPhaseFlow } = await import("./run");
     await expect(runPhaseFlow(deps, "dns", {})).rejects.toBeInstanceOf(OpsCrewError);
+  });
+
+  it("passes on why Git didn't name the repository, for the app's first image", async () => {
+    const plan = testKubernetesPlan({ namespace: "shop-prod" });
+    const asked = async (exitCode: number, stdout: string, stderr = "") => {
+      const deps = await createTestPhaseDeps({
+        runner: new ScriptedRunner(() => ({ exitCode, stdout, stderr })),
+      });
+      return resolveKubernetesImage(deps, plan).catch((error: unknown) => error);
+    };
+    expect(await asked(0, "git@github.com:acme/shop.git\n")).toContain("acme/shop");
+    const planted = await asked(
+      128,
+      "",
+      "fatal: cannot use bare repository '/repo/apps/web' (safe.bareRepository is 'explicit')\n",
+    );
+    expect(planted).toBeInstanceOf(PlantedRepositoryError);
+    expect((planted as Error).message).toContain("/repo/apps/web");
+    for (const none of [
+      await asked(2, "", "error: No such remote 'origin'\n"),
+      await asked(0, "\n"),
+    ]) {
+      expect(none).toMatchObject({ code: "PHASE_PRECONDITION" });
+      expect(none).not.toBeInstanceOf(PlantedRepositoryError);
+      expect((none as Error).message).toContain("Could not determine the repository's owner");
+    }
   });
 
   it("refuses the all-zero digest as the user's own image (B1)", async () => {

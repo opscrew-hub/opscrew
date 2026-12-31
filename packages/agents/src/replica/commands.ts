@@ -5,7 +5,7 @@
  * bounded by `statement_timeout`, as advise's database check does. No text holds a password: the
  * copy reads `OPSCREW_REPLICATOR_PASSWORD` from the database's env file inside the container.
  */
-import { OpsCrewError } from "@opscrew/core";
+import { OpsCrewError, POSTGRES_SESSION } from "@opscrew/core";
 import { APPS_DIR, shellQuote } from "@opscrew/iac-templates";
 import { AppNameSchema, inPrivateNetworks, poolerName } from "@opscrew/plan-schema";
 import { z } from "zod";
@@ -92,11 +92,12 @@ const PROMOTE_TIMEOUT_MS = 90_000;
 
 /**
  * `psql` in the database's container, its script on standard input: unaligned, tuples only, fields
- * split by a zero byte, stopping at the first error, the session bounded by `options`.
+ * split by a zero byte, stopping at the first error, the session bounded by `options`, which come
+ * after {@link POSTGRES_SESSION}.
  */
 export function psqlCommand(target: ReplicaDatabase, options: string): string {
   checkDatabase(target);
-  return `${inAppFolder(target.app)} && docker compose exec -T -e ${shellQuote(`PGOPTIONS=${options}`)} ${shellQuote(target.db)} psql -X -q -At -z -v ON_ERROR_STOP=1 -U app -d app`;
+  return `${inAppFolder(target.app)} && docker compose exec -T -e ${shellQuote(`PGOPTIONS=${POSTGRES_SESSION} ${options}`)} ${shellQuote(target.db)} psql -X -q -At -z -v ON_ERROR_STOP=1 -U app -d app`;
 }
 
 function sql(target: ReplicaDatabase, timeoutMs: number, statements: string[]): ServerCommand {

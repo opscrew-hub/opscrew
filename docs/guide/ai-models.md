@@ -223,6 +223,8 @@ working as a separate choice, and requires `permissions: { id-token: write }` on
    (`repo:<owner>/<repo>:ref:refs/heads/main`). A repository created, renamed or transferred
    since 15 July 2026 has the IDs in it too: `repo:<owner>@<owner ID>/<repo>@<repo ID>:environment:<env>`.
    `gh api repos/<owner>/<repo>/actions/oidc/customization/sub` shows how yours begins.
+   Add the claim `repository_id` with your repository's ID to the rule as well
+   (`gh api repos/<owner>/<repo> --jq .id` shows it).
 2. In your GitHub Actions job, omit `ANTHROPIC_API_KEY` (if a static key is set, it takes
    precedence over federation) and pass the non-secret federation IDs:
 

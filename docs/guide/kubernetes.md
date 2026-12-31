@@ -163,6 +163,19 @@ Trust only this app's jobs, by the token's subject:
   15 July 2026 has the IDs in it too: `repo:<owner>@<owner ID>/<repo>@<repo ID>:environment:production`.
 - **GitLab:** `project_path:<group>/<project>:ref_type:branch:ref:<deploy branch>`.
 
+Where the cloud can check it, add the repository's own ID too. It stays the same when you rename or
+transfer the repository:
+
+- **EKS:** the condition `token.actions.githubusercontent.com:repository_id` in the role's trust policy,
+  or `gitlab.com:project_id` for a project on gitlab.com.
+- **GKE:** `assertion.repository_id == '<repo ID>'` in the provider's attribute condition, or
+  `assertion.project_id == '<project ID>'` for GitLab.
+- **AKS:** the credential compares the subject. GitLab can
+  [put the project's ID in it](https://docs.gitlab.com/ci/cloud_services/#use-the-project-id-as-the-subject).
+
+`gh api repos/<owner>/<repo> --jq .id` shows a GitHub repository's ID. GitLab shows a project's on its
+settings page.
+
 One login lasts an hour, so on these clusters the release command may take 45 minutes at most, which is
 also its limit unless you set a shorter one ([`deploy.releaseTimeoutMinutes`](when-a-deploy-fails.md#a-release-command-that-needs-longer)).
 The deploy logs in again after it, before it replaces the pods.
@@ -216,6 +229,10 @@ and:
   domain's record after you approve that plan, and runs the tunnel's connector in the namespace. The
   connector's token goes from the infrastructure's state straight into a Secret there
   (`<app>-cloudflared-token`), never into a file in Git or a log.
+- **The visitor's address:** OpsCrew runs no proxy of its own in front of the app in a cluster, so
+  headers such as `X-Forwarded-For` and `X-Real-IP` arrive as your Ingress controller or Cloudflare
+  sends them. Have your app read only those your controller or Cloudflare sets itself
+  (`CF-Connecting-IP` behind the tunnel).
 - **A login in front of the app**: OpsCrew sets none up in a cluster. It refuses
   `security.cloudflareAccess` (`opscrew env set --access-email`) and `security.basicAuth`
   (`--basic-auth`) for one. Use a login in the app or in your Ingress controller, or deploy the app on

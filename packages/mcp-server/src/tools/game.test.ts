@@ -6,7 +6,7 @@ import type { CallToolResult } from "@modelcontextprotocol/server";
 import { InMemoryTransport, McpServer } from "@modelcontextprotocol/server";
 import { recordServerAddress } from "@opscrew/agents";
 import { forbiddenFetch, ScriptedRunner, SERVER_IPV4, testPlan } from "@opscrew/agents/testing";
-import { resolveProjectPaths } from "@opscrew/core";
+import { claimLocalState, resolveProjectPaths } from "@opscrew/core";
 import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { resolveMcpDeps } from "../deps";
@@ -34,7 +34,9 @@ async function call(args: Record<string, unknown>, text = JSON.stringify({ name:
       gameServer: { runtime: "linuxgsm", linuxgsm: { serverScript: "valheimserver" } },
     }),
   );
-  await recordServerAddress(resolveProjectPaths(dir, { env }), { ipv4: SERVER_IPV4 });
+  const paths = resolveProjectPaths(dir, { env });
+  claimLocalState(paths);
+  await recordServerAddress(paths, { ipv4: SERVER_IPV4 });
   const deps = resolveMcpDeps({
     version: "0.0.0-test",
     env,

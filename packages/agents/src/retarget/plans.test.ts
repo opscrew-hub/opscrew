@@ -38,7 +38,10 @@ describe("a move's saved plan sidecar", () => {
         ],
       },
     } as unknown as PlanSummary;
-    await writePlanSidecar(new Redactor(), savedPlanOf(summary, []));
+    await writePlanSidecar(
+      { redactor: new Redactor(), paths: { projectId: "shop", environment: "prod" } },
+      savedPlanOf(summary, []),
+    );
     const sidecar = await readFile(join(dir, "x.tfplan.json"), "utf8");
     expect(sidecar).not.toContain(secret);
     expect(sidecar).not.toContain("prior_state");

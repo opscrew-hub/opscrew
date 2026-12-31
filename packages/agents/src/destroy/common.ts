@@ -8,6 +8,7 @@ import {
   isUserFacingError,
   listText,
   OpsCrewError,
+  PlantedRepositoryError,
   plural,
   tfstateFile,
   toPosixRelative,
@@ -333,7 +334,9 @@ export async function resolveGitHub(
       return skipped({ skipReason: "this project is not a git repository" });
     }
     coordinates = await githubCoordinates(git, deps.env);
-  } catch {
+  } catch (error) {
+    // Not a reason to leave the secrets behind: the user can move those files and go on.
+    if (error instanceof PlantedRepositoryError) throw error;
     return skipped({ skipReason: "the repository has no GitHub remote named origin" });
   }
   const api = services.github === undefined ? await githubClientFromToken(deps) : services.github;

@@ -47,6 +47,7 @@ export function register(program: Command, ctx: CliContext): void {
     const deps = createPhaseDeps(ctx, {
       ai: flags.ai,
       app: app.key,
+      localState: "unused",
       ...(model === undefined ? {} : { model }),
     });
     const result = await runAnalyze(deps, {

@@ -1047,7 +1047,7 @@ describe("a script approves a Gcp plan by the hash --plan-only printed (#86)", (
 
     const first = await run({ planOnly: true });
     const hash = first.planSummary.planHash;
-    const saved = await findSavedPlan(deps.paths.files.plansDir, hash);
+    const saved = await findSavedPlan(deps.paths, hash);
     expect(saved?.planFile.endsWith(".gcp.tfplan")).toBe(true);
     expect(engine.applyCalls).toBe(0);
 
@@ -1059,6 +1059,6 @@ describe("a script approves a Gcp plan by the hash --plan-only printed (#86)", (
     expect(
       vi.mocked(engine.plan).mock.invocationCallOrder[1] ?? Number.POSITIVE_INFINITY,
     ).toBeGreaterThan(vi.mocked(engine.apply).mock.invocationCallOrder[0] ?? 0);
-    expect((await findSavedPlan(deps.paths.files.plansDir, hash))?.appliedAt).toBeDefined();
+    expect((await findSavedPlan(deps.paths, hash))?.appliedAt).toBeDefined();
   });
 });

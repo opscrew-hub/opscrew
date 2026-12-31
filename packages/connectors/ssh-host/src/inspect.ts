@@ -1,5 +1,5 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are shell and Go templates, not JavaScript templates.
-import type { RemoteExec } from "@opscrew/contracts";
+import { IPV6_APPROVED_FILE, type RemoteExec } from "@opscrew/contracts";
 import { canonicalJson, isRecord, OpsCrewError } from "@opscrew/core";
 import { AUTOSCALE_INSPECT_SNIPPET, parseAutoscaleFacts } from "./autoscale";
 import {
@@ -896,6 +896,12 @@ fi`,
   ["runtime-files", RUNTIME_FILES_SNIPPET],
   ["sysctl", SYSCTL_SNIPPET],
   [
+    "ipv6",
+    `if ip -6 route show default 2>/dev/null | grep -q .; then echo route; fi
+if [ "$(cat /proc/sys/net/ipv6/conf/all/forwarding 2>/dev/null)" = 1 ]; then echo forwarding; fi
+if [ -e ${IPV6_APPROVED_FILE} ]; then echo approved; fi`,
+  ],
+  [
     "apt-periodic",
     "apt-config dump | grep -E '^APT::Periodic::(Update-Package-Lists|Unattended-Upgrade) '",
   ],
@@ -1368,6 +1374,11 @@ export function factsFromOutput(output: string, privilege: HostFacts["privilege"
     dirs: parseDirs(text("dirs")),
     runtimeFiles: parseRuntimeFiles(text("runtime-files")),
     sysctl: parseSysctl(text("sysctl")),
+    ipv6: {
+      route: linesOf(text("ipv6")).includes("route"),
+      forwarding: linesOf(text("ipv6")).includes("forwarding"),
+      approved: linesOf(text("ipv6")).includes("approved"),
+    },
     apps: parseAppRecords(text("apps")),
     record: recordValue ?? null,
     recordDamaged: record.exit === 0 && recordValue === undefined,

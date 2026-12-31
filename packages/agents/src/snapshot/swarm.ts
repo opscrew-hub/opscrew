@@ -51,9 +51,12 @@ import { errorText, listText, OpsCrewError, plural, SWARM_HOLD_STALE_SECONDS } f
 import {
   COMPANION_FOLDERS_SERVICE,
   DRILL_NO_DATABASE,
-  DRILL_RECORD_PREFIX,
+  type DrillRecord,
   type DrillResult,
   IMAGES,
+  OWN_SWARM_DRILL_LABEL,
+  OWN_SWARM_DRILL_LOCK,
+  ownSwarmDrillCleanupShell,
   SNAPSHOT_GENERATIONS,
   type SnapshotPart,
   shellQuote,
@@ -74,6 +77,7 @@ import { resolveOwnSwarmNode } from "../own/swarm";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { sizeText } from "../retarget/texts";
 import { connectOwnServer } from "../shared/own-server";
+import { drillCommandText } from "./drill-core";
 import { drillReport } from "./drill-report";
 import type { SnapshotRun } from "./run";
 import { type About, AboutSchema, snapshotIdAt } from "./store";
@@ -874,8 +878,53 @@ export async function drillOnOwnSwarm(
     .now()
     .toISOString()
     .replace(/\.\d{3}Z$/, "Z");
-  const tables: { service: string; count: number }[] = [];
+  const tables: { service: string; count?: number }[] = [];
+  const drilled: { name: string; size: number; seconds: number }[] = [];
+  // The copies that did not restore or could not be read, and those whose container did not start.
   const broken: string[] = [];
+  const unstarted: string[] = [];
+  /** Why the drill ended before it was through. */
+  let ended: { result: "failed" | "skipped"; reason: string } | undefined;
+  let removal: "removed" | "failed" = "removed";
+  let cleaned = false;
+  const snapshotsDir = `/srv/apps/${plan.app.name}/.snapshots`;
+  const databaseParts = snapshotParts(plan)
+    .filter((part) => swarmDrillContainerInitEnv(part) !== undefined)
+    .map((part) => part.name);
+
+  /** What was wrong with the copy of `name`. */
+  const wrong = (name: string) => {
+    if (archives.some((part) => part.name === name)) return `${name} can't be read as an archive`;
+    const table = tables.find(({ service }) => service === name);
+    return table === undefined
+      ? `${name} did not restore`
+      : table.count === 0
+        ? `${name} holds no table once restored`
+        : `${name} did not answer once restored`;
+  };
+
+  /**
+   * Runs `script` for `part`. Without an answer the drill says nothing about the snapshot, beyond
+   * the parts it found bad before.
+   */
+  const runPart = async (part: SnapshotPart, script: string, timeoutMs: number) => {
+    const res = await session.remote.run(script, { timeoutMs });
+    if (res.exitCode !== 255 && res.timedOut !== true) return res;
+    await deps.audit.append({
+      kind: "remote-exec",
+      actor: "opscrew",
+      action: `restore drill on Own Swarm snapshot ${targetAbout.id}: did not end`,
+      target: "own server",
+      decision: "allow",
+    });
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      `${res.timedOut === true ? `The drill of ${part.name} did not end within ${plural(timeoutMs / 60_000, "minute")}` : `Your server stopped answering over SSH during the drill of ${part.name}`}, so the drill did not run to its end${broken.length === 0 ? ` and says nothing about the snapshot ${targetAbout.id}` : `. What it found before that: the snapshot ${targetAbout.id} is bad, since ${broken.map(wrong).join("; ")}`}.`,
+      {
+        hint: `${broken.length === 0 ? "" : `Take a new snapshot with \`opscrew snapshot${flags}\`. `}Check that the server is on and reachable (\`opscrew status${flags}\`), then run \`${drillCommandText(flags, { id: targetAbout.id })}\` again: it first removes what this one left.`,
+      },
+    );
+  };
 
   for (const part of [...databases, ...archives]) {
     const svc = plan.services.find((s) => s.enabled && s.name === part.name);
@@ -883,6 +932,7 @@ export async function drillOnOwnSwarm(
     const countCmd = swarmOnlineExecCountCommand(part);
     const initEnv = swarmDrillContainerInitEnv(part);
     const waitCmd = swarmDrillReadinessCommand(part);
+    const began = deps.clock.now().getTime();
     if (
       svc !== undefined &&
       restoreCmd !== undefined &&
@@ -901,39 +951,66 @@ export async function drillOnOwnSwarm(
       }
       const script = [
         "set -eu",
+        ...ownSwarmDrillCleanupShell(plan.app.name, databaseParts),
+        `mkdir -p ${shellQuote(snapshotsDir)}`,
+        `exec 8>${shellQuote(`${snapshotsDir}/${OWN_SWARM_DRILL_LOCK}`)}`,
+        "flock -w 240 8 || exit 75",
+        "remove_drill_copies || exit 76",
+        '[ "$_drill_found" = 0 ] || echo drill-cleaned',
+        "trap 'remove_drill_copies >/dev/null 2>&1 || echo drill-kept >&2' EXIT",
+        "trap 'exit 129' HUP",
+        "trap 'exit 130' INT",
+        "trap 'exit 143' TERM",
         `_c=${shellQuote(container)}`,
-        'cleanup() { docker rm -f "$_c" >/dev/null 2>&1 || true; }',
-        "trap cleanup EXIT INT TERM",
         '_drill_pw="$(od -An -tx1 -N16 /dev/urandom | tr -d " \\n")"',
-        'docker rm -f "$_c" >/dev/null 2>&1 || true',
-        `docker run -d --network none --name "$_c" ${initEnv} ${shellQuote(imageRef)} >/dev/null`,
+        `docker run -d --network none --label ${OWN_SWARM_DRILL_LABEL}=${drillStack} --name "$_c" ${initEnv} ${shellQuote(imageRef)} >/dev/null || exit 77`,
+        'note_drill_volumes "$_c"',
         "_tries=60; _ready=0",
         'while [ "$_tries" -gt 0 ]; do',
         `  if docker exec "$_c" sh -c ${shellQuote(waitCmd)} >/dev/null 2>&1; then _ready=1; break; fi`,
         "  _tries=$((_tries - 1)); sleep 1",
         "done",
-        '[ "$_ready" = "1" ] || { echo "Drill container $_c did not become ready" >&2; exit 1; }',
-        `docker exec -i "$_c" sh -c ${shellQuote(restoreCmd)} < ${shellQuote(`${snapDir}/${part.file}`)} >/dev/null`,
-        `docker exec "$_c" sh -c ${shellQuote(countCmd)}`,
+        '[ "$_ready" = "1" ] || { echo "Drill container $_c did not become ready" >&2; exit 77; }',
+        `docker exec -i "$_c" sh -c ${shellQuote(restoreCmd)} < ${shellQuote(`${snapDir}/${part.file}`)} >/dev/null || exit 1`,
+        `docker exec "$_c" sh -c ${shellQuote(countCmd)} || exit 1`,
       ].join("\n");
-      const res = await session.remote.run(script, { timeoutMs: 300_000 });
-      // S2: a drill passes ONLY on a strictly positive integer count (> 0), never 0, empty, or non-numeric.
-      const lastLine = res.stdout.trim().split(/\r?\n/).at(-1)?.trim() ?? "";
-      const parsedCount = /^[1-9][0-9]*$/.test(lastLine)
-        ? Number.parseInt(lastLine, 10)
-        : Number.NaN;
-      if (res.exitCode !== 0 || !Number.isInteger(parsedCount) || parsedCount <= 0) {
-        broken.push(part.name);
-      } else {
-        tables.push({ service: part.name, count: parsedCount });
+      const res = await runPart(part, script, 600_000);
+      const lines = res.stdout.trim().split(/\r?\n/);
+      if (lines.some((line) => line.trim() === "drill-cleaned")) cleaned = true;
+      if (res.exitCode === 76 || res.stderr.includes("drill-kept")) removal = "failed";
+      if (res.exitCode === 75) {
+        ended = { result: "skipped", reason: "locked" };
+        break;
       }
+      if (res.exitCode === 76) {
+        ended = { result: "failed", reason: "leftovers" };
+        break;
+      }
+      if (res.exitCode === 77) unstarted.push(part.name);
+      else if (res.exitCode !== 0) broken.push(part.name);
+      else {
+        // S2: a drill passes ONLY on a strictly positive integer count (> 0).
+        const last = lines.at(-1)?.trim() ?? "";
+        const count = /^[0-9]+$/.test(last) ? Number.parseInt(last, 10) : undefined;
+        tables.push({ service: part.name, ...(count === undefined ? {} : { count }) });
+        if (count === undefined || count === 0) broken.push(part.name);
+      }
+      const entry = targetAbout.services.find((s) => s.name === part.name);
+      drilled.push({
+        name: part.name,
+        size: entry !== undefined && "size" in entry ? entry.size : 0,
+        seconds: Math.max(0, Math.round((deps.clock.now().getTime() - began) / 1000)),
+      });
     } else {
       const verifyFlags = part.file.endsWith(".gz") || part.file.endsWith(".tgz") ? "-tzf" : "-tf";
-      const res = await session.remote.run(
+      const res = await runPart(
+        part,
         `docker run --rm --network none -v ${shellQuote(`${snapDir}:/snap:ro`)} ${shellQuote(IMAGES.busybox.ref)} tar ${verifyFlags} ${shellQuote(`/snap/${part.file}`)} >/dev/null`,
-        { timeoutMs: 120_000 },
+        120_000,
       );
-      if (res.exitCode !== 0) broken.push(part.name);
+      // 125: Docker did not start the container.
+      if (res.exitCode === 125) unstarted.push(part.name);
+      else if (res.exitCode !== 0) broken.push(part.name);
     }
   }
 
@@ -942,12 +1019,37 @@ export async function drillOnOwnSwarm(
     .toISOString()
     .replace(/\.\d{3}Z$/, "Z");
   // Only a database that was restored makes a drill healthy.
-  const resultWord: DrillResult =
-    broken.length > 0 ? "failed" : databases.length > 0 ? "healthy" : "skipped";
-  const reason = resultWord === "skipped" ? { reason: DRILL_NO_DATABASE } : {};
-  const recordLine = `${DRILL_RECORD_PREFIX}${endIso} manual ${resultWord} id=${targetAbout.id} start=${startIso} stack=${drillStack} cleaned=true${resultWord === "skipped" ? ` reason=${DRILL_NO_DATABASE}` : ""}`;
+  const failure: { result: DrillResult; reason: string } | undefined =
+    broken[0] !== undefined
+      ? { result: "not-restored", reason: broken[0] }
+      : (ended ??
+        (unstarted.length > 0
+          ? { result: "failed", reason: "start" }
+          : databases.length === 0
+            ? { result: "skipped", reason: DRILL_NO_DATABASE }
+            : undefined));
+  const record: DrillRecord = {
+    end: endIso,
+    kind: "manual",
+    result: failure?.result ?? "healthy",
+    id: targetAbout.id,
+    start: startIso,
+    parts: drilled,
+    tables,
+    removal,
+    cleaned,
+    ...(failure === undefined ? {} : { reason: failure.reason }),
+  };
+  const resultWord = record.result;
+  // The line `drillRecord` reads, as the scheduled drill writes it.
+  const recordLine = [
+    `${endIso} manual ${resultWord} id=${targetAbout.id} start=${startIso}`,
+    `parts=${drilled.map((p) => `${p.name}:${p.size}:${p.seconds}`).join(",") || "-"}`,
+    `tables=${tables.map((t) => `${t.service}:${t.count ?? "failed"}`).join(",") || "-"}`,
+    `removal=${removal} cleaned=${cleaned ? "yes" : "no"} reason=${failure?.reason ?? "-"}`,
+  ].join(" ");
   await session.remote.run(
-    `mkdir -p ${shellQuote(`/srv/apps/${plan.app.name}/.snapshots`)} && printf '%s\\n' ${shellQuote(recordLine)} >> ${shellQuote(drillsLog)}`,
+    `mkdir -p ${shellQuote(snapshotsDir)} && printf '%s\\n' ${shellQuote(recordLine)} >> ${shellQuote(drillsLog)}`,
     { timeoutMs: 15_000 },
   );
   await deps.audit.append({
@@ -958,61 +1060,45 @@ export async function drillOnOwnSwarm(
     decision: "allow",
   });
 
-  const record = {
-    end: endIso,
-    kind: "manual" as const,
-    result: resultWord,
-    ...reason,
-    id: targetAbout.id,
-    start: startIso,
-    parts: databases.map((part) => {
-      const entry = targetAbout.services.find((s) => s.name === part.name);
-      return {
-        name: part.name,
-        size: entry !== undefined && "size" in entry ? entry.size : 0,
-        seconds: 0,
-      };
-    }),
-    tables,
-    removal: "removed" as const,
-    cleaned: true,
-  };
+  const id = targetAbout.id;
   const names = (of: readonly SnapshotPart[]) => listText(of.map(({ name }) => name));
+  const failed = new Set([...broken, ...unstarted]);
+  const read = ended === undefined ? archives.filter(({ name }) => !failed.has(name)) : [];
+  const restored = tables
+    .filter(({ count = 0 }) => count > 0)
+    .map(({ service, count = 0 }) => `${service} with ${plural(count, "table")}`)
+    .join(", ");
   const rest = [
-    ...(archives.length === 0
+    ...(resultWord === "healthy" || restored === "" ? [] : [`Restored: ${restored}.`]),
+    ...(broken.length === 0 || unstarted.length === 0
+      ? []
+      : [`Not tested, since the drill's container did not start: ${listText(unstarted)}.`]),
+    ...(read.length === 0
       ? []
       : [
-          `The ${archives.length === 1 ? "copy" : "copies"} of ${names(archives)} can be read as ${archives.length === 1 ? "an archive" : "archives"}; the drill restored none of ${archives.length === 1 ? "it" : "them"}.`,
+          `The ${read.length === 1 ? "copy" : "copies"} of ${names(read)} can be read as ${read.length === 1 ? "an archive" : "archives"}; the drill restored none of ${read.length === 1 ? "it" : "them"}.`,
         ]),
     ...(untested.length === 0 ? [] : [`Not tested: ${names(untested)}.`]),
   ];
-  const id = targetAbout.id;
-  const summary =
-    resultWord === "failed"
-      ? `The snapshot ${id} did not pass: ${listText(broken)} did not restore, or could not be read. Run \`opscrew snapshot${flags}\` to take a new one, then drill that.`
-      : resultWord === "skipped"
-        ? [
-            `The drill of the snapshot ${id} restored nothing: it had no database to restore.`,
-            ...rest,
-          ].join(" ")
-        : [
-            `The snapshot ${id}'s ${databases.length === 1 ? "database" : "databases"} restored: ${tables.map(({ service, count }) => `${service} with ${plural(count, "table")}`).join(", ")}.`,
-            ...rest,
-          ].join(" ");
-  const report: DrillReport = {
-    ...drillReport(record, {
-      id,
-      flags,
-      ownLogins: [],
-      where: `on your Docker Swarm (node ${resolved.dataNodeId})`,
-      target: "server",
-      app: plan.app.name,
-    }),
-    // A Swarm's drill starts no app, unlike a server's.
-    summary,
-    proves:
-      "each database's dump loads into a throwaway server of its own with no network, and holds its tables; the app itself wasn't started",
-  };
+  const of = drillReport(record, {
+    id,
+    flags,
+    ownLogins: [],
+    where: `on your Docker Swarm (node ${resolved.dataNodeId})`,
+    target: "swarm",
+    app: plan.app.name,
+  });
+  const first =
+    resultWord === "healthy"
+      ? `The snapshot ${id}'s ${databases.length === 1 ? "database" : "databases"} restored: ${restored}.`
+      : failure?.reason === DRILL_NO_DATABASE
+        ? `The drill of the snapshot ${id} restored nothing: it had no database to restore.`
+        : broken.length > 0
+          ? `The snapshot ${id} did not pass: ${broken.map(wrong).join("; ")}. The backup is bad: take a new snapshot now with \`opscrew snapshot${flags}\`, then drill that.`
+          : of.summary;
+  // One that did not start tested nothing.
+  const summary = ended !== undefined && broken.length === 0 ? first : [first, ...rest].join(" ");
+  const report: DrillReport = { ...of, summary };
   if (resultWord === "healthy") {
     deps.reporter.success(report.summary);
     deps.reporter.info(`What it proves: ${report.proves}.`);

@@ -599,7 +599,8 @@ async function secure(deps: PhaseDeps, options: RunSecureOptions): Promise<Secur
     options.planJson ??
     (plan.deployment.lastPlanHash === undefined
       ? undefined
-      : (await findSavedPlan(paths.files.plansDir, plan.deployment.lastPlanHash))?.planJson);
+      : (await findSavedPlan(paths, plan.deployment.lastPlanHash, { lastApplied: true }))
+          ?.planJson);
   const secureRemote = options.remote;
   const extraRemote = options.serverRemote;
   const serverFirewalls =

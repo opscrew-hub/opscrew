@@ -93,6 +93,7 @@ let attachStatus = 101;
 let stdin: string[] = [];
 /** The game container's environment in its inspect (`NAME=value` each). */
 let gameEnv: string[] = [];
+let gameCommand: string[] = [];
 /** The game container's `State.StartedAt`; no time at all by default. */
 let gameStart = "t";
 /** What the game container printed, as Docker's logs answer it. */
@@ -128,7 +129,7 @@ async function fakeDocker(socket: string): Promise<void> {
         JSON.stringify({
           Image: "sha256:game",
           State: { Running: running, Status: running ? "running" : "exited", StartedAt: gameStart },
-          Config: { Env: gameEnv },
+          Config: { Env: gameEnv, Cmd: gameCommand },
         }),
       );
       return;
@@ -558,6 +559,20 @@ describe("the game-server agent's console-command with console: rcon", () => {
       const reply = await agent.handleAction(rconBounds(rcon.port), command("rc-14", "list"));
       expect(reply).toMatchObject({ ok: true, reply: `password: "[REDACTED]${after}` });
     }
+  });
+
+  it("redacts a secret among the start parameters an answer repeats", async () => {
+    const rcon = await fakeRcon({
+      password: PASSWORD,
+      answer: () => "started: ./game -port 1 -adminpassword sesame1\nready",
+    });
+    const agent = await loadAgent();
+    expect(await agent.handleAction(rconBounds(rcon.port), command("rc-15", "list"))).toMatchObject(
+      {
+        ok: true,
+        reply: "started: ./game -port 1 -adminpassword [REDACTED]\nready",
+      },
+    );
   });
 
   it("redacts the password from the reply and the audit, when the game echoes it or the command holds it", async () => {
@@ -3651,6 +3666,39 @@ describe("console-stream", () => {
     expect(Buffer.byteLength(lines.join("\n"))).toBeLessThanOrEqual(65_536);
   });
 
+  it("masks a password among the game's start parameters, and its value elsewhere", async () => {
+    const value = "Zq3x".repeat(8);
+    gameCommand = ["./start", "-name", "x", "-password", value];
+    const rows = [
+      `./start -adminpassword other-${value.slice(0, 9)} -last`,
+      `adminpwd='two words' start=1`,
+      `said ${value} once`,
+      "usage: -password",
+      '"next"',
+    ];
+    const text = Buffer.from(`${rows.join("\n")}\n`);
+    const header = Buffer.alloc(8);
+    header[0] = 1;
+    header.writeUInt32BE(text.length, 4);
+    gameLogs = Buffer.concat([header, text]);
+    const agent = await loadAgent();
+    const bounds = { ...BOUNDS, allowedActions: ["console-stream", "status"] };
+    await agent.handleAction(bounds, { requestId: "status-1", action: "status" });
+    const reply = await agent.handleAction(bounds, {
+      requestId: "logs-3",
+      action: "console-stream",
+      tail: 500,
+    });
+    gameCommand = [];
+    expect(reply.lines).toEqual([
+      "./start -adminpassword [REDACTED]",
+      "adminpwd=[REDACTED]",
+      "said [REDACTED] once",
+      "usage: -password",
+      '"next"',
+    ]);
+  });
+
   it("masks each line of a key printed over several", async () => {
     const { lines, masked } = keyInConsole();
     const text = Buffer.from(`${lines.join("\n")}\n`);
@@ -3683,5 +3731,89 @@ describe("console-stream", () => {
     ]);
     expect(demuxDockerLogs(whole)).toContain("ghp_");
     expect(demuxDockerLogs(whole.subarray(0, whole.length - 10))).toBe("started\n");
+  });
+
+  const frameOf = (stream: number, part: Buffer) => {
+    const header = Buffer.alloc(8);
+    header[0] = stream;
+    header.writeUInt32BE(part.length, 4);
+    return Buffer.concat([header, part]);
+  };
+  let second = 0;
+  /** Docker's frames for `text`, a later line without its newline, on `stream`: 16 KiB a part. */
+  const partsOf = (stream: number, text: string, newline = "\n") => {
+    second += 1;
+    const time = `2026-12-26T10:${`${10 + second}`.slice(-2)}:00.000000000Z `;
+    const bytes = Buffer.from(text);
+    const frames: Buffer[] = [];
+    for (let start = 0; start <= bytes.length; start += 16_384) {
+      const last = bytes.length - start < 16_384;
+      const end = Buffer.from(last ? newline : "");
+      const part = [Buffer.from(time), bytes.subarray(start, start + 16_384), end];
+      frames.push(frameOf(stream, Buffer.concat(part)));
+    }
+    return frames;
+  };
+  const consoleOf = async (frames: Buffer[], tail: number) => {
+    gameLogs = Buffer.concat(frames);
+    const agent = await loadAgent();
+    const reply = await agent.handleAction(
+      { ...BOUNDS, allowedActions: ["console-stream"] },
+      { requestId: "logs-3", action: "console-stream", tail },
+    );
+    return reply.lines as string[];
+  };
+
+  it("joins the parts of a long line around the other stream's lines", async () => {
+    const token = fakeSecret("github-token", "parts");
+    vi.stubEnv("OPSCREW_GAME_AGENT_TOKEN", token);
+    const [head, rest] = partsOf(1, `${"a".repeat(16_363)} ${token} end`) as [Buffer, Buffer];
+    const lines = await consoleOf([head, ...partsOf(2, "an error"), rest], 100);
+    expect(lines).toEqual(["an error", expect.stringMatching(/^a+ \[REDACTED\] end$/)]);
+  });
+
+  it("leaves out what a tail starts or ends inside, and ends last words before the next line", async () => {
+    const cut = [...partsOf(2, "rest of one"), ...partsOf(1, "rest of another")];
+    const next = [1, 2, 3].flatMap((n) => partsOf(1, `line ${n}`));
+    expect(await consoleOf([...cut, ...next], 3)).toEqual(["line 1", "line 2", "line 3"]);
+    expect(await consoleOf([...cut, ...next], 4)).toHaveLength(4);
+    const [head] = partsOf(1, "b".repeat(20_000)) as [Buffer];
+    expect(await consoleOf([...partsOf(1, "bye", ""), ...next, head], 100)).toEqual([
+      "bye",
+      "line 1",
+      "line 2",
+      "line 3",
+    ]);
+  });
+
+  it("keeps the other stream's only line, and says when it could show none", async () => {
+    const error = partsOf(2, "an error");
+    const lines = [1, 2, 3, 4].flatMap((n) => partsOf(1, `line ${n}`));
+    const frames = [...lines.slice(0, 3), ...error, ...lines.slice(3)];
+    // The error's time is the oldest; a line older than it stands first in the tail.
+    const oldest = frameOf(1, Buffer.from("2026-12-26T09:00:00.000000000Z rest of a line\n"));
+    const older = frameOf(1, Buffer.from("2026-12-26T09:00:01.000000000Z older\n"));
+    expect(await consoleOf([oldest, older, ...frames], 5)).toEqual([
+      "line 1",
+      "line 2",
+      "line 3",
+      "an error",
+      "line 4",
+    ]);
+    const rest = partsOf(1, "c".repeat(60_000)).slice(1);
+    expect(await consoleOf(rest, 1)).toEqual([
+      "[OpsCrew left this line out: only a part of it could be read]",
+    ]);
+  });
+
+  it("masks a value one of whose characters was split between two parts", async () => {
+    const value = "sëssion-välue-0005";
+    vi.stubEnv("OPSCREW_GAME_AGENT_TOKEN", value);
+    // The json-file driver keeps U+FFFD for each byte of the split "ë".
+    const frames = partsOf(1, `${"a".repeat(16_381)} ${value} end`).map((frame) =>
+      frameOf(1, Buffer.from(frame.subarray(8).toString("utf8"))),
+    );
+    expect(Buffer.concat(frames).toString("utf8")).not.toContain(value);
+    expect(await consoleOf(frames, 100)).toEqual([expect.stringMatching(/^a+ \[REDACTED\] end$/)]);
   });
 });

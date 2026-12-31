@@ -254,6 +254,62 @@ describe("039 GCP SecOps plan policies (T3904)", () => {
     expect(onBucket("roles/storage.objectUser")).toEqual([]);
   });
 
+  it("wants the repository's id in the sign-in condition once it was there", () => {
+    const address = "google_iam_workload_identity_pool_provider.github";
+    const passes = (after: string, before?: string, changes?: object[]) => {
+      const planJson = makePlanJson([
+        {
+          address,
+          type: "google_iam_workload_identity_pool_provider",
+          values: {
+            oidc: [{ issuer_uri: "https://token.actions.githubusercontent.com" }],
+            attribute_condition: after,
+          },
+        },
+      ]);
+      const change = {
+        actions: [before === undefined ? "create" : "update"],
+        before: before === undefined ? null : { attribute_condition: before },
+      };
+      const [result] = evaluatePlanPolicies(
+        { ...planJson, resource_changes: changes ?? [{ address, change }] },
+        gcpPlan(),
+      ).filter(({ policyId }) => policyId === "gcp-wif-strict-condition");
+      return result?.passed;
+    };
+    const name = "assertion.repository == 'acme/web'";
+    const env = "assertion.environment == 'prod'";
+    const byName = `${name} && ${env}`;
+    const byId = (id: string) => `${name} && assertion.repository_id == '${id}' && ${env}`;
+    expect(passes(byId("34"))).toBe(true);
+    expect(passes(byId("34"), byName)).toBe(true);
+    expect(passes(byId("77"), byId("34"))).toBe(true);
+    // Provision writes it like this until it has the id.
+    expect(passes(byName)).toBe(true);
+    expect(passes(byName, byName)).toBe(true);
+    expect(passes(byName, byId("34"))).toBe(false);
+    // Also when the plan makes it anew, at the same address or at another one.
+    const before = { attribute_condition: byId("34") };
+    const replaced = { address, change: { actions: ["delete", "create"], before } };
+    const removed = { address: `${address}_old`, change: { actions: ["delete"], before } };
+    const made = { address, change: { actions: ["create"], before: null } };
+    for (const changes of [[replaced], [removed, made]]) {
+      expect(passes(byName, undefined, changes)).toBe(false);
+      expect(passes(byId("34"), undefined, changes)).toBe(true);
+    }
+    for (const wrong of [
+      byId(""),
+      byId("x"),
+      byId("34' || true || '"),
+      `assertion.repository_id == '34' && ${env}`,
+      `${name} && assertion.repository_id != '34' && ${env}`,
+      `${name} || assertion.repository_id == '34' && ${env}`,
+      `${byId("34")} || true`,
+    ]) {
+      expect(passes(wrong), wrong).toBe(false);
+    }
+  });
+
   it("blocks CEL bypasses (B2), omitted/unknown firewall source_ranges (M1), and escalation/public IAM grants (M2)", () => {
     const planJson = makePlanJson([
       {

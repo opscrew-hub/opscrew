@@ -1,7 +1,22 @@
 /** What Google Cloud calls things and how it behaves (`../clouds`). */
 import { formatUtc } from "@opscrew/secops";
 import { outputText } from "../clouds/outputs";
+import { type RepoTrust, repoInWords, repoWithId } from "../clouds/repo-trust";
 import type { CloudFacts } from "../clouds/types";
+
+/** The condition on the claims of GitHub's tokens, as the provider package writes it. */
+const CONDITION =
+  /(?<=")assertion\.repository == '([\w.-]+\/[\w.-]+)'(?: && assertion\.repository_id == '(\d+)')? && assertion\.(?:environment|ref) == '[^'"\\]*'(?=")/g;
+
+const BY_ID: RepoTrust = {
+  by: "id",
+  inFile: (text) => [...text.matchAll(CONDITION)].map(([, name = "", id]) => repoWithId(name, id)),
+  inPlan: (value) =>
+    [...JSON.stringify(value ?? null).matchAll(CONDITION)].map(([, name = "", id]) => {
+      const repo = repoWithId(name, id);
+      return { ...repo, text: repoInWords(repo) };
+    }),
+};
 
 export const GCP_FACTS: CloudFacts = {
   account: "Google Cloud project",
@@ -23,8 +38,7 @@ export const GCP_FACTS: CloudFacts = {
   applyStartsStopped: true,
   plannedAccount: (target) =>
     target.provider === "gcp" ? target.pins.projectId || undefined : undefined,
-  // It checks the token's `repository` and `environment` claims, which have no numbers in them.
-  trustsTokenSubject: () => false,
+  repoTrust: () => BY_ID,
 
   bucketClient: ({ googleStorage }, keyed) => {
     const own = keyed ? undefined : googleStorage;

@@ -210,9 +210,7 @@ async function preparePages(
   const files = renderPagesVerification(zoned, ctx, verification);
   await writeRenderedFiles(deps.paths.root, files, { version: deps.version });
   const named =
-    session.approve === undefined
-      ? undefined
-      : await findSavedPlan(deps.paths.files.plansDir, session.approve);
+    session.approve === undefined ? undefined : await findSavedPlan(deps.paths, session.approve);
   const approved =
     named !== undefined &&
     named.appliedAt === undefined &&

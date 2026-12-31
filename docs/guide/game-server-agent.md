@@ -269,6 +269,54 @@ The install, the agent's `game-update` and `opscrew game steam-guard` say which 
 An update that Steam refused counts for `updateLimits.minIntervalSeconds` too (5 minutes by default),
 which also limits the logins. The message of a `game-update` says when the next one can start.
 
+## A first password of your own
+
+LinuxGSM sets a password that everybody can look up for seven games, and only warns about it. On
+bare metal, OpsCrew has the server make a random one (32 letters and digits) before the game starts.
+It does the same when the password is empty or missing: LinuxGSM then puts the words NOT SET in its
+place for most of these games, and Project Zomboid takes `NOT` as the password.
+
+| Game | Setting | What it opens |
+|---|---|---|
+| Project Zomboid (`pzserver`) | `adminpassword` | The account `admin`, with every right, on the port players use |
+| Wurm Unlimited (`wurmserver`) | `adminpassword` | The game's admin commands |
+| Rust (`rustserver`), Factorio (`fctrserver`), Insurgency: Sandstorm (`inssserver`) | `rconpassword` | The RCON console |
+| Natural Selection 2 (`ns2server`), NS2: Combat (`ns2cserver`) | `httppassword` | The web page that controls the game (its user is `admin`) |
+
+- **Where it is:** in `/srv/gamesrv/<app>/lgsm/config-lgsm/<serverScript>/secrets-<serverScript>.cfg`,
+  which only the game's user and root can read. OpsCrew never sees or shows it. `opscrew provision`
+  names the file and gives the command that shows it on your server. A copy of the game's folder,
+  such as a snapshot, holds that file too.
+- **Your own password:** change the value in that file and restart the game. A password you set in
+  any of LinuxGSM's config files stays, but not an empty one. With
+  [`gameServer.agent.rcon`](#the-rcon-password), RCON's password is the one that counts.
+- **A game that is installed already** gets a new password with the next `opscrew provision`, if it
+  still has the public one or none. The plan says so before you approve it, and a running game restarts.
+- **After that, check who has rights in the game.** Somebody may have used the public password, and a
+  new one takes no rights back. In Project Zomboid, look at the game's list of admins; in Wurm, at the
+  players with game master (GM) power; in Rust, at `server/rustserver/cfg/users.cfg`; in Factorio, at
+  `server-adminlist.json`; in Insurgency: Sandstorm, at `Admins.txt`; in Natural Selection 2, at
+  `ServerAdmin.json`. Look at the ban list too.
+- **Project Zomboid sets the password of `admin` again at every start.** A change made inside the
+  game is lost at the next start, so change it in the file.
+- **In the process list:** LinuxGSM passes the password to the game as a start parameter. Every user
+  of the server can see it there while the game runs. OpsCrew can't change that.
+- **In the logs:** a game may print its start parameters on its console. `opscrew logs` and
+  `opscrew preview logs` hide a password or token among them before they show a line, for every
+  game: one with `gameServer` in the
+  plan, one that `opscrew/declared.yaml` declares, and one whose Dockerfile or companion uses
+  LinuxGSM's image or sets `GAMESERVER`, whatever the game. The game's agent hides them before a
+  line leaves the server, for a game with `gameServer` in the plan. The dashboard's read-only agent
+  hides them in the lines of a game with `gameServer` in the plan and of every container that sets
+  `GAMESERVER`, as LinuxGSM's image does, and in every failed deploy's output.
+  The rest of that line goes with it.
+  A password that OpsCrew doesn't know can show in the log when it is printed on a line of its own.
+  LinuxGSM's own `details` command prints it, when you run it on the server yourself.
+
+`opscrew verify` warns while a game has the public password, an empty one or the words LinuxGSM puts in
+its place, and while it still runs with one of them. For a game in Docker, you set the password
+yourself, and `verify` says when that is still to do or when it can't tell.
+
 ## Minecraft Bedrock behind NAT (`mcbserver`)
 
 Since Bedrock 1.26.50, NetherNet signalling advertises only the host's own interface address unless
@@ -637,8 +685,10 @@ server doesn't show them, because the game is stopped for example, design stops 
 Provision then writes the ports into the game's settings. When a port of an installed game changes,
 **the game restarts**. The plan says so before you approve it. If the change fails halfway, the game
 starts again; if it can't start, the error says that the game is stopped, and running the command
-again starts it. OpsCrew never writes into LinuxGSM's `secrets-<serverScript>.cfg`: when that file sets
-one of the ports, provision stops and names it, and you remove that line yourself.
+again starts it. OpsCrew never writes a port into LinuxGSM's `secrets-<serverScript>.cfg`: when that file
+sets one, provision stops and names it, and you remove that line yourself. What OpsCrew does write
+there are a [Steam login](#games-whose-files-need-a-steam-login), a
+[first password](#a-first-password-of-your-own) and [RCON's password](#the-rcon-password).
 
 ### Is the server large enough?
 

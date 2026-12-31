@@ -74,8 +74,19 @@ server {
 	proxy_set_header Upgrade $http_upgrade;
 	proxy_set_header Connection $connection_upgrade;
 	proxy_set_header X-Forwarded-For $remote_addr;
+	proxy_set_header X-Real-IP $remote_addr;
+	proxy_set_header Forwarded "";
+	proxy_set_header X-Client-IP "";
+	proxy_set_header X-Cluster-Client-IP "";
+	proxy_set_header True-Client-IP "";
+	proxy_set_header CF-Connecting-IP "";
+	proxy_set_header CF-Connecting-IPv6 "";
+	proxy_set_header Fastly-Client-IP "";
 	proxy_set_header X-Forwarded-Proto $scheme;
 	proxy_set_header X-Forwarded-Host $host;
+	proxy_set_header X-Forwarded-Scheme "";
+	proxy_set_header X-Forwarded-Ssl "";
+	proxy_set_header X-Forwarded-Port "";
 	proxy_read_timeout 300s;
 	proxy_send_timeout 300s;
 	proxy_buffering off;
@@ -145,8 +156,19 @@ server {
 	proxy_set_header Upgrade $http_upgrade;
 	proxy_set_header Connection $connection_upgrade;
 	proxy_set_header X-Forwarded-For $remote_addr;
+	proxy_set_header X-Real-IP $remote_addr;
+	proxy_set_header Forwarded "";
+	proxy_set_header X-Client-IP "";
+	proxy_set_header X-Cluster-Client-IP "";
+	proxy_set_header True-Client-IP "";
+	proxy_set_header CF-Connecting-IP "";
+	proxy_set_header CF-Connecting-IPv6 "";
+	proxy_set_header Fastly-Client-IP "";
 	proxy_set_header X-Forwarded-Proto $scheme;
 	proxy_set_header X-Forwarded-Host $host;
+	proxy_set_header X-Forwarded-Scheme "";
+	proxy_set_header X-Forwarded-Ssl "";
+	proxy_set_header X-Forwarded-Port "";
 	proxy_read_timeout 300s;
 	proxy_send_timeout 300s;
 	proxy_buffering off;
@@ -232,8 +254,19 @@ server {
 	proxy_set_header Upgrade $http_upgrade;
 	proxy_set_header Connection $connection_upgrade;
 	proxy_set_header X-Forwarded-For $remote_addr;
+	proxy_set_header X-Real-IP $remote_addr;
+	proxy_set_header Forwarded "";
+	proxy_set_header X-Client-IP "";
+	proxy_set_header X-Cluster-Client-IP "";
+	proxy_set_header True-Client-IP "";
+	proxy_set_header CF-Connecting-IP "";
+	proxy_set_header CF-Connecting-IPv6 "";
+	proxy_set_header Fastly-Client-IP "";
 	proxy_set_header X-Forwarded-Proto $scheme;
 	proxy_set_header X-Forwarded-Host $host;
+	proxy_set_header X-Forwarded-Scheme "";
+	proxy_set_header X-Forwarded-Ssl "";
+	proxy_set_header X-Forwarded-Port "";
 	proxy_read_timeout 300s;
 	proxy_send_timeout 300s;
 	proxy_buffering off;
@@ -299,7 +332,7 @@ exports[`snapshots > the nginx edge 1`] = `
 # in /srv/edge only when its x-opscrew-edge-version is larger than the server's, or when its
 # x-opscrew-edge-proxy differs (the switch, while the server holds one OpsCrew app).
 name: opscrew-edge
-x-opscrew-edge-version: 2026123001
+x-opscrew-edge-version: 2026123102
 x-opscrew-edge-proxy: nginx
 services:
   kamal-proxy:
@@ -347,6 +380,13 @@ services:
       - -c
       - |-
         rm -f /tmp/nginx.pid
+        rm -rf /tmp/opscrew-ipv6
+        if [ -e /proc/net/if_inet6 ]; then
+          mkdir -p /tmp/opscrew-ipv6
+          echo 'listen [::]:8080;' > /tmp/opscrew-ipv6/http.conf
+          echo 'listen [::]:8443 ssl; listen [::]:8443 quic;' > /tmp/opscrew-ipv6/https.conf
+          echo 'listen [::]:8080 default_server; listen [::]:8443 ssl default_server; listen [::]:8443 quic reuseport default_server;' > /tmp/opscrew-ipv6/default.conf
+        fi
         nginx -g 'daemon off;' &
         pid=$$!
         trap 'kill -QUIT "$$pid"; wait "$$pid"; exit 0' TERM INT QUIT
@@ -374,7 +414,7 @@ services:
       start_period: 30s
       start_interval: 1s
     labels:
-      dev.opscrew.nginx-conf-sha256: 4ae6335db1b85675e3bccf88b8a85dd99e44a11ee3a85a3e9f9105f4be05718d
+      dev.opscrew.nginx-conf-sha256: 111953a64f1c856aeefc6bc00b0d16ae105fe31980a50c3f9d5a3d1128630ac0
     depends_on:
       - kamal-proxy
     security_opt: *a1
@@ -387,6 +427,7 @@ services:
       - ALL
     networks:
       - opscrew-edge
+      - opscrew-edge-public
   certbot:
     image: <pin:IMAGES.certbot>
     restart: unless-stopped
@@ -474,6 +515,7 @@ configs:
       		listen 8080 default_server;
       		listen 8443 ssl default_server;
       		listen 8443 quic reuseport default_server;
+      		include /tmp/opscrew-ipv6/default.con[f];
       		ssl_reject_handshake on;
       		return 444;
       	}
@@ -482,6 +524,8 @@ configs:
       }
 networks:
   opscrew-edge:
+    external: true
+  opscrew-edge-public:
     external: true
 volumes:
   letsencrypt: {}
@@ -565,8 +609,19 @@ server {
 	proxy_set_header Upgrade $http_upgrade;
 	proxy_set_header Connection $connection_upgrade;
 	proxy_set_header X-Forwarded-For $remote_addr;
+	proxy_set_header X-Real-IP $remote_addr;
+	proxy_set_header Forwarded "";
+	proxy_set_header X-Client-IP "";
+	proxy_set_header X-Cluster-Client-IP "";
+	proxy_set_header True-Client-IP "";
+	proxy_set_header CF-Connecting-IP "";
+	proxy_set_header CF-Connecting-IPv6 "";
+	proxy_set_header Fastly-Client-IP "";
 	proxy_set_header X-Forwarded-Proto $scheme;
 	proxy_set_header X-Forwarded-Host $host;
+	proxy_set_header X-Forwarded-Scheme "";
+	proxy_set_header X-Forwarded-Ssl "";
+	proxy_set_header X-Forwarded-Port "";
 	proxy_read_timeout 300s;
 	proxy_send_timeout 300s;
 	proxy_buffering off;
@@ -636,8 +691,19 @@ server {
 	proxy_set_header Upgrade $http_upgrade;
 	proxy_set_header Connection $connection_upgrade;
 	proxy_set_header X-Forwarded-For $remote_addr;
+	proxy_set_header X-Real-IP $remote_addr;
+	proxy_set_header Forwarded "";
+	proxy_set_header X-Client-IP "";
+	proxy_set_header X-Cluster-Client-IP "";
+	proxy_set_header True-Client-IP "";
+	proxy_set_header CF-Connecting-IP "";
+	proxy_set_header CF-Connecting-IPv6 "";
+	proxy_set_header Fastly-Client-IP "";
 	proxy_set_header X-Forwarded-Proto $scheme;
 	proxy_set_header X-Forwarded-Host $host;
+	proxy_set_header X-Forwarded-Scheme "";
+	proxy_set_header X-Forwarded-Ssl "";
+	proxy_set_header X-Forwarded-Port "";
 	proxy_read_timeout 300s;
 	proxy_send_timeout 300s;
 	proxy_buffering off;
@@ -718,8 +784,19 @@ server {
 	proxy_set_header Upgrade $http_upgrade;
 	proxy_set_header Connection $connection_upgrade;
 	proxy_set_header X-Forwarded-For $remote_addr;
+	proxy_set_header X-Real-IP $remote_addr;
+	proxy_set_header Forwarded "";
+	proxy_set_header X-Client-IP "";
+	proxy_set_header X-Cluster-Client-IP "";
+	proxy_set_header True-Client-IP "";
+	proxy_set_header CF-Connecting-IP "";
+	proxy_set_header CF-Connecting-IPv6 "";
+	proxy_set_header Fastly-Client-IP "";
 	proxy_set_header X-Forwarded-Proto $scheme;
 	proxy_set_header X-Forwarded-Host $host;
+	proxy_set_header X-Forwarded-Scheme "";
+	proxy_set_header X-Forwarded-Ssl "";
+	proxy_set_header X-Forwarded-Port "";
 	proxy_read_timeout 300s;
 	proxy_send_timeout 300s;
 	proxy_buffering off;

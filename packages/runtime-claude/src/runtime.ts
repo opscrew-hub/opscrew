@@ -41,6 +41,7 @@ import {
   redactDeep,
   redactKeyLinesIn,
   redactOutput,
+  requireNoPlantedRepository,
   resolveAnthropicOidcConfig,
   type SecretRegistrar,
   STRUCTURED_OUTPUT_TOOL,
@@ -48,6 +49,7 @@ import {
   type ToolExecResult,
   UNMASKED_RESULT,
   validateOidcBaseUrl,
+  withGitSafety,
 } from "@opscrew/core";
 import { z } from "zod";
 import { BASH_ENV, BASH_SERVER, BASH_TOOL, type BashServerSdk, bashServer } from "./bash-tool";
@@ -215,6 +217,8 @@ export class ClaudeAgentRuntime implements AgentRuntime {
   }
 
   async runPhase<T>(request: PhaseRequest<T>): Promise<PhaseResult<T>> {
+    // The SDK's own program starts Git in the project's folder, whatever Git's version.
+    requireNoPlantedRepository(request.projectRoot);
     return new PhaseRun(
       this.#options,
       () => this.#loadSdk(),
@@ -436,12 +440,13 @@ class PhaseRun<T> {
       },
       settingSources: [],
       strictMcpConfig: true,
-      // Files reach the model only through tool calls.
-      env: {
+      // Files reach the model only through tool calls. The SDK's own Git never takes a folder for
+      // a repository by itself.
+      env: withGitSafety({
         ...sanitizeAgentEnv(env),
         CLAUDE_CODE_DISABLE_ATTACHMENTS: "1",
         ...(builtins.includes("Bash") ? BASH_ENV : {}),
-      },
+      }),
     };
     if (builtins.includes("Bash")) {
       const { createSdkMcpServer, tool } = sdk;

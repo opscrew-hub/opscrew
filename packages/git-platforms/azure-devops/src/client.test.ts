@@ -70,6 +70,11 @@ async function caught(promise: Promise<unknown>): Promise<OpsCrewError> {
   throw new Error("expected the call to fail");
 }
 
+type Planted = ReturnType<typeof setup>["api"]["state"]["pipelines"][number];
+/** What OpsCrew's own pipeline runs, and the deploy file it is registered for. */
+const OWN_FILE = { type: "yaml", path: ".azure-pipelines/opscrew-deploy.yml" };
+const DEPLOY = { workflowFile: OWN_FILE.path, environment: "production", branch: "main" };
+
 /** The fake's state after `ensurePipeline` for the deploy file on `main`. */
 async function provisioned() {
   const world = setup();
@@ -806,6 +811,61 @@ describe("ensurePipeline", () => {
     expect(api.state.checks.filter((c) => isLock(c.type))).toHaveLength(1);
   });
 
+  it("puts an enabled check in place of a disabled one, and deletes the disabled one", async () => {
+    const { api, client } = await provisioned();
+    await client.setSecret(remote, "OPSCREW_SSH_PRIVATE_KEY", deployKey("web"), ENV);
+    const before = api.state.checks.map((c) => c.id);
+    const kinds = () =>
+      api.state.checks
+        .map((c) => `${c.resource.type} ${isLock(c.type) ? "lock" : "branch"}`)
+        .sort();
+    const wanted = kinds();
+    expect(wanted).toEqual([
+      "environment branch",
+      "environment lock",
+      "securefile branch",
+      "variablegroup branch",
+    ]);
+    for (const check of api.state.checks) check.isDisabled = true;
+    await client.ensurePipeline(remote, {
+      workflowFile: ".azure-pipelines/opscrew-deploy.yml",
+      environment: "production",
+      branch: "main",
+    });
+    // The key file's check is the exception: every provision replaces the file right after.
+    const left = api.state.checks.filter((c) => c.isDisabled);
+    expect(left.map((c) => c.resource.type)).toEqual(["securefile"]);
+    await client.setSecret(remote, "OPSCREW_SSH_PRIVATE_KEY", deployKey("web-again"), ENV);
+    expect(kinds()).toEqual(wanted);
+    expect(api.state.checks.some((c) => c.isDisabled)).toBe(false);
+    expect(api.state.checks.filter((c) => before.includes(c.id))).toEqual([]);
+  });
+
+  it("lets no pipeline open a new key file when the group has no branch check", async () => {
+    const { api, client } = await provisioned();
+    api.state.checks = api.state.checks.filter((c) => c.resource.type !== "variablegroup");
+    await client.setSecret(remote, "OPSCREW_SSH_PRIVATE_KEY", deployKey("web"), ENV);
+    const [file] = api.state.secureFiles;
+    expect(file).toBeDefined();
+    expect(api.state.permissions.get(`securefile/${file?.id}`)).toBeUndefined();
+    expect(api.state.checks.filter((c) => c.resource.type === "securefile")).toEqual([]);
+  });
+
+  it("takes the enabled branch check's branch for a new key file, not a disabled one's", async () => {
+    const { api, client } = await provisioned();
+    const group = api.state.checks.find((c) => c.resource.type === "variablegroup");
+    if (group === undefined) throw new Error("the group has no check");
+    api.state.checks.push({
+      ...group,
+      id: 9000,
+      isDisabled: true,
+      settings: { ...(group.settings as object), inputs: { allowedBranches: "refs/heads/other" } },
+    });
+    await client.setSecret(remote, "OPSCREW_SSH_PRIVATE_KEY", deployKey("web"), ENV);
+    const file = api.state.checks.find((c) => c.resource.type === "securefile");
+    expect(file?.settings).toMatchObject({ inputs: { allowedBranches: "refs/heads/main" } });
+  });
+
   it("gives each repository of a project its own pipeline, group, environment and key file, both in production", async () => {
     const { api, client } = setup();
     const app = remoteOf("https://dev.azure.com/acme/Shop/_git/app");
@@ -881,7 +941,6 @@ describe("ensurePipeline", () => {
       path: "\\OpsCrew\\web",
       repositoryId: "repo-guid",
       repositoryType: "TfsGit",
-      includeAllProperties: "true",
       "api-version": "7.1",
     });
     // Each repository's runs start and list its own pipeline.
@@ -990,21 +1049,43 @@ describe("ensurePipeline", () => {
     }
   });
 
+  it("names the folder the refused pipeline is in", async () => {
+    const { api, client } = setup();
+    await client.ensureEnvironment(remote, "production");
+    api.reply("GET /Shop/_apis/build/definitions/41", {
+      body: {
+        id: 41,
+        name: "opscrew-deploy",
+        path: "\\OpsCrew\\web\\old",
+        repository: { id: "repo-guid" },
+        process: { type: 1 },
+      },
+    });
+    api.reply("GET /Shop/_apis/build/definitions", {
+      body: { count: 1, value: [{ id: 41, name: "opscrew-deploy" }] },
+    });
+    const error = await caught(
+      client.ensurePipeline(remote, {
+        workflowFile: ".azure-pipelines/opscrew-deploy.yml",
+        environment: "production",
+        branch: "main",
+      }),
+    );
+    expect(error.message).toContain("\\OpsCrew\\web\\old\\opscrew-deploy");
+  });
+
   it("refuses a pipeline of another repository that Azure DevOps returns for this one", async () => {
     const { api, client } = setup();
     await client.ensureEnvironment(remote, "production");
+    const planted = {
+      id: 41,
+      name: "opscrew-deploy",
+      folder: "\\OpsCrew\\web",
+      configuration: { ...OWN_FILE, repository: { id: "other-guid" } },
+    };
+    api.state.pipelines.push(planted);
     api.reply("GET /Shop/_apis/build/definitions", {
-      body: {
-        count: 1,
-        value: [
-          {
-            id: 41,
-            name: "opscrew-deploy",
-            path: "\\OpsCrew\\web",
-            repository: { id: "other-guid", type: "TfsGit" },
-          },
-        ],
-      },
+      body: { count: 1, value: [{ id: 41, name: "opscrew-deploy", path: planted.folder }] },
     });
     const error = await caught(
       client.ensurePipeline(remote, {
@@ -1016,10 +1097,160 @@ describe("ensurePipeline", () => {
     expect(error.code).toBe("PROVIDER_ERROR");
     expect(error.message).toContain("\\OpsCrew\\web\\opscrew-deploy");
     expect(error.message).toContain("another repository");
-    expect(api.state.pipelines).toEqual([]);
+    expect(api.state.pipelines).toEqual([planted]);
     expect(api.state.groups).toEqual([]);
     expect(api.state.permissions.size).toBe(0);
     expect(api.state.checks).toEqual([]);
+  });
+
+  /** Every call that uses the pipeline is refused, and nothing changes in Azure DevOps. */
+  async function refused(pipeline: Partial<Planted>, code: string) {
+    const { api, client } = setup();
+    await client.ensureEnvironment(remote, "production");
+    api.state.pipelines.push({
+      id: 41,
+      name: "opscrew-deploy",
+      folder: "\\OpsCrew\\web",
+      ...pipeline,
+      configuration: {
+        ...((pipeline.configuration as object) ?? OWN_FILE),
+        repository: { id: api.state.repo.id },
+      },
+    });
+    const { workflowFile } = DEPLOY;
+    const errors: OpsCrewError[] = [];
+    for (const call of [
+      () => client.ensurePipeline(remote, DEPLOY),
+      () => client.triggerPipeline(remote, { ref: "main", workflowFile }),
+      () => client.listPipelineRuns(remote, { workflowFile }),
+    ]) {
+      errors.push(await caught(call()));
+      expect(errors.at(-1)?.code).toBe(code);
+    }
+    expect(api.state.pipelines).toHaveLength(1);
+    expect(api.state.groups).toEqual([]);
+    expect(api.state.permissions.size).toBe(0);
+    expect(api.state.checks).toEqual([]);
+    return errors;
+  }
+
+  it.each([
+    ["is a classic pipeline", { type: "designerJson" }],
+    ["runs another file", { type: "yaml", path: "/.azure-pipelines/other.yml" }],
+    ["runs another folder's file", { type: "yaml", path: "ci/opscrew-deploy.yml" }],
+    ["runs a file of the same name in the root", { type: "yaml", path: "opscrew-deploy.yml" }],
+  ])("refuses a pipeline of that name that %s, before any change", async (_what, configuration) => {
+    for (const error of await refused({ configuration }, "PHASE_PRECONDITION")) {
+      expect(error.message).toContain(
+        "doesn't run OpsCrew's file .azure-pipelines/opscrew-deploy.yml",
+      );
+      expect(error.message).toContain("stopped before using it now");
+      expect(error.hint).toContain("Delete it");
+      expect(error.hint).toContain("give them new values");
+      expect(error.hint).toContain("the deploy key and the registry token");
+    }
+  });
+
+  it.each<[string, Partial<Planted>, string[]]>([
+    [
+      "variables",
+      { variables: { BASH_ENV: { value: "do-not-print" }, "System.Debug": { value: "true" } } },
+      ["the variable BASH_ENV"],
+    ],
+    [
+      "a variable group",
+      { variableGroups: [{ id: 5, name: "shared" }] },
+      ["the variable group shared"],
+    ],
+    [
+      "both, under a name in other letters",
+      {
+        name: "OpsCrew-Deploy",
+        variables: { A: { value: "1" }, B: { value: "2" } },
+        variableGroups: [{ id: 5, name: "shared" }],
+      },
+      ["\\OpsCrew-Deploy", "the variable A, the variable B, the variable group shared"],
+    ],
+  ])("refuses a pipeline with %s of its own, before any change", async (_what, own, named) => {
+    for (const error of await refused(own, "PHASE_PRECONDITION")) {
+      for (const text of named) expect(error.message).toContain(text);
+      expect(`${error.message} ${error.hint}`).not.toMatch(/System\.Debug|do-not-print/);
+      expect(error.hint).toContain("Edit > Variables");
+      expect(error.hint).toContain("give them new values");
+    }
+  });
+
+  it("takes its own pipeline with only the debug variable on it", async () => {
+    const { api, client } = await provisioned();
+    const own = api.state.pipelines.find((p) => p.name === "opscrew-deploy") as Planted;
+    own.variables = { "system.debug": { value: "true" } };
+    own.variableGroups = [];
+    await client.ensurePipeline(remote, DEPLOY);
+    expect(api.state.pipelines).toHaveLength(2);
+  });
+
+  it.each([
+    ["type", { yamlFilename: "/.azure-pipelines/opscrew-deploy.yml" }],
+    ["file", { type: 2 }],
+    ["process", undefined],
+  ])("stops with what to check when Azure DevOps leaves out its %s", async (_what, process) => {
+    const { api, client } = await provisioned();
+    const own = api.state.pipelines.find((p) => p.name === "opscrew-deploy") as Planted;
+    const { id, name } = own;
+    api.reply(`GET /Shop/_apis/build/definitions/${id}`, {
+      body: { id, name, repository: { id: api.state.repo.id }, process },
+    });
+    const before = api.calls.length;
+    const error = await caught(client.ensurePipeline(remote, DEPLOY));
+    expect(error.code).toBe("PROVIDER_ERROR");
+    expect(error.message).toContain("doesn't say what the pipeline");
+    expect(error.hint).toContain("choose Edit");
+    expect(error.hint).toContain(".azure-pipelines/opscrew-deploy.yml");
+    expect(api.calls.slice(before).filter((c) => c.method !== "GET")).toEqual([]);
+  });
+
+  it("finds its pipeline again when the file is in the repository's root", async () => {
+    const { api, client } = setup();
+    await client.ensureEnvironment(remote, "production");
+    const input = { ...DEPLOY, workflowFile: "opscrew-deploy.yml" };
+    await client.ensurePipeline(remote, input);
+    await client.ensurePipeline(remote, input);
+    expect(api.state.pipelines.map((p) => p.configuration)).toEqual([
+      expect.objectContaining({ path: "opscrew-deploy.yml" }),
+    ]);
+  });
+
+  it("adds each branch check before it lets the pipeline in", async () => {
+    const { api, client } = await provisioned();
+    await client.setSecret(remote, "OPSCREW_SSH_PRIVATE_KEY", deployKey("order"), ENV);
+    const ids = {
+      variablegroup: api.state.groups[0]?.id,
+      environment: api.state.environments[0]?.id,
+      securefile: api.state.secureFiles[0]?.id,
+    };
+    for (const [type, id] of Object.entries(ids)) {
+      const check = api.calls.findIndex((c) => {
+        const body = c.body as { type?: { id: string }; resource?: { type: string } };
+        return c.method === "POST" && body?.resource?.type === type && isTask(body.type as never);
+      });
+      const access = api.calls.findIndex(
+        (c) => c.method === "PATCH" && c.path.endsWith(`pipelinepermissions/${type}/${id}`),
+      );
+      expect(check, type).toBeGreaterThan(-1);
+      expect(access, type).toBeGreaterThan(check);
+    }
+  });
+
+  it("takes its own pipeline again, also when Azure DevOps writes the file with a leading /", async () => {
+    const { api, client } = await provisioned();
+    const own = api.state.pipelines.find((p) => p.name === "opscrew-deploy");
+    Object.assign(own?.configuration as object, { path: "/.azure-pipelines/opscrew-deploy.yml" });
+    await client.ensurePipeline(remote, {
+      workflowFile: ".azure-pipelines/opscrew-deploy.yml",
+      environment: "production",
+      branch: "main",
+    });
+    expect(api.state.pipelines).toHaveLength(2);
   });
 
   it("refuses a repository whose name a pipeline folder can't hold, before any request", async () => {

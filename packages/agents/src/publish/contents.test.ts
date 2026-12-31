@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { generateAgeIdentity, NodeCommandRunner } from "@opscrew/core";
+import { generateAgeIdentity, NodeCommandRunner, PlantedRepositoryError } from "@opscrew/core";
 import {
   dotenvxFile,
   dotenvxValue,
@@ -19,7 +19,6 @@ import {
   neverSent,
   type PublishContents,
   readContents,
-  shownPath,
   withPublishSource,
 } from "./contents";
 
@@ -116,10 +115,6 @@ describe("neverSent", () => {
   ])("lets %s through", (path) => {
     expect(neverSent(path)).toBeUndefined();
   });
-});
-
-it("shows characters that could disguise a name", () => {
-  expect(shownPath("a\u001b[2K\u202egpj.exe\nžaba")).toBe("a\\u001b[2K\\u202egpj.exe\\u000ažaba");
 });
 
 describe("a folder without a repository", () => {
@@ -296,6 +291,17 @@ describe("a folder without a repository", () => {
     expect((await refusal(read(folder))).message).toContain("lib/ is a Git repository of its own");
     await folder.git(["init", "-q"], folder.outside);
     expect((await refusal(read(folder))).message).toContain("part of a larger Git repository");
+  });
+
+  it("refuses a folder in a checkout Git can't use, and one that looks like a repository", async () => {
+    folder = await testFolder({ "a.txt": "a\n" });
+    await mkdir(join(folder.outside, ".git"));
+    expect((await refusal(read(folder))).message).toMatch(
+      /^This folder is in the Git checkout .*, but Git can't use it as a repository\./,
+    );
+    await rm(join(folder.outside, ".git"), { recursive: true });
+    await folder.write({ HEAD: "ref: refs/heads/main\n", "refs/heads/x": "" });
+    await expect(read(folder)).rejects.toBeInstanceOf(PlantedRepositoryError);
   });
 
   it("treats a repository without commits the same, with its own ignore rules", async () => {
@@ -476,7 +482,8 @@ describe("a repository's history", () => {
       ".gitattributes": "*.psd filter=lfs diff=lfs merge=lfs -text\n",
     });
     expect(await check(folder)).toMatchObject({ guessesLeftOut: 1, usesLfs: true });
-    await folder.commit("key", { "notes.md": `${fakeSecret("age")}\n` });
+    // Its line end written as text, so a letter stands right before the key.
+    await folder.commit("key", { "notes.md": `key:\\n${fakeSecret("age")}\n` });
     expect((await refusal(check(folder))).message).toContain("notes.md");
   });
 

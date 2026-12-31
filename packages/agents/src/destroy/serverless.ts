@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { CLOUDFLARE_TOKEN_PAGE } from "@opscrew/connector-cloudflare";
 import { type GitHubClient, githubConnector } from "@opscrew/connector-github";
 import type { ApprovalRecord, PlanSummary, ResourceChange } from "@opscrew/contracts";
-import { exists, OpsCrewError, plural, tfstateFile } from "@opscrew/core";
+import { exists, OpsCrewError, PlantedRepositoryError, plural, tfstateFile } from "@opscrew/core";
 import { pagesVerificationRootDir } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { planUptimeTeardown } from "../check/uptime";
@@ -315,6 +315,7 @@ async function pagesAccess(
   try {
     coordinates = await githubCoordinates(gitClient(deps), deps.env);
   } catch (error) {
+    if (error instanceof PlantedRepositoryError) throw error;
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       "This repository has no GitHub remote named origin, so OpsCrew cannot tell whose GitHub Pages site to turn off. Nothing was changed.",

@@ -1,4 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: Compose and nginx syntax, not JavaScript templates.
+
+import { CLIENT_ADDRESS_HEADERS, SITE_HEADERS } from "@opscrew/contracts";
 import { sha256Hex } from "@opscrew/core";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -22,8 +24,11 @@ import {
   certbotCertonly,
   certbotRenewBefore,
   NGINX_CONF,
+  NGINX_IPV6_DIR,
   NGINX_LOOP,
   NGINX_UPSTREAM,
+  nginxConf,
+  nginxLoop,
   RENEW_BEFORE_EXPIRY_DAYS,
 } from "./nginx";
 
@@ -62,10 +67,16 @@ const edge = (plan: DeployPlan) =>
     volumes: Record<string, unknown>;
   } & Record<string, unknown>;
 
-/** The site files of `plan` by name (`shop.conf`, `shop.http.conf`). */
+/** `text` without its lines for IPv6, which "on IPv6" below reads. */
+const onIpv4 = (text: string) => text.replaceAll(/\n\t+include \/tmp\/opscrew-ipv6\/[^\n]*/g, "");
+
+/** The site files of `plan` by name (`shop.conf`, `shop.http.conf`), without the lines for IPv6. */
 const sites = (plan: DeployPlan, c: RuntimeContext) =>
   Object.fromEntries(
-    renderEdgeSite(plan, c).map((file) => [file.path.split("/").pop() as string, file.content]),
+    renderEdgeSite(plan, c).map((file) => [
+      file.path.split("/").pop() as string,
+      onIpv4(file.content),
+    ]),
   );
 
 /** The `server` blocks of a site file. */
@@ -82,7 +93,7 @@ const servers = (content: string) =>
 
 /** The nginx edge's main configuration, as Compose hands it to nginx. */
 const mainConf = (plan: DeployPlan) =>
-  (edge(plan).configs["nginx-conf"]?.content ?? "").replaceAll("$$", "$");
+  onIpv4((edge(plan).configs["nginx-conf"]?.content ?? "").replaceAll("$$", "$"));
 
 describe("the nginx edge's Compose project", () => {
   const doc = edge(shop);
@@ -113,7 +124,7 @@ describe("the nginx edge's Compose project", () => {
     expect(edge(tunnelled).services.nginx?.ports).toEqual([`127.0.0.1:${TUNNEL_ORIGIN_PORT}:8080`]);
     expect(service.configs).toEqual([{ source: "nginx-conf", target: "/etc/nginx/nginx.conf" }]);
     expect(service.labels).toEqual({
-      "dev.opscrew.nginx-conf-sha256": sha256Hex(NGINX_CONF),
+      "dev.opscrew.nginx-conf-sha256": sha256Hex(nginxConf(true)),
     });
     expect(service.depends_on).toEqual(["kamal-proxy"]);
     expect(service).toMatchObject({ mem_limit: "64m", memswap_limit: "64m" });
@@ -154,13 +165,15 @@ describe("the nginx edge's Compose project", () => {
     for (const service of Object.values(doc.services)) {
       expect(service.cap_drop).toEqual(["ALL"]);
       expect(service.security_opt).toEqual(["no-new-privileges:true"]);
-      expect(service.networks).toEqual(["opscrew-edge"]);
+      expect(service.networks).toEqual(
+        service === doc.services.nginx ? ["opscrew-edge", "opscrew-edge-public"] : ["opscrew-edge"],
+      );
     }
   });
 
   it("reloads nginx after nginx -t when certbot's deploy hook leaves the flag, and is healthy once nginx runs", () => {
     const service = doc.services.nginx as Service;
-    expect(service.entrypoint).toEqual(["sh", "-c", composeLiteral(NGINX_LOOP)]);
+    expect(service.entrypoint).toEqual(["sh", "-c", composeLiteral(nginxLoop(true))]);
     expect(NGINX_LOOP).toContain(
       "  if [ -e /var/www/reload/flag ]; then\n    rm -f /var/www/reload/flag\n    if nginx -t -q; then nginx -s reload; fi\n  fi\n",
     );
@@ -258,8 +271,11 @@ describe("the app's site on nginx", () => {
     "\tproxy_set_header Upgrade $http_upgrade;",
     "\tproxy_set_header Connection $connection_upgrade;",
     "\tproxy_set_header X-Forwarded-For $remote_addr;",
+    "\tproxy_set_header X-Real-IP $remote_addr;",
+    ...CLIENT_ADDRESS_HEADERS.map((name) => `\tproxy_set_header ${name} "";`),
     "\tproxy_set_header X-Forwarded-Proto $scheme;",
     "\tproxy_set_header X-Forwarded-Host $host;",
+    ...SITE_HEADERS.map((name) => `\tproxy_set_header ${name} "";`),
     "\tproxy_read_timeout 300s;",
     "\tproxy_send_timeout 300s;",
     "\tproxy_buffering off;",
@@ -392,7 +408,7 @@ describe("the app's site on nginx", () => {
     const [server] = servers(before);
     expect(servers(before)).toHaveLength(1);
     expect(server).toContain(
-      "\tlisten 8080;\n\tserver_name blog.example.com;\n\tlocation /.well-known/acme-challenge/ {\n\t\troot /var/www/acme;\n\t}\n",
+      "\tlisten 8080;\n\tinclude /tmp/opscrew-ipv6/http.con[f];\n\tserver_name blog.example.com;\n\tlocation /.well-known/acme-challenge/ {\n\t\troot /var/www/acme;\n\t}\n",
     );
     // The app, its headers (no HSTS over HTTP) and the user's additions; no redirect, no HTTPS.
     expect(server).toContain('\tadd_header X-Content-Type-Options "nosniff" always;\n');
@@ -433,9 +449,7 @@ describe("the app's site on nginx", () => {
   });
 
   it("serves the same site behind OpsCrew's web filter as on OpsCrew's own servers", () => {
-    expect(renderEdgeSite(filtered, ctx)).toEqual(
-      renderEdgeSite(nginx("shop", { domain: "shop.example.com" }), ctx),
-    );
+    expect(sites(filtered, ctx)).toEqual(sites(nginx("shop", { domain: "shop.example.com" }), ctx));
   });
 
   it("never holds a certificate or a key", () => {
@@ -482,13 +496,66 @@ describe("the visitor's address behind Cloudflare's proxy, on nginx", () => {
     }
   });
 
-  it("renders as before without the ranges, for an app Cloudflare does not proxy, and behind a tunnel", () => {
+  it("renders as before without the ranges, and for an app Cloudflare does not proxy; a tunnel's never matter", () => {
     expect(JSON.stringify(sites(shop, proxied))).not.toContain("real_ip");
     expect(sites(blog, { ...ctx, cloudflareRanges: ranges })).toEqual(sites(blog, ctx));
     expect(sites(tunnelled, { ...ctx, cloudflareRanges: ranges })).toEqual(sites(tunnelled, ctx));
     expect(sites(shop, { ...proxied, cloudflareRanges: [] })).toEqual(sites(shop, proxied));
     // nginx's main configuration has nothing of it: each app's site has its own.
     expect(renderEdgeCompose(shop, ranges)).toEqual(renderEdgeCompose(shop));
+  });
+});
+
+describe("nginx on IPv6", () => {
+  const include = (name: string) => `include ${NGINX_IPV6_DIR}/${name}.con[f];`;
+
+  it("includes the listeners beside each one on IPv4, in the main configuration and every site", () => {
+    expect(nginxConf(true)).toContain(
+      `\t\tlisten 8443 quic reuseport default_server;\n\t\t${include("default")}\n`,
+    );
+    for (const [plan, c] of [
+      [shop, proxied],
+      [blog, ctx],
+      [nginx("shop"), ctx],
+    ] as const) {
+      for (const { content } of renderEdgeSite(plan, c)) {
+        for (const block of servers(content)) {
+          const https = block.includes("listen 8443 ssl;");
+          expect(block).toContain(
+            https
+              ? `\tlisten 8443 ssl;\n\tlisten 8443 quic;\n\t${include("https")}\n`
+              : `\tlisten 8080;\n\t${include("http")}\n`,
+          );
+        }
+      }
+    }
+  });
+
+  it("writes them when nginx starts, where the container has IPv6", () => {
+    expect(nginxLoop(true)).toContain(
+      [
+        "if [ -e /proc/net/if_inet6 ]; then",
+        `  mkdir -p ${NGINX_IPV6_DIR}`,
+        `  echo 'listen [::]:8080;' > ${NGINX_IPV6_DIR}/http.conf`,
+      ].join("\n"),
+    );
+    expect(nginxLoop(true).indexOf("default.conf")).toBeLessThan(
+      nginxLoop(true).indexOf("nginx -g"),
+    );
+  });
+
+  it("stays as it was behind a tunnel and behind OpsCrew's web filter over IPv4", () => {
+    for (const plan of [tunnelled, filtered]) {
+      const { services, configs, networks } = edge(plan);
+      expect(services.nginx?.entrypoint).toEqual(["sh", "-c", composeLiteral(NGINX_LOOP)]);
+      expect(configs["nginx-conf"]?.content).toBe(composeLiteral(NGINX_CONF));
+      expect(networks).toEqual({ "opscrew-edge": { external: true } });
+      expect(
+        renderEdgeSite(plan, ctx)
+          .map((file) => file.content)
+          .join(),
+      ).not.toContain("ipv6");
+    }
   });
 });
 

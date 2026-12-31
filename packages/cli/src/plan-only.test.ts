@@ -7,10 +7,18 @@ import { writeArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PlanOnlyApprovalHandler } from "./approval";
 import { runDestroyCommand } from "./commands/destroy";
+import type { CliContext } from "./context";
 import { main } from "./program";
 import { ReportCollector } from "./report";
 import { createTestContext } from "./test-context";
 import { refusePlanOnlyWithApprove, runApprovalPlanOnly } from "./ui/deploy";
+
+/** A test's context with OpsCrew's home in its own temporary folder, never the user's. */
+const contextOf = (options: Partial<CliContext> & { cwd: string }) =>
+  createTestContext({
+    ...options,
+    env: { OPSCREW_HOME: path.join(options.cwd, "home"), ...options.env },
+  });
 
 describe("Feature 041: --plan-only parity across mutating commands", () => {
   const dirs: string[] = [];
@@ -49,7 +57,7 @@ describe("Feature 041: --plan-only parity across mutating commands", () => {
       ["maintenance", "off", "--help"],
     ];
     for (const args of cases) {
-      const ctx = createTestContext({ cwd: dir });
+      const ctx = contextOf({ cwd: dir });
       const code = await main(["node", "opscrew", ...args], ctx);
       expect(code, `help for ${args.join(" ")}`).toBe(0);
       expect(ctx.output, `${args.join(" ")} should advertise --plan-only`).toContain("--plan-only");
@@ -67,7 +75,7 @@ describe("Feature 041: --plan-only parity across mutating commands", () => {
 
     const dir = await tempDir();
     const reportFile = path.join(dir, "report.json");
-    const ctx = createTestContext({ cwd: dir });
+    const ctx = contextOf({ cwd: dir });
     const code = await main(
       [
         "node",
@@ -92,7 +100,7 @@ describe("Feature 041: --plan-only parity across mutating commands", () => {
   it("PlanOnlyApprovalHandler + runApprovalPlanOnly prints and records the plan, stops cleanly, and marks report needs-approval", async () => {
     const dir = await tempDir();
     const reportFile = path.join(dir, "report.json");
-    const ctx = createTestContext({ cwd: dir });
+    const ctx = contextOf({ cwd: dir });
     ctx.report = new ReportCollector({
       filePath: reportFile,
       redactor: ctx.redactor,
@@ -141,7 +149,7 @@ describe("Feature 041: --plan-only parity across mutating commands", () => {
       testPlan({ deployed: true, httpAllowedFrom: "any", userSecret: false }),
     );
 
-    const ctx = createTestContext({ cwd: dir });
+    const ctx = contextOf({ cwd: dir });
     ctx.report = new ReportCollector({
       filePath: reportFile,
       redactor: ctx.redactor,

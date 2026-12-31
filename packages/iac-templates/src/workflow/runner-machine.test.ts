@@ -136,6 +136,9 @@ describe("the deploy job on a runner machine", () => {
     expect(stepOf(jobOf(github, "deploy"), check).run).toContain(
       "docker network inspect opscrew-edge > /dev/null 2>&1 || docker network create opscrew-edge > /dev/null",
     );
+    expect(stepOf(jobOf(github, "deploy"), check).run).toContain(
+      "docker network inspect opscrew-edge-public > /dev/null 2>&1 || docker network create opscrew-edge-public ",
+    );
   });
 
   it("checks the app at the server's address without a domain, not on the machine itself", () => {

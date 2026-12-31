@@ -912,7 +912,10 @@ describe("DEFAULT_REDACTION_RULES", () => {
     ]);
     for (const entry of declared) {
       const rule = DEFAULT_REDACTION_RULES.find((r) => r.id === entry.id);
-      expect(rule?.pattern).toBe(entry.pattern);
+      expect(
+        rule?.pattern.source.endsWith(entry.pattern.source.replace(/^\(\?<!\[[^\]]+\]\)/, "")),
+      ).toBe(true);
+      expect(rule?.pattern.flags).toBe(entry.pattern.flags);
       expect(rule?.group).toBe(entry.group);
       expect(Object.hasOwn(TOKEN_PATTERNS, entry.id), entry.id).toBe(false);
     }
@@ -1027,6 +1030,117 @@ describe("registerEnvSecrets", () => {
       const key = fakeSecret(kind);
       const out = r.redact(`SOPS_AGE_KEY=${key}`);
       expect(out).toBe("SOPS_AGE_KEY=[REDACTED:age-secret-key]");
+    }
+  });
+
+  it("masks a token right after a terminal's colour code, raw or written", () => {
+    const r = new Redactor();
+    const token = fakeSecret("github-token");
+    for (const code of ["\u001b[32m", "\u001b[1;31m", "\\u001b[32m", "\\u001B[0m"]) {
+      expect(r.redact(`log ${code}${token}`), code).toBe(`log ${code}[REDACTED:github-token]`);
+    }
+    // Without the code's own start, the `m` is part of a longer word.
+    expect(r.redact(`log [32m${token}`)).toBe(`log [32m${token}`);
+  });
+
+  it("masks an age key right after a letter, a digit or a written line end", () => {
+    const r = new Redactor();
+    for (const kind of ["age", "age-pq"] as const) {
+      const key = fakeSecret(kind);
+      for (const before of ["\\n", "x", "9", "_"]) {
+        expect(r.redact(`# key${before}${key}`)).toBe(`# key${before}[REDACTED:age-secret-key]`);
+      }
+    }
+    const prose =
+      "Paste your key (AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1…), MY_AGE-SECRET-KEY-1 too.";
+    expect(r.redact(prose)).toBe(prose);
+    const long = "AGE-SECRET-KEY-1A".repeat(20_000);
+    const started = performance.now();
+    expect(r.redact(long)).toBe(long);
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
+
+  const KINDS: Record<string, string> = {
+    "github-token": fakeSecret("github-token"),
+    "github-pat": fakeSecret("github-pat"),
+    "gitlab-token": fakeSecret("gitlab-token"),
+    "azure-devops-token": fakeSecret("azure-devops-token"),
+    "bitbucket-token": fakeSecret("bitbucket-token"),
+    "anthropic-api-key": fakeSecret("anthropic-key"),
+    "openai-api-key": fakeSecret("openai-key"),
+    "aws-access-key-id": fakeSecret("aws-access-key-id"),
+    "stripe-secret-key": fakeSecret("stripe-live-key"),
+    "slack-token": fakeSecret("slack-bot-token"),
+    "tailscale-key": fakeSecret("tailscale-key"),
+    jwt: fakeSecret("supabase-anon-jwt"),
+    "google-api-key": fakeSecret("google-api-key"),
+    "dnssrv-token": fakeSecret("dnssrv-cli-token"),
+    "mongodb-atlas-sa-secret": fake(["mdb_sa", "_sk_"].join(""), "FAKE".repeat(8)),
+    ...Object.fromEntries(
+      CLOUD_PROVIDER_DECLARATIONS.flatMap((d) =>
+        d.credentials.redaction.map(({ id, sample }) => [id, fakeToken(sample)]),
+      ),
+    ),
+  };
+  /** A user and realm come first in these, so a letter before one is part of it. */
+  const NAMED = new Set(["proxmox-api-token"]);
+
+  it("knows a sample of every token kind with a start of its own", () => {
+    const starts = DEFAULT_REDACTION_RULES.filter((rule) =>
+      rule.pattern.source.includes("(?<=(?:"),
+    );
+    expect(starts.map((rule) => rule.id).sort()).toEqual(
+      [...Object.keys(KINDS), "npm-auth"].sort(),
+    );
+  });
+
+  it.each(Object.entries(KINDS))("masks a %s right after a written escape", (id, token) => {
+    const r = new Redactor();
+    const escapes = ["\\n", "\\r", "\\t", "\\\\n", "\\012", "\\x0a", "\\u000a", "\\u000A"];
+    for (const before of [...escapes, "\\u2028", "%0A", "%0a", "%20", "%3D"]) {
+      const masked = r.redact(`one${before}${token}${before}two`);
+      expect(masked, before).not.toContain(token);
+      if (NAMED.has(id)) continue;
+      expect(masked, before).toBe(`one${before}[REDACTED:${id}]${before}two`);
+    }
+  });
+
+  it("masks an npm login right after a written line end", () => {
+    const login = Buffer.from("name:FAKE-password").toString("base64");
+    expect(new Redactor().redact(`a=b\\n_auth=${login}`)).toBe("a=b\\n_auth=[REDACTED:npm-auth]");
+  });
+
+  it("leaves a token's shape inside a longer word, whatever stands for the letters", () => {
+    for (const id of Object.keys(TOKEN_PATTERNS) as (keyof typeof TOKEN_PATTERNS)[]) {
+      const token = KINDS[id];
+      if (token === undefined) continue;
+      // `%41`, `\x41` and `\u0041` are the letter A.
+      for (const before of ["n", "0A", "u000a", "\\q9", "%41", "\\x41", "\\u0041"]) {
+        expect(`${before}${token}`.match(TOKEN_PATTERNS[id]), `${id} ${before}`).toBeNull();
+      }
+    }
+    const { "bitbucket-token": token } = KINDS;
+    for (const before of ["%2F", "%2b", "\\u002f"]) {
+      expect(`${before}${token}`.match(TOKEN_PATTERNS["bitbucket-token"]), before).toBeNull();
+    }
+  });
+
+  it("reads long runs of escapes and token starts in linear time", () => {
+    const r = new Redactor();
+    for (const part of [
+      "\\n",
+      "%0A",
+      "\\u000a",
+      "%0Aghp_",
+      "\\nsk-ant-",
+      "\\neyJaaaaa.",
+      "%",
+      "\\",
+    ]) {
+      const long = part.repeat(200_000 / part.length);
+      const started = performance.now();
+      expect(r.redact(long)).toBe(long);
+      expect(performance.now() - started, part).toBeLessThan(4_000);
     }
   });
 

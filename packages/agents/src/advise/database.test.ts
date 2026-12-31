@@ -5,7 +5,7 @@
  * `pg_stat_statements` off or a version below 13 skips the slow statements with the reason; texts
  * redacted. Fakes only.
  */
-import { Redactor } from "@opscrew/core";
+import { POSTGRES_SESSION, Redactor } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import {
@@ -23,8 +23,10 @@ import {
   type DatabaseCheck,
   databaseCommand,
   databaseScript,
+  HOLD_SCHEMAS,
   PGOPTIONS,
   readDatabase,
+  STATEMENTS_SCHEMA,
 } from "./database";
 
 const AT = new Date("2026-11-05T10:00:00.000Z");
@@ -60,6 +62,7 @@ describe("the database check's SQL", () => {
       "statements",
       "size",
       "tables",
+      "publicCreates",
     ]);
     for (const [, sql] of texts) {
       expect(sql).toMatch(/^SELECT /);
@@ -86,12 +89,33 @@ describe("the database check's SQL", () => {
     );
   });
 
-  it("sends only those, and one SELECT of the statements' error code, in one psql script", () => {
+  it("sends only those, and the SELECTs of the statements' schema and error code, in one psql script", () => {
     expect(CANCELLED_CHECK).toBe(
-      "SELECT :'SQLSTATE' IN ('57014', '55P03') AS opscrew_cancelled \\gset",
+      "SELECT :'opscrew_state' IN ('57014', '55P03') AS opscrew_cancelled \\gset",
     );
-    expect(withoutLiterals(CANCELLED_CHECK)).not.toMatch(WRITES);
-    const sql = new Set<string>([...Object.values(DATABASE_QUERIES), CANCELLED_CHECK]);
+    for (const text of [CANCELLED_CHECK, STATEMENTS_SCHEMA]) {
+      expect(withoutLiterals(text)).not.toMatch(WRITES);
+    }
+    const sql = new Set<string>([
+      ...Object.values(DATABASE_QUERIES),
+      CANCELLED_CHECK,
+      STATEMENTS_SCHEMA,
+      // Between them, only the schemas are held, and let go.
+      HOLD_SCHEMAS,
+      "COMMIT;",
+    ]);
+    expect(HOLD_SCHEMAS).toBe("BEGIN; LOCK TABLE pg_namespace IN SHARE MODE;");
+    const held = databaseScript(17).split("\n");
+    const at = held.indexOf(HOLD_SCHEMAS);
+    expect(held.slice(at, held.indexOf("COMMIT;") + 1)).toEqual([
+      HOLD_SCHEMAS,
+      STATEMENTS_SCHEMA,
+      "\\set ON_ERROR_STOP 0",
+      DATABASE_QUERIES.statements,
+      "\\set opscrew_failed :ERROR",
+      "\\set opscrew_state :SQLSTATE",
+      "COMMIT;",
+    ]);
     for (const major of [12, 17]) {
       const lines = databaseScript(major).split("\n");
       for (const line of lines.filter((l) => l !== "" && !l.startsWith("\\"))) {
@@ -100,7 +124,7 @@ describe("the database check's SQL", () => {
       // psql's own commands: the marks, the statements' condition, quitting at their limit.
       for (const line of lines.filter((l) => l.startsWith("\\"))) {
         expect(line).toMatch(
-          /^\\(echo ==opscrew-db:[a-z-]+|if :\w+|else|endif|set ON_ERROR_STOP [01]|q)$/,
+          /^\\(echo ==opscrew-db:[a-z-]+|if :\w+|else|endif|set ON_ERROR_STOP [01]|set opscrew_\w+ :\w+|q)$/,
         );
       }
     }
@@ -113,7 +137,7 @@ describe("the database check's SQL", () => {
       "-c statement_timeout=3000 -c lock_timeout=500 -c idle_in_transaction_session_timeout=5000 -c default_transaction_read_only=on",
     );
     expect(databaseCommand("shop", "db")).toBe(
-      `docker compose -p 'shop' exec -T -e PGAPPNAME=opscrew-advise -e 'PGOPTIONS=${PGOPTIONS}' 'db' psql -X -q -At -z -v ON_ERROR_STOP=1 -U app -d app`,
+      `docker compose -p 'shop' exec -T -e PGAPPNAME=opscrew-advise -e 'PGOPTIONS=${POSTGRES_SESSION} ${PGOPTIONS}' 'db' psql -X -q -At -z -v ON_ERROR_STOP=1 -U app -d app`,
     );
   });
 });
@@ -155,6 +179,22 @@ describe("readDatabase", () => {
       sizeBytes: 8_000_000,
       tables: [{ name: "orders", seqScan: 12, seqRows: 3000, idxScan: 400, liveRows: 900 }],
     });
+  });
+
+  it("reads whether every login may create in public, only when a device has a login", async () => {
+    const without = databaseShell(TROUBLED);
+    expect((await readDatabase(without.remote, check())).reading.publicCreates).toBeUndefined();
+    expect(without.calls[0]?.ran).not.toContain("publicCreates");
+    for (const [answers, creates] of [
+      [TROUBLED, true],
+      [QUIET, false],
+    ] as const) {
+      const shell = databaseShell(answers);
+      const { reading, notRead } = await readDatabase(shell.remote, check({ granted: true }));
+      expect(shell.calls[0]?.ran.at(-1)).toBe("publicCreates");
+      expect(reading.publicCreates).toBe(creates);
+      expect(notRead).toEqual([]);
+    }
   });
 
   it("parses a lock wait, an open transaction and a long query", async () => {

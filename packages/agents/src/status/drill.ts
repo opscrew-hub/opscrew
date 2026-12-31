@@ -183,7 +183,7 @@ function dumpDrillLine(service: string, record: DrillRecord): string {
     record.result === "skipped" || (record.result === "failed" && reason !== "")
       ? `${record.result}: ${reason}`
       : record.result === "healthy"
-        ? // A Docker Swarm's loop checks that there are some, and records no count.
+        ? // A Docker Swarm's loop of an earlier OpsCrew recorded no count.
           `the dump restored${count === undefined ? "" : ` with ${plural(count.count ?? 0, "table")}`} (the app isn't started by it)`
         : `the dump did not restore: ${count === undefined ? "it did not load" : count.count === undefined ? "the restored database did not answer" : "it held no table once restored"}`;
   return [
@@ -333,11 +333,19 @@ export async function drillStatusReport(
   services: SnapshotServices = {},
 ): Promise<{ lines: string[] }> {
   const { provider } = plan.target;
+  const swarm = onSwarm(plan);
   const target: DrillTarget =
-    provider === "localhost" ? "computer" : provider === "portainer" ? "portainer" : "server";
-  if (target === "server" && !onOneServer(provider)) return { lines: [] };
+    provider === "localhost"
+      ? "computer"
+      : provider === "portainer"
+        ? "portainer"
+        : swarm
+          ? "swarm"
+          : "server";
+  const onServer = target === "server" || target === "swarm";
+  if (onServer && !onOneServer(provider)) return { lines: [] };
   if (snapshotParts(plan, APP_SERVER).length === 0) return { lines: [] };
-  if (target === "server" && serverLog === undefined) return { lines: [] };
+  if (onServer && serverLog === undefined) return { lines: [] };
   const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   const every = plan.snapshots?.drills?.schedule;
   const redact = (lines: string[]) => lines.map((line) => deps.redactor.redact(line));
@@ -346,7 +354,6 @@ export async function drillStatusReport(
       const manuals = await readPortainerDrills(deps.paths);
       const manual = manuals.at(-1);
       const dumps = every === undefined ? [] : await readDumpDrills(deps, plan, flags, services);
-      const swarm = onSwarm(plan);
       if (manual === undefined && dumps.length === 0) {
         if (plan.snapshots?.drills === undefined) return { lines: [] };
         return { lines: [swarm ? noneYetOnSwarm(plan, flags) : NONE_YET(flags)] };

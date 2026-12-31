@@ -85,6 +85,8 @@ const RENDERED = [
 const REFUSED = [
   "security.sshAllowedCidrs",
   "app.publicPorts[].**",
+  // Takes effect only beside a public port.
+  "app.publicPortsIpv6",
   "app.dependsOn",
   "environment.previews.**",
   "environment.encryptedEnvFile",

@@ -162,7 +162,14 @@ function deploy(
     // On the server itself the game's check has no ssh to fake.
     const local = plan.environment?.runner === "server";
     const end = local ? script.lastIndexOf("sh -s <<'OPSCREW_NATIVE'") : script.length;
-    write(`${work}/deploy.sh`, script.slice(0, end).replaceAll("/srv/apps/", `${work}/srv/apps/`));
+    write(
+      `${work}/deploy.sh`,
+      script
+        .slice(0, end)
+        .replaceAll("/srv/apps/", `${work}/srv/apps/`)
+        // A Bitbucket step sets its own PATH, so the fakes go in there.
+        .replace("export PATH=", `export PATH=${work}/bin:`),
+    );
     chmodSync(`${work}/deploy.sh`, 0o700);
     const secrets: Record<string, string> = {
       [deploySecretName(plan, DEPLOY_SECRETS.host)]: "198.51.100.10",

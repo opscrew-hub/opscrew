@@ -160,7 +160,7 @@ describe("runScan", () => {
     const report = await runScan(dir, {
       offline: true,
       fetch: noFetch,
-      runner: failingRunner,
+      runner: gitRunner(TRACKED),
       version: "0.1.0",
       scanners: Array.from({ length: 9 }, (_, index) => slow(`s${index}`)),
       onProgress: (event) => {
@@ -182,7 +182,7 @@ describe("runScan", () => {
     await runScan(dir, {
       offline: true,
       fetch: noFetch,
-      runner: failingRunner,
+      runner: gitRunner(TRACKED),
       version: "0.1.0",
       scanners: [],
       maxFiles: 2,

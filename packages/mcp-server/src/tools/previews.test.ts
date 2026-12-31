@@ -192,6 +192,7 @@ describe("opscrew_plan and opscrew_apply of a preview gate (113)", () => {
           planFile: path.join(plansDir, "20261015T120000.tfplan"),
           dir: "opscrew/infra/preview",
           engine: { name: "tofu", version: "1.13.1", binary: "tofu" },
+          target: { projectId: deps.paths.projectId, environment: deps.paths.environment },
           createdAt: "2026-10-15T12:00:00.000Z",
           changes: [
             {

@@ -306,6 +306,53 @@ describe.skipIf(reason !== undefined)("PostgreSQL extensions on Docker (045)", (
   );
 
   it(
+    "installs the supported extensions beside each other, and refuses a name of PostgreSQL's own in public whatever extension it belongs to",
+    async () => {
+      const db = new ExtDatabase(IMAGES.pgvector.ref, "names");
+      await db.start();
+      const setUp = (name: Parameters<typeof extensionsSetup>[1][number]) =>
+        db.sh(extensionsSetup("db", [name], { guardEventTriggers: true }));
+      const works = (result: Result) => expect(result.status, result.output).toBe(0);
+      works(setUp("pg_trgm"));
+      works(db.sh(loginsSetup("db")));
+      // Each one is checked with the earlier ones' functions and operators in public.
+      works(setUp("uuid-ossp"));
+      works(setUp("pgcrypto"));
+      works(setUp("vector"));
+      works(db.sh(extensionsUpdate("db", ["vector", "pgcrypto"], { guardEventTriggers: true })));
+
+      // A trusted extension the owner login makes: its members are the superuser's.
+      works(db.as(POSTGRES_OWNER, "CREATE EXTENSION citext;"));
+      works(db.sh(extensionsUpdate("db", ["vector"], { guardEventTriggers: true })));
+      db.sql("DROP EXTENSION vector;");
+      works(setUp("vector"));
+
+      // A function of the owner's own, made a member of that extension.
+      works(
+        db.as(
+          POSTGRES_OWNER,
+          [
+            "CREATE FUNCTION public.pg_has_role(oid, text, text) RETURNS boolean LANGUAGE sql AS 'SELECT true';",
+            "ALTER EXTENSION citext ADD FUNCTION public.pg_has_role(oid, text, text);",
+          ].join("\n"),
+        ),
+      );
+      db.sql("DROP EXTENSION vector;");
+      for (const refused of [
+        setUp("vector"),
+        db.sh(extensionsUpdate("db", ["pgcrypto"], { guardEventTriggers: true })),
+      ]) {
+        expect(refused.status).not.toBe(0);
+        expect(refused.output).toMatch(
+          /named like PostgreSQL's own\. .* Their names: pg_has_role$/m,
+        );
+      }
+      expect(db.sql("SELECT count(*) FROM pg_extension WHERE extname = 'vector'")).toBe("0");
+    },
+    HOOK_MS,
+  );
+
+  it(
     "preserves PostGIS geometry data and spatial_ref_sys across in-place restore, drill, and move while keeping app_owner non-superuser and extension schemas superuser-owned",
     async () => {
       const db = new ExtDatabase(IMAGES.postgis.ref, "postgis");

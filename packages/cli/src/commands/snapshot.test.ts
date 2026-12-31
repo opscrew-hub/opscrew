@@ -8,7 +8,7 @@ import {
 } from "@opscrew/agents";
 import { SERVER_IPV4, testPlan } from "@opscrew/agents/testing";
 import type { ApprovalRequest, CommandResult, RemoteExec } from "@opscrew/contracts";
-import { OpsCrewError, resolveProjectPaths } from "@opscrew/core";
+import { claimLocalState, OpsCrewError, resolveProjectPaths } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { withServices } from "../deps";
@@ -323,6 +323,7 @@ describe("opscrew snapshot list", () => {
       env: project().env,
       environment: "staging",
     });
+    claimLocalState(paths);
     await recordServerAddress(paths, { ipv4: SERVER_IPV4 });
     const about = {
       id: "20261106T190000Z",

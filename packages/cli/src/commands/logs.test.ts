@@ -8,7 +8,7 @@ import {
   SERVER_IPV4,
   testPlan,
 } from "@opscrew/agents/testing";
-import { resolveProjectPaths } from "@opscrew/core";
+import { claimLocalState, resolveProjectPaths } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { FAILED_DEPLOY_DIR } from "@opscrew/iac-templates";
 import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
@@ -48,6 +48,7 @@ async function setup(docker: FakeDocker) {
       processes: { workers: [{ name: "worker", command: "node worker.js", source: "procfile" }] },
     }),
   );
+  claimLocalState(paths);
   await recordServerAddress(paths, { ipv4: SERVER_IPV4 });
   const signals = { stop: undefined as (() => void) | undefined, released: 0, ended: 0 };
   const ctx = projectContext(project);
@@ -98,7 +99,7 @@ describe("opscrew logs", () => {
     const code = await run(ctx, "logs", "--service", "worker", "--since", "15m", "--tail", "2");
     expect(code, ctx.errors).toBe(0);
     expect(docker.commands.at(-1)).toMatch(
-      /^docker logs --timestamps --tail 2 --since \d+ shop-worker-1$/,
+      /^docker logs --timestamps --tail 4 --since \d+ shop-worker-1$/,
     );
     expect(ctx.output).toContain("worker b\n");
     expect(ctx.output).toContain("worker c\n");

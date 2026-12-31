@@ -72,7 +72,7 @@ services:
     tmpfs:
       - /etc/caddy/tls/shop:mode=0700
     labels:
-      dev.opscrew.caddyfile-sha256: 6cdc9864f34ef21b439533dcc4068e822510f34a56d738adbacc697c4e659bff
+      dev.opscrew.caddyfile-sha256: 582abe0c8072843728efb40df6a55a6e9a4179840b320a374f08cc7548b25972
     configs:
       - source: caddyfile
         target: /etc/caddy/Caddyfile
@@ -125,9 +125,26 @@ configs:
       	encode zstd gzip
       	reverse_proxy app:3000 {
       		flush_interval -1
+      		header_up X-Forwarded-For {client_ip}
+      		header_up X-Real-IP {http.request.header.X-Real-IP}
       		lb_try_duration 30s
       		lb_try_interval 250ms
       	}
+      	# The app gets the client's address in X-Forwarded-For and X-Real-IP only.
+      	request_header X-Real-IP {client_ip}
+      	request_header X-Forwarded-For {client_ip}
+      	request_header -X-Forwarded-Host
+      	request_header -X-Forwarded-Proto
+      	request_header -X-Forwarded-Scheme
+      	request_header -X-Forwarded-Ssl
+      	request_header -X-Forwarded-Port
+      	request_header -Forwarded
+      	request_header -X-Client-IP
+      	request_header -X-Cluster-Client-IP
+      	request_header -True-Client-IP
+      	request_header -CF-Connecting-IP
+      	request_header -CF-Connecting-IPv6
+      	request_header -Fastly-Client-IP
       	header {
       		Strict-Transport-Security "max-age=31536000; includeSubDomains"
       		-Server

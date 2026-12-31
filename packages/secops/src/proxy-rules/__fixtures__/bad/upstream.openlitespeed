@@ -7,6 +7,7 @@ context /v1/ {
   type                    proxy
   handler                 kamal-proxy
   rewrite {
+# refused above: not-allowed
     enable                1
     rules                 <<<END_rules
 RewriteRule ^(.*)$ http://other-app/$1 [P]

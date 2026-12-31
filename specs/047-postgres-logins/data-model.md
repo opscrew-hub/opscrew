@@ -124,17 +124,25 @@ No step runs the app's code as the superuser: a CHECK, a domain or a trigger can
      dump's own `client_encoding` and `standard_conforming_strings`;
    - **its connection limit,** last, which lets the app in: the dump's, but no limit for one of 0.
 
-**When the dump has objects of `app_runtime`'s** (#620), step 5 keeps the owners the dump names, and
-each object gets its owner in the transaction that makes it:
+**When the dump has objects of `app_runtime`'s** (#620), step 5 makes each as the login it belongs
+to:
 
 - **Lent before step 5, by `app`:** `PUBLIC` loses `CONNECT` first. Then `app_owner` becomes a member
   of `app_runtime` with `INHERIT`, and `app_runtime` gets `CREATE` on the database, `USAGE` on the
-  app's other schemas and `CREATE` on those where the dump lists objects of its own. The rights are taken back after step 5, and the membership at the end or
-  when the load fails. One that a killed load left is taken back by the next load that makes the
-  logins. The setup refuses it with a message that says to run the restore again.
-- **An object of any other login's** (a table the superuser made by hand) goes to `app_owner`. Step 5
-  is then several transactions, cut where the owners change, in the dump's order.
-- **The materialized views** are filled after step 7, once their owner has its rights again.
+  app's other schemas and `CREATE` on those where the dump lists objects of its own. The rights are
+  taken back after step 5, and the membership at the end or when the load fails. One that a killed
+  load left is taken back by the next load that makes the logins. The setup refuses it with a message that says to run the restore again.
+- **Everything of `app_runtime`'s** is restored by `app_runtime_load` with `--role=app_runtime`:
+  `LOGIN INHERIT`, a member of `app_runtime` and nothing else, with a random password only this load
+  knows. The load makes it with what it lends, gives it `CONNECT`, and drops it after the references
+  below or when the load fails. One that a killed load left is dropped by the next load, after it
+  made the database again.
+- **An object of any other login's** (a table the superuser made by hand), or one a dump gives no
+  owner (a cast), is `app_owner`'s to restore. Step 5 is then several transactions, cut where the
+  owners change, in the dump's order.
+- **The references of `app_runtime`'s tables** (`FK CONSTRAINT`), and the comments on its
+  constraints, follow after step 7, with the rights the dump gives it on the tables they name.
+- **The materialized views** are filled after those, once their owner has its rights again.
 
 **What can't be given back** (step 8) is left out with one line on stderr that starts `OpsCrew left
 out of the database in PostgreSQL <service>:`, and the load still ends well: a right or a setting of

@@ -205,7 +205,7 @@ export const AZURE_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ...(input.jobs === undefined ? {} : { jobs: input.jobs }),
       ...(input.release === undefined ? {} : { release: input.release }),
     }),
-  workflowTemplate: { id: "azure-deploy", revision: 5 },
+  workflowTemplate: { id: "azure-deploy", revision: 6 },
 };
 
 export default AZURE_MANAGED_PROVIDER;

@@ -34,6 +34,8 @@ import { verifyLocalhost } from "../localhost/verify";
 import type { ReadNetworkServices } from "../network";
 import { isOwnSwarmPlan } from "../own/swarm";
 import { type OwnServerServices, readOwnServerRecord } from "../provision";
+import { dockerFirstPasswordChecks } from "../provision/docker-first-password";
+import { firstPasswordChecks } from "../provision/first-password";
 import { committedTfvars, ownRenderFromTfvars } from "../provision/render";
 import { withPlacement } from "../provision/servers";
 import { readCloudflareRecord } from "../provision/shared-cloudflare";
@@ -503,6 +505,22 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
       ...(options.remote !== undefined ? { remote: options.remote } : {}),
       flag,
     })),
+  );
+  // A bare-metal game that LinuxGSM would start with a public password.
+  checked.push(
+    ...(await firstPasswordChecks(deps, plan, {
+      ...(options.remote !== undefined ? { remote: options.remote } : {}),
+      flag,
+    })),
+  );
+  // The same for a game in Docker, from its container.
+  checked.push(
+    ...(await dockerFirstPasswordChecks(
+      deps,
+      plan,
+      () => deployShell(deps, plan, options.remote ? { remote: options.remote } : {}),
+      flag,
+    )),
   );
   // Self-hosted monitoring (feature 020): the stack runs, and every server's figures arrive.
   checked.push(

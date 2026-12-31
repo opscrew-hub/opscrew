@@ -28,7 +28,9 @@ a complete example that never leaves the test suite is the fixture provider in
     never sees a variable that starts with one.
   - `credentials.redaction`: the provider's token formats, each
     `{ "id", "pattern": { "source", "flags" }, "group"?, "sample" }`, with `g` in its flags. The
-    redactor hides every match in logs, reports and audit entries.
+    redactor hides every match in logs, reports and audit entries. Start each source with a
+    lookbehind such as `(?<![A-Za-z0-9_])`, never with `\b`: only then is a token also hidden right
+    after a line end written as `\n`.
   - `agentPolicy`: the provider's own CLIs (`commands`) and config folders (`configDirs`), which
     the agent may never run or read.
   - `controllerToken` (optional): only when the provider can hold a credential to one app's pool of

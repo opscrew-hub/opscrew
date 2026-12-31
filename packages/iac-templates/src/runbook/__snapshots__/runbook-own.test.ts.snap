@@ -204,7 +204,7 @@ The guide says how, also for an AI agent: https://docs.opscrew.dev/database-acce
 
 \`opscrew/secrets.sops.json\` is an encrypted copy of what OpsCrew keeps for this app on the machine that ran
 \`opscrew provision\`: the generated passwords and keys, the deploy key, the infrastructure state and its passphrase,
-and OpsCrew's records. Only your age key (or your backup key) opens it, and OpsCrew keeps no copy of the key.
+and OpsCrew's records. Only the age keys \`opscrew/.sops.yaml\` names open it, and OpsCrew keeps no copy of a key.
 \`opscrew provision\` updates it in its pull request whenever one of those files changes; \`opscrew secrets status\`
 shows when it was last updated and whether it is behind.
 
@@ -414,7 +414,7 @@ The guide says how, also for an AI agent: https://docs.opscrew.dev/database-acce
 
 \`opscrew/secrets.sops.json\` is an encrypted copy of what OpsCrew keeps for this app on the machine that ran
 \`opscrew provision\`: the generated passwords and keys, the deploy key, the infrastructure state and its passphrase,
-and OpsCrew's records. Only your age key (or your backup key) opens it, and OpsCrew keeps no copy of the key.
+and OpsCrew's records. Only the age keys \`opscrew/.sops.yaml\` names open it, and OpsCrew keeps no copy of a key.
 \`opscrew provision\` updates it in its pull request whenever one of those files changes; \`opscrew secrets status\`
 shows when it was last updated and whether it is behind.
 
@@ -641,7 +641,7 @@ It is also served on https://portainer.example.com, behind Cloudflare Access: on
 
 \`opscrew/secrets.sops.json\` is an encrypted copy of what OpsCrew keeps for this app on the machine that ran
 \`opscrew provision\`: the generated passwords and keys, the deploy key, the infrastructure state and its passphrase,
-and OpsCrew's records. Only your age key (or your backup key) opens it, and OpsCrew keeps no copy of the key.
+and OpsCrew's records. Only the age keys \`opscrew/.sops.yaml\` names open it, and OpsCrew keeps no copy of a key.
 \`opscrew provision\` updates it in its pull request whenever one of those files changes; \`opscrew secrets status\`
 shows when it was last updated and whether it is behind.
 

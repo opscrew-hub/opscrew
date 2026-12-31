@@ -84,6 +84,16 @@ describe.skipIf(!findExecutable("git"))("moving an app from a server to AWS (fea
     expect(iam).toContain('"repo:acme@12/shop@34:environment:prod"');
   });
 
+  it("checks the repository's own id in the login there, for Google Cloud", async () => {
+    const h = await cloudHarness({ cloud: "gcp" });
+    const createdAt = "2020-01-01T00:00:00Z";
+    h.github.identity = { fullName: "acme/shop", id: 34, ownerId: 12, createdAt };
+    await run(h, { to: "gcp" });
+    const { dir } = (await planOf(h)).infra;
+    const iam = await readFile(join(h.root, dir, "iam.tf"), "utf8");
+    expect(iam).toContain("assertion.repository == 'acme/shop' && assertion.repository_id == '34'");
+  });
+
   it("asks a script for each plan by its hash, and for the downtime", async () => {
     const h = await cloudHarness({ interactive: false });
     const approve = async (options: RetargetOptions = {}) => {

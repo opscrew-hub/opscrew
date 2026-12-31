@@ -61,6 +61,12 @@ export const EC2_DB_CONTAINER_NAME = "opscrew-db" as const;
 export const EC2_DB_POSTGRES_OWNER = "app_owner" as const;
 export const EC2_DB_POSTGRES_RUNTIME = "app_runtime" as const;
 export const EC2_DB_POSTGRES_ADMIN = "opscrew" as const;
+/**
+ * What `docker exec` takes before the container for a session of the administrator's on the app's
+ * database: the names in OpsCrew's SQL are PostgreSQL's own. A copy of `POSTGRES_SESSION` of
+ * `@opscrew/core`, which this package doesn't depend on.
+ */
+export const EC2_DB_SESSION = "-e PGOPTIONS='-c search_path=pg_catalog -c role=none'";
 
 /** Instance identifier prefix for EC2+EBS databases in `database_instance` output. */
 export const EC2_DB_INSTANCE_PREFIX = "ec2-ebs:" as const;

@@ -2,6 +2,7 @@
  * Pure planning: from inspected facts to a host plan of fixed steps, each in place, to change or
  * blocked, plus blocking findings. No I/O; the plan holds no secrets.
  */
+import { DOCKER_IPV6_TEXT, IPV6_APPROVED_FILE, IPV6_FORWARDING_TEXT } from "@opscrew/contracts";
 import {
   canonicalJson,
   listText,
@@ -1822,6 +1823,33 @@ function sysctlStep({ facts, desired }: SetupContext): HostStep | undefined {
   );
 }
 
+/**
+ * Lets the app's deploys give the reverse proxy, or the app's public ports, a Docker network with
+ * IPv6 on a server the user owns, since Docker then changes the whole server. No step on a server
+ * without IPv6 to the internet.
+ */
+function ipv6ForwardingStep({ facts, desired }: SetupContext): HostStep | undefined {
+  const { route, forwarding, approved } = facts.ipv6;
+  if (desired.ipv6Forwarding !== true || !route) return undefined;
+  const title = "Let Docker turn on IPv6 forwarding, so your app sees visitors' own IPv6 addresses";
+  if (approved || forwarding) {
+    return step(
+      "ipv6-forwarding",
+      title,
+      "in-place",
+      {},
+      approved ? "Already allowed." : "IPv6 forwarding is already on.",
+    );
+  }
+  return step(
+    "ipv6-forwarding",
+    title,
+    "change",
+    {},
+    `The next deploy makes a Docker network with IPv6. With it, ${IPV6_FORWARDING_TEXT}: this server then forwards IPv6 traffic only for Docker. ufw's rules no longer apply over IPv6 to the ports Docker publishes there, as they never do over IPv4. Where the server would lose its own IPv6 address or route that way, the deploy leaves it off and says so. This step only writes ${IPV6_APPROVED_FILE}, which lets the deploy do it. You approve or decline this plan as a whole: declined, none of its steps run, and deploys leave Docker without IPv6, so your app sees an address of Docker's for visitors over IPv6.`,
+  );
+}
+
 const deployOwned = (dir: HostFacts["dirs"][number] | undefined) =>
   dir?.kind === "dir" && dir.owner === "deploy" && dir.group === "deploy" && dir.mode === "750";
 
@@ -2766,6 +2794,7 @@ export function planHost(
     fail2banStep(ctx),
     upgradesStep(ctx),
     sysctlStep(ctx),
+    ipv6ForwardingStep(ctx),
     tuning?.step,
     runtimeStep(ctx),
     appDirsStep(ctx),
@@ -3762,6 +3791,17 @@ export function planUndo(
       ),
     );
   }
+  if (entry("ipv6-forwarding")) {
+    steps.push(
+      step(
+        "ipv6-forwarding",
+        "Take back what lets Docker turn on IPv6 forwarding",
+        f.ipv6.approved ? "change" : "in-place",
+        {},
+        `Removes ${IPV6_APPROVED_FILE}. Forwarding goes off when the server restarts, unless something else needs it.`,
+      ),
+    );
+  }
   // Each app's teardown takes its tuning back; what is left goes here.
   const tuning = tuningUndoStep(f.tuning);
   if (tuning !== undefined) {
@@ -4584,7 +4624,7 @@ export function planStorage(facts: StorageFacts, input: StorageInput): HostPlan 
   const appDir = `${i.root}/${i.app}`;
   const site = `https://${i.hostname}`;
   const record = `OpsCrew first checks that ${i.root} carries the marker ${DATA_VOLUME_MARKER_FILE} of this app and server, and makes nothing otherwise; then it records "${i.app}" as this storage server's app in ${STORAGE_OWNER_FILE}. ${exists ? `It keeps the group ${STORAGE_GROUP} (gid ${gid}, already there)` : `It makes the group ${STORAGE_GROUP} with gid ${gid}`}${links ? ", whose files Caddy reads" : ""}.`;
-  const edge = `Then the storage edge: its files in ${STORAGE_EDGE_DIR} (root:root, 0755), each 0644, ${links ? `its keys folder ${STORAGE_EDGE_DIR}/${STORAGE_KEYS_FOLDER} (the deploy user's, 0700: the link verifier reads links.keys there), made before Docker starts the edge` : `the Docker network ${STORAGE_EDGE_NETWORK}, on which Caddy reaches Garage`}, docker compose up, and a check that Caddy answers on port 80.`;
+  const edge = `Then the storage edge: its files in ${STORAGE_EDGE_DIR} (root:root, 0755), each 0644, ${links ? `its keys folder ${STORAGE_EDGE_DIR}/${STORAGE_KEYS_FOLDER} (the deploy user's, 0700: the link verifier reads links.keys there), made before Docker starts the edge` : `the Docker network ${STORAGE_EDGE_NETWORK}, on which Caddy reaches Garage`}, docker compose up, and a check that Caddy answers on port 80. ${DOCKER_IPV6_TEXT}`;
   const params: HostStep["params"] = {
     kind: i.kind,
     app: i.app,
@@ -4916,11 +4956,16 @@ export function planGrant(
     : p.access === "monitor"
       ? `Let OpsCrew's monitoring read the statistics of ${p.service} (${engine.title}) with its own login "${p.login}"`
       : `Give the login "${p.login}" ${p.access === "read-only" ? "read-only" : "full"} access to ${p.service} (${engine.title})`;
+  // PostgreSQL before 15 gives every login this right.
+  const closed =
+    p.kind === "postgres"
+      ? " Where every login may create in `public`, those never given that right by name lose it."
+      : "";
   const reason = p.remove
-    ? `The login and what it owns are removed with fixed statements, ${exec}. The app's own login is not touched.`
+    ? `The login and its access are removed with fixed statements, ${exec}. The app's own login is not touched.`
     : p.access === "monitor"
-      ? `The login is made or updated with fixed statements, ${exec}, with LOGIN, at most 3 connections and the pg_monitor role only: it reads the database server's statistics, never the app's data. ${stdin}`
-      : `The login is made or updated with fixed statements, ${exec}, ${p.access === "read-only" ? "with read-only access" : "with read and write access to all the app's data, never control of the database server"}. ${stdin}`;
+      ? `The login is made or updated with fixed statements, ${exec}, with LOGIN, at most 3 connections and the pg_monitor role only: it reads the database server's statistics, never the app's data.${closed} ${stdin}`
+      : `The login is made or updated with fixed statements, ${exec}, ${p.access === "read-only" ? "with read-only access" : "with read and write access to all the app's data, never control of the database server"}.${closed} ${stdin}`;
   const rewrite = input.secretsChanged === true;
   const item = networkStep(
     "grant",
@@ -5674,6 +5719,8 @@ function previewsPlan(
     const cron = previewCronLine(app);
     const names = settings.valueNames.length === 0 ? "none" : listText(settings.valueNames);
     const dnssrvAcme = settings.tlsMode === "dnssrv-acme";
+    // On a server the user owns, the `ipv6-forwarding` step asks for it first.
+    const ipv6 = runAs === "login" ? ` ${DOCKER_IPV6_TEXT}` : "";
     item = step(
       "previews",
       dnssrvAcme
@@ -5695,8 +5742,8 @@ function previewsPlan(
         ),
       },
       dnssrvAcme
-        ? `The recipe's files go to ${dir}, and the preview values (${names}) to its values.env, which only the deploy user can read (supplied at apply time, never part of this plan). The wildcard Let's Encrypt certificate in ${tlsDir}/origin.pem and ${tlsDir}/origin.key is issued and renewed by the root-owned OpsCrew Managed DNS ACME DNS-01 timer. The key's line in the deploy user's authorized_keys is restricted: no terminal and no forwarding, and whatever it asks, the server runs only ${command}, which creates, updates and deletes previews within the recipe's bounds; the app's other preview key lines (that command, or the comment ${comment}) are replaced. The deploy user's crontab runs "${command} gc" at minute ${cron.split(" ")[0]} of every hour${runAs === "root" ? ", with cron installed first when it is missing" : ""}. Each preview's data is deleted when it ends.`
-        : `The recipe's files go to ${dir}, and the preview values (${names}) to its values.env, which only the deploy user can read; the certificate goes to ${tlsDir}/origin.pem and its private key to origin.key, which only the deploy user can read; the values, the certificate and its key are supplied at apply time, never part of this plan. The key's line in the deploy user's authorized_keys is restricted: no terminal and no forwarding, and whatever it asks, the server runs only ${command}, which creates, updates and deletes previews within the recipe's bounds; the app's other preview key lines (that command, or the comment ${comment}) are replaced. The deploy user's crontab runs "${command} gc" at minute ${cron.split(" ")[0]} of every hour${runAs === "root" ? ", with cron installed first when it is missing" : ""}. Each preview's data is deleted when it ends.`,
+        ? `The recipe's files go to ${dir}, and the preview values (${names}) to its values.env, which only the deploy user can read (supplied at apply time, never part of this plan). The wildcard Let's Encrypt certificate in ${tlsDir}/origin.pem and ${tlsDir}/origin.key is issued and renewed by the root-owned OpsCrew Managed DNS ACME DNS-01 timer. The key's line in the deploy user's authorized_keys is restricted: no terminal and no forwarding, and whatever it asks, the server runs only ${command}, which creates, updates and deletes previews within the recipe's bounds; the app's other preview key lines (that command, or the comment ${comment}) are replaced. The deploy user's crontab runs "${command} gc" at minute ${cron.split(" ")[0]} of every hour${runAs === "root" ? ", with cron installed first when it is missing" : ""}. Each preview's data is deleted when it ends.${ipv6}`
+        : `The recipe's files go to ${dir}, and the preview values (${names}) to its values.env, which only the deploy user can read; the certificate goes to ${tlsDir}/origin.pem and its private key to origin.key, which only the deploy user can read; the values, the certificate and its key are supplied at apply time, never part of this plan. The key's line in the deploy user's authorized_keys is restricted: no terminal and no forwarding, and whatever it asks, the server runs only ${command}, which creates, updates and deletes previews within the recipe's bounds; the app's other preview key lines (that command, or the comment ${comment}) are replaced. The deploy user's crontab runs "${command} gc" at minute ${cron.split(" ")[0]} of every hour${runAs === "root" ? ", with cron installed first when it is missing" : ""}. Each preview's data is deleted when it ends.${ipv6}`,
       "app",
     );
     if (options.secretsChanged) {

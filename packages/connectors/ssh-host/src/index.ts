@@ -795,6 +795,7 @@ export {
   type LinuxGsmFacts,
   LinuxGsmFactsSchema,
   type LinuxGsmUnitInput,
+  linuxGsmConfigDir,
   linuxGsmEnvPath,
   linuxGsmHomeDir,
   linuxGsmInstalled,
@@ -820,6 +821,10 @@ export {
   renderLinuxGsmSendHelper,
   renderLinuxGsmUnit,
 } from "./linuxgsm";
+export {
+  FIRST_PASSWORD_BEGIN,
+  LINUXGSM_FIRST_PASSWORD_SETTINGS,
+} from "./linuxgsm-first-password";
 export { type DesiredLinuxGsmPorts, linuxGsmUfwComment } from "./linuxgsm-ports";
 export {
   planSteamGuardLogin,

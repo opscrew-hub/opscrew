@@ -12,7 +12,7 @@ import {
   swarmTaskLogs,
 } from "@opscrew/connector-ssh-host";
 import type { Clock, RemoteExec, Reporter } from "@opscrew/contracts";
-import { errorText, listText, OpsCrewError } from "@opscrew/core";
+import { errorText, listText, OpsCrewError, withoutCutFirstLines } from "@opscrew/core";
 import {
   COMPANION_FOLDERS_SERVICE,
   commandHealthWaitSeconds,
@@ -325,7 +325,10 @@ export type SendSwarmStage = (stage: SwarmStageName) => Promise<void>;
 
 /** The last lines `task` wrote, redacted, to end an error's message with. */
 async function outputOf(watch: SwarmWatch, task: SwarmTask): Promise<string> {
-  const text = await swarmTaskLogs(watch.remote, task.id, OUTPUT_LINES).catch(() => "");
+  // Two more than are shown: a line the tail starts inside is left out.
+  const asked = OUTPUT_LINES + 2;
+  const read = await swarmTaskLogs(watch.remote, task.id, asked).catch(() => "");
+  const text = withoutCutFirstLines(read, asked).slice(-OUTPUT_LINES).join("\n");
   return text === "" ? "" : `\n\nIts last lines:\n${watch.redact(text)}`;
 }
 
