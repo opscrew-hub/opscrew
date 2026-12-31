@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import { describe, expect, it } from "vitest";
 import {
+  FAKE_NODE,
   type FakeEnvironment,
   type FakePortainerOptions,
   fakeClock,
@@ -768,12 +769,14 @@ describe("Portainer Swarm cleanup and stack binding (T7514)", () => {
       ],
     });
     const facts = await inspect();
-    expect(facts.volumes).toEqual([{ name: "opscrew-shop_db-data", project: "opscrew-shop" }]);
+    expect(facts.volumes).toEqual([
+      { name: "opscrew-shop_db-data", project: "opscrew-shop", nodeName: FAKE_NODE },
+    ]);
 
     const teardown = planStackTeardown(
       facts,
       { ...record, volumes: ["opscrew-shop_db-data"] },
-      { app: "shop", deleteData: true },
+      { app: "shop", deleteData: true, node: FAKE_NODE },
     );
     expect(teardown.swarmId).toBe(SWARM_ID);
     expect(teardown.changes.map((change) => [change.id, change.state])).toEqual([
@@ -801,6 +804,53 @@ describe("Portainer Swarm cleanup and stack binding (T7514)", () => {
     const configGone = calls.findIndex((call) => call.includes("/docker/configs/"));
     expect(stackGone).toBeGreaterThanOrEqual(0);
     expect(configGone).toBeGreaterThan(stackGone);
+  });
+
+  it("deletes the data on its own node alone, and says which copies stay on others", async () => {
+    const volume = { EndpointId: 3, Name: "opscrew-shop_db-data", swarm: true } as const;
+    const { w, admin, wait, inspect, record } = await deployed({
+      volumes: [
+        // Portainer's agents list every node's volumes, here another node's first.
+        { ...volume, node: "swarm-2", project: "opscrew-shop" },
+        { ...volume, node: "swarm-1", project: "opscrew-shop" },
+      ],
+    });
+    const environment = w.fake.state.environments.find((item) => item.Id === 3);
+    if (environment === undefined) throw new Error("The fake has the environment.");
+    environment.Type = 2;
+    environment.nodes = [
+      { ID: "node-1", name: "swarm-1" },
+      { ID: "node-2", name: "swarm-2" },
+    ];
+    const recorded = { ...record, volumes: ["opscrew-shop_db-data"] };
+    const facts = await inspect();
+    expect(() => planStackTeardown(facts, recorded, { app: "shop", deleteData: true })).toThrow(
+      /needs the node/,
+    );
+    const teardown = planStackTeardown(facts, recorded, {
+      app: "shop",
+      deleteData: true,
+      node: "swarm-1",
+    });
+    const change = teardown.changes.find(({ id }) => id === "volumes");
+    expect(change).toMatchObject({
+      state: "change",
+      reason:
+        "The app's data is on the node swarm-1. Volumes of its stack on other nodes are kept: opscrew-shop_db-data on swarm-2.",
+      params: { names: ["opscrew-shop_db-data"], node: "swarm-1" },
+    });
+    // A plan that names no node is none of OpsCrew's.
+    const { node: _, ...params } = change?.params ?? {};
+    const anywhere: StackPlan = {
+      ...teardown,
+      changes: teardown.changes.map((each) => (each.id === "volumes" ? { ...each, params } : each)),
+    };
+    const how = { secrets: { env: {} }, valueKey: KEY, wait };
+    await expect(
+      applyStackPlan(admin, anywhere, { approvedHash: stackPlanHash(anywhere), ...how }),
+    ).rejects.toThrow();
+    await applyStackPlan(admin, teardown, { approvedHash: stackPlanHash(teardown), ...how });
+    expect(w.fake.state.volumes.map(({ node }) => node)).toEqual(["swarm-2"]);
   });
 
   it("never plans or removes another app's configs whose names start like the app's, nor unlabelled ones", async () => {

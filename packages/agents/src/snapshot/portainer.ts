@@ -20,6 +20,7 @@ import {
   COMPOSE_PROJECT_LABEL,
   COMPOSE_SERVICE_LABEL,
   type PortainerClient,
+  SWARM_NODE_LABEL,
 } from "@opscrew/connector-portainer";
 import { errorMessage, listText, OpsCrewError } from "@opscrew/core";
 import {
@@ -42,6 +43,7 @@ import {
   snapshotParts,
 } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
+import { appDataNode, type DataNode } from "../portainer/swarm";
 import { requirePortainerConnection, requirePortainerToken } from "../provision/portainer";
 import { STOP_SECONDS } from "../retarget/sides/types";
 import { pollUntil, portainerClientFor, readValidJson } from "../shared";
@@ -79,6 +81,11 @@ export interface PortainerPlace {
   client?: PortainerClient;
   environmentId?: number;
   docker: DockerClient;
+  /**
+   * On a Docker Swarm, the node that keeps the app's data: `docker`'s calls name it, but its lists
+   * may cover every node.
+   */
+  node?: DataNode;
   plan: DeployPlan;
   /** The app's stack: its containers' Compose project. */
   stack: string;
@@ -127,8 +134,10 @@ export async function portainerPlace(run: SnapshotRun): Promise<PortainerPlace> 
     client: services.portainer?.client,
   });
   const environment = portainerTarget(plan.target).environmentId;
-  return placeOf(client, dockerClient(client.dockerProxyTransport(environment)), {
+  const node = await appDataNode(deps.paths, plan, client);
+  return placeOf(client, dockerClient(client.dockerProxyTransport(environment, node?.name)), {
     plan,
+    ...(node === undefined ? {} : { node }),
     recorded: connection.created.volumes,
     flags: run.flags,
   });
@@ -138,7 +147,7 @@ export async function portainerPlace(run: SnapshotRun): Promise<PortainerPlace> 
 export function placeOf(
   client: PortainerClient,
   docker: DockerClient,
-  of: Pick<PortainerPlace, "plan" | "recorded" | "flags">,
+  of: Pick<PortainerPlace, "plan" | "recorded" | "flags" | "node">,
 ): PortainerPlace {
   const stack = portainerStackName(of.plan);
   return {
@@ -319,11 +328,25 @@ export function ofService(containers: readonly DockerContainer[], name: string):
   );
 }
 
-/** The app stack's containers (Compose project label or Swarm stack namespace label). */
-export function stackContainers(place: PortainerPlace): Promise<DockerContainer[]> {
+/**
+ * The app stack's containers (Compose project label or Swarm stack namespace label), on a Swarm
+ * those of the node that keeps the app's data.
+ */
+export async function stackContainers(place: PortainerPlace): Promise<DockerContainer[]> {
   const swarm = portainerTarget(place.plan.target).swarm === true;
   const label = swarm ? "com.docker.stack.namespace" : COMPOSE_PROJECT_LABEL;
-  return place.docker.listContainers([`${label}=${place.stack}`]);
+  return onDataNode(place, await place.docker.listContainers([`${label}=${place.stack}`]));
+}
+
+/** Those of the Swarm tasks' `containers` on the node that keeps the app's data; all without a Swarm. */
+export function onDataNode(
+  place: Pick<PortainerPlace, "node">,
+  containers: readonly DockerContainer[],
+): DockerContainer[] {
+  const { node } = place;
+  return containers.filter(
+    ({ labels }) => node === undefined || labels[SWARM_NODE_LABEL] === node.id,
+  );
 }
 
 /**

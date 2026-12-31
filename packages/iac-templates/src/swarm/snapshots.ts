@@ -28,9 +28,11 @@ import {
   SWARM_COMMAND_WAIT_SECONDS,
   SWARM_HOLD_STALE_SECONDS,
   sha256Hex,
+  upperFirst,
 } from "@opscrew/core";
 import {
   type DeployPlan,
+  type PlanService,
   snapshotScheduleOf,
   storageVolumeKey,
   storageVolumesCopied,
@@ -38,10 +40,14 @@ import {
 } from "@opscrew/plan-schema";
 import { stringify } from "yaml";
 import { enabledServices, serviceImageRef } from "../catalog";
-import { DRILL_RECORD_PREFIX } from "../drill/record";
+import { DRILL_NO_DATABASE, DRILL_RECORD_PREFIX } from "../drill/record";
 import { drillScheduleHours } from "../drill/script";
 import { IMAGES } from "../pins";
-import { SNAPSHOTS_VOLUME } from "../portainer-target/snapshots";
+import {
+  type PortainerSnapshotPart,
+  portainerSnapshotParts,
+  SNAPSHOTS_VOLUME,
+} from "../portainer-target/snapshots";
 import { portainerServiceEnvironment, portainerStackName } from "../portainer-target/stack";
 import { appStopGraceSeconds } from "../python/server";
 import { FILES_VOLUME, SQLITE_VOLUME } from "../runtime";
@@ -51,10 +57,11 @@ import { composeLiteral, serviceLogging, shellQuote } from "../runtime/services"
 import { processServices, processStopSeconds } from "../workflow/shared";
 import {
   DATABASES,
+  DRAGONFLY_SAVE,
   databaseCount,
   databaseRestore,
+  dragonflySave,
   onlineCopy,
-  REDIS_CLIENTS,
   SNAPSHOT_GENERATIONS,
   type SnapshotPart,
   scheduleHours,
@@ -293,17 +300,34 @@ export function portainerSwarmScheduleStopReasons(plan: DeployPlan): string[] {
 /**
  * Plain-English refusal when a Portainer Swarm plan enables `snapshots.schedule` with any
  * stop-required data (SQLite, files, `snapshotStop`, `snapshots.schedule.stop`, or
- * `storage.volumes[].snapshot: "stopped"`), or `undefined` when allowed (FR-11311).
+ * `storage.volumes[].snapshot: "stopped"`) or with nothing the schedule can copy, or `undefined`
+ * when allowed (FR-11311). `fix` is part of a sentence: {@link portainerSwarmScheduleHint} is one.
  */
 export function portainerSwarmScheduleRefusal(
   plan: DeployPlan,
 ): { problem: string; fix: string } | undefined {
   const reasons = portainerSwarmScheduleStopReasons(plan);
-  if (reasons.length === 0) return undefined;
+  if (reasons.length === 0) {
+    const { target, snapshots } = plan;
+    if (target.provider !== "portainer" || target.swarm !== true) return undefined;
+    if (snapshots?.schedule === undefined || portainerSwarmScheduleParts(plan).length > 0) {
+      return undefined;
+    }
+    return {
+      problem:
+        "scheduled snapshots (snapshots.schedule) on a Portainer Swarm for this app: no service of it can be copied while it runs, so they would copy nothing",
+      fix: "remove snapshots.schedule and back the app's data up yourself on the Swarm's data node (or move the app to your own Docker Swarm over SSH or a Portainer without Swarm, which snapshot it)",
+    };
+  }
   return {
     problem: `scheduled snapshots (snapshots.schedule) on a Portainer Swarm with ${listText(reasons)}: the scheduled snapshot stack runs without a Docker socket or Portainer API token, so it cannot stop or scale services`,
     fix: "remove snapshots.schedule (or deploy to your own Docker Swarm over SSH or a standalone Portainer if you need stop-only snapshots)",
   };
+}
+
+/** What to change for {@link portainerSwarmScheduleRefusal}'s `fix`, as a sentence of its own. */
+export function portainerSwarmScheduleHint(refusal: { fix: string }): string {
+  return `${upperFirst(refusal.fix)}.`;
 }
 
 /**
@@ -321,8 +345,8 @@ export function swarmOnlineExecDumpCommand(part: SnapshotPart): string | undefin
     return shared;
   }
   if (part.kind === "dragonfly") {
-    const { cli, password } = REDIS_CLIENTS.dragonfly;
-    return `export REDISCLI_AUTH="$${password}" && ${cli} -h 127.0.0.1 --rdb -`;
+    const saved = `/data/${DRAGONFLY_SAVE}.rdb`;
+    return `${dragonflySave("127.0.0.1")} && cat ${saved} && rm -f ${saved}`;
   }
   return undefined;
 }
@@ -406,16 +430,22 @@ export function swarmDrillReadinessCommand(part: SnapshotPart): string | undefin
  * verify table/collection count, and shut down + clean `/scratch` (B2).
  */
 function ephemeralLocalDrillCommand(part: SnapshotPart): string | undefined {
+  // The server stops however the drill ends: one left running would keep the next drill's from
+  // starting. PostgreSQL's starts and stops by its own command; each other one runs beside the rest.
+  const beside = (server: string) =>
+    `{ ${server} >/dev/null 2>&1 & } && _pid=$! && trap 'kill "$_pid" 2>/dev/null; wait "$_pid" 2>/dev/null' EXIT`;
+  const ready = (ask: string) =>
+    `tries=0 && until ${ask} >/dev/null 2>&1; do tries=$((tries+1)); [ "$tries" -lt 40 ] || exit 1; sleep 1; done`;
   switch (part.kind) {
     case "postgres":
       return [
         'count=""',
         "rm -rf /scratch/pgdata && mkdir -p /scratch/pgdata && chown -R postgres:postgres /scratch/pgdata",
+        "trap 'su -s /bin/sh postgres -c \"pg_ctl -D /scratch/pgdata -m fast stop\" >/dev/null 2>&1' EXIT",
         "su -s /bin/sh postgres -c \"initdb -D /scratch/pgdata --auth=trust >/dev/null && pg_ctl -D /scratch/pgdata -o '-c listen_addresses=127.0.0.1 -k /tmp' -w start >/dev/null\"",
         'su -s /bin/sh postgres -c "createuser -h 127.0.0.1 -s app >/dev/null 2>&1 || true; createdb -h 127.0.0.1 -O app app >/dev/null"',
         'pg_restore -h 127.0.0.1 -U app -d app --no-owner --single-transaction "$dump" >/dev/null',
         "count=\"$(psql -X -q -At -h 127.0.0.1 -U app -d app -c \"SELECT COUNT(*) FROM information_schema.tables WHERE table_schema NOT IN ('pg_catalog', 'information_schema')\")\"",
-        '{ su -s /bin/sh postgres -c "pg_ctl -D /scratch/pgdata -m fast stop >/dev/null" || true; }',
         'case "$count" in ""|*[!0-9]*) false ;; *) [ "$count" -gt 0 ] ;; esac',
       ].join(" && ");
     case "mysql":
@@ -427,11 +457,12 @@ function ephemeralLocalDrillCommand(part: SnapshotPart): string | undefined {
         'count=""',
         "rm -rf /scratch/db && mkdir -p /scratch/db && chown -R mysql:mysql /scratch/db",
         `{ ${daemon} --initialize-insecure --datadir=/scratch/db --user=mysql >/dev/null 2>&1 || mariadb-install-db --datadir=/scratch/db --user=mysql >/dev/null 2>&1; }`,
-        `${daemon} --datadir=/scratch/db --user=mysql --bind-address=127.0.0.1 --socket=/tmp/drill.sock --skip-networking=0 >/dev/null 2>&1 & _pid=$!`,
-        `tries=0; until ${admin} --socket=/tmp/drill.sock -u root ping >/dev/null 2>&1; do tries=$((tries+1)); [ "$tries" -lt 40 ] || { kill "$_pid" 2>/dev/null || true; exit 1; }; sleep 1; done`,
+        beside(
+          `${daemon} --datadir=/scratch/db --user=mysql --bind-address=127.0.0.1 --socket=/tmp/drill.sock --skip-networking=0`,
+        ),
+        ready(`${admin} --socket=/tmp/drill.sock -u root ping`),
         `${client} --socket=/tmp/drill.sock -u root -e "CREATE DATABASE app" && ${client} --socket=/tmp/drill.sock -u root app < "$dump"`,
         `count="$(${client} --socket=/tmp/drill.sock -u root -N -B -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'app'")"`,
-        '{ kill "$_pid" 2>/dev/null || true; wait "$_pid" 2>/dev/null || true; }',
         'case "$count" in ""|*[!0-9]*) false ;; *) [ "$count" -gt 0 ] ;; esac',
       ].join(" && ");
     }
@@ -439,16 +470,29 @@ function ephemeralLocalDrillCommand(part: SnapshotPart): string | undefined {
       return [
         'count=""',
         "rm -rf /scratch/mongo && mkdir -p /scratch/mongo",
-        "mongod --dbpath /scratch/mongo --bind_ip 127.0.0.1 --port 27017 --logpath /tmp/mongod.log >/dev/null 2>&1 & _pid=$!",
-        'tries=0; until mongosh --quiet --eval "db.runCommand({ ping: 1 }).ok" >/dev/null 2>&1; do tries=$((tries+1)); [ "$tries" -lt 40 ] || { kill "$_pid" 2>/dev/null || true; exit 1; }; sleep 1; done',
+        beside(
+          "mongod --dbpath /scratch/mongo --bind_ip 127.0.0.1 --port 27017 --logpath /tmp/mongod.log",
+        ),
+        ready('mongosh --quiet --eval "db.runCommand({ ping: 1 }).ok"'),
         'mongorestore --host 127.0.0.1 --nsInclude="app.*" --archive="$dump" --gzip >/dev/null',
         'count="$(mongosh --quiet --eval \'print(db.getSiblingDB("app").getCollectionNames().length)\')"',
-        '{ kill "$_pid" 2>/dev/null || true; wait "$_pid" 2>/dev/null || true; }',
         'case "$count" in ""|*[!0-9]*) false ;; *) [ "$count" -gt 0 ] ;; esac',
       ].join(" && ");
     default:
       return undefined;
   }
+}
+
+/**
+ * What the scheduled snapshots of a Docker Swarm in Portainer copy of `plan`: each service copied
+ * while it runs. The app's folders have no service, so none is copied: `design` names those.
+ */
+export function portainerSwarmScheduleParts(
+  plan: DeployPlan,
+): (PortainerSnapshotPart & { service: PlanService })[] {
+  return portainerSnapshotParts(plan).flatMap(({ service, ...part }) =>
+    service === undefined ? [] : [{ ...part, service }],
+  );
 }
 
 /** Rendered static non-Git Portainer Swarm schedule/drill stack (no Docker socket, no Portainer key). */
@@ -460,7 +504,24 @@ export interface RenderedSwarmScheduleStack {
   parts: string[];
   /** Database service names covered by the scheduled ADR 0034 drill, if enabled. */
   drillParts: string[];
+  /**
+   * The app stack's volumes its services mount, by Docker's names: provision creates those that
+   * don't exist yet as the app stack's, since Docker would make them without its label.
+   */
+  appVolumes: string[];
 }
+
+/**
+ * A schedule's loops run no server, so an image's own health check (Dragonfly's) would fail and have
+ * the Swarm restart the loop, which copies at each start, every two minutes.
+ */
+const NO_HEALTHCHECK = { disable: true };
+
+/**
+ * How long a scheduled copy that failed waits for its next try: provision installs the schedule
+ * before the app's first deploy, whose services it can't reach yet, and a slot may be a week long.
+ */
+const SCHEDULE_RETRY_SECONDS = 15 * 60;
 
 function pinnedDeploy(dataNodeId: string, memoryMb: number) {
   return {
@@ -491,7 +552,7 @@ export function renderPortainerSwarmScheduleStack(
   const refusal = portainerSwarmScheduleRefusal(plan);
   if (refusal !== undefined) {
     throw new OpsCrewError("PHASE_PRECONDITION", `OpsCrew refuses ${refusal.problem}.`, {
-      hint: refusal.fix,
+      hint: portainerSwarmScheduleHint(refusal),
     });
   }
   const schedule = snapshotScheduleOf(plan);
@@ -505,59 +566,85 @@ export function renderPortainerSwarmScheduleStack(
   const stack = portainerStackName(plan);
   const scheduleStack = `${stack}${SWARM_SNAPSHOT_SCHEDULE_SUFFIX}`;
   const everySeconds = scheduleHours(schedule.every) * 3600;
-  const onlineServiceParts = snapshotParts(plan).filter(
-    (part) => part.online && plan.services.some((s) => s.enabled && s.name === part.name),
-  );
-  if (onlineServiceParts.length === 0) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      "No online backing service is enabled to schedule on this Portainer Swarm.",
-      {
-        hint: "Remove snapshots.schedule and back the app's data up yourself on the Swarm's data node, or move the app to your own Docker Swarm over SSH or a Portainer without Swarm, which snapshot it.",
-      },
-    );
-  }
+  const copied = portainerSwarmScheduleParts(plan);
 
   const services: Record<string, unknown> = {};
-  const extraVolumes: Record<string, Record<string, never>> = {};
-  const parts: string[] = [];
+  const extraVolumes: Record<string, { name?: string; external?: true }> = {};
   const drillParts: string[] = [];
 
-  for (const part of onlineServiceParts) {
-    const svc = enabledServices(plan).find((s) => s.name === part.name);
-    if (svc === undefined) continue;
-    const copyCmd = onlineCopy(part, '"$t"');
-    if (copyCmd === undefined) continue;
-    parts.push(part.name);
+  for (const [index, part] of copied.entries()) {
+    const svc = part.service;
     const env = portainerServiceEnvironment(plan, svc);
+    // Dragonfly's copy is read from its data volume; the others come over the network.
+    const mounts = part.kind === "dragonfly" ? part.mounts : [];
+    for (const { volume } of mounts) {
+      extraVolumes[volume] = { name: `${stack}_${volume}`, external: true };
+    }
     const script = [
       "set -eu",
       `EVERY=${everySeconds}`,
       `KEEP=${schedule.keep}`,
+      // What a copy of this part that was cut off left.
+      `rm -rf /snapshots/*Z-${part.name}.partial`,
+      // This part's copies, the newest first.
+      `mine() { for each in $(ls -1d /snapshots/[0-9]*Z 2>/dev/null | sort -r); do if grep -qsF '"name":"${part.name}"' "$each/about.json"; then echo "$each"; fi; done; }`,
+      // A restarted loop waits for the rest of the slot, so restarts don't push older copies out.
+      'newest="$(mine | head -n 1)"',
+      'if [ -n "$newest" ]; then',
+      `  taken="$(sed -nE 's/.*"taken":"([0-9-]*)T([0-9:]*)Z".*/\\1 \\2/p' "$newest/about.json")"`,
+      '  if [ -n "$taken" ] && taken="$(date -u -d "$taken" +%s 2>/dev/null)"; then',
+      "    left=$((taken + EVERY - $(date +%s)))",
+      // The clock was wrong when a copy is dated in the future.
+      '    [ "$left" -le "$EVERY" ] || left="$EVERY"',
+      '    [ "$left" -le 0 ] || sleep "$left"',
+      "  fi",
+      "fi",
       "while true; do",
-      '  id="$(date -u +%Y%m%dT%H%M%SZ)"',
-      '  dir="/snapshots/${id}.partial"',
-      '  mkdir -p "$dir"',
+      '  now="$(date +%s)"',
+      // Each part's copy is a folder of its own, so each part has seconds of its own to name it by.
+      ...(copied.length === 1
+        ? []
+        : [
+            `  while [ $((now % ${copied.length})) -ne ${index} ]; do sleep 1; now="$(date +%s)"; done`,
+          ]),
+      '  id="$(date -u -d "@$now" +%Y%m%dT%H%M%SZ)"',
+      `  dir="/snapshots/$id-${part.name}.partial"`,
       `  t="$dir/${part.file}.tmp"`,
-      `  if (umask 077 && ${copyCmd}) && [ -s "$t" ] && mv "$t" "$dir/${part.file}"; then`,
-      `    size="$(stat -c %s "$dir/${part.file}")"`,
-      `    printf '{"id":"%s","kind":"scheduled","taken":"%s","version":"","services":[{"name":"${part.name}","kind":"${part.kind}","file":"${part.file}","size":%s}]}\\n' "$id" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$size" > "$dir/about.json"`,
-      '    mv "$dir" "/snapshots/$id"',
-      "    ls -1d /snapshots/[0-9]* 2>/dev/null | sort -r | tail -n +$((KEEP + 1)) | xargs -r rm -rf",
+      `  if mkdir -p "$dir" && (umask 077 && ${part.copy}) && [ -s "$t" ] && mv "$t" "$dir/${part.file}" &&`,
+      `    size="$(stat -c %s "$dir/${part.file}")" &&`,
+      `    printf '{"id":"%s","kind":"scheduled","taken":"%s","version":"","services":[{"name":"${part.name}","kind":"${part.kind}","file":"${part.file}","size":%s}]}\\n' "$id" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$size" > "$dir/about.json" &&`,
+      '    mv "$dir" "/snapshots/$id"; then',
+      // Only this part's own copies: another part's aren't its to count or delete. The one just made
+      // stays, also beside one whose name is in the future.
+      "    kept=1",
+      "    for each in $(mine); do",
+      '      [ "$each" != "/snapshots/$id" ] || continue',
+      "      kept=$((kept + 1))",
+      '      [ "$kept" -le "$KEEP" ] || rm -rf "$each" || true',
+      "    done",
       "  else",
-      '    rm -rf "$dir"',
+      '    rm -rf "$dir" || true',
+      `    echo ${shellQuote(`OpsCrew: the snapshot of ${part.name} failed; its output is above. Trying again in ${SCHEDULE_RETRY_SECONDS / 60} minutes.`)} >&2`,
+      `    sleep ${SCHEDULE_RETRY_SECONDS}`,
+      "    continue",
       "  fi",
       '  sleep "$EVERY"',
       "done",
     ].join("\n");
 
     services[`snapshot-${part.name}`] = {
-      image: serviceImageRef(svc),
+      image: part.image,
       entrypoint: ["/bin/sh", "-c", composeLiteral(script)],
       ...(Object.keys(env).length > 0 ? { environment: env } : {}),
-      volumes: [`${SNAPSHOTS_VOLUME}:/snapshots`],
+      volumes: [
+        `${SNAPSHOTS_VOLUME}:/snapshots`,
+        ...mounts.map(({ volume, target }) => `${volume}:${target}:ro`),
+      ],
       networks: ["app_internal"],
+      healthcheck: NO_HEALTHCHECK,
       cap_drop: ["ALL"],
+      // Dragonfly writes its save for its own user alone; that volume is mounted read-only.
+      ...(mounts.length === 0 ? {} : { cap_add: ["DAC_OVERRIDE"] }),
       logging: serviceLogging(),
       deploy: pinnedDeploy(options.dataNodeId, 256),
     };
@@ -578,7 +665,7 @@ export function renderPortainerSwarmScheduleStack(
         `EVERY=${drillEverySeconds}`,
         "while true; do",
         '  latest=""',
-        "  for d in /snapshots/[0-9]*; do",
+        "  for d in /snapshots/[0-9]*Z; do",
         `    if [ -f "$d/about.json" ] && [ -f "$d/${part.file}" ]; then latest="$d"; fi`,
         "  done",
         '  if [ -n "$latest" ]; then',
@@ -597,19 +684,26 @@ export function renderPortainerSwarmScheduleStack(
       ].join("\n");
 
       services[`drill-${part.name}`] = {
-        image: serviceImageRef(svc),
+        image: part.image,
         entrypoint: ["/bin/sh", "-c", composeLiteral(drillScript)],
         volumes: [`${SNAPSHOTS_VOLUME}:/snapshots:ro`, `${scratchVol}:/scratch`],
         networks: ["drill_isolated"],
+        healthcheck: NO_HEALTHCHECK,
         cap_drop: ["ALL"],
-        // R2: ephemeral local DB init needs chown + su inside the isolated drill container.
-        cap_add: ["CHOWN", "SETUID", "SETGID"],
+        // R2: ephemeral local DB init needs chown + su inside the isolated drill container. Then
+        // root stops the server (KILL) and removes its folder (DAC_OVERRIDE), both the database
+        // user's own, or the next drill couldn't start. The snapshots are mounted read-only.
+        cap_add: ["CHOWN", "SETUID", "SETGID", "KILL", "DAC_OVERRIDE"],
         logging: serviceLogging(),
         deploy: pinnedDeploy(options.dataNodeId, Math.max(256, svc.memoryMb ?? 256)),
       };
     }
   }
 
+  const volumes: Record<string, { name?: string; external?: true }> = {
+    [SNAPSHOTS_VOLUME]: { name: `${stack}_${SNAPSHOTS_VOLUME}`, external: true },
+    ...extraVolumes,
+  };
   const document = {
     version: "3.8",
     services,
@@ -620,13 +714,7 @@ export function renderPortainerSwarmScheduleStack(
       },
       ...(drillParts.length > 0 ? { drill_isolated: { driver: "overlay", internal: true } } : {}),
     },
-    volumes: {
-      [SNAPSHOTS_VOLUME]: {
-        name: `${stack}_${SNAPSHOTS_VOLUME}`,
-        external: true,
-      },
-      ...extraVolumes,
-    },
+    volumes,
   };
 
   const header = [
@@ -639,8 +727,11 @@ export function renderPortainerSwarmScheduleStack(
     stackName: scheduleStack,
     compose,
     sha256: sha256Hex(compose),
-    parts,
+    parts: copied.map((part) => part.name),
     drillParts,
+    appVolumes: Object.values(document.volumes).flatMap(({ name }) =>
+      name === undefined ? [] : [name],
+    ),
   };
 }
 
@@ -1148,7 +1239,7 @@ export function renderOwnSwarmSnapshotUnits(
           `  fi`,
           `  if [ "$_drill_ok" = "1" ]; then`,
           `    _cnt="$(docker exec "$_c" sh -c ${shellQuote(countCmd)} 2>/dev/null || true)"`,
-          `    case "$_cnt" in ""|*[!0-9]*) _drill_ok=0 ;; *) [ "$_cnt" -gt 0 ] || _drill_ok=0 ;; esac`,
+          `    case "$_cnt" in ""|*[!0-9]*) _drill_ok=0 ;; *) if [ "$_cnt" -gt 0 ]; then _restored=1; else _drill_ok=0; fi ;; esac`,
           `  fi`,
           `  docker rm -f "$_c" >/dev/null 2>&1 || true`,
           "else",
@@ -1188,9 +1279,13 @@ export function renderOwnSwarmSnapshotUnits(
       '_start="$(date -u +%Y-%m-%dT%H:%M:%SZ)"',
       '_drill_pw="$(od -An -tx1 -N16 /dev/urandom | tr -d " \\n")"',
       "_drill_ok=1",
+      "_restored=0",
       ...drillSteps,
       "cleanup",
-      'if [ "$_drill_ok" = "1" ]; then',
+      "# Nothing failed, but only a database that was restored makes the drill healthy",
+      'if [ "$_drill_ok$_restored" = "10" ]; then',
+      `  echo "${DRILL_RECORD_PREFIX}$(date -u +%Y-%m-%dT%H:%M:%SZ) scheduled skipped id=\${latest##*/} start=$_start stack=$DRILL_STACK cleaned=true reason=${DRILL_NO_DATABASE}" >> "${appRoot}/.snapshots/drills.log"`,
+      'elif [ "$_drill_ok" = "1" ]; then',
       `  echo "${DRILL_RECORD_PREFIX}$(date -u +%Y-%m-%dT%H:%M:%SZ) scheduled healthy id=\${latest##*/} start=$_start stack=$DRILL_STACK cleaned=true" >> "${appRoot}/.snapshots/drills.log"`,
       "else",
       `  echo "${DRILL_RECORD_PREFIX}$(date -u +%Y-%m-%dT%H:%M:%SZ) scheduled failed id=\${latest##*/} start=$_start stack=$DRILL_STACK cleaned=true" >> "${appRoot}/.snapshots/drills.log"`,

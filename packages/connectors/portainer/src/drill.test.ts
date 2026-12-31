@@ -166,15 +166,17 @@ async function failure(promise: Promise<unknown>): Promise<OpsCrewError> {
 describe("the Portainer client's reads for a drill", () => {
   it("reads a network's Internal flag and a container's state and health, never its Env", async () => {
     const { client } = fake();
-    expect(await client.networkInspect(3, `${NAME}_internal`)).toEqual({
+    expect(await client.networkInspect(3, `${NAME}_internal`, undefined)).toEqual({
       name: `${NAME}_internal`,
       internal: true,
     });
-    expect(await client.networkInspect(3, "opscrew-other_internal")).toBeUndefined();
-    const inspected = await client.containerInspect(3, "c1");
+    expect(await client.networkInspect(3, "opscrew-other_internal", undefined)).toBeUndefined();
+    const inspected = await client.containerInspect(3, "c1", undefined);
     expect(inspected).toMatchObject({ state: "running", health: "healthy" });
     expect(JSON.stringify(inspected)).not.toContain(VALUE);
-    await expect(client.networkInspect(3, "../x")).rejects.toMatchObject({ code: "INTERNAL" });
+    await expect(client.networkInspect(3, "../x", undefined)).rejects.toMatchObject({
+      code: "INTERNAL",
+    });
   });
 });
 

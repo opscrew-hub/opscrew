@@ -5,8 +5,9 @@ import { portainerStackTemplatePath, swarmStackEnvKeys } from "@opscrew/iac-temp
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { createTestPhaseDeps, portainerPlan } from "../testing";
-import { NODE_ID, OTHER_NODE_ID, swarmPlan } from "./__fixtures__/swarm";
+import { NODE_ID, NODE_NAME, OTHER_NODE_ID, swarmPlan } from "./__fixtures__/swarm";
 import {
+  appDataNode,
   portainerSwarmStack,
   readSwarmDataNode,
   recordSwarmDataNode,
@@ -175,6 +176,46 @@ describe("requireSwarmStack (FR-7509)", () => {
       }),
     );
     expect(() => requireSwarmStack({ ...portainerPlan(), app: migrating.app })).not.toThrow();
+  });
+});
+
+describe("the node a call about the app's data names (#758)", () => {
+  const portainer = (info: { swarmNodeId?: string; swarmManagers?: number }) => ({
+    dockerInfo: async () => ({ swarmActive: true, ...info }),
+    swarmNodeName: async (_: number, id: string) => (id === NODE_ID ? NODE_NAME : "swarm-2"),
+  });
+
+  it("is the recorded one, whichever node Portainer answers from", async () => {
+    const deps = await createTestPhaseDeps();
+    await recordSwarmDataNode(deps.paths, OTHER_NODE_ID);
+    const client = portainer({ swarmNodeId: NODE_ID, swarmManagers: 3 });
+    expect(await appDataNode(deps.paths, swarmPlan(), client)).toEqual({
+      id: OTHER_NODE_ID,
+      name: "swarm-2",
+    });
+  });
+
+  it("is the one manager without a record, and none off a Swarm", async () => {
+    const deps = await createTestPhaseDeps();
+    const client = portainer({ swarmNodeId: NODE_ID, swarmManagers: 1 });
+    expect(await appDataNode(deps.paths, swarmPlan(), client)).toEqual({
+      id: NODE_ID,
+      name: NODE_NAME,
+    });
+    expect(await appDataNode(deps.paths, portainerPlan(), client)).toBeUndefined();
+  });
+
+  it("stops without a record when it can't tell which node it is", async () => {
+    const deps = await createTestPhaseDeps();
+    for (const [info, why] of [
+      [{ swarmNodeId: NODE_ID, swarmManagers: 3 }, "the Swarm has 3 managers"],
+      [{}, "Portainer's environment shows no Swarm node"],
+    ] as const) {
+      await expect(appDataNode(deps.paths, swarmPlan(), portainer(info))).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining(why),
+      });
+    }
   });
 });
 

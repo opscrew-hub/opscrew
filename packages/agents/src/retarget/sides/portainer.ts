@@ -217,8 +217,12 @@ export function portainerSide(input: PortainerSideInput): MoveSide {
 
   async function sideDocker(session: MoveBase): Promise<SideDocker> {
     const { client, target } = await connect(session);
+    // A Docker Swarm is no side of a move.
     const docker = dockerClient(
-      withAccessWords(client.dockerProxyTransport(target.environmentId), session.command),
+      withAccessWords(
+        client.dockerProxyTransport(target.environmentId, undefined),
+        session.command,
+      ),
     );
     return {
       client: docker,

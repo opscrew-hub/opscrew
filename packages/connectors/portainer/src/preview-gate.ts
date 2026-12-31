@@ -24,6 +24,7 @@ import {
   type PortainerClient,
   type StackDetails,
   type SwarmConfigSummary,
+  type VolumeSummary,
 } from "./client";
 import {
   AppNameSchema,
@@ -72,8 +73,8 @@ export interface PreviewGateFacts {
   previewVolumes: string[];
   /** The Swarm configs of the gate's names. */
   configs: SwarmConfigSummary[];
-  /** The volumes of the gate's stack. */
-  volumes: string[];
+  /** The volumes of the gate's stack, each with the node it is on. */
+  volumes: Pick<VolumeSummary, "name" | "nodeName">[];
 }
 
 /** Reads what a gate of `app` has or would meet on the environment's Swarm. */
@@ -145,8 +146,8 @@ export async function inspectPreviewGate(
     configs: configs.filter(({ name }) => name.startsWith(names.configs)),
     volumes: volumes
       .filter(({ project }) => project === names.stack)
-      .map(({ name }) => name)
-      .sort(),
+      .map(({ name, nodeName }) => ({ name, ...(nodeName === undefined ? {} : { nodeName }) }))
+      .sort((a, b) => (a.name < b.name ? -1 : 1)),
   };
 }
 
@@ -354,7 +355,7 @@ export function planPreviewGateRemoval(
       name: names.stack,
       ...(stack === undefined ? {} : { stackId: stack.id }),
       previews,
-      volumes,
+      volumes: volumes.map(({ name }) => name),
       configs,
       confirmPhrase: target.app,
       requiresAllowDestroy: true,
@@ -660,10 +661,12 @@ export async function removePreviewGate(
   const configs = new Set(facts.configs.filter((one) => one.app === app).map(({ name }) => name));
   for (;;) {
     for (const volume of volumes) {
-      const gone = await client.removeVolume(environmentId, volume).catch((error: unknown) => {
-        if (inUse(error)) return undefined;
-        throw error;
-      });
+      const gone = await client
+        .removeVolume(environmentId, volume.name, volume.nodeName)
+        .catch((error: unknown) => {
+          if (inUse(error)) return undefined;
+          throw error;
+        });
       if (gone !== undefined) volumes.delete(volume);
     }
     for (const config of configs) {
@@ -675,7 +678,7 @@ export async function removePreviewGate(
     if (wait.now() >= until) {
       throw new OpsCrewError(
         "PROVIDER_ERROR",
-        `The preview gate ${names.stack} is removed, but Docker still uses ${listText([...volumes, ...configs])}.`,
+        `The preview gate ${names.stack} is removed, but Docker still uses ${listText([...[...volumes].map(({ name }) => name), ...configs])}.`,
         { hint: `Run \`${again}\` again in a few minutes.` },
       );
     }
@@ -763,5 +766,8 @@ export async function runInPreviewGate(
     ({ running, swarm }) => running && swarm?.stack === stack && swarm.service === runner,
   );
   if (container === undefined) return undefined;
-  return client.containerExecOutput(environmentId, container.id, input);
+  return client.containerExecOutput(environmentId, container.id, {
+    ...input,
+    node: container.nodeName,
+  });
 }

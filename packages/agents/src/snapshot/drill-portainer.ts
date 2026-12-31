@@ -219,7 +219,8 @@ async function connect(
     client,
     environmentId,
     place: {
-      docker: dockerClient(client.dockerProxyTransport(environmentId)),
+      // `snapshot drill` is refused on a Docker Swarm, so no call here has a node to name.
+      docker: dockerClient(client.dockerProxyTransport(environmentId, undefined)),
       plan,
       stack: portainerStackName(plan),
       volume: portainerSnapshotsVolume(plan),
@@ -369,7 +370,11 @@ function copyContainers(copy: Copy): Promise<DockerContainer[]> {
 
 /** True when the copy's network is internal and none of its containers publishes a port. */
 async function cutOff(copy: Copy): Promise<boolean> {
-  const network = await copy.client.networkInspect(copy.environmentId, `${copy.name}_internal`);
+  const network = await copy.client.networkInspect(
+    copy.environmentId,
+    `${copy.name}_internal`,
+    undefined,
+  );
   if (network?.internal !== true) return false;
   const containers = await copy.client.listContainers(copy.environmentId);
   return containers
@@ -397,7 +402,11 @@ async function databasesReady(
       for (const part of loads) {
         const [container] = ofService(containers, part.name);
         if (container === undefined) return false;
-        const inspected = await copy.client.containerInspect(copy.environmentId, container.id);
+        const inspected = await copy.client.containerInspect(
+          copy.environmentId,
+          container.id,
+          undefined,
+        );
         if (inspected.state === "exited" || inspected.state === "dead") return false;
         if (inspected.state !== "running" || (inspected.health ?? "healthy") !== "healthy") {
           all = false;
@@ -435,6 +444,7 @@ async function companionNotReady(copy: Copy, leftMs: number): Promise<string | u
         const { state, health } = await copy.client.containerInspect(
           copy.environmentId,
           container.id,
+          undefined,
         );
         if (state === "exited" || state === "dead" || health === "unhealthy") {
           return { failed: name };
@@ -522,7 +532,7 @@ async function appHealth(copy: Copy, leftMs: number): Promise<{ state: string; m
   const read = async () => {
     const [app] = ofService(await copyContainers(copy), "app");
     if (app === undefined) return { state: "stopped" };
-    const inspected = await copy.client.containerInspect(copy.environmentId, app.id);
+    const inspected = await copy.client.containerInspect(copy.environmentId, app.id, undefined);
     return {
       state: inspected.state === "running" ? (inspected.health ?? "running") : "stopped",
       checked: inspected.health !== undefined,

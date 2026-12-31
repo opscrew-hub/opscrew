@@ -52,7 +52,10 @@ const env = (label = "gate") => ({
   OPSCREW_PREVIEW_VALUES: fakeSecret("generic-password", label),
 });
 
-/** A Portainer whose environment is a Swarm's one manager. */
+/** Not the node Portainer reaches first; the gate below runs there. */
+const OTHER_NODE = "swarm-2";
+
+/** A Portainer that reaches a Swarm through its agent on each of two nodes. */
 function world(options: FakePortainerOptions = {}) {
   return baseWorld(
     {
@@ -60,11 +63,15 @@ function world(options: FakePortainerOptions = {}) {
         {
           Id: 3,
           Name: "swarm-previews",
-          Type: 1,
+          Type: 2,
           Status: 1,
           swarm: true,
           swarmId: SWARM_ID,
           swarmManager: true,
+          nodes: [
+            { ID: "fakenode00000000000000001", name: "swarm-1" },
+            { ID: "fakenode00000000000000002", name: OTHER_NODE },
+          ],
           arch: "x86_64",
           dockerVersion: "29.9.1",
           users: [2],
@@ -464,8 +471,8 @@ function withGate(running: number[], closes: { exitCode: number; output: string 
     swarmConfigs: gateConfigs(),
     swarmServices: running.map((n) => preview(n)),
     volumes: [
-      { EndpointId: 3, Name: `${GATE}_state`, project: GATE, swarm: true },
-      { EndpointId: 3, Name: `${GATE}_sites`, project: GATE, swarm: true },
+      { EndpointId: 3, Name: `${GATE}_state`, project: GATE, swarm: true, node: OTHER_NODE },
+      { EndpointId: 3, Name: `${GATE}_sites`, project: GATE, swarm: true, node: OTHER_NODE },
       { EndpointId: 3, Name: `${GATE}_mine`, project: "someone-else", swarm: true },
       { EndpointId: 3, Name: "opscrew-shop_db-data", project: "opscrew-shop", swarm: true },
     ],
@@ -474,6 +481,7 @@ function withGate(running: number[], closes: { exitCode: number; output: string 
         EndpointId: 3,
         id: "a1b2c3",
         swarm: { stack: GATE, service: `${GATE}_runner` },
+        node: OTHER_NODE,
         running: true,
         ports: [],
         exec: () => {

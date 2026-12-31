@@ -192,7 +192,10 @@ async function portainerDocker(
     token: requirePortainerToken(deps),
     client: session.services.portainer?.client,
   });
-  return dockerClient(client.dockerProxyTransport(portainerTarget(plan.target).environmentId));
+  // An app on a Docker Swarm is refused before this.
+  return dockerClient(
+    client.dockerProxyTransport(portainerTarget(plan.target).environmentId, undefined),
+  );
 }
 
 /**

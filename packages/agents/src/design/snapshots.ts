@@ -36,7 +36,13 @@ import {
 } from "../snapshot/folders";
 import { dataServers } from "../snapshot/hosts";
 import { backupsBucketName, offsitePriceText, offsiteText } from "../snapshot/offsite";
-import { scheduleText } from "../snapshot/schedule";
+import {
+  leftOutLine,
+  nothingScheduledLine,
+  scheduleCopiesNothing,
+  scheduleText,
+  undrilledLine,
+} from "../snapshot/schedule";
 import { swarmCopyHint } from "../snapshot/settings";
 import { storageServerOf } from "../storage-server/provision";
 
@@ -72,7 +78,8 @@ function ownsData(plan: Pick<DeployPlan, "target">): boolean {
  *   the target, wherever snapshots can be (not this computer, a site, a hosting account, a preview
  *   environment or a Docker Swarm);
  * - and on an own server or a Portainer whose data matters (`dataCriticality` not `none`), with
- *   data to snapshot, design's proposal: weekly, the last 4 kept, and when the plan has no copy,
+ *   data to snapshot, design's proposal: weekly, the last 4 kept (unless that would copy nothing,
+ *   {@link scheduleCopiesNothing}), and when the plan has no copy,
  *   one kept 90 days in the bucket `<app>-<env>-backups` on Cloudflare R2 when the domain is there
  *   (the other providers need a region, which only the user knows here).
  */
@@ -110,7 +117,7 @@ export function withDesignedSnapshots(
       ...plan,
       snapshots: { ...plan.snapshots, schedule: {} },
     }).length > 0;
-  const proposeSchedule = proposed && !portainerSwarmStopRequired;
+  const proposeSchedule = proposed && !portainerSwarmStopRequired && !scheduleCopiesNothing(plan);
   const r2 = plan.dns.provider === "cloudflare" && plan.dns.domain !== undefined;
   const offsite =
     kept ??
@@ -186,7 +193,8 @@ function folderSnapshotLines(plan: DeployPlan): string[] {
 
 /**
  * What design says of the plan's snapshots: the services the snapshot before each release stops
- * ({@link stoppedForReleaseText}), the schedule and the off-server copy with its expected cost, and
+ * ({@link stoppedForReleaseText}), the schedule with what it leaves out in Portainer and on a Docker
+ * Swarm, and its drills there, the off-server copy with its expected cost, and
  * on an own server or Portainer with a schedule but no copy, how to add one; its commands carry
  * `flags` (` --app …`/` --env …`).
  */
@@ -207,6 +215,9 @@ export function snapshotDesignLines(plan: DeployPlan, flags: string): string[] {
     }).length > 0
   ) {
     lines.push(SWARM_SNAPSHOTS_LINE);
+  } else if (ownsData(plan) && plan.environment?.previews === undefined && !snapshots?.schedule) {
+    const nothing = nothingScheduledLine(plan, flags);
+    if (nothing !== undefined) lines.push(nothing);
   }
   if (snapshots === undefined) return lines;
   const where =
@@ -220,6 +231,14 @@ export function snapshotDesignLines(plan: DeployPlan, flags: string): string[] {
   if (snapshots.schedule !== undefined) {
     lines.push(
       `Scheduled snapshots of the app's data (snapshots.schedule): ${scheduleText(plan)}, on ${where}; \`opscrew snapshot schedule off${flags}\` turns them off.`,
+    );
+    // On a server each scheduled snapshot says itself what it left out.
+    const left =
+      plan.target.provider === "portainer" || onSwarm(plan) ? leftOutLine(plan, flags) : undefined;
+    const undrilled = undrilledLine(plan);
+    lines.push(
+      ...(left === undefined ? [] : [left]),
+      ...(undrilled === undefined ? [] : [undrilled]),
     );
   }
   const storageServer = storageServerOf(plan);

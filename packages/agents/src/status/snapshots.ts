@@ -6,8 +6,25 @@
  */
 import { swarmScheduleStackName } from "@opscrew/connector-portainer";
 import { readOwnSwarmScheduleStatus, swarmRunGoesOn } from "@opscrew/connector-ssh-host";
-import { errorText, isUserFacingError, listText, redactOutput } from "@opscrew/core";
-import { DRILLS_LOG, SCHEDULED_LOG, scheduledFailed, scheduledLog } from "@opscrew/iac-templates";
+import {
+  errorText,
+  isUserFacingError,
+  listText,
+  plural,
+  redactOutput,
+  upperFirst,
+} from "@opscrew/core";
+import {
+  DRILLS_LOG,
+  portainerSnapshotsVolume,
+  portainerSwarmScheduleParts,
+  portainerSwarmScheduleRefusal,
+  portainerTarget,
+  SCHEDULED_LOG,
+  scheduledFailed,
+  scheduledLog,
+  scheduleHours,
+} from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan, onOneServer, snapshotScheduleOf } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
@@ -33,6 +50,7 @@ import {
   stackContainers,
 } from "../snapshot/portainer";
 import { type SnapshotRun, snapshotTarget } from "../snapshot/run";
+import { everyText } from "../snapshot/schedule";
 import { AboutSchema, SERVER_SNAPSHOTS } from "../snapshot/store";
 import {
   endCommandText,
@@ -54,10 +72,25 @@ export interface ScheduledFailure {
   said: string;
 }
 
+/** A service's newest scheduled copy on a Docker Swarm in Portainer, where each has its own. */
+export interface ScheduledCopy {
+  service: string;
+  /** Absent when there is none yet; `age` in words: `5 hours`, absent when it is dated in the future. */
+  last?: { id: string; taken: string; age?: string };
+  /** What is wrong: that it is late, stopped or dated in the future, with what to look at. */
+  warnings?: string[];
+}
+
 /** What `status` read of the snapshots. */
 export interface SnapshotStatus {
   /** The newest snapshot; absent when there is none. */
   last?: SnapshotEntry;
+  /** With the schedule on a Docker Swarm in Portainer: each service it copies, in the plan's order. */
+  scheduledCopies?: ScheduledCopy[];
+  /** That the schedule's own stack isn't in the user's Portainer, and what puts it there. */
+  scheduleMissing?: string;
+  /** Why there are none where `opscrew snapshot` can't take one. */
+  none?: string;
   /** The servers whose last scheduled snapshot, or its off-server copy, failed. */
   scheduledFailures: ScheduledFailure[];
   /**
@@ -160,6 +193,7 @@ async function readSnapshotStatus(
   const scheduledFailures: ScheduledFailure[] = [];
   let drillLog: string | undefined;
   let partly: string | undefined;
+  let swarm: Pick<SnapshotStatus, "scheduledCopies" | "scheduleMissing" | "none"> = {};
   if (isOwnSwarmPlan(run.plan)) {
     const remoteFn = run.services.remote;
     const session = await connectOwnServer(run.deps, {
@@ -258,23 +292,8 @@ async function readSnapshotStatus(
     const place = await portainerPlace(run);
     places.push(await portainerPlaceListing(place));
     partly = await partlyText(run, place);
-    if (
-      run.plan.target.provider === "portainer" &&
-      run.plan.target.swarm === true &&
-      snapshotScheduleOf(run.plan) !== undefined &&
-      place.client !== undefined
-    ) {
-      const stacks = await place.client
-        .listStacks(place.environmentId ?? run.plan.target.environmentId)
-        .catch(() => []);
-      const schedName = swarmScheduleStackName(run.plan.app.name);
-      if (!stacks.some((s) => s.name.toLowerCase() === schedName)) {
-        scheduledFailures.push({
-          where: `in your Portainer (schedule stack ${schedName} is not deployed)`,
-          at: run.deps.clock.now().toISOString(),
-          said: `Run \`opscrew provision${run.flags}\` to deploy ${schedName}.`,
-        });
-      }
+    if (portainerTarget(run.plan.target).swarm === true) {
+      swarm = await portainerSwarmCopies(run, place, mergeListings(places));
     }
   } else {
     const scheduled = snapshotScheduleOf(run.plan) !== undefined;
@@ -296,11 +315,125 @@ async function readSnapshotStatus(
   const offsite = offsiteText(run.plan);
   const status = {
     ...(last === undefined ? {} : { last }),
+    ...swarm,
     scheduledFailures,
     ...(offsite === "off" ? {} : { offsite }),
     ...(partly === undefined ? {} : { partly }),
   };
   return { status, ...(drillLog === undefined ? {} : { drillLog }) };
+}
+
+/** How far ahead of this computer's clock a copy's date may be: two clocks are never quite the same. */
+const CLOCK_TOLERANCE_MS = 5 * 60_000;
+
+/** How long ago in words: `40 minutes`, `5 hours`, `16 days`. */
+function ageText(ms: number): string {
+  const minutes = Math.max(0, Math.floor(ms / 60_000));
+  if (minutes < 120) return plural(minutes, "minute");
+  const hours = Math.floor(minutes / 60);
+  return hours < 48 ? plural(hours, "hour") : plural(Math.floor(hours / 24), "day");
+}
+
+/**
+ * The scheduled copies on a Docker Swarm in Portainer: every service has a loop of its own there, so
+ * one that fails shows in no other's snapshot. Each one's newest copy among `entries`, with a warning
+ * when it is older than two slots, when there is none one slot after its loop's service was made, and
+ * when that service is scaled to 0. A copy dated in the future tells no age, so it stands for no
+ * newer one, and has a warning of its own.
+ */
+async function portainerSwarmCopies(
+  { plan, deps, flags }: SnapshotRun,
+  { client }: PortainerPlace,
+  entries: readonly SnapshotEntry[],
+): Promise<Pick<SnapshotStatus, "scheduledCopies" | "scheduleMissing" | "none">> {
+  const parts = portainerSwarmScheduleParts(plan);
+  if (parts.length === 0 || portainerSwarmScheduleRefusal(scheduled(plan)) !== undefined) {
+    return {
+      none: "OpsCrew can't copy this app's data on a Docker Swarm in Portainer, so back it up yourself.",
+    };
+  }
+  const schedule = snapshotScheduleOf(plan);
+  if (schedule === undefined) {
+    return { none: `\`opscrew snapshot schedule on${flags}\` schedules them.` };
+  }
+  const { environmentId } = portainerTarget(plan.target);
+  const stack = swarmScheduleStackName(plan.app.name);
+  // What Portainer doesn't tell is no reason to warn.
+  const [stacks, services] = await Promise.all([
+    client?.listStacks(environmentId).catch(() => undefined),
+    client?.listSwarmServices(environmentId).catch(() => undefined),
+  ]);
+  const missing = stacks !== undefined && !stacks.some(({ name }) => name.toLowerCase() === stack);
+  const now = deps.clock.now().getTime();
+  const slot = scheduleHours(schedule.every) * 3_600_000;
+  const every = everyText(schedule.every);
+  const scheduledCopies = parts.map((part): ScheduledCopy => {
+    const copies = entries
+      .filter(({ services: copied }) =>
+        copied.some(({ name, state }) => name === part.name && state === "copied"),
+      )
+      .sort(newestFirst);
+    const ahead = ({ taken }: SnapshotEntry) => Date.parse(taken) > now + CLOCK_TOLERANCE_MS;
+    const future = copies.find(ahead);
+    const dated = copies.find((copy) => !ahead(copy));
+    const last = dated ?? future;
+    const age = dated === undefined ? undefined : now - Date.parse(dated.taken);
+    const loop = `${stack}_snapshot-${part.name}`;
+    const service = services?.find(({ name }) => name === loop);
+    const created = service?.createdAt;
+    const look = `The log of the service ${loop} in your Portainer says why.`;
+    const warnings: string[] = [];
+    if (missing) {
+      // Said once, for all of them.
+    } else if (services !== undefined && service === undefined) {
+      warnings.push(
+        `nothing copies ${part.name} yet: run \`opscrew provision${flags}\` to add it to the scheduled snapshots.`,
+      );
+    } else if (service?.replicas === 0) {
+      warnings.push(
+        `nothing copies ${part.name} now: its scheduled snapshots are stopped (the service ${loop} is scaled to 0), as while a copy is restored by hand. Once that is done, \`docker service scale ${loop}=1\` on the Swarm's manager starts them again.`,
+      );
+    } else if (age !== undefined && age > 2 * slot) {
+      warnings.push(
+        `the newest copy of ${part.name} is ${ageText(age)} old, though the schedule is ${every}. ${look}`,
+      );
+    } else if (last === undefined && created !== undefined && now - Date.parse(created) > slot) {
+      warnings.push(
+        `there is no copy of ${part.name}, though its scheduled copies (${every}) started on ${formatUtc(created)}. ${look}`,
+      );
+    }
+    if (future !== undefined) {
+      warnings.push(
+        `the copy ${future.id} of ${part.name} is dated in the future (${formatUtc(future.taken)}), so the data node's clock was wrong when it was made, or this computer's is now. Check both clocks. Once ${part.name} has a copy with the right date, delete the folder ${future.id} from the volume ${portainerSnapshotsVolume(plan)} on that node.`,
+      );
+    }
+    return {
+      service: part.name,
+      ...(last === undefined
+        ? {}
+        : {
+            last: {
+              id: last.id,
+              taken: last.taken,
+              ...(age === undefined ? {} : { age: ageText(age) }),
+            },
+          }),
+      ...(warnings.length === 0 ? {} : { warnings }),
+    };
+  });
+  return {
+    scheduledCopies,
+    ...(missing
+      ? {
+          scheduleMissing: `the scheduled snapshots' stack ${stack} isn't in your Portainer, so nothing is copied: run \`opscrew provision${flags}\` to deploy it.`,
+        }
+      : {}),
+  };
+}
+
+/** `plan` with scheduled snapshots on, as `opscrew snapshot schedule on` checks it. */
+function scheduled(plan: DeployPlan): DeployPlan {
+  return { ...plan, snapshots: { schedule: {}, ...plan.snapshots } };
 }
 
 /**
@@ -368,11 +501,27 @@ function sentence(text: string): string {
 
 /** The section's lines of `status`, redacted by the caller. */
 export function snapshotStatusLines(status: SnapshotStatus, flags: string): string[] {
-  const { last } = status;
+  const { last, scheduledCopies: copies = [] } = status;
   return [
-    last === undefined
-      ? `Snapshots: none yet; \`opscrew snapshot${flags}\` takes one.`
-      : `Last snapshot: ${last.id}, ${KIND_WORDS[last.kind]}, ${formatUtc(last.taken)}, ${resultText(last)}, ${last.where}${last.offsite ? ", copied off the server" : ""}.`,
+    ...copies.map(({ service, last: copy }) =>
+      copy === undefined
+        ? `Last copy of ${service}: none yet.`
+        : `Last copy of ${service}: ${copy.id}, ${formatUtc(copy.taken)}${copy.age === undefined ? "" : `, ${copy.age} old`}, in your Portainer.`,
+    ),
+    ...(copies.length > 0
+      ? []
+      : last !== undefined
+        ? [
+            `Last snapshot: ${last.id}, ${KIND_WORDS[last.kind]}, ${formatUtc(last.taken)}, ${resultText(last)}, ${last.where}${last.offsite ? ", copied off the server" : ""}.`,
+          ]
+        : [
+            status.none === undefined
+              ? `Snapshots: none yet; \`opscrew snapshot${flags}\` takes one.`
+              : `Snapshots: none. ${upperFirst(status.none)}`,
+          ]),
+    ...[status.scheduleMissing, ...copies.flatMap(({ warnings = [] }) => warnings)]
+      .filter((warning) => warning !== undefined)
+      .map((warning) => `Warning: ${warning}`),
     ...(status.partly === undefined ? [] : [status.partly]),
     ...(status.offsite === undefined ? [] : [`Copies off the server: ${status.offsite}.`]),
     ...status.scheduledFailures.map((failure) => {

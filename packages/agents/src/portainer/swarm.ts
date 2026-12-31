@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { DesiredStacks, PortainerFacts } from "@opscrew/connector-portainer";
+import type { DesiredStacks, PortainerClient, PortainerFacts } from "@opscrew/connector-portainer";
 import {
   listText,
   OpsCrewError,
@@ -12,6 +12,7 @@ import {
 import {
   portainerStackName,
   portainerStackTemplatePath,
+  portainerTarget,
   type RenderedFile,
   type RenderedSwarmStack,
   type RuntimeContext,
@@ -32,6 +33,8 @@ import { planFile } from "../runners/words";
  */
 export interface PortainerSwarm {
   dataNodeId: string;
+  /** Its host name, which each call to Portainer about a container, volume or network names. */
+  dataNodeName: string;
   acmeEmail?: string;
 }
 
@@ -120,6 +123,43 @@ export async function swarmDataNode(
       hint: `Connect Portainer's environment to the node ${recorded} again, then run \`${command}\` again. To move the data on purpose: stop the app, copy its volumes (${portainerStackName(plan)}_…) to the node ${seen}, delete ${file}, then run \`${command}\`: it pins the data to the node Portainer reaches.`,
     },
   );
+}
+
+/** The Swarm node that keeps the app's data. */
+export interface DataNode {
+  id: string;
+  /** Its host name, as {@link PortainerSwarm.dataNodeName}. */
+  name: string;
+}
+
+/**
+ * On a Docker Swarm in Portainer, the node that keeps the app's data: the recorded one, or on a
+ * computer without that record the Swarm's one manager, which OpsCrew pins the data to. `undefined`
+ * on a standalone environment. Stops when it can't tell, or Portainer can't reach the node: with
+ * Portainer's agent on every node, a call that names none is answered by any of them.
+ */
+export async function appDataNode(
+  paths: Pick<ProjectPaths, "root" | "stateDir">,
+  plan: DeployPlan,
+  client: Pick<PortainerClient, "dockerInfo" | "swarmNodeName">,
+): Promise<DataNode | undefined> {
+  const { swarm, environmentId } = portainerTarget(plan.target);
+  if (swarm !== true) return undefined;
+  let id = await readSwarmDataNode(paths);
+  if (id === undefined) {
+    const { swarmNodeId, swarmManagers = 1 } = await client.dockerInfo(environmentId);
+    if (swarmNodeId === undefined || swarmManagers > 1) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `OpsCrew has no record on this computer of the Swarm node that keeps your app's data (${toPosixRelative(paths.root, swarmPinFile(paths))}), and ${swarmNodeId === undefined ? "Portainer's environment shows no Swarm node" : `the Swarm has ${swarmManagers} managers, so it can't tell which one it is`}. Nothing was changed.`,
+        {
+          hint: "Run the command on the computer that deployed the app, or copy that file from it, then try again.",
+        },
+      );
+    }
+    id = swarmNodeId;
+  }
+  return { id, name: await client.swarmNodeName(environmentId, id) };
 }
 
 /**

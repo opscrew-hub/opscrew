@@ -9,10 +9,16 @@
 import { listText, OpsCrewError } from "@opscrew/core";
 import {
   drillSlotText,
+  onSwarm,
+  portainerSnapshotParts,
+  portainerSwarmScheduleHint,
+  portainerSwarmScheduleParts,
   portainerSwarmScheduleRefusal,
   snapshotParts,
+  swarmFolderPart,
 } from "@opscrew/iac-templates";
 import {
+  DATABASE_KINDS,
   type DeployPlan,
   isHostingTarget,
   snapshotFolders,
@@ -47,7 +53,7 @@ export interface ScheduleOnOptions {
 }
 
 /** `weekly`, `daily`, `every 12 hours`. */
-function everyText(every: string): string {
+export function everyText(every: string): string {
   if (every === "daily" || every === "weekly") return every;
   const hours = Number.parseInt(every, 10);
   return hours === 1 ? "every hour" : `every ${hours} hours`;
@@ -78,17 +84,78 @@ function stopOnlyServices(plan: DeployPlan): string[] {
   );
 }
 
+/**
+ * True when scheduled snapshots of `plan` could copy nothing without stopping a service that the
+ * user has to name first: in a Portainer they never stop one, nor copy a folder on a Docker Swarm.
+ */
+export function scheduleCopiesNothing(plan: DeployPlan): boolean {
+  if (plan.target.provider === "portainer") {
+    return (
+      (onSwarm(plan) ? portainerSwarmScheduleParts(plan) : portainerSnapshotParts(plan)).length ===
+      0
+    );
+  }
+  return !dataServers(plan).some((server) =>
+    snapshotParts(plan, server).some((part) => part.online || part.stopsApp === true),
+  );
+}
+
+/**
+ * What design says instead of a schedule that would copy nothing ({@link scheduleCopiesNothing}):
+ * the services that stop for their copy, and what copies them. Undefined without one (the app's
+ * folders have a line of their own, `notCopiedText`).
+ */
+export function nothingScheduledLine(plan: DeployPlan, flags: string): string | undefined {
+  const left = stopOnlyServices(plan);
+  if (left.length === 0 || !scheduleCopiesNothing(plan)) return undefined;
+  const names = listText(left);
+  const [stops, them] =
+    left.length === 1 ? ["must stop for its copy", "it"] : ["must stop for their copies", "them"];
+  const instead =
+    plan.target.provider !== "portainer"
+      ? `\`opscrew snapshot schedule on ${left.map((name) => `--stop ${name}`).join(" ")}${flags}\` copies ${them} on a schedule, stopped meanwhile.`
+      : onSwarm(plan)
+        ? `Back ${them} up yourself: in Portainer a scheduled snapshot can't stop a service, and \`opscrew snapshot\` can't take one by hand on a Docker Swarm there either.`
+        : `In Portainer a scheduled snapshot can't stop a service, so take one by hand with \`opscrew snapshot${flags}\`.`;
+  return `No scheduled snapshots: they would copy nothing, because ${names} ${stops}. ${instead}`;
+}
+
 /** What the schedule leaves out: the stop-only services it does not stop, and why. */
-function leftOutLine(run: SnapshotRun, plan: DeployPlan): string | undefined {
+export function leftOutLine(plan: DeployPlan, flags: string): string | undefined {
   const stop = snapshotScheduleOf(plan)?.stop ?? [];
   const left = stopOnlyServices(plan).filter((name) => !stop.includes(name));
   if (left.length === 0) return undefined;
   const names = listText(left);
   const verb = left.length === 1 ? "is" : "are";
   if (plan.target.provider === "portainer") {
-    return `${names} ${verb} left out: in Portainer the scheduled snapshots copy only the services copied while they run, because stopping one needs Docker on the host, which the stack has no access to. Take a snapshot with ${left.length === 1 ? "it" : "them"} by hand with \`opscrew snapshot${run.flags}\`.`;
+    const them = left.length === 1 ? "it" : "them";
+    const instead = onSwarm(plan)
+      ? `Back ${them} up yourself: \`opscrew snapshot\` can't take a snapshot by hand on a Docker Swarm in Portainer either.`
+      : `Take a snapshot with ${them} by hand with \`opscrew snapshot${flags}\`.`;
+    return `${names} ${verb} left out: in Portainer the scheduled snapshots copy only the services copied while they run, because stopping one needs Docker on the host, which the stack has no access to. ${instead}`;
   }
-  return `${names} ${verb} left out: ${left.length === 1 ? "it" : "each"} must stop for its copy. Add ${left.map((name) => `--stop ${name}`).join(" ")} to copy ${left.length === 1 ? "it" : "them"} on the schedule, stopped alone meanwhile.`;
+  return `${names} ${verb} left out: ${left.length === 1 ? "it" : "each"} must stop for its copy. \`opscrew snapshot schedule on ${[...stop, ...left].map((name) => `--stop ${name}`).join(" ")}${flags}\` copies ${left.length === 1 ? "it" : "them"} on the schedule too, stopped alone meanwhile.`;
+}
+
+/**
+ * What the scheduled restore drills leave untested in Portainer and on a Docker Swarm, where they
+ * restore the databases' dumps: the other services' copies, and in a Portainer without Swarm the
+ * folders' (the user's own Swarm reads each folder's copy, one in Portainer copies none). Undefined
+ * without scheduled drills, without such a part, and on servers, whose drills restore everything.
+ */
+export function undrilledLine(plan: DeployPlan): string | undefined {
+  const portainer = plan.target.provider === "portainer";
+  if (plan.snapshots?.drills?.schedule === undefined) return undefined;
+  if (!portainer && !onSwarm(plan)) return undefined;
+  const copied = snapshotParts(plan).filter(
+    (part) => part.online && !(onSwarm(plan) && swarmFolderPart(part)),
+  );
+  const rest = copied.filter((part) => !DATABASE_KINDS.some((kind) => kind === part.kind));
+  if (rest.length === 0) return undefined;
+  if (portainer && rest.length === copied.length) {
+    return "No scheduled restore drill runs: they test databases only, and the scheduled snapshots copy none.";
+  }
+  return `The scheduled restore drills test databases only, not ${listText(rest.map(({ name }) => name))}.`;
 }
 
 /** That the app stops for each copy, and the folders no snapshot holds (#617). */
@@ -161,7 +228,7 @@ export async function snapshotScheduleOn(
       "PHASE_PRECONDITION",
       `OpsCrew refuses ${swarmRefusal.problem}. ${NOTHING_CHANGED}`,
       {
-        hint: swarmRefusal.fix,
+        hint: portainerSwarmScheduleHint(swarmRefusal),
       },
     );
   }
@@ -177,7 +244,7 @@ export async function snapshotScheduleOn(
     },
     "take scheduled snapshots",
   );
-  const left = leftOutLine(run, after);
+  const left = leftOutLine(after, run.flags);
   return writeSnapshotSetting(
     run,
     after,
@@ -302,12 +369,14 @@ export async function snapshotDrillScheduleOn(
   const current = plan.snapshots?.drills?.schedule;
   const every = options.every ?? current ?? "weekly";
   const after = withDrillSchedule(plan, every, "schedule restore drills");
+  const undrilled = undrilledLine(after);
   return writeSnapshotSetting(
     run,
     after,
     [
       `Scheduled restore drills of ${run.environment} (snapshots.drills.schedule in ${planFile(plan)}): ${current ?? "off"} → ${every}, three hours after the scheduled snapshot.`,
       "Each one restores the latest scheduled snapshot into a throwaway copy with no internet and none of the production .env's values, checks it and removes it. A deploy or a snapshot running, or too little disk or memory, skips it.",
+      ...(undrilled === undefined ? [] : [undrilled]),
       provisionLine(run, `put the schedule on ${where(after)}`),
     ],
     `Scheduled restore drills of ${run.environment} are already ${every}.`,

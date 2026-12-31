@@ -337,7 +337,9 @@ export async function createDrillStack(
         await client.removeStack(stackId, envId);
       }
     }
-    for (const volume of strings(leftover.volumes)) await client.removeVolume(envId, volume);
+    for (const volume of strings(leftover.volumes)) {
+      await client.removeVolume(envId, volume, undefined);
+    }
   }
   const created =
     valid.swarmId !== undefined
@@ -442,7 +444,7 @@ export async function removeDrillStack(
       }
     });
   }
-  for (const volume of volumes) await attempt(() => client.removeVolume(envId, volume));
+  for (const volume of volumes) await attempt(() => client.removeVolume(envId, volume, undefined));
   const stacks = await client.listStacks(envId);
   const listed = await client.listVolumes(envId);
   const left = [

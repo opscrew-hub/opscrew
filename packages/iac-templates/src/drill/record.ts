@@ -65,6 +65,12 @@ export const HOSTING_DRILLS_LOG = "state/drills.log";
 export const DRILL_RECORD_PREFIX = "drill-record ";
 
 /**
+ * The reason of a drill skipped on the user's own Docker Swarm because it had no database to
+ * restore: it restores only those, so it proves nothing about the rest.
+ */
+export const DRILL_NO_DATABASE = "nodatabase";
+
+/**
  * How a drill ended (research R19, R29): restored and healthy; restored but the app did not become
  * healthy; a part did not restore (or a database holds no table); skipped (a deploy or a snapshot
  * ran, or too little disk or memory), which is never a failure; or failed otherwise (the image

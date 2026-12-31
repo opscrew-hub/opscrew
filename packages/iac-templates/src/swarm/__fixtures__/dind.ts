@@ -202,8 +202,8 @@ export function leaks(swarm: DindSwarm, service: string, ...secrets: string[]): 
     .map(([place]) => place);
 }
 
-/** Starts `count` nodes and joins them; `remove` takes away all of it. */
-export async function dindSwarm(count = 1): Promise<DindSwarm> {
+/** Starts `count` nodes of `memory` at most each and joins them; `remove` takes away all of it. */
+export async function dindSwarm(count = 1, memory = "3g"): Promise<DindSwarm> {
   const run = `opscrew-113-${randomBytes(4).toString("hex")}`;
   const names = Array.from({ length: count }, (_, n) => `${run}-${n + 1}`);
   const remove = () => {
@@ -217,7 +217,7 @@ export async function dindSwarm(count = 1): Promise<DindSwarm> {
     for (const name of names) {
       docker([
         ...["run", "--detach", "--name", name, "--hostname", name, "--network", run],
-        ...["--privileged", "--memory", "3g", "--env", "DOCKER_TLS_CERTDIR="],
+        ...["--privileged", "--memory", memory, "--env", "DOCKER_TLS_CERTDIR="],
         IMAGES.dockerDind.ref,
       ]);
     }

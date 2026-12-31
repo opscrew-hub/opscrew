@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { mkdir, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
   SWARM_ADDON_MANAGED_MARKER,
@@ -29,7 +29,7 @@ import {
   writeBranch,
 } from "../drift/__fixtures__/portainer-project";
 import { NODE_ID, type SwarmPortainer, swarmPlan } from "../portainer/__fixtures__/swarm";
-import { readSwarmDataNode } from "../portainer/swarm";
+import { readSwarmDataNode, swarmPinFile } from "../portainer/swarm";
 import { backupsStateFile, STORAGE_KEY_VARS, storageStateFile } from "../provision/storage";
 import { readPortainerConnection } from "../shared";
 import {
@@ -335,6 +335,21 @@ describe.skipIf(!findExecutable("git"))("opscrew destroy for the user's Portaine
     );
     expect(s.fake.volumes.map((volume) => volume.Name)).toEqual(["media_data"]);
     expect([...s.fake.configs.keys()]).toEqual(["media-config"]);
+  });
+
+  it("on a Docker Swarm whose data node is gone, --delete-data names the way on, which works", async () => {
+    const s = await swarmDeployed();
+    const pin = swarmPinFile(s.deps.paths);
+    const gone = "n0de1d0f7hegone0000000003";
+    await writeFile(pin, (await readFile(pin, "utf8")).replace(NODE_ID, gone));
+    await expect(destroy(s, { deleteData: true })).rejects.toMatchObject({
+      message: expect.stringContaining(`the Swarm node ${gone}`),
+      hint: expect.stringMatching(/run `opscrew destroy` without `--delete-data`/),
+    });
+    expect(s.fake.stacks.map(({ Name }) => Name)).toContain("opscrew-shop");
+    await destroy(s, { confirm: async () => true });
+    expect(s.fake.stacks.map(({ Name }) => Name)).not.toContain("opscrew-shop");
+    expect(s.fake.volumes.map((volume) => volume.Name)).toContain("opscrew-shop_db_data");
   });
 
   it("on a Docker Swarm, --delete-data also forgets the data's node; without it the record stays", async () => {

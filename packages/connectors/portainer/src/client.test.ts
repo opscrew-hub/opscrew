@@ -75,13 +75,19 @@ describe("portainerClient", () => {
         return { status: 200, body: JSON.stringify(body) };
       },
     });
-    expect(await client.networkInspect(3, "edge")).toEqual({ name: "edge", internal: false });
-    expect(await client.networkInspect(3, "internal")).toEqual({
+    expect(await client.networkInspect(3, "edge", undefined)).toEqual({
+      name: "edge",
+      internal: false,
+    });
+    expect(await client.networkInspect(3, "internal", undefined)).toEqual({
       name: "internal",
       internal: false,
       encrypted: true,
     });
-    expect(await client.networkInspect(3, "status")).toEqual({ name: "status", internal: false });
+    expect(await client.networkInspect(3, "status", undefined)).toEqual({
+      name: "status",
+      internal: false,
+    });
   });
 
   it("parses version, user and environments", async () => {
@@ -467,7 +473,9 @@ describe("portainerClient", () => {
     const { fake, client } = setup();
     await expect(client.getStack(Number.NaN)).rejects.toThrow(/positive whole numbers/);
     await expect(client.removeStack(-1, 3)).rejects.toThrow(/positive whole numbers/);
-    await expect(client.removeVolume(3, "../../containers")).rejects.toThrow(/volume name/);
+    await expect(client.removeVolume(3, "../../containers", undefined)).rejects.toThrow(
+      /volume name/,
+    );
     expect(fake.calls).toEqual([]);
   });
 
@@ -485,11 +493,167 @@ describe("portainerClient", () => {
     await expect(other.systemVersion()).rejects.toThrow(/invalid JSON/);
   });
 
+  it("creates a volume as a Swarm stack's, and leaves one that exists as it is (#758)", async () => {
+    const { client } = setup();
+    const input = { name: "opscrew-shop_cache_data", stack: "opscrew-shop", node: "swarm-1" };
+    await client.createStackVolume(3, input);
+    expect(await client.listVolumes(3)).toContainEqual({
+      name: "opscrew-shop_cache_data",
+      project: "opscrew-shop",
+    });
+    await client.createStackVolume(3, { ...input, stack: "another" });
+    expect(await client.listVolumes(3)).toHaveLength(1);
+    await expect(client.createStackVolume(3, { ...input, name: "../x" })).rejects.toThrow(
+      /volume name/,
+    );
+  });
+
+  describe("on a Swarm whose nodes each run Portainer's agent (#758)", () => {
+    const DATA = "datanode00000000000000001";
+    const swarm = (nodes: { ID: string; name: string; down?: true }[], over = {}) => {
+      const fake = fakePortainer({
+        environments: [
+          {
+            Id: 3,
+            Name: "swarm",
+            Type: 2,
+            Status: 1,
+            swarm: true,
+            // The agent Portainer happens to reach is another node's.
+            swarmNodeId: "othernode0000000000000001",
+            nodes,
+            arch: "x86_64",
+            dockerVersion: "29.9.1",
+            users: [],
+            ...over,
+          },
+        ],
+        containers: [
+          {
+            EndpointId: 3,
+            id: "a1b2c3",
+            swarm: { stack: "opscrew-shop", service: "opscrew-shop_db" },
+            running: true,
+            ports: [],
+            stats: { cpu_stats: {}, precpu_stats: {}, memory_stats: {} },
+            inspect: { RestartCount: 0, State: { StartedAt: "2026-10-15T00:00:00Z" } },
+            node: "data",
+          },
+        ],
+        volumes: [
+          { EndpointId: 3, Name: "opscrew-shop_cache_data", node: "other" },
+          { EndpointId: 3, Name: "opscrew-shop_db_data", node: "data" },
+        ],
+      });
+      return {
+        fake,
+        client: portainerClient(endpoint, fake.tokens.admin, { request: fake.request }),
+      };
+    };
+    const NODES = [
+      { ID: "othernode0000000000000001", name: "other" },
+      { ID: DATA, name: "data" },
+    ];
+
+    it("sends every call about a container, a volume or a network to the node it names", async () => {
+      const { client, fake } = swarm(NODES);
+      const node = await client.swarmNodeName(3, DATA);
+      expect(node).toBe("data");
+      const [container] = await client.listContainers(3);
+      expect(container?.nodeName).toBe("data");
+
+      const from = fake.calls.length;
+      const volume = { name: "opscrew-shop_cache_data", stack: "opscrew-shop", node };
+      await client.createStackVolume(3, volume);
+      await client.containerLogs(3, "a1b2c3", { tail: 5, node });
+      await client.containerStats(3, "a1b2c3", node);
+      await client.containerInspect(3, "a1b2c3", node);
+      await client.containerExec(3, "a1b2c3", { command: ["true"], env: {}, node });
+      await client.containerExecOutput(3, "a1b2c3", { command: ["true"], node });
+      await client.networkInspect(3, "opscrew-shop_internal", node);
+      const calls = fake.calls.slice(from);
+      // An exec is three calls: it exists on the container's node alone.
+      expect(calls).toHaveLength(11);
+      expect(new Set(calls.map(({ headers }) => headers["X-PortainerAgent-Target"]))).toEqual(
+        new Set(["data"]),
+      );
+      const cache = async () =>
+        (await client.listVolumes(3))
+          .filter(({ name }) => name === volume.name)
+          .map(({ nodeName }) => nodeName);
+      expect(await cache()).toEqual(["other", "data"]);
+      expect(await client.removeVolume(3, volume.name, node)).toBe("removed");
+      expect(await cache()).toEqual(["other"]);
+      expect(await client.removeVolume(3, volume.name, node)).toBe("absent");
+    });
+
+    it("stops rather than guess when the node is gone, unreachable or has another's name", async () => {
+      const plain = { code: "PHASE_PRECONDITION" };
+      await expect(swarm(NODES.slice(0, 1)).client.swarmNodeName(3, DATA)).rejects.toMatchObject({
+        ...plain,
+        message: `Your app's data is on the Swarm node ${DATA}, but the Docker Swarm in Portainer has no such node now. OpsCrew never guesses which node has it.`,
+      });
+      // Its replacement may have its host name.
+      const down = [
+        { ID: DATA, name: "data", down: true as const },
+        { ID: "twin", name: "data" },
+      ];
+      await expect(swarm(down).client.swarmNodeName(3, DATA)).rejects.toMatchObject({
+        ...plain,
+        message: expect.stringContaining(`the Swarm node data (${DATA}), but that node is down`),
+      });
+
+      // Portainer on Docker's socket reaches one node only, whatever a call names.
+      const socket = swarm(NODES, { Type: 1 }).client;
+      await expect(socket.swarmNodeName(3, DATA)).rejects.toMatchObject({
+        ...plain,
+        message: expect.stringContaining("your Portainer reaches another node only"),
+      });
+      expect(await socket.swarmNodeName(3, "othernode0000000000000001")).toBe("other");
+      // So does an agent on its own, which says of no container which node it is on.
+      const { client: alone, fake } = swarm(NODES);
+      fake.state.containers = [];
+      await expect(alone.swarmNodeName(3, DATA)).rejects.toMatchObject(plain);
+    });
+
+    it("counts another node of its name only when an agent answers there", async () => {
+      const { client, fake } = swarm([...NODES, { ID: "twin", name: "data" }]);
+      expect(await client.swarmNodeName(3, DATA)).toBe("data");
+      // The agent as a global service, which has no stack.
+      fake.state.containers.push(
+        ...[DATA, "twin"].map((nodeId) => ({
+          EndpointId: 3,
+          running: true,
+          ports: [],
+          node: "data",
+          nodeId,
+        })),
+      );
+      await expect(client.swarmNodeName(3, DATA)).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining("2 nodes of your Docker Swarm have its host name, data"),
+      });
+    });
+
+    it("says when the agent of the node doesn't answer, never that nothing is there", async () => {
+      const { client, fake } = swarm(NODES);
+      const node = await client.swarmNodeName(3, DATA);
+      const environment = fake.state.environments[0];
+      if (environment !== undefined) {
+        environment.nodes = NODES.map((each) => ({ ...each, down: true as const }));
+      }
+      await expect(client.removeVolume(3, "opscrew-shop_db_data", node)).rejects.toMatchObject({
+        status: 500,
+        hint: expect.stringContaining("Portainer's agent on the node data doesn't answer"),
+      });
+    });
+  });
+
   it("treats 404 on removals as already gone", async () => {
     const { client } = setup();
     expect(await client.removeStack(55, 3)).toBe("absent");
     expect(await client.removeRegistry(55)).toBe("absent");
-    expect(await client.removeVolume(3, "missing")).toBe("absent");
+    expect(await client.removeVolume(3, "missing", undefined)).toBe("absent");
   });
 
   it("sends a registry entry's login again, keeping its grants, never echoing the token", async () => {
@@ -576,13 +740,13 @@ describe("container reads", () => {
       ],
     });
     const since = sinceAfter(T1);
-    expect(await client.containerLogs(3, "a1b2c3", { tail: 50, since })).toEqual([
+    expect(await client.containerLogs(3, "a1b2c3", { tail: 50, since, node: undefined })).toEqual([
       { stream: "stdout", time: T1, line: "up" },
       { stream: "stderr", time: T2, line: "oops" },
       { stream: "stdout", time: T2, line: "GET / 200" },
     ]);
-    await client.containerLogs(3, "a1b2c3", { tail: 200, since: 1_761_642_000 });
-    await client.containerLogs(3, "a1b2c3", { tail: 200 });
+    await client.containerLogs(3, "a1b2c3", { tail: 200, since: 1_761_642_000, node: undefined });
+    await client.containerLogs(3, "a1b2c3", { tail: 200, node: undefined });
     const logs = "/api/endpoints/3/docker/containers/a1b2c3/logs";
     expect(fake.calls.map((call) => [call.path, call.query.toString()])).toEqual([
       [logs, `stdout=1&stderr=1&timestamps=1&tail=50&since=${since}`],
@@ -592,12 +756,16 @@ describe("container reads", () => {
     // Nothing but whole seconds or <seconds>.<nanoseconds> reaches the query.
     for (const bad of ["1&follow=1", "-5", "1.1234567890", "", -1, 1.5]) {
       await expect(
-        client.containerLogs(3, "a1b2c3", { tail: 10, since: bad }),
+        client.containerLogs(3, "a1b2c3", { tail: 10, since: bad, node: undefined }),
         String(bad),
       ).rejects.toThrow(/since/);
     }
-    await expect(client.containerLogs(3, "a1b2c3", { tail: 0 })).rejects.toThrow(/tail/);
-    await expect(client.containerLogs(3, "../../info", { tail: 10 })).rejects.toThrow(/container/);
+    await expect(client.containerLogs(3, "a1b2c3", { tail: 0, node: undefined })).rejects.toThrow(
+      /tail/,
+    );
+    await expect(
+      client.containerLogs(3, "../../info", { tail: 10, node: undefined }),
+    ).rejects.toThrow(/container/);
     expect(fake.calls).toHaveLength(3);
   });
 
@@ -605,7 +773,7 @@ describe("container reads", () => {
     const { client } = setup({
       containers: [{ ...app, project: "other", logs: Buffer.from(`${T1} one\r\n${T2} two\r\n`) }],
     });
-    expect(await client.containerLogs(3, "a1b2c3", { tail: 10 })).toEqual([
+    expect(await client.containerLogs(3, "a1b2c3", { tail: 10, node: undefined })).toEqual([
       { stream: "stdout", time: T1, line: "one" },
       { stream: "stdout", time: T2, line: "two" },
     ]);
@@ -618,7 +786,7 @@ describe("container reads", () => {
     });
     client.registerSecret(secret, "STRIPE_KEY");
     const error = (await client
-      .containerLogs(3, "a1b2c3", { tail: 10 })
+      .containerLogs(3, "a1b2c3", { tail: 10, node: undefined })
       .catch((caught: unknown) => caught)) as Error;
     expect(error.message).toMatch(/Docker could not read the container's logs: log driver failed/);
     expect(error.message).toContain("[REDACTED:STRIPE_KEY]");
@@ -652,7 +820,7 @@ describe("container reads", () => {
         },
       ],
     });
-    const figures = await client.containerStats(3, "a1b2c3");
+    const figures = await client.containerStats(3, "a1b2c3", undefined);
     // (1e9 / 10e9) × 2 × 100
     expect(figures.cpuPercent).toBeCloseTo(20, 10);
     expect(figures).toEqual({ cpuPercent: figures.cpuPercent, memoryUsedBytes: 300_000_000 });
@@ -676,7 +844,7 @@ describe("container reads", () => {
         { ...app, id: "unlimited", inspect: inspect(0) },
       ],
     });
-    const details = await client.containerInspect(3, "a1b2c3");
+    const details = await client.containerInspect(3, "a1b2c3", undefined);
     expect(details).toEqual({
       restartCount: 2,
       startedAt: "2026-10-28T08:00:00.123456789Z",
@@ -684,7 +852,7 @@ describe("container reads", () => {
       state: "running",
     });
     expect(JSON.stringify(details)).not.toContain(secret);
-    expect(await client.containerInspect(3, "unlimited")).toEqual({
+    expect(await client.containerInspect(3, "unlimited", undefined)).toEqual({
       restartCount: 2,
       startedAt: "2026-10-28T08:00:00.123456789Z",
       state: "running",
@@ -704,7 +872,7 @@ describe("container reads", () => {
         },
       ],
     });
-    expect(await client.containerInspect(3, "a1b2c3")).toEqual({
+    expect(await client.containerInspect(3, "a1b2c3", undefined)).toEqual({
       restartCount: 0,
       startedAt: "2026-10-28T08:00:00Z",
       command: ["sh", "-c", "exec server"],
@@ -715,9 +883,9 @@ describe("container reads", () => {
   it("says on 403 that a standard user's token sees only that user's stacks", async () => {
     const { client } = setup({ stacks: [stack(1)], containers: [app] }, "limited");
     for (const read of [
-      () => client.containerLogs(3, "a1b2c3", { tail: 10 }),
-      () => client.containerStats(3, "a1b2c3"),
-      () => client.containerInspect(3, "a1b2c3"),
+      () => client.containerLogs(3, "a1b2c3", { tail: 10, node: undefined }),
+      () => client.containerStats(3, "a1b2c3", undefined),
+      () => client.containerInspect(3, "a1b2c3", undefined),
     ]) {
       const error = (await read().catch((caught: unknown) => caught)) as PortainerApiError;
       expect(error).toBeInstanceOf(PortainerApiError);
@@ -733,7 +901,9 @@ describe("container reads", () => {
       { stacks: [stack(2)], containers: [{ ...app, logs: new Uint8Array() }] },
       "limited",
     );
-    expect(await owner.client.containerLogs(3, "a1b2c3", { tail: 10 })).toEqual([]);
+    expect(await owner.client.containerLogs(3, "a1b2c3", { tail: 10, node: undefined })).toEqual(
+      [],
+    );
   });
 
   it("runs a command through Docker's exec with the values only in its environment", async () => {
@@ -753,6 +923,7 @@ describe("container reads", () => {
       await client.containerExec(3, "a1b2c3", {
         command,
         env: { OPSCREW_OLD: old, OPSCREW_NEW: next },
+        node: undefined,
       }),
     ).toBe(3);
     expect(fake.execs).toMatchObject([
@@ -808,7 +979,9 @@ describe("container reads", () => {
         sleeps.push(ms);
       },
     });
-    expect(await client.containerExec(3, "a1b2c3", { command: ["true"], env: {} })).toBe(0);
+    expect(
+      await client.containerExec(3, "a1b2c3", { command: ["true"], env: {}, node: undefined }),
+    ).toBe(0);
     expect(timeouts["POST start"]).toBe(120_000);
     expect(timeouts["POST exec"]).toBe(30_000);
     expect(sleeps).toEqual([200]);
@@ -855,11 +1028,11 @@ describe("container reads", () => {
   it("refuses an exec with plain words: a stopped container, a standard user's token", async () => {
     const stopped = setup({ containers: [{ ...app, running: false }] });
     await expect(
-      stopped.client.containerExec(3, "a1b2c3", { command: ["true"], env: {} }),
+      stopped.client.containerExec(3, "a1b2c3", { command: ["true"], env: {}, node: undefined }),
     ).rejects.toMatchObject({ status: 409 });
     const limited = setup({ stacks: [stack(1)], containers: [app] }, "limited");
     const error = (await limited.client
-      .containerExec(3, "a1b2c3", { command: ["true"], env: {} })
+      .containerExec(3, "a1b2c3", { command: ["true"], env: {}, node: undefined })
       .catch((caught: unknown) => caught)) as PortainerApiError;
     expect(error.status).toBe(403);
     expect(error.message).toMatch(/may not run a command in this container/);
@@ -898,7 +1071,9 @@ describe("portainerClient: a secret at the cut of an error text", () => {
         },
       ],
     });
-    const error = await client.containerLogs(3, "a1b2c3", { tail: 10 }).catch((e: unknown) => e);
+    const error = await client
+      .containerLogs(3, "a1b2c3", { tail: 10, node: undefined })
+      .catch((e: unknown) => e);
     expect(error).toBeInstanceOf(OpsCrewError);
     expect((error as OpsCrewError).message).toContain("[REDACTED");
     expect((error as OpsCrewError).message).not.toContain("ghp_");

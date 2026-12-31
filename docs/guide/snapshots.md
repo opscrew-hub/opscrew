@@ -1134,6 +1134,15 @@ With the copy off the server on, the second line says where the copies go, witho
 With the schedule on, it also names each server whose last scheduled snapshot, or its copy off the
 server, failed, and where its output is (`.snapshots/scheduled.log` in the app's folder).
 
+On a Docker Swarm in your Portainer each service is copied on its own, so there is a line for the
+newest copy of each, with its age. A warning follows for one whose copy is older than two slots of
+the schedule, or that still has none after the first, and names the service whose log says why:
+
+```text
+Last copy of db: 20261107T030000Z, 2026-11-07 03:00 UTC, 5 hours old, in your Portainer.
+Last copy of cache: none yet.
+```
+
 Then the last [restore drill](#restore-drills), read where it ran: its snapshot, time, how long it
 took, and how it ended, or that it was skipped and why:
 
@@ -1142,7 +1151,8 @@ Last restore drill: 20261107T000000Z, scheduled, 2026-11-07 03:04 UTC, took 4 mi
 ```
 
 In your Portainer, each scheduled dump drill gets a line of its own beside the last drill by
-hand. With drills on a schedule, a warning follows when none ran within twice the schedule and an
+hand. On your own Docker Swarm a drill restores databases only: one without a database says that it
+restored nothing. With drills on a schedule, a warning follows when none ran within twice the schedule and an
 hour (two weeks for weekly drills, two days for daily ones); on a hosting account, when the newest
 snapshot has waited that long for its drill.
 

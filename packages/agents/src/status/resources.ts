@@ -401,10 +401,11 @@ async function portainerFigures(
   const environment = portainerTarget(plan.target).environmentId;
   const stack = portainerStackName(plan);
   const planned = plannedComponents(plan).map((component) => component.service);
-  const listed = (await client.listContainers(environment)).flatMap(({ id, project, service }) =>
-    project === stack && service !== undefined && planned.includes(service)
-      ? [{ id, service }]
-      : [],
+  const listed = (await client.listContainers(environment)).flatMap(
+    ({ id, project, service, nodeName }) =>
+      project === stack && service !== undefined && planned.includes(service)
+        ? [{ id, service, node: nodeName }]
+        : [],
   );
   // Without Docker's /info, the containers' figures still stand; the totals are named below.
   const info: { cpus?: number; memoryBytes?: number } = await client
@@ -415,11 +416,11 @@ async function portainerFigures(
     });
   const hidden = new Set(planned.filter((s) => !listed.some((c) => c.service === s)));
   const read = await Promise.all(
-    listed.map(async ({ id, service }): Promise<ContainerReading | string> => {
+    listed.map(async ({ id, service, node }): Promise<ContainerReading | string> => {
       try {
         const [figures, inspection] = await Promise.all([
-          client.containerStats(environment, id),
-          client.containerInspect(environment, id),
+          client.containerStats(environment, id, node),
+          client.containerInspect(environment, id, node),
         ]);
         return {
           service,
