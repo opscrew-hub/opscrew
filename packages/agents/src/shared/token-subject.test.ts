@@ -54,7 +54,7 @@ function loginChange(id: "aws" | "azure", before: string, after: string) {
   const address = `${type}.github`;
   const change = { actions: ["update"], before: values(before), after: values(after) };
   return {
-    pending: { address, type, name: "github", action: "update" as const },
+    pending: { address, type, name: "github", provider: id, action: "update" as const },
     json: { address, type, name: "github", change },
   };
 }
