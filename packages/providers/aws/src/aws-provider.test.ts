@@ -199,8 +199,7 @@ describe("034 AWS HCL renderer & keyless OIDC workflow (T3405)", () => {
       github: {
         owner: "acme",
         repo: "shop",
-        ownerId: 12345,
-        repoId: 67890,
+        subjectRepo: "acme@12345/shop@67890",
         environmentName: "prod",
       },
     });
@@ -210,8 +209,7 @@ describe("034 AWS HCL renderer & keyless OIDC workflow (T3405)", () => {
       githubOidcSubject({
         owner: "acme",
         repo: "shop",
-        ownerId: 12345,
-        repoId: 67890,
+        subjectRepo: "acme@12345/shop@67890",
         environmentName: "prod",
       }),
     ).toBe("repo:acme@12345/shop@67890:environment:prod");

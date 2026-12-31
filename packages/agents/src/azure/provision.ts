@@ -81,6 +81,7 @@ import { AZURE_RENDERED_FILES, removedText, removeUnrendered } from "../shared/m
 import { managedAddresses } from "../shared/managed-services";
 import { releaseTaskText, serverReleaseText } from "../shared/release-task";
 import { type RunEnd, sayingAtTheEnd } from "../shared/run-end";
+import { subjectChangeText, subjectInput } from "../shared/token-subject";
 import { fileRulesInput } from "../snapshot/cloud-files-rules";
 import { deletesOldVersions, fileVersionsText } from "../snapshot/cloud-files-text";
 import { deletedParts, deployedParts, partsOfTarget, plannedChanges } from "./deployed";
@@ -95,6 +96,8 @@ import {
 export interface RunAzureProvisionOptions extends AzurePluginOptions {
   readonly engine: IacEngine;
   readonly githubRepo: string;
+  /** The repository in the subject of its tokens (`shared/token-subject`); absent: `githubRepo`. */
+  readonly githubSubjectRepo?: string | undefined;
   readonly plan?: DeployPlan;
   /**
    * How provision asks for the app's values (issue #540). Without it, `secrets` are written as they
@@ -588,6 +591,7 @@ async function provision(
       ...(domain === undefined ? {} : { domain }),
       dnsProvider: plan.dns.provider,
       githubRepo: options.githubRepo,
+      ...subjectInput(options),
       branch: plan.cicd.branch,
       containerPort: web.port,
       ...dataTaskInput(plugin, target),
@@ -676,9 +680,11 @@ async function provision(
       ...resizedServerTexts(planSummary),
       ...(first === undefined ? [] : [first]),
     ].join(" ");
+    const signIn = subjectChangeText(planSummary.planJson);
     if (options.planOnly === true || nothing) {
       // The approval of a later run may only have this plan's hash.
       if (lost !== "") deps.reporter.warn(`This plan changes the app that is deployed. ${lost}`);
+      if (signIn !== undefined) deps.reporter.warn(signIn);
       if (options.planOnly !== true) {
         deps.reporter.success(`The Azure infrastructure of ${plan.app.name} is up to date.`);
       }
@@ -695,7 +701,7 @@ async function provision(
 
     const deletes = planSummary.hasDestroy || deletesOldVersions(planSummary);
     const approvalTitle = `Apply Azure ${target.preset} plan for ${plan.app.name} (${target.region})`;
-    const approvalDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${dropped?.text ?? ""}${binding ? "" : keptBucket.text}${lost === "" ? "" : ` ${lost}`}${stop.texts.map((text) => ` ${text}`).join("")}${dataTaskText(planSummary.changes)}${releaseTaskText(plan, planSummary)}${fileVersionsText(planSummary)}${databaseTlsText(target)}${options.holdAddress === false && bind ? ` ${domain} leads to this app already: visitors see an error in the place of the app until this is applied.` : ""}${binding ? "" : await managedValuesText(values, withCache(earlier), STORE)}`;
+    const approvalDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).${dropped?.text ?? ""}${binding ? "" : keptBucket.text}${lost === "" ? "" : ` ${lost}`}${signIn === undefined ? "" : ` ${signIn}`}${stop.texts.map((text) => ` ${text}`).join("")}${dataTaskText(planSummary.changes)}${releaseTaskText(plan, planSummary)}${fileVersionsText(planSummary)}${databaseTlsText(target)}${options.holdAddress === false && bind ? ` ${domain} leads to this app already: visitors see an error in the place of the app until this is applied.` : ""}${binding ? "" : await managedValuesText(values, withCache(earlier), STORE)}`;
     const decision = await deps.approvals.request({
       kind: "iac-apply",
       title: approvalTitle,

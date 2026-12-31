@@ -36,6 +36,7 @@ import { chooseEngine, readValidJson, writePlan } from "../shared";
 import { stateHoldsNothing } from "../shared/infra-state";
 import { managedCloudName, managedDatabase, previousOutputs } from "../shared/managed-cloud";
 import { placedEngine } from "../shared/managed-place";
+import { tokenSubjectRepo } from "../shared/token-subject";
 import { databaseAt } from "../snapshot/cloud";
 import { movedDatabase } from "./managed-check";
 import type { CloudDatabase } from "./managed-copy";
@@ -394,6 +395,13 @@ export async function provisionCloud(
 ): Promise<OrStop<{ outputs: Record<string, unknown>; domainBound: boolean }>> {
   const { base, fresh } = move;
   const { owner, repo } = base.github;
+  const githubRepo = `${owner}/${repo}`;
+  const githubSubjectRepo = await tokenSubjectRepo(fresh, {
+    plan: move.plan,
+    githubRepo,
+    github: base.githubApi,
+    again: base.command,
+  });
   const plan = await writeMovingPlan(move);
   const zone = await cloudZone(move);
   const engine = await engineOf(move);
@@ -401,7 +409,8 @@ export async function provisionCloud(
     cloudAt(move).provision(deps, {
       plan,
       engine,
-      githubRepo: `${owner}/${repo}`,
+      githubRepo,
+      githubSubjectRepo,
       holdAddress: hold,
       valueServices: base.services,
       ...(zone === undefined ? {} : { cloudflare: zone }),

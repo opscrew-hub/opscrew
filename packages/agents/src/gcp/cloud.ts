@@ -26,7 +26,7 @@ import { gcpValueStore } from "./provision";
 export const GCP_CLOUD: Cloud = {
   ...GCP_FACTS,
   design: (deps, input) => runGcpDesign(deps, input),
-  provision: async (deps, { githubRepo, ...input }) => {
+  provision: async (deps, { githubRepo, githubSubjectRepo: _subject, ...input }) => {
     if (githubRepo === undefined) {
       throw new OpsCrewError(
         "PHASE_PRECONDITION",

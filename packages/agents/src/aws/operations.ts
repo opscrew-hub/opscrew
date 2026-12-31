@@ -78,6 +78,7 @@ import {
 } from "../shared/managed-dns-removal";
 import { deployedResources } from "../shared/managed-place";
 import { type RunEnd, sayingAtTheEnd } from "../shared/run-end";
+import { subjectInput } from "../shared/token-subject";
 import { siteForProbeRule } from "../shared/wordpress-site";
 import { requireNoCopies } from "../snapshot/cloud-copy";
 import { fileRulesRenders } from "../snapshot/cloud-files-rules";
@@ -623,6 +624,7 @@ export async function runAwsDrift(
   options: AwsPlanInput & {
     readonly engine: IacEngine;
     readonly githubRepo: string;
+    readonly githubSubjectRepo?: string | undefined;
     readonly endpointUrl?: string;
   },
 ): Promise<DriftReport> {
@@ -651,6 +653,7 @@ export async function runAwsDrift(
     ...(plan.dns.www ? { wwwAlias: true } : {}),
     dnsProvider: plan.dns.provider,
     githubRepo: options.githubRepo,
+    ...subjectInput(options),
     branch: plan.cicd.branch,
     containerPort: web.port,
     healthPath: web.healthPath,

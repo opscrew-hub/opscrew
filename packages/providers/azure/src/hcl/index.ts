@@ -102,6 +102,8 @@ export interface RenderAzureHclContext {
   readonly github: {
     readonly owner: string;
     readonly repo: string;
+    /** The repository in the token's subject (the contract's `githubSubjectRepo`). */
+    readonly subjectRepo?: string;
     readonly environmentName?: string;
     readonly branch?: string;
   };
@@ -110,10 +112,11 @@ export interface RenderAzureHclContext {
 /** Builds an exact, wildcard-free GitHub OIDC `sub` claim pinned to repo + environment. */
 export function azureGithubOidcSubject(github: RenderAzureHclContext["github"]): string {
   const env = github.environmentName?.trim();
+  const repoSlug = github.subjectRepo ?? `${github.owner}/${github.repo}`;
   if (env !== undefined && env.length > 0) {
-    return `repo:${github.owner}/${github.repo}:environment:${env}`;
+    return `repo:${repoSlug}:environment:${env}`;
   }
-  return `repo:${github.owner}/${github.repo}:ref:refs/heads/${github.branch ?? "main"}`;
+  return `repo:${repoSlug}:ref:refs/heads/${github.branch ?? "main"}`;
 }
 
 const DEFAULT_PORT = 3000;

@@ -71,6 +71,8 @@ export interface CloudProvisionInput {
   readonly engine: IacEngine;
   /** The app's GitHub repository (`owner/repo`); absent when it isn't known. */
   readonly githubRepo?: string;
+  /** The repository in the subject of its tokens, from `shared/token-subject`. */
+  readonly githubSubjectRepo: string | undefined;
   readonly cloudflare?: ManagedDnsZone;
   readonly planOnly?: boolean;
   readonly approveHashes?: readonly string[];
@@ -233,6 +235,11 @@ export interface CloudFacts {
   readonly applyStartsStopped: boolean;
   /** The account that the plan names; `undefined` where the credentials alone choose it. */
   readonly plannedAccount: (target: CloudTarget) => string | undefined;
+  /**
+   * Whether a deploy's login is bound to the subject of GitHub's token. False: it is bound to other
+   * claims, or the deploy signs in over SSH.
+   */
+  readonly trustsTokenSubject: (target: CloudTarget) => boolean;
 
   // The app's bucket.
   readonly bucketClient: (facts: ProjectFacts, keyed: boolean) => CloudBucketClient;
@@ -364,7 +371,12 @@ export interface Cloud extends CloudFacts {
   }>;
   readonly drift: (
     deps: PhaseDeps,
-    input: { readonly plan: DeployPlan; readonly engine: IacEngine; readonly githubRepo: string },
+    input: {
+      readonly plan: DeployPlan;
+      readonly engine: IacEngine;
+      readonly githubRepo: string;
+      readonly githubSubjectRepo: string | undefined;
+    },
   ) => Promise<DriftReport>;
   readonly status: (
     deps: PhaseDeps,
