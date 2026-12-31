@@ -445,7 +445,7 @@ describe("status's restore drills on a Docker Swarm in Portainer", () => {
     const drill = (container: string, line: string) => {
       loop(w, container, [`${DRILL_RECORD_PREFIX}${line} part=postgres cleaned=true`]);
       const found = [...w.docker.containers.values()].find(({ name }) =>
-        name.endsWith(`-drill-${container}-1`),
+        name?.endsWith(`-drill-${container}-1`),
       );
       if (found === undefined) throw new Error("no container");
       found.labels = {
