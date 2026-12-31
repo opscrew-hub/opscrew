@@ -33,7 +33,6 @@ import {
   planUptimeTeardown,
   provisionUptime,
   readUptimeRecord,
-  UPTIME_OPEN,
   uptimeEntry,
   uptimeId,
   uptimeStatusLines,
@@ -1006,8 +1005,9 @@ describe("uptimeStatusLines", () => {
 
   it("says apart that a hostname isn't behind Cloudflare Access (#756)", async () => {
     const plan = behindAccess("/");
-    const open = { status: "down", since: "2026-11-25T10:05:00Z", reason: UPTIME_OPEN };
-    const lines = await status(JSON.stringify({ hosts: { "shop.example.com": open } }), { plan });
+    const since = "2026-11-25T10:05:00Z";
+    const open = { "shop.example.com": { status: "open", since } };
+    const lines = await status(JSON.stringify({ hosts: {}, open }), { plan });
     expect(lines[1]).toMatch(
       / shop\.example\.com\/ \(Cloudflare Access's login page, not the app\)/,
     );
@@ -1015,8 +1015,16 @@ describe("uptimeStatusLines", () => {
       "  Down: none",
       "  Not behind Cloudflare Access: shop.example.com since 2026-11-25T10:05:00Z. It belongs there: run `opscrew provision` to put Access back.",
     ]);
-    // The status line knows the reason by the Worker's own words.
-    expect(UPTIME_WORKER_SCRIPT).toContain(JSON.stringify(UPTIME_OPEN));
+    // An outage has a line of its own, and what one run saw isn't said yet.
+    const hosts = { "shop.example.com": { status: "down", since, reason: "not reachable" } };
+    expect((await status(JSON.stringify({ hosts, open }), { plan })).slice(2, 5)).toEqual([
+      "  Down:",
+      "    shop.example.com since 2026-11-25T10:05:00Z: not reachable",
+      lines[3],
+    ]);
+    const suspect = { "shop.example.com": { status: "suspect", since } };
+    const quiet = await status(JSON.stringify({ hosts: {}, open: suspect }), { plan });
+    expect(quiet.join("\n")).not.toContain("Not behind Cloudflare Access:");
   });
 
   it("says where the Worker couldn't ask the app, beside none that is down (#756)", async () => {

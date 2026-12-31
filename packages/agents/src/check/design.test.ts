@@ -196,6 +196,34 @@ describe("checkDesignText with the Cloudflare uptime Worker", () => {
       { public: false, includedMinutes: 2_000, hasIssues: false },
     );
 
+  it("says what it asks behind Cloudflare Access, and what that counts for (#756)", () => {
+    const behind = (healthPath: string) =>
+      DeployPlanSchema.parse({
+        ...cloud,
+        app: { ...cloud.app, healthPath },
+        dns: { provider: "cloudflare", domain: "shop.example.com", proxied: true },
+        security: {
+          ...cloud.security,
+          httpAllowedFrom: "edge",
+          cloudflareAccess: { allowedEmails: ["ops@example.com"] },
+        },
+      });
+    const asks =
+      "Behind Cloudflare Access, it asks each hostname for / too, which must show Access's login page, and posts when the app answers there by itself twice in a row.";
+    expect(text(worker(behind("/"))).lines).toContain(asks);
+    expect(text(worker(behind("/up"))).lines).toContain(
+      `${asks} That is a second request beside the health path, so each such hostname counts twice toward the 40.`,
+    );
+    const actions = DeployPlanSchema.parse({
+      ...behind("/up"),
+      observability: { check: { enabled: true } },
+    });
+    expect(text(actions).lines[0]).toContain(
+      "each hostname's health path and certificate, and whether / shows Cloudflare Access's login page",
+    );
+    expect(text(worker(cloud)).lines.join("\n")).not.toContain("Cloudflare Access");
+  });
+
   it("counts no Actions minutes, and the server reports its own checks with its timer", () => {
     const { lines, warnings } = text(worker(cloud, true));
     expect(lines).toEqual([

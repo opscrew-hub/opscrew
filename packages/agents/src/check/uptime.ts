@@ -782,9 +782,6 @@ export async function uptimeStatusLines(deps: PhaseDeps, plan: DeployPlan): Prom
   return [head, ...lines].map((line) => deps.redactor.redact(line));
 }
 
-/** The Worker's reason for a hostname that belongs behind Cloudflare Access and isn't. */
-export const UPTIME_OPEN = "not behind Cloudflare Access";
-
 async function uptimeState(deps: PhaseDeps, plan: DeployPlan): Promise<string[]> {
   const client = cloudflareConnector(deps).client;
   if (client === undefined) {
@@ -824,9 +821,8 @@ async function uptimeState(deps: PhaseDeps, plan: DeployPlan): Promise<string[]>
       ? `${url} (Cloudflare Access's login page, not the app)`
       : `${url} (and Cloudflare Access's login page on /)`;
   });
-  const failing = Object.entries(state?.hosts ?? {}).filter(([, host]) => host.status === "down");
-  const open = failing.filter(([, host]) => host.reason === UPTIME_OPEN);
-  const down = failing.filter(([, host]) => host.reason !== UPTIME_OPEN);
+  const down = Object.entries(state?.hosts ?? {}).filter(([, host]) => host.status === "down");
+  const open = Object.entries(state?.open ?? {}).filter(([, host]) => host.status === "open");
   const closed = Object.entries(state?.hosts ?? {}).filter(([, host]) => host.status === "closed");
   const servers: string[] = [];
   for (const server of entry.servers ?? []) {
