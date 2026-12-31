@@ -25,8 +25,8 @@ export const ACCESS_LOGIN_FUNCTION: readonly string[] = [
 ];
 
 /**
- * Sets `open` to the status of `$answer` when it shows that the app is open without a login, else
- * to nothing: check.mjs's `isOpenAnswer`, for an answer that isn't the login page.
+ * Sets `open` to the status of `$answer` when it shows that the app isn't behind Access, else to
+ * nothing: check.mjs's `isOpenAnswer`, for an answer that isn't the login page.
  */
 export const OPEN_ANSWER =
   'case "${answer%% *}" in "" | 000 | 403 | 429 | 5??) open= ;; *) open="${answer%% *}" ;; esac';
@@ -76,7 +76,7 @@ export const checksAccess = (plan: DeployPlan): boolean =>
 
 /** What an open app's check says (`$open` is the status it answered). */
 export function openText(plan: DeployPlan, url: string): string {
-  return `${url} answered HTTP $open to a visitor without a login: Cloudflare Access is not in front of the app, so whoever knows the address gets in. Run \\\`${provisionCommand(plan)}\\\`, which puts it back, then deploy again.`;
+  return `${url} belongs behind Cloudflare Access, but it answered HTTP $open and did not send a visitor to Cloudflare Access, so whoever knows the address reaches the app. Run \\\`${provisionCommand(plan)}\\\`, which puts Access back, then deploy again.`;
 }
 
 /** What the check says when Access's login page answered where it belongs. */

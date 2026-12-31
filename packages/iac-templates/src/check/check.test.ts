@@ -145,21 +145,30 @@ describe("renderCheck", () => {
     expect(disk.steps.at(-1).run).toBe("node opscrew/check/check.mjs --only disk:own-shop");
   });
 
-  it("marks each hostname whose health path is behind Cloudflare Access (#756)", () => {
+  it("marks each hostname that belongs behind Cloudflare Access (#756)", () => {
     const plan = testPlan({ domain: "example.com", www: true });
     expect(checkHosts(withAccess(plan, { healthPath: "/" }))).toEqual([
       { hostname: "example.com", healthPath: "/", access: true },
       { hostname: "www.example.com", healthPath: "/", access: true },
     ]);
-    // The health path OpsCrew leaves open is the app's own answer, as without Access.
+    // Also with a health path OpsCrew leaves open: the check asks for the front page beside it.
     expect(checkHosts(withAccess(plan, { healthPath: "/up" }))).toEqual([
-      { hostname: "example.com", healthPath: "/up" },
-      { hostname: "www.example.com", healthPath: "/up" },
+      { hostname: "example.com", healthPath: "/up", access: true },
+      { hostname: "www.example.com", healthPath: "/up", access: true },
     ]);
-    // On Cloudflare's hosting the check asks the front page, whatever the health path.
-    const site = withAccess(cloudflarePlan(), { healthPath: "/up" });
+    expect(checkHosts(plan).some((host) => "access" in host)).toBe(false);
+  });
+
+  it("doesn't mark www on Cloudflare's hosting, which redirects before Access is asked (#756)", () => {
+    const plan = cloudflarePlan();
+    const site = withAccess(
+      { ...plan, dns: { ...plan.dns, www: true } },
+      // The check asks a site for its front page, whatever the health path.
+      { healthPath: "/up" },
+    );
     expect(checkHosts(site)).toEqual([
       { hostname: "docs.example.com", healthPath: "/", access: true },
+      { hostname: "www.docs.example.com", healthPath: "/" },
     ]);
   });
 

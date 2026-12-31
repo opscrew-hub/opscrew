@@ -214,12 +214,12 @@ describe.each(pipelines)("the check from outside on %s (#756)", (_name, shell, b
     }
   });
 
-  it.skipIf(!has(shell))("fails when the app answers without a login", () => {
-    for (const answer of ["200", "404", "302@https://shop.example.com/en"]) {
+  it.skipIf(!has(shell))("fails when the app answers by itself", () => {
+    for (const answer of ["200", "401", "404", "302@https://shop.example.com/en"]) {
       const { status, output } = check("/", answer);
       expect(status, output).toBe(1);
       expect(output).toContain(
-        `answered HTTP ${answer.slice(0, 3)} to a visitor without a login: Cloudflare Access is not in front of the app`,
+        `belongs behind Cloudflare Access, but it answered HTTP ${answer.slice(0, 3)} and did not send a visitor to Cloudflare Access`,
       );
       expect(output).toContain("Run `opscrew provision`");
     }
@@ -230,7 +230,7 @@ describe.each(pipelines)("the check from outside on %s (#756)", (_name, shell, b
       const { status, output } = check("/", answer);
       expect(status, output).toBe(1);
       expect(output).toContain("did not");
-      expect(output).not.toContain("is not in front of the app");
+      expect(output).not.toContain("belongs behind Cloudflare Access");
     }
   });
 

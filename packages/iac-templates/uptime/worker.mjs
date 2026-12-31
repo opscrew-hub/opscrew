@@ -3,10 +3,13 @@
 //
 // Each app that sets `observability.check.runner: cloudflare` has an entry in the Workers KV
 // namespace bound as UPTIME (`entry:<id>`, its hostnames and health path) and its webhook's address
-// in its own Worker secret. Each run fetches each hostname once. The first failure marks it
-// `suspect` in `state:<id>`; a second in a row marks it `down` and posts to the app's webhook; a
-// success clears `suspect` silently and posts "up again" after `down`. The state is written only
-// when it changes, and a change that posts only after the webhook accepted the post.
+// in its own Worker secret. Each run fetches each hostname once, and one behind Cloudflare Access
+// with a health path of its own at `/` too. The first failure marks it `suspect` in `state:<id>`; a
+// second in a row marks it `down` and posts to the app's webhook; a success clears `suspect`
+// silently and posts "up again" after `down`. A hostname that failed one way (not answering, or
+// not behind Access) and now fails the other way is posted once a second run sees that too. The
+// state is written only when it changes, and a change that posts only after the webhook accepted
+// the post.
 //
 // The servers an entry lists check their own disk, snapshots, restore drills, certificates and
 // credentials, and send `POST /report` to the Worker's workers.dev address on a change, and once a
@@ -24,8 +27,8 @@
 /** The free plan's subrequests per run: the fetches, then the posts. */
 const SUBREQUESTS = 50;
 
-/** The hostnames one run checks, leaving 10 subrequests for posts. */
-const MAX_HOSTNAMES = 40;
+/** The requests one run asks hostnames with ({@link requestsOf}), leaving 10 for posts. */
+const MAX_REQUESTS = 40;
 
 /** Fetches at once, under the 6 open connections a run has. */
 const POOL = 5;
@@ -214,9 +217,15 @@ export async function runUptime(env, io) {
     for (const { id: server } of entry.servers ?? []) {
       if (wasStopped[server]) stopped[server] = wasStopped[server];
     }
+    const wasUnasked = state?.unasked ?? {};
+    const unasked = {};
+    for (const { hostname } of entry.hosts) {
+      if (wasUnasked[hostname]) unasked[hostname] = wasUnasked[hostname];
+    }
     const changed =
       Object.keys(old).some((hostname) => next[hostname] === undefined) ||
-      Object.keys(wasStopped).some((server) => stopped[server] === undefined);
+      Object.keys(wasStopped).some((server) => stopped[server] === undefined) ||
+      Object.keys(wasUnasked).some((hostname) => unasked[hostname] === undefined);
     entries.push({
       id,
       entry,
@@ -224,37 +233,48 @@ export async function runUptime(env, io) {
       old,
       next,
       stopped,
+      unasked,
       appStopped: typeof appStopped?.since === "string" ? appStopped : null,
       clearStopped: false,
       changed,
       tried: new Set(),
-      unknown: new Set(),
     });
   }
 
   const tries = entries.flatMap((e) => e.entry.hosts.map((host) => ({ e, host })));
-  if (tries.length > MAX_HOSTNAMES) {
+  let requests = 0;
+  const past = tries.findIndex(({ host }) => {
+    if (requests + requestsOf(host) > MAX_REQUESTS) return true;
+    requests += requestsOf(host);
+    return false;
+  });
+  if (past !== -1) {
     console.log(
-      `${tries.length} hostnames are listed, more than the ${MAX_HOSTNAMES} one run can check, so the last ${tries.length - MAX_HOSTNAMES} are not checked.`,
+      `${tries.length} hostnames are listed, more than one run can check with ${MAX_REQUESTS} requests, so the last ${tries.length - past} are not checked.`,
     );
-    tries.length = MAX_HOSTNAMES;
+    tries.length = past;
   }
   for (const { e, host } of tries) e.tried.add(host.hostname);
   const reasons = await pool(tries, ({ host }) => tryHost(host, io.fetch));
 
-  let budget = SUBREQUESTS - tries.length;
+  let budget = SUBREQUESTS - requests;
   for (const [i, { e, host }] of tries.entries()) {
     const { hostname } = host;
     const reason = reasons[i];
     const current = e.old[hostname];
     const name = label(e.entry);
-    if (reason === LOGIN) {
+    if (reason === LOGIN || reason === UNSURE) {
       // Nothing is known of the app, so its state stays as it was.
-      console.log(
-        `${e.id}: ${hostname} was not checked: Cloudflare Access's login page answers there instead of the app.`,
-      );
-      e.unknown.add(hostname);
+      console.log(`${e.id}: ${hostname} was not checked: ${reason}.`);
+      if (e.unasked[hostname]?.reason !== reason) {
+        e.unasked[hostname] = { since: iso(now), reason };
+        e.changed = true;
+      }
       continue;
+    }
+    if (e.unasked[hostname] !== undefined) {
+      delete e.unasked[hostname];
+      e.changed = true;
     }
     const open = reason === OPEN;
     if (reason === CLOSED) {
@@ -272,9 +292,16 @@ export async function runUptime(env, io) {
       continue;
     }
     if (reason !== null) {
-      // An app that was down and is open now is news of its own, and the other way round.
-      const turned = current?.status === "down" && open !== (current.reason === OPEN);
-      if (current?.status === "down" && !turned) continue;
+      // An app that was down and isn't behind Access now is news of its own, and the other way round.
+      const wasOpen = current?.reason === OPEN;
+      if (current?.status === "down" && open === wasOpen) {
+        // One slow answer doesn't take back that it answers whoever asks.
+        if (open && current.other !== undefined) {
+          e.next[hostname] = { ...current, other: undefined };
+          e.changed = true;
+        }
+        continue;
+      }
       if (current?.status === "stopped" && !open) {
         if (e.appStopped !== null) continue;
         // The server reported running (stopped:<id> cleared), yet the probe still fails:
@@ -319,15 +346,21 @@ export async function runUptime(env, io) {
         e.changed = true;
         continue;
       }
+      if (open !== wasOpen && current.other === undefined) {
+        // The other failure counts once a second run sees it too.
+        e.next[hostname] = { ...current, other: iso(now) };
+        e.changed = true;
+        continue;
+      }
       // From suspect to down: the change counts once its post is accepted.
       if (budget === 0) continue;
       budget--;
-      const since = turned ? iso(now) : current.since;
+      const since = open === wasOpen ? current.since : current.other;
       const message = open
         ? {
             down: true,
-            title: `OpsCrew uptime check: ${name} is open without a login`,
-            text: `OpsCrew uptime check: ${name} is open without a login on ${hostname}: it belongs behind Cloudflare Access, but it answers whoever knows the address, since ${utc(since)}. Run npx opscrew provision to put Access back.`,
+            title: `OpsCrew uptime check: ${name} is ${OPEN}`,
+            text: `OpsCrew uptime check: ${name} is ${OPEN} on ${hostname}: it did not send a visitor to Cloudflare Access, so whoever knows the address reaches the app, since ${utc(since)}. Run npx opscrew provision to put Access back.`,
           }
         : {
             down: true,
@@ -335,7 +368,9 @@ export async function runUptime(env, io) {
             text: `OpsCrew uptime check: ${name} is down on ${hostname}: ${reason}, since ${utc(since)}. Run npx opscrew status to see more.`,
           };
       if (!(await post(e, message, io.fetch))) continue;
-      e.next[hostname] = { status: "down", since, reason };
+      // A down app that once answered without Access stays noted: seen again, it is posted.
+      const other = open === wasOpen && !open ? current.other : undefined;
+      e.next[hostname] = { status: "down", since, reason, other };
       e.changed = true;
       continue;
     }
@@ -361,8 +396,8 @@ export async function runUptime(env, io) {
     const again =
       current.status === "closed"
         ? "is open again"
-        : current.reason === OPEN
-          ? "asks for a login again"
+        : current.reason === OPEN && host.access === true
+          ? "is behind Cloudflare Access again"
           : "is up again";
     const message =
       current.status === "stopped"
@@ -405,23 +440,24 @@ export async function runUptime(env, io) {
 
   for (const e of entries) {
     if (e.changed) {
-      const stopped = Object.keys(e.stopped).length === 0 ? undefined : e.stopped;
-      if (Object.keys(e.next).length === 0 && stopped === undefined) await kv.delete(STATE + e.id);
-      else await kv.put(STATE + e.id, JSON.stringify({ hosts: e.next, stopped }));
+      const [stopped, unasked] = [e.stopped, e.unasked].map((each) =>
+        Object.keys(each).length === 0 ? undefined : each,
+      );
+      const state = { hosts: e.next, stopped, unasked };
+      if (Object.keys(e.next).length === 0 && !stopped && !unasked) await kv.delete(STATE + e.id);
+      else await kv.put(STATE + e.id, JSON.stringify(state));
     }
     if (e.clearStopped && e.appStopped !== null) await kv.delete(STOPPED + e.id);
     // The counts are of the hostnames this run tried; those past the cap are not checked.
-    const states = [...e.tried]
-      .filter((hostname) => !e.unknown.has(hostname))
-      .flatMap((hostname) => e.next[hostname] ?? []);
+    const asked = [...e.tried].filter((hostname) => e.unasked[hostname] === undefined);
+    const states = asked.flatMap((hostname) => e.next[hostname] ?? []);
     const suspect = states.filter((s) => s.status === "suspect").length;
     const stoppedHosts = states.filter((s) => s.status === "stopped").length;
     const closed = states.filter((s) => s.status === "closed").length;
     const down = states.length - suspect - stoppedHosts - closed;
-    const checked = e.tried.size - e.unknown.size;
-    const unchecked = e.entry.hosts.length - checked;
+    const unchecked = e.entry.hosts.length - asked.length;
     console.log(
-      `${e.id}: ${checked - states.length} up, ${suspect} suspect, ${down} down${stoppedHosts === 0 ? "" : `, ${stoppedHosts} stopped`}${closed === 0 ? "" : `, ${closed} closed`}${unchecked === 0 ? "" : `, ${unchecked} not checked`}.`,
+      `${e.id}: ${asked.length - states.length} up, ${suspect} suspect, ${down} down${stoppedHosts === 0 ? "" : `, ${stoppedHosts} stopped`}${closed === 0 ? "" : `, ${closed} closed`}${unchecked === 0 ? "" : `, ${unchecked} not checked`}.`,
     );
   }
 }
@@ -983,11 +1019,14 @@ async function pool(items, fn) {
 /** What {@link tryHost} says of a hostname that shows the page of `opscrew maintenance on` (107). */
 const CLOSED = "closed for maintenance";
 
-/** What {@link tryHost} says where Cloudflare Access's login page answers instead of the app. */
-const LOGIN = "Cloudflare Access's login page";
+/** What {@link tryHost} says where the app can't be asked: its health path is behind Access. */
+const LOGIN = "Cloudflare Access's login page answers there instead of the app";
 
-/** The reason of a hostname that belongs behind Cloudflare Access and answers without a login. */
-const OPEN = "open without a login";
+/** What {@link tryHost} says where the app is up and its front page shows nothing of Access. */
+const UNSURE = "its front page doesn't show whether Cloudflare Access is in front of the app";
+
+/** The reason of a hostname that belongs behind Cloudflare Access and answers by itself. */
+const OPEN = "not behind Cloudflare Access";
 
 /** A copy of check.mjs's `isAccessLogin`: whether an answer sends the visitor to Access's login. */
 export function isAccessLogin({ status, headers }) {
@@ -1009,16 +1048,35 @@ export function isOpenAnswer(status) {
   return status < 500 && status !== 403 && status !== 429;
 }
 
+/** The requests {@link tryHost} asks a hostname with. */
+function requestsOf({ healthPath, access }) {
+  return access === true && healthPath !== "/" ? 2 : 1;
+}
+
 /**
- * One try, which never reads the answer's body: `null` when up, else the failure's reason. Behind
- * Cloudflare Access (`access`), its login page is what counts as up.
+ * One try: `null` when up, else the failure's reason. A hostname that belongs behind Cloudflare
+ * Access (`access`) must answer with its login page on `/`; the app is asked at a health path of
+ * its own, which OpsCrew leaves open.
  */
 async function tryHost({ hostname, healthPath, access }, fetch) {
+  if (access !== true) return ask(`https://${hostname}${healthPath}`, false, fetch);
+  const front = await ask(`https://${hostname}/`, true, fetch);
+  if (healthPath === "/") return front === LOGIN ? null : front;
+  if (front === OPEN) return OPEN;
+  const app = await ask(`https://${hostname}${healthPath}`, false, fetch);
+  return app === null && front !== LOGIN ? UNSURE : app;
+}
+
+/**
+ * One request, which never reads the answer's body: `null` for the app's own answer, else what came
+ * instead. At a page `behind` Access the app's own answer is {@link OPEN}.
+ */
+async function ask(url, behind, fetch) {
   let status;
   let closed = false;
   let login = false;
   try {
-    const response = await fetch(`https://${hostname}${healthPath}`, {
+    const response = await fetch(url, {
       redirect: "manual",
       headers: { "user-agent": "OpsCrew uptime check" },
       signal: AbortSignal.timeout(TIMEOUT_MS),
@@ -1030,9 +1088,9 @@ async function tryHost({ hostname, healthPath, access }, fetch) {
   } catch {
     if (status === undefined) return "not reachable";
   }
-  if (login) return access === true ? null : LOGIN;
+  if (login) return LOGIN;
   if (closed) return CLOSED;
-  if (access === true && isOpenAnswer(status)) return OPEN;
+  if (behind && isOpenAnswer(status)) return OPEN;
   if (status >= 200 && status < 400) return null;
   // Cloudflare's own errors: the origin's certificate, or the origin not answering.
   if (status === 525 || status === 526) return "an invalid certificate";

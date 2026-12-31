@@ -351,7 +351,7 @@ function commentScript(
       ? [
           "  open)",
           text(
-            `The preview runs at $site (commit \`$commit\`), but Cloudflare Access does not ask for a login there, so whoever knows the address can open it. \`${provisionCommand(plan)}\` puts Access back; then re-run this workflow.`,
+            `The preview runs at $site (commit \`$commit\`), but Cloudflare Access does not ask for a login there, so whoever knows the address reaches it. \`${provisionCommand(plan)}\` puts Access back; then re-run this workflow.`,
           ),
         ]
       : []),

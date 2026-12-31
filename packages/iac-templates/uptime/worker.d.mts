@@ -6,7 +6,7 @@ export interface UptimeEntry {
   /** The app's key or name. */
   app: string;
   environment: string;
-  /** With `access`, the health path is behind Cloudflare Access: its login page answers there. */
+  /** With `access`, the hostname belongs behind Cloudflare Access: `/` must show its login page. */
   hosts: { hostname: string; healthPath: string; access?: true }[];
   webhook: "slack" | "discord" | "ntfy";
   /** The name of the Worker secret with the webhook's {@link UptimeHook}, `HOOK_<hex16>`. */
@@ -43,6 +43,8 @@ export interface UptimeHostState {
   /** The first failure of this outage (or when the app was stopped), `2026-11-25T10:05:00Z`. */
   since: string;
   reason: string;
+  /** When it first failed the other way: not behind Access where it was down, or the reverse. */
+  other?: string;
 }
 
 /** `state:<id>`, written only by the Worker's cron: what isn't up (an up one is absent). */
@@ -50,6 +52,8 @@ export interface UptimeState {
   hosts: Record<string, UptimeHostState>;
   /** The servers whose reports stopped, each with the time of its "stopped" alert. */
   stopped?: Record<string, string>;
+  /** The hostnames where the app couldn't be asked, each with since when and why. */
+  unasked?: Record<string, { since: string; reason: string }>;
 }
 
 /**
@@ -145,7 +149,7 @@ export interface UptimeIo {
 }
 
 /**
- * One run: fetches each entry's hostnames once, posts the changes and the servers whose reports
+ * One run: asks each entry's hostnames, posts the changes and the servers whose reports
  * stopped or resumed, and writes the changed states.
  */
 /** The most a report's body holds, in bytes; a longer one is refused with 413. */

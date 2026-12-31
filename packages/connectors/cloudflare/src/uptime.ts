@@ -34,7 +34,10 @@ export const UPTIME_RESOURCES = {
   binding: "UPTIME",
   cron: "*/5 * * * *",
   compatibilityDate: "2026-10-01",
-  /** Most hostnames across the account's entries: 50 subrequests a run leave 10 for posts. */
+  /**
+   * Most hostnames across the account's entries, as {@link countedHosts} counts them: 50
+   * subrequests a run leave 10 for posts.
+   */
   maxHostnames: 40,
 } as const;
 
@@ -61,7 +64,7 @@ const UptimeEntrySchema = z.looseObject({
       z.looseObject({
         hostname: z.string().regex(HOSTNAME),
         healthPath: z.string().regex(/^\/\S*$/),
-        /** Behind Cloudflare Access: its login page is what must answer there. */
+        /** The hostname belongs behind Cloudflare Access: `/` must answer with its login page. */
         access: z.literal(true).optional(),
       }),
     )
@@ -98,6 +101,10 @@ const UptimeStateSchema = z.looseObject({
       reason: z.string(),
     }),
   ),
+  /** The hostnames where the Worker couldn't ask the app, each with since when and why. */
+  unasked: z
+    .record(z.string(), z.looseObject({ since: z.string(), reason: z.string() }))
+    .optional(),
 });
 
 /** The Worker's state of an entry (`state:<id>`): each hostname that isn't up. */
@@ -579,9 +586,10 @@ export function planUptime(
         hint: BUG_HINT,
       });
     }
-    const counted = others.reduce((n, k) => n + (facts.entries[k]?.hosts.length ?? 0), 0);
-    if (counted + entry.hosts.length > UPTIME_RESOURCES.maxHostnames) {
-      findings.push(tooManyHostnames(counted, entry.hosts.length));
+    const counted = others.reduce((n, k) => n + countedHosts(facts.entries[k]?.hosts ?? []), 0);
+    const adding = countedHosts(entry.hosts);
+    if (counted + adding > UPTIME_RESOURCES.maxHostnames) {
+      findings.push(tooManyHostnames(counted, adding));
     }
   } else {
     if (kept?.key !== key) changes.push(...removalOf(facts, desired.id));
@@ -630,10 +638,15 @@ function secretMissing(id: string, secret: string): UptimeFinding {
   };
 }
 
+/** `hosts` as the Worker's requests: it also asks one behind Access with its own health path for `/`. */
+function countedHosts(hosts: UptimeEntry["hosts"]): number {
+  return hosts.reduce((n, host) => n + (host.access && host.healthPath !== "/" ? 2 : 1), 0);
+}
+
 function tooManyHostnames(counted: number, adding: number): UptimeFinding {
   return {
     code: "too-many-hostnames",
-    message: `The uptime Worker checks at most ${UPTIME_RESOURCES.maxHostnames} hostnames in a Cloudflare account (the free plan's 50 requests a run, with room for the alerts). The other OpsCrew apps' entries already count ${plural(counted, "hostname")}, and this one adds ${adding}.`,
+    message: `The uptime Worker checks at most ${UPTIME_RESOURCES.maxHostnames} hostnames in a Cloudflare account (the free plan's 50 requests a run, with room for the alerts; one behind Cloudflare Access with a health path of its own counts twice). The other OpsCrew apps' entries already count ${plural(counted, "hostname")}, and this one adds ${adding}.`,
     hint: 'Keep observability.check.runner: "actions" for this app in opscrew/plan.yaml, or remove the Cloudflare uptime check from an app that no longer needs it, then run the command again.',
   };
 }

@@ -490,6 +490,16 @@ describe("planUptime", () => {
     expect(finding?.message).toContain("at most 40 hostnames");
     expect(finding?.message).toContain("already count 40 hostnames");
     expect(finding?.hint).toContain('observability.check.runner: "actions"');
+
+    // The Worker asks one behind Access with a health path of its own twice (#756).
+    const access = (n: number, healthPath: string) =>
+      many(n).map((hostname) => ({ hostname, healthPath, access: true as const }));
+    blog.hosts = access(39, "/");
+    expect(planUptime(read, wanting(SHOP)).findings).toEqual([]);
+    blog.hosts = access(20, "/up");
+    expect(planUptime(read, wanting(SHOP)).findings[0]?.message).toContain(
+      "already count 40 hostnames",
+    );
   });
 
   it("hashes the same input the same, changes with expect, and never with the secret's value", () => {
@@ -549,6 +559,8 @@ describe("planUptime", () => {
     expect(parseUptimeState(text)?.hosts["a.example.com"]?.status).toBe("down");
     expect(parseUptimeState("not json")).toBeUndefined();
     expect(parseUptimeState('{"hosts":{"a.example.com":{"status":"up"}}}')).toBeUndefined();
+    const unasked = { "a.example.com": { since: "t", reason: "r" } };
+    expect(parseUptimeState(JSON.stringify({ hosts: {}, unasked }))?.unasked).toEqual(unasked);
   });
 });
 

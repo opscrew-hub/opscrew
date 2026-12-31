@@ -31,8 +31,8 @@ export interface CheckEnvironment {
   /** The app's folder name in `/srv/apps` (`plan.app.name`), present for server environments. */
   app?: string;
   /**
-   * With `access`, the health path is behind Cloudflare Access (`security.cloudflareAccess`): its
-   * login page answers there, and any other answer means that the app is open.
+   * With `access`, the hostname belongs behind Cloudflare Access (`security.cloudflareAccess`): `/`
+   * must answer with its login page, and the app itself answers only at a health path of its own.
    */
   hosts: { hostname: string; healthPath: string; access?: true }[];
   /** The server whose disk is checked; absent for Portainer, Cloudflare and GitHub Pages. */
@@ -246,7 +246,7 @@ export function isAccessLogin(answer: {
   headers: { get(name: string): string | null };
 }): boolean;
 
-/** Whether a status, where Access's login page belongs, shows that the app is open without a login. */
+/** Whether a status, where Access's login page belongs, shows that the app isn't behind Access. */
 export function isOpenAnswer(status: number): boolean;
 
 /** Parsed `scheduled <app> crypt ...` state from {@link CHECK_COMMAND}'s output. */
