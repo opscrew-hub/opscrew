@@ -381,7 +381,7 @@ describe.skipIf(SKIP !== undefined)("Portainer's Docker proxy on Docker", () => 
   it(
     "writes 1 GiB chunked into a created container's volume and reads it back, same SHA-256",
     async () => {
-      const transport = standard.dockerProxyTransport(environmentId);
+      const transport = standard.dockerProxyTransport(environmentId, undefined);
       const volume = `${RUN}-volume`;
       const created = await dockerCall(transport, "POST", "/volumes/create", {
         Name: volume,
@@ -440,7 +440,7 @@ describe.skipIf(SKIP !== undefined)("Portainer's Docker proxy on Docker", () => 
         compose: `services:\n  app:\n    image: ${busybox}\n    command: ["sleep", "3600"]\n`,
         env: [],
       });
-      const transport = standard.dockerProxyTransport(environmentId);
+      const transport = standard.dockerProxyTransport(environmentId, undefined);
       const filters = encodeURIComponent(
         JSON.stringify({ label: [`com.docker.compose.project=${stackName}`] }),
       );
@@ -466,7 +466,7 @@ describe.skipIf(SKIP !== undefined)("Portainer's Docker proxy on Docker", () => 
   it(
     "needs the administrator's token for a Compose-labelled container the standard user did not create",
     async () => {
-      const adminTransport = admin.dockerProxyTransport(environmentId);
+      const adminTransport = admin.dockerProxyTransport(environmentId, undefined);
       const project = `${RUN}-other`;
       const created = await dockerCall(
         adminTransport,
@@ -491,7 +491,7 @@ describe.skipIf(SKIP !== undefined)("Portainer's Docker proxy on Docker", () => 
       );
 
       const refused = await dockerCall(
-        standard.dockerProxyTransport(environmentId),
+        standard.dockerProxyTransport(environmentId, undefined),
         "POST",
         `/containers/${id}/stop?t=1`,
       );
@@ -884,12 +884,16 @@ describe.skipIf(SKIP !== undefined)("Portainer's stacks on a Docker Swarm", () =
   it("creates a volume as a stack's own", { timeout: 2 * MINUTES }, async () => {
     const name = `${STACK}_snapshots`;
     const mine = { name, project: STACK };
-    expect(await admin.createStackVolume(environmentId, { name, stack: STACK })).toBe("created");
+    // Portainer on Docker's socket: Docker ignores the node each call names.
+    const { swarmNodeId = "" } = await admin.dockerInfo(environmentId);
+    const node = await admin.swarmNodeName(environmentId, swarmNodeId);
+    await admin.createStackVolume(environmentId, { name, stack: STACK, node });
     expect(await admin.listVolumes(environmentId)).toContainEqual(mine);
     // One that exists keeps its label.
-    await admin.createStackVolume(environmentId, { name, stack: "another" });
+    await admin.createStackVolume(environmentId, { name, stack: "another", node });
     expect(await admin.listVolumes(environmentId)).toContainEqual(mine);
-    expect(await admin.removeVolume(environmentId, name)).toBe("removed");
+    expect(await admin.removeVolume(environmentId, name, node)).toBe("removed");
+    expect(await admin.removeVolume(environmentId, name, node)).toBe("absent");
   });
 
   it("tells when a service was created", { timeout: 2 * MINUTES }, async () => {
@@ -900,9 +904,11 @@ describe.skipIf(SKIP !== undefined)("Portainer's stacks on a Docker Swarm", () =
   });
 
   it("reads that the stack's network is encrypted", { timeout: 2 * MINUTES }, async () => {
-    expect(await admin.networkInspect(environmentId, `${STACK}_edge`)).toMatchObject({
+    expect(await admin.networkInspect(environmentId, `${STACK}_edge`, undefined)).toMatchObject({
       encrypted: true,
     });
-    expect((await admin.networkInspect(environmentId, "ingress"))?.encrypted).toBeUndefined();
+    expect(
+      (await admin.networkInspect(environmentId, "ingress", undefined))?.encrypted,
+    ).toBeUndefined();
   });
 });

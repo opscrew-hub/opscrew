@@ -155,6 +155,11 @@ export interface ContainerSummary {
    * it runs on.
    */
   swarm?: { stack: string; service: string; node: string };
+  /**
+   * The node it is on, by its host name, as Portainer's agents say it on a Swarm: what a call on
+   * this container takes as its `node`. Absent when a single Docker answered the list.
+   */
+  nodeName?: string;
   /** The image it runs, as Docker gives it. */
   image?: string;
   running: boolean;
@@ -197,6 +202,8 @@ export interface VolumeSummary {
   project?: string;
   /** Its `dev.opscrew.preview` label: the app whose pull request's preview it is of. */
   previewOf?: string;
+  /** The node it is on, as {@link ContainerSummary.nodeName}: each node has volumes of its own. */
+  nodeName?: string;
 }
 
 /** A registry entry (its password is never returned by Portainer, nor kept). */
@@ -288,13 +295,22 @@ export interface PortainerClient {
   /**
    * Docker's API on the environment through Portainer's proxy (`/api/endpoints/{id}/docker/…`),
    * streaming both ways with no fixed timeout. Answers come back with any status; errors never
-   * name the token.
+   * name the token. Every request goes to the Swarm node `node` ({@link swarmNodeName}): without
+   * one, Portainer's agents answer from any node. Lists still cover every node.
    */
-  dockerProxyTransport(environmentId: number): DockerTransport;
+  dockerProxyTransport(environmentId: number, node: string | undefined): DockerTransport;
   /** `GET /api/endpoints/{id}/docker/info`. */
   dockerInfo(environmentId: number): Promise<DockerInfo>;
   /** `GET /api/endpoints/{id}/docker/swarm` (manager node only; returns cluster ID). */
   swarmInfo(environmentId: number): Promise<{ id: string }>;
+  /**
+   * The host name of the Swarm node `nodeId` (`GET …/docker/nodes`), as the calls below take it as
+   * their `node`: with Portainer's agent on several nodes, a call about a container, a volume or a
+   * network reaches the node it names, and any node when it names none. Portainer on Docker's
+   * socket ignores it. Stops when the Swarm has no such node, when Portainer can't reach it, and
+   * when its name is another node's too, which the agents can't tell apart.
+   */
+  swarmNodeName(environmentId: number, nodeId: string): Promise<string>;
   /** `GET /api/endpoints/{id}/docker/services` (Swarm manager only). */
   listSwarmServices(environmentId: number): Promise<SwarmServiceSummary[]>;
   /**
@@ -352,21 +368,37 @@ export interface PortainerClient {
    * `GET …/docker/containers/{id}/logs?stdout=1&stderr=1&timestamps=1&tail=N[&since=S]`: the last
    * `tail` lines, sorted by time. `since` is whole Unix seconds or `<seconds>.<nanoseconds>`; to
    * follow, poll with `sinceAfter(last line's time)` (Portainer buffers `follow=1` for ~40 s).
+   * `node` here and below: the node the container is on ({@link ContainerSummary.nodeName}).
    */
   containerLogs(
     environmentId: number,
     containerId: string,
-    options: { tail: number; since?: number | string },
+    options: { tail: number; since?: number | string; node: string | undefined },
   ): Promise<ContainerLogLine[]>;
   /**
    * `GET …/docker/containers/{id}/stats?stream=false` (without `one-shot`, so Docker takes two
    * samples, 1–2 s). The memory limit is {@link containerInspect}'s.
    */
-  containerStats(environmentId: number, containerId: string): Promise<ContainerFigures>;
+  containerStats(
+    environmentId: number,
+    containerId: string,
+    node: string | undefined,
+  ): Promise<ContainerFigures>;
   /** `GET …/docker/containers/{id}/json`, reduced to {@link ContainerInspection}. */
-  containerInspect(environmentId: number, containerId: string): Promise<ContainerInspection>;
-  /** `GET /api/endpoints/{id}/docker/networks/{name}`; `undefined` when there is none. */
-  networkInspect(environmentId: number, name: string): Promise<NetworkInspection | undefined>;
+  containerInspect(
+    environmentId: number,
+    containerId: string,
+    node: string | undefined,
+  ): Promise<ContainerInspection>;
+  /**
+   * `GET /api/endpoints/{id}/docker/networks/{name}` on `node`; `undefined` when it has none. A
+   * Swarm's networks are all on a manager, on a worker only those its containers use.
+   */
+  networkInspect(
+    environmentId: number,
+    name: string,
+    node: string | undefined,
+  ): Promise<NetworkInspection | undefined>;
   /**
    * Runs `command` in a running container through Docker's exec (`POST …/containers/{id}/exec`,
    * `POST …/exec/{id}/start`, `GET …/exec/{id}/json`) with no stdin and no TTY, `env` only in its
@@ -376,7 +408,11 @@ export interface PortainerClient {
   containerExec(
     environmentId: number,
     containerId: string,
-    input: { command: readonly string[]; env: Readonly<Record<string, string>> },
+    input: {
+      command: readonly string[];
+      env: Readonly<Record<string, string>>;
+      node: string | undefined;
+    },
   ): Promise<number>;
   /**
    * {@link containerExec} for a command whose output says nothing secret by itself: returns what it
@@ -386,23 +422,29 @@ export interface PortainerClient {
   containerExecOutput(
     environmentId: number,
     containerId: string,
-    input: { command: readonly string[]; timeoutMs?: number },
+    input: { command: readonly string[]; timeoutMs?: number; node: string | undefined },
   ): Promise<{ exitCode: number; output: string }>;
   /**
-   * `GET /api/endpoints/{id}/docker/volumes`: every volume, with its Compose project or Swarm stack
+   * `GET /api/endpoints/{id}/docker/volumes`: every volume, on a Swarm those of every node
+   * Portainer's agents reach, with its Compose project or Swarm stack
    * (`com.docker.stack.namespace`) as `project`.
    */
   listVolumes(environmentId: number): Promise<VolumeSummary[]>;
   /**
-   * `POST /api/endpoints/{id}/docker/volumes/create`, labelled as the Swarm stack `stack`'s, on the
-   * node Portainer reaches. `exists` (with whatever labels) when that node has one of that name.
+   * `POST /api/endpoints/{id}/docker/volumes/create` on the Swarm node `node`
+   * ({@link swarmNodeName}), labelled as the Swarm stack `stack`'s. Docker leaves one of that name
+   * there as it is.
    */
   createStackVolume(
     environmentId: number,
-    input: { name: string; stack: string },
-  ): Promise<"created" | "exists">;
-  /** `DELETE /api/endpoints/{id}/docker/volumes/{name}`. */
-  removeVolume(environmentId: number, name: string): Promise<"removed" | "absent">;
+    input: { name: string; stack: string; node: string },
+  ): Promise<void>;
+  /** `DELETE /api/endpoints/{id}/docker/volumes/{name}` on `node`; `absent` when it has none. */
+  removeVolume(
+    environmentId: number,
+    name: string,
+    node: string | undefined,
+  ): Promise<"removed" | "absent">;
   /** `GET /api/endpoints/{id}/registries`: the entries the token's user may use there. */
   listEnvironmentRegistries(environmentId: number): Promise<RegistrySummary[]>;
   /** `GET /api/registries` (administrators only). */
@@ -563,6 +605,8 @@ export function portainerClient(
     action: string;
     /** This request's timeout, when it may take longer than the client's. */
     timeoutMs?: number;
+    /** The Swarm node it goes to, by its host name. */
+    node?: string | undefined;
     /** What a 403 means here, as an access the user can grant. */
     access?: string;
     /** What to do about a 403, when the default hint does not fit. */
@@ -580,6 +624,7 @@ export function portainerClient(
     };
     if (spec.auth !== false) headers["X-API-Key"] = token;
     if (spec.body !== undefined) headers["Content-Type"] = "application/json";
+    Object.assign(headers, nodeHeader(spec.node));
     const response = await request({
       method: spec.method,
       path: spec.path,
@@ -674,6 +719,66 @@ export function portainerClient(
     };
   }
 
+  async function environments(): Promise<PortainerEnvironment[]> {
+    const list = await get("/api/endpoints", z.array(endpointSchema), "list its environments");
+    return list.map((endpoint) => ({
+      id: endpoint.Id,
+      name: endpoint.Name,
+      type: endpoint.Type,
+      ...(endpoint.Status !== undefined && { status: endpoint.Status }),
+      ...(endpoint.Snapshots?.[0]?.Swarm !== undefined && {
+        swarm: endpoint.Snapshots[0].Swarm,
+      }),
+    }));
+  }
+
+  async function containers(environmentId: number): Promise<ContainerSummary[]> {
+    const list = await get(
+      `/api/endpoints/${id(environmentId)}/docker/containers/json?all=1`,
+      z.array(containerSchema),
+      "list the environment's containers",
+      "list the environment's containers",
+    );
+    return list.map((container) => {
+      const project = container.Labels?.[COMPOSE_PROJECT_LABEL];
+      const oneOff = container.Labels?.[COMPOSE_ONEOFF_LABEL] === "True";
+      const service = oneOff ? undefined : container.Labels?.[COMPOSE_SERVICE_LABEL];
+      const stack = container.Labels?.[SWARM_STACK_LABEL];
+      const swarmService = container.Labels?.[SWARM_SERVICE_LABEL];
+      const node = container.Labels?.[SWARM_NODE_LABEL];
+      const ports = new Set<number>();
+      const portSpecs = new Map<string, { port: number; protocol: "tcp" | "udp" }>();
+      for (const port of container.Ports ?? []) {
+        if (port.PublicPort !== undefined && port.PublicPort > 0) {
+          ports.add(port.PublicPort);
+          const proto = port.Type?.toLowerCase();
+          if (proto === "tcp" || proto === "udp") {
+            portSpecs.set(`${port.PublicPort}/${proto}`, {
+              port: port.PublicPort,
+              protocol: proto,
+            });
+          }
+        }
+      }
+      const sortedSpecs = [...portSpecs.values()].sort(
+        (a, b) => a.port - b.port || a.protocol.localeCompare(b.protocol),
+      );
+      return {
+        id: container.Id,
+        ...(project !== undefined && { project }),
+        ...(service !== undefined && { service }),
+        ...(stack !== undefined &&
+          swarmService !== undefined &&
+          node !== undefined && { swarm: { stack, service: swarmService, node } }),
+        ...nodeNameOf(container),
+        ...(container.Image !== undefined && container.Image !== "" && { image: container.Image }),
+        running: container.State === "running",
+        publishedPorts: [...ports].sort((a, b) => a - b),
+        ...(sortedSpecs.length > 0 ? { publishedPortSpecs: sortedSpecs } : {}),
+      };
+    });
+  }
+
   /** Runs a command in a container through Docker's exec; its output stream and exit code. */
   async function exec(
     environmentId: number,
@@ -682,8 +787,10 @@ export function portainerClient(
       command: readonly string[];
       env: Readonly<Record<string, string>>;
       timeoutMs?: number;
+      node: string | undefined;
     },
   ): Promise<{ exitCode: number; bytes: Uint8Array }> {
+    const { node } = input;
     if (input.command.length === 0) {
       throw new OpsCrewError("INTERNAL", "A command to run in a container has a program.");
     }
@@ -705,6 +812,7 @@ export function portainerClient(
         Cmd: input.command,
         Env: env,
       },
+      node,
       schema: execCreatedSchema,
       action: "run a command in the container",
       ...EXEC_ACCESS,
@@ -717,6 +825,7 @@ export function portainerClient(
       body: { Detach: false, Tty: false },
       action: "run a command in the container",
       raw: true,
+      node,
       timeoutMs: input.timeoutMs ?? EXEC_TIMEOUT_MS,
       ...EXEC_ACCESS,
     })) as PinnedResponse;
@@ -726,6 +835,7 @@ export function portainerClient(
       const state = (await call({
         method: "GET",
         path: `${path}/json`,
+        node,
         schema: execStateSchema,
         action: "read how the command in the container ended",
         ...EXEC_ACCESS,
@@ -809,20 +919,10 @@ export function portainerClient(
         role: user.Role === 1 ? "admin" : "user",
       } satisfies PortainerUser;
     },
-    async listEnvironments() {
-      const list = await get("/api/endpoints", z.array(endpointSchema), "list its environments");
-      return list.map((endpoint) => ({
-        id: endpoint.Id,
-        name: endpoint.Name,
-        type: endpoint.Type,
-        ...(endpoint.Status !== undefined && { status: endpoint.Status }),
-        ...(endpoint.Snapshots?.[0]?.Swarm !== undefined && {
-          swarm: endpoint.Snapshots[0].Swarm,
-        }),
-      }));
-    },
-    dockerProxyTransport(environmentId) {
+    listEnvironments: environments,
+    dockerProxyTransport(environmentId, node) {
       const prefix = `/api/endpoints/${id(environmentId)}/docker`;
+      const toNode = nodeHeader(node);
       return {
         async request(docker) {
           // The path stays below the environment's proxy: no relative segments.
@@ -836,7 +936,7 @@ export function portainerClient(
           return stream({
             method: docker.method,
             path: `${prefix}${docker.path}`,
-            headers: { ...docker.headers, "User-Agent": USER_AGENT, "X-API-Key": token },
+            headers: { ...docker.headers, ...toNode, "User-Agent": USER_AGENT, "X-API-Key": token },
             ...(docker.body !== undefined && { body: docker.body }),
             ...(docker.signal !== undefined && { signal: docker.signal }),
           }).catch((error: unknown) => {
@@ -854,6 +954,56 @@ export function portainerClient(
         "use the environment",
       );
       return { id: swarm.ID };
+    },
+    async swarmNodeName(environmentId, nodeId) {
+      const nodes = await get(
+        `/api/endpoints/${id(environmentId)}/docker/nodes`,
+        z.array(swarmNodeSchema),
+        "list the Docker Swarm's nodes",
+        "use the environment",
+      );
+      const stop = (message: string, hint: string) =>
+        new OpsCrewError(
+          "PHASE_PRECONDITION",
+          `${message} OpsCrew never guesses which node has it.`,
+          {
+            hint,
+          },
+        );
+      const name = nodes.find((node) => node.ID === nodeId)?.Description?.Hostname;
+      if (name === undefined || name === "") {
+        throw stop(
+          `Your app's data is on the Swarm node ${nodeId}, but the Docker Swarm in Portainer has no such node now.`,
+          "Check the Swarm's nodes in Portainer (Swarm), and that its environment is the Swarm the app runs on.",
+        );
+      }
+      const reached = (await dockerInfo(environmentId)).swarmNodeId === nodeId;
+      const environment = (await environments()).find((item) => item.id === environmentId);
+      const unreachable = () =>
+        stop(
+          `Your app's data is on the Swarm node ${name} (${nodeId}), but your Portainer reaches another node only.`,
+          `Connect Portainer's environment to ${name}, or to Portainer's agent as a global service on the Swarm, then try again.`,
+        );
+      // Only Portainer's agent (type 2) reaches more than one node.
+      if (environment?.type !== AGENT_ENVIRONMENT) {
+        if (!reached) throw unreachable();
+        return name;
+      }
+      const alike = nodes.filter(
+        (node) => node.Description?.Hostname === name && node.Status?.State !== "down",
+      );
+      if (alike.length > 1) {
+        throw stop(
+          `Your app's data is on the Swarm node ${nodeId}, but ${alike.length} nodes of your Docker Swarm have its host name, ${name}, and Portainer's agents tell nodes apart by that name.`,
+          "Give each node a host name of its own, restart Docker and Portainer's agent on it, then try again.",
+        );
+      }
+      // An agent on its own (not a service on the Swarm) answers for its own node, whatever the
+      // call names; agents that know each other say which node each container is on.
+      if (!reached && !(await containers(environmentId)).some((item) => item.nodeName)) {
+        throw unreachable();
+      }
+      return name;
     },
     async listSwarmServices(environmentId) {
       const list = await get(
@@ -1005,52 +1155,7 @@ export function portainerClient(
       });
     },
     removeSwarmSecret: (environmentId, name) => removeSwarmObject("secret", environmentId, name),
-    async listContainers(environmentId) {
-      const list = await get(
-        `/api/endpoints/${id(environmentId)}/docker/containers/json?all=1`,
-        z.array(containerSchema),
-        "list the environment's containers",
-        "list the environment's containers",
-      );
-      return list.map((container) => {
-        const project = container.Labels?.[COMPOSE_PROJECT_LABEL];
-        const oneOff = container.Labels?.[COMPOSE_ONEOFF_LABEL] === "True";
-        const service = oneOff ? undefined : container.Labels?.[COMPOSE_SERVICE_LABEL];
-        const stack = container.Labels?.[SWARM_STACK_LABEL];
-        const swarmService = container.Labels?.[SWARM_SERVICE_LABEL];
-        const node = container.Labels?.[SWARM_NODE_LABEL];
-        const ports = new Set<number>();
-        const portSpecs = new Map<string, { port: number; protocol: "tcp" | "udp" }>();
-        for (const port of container.Ports ?? []) {
-          if (port.PublicPort !== undefined && port.PublicPort > 0) {
-            ports.add(port.PublicPort);
-            const proto = port.Type?.toLowerCase();
-            if (proto === "tcp" || proto === "udp") {
-              portSpecs.set(`${port.PublicPort}/${proto}`, {
-                port: port.PublicPort,
-                protocol: proto,
-              });
-            }
-          }
-        }
-        const sortedSpecs = [...portSpecs.values()].sort(
-          (a, b) => a.port - b.port || a.protocol.localeCompare(b.protocol),
-        );
-        return {
-          id: container.Id,
-          ...(project !== undefined && { project }),
-          ...(service !== undefined && { service }),
-          ...(stack !== undefined &&
-            swarmService !== undefined &&
-            node !== undefined && { swarm: { stack, service: swarmService, node } }),
-          ...(container.Image !== undefined &&
-            container.Image !== "" && { image: container.Image }),
-          running: container.State === "running",
-          publishedPorts: [...ports].sort((a, b) => a - b),
-          ...(sortedSpecs.length > 0 ? { publishedPortSpecs: sortedSpecs } : {}),
-        };
-      });
-    },
+    listContainers: containers,
     async containerLogs(environmentId, containerId, options) {
       if (!Number.isSafeInteger(options.tail) || options.tail <= 0) {
         throw new OpsCrewError("INTERNAL", "The log tail is a positive whole number of lines.");
@@ -1061,6 +1166,7 @@ export function portainerClient(
         path: `${containerPath(environmentId, containerId)}/logs?stdout=1&stderr=1&timestamps=1&tail=${options.tail}${since}`,
         action: "read the container's logs",
         raw: true,
+        node: options.node,
         ...CONTAINER_ACCESS,
       })) as PinnedResponse;
       if (response.bytes === undefined) {
@@ -1073,21 +1179,23 @@ export function portainerClient(
         throw redactError(error, redactor);
       }
     },
-    async containerStats(environmentId, containerId) {
+    async containerStats(environmentId, containerId, node) {
       const stats = (await call({
         method: "GET",
         path: `${containerPath(environmentId, containerId)}/stats?stream=false`,
         schema: dockerStatsSchema,
+        node,
         action: "read the container's CPU and memory",
         ...CONTAINER_ACCESS,
       })) as z.output<typeof dockerStatsSchema>;
       return containerFigures(stats);
     },
-    async containerInspect(environmentId, containerId) {
+    async containerInspect(environmentId, containerId, node) {
       const details = (await call({
         method: "GET",
         path: `${containerPath(environmentId, containerId)}/json`,
         schema: inspectSchema,
+        node,
         action: "inspect the container",
         ...CONTAINER_ACCESS,
       })) as z.output<typeof inspectSchema>;
@@ -1104,7 +1212,7 @@ export function portainerClient(
           : { health: details.State.Health.Status }),
       };
     },
-    async networkInspect(environmentId, name) {
+    async networkInspect(environmentId, name, node) {
       if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,254}$/.test(name)) {
         throw new OpsCrewError("INTERNAL", "A network name is letters, digits, '_', '.' and '-'.");
       }
@@ -1112,6 +1220,7 @@ export function portainerClient(
         method: "GET",
         path: `/api/endpoints/${id(environmentId)}/docker/networks/${name}`,
         schema: networkSchema,
+        node,
         action: `inspect the network ${name}`,
         access: "use the environment",
         notFound: "absent",
@@ -1150,6 +1259,7 @@ export function portainerClient(
           name: volume.Name,
           ...(project !== undefined && { project }),
           ...(previewOf !== undefined && previewOf !== "" && { previewOf }),
+          ...nodeNameOf(volume),
         };
       });
     },
@@ -1158,21 +1268,16 @@ export function portainerClient(
       if (!name.success) {
         throw new OpsCrewError("INVALID_INPUT", "That is not a Docker volume name.");
       }
-      try {
-        await call({
-          method: "POST",
-          path: `/api/endpoints/${id(environmentId)}/docker/volumes/create`,
-          body: { Name: name.data, Labels: { [SWARM_STACK_LABEL]: input.stack } },
-          action: `create the volume ${name.data}`,
-          access: "create the app's volumes",
-        });
-        return "created";
-      } catch (error) {
-        if (error instanceof PortainerApiError && error.status === 409) return "exists";
-        throw error;
-      }
+      await call({
+        method: "POST",
+        path: `/api/endpoints/${id(environmentId)}/docker/volumes/create`,
+        body: { Name: name.data, Labels: { [SWARM_STACK_LABEL]: input.stack } },
+        node: input.node,
+        action: `create the volume ${name.data}`,
+        access: "create the app's volumes",
+      });
     },
-    async removeVolume(environmentId, name) {
+    async removeVolume(environmentId, name, node) {
       const valid = VolumeNameSchema.safeParse(name);
       if (!valid.success) {
         throw new OpsCrewError("INVALID_INPUT", "That is not a Docker volume name.");
@@ -1180,6 +1285,7 @@ export function portainerClient(
       const result = await call({
         method: "DELETE",
         path: `/api/endpoints/${id(environmentId)}/docker/volumes/${encodeURIComponent(valid.data)}`,
+        node,
         action: `delete the volume ${valid.data}`,
         access: "delete the app's volumes",
         notFound: "absent",
@@ -1527,6 +1633,25 @@ function id(value: number): number {
 }
 
 /** `/api/endpoints/{id}/docker/containers/{container}` for a checked id or name. */
+/** Portainer's type of an environment its agent answers for. */
+const AGENT_ENVIRONMENT = 2;
+
+/**
+ * The header that sends a call to the Swarm node `node`: Portainer passes it on, its agents forward
+ * the call to that node's, and Docker itself ignores it.
+ */
+function nodeHeader(node: string | undefined): Record<string, string> {
+  if (node === undefined) return {};
+  if (!/^[\x21-\x7e]{1,255}$/.test(node)) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      "The Swarm node's host name has characters other than letters, digits, dots and dashes, so OpsCrew can't name it to Portainer.",
+      { hint: "Give the node a plain host name, restart Docker on it, then try again." },
+    );
+  }
+  return { "X-PortainerAgent-Target": node };
+}
+
 function containerPath(environmentId: number, containerId: string): string {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(containerId)) {
     throw new OpsCrewError("INTERNAL", "A container id is letters, digits, '_', '.' and '-'.");
@@ -1590,7 +1715,12 @@ function redactError(error: unknown, redactor: Redactor): unknown {
 function apiError(
   status: number,
   body: string,
-  { action, access, forbiddenHint }: { action: string; access?: string; forbiddenHint?: string },
+  {
+    action,
+    access,
+    forbiddenHint,
+    node,
+  }: { action: string; access?: string; forbiddenHint?: string; node?: string | undefined },
   redactor: Redactor,
 ): PortainerApiError {
   let detail = "";
@@ -1639,9 +1769,11 @@ function apiError(
     "PROVIDER_ERROR",
     status,
     `Portainer could not ${action} (HTTP ${status})${suffix}.`,
-    status >= 500
-      ? "Check Portainer's logs and that the environment is up, then try again."
-      : "Check the request in Portainer and try again; if it keeps failing, please report it to OpsCrew.",
+    status >= 500 && node !== undefined && /\bagent\b/i.test(safe)
+      ? `Portainer's agent on the node ${node} doesn't answer: check in Portainer that the node is up and that the agent runs on it, then try again.`
+      : status >= 500
+        ? "Check Portainer's logs and that the environment is up, then try again."
+        : "Check the request in Portainer and try again; if it keeps failing, please report it to OpsCrew.",
   );
 }
 
@@ -1737,10 +1869,27 @@ const swarmServiceSchema = z.object({
     .nullable()
     .optional(),
 });
+/** A node of `GET /docker/nodes`. */
+const swarmNodeSchema = z.object({
+  ID: z.string(),
+  Description: z.object({ Hostname: z.string().optional() }).optional(),
+  Status: z.object({ State: z.string().optional() }).optional(),
+});
+/** What Portainer's agent adds to each item of a list: the node that one is on. */
+const onNodeSchema = z
+  .object({ Agent: z.object({ NodeName: z.string().optional() }).nullable().optional() })
+  .nullable()
+  .optional();
+/** {@link ContainerSummary.nodeName} of an item of such a list. */
+function nodeNameOf(item: { Portainer?: z.output<typeof onNodeSchema> }): { nodeName?: string } {
+  const nodeName = item.Portainer?.Agent?.NodeName;
+  return nodeName === undefined || nodeName === "" ? {} : { nodeName };
+}
 const containerSchema = z.object({
   Image: z.string().optional(),
   Id: z.string().min(1),
   Labels: labelsSchema,
+  Portainer: onNodeSchema,
   State: z.string().optional(),
   Ports: z
     .array(z.object({ PublicPort: z.int().optional(), Type: z.string().optional() }))
@@ -1772,7 +1921,7 @@ const execCreatedSchema = z.object({ Id: z.string().regex(/^[0-9a-f]{64}$/) });
 const execStateSchema = z.object({ Running: z.boolean(), ExitCode: z.int().nullable() });
 const volumesSchema = z.object({
   Volumes: z
-    .array(z.object({ Name: z.string(), Labels: labelsSchema }))
+    .array(z.object({ Name: z.string(), Labels: labelsSchema, Portainer: onNodeSchema }))
     .nullable()
     .optional(),
 });

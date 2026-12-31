@@ -595,7 +595,7 @@ describe("planStackTeardown", () => {
     ).toMatchObject({
       state: "blocked",
       reason:
-        "Portainer shows no stack for opscrew-shop_db-data (an earlier OpsCrew's scheduled snapshots could make volumes that way), and OpsCrew deletes no volume it can't tell is the app's. Run the command again without --delete-data. Then check that it holds only this app's data, and delete it yourself under Volumes in Portainer.",
+        "Portainer shows no stack for opscrew-shop_db-data, and OpsCrew deletes no volume it can't tell is the app's. Run the command again without --delete-data. Then check that it holds only this app's data, and delete it yourself under Volumes in Portainer.",
     });
     // Not seen at all (for example a limited token after the stack is gone): nothing to compare.
     const unseen = setUp(await world().inspect());
@@ -1334,7 +1334,7 @@ describe("planSwarmScheduleStack (T11309, FR-11311)", () => {
     const createdCalls: string[] = [];
     const client = {
       listVolumes: async () => [],
-      createStackVolume: async () => "created" as const,
+      createStackVolume: async () => {},
       createSwarmStringStack: async (_eid: number, _sid: string, input: { name: string }) => {
         createdCalls.push(input.name);
         return { id: 42, name: input.name, type: 1, endpointId: 3, status: 1, env: [] } as never;
@@ -1359,21 +1359,24 @@ describe("planSwarmScheduleStack (T11309, FR-11311)", () => {
     const volumes = ["opscrew-shop_snapshots", "opscrew-shop_cache_data"];
     const planned = planSwarmScheduleStack(
       { stacks: [] },
-      { ...at, compose: SAFE_COMPOSE, volumes },
+      { ...at, compose: SAFE_COMPOSE, volumes: { names: volumes, node: "swarm-1" } },
     );
     expect(planned.changes[0]).toEqual({
       id: "volumes",
       title:
-        "Create the volumes opscrew-shop_snapshots, opscrew-shop_cache_data for the app stack opscrew-shop where they don't exist yet",
+        "Create the volumes opscrew-shop_snapshots, opscrew-shop_cache_data for the app stack opscrew-shop on the node swarm-1 where they don't exist yet",
       state: "change",
-      params: { action: "create", names: volumes, stack: "opscrew-shop" },
+      params: { action: "create", names: volumes, stack: "opscrew-shop", node: "swarm-1" },
     });
     const calls: unknown[] = [];
     const client = {
-      listVolumes: async () => [{ name: "opscrew-shop_snapshots", project: "opscrew-shop" }],
-      createStackVolume: async (_eid: number, input: { name: string; stack: string }) => {
+      // Each node has volumes of its own: another node's cache is not the data node's.
+      listVolumes: async () => [
+        { name: "opscrew-shop_snapshots", project: "opscrew-shop", nodeName: "swarm-1" },
+        { name: "opscrew-shop_cache_data", nodeName: "swarm-2" },
+      ],
+      createStackVolume: async (_eid: number, input: unknown) => {
         calls.push(input);
-        return "created" as const;
       },
       createSwarmStringStack: async () => {
         calls.push("stack");
@@ -1386,12 +1389,19 @@ describe("planSwarmScheduleStack (T11309, FR-11311)", () => {
       approvedHash: stackPlanHash(planned),
       compose: SAFE_COMPOSE,
     });
-    expect(calls).toEqual([{ name: "opscrew-shop_cache_data", stack: "opscrew-shop" }, "stack"]);
+    expect(calls).toEqual([
+      { name: "opscrew-shop_cache_data", stack: "opscrew-shop", node: "swarm-1" },
+      "stack",
+    ]);
 
     expect(() =>
       planSwarmScheduleStack(
         { stacks: [] },
-        { ...at, compose: SAFE_COMPOSE, volumes: ["opscrew-blog_cache_data"] },
+        {
+          ...at,
+          compose: SAFE_COMPOSE,
+          volumes: { names: ["opscrew-blog_cache_data"], node: "swarm-1" },
+        },
       ),
     ).toThrow(/opscrew-shop_/);
   });

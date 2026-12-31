@@ -29,7 +29,7 @@ import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { withDeploysPausedUntilDone } from "../move/deploys";
 import type { SwarmWait } from "../own/swarm-stages";
-import { swarmDataNode } from "../portainer/swarm";
+import { appDataNode, swarmDataNode } from "../portainer/swarm";
 import { setupGitHub } from "../provision/credentials";
 import { requireNoCloudflareMove } from "../provision/guard";
 import { requirePortainerConnection, requirePortainerToken } from "../provision/portainer";
@@ -98,10 +98,16 @@ async function requireWholeData(
   if (!volumes.some(({ name }) => name === volume)) return;
   const { root, environment, app } = deps.paths;
   const flags = await commandFlags(root, environment, app);
+  const node = await appDataNode(deps.paths, plan, client);
   const docker = dockerClient(
-    provision.docker?.(APP_SERVER) ?? client.dockerProxyTransport(environmentId),
+    provision.docker?.(APP_SERVER) ?? client.dockerProxyTransport(environmentId, node?.name),
   );
-  const place = placeOf(client, docker, { plan, recorded, flags });
+  const place = placeOf(client, docker, {
+    plan,
+    recorded,
+    flags,
+    ...(node === undefined ? {} : { node }),
+  });
   const { parts, services } = await readStopped(place, await stackContainers(place));
   if (parts.size === 0) return;
   const { what, commands, older, keep } = partlyChanged(place, parts, services);
@@ -377,7 +383,11 @@ export async function rotatePortainerServices(
       async startCommand(service) {
         const container = await containerOf(service);
         if (container === undefined) return undefined;
-        const inspected = await (await connect()).containerInspect(environmentId, container.id);
+        const inspected = await (await connect()).containerInspect(
+          environmentId,
+          container.id,
+          container.nodeName,
+        );
         return {
           ...(inspected.command === undefined ? {} : { command: inspected.command }),
           ...(inspected.entrypoint === undefined ? {} : { entrypoint: inspected.entrypoint }),
@@ -390,6 +400,7 @@ export async function rotatePortainerServices(
           return (await connect()).containerExec(environmentId, container.id, {
             command: words,
             env: { OPSCREW_OLD: values.old, OPSCREW_NEW: values.new },
+            node: container.nodeName,
           });
         };
         const exitCode =

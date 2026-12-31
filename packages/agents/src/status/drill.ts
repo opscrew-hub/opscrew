@@ -44,7 +44,7 @@ import {
   type DrillTarget,
   HOSTING_NOT_RESTORED,
 } from "../snapshot/drill-report";
-import { portainerPlace } from "../snapshot/portainer";
+import { onDataNode, portainerPlace } from "../snapshot/portainer";
 import type { SnapshotServices } from "../snapshot/types";
 
 /** Why a drill was skipped or failed, by the target's fixed word, in a few words. */
@@ -290,7 +290,7 @@ async function readDumpDrills(
       ];
   // A Swarm keeps a service's last few containers.
   const loops = new Map<string, DrillRecord[]>();
-  for (const container of await place.docker.listContainers([of])) {
+  for (const container of onDataNode(place, await place.docker.listContainers([of]))) {
     const name = nameOf(container.labels) ?? "";
     if (!name.startsWith("drill-")) continue;
     const { stdout } = await place.docker.containerLogs(container.id);

@@ -577,7 +577,8 @@ async function portainerLogs(
     },
     ...pollPortainerLogs(
       async (container, query) => ({
-        lines: await client.containerLogs(environmentId, container, query),
+        // A single Docker's: on a Swarm, the logs are its services'.
+        lines: await client.containerLogs(environmentId, container, { ...query, node: undefined }),
       }),
       { now: () => deps.clock.now(), sleep, overlapSeconds: 0 },
     ),

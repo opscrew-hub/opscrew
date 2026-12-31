@@ -253,8 +253,8 @@ describe.skipIf(SKIP !== undefined)("partly changed data in a real Portainer", (
     });
     const factory: PortainerClientFactory = (endpoint, token, deps) => {
       const real = portainerClient(endpoint, token, deps);
-      const transport = (id: number): DockerTransport => {
-        const inner = real.dockerProxyTransport(id);
+      const transport = (id: number, node: string | undefined): DockerTransport => {
+        const inner = real.dockerProxyTransport(id, node);
         return {
           ...inner,
           request: (init) =>

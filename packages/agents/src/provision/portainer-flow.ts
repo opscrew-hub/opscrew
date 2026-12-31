@@ -755,10 +755,17 @@ export function preparePortainerStacks(
     const { root, environment, app } = deps.paths;
     const flags = await commandFlags(root, environment, app);
     const docker = dockerClient(
-      input.transport?.() ?? client.dockerProxyTransport(target.environmentId),
+      input.transport?.() ??
+        client.dockerProxyTransport(target.environmentId, input.swarm?.dataNodeName),
     );
+    const node =
+      input.swarm === undefined
+        ? {}
+        : { node: { id: input.swarm.dataNodeId, name: input.swarm.dataNodeName } };
     try {
-      await settleStopped(placeOf(client, docker, { plan, recorded: created.volumes, flags }));
+      await settleStopped(
+        placeOf(client, docker, { plan, recorded: created.volumes, flags, ...node }),
+      );
     } catch (error) {
       deps.reporter.warn(
         `OpsCrew could not check whether the app ran on data that an earlier restore left partly changed: ${deps.redactor.redact(reasonOf(error))}. If the app doesn't start, \`opscrew status${flags}\` says whether that is why.`,
@@ -1057,10 +1064,11 @@ async function portainerSwarm(
   if (swarm !== true) return undefined;
   const requirements = await input.requirements();
   const dataNodeId = await swarmDataNode(deps.paths, plan, input.facts, command);
+  const dataNodeName = await client.swarmNodeName(environmentId, dataNodeId);
   const stack = portainerStackName(plan);
   const networks: { name: string; encrypted: boolean }[] = [];
   for (const network of ["edge", "internal", "status"]) {
-    const live = await client.networkInspect(environmentId, `${stack}_${network}`);
+    const live = await client.networkInspect(environmentId, `${stack}_${network}`, dataNodeName);
     if (live !== undefined) networks.push({ name: live.name, encrypted: live.encrypted === true });
   }
   const encryption = swarmEncryptionRefusal(
@@ -1071,6 +1079,7 @@ async function portainerSwarm(
   if (encryption !== undefined) throw encryption;
   return {
     dataNodeId,
+    dataNodeName,
     ...(requirements?.contactEmail ? { acmeEmail: requirements.contactEmail } : {}),
   };
 }
@@ -1638,7 +1647,8 @@ export async function provisionPortainer(
   /** The Portainer host's Docker, through Portainer's Docker proxy. */
   const hostDocker = () =>
     dockerClient(
-      services.docker?.(APP_SERVER) ?? client.dockerProxyTransport(target.environmentId),
+      services.docker?.(APP_SERVER) ??
+        client.dockerProxyTransport(target.environmentId, swarm?.dataNodeName),
     );
   // The off-server copy's stack variables, made once and only when needed: with the recovery
   // copy's age key, which this makes first when there is none yet (D11), for the pull request.
@@ -2393,7 +2403,10 @@ export async function reconcilePortainerSwarmScheduleStack(
             swarmId,
             action: "install",
             compose: renderedSchedule.compose,
-            volumes: renderedSchedule.appVolumes,
+            volumes: {
+              names: renderedSchedule.appVolumes,
+              node: await client.swarmNodeName(environmentId, dataNodeId),
+            },
           },
         )
       : existingSched !== undefined

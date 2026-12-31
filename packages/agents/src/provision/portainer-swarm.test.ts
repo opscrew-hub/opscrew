@@ -26,12 +26,18 @@ import {
 import { portainerSwarmAddonDifferences } from "../drift/swarm-addons";
 import {
   NODE_ID,
+  NODE_NAME,
   SWARM_ID,
   type SwarmPortainer,
   swarmPlan,
   swarmPortainer,
 } from "../portainer/__fixtures__/swarm";
-import { portainerSwarmStack, readSwarmDataNode, swarmEnvKeys } from "../portainer/swarm";
+import {
+  type PortainerSwarm,
+  portainerSwarmStack,
+  readSwarmDataNode,
+  swarmEnvKeys,
+} from "../portainer/swarm";
 import { readPortainerConnection, recordPortainerConnection } from "../shared";
 import {
   createTestPhaseDeps,
@@ -59,13 +65,14 @@ const reconcilePortainerSwarmAddons: typeof reconcileForReal = (deps, input) =>
 
 const TOKEN = fakeSecret("generic-password", "portainer-token");
 const STRIPE = fakeSecret("stripe-live-key");
+const DATA_NODE: PortainerSwarm = { dataNodeId: NODE_ID, dataNodeName: NODE_NAME };
 const TUNNEL_TOKEN = fakeSecret("generic-password", "app tunnel token");
 const CERT = fakeCertificate();
 
 /** The app's stacks prepared for `plan` in a Swarm (or standalone) Portainer, auto-approved. */
 async function prepared(
   plan: DeployPlan,
-  swarm?: { dataNodeId: string },
+  swarm?: PortainerSwarm,
   options: Pick<Parameters<typeof swarmPortainer>[0], "inUse" | "containers"> & {
     appNames?: string[];
   } = {},
@@ -191,11 +198,9 @@ describe("from design to provision on a Swarm Portainer (FR-7509)", () => {
     expect(plan.app.releaseCommand).toBeUndefined();
     expect(serviceOf(plan, "postgres")?.options).toEqual({ logins: "separate" });
 
-    const { stacks, fake } = await prepared(
-      plan,
-      { dataNodeId: NODE_ID },
-      { appNames: plan.app.env.map((variable) => variable.name) },
-    );
+    const { stacks, fake } = await prepared(plan, DATA_NODE, {
+      appNames: plan.app.env.map((variable) => variable.name),
+    });
     const result = await stacks.step({ tunnel_token: TUNNEL_TOKEN }, { planOnly: false });
     expect(result.applied).toBe(true);
     expect(fake.swarmIds.get(`opscrew-${plan.app.name}`)).toBe(SWARM_ID);
@@ -213,11 +218,9 @@ describe("from design to provision on a Swarm Portainer (FR-7509)", () => {
     );
     const { plan } = await design();
     expect(plan.app.releaseCommand).toBe("npm run migrate");
-    const { deps, stacks, fake } = await prepared(
-      plan,
-      { dataNodeId: NODE_ID },
-      { appNames: plan.app.env.map((variable) => variable.name) },
-    );
+    const { deps, stacks, fake } = await prepared(plan, DATA_NODE, {
+      appNames: plan.app.env.map((variable) => variable.name),
+    });
     const result = await stacks.step({ tunnel_token: TUNNEL_TOKEN }, { planOnly: false });
     expect(result.applied).toBe(true);
     // The approval says what runs with which login, before the new version.
@@ -281,7 +284,7 @@ describe("what the approval says of a deploy in stages (#619)", () => {
 describe("the app's stacks in a Swarm Portainer (FR-7513, FR-7514)", () => {
   it("creates the stack's configs first, sends exactly its variables, and records the data node", async () => {
     const plan = swarmPlan();
-    const { deps, fake, stacks } = await prepared(plan, { dataNodeId: NODE_ID });
+    const { deps, fake, stacks } = await prepared(plan, DATA_NODE);
     const rendered = portainerSwarmStack(plan, {}, NODE_ID);
     const result = await stacks.step({ tunnel_token: TUNNEL_TOKEN }, { planOnly: false });
 
@@ -322,11 +325,9 @@ describe("the app's stacks in a Swarm Portainer (FR-7513, FR-7514)", () => {
   it("removes the app's configs the stack no longer names after an update, saying which are still in use", async () => {
     const plan = swarmPlan();
     const old = ["opscrew-shop-old-a", "opscrew-shop-old-b"];
-    const { deps, fake, stacks } = await prepared(
-      plan,
-      { dataNodeId: NODE_ID },
-      { inUse: ["opscrew-shop-old-b"] },
-    );
+    const { deps, fake, stacks } = await prepared(plan, DATA_NODE, {
+      inUse: ["opscrew-shop-old-b"],
+    });
     await stacks.step({ tunnel_token: TUNNEL_TOKEN }, { planOnly: false });
     // Configs of an earlier stack, labelled with the app, and one made elsewhere.
     const label = [...fake.configApps.values()][0] as string;
@@ -355,7 +356,7 @@ describe("the app's stacks in a Swarm Portainer (FR-7513, FR-7514)", () => {
 
   it("fails closed when the plan's Swarm and the stacks' input disagree", async () => {
     await expect(prepared(swarmPlan())).rejects.toMatchObject({ code: "INTERNAL" });
-    await expect(prepared(portainerPlan(), { dataNodeId: NODE_ID })).rejects.toMatchObject({
+    await expect(prepared(portainerPlan(), DATA_NODE)).rejects.toMatchObject({
       code: "INTERNAL",
     });
   });
@@ -369,7 +370,7 @@ describe("the app's stacks in a Swarm Portainer (FR-7513, FR-7514)", () => {
         cloudflareAccess: { allowedEmails: ["ops@example.com"] },
       },
     };
-    const { stacks, fake } = await prepared(plan, { dataNodeId: NODE_ID });
+    const { stacks, fake } = await prepared(plan, DATA_NODE);
     const result = await stacks.step({ tunnel_token: TUNNEL_TOKEN }, { planOnly: false });
     expect(result.applied).toBe(true);
     expect(fake.swarmIds.get(`opscrew-${plan.app.name}`)).toBe(SWARM_ID);
@@ -1078,7 +1079,7 @@ describe("the app's stacks in a Swarm Portainer (FR-7513, FR-7514)", () => {
         ...base,
         target: { ...base.target, edge },
       };
-      const { stacks, fake } = await prepared(plan, { dataNodeId: NODE_ID });
+      const { stacks, fake } = await prepared(plan, DATA_NODE);
       const result = await stacks.step({ tunnel_token: TUNNEL_TOKEN }, { planOnly: false });
       expect(result.applied, edge).toBe(true);
       const { stack, configs } = portainerSwarmStack(plan, {}, NODE_ID);
@@ -1104,11 +1105,9 @@ describe("the app's stacks in a Swarm Portainer (FR-7513, FR-7514)", () => {
       gameServer: { runtime: "docker" },
     });
     const beside = (protocol: "tcp" | "udp") =>
-      prepared(
-        game,
-        { dataNodeId: NODE_ID },
-        { containers: [{ project: "other-game", ports: [{ port: 25565, protocol }] }] },
-      );
+      prepared(game, DATA_NODE, {
+        containers: [{ project: "other-game", ports: [{ port: 25565, protocol }] }],
+      });
     await expect(beside("udp")).rejects.toThrow(/25565\/udp is already in use .*other-game/);
     const { stacks } = await beside("tcp");
     expect(stacks.preliminary.findings).toEqual([]);
