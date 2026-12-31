@@ -148,6 +148,19 @@ describe("opscrew snapshot schedule on", () => {
     expect(drills.lines).toContain("The scheduled restore drills test databases only, not cache.");
   });
 
+  it("refuses a schedule that would copy nothing on a Swarm in Portainer", async () => {
+    const base = stagingPlan([{ kind: "meilisearch", name: "search" }], {
+      base: portainerPlan({ deployed: true }),
+    });
+    const plan = DeployPlanSchema.parse({ ...base, target: { ...base.target, swarm: true } });
+    const { deps, before, onDisk } = await world(plan);
+    await expect(snapshotScheduleOn(deps)).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringMatching(/so they would copy nothing\. Nothing was changed\.$/),
+    });
+    expect(await onDisk()).toBe(before);
+  });
+
   it("refuses this computer, a preview environment, a site and an environment without data", async () => {
     const local = await world(localPlan({ environment: "staging" }));
     await expect(snapshotScheduleOn(local.deps)).rejects.toMatchObject({
