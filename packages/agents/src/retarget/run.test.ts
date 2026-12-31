@@ -99,6 +99,22 @@ describe.skipIf(!findExecutable("git"))("runRetarget", () => {
     const tfvars = join(h.root, "opscrew/infra/prod/terraform.tfvars.json");
     await mkdir(dirname(tfvars), { recursive: true });
     await writeFile(tfvars, JSON.stringify({ one_time_pin_identity_provider_id: "pin-1" }));
+    // What the engine plans of Access, which the policies ask for: the same on both sides.
+    const planned = (kind: "policy" | "application", values: Record<string, unknown>) => ({
+      address: `module.access.cloudflare_zero_trust_access_${kind}.app[0]`,
+      mode: "managed",
+      type: `cloudflare_zero_trust_access_${kind}`,
+      name: "app",
+      values,
+    });
+    const resources = [
+      planned("policy", { decision: "allow", include: [{ email: { email: "ops@example.com" } }] }),
+      planned("application", { type: "self_hosted", domain: DOMAIN }),
+    ];
+    h.engine.planJsonFor = ({ planJson }) => ({
+      ...(planJson as Record<string, unknown>),
+      planned_values: { root_module: { resources } },
+    });
     const { fetch } = h.deps;
     let inFront = false;
     const location = `https://acme.cloudflareaccess.com/cdn-cgi/access/login/${DOMAIN}`;
