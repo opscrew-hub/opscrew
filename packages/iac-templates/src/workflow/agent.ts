@@ -205,6 +205,9 @@ export function progressFunctions(logout: string): string[] {
     "progress_state=running",
     'output_dir="$(mktemp -d)"',
     'mkfifo "$output_dir/all" "$output_dir/kept"',
+    // Docker makes a folder of the agent's mount when the file is missing, as with a start script the
+    // user kept from before it: the script can't write there, and `tee` would then end the deploy.
+    `if [ -d ${OUTPUT_FILE} ]; then rmdir ${OUTPUT_FILE} 2> /dev/null || true; fi`,
     // Through `cat`: Ubuntu 26.04's tail (uutils) opens a FIFO on its stdin again, and once `tee` has
     // ended that waits forever, so the deploy would never finish.
     `(umask 027; cat "$output_dir/kept" | tail -c ${OUTPUT_BYTES} > ${OUTPUT_FILE}) &`,

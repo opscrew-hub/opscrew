@@ -1,5 +1,13 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: bash and GitHub Actions syntax, not JavaScript templates.
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeSecret } from "@opscrew/core/testing";
@@ -676,6 +684,20 @@ describe.skipIf(!shWorks())("the agent's lines on the server", { timeout: 180_00
     // Each run starts the file again.
     expect(read(app(".deploy-output"))).toBe("done here\n");
     expect(ok.output).toContain("done here\n");
+  });
+
+  it("writes .deploy-output where Docker had made an empty folder of it", () => {
+    const dir = app("").replace(/\/$/, "");
+    write(app(".deploy-progress"), "");
+    mkdirSync(app(".deploy-output"));
+    const ok = runSh(
+      [`cd ${dir}`, ...asRun(progressFunctions("true")), "echo done here", "progress switch done"],
+      [],
+      { WORK: work },
+    );
+    expect(ok.status, ok.output).toBe(0);
+    expect(read(app(".deploy-output"))).toBe("done here\n");
+    expect(ok.output).not.toContain("Is a directory");
   });
 
   it("removes the agent's containers, its files and its folder, a no-op the second time", () => {
