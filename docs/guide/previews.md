@@ -369,9 +369,9 @@ not the app runs. OpsCrew never takes that page for your app's answer:
   that `/.env` isn't served) is skipped, saying so.
 - **A move to another server** goes on only once the login page answers at `/`. Otherwise it stops
   there, and leaves the app on the old server running.
-- **A deploy** asks the app's health path only (a Cloudflare-hosted site's front page). With `/` it fails when the app answers there by
-  itself; with a health path of its own it doesn't notice that the rest of the app isn't behind
-  Access. `verify` and the scheduled check do.
+- **A deploy** asks the app's health path only (a Cloudflare-hosted site's front page). With `/` it
+  fails when the app answers there by itself; with a health path of its own it doesn't notice that
+  the rest of the app isn't behind Access. `verify` and the scheduled check do.
 - **The health path tells whether the app runs.** Give the app one of its own, such as `/up`
   (`app.healthPath` in `plan.yaml`): OpsCrew leaves it open in Access, so its checks can ask the app
   there. With `/`, on a preview, and for a Cloudflare-hosted site (OpsCrew asks for its front page),
@@ -380,7 +380,7 @@ not the app runs. OpsCrew never takes that page for your app's answer:
   `restore --server` say so too, and never that the app answers.
 - **[The scheduled check](alerts.md)** also asks for `/`, beside a health path of the app's own. A
   hostname that answers there by itself is an alert of its own, for example "shop (prod) is not
-  behind Cloudflare Access on shop.example.com".
+  behind Cloudflare Access on shop.example.com". An app that is down meanwhile is another alert.
 
 **Access in the plan means the whole hostname.** If you publish the front page on purpose, with a
 bypass you made yourself in Cloudflare's dashboard, `/` answers everybody: the scheduled check then

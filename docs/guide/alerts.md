@@ -318,8 +318,8 @@ The reason in a down message is one of:
 A hostname that belongs behind [Cloudflare Access](previews.md#what-opscrew-checks-behind-cloudflare-access)
 is also tried at `/`, where Access's login page must answer. When the app answers there by itself at
 two runs in a row, one message says that it "is not behind Cloudflare Access", and another says when
-it is again. An app that answers there in one run and too slowly in the next isn't posted again: it
-is down once two runs in a row got no answer.
+it is again. That has nothing to do with whether the app is up: an outage meanwhile has its own two
+messages.
 
 The messages are fixed text: the app, the environment, the hostname, the reason, the times and the
 command `npx opscrew status`. They never hold what your app answered, its headers or an address.
@@ -327,7 +327,8 @@ A message that can't be sent is sent again at the next run.
 
 `npx opscrew status` says that the Worker checks the environment, and lists the hostnames that are
 down, those not behind Cloudflare Access, and those where the Worker couldn't ask the app because
-Access's login page answered at its health path, each since when. When the Worker or the entry is gone, it says to run `npx opscrew provision`.
+Access's login page answered at its health path, each since when. When the Worker or the entry is
+gone, it says to run `npx opscrew provision`.
 
 ### ntfy.sh and the Worker
 
