@@ -2,7 +2,7 @@
 
 OpsCrew can deploy your app as a [Docker Swarm](https://docs.docker.com/engine/swarm/) stack in two
 ways: through a [Portainer](portainer-target.md) that manages a Swarm, or directly to **your own
-Docker Swarm manager over SSH** (ADR 0045). New versions roll out one task at a time, with the new
+Docker Swarm manager over SSH**. New versions roll out one task at a time, with the new
 copy started before the old one stops, and Swarm rolls a failed update back by itself (an app that
 keeps files or uses SQLite is the exception, [below](#what-opscrew-deploys-on-a-swarm)). Everything
 else works with the same hash-bound plans and the same `verify`, `drift` and `destroy`.
@@ -91,7 +91,7 @@ that names every feature it can't carry and what to change. For each one:
 | `app.single: true` with a stop time above 55 seconds (`deploy.drainSeconds` above 50 for most runtimes, above 45 for Elixir) | Docker Swarm waits at most a minute for the old task to stop, and starts that timer before the node begins stopping the container; lower `deploy.drainSeconds` in `opscrew/plan.yaml` so the stop time stays at 55 seconds or less, or remove `app.single`. Note that the first deploy after lowering `deploy.drainSeconds` still stops the running container with its previous stop time. |
 | SSH from some addresses only (`security.sshAllowedCidrs`) or home-server dynamic DNS (`target.home`) | Limit SSH and router forwards in the nodes' own firewall, then remove the setting: OpsCrew changes no firewall of a Swarm's nodes. |
 | A private network (`network`) | Remove `network` from `opscrew/plan.yaml`: a Docker Swarm already provides private overlay networks across all its nodes. Set `target.overlayEncrypted: true` if you want IPsec encryption between nodes. |
-| Automatic scaling, a canary or another part of `scaling` | Remove `scaling` from `opscrew/plan.yaml`. |
+| A canary release or another part of `scaling` except `scaling.swarmAutoscale` | Remove it from `opscrew/plan.yaml`. For automatic scaling on a Swarm, use [`scaling.swarmAutoscale`](#bounded-autoscaling-on-a-docker-swarm-scalingswarmautoscale). |
 | Bare-metal LinuxGSM (`gameServer.runtime: "linuxgsm"`) or the game-server action agent (`gameServer.agent.enabled: true`) | LinuxGSM installs host OS packages and systemd units on a standalone server, and `gameServer.agent` is not supported on Swarm yet. Use `gameServer.runtime: "docker"` without `gameServer.agent` for a [containerized game server on Swarm](#public-ports-and-containerized-game-servers), or deploy to a standalone Linux server. |
 | The Portainer add-on (`portainer`) on a Portainer Swarm (`target.provider: portainer`) | Turn `portainer.enabled: false` in the plan: the app already runs inside your existing Portainer. On your own Swarm over SSH, the Portainer add-on works as its own `opscrew-portainer` stack. |
 
@@ -143,7 +143,7 @@ writes it, and `npx opscrew provision` before its first call to Cloudflare, Port
 
 ## Pull-request previews on your own Swarm
 
-Your own Docker Swarm over SSH supports `environment.previews` (ADR 0026). Each pull request deploys
+Your own Docker Swarm over SSH supports `environment.previews`. Each pull request deploys
 as its own isolated Swarm stack named `opscrew-<app>-pr-<N>` (`replicas: 1`, `dataNodeId`-pinned
 stateful preview services, isolated `edge`/`internal` overlay networks):
 
@@ -493,11 +493,12 @@ Both your own Swarm and a Portainer Swarm support `target.edge: nginx` and
   `app.maxBodyMb` and serves `/.well-known/opscrew-version` from `${VERSION_VOLUME}:ro` without Basic
   Auth. The Basic Auth login and an Origin Certificate's key are in folders in memory that only
   Nginx's own user can read.
-- **OpenLiteSpeed (`target.edge: openlitespeed`):** renders OpenLiteSpeed with ADR 0031's PID-1
+- **OpenLiteSpeed (`target.edge: openlitespeed`):** renders OpenLiteSpeed with the PID-1
   wrapper and `init: true`, page cache off (`enableCache 0`, `enablePrivateCache 0`), web admin
   console disabled, tmpfs HTTP Basic Auth support, and `/.well-known/opscrew-version` served without
-  Basic Auth. On a first deploy it starts beside the app and serves the version once the app runs. It looks up the app's address only when it starts. Deploys keep that address, but if you
-  remove the app's service yourself and deploy again, visitors get a 503 error until you run
+  Basic Auth. On a first deploy it starts beside the app and serves the version once the app runs.
+  It looks up the app's address only when it starts. Deploys keep that address, but if you remove
+  the app's service yourself and deploy again, visitors get a 503 error until you run
   `docker service update --force opscrew-<app>_openlitespeed`.
 - **TLS modes for both:** both Nginx and OpenLiteSpeed support Cloudflare Tunnel
   (`web.mode: tunnel`), Cloudflare Origin Certificates decoded from `OPSCREW_ORIGIN_TLS` into a folder
@@ -860,7 +861,7 @@ over SSH (`target.provider: own`, `target.swarm: true` in `opscrew/plan.yaml`):
 5. Check out the updated branch and run `npx opscrew provision` again. OpsCrew inspects the manager
    read-only (`docker info`, `docker stack ls`, `docker service ls`), renders `swarm-stack.yaml` with
    local config files (`./configs/<key>`) and the image named by its digest, builds a SHA-256
-   hash-bound Swarm host plan (ADR 0045), asks for approval, and streams secrets solely over stdin
+   hash-bound Swarm host plan, asks for approval, and streams secrets solely over stdin
    into `docker stack deploy` (never written to disk or CLI arguments). With a release command or a
    one-time setup, the approval covers [every stage](#migrations-and-one-time-setups).
 
@@ -1132,7 +1133,7 @@ No new credential reaches GitHub Actions for this.
 ## Backups
 
 - **On your own Swarm over SSH:** manual `npx opscrew snapshot`, `npx opscrew restore <id>`,
-  `npx opscrew restore --drill`, and scheduled snapshots & ADR 0034 restore drills
+  `npx opscrew restore --drill`, and scheduled snapshots and restore drills
   (`snapshots.schedule` / `snapshots.drills.schedule` installed as systemd timers on the data node)
   are supported. Online databases and caches dump inside their running container on the data node;
   for a volume that needs its services stopped, OpsCrew records their replica counts in
@@ -1192,8 +1193,8 @@ No new credential reaches GitHub Actions for this.
     a restore's copies included, stay until you delete their folders on the data node,
     `/srv/apps/<app>/.snapshots/<id>`: `npx opscrew snapshot list` and `delete` don't reach a Swarm
     yet, so they refuse and name that folder. `npx opscrew status` shows only the last one.
-- **In your Portainer:** scheduled online database/cache snapshots and scheduled ADR 0034 restore
-  drills (`snapshots.schedule` / `snapshots.drills.schedule`) are supported via a separate static
+- **In your Portainer:** scheduled online database/cache snapshots and scheduled restore drills
+  of the databases (`snapshots.schedule` / `snapshots.drills.schedule`) are supported via a separate static
   stack (`opscrew-<app>-snapshots`) pinned to the data node with no Docker socket and no Portainer
   API token. They copy databases and caches, and **no folder of the app**: one with
   `snapshot: live` (`storage.files` or `storage.volumes`) is not in them, so back it up yourself;

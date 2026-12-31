@@ -7,11 +7,12 @@ which pin the same version. Follow these steps in order for every release.
 
 - `main` is green: `pnpm check` and `node plugin/validate.mjs` pass, and the last CI runs on `main`
   succeeded.
-- The macOS and Windows passes, which run only weekly or by hand to save Actions minutes, pass on
-  `main`: `gh workflow run localhost.yml --ref main`, then watch the run to its end.
-- If the release enables `swoole` or `roadrunner` in `ENABLED_PHP_RUNTIMES`, both legs (amd64 and
-  arm64) of the PHP runtimes workflow are green on the release commit:
-  `gh workflow run php-runtimes.yml --ref main`, then watch the run to its end.
+- Two workflows are green on the candidate, the commit you are about to release. Start each by
+  hand, check that the run's commit is the candidate, and watch it to its end:
+  - `gh workflow run localhost.yml --ref main`. Its Intel macOS pass otherwise runs only
+    weekly or by hand, and a push to `main` skips the Windows and Apple silicon tests.
+  - `gh workflow run php-runtimes.yml --ref main`. Both legs (amd64 and arm64) must pass, above all
+    when the release enables `swoole` or `roadrunner` in `ENABLED_PHP_RUNTIMES`.
 - The Claude Desktop extension packs and starts on its own. The Release run does the same before it
   stages anything, so a failure found only there means tagging again:
 
@@ -58,8 +59,9 @@ which pin the same version. Follow these steps in order for every release.
   OVHcloud VPS, IONOS, UpCloud). Compare the same term and tax basis with the total the order page
   shows, choose each region OpsCrew offers there (a location fee can be missing from the overview
   page), and check the setup fee and what the IPv4 address costs. Then set the date read.
-- Every live test that covers what changed since the last release has passed, and
-  [e2e-coverage.md](e2e-coverage.md) records the run.
+- [e2e-coverage.md](e2e-coverage.md) lists every live test that covers what changed since the last
+  release: the runs done, and those still open. A live test may follow the release (the founder's
+  rule); an open one is listed there as not tested live. A test that ran and failed is fixed first.
 - You have npm 11.15 or later (`npx -y npm@11.21.1` works too) and are logged in to npm with 2FA:
   `npm whoami` prints your user. Approving and unpublishing ask for a 2FA code; a token that
   bypasses 2FA cannot do either.
@@ -204,6 +206,12 @@ The extension isn't signed, because Claude Desktop can't recognize a signature y
 [mcpb#277](https://github.com/modelcontextprotocol/mcpb/issues/277) before a release: once it is
 fixed and shipped, ask the founder about signing.
 
+### Publish the security advisories
+
+Only once `npm view opscrew@<version> version` prints `<version>`, publish the draft advisories of
+the security fixes in this release, in the repository's Security tab. Each one names `<version>` as
+the fixed release, so publishing it earlier would tell people to update to a version they can't get.
+
 ## 6. Update the plugins for Claude Code, Codex and Google Antigravity
 
 Do this after npm has the version: the Claude plugin's lockfile records its integrity from the
@@ -263,6 +271,10 @@ random key for user 1.
 `docs.opscrew.dev` is built from `opscrew-hub/opscrew-website` (`sites/docs/src/content/docs/`),
 which keeps a synced copy of `docs/guide/*.md` from the latest released tag. Once the tag is
 pushed and the release is live:
+
+**Publish the site only when everything the release needs is live:** the version on npm, the GitHub
+release with its files, the plugins, and whatever else the guide's new pages depend on. A page must
+not tell a reader to use something they can't yet.
 
 1. In a clean checkout of `opscrew-hub/opscrew-website` (`main`):
 

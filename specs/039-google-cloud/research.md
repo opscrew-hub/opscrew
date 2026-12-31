@@ -95,7 +95,8 @@ resource "google_iam_workload_identity_pool_provider" "github" {
   }
 
   attribute_mapping = {
-    "google.subject"        = "assertion.sub"
+    # Not `assertion.sub`: with GitHub's IDs in it, it can exceed Google's 127 bytes (#755).
+    "google.subject"        = "assertion.repository_id + ':' + assertion.environment"
     "attribute.actor"       = "assertion.actor"
     "attribute.repository"  = "assertion.repository"
     "attribute.environment" = "assertion.environment"

@@ -16,8 +16,8 @@ Cloud and UpCloud, [052 Gemini and open models](052-gemini/), [066 a declared ap
 input](066-declared-app/) and [068 apps without a web process](068-apps-without-web/) as 0.2.14
 (2026-12-05). What these features still list in their `tasks.md` is only live passes waiting on
 the founder (they cost money or need his accounts), 032's website mention and 040's ADR status.
-[074 Proxmox VE](074-proxmox/) is being built for 0.2.15, followed by 077's wave 1, 078, the rest of 077, 076 and, last, 075
-Docker Swarm in Portainer.
+[074 Proxmox VE](074-proxmox/), 075 Docker Swarm in Portainer, 076, 077 and 078 are built; only the
+live passes of 074 to 077 are left.
 **Next:**
 
 - **`102` Publish to a Git host, with your own runner**
@@ -58,115 +58,116 @@ Docker Swarm in Portainer.
 - **`110` Workers and scheduled jobs on Azure, Google Cloud and AWS**
   ([#575](https://github.com/opscrew-hub/opscrew/issues/575), 0.2.18), and `stop`, `start` and `restart`
   there. [specs/110-cloud-workers-jobs/](110-cloud-workers-jobs/).
-- **`111` Apps in a Kubernetes cluster the user already runs** (the founder, 2026-12-26: the version
-  after 0.2.18; no issue yet). Starts with research and a written plan once 0.2.18 is out.
-  - **First step:** the web service, workers, scheduled jobs and the release command in an existing
-    cluster (EKS, GKE, AKS, DOKS, k3s), in a namespace of the app's own, with access limited to it.
-    Changes go through the same plan, approval by hash and security checks as everywhere else.
-  - **Scaling:** the cluster's own autoscaler, set up within the fewest and most copies the user
-    approved. OpsCrew's server autoscaler (058) isn't used there.
-  - **The database stays outside the cluster** (managed, or on a server) in the first step.
-    Databases inside it, with their snapshots and restores, are a feature of their own.
+- **`111` Apps in a Kubernetes cluster the user already runs** (the founder, 2026-12-26;
+  [#716](https://github.com/opscrew-hub/opscrew/issues/716), built for 0.2.18).
+  [specs/111-kubernetes-apps/](111-kubernetes-apps/).
+  - **Built:** the web service, workers, scheduled jobs and the release command in an existing
+    cluster (EKS, GKE, AKS, DOKS, k3s), in one namespace of the app's own, with access limited to it.
+    Changes go through the same plan, approval by hash and security checks as everywhere else. Logs,
+    status, drift, rollback, secret rotation and `destroy` work there.
+  - **Scaling:** the cluster's own autoscaler, within the fewest and most copies the user approved.
+    OpsCrew's server autoscaler (058) isn't used there.
+  - **The database stays outside the cluster** (managed, or on a server).
   - **OpsCrew never creates clusters.**
-  - **Day to day:** logs, status, rollback, drift, secret rotation and the dashboard's side belong to
-    the feature.
-  - **Argo CD** (the lead's proposal, to settle in the research): never installed or required. The
-    first step recognises a namespace that Argo CD or Flux manages and stops, since the two would
-    undo each other's changes. Handing a user's existing Argo CD the rendered manifests through a
-    Git repository can follow, once it is clear how an approval by hash holds when Argo CD applies
-    whatever is in Git.
+  - **Argo CD and Flux:** never installed or required. A namespace that one of them manages is refused,
+    since the two would undo each other's changes.
   - **Approved:** the founder approved the constitution's wording on 2026-12-28 (`1.18.0`), for 0.2.18.
-    Research: [specs/111-kubernetes-apps/](111-kubernetes-apps/).
-- **`112` Load balancing that survives the front server** (the founder, 2026-12-26: the version after
-  0.2.18; no issue yet). Today the app's own server balances the load for free, and it always runs
-  the first web copy and the autoscaler too, so everything stops with it. A provider's load
-  balancer (`scaling.loadBalancer.kind: provider`, Hetzner and DigitalOcean) takes only the
-  visitors' part off it, and is refused together with autoscaling and canary releases.
-  - **First: a provider's load balancer with autoscaling,** for servers kept and on demand. A new
-    copy joins the balancer once it is healthy and leaves it before it stops.
-  - **The program that scales** must not depend on the one server that may fail. Research where it
-    runs and with which rights.
-  - **Then, by research:** load balancers of more providers; a small server that does nothing but
-    balance, and two of them that take over from each other; canary releases behind either; and what
-    a user without Cloudflare can have.
-  - **The database** on one server stays the next weak point. Its standby (057) is promoted by hand;
-    the guide should say so beside this.
-- **`113` Copies and autoscaling on a Docker Swarm** (the founder, 2026-12-26: the version after
-  0.2.18; no issue yet). Swarm keeps the number of copies it is told, and has no autoscaling of its
-  own. OpsCrew's autoscaler (058) starts and stops copies on named servers over Compose, so it doesn't
-  run there, and a Swarm app has one web copy today.
-  - **First: a fixed number of web copies,** for apps that pass the same stateless checks as on
-    servers (033). Swarm spreads them over its nodes and shares the visitors between them.
-  - **Then OpsCrew's autoscaler** changes that number, and that of the workers, within the recipe
-    approved by hash: the same fewest and most copies, triggers, cooldown and alerts as on servers.
-  - **Two gaps to close with it** (the lead, 2026-12-26): public ports of an app or a companion, for games
-    and mail, which 0.2.18 only refuses on a Swarm (#670); and changing a service's password there, which
-    `rotate` refuses (#631).
-  - **What else 0.2.18 refuses on a Swarm** (#670): the founder approved this list on 2026-12-27.
-    - **In this version:** snapshots with their schedule and restore, HTTP Basic Auth, Cloudflare Access,
-      previews of pull requests, and a companion's `tmpfs`; on an own Swarm also buckets that OpsCrew
-      creates, and deploy tags.
-    - **After public ports work:** game servers.
-    - **Also in this version, each as a stack or service of its own:** the add-ons (a monitoring agent on
-      every node), and a web server other than Caddy in front of the app.
-    - **Stays refused, with the reason in the message:** extra servers, firewall rules and SSH
-      addresses, which belong to the Swarm's own nodes; and `network`, OpsCrew's private network between
-      servers it sets up: a Swarm's services already have a private network over all its nodes. The
-      research checks whether that one should be encrypted.
-  - **Its rights:** changing a service needs the Swarm's manager, which controls every app there.
-    Settle first how the program can change only this app's copy counts.
-  - **On the user's own Swarm and on one in a Portainer.** Adding nodes to a Swarm on demand is
-    research, not part of the first version.
-- **`114` More services for apps on AWS** (the founder, 2026-12-26: the version after 0.2.18; no issue
-  yet). They were in 034's plan and were taken out on 2026-12-24 (#564), because design priced them
-  and nothing made or connected them. Each one comes back only with its connection, `rotate`, restore,
-  drill, `destroy` and price:
-  - **a database in a container on EC2** with its own disk, the cheaper choice 034 promised;
-  - **Aurora Serverless v2,** for PostgreSQL and MySQL whose load comes and goes;
-  - **SES** for the app's mail;
-  - **MongoDB:** Atlas on AWS, or DocumentDB with a warning about what differs. The research picks.
-  - Keyspaces stays out: it lacks much of what Cassandra's apps use, and none has asked for it.
-- **`115` The crash-loop rollback for an app on several servers** (the founder, 2026-12-26: the version
-  after 0.2.18; no issue yet). ADR 0042 accepted it, but it was never connected, so 0.2.18 refuses it
-  (#525, #529). One controller takes the crashing copy out of the load, then puts the last good
-  version back on one server after another, once per release. It shares its design with `112`. It
-  widens a standing approval, so ADR 0042 is amended first.
+  - **Later:** databases inside the cluster, with their snapshots and restores (a feature of their own);
+    the hosted dashboard's views; and handing a user's existing Argo CD the manifests through Git, once
+    it is clear how an approval by hash holds when Argo CD applies whatever is in Git.
+  - **Left:** the live test on a real cluster.
+- **`112` Load balancing that survives the front server** (the founder, 2026-12-26;
+  [#702](https://github.com/opscrew-hub/opscrew/issues/702), built for 0.2.18).
+  [specs/112-provider-load-balancing/](112-provider-load-balancing/).
+  - **Built:** a provider's load balancer (Hetzner, DigitalOcean) works together with autoscaling of
+    kept servers. A new copy joins the balancer once it is healthy and leaves it before it stops. No
+    server holds a key that can change the balancer. A kept copy that loses the scaling program for
+    10 minutes starts itself.
+  - **Still on the main server:** deploys, scheduled jobs, scaling and the services placed there. A
+    database there stops with it, and its standby (057) is promoted by hand.
+  - **Still refused:** servers on demand and canary releases behind a provider's balancer.
+  - **Later, by research:** load balancers of more providers; a small server that does nothing but
+    balance, and two of them that take over from each other; canary releases behind either; what a user
+    without Cloudflare can have; replacing a lost main server behind the balancer, and deploys while it
+    is down.
+  - **Left:** the live test on real balancers.
+- **`113` Copies and autoscaling on a Docker Swarm** (the founder, 2026-12-26;
+  [#698](https://github.com/opscrew-hub/opscrew/issues/698), built for 0.2.18).
+  [specs/113-swarm-copies-autoscaling/](113-swarm-copies-autoscaling/).
+  - **Built:** a fixed number of web copies for stateless apps (033's checks), and OpsCrew's autoscaler
+    for web copies and workers within the recipe approved by hash, on the user's own Swarm and on one
+    in a Portainer. Public ports, containerized game servers and rotating a service's password work there
+    too (#670, #631).
+  - **Built from the list the founder approved on 2026-12-27** (#670): snapshots with their schedule and
+    restore (on a Portainer Swarm, the scheduled online ones only), HTTP Basic Auth, Cloudflare Access, a
+    companion's `tmpfs`, pull-request previews on the user's own Swarm and on a Portainer Swarm that
+    holds no production, on an own Swarm also buckets that OpsCrew creates, deploy tags, the add-ons
+    (with a monitoring agent on every node) and a web server other than Caddy.
+  - **Stays refused, with the reason in the message:** extra servers, firewall rules and SSH addresses,
+    which belong to the Swarm's own nodes; and `network`, OpsCrew's private network between servers it
+    sets up: a Swarm's services already have a private network over all its nodes. Encrypting that one
+    is the user's choice (`target.overlayEncrypted`).
+  - **Later:** adding Swarm nodes on demand; Swarms with more than one manager in a Portainer; LinuxGSM
+    without Docker and the game-server agent on a Swarm.
+  - **Left:** the live checks on a real Swarm and Portainer.
+- **`114` More services for apps on AWS** (the founder, 2026-12-26;
+  [#697](https://github.com/opscrew-hub/opscrew/issues/697), built for 0.2.18). They were in 034's plan
+  and were taken out on 2026-12-24 (#564), because design priced them and nothing made or connected
+  them. Each came back with its connection, `rotate`, `destroy` and price, and each that keeps data
+  with restore and drill.
+  [specs/114-aws-services/](114-aws-services/).
+  - **Built:** a PostgreSQL, MySQL or MariaDB database in a container on EC2 with its own disk; Aurora
+    Serverless v2 for PostgreSQL and MySQL; SES for the app's mail; and MongoDB, on EC2 or Atlas on AWS.
+  - **Not offered:** DocumentDB, which needs code changes, and Keyspaces, which lacks much of what
+    Cassandra's apps use.
+  - **Left:** the live test on AWS and Atlas.
+- **`115` The crash-loop rollback for an app on several servers** (the founder, 2026-12-26;
+  [#703](https://github.com/opscrew-hub/opscrew/issues/703), built for 0.2.18). It takes the crashing
+  copy out of the load, then puts the last good version back on one server after another, once per
+  release, behind either load balancer (ADR 0042, amended 2026-12-27; #525, #529).
+  [specs/115-crash-loop-several-servers/](115-crash-loop-several-servers/). Left: the live test.
 - **`116` Repositories that keep their sensitive files encrypted** (#384's open part; the founder,
-  2026-12-26: the version after 0.2.18; no issue yet). `scan`, `design` and deploys work with files
-  that the user's own tool encrypts, and the key stays with the user and their own runner. The Git
-  host never gets it, and nothing falls back to plain text unseen. Starts with a threat model. Trust
-  grants for further devices follow only if that model needs them.
-- **`117` Servers on demand at Linode and Vultr** (#502's open part; the founder, 2026-12-26: the
-  version after 0.2.18; no issue yet). Both bill by the hour, but only a separate account or
-  organization keeps the pool's key away from the user's other servers, as DigitalOcean needs a
-  separate team. Until then an app there can use a pool at another provider. Kamatera stays out while
-  it documents no way to limit a key.
-  - **Linode, in 0.2.18** (the founder, 2026-12-28): the user opens a second Akamai account for the pool.
-    Akamai allows it. Research: [specs/117-on-demand-linode-vultr/](117-on-demand-linode-vultr/).
-  - **Vultr, later:** only once a live test shows that the pool's key can't make another key.
-- **`118` An own server's host key in a CI job** (#403's third part; the founder, 2026-12-26: the version
-  after 0.2.18; no issue yet). The user passes the fingerprint they confirmed (`--host-key`), and a
-  job stops when the server shows another one. Nothing is trusted on first contact.
-- **`120` An admin page's port, over the VPN or public** (the founder, 2026-12-27: the version after 0.2.18;
-  research in the closed [#684](https://github.com/opscrew-hub/opscrew/issues/684), reopened then). A
-  port of the app or a companion for its admins, not its visitors. The user chooses who reaches it:
+  2026-12-26; [#701](https://github.com/opscrew-hub/opscrew/issues/701), built for 0.2.18). `scan`,
+  `design` and `publish` work with files that the user's own tool encrypts. Deploys decrypt a SOPS and
+  age dotenv file on the user's own runner. The Git host never gets the key, and nothing falls back to
+  plain text unseen. [specs/116-encrypted-repo-files/](116-encrypted-repo-files/).
+  - **Later:** deploys that decrypt dotenvx, git-crypt or git-secret files (now refused with the next
+    step), encrypted files other than dotenv, values needed while the image is made, and keys in a
+    cloud's key service.
+  - **Left:** the live test.
+- **`117` Servers on demand at Linode and Vultr** (#502's open part; the founder, 2026-12-26;
+  [#715](https://github.com/opscrew-hub/opscrew/issues/715)). Both bill by the hour, but only a separate
+  account or organization keeps the pool's key away from the user's other servers, as DigitalOcean
+  needs a separate team. Kamatera stays out while it documents no way to limit a key.
+  [specs/117-on-demand-linode-vultr/](117-on-demand-linode-vultr/).
+  - **Linode, built for 0.2.18** (the founder, 2026-12-28): the user opens a second Akamai account for
+    the pool. Akamai allows it. Left: the live test.
+  - **Vultr, later:** only once a live test shows that the pool's key can't make another key. Until then
+    an app there can use a pool at another provider.
+- **`118` An own server's host key in a CI job** (#403's third part; the founder, 2026-12-26;
+  [#694](https://github.com/opscrew-hub/opscrew/issues/694), built for 0.2.18). The user passes the
+  fingerprint they confirmed (`--host-key` or `OPSCREW_HOST_KEY`), and a job stops when the server shows
+  another one. Nothing is trusted on first contact. [specs/118-host-key-in-jobs/](118-host-key-in-jobs/).
+  Left: the live test from a hosted runner.
+- **`120` An admin page's port, over the VPN or public** (the founder, 2026-12-27; research first in
+  [#684](https://github.com/opscrew-hub/opscrew/issues/684);
+  [#700](https://github.com/opscrew-hub/opscrew/issues/700), built for 0.2.18). A port of the app or a
+  companion for its admins, not its visitors. The user chooses who reaches it.
+  [specs/120-admin-page-ports/](120-admin-page-ports/).
   - **Over the app's private network (056), recommended and preselected:** only devices the user let in,
-    as `opscrew vpn grant` does for the database.
-  - **Public, when the user asks for it:** the design summary and the approval say that anyone can try to log
-    in there. The research settles its least protection: HTTPS on an address of its own, a login in front
-    (HTTP Basic Auth or Cloudflare Access), or a list of allowed addresses. (The founder, 2026-12-27: the
-    VPN is an option, the recommended one.)
-  - **First: a game's own web admin page,** with 7 Days to Die's dashboard. Killing Floor 2 next; Multi
-    Theft Auto, Killing Floor 1, Red Orchestra and Unreal Tournament after a check. A web app's private
-    pages use the same field.
-  - **Each device's access, and a public page, is a plan approved by hash,** and the approval says that it
-    opens an admin page. Refused either way: a panel whose first visitor sets the password, until it is set.
+    with `opscrew vpn grant`.
+  - **Public, when the user asks for it:** HTTPS on a hostname of its own with Cloudflare Access or a list
+    of allowed addresses; the approval says that it opens an admin page. (The founder, 2026-12-27: the VPN
+    is an option, the recommended one.)
+  - **Games:** 7 Days to Die's dashboard, Killing Floor 1 and 2, Red Orchestra and Unreal Tournament 99.
+    Multi Theft Auto is left out: its admin page shares a port that must stay open to everyone.
   - **FiveM's txAdmin stays out of LinuxGSM's template:** it starts and stops the server itself. It needs a
     template without LinuxGSM.
-  - **For the plan:** how the owner gets the first login, and plain HTTP inside the VPN or a certificate.
+  - **Left:** the live test.
 - **`119` Clouds, Git hosts and object storage from their own packages** (the founder, 2026-12-26: things
   should be modular and extendable wherever possible;
-  [#665](https://github.com/opscrew-hub/opscrew/issues/665), 0.2.18).
+  [#665](https://github.com/opscrew-hub/opscrew/issues/665), built for 0.2.18).
+  [specs/119-modular-clouds-git-hosts/](119-modular-clouds-git-hosts/).
   - **Managed clouds:** one table by cloud, which doesn't compile when an entry is missing, instead of
     Google Cloud as the case that is left over.
   - **Git hosts:** what shared code asks by name moves to each platform's definition.
@@ -433,9 +434,7 @@ Docker Swarm in Portainer.
     nothing else. It needs an ADR and the constitution's Principle I text, as features 058 and
     #162 did.
   - **The plan shows it:** "after a reboot, the data stays locked until …".
-  - **Being built** (the founder, 2026-12-13): it ships in 0.2.15 if it's reviewed and merged
-    before the release is cut; the release doesn't wait for it, else it ships in 0.2.16. T8101 is
-    done (constitution 1.15.0).
+  - **Built** (the founder, 2026-12-13); the live test is left.
 
 
 ## 019 Rollback
@@ -1609,6 +1608,11 @@ for a model too weak for the Code-change agent.
 
 ## Later, not yet placed
 
+- **Database patches through provision's pull request** (lead proposal, 2026-12-30, from #744): the
+  image of an app's Postgres database carries its major version only, so a patch reaches an existing
+  app through Dependabot and not through `opscrew provision`. Pin it, and the other databases
+  tagged by release line only (MySQL, MariaDB, MongoDB, Valkey), by full version.
+
 - **Other privilege tools, if requested.** Evaluate OpenDoas and systemd run0 when operators of
   supported hosts need them. Require narrowly scoped, non-interactive grants and leave existing
   account policies alone.
@@ -1685,4 +1689,4 @@ for a model too weak for the Code-change agent.
   - **Placed:** GitLab is 042 and Forgejo and Gitea are 043. Azure DevOps Git is 059, followed by
     the Bitbucket adapter (062). Both follow 042's Git platform contract.
   - **Not planned:** Jenkins; Ansible is not used.
-- **Kubernetes:** placed as `111`, for the version after 0.2.18 (see Next, above).
+- **Kubernetes:** placed as `111` and built for 0.2.18 (see Next, above).

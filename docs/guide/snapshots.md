@@ -118,6 +118,9 @@ The app, its workers and its cron stop first, then the companions that use the f
 those that depend on it. They start in the opposite order. All of this holds for every snapshot:
 by hand, before a release and on the schedule.
 
+If `opscrew/declared.yaml` sets `snapshot`, change it there: `opscrew design` takes that value over the
+one in `opscrew/plan.yaml`.
+
 - **You approve it.** A snapshot by hand asks as a maintenance window. `opscrew snapshot schedule
   on` and `opscrew design` say it, and the pull request that puts the snapshots on the server says
   when the app will stop.
@@ -224,7 +227,7 @@ For an AWS app using `aurora-postgres-serverless-v2` or `aurora-mysql-serverless
   `DeleteDBClusterSnapshot`). Automated backups stay on (`1–35` days), enabling both snapshot
   restore (`opscrew restore <snapshot-id>`) and point-in-time restore
   (`opscrew restore 2026-12-25T10:00:00Z` via `RestoreDBClusterToPointInTime`).
-- **Two-step restore and ADR 0034 drill:** Aurora cluster restore only recreates the storage volume
+- **Two-step restore and drill:** Aurora cluster restore only recreates the storage volume
   — it is not connectable until a compute instance exists. For both `opscrew restore` and
   `opscrew restore --drill`, OpsCrew executes the full two-step sequence:
   1. `RestoreDBClusterFromSnapshot` (or `RestoreDBClusterToPointInTime`) into a private throwaway
@@ -279,7 +282,7 @@ For an AWS app using `mongodb-atlas-aws` (Dedicated `M10+`):
   approval and `snapshot list` say the day. You can go back to any time of the last 7 days, or of the
   last `--keep` days when that is fewer. Setting `--keep` replaces the schedule that Atlas starts a
   cluster with, and with it Atlas's own weekly, monthly and yearly backups.
-- **Restore & ADR 0034 drill via an isolated throwaway cluster:** OpsCrew launches a cluster of the
+- **Restore and drill via an isolated throwaway cluster:** OpsCrew launches a cluster of the
   smallest tier that holds your cluster's disk (`M10`, `~$0.08/hr`, up to 128 GB; a larger disk needs a
   larger tier, and the approval names the tier and its price before anything is created) inside the
   same Atlas project with **zero public IP access list entries** (reachable only over the project's
