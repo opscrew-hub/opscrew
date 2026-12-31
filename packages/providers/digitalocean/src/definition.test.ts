@@ -120,7 +120,7 @@ describe("DigitalOcean's definition", () => {
   it("declares volume pricing and builds volume module arguments", () => {
     expect(definition.offering.volume).toEqual({
       perGbMonth: 0.1,
-      pricesAsOf: "2026-11-11T00:00:00.000Z",
+      pricesAsOf: "2026-12-30T00:00:00.000Z",
       pricingSource: "https://docs.digitalocean.com/products/volumes/details/pricing/",
       billing: "hourly",
     });

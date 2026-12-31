@@ -4,11 +4,11 @@
  *
  * Source: IONOS Cloud's EUR price list (IONOS CLOUD GmbH),
  * https://docs.ionos.com/cloud/support/general-information/price-list/ionos-cloud-eur-en, version
- * v2026-12-01, checked 2026-12-04 (its prices are those of v2026-10-29): euros, net of any tax. A vCPU server is priced by its parts,
+ * v2026-12-01, checked 2026-12-30 (its prices are those of v2026-10-29): euros, net of any tax. A vCPU server is priced by its parts,
  * each by the hour; a Basic Cube by the hour, its disk included; block storage and snapshots are
  * priced per 30 days (research R5 §3, §7).
  */
-export const STATIC_PRICES_AS_OF = "2026-12-01T00:00:00.000Z";
+export const STATIC_PRICES_AS_OF = "2026-12-30T00:00:00.000Z";
 
 /** The hours OpsCrew counts in a month, as for every hourly provider. */
 export const HOURS_A_MONTH = 730;

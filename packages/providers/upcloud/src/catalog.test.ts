@@ -61,12 +61,12 @@ describe("UpCloudCatalog offers", () => {
         deprecated: false,
         available: true,
         source: "static",
-        asOf: "2026-10-24T00:00:00.000Z",
+        asOf: "2026-12-30T00:00:00.000Z",
       });
       expect(offer.monthly.currency).toBe("EUR");
       expect(offer.setupFee).toBeUndefined();
     }
-    expect(STATIC_PRICES_AS_OF).toBe("2026-10-24T00:00:00.000Z");
+    expect(STATIC_PRICES_AS_OF).toBe("2026-12-30T00:00:00.000Z");
   });
 
   it("prices each hour at the monthly cap over 28 days of 24 hours", async () => {

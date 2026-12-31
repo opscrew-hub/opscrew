@@ -17,7 +17,7 @@ backups and the plan list, with your token. UpCloud's Terraform provider reaches
   [Billing](#billing)).
 - **A stopped server still bills its plan:** only deleting it ends the cost.
 - **Block storage:** 1 to 4,096 GiB attached MaxIOPS volumes in 1 GiB steps for a storage server,
-  €0.22 per GB per 30 days (€0.2231 per 730-hour month before VAT, as of 2026-12-12, billed
+  €0.22 per GB per 30 days (€0.2231 per 730-hour month before VAT, as of 2026-12-30, billed
   hourly); growing a volume stops the server (`resize: "stopped"`); uses the same `UPCLOUD_TOKEN`
   with no extra token change.
 - **No cloud firewall:** UpCloud's own firewall can't do what OpsCrew needs, so the server's own
@@ -177,7 +177,7 @@ also offered for larger disks or higher I/O.
 | `PREMIUM-4xCPU-8GB` | 4 | 8 GB | 100 GB MaxIOPS | 0.0774 | 52.00 |
 | `PREMIUM-4xCPU-16GB` | 4 | 16 GB | 150 GB MaxIOPS | 0.1369 | 92.00 |
 
-- **Before VAT,** dated 2026-10-24, from UpCloud's price list. UpCloud gives one price for every
+- **Before VAT,** dated 2026-12-30, from UpCloud's price list. UpCloud gives one price for every
   zone. Design shows this dated table; with the token set, it leaves out any plan UpCloud doesn't
   list for your account, so a plan UpCloud would refuse never reaches a plan of OpsCrew's. Only two
   of these plan names appear in UpCloud's own documentation; the others follow the same pattern and

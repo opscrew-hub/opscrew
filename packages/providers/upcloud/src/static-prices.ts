@@ -3,12 +3,12 @@
  * list before each release; with a token, UpCloud's plan list only says which plans exist.
  *
  * Source: UpCloud's pricing page, https://upcloud.com/pricing/ ("Pricing updated: 24/10/2026"),
- * read 2026-11-28 in a browser and again 2026-12-03, unchanged: euros, before VAT, one "Global
+ * read 2026-11-28 in a browser and again 2026-12-30, unchanged: euros, before VAT, one "Global
  * price" for every zone. Servers are
  * billed by the started hour, at most 28 days a month; storage and backups by the hour, their
  * monthly figures over a 30-day month (research R6 §3, §5, §7).
  */
-export const STATIC_PRICES_AS_OF = "2026-10-24T00:00:00.000Z";
+export const STATIC_PRICES_AS_OF = "2026-12-30T00:00:00.000Z";
 
 /**
  * The hours UpCloud bills a server for in a month at most (28 days): a plan's hourly price is its
@@ -102,10 +102,10 @@ export const STATIC_RATES: UpCloudRates = {
  * 730-hour month, excl. VAT), converted from UpCloud's 30-day rate (€0.22/GB/30 days, billed
  * hourly).
  *
- * Source: https://upcloud.com/pricing/ read 2026-12-12.
+ * Source: https://upcloud.com/pricing/ read 2026-12-30.
  */
 export const STATIC_VOLUME_PER_GB_MONTH_EUR = Number(
   ((0.22 * HOURS_A_MONTH) / HOURS_PER_30_DAYS).toFixed(4),
 );
-export const STATIC_VOLUME_PRICES_AS_OF = "2026-12-12T00:00:00.000Z";
+export const STATIC_VOLUME_PRICES_AS_OF = "2026-12-30T00:00:00.000Z";
 export const STATIC_VOLUME_PRICING_SOURCE = "https://upcloud.com/pricing/";

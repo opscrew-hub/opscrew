@@ -138,7 +138,7 @@ describe("IonosCatalog offers", () => {
   });
 
   it("keeps the list's rates, its date and the month's hours", () => {
-    expect(STATIC_PRICES_AS_OF).toBe("2026-12-01T00:00:00.000Z");
+    expect(STATIC_PRICES_AS_OF).toBe("2026-12-30T00:00:00.000Z");
     expect(HOURS_A_MONTH).toBe(730);
     expect(HOURS_PER_30_DAYS).toBe(720);
     expect(STATIC_RATES).toEqual({

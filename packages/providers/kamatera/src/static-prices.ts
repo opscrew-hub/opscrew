@@ -3,12 +3,12 @@
  * reachable; this table is the fallback, checked against it before each release.
  *
  * Source: Kamatera's public calculator data, `GET https://console.kamatera.com/info/calculator.js.php`
- * (no sign-in), read 2026-11-22 and again 2026-11-26 with the same prices: US dollars a month,
+ * (no sign-in), read 2026-11-22 and again 2026-12-30 with the same prices: US dollars a month,
  * excluding any tax (the file names none). A server's monthly price is the sum of its `cpu`
  * (`<cores><type>`), `ramMB.<type>`, `diskGB` (the system disk's size) and `wan` (`1`, the one
  * included IPv4, $0) lines; the hourly price is that divided by 730 (research R4 §3, §7).
  */
-export const STATIC_PRICES_AS_OF = "2026-11-22T00:00:00.000Z";
+export const STATIC_PRICES_AS_OF = "2026-12-30T00:00:00.000Z";
 
 /** Kamatera's hourly price is its monthly price divided by 730 (research R4 §3). */
 export const HOURS_A_MONTH = 730;

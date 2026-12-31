@@ -23,7 +23,7 @@ servers, security groups, SSH keys and snapshots in your Public Cloud project, a
   [Contabo](contabo.md).
 - **Prices in EUR, before VAT.**
 - **Block storage:** 10 to 12,000 GB attached High Speed volumes for a storage server, €0.0869 per
-  GB a month before VAT (€0.000119/GB/hour, as of 2026-12-23, billed hourly); grow behaviour
+  GB a month before VAT (€0.000119/GB/hour, as of 2026-12-30, billed hourly); grow behaviour
   unconfirmed live (`resize: "unknown"`). OVHcloud's IAM policy docs do not enumerate per-endpoint
   block-volume actions under `publicCloudProject:apiovh:*` (checked 2026-12-12), so volume creation
   under that policy is confirmed live on first use.
@@ -113,7 +113,7 @@ a 30 GB disk under 1,000 users, so it fits `d2-4` (€15.04 for 730 hours before
 users it needs a 60 GB disk, and every model but `b3-16` has at most 50 GB, so on OVHcloud Public
 Cloud it gets `b3-16`: €74.68 for 730 hours before VAT.
 
-- **Before VAT,** dated 2026-11-21, from OVHcloud's public catalogue. OVHcloud adds your country's
+- **Before VAT,** dated 2026-12-30, from OVHcloud's public catalogue. OVHcloud adds your country's
   VAT on the invoice. OpsCrew shows every provider's prices before VAT.
 - **Live when the credentials are set.** With the four variables, design reads the prices from
   OVHcloud's public catalogue, and which models your Public Cloud project can have in each region.
@@ -157,7 +157,7 @@ billing:**
 
 - **Snapshots.** OVHcloud keeps a server's snapshots in your Public Cloud project after the server
   is gone, the one destroy takes and any other, and bills them per GB a month (€0.011 per GB a
-  month before VAT on 2026-11-21; see [OVHcloud's prices](https://www.ovhcloud.com/en-ie/public-cloud/prices/))
+  month before VAT on 2026-12-30; see [OVHcloud's prices](https://www.ovhcloud.com/en-ie/public-cloud/prices/))
   until you delete them in the control panel: Public Cloud → your project → Compute → Instance
   Snapshot.
 - **Your Public Cloud project** costs nothing by itself, and OpsCrew leaves it, with its regions,

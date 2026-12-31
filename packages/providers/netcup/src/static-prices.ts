@@ -1,7 +1,7 @@
 import type { IsoDateTime, Money } from "@opscrew/contracts";
 
 /** Date the official netcup.com G12.5 product pages were read (specs/063-netcup/research.md). */
-export const NETCUP_PRICES_AS_OF: IsoDateTime = "2026-12-23T00:00:00Z";
+export const NETCUP_PRICES_AS_OF: IsoDateTime = "2026-12-30T00:00:00Z";
 
 /**
  * A server's public IPv4 address, EUR a month excl. VAT. netcup sells it as an option beside the
@@ -27,7 +27,7 @@ export interface NetcupStaticOffer {
 
 /**
  * G12.5 prices on a 1-month contract, read from the product pages' own data on netcup.com on
- * 2026-12-23: each variant's `netPrice`, already excl. VAT, as it is. The total a page shows is
+ * 2026-12-30: each variant's `netPrice`, already excl. VAT, as it is. The total a page shows is
  * (`netPrice` + the IPv4 address) with 19% German VAT: (7.48 + 0.50) x 1.19 = EUR 9.50 for a VPS
  * 500 in `EU`. The same data gives no setup fee on a 1-month contract (`netSetup_costs: 0`). The
  * cheaper 12- and 24-month contracts are not offered.

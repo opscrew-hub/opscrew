@@ -60,7 +60,7 @@ to `scaleway`. In scripts, set `provider: scaleway` in your answers file.
 - **Stopped instances still bill:** Standby/stopped instances, attached volumes, and reserved IPv4
   addresses keep billing until destroyed via `opscrew destroy`.
 - **Block storage:** 5 to 15,000 GB attached SBS 5K volumes (5,000 IOPS) for a storage server,
-  €0.0949 per GB a month before VAT (€0.000130/GB/hour, as of 2026-12-12, billed hourly); grow
+  €0.0949 per GB a month before VAT (€0.000130/GB/hour, as of 2026-12-30, billed hourly); grow
   behaviour unconfirmed live (`resize: "unknown"`); needs the **`BlockStorageFullAccess`** IAM
   permission set above.
 

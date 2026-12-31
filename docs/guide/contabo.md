@@ -93,7 +93,7 @@ Prices are in EUR a month, before VAT:
 | Cloud VPS 12 | 12 | 48 GB | 400 GB | 3 | 27.00 | 35.55 | 34.15 | 41.05 |
 
 - **From a dated list.** Contabo has no price API, so OpsCrew's prices come from
-  the order pages behind [Contabo's VPS page](https://contabo.com/en/vps/), read on 2026-12-23.
+  the order pages behind [Contabo's VPS page](https://contabo.com/en/vps/), read on 2026-12-30.
   Design and advise show that date next to every Contabo price.
 - **A location fee outside the EU.** Contabo adds it every month, and only its order page shows it.
   OpsCrew's prices for the other regions include it.

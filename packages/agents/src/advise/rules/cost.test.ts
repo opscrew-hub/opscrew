@@ -161,14 +161,14 @@ describe("costRules: the other provider", () => {
           after: 11.76,
           currency: "USD",
           source: "static",
-          asOf: "2026-10-12T00:00:00.000Z",
+          asOf: "2026-12-30T00:00:00.000Z",
         },
         apply: { kind: "command", command: "opscrew retarget --to hetzner" },
       }),
     ]);
     const why = texts(proposals[0]);
     expect(why).toContain(
-      "A server with at least the vCPUs, memory and disk of s-1vcpu-2gb costs less at Hetzner: cx33 there against s-1vcpu-2gb at DigitalOcean [€10.69 (excl. VAT, estimate as of 2026-10-14) against $15.60 (excl. tax, estimate as of 2026-10-12) a month]",
+      "A server with at least the vCPUs, memory and disk of s-1vcpu-2gb costs less at Hetzner: cx33 there against s-1vcpu-2gb at DigitalOcean [€10.69 (excl. VAT, estimate as of 2026-12-30) against $15.60 (excl. tax, estimate as of 2026-12-30) a month]",
     );
     // Both providers' prices exclude VAT, both offer backups and neither has terms.
     expect(why).not.toMatch(
@@ -325,7 +325,7 @@ describe("costRules: the other provider on the same basis (Contabo)", () => {
     });
     const why = texts(move);
     expect(why).toContain(
-      "A server with at least the vCPUs, memory and disk of cpx22 costs less at Contabo: V153 there against cpx22 at Hetzner [€6.40 (excl. VAT, estimate as of 2026-12-23) against €19.99 (excl. VAT, estimate as of 2026-10-14) a month]",
+      "A server with at least the vCPUs, memory and disk of cpx22 costs less at Contabo: V153 there against cpx22 at Hetzner [€6.40 (excl. VAT, estimate as of 2026-12-30) against €19.99 (excl. VAT, estimate as of 2026-12-30) a month]",
     );
     expect(move?.price).not.toHaveProperty("includesVat");
     expect(why).not.toContain("same server");

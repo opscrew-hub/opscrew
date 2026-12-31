@@ -1691,12 +1691,12 @@ describe("runDesign", () => {
       const result = await runDesign(deps);
       expect(result.priceSource).toBe("static");
       expect(result.options.map((o) => o.id)).toContain("digitalocean-single-s-1vcpu-2gb-ams3");
-      expect(result.options.every((o) => o.summary.includes("estimate as of 2026-10-12"))).toBe(
+      expect(result.options.every((o) => o.summary.includes("estimate as of 2026-12-30"))).toBe(
         true,
       );
       const warning = result.warnings.join("\n");
       expect(warning).toContain("DIGITALOCEAN_TOKEN is not set");
-      expect(warning).toContain("DigitalOcean's published price list dated 2026-10-12");
+      expect(warning).toContain("DigitalOcean's published price list dated 2026-12-30");
       expect(warning).toContain("Droplet availability is not checked");
       expect(warning).toContain("Set DIGITALOCEAN_TOKEN for live prices.");
       expect(warning).not.toMatch(/Hetzner|HCLOUD/);
@@ -1736,7 +1736,7 @@ describe("runDesign", () => {
       const first = await runDesign(rejected);
       expect(first.priceSource).toBe("static");
       expect(first.warnings.join("\n")).toContain("The DigitalOcean token could not be used");
-      expect(first.warnings.join("\n")).toContain("price list dated 2026-10-12");
+      expect(first.warnings.join("\n")).toContain("price list dated 2026-12-30");
 
       const failing = await setup(staticSpaFacts(), doRequirements(), {
         fetch: digitaloceanApi(token, { sizesStatus: 403 }).fetch,
@@ -1746,7 +1746,7 @@ describe("runDesign", () => {
       expect(second.priceSource).toBe("static");
       const warning = second.warnings.join("\n");
       expect(warning).toContain("Could not read live prices from DigitalOcean");
-      expect(warning).toContain("Using the price list dated 2026-10-12 instead");
+      expect(warning).toContain("Using the price list dated 2026-12-30 instead");
       expect(warning).not.toContain(token);
       expect(failing.reporter.text()).not.toContain(token);
     });

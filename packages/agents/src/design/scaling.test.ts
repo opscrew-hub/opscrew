@@ -812,7 +812,7 @@ describe("withLoadBalancerCost (058 Wave A)", () => {
       item: "Hetzner Cloud load balancer (lb21)",
       provider: "hetzner",
       monthly: { amount: 21.49, currency: "EUR" },
-      priceSource: "Hetzner Cloud published rate as of 2026-12-03",
+      priceSource: "Hetzner Cloud published rate as of 2026-12-30",
     });
     // Keeps the estimate's live source and asOf intact (the LB line carries its own priceSource).
     expect(hetznerCost.source).toBe("live");

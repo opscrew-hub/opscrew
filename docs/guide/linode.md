@@ -47,7 +47,7 @@ answers file.
 - **Billing:** Billed hourly up to each plan's monthly cap (USD, excluding tax). **Stopped
   (offline) Linodes continue billing** until deleted with `opscrew destroy`.
 - **Block storage:** 10 to 10,240 GB attached volumes for a storage server, $0.10 per GB a month
-  before tax (as of 2026-12-11, billed hourly up to the monthly cap); growing a volume requires the
+  before tax (as of 2026-12-30, billed hourly up to the monthly cap); growing a volume requires the
   Linode to be stopped (`resize: "stopped"`); needs the **Volumes: Read/Write** (`volumes:read_write`)
   token scope above.
 
@@ -62,7 +62,7 @@ reconciliation.
 
 - **Automatic backups:** Enabled on the Linode (`backups_enabled = true`) when your plan requests
   backups, at the plan's own backup price: $2.50 a month for `g6-standard-1`, $5 for `g6-standard-2`
-  and `g6-dedicated-2`, $10 for `g6-standard-4` and `g6-dedicated-4` (before tax, as of 2026-12-23).
+  and `g6-dedicated-2`, $10 for `g6-standard-4` and `g6-dedicated-4` (before tax, as of 2026-12-30).
   Automated backups are removed when the Linode is deleted.
 - **Whole-server snapshots (Custom Images):** `npx opscrew snapshot --server` captures the single
   boot disk as a private Linode Image (`POST /v4/images`, billed at $0.10/GB/month uncompressed) and

@@ -211,7 +211,7 @@ describe("OVHcloud's cloud provider definition", () => {
       serverLimit: expect.any(RegExp),
       volume: {
         perGbMonth: 0.0869,
-        pricesAsOf: "2026-12-23T00:00:00.000Z",
+        pricesAsOf: "2026-12-30T00:00:00.000Z",
         pricingSource: "https://www.ovhcloud.com/en-ie/public-cloud/prices/",
         billing: "hourly",
       },

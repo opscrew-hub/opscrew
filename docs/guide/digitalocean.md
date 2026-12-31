@@ -18,7 +18,7 @@ and `<region>.digitaloceanspaces.com` for Spaces.
 - **DigitalOcean's backups:** a daily copy of the whole Droplet, each kept four weeks (see
   [Backups](#backups)).
 - **Block storage:** 1 to 16,384 GiB attached volumes for a storage server, $0.10 per GiB a month
-  before tax (as of 2026-11-11, billed hourly up to the monthly cap); DigitalOcean's docs advise
+  before tax (as of 2026-12-30, billed hourly up to the monthly cap); DigitalOcean's docs advise
   unmounting before resizing (resize behaviour unconfirmed live); needs the `block_storage:*` and
   `block_storage_action:create` token scopes below.
 - **Prices in USD, before tax,** with the IPv4 address included, and data centres in Germany, the
@@ -105,7 +105,7 @@ availability isn't checked.
   and $6 (`s-1vcpu-1gb`, 1 GB) Basic Droplets are below the 2 GB memory floor for a full app with
   OpsCrew's edge.
 - **The IPv4 address is included** in the Droplet's price.
-- **The list's date:** 2026-10-12, from
+- **The list's date:** 2026-12-30, from
   [DigitalOcean's Droplet pricing](https://www.digitalocean.com/pricing/droplets). Design shows the
   date next to each price from it, and says how old the list is once it is more than 180 days old.
 - **The backup and snapshot rates are always published ones.** DigitalOcean's API doesn't return
@@ -137,7 +137,7 @@ your Droplet → **Backups**).
   environment's plan decides over the default: `true` turns them on, `false` off. Design says
   which, and why.
 - **Their price:** 30% of the Droplet's price, DigitalOcean's published rate for daily backups,
-  dated 2026-10-12. It is a line of its own in design's estimate.
+  dated 2026-12-30. It is a line of its own in design's estimate.
 - **Each backup is kept four weeks,** also after the Droplet is deleted. You can delete them
   earlier in the control panel.
 - **They copy a running Droplet.** For a copy of a database you can restore anywhere, see
@@ -152,7 +152,7 @@ npx opscrew restore --server <id>    # rebuild the Droplet from it
 
 - **USD 0.06 per GB a month,** before tax, from
   [DigitalOcean's snapshot pricing](https://docs.digitalocean.com/products/snapshots/details/pricing/),
-  read on 2026-11-06. The summary shows the most it can cost before the snapshot is taken (see
+  read on 2026-12-30. The summary shows the most it can cost before the snapshot is taken (see
   [Whole-server snapshots](snapshots.md#whole-server-snapshots)).
 - **They outlive the Droplet.** A snapshot stays at DigitalOcean, and is billed, until you delete it
   in the control panel, also after `npx opscrew destroy`.

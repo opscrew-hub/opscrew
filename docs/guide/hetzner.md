@@ -18,7 +18,7 @@ and the `verify`, `secure` and `drift` checks.
 - **Hetzner's backups:** a daily copy of the whole server, the last seven kept (see
   [Backups](#backups)).
 - **Block storage:** 10 to 10,240 GB attached volumes for a storage server, €0.0572 per GB a month
-  before VAT (as of 2026-12-11, billed hourly up to the monthly cap; live price read from
+  before VAT (as of 2026-12-30, billed hourly up to the monthly cap; live price read from
   `GET /pricing`), grown online while mounted without stopping the server, using the same Read &
   Write project token (no extra token scope).
 - **Live prices and stock:** with the token set, design reads both from Hetzner's API.
@@ -93,7 +93,7 @@ Finland, fitting a small app with or without PostgreSQL):
   month in the dated list. Design adds it to every price.
 - **Lower Helsinki (`hel1`) prices:** CPX and CCX server types cost less in `hel1` than in
   Nuremberg (`nbg1`) or Falkenstein (`fsn1`); the static table carries `hel1`'s separate prices
-  (read 2026-12-12) alongside the main EU prices (checked 2026-10-14). Design shows the date next
+  alongside the main EU prices (both read 2026-12-30). Design shows the date next
   to each price from it, and says how old the list is once it is more than 180 days old.
 - **Before VAT,** as OpsCrew shows every provider's prices.
 

@@ -114,7 +114,7 @@ describe("DigitalOceanCatalog (live)", () => {
       backupPercent: 30,
       snapshotPerGbMonth: { amount: 0.06, currency: "USD" },
       snapshotPerGbHour: { amount: 0.06 / 672, currency: "USD" },
-      snapshotRateAsOf: "2026-11-06T00:00:00.000Z",
+      snapshotRateAsOf: "2026-12-30T00:00:00.000Z",
       pricesIncludeVat: false,
       source: "static",
       asOf: STATIC_PRICES_AS_OF,
@@ -127,8 +127,8 @@ describe("DigitalOceanCatalog (live)", () => {
 describe("StaticDigitalOceanCatalog", () => {
   const catalog = new StaticDigitalOceanCatalog();
 
-  it("is dated 2026-10-12", () => {
-    expect(STATIC_PRICES_AS_OF.slice(0, 10)).toBe("2026-10-12");
+  it("is dated 2026-12-30", () => {
+    expect(STATIC_PRICES_AS_OF.slice(0, 10)).toBe("2026-12-30");
     expect(catalog.asOf).toBe(STATIC_PRICES_AS_OF);
     expect(catalog.provider).toBe("digitalocean");
   });
@@ -197,7 +197,7 @@ describe("StaticDigitalOceanCatalog", () => {
       backupPercent: 30,
       snapshotPerGbMonth: { amount: 0.06, currency: "USD" },
       snapshotPerGbHour: { amount: 0.06 / 672, currency: "USD" },
-      snapshotRateAsOf: "2026-11-06T00:00:00.000Z",
+      snapshotRateAsOf: "2026-12-30T00:00:00.000Z",
       pricesIncludeVat: false,
       source: "static",
       asOf: STATIC_PRICES_AS_OF,

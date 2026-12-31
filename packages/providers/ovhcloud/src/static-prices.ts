@@ -4,12 +4,12 @@
  * release.
  *
  * Source: OVHcloud's public catalogue for the IE subsidiary,
- * `GET https://eu.api.ovh.com/v1/order/catalog/public/cloud?ovhSubsidiary=IE`, read 2026-11-21:
+ * `GET https://eu.api.ovh.com/v1/order/catalog/public/cloud?ovhSubsidiary=IE`, read 2026-12-30:
  * the `<flavor>.consumption` addons (hourly, EUR, excluding VAT; prices in 1e-8 EUR) and their
  * `blobs.technical`, and the `snapshot.consumption` and `snapshot.monthly.postpaid` addons. The
  * catalogue is global: every plan has the same price in every region OpsCrew maps.
  */
-export const STATIC_PRICES_AS_OF = "2026-11-21T00:00:00.000Z";
+export const STATIC_PRICES_AS_OF = "2026-12-30T00:00:00.000Z";
 
 /**
  * The hours an hourly server is counted for a month: the 730-hour figure design shows, and the
@@ -58,10 +58,10 @@ export const STATIC_FLAVORS: readonly StaticFlavor[] = [
  * VAT).
  *
  * Source: OVHcloud's public catalogue, `volume.high-speed.consumption` and
- * `volume.high-speed-gen2.consumption`, read 2026-12-23 at
+ * `volume.high-speed-gen2.consumption`, read 2026-12-30 at
  * https://eu.api.ovh.com/1.0/order/catalog/public/cloud?ovhSubsidiary=IE (€0.000119/GB/hour × 730h
  * ≈ €0.0869/GB/month, billed hourly).
  */
 export const STATIC_VOLUME_PER_GB_MONTH_EUR = 0.0869;
-export const STATIC_VOLUME_PRICES_AS_OF = "2026-12-23T00:00:00.000Z";
+export const STATIC_VOLUME_PRICES_AS_OF = "2026-12-30T00:00:00.000Z";
 export const STATIC_VOLUME_PRICING_SOURCE = "https://www.ovhcloud.com/en-ie/public-cloud/prices/";

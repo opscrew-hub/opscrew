@@ -99,7 +99,7 @@ describe("Feature 058 Wave A: managed cloud load balancers (Hetzner & DigitalOce
       size: "lb11",
       monthlyAmount: 7.49,
       currency: "EUR",
-      pricesAsOf: "2026-12-03T00:00:00.000Z",
+      pricesAsOf: "2026-12-30T00:00:00.000Z",
     });
     expect(hetznerDefault?.note).not.toContain("live provider pricing");
 

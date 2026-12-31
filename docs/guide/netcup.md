@@ -83,7 +83,7 @@ export NETCUP_SCP_REFRESH_TOKEN=…
 
 3. **`npx opscrew design`:** recommends the smallest x86 G12.5 plan that fits your app, at the
    location for your users' region (below), with its monthly price in EUR before VAT from the dated
-   list (`2026-12-23`), the public IPv4 address counted in, and records the plan and the location in
+   list (`2026-12-30`), the public IPv4 address counted in, and records the plan and the location in
    `opscrew/plan.yaml`. It only prices the server: if it recommends a larger plan than the one you
    ordered, upgrade it in CCP.
 4. **`npx opscrew adapt`:** prepares the app for container deployment, as on any other provider.
@@ -122,7 +122,7 @@ export NETCUP_SCP_REFRESH_TOKEN=…
 
 ## Plans, locations and prices
 
-Prices are in EUR a month before VAT on a 1-month contract, read on `netcup.com` on **2026-12-23**.
+Prices are in EUR a month before VAT on a 1-month contract, read on `netcup.com` on **2026-12-30**.
 The public IPv4 address is €0.50 a month on top of each:
 
 | Plan | Line | vCPU | RAM | Disk | `EU` | `NUE`/`VIE`/`MNZ` | `AMS` | `SIN` |

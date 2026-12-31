@@ -121,8 +121,8 @@ describe("StaticHetznerCatalog", () => {
   const catalog = new StaticHetznerCatalog();
 
   it("is dated and labelled static", async () => {
-    expect(catalog.asOf).toBe("2026-10-14T00:00:00.000Z");
-    expect(STATIC_HEL1_PRICES_AS_OF).toBe("2026-12-12T00:00:00.000Z");
+    expect(catalog.asOf).toBe("2026-12-30T00:00:00.000Z");
+    expect(STATIC_HEL1_PRICES_AS_OF).toBe("2026-12-30T00:00:00.000Z");
     const offers = await catalog.listOffers();
     expect(offers.length).toBeGreaterThan(0);
     const hel1Own = new Set([
@@ -169,7 +169,7 @@ describe("StaticHetznerCatalog", () => {
       (await catalog.listOffers(location)).find((o) => o.id === id)?.monthly.amount;
     const hourly = async (location: string, id: string) =>
       (await catalog.listOffers(location)).find((o) => o.id === id)?.hourly?.amount;
-    // hetzner.com's regular-performance and general-purpose pages, read 2026-12-12, less the
+    // hetzner.com's regular-performance and general-purpose pages, read 2026-12-30, less the
     // primary IPv4's €0.50 a month and €0.0008 an hour.
     const hel1: [string, number, number, number][] = [
       ["cpx02", 4.99, 0.008, 5.99],

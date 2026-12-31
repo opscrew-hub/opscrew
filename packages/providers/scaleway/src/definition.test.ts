@@ -75,7 +75,7 @@ describe("scaleway provider definition", () => {
   it("declares volume pricing, builds volume module arguments, and passes volume_ids to the server module", () => {
     expect(definition.offering.volume).toEqual({
       perGbMonth: 0.0949,
-      pricesAsOf: "2026-12-12T00:00:00.000Z",
+      pricesAsOf: "2026-12-30T00:00:00.000Z",
       pricingSource: "https://www.scaleway.com/en/pricing/storage/",
       billing: "hourly",
     });

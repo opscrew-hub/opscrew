@@ -13,7 +13,7 @@
  * IPv4's €0.0008 an hour (the pages show both together). Hetzner bills each started hour up to the
  * monthly price (https://docs.hetzner.com/cloud/billing/faq/).
  *
- * Read again on 2026-12-12 from https://www.hetzner.com/cloud/cost-optimized/ (080 research,
+ * Read again on 2026-12-30 from https://www.hetzner.com/cloud/cost-optimized/ (080 research,
  * "Hetzner"), https://www.hetzner.com/cloud/regular-performance/ and
  * https://www.hetzner.com/cloud/general-purpose/, whose prices hold the primary IPv4's €0.50 a month
  * and €0.0008 an hour: less that, every NBG1, Ashburn, Hillsboro and Singapore price they show is
@@ -22,10 +22,10 @@
  * cost-optimized and Arm lines cost the same there. The pages show no FSN1 price for cpx22 and up or
  * for the CCX types, so FSN1 keeps the EU group's (NBG1's).
  */
-export const STATIC_PRICES_AS_OF = "2026-10-14T00:00:00.000Z";
+export const STATIC_PRICES_AS_OF = "2026-12-30T00:00:00.000Z";
 
 /** When HEL1's own prices ({@link StaticServerType.hel1}) were read from hetzner.com. */
-export const STATIC_HEL1_PRICES_AS_OF = "2026-12-12T00:00:00.000Z";
+export const STATIC_HEL1_PRICES_AS_OF = "2026-12-30T00:00:00.000Z";
 
 /** Price group a location belongs to in Hetzner's price list. */
 export type StaticPriceGroup = "eu" | "us" | "sin";
@@ -208,11 +208,11 @@ export const STATIC_SNAPSHOT_PER_GB_HOUR_EUR =
 /**
  * Dated static published prices for Hetzner Cloud Load Balancers (EU locations, net EUR excl. VAT).
  *
- * Source: https://www.hetzner.com/cloud/load-balancer read 2026-12-03 (lb11 €7.49, lb21 €21.49,
+ * Source: https://www.hetzner.com/cloud/load-balancer read 2026-12-30 (lb11 €7.49, lb21 €21.49,
  * lb31 €42.99 excl. VAT). Hourly billed up to the monthly cap; single source of truth for Hetzner
  * load balancer pricing.
  */
-export const STATIC_LB_PRICES_AS_OF = "2026-12-03T00:00:00.000Z";
+export const STATIC_LB_PRICES_AS_OF = "2026-12-30T00:00:00.000Z";
 export const STATIC_LB_PRICING_SOURCE = "https://www.hetzner.com/cloud/load-balancer";
 export const STATIC_LB_PRICES_EUR: Readonly<Record<string, number>> = {
   lb11: 7.49,
@@ -223,10 +223,10 @@ export const STATIC_LB_PRICES_EUR: Readonly<Record<string, number>> = {
 /**
  * Dated static published price for Hetzner Cloud Volumes (net EUR per GB per month, excl. VAT).
  *
- * Source: https://www.hetzner.com/cloud ("Volumes"), read 2026-12-11 (€0.0572/GB/month net, billed
+ * Source: https://www.hetzner.com/cloud ("Volumes"), read 2026-12-30 (€0.0572/GB/month net, billed
  * hourly up to the monthly cap). Live API prices (`GET /pricing`, `volume.price_per_gb_month`)
  * always win when a token works.
  */
 export const STATIC_VOLUME_PER_GB_MONTH_EUR = 0.0572;
-export const STATIC_VOLUME_PRICES_AS_OF = "2026-12-11T00:00:00.000Z";
+export const STATIC_VOLUME_PRICES_AS_OF = "2026-12-30T00:00:00.000Z";
 export const STATIC_VOLUME_PRICING_SOURCE = "https://www.hetzner.com/cloud";

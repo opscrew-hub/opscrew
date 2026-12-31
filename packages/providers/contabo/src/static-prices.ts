@@ -3,13 +3,13 @@
  * dated table, and it is checked against contabo.com before each release.
  *
  * Source: each plan's order page, https://contabo.com/en/vps/cloud-vps-core-4/ (and -6, -8, -12),
- * read 2026-12-23. EUR a month at the standard (monthly term) rate, excluding VAT, which Contabo
+ * read 2026-12-30. EUR a month at the standard (monthly term) rate, excluding VAT, which Contabo
  * adds at checkout at the buyer's country's rate; the cheaper 12- and 24-month rates are not
  * offered (plan decision 5). Outside the EU Contabo adds a monthly location fee, which only the
  * order page's region choice shows: the plans' overview page doesn't mention it. Product ids:
  * https://api.contabo.com/ (create instance, `productId`).
  */
-export const STATIC_PRICES_AS_OF = "2026-12-23T00:00:00.000Z";
+export const STATIC_PRICES_AS_OF = "2026-12-30T00:00:00.000Z";
 
 /** A Contabo region OpsCrew offers. */
 export type StaticRegion = "EU" | "US-east" | "US-west" | "SIN";

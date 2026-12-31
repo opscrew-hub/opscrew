@@ -22,7 +22,7 @@ reads no live prices.
   [The firewall](#the-firewall)).
 - **Block storage:** 1 to 4,096 GB attached Essential block volumes (`expose_serial = true`) for a
   storage server, €0.04 per GB per 30 days (€0.0406 per 730-hour month before VAT, as of
-  2026-12-01, billed by the minute); grow behaviour unconfirmed live (`resize: "unknown"`); uses
+  2026-12-30, billed by the minute); grow behaviour unconfirmed live (`resize: "unknown"`); uses
   the same `IONOS_TOKEN` and **Create Data Center** privilege with no extra token scope. A storage
   server always gets a vCPU size, since a Basic Cube can't take an attached volume.
 
@@ -148,9 +148,9 @@ volumes.
   cannot take an attached block volume. At `npx opscrew destroy`, decline the whole-server snapshot
   on a Cube and rely on OpsCrew's own data snapshots and encrypted off-site copies instead (see
   [Snapshots and restores](snapshots.md)).
-- **Before VAT,** from IONOS CLOUD GmbH's EUR price list, version v2026-12-01. IONOS has no price
-  API, so design shows this dated table and says so. OpsCrew checks it against IONOS's list before
-  each release.
+- **Before VAT,** from IONOS CLOUD GmbH's EUR price list, version v2026-12-01, read 2026-12-30.
+  IONOS has no price API, so design shows this dated table and says so. OpsCrew checks it against
+  IONOS's list before each release.
 - **What each price holds:** for a Basic Cube, the Cube's hourly rate (disk included) and **a
   reserved IPv4 address (€5 per 30 days)**; for a vCPU server, the vCPUs (€0.012 an hour each), the
   memory (€0.002 a GB an hour), the Essential disk (€0.04 a GB per 30 days) and the same reserved

@@ -4,7 +4,7 @@ import type { ComputeOffer } from "@opscrew/contracts";
  * Date when {@link STATIC_VPS_PLANS} were last read from OVHcloud's public VPS order catalog
  * (`GET https://eu.api.ovh.com/1.0/order/catalog/public/vps?ovhSubsidiary=IE`, net of VAT).
  */
-export const STATIC_PRICES_AS_OF = "2026-12-12T00:00:00Z";
+export const STATIC_PRICES_AS_OF = "2026-12-30T00:00:00Z";
 
 /** Public unauthenticated catalog source for OVHcloud VPS 2027 plans (EUR, net of VAT). */
 export const STATIC_PRICING_SOURCE =

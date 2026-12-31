@@ -94,8 +94,8 @@ async function failure(promise: Promise<unknown>): Promise<OpsCrewError> {
 }
 
 describe("the price table", () => {
-  it("holds the five plans with the 2026-11-21 prices, including d2-2", () => {
-    expect(STATIC_PRICES_AS_OF).toBe("2026-11-21T00:00:00.000Z");
+  it("holds the five plans with the 2026-12-30 prices, including d2-2", () => {
+    expect(STATIC_PRICES_AS_OF).toBe("2026-12-30T00:00:00.000Z");
     expect(
       STATIC_FLAVORS.map((f) => [f.name, f.vcpus, f.memoryGb, f.diskGb, f.cpuType, f.hourly]),
     ).toEqual([

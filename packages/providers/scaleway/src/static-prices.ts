@@ -1,7 +1,7 @@
 import type { ComputeOffer, Money } from "@opscrew/contracts";
 
 /** When the static fallback price table was verified against Scaleway's Public Product Catalog API. */
-export const STATIC_PRICES_AS_OF = "2026-11-29T00:00:00.000Z";
+export const STATIC_PRICES_AS_OF = "2026-12-30T00:00:00.000Z";
 
 /** Ubuntu 24.04 LTS Marketplace label on Scaleway (verified on GET /marketplace/v2/local-images). */
 export const UBUNTU_24_04_IMAGE = "ubuntu_noble";
@@ -73,7 +73,8 @@ export function scalewayServerRateEur(
 
 /**
  * Verified 2026-11-29 against `GET /product-catalog/v2alpha1/public-catalog/products` and
- * `GET /instance/v1/zones/fr-par-1/products/servers` (EUR, excl. VAT).
+ * `GET /instance/v1/zones/fr-par-1/products/servers` (EUR, excl. VAT);
+ * prices read again 2026-12-30, unchanged.
  * Scaleway bills compute and the provisioned `l_ssd` root volume (`€0.000049/GB/hour`) separately;
  * {@link staticScalewayOffers} combines both on the same 730-hour monthly basis.
  */
@@ -184,9 +185,9 @@ export function staticScalewayOffers(location?: string): ComputeOffer[] {
  * Dated static published price for Scaleway Block Storage (SBS 5K, 5,000 IOPS; net EUR per GB-month,
  * excl. VAT).
  *
- * Source: https://www.scaleway.com/en/pricing/storage/ read 2026-12-12 (€0.000130/GB/hour × 730h
+ * Source: https://www.scaleway.com/en/pricing/storage/ read 2026-12-30 (€0.000130/GB/hour × 730h
  * ≈ €0.0949/GB/month, billed hourly).
  */
 export const STATIC_VOLUME_PER_GB_MONTH_EUR = 0.0949;
-export const STATIC_VOLUME_PRICES_AS_OF = "2026-12-12T00:00:00.000Z";
+export const STATIC_VOLUME_PRICES_AS_OF = "2026-12-30T00:00:00.000Z";
 export const STATIC_VOLUME_PRICING_SOURCE = "https://www.scaleway.com/en/pricing/storage/";

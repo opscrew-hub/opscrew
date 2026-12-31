@@ -140,7 +140,7 @@ users a month (20 GB below that). An app with a PostgreSQL database needs 30 GB 
 so it gets an `A-1-2` ($9 for 730 hours), and 60 GB from 1,000 users, so it gets at least an
 `A-4-8` ($42 for 730 hours).
 
-- **Before any tax,** dated 2026-11-22, from Kamatera's public price list. Design reads that list
+- **Before any tax,** dated 2026-12-30, from Kamatera's public price list. Design reads that list
   when it can reach it, without the key, and shows this dated table when it can't, and says which.
 - **The 730-hour figure** is a month of a server that runs all the time. Kamatera's hourly price
   is its monthly price divided by 730, and a server that runs for less costs less.

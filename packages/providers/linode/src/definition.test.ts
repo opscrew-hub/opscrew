@@ -92,7 +92,7 @@ describe("linode provider definition", () => {
   it("declares volume pricing and builds volume module arguments", () => {
     expect(definition.offering.volume).toEqual({
       perGbMonth: 0.1,
-      pricesAsOf: "2026-12-11T00:00:00.000Z",
+      pricesAsOf: "2026-12-30T00:00:00.000Z",
       pricingSource: "https://www.linode.com/pricing/",
       billing: "hourly",
     });

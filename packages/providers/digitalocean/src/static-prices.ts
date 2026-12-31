@@ -1,13 +1,13 @@
 /**
  * Dated static fallback for DigitalOcean Droplet prices.
  *
- * Source: https://www.digitalocean.com/pricing/droplets (Basic, regular SSD), read 2026-10-12; the
- * hourly prices from the same page, read 2026-11-20. USD, excluding tax. DigitalOcean bills a
+ * Source: https://www.digitalocean.com/pricing/droplets (Basic, regular SSD), read 2026-12-30; the
+ * hourly prices from the same page, read the same day. USD, excluding tax. DigitalOcean bills a
  * Droplet by the second up to its monthly price, reached after 672 hours
  * (https://docs.digitalocean.com/products/droplets/details/pricing/). Live API prices always win when
  * a token works.
  */
-export const STATIC_PRICES_AS_OF = "2026-10-12T00:00:00.000Z";
+export const STATIC_PRICES_AS_OF = "2026-12-30T00:00:00.000Z";
 
 /**
  * Automated daily backups cost this percentage of the Droplet price (weekly would be 20). The API
@@ -17,7 +17,7 @@ export const BACKUP_PERCENT = 30;
 
 /**
  * A Droplet snapshot costs this many USD per GB per month, excluding tax. The API does not return
- * it. Source: https://docs.digitalocean.com/products/snapshots/details/pricing/, read 2026-11-06.
+ * it. Source: https://docs.digitalocean.com/products/snapshots/details/pricing/, read 2026-12-30.
  */
 export const SNAPSHOT_PER_GB_MONTH = 0.06;
 /** Hours after which a Droplet's usage reaches its monthly price (the docs' "672 hours"). */
@@ -28,7 +28,7 @@ const HOURS_TO_MONTHLY_CAP = 672;
  */
 export const SNAPSHOT_PER_GB_HOUR = SNAPSHOT_PER_GB_MONTH / HOURS_TO_MONTHLY_CAP;
 /** When {@link SNAPSHOT_PER_GB_MONTH} was read. */
-export const SNAPSHOT_PRICE_AS_OF = "2026-11-06T00:00:00.000Z";
+export const SNAPSHOT_PRICE_AS_OF = "2026-12-30T00:00:00.000Z";
 
 /** Droplet regions on 2026-10-12 (https://docs.digitalocean.com/platform/regional-availability/). */
 export const STATIC_REGIONS: readonly string[] = [
@@ -77,9 +77,9 @@ export const STATIC_SIZES: readonly StaticSize[] = [
  * Dated static fallback for DigitalOcean Load Balancer prices (USD per month, excl. tax).
  *
  * Source: https://docs.digitalocean.com/products/networking/load-balancers/details/pricing/
- * read 2026-12-03 ($12/month per node, 1 to 6 nodes).
+ * read 2026-12-30 ($12/month per node, 1 to 6 nodes).
  */
-export const STATIC_LB_PRICES_AS_OF = "2026-12-03T00:00:00.000Z";
+export const STATIC_LB_PRICES_AS_OF = "2026-12-30T00:00:00.000Z";
 export const STATIC_LB_PRICING_SOURCE =
   "https://docs.digitalocean.com/products/networking/load-balancers/details/pricing/";
 export const STATIC_LB_PRICES_USD: Readonly<Record<string, number>> = {
@@ -94,10 +94,10 @@ export const STATIC_LB_PRICES_USD: Readonly<Record<string, number>> = {
 /**
  * Dated static published price for DigitalOcean Block Storage Volumes (USD per GiB-month, excl. tax).
  *
- * Source: https://docs.digitalocean.com/products/volumes/details/pricing/ read 2026-11-11
+ * Source: https://docs.digitalocean.com/products/volumes/details/pricing/ read 2026-12-30
  * ($0.10/GiB-month, billed hourly up to the monthly cap).
  */
 export const STATIC_VOLUME_PER_GB_MONTH_USD = 0.1;
-export const STATIC_VOLUME_PRICES_AS_OF = "2026-11-11T00:00:00.000Z";
+export const STATIC_VOLUME_PRICES_AS_OF = "2026-12-30T00:00:00.000Z";
 export const STATIC_VOLUME_PRICING_SOURCE =
   "https://docs.digitalocean.com/products/volumes/details/pricing/";

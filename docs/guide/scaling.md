@@ -232,9 +232,9 @@ price line in `plan.cost` before you approve any plan):
 
 - **Supported cloud providers right now:**
   - **Hetzner Cloud:** `lb11` €7.49/mo, `lb21` €21.49/mo, `lb31` €42.99/mo (published net rates as
-    of 2026-12-03, excl. VAT, from https://www.hetzner.com/cloud/load-balancer).
+    of 2026-12-30, excl. VAT, from https://www.hetzner.com/cloud/load-balancer).
   - **DigitalOcean:** `$12/mo` per node for sizes `"1"` through `"6"` (`$12`–`$72/mo`, published
-    rates as of 2026-12-03, excl. tax, from
+    rates as of 2026-12-30, excl. tax, from
     https://docs.digitalocean.com/products/networking/load-balancers/details/pricing/).
 - **Refused clearly elsewhere:** All web copies must be on the same provider, `dns.provider` must
   be `cloudflare` with `dns.domain` set and `dns.proxied: true` (so Cloudflare terminates public
