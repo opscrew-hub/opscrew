@@ -842,3 +842,222 @@ describe("runVerify", () => {
     expect((await deps.state.read()).phases.verify?.status).toBe("failed");
   });
 });
+
+describe("runVerify behind Cloudflare Access (#756)", () => {
+  const SITE = "https://shop.example.com";
+  /** Access's answer to a visitor without a login. */
+  const login = () =>
+    new Response(null, {
+      status: 302,
+      headers: {
+        location: "https://acme.cloudflareaccess.com/cdn-cgi/access/login/shop.example.com?kid=a1",
+      },
+    });
+  const said =
+    (status: number, headers: Record<string, string> = {}) =>
+    () =>
+      new Response("page", { status, headers });
+
+  /**
+   * Verifies the shop with Access in its plan, its health path `healthPath`. `answer` gives what a
+   * visitor without a login gets at each address, by default Access's login page.
+   */
+  async function verify(
+    o: {
+      healthPath?: string;
+      /** The app is at `example.com`, with its `www.`. */
+      www?: boolean;
+      /** The plan has no Access: the user put it there. */
+      unplanned?: boolean;
+      answer?: (url: string) => (() => Response) | undefined;
+      down?: boolean;
+    } = {},
+  ) {
+    const options: TestPlanOptions = {
+      ...(o.www === true ? { domain: "example.com", www: true } : {}),
+      httpAllowedFrom: "edge",
+    };
+    const deps = await setup(options);
+    const plan = testPlan(options);
+    const access = { cloudflareAccess: { allowedEmails: ["ops@example.com"] } };
+    await writeArtifact(
+      "plan",
+      deps.paths.files.plan,
+      DeployPlanSchema.parse({
+        ...plan,
+        app: { ...plan.app, healthPath: o.healthPath ?? "/" },
+        security: { ...plan.security, ...(o.unplanned === true ? {} : access) },
+      }),
+    );
+    const site = fakeSite();
+    const asked: string[] = [];
+    const result = await runVerify(deps, {
+      resolver: resolver(),
+      fetch: async (input, init) => {
+        const url = String(input);
+        if (!/^https:\/\/((shop|www)\.)?example\.com\//.test(url)) return site.fetch(input, init);
+        asked.push(url);
+        if (o.down === true) throw new Error("connect ETIMEDOUT");
+        return (o.answer?.(url) ?? login)();
+      },
+      tlsConnect: cert({ subjectAltNames: ["example.com", "*.example.com"] }),
+      tcpConnect: closed,
+      cloudflareRanges: CLOUDFLARE_RANGES,
+    });
+    return { result, asked, text: deps.reporter.text() };
+  }
+
+  it("passes the login page, and says that nobody asked the app", async () => {
+    const { result, asked, text } = await verify();
+    expect(result.checks.map((c) => [c.id, c.status])).toEqual([
+      ["dns-records", "pass"],
+      ["site-reachable", "skip"],
+      ["cloudflare-access", "pass"],
+      ["tls-certificate", "pass"],
+      ["http-redirect", "pass"],
+      ["health-endpoint", "skip"],
+      ["security-headers", "skip"],
+      ["env-file-not-served", "skip"],
+      ["git-config-not-served", "skip"],
+      ["origin-not-direct", "pass"],
+      ["deploy-run", "pass"],
+    ]);
+    expect(byId(result.checks, "cloudflare-access")).toMatchObject({
+      severity: "critical",
+      message: `${SITE}/ sends a visitor without a login to Cloudflare Access.`,
+    });
+    for (const id of ["site-reachable", "health-endpoint", "security-headers"]) {
+      expect(byId(result.checks, id).message).toBe(
+        `${SITE}/ sends a visitor without a login to Cloudflare Access, so the app itself couldn't be asked from outside.`,
+      );
+    }
+    expect(result.passed).toBe(true);
+    expect(text).toContain(
+      `${SITE} sends visitors without a login to Cloudflare Access (6 passed, 0 failed, 0 warnings, 5 skipped). The app itself couldn't be asked from outside: \`opscrew status\` shows whether it runs.`,
+    );
+    expect(text).not.toContain("live and healthy");
+    // The login page itself is never asked for.
+    expect(asked.every((url) => url.startsWith(`${SITE}/`))).toBe(true);
+  });
+
+  it("asks the app at the health path OpsCrew leaves open", async () => {
+    const { result, text } = await verify({
+      healthPath: "/api/health",
+      answer: (url) => (url === `${SITE}/api/health` ? said(200) : undefined),
+    });
+    expect(byId(result.checks, "cloudflare-access").status).toBe("pass");
+    expect(byId(result.checks, "health-endpoint")).toMatchObject({
+      status: "pass",
+      message: `${SITE}/api/health answered 200.`,
+    });
+    expect(byId(result.checks, "site-reachable").status).toBe("skip");
+    expect(text).toContain(`${SITE} is live and healthy`);
+
+    const broken = await verify({
+      healthPath: "/api/health",
+      answer: (url) => (url === `${SITE}/api/health` ? said(502) : undefined),
+    });
+    expect(byId(broken.result.checks, "health-endpoint").status).toBe("fail");
+    expect(broken.result.passed).toBe(false);
+  });
+
+  it("warns when the health path OpsCrew leaves open asks for a login too", async () => {
+    const { result, text } = await verify({ healthPath: "/api/health" });
+    const health = byId(result.checks, "health-endpoint") as { remediation?: string } & ReturnType<
+      typeof byId
+    >;
+    expect(health.status).toBe("warn");
+    expect(health.message).toContain("OpsCrew leaves this path open in Access for its checks.");
+    expect(health.remediation).toBe("Run `opscrew provision`: it opens the path again.");
+    expect(result.passed).toBe(true);
+    expect(text).not.toContain("live and healthy");
+  });
+
+  it.each([
+    ["the app's own page", said(200), "answered HTTP 200 without a login"],
+    ["the app's own refusal", said(401), "answered HTTP 401 without a login"],
+    [
+      "a redirect of the app's",
+      said(302, { location: "/login" }),
+      "answered HTTP 302 without a login",
+    ],
+    [
+      "a login of the app's own through Access",
+      said(302, {
+        location: "https://acme.cloudflareaccess.com/cdn-cgi/access/sso/oidc/a1/authorization",
+      }),
+      "answered HTTP 302 without a login",
+    ],
+    ["an error of Cloudflare's", said(521), "answered HTTP 521 instead of"],
+  ])("fails on %s: the app is open", async (_name, front, message) => {
+    const { result, text } = await verify({
+      answer: (url) => (url === `${SITE}/` ? front : said(200)),
+    });
+    const access = byId(result.checks, "cloudflare-access") as {
+      remediation?: string;
+    } & ReturnType<typeof byId>;
+    expect(access).toMatchObject({ status: "fail", severity: "critical" });
+    expect(access.message).toContain(message);
+    expect(access.remediation).toContain(
+      "Run `opscrew provision`: it puts Access back in front of the app.",
+    );
+    expect(result.passed).toBe(false);
+    expect(text).not.toContain("live and healthy");
+  });
+
+  it("asks each hostname, and lets one only redirect to the other", async () => {
+    const WWW = "https://www.example.com/";
+    const ids = ["cloudflare-access", "cloudflare-access-www"];
+    const statuses = async (www?: () => Response) => {
+      const { result } = await verify({
+        www: true,
+        answer: (url) => (url === WWW ? www : undefined),
+      });
+      return ids.map((id) => byId(result.checks, id).status);
+    };
+    expect(await statuses()).toEqual(["pass", "pass"]);
+    expect(await statuses(said(301, { location: "https://example.com/" }))).toEqual([
+      "pass",
+      "pass",
+    ]);
+    expect(await statuses(said(301, { location: "https://example.net/" }))).toEqual([
+      "pass",
+      "fail",
+    ]);
+    expect(await statuses(said(200))).toEqual(["pass", "fail"]);
+  });
+
+  it("recognises the login page of an Access OpsCrew didn't set up", async () => {
+    const { result, text } = await verify({ unplanned: true, healthPath: "/api/health" });
+    expect(result.checks.some((check) => check.id.startsWith("cloudflare-access"))).toBe(false);
+    expect(byId(result.checks, "health-endpoint")).toMatchObject({
+      status: "skip",
+      message: expect.stringContaining("the app itself couldn't be asked from outside"),
+    });
+    expect(result.passed).toBe(true);
+    expect(text).toContain("sends visitors without a login to Cloudflare Access");
+    expect(text).not.toContain("live and healthy");
+  });
+
+  it("sees the maintenance page at the open health path (107)", async () => {
+    const { result, text } = await verify({
+      healthPath: "/api/health",
+      answer: (url) =>
+        url === `${SITE}/api/health` ? said(503, { "X-OpsCrew-Maintenance": "on" }) : undefined,
+    });
+    expect(byId(result.checks, "health-endpoint").message).toContain("closed for maintenance");
+    expect(byId(result.checks, "cloudflare-access").status).toBe("pass");
+    expect(result.passed).toBe(true);
+    expect(text).toContain("is closed for maintenance");
+  });
+
+  it("says once that nothing answers", async () => {
+    const { result } = await verify({ down: true });
+    expect(byId(result.checks, "site-reachable").status).toBe("fail");
+    expect(byId(result.checks, "cloudflare-access")).toMatchObject({
+      status: "skip",
+      message: "Skipped because the site did not answer.",
+    });
+    expect(result.passed).toBe(false);
+  });
+});

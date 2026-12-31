@@ -8,11 +8,12 @@ import {
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { readCheckScript, renderGeneratedCheck } from "../../scripts/gen-modules";
+import { withAccess } from "../__fixtures__/access";
 import { testPlan } from "../__fixtures__/plans";
 import { withServices } from "../catalog/__fixtures__/plans";
 import { CHECK_SCRIPT } from "../generated/check";
 import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
-import { ssrPlan } from "../serverless/__fixtures__/plans";
+import { cloudflarePlan, ssrPlan } from "../serverless/__fixtures__/plans";
 import type { RenderedFile } from "../types";
 import { inEnvironment, ofApp, splitPlan } from "../workflow/__fixtures__/plans";
 import {
@@ -142,6 +143,33 @@ describe("renderCheck", () => {
       "cancel-in-progress": false,
     });
     expect(disk.steps.at(-1).run).toBe("node opscrew/check/check.mjs --only disk:own-shop");
+  });
+
+  it("marks each hostname that belongs behind Cloudflare Access (#756)", () => {
+    const plan = testPlan({ domain: "example.com", www: true });
+    expect(checkHosts(withAccess(plan, { healthPath: "/" }))).toEqual([
+      { hostname: "example.com", healthPath: "/", access: true },
+      { hostname: "www.example.com", healthPath: "/", access: true },
+    ]);
+    // Also with a health path OpsCrew leaves open: the check asks for the front page beside it.
+    expect(checkHosts(withAccess(plan, { healthPath: "/up" }))).toEqual([
+      { hostname: "example.com", healthPath: "/up", access: true },
+      { hostname: "www.example.com", healthPath: "/up", access: true },
+    ]);
+    expect(checkHosts(plan).some((host) => "access" in host)).toBe(false);
+  });
+
+  it("doesn't mark www on Cloudflare's hosting, which redirects before Access is asked (#756)", () => {
+    const plan = cloudflarePlan();
+    const site = withAccess(
+      { ...plan, dns: { ...plan.dns, www: true } },
+      // The check asks a site for its front page, whatever the health path.
+      { healthPath: "/up" },
+    );
+    expect(checkHosts(site)).toEqual([
+      { hostname: "docs.example.com", healthPath: "/", access: true },
+      { hostname: "www.docs.example.com", healthPath: "/" },
+    ]);
   });
 
   it("checks a runner machine's server over SSH from a job on that machine", () => {

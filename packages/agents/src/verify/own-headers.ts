@@ -11,6 +11,12 @@ import { type DeployPlan, readOptionalArtifact } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { checkResult } from "../shared";
 
+/**
+ * The headers of a site's answer; undefined when it did not answer, or with a server error, and
+ * `"login"` where Cloudflare Access's login page answered in its place.
+ */
+export type SiteHeaders = Headers | "login" | undefined;
+
 /** The headers of the site's own `_headers` that verify checks the deployed site serves. */
 export const KEPT_HEADERS = [
   "Content-Security-Policy",
@@ -85,13 +91,13 @@ const spaced = (value: string) => value.replace(/\s+/g, " ").trim();
  * committed `_headers` (the one detection finds: `public/_headers`, `static/_headers` …) sets, on
  * the path its rule names ({@link pathToAsk}), as the site sets it: Cloudflare joins the values of
  * every rule a path matches, so a served value that holds the site's counts. `read` asks for a URL
- * and gives its answer's headers, or none when it did not answer or answered with a server error.
+ * and gives its answer's headers.
  * Undefined, with no check, when the site has no `_headers` or it sets none of them.
  */
 export async function ownHeadersCheck(
   deps: Pick<PhaseDeps, "paths">,
   plan: DeployPlan,
-  input: { domain: string; flag: string; read: (url: string) => Promise<Headers | undefined> },
+  input: { domain: string; flag: string; read: (url: string) => Promise<SiteHeaders> },
 ): Promise<CheckResult | undefined> {
   if (plan.target.provider !== "cloudflare-workers") return undefined;
   const site = await ownSite(deps);
@@ -101,14 +107,16 @@ export async function ownHeadersCheck(
   const headers = ownHeaders(text).filter((header) => pathToAsk(header.path) !== undefined);
   if (headers.length === 0) return undefined;
 
-  const answers = new Map<string, Promise<Headers | undefined>>();
+  const answers = new Map<string, Promise<SiteHeaders>>();
+  let login = false;
   const seen: Seen[] = [];
   for (const header of headers) {
     const url = `https://${input.domain}${pathToAsk(header.path)}`;
     if (!answers.has(url)) answers.set(url, input.read(url));
     const answer = await answers.get(url);
-    const served = answer?.get(header.name);
-    if (answer === undefined) seen.push({ header, url, state: "unchecked" });
+    if (answer === "login") login = true;
+    const served = answer === "login" ? undefined : answer?.get(header.name);
+    if (answer === undefined || answer === "login") seen.push({ header, url, state: "unchecked" });
     else if (served === null || served === undefined) seen.push({ header, url, state: "missing" });
     else if (spaced(served).includes(spaced(header.value))) {
       seen.push({ header, url, state: "served" });
@@ -137,7 +145,9 @@ export async function ownHeadersCheck(
       title,
       "medium",
       "skip",
-      `Skipped because the site did not answer on the paths ${file} sets ${names} for.`,
+      login
+        ? `Skipped because Cloudflare Access asks for a login on the paths ${file} sets ${names} for.`
+        : `Skipped because the site did not answer on the paths ${file} sets ${names} for.`,
       { target: seen[0]?.url ?? `https://${input.domain}/` },
     );
   }

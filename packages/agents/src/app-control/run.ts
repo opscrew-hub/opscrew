@@ -41,7 +41,7 @@ import { refuseMailServer } from "../shared/mail-server";
 import { hostView, isCloudHost } from "../shared/managed-cloud";
 import { otherAppsOnServer } from "../shares/guard";
 import { requireNoDeployOrMove, snapshotRun } from "../snapshot/run";
-import { appHealth } from "../snapshot/server";
+import { appHealth, unaskedApp } from "../snapshot/server";
 import { controlCloudApp } from "./cloud";
 import {
   type AppControlVerb,
@@ -660,6 +660,20 @@ export async function controlApp(
   if (health === undefined) {
     const summary = `${verbPastCap(verb)} ${subject}, but OpsCrew does not know the server's address on this computer, so it did not check the app: ${provisionedElsewhereHint(`opscrew verify${flags}`)}.`;
     deps.reporter.warn(summary);
+    return {
+      verb,
+      changed: true,
+      nothingToDo: false,
+      summary,
+      planHash,
+      servers: changedServers,
+      checked: false,
+    };
+  }
+  const unasked = unaskedApp(health);
+  if (unasked !== undefined) {
+    const summary = deps.redactor.redact(`${verbPastCap(verb)} ${subject}. ${unasked}`);
+    deps.reporter.success(summary);
     return {
       verb,
       changed: true,

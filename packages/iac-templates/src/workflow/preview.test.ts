@@ -8,6 +8,7 @@ import { fakeSecret } from "@opscrew/core/testing";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { withAccess } from "../__fixtures__/access";
 import { testContext } from "../__fixtures__/plans";
 import { ACTIONS } from "../pins";
 import { APP_ZONE_BASE, previewPlan } from "../previews/__fixtures__/plans";
@@ -450,6 +451,40 @@ describe("the deploy job's answer from the preview server", { timeout: 180_000 }
     });
   });
 
+  describe("behind Cloudflare Access (#756)", () => {
+    const access = step(
+      workflow(withAccess(previewPlan({ secrets: "environment" }))).jobs.deploy,
+      "up",
+    );
+    const LOGIN = "https://acme.cloudflareaccess.com/cdn-cgi/access/login/x?kid=1";
+    /** curl answers with the lines of FAKE_ANSWERS one after the other, the last one again. */
+    const asked = fakes.replace(
+      /^curl\(\).*$/m,
+      'curl() { echo "${@: -1}" >> "$FAKE/calls"; local n; n="$(grep -c . "$FAKE/calls")"; printf \'%s\' "$(printf \'%s\\n\' "$FAKE_ANSWERS" | sed -n "${n}p;\\$p" | head -n 1)"; }',
+    );
+    const seen = async (...answers: string[]) => {
+      const run = await bash(
+        asked,
+        access.run ?? "",
+        env(`opscrew-preview: running ${ADDRESS}`, 0, { FAKE_ANSWERS: answers.join("\n") }),
+      );
+      expect(run.exitCode, run.stderr).toBe(0);
+      return run.outputs.state;
+    };
+
+    it("waits for the login page, which is what must answer", async () => {
+      expect(await seen(`302 ${LOGIN}`)).toBe("running");
+      expect(await seen("502 ", "200 ", `302 ${LOGIN}`)).toBe("running");
+    });
+
+    it("is open when the preview answers without a login, and unanswered when nothing does", async () => {
+      expect(await seen("200 ")).toBe("open");
+      expect(await seen("302 https://shop.example.com/en")).toBe("open");
+      expect(await seen("502 ")).toBe("unanswered");
+      expect(await seen("000 ")).toBe("unanswered");
+    });
+  });
+
   it("refuses an image that is not a GHCR digest before calling the server", async () => {
     const run = await bash(fakes, up, env("", 0, { IMAGE: "ghcr.io/acme/shop:latest" }));
     expect(run.exitCode).toBe(1);
@@ -538,6 +573,17 @@ describe("the preview's comment", { timeout: 180_000 }, () => {
     const { body } = await comment(state, detail);
     expect(body?.startsWith(`${marker}\n\n`)).toBe(true);
     expect(body).toContain(text);
+  });
+
+  it("says that a preview behind Cloudflare Access is open (#756)", async () => {
+    const plan = withAccess(previewPlan({ secrets: "environment" }));
+    const script = step(workflow(plan).jobs.report, "Update the preview's comment").run ?? "";
+    const { body } = await comment("open", address, { script });
+    expect(body).toContain(
+      `runs at https://${address} (commit \`cccccccccccc\`), but Cloudflare Access does not ask for a login there`,
+    );
+    // Without Access there is no such state.
+    expect((await comment("open", address)).body).toContain("gave an answer it does not know");
   });
 
   it("links an address several labels deep below the app's zone, and no look-alike", async () => {

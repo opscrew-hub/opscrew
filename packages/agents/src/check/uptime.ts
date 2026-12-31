@@ -23,6 +23,7 @@ import {
   type UptimeDesired,
   type UptimeEntry,
   type UptimePlan,
+  type UptimeState,
   uptimeEntryKey,
   uptimeKeptNote,
   uptimeLabel,
@@ -767,9 +768,10 @@ export async function applyUptimeTeardown(
 /**
  * The uptime check's lines in `status` for an environment the Worker checks, read from Cloudflare
  * now (read-only, with `CLOUDFLARE_API_TOKEN`): where it runs, the hostnames it checks, and the
- * hostnames its state has down, with since when and why, and each listed server's last report
- * (its time and statuses, "reports stopped" after 26 hours). A missing Worker or entry says to run
- * `provision`; a line says why instead when Cloudflare cannot be read. Redacted.
+ * hostnames its state has down, not behind Cloudflare Access, or not asked, with since when and
+ * why, and each listed server's last report (its time and statuses, "reports stopped" after 26
+ * hours). A missing Worker or entry says to run `provision`; a line says why instead when
+ * Cloudflare cannot be read. Redacted.
  */
 export async function uptimeStatusLines(deps: PhaseDeps, plan: DeployPlan): Promise<string[]> {
   const head = `Uptime check (the Cloudflare Worker ${WORKER}, read from Cloudflare now):`;
@@ -810,9 +812,17 @@ async function uptimeState(deps: PhaseDeps, plan: DeployPlan): Promise<string[]>
     ];
   }
   const text = await client.getKv(target.accountId, facts.namespaceId, uptimeStateKey(target.id));
-  const state = text === undefined ? { hosts: {} } : parseUptimeState(text);
-  const hosts = entry.hosts.map((host) => `${host.hostname}${host.healthPath}`);
+  const state: UptimeState | undefined =
+    text === undefined ? { hosts: {} } : parseUptimeState(text);
+  const hosts = entry.hosts.map(({ hostname, healthPath, access }) => {
+    const url = `${hostname}${healthPath}`;
+    if (access !== true) return url;
+    return healthPath === "/"
+      ? `${url} (Cloudflare Access's login page, not the app)`
+      : `${url} (and Cloudflare Access's login page on /)`;
+  });
   const down = Object.entries(state?.hosts ?? {}).filter(([, host]) => host.status === "down");
+  const open = Object.entries(state?.open ?? {}).filter(([, host]) => host.status === "open");
   const closed = Object.entries(state?.hosts ?? {}).filter(([, host]) => host.status === "closed");
   const servers: string[] = [];
   for (const server of entry.servers ?? []) {
@@ -835,6 +845,14 @@ async function uptimeState(deps: PhaseDeps, plan: DeployPlan): Promise<string[]>
               ([hostname, host]) => `    ${hostname} since ${host.since}: ${host.reason}`,
             ),
           ]),
+    ...open.map(
+      ([hostname, host]) =>
+        `  Not behind Cloudflare Access: ${hostname} since ${host.since}. It belongs there: run \`opscrew provision${flags}\` to put Access back.`,
+    ),
+    ...Object.entries(state?.unasked ?? {}).map(
+      ([hostname, { since, reason }]) =>
+        `  Not fully checked: ${hostname} since ${since}: ${reason}`,
+    ),
     ...closed.map(
       ([hostname, host]) => `  Closed for maintenance: ${hostname} since ${host.since}`,
     ),

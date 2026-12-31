@@ -17,10 +17,12 @@ import {
   type ServerAddress,
   sameIp,
 } from "../shared";
+import { behindLogin, closedHealthPath, discard, type Visit, visit } from "../shared/access";
 import { closedAnswer } from "../shared/closed";
 import type { PublicAddressLookup } from "../shared/public-dns";
 import { provisionedElsewhereHint } from "../shared/server-record";
 import { proxyCertificateHosts, proxyRenewalAdvice } from "../status/certificates";
+import { accessChecks } from "./access";
 import {
   type DnsResolver,
   type FetchWithLookup,
@@ -258,15 +260,6 @@ function throughPublicAnswers(
 
 function day(iso: string): string {
   return iso.slice(0, 10);
-}
-
-/** Drops a response body without reading it (lets the connection be reused or closed). */
-async function discard(response: Response): Promise<void> {
-  try {
-    await response.body?.cancel();
-  } catch {
-    // Nothing to clean up.
-  }
 }
 
 /**
@@ -584,19 +577,6 @@ async function dnsRecords(
   );
 }
 
-/** GET `target`, following redirects or not, within the check's timeout (default 10 s). */
-function get(
-  ctx: Pick<VerifyCheckContext, "fetch" | "timeoutMs">,
-  target: string,
-  redirect: "follow" | "manual",
-): Promise<Response> {
-  return ctx.fetch(target, {
-    method: "GET",
-    redirect,
-    signal: AbortSignal.timeout(ctx.timeoutMs ?? 10_000),
-  });
-}
-
 /** Why a check of a closed app's own answers is skipped (feature 107). */
 function closedReason(ctx: Pick<VerifyCheckContext, "flag">): string {
   return `The app is closed for maintenance, so visitors get its maintenance page. Open it with \`opscrew maintenance off${ctx.flag}\`.`;
@@ -613,22 +593,31 @@ function closedSiteChecks(ctx: Pick<VerifyCheckContext, "flag">): CheckResult[] 
 }
 
 /**
- * GET `/` answers with a status below 500, or with the maintenance page of a closed app. Returns the response headers for the header check, or
- * the error when the site could not be reached.
+ * GET `/` answers with a status below 500, or with the maintenance page of a closed app; Cloudflare
+ * Access's login page is no answer of the app. Returns the answer for the checks after it, or the
+ * error when the site could not be reached.
  */
 async function siteReachable(
   url: string,
   ctx: VerifyCheckContext,
-): Promise<{ check: CheckResult; headers?: Headers; error?: unknown }> {
+): Promise<{ check: CheckResult; headers?: Headers; seen?: Visit; error?: unknown }> {
   const title = "The site answers";
   const target = `${url}/`;
   try {
-    const response = await get(ctx, target, "follow");
+    const seen = await visit(ctx.fetch, target, { follow: true, timeoutMs: ctx.timeoutMs });
+    const { response, login } = seen;
     await discard(response);
+    if (login !== undefined) {
+      return {
+        check: checkResult("site-reachable", title, "high", "skip", behindLogin(login), { target }),
+        seen,
+      };
+    }
     if (closedAnswer(response.headers)) {
       return {
         check: checkResult("site-reachable", title, "high", "skip", closedReason(ctx), { target }),
         headers: response.headers,
+        seen,
       };
     }
     if (response.status >= 500) {
@@ -648,6 +637,7 @@ async function siteReachable(
           },
         ),
         headers: response.headers,
+        seen,
       };
     }
     return {
@@ -660,6 +650,7 @@ async function siteReachable(
         { target },
       ),
       headers: response.headers,
+      seen,
     };
   } catch (error) {
     return {
@@ -819,8 +810,14 @@ export async function checkHttpRedirect(
   const title = "HTTP redirects to HTTPS";
   const target = `http://${host}/`;
   try {
-    const response = await get(ctx, target, "manual");
+    const { response, login } = await visit(ctx.fetch, target, {
+      follow: false,
+      timeoutMs: ctx.timeoutMs,
+    });
     await discard(response);
+    if (login !== undefined) {
+      return checkResult(id, title, "medium", "skip", behindLogin(login), { target });
+    }
     const location = response.headers.get("location") ?? "";
     if (response.status >= 300 && response.status < 400 && location.startsWith("https://")) {
       return checkResult(id, title, "medium", "pass", `${target} redirects to ${location}.`, {
@@ -856,8 +853,25 @@ export async function checkHttpRedirect(
   }
 }
 
-/** The health endpoint answers 200; skipped while the app is closed for maintenance (feature 107). */
+/** What {@link askHealth} found at the health path. */
+interface HealthAnswer {
+  check: CheckResult;
+  /** The maintenance page answered (feature 107). */
+  closed?: true;
+  /** Cloudflare Access's login page answered, so nobody asked the app. */
+  behindLogin?: true;
+}
+
+/**
+ * The health endpoint answers 200. Skipped while the app is closed for maintenance (feature 107),
+ * and where Cloudflare Access's login page answers in the app's place, which is a warning on the
+ * health path that OpsCrew leaves open.
+ */
 export async function checkHealth(url: string, ctx: VerifyCheckContext): Promise<CheckResult> {
+  return (await askHealth(url, ctx)).check;
+}
+
+async function askHealth(url: string, ctx: VerifyCheckContext): Promise<HealthAnswer> {
   const id = "health-endpoint";
   const title = "Health endpoint answers 200";
   const healthPath = requireWebProcess(ctx.plan, "the HTTP health check").healthPath;
@@ -867,30 +881,59 @@ export async function checkHealth(url: string, ctx: VerifyCheckContext): Promise
       ? `Make sure the app serves ${healthPath} with status 200, then look at ${portainerLogs(ctx.plan)}.`
       : `Make sure the app serves ${healthPath} with status 200, then look at the app's logs (\`${logsCommand(ctx)}\`).`;
   try {
-    const response = await get(ctx, target, "follow");
+    const { response, login } = await visit(ctx.fetch, target, {
+      follow: true,
+      timeoutMs: ctx.timeoutMs,
+    });
     await discard(response);
+    if (login !== undefined) {
+      const check =
+        login === target && closedHealthPath(ctx.plan, healthPath)
+          ? checkResult(
+              id,
+              title,
+              "high",
+              "warn",
+              `${behindLogin(login)} OpsCrew leaves this path open in Access for its checks.`,
+              {
+                remediation: `Run \`opscrew provision${ctx.flag ?? namedEnvironmentFlag(ctx.plan)}\`: it opens the path again.`,
+                target,
+              },
+            )
+          : checkResult(id, title, "high", "skip", behindLogin(login), { target });
+      return { check, behindLogin: true };
+    }
     // Behind a provider's load balancer the page server answers its health check with 200.
     if (closedAnswer(response.headers)) {
-      return checkResult(id, title, "high", "skip", closedReason(ctx), { target });
+      return {
+        check: checkResult(id, title, "high", "skip", closedReason(ctx), { target }),
+        closed: true,
+      };
     }
-    return response.status === 200
-      ? checkResult(id, title, "high", "pass", `${target} answered 200.`, { target })
-      : checkResult(id, title, "high", "fail", `${target} answered with HTTP ${response.status}.`, {
-          remediation,
-          target,
-        });
+    return {
+      check:
+        response.status === 200
+          ? checkResult(id, title, "high", "pass", `${target} answered 200.`, { target })
+          : checkResult(
+              id,
+              title,
+              "high",
+              "fail",
+              `${target} answered with HTTP ${response.status}.`,
+              { remediation, target },
+            ),
+    };
   } catch (error) {
-    return checkResult(
-      id,
-      title,
-      "high",
-      "fail",
-      `Could not reach ${target}: ${errorText(error)}.`,
-      {
-        remediation,
-        target,
-      },
-    );
+    return {
+      check: checkResult(
+        id,
+        title,
+        "high",
+        "fail",
+        `Could not reach ${target}: ${errorText(error)}.`,
+        { remediation, target },
+      ),
+    };
   }
 }
 
@@ -947,7 +990,14 @@ export async function checkSensitiveFile(
   const title = `${path} is not served`;
   const target = `${url}${path}`;
   try {
-    const response = await get(ctx, target, "manual");
+    const { response, login } = await visit(ctx.fetch, target, {
+      follow: false,
+      timeoutMs: ctx.timeoutMs,
+    });
+    if (login !== undefined) {
+      await discard(response);
+      return checkResult(id, title, "critical", "skip", behindLogin(login), { target });
+    }
     if (response.status !== 200) {
       await discard(response);
       return checkResult(
@@ -1242,6 +1292,8 @@ export interface VerifyChecksOutcome {
   siteUnreachable: boolean;
   /** Visitors get the maintenance page: `opscrew maintenance on` closed the app (feature 107). */
   closed: boolean;
+  /** Cloudflare Access's login page answered at the health path, so nobody asked the app itself. */
+  behindLogin: boolean;
 }
 
 /**
@@ -1355,6 +1407,14 @@ export async function runVerifyChecks(base: VerifyCheckContext): Promise<VerifyC
   const ctx = throughPublicAnswers(base, answers);
   site ??= await siteReachable(url, ctx);
   checks.push(site.check);
+  checks.push(
+    ...(await accessChecks(
+      plan,
+      hosts,
+      { fetch: ctx.fetch, timeoutMs: ctx.timeoutMs, flag: ctx.flag ?? namedEnvironmentFlag(plan) },
+      site.seen ?? "unreachable",
+    )),
+  );
 
   if (userRoute) {
     const route = new URL(url);
@@ -1419,12 +1479,26 @@ export async function runVerifyChecks(base: VerifyCheckContext): Promise<VerifyC
     checks.push(userDomain(await checkHttpRedirect(domain, ctx), domain, plan));
   }
 
-  checks.push(await checkHealth(url, ctx));
-  const closed = closedAnswer(site.headers);
+  const health = await askHealth(url, ctx);
+  checks.push(health.check);
+  const login = site.seen?.login;
+  // Behind Access the front page says nothing of the app, but the open health path does.
+  const closed = closedAnswer(site.headers) || (login !== undefined && health.closed === true);
   if (closed) {
     checks.push(...closedSiteChecks(ctx));
   } else {
-    checks.push(checkSecurityHeaders(site.headers, url, plan, base.flag));
+    checks.push(
+      login === undefined
+        ? checkSecurityHeaders(site.headers, url, plan, base.flag)
+        : checkResult(
+            "security-headers",
+            "Security headers are set",
+            "medium",
+            "skip",
+            behindLogin(login),
+            { target: `${url}/` },
+          ),
+    );
     checks.push(await checkSensitiveFile(url, "/.env", ctx));
     checks.push(await checkSensitiveFile(url, "/.git/config", ctx));
   }
@@ -1436,5 +1510,6 @@ export async function runVerifyChecks(base: VerifyCheckContext): Promise<VerifyC
     ...(deploy.latestDeployAt !== undefined ? { latestDeployAt: deploy.latestDeployAt } : {}),
     siteUnreachable: site.error !== undefined,
     closed,
+    behindLogin: health.behindLogin === true,
   };
 }

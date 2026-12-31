@@ -14,7 +14,7 @@ import { NEW_IPV4, type PairHarness, pairHarness } from "./__fixtures__/pairs";
 import { abortRetarget } from "./abort";
 import { planBounded } from "./plans";
 import { moveOf } from "./session";
-import { dnsOnlyLead, dnsSwitchChange, sideAaaa, switchStep } from "./switch";
+import { dnsOnlyLead, dnsSwitchChange, sideAaaa, switchStep, waitForUrl } from "./switch";
 
 const MAIN_TF = "opscrew/infra/prod/main.tf";
 const A = "module.dns.cloudflare_dns_record.a[0]";
@@ -26,6 +26,42 @@ const change = (address: string, action: ResourceChange["action"]): ResourceChan
   name: address.split(".").at(-1) ?? "",
   provider: "registry.opentofu.org/cloudflare/cloudflare",
   action,
+});
+
+describe("waitForUrl", () => {
+  const URL_ = "https://shop.example.com/";
+  const login = () =>
+    new Response(null, {
+      status: 302,
+      headers: {
+        location: "https://acme.cloudflareaccess.com/cdn-cgi/access/login/shop.example.com",
+      },
+    });
+  /** What it says of an address that gives `answers` in turn, the last one for good. */
+  const waited = (answers: (() => Response)[], behindAccess?: boolean) => {
+    let now = 0;
+    const fetch = async () => (answers.length > 1 ? answers.shift() : answers[0])?.() as Response;
+    const sleep = async (ms: number) => {
+      now += ms;
+    };
+    return waitForUrl(fetch, URL_, { now: () => now, sleep }, behindAccess);
+  };
+  const said = (status: number) => () => new Response("page", { status });
+
+  it("waits for a success, and tells Cloudflare Access's login page from one (#756)", async () => {
+    expect(await waited([said(502), said(200)])).toEqual({ ok: true });
+    expect(await waited([said(502), login])).toEqual({ ok: true, login: true });
+    expect(await waited([said(502)])).toEqual({ ok: false, last: "HTTP 502" });
+  });
+
+  it("takes only the login page for an app behind Access (#756)", async () => {
+    expect(await waited([said(200), login], true)).toEqual({ ok: true, login: true });
+    expect(await waited([said(200)], true)).toEqual({
+      ok: false,
+      last: "HTTP 200 to a visitor without a login",
+    });
+    expect(await waited([said(502)], true)).toEqual({ ok: false, last: "HTTP 502" });
+  });
 });
 
 describe("dnsSwitchChange", () => {

@@ -834,6 +834,24 @@ describe("opscrew restore --server", () => {
     expect(`${error.message} ${error.hint}`).not.toContain(SERVER_IPV4);
   });
 
+  it("doesn't take Cloudflare Access's login page for the app's answer (#756)", async () => {
+    const world = await keyedWorld(stagingPlan([]));
+    world.deps.fetch = async () =>
+      new Response(null, {
+        status: 302,
+        headers: {
+          location: "https://acme.cloudflareaccess.com/cdn-cgi/access/login/shop.example.com",
+        },
+      });
+    const restored = await restoreServerSnapshot(world.deps, "770011", {
+      services: services(world, fakeServerApi().api),
+    });
+    expect(restored.checked).toBe(false);
+    const shown = everythingShown(world);
+    expect(shown).toContain("the app itself couldn't be asked from outside");
+    expect(shown).not.toContain("and the app answers");
+  });
+
   it("waits as long as deploy.healthTimeoutSeconds, and says so (#617)", async () => {
     const base = testPlan({ deployed: true });
     const slow = { ...base, deploy: { ...base.deploy, healthTimeoutSeconds: 600 } };

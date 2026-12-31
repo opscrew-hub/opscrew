@@ -5,6 +5,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { type DeployPlan, DeployPlanSchema, type ProjectFacts } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { withAccess } from "../__fixtures__/access";
 import {
   homePlan,
   noWebCommandPlan,
@@ -89,6 +90,45 @@ function clusterPlan(clusterKind: "eks" | "gke" | "aks" | "k3s"): DeployPlan {
     externalServices: ["postgres"],
   });
 }
+
+/** Each pipeline that asks the app from outside, for an app whose front page is behind Access. */
+const BEHIND_ACCESS: readonly [string, DeployPlan, TemplateId][] = [
+  ["cloud-server", serverPlan(), "gha-deploy"],
+  ["preview", previewPlan({ secrets: "environment" }), "gha-preview"],
+  [
+    "portainer-swarm",
+    (() => {
+      const plan = portainerTestPlan();
+      return DeployPlanSchema.parse({ ...plan, target: { ...plan.target, swarm: true } });
+    })(),
+    "gha-portainer",
+  ],
+  ["cloudflare-workers", cloudflarePlan(), "gha-cloudflare-workers"],
+  [
+    "gitlab",
+    onCi(serverPlan(), { provider: "gitlab-ci", registry: "gitlab-registry" }),
+    "gitlab-deploy",
+  ],
+  [
+    "forgejo",
+    onCi(serverPlan(), { provider: "forgejo-actions", registry: "forgejo-registry" }),
+    "forgejo-gitea-deploy",
+  ],
+  [
+    "azure-pipelines",
+    onCi(serverPlan(), {
+      provider: "azure-pipelines",
+      registry: "acr",
+      registryHost: "acmeshop.azurecr.io",
+    }),
+    "azure-pipelines-deploy",
+  ],
+  [
+    "bitbucket",
+    onCi(serverPlan(), { provider: "bitbucket-pipelines", registry: "bitbucket-packages" }),
+    "bitbucket-deploy",
+  ],
+];
 
 const ctx = () => testContext({ cloudflare: testCloudflare() });
 const withCheck = (plan: DeployPlan): DeployPlan =>
@@ -275,6 +315,19 @@ const FIXTURES: readonly {
       ),
     templates: [[/./, "bitbucket-deploy"]],
   },
+  ...BEHIND_ACCESS.map(([name, plan, id]) => ({
+    name: `${name}-access`,
+    files: () => {
+      const access = withAccess(plan, { healthPath: "/" });
+      return id === "gha-preview"
+        ? [renderPreviewWorkflow(access, testContext())]
+        : renderWorkflowFiles(access, ctx());
+    },
+    templates: [
+      [/\/deploy-steps\//, "deploy-steps"],
+      [/./, id],
+    ] as [RegExp, TemplateId][],
+  })),
   {
     name: "linuxgsm-ports",
     files: () => [

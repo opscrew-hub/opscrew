@@ -158,7 +158,7 @@ class World {
     });
   }
 
-  /** Each host answers `replies` in turn, the last one again and again. */
+  /** Each host, or one path of it (`example.com/`), answers `replies` in turn, the last again and again. */
   answer(hostname: string, ...replies: HostReply[]): void {
     this.hosts.set(hostname, replies);
   }
@@ -220,9 +220,9 @@ class World {
       const body = typeof init.body === "string" ? JSON.parse(init.body) : undefined;
       return this.github(init.method ?? "GET", url.slice(API.length), body);
     }
-    const { hostname } = new URL(url);
+    const { hostname, pathname } = new URL(url);
     this.hostRequests.push(url);
-    const queue = this.hosts.get(hostname) ?? [200];
+    const queue = this.hosts.get(`${hostname}${pathname}`) ?? this.hosts.get(hostname) ?? [200];
     const reply = (queue.length > 1 ? queue.shift() : queue[0]) as HostReply;
     if (reply === "timeout") throw new DOMException("The operation timed out.", "TimeoutError");
     if (typeof reply === "object" && "code" in reply) {
@@ -432,6 +432,173 @@ describe("check.mjs", () => {
     expect(await run(env(), world.io())).toBe(0);
     expect(world.open()).toEqual([]);
     expect(world.logs.filter((line) => line.includes("is closed for maintenance"))).toHaveLength(2);
+  });
+
+  /** A redirect to the login page of Cloudflare Access. */
+  const accessLogin = {
+    status: 302,
+    body: "",
+    headers: {
+      location:
+        "https://acme.cloudflareaccess.com/cdn-cgi/access/login/example.com?redirect_url=%2F",
+    },
+  };
+  /** The app belongs behind Cloudflare Access. */
+  const behindAccess = (world: World, healthPath = "/") => {
+    world.config = config({
+      environments: [{ ...PROD, hosts: [{ hostname: "example.com", healthPath, access: true }] }],
+    });
+  };
+  const NOT_BEHIND =
+    "OpsCrew check: example-app (prod) is not behind Cloudflare Access on example.com";
+
+  it("behind Cloudflare Access, its login page passes and says nothing of the app", async () => {
+    const world = new World();
+    behindAccess(world);
+    world.answer("example.com", accessLogin);
+    expect(await run(env(), world.io())).toBe(0);
+    expect(world.open()).toEqual([]);
+    expect(world.sleeps).toEqual([]);
+    expect(world.logs).toContain(
+      "example.com: a visitor without a login is sent to Cloudflare Access, so the app itself can't be asked from outside.",
+    );
+  });
+
+  it("reports an app that belongs behind Cloudflare Access and answers by itself", async () => {
+    for (const answer of [200, 401, 404, { status: 302, body: "", headers: { location: "/en" } }]) {
+      const world = new World();
+      behindAccess(world);
+      world.answer("example.com", answer);
+      await run(env(), world.io());
+      const [issue] = world.open();
+      expect(issue?.title).toBe(NOT_BEHIND);
+      expect(issue?.body).toContain(
+        `https://example.com/ belongs behind Cloudflare Access, but it answered HTTP ${typeof answer === "number" ? answer : answer.status} and did not send a visitor to Cloudflare Access, so whoever knows the address reaches the app.`,
+      );
+      expect(issue?.body).toContain("Run `npx opscrew provision`");
+
+      world.answer("example.com", accessLogin);
+      await run(env(), world.io());
+      expect(world.open()).toEqual([]);
+    }
+  });
+
+  it("doesn't call an app behind Access open for Cloudflare's own refusal, an error or silence", async () => {
+    for (const [answer, title] of [
+      [403, "answers HTTP 403"],
+      [521, "answers HTTP 521"],
+      ["timeout", "does not answer"],
+    ] as const) {
+      const world = new World();
+      behindAccess(world);
+      world.answer("example.com", answer);
+      await run(env(), world.io());
+      expect(world.open().map((issue) => issue.title)).toEqual([
+        `OpsCrew check: example-app (prod) ${title} on example.com`,
+      ]);
+    }
+  });
+
+  it("asks an app behind Access for its front page beside a health path of its own", async () => {
+    const world = new World();
+    behindAccess(world, "/up");
+    world.answer("example.com/", accessLogin);
+    world.answer("example.com/up", 200);
+    expect(await run(env(), world.io())).toBe(0);
+    expect(world.open()).toEqual([]);
+    expect(world.hostRequests.toSorted()).toEqual([
+      "https://example.com/",
+      "https://example.com/up",
+    ]);
+
+    // The health path answers either way: only the front page shows that Access is gone.
+    world.answer("example.com/", 200);
+    await run(env(), world.io());
+    expect(world.open().map((issue) => issue.title)).toEqual([NOT_BEHIND]);
+    expect(world.open()[0]?.body).toContain("https://example.com/ belongs behind");
+
+    // An outage meanwhile has an issue of its own, from the same requests; each closes on its own.
+    const DOWN = "OpsCrew check: example-app (prod) answers HTTP 502 on example.com";
+    world.answer("example.com/up", 502);
+    world.hostRequests.length = 0;
+    await run(env(), world.io());
+    expect(world.open().map((issue) => issue.title)).toEqual([NOT_BEHIND, DOWN]);
+    expect(world.hostRequests).toHaveLength(6);
+    world.answer("example.com/", accessLogin);
+    await run(env(), world.io());
+    expect(world.open().map((issue) => issue.title)).toEqual([DOWN]);
+    world.answer("example.com/up", 200);
+    await run(env(), world.io());
+    expect(world.open()).toEqual([]);
+  });
+
+  it("says that an app isn't behind Access although a later try got no answer", async () => {
+    const world = new World();
+    behindAccess(world);
+    world.answer("example.com", 200, 200, "timeout");
+    await run(env(), world.io());
+    expect(world.open().map((issue) => issue.title)).toEqual([NOT_BEHIND]);
+  });
+
+  it("changes nothing where the front page doesn't show whether Access is there", async () => {
+    const world = new World();
+    behindAccess(world, "/up");
+    world.answer("example.com/", "timeout");
+    world.answer("example.com/up", 200);
+    expect(await run(env(), world.io())).toBe(0);
+    expect(world.open()).toEqual([]);
+    expect(world.logs).toContain(
+      "::warning::https://example.com/ got no answer within 10 seconds, so this run can't tell whether example-app (prod) is behind Cloudflare Access.",
+    );
+  });
+
+  it("closes the issue of an outage once the app answers, although its front page is unclear", async () => {
+    const world = new World();
+    behindAccess(world, "/up");
+    world.answer("example.com/", 200);
+    world.answer("example.com/up", 502);
+    await run(env(), world.io());
+    expect(world.open()).toHaveLength(2);
+    world.answer("example.com/", 403);
+    world.answer("example.com/up", 200);
+    await run(env(), world.io());
+    // What isn't known stays: nobody saw Access come back.
+    expect(world.open().map((issue) => issue.title)).toEqual([NOT_BEHIND]);
+  });
+
+  it("passes www on Cloudflare's hosting, which redirects to the domain before Access is asked", async () => {
+    const world = new World();
+    world.config = config({
+      environments: [
+        {
+          ...PROD,
+          hosts: [
+            { hostname: "example.com", healthPath: "/", access: true },
+            { hostname: "www.example.com", healthPath: "/" },
+          ],
+        },
+      ],
+    });
+    world.answer("example.com", accessLogin);
+    const headers = { location: "https://example.com/" };
+    world.answer("www.example.com", { status: 301, body: "", headers });
+    expect(await run(env(), world.io())).toBe(0);
+    expect(world.open()).toEqual([]);
+  });
+
+  it("takes a login page nobody planned for no answer of the app, neither good nor bad", async () => {
+    const world = new World();
+    world.answer("example.com", 502);
+    await run(env(), world.io());
+    const open = world.open();
+    expect(open).toHaveLength(1);
+
+    world.answer("example.com", accessLogin);
+    expect(await run(env(), world.io())).toBe(0);
+    expect(world.open()).toEqual(open);
+    expect(world.logs).toContain(
+      "::warning::https://example.com/health was not checked: Cloudflare Access's login page answers there instead of example-app (prod).",
+    );
   });
 
   it("reports a certificate with 10 days left, and leaves it alone while the host can't be reached", async () => {

@@ -1,3 +1,4 @@
+export { accessHealthPath, behindAccess, isAccessLogin, isOpenAnswer } from "./access";
 export {
   ACME_DNS01_ENV_FILE,
   ACME_DNS01_HOOK_SCRIPT,

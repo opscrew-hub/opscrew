@@ -927,10 +927,11 @@ describe("the uptime entry's teardown", () => {
 describe("uptimeStatusLines", () => {
   async function status(
     state: string | undefined,
-    options: { entry?: boolean; report?: unknown; now?: string } = {},
+    options: { entry?: boolean; report?: unknown; now?: string; plan?: DeployPlan } = {},
   ) {
     const s = await setup();
-    await s.provision(uptimePlan("cloudflare"));
+    const plan = options.plan ?? uptimePlan("cloudflare");
+    await s.provision(plan);
     const values = namespaceOf(s.uptime).values;
     if (state !== undefined) values.set(uptimeStateKey(ID), state);
     if (options.entry === false) values.delete(uptimeEntryKey(ID));
@@ -943,7 +944,7 @@ describe("uptimeStatusLines", () => {
       const now = new Date(options.now);
       s.deps.clock = { now: () => now };
     }
-    const lines = await uptimeStatusLines(s.deps, uptimePlan("cloudflare"));
+    const lines = await uptimeStatusLines(s.deps, plan);
     expect(s.uptime.writes().filter((c) => c.path.includes("status"))).toEqual([]);
     return lines;
   }
@@ -988,6 +989,54 @@ describe("uptimeStatusLines", () => {
     expect(lines.slice(2, 4)).toEqual([
       "  Down:",
       "    shop.example.com since 2026-11-25T10:05:00Z: not reachable",
+    ]);
+  });
+
+  /** The app belongs behind Cloudflare Access. */
+  const behindAccess = (healthPath: string) => {
+    const access = { cloudflareAccess: { allowedEmails: ["ops@example.com"] } };
+    const base = uptimePlan("cloudflare");
+    return {
+      ...base,
+      app: { ...base.app, healthPath },
+      security: { ...base.security, ...access },
+    };
+  };
+
+  it("says apart that a hostname isn't behind Cloudflare Access (#756)", async () => {
+    const plan = behindAccess("/");
+    const since = "2026-11-25T10:05:00Z";
+    const open = { "shop.example.com": { status: "open", since } };
+    const lines = await status(JSON.stringify({ hosts: {}, open }), { plan });
+    expect(lines[1]).toMatch(
+      / shop\.example\.com\/ \(Cloudflare Access's login page, not the app\)/,
+    );
+    expect(lines.slice(2, 4)).toEqual([
+      "  Down: none",
+      "  Not behind Cloudflare Access: shop.example.com since 2026-11-25T10:05:00Z. It belongs there: run `opscrew provision` to put Access back.",
+    ]);
+    // An outage has a line of its own, and what one run saw isn't said yet.
+    const hosts = { "shop.example.com": { status: "down", since, reason: "not reachable" } };
+    expect((await status(JSON.stringify({ hosts, open }), { plan })).slice(2, 5)).toEqual([
+      "  Down:",
+      "    shop.example.com since 2026-11-25T10:05:00Z: not reachable",
+      lines[3],
+    ]);
+    const suspect = { "shop.example.com": { status: "suspect", since } };
+    const quiet = await status(JSON.stringify({ hosts: {}, open: suspect }), { plan });
+    expect(quiet.join("\n")).not.toContain("Not behind Cloudflare Access:");
+  });
+
+  it("says where the Worker couldn't ask the app, beside none that is down (#756)", async () => {
+    const reason = "Cloudflare Access's login page answers there instead of the app";
+    const unasked = { "shop.example.com": { since: "2026-11-25T10:05:00Z", reason } };
+    const lines = await status(JSON.stringify({ hosts: {}, unasked }), {
+      plan: behindAccess("/up"),
+    });
+    expect(lines[1]).toContain("shop.example.com/up (and Cloudflare Access's login page on /)");
+    expect(lines.slice(2, 4)).toEqual([
+      "  Down: none",
+      `  Not fully checked: shop.example.com since 2026-11-25T10:05:00Z: ${reason}`,
     ]);
   });
 

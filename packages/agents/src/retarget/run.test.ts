@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
-import { readFile, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { FAKE_ZONE_ID } from "@opscrew/connector-cloudflare/testing";
 import type { CommandResult } from "@opscrew/contracts";
 import {
@@ -86,6 +86,57 @@ function windowStarted(h: MoveHarness): boolean {
 }
 
 describe.skipIf(!findExecutable("git"))("runRetarget", () => {
+  it.each([
+    ["at the health path", "/"],
+    ["on its front page, beside a health path of its own", "/up"],
+  ])("keeps the old side until the new one asks for a login %s (#756)", async (_, healthPath) => {
+    const base = movePlan();
+    const access = { cloudflareAccess: { allowedEmails: ["ops@example.com"] } };
+    const h = await moveHarness({
+      fields: {
+        app: { ...base.app, healthPath },
+        security: { ...base.security, httpAllowedFrom: "edge", ...access },
+      },
+    });
+    // The account's one-time PIN login, as the last provision committed it.
+    const tfvars = join(h.root, "opscrew/infra/prod/terraform.tfvars.json");
+    await mkdir(dirname(tfvars), { recursive: true });
+    await writeFile(tfvars, JSON.stringify({ one_time_pin_identity_provider_id: "pin-1" }));
+    // What the engine plans of Access, which the policies ask for: the same on both sides.
+    const planned = (kind: "policy" | "application", values: Record<string, unknown>) => ({
+      address: `module.access.cloudflare_zero_trust_access_${kind}.app[0]`,
+      mode: "managed",
+      type: `cloudflare_zero_trust_access_${kind}`,
+      name: "app",
+      values,
+    });
+    const resources = [
+      planned("policy", { decision: "allow", include: [{ email: { email: "ops@example.com" } }] }),
+      planned("application", { type: "self_hosted", domain: DOMAIN }),
+    ];
+    h.engine.planJsonFor = ({ planJson }) => ({
+      ...(planJson as Record<string, unknown>),
+      planned_values: { root_module: { resources } },
+    });
+    const { fetch } = h.deps;
+    let inFront = false;
+    const location = `https://acme.cloudflareaccess.com/cdn-cgi/access/login/${DOMAIN}`;
+    h.deps.fetch = async (input, init) =>
+      inFront && String(input) === `https://${DOMAIN}/`
+        ? new Response(null, { status: 302, headers: { location } })
+        : fetch(input, init);
+    const open = await caught(run(h));
+    expect(open.message).toContain(
+      `Cloudflare Access's login page did not answer at https://${DOMAIN}/ within 5 minutes (last answer: HTTP 200 to a visitor without a login)`,
+    );
+    expect(open.hint).toContain("Zero Trust → Access → Applications");
+    inFront = true;
+    expect(await run(h)).toMatchObject({ step: "switched", done: true });
+    // The health path OpsCrew leaves open is the app's own answer.
+    const unasked = h.reporter.text().includes("the app itself couldn't be asked from outside");
+    expect(unasked).toBe(healthPath === "/");
+  });
+
   it("US1: moves a Hetzner deployment with Cloudflare and Postgres to DigitalOcean", async () => {
     const h = await moveHarness();
     let summary: RetargetSummary | undefined;

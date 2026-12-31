@@ -13,6 +13,7 @@ import { IMAGES } from "../pins";
 import type { RuntimeContext } from "../runtime";
 import { shellQuote } from "../runtime/services";
 import type { RenderedFile } from "../types";
+import { accessCheckLines, outsideAccessCheck } from "./access-check";
 import { imageScanLines, SCAN_FROM_DOCKER } from "./image-scan";
 import { deployJobMinutes, gitlabJobTimeouts } from "./job-limit";
 import { renderKubernetesGitLabPipeline } from "./kubernetes";
@@ -389,12 +390,14 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
       webProcessOf(plan) === undefined
         ? 'echo "The app has no web process: the start step checked it on the server."'
         : plan.dns.domain
-          ? `${homeCheck.before}${unlessClosedPage(
-              plan,
-              `https://${plan.dns.domain}${healthPath(plan)}`,
-              `curl -fsS${homeCheck.resolve} --retry 5 --retry-delay 3 "https://${plan.dns.domain}${healthPath(plan)}" > /dev/null`,
-              homeCheck.resolve,
-            )}`
+          ? accessCheckLines(plan, outsideAccessCheck(plan, plan.dns.domain), [
+              `${homeCheck.before}${unlessClosedPage(
+                plan,
+                `https://${plan.dns.domain}${healthPath(plan)}`,
+                `curl -fsS${homeCheck.resolve} --retry 5 --retry-delay 3 "https://${plan.dns.domain}${healthPath(plan)}" > /dev/null`,
+                homeCheck.resolve,
+              )}`,
+            ]).join("\n")
           : 'echo "No public domain configured; health check verified by kamal-proxy on the server."',
     ],
   };
