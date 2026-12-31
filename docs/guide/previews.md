@@ -364,20 +364,34 @@ With Access on, a visitor without a login gets Access's login page instead of yo
 not the app runs. OpsCrew never takes that page for your app's answer:
 
 - **`npx opscrew verify`** passes when each of the app's hostnames sends a visitor to the login page,
-  and fails when one answers without a login: then the app is open to whoever knows the address, and
+  and fails when one answers by itself: then whoever knows the address reaches the app, and
   `npx opscrew provision` puts Access back. What only the app can answer (its security headers, or
-  that `/.env` isn't served) is skipped, saying so. The deploy, a move to another server, and
-  `npx opscrew reboot` or `restore --server` say the same.
+  that `/.env` isn't served) is skipped, saying so.
+- **A move to another server** goes on only once the login page answers at `/`. Otherwise it stops
+  there, and leaves the app on the old server running.
+- **A deploy** asks the app's health path only (a Cloudflare-hosted site's front page). With `/` it fails when the app answers there by
+  itself; with a health path of its own it doesn't notice that the rest of the app isn't behind
+  Access. `verify` and the scheduled check do.
 - **The health path tells whether the app runs.** Give the app one of its own, such as `/up`
   (`app.healthPath` in `plan.yaml`): OpsCrew leaves it open in Access, so its checks can ask the app
   there. With `/`, on a preview, and for a Cloudflare-hosted site (OpsCrew asks for its front page),
   the login page is all it gets: it then says that it couldn't ask the app from outside, and
-  `npx opscrew status` shows whether the app runs.
-- **[The scheduled check](alerts.md)** reports a hostname that answers without a login as an alert of
-  its own, "open without a login".
+  `npx opscrew status` shows whether the app runs. `npx opscrew reboot`, `start`, `restart` and
+  `restore --server` say so too, and never that the app answers.
+- **[The scheduled check](alerts.md)** also asks for `/`, beside a health path of the app's own. A
+  hostname that answers there by itself is an alert of its own, for example "shop (prod) is not
+  behind Cloudflare Access on shop.example.com".
+
+**Access in the plan means the whole hostname.** If you publish the front page on purpose, with a
+bypass you made yourself in Cloudflare's dashboard, `/` answers everybody: the scheduled check then
+keeps that alert open, `verify` fails, and a move stops. Serve what is public from a hostname of its
+own, without Access, instead.
 
 An Access application you made yourself, which isn't in `plan.yaml`, is recognised by its login page
-too. OpsCrew then says that it couldn't ask the app, and doesn't check that the login stays on.
+too. OpsCrew then says that it couldn't ask the app, and doesn't check that the login stays on. That
+goes for an app on AWS, Azure or Google Cloud and on a hosting account as well: `verify` skips what
+the page hides. A restore there still ends when the app can't be asked, and tells you to log in and
+look.
 
 ## Fewer servers or one domain
 
