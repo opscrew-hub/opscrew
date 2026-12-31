@@ -12,6 +12,7 @@ import {
   onSwarm,
   portainerSnapshotParts,
   portainerSwarmScheduleParts,
+  portainerSwarmScheduleHint,
   portainerSwarmScheduleRefusal,
   snapshotParts,
   swarmFolderPart,
@@ -227,7 +228,7 @@ export async function snapshotScheduleOn(
       "PHASE_PRECONDITION",
       `OpsCrew refuses ${swarmRefusal.problem}. ${NOTHING_CHANGED}`,
       {
-        hint: swarmRefusal.fix,
+        hint: portainerSwarmScheduleHint(swarmRefusal),
       },
     );
   }

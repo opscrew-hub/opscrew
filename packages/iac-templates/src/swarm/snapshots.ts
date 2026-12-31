@@ -28,6 +28,7 @@ import {
   SWARM_COMMAND_WAIT_SECONDS,
   SWARM_HOLD_STALE_SECONDS,
   sha256Hex,
+  upperFirst,
 } from "@opscrew/core";
 import {
   type DeployPlan,
@@ -300,7 +301,7 @@ export function portainerSwarmScheduleStopReasons(plan: DeployPlan): string[] {
  * Plain-English refusal when a Portainer Swarm plan enables `snapshots.schedule` with any
  * stop-required data (SQLite, files, `snapshotStop`, `snapshots.schedule.stop`, or
  * `storage.volumes[].snapshot: "stopped"`) or with nothing the schedule can copy, or `undefined`
- * when allowed (FR-11311).
+ * when allowed (FR-11311). `fix` is part of a sentence: {@link portainerSwarmScheduleHint} is one.
  */
 export function portainerSwarmScheduleRefusal(
   plan: DeployPlan,
@@ -315,13 +316,18 @@ export function portainerSwarmScheduleRefusal(
     return {
       problem:
         "scheduled snapshots (snapshots.schedule) on a Portainer Swarm for this app: no service of it can be copied while it runs, so they would copy nothing",
-      fix: "Remove snapshots.schedule and back the app's data up yourself on the Swarm's data node, or move the app to your own Docker Swarm over SSH or a Portainer without Swarm, which snapshot it.",
+      fix: "remove snapshots.schedule and back the app's data up yourself on the Swarm's data node (or move the app to your own Docker Swarm over SSH or a Portainer without Swarm, which snapshot it)",
     };
   }
   return {
     problem: `scheduled snapshots (snapshots.schedule) on a Portainer Swarm with ${listText(reasons)}: the scheduled snapshot stack runs without a Docker socket or Portainer API token, so it cannot stop or scale services`,
     fix: "remove snapshots.schedule (or deploy to your own Docker Swarm over SSH or a standalone Portainer if you need stop-only snapshots)",
   };
+}
+
+/** What to change for {@link portainerSwarmScheduleRefusal}'s `fix`, as a sentence of its own. */
+export function portainerSwarmScheduleHint(refusal: { fix: string }): string {
+  return `${upperFirst(refusal.fix)}.`;
 }
 
 /**
@@ -424,8 +430,8 @@ export function swarmDrillReadinessCommand(part: SnapshotPart): string | undefin
  * verify table/collection count, and shut down + clean `/scratch` (B2).
  */
 function ephemeralLocalDrillCommand(part: SnapshotPart): string | undefined {
-  // Only the server runs beside the rest, and it stops however the drill ends: one left running
-  // would keep the next drill's from starting.
+  // The server stops however the drill ends: one left running would keep the next drill's from
+  // starting. PostgreSQL's starts and stops by its own command; each other one runs beside the rest.
   const beside = (server: string) =>
     `{ ${server} >/dev/null 2>&1 & } && _pid=$! && trap 'kill "$_pid" 2>/dev/null; wait "$_pid" 2>/dev/null' EXIT`;
   const ready = (ask: string) =>
@@ -435,11 +441,11 @@ function ephemeralLocalDrillCommand(part: SnapshotPart): string | undefined {
       return [
         'count=""',
         "rm -rf /scratch/pgdata && mkdir -p /scratch/pgdata && chown -R postgres:postgres /scratch/pgdata",
+        'trap \'su -s /bin/sh postgres -c "pg_ctl -D /scratch/pgdata -m fast stop" >/dev/null 2>&1\' EXIT',
         "su -s /bin/sh postgres -c \"initdb -D /scratch/pgdata --auth=trust >/dev/null && pg_ctl -D /scratch/pgdata -o '-c listen_addresses=127.0.0.1 -k /tmp' -w start >/dev/null\"",
         'su -s /bin/sh postgres -c "createuser -h 127.0.0.1 -s app >/dev/null 2>&1 || true; createdb -h 127.0.0.1 -O app app >/dev/null"',
         'pg_restore -h 127.0.0.1 -U app -d app --no-owner --single-transaction "$dump" >/dev/null',
         "count=\"$(psql -X -q -At -h 127.0.0.1 -U app -d app -c \"SELECT COUNT(*) FROM information_schema.tables WHERE table_schema NOT IN ('pg_catalog', 'information_schema')\")\"",
-        '{ su -s /bin/sh postgres -c "pg_ctl -D /scratch/pgdata -m fast stop >/dev/null" || true; }',
         'case "$count" in ""|*[!0-9]*) false ;; *) [ "$count" -gt 0 ] ;; esac',
       ].join(" && ");
     case "mysql":
@@ -546,7 +552,7 @@ export function renderPortainerSwarmScheduleStack(
   const refusal = portainerSwarmScheduleRefusal(plan);
   if (refusal !== undefined) {
     throw new OpsCrewError("PHASE_PRECONDITION", `OpsCrew refuses ${refusal.problem}.`, {
-      hint: refusal.fix,
+      hint: portainerSwarmScheduleHint(refusal),
     });
   }
   const schedule = snapshotScheduleOf(plan);

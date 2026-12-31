@@ -495,12 +495,28 @@ describe("Swarm snapshots, schedules, and drills templates (T11309, FR-11309..11
     const plan = withServices([{ kind: "meilisearch", name: "search" }], fields);
     const refusal = portainerSwarmScheduleRefusal(plan);
     expect(refusal?.problem).toContain("they would copy nothing");
-    expect(refusal?.fix).toContain("Remove snapshots.schedule");
-    // Design's and provision's first check, before anything is changed.
-    expect(() => requireSwarmStackSupport(plan, {})).toThrow(/they would copy nothing/);
-    expect(() => renderPortainerSwarmScheduleStack(plan, { dataNodeId: NODE })).toThrow(
-      /they would copy nothing/,
-    );
+    /** What `run` throws. */
+    const refused = (run: () => unknown) => {
+      try {
+        run();
+      } catch (error) {
+        return error;
+      }
+      throw new Error("not refused");
+    };
+    // Design's and provision's first check, before anything is changed. Its hint is one sentence.
+    expect(refused(() => requireSwarmStackSupport(plan, {}))).toMatchObject({
+      message: expect.stringContaining("they would copy nothing"),
+      hint: expect.stringMatching(
+        /^To deploy it to the Swarm, remove snapshots\.schedule and [^.]*, then run the command again; [^.]*\.$/,
+      ),
+    });
+    expect(
+      refused(() => renderPortainerSwarmScheduleStack(plan, { dataNodeId: NODE })),
+    ).toMatchObject({
+      message: expect.stringContaining("they would copy nothing"),
+      hint: expect.stringMatching(/^Remove snapshots\.schedule and [^.]*\.$/),
+    });
     const { snapshots: _off, ...off } = plan;
     expect(portainerSwarmScheduleRefusal(off)).toBeUndefined();
     const cached = withServices([{ kind: "valkey", name: "cache" }], fields);
