@@ -24,7 +24,12 @@ import {
   portainerClient,
 } from "@opscrew/connector-portainer";
 import { fakeSecret } from "@opscrew/core/testing";
-import { IMAGES, portainerSnapshotsVolume, portainerStackName } from "@opscrew/iac-templates";
+import {
+  IMAGES,
+  portainerSnapshotsVolume,
+  portainerStackName,
+  portainerTarget,
+} from "@opscrew/iac-templates";
 import { type DeployPlan, writeArtifact } from "@opscrew/plan-schema";
 import { NODE_ID, NODE_NAME, OTHER_NODE_ID, SWARM_ID } from "../../portainer/__fixtures__/swarm";
 import { recordPortainerConnection } from "../../shared";
@@ -233,7 +238,7 @@ export async function portainerWorld(
     JSON.stringify({ dbPassword: DB_SECRET, services: { cache: { password: CACHE_SECRET } } }),
   );
   const portainer = fakePortainer({ token: PORTAINER_TOKEN });
-  const swarm = plan.target.swarm === true;
+  const swarm = portainerTarget(plan.target).swarm === true;
   const request: PinnedRequest = async (init) => {
     const answers: Record<string, unknown> = {
       info: {
