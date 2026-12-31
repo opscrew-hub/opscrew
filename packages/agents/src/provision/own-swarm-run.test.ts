@@ -291,10 +291,15 @@ describe("provision onto the user's own Swarm, from the repository to the stack 
     const access = { cloudflareAccess: { allowedEmails: ["ops@example.com"] } };
     const behind = DeployPlanSchema.parse({
       ...plan,
-      dns: { ...plan.dns, provider: "cloudflare", zone: "example.com", proxied: true },
+      dns: {
+        provider: "cloudflare",
+        domain: "shop.example.com",
+        zone: "example.com",
+        proxied: true,
+      },
       security: { ...plan.security, httpAllowedFrom: "edge", ...access },
     });
-    const url = `https://${plan.dns.domain}/`;
+    const url = "https://shop.example.com/";
     const asked = async (answer: () => Response, of = behind) => {
       const urls: string[] = [];
       const fetch = async (input: string | URL | Request) => {

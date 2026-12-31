@@ -865,6 +865,7 @@ describe("runVerify behind Cloudflare Access (#756)", () => {
   async function verify(
     o: {
       healthPath?: string;
+      /** The app is at `example.com`, with its `www.`. */
       www?: boolean;
       /** The plan has no Access: the user put it there. */
       unplanned?: boolean;
@@ -872,7 +873,10 @@ describe("runVerify behind Cloudflare Access (#756)", () => {
       down?: boolean;
     } = {},
   ) {
-    const options: TestPlanOptions = { www: o.www ?? false, httpAllowedFrom: "edge" };
+    const options: TestPlanOptions = {
+      ...(o.www === true ? { domain: "example.com", www: true } : {}),
+      httpAllowedFrom: "edge",
+    };
     const deps = await setup(options);
     const plan = testPlan(options);
     const access = { cloudflareAccess: { allowedEmails: ["ops@example.com"] } };
@@ -891,12 +895,12 @@ describe("runVerify behind Cloudflare Access (#756)", () => {
       resolver: resolver(),
       fetch: async (input, init) => {
         const url = String(input);
-        if (!/^https:\/\/(www\.)?shop\.example\.com\//.test(url)) return site.fetch(input, init);
+        if (!/^https:\/\/((shop|www)\.)?example\.com\//.test(url)) return site.fetch(input, init);
         asked.push(url);
         if (o.down === true) throw new Error("connect ETIMEDOUT");
         return (o.answer?.(url) ?? login)();
       },
-      tlsConnect: cert({ subjectAltNames: ["shop.example.com", "www.shop.example.com"] }),
+      tlsConnect: cert({ subjectAltNames: ["example.com", "*.example.com"] }),
       tcpConnect: closed,
       cloudflareRanges: CLOUDFLARE_RANGES,
     });
@@ -1002,7 +1006,7 @@ describe("runVerify behind Cloudflare Access (#756)", () => {
   });
 
   it("asks each hostname, and lets one only redirect to the other", async () => {
-    const WWW = "https://www.shop.example.com/";
+    const WWW = "https://www.example.com/";
     const ids = ["cloudflare-access", "cloudflare-access-www"];
     const statuses = async (www?: () => Response) => {
       const { result } = await verify({
@@ -1012,7 +1016,10 @@ describe("runVerify behind Cloudflare Access (#756)", () => {
       return ids.map((id) => byId(result.checks, id).status);
     };
     expect(await statuses()).toEqual(["pass", "pass"]);
-    expect(await statuses(said(301, { location: `${SITE}/` }))).toEqual(["pass", "pass"]);
+    expect(await statuses(said(301, { location: "https://example.com/" }))).toEqual([
+      "pass",
+      "pass",
+    ]);
     expect(await statuses(said(301, { location: "https://example.net/" }))).toEqual([
       "pass",
       "fail",

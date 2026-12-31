@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
-import { readFile, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { FAKE_ZONE_ID } from "@opscrew/connector-cloudflare/testing";
 import type { CommandResult } from "@opscrew/contracts";
 import {
@@ -95,6 +95,10 @@ describe.skipIf(!findExecutable("git"))("runRetarget", () => {
         security: { ...base.security, httpAllowedFrom: "edge", ...access },
       },
     });
+    // The account's one-time PIN login, as the last provision committed it.
+    const tfvars = join(h.root, "opscrew/infra/prod/terraform.tfvars.json");
+    await mkdir(dirname(tfvars), { recursive: true });
+    await writeFile(tfvars, JSON.stringify({ one_time_pin_identity_provider_id: "pin-1" }));
     const { fetch } = h.deps;
     let inFront = false;
     const location = `https://acme.cloudflareaccess.com/cdn-cgi/access/login/${DOMAIN}`;

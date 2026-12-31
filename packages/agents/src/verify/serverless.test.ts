@@ -358,7 +358,7 @@ describe("opscrew verify on Cloudflare's hosting", () => {
         id: "site-own-headers",
         status: "skip",
         message:
-          "Skipped because Cloudflare Access asks for a login on the paths public/_headers sets the Content-Security-Policy, Cross-Origin-Opener-Policy for.",
+          "Skipped because Cloudflare Access asks for a login on the paths public/_headers sets Content-Security-Policy, Cross-Origin-Opener-Policy for.",
       });
     });
 
