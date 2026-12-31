@@ -319,13 +319,14 @@ const FIXTURES: readonly {
     name: `${name}-access`,
     files: () => {
       const access = withAccess(plan, { healthPath: "/" });
-      const files =
-        id === "gha-preview"
-          ? [renderPreviewWorkflow(access, testContext())]
-          : renderWorkflowFiles(access, ctx());
-      return files.filter((file) => file.template?.id === id);
+      return id === "gha-preview"
+        ? [renderPreviewWorkflow(access, testContext())]
+        : renderWorkflowFiles(access, ctx());
     },
-    templates: [[/./, id]] as [RegExp, TemplateId][],
+    templates: [
+      [/\/deploy-steps\//, "deploy-steps"],
+      [/./, id],
+    ] as [RegExp, TemplateId][],
   })),
   {
     name: "linuxgsm-ports",
