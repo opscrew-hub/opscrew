@@ -71,6 +71,7 @@ import {
   tunedServers,
 } from "@opscrew/plan-schema";
 import { closedPublicPorts } from "@opscrew/secops";
+import { appFlag } from "../apps/choice";
 import {
   readyEc2ComposeHost,
   requireCloudflareDnsToken,
@@ -227,6 +228,7 @@ import {
   recordServerAddress,
   requireDashboardPart,
   requireGitRepo,
+  requireKnownOrigin,
   type ServerAddress,
   sameRenderedCopy,
   serverAddress,
@@ -5216,9 +5218,13 @@ async function provisionManagedCloud(
   const owner = arch?.facts.git.owner?.trim();
   const repo = arch?.facts.git.repo?.trim();
   const githubRepo = owner && repo ? `${owner}/${repo}` : undefined;
+  const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+  await requireKnownOrigin(deps, githubRepo, {
+    analyze: `opscrew analyze${await appFlag(deps.paths.root, deps.paths.app)}`,
+    again: `opscrew provision${flag}`,
+  });
   const zone = await managedCloudflareZone(deps, plan, options.services ?? {});
   const engine = placedEngine(deps, plan, chosen);
-  const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   // An ec2-compose host deploys as OpsCrew's servers do (#87): where its deploy secrets live (a
   // GitHub environment, created when missing, or repository secrets) is settled before anything is
   // rendered, since the deploy workflow reads them from there. A plan-only run doesn't ask for it.
