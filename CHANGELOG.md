@@ -4,13 +4,542 @@ What changed in each release of OpsCrew: the `opscrew` CLI on npm and the Claude
 installs the same version. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Until 1.0, a release can change the files OpsCrew writes and the commands' flags.
 
-## [Unreleased]
+## [0.2.18] - 2026-12-31
+
+OpsCrew now deploys to a Kubernetes cluster you already run, does far more on a Docker Swarm, and
+connects your app's database, files, jobs and restores on AWS, Azure and Google Cloud. You choose
+the server that runs your PHP, Python, Ruby, JavaScript or Elixir app, workers scale on their queue,
+an app can move to a new server when its old one is lost, and game servers share a machine, move
+between Docker and bare metal and answer more commands.
+
+After updating, run `npx opscrew provision` for each environment and merge the pull request it
+opens. Every deploy workflow changes, and several security fixes reach your server only that way.
+Read "Before you update" first.
+
+### Before you update
+
+- **Commit your own changes to the deploy workflow first.** OpsCrew now writes the workflow and the
+  scripts it runs as one set, and no longer commits edits you left uncommitted. If you edited one of
+  them, it keeps them all and names it, and it stops when your copy can't run the new plan.
+  `npx opscrew provision --yes --confirm <file>` replaces your copy
+  ([workflow updates](docs/guide/workflow-updates.md)).
+- **Finish a rotation that stopped halfway, with the version that started it.** On a server, don't
+  use `npx opscrew rotate --undo` of 0.2.17 or older for MySQL, or after a rotation that stopped
+  while it changed a service: the app could no longer log in afterwards. Fix the cause and run
+  `rotate` again instead.
+- **Plan for a short database restart.** MySQL and MongoDB restart once with the first deploy after
+  `provision`, with their data kept. `npx opscrew rotate` for MySQL waits until that is done.
+- **Databases, caches, queues and web servers get newer images.** Each one with a new version number
+  restarts once at the deploy after the merge. PostgreSQL's comes through Dependabot instead. If you
+  use ICU collations, look for a "version mismatch" warning in the database's log afterwards. See
+  [when an image changes](docs/guide/supply-chain.md#when-an-image-changes).
+- **Check your own Caddy rules.** Caddy 2.11.9 refuses some lines in `opscrew/proxy/additions.caddy`
+  that it accepted before: two `expression` lines in one matcher, TLS versions and curves it doesn't
+  know (`TLS1.3` instead of `tls1.3`), and `basic_auth` users with the same name. `request_body` with
+  `max_size` answers 413 at once when the announced size is over the limit. Compare them with
+  [Caddy's list](https://github.com/caddyserver/caddy/releases/tag/v2.11.8) before you merge.
+- **Buildpacks builds newer language versions only:** Go 1.26 and 1.27, Java 8, 11, 17, 21, 25 and 27,
+  and the last two patches of Ruby 3.3, 3.4 and 4.0. An app on another version keeps deploying with
+  the workflow it has. `provision` stops before it changes anything and says how to move to a newer
+  version or build with Railpack.
+- **MongoDB needs a safe Linux kernel.** `provision` stops on kernels 6.19.0 to 7.0.13, which
+  corrupt MongoDB's memory, and says what to do. On Ubuntu 26.04 you need 7.0.0-31 or newer. OpsCrew
+  can't check this in your Portainer, so look there yourself.
+- **Expect more approvals than usual at the first `provision`.** Nothing changes on a server before
+  you approve it. You are asked again for:
+  - autoscaling, the crash-loop rollback and a PostgreSQL standby, whose scripts changed;
+  - a LinuxGSM game without Docker. It restarts only when it still had LinuxGSM's own preset
+    password (see Security), or when it is Minecraft Bedrock;
+  - your own server, once, so that visitors over IPv6 keep their own address;
+  - any server whose web filter works with nftables, for one small correction. Docker isn't
+    restarted;
+  - Portainer and Docker Swarm stacks with a website, previews, an app on your own computer, and the
+    Gitea and Headscale add-ons, whose web server settings changed;
+  - an app on Google Compute Engine or behind Fastly (one infrastructure plan), and a storage
+    server;
+  - self-hosted monitoring, one plan for each server. With Grafana Cloud alone, run
+    `npx opscrew addon enable grafana-cloud` again;
+  - a hosting account or a preview server with a release command, and a Portainer stack with
+    scheduled restore drills;
+  - scheduled checks in your own Cloudflare account, when the app has autoscaling. Use one OpsCrew
+    version for all apps checked from one Cloudflare account.
+- **Make saved plans again.** A plan saved with `--plan-only` by an older version can't be applied
+  any more, and neither can a move into or out of encryption that you haven't approved yet.
+- **A self-hosted GitLab, Forgejo, Gitea or Azure DevOps needs its address in a variable.** Set
+  `GITLAB_HOST`, `FORGEJO_HOST`, `GITEA_HOST` or `AZURE_DEVOPS_HOST` where you run OpsCrew. A plan
+  without `cicd.host` stops once and says what to write.
+- **Merge the pull request with the new recovery copy.** The first `provision` of an app may open
+  one, because the copy now holds the date of each secret. On Azure DevOps and Bitbucket, where
+  there was no recovery copy before, OpsCrew also asks where to write its key. On a second computer,
+  run `git pull` and `npx opscrew secrets restore` before you provision.
+- **Look at your data if you turned encryption at rest on or off with 0.2.17.** When its move was
+  refused or failed, the old data could stay unencrypted while the app started on an empty volume.
+  Run `npx opscrew status` and read its `Data:` line, then `npx opscrew provision`, and delete
+  nothing in `/srv/data/<app>` before that
+  ([what to check](docs/guide/encryption-at-rest.md#if-you-turned-encryption-on-with-opscrew-0217)).
+  If you turned encryption *off* and deploys now fail with "Permission denied", run
+  `sudo chown deploy:deploy /srv/apps/<app>/compose.yaml` on the server once.
+- **AWS and Google Cloud: add the new variables before you merge.** Every environment other than the
+  first app's `prod` now has sign-in variables of its own on GitHub, such as
+  `OPSCREW_STAGING_AWS_DEPLOY_ROLE_ARN` or `OPSCREW_STAGING_GCP_WIF_PROVIDER`. The pull request
+  names them ([AWS](docs/guide/aws.md#2-authenticate-to-aws),
+  [Google Cloud](docs/guide/gcp.md#2-authenticate-locally)).
+- **A radio station behind Cloudflare's proxy or a tunnel has to leave it.** With
+  `app.streaming: true`, `provision` refuses until its domain is set to DNS only.
+- **Google Cloud: delete the old cache, and check work that runs after an answer.** `provision`
+  makes a new cache, and the old one, whose name starts with `valkey-`, costs money until you delete
+  it. Cloud Run no longer keeps the processor on between requests, so background work inside a web
+  process slows down or stops: move it to a [worker](docs/guide/workers-and-cron.md). On Compute
+  Engine, `provision` first and deploy after it, so that the server may write its logs.
+- **Repair a PostgreSQL database that 0.2.17 or older restored or moved,** when your app makes
+  tables of its own (as pg-boss does) and then gets `permission denied` or `must be owner of table`.
+  The guide has
+  [the steps](docs/guide/databases.md#repairing-a-database-an-earlier-version-restored).
+- **Make the Dockerfile again in two cases.** Delete it, then run `npx opscrew analyze`, `design`
+  and `adapt`: when a Node.js repository has a registry token in a committed `.npmrc`, `.yarnrc.yml`
+  or `bunfig.toml` (revoke that token first), and when a Laravel app with
+  `phpSkipPostAutoloadScripts: true` doesn't start.
+- **CI jobs that unpack a saved `.opscrew/` folder need `OPSCREW_STATE_RESTORED=1`.** Without it,
+  OpsCrew can't tell your own records from ones that came with a repository, and stops
+  ([running in CI](docs/guide/actions-runs.md)).
+- **Bitbucket: check your token.** To start a pipeline it now needs the `pipeline` permission as
+  well as `pipeline:write`, a change Atlassian made in October.
+- **Update OpsCrew on every computer you use it on.** `npx opscrew destroy --undo-host` of an older
+  version deletes the record of a server's tuning, so its old settings can't be put back.
+
+### Added
+
+**Where your app can run**
+
+- **Deploy to a Kubernetes cluster you already run.** OpsCrew works inside one namespace, on
+  Kubernetes 1.27 or newer: EKS, GKE, AKS, DigitalOcean, k3s and others. An administrator applies
+  one small permissions file, and each change is a plan you approve. GitHub Actions or GitLab deploys
+  each push; on EKS, GKE and AKS it logs in without a stored cluster password. Your database stays
+  outside the cluster, and OpsCrew never deletes the namespace. See
+  [Kubernetes](docs/guide/kubernetes.md).
+- **Docker Swarm does most of what a server does.** Release commands, several web copies,
+  autoscaling on the nodes you have, password and secret rotation, public ports and games in Docker,
+  Cloudflare Access, a password page, Nginx or OpenLiteSpeed, and encrypted traffic between nodes. A
+  design that a Swarm can't carry is refused with what to change. See
+  [Docker Swarm](docs/guide/docker-swarm.md).
+  - **Snapshots and restores:** by hand and on a schedule on your own Swarm, where a restore puts
+    everything back when it fails. In your Portainer only scheduled ones, of databases and caches,
+    and only databases get restore drills; `status` shows how old each copy is.
+    There is no copy off the server yet ([backups](docs/guide/docker-swarm.md#backups)).
+  - **A preview per pull request.** In your Portainer they go through a small gate, so GitHub gets a
+    token that works only there and never your Portainer token. That Swarm may not hold production
+    ([previews](docs/guide/docker-swarm.md#pull-request-previews-on-a-swarm-in-your-portainer)).
+  - **Every add-on except `portainer`,** shared by the apps on one Swarm. The project that turned one
+    on owns its settings ([add-ons](docs/guide/docker-swarm.md#add-ons-and-monitoring-on-a-swarm)).
+- **Apps on AWS, Azure and Google Cloud get everything connected.** OpsCrew sets the app's settings,
+  database and cache, runs its release command,
+  [workers and scheduled jobs](docs/guide/workers-and-cron.md), and offers a private bucket for its
+  files. All three can be picked in the interview. See [AWS](docs/guide/aws.md),
+  [Azure](docs/guide/azure.md) and [Google Cloud](docs/guide/gcp.md).
+- **More databases and email on AWS.** Choose a database in a container on EC2 (PostgreSQL, MySQL,
+  MariaDB or MongoDB), Aurora Serverless v2 or MongoDB Atlas with
+  `npx opscrew design --set database.service=…`, and let the app
+  [send email through Amazon SES](docs/guide/aws.md#transactional-email-with-amazon-ses).
+- **Restores, drills and stopping on the clouds.** `npx opscrew restore`, `restore --drill`,
+  `snapshot delete`, `snapshot schedule`, `stop`, `start` and `restart` work for apps on AWS, Azure
+  and Google Cloud ([restores](docs/guide/snapshots.md#a-restore-on-aws-azure-or-google-cloud),
+  [stop and start](docs/guide/start-stop.md#on-aws-azure-and-google-cloud)).
+- **Static sites on Cloudflare without a domain.** They are served on a `workers.dev` address until
+  you connect one ([Cloudflare's hosting](docs/guide/cloudflare-hosting.md)).
+
+**Runtimes**
+
+- **You choose the server that runs your app.** OpsCrew writes a hardened Dockerfile for it, sizes
+  its workers to the container and lets requests finish on a deploy. A plan that names none is built
+  as before.
+  - [PHP](docs/guide/php-runtimes.md): FrankenPHP, Laravel Octane (FrankenPHP, Swoole or RoadRunner)
+    and PHP-FPM, for Laravel, Symfony, WordPress and Bedrock, also with private Composer packages.
+  - [Python](docs/guide/python-runtimes.md): Gunicorn, Uvicorn, Granian, Hypercorn and Daphne.
+  - [Ruby](docs/guide/ruby-runtimes.md): Puma, Thruster and Falcon.
+  - [JavaScript](docs/guide/js-runtimes.md): Node.js, Bun and Deno.
+  - [Elixir and Phoenix](docs/guide/elixir.md) releases, and
+    [Java, Kotlin, .NET, Go and Rust](docs/guide/compiled-runtimes.md).
+- **WordPress is installed from your terminal.** `npx opscrew wordpress install` creates the first
+  admin, so no stranger can reach the install page before you
+  ([finishing the install](docs/guide/php-runtimes.md#finishing-the-install)).
+  `security.wordpressXmlrpc: true` lets Jetpack and the mobile apps through your edge.
+- **Apps that bring their own database as a companion container.** Backups can stop it for a
+  consistent copy, restore drills start it, and the release command can wait for it
+  ([companions](docs/guide/companions.md#an-app-that-brings-its-own-database)).
+- **`app.single: true` for an app that must never run twice.** The old copy, its workers and its
+  jobs stop before the new version starts, as Nextcloud needs for its upgrades
+  ([declaring your app](docs/guide/declared-app.md)).
+- **A time limit of your own for release commands.** Set `deploy.releaseTimeoutMinutes` from 5 to
+  300, or up to 120 in a Portainer and on GitLab, Forgejo and Gitea.
+
+**Growing and moving**
+
+- **Workers scale on their queue.** Your app says how much work waits, and OpsCrew starts and stops
+  worker copies within limits you approve once
+  ([workers that scale](docs/guide/scaling.md#workers-that-scale-on-their-queue)).
+- **Servers on demand.** OpsCrew creates web and worker servers when the load rises and deletes them
+  when it falls, at Hetzner, DigitalOcean, Scaleway, OVHcloud and Linode. The approval includes one
+  real try-out server, with its price
+  ([how it works](docs/guide/scaling.md#on-demand-cloud-pool-autoscaling-version-2)).
+- **Autoscaling behind a provider's load balancer,** at Hetzner and DigitalOcean, and the crash-loop
+  rollback for apps on several servers.
+- **An app whose server is gone can come back on a new one.**
+  `npx opscrew retarget --to <provider> --server-lost app` restores its data from your encrypted
+  copy off the server
+  ([when the old server is lost](docs/guide/retarget.md#when-the-old-server-is-lost)).
+- **Move an app between a server and AWS, Azure or Google Cloud, both ways.** The database is copied
+  once as a trial and once in a short maintenance window, and `npx opscrew retarget --abort` brings
+  the old side back until you finish
+  ([to a cloud](docs/guide/retarget.md#moving-to-aws-azure-or-google-cloud),
+  [back to a server](docs/guide/retarget.md#moving-from-aws-azure-or-google-cloud-to-a-server)).
+- **Move an app behind Bunny.net, Gcore or Fastly.** `retarget` switches the edge to the new server
+  and proves that it serves from there before you delete the old one
+  ([behind an edge](docs/guide/retarget.md#behind-bunnynet-gcore-or-fastly)).
+
+**Everyday work**
+
+- **Close your app for maintenance.** `npx opscrew maintenance on` shows visitors a page, yours if
+  you like, and stops workers and jobs until `maintenance off`
+  ([maintenance](docs/guide/maintenance.md)).
+- **Measure and tune a server.** `npx opscrew benchmark` tests the hardware and each database on it,
+  then removes everything it brought. `npx opscrew advise` proposes a kernel setting only when your
+  server shows that it needs it ([benchmark](docs/guide/benchmark.md),
+  [tuning](docs/guide/tuning.md)).
+- **Publish a project from a folder.** `npx opscrew publish --to github` (or `gitlab`, `forgejo`,
+  `gitea`) puts it in a private repository after a check for secrets
+  ([publishing](docs/guide/publish.md)).
+- **Runners of your own on GitLab, Forgejo, Gitea and Bitbucket.** OpsCrew installs them on your
+  server for the first three; on Bitbucket you name one you set up. A home server now works from
+  Azure DevOps and Bitbucket too ([runners](docs/guide/runners.md),
+  [Bitbucket](docs/guide/bitbucket.md#deploy-from-your-own-runner)).
+- **A mail server.** Set up [mailcow](docs/guide/mail-server.md) on a server of its own, with its
+  DNS records, checks and snapshots.
+- **Check why your app's email doesn't arrive.** `npx opscrew mail test` sends one email with the
+  app's own settings and says how far it came. For a mail server of your own, `npx opscrew mail dns`
+  sets its DKIM record or DMARC policy on Cloudflare ([app email](docs/guide/app-mail.md)).
+- **Let your coding agent read the app's database safely.**
+  `npx opscrew vpn grant <device> <service> --login-file` writes a read-only login to a file and
+  prints the command that uses it, so no password reaches the chat
+  ([database access](docs/guide/database-access.md#let-your-ai-agent-read-the-data)). The plugin's
+  new `opscrew-capabilities` skill tells your agent what OpsCrew can do.
+- **Choose how an app's own folder is backed up.** Set `storage.files.snapshot` to `live`, `stopped`
+  (the app stops for the copy, for a folder a database writes to) or `none`, for each environment
+  ([folders](docs/guide/snapshots.md#folders-a-database-writes-to)).
+- **Change one value and deploy it.** `npx opscrew values set --redeploy` waits for its pull request
+  to be merged, and `--redeploy-now` doesn't
+  ([changing one value](docs/guide/environments.md#changing-one-value)).
+- **Encrypted files in your repository are recognised.** OpsCrew knows SOPS, age, git-crypt,
+  git-secret and dotenvx. With a private repository and a runner of your own, SOPS files are
+  decrypted on that runner, so the values never go to your Git host
+  ([encrypted files](docs/guide/encrypted-files.md)).
+- **An app's admin page stays private.** List its port under `adminPorts` and open it only to the
+  devices you choose, or behind Cloudflare Access or a list of addresses
+  ([admin pages](docs/guide/private-network.md#an-apps-own-admin-page)).
+- **A second app joins a shared server without the first app's folder,** from any Git host. A
+  website can also join a server made for a bot or a game
+  ([sharing a server](docs/guide/shared-server.md)).
+- **Provider tokens in a file only you can open.** `npx opscrew credentials set <NAME>` stores one,
+  and OpsCrew's MCP server uses it at the next call, without a restart
+  ([your tokens](docs/guide/tokens.md)).
+- **PuTTY keys work as they are.** Use a `.ppk` file without a passphrase wherever OpsCrew takes an
+  SSH key.
+- **Host keys for scripts.** Give the fingerprint of your server's SSH key with `--host-key` or
+  `OPSCREW_HOST_KEY`
+  ([in a script or job](docs/guide/own-server.md#the-host-key-in-a-script-or-job)).
+- **OpsCrew inside other programs.** `--ui events` turns questions and progress into JSON lines
+  ([from a GUI](docs/guide/cli-events.md)). Each GitHub release has an extension for
+  [Claude Desktop](docs/guide/mcp-clients.md), and AI apps can start a rollback or a restore that
+  you approve in a dialog.
+- **More to set in the plan.** PgBouncer's `poolSize` and `maxClients`, and
+  `security.probeRule: root` for apps whose own pages contain names such as `/wp-admin`.
+
+**Game servers** ([guide](docs/guide/game-server-agent.md))
+
+- **Several games on one server.** LinuxGSM games without Docker share a machine: OpsCrew moves
+  ports that collide, opens them in the firewalls and refuses a server that is too small
+  ([several games](docs/guide/game-server-agent.md#several-games-on-one-server)).
+- **Move a game between Docker and bare metal, with its world.** `npx opscrew game migrate` shows
+  the plan, makes a backup, and goes back by itself when the game doesn't answer
+  ([moving a game](docs/guide/game-server-agent.md#moving-a-game-server-between-docker-and-native-linuxgsm)).
+- **Edit any game's settings within limits you set.** `npx opscrew game settings` lists what a
+  settings file holds, and you choose what may be changed. Passwords and keys stay closed
+  ([finding settings](docs/guide/game-server-agent.md#finding-a-games-settings-opscrew-game-settings)).
+- **Console commands with answers.** More than 80 LinuxGSM games without Docker, and many in Docker,
+  take commands over their own remote console (RCON) and send back what the game said. For some of
+  them that console is on the port players use, and the approval says so. Not tried on live servers
+  yet, so start with a harmless command
+  ([RCON on bare metal](docs/guide/game-server-agent.md#rcon-on-bare-metal)).
+- **Player lists, kicks and bans,** each allowed one by one in the plan.
+  [The table](docs/guide/game-server-agent.md#moderation-dialects-and-which-game-has-which-control)
+  says which game has which; none has been tried with real players yet. Player counts work too, from
+  the game's local query port.
+- **Games that need a Steam login.** 17 LinuxGSM games, such as DayZ and Arma 3, can be installed
+  without Docker. The login stays on your computer, in your encrypted recovery copy and on the
+  game's server. Use an account made only for the server
+  ([Steam login](docs/guide/game-server-agent.md#games-whose-files-need-a-steam-login)).
+- **Your own script before each start,** for example to install mods. Only the version you approved
+  runs
+  ([start script](docs/guide/game-server-agent.md#running-a-script-before-each-start-linuxgsmstartscript)).
+- **The game agent works from every Git host,** not only GitHub, and so does the agent that shows
+  logs and status in the dashboard.
+- **A backup you can hold on to.** A world backup made before an update can be kept while you check
+  the new version.
 
 ### Changed
 
-- **Newer images for your apps.** Databases, caches, queues and web servers move to their newest patch releases, with their security fixes. Each one restarts once when you merge the new image: see [When an image changes](docs/guide/supply-chain.md#when-an-image-changes).
-- **Your own Caddy rules may need a change.** Caddy 2.11.9 refuses some lines in `opscrew/proxy/additions.caddy` that it accepted before: two `expression` lines in one matcher, TLS versions and curves it doesn't know (`TLS1.3` instead of `tls1.3`), and `basic_auth` users with the same name. `request_body` with `max_size` answers 413 at once when the announced size is over the limit. Check your rules against [Caddy's list](https://github.com/caddyserver/caddy/releases/tag/v2.11.8) before you merge.
-- **Buildpacks builds newer language versions only.** Its new builder has Go 1.26 and 1.27, Java 8, 11, 17, 21, 25 and 27, and only the last two patches of Ruby 3.3, 3.4 and 4.0. An app on another version, such as Go 1.25, Java 26 or Ruby 4.0.6, keeps deploying with the workflow it has. `opscrew provision` stops before it changes anything and says how to move to the next version or build with Railpack.
+- **`destroy` asks about more, and leaves what you don't approve.** On a Docker Swarm that covers
+  scheduled snapshots, the autoscaler and add-ons. A script needs `--approve <hash>` and
+  `--confirm <app>-<env>` for the autoscaler in a Portainer. `destroy --plan-only` changes and
+  records nothing, on any target.
+- **`design` keeps the option you chose.** The plan records it, so a run without a terminal no
+  longer moves an app to the recommended one.
+- **`interview` asks less.** It skips what doesn't matter for your target; `--advanced` asks
+  everything.
+- **`rollback` and `promote` know about an automatic rollback.** They no longer pick a version that
+  it took back, unless you name it. `rollback --resume` is one approval, and can be approved by its
+  hash in a script ([rolling back](docs/guide/rollback.md#deploys-pause-after-a-rollback)).
+- **Every deploy says which image went live,** and a job that GitHub skipped no longer counts as a
+  deploy.
+- **`provision --plan-only` says which plans come next,** and works with a token that may only read.
+- **`--plan-only` shows more.** It names every plan that needs an approval on a Docker Swarm, works
+  for `secure --close-public-ssh` and `--open-public-ssh`, and says which files it writes.
+- **Commands wait for each other.** While a restore, a rotation, a move or a promotion works on an
+  app, deploys, scaling and `start` hold off and say what they wait for. `retarget` and
+  `cloudflare move --finish` now need a GitHub token that can read the repository's variables.
+- **New databases on the clouds run PostgreSQL 17 or MySQL 8.4,** as on servers. Existing ones keep
+  their version.
+- **Prices were read again.** Estimates were too low for Contabo, netcup and Google Cloud. OVHcloud,
+  Vultr and Linode are corrected too, and an ordered VPS now shows its monthly price.
+- **The image scan also runs on GitLab, Bitbucket and Azure DevOps.** It warns and never stops a
+  deploy.
+- **The security scan is more exact.** A key or `.env` committed inside a Git submodule counts as
+  committed, lists of keys such as `STRIPE_KEYS` count as secrets, and Firebase and Supabase rules
+  that don't apply are left out.
+- **`adapt` can update an outdated `.dockerignore`.** It adds the missing lines and leaves yours
+  alone.
+- **Game settings files have stricter rules.** Edits to `.ini` files refuse some characters, and
+  paths that start with `serverfiles/` or lead to a program's own settings, such as `pip.conf`,
+  can't be opened for editing.
+- **`runner: cloudflare` now takes effect outside GitHub.** Older versions showed it and never
+  applied it, so `provision` shows a change.
+- **Commands of the coding agent stop after 5 minutes** with Claude too, as with the other models.
+
+### Fixed
+
+**Data and passwords**
+
+- **A second computer no longer replaces an app's passwords.** `provision` stops and says how to
+  bring the right ones with `npx opscrew secrets restore`. It also no longer buys a second server
+  when the provider already has the app's.
+- **Moves no longer lose writes from copies on other servers.** Since 0.2.13, `retarget`, moving a
+  service and `cloudflare move` could miss what an app copy on another server wrote. They now stop
+  first and say how to scale back.
+- **A restore or rollback that breaks off holds the app.** It could stay stopped, or start on data
+  that was only partly changed, without a word. OpsCrew now says what is unfinished and how to go
+  on.
+- **Restores keep what they should.** An app with separate database logins owns its own tables
+  afterwards, MySQL keeps its character set and very large rows, and a deploy no longer starts
+  services in the middle of a restore on another server.
+- **Turning encryption at rest on and off is safe for your data.** In 0.2.17 a cloud volume could be
+  deleted before the data was moved out, a push before the merge could start the app on empty
+  folders, copies made in between could be incomplete, and moves of apps with workers, jobs or no
+  website were taken back. Merge the pull request right after such a move.
+- **Snapshots work for apps without a website, workers or jobs,** such as a bot with SQLite or a
+  game in Docker.
+- **A snapshot of a folder the app had to stop for fails when Docker had to kill the app,** and says
+  why, since such a copy may be incomplete.
+- **`values set` with an unchanged value updates the recovery copy too.** It used to skip it.
+- **`destroy` keeps a Docker game's world** on a server you own unless you add `--delete-data`, and
+  removing a LinuxGSM game leaves nothing behind.
+- **MySQL works with current Node.js drivers** (`mysql2` 3.26 or newer and MariaDB's), and a first
+  start on your own computer gets 4 minutes.
+
+**Deploys and releases**
+
+- **A lost connection no longer leaves the app stopped.** Once the switch to a new version has
+  begun, the server finishes it by itself. The same goes for restores, `maintenance` and moves.
+- **A failed deploy from GitLab, Bitbucket or Azure DevOps brings the previous version back,** as
+  from GitHub.
+- **The crash-loop rollback can be installed for apps deployed with GitHub Actions,** and removed
+  from any computer. It and the autoscaler also work beside the dashboard's agent, and their alerts
+  close once the cause is gone.
+- **Deploys to AWS and Azure log in again for newer GitHub repositories.** GitHub's tokens name a
+  repository created, renamed or transferred since 15 July 2026 by its ID, which the clouds refused.
+  Run `npx opscrew provision` once if your deploy's login was refused.
+- **`provision` checks that the repository is still yours before it lets it deploy to AWS or Azure.**
+  When another repository has taken the name, or your folder is a copy of someone else's project, it
+  stops and says what to do. The approval shows whose deploys may sign in when that changes.
+- **A rollback on GitLab, Azure DevOps and Bitbucket uses the right version and values.** It could go
+  back one version too far, or bring back the app's values of an earlier deploy.
+- **Canary releases clean up after themselves.** A canary that failed on one server could keep its
+  share of visitors on another while the workflow said it was gone. `canary promote` now also
+  refuses one that isn't healthy.
+- **Migrations run before a worker on a standby's server gets the new version.** With Docker Compose
+  before 5.1, every deploy failed there.
+- **Moves and rotations deploy the right version** in environments that only take promotions.
+- **Moving an environment to another branch moves its deploy rule too**
+  ([how](docs/guide/environments.md#an-environment-set-up-on-the-wrong-branch)).
+- **Two apps in one repository never share a secret's name.** A clash is refused before anything
+  changes.
+
+**Git hosts, servers and clouds**
+
+- **Cloudflare Access's login page no longer counts as your app.** `verify`, deploys, the scheduled
+  check, moves and restarts say that the app couldn't be asked from outside. When Access is in the
+  plan and the app answers without a login, a deploy fails and the scheduled check alerts you.
+- **`design` writes the pipeline for your own Git host** instead of always GitHub's, and asks for
+  what only you know. An environment that should only take promoted versions is refused on GitLab,
+  Azure DevOps and Bitbucket, which deployed it on every push.
+- **`restart`, `reboot`, snapshots and restores work for repositories outside GitHub.** Restore
+  drills there need the updated pipeline and one deploy first.
+- **Commands for apps on AWS, Azure and Google Cloud reach the cloud.** `status`, `logs`, `drift`
+  and `advise` treated them like a server. A second environment there can now be deployed, and
+  removing one no longer deletes the state of another.
+- **CloudFront, ECS on EC2, and EC2 behind Cloudflare can be created on AWS.** An apostrophe in a
+  description stopped them.
+- **Your own Docker Swarm runs your app's image.** Until now it was never deployed. A push builds
+  the image, and `npx opscrew provision` puts it live after your approval. Python apps' health check
+  works too, with one rolling update.
+- **`deploy.drainSeconds` works with your own Dockerfile** in a Portainer and on a Swarm.
+- **Certificates and records behind Bunny.net, Gcore and Fastly.** The server now gets and renews
+  the certificate Bunny.net checks, `verify` watches it, and records of an earlier domain are
+  cleaned up after your approval.
+- **Apps that stream without end,** such as a radio station, can say so with `app.streaming: true`.
+  OpsCrew then refuses a proxy, CDN or tunnel in front of them, which would cut the stream, and names
+  the command that takes it away. `opscrew scan` also reports SHOUTcast on an ARM64 server and
+  Icecast 2.4, whose support ends on 31 December 2026
+  ([policy rules](docs/guide/security.md)).
+- **The dashboard's agent reports the last crash of a series** (agent 1.0.2). A container that keeps
+  failing is still reported at most once a minute, and the newest failure held back now follows, with
+  the number of the others. The agent also sends each service's network traffic and the server's
+  memory ([server agent](docs/guide/server-agent.md)).
+- **OpsCrew finds its own stacks on a Docker Swarm in Portainer again,** so a later `provision`,
+  `status` or `destroy` works. An app with the name of an add-on no longer stops the others.
+- **With Portainer's agent on several Swarm nodes, OpsCrew acts on the right one.** Portainer could
+  pass a call to another node, so `destroy --delete-data` could report a volume as gone that was
+  still there. If you removed such an app with an earlier version, check the data node for volumes
+  named `opscrew-<app>_…`.
+- **The private network says what is missing.** `vpn remove` works for the last device too, and
+  `vpn add`, `grant`, `list` and `status` say when a server's firewall doesn't let the network in yet.
+  During `retarget`, changes to it wait instead of going to the old server
+  ([private network](docs/guide/private-network.md)).
+- **Ubuntu 26.04 works** with the dashboard's agent and with encryption at rest.
+- **OpsCrew finds your server's key after an update moved its folder,** and says so when a server
+  wants a new password before its first login.
+- **`retarget` keeps your build settings,** and its last step no longer fails at Hetzner and
+  DigitalOcean when the app has an extra server.
+- **A server's size is checked before it changes.** Where a provider can't resize a server in place,
+  `provision` refuses another size, and a run that only planned no longer hides that other apps
+  share the server.
+
+**Game servers**
+
+- **LinuxGSM games without Docker install and start.** In 0.2.17 the game's files were never
+  installed and its console ended at once, so such a game couldn't run. A failed start can now be
+  tried again without a new install, and `npx opscrew logs` shows the game's log.
+- **Minecraft Bedrock can be joined from outside again** when its server is behind a router. Bedrock
+  1.26.50 broke this
+  ([details](docs/guide/game-server-agent.md#minecraft-bedrock-behind-nat-mcbserver)).
+- **OpsCrew deals with Docker 29.4.2,** which stops Steam from downloading or updating a game. It
+  offers the upgrade on your own server, which may restart other containers. Don't go back to an
+  older Docker instead: that brings back a security hole
+  ([details](docs/guide/game-server-agent.md#docker-2942)).
+- **A game in Docker counts as deployed only once it really runs,** and a first install may take up
+  to 90 minutes.
+
+**In the terminal**
+
+- **Backspace and the arrow keys work in every prompt** in Windows consoles that inherited
+  `TERM=dumb`.
+
+### Removed
+
+- **Cloud services that OpsCrew offered but never connected.** Amazon DocumentDB, EventBridge
+  schedules, Google Pub/Sub and Azure Service Bus are no longer proposed. A plan that names one is
+  refused, and the message says what to use instead.
+
+### Security
+
+Updating OpsCrew isn't enough for most of these: run `npx opscrew provision` for each environment
+and merge its pull request.
+
+- **Tokens for your Git host could be sent to another host.** From 0.2.13 to 0.2.17, OpsCrew
+  recognised a self-hosted GitLab, Forgejo, Gitea or Azure DevOps by its name alone, so a server
+  with a misleading name in a repository's address could receive your token. It now sends a token
+  only to the host you named. See
+  [GHSA-f4v5-9w44-qp7r](https://github.com/opscrew-hub/opscrew/security/advisories/GHSA-f4v5-9w44-qp7r).
+- **An AI app could apply a Docker Swarm plan on your own server without your approval** in 0.2.17.
+  The dialog now always comes first. See
+  [GHSA-47cq-5r5q-88j4](https://github.com/opscrew-hub/opscrew/security/advisories/GHSA-47cq-5r5q-88j4).
+- **Records in `.opscrew/` that came with a repository are no longer used.** In earlier versions, a
+  stranger's repository with such a folder could make OpsCrew log in to their server, send your
+  Portainer token to their address or encrypt your recovery copy to their key. Commands that need
+  these records now stop before they connect to anything and say how to go on. If you ran OpsCrew in
+  someone else's repository, look at `git ls-files .opscrew` there. See
+  [GHSA-4wxp-v9vm-crc9](https://github.com/opscrew-hub/opscrew/security/advisories/GHSA-4wxp-v9vm-crc9).
+- **Bitbucket: your registry token could end up in your app's image, and someone who may start a
+  pipeline could read your deploy secrets.** This affects 0.2.14 to 0.2.17. After you have
+  provisioned, merged and deployed, replace `OPSCREW_REGISTRY_TOKEN`, delete older images, and
+  [limit who may deploy](docs/guide/bitbucket.md#deployment-environments-secret-exposure-and-security). See
+  [GHSA-8rv9-8j83-hc8w](https://github.com/opscrew-hub/opscrew/security/advisories/GHSA-8rv9-8j83-hc8w).
+- **Azure DevOps: a pipeline made by someone else could receive your app's secrets.** From 0.2.14 to
+  0.2.17, OpsCrew used any pipeline with the right name. It now accepts only one that runs OpsCrew's
+  own file and has no variables of its own, and turns a switched-off branch check back on. Look at
+  the pipeline under Pipelines > All > OpsCrew. If it isn't OpsCrew's, or has variables nobody on
+  your team added, delete it and replace the app's secrets, deploy key and registry token. Anyone
+  who may edit the pipeline can still change it later, so limit that too. See
+  [GHSA-px5f-4pfx-mp6g](https://github.com/opscrew-hub/opscrew/security/advisories/GHSA-px5f-4pfx-mp6g).
+- **Seven LinuxGSM games no longer keep the password everyone knows.** LinuxGSM gives Project
+  Zomboid, Wurm Unlimited, Rust, Factorio, Insurgency: Sandstorm, Natural Selection 2 and NS2:
+  Combat a public one, and OpsCrew left it. Without Docker, `provision` now sets a random one unless
+  you set your own, and restarts a game that had it. In Docker, `npx opscrew verify` warns and you
+  change it yourself. If such a game of yours was online with it, check its list of admins for names
+  you don't know.
+- **A game's start password stays hidden in the logs of every game in Docker.** A game in Docker
+  without `gameServer` in the plan, or a companion running a game, could show a password or token
+  among its start parameters in `opscrew logs` (also of a Docker Swarm, Kubernetes or a cloud
+  server), in `opscrew preview logs`, in the dashboard's logs and alerts, in a failed deploy's
+  output and in a release command's output. All of these now hide it. Run `npx opscrew provision`
+  and merge its pull request, so the server gets the new read-only agent. If a password showed in
+  the logs, change it in the game's config file. See
+  [GHSA-5rj4-xc9m-9c6m](https://github.com/opscrew-hub/opscrew/security/advisories/GHSA-5rj4-xc9m-9c6m).
+- **Your app now sees each visitor's real address, and only that.** A visitor could send a header
+  such as `X-Real-IP` and pass for any address, and visitors over IPv6 or a Cloudflare Tunnel could
+  all look like one. That weakened login limits, bans and logs in earlier versions. With
+  OpenLiteSpeed, WebSocket connections also skipped the site's own rules. OpenLiteSpeed still sends
+  no `X-Real-IP`, a Docker Swarm still hides addresses, and IPv6 needs Docker 27 or newer. See
+  [GHSA-6pcx-v86h-qmg5](https://github.com/opscrew-hub/opscrew/security/advisories/GHSA-6pcx-v86h-qmg5).
+- **PostgreSQL logins are kept apart more strictly.** In apps with separate logins (since 0.2.12),
+  and wherever a device's database login was removed, code stored in the database by a limited login
+  could run with more rights during a restore, a move or the removal. It takes an app or device that
+  may create functions. See
+  [GHSA-ghwq-589r-5fp9](https://github.com/opscrew-hub/opscrew/security/advisories/GHSA-ghwq-589r-5fp9).
+- **A game agent's token could do more than you granted.** From 0.2.14, permission to edit a
+  LinuxGSM settings file was enough to run commands as the game's user, and an edited `.ini` value
+  could switch off the settings after it. Those files can no longer be granted, and such values are
+  refused. If you allowed edits to `.ini` files, look for values that contain `{`, end in `\`, or
+  have `[` or `=` after a `|`, and set them again. See
+  [GHSA-j3hc-xw6j-68g4](https://github.com/opscrew-hub/opscrew/security/advisories/GHSA-j3hc-xw6j-68g4).
+- **LinuxGSM without Docker: setup no longer trusts a file the game can change.** As root, 0.2.16
+  and 0.2.17 read a file that belongs to the game's user. See
+  [GHSA-7qj7-r5jp-r2qw](https://github.com/opscrew-hub/opscrew/security/advisories/GHSA-7qj7-r5jp-r2qw).
+- **Secrets are masked in more places before an AI model or a log sees them.** With Claude, the
+  output of a failed command, a file named after `@`, or a part of a file could reach the model
+  unmasked, and `.yarnrc.yml` and `bunfig.toml` weren't kept from it. A secret inside a very long
+  log line, or at the point where a game console's answer was cut, could also slip through. If one
+  of those held a secret, replace it. See
+  [GHSA-5rj4-xc9m-9c6m](https://github.com/opscrew-hub/opscrew/security/advisories/GHSA-5rj4-xc9m-9c6m).
+- **Cloud Run: each app's deploys can change only that app.** Before, they had rights on every Cloud
+  Run service in the same Google Cloud project.
+- **On Google Cloud, a deploy's sign-in also checks your repository's own ID on GitHub.** For an app you
+  already have, run `npx opscrew provision` once with a GitHub token that can push to the repository.
+- **A saved plan can be applied only to the app and environment it was made for.**
+- **A registry token in a committed file no longer stays in a Node.js image.** "Before you update"
+  says what to do.
+- **Old DNS records are named or removed.** Earlier versions could leave records that point at
+  something you no longer have. If you removed an app from AWS, delete its leftover `www` record at
+  Cloudflare. If you manage DNS yourself and changed the domain of an app behind Bunny.net or Gcore,
+  delete the old name's record.
 
 ## [0.2.17] - 2026-12-14
 
@@ -1350,6 +1879,7 @@ deployment on your own account:
 - `destroy`, `retarget`, `status` and `drift` after the first deploy.
 - The MCP server (`opscrew mcp`) and the Claude Code plugin.
 
+[0.2.18]: https://github.com/opscrew-hub/opscrew/compare/v0.2.17...v0.2.18
 [0.2.17]: https://github.com/opscrew-hub/opscrew/compare/v0.2.14...v0.2.17
 [0.2.14]: https://github.com/opscrew-hub/opscrew/compare/v0.2.13...v0.2.14
 [0.2.13]: https://github.com/opscrew-hub/opscrew/compare/v0.2.12...v0.2.13
