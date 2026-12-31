@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type tls from "node:tls";
 import { deploymentFiles } from "@opscrew/agents";
-import type { CommandResult } from "@opscrew/contracts";
+import { type CommandResult, EDGE_PUBLIC_NETWORK } from "@opscrew/contracts";
 import { buildCsr, findExecutable, generateP256, NodeCommandRunner } from "@opscrew/core";
 import { FakeAgentRuntime } from "@opscrew/core/testing";
 import {
@@ -549,6 +549,8 @@ export class LocalEdge {
       configs: Record<string, { content: string }>;
     };
     doc.networks[EDGE_PROJECT] = { external: true, name: this.network };
+    // A deploy makes this one on a server. Here Compose does, and removes it with the edge.
+    if (EDGE_PUBLIC_NETWORK in doc.networks) doc.networks[EDGE_PUBLIC_NETWORK] = {};
     const front = doc.services[proxy];
     if (front === undefined) throw new Error(`The rendered edge has no ${proxy} service.`);
     const inner = proxy === "nginx" ? { http: 8080, https: 8443 } : { http: 80, https: 443 };
