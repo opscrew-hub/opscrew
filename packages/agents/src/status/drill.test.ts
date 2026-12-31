@@ -10,6 +10,7 @@ import { describe, expect, it } from "vitest";
 import { folderOf, hostingTestPlan, MemoryFiles } from "../hosting/__fixtures__/account";
 import { FakeComputer, localPlan, localProject } from "../localhost/__fixtures__/computer";
 import { appFolder } from "../localhost/services";
+import { NODE_ID } from "../portainer/__fixtures__/swarm";
 import { PORTAINER_TOKEN, portainerWorld } from "../snapshot/__fixtures__/portainer";
 import { type FakeSnapshotServer, SH_AVAILABLE } from "../snapshot/__fixtures__/server";
 import {
@@ -451,6 +452,7 @@ describe("status's restore drills on a Docker Swarm in Portainer", () => {
       found.labels = {
         "com.docker.stack.namespace": "opscrew-shop-staging-snapshots",
         "com.docker.swarm.service.name": "opscrew-shop-staging-snapshots_drill-postgres",
+        "com.docker.swarm.node.id": NODE_ID,
       };
     };
     drill("new", `2026-11-19T03:00:52Z scheduled healthy id=${ID} start=2026-11-19T03:00:00Z`);

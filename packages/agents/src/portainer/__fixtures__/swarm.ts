@@ -28,6 +28,8 @@ const ADDON_SECRET_LABEL = "dev.opscrew.addon-secret";
 export const NODE_ID = "n0de1d0f7hemanager0000001";
 /** Its host name, which each call about a container, a volume or a network must name. */
 export const NODE_NAME = "swarm-1";
+/** What Portainer's agents add to an item of a list that is on that node. */
+const ON_NODE = { Agent: { NodeName: NODE_NAME } };
 /** Another node of the same Swarm. */
 export const OTHER_NODE_ID = "n0de1d0f7heotherone000002";
 export const SWARM_ID = "swarmcluster0000000000001";
@@ -168,7 +170,7 @@ export function swarmPortainer(options: SwarmPortainerOptions): SwarmPortainer {
     for (const volume of Object.keys(volumes ?? {})) {
       const Name = `${name}_${volume}`;
       if (fake.volumes.some((other) => other.Name === Name)) continue;
-      fake.volumes.push({ Name, Labels: { [STACK_NAMESPACE_LABEL]: name } });
+      fake.volumes.push({ Name, Labels: { [STACK_NAMESPACE_LABEL]: name }, Portainer: ON_NODE });
     }
   };
   const gates = () => fake.stacks.flatMap(({ Name, file }) => gateServices(Name, file));
@@ -184,6 +186,7 @@ export function swarmPortainer(options: SwarmPortainerOptions): SwarmPortainer {
         [NODE_LABEL]: options.nodeId ?? NODE_ID,
       },
       Ports: [],
+      Portainer: ON_NODE,
     }));
   /** What `docker/<path>` answers for the containers and commands of the gates; else `undefined`. */
   const gateDocker = async (init: Parameters<PinnedRequest>[0], path: string) => {
