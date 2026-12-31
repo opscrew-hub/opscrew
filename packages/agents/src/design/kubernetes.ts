@@ -104,7 +104,7 @@ export function kubernetesDnsNote(
   const address =
     "OpsCrew reads the Ingress controller's address from the cluster; set OPSCREW_INGRESS_ADDRESS when the controller doesn't report it.";
   return dnsProvider === "cloudflare"
-    ? `OpsCrew creates ${domain}'s record in Cloudflare, pointing at your Ingress controller. ${address}`
+    ? `OpsCrew creates ${domain}'s record in Cloudflare, pointing at your Ingress controller. It is DNS only: OpsCrew doesn't manage your cluster's firewall, so visitors could go around Cloudflare's proxy. ${address}`
     : `\`opscrew provision\` shows the record that points ${domain} at your Ingress controller, for you to add at your DNS provider. ${address}`;
 }
 
