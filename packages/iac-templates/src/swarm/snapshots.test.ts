@@ -268,7 +268,7 @@ describe("Swarm snapshots, schedules, and drills templates (T11309, FR-11309..11
     });
     // Drill service stays completely isolated from app_internal, mounts snapshots read-only,
     // and keeps cap_drop: ALL with only CHOWN, SETUID, SETGID added back for chown/su (R2), and
-    // DAC_OVERRIDE to remove the database user's folder again.
+    // KILL and DAC_OVERRIDE to stop the database user's server and remove its folder again.
     expect(doc.services["drill-db"]?.networks).toEqual(["drill_isolated"]);
     expect(doc.services["drill-db"]?.volumes).toContain("snapshots:/snapshots:ro");
     expect(doc.services["drill-db"]?.cap_drop).toEqual(["ALL"]);
@@ -276,6 +276,7 @@ describe("Swarm snapshots, schedules, and drills templates (T11309, FR-11309..11
       "CHOWN",
       "SETUID",
       "SETGID",
+      "KILL",
       "DAC_OVERRIDE",
     ]);
   });

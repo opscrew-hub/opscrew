@@ -424,6 +424,12 @@ export function swarmDrillReadinessCommand(part: SnapshotPart): string | undefin
  * verify table/collection count, and shut down + clean `/scratch` (B2).
  */
 function ephemeralLocalDrillCommand(part: SnapshotPart): string | undefined {
+  // Only the server runs beside the rest, and it stops however the drill ends: one left running
+  // would keep the next drill's from starting.
+  const beside = (server: string) =>
+    `{ ${server} >/dev/null 2>&1 & } && _pid=$! && trap 'kill "$_pid" 2>/dev/null; wait "$_pid" 2>/dev/null' EXIT`;
+  const ready = (ask: string) =>
+    `tries=0 && until ${ask} >/dev/null 2>&1; do tries=$((tries+1)); [ "$tries" -lt 40 ] || exit 1; sleep 1; done`;
   switch (part.kind) {
     case "postgres":
       return [
@@ -445,11 +451,12 @@ function ephemeralLocalDrillCommand(part: SnapshotPart): string | undefined {
         'count=""',
         "rm -rf /scratch/db && mkdir -p /scratch/db && chown -R mysql:mysql /scratch/db",
         `{ ${daemon} --initialize-insecure --datadir=/scratch/db --user=mysql >/dev/null 2>&1 || mariadb-install-db --datadir=/scratch/db --user=mysql >/dev/null 2>&1; }`,
-        `${daemon} --datadir=/scratch/db --user=mysql --bind-address=127.0.0.1 --socket=/tmp/drill.sock --skip-networking=0 >/dev/null 2>&1 & _pid=$!`,
-        `tries=0; until ${admin} --socket=/tmp/drill.sock -u root ping >/dev/null 2>&1; do tries=$((tries+1)); [ "$tries" -lt 40 ] || { kill "$_pid" 2>/dev/null || true; exit 1; }; sleep 1; done`,
+        beside(
+          `${daemon} --datadir=/scratch/db --user=mysql --bind-address=127.0.0.1 --socket=/tmp/drill.sock --skip-networking=0`,
+        ),
+        ready(`${admin} --socket=/tmp/drill.sock -u root ping`),
         `${client} --socket=/tmp/drill.sock -u root -e "CREATE DATABASE app" && ${client} --socket=/tmp/drill.sock -u root app < "$dump"`,
         `count="$(${client} --socket=/tmp/drill.sock -u root -N -B -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'app'")"`,
-        '{ kill "$_pid" 2>/dev/null || true; wait "$_pid" 2>/dev/null || true; }',
         'case "$count" in ""|*[!0-9]*) false ;; *) [ "$count" -gt 0 ] ;; esac',
       ].join(" && ");
     }
@@ -457,11 +464,12 @@ function ephemeralLocalDrillCommand(part: SnapshotPart): string | undefined {
       return [
         'count=""',
         "rm -rf /scratch/mongo && mkdir -p /scratch/mongo",
-        "mongod --dbpath /scratch/mongo --bind_ip 127.0.0.1 --port 27017 --logpath /tmp/mongod.log >/dev/null 2>&1 & _pid=$!",
-        'tries=0; until mongosh --quiet --eval "db.runCommand({ ping: 1 }).ok" >/dev/null 2>&1; do tries=$((tries+1)); [ "$tries" -lt 40 ] || { kill "$_pid" 2>/dev/null || true; exit 1; }; sleep 1; done',
+        beside(
+          "mongod --dbpath /scratch/mongo --bind_ip 127.0.0.1 --port 27017 --logpath /tmp/mongod.log",
+        ),
+        ready('mongosh --quiet --eval "db.runCommand({ ping: 1 }).ok"'),
         'mongorestore --host 127.0.0.1 --nsInclude="app.*" --archive="$dump" --gzip >/dev/null',
         'count="$(mongosh --quiet --eval \'print(db.getSiblingDB("app").getCollectionNames().length)\')"',
-        '{ kill "$_pid" 2>/dev/null || true; wait "$_pid" 2>/dev/null || true; }',
         'case "$count" in ""|*[!0-9]*) false ;; *) [ "$count" -gt 0 ] ;; esac',
       ].join(" && ");
     default:
@@ -676,10 +684,10 @@ export function renderPortainerSwarmScheduleStack(
         networks: ["drill_isolated"],
         healthcheck: NO_HEALTHCHECK,
         cap_drop: ["ALL"],
-        // R2: ephemeral local DB init needs chown + su inside the isolated drill container, and
-        // removing its folder, the database user's own, needs DAC_OVERRIDE: the next drill starts
-        // with that. The snapshots are mounted read-only.
-        cap_add: ["CHOWN", "SETUID", "SETGID", "DAC_OVERRIDE"],
+        // R2: ephemeral local DB init needs chown + su inside the isolated drill container. Then
+        // root stops the server (KILL) and removes its folder (DAC_OVERRIDE), both the database
+        // user's own, or the next drill couldn't start. The snapshots are mounted read-only.
+        cap_add: ["CHOWN", "SETUID", "SETGID", "KILL", "DAC_OVERRIDE"],
         logging: serviceLogging(),
         deploy: pinnedDeploy(options.dataNodeId, Math.max(256, svc.memoryMb ?? 256)),
       };
