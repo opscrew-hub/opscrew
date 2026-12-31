@@ -86,12 +86,15 @@ function windowStarted(h: MoveHarness): boolean {
 }
 
 describe.skipIf(!findExecutable("git"))("runRetarget", () => {
-  it("keeps the old side until Cloudflare Access is in front of the app on the new one (#756)", async () => {
+  it.each([
+    ["at the health path", "/"],
+    ["on its front page, beside a health path of its own", "/up"],
+  ])("keeps the old side until the new one asks for a login %s (#756)", async (_, healthPath) => {
     const base = movePlan();
     const access = { cloudflareAccess: { allowedEmails: ["ops@example.com"] } };
     const h = await moveHarness({
       fields: {
-        app: { ...base.app, healthPath: "/" },
+        app: { ...base.app, healthPath },
         security: { ...base.security, httpAllowedFrom: "edge", ...access },
       },
     });
@@ -119,7 +122,7 @@ describe.skipIf(!findExecutable("git"))("runRetarget", () => {
     let inFront = false;
     const location = `https://acme.cloudflareaccess.com/cdn-cgi/access/login/${DOMAIN}`;
     h.deps.fetch = async (input, init) =>
-      inFront && new URL(String(input)).hostname === DOMAIN
+      inFront && String(input) === `https://${DOMAIN}/`
         ? new Response(null, { status: 302, headers: { location } })
         : fetch(input, init);
     const open = await caught(run(h));
@@ -129,7 +132,9 @@ describe.skipIf(!findExecutable("git"))("runRetarget", () => {
     expect(open.hint).toContain("Zero Trust → Access → Applications");
     inFront = true;
     expect(await run(h)).toMatchObject({ step: "switched", done: true });
-    expect(h.reporter.text()).toContain("the app itself couldn't be asked from outside");
+    // The health path OpsCrew leaves open is the app's own answer.
+    const unasked = h.reporter.text().includes("the app itself couldn't be asked from outside");
+    expect(unasked).toBe(healthPath === "/");
   });
 
   it("US1: moves a Hetzner deployment with Cloudflare and Postgres to DigitalOcean", async () => {

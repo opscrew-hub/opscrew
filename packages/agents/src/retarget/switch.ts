@@ -857,8 +857,9 @@ function logsHint(session: MoveSession): string {
  * The end of a switch, done again on every later run (and before `--finish`): the new side's edge
  * starts (`startEdge`; a shared edge reloads); without managed DNS the app's domain must resolve
  * to the new side (and no longer to the old one), so the check below reaches the new side and
- * not the old app; the app must answer through its URL within 5 minutes, behind a third-party edge
- * with a proof that it answers from the new side (`proveEdge`, #607); then the old side's app
+ * not the old app; the app must answer through its URL within 5 minutes, with Cloudflare Access in
+ * the plan its login page on `/` too, and behind a third-party edge with a proof that it answers
+ * from the new side (`proveEdge`, #607); then the old side's app
  * stops (`stopApp`) when it still runs, and a move's marker left on the new side goes, so its
  * deploys check the app and say the version is live again (#509). With Cloudflare the applied DNS plan is the proof (a
  * proxied domain resolves to Cloudflare's edge). Returns the site, or stops with `refuse(…)`: the
@@ -880,7 +881,8 @@ export async function settleSwitch(
   const old = sideWords(move.from.target, "old");
   const label = edgeWords(plan);
   const site = publicUrl(plan, next.ipv4);
-  const check = `${site}${requireWebProcess(plan, "the move cutover").healthPath}`;
+  const { healthPath } = requireWebProcess(plan, "the move cutover");
+  const check = `${site}${healthPath}`;
   const logs = logsHint(session);
   deps.reporter.step(`Starting ${label} on ${fresh}`);
   try {
@@ -926,17 +928,17 @@ export async function settleSwitch(
     }
   }
   deps.reporter.step(`Checking the app at ${check} (up to 5 minutes)`);
-  const access = behindAccess(plan, requireWebProcess(plan, "the move cutover").healthPath);
+  const access = behindAccess(plan, healthPath);
+  const lastOf = ({ last }: UrlAnswer) =>
+    last === undefined ? "" : ` (last answer: ${deps.redactor.redact(last)})`;
+  const noLogin = (url: string, seen: UrlAnswer) =>
+    refuse({
+      problem: `Cloudflare Access's login page did not answer at ${url} within 5 minutes${lastOf(seen)}`,
+      hint: `The app belongs behind Cloudflare Access: if it answers there itself, whoever knows the address reaches it. Look at Zero Trust → Access → Applications in the Cloudflare dashboard, then run \`${RUN_COMMAND}\` to check again.`,
+    });
   const answer = await waitForUrl(deps.fetch, check, waitsOf(session.services), access);
   if (!answer.ok) {
-    const why =
-      answer.last !== undefined ? ` (last answer: ${deps.redactor.redact(answer.last)})` : "";
-    if (access) {
-      throw refuse({
-        problem: `Cloudflare Access's login page did not answer at ${check} within 5 minutes${why}`,
-        hint: `The app belongs behind Cloudflare Access: if it answers without a login, whoever knows the address gets in. Look at Zero Trust → Access → Applications in the Cloudflare dashboard, then run \`${RUN_COMMAND}\` to check again.`,
-      });
-    }
+    if (access) throw noLogin(check, answer);
     const tls =
       domain !== undefined && !behind
         ? `${label} on ${fresh} may still be getting its TLS certificate${managedDns(plan) ? ", or the DNS change has not reached this computer yet" : ""}. `
@@ -950,11 +952,18 @@ export async function settleSwitch(
         ? `If a run on another computer ended while it had the app on ${old} stopped for the edge's check, start that app: ${startOldByHand(plan, old)}. `
         : "";
     throw refuse({
-      problem: `the app did not answer at ${check} within 5 minutes${why}${edgeSwitchedNote(plan, fresh)}`,
+      problem: `the app did not answer at ${check} within 5 minutes${lastOf(answer)}${edgeSwitchedNote(plan, fresh)}`,
       hint: `${tls}${elsewhere}${logs}`,
     });
   }
   if (answer.login === true) deps.reporter.info(behindLogin(check));
+  if (plan.security.cloudflareAccess !== undefined && !access) {
+    // The health path is open to everybody: what it answered doesn't show that the rest isn't.
+    const front = `${site}/`;
+    deps.reporter.step(`Checking that ${front} asks for a login (up to 5 minutes)`);
+    const seen = await waitForUrl(deps.fetch, front, waitsOf(session.services), true);
+    if (!seen.ok) throw noLogin(front, seen);
+  }
   if (behind) {
     const unproven = await proveEdge(session, check);
     if (unproven !== undefined) throw refuse(unproven);
