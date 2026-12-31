@@ -271,7 +271,9 @@ export async function runUptime(env, io) {
     // What this run couldn't ask: the app, or whether Access is in front of an app that answers.
     const unsure = host.access === true && open === undefined && reason === null;
     const unasked = reason === LOGIN ? LOGIN : unsure ? UNSURE : null;
-    if (unasked !== null) console.log(`${e.id}: ${hostname} was not checked: ${unasked}.`);
+    if (unasked !== null) {
+      console.log(`${e.id}: ${hostname} was not fully checked: ${unasked}.`);
+    }
     if ((e.unasked[hostname]?.reason ?? null) !== unasked) {
       if (unasked === null) delete e.unasked[hostname];
       else e.unasked[hostname] = { since: iso(now), reason: unasked };
@@ -371,18 +373,26 @@ export async function runUptime(env, io) {
     // From down or stopped to up: the change counts once its post is accepted.
     if (budget === 0) continue;
     budget--;
+    // With the health path `/` behind Access, its login page ends an outage, and hides the app.
+    const hidden = host.access === true && host.healthPath === "/" && open === false;
     const message =
-      current.status === "stopped"
+      hidden && current.status === "down"
         ? {
             down: false,
-            title: `OpsCrew uptime check: ${name} runs again`,
-            text: `OpsCrew uptime check: ${name} runs again on ${hostname}, after ${duration(now - Date.parse(current.since))}.`,
+            title: `OpsCrew uptime check: ${name} shows Cloudflare Access's login page again`,
+            text: `OpsCrew uptime check: ${name} shows Cloudflare Access's login page again on ${hostname}, after ${duration(now - Date.parse(current.since))}. The app itself can't be asked behind it. Run npx opscrew status to see whether it runs.`,
           }
-        : {
-            down: false,
-            title: `OpsCrew uptime check: ${name} is ${current.status === "closed" ? "open" : "up"} again`,
-            text: `OpsCrew uptime check: ${name} is ${current.status === "closed" ? "open" : "up"} again on ${hostname}, after ${duration(now - Date.parse(current.since))}.`,
-          };
+        : current.status === "stopped"
+          ? {
+              down: false,
+              title: `OpsCrew uptime check: ${name} runs again`,
+              text: `OpsCrew uptime check: ${name} runs again on ${hostname}, after ${duration(now - Date.parse(current.since))}.`,
+            }
+          : {
+              down: false,
+              title: `OpsCrew uptime check: ${name} is ${current.status === "closed" ? "open" : "up"} again`,
+              text: `OpsCrew uptime check: ${name} is ${current.status === "closed" ? "open" : "up"} again on ${hostname}, after ${duration(now - Date.parse(current.since))}.`,
+            };
     if (!(await post(e, message, io.fetch))) continue;
     delete e.next[hostname];
     if (current.status === "stopped") e.clearStopped = true;
@@ -1039,7 +1049,8 @@ const CLOSED = "closed for maintenance";
 const LOGIN = "Cloudflare Access's login page answers there instead of the app";
 
 /** What {@link tryHost} says where the app is up and its front page shows nothing of Access. */
-const UNSURE = "its front page doesn't show whether Cloudflare Access is in front of the app";
+const UNSURE =
+  "the app answers, but its front page doesn't show whether Cloudflare Access is in front of it";
 
 /** The reason of a hostname that belongs behind Cloudflare Access and answers by itself. */
 const OPEN = "not behind Cloudflare Access";

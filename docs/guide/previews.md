@@ -380,7 +380,9 @@ not the app runs. OpsCrew never takes that page for your app's answer:
   `restore --server` say so too, and never that the app answers.
 - **[The scheduled check](alerts.md)** also asks for `/`, beside a health path of the app's own. A
   hostname that answers there by itself is an alert of its own, for example "shop (prod) is not
-  behind Cloudflare Access on shop.example.com". An app that is down meanwhile is another alert.
+  behind Cloudflare Access on shop.example.com". An app that is down meanwhile is another alert. With
+  the health path `/`, that one also closes once the login page answers, though OpsCrew can't tell then
+  whether the app runs: `npx opscrew status` can.
 
 **Access in the plan means the whole hostname.** If you publish the front page on purpose, with a
 bypass you made yourself in Cloudflare's dashboard, `/` answers everybody: the scheduled check then

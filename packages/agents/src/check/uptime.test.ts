@@ -1036,7 +1036,7 @@ describe("uptimeStatusLines", () => {
     expect(lines[1]).toContain("shop.example.com/up (and Cloudflare Access's login page on /)");
     expect(lines.slice(2, 4)).toEqual([
       "  Down: none",
-      `  Not checked: shop.example.com since 2026-11-25T10:05:00Z: ${reason}`,
+      `  Not fully checked: shop.example.com since 2026-11-25T10:05:00Z: ${reason}`,
     ]);
   });
 

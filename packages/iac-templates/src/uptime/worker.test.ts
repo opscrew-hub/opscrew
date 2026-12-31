@@ -433,6 +433,17 @@ describe("an app behind Cloudflare Access", () => {
     expect(w.state()).toBeUndefined();
   });
 
+  it("doesn't say that the app is up when only the login page ends an outage", async () => {
+    const w = world();
+    await runs(w, 200, 200, 502, 502, "login");
+    const back = `${TITLE} shows Cloudflare Access's login page again`;
+    expect(titles(w).slice(0, 2)).toEqual([OPEN, `${TITLE} is down`]);
+    expect(titles(w).slice(2).sort()).toEqual(
+      [`${TITLE} is behind Cloudflare Access again`, back].sort(),
+    );
+    expect(w.state()).toBeUndefined();
+  });
+
   it("posts that the app is up again although its front page doesn't show Access", async () => {
     const w = world("/health");
     w.answer("login", `${HOST}/`);
@@ -496,13 +507,14 @@ describe("an app behind Cloudflare Access", () => {
       unasked: { [HOST]: { since: "2026-11-25T10:00:00Z", reason } },
     });
     expect(w.kv.writes).toBe(1);
-    expect(logs).toContain(`${ID}: ${HOST} was not checked: ${reason}.`);
+    expect(logs).toContain(`${ID}: ${HOST} was not fully checked: ${reason}.`);
     // The app is up, and its front page shows nothing of Access.
     w.answer(503, `${HOST}/`);
     await runs(w, 200);
     expect(w.state()?.unasked?.[HOST]).toEqual({
       since: "2026-11-25T10:10:00Z",
-      reason: "its front page doesn't show whether Cloudflare Access is in front of the app",
+      reason:
+        "the app answers, but its front page doesn't show whether Cloudflare Access is in front of it",
     });
     w.answer("login", `${HOST}/`);
     await runs(w, 200);

@@ -850,7 +850,8 @@ async function uptimeState(deps: PhaseDeps, plan: DeployPlan): Promise<string[]>
         `  Not behind Cloudflare Access: ${hostname} since ${host.since}. It belongs there: run \`opscrew provision${flags}\` to put Access back.`,
     ),
     ...Object.entries(state?.unasked ?? {}).map(
-      ([hostname, { since, reason }]) => `  Not checked: ${hostname} since ${since}: ${reason}`,
+      ([hostname, { since, reason }]) =>
+        `  Not fully checked: ${hostname} since ${since}: ${reason}`,
     ),
     ...closed.map(
       ([hostname, host]) => `  Closed for maintenance: ${hostname} since ${host.since}`,
