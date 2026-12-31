@@ -305,6 +305,7 @@ import {
   elixirSettingsOf,
 } from "./elixir-runtime";
 import { encryptedEnvSummary } from "./encrypted-env";
+import { keepFolderCopies } from "./folder-copies";
 import { gameExtraDiskGb, gameServerFit } from "./game-capacity";
 import {
   type GamePortFacts,
@@ -2860,8 +2861,13 @@ async function design(
       ? undefined
       : ownPlan(planFor(sourceComponents(planned, source.plan, keep)), source.plan);
   const shared = fromSource?.plan ?? own;
-  const keptLines = fromSource?.lines ?? ownLines;
-  const keptWarnings = fromSource?.warnings ?? ownWarnings;
+  const copies = keepFolderCopies(
+    name === "prod" && source === undefined ? own : environmentPlan(shared, source, keep, paths),
+    previous,
+    source?.plan ?? sharedEdits,
+  );
+  const keptLines = [...(fromSource?.lines ?? ownLines), ...copies.lines];
+  const keptWarnings = [...(fromSource?.warnings ?? ownWarnings), ...copies.warnings];
   const declaredLines = [
     ...inputs.notUsedLines,
     ...(fromSource?.declaredLines ?? ownDeclaredLines),
@@ -2873,16 +2879,7 @@ async function design(
   const kept = await withInstanceHost(
     deps,
     withCaddyMemory(
-      withDesignedSnapshots(
-        withDesignedCheck(
-          name === "prod" && source === undefined
-            ? own
-            : environmentPlan(shared, source, keep, paths),
-          name,
-        ),
-        previous,
-        requirements,
-      ),
+      withDesignedSnapshots(withDesignedCheck(copies.plan, name), previous, requirements),
       caddyMb,
     ),
   );
