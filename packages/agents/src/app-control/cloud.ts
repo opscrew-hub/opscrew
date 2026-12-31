@@ -128,12 +128,15 @@ function cloudRequest(input: {
   };
 }
 
-/** Waits until the app runs and answers. `wrong`: what still is after the last look. `asked`: whether it has an address to ask. */
+/**
+ * Waits until the app runs and answers. `wrong`: what still is after the last look. `unasked`: why
+ * nobody asked the app itself, as a sentence.
+ */
 async function answers(
   run: SnapshotRun,
   engine: IacEngine | undefined,
   wait: { now: () => number; sleep: (ms: number) => Promise<void> },
-): Promise<{ readonly wrong?: string; readonly asked: boolean }> {
+): Promise<{ readonly wrong?: string; readonly unasked?: string }> {
   const { deps, plan } = run;
   const options = { plan, ...(engine === undefined ? {} : { engine }) };
   const end = wait.now() + ANSWER_MS;
@@ -143,13 +146,23 @@ async function answers(
       const { checks } = await cloudOfPlan(plan).verify(deps, options);
       // An alarm goes off by the stop itself, and ends minutes later.
       const bad = checks.filter(({ id, ok }) => !ok && !id.endsWith("-alarms"));
-      if (bad.length === 0) return { asked: checks.some(({ id }) => id.endsWith("-endpoint")) };
+      if (bad.length === 0) {
+        const endpoint = checks.find(({ id }) => id.endsWith("-endpoint"));
+        if (endpoint === undefined) {
+          return {
+            unasked: "OpsCrew knows no address of it, so open the app to see that it answers.",
+          };
+        }
+        return endpoint.login === true
+          ? { unasked: `${endpoint.detail} Log in there to see that it answers.` }
+          : {};
+      }
       wrong = bad.map(({ detail }) => detail).join("; ");
     } catch (error) {
       wrong = error instanceof Error ? error.message : String(error);
     }
     if (wait.now() >= end) {
-      return { wrong: deps.redactor.redact(wrong).replace(/[.\s]+$/, ""), asked: true };
+      return { wrong: deps.redactor.redact(wrong).replace(/[.\s]+$/, "") };
     }
     await wait.sleep(POLL_MS);
   }
@@ -301,7 +314,7 @@ export async function controlCloudApp(
   await startApp({ ...app, stopped }).catch(half);
   await audit("start app", "approved");
   deps.reporter.step("Checking that the app answers (up to 5 minutes)");
-  const { wrong, asked } = await answers(run, engine, {
+  const { wrong, unasked } = await answers(run, engine, {
     now: services.now ?? Date.now,
     sleep: services.sleep ?? realSleep,
   });
@@ -312,10 +325,7 @@ export async function controlCloudApp(
       { hint: `Run \`opscrew logs${flags}\` to see why the app did not answer.` },
     );
   }
-  return asked
+  return unasked === undefined
     ? done(`${PAST[verb]} ${subject}, and the app answers.`, true)
-    : done(
-        `${PAST[verb]} ${subject}. ${cloud} says that it runs. OpsCrew knows no address of it, so open the app to see that it answers.`,
-        false,
-      );
+    : done(`${PAST[verb]} ${subject}. ${cloud} says that it runs. ${unasked}`, false);
 }

@@ -140,4 +140,19 @@ describe.each(MANAGED_CLOUDS)("on %s", (id) => {
     expect(ran).toContain(named(runs));
     expect(ran.filter((one) => !one.startsWith(`${id}.`))).toEqual([]);
   });
+
+  it("verify skips the app's address where Cloudflare Access's login page answers (#756)", async () => {
+    const domain = "shop.example.com";
+    const { deps } = await managedCloudProject(id, {
+      outputs,
+      edit: (plan) => ({ ...plan, dns: { ...plan.dns, domain } }),
+    });
+    const location = `https://acme.cloudflareaccess.com/cdn-cgi/access/login/${domain}`;
+    deps.fetch = async () => new Response(null, { status: 302, headers: { location } });
+    const { checks } = await runVerify(deps);
+    expect(checks.find((check) => check.id === `${id}-https-endpoint`)).toMatchObject({
+      status: "skip",
+      message: expect.stringContaining("the app itself couldn't be asked from outside"),
+    });
+  });
 });

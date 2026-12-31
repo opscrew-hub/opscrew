@@ -216,7 +216,7 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
       ...(options.url === undefined ? {} : { url: options.url }),
     });
     const checks: CheckResult[] = atCloud.checks.map((c) =>
-      checkResult(c.id, c.id, "high", c.ok ? "pass" : "fail", c.detail),
+      checkResult(c.id, c.id, "high", c.login ? "skip" : c.ok ? "pass" : "fail", c.detail),
     );
     const url =
       options.url ??

@@ -63,20 +63,20 @@ export async function readManagedAddress(
 
 /**
  * Verify's check of the app at `url`, an address a managed cloud gave it or its domain: any status
- * below 400. Where Cloudflare Access's login page answers, it says that nobody asked the app.
+ * below 400. Where Cloudflare Access's login page answers (`login`), nobody asked the app.
  */
 export async function endpointCheck(
   deps: Pick<PhaseDeps, "fetch" | "redactor">,
   id: string,
   url: string,
-): Promise<{ id: string; ok: boolean; detail: string }> {
+): Promise<{ id: string; ok: boolean; detail: string; login?: true }> {
   try {
     const { response, login } = await visit(deps.fetch, url, {
       follow: true,
       timeoutMs: ENDPOINT_TIMEOUT_MS,
     });
     await discard(response);
-    if (login !== undefined) return { id, ok: true, detail: behindLogin(login) };
+    if (login !== undefined) return { id, ok: true, detail: behindLogin(login), login: true };
     const ok = response.status >= 200 && response.status < 400;
     return { id, ok, detail: `${url} responded HTTP ${response.status}` };
   } catch (error) {

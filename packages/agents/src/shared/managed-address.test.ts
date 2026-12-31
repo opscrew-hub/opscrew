@@ -41,6 +41,7 @@ describe("endpointCheck", () => {
       id: "aws-https-endpoint",
       ok: true,
       detail: `${APP} sends a visitor without a login to Cloudflare Access, so the app itself couldn't be asked from outside.`,
+      login: true,
     });
   });
 });

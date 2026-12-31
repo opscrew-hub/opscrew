@@ -45,6 +45,15 @@ export function chooseWay(
   return { way: "in-place", ...(kind === "postgres" ? { lacks: beside } : {}) };
 }
 
+/**
+ * Whether the app answers at its address: undefined when that can't be told, and `"login"` where
+ * Cloudflare Access's login page answers there, which tells nothing of the app either. For both a
+ * restore ends without giving the app back what it had, and never says that the app answers.
+ */
+export type CloudAnswer = boolean | "login" | undefined;
+
+export const LOGIN_ANSWERS = "Cloudflare Access's login page answers at its address.";
+
 /** What a run does, by what the database says of an earlier one. */
 export type Course =
   /** Loads the snapshot, for an app that has its own data. */
@@ -176,7 +185,7 @@ export interface RestorePlanFacts {
   /** What brings back what the app had before the run that emptied or replaced it, in words. */
   readonly before: string | undefined;
   /** Whether the app answers at its address now, where the restore only has to end. */
-  readonly answers: boolean | undefined;
+  readonly answers: CloudAnswer;
   /** The snapshots that earlier restores took first, and that are still there. */
   readonly older: readonly ManagedCloudSnapshotEntry[];
   /** Whether the app's files go back too, stay as they are, or OpsCrew has none of them. */
@@ -236,7 +245,11 @@ function goesOn(o: RestorePlanFacts): string[] {
           ? [
               `THE APP DOESN'T ANSWER at its address now.${live.back ? ` Once this has ended, OpsCrew can't put back what it had before by itself: \`opscrew restore --undo${flags}\` still can now.` : ""}`,
             ]
-          : []),
+          : o.answers === "login"
+            ? [
+                `OpsCrew can't ask the app whether it works with this data: ${LOGIN_ANSWERS} Look at it before you approve this.`,
+              ]
+            : []),
       ];
     case "over":
       return [
@@ -311,7 +324,7 @@ export function restoreLines(o: RestorePlanFacts): string[] {
     ...(replaces && course !== "give" ? [awayLine(o, o.chosen, o.loads)] : []),
     ...((replaces || course === "open") && live.back && o.chosen.way === "beside"
       ? [
-          "What the app had stays on the server until the app answers on the old data. If it answered before and doesn't within two minutes then, OpsCrew puts it back by itself, and what was written to the database in those minutes is lost. If it doesn't, and OpsCrew couldn't tell whether it answered before, OpsCrew keeps both and says how to go on. Otherwise what the app had goes from the server then.",
+          "What the app had stays on the server until the app answers on the old data. If it answered before and doesn't within two minutes then, OpsCrew puts it back by itself, and what was written to the database in those minutes is lost. If it doesn't, and OpsCrew couldn't tell whether it answered before, OpsCrew keeps both and says how to go on. Otherwise, also where OpsCrew can't ask the app at its address, what the app had goes from the server then.",
         ]
       : []),
     ...(loads(course)
