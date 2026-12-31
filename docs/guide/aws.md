@@ -24,8 +24,11 @@ Secrets. On your computer, authenticate with short-lived credentials:
   `AWS_REGION` in your terminal environment.
 
 For CI/CD deployments from GitHub Actions, OpsCrew provisions a **keyless GitHub OIDC IAM role**
-pinned to your exact repository and branch (`StringEquals` on `sub`, plus immutable GitHub
-organization/repository IDs when provided). Zero static AWS keys are stored in GitHub.
+pinned to your exact repository and environment (`StringEquals` on `sub`). Zero static AWS keys are
+stored in GitHub. A repository created, renamed or transferred since 15 July 2026 has the IDs in its
+subject too (`repo:<owner>@<owner ID>/<repo>@<repo ID>:environment:<env>`): provision asks GitHub
+which one yours has and trusts exactly that. If you rename or transfer the repository later, run
+`npx opscrew provision` again, or AWS refuses its deploys.
 
 The role trusts your account's GitHub OIDC identity provider (`token.actions.githubusercontent.com`).
 Provision checks whether the account has one, which needs `iam:ListOpenIDConnectProviders` for

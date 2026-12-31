@@ -71,6 +71,7 @@ import {
   tunedServers,
 } from "@opscrew/plan-schema";
 import { closedPublicPorts } from "@opscrew/secops";
+import { appFlag } from "../apps/choice";
 import {
   readyEc2ComposeHost,
   requireCloudflareDnsToken,
@@ -227,6 +228,7 @@ import {
   recordServerAddress,
   requireDashboardPart,
   requireGitRepo,
+  requireKnownOrigin,
   type ServerAddress,
   sameRenderedCopy,
   serverAddress,
@@ -284,6 +286,7 @@ import {
 } from "../shared/provisioned-plan";
 import { privateReach, serverRemote } from "../shared/server-address";
 import { extraCloudProviders, serversToMake } from "../shared/servers";
+import { tokenSubjectRepo } from "../shared/token-subject";
 import { connectorFirst, type HostChangeResult, tunnelChange } from "../shared/tunnel-connections";
 import { readValuesFile } from "../shared/values-file";
 import { keysFor, knownHostsName } from "../shared/wait";
@@ -5215,15 +5218,26 @@ async function provisionManagedCloud(
   const owner = arch?.facts.git.owner?.trim();
   const repo = arch?.facts.git.repo?.trim();
   const githubRepo = owner && repo ? `${owner}/${repo}` : undefined;
+  const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+  await requireKnownOrigin(deps, githubRepo, {
+    analyze: `opscrew analyze${await appFlag(deps.paths.root, deps.paths.app)}`,
+    again: `opscrew provision${flag}`,
+  });
   const zone = await managedCloudflareZone(deps, plan, options.services ?? {});
   const engine = placedEngine(deps, plan, chosen);
-  const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   // An ec2-compose host deploys as OpsCrew's servers do (#87): where its deploy secrets live (a
   // GitHub environment, created when missing, or repository secrets) is settled before anything is
-  // rendered, since the deploy workflow reads them from there. A plan-only run asks GitHub nothing.
+  // rendered, since the deploy workflow reads them from there. A plan-only run doesn't ask for it.
   let github: ManagedGitHubTarget | null | undefined;
   // A deploy secret another app keeps a value of its own in stops here, before the server (#642).
   if (owner && repo) await requireOwnSecretNames(deps, { owner, repo }, plan);
+  // What the deploys' login is bound to is part of the plan, so a plan-only run reads it too.
+  const githubSubjectRepo = await tokenSubjectRepo(deps, {
+    plan,
+    githubRepo,
+    github: options.services?.github,
+    again: `opscrew provision${flag}`,
+  });
   if (isCloudHostTarget(plan.target) && options.planOnly !== true) {
     github = (await managedGitHubTarget(deps, options)) ?? null;
     // The deploy secrets stored after the apply need this token: check it before any change.
@@ -5270,6 +5284,7 @@ async function provisionManagedCloud(
     plan,
     engine,
     ...(githubRepo === undefined ? {} : { githubRepo }),
+    githubSubjectRepo,
     ...(zone === undefined ? {} : { cloudflare: zone }),
     ...(options.planOnly === true ? { planOnly: true } : {}),
     // A hash that names the cloud's saved plan applies it instead of planning again.

@@ -79,6 +79,8 @@ type DeployBranchInput = Parameters<GitHubClient["createOrphanBranch"]>[0] & {
 export type GitHubApi = Pick<
   GitHubClient,
   | "getRepo"
+  // What a managed cloud's login for the deploys is bound to.
+  | "oidcSubject"
   | "getActionsPublicKey"
   | "deleteActionsSecret"
   | "setActionsSecret"
