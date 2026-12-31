@@ -91,7 +91,7 @@ const REFUSED = [
   ...under("environment.deploySource", "source requiredChecks"),
 ];
 
-/** Refused by `DeployPlanSchema` (`checkKubernetesTarget`) on Kubernetes targets. */
+/** Refused by `DeployPlanSchema` on Kubernetes targets, by `checkKubernetesTarget` for most. */
 const REFUSED_BY_SCHEMA = [
   "services[].**",
   "dataEncryption.**",
@@ -116,6 +116,9 @@ const REFUSED_BY_SCHEMA = [
   "app.servers",
   "processes.workers[].servers",
   "app.healthCheck.**",
+  // `checkEnvironmentProtection`: OpsCrew puts no login of its own in front of a cluster's app.
+  "security.basicAuth.**",
+  "security.cloudflareAccess.**",
 ];
 
 /** The app's image, its Dockerfile and the CI/CD workflow that builds and deploys it. */
@@ -153,7 +156,6 @@ const COMMANDS = [
   "credentials.maxAgeDays",
   ...under("deploy", "keepSnapshots snapshotStop"),
   "externalServices",
-  "security.cloudflareAccess.**",
   "observability.**",
 ];
 
@@ -165,7 +167,6 @@ const EXPLAINED = [
   ...under("dns", "provider edge zone proxied"),
   ...under("dns.registration", "registrar registeredAt expiresAt autoRenew privacy dnssec"),
   ...under("security", "httpAllowedFrom wafCustomRules wordpressXmlrpc probeRule"),
-  ...under("security.basicAuth", "username realm"),
 ];
 
 /** Metadata written by design or commands that does not alter rendered manifests. */
