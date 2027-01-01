@@ -682,10 +682,11 @@ describe.skipIf(!findExecutable("git"))("startMove onto the user's own server or
     expect(moving.retarget?.from.snapshots).toEqual(snapshots);
     if (earlier && moving.retarget !== undefined) {
       const { snapshots: _unknown, ...from } = moving.retarget.from;
-      await writeArtifact("plan", h.paths.files.plan, {
-        ...moving,
-        retarget: { ...moving.retarget, from },
-      });
+      await writeArtifact(
+        "plan",
+        h.paths.files.plan,
+        DeployPlanSchema.parse({ ...moving, retarget: { ...moving.retarget, from } }),
+      );
     }
 
     expect(await abortRetarget(h.deps, { services, confirm: h.confirm })).toMatchObject({

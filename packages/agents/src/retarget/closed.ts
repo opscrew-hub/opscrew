@@ -142,7 +142,7 @@ export function unrecordedStops(plan: DeployPlan): string[] {
   }
   const { services } = plan;
   const names = services.map(({ name }) => name);
-  const stops = (target: DeployPlan["target"]) =>
+  const stops = (target: Pick<DeployPlan["target"], "provider">) =>
     withScheduleStops({ target, services }, schedule, names).stop ?? [];
   return stops(plan.target).length > 0 ? [] : stops(from.target);
 }
