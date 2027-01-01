@@ -1,8 +1,10 @@
 import { type ApplyOptions, type HostFacts, HostFactsSchema } from "@opscrew/connector-ssh-host";
+import { resolveProjectPaths } from "@opscrew/core";
 import { IMAGES } from "@opscrew/iac-templates";
 import { type DeployPlan, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { type ServerAddresses, updateServerAddresses } from "../shared/server-record";
+import { stagingPlan } from "../snapshot/__fixtures__/world";
 import {
   createTestPhaseDeps,
   freshFacts,
@@ -28,6 +30,11 @@ async function look(
     ? (await sharedServerProject()).deps
     : await createTestPhaseDeps(environment === undefined ? {} : { environment });
   await writeArtifact("plan", deps.paths.files.plan, plan);
+  if (environment !== undefined) {
+    // Beside prod, or there is no environment to name.
+    const prod = resolveProjectPaths(deps.paths.root, { env: {} }).files.plan;
+    await writeArtifact("plan", prod, testPlan({ deployed: true }));
+  }
   if (!shared) await updateServerAddresses(deps.paths, (now) => ({ ...now, ...record }));
   const inspected: { rootImage?: string }[] = [];
   const applied: ApplyOptions[] = [];
@@ -68,7 +75,7 @@ describe("networkServer (#790)", () => {
   });
 
   it("names the command of the environment the server belongs to", async () => {
-    const plan = ownPlan({ deployed: true });
+    const plan = stagingPlan([], { base: ownPlan({ deployed: true }) });
     const t = await look(plan, "docker", own, "staging");
     await expect(t.server).rejects.toMatchObject({
       hint: expect.stringContaining("(`opscrew interview --env staging` records the login)"),
