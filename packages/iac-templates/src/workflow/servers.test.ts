@@ -638,7 +638,7 @@ describe("the deploy on the storage server (076, T7609)", () => {
       for (const match of read) {
         const line = match[0];
         if (match.index > drillStart + marker && drillLines.has(line.trim())) continue;
-        expect(line).toMatch(/mountpoint -q |\/\.opscrew-volume |\[ -x |chmod o\+x /);
+        expect(line).toMatch(/mountpoint -q |\/\.opscrew-volume |\[ -x |chmod o\+x |df -Pk /);
       }
       expect(text).not.toContain(`${root}/shop`);
     },
