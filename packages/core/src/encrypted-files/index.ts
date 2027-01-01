@@ -23,5 +23,7 @@ export {
   ENCRYPTION_TOOLS,
   type EncryptionTool,
   type EncryptionToolFacts,
+  encryptedWith,
+  KEY_FILE_VARIABLE,
   type ReadableFile,
 } from "./tools";

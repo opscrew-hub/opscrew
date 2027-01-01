@@ -7,8 +7,13 @@ import { agePostQuantumAvailable, generateAgeIdentity } from "../../crypto/age";
 import { OpsCrewError } from "../../errors";
 import { ageEncrypt } from "../../testing/age";
 import {
+  ageArmor,
+  dotenvxFile,
   dotenvxKeyPair,
+  dotenvxValue,
+  gitCryptBlob,
   gitCryptKey,
+  openPgpMessage,
   sealDotenvx,
   sealGitCrypt,
   sopsDotenv,
@@ -426,6 +431,46 @@ describe("the program", () => {
     writeFileSync(join(keys, "3.key"), key.file);
     expect(await run(args, sealed)).toMatchObject({ code: 0, errors: "", out: plain });
     expect((await run(args, plain)).code).toBe(READER_EXIT.file);
+  });
+
+  it("writes the variables of a file that was encrypted as a whole (T12704)", async () => {
+    const args = ["git-crypt", join(folder, "key"), FILE, "--dotenv"];
+    const sealed = sealGitCrypt(key, Buffer.from(`export A='${SECRET}' # it\nB=\n`));
+    const good = await run(args, sealed);
+    expect(good).toMatchObject({ code: 0, errors: "" });
+    expect(good.out.toString()).toBe(`A="${SECRET}"\nB=""\n`);
+    const bad = await run(args, sealGitCrypt(key, Buffer.from(SECRET)));
+    expect(bad.code).toBe(READER_EXIT.file);
+    expect(bad.out).toHaveLength(0);
+    expect(bad.errors).toMatch(/^[^\n]*line 1[^\n]*\n$/);
+    expect(bad.errors).not.toContain(SECRET);
+
+    const open = await run(["--plain", FILE], Buffer.from(`A=${SECRET}\n`));
+    expect(open.out.toString()).toBe(`A="${SECRET}"\n`);
+    expect((await run(["--plain", FILE], Buffer.from(""))).code).toBe(READER_EXIT.file);
+    expect((await run([...args.slice(0, 3), "--other"], sealed)).code).toBe(READER_EXIT.failed);
+  });
+
+  it("says which tool encrypted a file, without a key (T12704)", async () => {
+    const pgp = openPgpMessage();
+    const files: [string, Buffer | string, string][] = [
+      [FILE, sopsDotenv({ A: sopsValue("a") }), "SOPS"],
+      [FILE, `A=${sopsValue("a")}\n`, "SOPS"],
+      [FILE, dotenvxFile([`A=${dotenvxValue("a")}`]), "dotenvx"],
+      [FILE, `export A="${dotenvxValue("a")}"\n`, "dotenvx"],
+      [FILE, gitCryptBlob(), "git-crypt"],
+      [FILE, ageArmor("a"), "age"],
+      [FILE, "age-encryption.org/v1\n-> X25519", "age"],
+      [`${FILE}.secret`, pgp, "git-secret"],
+      [FILE, pgp, ""],
+      [FILE, `A=${SECRET}\n`, ""],
+      [FILE, "", ""],
+    ];
+    for (const [name, content, tool] of files) {
+      const found = await run(["--tool", name], Buffer.from(content));
+      expect(found).toMatchObject({ code: 0, errors: "" });
+      expect(found.out.toString(), tool).toBe(`${tool}\n`);
+    }
   });
 });
 

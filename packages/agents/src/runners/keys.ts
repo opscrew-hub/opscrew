@@ -12,6 +12,7 @@ import {
   ENCRYPTION_TOOLS,
   gitBytesSync,
   isSharedKeyTool,
+  KEY_FILE_VARIABLE,
   namedKeyIds,
   OpsCrewError,
   orText,
@@ -24,8 +25,7 @@ import type { PhaseDeps } from "../context";
 import { readEncryptedEnvFile, readEncryptedEnvNames } from "../shared/values-file";
 import { desiredRunnerSops } from "./server";
 
-/** The variable that names the key file of `environment.encryptedEnvFile` in a script. */
-export const KEY_FILE_VARIABLE = "OPSCREW_APP_ENV_KEY_FILE";
+export { KEY_FILE_VARIABLE } from "@opscrew/core";
 
 /** What `askEncryptedKey` asks with. */
 export interface EncryptedKeyQuestion {

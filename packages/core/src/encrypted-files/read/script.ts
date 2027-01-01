@@ -4,11 +4,18 @@
  * earlier key beside a new one, for a rollback to an older commit. The encrypted file comes on
  * standard input and the plain one leaves on standard output, which stays empty when anything fails.
  * `name` is the file's path in the repository, for the one message on standard error.
+ *
+ * A deploy uses it in three more ways, each with the file on standard input too (T12704):
+ * - `--tool <name>` writes which tool encrypted the file, and nothing for none;
+ * - `--dotenv` after the name writes the plain file's variables as `dotenvVariables` does;
+ * - `--plain <name>` does that for a file that is open already, as GnuPG gives it.
  */
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { type ErrorCode, OpsCrewError } from "../../errors";
+import { encryptedWith } from "../tools";
 import { isReaderTool, type ReaderTool, readEncryptedFile } from "./index";
+import { dotenvVariables } from "./values";
 
 /** What the program ends with. 0: all of the plain content is on standard output. */
 export const READER_EXIT = {
@@ -63,6 +70,38 @@ async function readWith(
   throw refused;
 }
 
+interface Request {
+  file: string;
+  /** Where the key is, for a file that is still encrypted. */
+  keyFile?: string;
+  /** What the program writes for the file on standard input. */
+  answer: (content: Buffer, keys: readonly Buffer[]) => Buffer | Promise<Buffer>;
+}
+
+/** What `args` ask for; undefined for anything else. */
+function request(args: readonly string[]): Request | undefined {
+  const [first = "", second, third, option, ...more] = args;
+  if (second === undefined || more.length > 0) return undefined;
+  if (third === undefined) {
+    const file = second;
+    if (first === "--plain") return { file, answer: (content) => dotenvVariables(file, content) };
+    if (first !== "--tool") return undefined;
+    return {
+      file,
+      answer: (content) => Buffer.from(`${encryptedWith(file, content.toString("utf8")) ?? ""}\n`),
+    };
+  }
+  if (!isReaderTool(first) || (option !== undefined && option !== "--dotenv")) return undefined;
+  return {
+    file: third,
+    keyFile: second,
+    answer: async (content, keys) => {
+      const plain = await readWith(first, third, content, keys);
+      return option === undefined ? plain : dotenvVariables(third, plain);
+    },
+  };
+}
+
 /** Runs the program and gives its exit code. */
 export async function runEncryptedReader(
   args: readonly string[],
@@ -72,23 +111,24 @@ export async function runEncryptedReader(
     stderr.write(`${message}\n`);
     return code;
   };
-  const [tool = "", keyFile, file, ...more] = args;
-  if (!isReaderTool(tool) || keyFile === undefined || file === undefined || more.length > 0) {
+  const asked = request(args);
+  if (asked === undefined) {
     return stop(
       READER_EXIT.failed,
-      "Usage: read-encrypted.mjs <dotenvx|git-crypt|age> <key file or folder> <name>",
+      "Usage: read-encrypted.mjs <dotenvx|git-crypt|age> <key file or folder> <name> [--dotenv]",
     );
   }
-  const keys = await keysAt(keyFile).catch((): Buffer[] => []);
-  if (keys.length === 0) {
+  const { file, keyFile, answer } = asked;
+  const keys = keyFile === undefined ? [] : await keysAt(keyFile).catch((): Buffer[] => []);
+  if (keyFile !== undefined && keys.length === 0) {
     return stop(READER_EXIT.noKey, `The key for ${file} is missing or can't be read.`);
   }
   try {
     const parts: Buffer[] = [];
     for await (const part of stdin) parts.push(Buffer.from(part));
-    const plain = await readWith(tool, file, Buffer.concat(parts), keys);
+    const written = await answer(Buffer.concat(parts), keys);
     await new Promise<void>((resolve, reject) => {
-      stdout.write(plain, (error) => (error ? reject(error) : resolve()));
+      stdout.write(written, (error) => (error ? reject(error) : resolve()));
     });
     return 0;
   } catch (error) {

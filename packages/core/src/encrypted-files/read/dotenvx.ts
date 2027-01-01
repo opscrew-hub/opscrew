@@ -20,6 +20,7 @@ import {
   type SharedKey,
   wrongKey,
 } from "./problems";
+import { VARIABLE, variableLine } from "./values";
 
 const CURVE = "secp256k1";
 const PUBLIC_KEY_BYTES = 65;
@@ -32,8 +33,6 @@ const LINE = /^\s*(?:export\s+)?([\w.-]+)\s*=\s*(.*)$/;
 const SEALED = /^(["'`]?)encrypted:([A-Za-z0-9+/]+={0,2})\1\s*(?:#.*)?$/;
 const EMPTY = /^(?:""|''|``)?\s*(?:#.*)?$/;
 const PUBLIC_KEY_VALUE = /^(["'`]?)(0[23][0-9a-fA-F]{64}|04[0-9a-fA-F]{128})\1\s*(?:#.*)?$/;
-/** A name an environment variable can have everywhere the app's values go. */
-const VARIABLE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /** What dotenvx replaces with another variable's value, in its own words. */
 const EXPANDED = /(?<!\\)\$\{[^{}]+\}|(?<!\\)\$[A-Za-z_][A-Za-z0-9_]*/;
@@ -202,10 +201,6 @@ function usable(file: string, { name, literal }: SealedValue, value: string): st
   return value.replaceAll("\\$", "$");
 }
 
-/** One variable on one line, in double quotes with `\\`, `\"`, `\n` and `\r`, and nothing else. */
-const line = (name: string, value: string) =>
-  `${name}="${value.replace(/[\\"]/g, "\\$&").replaceAll("\n", "\\n").replaceAll("\r", "\\r")}"\n`;
-
 /** The key pairs of a key file. */
 function pairsIn({ file, key }: Pick<EncryptedInput, "file" | "key">): ECDH[] {
   return privateKeys(file, key.toString("utf8")).map((secret) => {
@@ -279,5 +274,5 @@ export const readDotenvx: Reader = (input) => {
     }
     found.set(name, usable(file, value, plain));
   }
-  return Buffer.from([...found].map(([name, value]) => line(name, value)).join(""));
+  return Buffer.from([...found].map(([name, value]) => variableLine(name, value)).join(""));
 };

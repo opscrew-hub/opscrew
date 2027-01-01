@@ -30,6 +30,9 @@ const GIT_CRYPT_HEADER = "\0GITCRYPT\0";
 // biome-ignore lint/suspicious/noControlCharactersInRegex: the packet's version is this byte.
 const PGP_BINARY = /^\ufffd[\s\S]{1,3}\u0003/;
 
+/** The variable that names the key file of `environment.encryptedEnvFile` for `provision`. */
+export const KEY_FILE_VARIABLE = "OPSCREW_APP_ENV_KEY_FILE";
+
 /** Whether the file that a tool encrypted as a whole is all there, as far as that shows. */
 type Wholeness = "intact" | "damaged";
 const wholeness = (intact: boolean): Wholeness => (intact ? "intact" : "damaged");
@@ -39,6 +42,8 @@ const lf = (text: string) => text.replaceAll("\r\n", "\n");
 export interface ReadableFile {
   /** Whether the tool encrypted `value`, whole and undamaged. */
   isEncrypted: (value: string) => boolean;
+  /** What shows in a dotenv file that the tool wrote it, whether or not all of it is there. */
+  mark: RegExp;
   /** The end of a name whose value the tool leaves plain on purpose. */
   plainSuffix: string;
   /** What to do so that a plain value in `file` is encrypted, as the end of a sentence. */
@@ -94,6 +99,7 @@ export const ENCRYPTION_TOOLS: Readonly<Record<EncryptionTool, EncryptionToolFac
   SOPS: {
     readable: {
       isEncrypted: (value) => SOPS_VALUE.test(value),
+      mark: /^sops_mac=|ENC\[AES256_GCM,/m,
       plainSuffix: "_unencrypted",
       encryptPlain: (file) => `take its line out and add it again with \`sops edit ${file}\``,
     },
@@ -113,6 +119,7 @@ export const ENCRYPTION_TOOLS: Readonly<Record<EncryptionTool, EncryptionToolFac
         const bytes = DOTENVX_VALUE.exec(value)?.[1];
         return bytes !== undefined && Buffer.byteLength(bytes, "base64") >= DOTENVX_MIN_BYTES;
       },
+      mark: /^\s*(?:export\s+)?DOTENV_PUBLIC_KEY\w*\s*=|=\s*["'`]?encrypted:/m,
       plainSuffix: "_PLAIN",
       encryptPlain: (file) => `run \`dotenvx encrypt -f ${file}\``,
     },
@@ -189,3 +196,16 @@ export const ENCRYPTION_TOOLS: Readonly<Record<EncryptionTool, EncryptionToolFac
     replaceKey: (file) => `Encrypt ${file} again from the plain file, without its public key`,
   },
 };
+
+/**
+ * The tool that encrypted the dotenv file at `path`, whose content read as UTF-8 is `text`, as a
+ * deploy tells it; undefined for a file of none. It says nothing about whether the file is whole:
+ * what opens it does.
+ */
+export function encryptedWith(path: string, text: string): EncryptionTool | undefined {
+  const tools = Object.keys(ENCRYPTION_TOOLS) as EncryptionTool[];
+  return (
+    tools.find((tool) => ENCRYPTION_TOOLS[tool].whole?.(path, text) !== undefined) ??
+    tools.find((tool) => ENCRYPTION_TOOLS[tool].readable?.mark.test(text))
+  );
+}
