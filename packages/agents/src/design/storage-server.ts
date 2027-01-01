@@ -483,7 +483,7 @@ export function storageManualDnsLine(
 /**
  * What design says of storage server `server`'s volume (plan design 14), for a server OpsCrew
  * creates: its cost line (FR-7637), how much of it the files can use beside the scheduled
- * snapshots kept on it, the off-site copies of its files (FR-7633), and with a provider whose
+ * snapshots kept on it and the last `releases` releases' (#778; none when 0), the off-site copies of its files (FR-7633), and with a provider whose
  * volume doesn't grow online (`resize` `stopped` or `unknown`), that growing it stops the server.
  * When `dns.provider` is `"none"`, also shows the A and AAAA records to add for `storage.hostname`.
  */
@@ -492,6 +492,7 @@ export function storageServerLines(
   server: DesignedServer,
   offerOf: (provider: string) => VolumeOffer | undefined = volumeOfferOf,
   address?: ServerAddress,
+  releases = 0,
 ): string[] {
   const { name, target, storage } = server.server;
   const lines: string[] = [];
@@ -506,11 +507,18 @@ export function storageServerLines(
       lines.push(
         `Server ${name}: storage volume, ${volumeGb} GB, ${formatMoney(cost.monthly)}/month (${rateText(perGbMonth)} per GB, ${priceLabel(cost)}), ${billing}, and billed while detached.`,
       );
-      const schedule = snapshotScheduleOf(plan);
-      if (schedule !== undefined) {
-        const usable = Math.floor(volumeGb / (schedule.keep + 1));
+      const scheduled = snapshotScheduleOf(plan)?.keep ?? 0;
+      if (scheduled + releases > 0) {
+        const usable = Math.floor(volumeGb / (scheduled + releases + 1));
+        const what =
+          releases === 0
+            ? "Each scheduled snapshot keeps"
+            : scheduled === 0
+              ? "Each release keeps"
+              : "Each release and each scheduled snapshot keep";
+        const kept = [releases, scheduled].filter((count) => count > 0).join(" and ");
         lines.push(
-          `Each scheduled snapshot keeps a full copy of the files on server ${name}'s volume: with the last ${schedule.keep} kept, the files can use about ${usable} GB of its ${volumeGb} GB.`,
+          `${what} a full copy of the files on server ${name}'s volume: with the last ${kept} kept, the files can use about ${usable} GB of its ${volumeGb} GB.`,
         );
       }
       lines.push(...offsiteLine(plan, name, volumeGb));

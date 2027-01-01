@@ -1,6 +1,6 @@
 import type { ComputeCatalog, Money } from "@opscrew/contracts";
 import { formatMoney, listText, OpsCrewError } from "@opscrew/core";
-import { hasLogin, serviceSpec } from "@opscrew/iac-templates";
+import { hasLogin, releaseSnapshotServers, serviceSpec } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type CloudProvider,
@@ -13,6 +13,7 @@ import {
   type ExtraServer,
   isCloudProvider,
   isCloudTarget,
+  keepSnapshotsOf,
   type Move,
   monitoringOf,
   type PlanService,
@@ -515,7 +516,13 @@ function serverLines(
           ...storageEdgeLimits(server.server.storage),
         ],
       ),
-      ...storageServerLines(plan, server, undefined, addresses?.[server.server.name]),
+      ...storageServerLines(
+        plan,
+        server,
+        undefined,
+        addresses?.[server.server.name],
+        releaseSnapshotServers(plan).includes(server.server.name) ? keepSnapshotsOf(plan) : 0,
+      ),
     ]),
     totalLine(plan.cost, designed, app),
   ];

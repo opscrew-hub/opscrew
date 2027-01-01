@@ -635,6 +635,17 @@ describe("what design says of the volume", () => {
     expect(lines(undefined)).toEqual([]);
   });
 
+  it("counts the copies each release keeps on it too (#778)", () => {
+    const released = (snapshots: DeployPlan["snapshots"]) =>
+      storageServerLines({ snapshots }, server, () => stubOffer(), undefined, 3).slice(1);
+    expect(released(undefined)).toEqual([
+      "Each release keeps a full copy of the files on server files's volume: with the last 3 kept, the files can use about 12 GB of its 50 GB.",
+    ]);
+    expect(released({ schedule: {} })).toEqual([
+      "Each release and each scheduled snapshot keep a full copy of the files on server files's volume: with the last 3 and 4 kept, the files can use about 6 GB of its 50 GB.",
+    ]);
+  });
+
   it("sizes and prices the off-site copies where OpsCrew prices their bucket", () => {
     const offsite = { provider: "hetzner", bucket: "shop-prod-backups", region: "fsn1" } as const;
     // Weekly, each copy kept 90 days: about 13 copies of 50 GB.
