@@ -512,4 +512,21 @@ describe("renderDependabot", () => {
     ]);
     expect(rule("typesense/typesense")).toEqual(["version-update:semver-major"]);
   });
+
+  it("proposes no minor of MongoDB, MySQL and MariaDB, where it is another release line (124)", () => {
+    const [sample, deployPlan] = EXAMPLES["nextjs-postgres (npm)"] as [ProjectFacts, DeployPlan];
+    const compose = updates(sample, deployPlan).find(
+      (u) => u["package-ecosystem"] === "docker-compose",
+    );
+    for (const name of ["mongo", "mysql", "mariadb"]) {
+      const rule = compose?.ignore?.find((item) => item["dependency-name"] === name);
+      expect(rule?.["update-types"], name).toEqual([
+        "version-update:semver-major",
+        "version-update:semver-minor",
+      ]);
+    }
+    // PostgreSQL's second number is its patch.
+    const own = compose?.ignore?.find((item) => item["dependency-name"] === "postgres");
+    expect(own?.["update-types"]).toEqual(["version-update:semver-major"]);
+  });
 });

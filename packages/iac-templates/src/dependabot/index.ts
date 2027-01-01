@@ -73,9 +73,13 @@ function usedExtensionImages(apps: readonly DependabotApp[]): string[] {
 
 /**
  * Images of {@link NO_MAJOR_UPDATES} whose minor versions are the user's too: a new Meilisearch
- * minor can need its data dumped and imported again.
+ * minor can need its data dumped and imported again, and another minor of MongoDB, MySQL or MariaDB
+ * is another release line (MongoDB 8.3 after 8.0, MySQL 8.4 after 8.0), with data the one before
+ * may not read.
  */
-export const NO_MINOR_UPDATES: readonly string[] = [imageName(serviceSpec("meilisearch"))];
+export const NO_MINOR_UPDATES: readonly string[] = (
+  ["mariadb", "meilisearch", "mongodb", "mysql"] as const
+).map((kind) => imageName(serviceSpec(kind)));
 
 /**
  * The folders OpsCrew's Compose files are in (the cloudflared and Portainer ones one deeper) for

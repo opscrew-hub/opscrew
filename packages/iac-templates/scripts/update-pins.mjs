@@ -26,6 +26,11 @@
 // Dockerfiles' Docker pass after a major moves. With --keep-packages they stay as written too, for a
 // refresh that takes patch releases only (scripts/outdated-pins.mjs lists what is newer).
 //
+// When the image of one of the catalog's services (a database, a cache, a queue) moves, the one it
+// replaces goes on EARLIER_PINS of src/catalog/earlier-pins.ts with the version inside it, which the
+// script reads from the image, and LINE_PINS gets the new one. So run it after changing a tag by
+// hand: a digest you write yourself isn't noticed.
+//
 // With --offers it refreshes only BUILDPACKS_OFFERS: it reads the pinned Paketo builder's metadata
 // label from the registry, then each dependency buildpack's buildpack.toml at the version the
 // builder lists, and writes the versions available on the builder's stack.
@@ -42,6 +47,7 @@ import { fileURLToPath } from "node:url";
 import { applyWorkflowActionPins } from "./workflow-pins.ts";
 
 const defaultPinsFile = fileURLToPath(new URL("../src/pins.ts", import.meta.url));
+const earlierPinsFile = fileURLToPath(new URL("../src/catalog/earlier-pins.ts", import.meta.url));
 const defaultWorkflowFile = fileURLToPath(
   new URL("../../../.github/workflows/opscrew-template-pins.yml", import.meta.url),
 );
@@ -109,7 +115,11 @@ const {
   TOOLS,
   toolDownloadUrl,
 } = await import("../src/pins.ts");
-const { imageDigest, registryRequest } = await import("../src/registry.ts");
+const { LINE_PINS } = await import("../src/catalog/earlier-pins.ts");
+const { imageConfig, imageDigest, registryRequest } = await import("../src/registry.ts");
+const { addEarlierPins, pinnedAs, SERVICE_PINS, setLinePin, versionInside } = await import(
+  "./service-pins-lib.ts"
+);
 const {
   assetSha256,
   buildpackTomlUrl,
@@ -349,6 +359,36 @@ async function updateOffers(source) {
   return { source: replaceOffers(source, offers), changes };
 }
 
+/** pins.ts as last committed, which has the tag a changed image was pinned under; "" without Git. */
+function committedPins() {
+  const path = relative(repoRoot, pinsFile).replaceAll("\\", "/");
+  const shown = spawnSync("git", ["show", `HEAD:${path}`], { cwd: repoRoot, encoding: "utf8" });
+  return shown.status === 0 ? shown.stdout : "";
+}
+
+/** earlier-pins.ts (`list`) after the services' images moved from IMAGES to those in `source`. */
+async function updateEarlierPins(list, source) {
+  const committed = committedPins();
+  const replaced = [];
+  for (const key of Object.keys(SERVICE_PINS)) {
+    const was = parseImageRef(IMAGES[key].ref);
+    const inside = async ({ repo, tag, digest }) =>
+      versionInside(key, tag, await imageConfig(fetch, repo, `sha256:${digest}`));
+    const ref = pinnedAs(source.slice(source.indexOf(`\n  ${key}: {`)), was.repo);
+    if (ref === undefined) throw new Error(`pins.ts has no image for ${key} any more.`);
+    const now = parseImageRef(ref);
+    if (now.digest !== was.digest) {
+      const old = pinnedAs(committed, was.repo, was.digest) ?? IMAGES[key].ref;
+      replaced.push({ ref: old, version: await inside(parseImageRef(old)) });
+    }
+    const line = LINE_PINS.find((pin) => parseImageRef(pin.ref).repo === now.repo);
+    if (line !== undefined && line.ref !== ref) {
+      list = setLinePin(list, { ref, version: await inside(now) });
+    }
+  }
+  return addEarlierPins(list, replaced, new Date().toISOString().slice(0, 10));
+}
+
 const before = readFileSync(pinsFile, "utf8");
 const offersOnly = args.includes("--offers");
 const {
@@ -357,6 +397,15 @@ const {
   notes = [],
 } = offersOnly ? await updateOffers(before) : await updatePins(before);
 for (const note of notes) console.log(note);
+if (!offersOnly && pinsFile === defaultPinsFile) {
+  const list = readFileSync(earlierPinsFile, "utf8");
+  const next = await updateEarlierPins(list, source);
+  if (next !== list) {
+    writeFileSync(earlierPinsFile, next, "utf8");
+    formatWithBiome(earlierPinsFile);
+    console.log("Updated catalog/earlier-pins.ts with the services' images that moved.");
+  }
+}
 
 if (source === before) {
   console.log("Every pin in pins.ts is current.");
