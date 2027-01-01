@@ -690,9 +690,8 @@ async function addContext(deps: PhaseDeps): Promise<AddContext> {
  * app (`own.shares`), the default is that server again, with prod's reference: the environment
  * becomes one more app there, with its own login, deploy key, hostname and record (with the
  * server's facts in place of the first app's folder, or without that folder here, it stops).
- * Checks its
- * runner (`runnerChoice`: a runner machine of the project with the server's CPU when it builds
- * there, never the environment's own server) and the branch it follows (`requireBranch`). An
+ * Checks its runner (`runnerChoice`: a runner machine of the project with the server's CPU when it
+ * builds there, never the environment's own server) and the branch it follows (`requireBranch`). An
  * environment named like a branch of the repository (FR-1537: `develop` for dev) gets the setup
  * question first in an interactive run, promotion first preselected, and in a script a note
  * naming the branches, the answers deciding. Writes its own
