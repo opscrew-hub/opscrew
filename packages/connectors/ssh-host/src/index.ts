@@ -978,6 +978,7 @@ export {
   PublicSshParamsSchema,
 } from "./public-ssh";
 export {
+  parseRunnerGpgKey,
   type RemovedRunnerKey,
   RUNNER_SOPS_DIR_NAME,
   type RunnerGpgKey,

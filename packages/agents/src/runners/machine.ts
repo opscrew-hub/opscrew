@@ -22,10 +22,9 @@ import {
   planRunnerHost,
   planUndo,
 } from "@opscrew/connector-ssh-host";
-import type { PhaseName } from "@opscrew/contracts";
+import type { PhaseName, RemoteExec } from "@opscrew/contracts";
 import {
   currentProjectFile,
-  isAgeRecipient,
   listText,
   normalizeHostName,
   OpsCrewError,
@@ -374,23 +373,22 @@ async function connectRecorded(
 }
 
 /**
- * Reads the runner's `age1…` public key (`age.pub`, never `age.key`) from a recorded runner
- * machine (`runner: host`) for `opscrew status` (feature 116, L2). Returns `undefined` when the
- * machine is not recorded, unreachable, or has no valid age public key yet.
+ * What `read` finds on the recorded runner machine of `plan` (`runner: host`), for `opscrew status`.
+ * Undefined when the machine isn't recorded or can't be reached.
  */
-export async function readMachineAgeRecipient(
+export async function readFromRunnerMachine<T>(
   deps: PhaseDeps,
   plan: DeployPlan,
+  read: (shell: RemoteExec) => Promise<T>,
   services?: RunnerHostServices,
-): Promise<string | undefined> {
+): Promise<T | undefined> {
   const name = plan.environment?.runner === "host" ? plan.environment.runnerHost?.name : undefined;
   if (name === undefined) return undefined;
   try {
     const record = await readRunnerHost(deps.paths, name);
     if (record === undefined) return undefined;
-    const { facts } = await connectRecorded(deps, record, { services });
-    const pub = facts.runners.find((r) => r.app === plan.app.name)?.sops?.recipient;
-    return pub !== null && pub !== undefined && isAgeRecipient(pub) ? pub : undefined;
+    const { session } = await connectRecorded(deps, record, { services });
+    return await read(session.remote);
   } catch {
     return undefined;
   }

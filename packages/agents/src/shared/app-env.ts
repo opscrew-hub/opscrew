@@ -16,6 +16,7 @@ import {
   promoteCommand,
   promoted,
   providerStorage,
+  readsFromEncryptedFile,
   type ServiceUrlKind,
   serviceSecrets,
   serviceSpec,
@@ -26,6 +27,7 @@ import {
   splitRedisSettings,
 } from "@opscrew/iac-templates";
 import {
+  CICD_HOSTS,
   cleanStorageDir,
   type DeployPlan,
   type HostListKind,
@@ -962,8 +964,9 @@ export interface AssembleAppEnvOptions {
   previewTemplates?: boolean;
   /**
    * Variable names owned by `plan.environment.encryptedEnvFile` (feature 116, FR-11610, D6):
-   * non-build user variables in this set are never asked for or placed in `appEnv` (the runner
-   * decrypts them at deploy time), and any collision with OpsCrew-managed variables stops the run.
+   * user variables in this set that the app, or the image's build on the runner machine, reads from
+   * the file (`readsFromEncryptedFile`) are never asked for or placed in `appEnv` or
+   * `buildSecrets` (the runner decrypts them), and any collision with OpsCrew-managed variables stops the run.
    * Of a file whose names can't be read (`unread`) nothing is guessed: a user variable keeps the
    * value OpsCrew has for it, and one without a value is neither asked for nor missing, but named
    * in {@link AppEnvironment.notes} as one the file has to have (feature 127, FR-12705).
@@ -1034,6 +1037,32 @@ export interface AppEnvironment {
   notes?: readonly string[];
   /** Variable names left to `plan.environment.encryptedEnvFile` (never put into `appEnv`). */
   encryptedEnvNames?: string[];
+}
+
+/**
+ * Stops for a build secret that the encrypted file has while the image is built on the Git host's
+ * own machines, which never get the file's key (FR-12710): the build would go without it, or with
+ * another value than the file's. An environment that builds no image (it is promoted) is fine.
+ */
+function checkHostedBuildSecrets(plan: DeployPlan, { file, names }: EncryptedEnvNames): void {
+  if (plan.environment?.deploySource.from === "promote") return;
+  const marked = plan.app.env
+    .filter(
+      (variable) =>
+        variable.buildSecret === true &&
+        names.has(variable.name) &&
+        !readsFromEncryptedFile(plan, variable),
+    )
+    .map(({ name }) => name);
+  if (marked.length === 0) return;
+  const them = marked.length === 1 ? "it" : "them";
+  throw new OpsCrewError(
+    "INVALID_INPUT",
+    `${file} has ${listText(marked)}, which the image's build needs (buildSecret), and the image is built on ${CICD_HOSTS[plan.cicd.provider].platform}'s machines. They never get the key of ${file}, so the build can't read ${them} there. Nothing was changed.`,
+    {
+      hint: `Build on your own runner machine (environment.runner "host" and environment.build "runner" in the plan), or take ${them} out of ${file} and run the command again: OpsCrew then asks for ${them} and stores ${them} with the Git host's secrets.`,
+    },
+  );
 }
 
 /**
@@ -1126,6 +1155,7 @@ export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<Ap
         managed.add(variable.name);
       }
     }
+    checkHostedBuildSecrets(plan, encryptedEnv);
     const colliding = [...encryptedEnv.names].filter((name) => managed.has(name)).sort();
     if (colliding.length > 0) {
       throw new OpsCrewError(
@@ -1168,7 +1198,7 @@ export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<Ap
     if (
       encryptedEnv !== undefined &&
       variable.source === "user" &&
-      !isBuildValue(variable) &&
+      readsFromEncryptedFile(plan, variable) &&
       encryptedEnv.names.has(variable.name)
     ) {
       encryptedOwned.push(variable.name);
@@ -1177,7 +1207,7 @@ export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<Ap
     if (
       encryptedEnv?.unread === true &&
       variable.source === "user" &&
-      !isBuildValue(variable) &&
+      readsFromEncryptedFile(plan, variable) &&
       !templates &&
       options.store?.held.has(variable.name) !== true
     ) {

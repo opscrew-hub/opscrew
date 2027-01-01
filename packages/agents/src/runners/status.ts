@@ -6,17 +6,39 @@
  * version with the pinned one.
  */
 import type { ForkPrApprovalPolicy } from "@opscrew/connector-github";
-import { runnerSopsPaths } from "@opscrew/connector-ssh-host";
 import type { CheckResult, RemoteExec } from "@opscrew/contracts";
-import { errorText, isAgeRecipient, isUserFacingError, plural, upperFirst } from "@opscrew/core";
+import {
+  ENCRYPTION_TOOLS,
+  type EncryptionTool,
+  errorText,
+  isUserFacingError,
+  listText,
+  orText,
+  plural,
+  upperFirst,
+} from "@opscrew/core";
 import { runnerLabel } from "@opscrew/iac-templates";
 import { type DeployPlan, onGitHub } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { checkResult } from "../shared";
+import {
+  decryptedFilesOf,
+  decryptedFilesSetting,
+  decryptedFileTools,
+  readAppFiles,
+  runnerKeyTool,
+} from "../shared/encrypted-files";
+import { readEncryptedEnvFile } from "../shared/values-file";
 import { type RunnerRepository as GitHubRepository, SAFE_FORK_PR_POLICY } from "./github";
-import { type RunnerHostServices, readMachineAgeRecipient } from "./machine";
+import { type RunnerHostServices, readFromRunnerMachine } from "./machine";
 import { type PlatformRepository, platformRegistration } from "./platform";
+import {
+  type KeyedFile,
+  publicKeyLines,
+  type RunnerPublicKey,
+  readRunnerPublicKey,
+} from "./public-key";
 import {
   isPlatform,
   plannedWording,
@@ -306,9 +328,10 @@ export async function runnerChecks(
       ),
     );
   }
-  const encryptedFile = plan.environment?.encryptedEnvFile;
-  if (encryptedFile !== undefined || !onGitHub(plan.cicd)) {
+  const files = decryptedFilesOf(plan);
+  if (files.length > 0 || !onGitHub(plan.cicd)) {
     const safe = status.visibility === "private";
+    const { key, replace } = await keyWords(deps, plan);
     results.push(
       checkResult(
         "runner-public-repository",
@@ -317,15 +340,15 @@ export async function runnerChecks(
         safe ? "pass" : "fail",
         safe
           ? "The repository is private."
-          : encryptedFile !== undefined
-            ? `The repository is ${status.visibility} on ${platform}, and this environment decrypts ${encryptedFile} on ${runnerMachine(plan)}: anyone who can run a job on that runner could read its age key.`
+          : files.length > 0
+            ? `The repository is ${status.visibility} on ${platform}, and this environment decrypts ${listText(files)} on ${runnerMachine(plan)}: anyone who can run a job on that runner could read ${key}.`
             : `The repository is ${status.visibility} on ${platform}: ${status.visibility === "internal" ? "anyone with an account there" : "anyone"} could propose a change whose jobs run on ${runnerMachine(plan)}.`,
         safe
           ? {}
           : {
               remediation:
-                encryptedFile !== undefined
-                  ? `Make the repository private, or clear environment.encryptedEnvFile and rotate the runner's age key and every value in ${encryptedFile}.`
+                files.length > 0
+                  ? `Make the repository private, or clear ${decryptedFilesSetting(plan)}. Then replace the key, which somebody may have read, and every secret in ${listText(files)}.${replace}`
                   : "Make the repository private, or set environment.runner to github.",
             },
       ),
@@ -352,45 +375,88 @@ export async function runnerChecks(
   return results;
 }
 
-/** Extra collaborators for {@link runnerStatusLines} (L2: reading the runner's `age.pub`). */
+/** Extra collaborators for {@link runnerStatusLines}, which reads the public half of the runner's key. */
 export interface RunnerStatusServices extends RunnerRepositoryServices {
-  /** Pre-read `age1…` public key of the runner (tests / callers that already inspected it). */
-  runnerAgeRecipient?: string;
   /** Already-open read-only SSH shell to the app server (`runner: server`). */
   runnerShell?: RemoteExec;
   /** Runner machine SSH collaborators (`runner: host`). */
   runnerMachine?: RunnerHostServices;
 }
 
-/**
- * Reads the runner's `age1…` public key (`age.pub`, never `age.key`) when
- * `plan.environment.encryptedEnvFile` is set (L2). Never throws on unreachable hosts.
- */
-async function readRunnerAgeRecipient(
+/** The key a deploy opens the plan's encrypted files with, in a sentence, and how it is replaced. */
+async function keyWords(deps: PhaseDeps, plan: DeployPlan) {
+  const tools = await decryptedFileTools(deps, plan);
+  const [file] = decryptedFilesOf(plan);
+  const [tool, ...others] = tools;
+  const names = tools.map((one) => {
+    const { key, keyName } = ENCRYPTION_TOOLS[one];
+    return key === "own" ? `its ${keyName}` : `its copy of the ${one} ${keyName}`;
+  });
+  return {
+    key: names.length === 0 ? "the key that opens them" : orText([...new Set(names)]),
+    replace:
+      tool === undefined || others.length > 0 || file === undefined
+        ? ""
+        : ` With ${tool}: ${ENCRYPTION_TOOLS[tool].replaceKey(file)}.`,
+  };
+}
+
+/** The public half of the key the runner made for the plan's encrypted files. Never throws. */
+async function runnerPublicKey(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  tool: EncryptionTool,
+  services: RunnerStatusServices,
+): Promise<RunnerPublicKey | undefined> {
+  const read = (shell: RemoteExec) => readRunnerPublicKey(shell, plan.app.name, tool);
+  if (plan.environment?.runner === "host") {
+    return readFromRunnerMachine(deps, plan, read, services.runnerMachine);
+  }
+  return plan.environment?.runner === "server" && services.runnerShell !== undefined
+    ? read(services.runnerShell)
+    : undefined;
+}
+
+/** What `status` says of the files the runner decrypts and of its key (FR-11611, FR-12703). */
+async function encryptedFileLines(
   deps: PhaseDeps,
   plan: DeployPlan,
   services: RunnerStatusServices,
-): Promise<string | undefined> {
-  if (plan.environment?.encryptedEnvFile === undefined) return undefined;
-  if (services.runnerAgeRecipient !== undefined) {
-    return isAgeRecipient(services.runnerAgeRecipient) ? services.runnerAgeRecipient : undefined;
-  }
-  if (plan.environment.runner === "server" && services.runnerShell !== undefined) {
-    try {
-      const pubFile = runnerSopsPaths(plan.app.name).pubFile;
-      const res = await services.runnerShell.run(`cat '${pubFile}' 2>/dev/null || true`, {
-        timeoutMs: 15_000,
-      });
-      const candidate = res.stdout.trim();
-      return res.exitCode === 0 && isAgeRecipient(candidate) ? candidate : undefined;
-    } catch {
-      return undefined;
+): Promise<string[]> {
+  const files = decryptedFilesOf(plan);
+  if (files.length === 0) return [];
+  const lines: string[] = [];
+  const keyed: KeyedFile[] = [];
+  const valuesFile = plan.environment?.encryptedEnvFile;
+  if (valuesFile !== undefined) {
+    const tool = (await readEncryptedEnvFile(deps, plan))?.tool;
+    if (tool === undefined) {
+      lines.push(`  encrypted values: ${valuesFile} (decrypted on the runner)`);
+    } else {
+      keyed.push({ file: valuesFile, tool });
+      lines.push(
+        `  encrypted values: ${valuesFile} (${tool}, decrypted on the runner; change them ${ENCRYPTION_TOOLS[tool].change(valuesFile)})`,
+      );
     }
   }
-  if (plan.environment.runner === "host") {
-    return readMachineAgeRecipient(deps, plan, services.runnerMachine);
+  for (const { file, mountPath, found } of readAppFiles(deps, plan)) {
+    if (found !== undefined) keyed.push({ file, tool: found.tool });
+    lines.push(
+      `  encrypted file: ${file}, which the app reads at ${mountPath} (${found === undefined ? "" : `${found.tool}, `}decrypted on the runner)`,
+    );
   }
-  return undefined;
+  // Of files that aren't here nothing is known: the runner's age key is the usual one.
+  const tool = runnerKeyTool([...new Set(keyed.map((one) => one.tool))]) ?? "SOPS";
+  if (tool === "mixed") return lines;
+  const { key, keyName } = ENCRYPTION_TOOLS[tool];
+  if (key === "shared") {
+    return [
+      ...lines,
+      `  the runner opens ${files.length === 1 ? "it" : "them"} with a copy of the ${tool} ${keyName}, which you gave \`opscrew provision\``,
+    ];
+  }
+  const found = await runnerPublicKey(deps, plan, tool, services);
+  return found === undefined ? lines : [...lines, ...publicKeyLines(found, keyed)];
 }
 
 /** The runner's lines in `status`: none on GitHub's machines; redacted. */
@@ -421,19 +487,11 @@ export async function runnerStatusLines(
       `  version ${status.version}${status.latest !== undefined ? ` (GitHub's newest: ${status.latest})` : ""}${status.behind === true ? `, over ${BEHIND_DAYS} days behind: run ${fix}` : ""}`,
     );
   }
-  const encryptedFile = plan.environment?.encryptedEnvFile;
-  if (encryptedFile !== undefined) {
-    lines.push(
-      `  encrypted values: ${encryptedFile} (decrypted on the runner; change with \`sops edit ${encryptedFile}\`)`,
-    );
-    const recipient = await readRunnerAgeRecipient(deps, plan, services);
-    if (recipient !== undefined) {
-      lines.push(`  runner age public key: ${recipient}`);
-    }
-  }
+  const files = decryptedFilesOf(plan);
+  lines.push(...(await encryptedFileLines(deps, plan, services)));
   lines.push(
-    encryptedFile !== undefined && status.visibility !== "private"
-      ? `  repository: ${status.visibility}, which must be private when decrypting ${encryptedFile} on the runner: make it private and rotate the runner's key`
+    files.length > 0 && status.visibility !== "private"
+      ? `  repository: ${status.visibility}, which must be private when the runner decrypts ${listText(files)}: make it private, then replace the key and the secrets`
       : !onGitHub(plan.cicd) && status.visibility !== "private"
         ? `  repository: ${status.visibility}, which a self-hosted runner must not serve: make it private, or set environment.runner to github`
         : status.visibility === "public"
