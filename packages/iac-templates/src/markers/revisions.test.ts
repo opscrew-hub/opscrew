@@ -146,6 +146,13 @@ const BEHIND_ACCESS: readonly [string, DeployPlan, TemplateId][] = [
   ],
 ];
 
+/** `plan` with its variables in an encrypted file of the repository, opened on the server's runner. */
+const withEncryptedEnv = (plan: DeployPlan): DeployPlan =>
+  DeployPlanSchema.parse({
+    ...plan,
+    environment: { ...plan.environment, runner: "server", encryptedEnvFile: ".env.production" },
+  });
+
 const ctx = () => testContext({ cloudflare: testCloudflare() });
 const withCheck = (plan: DeployPlan): DeployPlan =>
   DeployPlanSchema.parse({ ...plan, observability: { check: { enabled: true } } });
@@ -306,6 +313,26 @@ const FIXTURES: readonly {
     name,
     files: () => renderWorkflowFiles(onCi(serverPlan(), { provider, registry }), testContext()),
     templates: [[/./, "forgejo-gitea-deploy"]] as [RegExp, TemplateId][],
+  })),
+  ...(
+    [
+      ["github", "github-actions", "ghcr", "gha-deploy"],
+      ["gitlab", "gitlab-ci", "gitlab-registry", "gitlab-deploy"],
+      ["forgejo", "forgejo-actions", "forgejo-registry", "forgejo-gitea-deploy"],
+      ["gitea", "gitea-actions", "gitea-registry", "forgejo-gitea-deploy"],
+    ] as const
+  ).map(([name, provider, registry, template]) => ({
+    name: `${name}-encrypted-env`,
+    files: () =>
+      renderWorkflowFiles(
+        withEncryptedEnv(onCi(serverPlan(), { provider, registry })),
+        testContext(),
+      ),
+    templates: [
+      [/\/read-encrypted\.mjs$/, "encrypted-reader"],
+      [/\/deploy-steps\//, "deploy-steps"],
+      [/./, template],
+    ] as [RegExp, TemplateId][],
   })),
   {
     name: "azure-pipelines",

@@ -21,6 +21,7 @@ import { usesSharedOriginHeader } from "../predicates";
 import { renderRuntimeFiles, serverComposePath } from "../runtime";
 import { companionsInOrder } from "../runtime/companions";
 import { UNLOCK_SCRIPT } from "../runtime/crypt-paths";
+import { ENCRYPTED_READER_FILE } from "../runtime/encrypted-reader";
 import { servicesRunningOn, standbysOn } from "../runtime/move";
 import { releaseCompanions } from "../runtime/release-companions";
 import { runtimeDir } from "../runtime-dir";
@@ -48,6 +49,15 @@ import {
 const RUNS_SCRIPT =
   /(?:^|[\s"'])(?:bash|sh|node)\s(?:[^#"']*\s)?["']?(?:\$\{?\w+\}?\/|\.\/)?(opscrew\/[\w./-]+\.(?:sh|mjs|cjs|js))(?![\w.])/g;
 
+/**
+ * Where a step starts OpsCrew's reader of encrypted files in a container (`encryptedReaderFunction`),
+ * or names it because the step's script, which starts it, moved to a file (`moveLongRuns`).
+ */
+const STARTS_READER = new RegExp(
+  `(?:source=\\$PWD/|^\\s*# It starts )(opscrew/[\\w./-]*${ENCRYPTED_READER_FILE.replaceAll(".", "\\.")})(?![\\w/-])`,
+  "g",
+);
+
 /** True for a pipeline's own file (YAML), not a script or a settings file that goes with one. */
 export function isPipelineFile(path: string): boolean {
   return /\.ya?ml$/.test(path);
@@ -57,8 +67,11 @@ export function isPipelineFile(path: string): boolean {
 export function pipelineScripts(text: string): string[] {
   const paths = text
     .split("\n")
-    .filter((line) => !line.trimStart().startsWith("#"))
-    .flatMap((line) => [...line.matchAll(RUNS_SCRIPT)].map((match) => match[1] as string));
+    .flatMap((line) => [
+      ...(line.trimStart().startsWith("#") ? [] : line.matchAll(RUNS_SCRIPT)),
+      ...line.matchAll(STARTS_READER),
+    ])
+    .map((match) => match[1] as string);
   return [...new Set(paths)];
 }
 
