@@ -18,6 +18,7 @@ import {
   claimLocalState,
   findExecutable,
   generateAgeIdentity,
+  OpsCrewError,
   prepareProjectHome,
   resolveProjectPaths,
 } from "@opscrew/core";
@@ -716,6 +717,33 @@ describe.skipIf(!findExecutable("git"))("app values MCP tools (#175)", () => {
     expect(textOf(stopped)).toContain("nothing on this computer says it is yours");
     expect(h.github.secrets.size).toBe(0);
     expect(h.github.pulls).toEqual([]);
+  });
+
+  it("says the value is stored when the pull request fails after it, and the same call finishes it (#781)", async () => {
+    const h = await connect({ dialogs: true, sops: true });
+    await writeOwnKey(h.root);
+    await h.git(h.root, "add", "opscrew/.sops.yaml");
+    await h.git(h.root, "commit", "-q", "-m", "add sops config");
+    await h.git(h.root, "push", "-q", "origin", "main");
+    const open = h.github.createPullRequest.bind(h.github);
+    h.github.createPullRequest = async () => {
+      throw new OpsCrewError("PROVIDER_ERROR", "GitHub didn't open the pull request.", {
+        hint: "Wait a minute.",
+      });
+    };
+    const failed = await h.call("opscrew_values_set", { values: { FEATURE_FLAG: "on" } });
+    expect(failed.isError).toBe(true);
+    expect(textOf(failed)).toContain("The change to FEATURE_FLAG in prod is stored already");
+    expect(textOf(failed)).toContain("GitHub didn't open the pull request.");
+    expect(textOf(failed)).toContain("Wait a minute. Then run the same command again");
+    expect(h.github.secrets.get("OPSCREW_APP_ENV")).toContain("FEATURE_FLAG=on");
+
+    h.github.createPullRequest = open;
+    h.github.secrets.set("OPSCREW_APP_ENV", "not sent again");
+    const again = await h.call("opscrew_values_set", { values: { FEATURE_FLAG: "on" } });
+    expect(again.isError, textOf(again)).toBeFalsy();
+    expect(h.github.secrets.get("OPSCREW_APP_ENV")).toBe("not sent again");
+    expect(textOf(again)).toContain("Pull request:");
   });
 
   it("proposes the recovery copy when the values are there already but no copy has them", async () => {

@@ -154,15 +154,21 @@ export function isPrivateKeyCopyPath(path: string): boolean {
 
 /**
  * The names of the checkout's plan's non-secret mapped service variables
- * (`publicServiceVariableNames`), which OpsCrew's output shows: none without a plan, or with one
- * that can't be read or no longer parses, so every recorded value stays masked then.
+ * (`publicServiceVariableNames`) and of the app's values the user gave as plain (`secret: false`),
+ * which OpsCrew's output shows: none without a plan, or with one that can't be read or no longer
+ * parses, so every recorded value stays masked then.
  */
 export async function planPublicNames(
   paths: Pick<ProjectPaths, "files">,
 ): Promise<ReadonlySet<string>> {
   try {
     const plan = await readOptionalArtifact("plan", paths.files.plan);
-    return plan === undefined ? new Set() : publicServiceVariableNames(plan);
+    if (plan === undefined) return new Set();
+    const plain = plan.app.env.filter((variable) => !variable.secret && variable.source === "user");
+    return new Set([
+      ...publicServiceVariableNames(plan),
+      ...plain.map((variable) => variable.name),
+    ]);
   } catch {
     // Masking every recorded value is the safe side; the restore or the copy never stops here.
     return new Set();
@@ -172,7 +178,7 @@ export async function planPublicNames(
 /**
  * The copy's files present on this computer, by path (a missing file is absent). Every value
  * inside the generated values is registered with the redactor, the plan's non-secret mapped
- * service variables left readable ({@link planPublicNames}).
+ * service variables and the app's plain values left readable ({@link planPublicNames}).
  */
 export async function readLocalFiles(
   paths: Pick<ProjectPaths, "homeDir" | "projectHomeDir" | "stateDir" | "files">,

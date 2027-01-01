@@ -251,9 +251,11 @@ export * from "./status";
 // `opscrew values` (048).
 export {
   type AppValueRow,
+  afterValuesStored,
   appValueRows,
   type ChangedValues,
   type CheckedChange,
+  COPY_AFTER_VALUES,
   changeAppValues,
   changePlatformAppValues,
   checkValueChange,

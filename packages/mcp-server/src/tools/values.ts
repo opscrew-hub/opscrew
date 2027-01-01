@@ -1,8 +1,10 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import {
   type AppValueRow,
+  afterValuesStored,
   agentValueRows,
   appValueRows,
+  COPY_AFTER_VALUES,
   changeAppValues,
   changePlatformAppValues,
   changesAgentValues,
@@ -364,24 +366,34 @@ export function registerValuesTools(
             decision,
             deferNextStepNote: true,
           });
-          let published: PublishResult | undefined;
           // With the values there already, the recovery copy may still be older than they are.
-          if (changed.planChanged || copyWillChange) {
-            published = (
-              await publishPlatformDeployment(callPhase, {
-                git,
-                setup,
-                plan: changed.plan,
-                files: changed.planChanged ? [planPath] : [],
-                push: true,
-                secretsStored: true,
-                phase: "provision",
-                ...(branch !== undefined ? { branch } : {}),
-              })
-            ).published;
-          } else if (checked.kind !== "site") {
-            await refreshFolderRecoveryCopy(callPhase, changed.plan);
-          }
+          const publish = async (): Promise<PublishResult | undefined> => {
+            if (changed.planChanged || copyWillChange) {
+              return (
+                await publishPlatformDeployment(callPhase, {
+                  git,
+                  setup,
+                  plan: changed.plan,
+                  files: changed.planChanged ? [planPath] : [],
+                  push: true,
+                  secretsStored: true,
+                  phase: "provision",
+                  ...(branch !== undefined ? { branch } : {}),
+                })
+              ).published;
+            }
+            if (checked.kind !== "site") {
+              await refreshFolderRecoveryCopy(callPhase, changed.plan);
+            }
+            return undefined;
+          };
+          const published =
+            changed.unchanged === true
+              ? await publish()
+              : await afterValuesStored(
+                  { names: names, environment: name, next: COPY_AFTER_VALUES },
+                  publish,
+                );
           const noun = setup.platform.texts.changeRequestNoun;
           const note =
             changed.unchanged === true
@@ -448,20 +460,30 @@ export function registerValuesTools(
           decision,
           deferNextStepNote: true,
         });
-        let published: PublishResult | undefined;
         // With the values there already, the recovery copy may still be older than they are.
-        if (changed.planChanged || copyWillChange) {
-          published = await publishDeploySetup(callPhase, {
-            git,
-            github,
-            plan: changed.plan,
-            paths: changed.planChanged ? [planPath] : [],
-            push: true,
-            branch,
-          });
-        } else if (checked.kind !== "site") {
-          await refreshFolderRecoveryCopy(callPhase, changed.plan);
-        }
+        const publish = async (): Promise<PublishResult | undefined> => {
+          if (changed.planChanged || copyWillChange) {
+            return await publishDeploySetup(callPhase, {
+              git,
+              github,
+              plan: changed.plan,
+              paths: changed.planChanged ? [planPath] : [],
+              push: true,
+              branch,
+            });
+          }
+          if (checked.kind !== "site") {
+            await refreshFolderRecoveryCopy(callPhase, changed.plan);
+          }
+          return undefined;
+        };
+        const published =
+          changed.unchanged === true
+            ? await publish()
+            : await afterValuesStored(
+                { names: names, environment: name, next: COPY_AFTER_VALUES },
+                publish,
+              );
         const note =
           changed.unchanged === true
             ? { lines: [], waitingForPr: false }

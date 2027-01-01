@@ -1,7 +1,9 @@
 import { readFile } from "node:fs/promises";
 import {
+  afterValuesStored,
   agentValueRows,
   appValueRows,
+  COPY_AFTER_VALUES,
   changeAgentValues,
   changeAppValues,
   changePlatformAppValues,
@@ -382,23 +384,33 @@ async function change(
     );
     if (changed === undefined) return;
     // With the values there already, the recovery copy may still be older than they are.
-    let published: PublishResult | undefined;
-    if (changed.planChanged || copyWillChange) {
-      published = (
-        await publishPlatformDeployment(deps, {
-          git,
-          setup,
-          plan: changed.plan,
-          files: changed.planChanged ? [planPath] : [],
-          push: true,
-          secretsStored: true,
-          phase: "provision",
-          ...(branch !== undefined ? { branch } : {}),
-        })
-      ).published;
-    } else if (checked.kind !== "site") {
-      await refreshFolderRecoveryCopy(deps, changed.plan);
-    }
+    const publish = async (): Promise<PublishResult | undefined> => {
+      if (changed.planChanged || copyWillChange) {
+        return (
+          await publishPlatformDeployment(deps, {
+            git,
+            setup,
+            plan: changed.plan,
+            files: changed.planChanged ? [planPath] : [],
+            push: true,
+            secretsStored: true,
+            phase: "provision",
+            ...(branch !== undefined ? { branch } : {}),
+          })
+        ).published;
+      }
+      if (checked.kind !== "site") {
+        await refreshFolderRecoveryCopy(deps, changed.plan);
+      }
+      return undefined;
+    };
+    const published =
+      changed.unchanged === true
+        ? await publish()
+        : await afterValuesStored(
+            { names: [...setNames, ...unsetNames], environment: name, next: COPY_AFTER_VALUES },
+            publish,
+          );
     const noun = setup.platform.texts.changeRequestNoun;
     const note = valuesNextStepNote({
       plan: changed.plan,
@@ -450,19 +462,29 @@ async function change(
   );
   if (changed === undefined) return;
   // With the values there already, the recovery copy may still be older than they are.
-  let published: PublishResult | undefined;
-  if (changed.planChanged || copyWillChange) {
-    published = await publishDeploySetup(deps, {
-      git,
-      github,
-      plan: changed.plan,
-      paths: changed.planChanged ? [planPath] : [],
-      push: true,
-      branch,
-    });
-  } else if (checked.kind !== "site") {
-    await refreshFolderRecoveryCopy(deps, changed.plan);
-  }
+  const publish = async (): Promise<PublishResult | undefined> => {
+    if (changed.planChanged || copyWillChange) {
+      return await publishDeploySetup(deps, {
+        git,
+        github,
+        plan: changed.plan,
+        paths: changed.planChanged ? [planPath] : [],
+        push: true,
+        branch,
+      });
+    }
+    if (checked.kind !== "site") {
+      await refreshFolderRecoveryCopy(deps, changed.plan);
+    }
+    return undefined;
+  };
+  const published =
+    changed.unchanged === true
+      ? await publish()
+      : await afterValuesStored(
+          { names: [...setNames, ...unsetNames], environment: name, next: COPY_AFTER_VALUES },
+          publish,
+        );
   const note = valuesNextStepNote({
     plan: changed.plan,
     branch: workflowBranch(changed.plan, github.defaultBranch),
