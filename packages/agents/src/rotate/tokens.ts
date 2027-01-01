@@ -27,8 +27,8 @@ import { type InitCheckId, type InitServices, runInitChecks } from "../init";
 import { OLD_PACKAGE_TOKEN } from "../previews/gate-tokens";
 import { providerProfile, tokenNotSet } from "../providers";
 import { setupGitHub } from "../provision/credentials";
-import type { GitPlatformSetup } from "../provision/git-platform";
 import { replaceOriginCertificateToken } from "../provision/dnssrv-edge";
+import type { GitPlatformSetup } from "../provision/git-platform";
 import { requireNoCloudflareMove } from "../provision/guard";
 import { type RunProvisionOptions, runProvision } from "../provision/run";
 import {

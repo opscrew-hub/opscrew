@@ -1029,24 +1029,27 @@ describe("rotateSshKey: the deploy key off GitHub", () => {
     ["can't be followed", [new OpsCrewError("PROVIDER_ERROR", "Busy.")], "could not follow"],
     ["ends in an unknown state", ["unknown"], "could not follow"],
     ["never ends", ["running"], "didn't end within"],
-  ] as const)("keeps the old key when the deploy %s, and goes on from there", async (_how, reads, said) => {
-    const w = await azure();
-    w.host.reads = [...reads];
-    const error = await failure(w.run());
-    expect(error.message).toContain(said);
-    expect(error.message).toContain(RUN_PAGE);
-    expect(error.message).toContain("The old key still works beside the new one");
-    expect(error.hint).toContain("`opscrew rotate deploy-key` again");
-    await oldKeyWorks(w);
-    expect(await deployKeyNow(w)).toBe(w.old.publicKeyOpenSsh);
-    const stored = w.host.secrets.get(SECRET);
+  ] as const)(
+    "keeps the old key when the deploy %s, and goes on from there",
+    async (_how, reads, said) => {
+      const w = await azure();
+      w.host.reads = [...reads];
+      const error = await failure(w.run());
+      expect(error.message).toContain(said);
+      expect(error.message).toContain(RUN_PAGE);
+      expect(error.message).toContain("The old key still works beside the new one");
+      expect(error.hint).toContain("`opscrew rotate deploy-key` again");
+      await oldKeyWorks(w);
+      expect(await deployKeyNow(w)).toBe(w.old.publicKeyOpenSsh);
+      const stored = w.host.secrets.get(SECRET);
 
-    w.host.reads = ["success"];
-    await w.run();
-    // The same new key, not another one.
-    expect(w.host.secrets.get(SECRET)).toBe(stored);
-    expect(await w.servers.keys(APP)).toEqual([await deployKeyNow(w)]);
-  });
+      w.host.reads = ["success"];
+      await w.run();
+      // The same new key, not another one.
+      expect(w.host.secrets.get(SECRET)).toBe(stored);
+      expect(await w.servers.keys(APP)).toEqual([await deployKeyNow(w)]);
+    },
+  );
 
   it("goes on following after a read that failed", async () => {
     const w = await azure();

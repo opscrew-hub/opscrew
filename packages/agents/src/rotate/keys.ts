@@ -27,6 +27,7 @@ import { commandFlags } from "../environments/choice";
 import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
 import { type RunningReads, runningInputs } from "../promote/running";
 import { dataEncryptionSecretNames } from "../provision/data-encryption";
+import type { GitPlatformSetup } from "../provision/git-platform";
 import { requireNoCloudflareMove } from "../provision/guard";
 import {
   applyExtraOwnHostPlan,
@@ -35,7 +36,6 @@ import {
   prepareOwnServer,
 } from "../provision/own";
 import { deploySecretPlace, type SecretPlace, setSecretAt } from "../provision/secrets";
-import type { GitPlatformSetup } from "../provision/git-platform";
 import type { ProvisionServices } from "../provision/types";
 import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy";
 import { requestApproval } from "../shared/approvals";

@@ -19,8 +19,8 @@ import {
   mailcowPasswordsText,
   managedCloudName,
   type PhaseDeps,
-  platformRepository,
   type ProvisionServices,
+  platformRepository,
   publishDeploySetup,
   publishPlatformRotation,
   publishRotatedKey,
@@ -642,14 +642,9 @@ async function rotateOnPlatform(
   const setup = await setupGitPlatform(deps, plan, {
     ...(provision.gitPlatform === undefined ? {} : { client: provision.gitPlatform }),
   });
-  const branch = await chooseDeployBranch(
-    deps,
-    git,
-    platformRepository(setup),
-    plan,
-    "provision",
-    { again: `opscrew rotate ${name}${input.flag}` },
-  );
+  const branch = await chooseDeployBranch(deps, git, platformRepository(setup), plan, "provision", {
+    again: `opscrew rotate ${name}${input.flag}`,
+  });
   await input.settleCopy();
   let copy: RefreshRecoveryResult | undefined;
   if (request.kind === "key") {

@@ -90,8 +90,8 @@ import { serverShell } from "../status/servers";
 import { recordAppEnvText } from "../values/record";
 import { passwordKey } from "../vpn/grants";
 import { appSecretNames, appSuccessNote, isAppName, newAppValues, withAppEnv } from "./app-values";
-import { rotateOwnSwarmServices } from "./own-swarm";
 import { rotatesOnPlatform } from "./on-platform";
+import { rotateOwnSwarmServices } from "./own-swarm";
 import {
   approveRotation,
   approveUndo,

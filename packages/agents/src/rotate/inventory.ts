@@ -413,8 +413,7 @@ export async function credentialInventory(
     {
       name: "deploy-key",
       file: paths.files.deployKey,
-      changes:
-        `The new key is added to every server and to ${gitPlatformByCicdProvider(plan.cicd.provider).displayName}, and the old one removed once a deploy with the new one passed.`,
+      changes: `The new key is added to every server and to ${gitPlatformByCicdProvider(plan.cicd.provider).displayName}, and the old one removed once a deploy with the new one passed.`,
     },
     ...(firstAppProd
       ? [

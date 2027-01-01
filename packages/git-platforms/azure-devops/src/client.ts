@@ -307,9 +307,7 @@ const BuildSchema = z.looseObject({
 /** What ran in a build: its stages, phases (a YAML job each), jobs and tasks. */
 const TimelineSchema = z.looseObject({
   records: z
-    .array(
-      z.looseObject({ type: z.string().nullish(), result: z.string().nullish() }),
-    )
+    .array(z.looseObject({ type: z.string().nullish(), result: z.string().nullish() }))
     .nullish(),
 });
 const RunSchema = z.looseObject({
