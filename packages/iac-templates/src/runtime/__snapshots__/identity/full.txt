@@ -256,6 +256,6 @@ volumes:
   kamal-proxy-config: {}
   game_docker_scoped: {}
 === .github/workflows/opscrew-deploy.yml sha256:b1bb1c9bfc8169d19c3867526c4e37444d2469813b7e966ca05d01441c8cc029
-=== opscrew/deploy-steps/deploy-upload.sh sha256:c1136c42c57ca5a5301f58b97921b481ce7f04946485d62872ec77293d4173d8
-=== opscrew/deploy-steps/deploy-start.sh sha256:ca8d065361a912488edfb2ddf82cffc9d0ad0e398e0cb708753743afcbb55ff3
+=== opscrew/deploy-steps/deploy-upload.sh sha256:cf48a0083f8ce9b7ccb201c8a1e4038b90716398f51cd00051b13f1fc005905d
+=== opscrew/deploy-steps/deploy-start.sh sha256:861e015b04e1f36cf44e3d4eaf68b0beb198d5a8e3bde2718d3a15a809cb50f8
 === opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e

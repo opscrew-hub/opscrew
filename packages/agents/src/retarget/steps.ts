@@ -87,6 +87,7 @@ import { moveProvider } from "../shared/vps-target";
 import { readWorkflowScripts } from "../shared/workflow-scripts";
 import { recordStoredValues } from "../values/record";
 import { bucketKeys, copyBucket, createBucket, movingBucket, renameBucket } from "./bucket";
+import { snapshotsBeforeMove } from "./closed";
 import { edgeMove, edgeOriginSecret, newOriginCertificate, recordEdgeOrigin } from "./edge";
 import { oldSideTarget, previousCloud } from "./layouts";
 import { isLostMove, lostImage, newSideExists, requireStillLost, rolledBackTo } from "./lost";
@@ -950,6 +951,7 @@ export async function deployFilesChanged(session: MoveSession): Promise<boolean>
     target: oldSideTarget(move),
     deploy: move.from.deploy,
     tuning: move.from.tuning,
+    snapshots: snapshotsBeforeMove(plan),
     app: { ...plan.app, ...(move.from.build !== undefined ? { build: move.from.build } : {}) },
   };
   const old = new Map(

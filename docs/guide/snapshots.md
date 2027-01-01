@@ -904,7 +904,8 @@ puts the schedule on the server or in your Portainer, or takes it away.
   cron (on Debian and Ubuntu: `apt install cron`); without it, the deploy stops and says so.
 - **In your Portainer,** small services in the app's stack take them. They copy only the services
   copied while they run, because stopping one needs Docker on the host, which the stack has no
-  access to: `--stop` is refused there. Take a snapshot with those by hand.
+  access to: `--stop` is refused there, and a move to your Portainer leaves your list out, which
+  `opscrew retarget --abort` brings back. Take a snapshot with those by hand.
 - **Not on your computer,** which isn't always on to take them, and not in a preview environment.
 
 `schedule off` leaves the snapshots already taken until you delete them. On your own server and in

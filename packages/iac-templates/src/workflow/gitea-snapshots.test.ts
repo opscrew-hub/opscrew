@@ -1,8 +1,12 @@
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { DeployPlanSchema, readArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { drillPlan, drillProject } from "../drill";
 import { GITEA_PROJECT } from "../gitea";
+import { shWorks } from "./__fixtures__/sh";
 import { partRestore, restoreFunctions, snapshotFunctions, snapshotParts } from "./snapshots";
 
 const PLAN_FIXTURE = path.resolve(
@@ -86,4 +90,67 @@ describe("self-hosted Gitea snapshots & restore drills", () => {
     expect(drillScript).toContain("/api/healthz");
     expect(drillScript).not.toContain(`docker compose -p ${GITEA_PROJECT} stop`);
   });
+});
+
+describe.skipIf(!shWorks())("Gitea, stopped for its copy (#786)", () => {
+  /** `take` in the shell with the plan's functions, against a fake Docker; Gitea runs at first. */
+  async function copying(take: string, env: Record<string, string>) {
+    const plan = await planWithGitea("postgres");
+    const root = mkdtempSync(path.join(tmpdir(), "opscrew-gitea-copy-"));
+    try {
+      const result = spawnSync("sh", ["-s"], {
+        cwd: root,
+        encoding: "utf8",
+        env: { ...process.env, ...env },
+        input: [
+          ...snapshotFunctions(plan, "app", "/srv/apps/shop"),
+          "docker() {",
+          '  case "$*" in',
+          '    *" stop -t 120 gitea") rm -f running ;;',
+          '    *" start gitea")',
+          "      ls .snapshots/*/gitea* >> at-start 2> /dev/null",
+          '      [ -z "${START_FAIL:-}" ] || return 1',
+          "      : > running ;;",
+          '    *" ps -q gitea-db") echo c ;;',
+          '    *"-cf - "* | *pg_dump*)',
+          "      echo half",
+          '      if [ -n "${CANCEL:-}" ]; then kill -s TERM "$$"; fi',
+          "      : > full",
+          "      return 1 ;;",
+          "  esac",
+          "}",
+          "df() { echo; if [ -e full ]; then echo d 9000000 0 0; else echo d 9000000 0 9000000; fi; }",
+          ": > running",
+          take,
+        ].join("\n"),
+      });
+      const list = path.join(root, "at-start");
+      return {
+        status: result.status,
+        output: result.stderr,
+        runs: existsSync(path.join(root, "running")),
+        atStart: existsSync(list) ? readFileSync(list, "utf8") : undefined,
+      };
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  it.each(["gitea", "gitea-db"])(
+    "starts again once the unfinished copy is gone, or the snapshot fails: %s",
+    async (part) => {
+      const take = `snapshot_take 20261128T090000Z manual "" ${part}`;
+      // Too full, which a deploy may go on with: Gitea runs.
+      const full = await copying(take, {});
+      expect(full).toMatchObject({ status: 2, runs: true, atStart: "" });
+      const down = await copying(take, { START_FAIL: "1" });
+      expect(down).toMatchObject({ status: 1, runs: false });
+      expect(down.output).toContain(
+        `gitea did not start again after its copy. Its output is in /srv/apps/shop/.snapshots/snapshot.log; start it with docker compose -p ${GITEA_PROJECT} start gitea.`,
+      );
+      // A cancelled run.
+      const cut = await copying(`mkdir -p .snapshots/v; part_take ${part} v`, { CANCEL: "1" });
+      expect(cut).toMatchObject({ status: 143, runs: true, atStart: "" });
+    },
+  );
 });

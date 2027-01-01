@@ -4,7 +4,12 @@ import { describe, expect, it } from "vitest";
 import { ownPlan, testPlan } from "../testing";
 import { portainerPlan } from "../testing/portainer";
 import { previewTestPlan } from "../testing/previews";
-import { droppedOffsiteLine, snapshotDesignLines, withDesignedSnapshots } from "./snapshots";
+import {
+  droppedOffsiteLine,
+  scheduleStopNote,
+  snapshotDesignLines,
+  withDesignedSnapshots,
+} from "./snapshots";
 
 const important = { dataCriticality: "important" as const };
 const SCHEDULE = { every: "weekly", keep: 4 };
@@ -83,6 +88,60 @@ describe("withDesignedSnapshots", () => {
     });
     expect(withDesignedSnapshots(ownPlan(), copied, { dataCriticality: "none" }).snapshots).toEqual(
       { offsite },
+    );
+  });
+});
+
+describe("the services a scheduled snapshot stops (#785)", () => {
+  const stops = (plan: DeployPlan, ...kinds: string[]): DeployPlan =>
+    DeployPlanSchema.parse({
+      ...plan,
+      services: [
+        ...plan.services,
+        ...kinds.map((kind) => ({ ...plan.services[0], name: kind, kind, options: {} })),
+      ],
+    });
+  const scheduled = (plan: DeployPlan, ...stop: string[]): DeployPlan =>
+    DeployPlanSchema.parse({ ...plan, snapshots: { schedule: { every: "daily", keep: 7, stop } } });
+
+  it("stay on the same target but for those the new plan refuses, which are said", () => {
+    const previous = scheduled(stops(ownPlan(), "kafka", "rabbitmq"), "kafka", "rabbitmq");
+    const fresh = stops(ownPlan(), "kafka");
+    const plan = withDesignedSnapshots(fresh, previous, important);
+    expect(DeployPlanSchema.safeParse(plan).error?.issues).toBeUndefined();
+    expect(plan.snapshots?.schedule).toEqual({ every: "daily", keep: 7, stop: ["kafka"] });
+    expect(scheduleStopNote(plan, previous)).toBe(
+      "Took rabbitmq (the plan has no such service now) out of snapshots.schedule.stop, which is [kafka] now.",
+    );
+    const none = withDesignedSnapshots(ownPlan(), previous, important);
+    expect(none.snapshots?.schedule).toEqual({ every: "daily", keep: 7, stop: [] });
+    expect(scheduleStopNote(none, previous)).toBe(
+      "Took kafka (the plan has no such service now) and rabbitmq (the plan has no such service now) out of snapshots.schedule.stop, which is [] now, so a scheduled snapshot leaves out every service that must stop for a copy.",
+    );
+    const same = withDesignedSnapshots(previous, previous, important);
+    expect(same.snapshots).toEqual(previous.snapshots);
+    expect(scheduleStopNote(same, previous)).toBeUndefined();
+  });
+
+  it("go along to the schedule design proposes for another target that can stop them", () => {
+    const previous = scheduled(stops(testPlan(), "kafka"), "kafka");
+    const own = withDesignedSnapshots(stops(ownPlan(), "kafka"), previous, important);
+    expect(own.snapshots?.schedule).toEqual({ ...SCHEDULE, stop: ["kafka"] });
+    expect(scheduleStopNote(own, previous)).toBeUndefined();
+
+    const portainer = withDesignedSnapshots(stops(portainerPlan(), "kafka"), previous, important);
+    expect(DeployPlanSchema.safeParse(portainer).error?.issues).toBeUndefined();
+    expect(portainer.snapshots?.schedule).toEqual(SCHEDULE);
+    expect(scheduleStopNote(portainer, previous)).toBe(
+      "snapshots.schedule.stop (kafka) is left out: OpsCrew stops no service for a copy on a Portainer target.",
+    );
+
+    // A cloud server's own backups come first: design proposes no schedule there.
+    const back = { ...previous, target: ownPlan().target };
+    const cloud = withDesignedSnapshots(stops(testPlan(), "kafka"), back, important);
+    expect(cloud.snapshots?.schedule).toBeUndefined();
+    expect(scheduleStopNote(cloud, back)).toBe(
+      "snapshots.schedule.stop (kafka) is left out with the schedule: design turns on no scheduled snapshots on the new target.",
     );
   });
 });

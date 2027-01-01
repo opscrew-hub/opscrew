@@ -1183,7 +1183,13 @@ describe.skipIf(!findExecutable("git"))("runRetarget", () => {
     await writeArtifact("plan", h.paths.files.plan, {
       ...before,
       app: { ...before.app, build: earlier },
-      deploy: { strategy: "recreate", drainSeconds: 45, snapshots: true, keepSnapshots: 5 },
+      deploy: {
+        strategy: "recreate",
+        drainSeconds: 45,
+        snapshots: true,
+        keepSnapshots: 5,
+        snapshotStop: [],
+      },
     });
     let summary: RetargetSummary | undefined;
     const refused = await caught(
@@ -1213,6 +1219,8 @@ describe.skipIf(!findExecutable("git"))("runRetarget", () => {
       drainSeconds: 45,
       snapshots: true,
       keepSnapshots: 5,
+      // No service stops for a copy, by the user's own choice (#785).
+      snapshotStop: [],
     });
   });
 

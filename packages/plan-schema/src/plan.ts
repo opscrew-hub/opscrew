@@ -3198,6 +3198,13 @@ export const RetargetSchema = z.strictObject({
     /** `tuning` before the move, which `--abort` gives back: what the old server needed stays there. */
     tuning: TuningSchema.optional(),
     /**
+     * `snapshots.schedule.stop` before the move, empty for none, which `--abort` gives back to a
+     * schedule that is still on: a Portainer stops no service for a copy, so a move there takes the
+     * schedule along without it (#785). Absent in a move an earlier version started, and in one to or
+     * from AWS, Azure or Google Cloud, whose `plan` has it.
+     */
+    scheduleStop: z.array(ComponentNameSchema).optional(),
+    /**
      * In a move to or from AWS, Azure or Google Cloud, which changes more of the plan than its
      * target: the whole plan of the old side. `--abort` gives it back, and `--finish` removes the old side by
      * it. Whatever reads it parses it as a plan (`planOfOldSide`).
