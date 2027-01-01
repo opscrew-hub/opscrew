@@ -79,6 +79,18 @@ describe("runner tokens", () => {
 });
 
 describe("listRunners and deleteRunner", () => {
+  it("reads every page", async () => {
+    const page = (id: number, next?: string): FakeReply => ({
+      body: { total_count: 2, runners: [{ id, name: `r${id}`, status: "online", labels: [] }] },
+      ...(next === undefined ? {} : { headers: { link: `<${next}>; rel="next"` } }),
+    });
+    const { fetch } = fakeFetch({
+      [`GET ${RUNNERS}`]: [page(1, `${GITHUB_API}${RUNNERS}?per_page=100&page=2`), page(2)],
+    });
+    const listed = await new GitHubClient({ token: TOKEN, fetch }).listRunners("acme", "shop");
+    expect(listed.map(({ id }) => id)).toEqual([1, 2]);
+  });
+
   it("lists the repository's runners with their labels and whether each runs a job", async () => {
     const { fetch, calls } = fakeFetch({
       [`GET ${RUNNERS}`]: {

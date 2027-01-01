@@ -2125,16 +2125,15 @@ export class GitHubClient {
     return knownHostsLines(this.#parse(MetaSchema, json, what).ssh_keys);
   }
 
-  /** The repository's self-hosted runners (up to 100). Needs Administration. */
+  /** The repository's self-hosted runners, every page. Needs Administration. */
   async listRunners(owner: string, repo: string): Promise<RunnerInfo[]> {
     const what = "list the repository's self-hosted runners";
-    const { json } = await this.#request(
-      "GET",
-      `/repos/${owner}/${repo}/actions/runners?per_page=100`,
-      what,
-      { permission: ADMINISTRATION_READ },
-    );
-    return this.#parse(RunnersSchema, json, what).runners.map((runner) => ({
+    const path = `/repos/${owner}/${repo}/actions/runners?per_page=100`;
+    const runners: z.infer<typeof RunnersSchema>["runners"] = [];
+    for await (const { json } of this.#pages(path, what, { permission: ADMINISTRATION_READ })) {
+      runners.push(...this.#parse(RunnersSchema, json, what).runners);
+    }
+    return runners.map((runner) => ({
       id: runner.id,
       name: runner.name,
       status: runner.status,
