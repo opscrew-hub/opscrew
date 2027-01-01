@@ -193,9 +193,8 @@ function gpgKey(home: string, email: string): void {
 }
 
 function sealer(tool: EncryptionTool): Sealer {
-  const folder = join(sealing, tool);
+  const folder = mkdtempSync(join(sealing, `${tool}-`));
   const at = (...path: string[]) => join(folder, ...path);
-  mkdirSync(folder, { recursive: true });
   if (isSharedKeyTool(tool)) {
     const keys: { id: string; key: Buffer }[] = [];
     let made = 0;
