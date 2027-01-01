@@ -131,6 +131,29 @@ describe("self-hosted Headscale agent lifecycle", () => {
     expect(saved.headscale?.hostname).toBe("hs.example.com");
   });
 
+  it("refuses while the app moves to another server, before touching anything (#791)", async () => {
+    const { deps, approvals, remote, calls } = await makeWorkspace(true);
+    const plan = await readArtifact("plan", deps.paths.files.plan);
+    const moving = {
+      ...plan,
+      retarget: {
+        from: { target: plan.target, deploy: plan.deploy },
+        step: "switched" as const,
+        empty: [],
+        startedAt: "2026-10-13T12:00:00.000Z",
+      },
+    };
+    await expect(
+      headscaleEnable(deps, moving, {
+        hostname: "hs.example.com",
+        skipOtherAppsCheck: true,
+        services: { remote },
+      }),
+    ).rejects.toThrow(/move/i);
+    expect(approvals).toHaveLength(0);
+    expect(calls).toHaveLength(0);
+  });
+
   it("refuses enabling Headscale on a Cloudflare-proxied plan", async () => {
     const { deps, remote } = await makeWorkspace(true);
     const plan = await readArtifact("plan", deps.paths.files.plan);

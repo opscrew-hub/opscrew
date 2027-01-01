@@ -1124,6 +1124,11 @@ offers a snapshot first), so back up your data first and restore it on the new t
 - **An Edge Agent environment in Portainer:** use an environment Portainer reaches through its
   Docker socket or the Portainer Agent, or a server. Otherwise remove the app with `destroy` and
   set it up there with `interview`, `design` and `provision`.
+- **A server with [self-hosted Gitea](gitea-self-hosted.md) or self-hosted Headscale:** a move takes
+  neither along. First copy out what you need (Gitea's repositories, Headscale's users and access
+  policy), then turn them off with `npx opscrew addon disable gitea` or `headscale`, and move. Your
+  own server keeps their data after that; a server OpsCrew created is deleted with it when the move
+  finishes. On a new server of the app's own you can turn them on again, and they start empty.
 - **Two Portainer environments,** in one Portainer or two (the app has one deploy branch and one
   Portainer token): move the app to a server first, then into the other environment; or remove it
   with `destroy` and set it up there with `provision`.

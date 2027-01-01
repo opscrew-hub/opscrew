@@ -226,6 +226,9 @@ npx opscrew addon disable gitea --delete-data
     while the app's plan has Gitea: turn it off first with `opscrew addon disable gitea`, which keeps
     its data, or with `--delete-data`, which deletes it. When its data was kept, `destroy` ends with
     the commands that remove it.
+- **Moving the app (`opscrew retarget`):** a move doesn't take Gitea along, and stops before any change
+  while it is on; see [What can't move yet](retarget.md#what-cant-move-yet). Data you kept with
+  `addon disable` stays on the old server, and goes with it when OpsCrew deletes that server.
 - **Known gap — secret rotation:** `opscrew rotate` does not yet automate rotating Gitea's internal
   keys (`SECRET_KEY`, `INTERNAL_TOKEN`, JWT secrets) or Postgres password. Keep `gitea_secrets.json`
   backed up via `opscrew secrets backup` so re-enables always reuse the existing `SECRET_KEY`.

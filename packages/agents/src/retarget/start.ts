@@ -96,6 +96,7 @@ import { type OwnFirstApp, ownFirstApp, recordOwnFirstApp } from "../shares/own-
 import { letsIn } from "../shares/web-ports";
 import { serverShell } from "../status/servers";
 import { tuningAfterMove } from "../tuning";
+import { requireNoAddonsLeft } from "./addons";
 import { besideFirstApp } from "./beside";
 import {
   bucketChoice,
@@ -1459,6 +1460,12 @@ export async function startMove(
         // Its stacks are in this computer's record of the Portainer, or the move stopped above.
         ...(from.provider === "portainer" ? { known: true as const } : {}),
       });
+
+  // Last of what this computer knows, so nobody turns an add-on off for a move that can't start.
+  if (!isLost) {
+    const beside = options.sharedServer !== undefined;
+    requireNoAddonsLeft(plan, { to, beside, flags, again: moveAgain });
+  }
 
   // From here the old side's connection is set aside, and the new side's takes its slot: a stop
   // before the move is recorded puts it back, so nothing is changed.

@@ -426,7 +426,7 @@ export function serverData(
  */
 export function dataWarning(
   plan: Pick<DeployPlan, "services" | "storage" | "target"> &
-    Pick<Partial<DeployPlan>, "mailServer">,
+    Pick<Partial<DeployPlan>, "mailServer" | "portainer" | "observability">,
   serverDeleted: boolean,
   target: Pick<CloudDeployTarget, "provider" | "backups"> = cloudTarget(plan.target),
 ): string | undefined {
@@ -439,6 +439,9 @@ export function dataWarning(
     mailServer: plan.mailServer,
   });
   lost.push(`any files the app stored on the ${texts.noun}`);
+  if (plan.portainer?.enabled === true) lost.push("Portainer's users and settings");
+  const beszel = plan.observability?.beszel;
+  if (beszel?.enabled === true && beszel.mode === "hub") lost.push("Beszel's users and history");
   if (target.backups && texts.deletedBackups) lost.push(texts.deletedBackups);
   const deleted =
     cancelTerm(target.provider) === undefined

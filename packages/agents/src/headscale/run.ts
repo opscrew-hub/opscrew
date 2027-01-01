@@ -34,6 +34,7 @@ import {
 import { ADDON_PHASE } from "../addons/settings";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
+import { requireNoMoveInProgress } from "../provision/guard";
 import {
   HEADSCALE_VERSION,
   type HeadscaleEnableRequest,
@@ -175,6 +176,8 @@ export async function headscaleEnable(
   const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   const command = `opscrew addon enable headscale${flag}`;
   requireHeadscaleTarget(plan, command);
+  // The move would leave it on the old server, or delete it with that server (#791).
+  requireNoMoveInProgress(plan);
   await requireExclusiveServerAddon(
     deps,
     plan,

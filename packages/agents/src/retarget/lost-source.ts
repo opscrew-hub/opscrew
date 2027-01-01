@@ -17,12 +17,12 @@ import {
   APP_SERVER,
   appCopyServers,
   type DeployPlan,
-  giteaOf,
   snapshotFolders,
   snapshotOffsiteOf,
 } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import { z } from "zod";
+import { GITEA_ADDON, HEADSCALE_ADDON } from "../addons/with-data";
 import type { PhaseDeps } from "../context";
 import { readValidJson } from "../shared";
 import { serverWords } from "../shared/server-address";
@@ -511,11 +511,12 @@ export function dataLines(plan: DeployPlan, data: LostData, flags: string): stri
   const { name } = plan.app;
   const { copy, empty } = data;
   const parts = lostParts(plan);
-  const gitea =
-    giteaOf(plan) === undefined
-      ? []
-      : ["Your self-hosted Gitea was on that server too, and this move doesn't bring it back."];
-  if (parts.length === 0) return [`Data: ${name} kept none on that server.`, ...gitea];
+  const addons = [GITEA_ADDON, HEADSCALE_ADDON]
+    .filter((addon) => addon.on(plan))
+    .map(
+      ({ label }) => `Your ${label} was on that server too, and this move doesn't bring it back.`,
+    );
+  if (parts.length === 0) return [`Data: ${name} kept none on that server.`, ...addons];
   const uncopiedFolders = snapshotFolders(plan, "none");
   const uncopied = uncopiedFolders.map(({ name }) => name);
   const none =
@@ -532,7 +533,7 @@ export function dataLines(plan: DeployPlan, data: LostData, flags: string): stri
         : "Data that was on that server. You start each part empty, so all of it is lost here:",
       ...parts.map(loses),
       ...none,
-      ...gitea,
+      ...addons,
     ];
   }
   const taken = formatUtc(copy.taken);
@@ -557,7 +558,7 @@ export function dataLines(plan: DeployPlan, data: LostData, flags: string): stri
           return `The app's own files are older than ${db}: the files are as at ${taken}, and ${db} went on after that${since === undefined ? "" : ` (it was promoted on ${formatUtc(since)})`}. Rows in it may name files that are gone.`;
         })
       : []),
-    ...gitea,
+    ...addons,
     ...copy.notes,
   ];
 }
