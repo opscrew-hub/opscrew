@@ -96,6 +96,7 @@ import { type OwnFirstApp, ownFirstApp, recordOwnFirstApp } from "../shares/own-
 import { letsIn } from "../shares/web-ports";
 import { serverShell } from "../status/servers";
 import { tuningAfterMove } from "../tuning";
+import { requireNoAddonsLeft } from "./addons";
 import { besideFirstApp } from "./beside";
 import {
   bucketChoice,
@@ -1401,6 +1402,7 @@ export async function startMove(
       );
     }
   }
+  if (!isLost) requireNoAddonsLeft(plan, flags, moveAgain);
   const services = options.services ?? {};
   // The app's bucket at a provider moves with it to the other cloud provider, else it stays.
   const bucket = bucketChoice(plan, to, {
