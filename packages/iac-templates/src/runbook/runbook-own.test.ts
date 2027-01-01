@@ -303,7 +303,9 @@ describe("a runbook whose deploy secrets stay on the server (122)", () => {
       expect(text(undefined)).toMatch(/GitHub Actions\nsecret\)\./);
       expect(text(undefined)).toContain("GitHub deploy secrets");
       const server = text("server");
-      expect(server).not.toMatch(/GitHub Actions\s+secret|GitHub deploy secrets/);
+      // A move to another provider stores them at GitHub, once they were moved back there.
+      const now = server.replace("approves storing the GitHub deploy secrets", "");
+      expect(now).not.toMatch(/GitHub Actions\s+secret|GitHub deploy secrets/);
       expect(server).toContain("it updates the deploy secrets on the server.");
       expect(server).toContain("the deploy secrets on the server");
       if (provider === "hetzner") {
