@@ -20,7 +20,6 @@ import {
   encryptedValuesStop,
   formatPlainAppValue,
   inspectOpenPullRequests,
-  type ProvisionServices,
   type PublishResult,
   parseDotenv,
   platformRepository,
@@ -54,7 +53,7 @@ import {
 import { readArtifact } from "@opscrew/plan-schema";
 import type { Command } from "commander";
 import type { CliContext } from "../context";
-import { createPhaseDeps, promptsOf, servicesOf } from "../deps";
+import { type CliServices, createPhaseDeps, promptsOf, servicesOf } from "../deps";
 import { collect, runApprovalPlanOnly } from "../ui/deploy";
 import { type AppEnvFlags, addEnvOption, chooseEnvironment, givenFlags } from "../ui/environment";
 import { textTable } from "../ui/output";
@@ -75,7 +74,7 @@ interface ChangeFlags extends AppEnvFlags {
 }
 
 /** What reaches the app's own server, where a plan may keep its deploy secrets. */
-const storeServices = ({ remote, host }: ProvisionServices) => ({
+const storeServices = ({ remote, host }: NonNullable<CliServices["provision"]>) => ({
   ...(remote === undefined ? {} : { remote }),
   ...(host === undefined ? {} : { host }),
 });

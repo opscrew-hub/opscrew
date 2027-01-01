@@ -19,7 +19,6 @@ import {
   mailcowPasswordsText,
   managedCloudName,
   type PhaseDeps,
-  type ProvisionServices,
   publishDeploySetup,
   publishRotatedKey,
   pushStorageEnvAndRedeploy,
@@ -86,7 +85,7 @@ import {
 import type { Command } from "commander";
 import { checkConfirmName, FlagConfirmation, hashListed } from "../approval";
 import type { CliContext } from "../context";
-import { createPhaseDeps, servicesOf } from "../deps";
+import { type CliServices, createPhaseDeps, servicesOf } from "../deps";
 import { quietReporter } from "../reporter";
 import { collect, refusePlanOnlyWithApprove, runApprovalPlanOnly } from "../ui/deploy";
 import { type AppEnvFlags, addEnvOption, chooseEnvironment, givenFlags } from "../ui/environment";
@@ -563,7 +562,7 @@ async function rotateServicesOf(
   options: {
     undo: boolean;
     github: () => GitHubSetup;
-    provision: ProvisionServices;
+    provision: NonNullable<CliServices["provision"]>;
     /** The servers' shell and the waits for a running deploy. */
     servers: Pick<RotateServicesOptions, "remote" | "sleep" | "now">;
   },

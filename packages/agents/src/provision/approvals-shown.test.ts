@@ -140,7 +140,9 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "provision/replica.ts": { named: 2 },
   "provision/secrets-consent.ts": { applying: 1 },
   "provision/secrets.ts": { applying: 3 },
-  "provision/server-secrets.ts": { planned: 1 },
+  // The removal of its store ends a move back, once the deploys read the Git host again (122).
+  "provision/server-secrets.ts": { planned: 1, applying: 1 },
+  "provision/server-secrets-move.ts": { applying: 1 },
   "provision/shared-cloudflare.ts": { planned: 1 },
   "provision/stale-root.ts": { applying: 1 },
   "provision/storage.ts": { planned: 1 },
