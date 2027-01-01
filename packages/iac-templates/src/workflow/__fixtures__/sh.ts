@@ -1,3 +1,4 @@
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: shell syntax, not JavaScript templates.
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -120,6 +121,34 @@ export const COMPOSE_PROLOGUE: readonly string[] = [
   '    echo "$_is"; exit 0 ;;',
   "esac",
 ];
+
+/**
+ * The fake `ssh` of a deploy step: a bash function that runs the command, or the script on its
+ * stdin, here, with `/srv/` and `/mnt/` in $WORK, in a file it writes too; each call is logged in
+ * $WORK/calls.log.
+ */
+export const FAKE_SSH = [
+  "ssh() {",
+  '  while [[ "$1" != deploy@* ]]; do shift; done',
+  "  shift",
+  '  echo "ssh $*" >> "$WORK/calls.log"',
+  '  if [[ "$1" == sh && "$2" == -s ]]; then',
+  "    shift 2",
+  '    [[ "${1:-}" == -- ]] && shift',
+  '    local script; script="$(cat)"',
+  '    script="${script//\\/srv\\//$WORK/srv/}"',
+  '    printf "%s\\n" "${script//\\/mnt\\//$WORK/mnt/}" | sh -s -- "$@"',
+  "  else",
+  '    local command="$*"; command="${command//\\/srv\\//$WORK/srv/}"',
+  '    command="${command//\\/mnt\\//$WORK/mnt/}"',
+  '    if [[ "$command" == *"cat > "* ]]; then',
+  '      sed "s#/srv/#$WORK/srv/#g; s#/mnt/#$WORK/mnt/#g" | sh -c "$command"',
+  "    else",
+  '      sh -c "$command"',
+  "    fi",
+  "  fi",
+  "}",
+].join("\n");
 
 /**
  * The fake `flock`: logs its call among docker's ($WORK/docker.log); with FLOCK_BUSY, a bounded

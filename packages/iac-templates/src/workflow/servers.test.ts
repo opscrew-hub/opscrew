@@ -22,8 +22,8 @@ import { garageStoragePlan } from "../catalog/__fixtures__/plans";
 import { POOLER_PORT } from "../catalog/pooler";
 import { renderCompose } from "../runtime";
 import { workflowWithScripts } from "./__fixtures__/deploy-scripts";
-import { inEnvironment, jobYaml, serverPlan, splitPlan } from "./__fixtures__/plans";
-import { FAKE_FLOCK, fakeBin, runSh, shWorks, write } from "./__fixtures__/sh";
+import { inEnvironment, jobYaml, linksPlan, serverPlan, splitPlan } from "./__fixtures__/plans";
+import { FAKE_DF, FAKE_FLOCK, FAKE_SSH, fakeBin, runSh, shWorks, write } from "./__fixtures__/sh";
 import { DEPLOY_SECRETS, deploySecretNamesFor, serverDeploySecrets } from "./index";
 import { portRepair, standbysPublished } from "./servers";
 import { ROLLBACK_APPROVAL_FILE, RUNNING_FILE } from "./snapshots";
@@ -686,28 +686,6 @@ describe("the deploy on the storage server (076, T7609)", () => {
 });
 
 describe.skipIf(!shWorks())("the storage volume's check on a fake server (076, T7609)", () => {
-  /**
-   * The fake `ssh`: runs the command, or the script on its stdin, here, with `/srv/` and `/mnt/`
-   * in $WORK; each call is logged in $WORK/calls.log, as the fake tools log theirs.
-   */
-  const FAKE_SSH = [
-    "ssh() {",
-    '  while [[ "$1" != deploy@* ]]; do shift; done',
-    "  shift",
-    '  echo "ssh $*" >> "$WORK/calls.log"',
-    '  if [[ "$1" == sh && "$2" == -s ]]; then',
-    "    shift 2",
-    '    [[ "${1:-}" == -- ]] && shift',
-    '    local script; script="$(cat)"',
-    '    script="${script//\\/srv\\//$WORK/srv/}"',
-    '    printf "%s\\n" "${script//\\/mnt\\//$WORK/mnt/}" | sh -s -- "$@"',
-    "  else",
-    '    local command="$*"; command="${command//\\/srv\\//$WORK/srv/}"',
-    '    sh -c "${command//\\/mnt\\//$WORK/mnt/}"',
-    "  fi",
-    "}",
-  ].join("\n");
-
   let work = "";
   beforeEach(() => {
     work = mkdtempSync(join(tmpdir(), "opscrew-storage-check-")).replaceAll("\\", "/");
@@ -1260,6 +1238,143 @@ describe("the storage volume's check before the rollback and the running record 
       });
       const allowedOut = `${allowed.stdout ?? ""}${allowed.stderr ?? ""}`;
       expect(allowed.status, allowedOut).toBe(0);
+    });
+  });
+});
+
+describe("the release snapshot on a storage server without services (076, #778)", () => {
+  const STEP = "Update snapshots on the storage server files";
+  /** {@link linksPlan} on each Git host whose pipeline has steps for the app's other servers. */
+  const HOSTS = ["github-actions", "forgejo-actions", "gitea-actions"] as const;
+  const onHost = (provider: (typeof HOSTS)[number], deploy: object = {}) => {
+    const plan = linksPlan();
+    const { workflowPath: _path, registry: _registry, ...cicd } = plan.cicd;
+    return DeployPlanSchema.parse({
+      ...plan,
+      deploy: { ...plan.deploy, ...deploy },
+      ...(provider === "github-actions"
+        ? {}
+        : { cicd: { ...cicd, provider, host: "git.example.com" } }),
+    });
+  };
+  const OLD = `ghcr.io/acme/shop@sha256:${"a".repeat(64)}`;
+  const NEW = `ghcr.io/acme/shop@sha256:${"b".repeat(64)}`;
+
+  it.each(HOSTS)("takes the server's part before the app's switch on %s", (provider) => {
+    const plan = onHost(provider);
+    const step = stepOf(plan, STEP);
+    expect(step.env).toMatchObject({
+      IMAGE: expect.stringContaining("outputs.image"),
+      MODE: expect.any(String),
+      RUNNING: expect.stringContaining("steps.outgoing.outputs."),
+    });
+    expect(step.run).toContain(`sh -s -- "$IMAGE" "$MODE" "$RUNNING" <<'REMOTE'`);
+    expect(step.run).toContain(
+      'snapshot_cmd_take release --version "sha256:${running##*@sha256:}" > /dev/null || snap=$?',
+    );
+    // No Compose service runs there: nothing is left out for want of a container.
+    expect(step.run).not.toContain("docker compose ps");
+    const names = steps(plan).map((s) => s.id ?? s.name);
+    expect(names.indexOf("outgoing")).toBeLessThan(names.indexOf(STEP));
+    expect(names.indexOf(STEP)).toBeLessThan(names.indexOf("start"));
+  });
+
+  it.each(HOSTS)("only uploads its snapshot.sh without release snapshots on %s", (provider) => {
+    const step = stepOf(onHost(provider, { snapshots: false }), STEP);
+    expect(Object.keys(step.env ?? {})).toEqual(["HOST"]);
+    expect(step.run).toContain("/snapshot.sh");
+    expect(step.run).not.toContain("snap=$?");
+  });
+
+  it("names the storage folder's snapshots in the rollback's script", () => {
+    const script = serverRollbackCommands(linksPlan(), "files").join("\n");
+    expect(script).toContain(
+      "is no longer complete on the server files (in /mnt/files/.snapshots)",
+    );
+    expect(script).toContain('$(cat /mnt/files/.snapshots/"$target"/taken)');
+  });
+
+  describe.skipIf(!shWorks())("on a fake server", () => {
+    let work = "";
+    const taken = () => `${work}/mnt/files/.snapshots/${"a".repeat(64)}`;
+    beforeEach(() => {
+      work = mkdtempSync(join(tmpdir(), "opscrew-storage-release-")).replaceAll("\\", "/");
+      fakeBin(work, {
+        // The tar, then its count and size; nothing works once $WORK/broken exists.
+        docker: [
+          "#!/bin/sh",
+          '[ ! -f "$WORK/broken" ] || exit 1',
+          'case "$*" in *"tar -tvf"*) cat > /dev/null; echo "1 4" ;; *) echo tar ;; esac',
+        ].join("\n"),
+        crontab: ["#!/bin/sh", "exit 1"].join("\n"),
+        df: FAKE_DF,
+        flock: FAKE_FLOCK,
+      });
+      write(`${work}/mnt/files/.opscrew-volume`, "opscrew-volume 1 shop files\n");
+      write(`${work}/mnt/files/shop/files/a.txt`, "data");
+    });
+    afterEach(() => rmSync(work, { recursive: true, force: true }));
+
+    /** Runs the storage server's step of a deploy of NEW while `running` runs. */
+    function deploy(running: string, mode = "deploy") {
+      const file = join(work, "step.sh");
+      const { run } = stepOf(linksPlan(), STEP);
+      writeFileSync(file, `export PATH="$(cd "$WORK/bin" && pwd):$PATH"\n${FAKE_SSH}\n${run}`);
+      const result = spawnSync("bash", [file], {
+        env: {
+          ...process.env,
+          WORK: work,
+          HOST: "203.0.113.20",
+          RUNNER_TEMP: `${work}/tmp`,
+          IMAGE: NEW,
+          MODE: mode,
+          RUNNING: running,
+        },
+        encoding: "utf8",
+      });
+      return { status: result.status, output: `${result.stdout}${result.stderr}` };
+    }
+
+    it("copies the files as the outgoing version's snapshot", () => {
+      const { status, output } = deploy(OLD);
+      expect(status, output).toBe(0);
+      expect(output).toContain(
+        "OpsCrew took a snapshot of the data on the server files before this release: a rollback to the previous version can restore it.",
+      );
+      expect(JSON.parse(readFileSync(`${taken()}/about.json`, "utf8"))).toMatchObject({
+        kind: "release",
+        version: `sha256:${"a".repeat(64)}`,
+        services: [{ name: "files", kind: "storage-files", file: "storage-files.tar", files: 1 }],
+      });
+    });
+
+    it("stops the deploy when the copy fails, and keeps no half of it", () => {
+      write(`${work}/broken`, "");
+      const { status, output } = deploy(OLD);
+      expect(status).toBe(1);
+      expect(output).toContain(
+        "::error::The snapshot of the data on the server files before this release failed, so the new version was not started and the previous version keeps serving.",
+      );
+      expect(existsSync(taken())).toBe(false);
+    });
+
+    it("warns and goes on when the disk is too full for a copy", () => {
+      write(`${work}/disk-full`, "");
+      const { status, output } = deploy(OLD);
+      expect(status, output).toBe(0);
+      expect(output).toContain("::warning::The disk that holds ");
+      expect(output).toContain("so OpsCrew takes no snapshot of the data there this time");
+      expect(existsSync(taken())).toBe(false);
+    });
+
+    it.each([
+      ["a first deploy", "", "deploy"],
+      ["a deploy of the version that runs", NEW, "deploy"],
+      ["a rollback", OLD, "rollback"],
+    ])("takes none on %s", (_, running, mode) => {
+      const { status, output } = deploy(running, mode);
+      expect(status, output).toBe(0);
+      expect(existsSync(`${work}/mnt/files/.snapshots`)).toBe(false);
     });
   });
 });

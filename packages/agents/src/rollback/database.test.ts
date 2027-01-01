@@ -782,9 +782,23 @@ describe.skipIf(!SH_AVAILABLE)("the database step with a database on an extra se
   /**
    * `shop` in staging with `db` on the server `data`: the app's folder on its server and on
    * `data`, each a fake reached at its address, the latter's recorded unless `reachable` is false.
+   * With `storage`, `db` is on the app's server and `data` is the storage server of its files (076).
    */
-  async function split(o: { reachable?: boolean; migrations?: boolean } = {}) {
-    const base = splitPlan();
+  async function split(
+    o: { reachable?: boolean; migrations?: boolean; storage?: "sftp-links" } = {},
+  ) {
+    const placed = splitPlan();
+    const base =
+      o.storage === undefined
+        ? placed
+        : {
+            ...placed,
+            services: placed.services.map(({ server: _server, ...service }) => service),
+            servers: placed.servers?.map((server) => ({
+              ...server,
+              storage: { kind: o.storage, hostname: "storage.shop.example.com", volumeGb: 50 },
+            })),
+          };
     const plan = {
       ...base,
       environment: { name: "staging" },
@@ -813,8 +827,84 @@ describe.skipIf(!SH_AVAILABLE)("the database step with a database on an extra se
     });
     const step = (options: RollbackRun["options"] = {}) =>
       databaseStep(run(options), { current: CURRENT, target: TARGET, words: WORDS });
-    return { app, data, run, step };
+    return { app, data, deps, run, step };
   }
+
+  /** The copy of the files on the storage server `data`, and where it keeps its snapshots. */
+  const FILES = { name: "data", kind: "storage-files", file: "storage-files.tar", size: 4 };
+  const ON_VOLUME = "storage/.snapshots";
+
+  it("offers the release's snapshot with the storage server's files, and says what becomes of them (#778)", async () => {
+    const { app, data, step } = await split({ storage: "sftp-links" });
+    await app.snapshot(hex(TARGET), TAKEN);
+    await data.snapshot(hex(TARGET), "2026-10-11T11:28:00Z", [FILES], ON_VOLUME);
+    const chosen = await step();
+    expect(chosen.choice).toBe("snapshot");
+    expect(chosen.lines[0]).toBe(
+      `Database: Restore the snapshot taken 2026-10-11 11:30 UTC, when ${WORDS} stopped running. Everything written since is lost. The app's files on server data go back too, to their copy of 2026-10-11 11:28 UTC: files added since are deleted.`,
+    );
+    expect(data.commands[0]).toBe(
+      readScript("/srv/apps/shop", [`/srv/storage/.snapshots/${hex(TARGET)}/about.json`]),
+    );
+    await chosen.leave();
+    const line = `${hex(TARGET)} snapshot ${EXPIRY}\n`;
+    expect(await data.read(ROLLBACK_APPROVAL_FILE)).toBe(line);
+    expect(await app.read(ROLLBACK_APPROVAL_FILE)).toBe(line);
+  });
+
+  it("offers no snapshot the storage server holds no whole copy of: names it, and what can still be restored (#778)", async () => {
+    const why = `Server data keeps no complete snapshot of ${WORDS}: a deploy takes one when it replaces a version, and each server keeps those of the last 3. What the app's server keeps can still be restored: roll back with --database keep, then run \`opscrew restore ${hex(TARGET)} --env staging --only db\`.`;
+    const { app, data, deps, step } = await split({ storage: "sftp-links" });
+    await app.snapshot(hex(TARGET), TAKEN);
+    // None at all, one still being written, and one without its record.
+    for (const written of [
+      undefined,
+      `${ON_VOLUME}/${hex(TARGET)}.partial/storage-files.tar`,
+      `${ON_VOLUME}/${hex(TARGET)}/storage-files.tar`,
+    ]) {
+      if (written !== undefined) await data.write(written, "part");
+      expect((await step()).choice, written).toBe("keep");
+      expect((await failure(step({ database: "snapshot" }))).message).toBe(
+        `${why} Nothing was changed.`,
+      );
+    }
+    // Said without being asked for, but not to who keeps the data anyway.
+    const warned = () => deps.reporter.lines.filter(({ message }) => message.includes(why)).length;
+    expect(warned()).toBe(3);
+    await step({ database: "keep" });
+    expect(warned()).toBe(3);
+  });
+
+  it("names the app's server when only the storage server holds the snapshot (#778)", async () => {
+    const { data, step } = await split({ storage: "sftp-links" });
+    await data.snapshot(hex(TARGET), TAKEN, [FILES], ON_VOLUME);
+    expect((await failure(step({ database: "snapshot" }))).message).toBe(
+      `The app's server keeps no complete snapshot of ${WORDS}: a deploy takes one when it replaces a version, and each server keeps those of the last 3. What server data keeps can still be restored: roll back with --database keep, then run \`opscrew restore ${hex(TARGET)} --env staging --only data\`. Nothing was changed.`,
+    );
+  });
+
+  it("offers no set of snapshots from different deploys as one (#778)", async () => {
+    const { app, data, step } = await split({ storage: "sftp-links" });
+    await app.snapshot(hex(TARGET), TAKEN);
+    // Left from the first time this version ran: the disk was too full for a newer one.
+    await data.snapshot(hex(TARGET), "2026-10-09T08:00:00Z", [FILES], ON_VOLUME);
+    expect((await step()).choice).toBe("keep");
+    expect((await failure(step({ database: "snapshot" }))).message).toBe(
+      `The snapshots of ${WORDS} are of different deploys (on the app's server at 2026-10-11 11:30 UTC and server data at 2026-10-09 08:00 UTC): a later deploy could not copy the data on every server, as when a disk is too full. Together they are no state the app was ever in, so the rollback can't restore them. What the app's server and server data keep can still be restored: roll back with --database keep, then run \`opscrew restore ${hex(TARGET)} --env staging --only db\` or \`opscrew restore ${hex(TARGET)} --env staging --only data\`. Nothing was changed.`,
+    );
+  });
+
+  it("says that the files stay when there was no folder to copy yet (#778)", async () => {
+    const { app, data, step } = await split({ storage: "sftp-links" });
+    await app.snapshot(hex(TARGET), TAKEN);
+    const skipped = { name: "data", kind: "storage-files", skipped: true };
+    await data.snapshot(hex(TARGET), TAKEN, [skipped], ON_VOLUME);
+    const { lines } = await step();
+    expect(lines[0]).not.toContain("The app's files");
+    expect(lines[1]).toBe(
+      "Kept as they are, since the snapshot holds no copy of them: the app's files on server data (their folder did not exist yet).",
+    );
+  });
 
   it("clears every approval, the app's server's first, even when an extra server fails or can't be reached", async () => {
     const line = `${hex(TARGET)} snapshot ${EXPIRY}\n`;
