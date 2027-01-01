@@ -45,6 +45,7 @@ import {
   createTestPhaseDeps,
   FakeSecretStore,
   ScriptedApprovalHandler,
+  ScriptedRunner,
   SERVER_IPV4,
   type TestPhaseDeps,
   testKeyMaker,
@@ -598,6 +599,36 @@ describe("rotateServices on one server", () => {
       expect(store.secrets).toEqual({ OPSCREW_APP_ENV: appEnv, OPSCREW_SERVICE_DB_ENV: dbEnv });
       expect(w.github.secrets.size).toBe(0);
       expect(w.github.variable).toBeUndefined();
+    });
+
+    it("changes nothing while the deploy branch reads GitHub's copies, whatever the old mark says", async () => {
+      const { w, store, run } = await onServer();
+      const { workflowPath } = w.plan.cicd;
+      await writeFile(
+        w.deps.paths.files.deploySecrets,
+        JSON.stringify({ repo: "acme/shop", names: ["OPSCREW_STAGING_APP_ENV"] }),
+      );
+      const branch = { pipeline: "secrets.OPSCREW_STAGING_APP_ENV" };
+      const git = new ScriptedRunner((_command, args) => {
+        const stdout = args.includes("rev-parse")
+          ? "c".repeat(40)
+          : args.at(-1)?.endsWith(`:${workflowPath}`)
+            ? branch.pipeline
+            : "";
+        return ok(args.includes("get-url") ? "https://github.com/acme/shop.git\n" : stdout);
+      });
+      w.deps.runner = git;
+      expect(store.used).toBe(store.version);
+      const error = await failure(run());
+      expect(error.message).toContain("still reads the Git host's");
+      expect(w.log).toEqual([]);
+      expect(store.applied).toEqual([]);
+      expect((await generated(w)).dbPassword).toBe(w.old.dbPassword);
+
+      branch.pipeline = "cd .deploy-secrets";
+      await run();
+      expect(w.log).toContain("app rotate");
+      expect((await generated(w)).dbPassword).not.toBe(w.old.dbPassword);
     });
 
     it("changes nothing when its write is refused", async () => {

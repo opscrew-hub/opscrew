@@ -23,6 +23,7 @@ import {
   FIRST_STORE_VERSION,
   ScriptedApprovalHandler,
   ScriptedRunner,
+  storeServerSecrets,
   testPlan,
   withServerSecrets,
 } from "../testing";
@@ -30,7 +31,7 @@ import { changeAppValues, checkValueChange, serverSecretsNote } from "../values"
 import { writeAppValues } from "../values/record";
 import { changeAgentValues } from "./agent-values";
 import { setDeploySecrets } from "./secrets";
-import { movingBack, requireMovedBack, storeServerSecrets } from "./server-secrets";
+import { movingBack, requireMovedBack } from "./server-secrets";
 import {
   endMoveBack,
   removeHostCopies,
@@ -344,6 +345,29 @@ describe("moving back to the Git host (122, FR-12210)", () => {
     for (const value of [KEY, PASSWORD, SSH_KEY]) expect(w.seen()).not.toContain(value);
   });
 
+  it("changes no value over an old mark while the deploy branch reads GitHub's again", async () => {
+    const w = await moved();
+    await w.provision(atHost);
+    w.deploy(atHost);
+    // Back on the server without the last provision, and without a merge: the mark is the old one.
+    await w.provision(plan);
+    expect(w.store.used).toBe(w.store.version);
+    expect(w.api.secrets.get("OPSCREW_APP_ENV")).toBe(ENV);
+    for (const pipeline of ["secrets.OPSCREW_APP_ENV", undefined]) {
+      w.branch.pipeline = pipeline;
+      const error = await failure(w.change(plan, NEW_KEY));
+      expect(error.code).toBe("PHASE_PRECONDITION");
+      expect(error.message).toContain(
+        pipeline === undefined ? "couldn't read the deploy branch" : "still reads the Git host's",
+      );
+    }
+    expect(w.store.secrets?.OPSCREW_APP_ENV).toBe(ENV);
+    // Merged: the next deploy reads the server's.
+    w.deploy(plan);
+    await w.change(plan, NEW_KEY);
+    expect(w.store.secrets?.OPSCREW_APP_ENV).toContain(NEW_KEY);
+  });
+
   it("keeps the server's when the user refuses, and says how to go on", async () => {
     const w = await moved({ approve: (title) => !title.startsWith("Remove the app's") });
     await w.provision(atHost);
@@ -414,6 +438,11 @@ describe("where the deploy secrets are (122, FR-12211, FR-12213)", () => {
     w.store.damaged = true;
     expect(await drift()).toMatchObject([{ restoredByProvision: true }]);
     w.store.damaged = false;
+    w.store.left = true;
+    expect(await drift()).toMatchObject([{ restoredByProvision: true }]);
+    await w.provision(plan);
+    expect(w.store.left).toBe(false);
+    expect(await drift()).toEqual([]);
     w.store.secrets = undefined;
     expect((await drift())[0]?.detail).toContain("is gone");
     expect(notes).toEqual([]);

@@ -123,6 +123,9 @@ export async function hostCopiesCheck(
   }
 }
 
+const LEFT_BESIDE =
+  "A write that was cut off left the folder of another set there, with its values, which nothing reads.";
+
 /** What differs of the set on the app's server from the one this computer wrote; none for any other plan. */
 export async function deploySecretsDrift(
   deps: PhaseDeps,
@@ -156,16 +159,16 @@ export async function deploySecretsDrift(
     }
     if (look.state === "none") {
       // A plan that turned it on and wasn't provisioned since has none yet.
-      return kept === undefined
-        ? []
-        : difference("The set this computer wrote is gone, so the next deploy stops.", true);
+      if (kept !== undefined) {
+        return difference("The set this computer wrote is gone, so the next deploy stops.", true);
+      }
+      return look.left === true ? difference(LEFT_BESIDE, true) : [];
     }
-    return ours
-      ? []
-      : difference(
-          kept === undefined
-            ? "This computer has no record of writing the set there. Bring it here: `git pull`, then `opscrew secrets restore`."
-            : "Something else wrote another set since this computer last did. Bring its values here: `git pull`, then `opscrew secrets restore`.",
+    if (ours) return look.left === true ? difference(LEFT_BESIDE, true) : [];
+    return difference(
+      kept === undefined
+        ? "This computer has no record of writing the set there. Bring it here: `git pull`, then `opscrew secrets restore`."
+        : "Something else wrote another set since this computer last did. Bring its values here: `git pull`, then `opscrew secrets restore`.",
           false,
         );
   } catch (error) {

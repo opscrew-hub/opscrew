@@ -4,9 +4,15 @@
  */
 import type { ApplyOptions, HostPlan } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
+import { exists, writeFileAtomic } from "@opscrew/core";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import type { ServerSecretsServices } from "../provision/server-secrets";
+import {
+  approveServerSecrets,
+  type ServerSecretsResult,
+  type ServerSecretsServices,
+  type ServerSecretsWrite,
+} from "../provision/server-secrets";
 import { ensureDeployKey, recordServerAddress } from "../shared";
 import { keepStoreVersion } from "../shared/secret-dates";
 import { SERVER_IPV4 } from "./deploy";
@@ -27,11 +33,22 @@ export function withServerSecrets(plan: DeployPlan): DeployPlan {
   });
 }
 
+/** Writes the store at once: `approveServerSecrets`, then its first write. */
+export async function storeServerSecrets(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  write: Omit<ServerSecretsWrite, "afterwards">,
+): Promise<ServerSecretsResult> {
+  return (await approveServerSecrets(deps, plan, write)).first.write();
+}
+
 export class FakeSecretStore {
   version = FIRST_STORE_VERSION;
   /** The version the last deploy that worked read: of a set that is there at first, its own. */
   used: string | undefined;
   damaged = false;
+  /** A cut-off write left another set's folder. */
+  left = false;
   /** Called before each write. */
   onApply: () => void = () => {};
   readonly commands: string[] = [];
@@ -46,11 +63,19 @@ export class FakeSecretStore {
     if (secrets !== undefined) this.used = FIRST_STORE_VERSION;
   }
 
-  /** This computer's access to the server, and its record that it wrote the set there last. */
+  /**
+   * This computer's access to the server, and its record that it wrote the set there last. With a set
+   * there at first, the Git host has no copy any more unless the test has recorded one.
+   */
   async reach(deps: PhaseDeps, options: { byOther?: true } = {}): Promise<void> {
     await ensureDeployKey(deps.paths, deps.redactor);
     await recordServerAddress(deps.paths, { ipv4: SERVER_IPV4 });
-    if (this.secrets === undefined || options.byOther === true) return;
+    if (this.secrets === undefined) return;
+    const record = deps.paths.files.deploySecrets;
+    if (!(await exists(record))) {
+      await writeFileAtomic(record, JSON.stringify({ repo: "acme/shop", names: [] }));
+    }
+    if (options.byOther === true) return;
     await keepStoreVersion(deps.paths, {
       version: this.version,
       updatedAt: "2026-12-01T10:00:00Z",
@@ -77,7 +102,8 @@ export class FakeSecretStore {
     const used = this.used === undefined ? [] : [`used=${this.used}`];
     if (this.damaged) return [...used, "state=damaged"];
     const { secrets } = this;
-    if (secrets === undefined) return [...used, "state=none"];
+    const left = this.left ? ["left=yes"] : [];
+    if (secrets === undefined) return [...used, "state=none", ...left];
     const given = Object.fromEntries(
       input
         .split("\n")
@@ -88,6 +114,7 @@ export class FakeSecretStore {
     return [
       ...used,
       "state=whole",
+      ...left,
       `version=${this.version}`,
       ...names.map((name) => `name=${name}`),
       ...names
@@ -101,6 +128,7 @@ export class FakeSecretStore {
     const sent = options.secrets?.deploySecrets ?? {};
     this.onApply();
     this.applied.push({ plan, sent });
+    this.left = false;
     if (params.version === "") {
       this.secrets = undefined;
       this.used = undefined;

@@ -8,6 +8,7 @@ import { randomBytes } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
+  DEPLOY_SECRETS_STORE,
   type DeploySecretsLook,
   deploySecretsToSend,
   isDeploySecretsVersion,
@@ -17,9 +18,13 @@ import {
   readDeploySecrets,
 } from "@opscrew/connector-ssh-host";
 import type { PhaseName, RemoteExec } from "@opscrew/contracts";
-import { listText, OpsCrewError, writeFileAtomic } from "@opscrew/core";
+import { isUserFacingError, listText, OpsCrewError, writeFileAtomic } from "@opscrew/core";
 import { EDGE_PROVIDERS } from "@opscrew/edge-providers";
-import { deploySecretName, deploySecretNamesFor } from "@opscrew/iac-templates";
+import {
+  deploySecretName,
+  deploySecretNamesFor,
+  githubEnvironment,
+} from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type DeployPlan,
@@ -30,7 +35,9 @@ import { cloudProvider } from "@opscrew/providers";
 import { z } from "zod";
 import { RECOVERY_KEY_SECRET } from "../apps/secret-names";
 import type { PhaseDeps } from "../context";
+import { workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
+import { deploymentBranchSnapshot } from "../shared/deploy-branch";
 import { readValidJson } from "../shared/files";
 import {
   applyApprovedHostPlan,
@@ -42,21 +49,26 @@ import {
 } from "../shared/host-plan";
 import { keepStoreVersion, keptStoreVersion } from "../shared/secret-dates";
 import { loginShell } from "../shared/servers";
+import { readWorkflowScripts } from "../shared/workflow-scripts";
 import { deployShell } from "../status/certificates";
 import type { AgentGitHub, AgentPlatform } from "./agent";
 import { readSecretsRecord } from "./secrets";
+import { platformScope } from "./shared-secrets";
 import type { ProvisionServices } from "./types";
 
 /** What keeping the deploy secrets on the app's server does and doesn't do, before the user chooses. */
 export const SERVER_SECRETS_LIMITS: readonly string[] = [
   "It stops anyone from reading the app's secrets in the Git host's storage, backups or settings.",
   "It doesn't stop whoever can change what the server's runner runs, such as anyone who can push to the deployed branch: their job can read the same secrets on the server.",
+  "It doesn't keep them from another app on the same server: OpsCrew deploys every app there with the login deploy, so another app's deploy key, runner or repository can read them too.",
   "It doesn't undo what was at the Git host before: whoever read a secret there still knows it until you replace it.",
 ];
 
 /** Where the Git host is asked which secrets it has, by their names. */
 export type ServerSecretsSource =
-  | (Pick<AgentGitHub, "owner" | "repo"> & { api: Pick<AgentGitHub["api"], "actionsSecretExists"> })
+  | (Pick<AgentGitHub, "owner" | "repo"> & {
+      api: Pick<AgentGitHub["api"], "actionsSecretExists" | "environmentSecretExists">;
+    })
   | AgentPlatform;
 
 /**
@@ -78,9 +90,10 @@ function providerTokens(plan: DeployPlan): string[] {
  * Checks at the Git host what would undo `environment.secrets: server`, before anything is changed;
  * nothing for any other plan. A stored recovery key is refused: it opens the committed recovery
  * copy, which holds the same values. A provider's token stored for runs of OpsCrew is warned of by its
- * name.
+ * name. Both are looked for in the repository and in the deploy's own environment there; an
+ * organisation's or a group's secrets, and another environment's, aren't seen.
  * @throws OpsCrewError `PHASE_PRECONDITION` with a stored recovery key; the host's own error when it
- * can't say whether there is one.
+ * can't say whether the repository has one.
  */
 export async function requireServerSecrets(
   deps: Pick<PhaseDeps, "reporter">,
@@ -88,23 +101,58 @@ export async function requireServerSecrets(
   plan: DeployPlan,
 ): Promise<void> {
   if (!secretsOnServer(plan)) return;
-  const exists = (name: string): Promise<boolean> =>
-    "client" in source
-      ? source.client.secretExists(source.remote, name, { sure: true })
-      : source.api.actionsSecretExists(source.owner, source.repo, name);
-  const host = "client" in source ? source.platform.displayName : "GitHub";
-  const repository = "client" in source ? source.remote.fullPath : `${source.owner}/${source.repo}`;
-  if (await exists(RECOVERY_KEY_SECRET)) {
+  const onPlatform = "client" in source;
+  const host = onPlatform ? source.platform.displayName : "GitHub";
+  const repository = onPlatform ? source.remote.fullPath : `${source.owner}/${source.repo}`;
+  const environment = onPlatform ? platformScope(plan) : githubEnvironment(plan);
+  let unread = false;
+  const inEnvironment = async (name: string): Promise<boolean> => {
+    if (environment === undefined || unread) return false;
+    if (onPlatform) {
+      return source.client.secretExists(source.remote, name, { environment, sure: true });
+    }
+    try {
+      return await source.api.environmentSecretExists(
+        source.owner,
+        source.repo,
+        environment,
+        name,
+      );
+    } catch (error) {
+      // A token without Environments: Read, which an app that never used one needs nowhere else.
+      if (!isUserFacingError(error)) throw error;
+      unread = true;
+      return false;
+    }
+  };
+  /** Where `name` is, after "has it"; nothing where the host has none. */
+  const placeOf = async (name: string): Promise<string | undefined> => {
+    const inRepository = onPlatform
+      ? await source.client.secretExists(source.remote, name, { sure: true })
+      : await source.api.actionsSecretExists(source.owner, source.repo, name);
+    if (inRepository) return "";
+    return (await inEnvironment(name)) ? ` in the environment ${environment}` : undefined;
+  };
+  const key = await placeOf(RECOVERY_KEY_SECRET);
+  if (key !== undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `The deploy secrets can't stay on the app's server alone (environment.secrets: server): ${repository} on ${host} has ${RECOVERY_KEY_SECRET}, which opens the recovery copy in the repository, and that copy holds the same secrets. Nothing was changed.`,
+      `The deploy secrets can't stay on the app's server alone (environment.secrets: server): ${repository} on ${host} has ${RECOVERY_KEY_SECRET}${key}, which opens the recovery copy in the repository, and that copy holds the same secrets. Nothing was changed.`,
       {
         hint: `Save the key somewhere only you can read, delete ${RECOVERY_KEY_SECRET} on ${host} and run OpsCrew from your own computer from now on, then run the command again. Or remove environment.secrets from the plan to keep the secrets at ${host}.`,
       },
     );
   }
   const stored: string[] = [];
-  for (const name of providerTokens(plan)) if (await exists(name)) stored.push(name);
+  for (const name of providerTokens(plan)) {
+    const place = await placeOf(name);
+    if (place !== undefined) stored.push(`${name}${place}`);
+  }
+  if (unread) {
+    deps.reporter.warn(
+      `OpsCrew can't look into the GitHub environment ${environment} with this token, so it doesn't know whether ${RECOVERY_KEY_SECRET} or a provider's token is there. Whoever reads one of them can get at the app's secrets or its server, so delete them there if they are.`,
+    );
+  }
   if (stored.length === 0) return;
   deps.reporter.warn(
     `${repository} on ${host} has ${listText(stored)}. Whoever reads ${stored.length === 1 ? "it" : "them"} there can change the app's server or where its visitors go, so keeping the deploy secrets off ${host} doesn't protect them from that. Delete ${stored.length === 1 ? "it" : "them"} there if you run OpsCrew from your own computer.`,
@@ -323,8 +371,11 @@ async function approveWrite(
 ): Promise<ApprovedStoreWrite & { version: string; names: string[] }> {
   const { values, remove, command, services, planOnly } = write;
   const app = plan.app.name;
+  const ours = await wroteStore(deps, look);
+  const { left, ...set } = look;
   const change = {
-    look,
+    // What a cut-off write left goes with the next write of the computer that made the set.
+    look: ours && left === true ? look : set,
     given: Object.keys(values),
     keep:
       remove === "others"
@@ -337,7 +388,7 @@ async function approveWrite(
   let hostPlan = planned(version);
   const changes = hostPlan.steps.some(({ state }) => state === "change");
   if (changes) {
-    if (!(await wroteStore(deps, look))) {
+    if (!ours) {
       const { accepted } = await readPending(deps);
       if (accepted !== storeId(look)) throw newerStore(command);
     }
@@ -415,24 +466,56 @@ export async function recordedHostCopies(
 }
 
 /**
- * Stops a change of some secrets while the environment moves to the server's store: until a deploy has
- * read it, the pipeline in use reads the Git host's copies, which would bring the old values back.
+ * Whether the pipeline on the deploy branch, as the Git host has it, reads the app's server's store;
+ * `undefined` when the branch can't be read.
+ */
+export async function branchReadsStore(
+  deps: Pick<PhaseDeps, "paths" | "runner">,
+  plan: DeployPlan,
+  defaultBranch: string,
+): Promise<boolean | undefined> {
+  const { sha, read } = await deploymentBranchSnapshot(deps, workflowBranch(plan, defaultBranch));
+  if (sha === undefined) return undefined;
+  return (await readWorkflowScripts(plan, read))?.includes(DEPLOY_SECRETS_STORE) === true;
+}
+
+/**
+ * Stops a change of some secrets while the next deploy may still read the Git host's copies, which
+ * would bring the old values back: until a deploy has read the server's store, and while the deploy
+ * branch's pipeline doesn't. The mark of the last read alone isn't enough, since it stays there from
+ * before a move back that was never finished. A Git host without copies has nothing to bring back.
  * @throws OpsCrewError `PHASE_PRECONDITION`; nothing was changed.
  */
 async function requireMovedOver(
-  deps: Pick<PhaseDeps, "paths">,
+  deps: Pick<PhaseDeps, "paths" | "runner">,
   plan: DeployPlan,
   look: DeploySecretsLook,
 ): Promise<void> {
-  if (look.used !== undefined) return;
   if ((await recordedHostCopies(deps, plan))?.length === 0) return;
-  throw new OpsCrewError(
-    "PHASE_PRECONDITION",
-    "No deploy has read the deploy secrets on the app's own server yet, so the next one may still use the Git host's copies, with the old value. Nothing was changed.",
-    {
-      hint: "Merge OpsCrew's pull request and let the deploy pass, then run the command again.",
-    },
-  );
+  const refusal = (why: string, hint: string) =>
+    new OpsCrewError("PHASE_PRECONDITION", `${why} Nothing was changed.`, {
+      hint: `${hint}, then run the command again.`,
+    });
+  if (look.used === undefined) {
+    throw refusal(
+      "No deploy has read the deploy secrets on the app's own server yet, so the next one may still use the Git host's copies, with the old value.",
+      "Merge OpsCrew's pull request and let the deploy pass",
+    );
+  }
+  // The plan schema refuses a promoted environment, so its pipeline is on its own branch.
+  const read = await branchReadsStore(deps, plan, plan.cicd.branch);
+  if (read === undefined) {
+    throw refusal(
+      "OpsCrew couldn't read the deploy branch to see that its pipeline reads the deploy secrets on the app's own server, and not the Git host's copies, with the old value.",
+      "Check that `git fetch` works here",
+    );
+  }
+  if (!read) {
+    throw refusal(
+      "The deploy branch's pipeline still reads the Git host's copies of the deploy secrets, so the next deploy would bring the old value back.",
+      `Run \`opscrew provision${await flagsOf(deps)}\`, merge its pull request and let the deploy pass`,
+    );
+  }
 }
 
 const flagsOf = ({ paths: { root, environment, app } }: Pick<PhaseDeps, "paths">) =>
@@ -483,7 +566,7 @@ export async function removeServerSecrets(
   const { command, phase, services } = input;
   const { remote, privilege } = await secretsShell(deps, plan, services);
   const look = await readDeploySecrets(remote, plan.app.name, {}, privilege);
-  if (look.state !== "none") {
+  if (look.state !== "none" || look.left === true) {
     const step: HostPlanStep = {
       plan: planDeploySecretsRemoval(
         plan.app.name,
@@ -509,15 +592,6 @@ export async function removeServerSecrets(
   }
   await keepStoreVersion(deps.paths, undefined);
   await rm(pendingFile(deps), { force: true });
-}
-
-/** {@link approveServerSecrets}, then the write at once: for a command that changes nothing else. */
-export async function storeServerSecrets(
-  deps: PhaseDeps,
-  plan: DeployPlan,
-  write: Omit<ServerSecretsWrite, "afterwards">,
-): Promise<ServerSecretsResult> {
-  return (await approveServerSecrets(deps, plan, write)).first.write();
 }
 
 interface StoreShell {

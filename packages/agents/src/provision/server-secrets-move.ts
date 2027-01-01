@@ -10,7 +10,6 @@
  */
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { DEPLOY_SECRETS_STORE } from "@opscrew/connector-ssh-host";
 import { isUserFacingError, listText, OpsCrewError } from "@opscrew/core";
 import {
   agentSecret,
@@ -28,12 +27,9 @@ import {
   secretsOnServer,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
 import { credentialInventory } from "../rotate/inventory";
 import { AGENT_VALUES_FILE } from "../shared/agent-values-file";
-import { deploymentBranchSnapshot } from "../shared/deploy-branch";
-import { readWorkflowScripts } from "../shared/workflow-scripts";
 import {
   type AgentPlatform,
   type AgentSource,
@@ -54,6 +50,7 @@ import {
   secretsEnvironment,
 } from "./secrets";
 import {
+  branchReadsStore,
   lookAtServerSecrets,
   movingBack,
   removeServerSecrets,
@@ -145,20 +142,6 @@ export async function secretsLeftAtHost(
     return { places, unread: environment };
   }
   return { places };
-}
-
-/**
- * Whether the pipeline on the deploy branch, as the Git host has it, reads the app's server's store;
- * `undefined` when the branch can't be read.
- */
-async function branchReadsStore(
-  deps: Pick<PhaseDeps, "paths" | "runner">,
-  plan: DeployPlan,
-  defaultBranch: string,
-): Promise<boolean | undefined> {
-  const { sha, read } = await deploymentBranchSnapshot(deps, workflowBranch(plan, defaultBranch));
-  if (sha === undefined) return undefined;
-  return (await readWorkflowScripts(plan, read))?.includes(DEPLOY_SECRETS_STORE) === true;
 }
 
 /** What the steps of a move get from the command that runs them. */

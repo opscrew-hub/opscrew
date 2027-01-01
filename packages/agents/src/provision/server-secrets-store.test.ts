@@ -14,6 +14,7 @@ import {
   FakeSecretStore,
   FIRST_STORE_VERSION,
   ScriptedApprovalHandler,
+  storeServerSecrets,
   testPlan,
   withServerSecrets,
 } from "../testing";
@@ -23,7 +24,6 @@ import {
   lookAtServerSecrets,
   SERVER_SECRETS_LIMITS,
   type ServerSecretsWrite,
-  storeServerSecrets,
 } from "./server-secrets";
 
 const plan = withServerSecrets(testPlan({ domain: "shop.example.com" }));
