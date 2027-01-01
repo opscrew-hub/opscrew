@@ -244,6 +244,8 @@ environment:
   stops halfway leaves the running version's files as they were, and a failed deploy or a rollback
   brings back the files of the version it goes back to. A version's files go when its image goes from
   the server.
+- **In a promotion** (`opscrew promote`), these files come from the commit the image was built from, and the
+  values of `environment.encryptedEnvFile` from the commit that the promotion runs on.
 - **A changed file alone is a new version:** push it, and the app restarts with it.
 - **A path that would hide something is refused:** one in a folder that keeps the app's data, before
   anything changes, and one where your image already has a file, in the deploy.
@@ -251,7 +253,8 @@ environment:
 - **Taking a file off the list:** if the next deploy fails, the version that comes back starts without
   that file too, because the list is the newest one.
 - **After `--no-encrypted-files`:** the plain files of earlier deploys stay in `.files/` on each server.
-  OpsCrew names the folder. Delete it once a deploy without them runs.
+  OpsCrew names the folder. Delete it once a deploy without them runs. If you take the setting out of
+  `opscrew/plan.yaml` yourself, `provision` names the folder when it removes the runner's key.
 
 ### Secrets the image's build needs
 
