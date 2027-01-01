@@ -79,11 +79,14 @@ export interface DeploySecretsLook {
   used?: string;
   /** Those of the given values that the store has already, byte for byte. */
   same: string[];
+  /** The folder of another set is beside a whole store or none: a write or a removal was cut off. */
+  left?: true;
 }
 
 /**
  * Shell functions over `$DIR`, the app's folder. `whole` succeeds when the store is, and then `$id`
- * and `$names` are its version id and names.
+ * and `$names` are its version id and names. `left` succeeds with the folder of a set beside the one
+ * in use.
  */
 const STORE_FUNCTIONS = `${FAIL_FUNCTION}
 STORE="$DIR/${DEPLOY_SECRETS_STORE}"
@@ -96,6 +99,17 @@ whole() {
   for name in $names; do [ -f "$STORE/$name" ] && [ -r "$STORE/$name" ] || return 1; done
   # Nothing in it, nor the folder itself, for anyone but this user.
   [ -z "$(find -H "$STORE" \\( -perm /077 -o ! -user "$(id -u)" \\) -print 2>/dev/null | head -n 1)" ]
+}
+# The folder of another set is there, and no write that is still going on made it.
+left() {
+  [ -r "$STORE.lock" ] && (
+    flock -sn 7 || exit 1
+    now=$(readlink "$STORE" || true)
+    for other in "$STORE"-*; do
+      if [ -e "$other" ] || [ -L "$other" ]; then [ "$other" = "$DIR/$now" ] || exit 0; fi
+    done
+    exit 1
+  ) 7< "$STORE.lock"
 }`;
 
 /** Reads what the store has: values on standard input are only compared there, never written. */
@@ -114,15 +128,21 @@ if whole; then
     case " $names " in *" $name "*) ;; *) continue ;; esac
     if printf '%s' "$data" | base64 -d | cmp -s - "$STORE/$name"; then echo "same=$name"; fi
   done
+  if left; then echo left=yes; fi
 else
   cat > /dev/null
-  if [ -e "$STORE" ] || [ -L "$STORE" ]; then echo state=damaged; else echo state=none; fi
+  if [ -e "$STORE" ] || [ -L "$STORE" ]; then
+    echo state=damaged
+  else
+    echo state=none
+    if left; then echo left=yes; fi
+  fi
 fi`,
   );
 }
 
 const LookLinesSchema = z.array(
-  z.tuple([z.enum(["state", "version", "time", "name", "same", "used"]), z.string()]),
+  z.tuple([z.enum(["state", "version", "time", "name", "same", "used", "left"]), z.string()]),
 );
 
 /**
@@ -179,6 +199,7 @@ export async function readDeploySecrets(
     names: all("name"),
     same: all("same"),
     ...(used === undefined ? {} : { used }),
+    ...(all("left").length === 0 ? {} : { left: true as const }),
   };
 }
 
@@ -190,7 +211,10 @@ export interface DeploySecretsChange {
   look: DeploySecretsLook;
   /** The names of the values given: those the new set has with these values. */
   given: readonly string[];
-  /** The store's other names that stay as they are there. */
+  /**
+   * The store's other names that stay as they are there. A damaged store can't be relied on for
+   * them, so they go with it, and the plan names them.
+   */
   keep: readonly string[];
   /** `root`: the login becomes root and runs the step as the deploy user; default: it is deploy's own. */
   runAs?: "login" | "root";
@@ -209,6 +233,8 @@ const ParamsSchema = z.strictObject({
   keep: spaceList.pipe(z.array(z.string().regex(NAME_RE))),
 });
 
+const CUT_OFF = "what a cut-off write left of another set is removed";
+
 /** The host plan that writes the store of `app`: one step, or one in place when nothing changes. */
 export function planDeploySecrets(app: string, change: DeploySecretsChange): HostPlan {
   AppNameSchema.parse(app);
@@ -220,13 +246,21 @@ export function planDeploySecrets(app: string, change: DeploySecretsChange): Hos
   const added = sorted(given.filter((name) => !there.includes(name)));
   const changed = sorted(given.filter((name) => there.includes(name) && !same.includes(name)));
   const removed = sorted(there.filter((name) => !given.includes(name) && !kept.includes(name)));
-  const unchanged = look.state === "whole" && added.length + changed.length + removed.length === 0;
+  const unchanged =
+    look.state === "whole" &&
+    look.left !== true &&
+    added.length + changed.length + removed.length === 0;
+  const unknown = sorted(change.keep.filter((name) => !given.includes(name)));
   const list = (what: string, names: readonly string[]) =>
     names.length === 0 ? [] : [`${what}: ${names.join(", ")}`];
   const reason = [
     ...(look.state === "damaged"
-      ? ["what is there is damaged or open to others, so every secret is written again"]
+      ? [
+          "what is there is damaged or open to others, so every secret this computer has is written again",
+          ...list("not kept if it was there, since this computer doesn't have it", unknown),
+        ]
       : []),
+    ...(look.left === true ? [CUT_OFF] : []),
     ...list("new", added),
     ...list("changed", changed),
     ...list("removed", removed),
@@ -267,12 +301,16 @@ export function planDeploySecretsRemoval(
 ): HostPlan {
   AppNameSchema.parse(app);
   const names = [...look.names].sort();
+  const reason = [
+    ...(names.length === 0 ? [] : [`removed: ${names.join(", ")}`]),
+    ...(look.left === true ? [CUT_OFF] : []),
+  ].join("; ");
   const step: HostStep = {
     id: "deploy-secrets",
     title: `Remove the app's deploy secrets from ${APPS_DIR}/${app}/${DEPLOY_SECRETS_STORE}`,
-    state: look.state === "none" ? "in-place" : "change",
+    state: look.state === "none" && look.left !== true ? "in-place" : "change",
     scope: "app",
-    ...(names.length === 0 ? {} : { reason: `removed: ${names.join(", ")}` }),
+    ...(reason === "" ? {} : { reason }),
     params: {
       app,
       runAs,
@@ -388,7 +426,7 @@ ${done} || fail "the deploy secrets on the server aren't the ones this plan wrot
 /** The scripts of a `deploy-secrets` step that removes the store ({@link planDeploySecretsRemoval}). */
 function removalScripts(app: string, before: string): StepScripts {
   const params = { DIR: `${APPS_DIR}/${app}`, BEFORE: before };
-  const gone = `[ ! -e "$STORE" ] && [ ! -L "$STORE" ]`;
+  const gone = `[ ! -e "$STORE" ] && [ ! -L "$STORE" ] && ! left`;
   return {
     check: buildScript(
       "deploy-secrets.check",

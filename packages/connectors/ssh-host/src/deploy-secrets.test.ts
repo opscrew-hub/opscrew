@@ -73,7 +73,34 @@ describe("the plan that writes the deploy secrets (122, FR-12204)", () => {
     const given = ["OPSCREW_APP_ENV"];
     const plan = planDeploySecrets("shop", { version: V2, look, given, keep: [] });
     expect(plan.steps[0]?.reason).toContain("damaged");
+    expect(plan.steps[0]?.reason).not.toContain("not kept");
     expect(deploySecretsToSend(plan)).toEqual(given);
+    // One this computer doesn't know can't be taken over from there.
+    const lost = planDeploySecrets("shop", {
+      ...{ version: V2, look, given },
+      keep: ["OPSCREW_AGENT_TOKEN"],
+    });
+    expect(lost.steps[0]?.reason).toContain("every secret this computer has is written again");
+    expect(lost.steps[0]?.reason).toContain(
+      "not kept if it was there, since this computer doesn't have it: OPSCREW_AGENT_TOKEN",
+    );
+  });
+
+  it("has something to do when a cut-off write left another set's folder", () => {
+    const names = ["OPSCREW_APP_ENV"];
+    const look: DeploySecretsLook = {
+      ...{ state: "whole", version: V1, names, same: names },
+      left: true,
+    };
+    const plan = planDeploySecrets("shop", { version: V2, look, given: names, keep: [] });
+    expect(plan.steps[0]).toMatchObject({
+      state: "change",
+      reason: "what a cut-off write left of another set is removed; unchanged: OPSCREW_APP_ENV",
+    });
+    expect(deploySecretsToSend(plan)).toEqual([]);
+    expect(planDeploySecretsRemoval("shop", { ...NONE, left: true }).steps[0]?.state).toBe(
+      "change",
+    );
   });
 
   it("has a hash that covers the names and the version id, and no value", () => {
@@ -268,6 +295,27 @@ describe.skipIf(process.platform === "win32")("the store in a real shell (122, F
       expect(readlinkSync(`${folder()}/.deploy-secrets`)).toBe(`.deploy-secrets-${V1}`);
       expect(sets()).toEqual([`.deploy-secrets-${V1}`]);
     }
+  });
+
+  it("finds what a kill between the switch and the cleanup left, and removes it with the next write", async () => {
+    const set = values();
+    await write(set, V1);
+    const look = () => readDeploySecrets(shellRemote(shell).remote, "shop", set);
+    expect((await look()).left).toBeUndefined();
+    const old = `/srv/apps/shop/.deploy-secrets-${V2}`;
+    shell.run(`cp -r /srv/apps/shop/.deploy-secrets-${V1} ${old}`);
+    expect(await look()).toMatchObject({ state: "whole", version: V1, left: true });
+    await write(set, "eeee5555ffff6666");
+    expect(sets()).toEqual([".deploy-secrets-eeee5555ffff6666"]);
+    expect(inStore("OPSCREW_APP_ENV")).toBe(set.OPSCREW_APP_ENV);
+    expect((await look()).left).toBeUndefined();
+    // A removal that was cut off: no store, and its folder.
+    shell.run("rm /srv/apps/shop/.deploy-secrets");
+    const cut = await look();
+    expect(cut).toEqual({ ...NONE, left: true });
+    await applyTo(planDeploySecretsRemoval("shop", cut));
+    expect(sets()).toEqual([]);
+    expect(await look()).toEqual(NONE);
   });
 
   it("writes nothing when the store changed since the plan was made", async () => {
