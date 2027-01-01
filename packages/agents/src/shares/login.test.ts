@@ -1,4 +1,6 @@
 import { readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { RemoteExec } from "@opscrew/contracts";
 import { describe, expect, it } from "vitest";
 import {
@@ -260,5 +262,24 @@ describe("secondAppLogin with the server's facts", () => {
     expect(error?.message).toMatch(/Nothing was changed\.$/);
     expect(await readOwnServer(project.deps.paths)).toEqual(own);
     expect(await readFile(project.deps.paths.files.knownHosts, "utf8").catch(() => "")).toBe("");
+  });
+});
+
+describe("secondAppLogin without the first app's folder (#783)", () => {
+  it("says it needs that app's deploy key while this app's own key isn't on the server", async () => {
+    const project = await sharedServerProject();
+    const shell = fakeLogins();
+    const ref = { ...project.ref, root: join(tmpdir(), "opscrew-no-such-folder", "shop") };
+    const error = await secondAppLogin(project.deps, ref, project.own, {
+      services: { remote: shell.remote },
+    }).catch((e: unknown) => e);
+    expect(error).toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringMatching(
+        /that folder isn't on this computer: this app's own deploy key isn't on the server .* `opscrew destroy` already removed the key\), so OpsCrew logs in with that app's deploy key.* Nothing was changed\.$/,
+      ),
+    });
+    expect(String((error as Error).message)).not.toContain(ref.root);
+    expect(shell.logins).toEqual([]);
   });
 });

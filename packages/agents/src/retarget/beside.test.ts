@@ -4,6 +4,7 @@
  * app, set up as its second app; design's second-app checks refuse before any change.
  */
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { findExecutable, OpsCrewError } from "@opscrew/core";
 import { edgeMemoryMb } from "@opscrew/iac-templates";
@@ -545,6 +546,28 @@ describe.skipIf(!findExecutable("git"))(
       const { message, hint } = error as OpsCrewError;
       expect(`${message}\n${hint ?? ""}`).not.toContain(FIRST_ADDRESS.ipv4);
       expect(await everythingSeen(h)).not.toContain(h.first.key);
+    });
+
+    it("stops the same way when that app's folder isn't on this computer (#783)", async () => {
+      const h = await besideStart("hetzner");
+      const before = await snapshot(h);
+      const root = join(tmpdir(), "opscrew-no-such-folder", "shop");
+      const error = await besideFirstApp(
+        h.deps,
+        { plan: h.plan, ref: { root, environment: "prod" }, from: undefined },
+        h.services,
+      ).catch((e: unknown) => e);
+      expect(error).toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringMatching(
+          /^Moving \S+ beside another app needs the repository folder .*that folder isn't on this computer\. Nothing was changed\.$/,
+        ),
+      });
+      expect(`${(error as OpsCrewError).message} ${(error as OpsCrewError).hint}`).not.toContain(
+        root,
+      );
+      expect(await snapshot(h)).toBe(before);
+      expect(h.server.applies).toEqual([]);
     });
   },
 );

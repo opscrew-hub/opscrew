@@ -22,7 +22,7 @@ import {
   type SharesReference,
 } from "../shared/server-record";
 import { type FirstApp, firstApp } from "./first-app";
-import { isFolderHere } from "./reference";
+import { firstAppFolderMissing, hasFirstAppFolder, isFolderHere } from "./reference";
 
 /** What {@link secondAppLogin} needs from the phase. */
 export type SecondAppLoginDeps = OwnServerDeps & Pick<PhaseDeps, "clock">;
@@ -77,6 +77,11 @@ export async function secondAppLogin(
     return { session };
   }
   if ("facts" in ref) throw new Error("A second app that has the server's facts is joined.");
+  if (!hasFirstAppFolder(ref)) {
+    throw firstAppFolderMissing(
+      "this app's own deploy key isn't on the server (it isn't set up there yet, or `opscrew destroy` already removed the key), so OpsCrew logs in with that app's deploy key, which it finds through the folder",
+    );
+  }
   const first = await firstApp(deps, ref);
   const { host, port } = first.login;
   const hostKey = first.hostKey.fingerprint;
@@ -113,7 +118,8 @@ function notJoined(error: unknown): unknown {
 
 /**
  * A changed host key, said as the first app's: its pin is the one checked, and its repository
- * (`ref.root`, named when it is on this computer) is where the server's keys are dealt with. This login takes no `--host-key`.
+ * (`ref.root`, named when it is on this computer) is where the server's keys are dealt with. This
+ * login takes no `--host-key`.
  */
 function changedKey(ref: SharesReference): NonNullable<LoginWords["changedKey"]> {
   return {

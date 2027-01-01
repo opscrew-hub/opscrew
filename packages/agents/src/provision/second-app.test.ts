@@ -14,6 +14,7 @@ import { ownHostDrift } from "../drift/host";
 import { recordSharedServerAnswers } from "../interview/own-server";
 import { ownHostPlans, rotateSshKey, type SshKeyServices } from "../rotate/keys";
 import { knownHostsName, readOwnServer } from "../shared";
+import { inspectOwnServerForDesign } from "../shared/own-server-design";
 import { generateEd25519KeyPair } from "../shared/ssh-keys";
 import { exportFacts } from "../shares/facts";
 import { ED25519, ED25519_FINGERPRINT, SERVER_IPV4 } from "../testing";
@@ -274,6 +275,26 @@ describe("a second app's unchanged commands", () => {
     s.host.facts = facts;
     const drift = await ownHostDrift(s.deps, plan, options);
     expect(drift.differences.map((difference) => difference.area)).toEqual(["deploy-key"]);
+  });
+
+  it("provision --plan-only and design without the first app's folder stop, and say so (#783)", async () => {
+    const s = await provisioned();
+    const applies = s.host.applies.length;
+    await rm(s.shared.ref.root, { recursive: true, force: true });
+    const missing = {
+      code: "PHASE_PRECONDITION",
+      message: expect.stringMatching(
+        /^This command needs the repository folder .*that folder isn't on this computer: it checks there that the two apps fit together\. Nothing was changed\.$/,
+      ),
+    };
+    await expect(
+      runProvision(s.deps, { planOnly: true, services: s.services }),
+    ).rejects.toMatchObject(missing);
+    await expect(
+      inspectOwnServerForDesign(s.deps, { services: s.services.own ?? {} }),
+    ).rejects.toMatchObject(missing);
+    expect(s.handler.requests).toEqual([]);
+    expect(s.host.applies).toHaveLength(applies);
   });
 
   it("rotate deploy-key without the first app's folder stops before it asks for anything (#783)", async () => {

@@ -34,6 +34,15 @@ export function isPathHere(folder: string, platform: NodeJS.Platform = process.p
     : posix.isAbsolute(folder);
 }
 
+/** True when `folder` is a full path as another system than `platform` writes one. */
+export function isForeignPath(
+  folder: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  const full = posix.isAbsolute(folder) || /^(?:[A-Za-z]:[\\/]|\\\\)/.test(folder);
+  return full && !isPathHere(folder, platform);
+}
+
 /**
  * True when `folder`, recorded on this or another computer (the recovery copy carries it), is a
  * folder here. Another system's path never is: here it would read as one inside the current folder.
@@ -54,12 +63,14 @@ const NEEDS_FOLDER =
 /**
  * The stop, before any change, of a command that needs the first app's folder when it isn't on this
  * computer, as in CI (#783). It doesn't repeat the recorded path, which is another computer's and
- * would be in a CI run's log.
+ * would be in a CI run's log. `why` is what the command needs the folder for.
  */
-export function firstAppFolderMissing(): OpsCrewError {
+export function firstAppFolderMissing(
+  why = "it checks there that the two apps fit together",
+): OpsCrewError {
   return refusedBeforeChange(
     "PHASE_PRECONDITION",
-    `This command ${NEEDS_FOLDER}: it checks there that the two apps fit together.`,
+    `This command ${NEEDS_FOLDER}: ${why}.`,
     "Run the command on the computer that has that folder, or run `opscrew interview` with its place here in server.shares. In CI, or without that folder, use the server's facts instead: run `opscrew shares export` in that app's project, then `opscrew interview` here with the facts file in server.shares.",
   );
 }

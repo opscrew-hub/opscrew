@@ -15,6 +15,7 @@ import {
   firstAppFolderNeeded,
   firstAppPaths,
   hasFirstAppFolder,
+  isForeignPath,
   isPathHere,
   readShares,
   requireFirstAppHere,
@@ -95,6 +96,7 @@ describe("a first app's folder that isn't on this computer, as in CI (#783)", ()
         true,
         false,
       ]);
+      expect([isForeignPath(path, "win32"), isForeignPath(path, "linux")]).toEqual([false, true]);
     }
     for (const path of ["/home/you/shop", "/Users/you/shop"]) {
       expect([path, isPathHere(path, "win32"), isPathHere(path, "linux")]).toEqual([
@@ -102,7 +104,15 @@ describe("a first app's folder that isn't on this computer, as in CI (#783)", ()
         false,
         true,
       ]);
+      expect([isForeignPath(path, "win32"), isForeignPath(path, "linux")]).toEqual([true, false]);
     }
+  });
+
+  it("takes a path below the current folder for no system's", () => {
+    expect([isForeignPath("../shop", "win32"), isForeignPath("../shop", "linux")]).toEqual([
+      false,
+      false,
+    ]);
   });
 
   it.each(OTHER_COMPUTERS)(

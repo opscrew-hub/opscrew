@@ -38,7 +38,7 @@ import {
 import { ownServerKeyFile } from "../shared/own-server";
 import { readFacts, SHARED_SERVER_SECRET } from "../shares/facts";
 import { isOutsideRepository } from "../shares/outside-repository";
-import { isFolderHere, isPathHere } from "../shares/reference";
+import { isFolderHere, isForeignPath } from "../shares/reference";
 import {
   booleanAnswer,
   FIX_ANSWERS_HINT,
@@ -638,9 +638,9 @@ function sharesFolder(answer: unknown, context: Pick<OwnServerContext, "root" | 
     { agent: false, keyPath: String(answer).trim() },
     context.env ?? {},
   );
-  // A folder recorded on Windows, kept from the last interview: never one inside this repository.
-  if (typed !== undefined && /^(?:[A-Za-z]:[\\/]|\\\\)/.test(typed) && !isPathHere(typed))
-    return typed;
+  // A folder recorded on another system, kept from the last interview: never one inside this
+  // repository, nor on Windows one on the current drive.
+  if (typed !== undefined && isForeignPath(typed)) return typed;
   return context.root === undefined ? resolve(typed ?? "") : resolve(context.root, typed ?? "");
 }
 
@@ -1593,7 +1593,7 @@ export async function answersToSharedServer(
     root = sharesFolder(text("shares"), context);
     if (!isFolderHere(root)) {
       problems.push(
-        `server.shares: there is no folder ${root} on this computer; give the repository folder of the app whose server this app shares`,
+        `server.shares: there is no ${isForeignPath(root) ? "such folder" : `folder ${root}`} on this computer; give the repository folder of the app whose server this app shares`,
       );
     }
   } else if (root === undefined) {
