@@ -1,6 +1,17 @@
+import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { testContext } from "./__fixtures__/plans";
 import { EARLIER_PINS, LINE_PINS } from "./catalog/earlier-pins";
-import { IMAGES, keepNewerPins, pinnedVersion, SERVICE_SPECS } from "./index";
+import {
+  IMAGES,
+  keepNewerPins,
+  pinnedVersion,
+  renderPortainerStack,
+  SERVICE_SPECS,
+  serviceImageChanges,
+  serviceImagesOf,
+} from "./index";
+import { portainerTestPlan } from "./portainer-target/__fixtures__/plans";
 
 const digest = (c: string) => `sha256:${c.repeat(64)}`;
 const sha = (c: string) => c.repeat(40);
@@ -302,5 +313,111 @@ describe("the versions inside the images", () => {
     expect(LINE_PINS.map(({ ref }) => ref).sort()).toEqual(
       [...lines, IMAGES.pgvector.ref, IMAGES.postgis.ref].sort(),
     );
+  });
+});
+
+describe("serviceImagesOf", () => {
+  it("has the services that keep running, without the jobs on a database's image", () => {
+    const ref = IMAGES.postgres.ref;
+    const plan = DeployPlanSchema.parse({
+      ...portainerTestPlan({ postgres: true }),
+      snapshots: { schedule: { every: "6h", keep: 2 }, drills: { schedule: "weekly" } },
+    });
+    const stack = renderPortainerStack(plan, testContext()).content;
+    expect(stack.split(ref).length).toBeGreaterThan(3);
+    const images = Object.entries(serviceImagesOf(stack));
+    expect(images.filter(([, image]) => image === ref)).toEqual([["db", ref]]);
+  });
+
+  it("leaves out a Swarm's one-time and scheduled copies", () => {
+    const service = (condition: string) => ({
+      image: IMAGES.mysql.ref,
+      deploy: { restart_policy: { condition } },
+    });
+    const stack = JSON.stringify({
+      services: { db: service("any"), setup: service("none"), copies: service("on-failure") },
+    });
+    expect(serviceImagesOf(stack)).toEqual({ db: IMAGES.mysql.ref });
+  });
+
+  it("is empty for a text that is no Compose file", () => {
+    for (const text of ["", "a: [", "name: deploy\n", "services: 3\n", "services:\n  db:\n"]) {
+      expect(serviceImagesOf(text)).toEqual({});
+    }
+  });
+});
+
+describe("serviceImageChanges", () => {
+  const was = (repo: string) => EARLIER_PINS.find(({ ref }) => repoOf(ref) === repo)?.ref as string;
+  const unknown = `postgres:17-alpine@${digest("b")}`;
+  const changes = (before: string, after: string) =>
+    serviceImageChanges({ db: before }, { db: after });
+
+  it("names the versions inside, from the lists or the tag", () => {
+    const moved = (before: string, after: string) => changes(before, after).moved;
+    expect(moved(was("postgres"), IMAGES.postgres.ref)).toEqual([
+      { service: "db", title: "PostgreSQL", from: "17.11", to: "17.12" },
+    ]);
+    expect(moved(was("rabbitmq"), IMAGES.rabbitmq.ref)).toEqual([
+      { service: "db", title: "RabbitMQ", from: "4.3.7", to: "4.3.9" },
+    ]);
+    expect(moved(`postgres:17.9-alpine@${digest("b")}`, IMAGES.postgres.ref)).toEqual([
+      { service: "db", title: "PostgreSQL", from: "17.9", to: "17.12" },
+    ]);
+  });
+
+  it("names an extension with its own version, and when that changes", () => {
+    expect(changes(was("pgvector/pgvector"), IMAGES.pgvector.ref).moved).toEqual([
+      {
+        service: "db",
+        title: "PostgreSQL",
+        from: "17.12 with pgvector 0.8.7",
+        to: "17.12 with pgvector 1.0.0",
+        extension: "pgvector",
+      },
+    ]);
+    expect(changes(was("postgis/postgis"), IMAGES.postgis.ref).moved).toEqual([
+      {
+        service: "db",
+        title: "PostgreSQL",
+        from: "17.12 with PostGIS 3.7",
+        to: "17.12 with PostGIS 3.7",
+      },
+    ]);
+  });
+
+  it("names a database kept on an image OpsCrew doesn't know, and no other kept one", () => {
+    expect(changes(unknown, unknown)).toEqual({
+      moved: [],
+      kept: [
+        {
+          service: "db",
+          title: "PostgreSQL",
+          image: unknown,
+          ours: IMAGES.postgres.ref,
+          version: "17.12",
+        },
+      ],
+    });
+    for (const same of [
+      IMAGES.postgres.ref,
+      `postgres:17-alpine@${digestOf(IMAGES.postgres.ref)}`,
+      `postgres:17.13-alpine@${digest("b")}`,
+      `postgres:17.12-alpine@${digest("b")}`,
+      `postgres:16-alpine@${digest("b")}`,
+      `caddy:2-alpine@${digest("b")}`,
+    ]) {
+      expect(changes(same, same), same).toEqual({ moved: [], kept: [] });
+    }
+  });
+
+  it("says nothing of a new service, a removed one, another image or a change of the tag only", () => {
+    const ours = IMAGES.postgres.ref;
+    const none = { moved: [], kept: [] };
+    expect(serviceImageChanges({}, { db: ours })).toEqual(none);
+    expect(serviceImageChanges({ db: ours }, {})).toEqual(none);
+    expect(changes(ours, IMAGES.pgvector.ref)).toEqual(none);
+    expect(changes(`postgres:17-alpine@${digestOf(ours)}`, ours)).toEqual(none);
+    expect(changes(`caddy:2.10.0@${digest("a")}`, `caddy:2.11.7@${digest("b")}`)).toEqual(none);
   });
 });

@@ -3,8 +3,9 @@
  * Dependabot updated is not reverted (FR-1222), and a database still on an image an earlier release
  * pinned gets this release's (124).
  */
-import { SERVICE_SPECS } from "./catalog";
-import { EARLIER_PINS } from "./catalog/earlier-pins";
+import { parse } from "yaml";
+import { SERVICE_SPECS, serviceSpec } from "./catalog";
+import { EARLIER_PINS, LINE_PINS } from "./catalog/earlier-pins";
 import { EXTENSION_NO_MAJOR_UPDATES, NO_MAJOR_UPDATES, NO_MINOR_UPDATES } from "./dependabot";
 import { IMAGES } from "./pins";
 
@@ -79,19 +80,29 @@ function newer(committed: Pin | undefined, rendered: Pin, keepMajor = false): st
 const repositoryOf = (ref: string) => ref.slice(0, ref.lastIndexOf(":", ref.indexOf("@")));
 const digestOf = (ref: string) => ref.slice(ref.indexOf("@") + 1);
 
-/** The repositories of the images the catalog's services run. */
-const SERVICE_IMAGES: ReadonlySet<string> = new Set(
-  [...SERVICE_SPECS.map(({ image }) => IMAGES[image]), IMAGES.pgvector, IMAGES.postgis].map(
-    ({ ref }) => repositoryOf(ref),
-  ),
+/** The images the catalog's services run, by repository: today's pin and the service's name. */
+const SERVICE_IMAGES: ReadonlyMap<string, { ref: string; title: string }> = new Map(
+  [
+    ...SERVICE_SPECS.map(({ image, title }) => ({ ref: IMAGES[image].ref, title })),
+    ...[IMAGES.pgvector, IMAGES.postgis].map(({ ref }) => ({
+      ref,
+      title: serviceSpec("postgres").title,
+    })),
+  ].map((image) => [repositoryOf(image.ref), image]),
 );
 
 const EARLIER_DIGESTS: ReadonlySet<string> = new Set(EARLIER_PINS.map(({ ref }) => digestOf(ref)));
 
-/** PostgreSQL's major version in the tag of an image with an extension, whose own version is beside it. */
-const EXTENSION_TAGS: Readonly<Record<string, RegExp>> = {
-  "pgvector/pgvector": /^(?<version>[\d.]+)-pg(?<major>\d+)(?<variant>.*)$/,
-  "postgis/postgis": /^(?<major>\d+)-(?<version>[\d.]+)(?<variant>.*)$/,
+/** The PostgreSQL images with an extension: its name, and where its version and PostgreSQL's major are. */
+const EXTENSION_IMAGES: Readonly<Record<string, { name: string; tag: RegExp }>> = {
+  "pgvector/pgvector": {
+    name: "pgvector",
+    tag: /^(?<version>[\d.]+)-pg(?<major>\d+)(?<variant>.*)$/,
+  },
+  "postgis/postgis": {
+    name: "PostGIS",
+    tag: /^(?<major>\d+)-(?<version>[\d.]+)(?<variant>.*)$/,
+  },
 };
 
 interface ServiceTag {
@@ -102,7 +113,7 @@ interface ServiceTag {
 }
 
 function serviceTag(repo: string, tag: string): ServiceTag | undefined {
-  const pattern = EXTENSION_TAGS[repo];
+  const pattern = EXTENSION_IMAGES[repo]?.tag;
   if (pattern === undefined) {
     const parsed = version(tag);
     return parsed && { major: parsed.numbers[0] as number, ...parsed };
@@ -197,4 +208,134 @@ export function keepNewerPins(committed: string, rendered: string): string {
     .replace(ACTION_PIN, (text, action: string, _commit: string, tag: string) =>
       newer(actions.get(keyOf(action, tag)), { tag, text }),
     );
+}
+
+/** A catalog service whose image changes, in a Compose file or on a Swarm. */
+export interface MovedServiceImage {
+  service: string;
+  /** What it runs: `PostgreSQL`. */
+  title: string;
+  /** The version inside, before and after: `17.11`, or `17.12 with pgvector 0.8.7`. */
+  from: string;
+  to: string;
+  /** The extension whose own version changes too. */
+  extension?: string;
+}
+
+/** A catalog service kept on an image OpsCrew doesn't know, whose tag names only a release line. */
+export interface KeptServiceImage {
+  service: string;
+  title: string;
+  image: string;
+  /** This release's image, and the version inside. */
+  ours: string;
+  version: string;
+}
+
+export interface ServiceImageChanges {
+  moved: MovedServiceImage[];
+  kept: KeptServiceImage[];
+}
+
+const INSIDE: ReadonlyMap<string, string> = new Map(
+  [...EARLIER_PINS, ...LINE_PINS].map(({ ref, version: inside }) => [digestOf(ref), inside]),
+);
+
+/** `repo:tag@sha256:…` in its parts; `undefined` for any other image. */
+function pinParts(ref: string): { repo: string; pin: Pin } | undefined {
+  const [match] = ref.matchAll(IMAGE_PIN);
+  if (match === undefined || match[0] !== ref) return undefined;
+  return { repo: match[1] as string, pin: { tag: match[2] as string, text: ref } };
+}
+
+/** The version inside a service's image: from OpsCrew's lists, or else what its tag says. */
+function versionInside(repo: string, { tag, text }: Pin): string {
+  const inside = INSIDE.get(digestOf(text));
+  const extension = EXTENSION_IMAGES[repo];
+  const parsed = serviceTag(repo, tag);
+  if (parsed === undefined) return inside ?? tag;
+  const own = parsed.numbers.join(".");
+  return extension === undefined
+    ? (inside ?? version(tag)?.numbers.join(".") ?? tag)
+    : `${inside ?? parsed.major} with ${extension.name} ${own}`;
+}
+
+/**
+ * The image of each service that keeps running in `text`, a Compose file or a Swarm stack; empty for
+ * any other text. The jobs beside a database can have its image too, and don't count: the one-time ones
+ * (a setup, a snapshot) and the scheduled ones, which run a script of their own as root.
+ */
+export function serviceImagesOf(text: string): Record<string, string> {
+  let services: unknown;
+  try {
+    services = (parse(text) as { services?: unknown } | null)?.services;
+  } catch {
+    return {};
+  }
+  if (typeof services !== "object" || services === null) return {};
+  const images: Record<string, string> = {};
+  for (const [name, service] of Object.entries(
+    services as Record<
+      string,
+      {
+        image?: unknown;
+        restart?: unknown;
+        user?: unknown;
+        entrypoint?: unknown;
+        deploy?: { restart_policy?: { condition?: unknown } };
+      } | null
+    >,
+  )) {
+    if (typeof service?.image !== "string") continue;
+    const again = service.deploy?.restart_policy?.condition ?? "any";
+    const job = service.user === "0:0" && service.entrypoint !== undefined;
+    if (service.restart === "no" || again !== "any" || job) continue;
+    images[name] = service.image;
+  }
+  return images;
+}
+
+/**
+ * What happens to the catalog services' images between `before` and `after`, each by service name
+ * ({@link serviceImagesOf}): the ones that move to another image, and the ones that stay on an image
+ * OpsCrew doesn't know where it pins a full version ({@link keepNewerPins}).
+ */
+export function serviceImageChanges(
+  before: Readonly<Record<string, string>>,
+  after: Readonly<Record<string, string>>,
+): ServiceImageChanges {
+  const changes: ServiceImageChanges = { moved: [], kept: [] };
+  for (const [service, image] of Object.entries(after)) {
+    const [was, now] = [pinParts(before[service] ?? ""), pinParts(image)];
+    const known = now === undefined ? undefined : SERVICE_IMAGES.get(now.repo);
+    if (was === undefined || now === undefined || known === undefined || was.repo !== now.repo) {
+      continue;
+    }
+    const { repo } = now;
+    if (digestOf(was.pin.text) !== digestOf(image)) {
+      const extension = EXTENSION_IMAGES[repo]?.name;
+      const [a, b] = [serviceTag(repo, was.pin.tag), serviceTag(repo, now.pin.tag)];
+      changes.moved.push({
+        service,
+        title: known.title,
+        from: versionInside(repo, was.pin),
+        to: versionInside(repo, now.pin),
+        ...(extension !== undefined && compareNumbers(a?.numbers ?? [], b?.numbers ?? []) !== 0
+          ? { extension }
+          : {}),
+      });
+      continue;
+    }
+    const ours = pinParts(known.ref)?.pin as Pin;
+    if (now.pin.tag !== ours.tag && hold(repo, now.pin, ours) === 2) {
+      changes.kept.push({
+        service,
+        title: known.title,
+        image,
+        ours: known.ref,
+        version: versionInside(repo, ours),
+      });
+    }
+  }
+  return changes;
 }

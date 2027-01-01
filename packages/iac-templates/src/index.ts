@@ -123,7 +123,14 @@ export * from "./php/server";
 export * from "./php/sizer";
 export * from "./php/swoole";
 export * from "./pins";
-export { keepNewerPins } from "./pins-carry";
+export {
+  type KeptServiceImage,
+  keepNewerPins,
+  type MovedServiceImage,
+  type ServiceImageChanges,
+  serviceImageChanges,
+  serviceImagesOf,
+} from "./pins-carry";
 export * from "./portainer-host";
 export * from "./portainer-target";
 export {
