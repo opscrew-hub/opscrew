@@ -225,14 +225,20 @@ export function hiddenByFilesCheck(plan: DeployPlan): string[] {
   ];
 }
 
-/** The start script's lines once old images went: the files of a version whose image is gone go too. */
+/**
+ * Lines for the app's folder on a server: the files of a version whose image isn't there go, once
+ * old images went, and after a run that stopped before its version got there. Those of the version
+ * that runs, and of the one before it, stay whatever Docker says.
+ */
 export function forgetFilesCommands(plan: DeployPlan): string[] {
   if (encryptedFilesOf(plan).length === 0) return [];
   return [
-    `if [ -d ${ENCRYPTED_FILES_DIR} ]; then`,
+    `if [ -d ${ENCRYPTED_FILES_DIR} ] && docker version > /dev/null 2>&1; then`,
     `  find ${ENCRYPTED_FILES_DIR} -type f -name ${LIST} | while read -r _list; do`,
     `    _set="\${_list%/${LIST}}"`,
-    `    if ! docker image inspect "\${_set#${ENCRYPTED_FILES_DIR}/}" > /dev/null 2>&1; then rm -rf "$_set"; fi`,
+    `    _image="\${_set#${ENCRYPTED_FILES_DIR}/}"`,
+    '    if grep -qsxF "APP_IMAGE=$_image" .env .env.previous || docker image inspect "$_image" > /dev/null 2>&1; then continue; fi',
+    '    rm -rf "$_set"',
     "  done",
     "fi",
   ];

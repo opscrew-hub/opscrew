@@ -11,12 +11,7 @@
  */
 import { OpsCrewError } from "@opscrew/core";
 import { type DeployPlan, type EncryptedFileMount, isAtOrInside } from "@opscrew/plan-schema";
-import {
-  filesFolder,
-  planFilePath,
-  sqliteFolder,
-  storageVolumeFolders,
-} from "../workflow/shared";
+import { filesFolder, planFilePath, sqliteFolder, storageVolumeFolders } from "../workflow/shared";
 
 /** The folder of the sets, in the app's folder on a server: mode 0700. */
 export const ENCRYPTED_FILES_DIR = ".files";

@@ -115,7 +115,9 @@ describe("environment.encryptedFiles on a plan", () => {
       },
     };
     for (const [why, plan] of Object.entries(refused)) {
-      const found = issuesOf(plan).filter((line) => line.startsWith("environment.encryptedFiles: "));
+      const found = issuesOf(plan).filter((line) =>
+        line.startsWith("environment.encryptedFiles: "),
+      );
       expect(found, why).toHaveLength(1);
       expect(found[0]).toContain(why);
       expect(found[0]).toContain("remove environment.encryptedFiles");

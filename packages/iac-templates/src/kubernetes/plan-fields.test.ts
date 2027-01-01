@@ -90,6 +90,7 @@ const REFUSED = [
   "app.dependsOn",
   "environment.previews.**",
   "environment.encryptedEnvFile",
+  "environment.encryptedFiles[].**",
   ...under("environment.deploySource", "source requiredChecks"),
 ];
 
@@ -412,6 +413,16 @@ describe("the fields of a plan on a Kubernetes cluster (T11107)", () => {
         },
       } as unknown as DeployPlan),
     ).toMatch(/environment\.encryptedEnvFile/);
+
+    expect(
+      refusal({
+        ...base,
+        environment: {
+          name: "staging",
+          encryptedFiles: [{ file: "service.enc.json", mountPath: "/app/service.json" }],
+        },
+      } as unknown as DeployPlan),
+    ).toMatch(/environment\.encryptedFiles/);
 
     expect(
       refusal({

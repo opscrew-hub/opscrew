@@ -171,6 +171,13 @@ export function unsupportedOnKubernetes(plan: DeployPlan): KubernetesRefusal[] {
       fix: `remove environment.encryptedEnvFile from ${file}`,
     });
   }
+  if (plan.environment?.encryptedFiles !== undefined) {
+    found.push({
+      problem:
+        "encrypted files of the repository for the app (environment.encryptedFiles), because a deploy to a cluster does not open any",
+      fix: `remove environment.encryptedFiles from ${file}`,
+    });
+  }
   return found;
 }
 
