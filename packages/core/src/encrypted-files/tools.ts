@@ -79,6 +79,11 @@ export interface EncryptionToolFacts {
    * (`readEncryptedFile`), which never runs or expands anything in a file (D1, D3, D4).
    */
   opensWith: "sops" | "gpg" | "reader";
+  /**
+   * Whether it encrypts a file of any kind, which an app can read as a file
+   * (`environment.encryptedFiles`), and not only the variables of a dotenv file.
+   */
+  anyFile: boolean;
   /** The Ubuntu packages `opensWith` needs on the runner's machine; none for what OpsCrew brings. */
   packages?: readonly string[];
   /**
@@ -111,6 +116,7 @@ export const ENCRYPTION_TOOLS: Readonly<Record<EncryptionTool, EncryptionToolFac
     key: "own",
     keyName: "age key",
     opensWith: "sops",
+    anyFile: true,
     change: (file) => `with \`sops edit ${file}\``,
     encrypt: (file) =>
       `Encrypt ${file} with SOPS and age (\`sops encrypt --input-type dotenv --output-type dotenv\`)`,
@@ -140,6 +146,7 @@ export const ENCRYPTION_TOOLS: Readonly<Record<EncryptionTool, EncryptionToolFac
       ]),
     ],
     opensWith: "reader",
+    anyFile: false,
     change: (file) => `with \`dotenvx set <name> <value> -f ${file}\``,
     encrypt: (file) => `Encrypt ${file} with \`dotenvx encrypt -f ${file}\``,
     addKey: (file) =>
@@ -155,6 +162,7 @@ export const ENCRYPTION_TOOLS: Readonly<Record<EncryptionTool, EncryptionToolFac
     key: "shared",
     keyName: "key file",
     opensWith: "reader",
+    anyFile: true,
     opensInPlace: "git-crypt unlock",
     change: (file) => `in ${file} itself once \`git-crypt unlock\` has opened it`,
     encrypt: (file) =>
@@ -176,6 +184,7 @@ export const ENCRYPTION_TOOLS: Readonly<Record<EncryptionTool, EncryptionToolFac
     key: "own",
     keyName: "GnuPG key",
     opensWith: "gpg",
+    anyFile: true,
     packages: ["gnupg"],
     change: (file) =>
       `in ${file.replace(/\.secret$/i, "")} after \`git secret reveal\`, then run \`git secret hide\``,
@@ -196,6 +205,7 @@ export const ENCRYPTION_TOOLS: Readonly<Record<EncryptionTool, EncryptionToolFac
     key: "own",
     keyName: "age key",
     opensWith: "reader",
+    anyFile: true,
     change: () => "in the plain file, then encrypt it again",
     encrypt: (file) =>
       `Encrypt the plain file with \`age -R <public keys> -o ${file} <plain file>\``,

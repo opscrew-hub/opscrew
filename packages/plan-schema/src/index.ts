@@ -123,6 +123,12 @@ export {
   type EncryptedEnvFileFields,
   EncryptedEnvFileSchema,
 } from "./encrypted-env";
+export {
+  type EncryptedFileMount,
+  EncryptedFileMountSchema,
+  isAtOrInside,
+  MAX_ENCRYPTED_FILES,
+} from "./encrypted-files";
 export * from "./enums";
 export {
   appsOf,

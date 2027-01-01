@@ -148,6 +148,27 @@
         "encryptedEnvFile": {
           "type": "string",
           "pattern": "^(?!\\/)(?![A-Za-z]:)(?!.*\\\\)[^\\s\\0\\r\\n]+$"
+        },
+        "encryptedFiles": {
+          "minItems": 1,
+          "maxItems": 20,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "file": {
+                "type": "string",
+                "pattern": "^(?!\\/)(?![A-Za-z]:)(?!.*\\\\)[^\\s\\0\\r\\n]+$"
+              },
+              "mountPath": {
+                "type": "string",
+                "maxLength": 200,
+                "pattern": "^(?:\\/[A-Za-z0-9._@+-]+)+$"
+              }
+            },
+            "required": ["file", "mountPath"],
+            "additionalProperties": false
+          }
         }
       },
       "additionalProperties": false
