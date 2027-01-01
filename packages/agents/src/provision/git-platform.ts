@@ -82,6 +82,7 @@ import {
   type RecoveryCopy,
 } from "./publish";
 import { consentToSharedSecrets } from "./secrets-consent";
+import { requireSecretsAtGitHost } from "./server-secrets";
 import { requireOwnSecretPlaces } from "./shared-secrets";
 import type { ProvisionPhase } from "./steps";
 
@@ -403,6 +404,7 @@ export async function setPlatformDeploySecrets(
   },
 ): Promise<{ capability: GitPlatformEnvironmentCapability; created: string[]; updated: string[] }> {
   const state = input.state ?? "The server is running.";
+  requireSecretsAtGitHost(plan, state);
   const plain = new Set((input.plain ?? []).map((name) => deploySecretName(plan, name)));
   const allowed = new Set(deploySecretNamesFor(plan));
   const placed = new Map<string, string>();

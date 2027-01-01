@@ -561,6 +561,7 @@ import {
   setDeploySecrets,
 } from "./secrets";
 import { requireCloudServerFit, requireServerFit } from "./server-fit";
+import { requireSecretsAtGitHost, requireServerSecrets } from "./server-secrets";
 import {
   deletedStorageVolumes,
   liftRemovedProtection,
@@ -1318,6 +1319,8 @@ async function provisionFlow(
   }
   const github: GitHubSetup | undefined =
     gitPlatform === undefined ? await setupGitHub(deps, git, services) : undefined;
+  await requireServerSecrets(deps, gitPlatform ?? (github as GitHubSetup), plan);
+  requireSecretsAtGitHost(plan);
   const repoCoords =
     gitPlatform !== undefined
       ? {

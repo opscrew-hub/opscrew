@@ -114,7 +114,6 @@ import {
   type On,
   serviceEnvFiles,
 } from "./env-files";
-import { FORGE_REGISTRY_TOKEN_SECRET } from "./forgejo-gitea";
 import {
   GAME_RCON_PASSWORD_SECRET,
   gameAgentUploadEnv,
@@ -157,6 +156,7 @@ import {
   deployBranchIf,
   deploySecretName,
   deploysInPlace,
+  FORGE_REGISTRY_TOKEN_SECRET,
   githubEnvironment,
   hasReleaseDbEnv,
   hasWorkerDbEnv,
@@ -266,7 +266,6 @@ export {
 export { deployJobName, PAGES_PUBLISH_JOB } from "./deploy-job";
 export { maskFileScript } from "./env-files";
 export {
-  FORGE_REGISTRY_TOKEN_SECRET,
   forgeHosts,
   onForge,
   renderForgejoOrGiteaWorkflow,
@@ -306,7 +305,9 @@ export {
   companionServices,
   DEPLOY_SECRETS,
   deploySecretName,
+  deploySecretSource,
   deploysInPlace,
+  FORGE_REGISTRY_TOKEN_SECRET,
   environmentTag,
   filesFolder,
   githubEnvironment,

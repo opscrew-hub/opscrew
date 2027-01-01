@@ -51,6 +51,7 @@ import {
   type SecretPlace,
   setSecretAt,
 } from "../provision/secrets";
+import { requireSecretsAtGitHost } from "../provision/server-secrets";
 import type { ProvisionServices } from "../provision/types";
 import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy";
 import { registerAppSecrets } from "../shared/app-secrets";
@@ -314,6 +315,7 @@ function githubHost(
   values: AppValues,
   secrets: readonly SiteSecret[],
 ): RotationHost {
+  requireSecretsAtGitHost(plan);
   const { github } = options;
   const inEnvironment = secrets[0]?.environment;
   return {
@@ -345,6 +347,7 @@ async function platformHost(
   values: AppValues,
   secrets: readonly SiteSecret[],
 ): Promise<RotationHost> {
+  requireSecretsAtGitHost(plan);
   const { client, remote } = setup;
   const { displayName } = setup.platform;
   const { environmentInput } = PIPELINES[plan.cicd.provider];

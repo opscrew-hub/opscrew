@@ -23,6 +23,7 @@ import {
   DEPLOY_SECRETS,
   deploySecretName,
   deploySecretNamesFor,
+  deploySecretSource,
   GAME_RCON_PASSWORD_SECRET,
   githubEnvironment,
   grantHashSecret,
@@ -60,6 +61,7 @@ import {
   postgresExtensions,
   postgresLogins,
   postgresPooler,
+  secretsOnServer,
   snapshotOffsiteOf,
 } from "@opscrew/plan-schema";
 import { z } from "zod";
@@ -109,6 +111,7 @@ import {
 } from "../shared/values-file";
 import { readAppValues, recordStoredValues } from "../values/record";
 import type { GitHubSetup } from "./credentials";
+import { noServerWriter, requireSecretsAtGitHost } from "./server-secrets";
 import { requireOwnSecretPlaces } from "./shared-secrets";
 import type { ProvisionServices } from "./types";
 
@@ -749,6 +752,8 @@ export async function placeDeploySecrets(
   plan: DeployPlan,
   run: { command: string; phase: Extract<PhaseName, "provision" | "dns">; planOnly: boolean },
 ): Promise<{ plan: DeployPlan; branchRules?: boolean; readable?: string[] }> {
+  // Chosen by the user, and not at GitHub: nothing to check or to move there.
+  if (secretsOnServer(plan)) return { plan };
   if (!(await placementChecked(deps, plan))) return { plan };
   const { api, owner, repo } = github;
   const where = `${owner}/${repo}`;
@@ -925,6 +930,8 @@ async function requireOtherSecretsApart(
       }
       continue;
     }
+    // Its deploy secrets aren't at GitHub.
+    if (secretsOnServer(other.plan)) continue;
     if (other.plan.environment?.secrets !== "environment") {
       repository.push(named);
       continue;
@@ -1421,13 +1428,22 @@ export function deploySecretPlaces(
 export interface SecretPlace {
   name: string;
   environment?: string;
+  /**
+   * `server`: not at the Git host but on the app's own server, under its unprefixed name
+   * (`environment.secrets: server`, feature 122).
+   */
+  kind?: "server";
 }
 
 /**
  * Where GitHub holds the deploy secret `unprefixed` (`DEPLOY_SECRETS.appEnv`) of `plan`'s
- * environment: its name there, in the environment's GitHub environment when its secrets live in one.
+ * environment: its name there, in the environment's GitHub environment when its secrets live in
+ * one; or its place on the app's server ({@link deploySecretSource}).
  */
 export function deploySecretPlace(plan: DeployPlan, unprefixed: string): SecretPlace {
+  if (deploySecretSource(plan, unprefixed) === "server") {
+    return { name: unprefixed, kind: "server" };
+  }
   const environment = secretsEnvironment(plan);
   const name = deploySecretName(plan, unprefixed);
   return environment === undefined ? { name } : { name, environment };
@@ -1458,6 +1474,7 @@ export async function setSecretAt(
     fromServer?: true;
   } = {},
 ): Promise<void> {
+  if (place.kind === "server") throw noServerWriter("The secret was not changed.");
   const { api, owner, repo } = github;
   if (deps.sealedSecrets !== undefined) {
     // Stored after this run, when nobody here can ask GitHub for its date.
@@ -1605,6 +1622,7 @@ export async function deleteSecretAt(
   place: SecretPlace,
   phase?: PhaseName,
 ): Promise<void> {
+  if (place.kind === "server") throw noServerWriter("The secret was not deleted.");
   const { api, owner, repo } = github;
   if (deps.sealedSecrets !== undefined) {
     deps.sealedSecrets.recordDelete(
@@ -1644,12 +1662,13 @@ function auditSecret(
   });
 }
 
-/** Where a secret is, without its value. */
+/** Where a secret is at GitHub, without its value. */
 const secretAt = ({ name, environment }: SecretPlace): SecretPlace =>
   environment === undefined ? { name } : { name, environment };
 
 /** A secret's name with where it lives, when that is a GitHub environment. */
 export function placeText(place: SecretPlace): string {
+  if (place.kind === "server") return `${place.name} (on the app's server)`;
   return place.environment === undefined
     ? place.name
     : `${place.name} (in the GitHub environment ${place.environment})`;
@@ -1817,6 +1836,7 @@ export async function setDeploySecrets(
     keep?: readonly string[];
   } = {},
 ): Promise<void> {
+  requireSecretsAtGitHost(plan, options.refusedState ?? "The server is running.");
   const { api, owner } = github;
   const repo = `${owner}/${github.repo}`;
   const environment = secretsEnvironment(plan);

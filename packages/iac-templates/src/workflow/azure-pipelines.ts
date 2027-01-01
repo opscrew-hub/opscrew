@@ -9,7 +9,6 @@ import { homeMode } from "../tunnel";
 import type { RenderedFile } from "../types";
 import { accessCheckLines, outsideAccessCheck } from "./access-check";
 import { agentVariables } from "./agent";
-import { FORGE_REGISTRY_TOKEN_SECRET } from "./forgejo-gitea";
 import { gameAgentVariables } from "./game-agent";
 import { gitlabEnvironmentName } from "./gitlab";
 import { imageScanLines, SCAN_FROM_DOCKER } from "./image-scan";
@@ -31,6 +30,7 @@ import {
   deploySecretName,
   environmentName,
   environmentTag,
+  FORGE_REGISTRY_TOKEN_SECRET,
   healthPath,
   homeDnsOnly,
 } from "./shared";

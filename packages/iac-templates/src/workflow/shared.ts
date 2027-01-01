@@ -16,6 +16,7 @@ import {
   storageVolumeKey,
   storageVolumesOf,
   targetArch,
+  secretsOnServer,
 } from "@opscrew/plan-schema";
 import { appRoot } from "../app-root";
 import { ACTIONS, type PinArch } from "../pins";
@@ -408,8 +409,36 @@ export function deploySecretName(plan: DeployPlan, name: string): string {
   return deploySecretNameOf(plan.app.key, plan.environment?.name, name);
 }
 
-/** `${{ secrets.<name> }}` for the plan's environment ({@link deploySecretName}). */
+/**
+ * Optional Actions secret carrying a `write:package` / `read:package` token for private Forgejo or
+ * Gitea container registries when the automatic `GITHUB_TOKEN` cannot access packages.
+ */
+export const FORGE_REGISTRY_TOKEN_SECRET = "OPSCREW_REGISTRY_TOKEN";
+
+/**
+ * What stays at the Git host beside the job's own token when the deploy secrets are on the app's server
+ * (FR-12206), as the first app's prod names it: the build values that aren't secret, which the image
+ * shows anyway, and the token the build pushes the image to a registry with.
+ */
+const GIT_HOST_SECRETS: readonly string[] = [DEPLOY_SECRETS.buildEnv, FORGE_REGISTRY_TOKEN_SECRET];
+
+/**
+ * Where the deploy secret `name` (`DEPLOY_SECRETS.appEnv`, before the environment's prefix) of
+ * `plan`'s environment is: on the app's server (`environment.secrets: server`, feature 122), or at the
+ * Git host. Everything that reads or writes one asks here.
+ */
+export function deploySecretSource(plan: DeployPlan, name: string): "server" | "git-host" {
+  return secretsOnServer(plan) && !GIT_HOST_SECRETS.includes(name) ? "server" : "git-host";
+}
+
+/**
+ * `${{ secrets.<name> }}` for the plan's environment ({@link deploySecretName}).
+ * @throws Error for a secret the plan keeps on the app's server: its pipeline never names one.
+ */
 export function secret(plan: DeployPlan, name: string): string {
+  if (deploySecretSource(plan, name) === "server") {
+    throw new Error(`The deploy reads ${name} from the app's server, not from the Git host.`);
+  }
   return `\${{ secrets.${deploySecretName(plan, name)} }}`;
 }
 
@@ -601,7 +630,8 @@ export function modeEnv(plan: DeployPlan): string {
  * The GitHub environment the deploy job runs in, the app's environment's own
  * ({@link githubEnvironmentFor}: `production` for the first app's prod, `<env>`, `<key>-production`
  * or `<key>-<env>`): when its secrets live there, and for prod also before provision has checked
- * what the repository supports; none with prefixed secrets.
+ * what the repository supports; none with prefixed secrets. With the secrets on the app's server it
+ * stays, since a reviewer or a branch rule the user set on it still guards the deploy.
  */
 export function githubEnvironment(plan: DeployPlan): string | undefined {
   if (!PIPELINE_FACTS[plan.cicd.provider].secretsByEnvironment) {
@@ -609,7 +639,13 @@ export function githubEnvironment(plan: DeployPlan): string | undefined {
   }
   const environment = plan.environment;
   if (environment?.secrets === "prefixed") return undefined;
-  if (environment?.name !== undefined && environment.secrets !== "environment") return undefined;
+  if (
+    environment?.name !== undefined &&
+    environment.secrets !== "environment" &&
+    environment.secrets !== "server"
+  ) {
+    return undefined;
+  }
   return githubEnvironmentFor(plan.app.key, environment?.name);
 }
 

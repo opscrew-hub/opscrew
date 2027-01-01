@@ -163,6 +163,7 @@ export {
   consentToSharedSecrets,
   isSharedSecretsConsent,
 } from "./secrets-consent";
+export { SERVER_SECRETS_LIMITS } from "./server-secrets";
 export { isRemovalLiftRequest, removalConfirmPhrase } from "./servers";
 export { describeStackPlan, ROUTE_CHANGE_NOTE } from "./stack-plan";
 export {

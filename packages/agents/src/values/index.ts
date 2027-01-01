@@ -48,6 +48,7 @@ import {
   type SecretPlace,
   setSecretAt,
 } from "../provision/secrets";
+import { requireSecretsAtGitHost } from "../provision/server-secrets";
 import { requireStorageKey } from "../provision/storage";
 import type { ProvisionServices } from "../provision/types";
 import { keptServiceSecrets } from "../replica/env-switches";
@@ -562,6 +563,7 @@ export async function changeAppValues(
     deferNextStepNote?: boolean;
   } = {},
 ): Promise<ChangedValues> {
+  requireSecretsAtGitHost(plan);
   for (const value of Object.values(values)) deps.redactor.addLiteral(value, "app-env");
   const { names, kind, record, flags } = checked;
   if ([...names.set].sort().join() !== Object.keys(values).sort().join()) {
@@ -765,6 +767,7 @@ export async function changePlatformAppValues(
     deferNextStepNote?: boolean;
   } = {},
 ): Promise<ChangedValues> {
+  requireSecretsAtGitHost(plan);
   for (const value of Object.values(values)) deps.redactor.addLiteral(value, "app-env");
   const { names, kind, record, flags } = checked;
   if ([...names.set].sort().join() !== Object.keys(values).sort().join()) {

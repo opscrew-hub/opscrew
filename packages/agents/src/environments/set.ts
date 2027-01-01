@@ -45,6 +45,8 @@ export interface EnvironmentSettings {
    * (`environment.encryptedEnvFile`, feature 116, FR-11607), or `null` to remove it.
    */
   encryptedEnvFile?: string | null;
+  /** Keep the deploy secrets on the app's own server (`environment.secrets: server`, feature 122). */
+  secrets?: "server";
 }
 
 /**
@@ -111,6 +113,24 @@ export async function setEnvironment(
       throw new OpsCrewError(
         "INVALID_INPUT",
         `${field}${first?.message ?? "Invalid encryptedEnvFile setting."} Nothing was changed.`,
+      );
+    }
+    plan = parsed.data;
+  }
+  if (settings.secrets !== undefined) {
+    const current = plan.environment ?? {
+      deploySource: { from: "main" as const },
+      runner: "github" as const,
+    };
+    const parsed = DeployPlanSchema.safeParse({
+      ...plan,
+      environment: { ...current, secrets: settings.secrets },
+    });
+    if (!parsed.success) {
+      const [first] = parsed.error.issues;
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        `${first?.path.join(".")} ${first?.message}. Nothing was changed.`,
       );
     }
     plan = parsed.data;

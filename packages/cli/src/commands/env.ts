@@ -10,6 +10,7 @@ import {
   pipelineBuilds,
   previewRunnerRefusal,
   removeEnvironment,
+  SERVER_SECRETS_LIMITS,
   setEnvironment,
 } from "@opscrew/agents";
 import { hashBasicAuthPassword, listText, OpsCrewError } from "@opscrew/core";
@@ -312,6 +313,8 @@ interface SetFlags extends RunnerFlags {
   access?: boolean;
   /** `--encrypted-env-file <path>` to deploy from a SOPS-encrypted dotenv file, or `false` from `--no-encrypted-env-file`. */
   encryptedEnvFile?: string | false;
+  /** `--secrets server`: the deploy secrets stay on the app's own server. */
+  secrets?: "server";
 }
 
 /**
@@ -367,11 +370,12 @@ async function set(ctx: CliContext, name: string, flags: SetFlags) {
     hasAccessEmails ||
     clearsAccess ||
     hasEncryptedEnvFile ||
-    clearsEncryptedEnvFile;
+    clearsEncryptedEnvFile ||
+    flags.secrets !== undefined;
   if (!hasAny) {
     throw new OpsCrewError(
       "INVALID_INPUT",
-      "Say what to change with --from, --branch, --runner, --encrypted-env-file, --no-encrypted-env-file, --basic-auth, --no-basic-auth, --access-email or --no-access.",
+      "Say what to change with --from, --branch, --runner, --secrets, --encrypted-env-file, --no-encrypted-env-file, --basic-auth, --no-basic-auth, --access-email or --no-access.",
       {
         hint: `For example \`opscrew env set ${name}${given} --from main\`, \`opscrew env set ${name}${given} --basic-auth preview\` or \`opscrew env set ${name}${given} --access-email alice@example.com\`.`,
       },
@@ -466,6 +470,7 @@ async function set(ctx: CliContext, name: string, flags: SetFlags) {
       : hasEncryptedEnvFile
         ? { encryptedEnvFile: (flags.encryptedEnvFile as string).trim() }
         : {}),
+    ...(flags.secrets === undefined ? {} : { secrets: flags.secrets }),
   });
   const lines = [
     ...(flags.runner === undefined ? [] : [settingLine(name, plan, "runner", app.flag)]),
@@ -474,6 +479,12 @@ async function set(ctx: CliContext, name: string, flags: SetFlags) {
       ? []
       : [settingLine(name, plan, "branch", app.flag)]),
     ...(flags.from === undefined ? [] : [settingLine(name, plan, "from", app.flag)]),
+    ...(flags.secrets === undefined
+      ? []
+      : [
+          `The ${name} environment's deploy secrets stay on its own server, not at the Git host.`,
+          ...SERVER_SECRETS_LIMITS,
+        ]),
     ...(hasEncryptedEnvFile
       ? [
           `The ${name} environment decrypts ${plan.environment?.encryptedEnvFile} on its own runner during deploy. The Git host still holds the values OpsCrew makes itself, such as a database's password.`,
@@ -646,6 +657,12 @@ export function register(program: Command, ctx: CliContext): void {
     .option(
       "--no-encrypted-env-file",
       "Stop decrypting an encrypted dotenv file on the runner for this environment",
+    )
+    .addOption(
+      new Option(
+        "--secrets <where>",
+        "Where its deploy secrets are kept: server (on the app's own server, not at the Git host; needs --runner server)",
+      ).choices(["server"]),
     );
   addRunnerOptions(addAppOption(setting)).action((name: string, flags: SetFlags) =>
     set(ctx, name, flags),

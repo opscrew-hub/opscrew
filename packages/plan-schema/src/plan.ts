@@ -134,6 +134,7 @@ import { PYTHON_BUILD_FIELDS, pythonBuildIssues } from "./python-runtime";
 import { checkReleaseTimeout, ReleaseTimeoutMinutesSchema } from "./release-timeout";
 import { RUBY_BUILD_FIELDS, rubyBuildIssues } from "./ruby-runtime";
 import { RunnerLabelsSchema } from "./runner-labels";
+import { secretsOnServer, serverSecretsRefusals } from "./server-secrets";
 import { checkServiceVariablesUnique, serviceVariableEntries } from "./service-variables";
 import { checkSingleWeb, SingleWebSchema } from "./single-web";
 import { StorageServerSchema } from "./storage-server";
@@ -1102,10 +1103,13 @@ export const EnvironmentSchema = z.strictObject({
    */
   build: z.enum(["github", "runner"]).optional(),
   /**
-   * Where the deploy secrets live, written by provision after it checked what the repository's
-   * GitHub plan supports: a GitHub environment of this name, or repository secrets prefixed with it.
+   * Where the deploy secrets live. Written by provision after it checked what the repository's
+   * GitHub plan supports: a GitHub environment of this name (`environment`), or repository secrets
+   * prefixed with it (`prefixed`). Chosen by the user (`opscrew env set --secrets server`, feature
+   * 122): the app's own server, in the app's folder (`server`), where {@link
+   * serverSecretsRefusals} allows it.
    */
-  secrets: z.enum(["environment", "prefixed"]).optional(),
+  secrets: z.enum(["environment", "prefixed", "server"]).optional(),
   /** Set for a preview environment only: its previews' bounds, base name and seed. */
   previews: PreviewsSchema.optional(),
   /**
@@ -2368,6 +2372,11 @@ function checkEnvironment(
     });
   }
   if (environment.build === "runner") checkRunnerBuild(environment, plan, ctx);
+  if (secretsOnServer(plan)) {
+    for (const message of serverSecretsRefusals(plan)) {
+      ctx.addIssue({ code: "custom", path: ["environment", "secrets"], message });
+    }
+  }
   if (runner === "local" && provider !== "localhost") {
     ctx.addIssue({
       code: "custom",
