@@ -23,13 +23,9 @@ import {
 } from "../shared";
 import { managedDeployed, refuseOnCloud } from "../shared/managed-cloud";
 import { firstAppFolderNeeded } from "../shares/reference";
-import {
-  requireNoGameMigrationInEnvs,
-  requireNoPreviews,
-  requireNoRetarget,
-  requireSecretsOnGitHub,
-} from "./checks";
+import { requireNoGameMigrationInEnvs, requireNoPreviews, requireNoRetarget } from "./checks";
 import { type MoveRecordPlan, readMoveRecords, recordedMove } from "./record";
+import { requireSameStoreSetting } from "./server-store";
 import { A_TOKEN_VAR, B_TOKEN_VAR, bug, MOVE_COMMAND, refusal } from "./texts";
 import type {
   MoveAccount,
@@ -428,7 +424,7 @@ export async function openMoveSession(
   }
   const [first] = split.environments;
   if (first === undefined) throw nothingToMove(all);
-  await requireSecretsOnGitHub(paths, split.environments, command);
+  await requireSameStoreSetting(paths, split.environments, command);
   // A moved zone in B is the one an earlier move took from it: a move back adds the zone again.
   const found = await zoneIn(bClient, zone, target.id);
   const bZone = found?.status === "moved" ? undefined : found;

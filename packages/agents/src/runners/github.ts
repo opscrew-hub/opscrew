@@ -18,6 +18,8 @@ export type RunnerGitHubApi = Pick<
   | "runnerRemoveToken"
   | "listRunners"
   | "deleteRunner"
+  | "addRunnerLabel"
+  | "removeRunnerLabel"
   | "repositoryVisibility"
   | "forkPrApprovalPolicy"
   | "setForkPrApprovalPolicy"
@@ -211,8 +213,9 @@ export async function requireIdleRunners(
 }
 
 /**
- * Deletes the environment's runner registrations through GitHub's API (those with its label,
- * `opscrew-<app>-<env>`, and with `name`, only that one); audited. Returns how many it deleted.
+ * Deletes the environment's runner registrations through GitHub's API: those with its label,
+ * `opscrew-<app>-<env>`, or with `name` only that one, which may have lost the label to another
+ * server's (a move). Audited. Returns how many it deleted.
  * A runner that is running a job stops it with how to free it and run `command` again.
  */
 export async function deleteRegistrations(
@@ -223,9 +226,8 @@ export async function deleteRegistrations(
 ): Promise<number> {
   const { api, owner, repo } = repository;
   const label = runnerLabel(plan);
-  const registered = (await api.listRunners(owner, repo)).filter(
-    (runner) =>
-      runner.labels.includes(label) && (run.name === undefined || runner.name === run.name),
+  const registered = (await api.listRunners(owner, repo)).filter((runner) =>
+    run.name === undefined ? runner.labels.includes(label) : runner.name === run.name,
   );
   for (const runner of registered) {
     await api.deleteRunner(owner, repo, runner.id).catch((error: unknown) => {

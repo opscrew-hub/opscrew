@@ -18,6 +18,7 @@ import {
   type MoveLayoutName,
   moveLayout,
   type RenderedFile,
+  type RuntimeContext,
   renderDeployment,
   thirdPartyEdgeId,
 } from "@opscrew/iac-templates";
@@ -480,6 +481,22 @@ export async function renderFiles(
   /** For a plan on the user's own server: the login whose SSH port the deploy uses. */
   login: "own" | "fromOwn" = "own",
 ): Promise<RenderedFile[]> {
+  return renderDeployment(withCloudflareZone(movePlan, session.cloudflare), {
+    ...(await renderContext(session, movePlan, login)),
+    ...(layout !== undefined ? { layout } : {}),
+    // A Portainer old side's records, adopted into the move's root while it renders a layout.
+    ...(layout !== undefined && session.adoptRecords !== undefined
+      ? { adoptRecords: session.adoptRecords }
+      : {}),
+  });
+}
+
+/** What `movePlan`'s files are rendered with, as {@link renderFiles} does it. */
+export async function renderContext(
+  session: MoveSession,
+  movePlan: DeployPlan,
+  login: "own" | "fromOwn" = "own",
+): Promise<RuntimeContext> {
   const plan = withCloudflareZone(movePlan, session.cloudflare);
   // On the user's own server in public mode the deploy connects to its login's port.
   const recorded = await readServerAddresses(session.deps.paths);
@@ -494,7 +511,7 @@ export async function renderFiles(
     plan,
     `${session.github.owner}/${session.github.repo}`,
   );
-  const ctx = await deploymentRenderContext(session.deps, {
+  return deploymentRenderContext(session.deps, {
     ...(checkKeyLine !== undefined ? { checkKeyLine } : {}),
     plan,
     requirements: session.requirements,
@@ -507,14 +524,6 @@ export async function renderFiles(
     builderBranch: session.builderBranch,
     // OpsCrew's agent as provision decides it, so the move keeps it (or its removal).
     serverAgent: (await serverAgentOf(session.deps, plan, session.github)).serverAgent,
-  });
-  return renderDeployment(plan, {
-    ...ctx,
-    ...(layout !== undefined ? { layout } : {}),
-    // A Portainer old side's records, adopted into the move's root while it renders a layout.
-    ...(layout !== undefined && session.adoptRecords !== undefined
-      ? { adoptRecords: session.adoptRecords }
-      : {}),
   });
 }
 

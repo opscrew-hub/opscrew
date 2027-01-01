@@ -11,6 +11,7 @@ import type { CommandResult } from "@opscrew/contracts";
 import { generateAgeIdentity } from "@opscrew/core";
 import { shellQuote, snapshotParts } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
+import { sopsConfigFile, writeRecord } from "../../secrets/store";
 import { FakeBucket, OFFSITE_ENV, placeCopy } from "../../snapshot/__fixtures__/bucket";
 import { FakeSnapshotServer } from "../../snapshot/__fixtures__/server";
 import { APP, BUILT_IMAGE } from "../../testing/move";
@@ -61,6 +62,12 @@ export async function copiesWorld(options: CopiesWorldOptions = {}) {
     }),
   });
   Object.assign(w.deps.env, OFFSITE_ENV);
+  // The recovery copy's public key, which the repository and this computer have of every app with
+  // such copies.
+  const sops = sopsConfigFile([key.recipient]);
+  mkdirSync(dirname(join(w.paths.root, sops.path)), { recursive: true });
+  writeFileSync(join(w.paths.root, sops.path), sops.content);
+  await writeRecord(w.paths, { recipients: [key.recipient] });
   w.deps.runner = bucket.runner(w.deps.runner);
   const servers = w.deps.streams;
   const rclone = bucket.streams();

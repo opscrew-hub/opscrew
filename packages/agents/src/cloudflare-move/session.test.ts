@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { appPlan } from "../apps/__fixtures__/sites";
 import { checkR2Key, NEW_STORAGE_KEY_VARS } from "../provision/storage";
 import { projectEngine, recordOwnServer } from "../shared";
+import { keepStoreVersion } from "../shared/secret-dates";
 import type { SharedServerFacts } from "../shares/facts";
 import {
   ED25519,
@@ -309,23 +310,31 @@ describe.skipIf(!findExecutable("git"))("the move's refusals before any change",
     expect(h.cloudflare.calls).toEqual([]);
   });
 
-  it("refuses an app whose deploy secrets are on its own server, also during the move (122)", async () => {
-    const h = await moveHarness({ plans: () => ({ prod: withServerSecrets(serverPlan()) }) });
-    const error = await refused(h, h.open({ to: "New" }));
-    expect(error.message).toContain("deploy secrets are on its own server");
-    expect(error.hint).toContain("opscrew/plan.yaml, run `opscrew provision`");
-
-    const moving = await moveHarness({
+  it("refuses to go on once `secrets: server` was added or taken out during the move (#774)", async () => {
+    const version = { version: "a".repeat(16), updatedAt: "2026-11-20T09:00:00.000Z" };
+    const added = await moveHarness({
       plans: (cloudflare) => ({ prod: recordedMove(withServerSecrets(serverPlan()), cloudflare) }),
     });
-    const during = await refused(moving, moving.open());
-    expect(during.hint).toContain("opscrew/plan.yaml, then run `opscrew cloudflare move` again");
+    const error = await refused(added, added.open());
+    expect(error.message).toContain("was added under environment in opscrew/plan.yaml");
+    expect(error.hint).toContain("take it out again, then run `opscrew cloudflare move` again");
+    expect(error.message).toContain("isn't the computer that started it");
+    await keepStoreVersion(added.deps.paths, version);
+    await expect(added.open()).resolves.toBeDefined();
 
-    // One that stays in the account isn't asked.
-    const other = withServerSecrets(serverPlan(`dev.${OTHER_ZONE}`, "dev"));
-    await (await moveHarness({ plans: () => ({ prod: serverPlan(), dev: other }) })).open({
-      to: "New",
+    const taken = await moveHarness({
+      plans: (cloudflare) => ({ prod: recordedMove(serverPlan(), cloudflare) }),
     });
+    await keepStoreVersion(taken.deps.paths, version);
+    expect((await refused(taken, taken.open())).message).toContain("was taken out under");
+
+    // Before a move, and in an environment that stays in the account, it is as the plan says.
+    const other = withServerSecrets(serverPlan(`dev.${OTHER_ZONE}`, "dev"));
+    await (
+      await moveHarness({
+        plans: () => ({ prod: withServerSecrets(serverPlan()), dev: other }),
+      })
+    ).open({ to: "New" });
   });
 
   it("refuses when another app of the repository moves the zone to another account", async () => {

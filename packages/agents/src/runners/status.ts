@@ -366,7 +366,7 @@ export interface RunnerStatusServices extends RunnerRepositoryServices {
  * Reads the runner's `age1…` public key (`age.pub`, never `age.key`) when
  * `plan.environment.encryptedEnvFile` is set (L2). Never throws on unreachable hosts.
  */
-async function readRunnerAgeRecipient(
+export async function readRunnerAgeRecipient(
   deps: PhaseDeps,
   plan: DeployPlan,
   services: RunnerStatusServices,

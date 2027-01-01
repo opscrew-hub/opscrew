@@ -42,7 +42,6 @@ import {
   inPlace,
   isLostMove,
   lookAtOldSide,
-  refuseServerSecrets,
   refuseUnsupportedLost,
   requireConfirmOff,
 } from "./lost";
@@ -51,12 +50,14 @@ import { LOST_NAME } from "./lost-refusals";
 import { changeSources, requireRestoreOptions } from "./lost-restore";
 import { cloudMoveOf, runCloudMove } from "./managed";
 import { backMoveOf, runBackMove } from "./managed-back-run";
+import { settleRunnerLabel } from "./runner";
 import { type MoveSession, moveBase, moveOf, openSession, warnUnusedApproval } from "./session";
-import { cloudProviders, placeWords, sideWords } from "./sides";
+import { cloudProviders, moveSide, placeWords, sideWords } from "./sides";
 import { runSiteMove } from "./site";
 import { nativeServersNoMove, singleWebNoMove, siteServerNoMove, startMove } from "./start";
 import { deployStep, prepareStep, renameStep } from "./steps";
 import { startStoppedApp } from "./stopped-app";
+import { refuseNoServerThere, requireSameStoreSetting } from "./store";
 import { completeSwitch, manualRecords, switchStep } from "./switch";
 import {
   ABORT_COMMAND,
@@ -220,6 +221,10 @@ async function runSteps(session: MoveSession, options: RetargetOptions): Promise
         stop = await deployStep(session, options);
         break;
       case "deployed":
+        stop =
+          (await settleRunnerLabel(session, moveSide(session, "new", options))) ??
+          (await switchStep(session, options));
+        break;
       case "migrated":
         stop = await switchStep(session, options);
         break;
@@ -301,11 +306,15 @@ export async function runRetarget(
   if (plan.retarget === undefined) requireRestoreOptions(options, options.serverLost !== undefined);
   // Before the refusals below, whose way on needs the server that is gone.
   const startsLost = options.serverLost !== undefined && plan.retarget === undefined;
-  refuseServerSecrets(
-    plan,
-    await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app),
-    options.serverLost !== undefined,
-  );
+  const refuseNoServer = async (to: NonNullable<RetargetOptions["to"]>) =>
+    refuseNoServerThere(
+      plan,
+      to,
+      await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app),
+      startsLost,
+    );
+  if (plan.retarget !== undefined) await requireSameStoreSetting(deps, plan, plan.retarget);
+  else if (options.to !== undefined) await refuseNoServer(options.to);
   // Without the server nothing is left to wait for: the next provision finds no store on the new one.
   if (plan.retarget === undefined && !startsLost) await requireMovedBack(deps, plan);
   if (startsLost && options.serverLost !== undefined) {
@@ -416,6 +425,7 @@ export async function runRetarget(
     }
     // To a cloud's managed services in steps of its own, beside the old side (feature 104).
     const cloud = await cloudMoveOf(deps, plan, options.to);
+    if (cloud !== undefined && plan.retarget === undefined) await refuseNoServer(cloud);
     // From one to a server likewise.
     const server = cloud === undefined ? await backMoveOf(deps, plan, options.to) : undefined;
     // The trial of either runs beside the old side.

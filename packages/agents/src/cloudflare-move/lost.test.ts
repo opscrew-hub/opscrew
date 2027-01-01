@@ -6,12 +6,14 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { exists, findExecutable, OpsCrewError } from "@opscrew/core";
 import { DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
-import { readArtifact } from "@opscrew/plan-schema";
+import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { SERVER_LOST_TITLE } from "../retarget/lost-refusals";
 import { r2Endpoint } from "../shared";
 import { setDeployPause } from "../shared/deploy-pause";
-import { bucketKeyVariable, writeAppValues } from "../values/record";
+import { keepStoreVersion } from "../shared/secret-dates";
+import { FIRST_STORE_VERSION, withServerSecrets } from "../testing";
+import { bucketKeyVariable, readAppValues, writeAppValues } from "../values/record";
 import { APP_BUCKET, BACKUPS_BUCKET, COPY_HOST } from "./buckets.fakes";
 import { finishMove } from "./finish";
 import { portainerFinishWorld, serverPointWorld, withOriginCertificate } from "./finish.fakes";
@@ -120,6 +122,27 @@ describe.skipIf(!findExecutable("git"))("cloudflare move --finish --server-lost 
     expect(await moveOf(w)).toBeUndefined();
     expect(await exists(appProgressFile(w.environment.paths))).toBe(false);
     expect(w.leaks(...w.lost.commands)).toBe(false);
+  });
+
+  it("writes the values of an app that keeps its secrets on that server to this computer alone (#774)", async () => {
+    const w = await serverPointWorld();
+    const { paths } = w.environment;
+    w.environment.plan = withServerSecrets(w.environment.plan);
+    await writeArtifact("plan", paths.files.plan, w.environment.plan);
+    await keepStoreVersion(paths, {
+      version: FIRST_STORE_VERSION,
+      updatedAt: "2026-11-20T09:00:00.000Z",
+    });
+    const lost = await lose(w);
+    expect(await lost.finish(LOST)).toMatchObject({ step: "finished", done: true });
+    expect(w.github.secrets.size).toBe(0);
+    expect(lost.lost.touched).toEqual([]);
+    expect(w.handler.requests.map(({ kind }) => kind)).not.toContain("host-apply");
+    const record = await readAppValues({ paths });
+    expect(record?.app).toMatchObject({
+      AWS_ENDPOINT_URL_S3: r2Endpoint(w.fresh.id),
+      SESSION_SECRET: "the SESSION_SECRET",
+    });
   });
 
   it("ends the move of an app without a bucket, with nothing to copy", async () => {
