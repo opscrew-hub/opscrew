@@ -11,15 +11,22 @@ Two small things together; neither is enough alone (research R2, R4).
 2. **One list of earlier pins,** `catalog/earlier-pins.ts`, widened from one PostgreSQL digest to every
    catalog image, each with the version inside. A digest on it is older than ours.
 
-`keepNewerPins` stays the one place that decides. For an image, in this order:
+`keepNewerPins` stays the one place that decides. Each service of the Compose file is compared with the
+committed service of the same name, and a job beside a database (`db-init`, `snapshot-db`, `drill-db`)
+gets that database's image. Only a service the committed file lacks is looked for by its image (review of
+#773: two databases of one image got each other's). For an image, in this order:
 
 | The repository has | Result |
 | --- | --- |
 | the same digest as ours, under any tag of the image | committed line stays, no restart |
-| a digest on the list, of the same PostgreSQL major and release line | ours |
-| a tag that names only the line of ours (`17-alpine` against `17.12-alpine`), digest unknown | committed line stays, reported |
-| the same tag, digest unknown | committed line stays, as today |
-| anything else | the higher version wins and the major stays, as today |
+| another major, or another release line of MySQL, MariaDB, MongoDB or Meilisearch | committed line stays |
+| a digest on the list | ours |
+| a tag that names no full version (`17-alpine` against `17.12-alpine`, `latest`), digest unknown or none | committed line stays, reported |
+| the same tag, digest unknown or none | committed line stays |
+| anything else | the higher version wins, whatever its variant (`-alpine`, `-bookworm`) |
+
+An image that stays is left exactly as the user wrote it, also without a digest or with Docker Hub's
+prefix (`docker.io/library/`). Every service whose image does change is announced, whatever it had.
 
 The function stays pure: no network, and `drift` gets the same answer. A second pure function compares the
 two texts and returns the databases that change or were kept; the approval, the pull request and the
@@ -36,7 +43,7 @@ An older OpsCrew is safe too: it doesn't know the newer digest, so it keeps it.
 | The same, and our digest has moved | As in the first row |
 | Dependabot refreshed a release-line tag | Kept, with a message. Dependabot goes on with it |
 | A newer full version | Kept |
-| On the user's own Swarm | The approval says what moves; the restart comes with that approval, with no pull request |
+| On the user's own Swarm | The approval says what moves; the restart comes with that approval, with no pull request. A rotation moves nothing: it sends the running images back |
 
 Nobody gets a restart without merging a pull request or, on a Swarm, approving the deploy.
 
@@ -59,7 +66,9 @@ Nobody gets a restart without merging a pull request or, on a Swarm, approving t
   snapshot, taken earlier in the same deploy, by widening `pgvectorUpgradeSnapshotStep`. It costs a longer
   deploy only when an image moved. It changes the deploy scripts, so `deploy-steps` gets a new revision.
   Without it the feature still keeps its promise. Portainer and Swarm have no such step; the guide says to
-  take one first.
+  take one first. After the review of #773: a stopped service is started and copied. One that isn't
+  healthy is warned about and left out, pgvector too, since the new image may be what repairs it; once all
+  are healthy the deploy takes the whole snapshot.
 - **D6, Decide: keeping our pins current between releases.** Recommended: a weekly workflow that runs
   `outdated-pins.mjs --databases` and goes red when a patch is out. A red run is the lead's to handle
   already. No images are built, and the repository is public. Without it the promise holds only as often as

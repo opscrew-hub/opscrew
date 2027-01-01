@@ -945,8 +945,10 @@ service that moves, with both versions.
 - **Nothing goes to an older version.** A service whose image is newer than OpsCrew's stays on it. When
   OpsCrew can't read which images run, it stops before it changes anything and says what to check on the
   manager.
-- **An image OpsCrew doesn't know,** under a tag that names only the release line, stays too. Provision
+- **An image OpsCrew doesn't know,** under a tag without its full version, stays too. Provision
   says so and gives the `docker service update` command for when you know it is older.
+
+`npx opscrew rotate` moves nothing to another image: it starts each service again on the one it runs.
 
 On a Swarm in your Portainer, the patch comes with provision's pull request, as on
 [every other target](supply-chain.md#when-an-image-changes). Back the data up before you merge it (see

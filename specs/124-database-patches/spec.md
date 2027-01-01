@@ -33,21 +33,26 @@ A database never goes to an older version, and never restarts for a change of te
   pinned, `provision` writes this release's. This covers pgvector and PostGIS, whose tags don't name the
   PostgreSQL patch.
 - **FR-12403 (never down):** a database keeps its image when the repository has
-  - a higher version, or
-  - a release-line tag with a digest OpsCrew doesn't know (Dependabot refreshed it).
+  - a higher version or another major, whatever its variant, with or without a digest, or
+  - a tag that names no full version, with a digest OpsCrew doesn't know (Dependabot refreshed it) or none.
+
+  Two databases of one image are compared each by its own name.
 - **FR-12404 (say what is kept):** in the second case `provision` names the database, says why it is kept
   and how to change the line by hand.
 - **FR-12405 (no restart for nothing):** the same digest under another tag is no change: the committed
   line stays.
 - **FR-12406 (announced):** the approval and the pull request list each database that changes, its version
   before and after, and that it restarts once at the deploy, with the link to the release notes' section of
-  the guide. A version the tag doesn't show is taken from OpsCrew's list.
+  the guide. A version the tag doesn't show is taken from OpsCrew's list. That holds for every image that
+  changes, also one OpsCrew never pinned.
 - **FR-12407 (the major stays):** no patch crosses PostgreSQL's major version, whatever the extension's.
 - **FR-12408 (own Swarm):** `provision` and `drift` compare with the images the Swarm runs, by the same
-  rules, and the approval has the same lines.
+  rules, and the approval has the same lines. `rotate` moves no service to another image.
 - **FR-12409 (a snapshot first):** on a server with release snapshots on, the deploy takes its snapshot
   before it recreates a database on another image. A failed copy stops the deploy with the old database
-  running. Too little disk warns and goes on, as today (pgvector keeps stopping).
+  running. Too little disk warns and goes on, as today (pgvector keeps stopping, on every server). A
+  stopped database is started first. One that isn't healthy is warned about, doesn't stop the deploy, and
+  is copied once it is healthy again.
 - **FR-12410 (OpsCrew's side):** the release script lists a newer patch of each database as a patch, and
   moving a pin records the earlier one without anyone having to remember it.
 - **FR-12411 (the guide and the changelog):** what arrives how, how to take a kept database further, and
