@@ -91,7 +91,7 @@ import {
   redeployApprovalLines,
   valuesNextStepNote,
 } from "./redeploy";
-import { afterValuesStored } from "./stored";
+import { afterValuesStored, storedWords } from "./stored";
 
 /** What `opscrew values set` or `unset` changes, by name: no value is read yet. */
 export interface ValueNames {
@@ -784,8 +784,7 @@ export async function changeAppValues(
     else await setSecretAt(deps, at, place, secret.value);
   }
   if (planChanged) await writePlanIfChanged(deps, nextPlan);
-  const changed = listText([...setNames, ...names.unset]);
-  deps.reporter.success(`Changed ${changed} in ${environment}.`);
+  deps.reporter.success(storedWords(setNames, names.unset, environment));
   if (decision.mode !== "deploy-now") {
     if (services.deferNextStepNote !== true) {
       const note = valuesNextStepNote({
@@ -1057,8 +1056,7 @@ export async function changePlatformAppValues(
   }
   if (next !== undefined) await writeAppValues(deps, plan, next);
   if (planChanged) await writePlanIfChanged(deps, nextPlan);
-  const changed = listText([...setNames, ...names.unset]);
-  deps.reporter.success(`Changed ${changed} in ${environment}.`);
+  deps.reporter.success(storedWords(setNames, names.unset, environment));
   if (decision.mode !== "deploy-now") {
     if (options.deferNextStepNote !== true) {
       const note = valuesNextStepNote({

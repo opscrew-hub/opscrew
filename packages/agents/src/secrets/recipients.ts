@@ -188,6 +188,8 @@ export async function settleRecoveryKeys(
   deps: SealingDeps,
   given: readonly string[] = [],
 ): Promise<void> {
-  requireOwnCopy(deps.paths, await readRepositoryCopy(deps.paths), await readRecord(deps.paths));
+  requireOwnCopy(deps.paths, await readRepositoryCopy(deps.paths), await readRecord(deps.paths), {
+    nothingYet: true,
+  });
   await sealingRecipients(deps, given);
 }

@@ -1,6 +1,6 @@
 import { OpsCrewError } from "@opscrew/core";
 import { describe, expect, it } from "vitest";
-import { afterValuesStored, retryAfterValues } from "./stored";
+import { afterValuesStored, retryAfterValues, storedWords } from "./stored";
 
 const changed = { names: ["FEATURE_FLAG", "THEME"], environment: "prod", next: "Run it again." };
 
@@ -59,4 +59,12 @@ describe("what fails after the values are stored (#781)", () => {
       afterValuesStored({ ...changed, next }, () => Promise.reject(new Error("x"))),
     ).rejects.toMatchObject({ hint: "Later." });
   });
+});
+
+it("says stored, never changed: the value may be the one that was there", () => {
+  expect(storedWords(["A_KEY"], [], "prod")).toBe("Stored A_KEY in prod.");
+  expect(storedWords([], ["B_KEY"], "prod")).toBe("Removed B_KEY from prod.");
+  expect(storedWords(["A_KEY"], ["B_KEY", "C_KEY"], "staging")).toBe(
+    "Stored A_KEY in staging. Removed B_KEY and C_KEY from staging.",
+  );
 });

@@ -690,7 +690,8 @@ describe.skipIf(!GIT)("opscrew values", () => {
 
       await writeFile(rule, own);
       await writeFile(path.join(p.root, "opscrew", "secrets.sops.json"), "{}\n");
-      await stops("set", "has no record of writing or restoring it", "opscrew secrets restore");
+      const elsewhere = ["has no record of writing or restoring it", "opscrew secrets restore"];
+      await stops("set", ...elsewhere, "Nothing was stored or changed.");
     });
 
     it("refreshes a folder-only recovery copy (publicConfirmed: false) without requiring a fresh git base (B1)", async () => {
