@@ -165,8 +165,11 @@ offered is refused before any change, with the reason (for example "The server k
 snapshot of 3f2a1c9 …") and the choices there are, ending "Nothing was changed.".
 
 With data on several servers, the snapshot is offered only when each of them has its complete part
-of it, all from one deploy. Otherwise the rollback names the server that lacks its part and gives the
-[`opscrew restore`](snapshots.md#restoring) command for what the others still hold.
+of it, all from when that version last stopped running. Otherwise the rollback names the server that
+lacks its part, or each part's time, and gives the [`opscrew restore`](snapshots.md#restoring)
+commands for what the servers still hold. So after a rollback that kept the data or migrated it down,
+going forward again to the version it left offers no snapshot when another server holds data: that
+server took no new copy.
 
 When it is done, the result says what happened to the database, for example "The database was
 restored from the snapshot taken 2026-10-31 10:01 UTC.".
@@ -208,12 +211,20 @@ the moment just before the release:
   warning; that version then has no snapshot to restore. A deploy also takes longer by the time the
   dump takes.
 - **Files on a storage server:** each release copies all of them, so they take their size once more on
-  the storage volume for each version kept, and a large folder makes each deploy longer. The copy
-  needs their size plus 1 GiB free. Without that, the deploy goes ahead, and the rollback to that
-  version can't restore the snapshot on any server.
+  the storage volume for each version kept. The copy needs their size plus 1 GiB free, and 10% of the
+  volume must stay free after it. Without that, the deploy goes ahead, and a rollback to that version
+  can't restore the snapshot on any server.
+- **The servers are copied in turn,** the storage server just before the app's server. So with the
+  database on the app's server, a file uploaded between the two is in the database's copy and not in
+  the files'. A database on another server is copied before the files, which is the other way round.
+- **A very large folder:** each deploy goes through all its data three times (to copy, count and
+  check it), which can use up the time limit of the deploy's job, and the deploy then fails before the new
+  version starts. `deploy.snapshots: false` turns the snapshots before each release off; keep
+  [scheduled ones](snapshots.md#the-schedule) instead.
 - **A dump or copy that fails** for any other reason, on any of the servers, stops the deploy before
-  the release command, and the version running keeps serving. The run's message names the log on the server
-  (`.snapshots/snapshot.log` in the app's folder); it can quote data from the database, so it is
+  the release command, and the version running keeps serving. The run's message names the log on the
+  server (`.snapshots/snapshot.log` in the app's folder, or in the storage folder on a storage
+  server); it can quote data from the database, so it is
   never printed.
 
 To change an environment's snapshots, set them in its plan, then run `npx opscrew provision` and

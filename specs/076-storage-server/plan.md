@@ -477,8 +477,15 @@ Research R9 Q3 as written, with these choices:
     running version keeps serving. A part the other server already took stays: it is a true copy of
     the running version's data, and the next deploy replaces it.
   - **Too little disk on either server** is a warning, as on the app's own server, and the deploy goes
-    on without that server's part. An older snapshot of the same version there stays, as a failure
-    never deletes data, with the file `older` in it, until a new copy takes its place.
+    on without that server's part, also when nothing at all can be written to the storage volume. An
+    older snapshot of the same version on any extra server stays, as a failure never deletes data,
+    with the file `older` in it, until a new copy takes its place. Without room for that file, the
+    copy's `about.json` takes its name, so the copy is no longer whole.
+  - **A rollback marks the same way** the copies of the version it leaves on the extra servers, before
+    it changes any data. It copies the data again only where it changes it: after down migrations, the
+    databases' copy is new and the files' is not.
+  - **A storage server whose only part no release copies** (Garage, unless `deploy.snapshotStop` names
+    it) takes its empty part however full its volume is, so it withholds no other server's.
   - **The rollback restores every server's part or none.** It offers the snapshot only when each
     server that holds a part has it complete and all are of one deploy: none is marked `older`, the
     app's server's part, taken last, isn't older than another's (beyond 5 minutes of clock
@@ -528,7 +535,8 @@ Research R9 Q3 as written, with these choices:
   size times the copies kept, priced where OpsCrew prices the off-site bucket. All count in the
   budget and total.
 - **Snapshots on the volume:** design's summary says how much of the volume the files can use with
-  the number of scheduled snapshots kept (about `volumeGb / (keep + 1)`).
+  the number of snapshots kept, the schedule's and the releases' (about `0.9 × volumeGb / (kept + 2)`: a new copy
+  is written before the oldest goes, and 10% of the volume stays free; corrected for #778).
 - **The resize note:** with `resize: stopped` or `unknown`, design and the plan say the grow stops
   the server.
 
