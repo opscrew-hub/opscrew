@@ -482,9 +482,10 @@ export function storageManualDnsLine(
 
 /**
  * What design says of storage server `server`'s volume (plan design 14), for a server OpsCrew
- * creates: its cost line (FR-7637), how much of it the files can use beside the scheduled
- * snapshots kept on it and the last `releases` releases' (#778; none when 0), the off-site copies of its files (FR-7633), and with a provider whose
- * volume doesn't grow online (`resize` `stopped` or `unknown`), that growing it stops the server.
+ * creates: its cost line (FR-7637), how much of it the files can use beside the scheduled snapshots
+ * kept on it and the last `releases` releases' (#778; none when 0), the off-site copies of its files
+ * (FR-7633), and with a provider whose volume doesn't grow online (`resize` `stopped` or `unknown`),
+ * that growing it stops the server.
  * When `dns.provider` is `"none"`, also shows the A and AAAA records to add for `storage.hostname`.
  */
 export function storageServerLines(
@@ -507,9 +508,15 @@ export function storageServerLines(
       lines.push(
         `Server ${name}: storage volume, ${volumeGb} GB, ${formatMoney(cost.monthly)}/month (${rateText(perGbMonth)} per GB, ${priceLabel(cost)}), ${billing}, and billed while detached.`,
       );
-      const scheduled = snapshotScheduleOf(plan)?.keep ?? 0;
+      const schedule = snapshotScheduleOf(plan);
+      // Garage must stop for its copy, so only a schedule that names it copies it.
+      const copied =
+        storage?.kind !== "s3" ||
+        server.services.some((service) => schedule?.stop.includes(service.name) === true);
+      const scheduled = copied ? (schedule?.keep ?? 0) : 0;
       if (scheduled + releases > 0) {
-        const usable = Math.floor(volumeGb / (scheduled + releases + 1));
+        // A new copy is written before the oldest one goes, and 10% of the volume must stay free.
+        const usable = Math.floor((volumeGb * 9) / (10 * (scheduled + releases + 2)));
         const what =
           releases === 0
             ? "Each scheduled snapshot keeps"

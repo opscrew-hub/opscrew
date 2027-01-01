@@ -1,6 +1,11 @@
 import type { ComputeCatalog, Money } from "@opscrew/contracts";
 import { formatMoney, listText, OpsCrewError } from "@opscrew/core";
-import { hasLogin, releaseSnapshotServers, serviceSpec } from "@opscrew/iac-templates";
+import {
+  hasLogin,
+  releaseSnapshotServers,
+  serviceSpec,
+  snapshotParts,
+} from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type CloudProvider,
@@ -22,6 +27,7 @@ import {
   type Requirements,
   replicasOn,
   servicesOn,
+  snapshotStopOf,
   tuningPlace,
   tuningThatFits,
 } from "@opscrew/plan-schema";
@@ -521,11 +527,23 @@ function serverLines(
         server,
         undefined,
         addresses?.[server.server.name],
-        releaseSnapshotServers(plan).includes(server.server.name) ? keepSnapshotsOf(plan) : 0,
+        releaseCopies(plan, server.server.name),
       ),
     ]),
     totalLine(plan.cost, designed, app),
   ];
+}
+
+/**
+ * How many releases' copies of its data `server` keeps: none without release snapshots, or when what
+ * it holds must stop for its copy (Garage) and `deploy.snapshotStop` doesn't name it.
+ */
+function releaseCopies(plan: DeployPlan, server: string): number {
+  const stops = snapshotStopOf(plan);
+  const copied = snapshotParts(plan, server).some(
+    (part) => part.online || stops.includes(part.name),
+  );
+  return copied && releaseSnapshotServers(plan).includes(server) ? keepSnapshotsOf(plan) : 0;
 }
 
 /**
