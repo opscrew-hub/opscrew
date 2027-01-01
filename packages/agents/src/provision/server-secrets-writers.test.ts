@@ -84,9 +84,10 @@ describe("who writes a secret at a Git host (122, D4)", () => {
         "agents/src/provision/promotion.ts",
         "agents/src/rotate/storage.ts",
         "agents/src/serverless/shared.ts",
-        // A move to another Cloudflare account, refused at its start (`requireSecretsOnGitHub`).
+        // The move to another Cloudflare account, whose finish writes a server plan's with
+        // `storeWriteForB`; the credentials it adds are for deploys from outside the server.
         "agents/src/cloudflare-move/deploy-secrets.ts",
-        // A move to another server, refused at its start (`refuseServerSecrets`).
+        // The move to another server, which writes a server plan's with `writeNewStore`.
         "agents/src/retarget/steps.ts",
         // The way to the server, which a deploy that runs on it doesn't need.
         "agents/src/rotate/infra.ts",

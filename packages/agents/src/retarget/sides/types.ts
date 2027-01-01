@@ -61,6 +61,11 @@ export interface SideDocker {
  */
 export type SideStop = RetargetResult | undefined;
 
+/** What {@link MoveSide.installRunner} did: a script's stop, or the runner is there. */
+export interface RunnerInstalled {
+  stop?: RetargetResult;
+}
+
 /**
  * A side of a move. Every method acts on the app of `session.plan` and changes only what the move
  * made or the app owns: never the user's server, Portainer or its environment (SC-2304). Each
@@ -96,6 +101,13 @@ export interface MoveSide {
    * containers of the app's workers and cron, and OpsCrew's controllers leave the app alone.
    */
   markBeside?(session: MoveBase, held: boolean): Promise<void>;
+  /**
+   * A server's new side with `runner: server` (#774, D11): installs the app's self-hosted runner by
+   * the server's host plan. `before` runs once the plan may be applied (a script whose
+   * `--approve` isn't this plan's hash stops before that), and takes the label off the old server's
+   * runner.
+   */
+  installRunner?(session: MoveSession, before: () => Promise<void>): Promise<RunnerInstalled>;
   /** A server's side: the deploy user's shell there. */
   shell?(session: MoveBase): Promise<RemoteExec>;
   /** A server's side: what its last deploy left in the app's folder. */

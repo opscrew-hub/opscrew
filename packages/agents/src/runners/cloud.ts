@@ -52,7 +52,10 @@ export interface CloudRunnerHost {
 export type CloudRunnerServices = Pick<
   ProvisionServices,
   "remote" | "runnerHost" | "runnerGitHub" | "gitPlatform"
->;
+> & {
+  /** The deploy user's shell on a move's new server: `deployment` names the old one until the end. */
+  newServer?: RemoteExec;
+};
 
 /**
  * What deploy reads of the runners on the server OpsCrew created, over SSH (read-only, audited
@@ -64,7 +67,7 @@ async function readCloudRunners(
   plan: DeployPlan,
   services: CloudRunnerServices,
 ): Promise<{ facts: RunnerFacts; remote: RemoteExec; host: CloudRunnerHost } | undefined> {
-  const remote = await deployShell(deps, plan, services);
+  const remote = services.newServer ?? (await deployShell(deps, plan, services));
   if (remote === undefined) return undefined;
   const host = services.runnerHost ?? { inspect: inspectRunners, apply: applyHostPlan };
   const facts = await host.inspect(remote);

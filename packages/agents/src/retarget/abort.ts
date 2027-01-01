@@ -19,6 +19,7 @@ import { forgetHostKeys } from "../destroy/deletion";
 import type { DestroyPreview } from "../destroy/types";
 import { commandFlags } from "../environments/choice";
 import { providerProfile, vpsConnector } from "../providers";
+import { settleStoreMove } from "../provision/server-secrets";
 import { previousBucketKeyFile } from "../provision/storage";
 import {
   abortedCost,
@@ -51,6 +52,7 @@ import { resumeEnd } from "./managed-ended";
 import { endMoveKey, networkBeforeMove, undoMoveNetwork } from "./network";
 import { clearPending } from "./pending";
 import { applyInfraPlan, type InfraPlanInput, planBounded, prepareInfraPlan } from "./plans";
+import { approveRunnerBack, forgetRunner, sideRunnerName } from "./runner";
 import { isAppHealthy } from "./server-ops";
 import { endMoveServers, oldServer } from "./servers";
 import {
@@ -78,6 +80,7 @@ import {
   proposeDeployFiles,
   storeDeploySecrets,
 } from "./steps";
+import { requireSameStoreSetting } from "./store";
 import { dnsSwitchPlan } from "./switch";
 import {
   ABORT_COMMAND,
@@ -454,11 +457,17 @@ async function abort(
   const pointSecretsBack = async () => {
     if (secretsBack) return;
     await recordAbort(session);
+    // Asked before the secrets change, so that nothing did when it is refused.
+    const giveBack = await approveRunnerBack(session);
     await needsOldSide(session, () => storeDeploySecrets(session, "old"));
+    await giveBack();
     secretsBack = true;
   };
   // When the new server's contract ends, where its provider cancels it at the end of its term.
   let cancelled: readonly string[] = [];
+  // The new server's runner at GitHub, known by its login, which the removal may forget.
+  const runner = await sideRunnerName(session, "new");
+  let runnerLeft: readonly string[] = [];
 
   // 1. DNS back to the old side, then the new side (it can only exist once the rename was
   // recorded).
@@ -492,6 +501,7 @@ async function abort(
       });
       if (stop !== undefined) return stop;
     }
+    runnerLeft = await forgetRunner(session, "new", runner);
     await forgetHostKeys(deps, [session.servers.next?.ipv4, session.servers.next?.ipv6]);
     await recordAbortStep(session, "new-removed", "the new side is removed");
   }
@@ -552,6 +562,8 @@ async function abort(
   if (keys !== undefined) await writeStorageFiles(session, restored);
   const oldAddress = session.servers.from;
   await endMoveKey(deps, move, "aborted");
+  // The old server's store is the app's again; the new one's went with its server.
+  await settleStoreMove(deps, "old");
   await savePlan(session, restored);
   await clearPending(deps);
   // A run killed while the engine ran may have left the key of the bucket being left there.
@@ -589,6 +601,7 @@ async function abort(
       lost
         ? `To set it up elsewhere, run \`${RUN_COMMAND} --to <target> --server-lost ${LOST_NAME}\`.`
         : `To move later, run \`${RUN_COMMAND} --to ${to.provider}\` again.`,
+      ...runnerLeft,
       // The cancelled new server, billed until its contract ends.
       ...cancelled,
     ],
@@ -645,6 +658,7 @@ export async function abortRetarget(
     if (ended !== undefined) return ended;
     throw noMove("abort");
   }
+  await requireSameStoreSetting(deps, plan, move);
   // A site's move between site hosts is undone in steps of its own (plan.md "6.").
   if (isServerlessTarget(plan.target)) return abortSiteMove(deps, plan, options);
   if (inCloudMove(plan)) return abortCloudMove(deps, plan, options);

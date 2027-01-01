@@ -52,3 +52,70 @@ guide. `runner: none` belongs to 123: nothing here offers it.
 - [ ] T12208 (live, the founder, after the release) A move on a real server with a real Git host
   - **Accept:** the host holds none of the values; a deploy, a values change, a rotation and a rollback work; recorded in
     `docs/e2e-coverage.md`.
+
+## Moves (#774)
+
+One pull request, `claude/774-retarget-server-secrets`. Design: "Moves (#774)" in [plan.md](plan.md). In order, each on the
+one before, except T12213, which needs only T12209. Run Vitest with `--maxWorkers=2`, and a test of shell scripts on Linux.
+
+- [x] T12209 A store per side
+  - **Owns:** `packages/agents/src/provision/server-secrets*.ts`, `packages/agents/src/shared/secret-dates*.ts`,
+    `packages/agents/src/status/server-secrets*.ts`, `packages/agents/src/testing/server-secrets.ts`.
+  - **Accept:** D12, and D13's checks as one function that both commands call. The writer works on a shell it is given; without
+    one it does what it does today. The old server's version id is kept aside, put back or dropped, and goes through the
+    recovery copy. A write cut off before its id was kept is still this computer's. `status` during a move doesn't call
+    the old server's set another computer's.
+  - **Verify:** `pnpm --filter @opscrew/agents exec vitest run --maxWorkers=2 src/provision/server-secrets src/shared/secret-dates src/status`
+    and `pnpm turbo run typecheck --filter=@opscrew/agents`.
+  - **Effort:** medium.
+- [x] T12210 The runner follows the move
+  - **Owns:** `packages/connectors/github/src/**` (add and remove a runner's label), `packages/agents/src/runners/**`,
+    `packages/agents/src/provision/own*.ts` (a host plan without the runner), `packages/agents/src/retarget/**`.
+  - **Accept:** D10, D11, D16, D17, for every app with `runner: server`. A fake GitHub that gives a job to a runner with the
+    label shows after each step, and after a stop at each step, which server a push deploys to, and never two. Moves
+    between a provider's server and the user's own, both ways; an abort after each part of the deploy step; a second run
+    changes nothing. An app with `runner: github` moves as before, byte for byte in its plans and approvals.
+  - **Verify:** `pnpm --filter @opscrew/connector-github exec vitest run --maxWorkers=2`,
+    `pnpm --filter @opscrew/agents exec vitest run --maxWorkers=2 src/runners src/retarget src/provision/own` and
+    `pnpm turbo run typecheck --filter=@opscrew/agents --filter=@opscrew/connector-github`.
+  - **Effort:** high.
+- [x] T12211 `retarget` with the secrets on the server
+  - **Owns:** `packages/agents/src/retarget/**`, `packages/agents/src/provision/server-secrets*.ts`.
+  - **Accept:** D13, D14, the table's steps and failures, and the refused cases with their way out. In each phase a fake GitHub holds
+    no secret but the scheduled check's, and the old server's store is byte for byte as it was until the finish. After an
+    abort, `provision` finds its own store and changes nothing. No value in a plan, approval, log or audit entry. The
+    off-server copies' login is in the new store, and stays at GitHub for an app that keeps its secrets there.
+    The failing test for that login comes first; if it passes on today's code, say so and drop the claim from plan.md.
+  - **Verify:** `pnpm --filter @opscrew/agents exec vitest run --maxWorkers=2 src/retarget src/provision/server-secrets` and
+    `pnpm turbo run typecheck --filter=@opscrew/agents`.
+  - **Effort:** high.
+- [x] T12212 `retarget --server-lost`
+  - **Owns:** `packages/agents/src/retarget/**`.
+  - **Accept:** D15, with the secrets on the server and at GitHub. It also works when GitHub no longer lists the lost runner, when the
+    machine was set up anew at the same address, and when the old server dies in the middle of a move. Missing values,
+    an agent's token among them, are named before anything changes. An abort leaves the plan and the kept version id as
+    they were.
+  - **Verify:** `pnpm --filter @opscrew/agents exec vitest run --maxWorkers=2 src/retarget` and
+    `pnpm turbo run typecheck --filter=@opscrew/agents`.
+  - **Effort:** medium.
+- [x] T12213 `cloudflare move` with the secrets on the server
+  - **Owns:** `packages/agents/src/cloudflare-move/**`, `packages/agents/src/provision/server-secrets-writers.test.ts`.
+  - **Depends:** T12209.
+  - **Accept:** D18 to D22. A run killed right before and right after the store's write recovers to the right account. A
+    value set after the last deploy survives the finish. A script approves the store's plan by its hash before the
+    window. GitHub gets no secret in any phase. An app with its secrets at GitHub moves as before.
+  - **Verify:** `pnpm --filter @opscrew/agents exec vitest run --maxWorkers=2 src/cloudflare-move src/provision/server-secrets-writers.test.ts`
+    and `pnpm turbo run typecheck --filter=@opscrew/agents`.
+  - **Effort:** high.
+- [x] T12214 The guide
+  - **Owns:** `docs/guide/server-secrets.md`, `docs/guide/retarget.md`, `docs/guide/cloudflare-move.md`, `docs/guide/runners.md`,
+    `docs/e2e-coverage.md`.
+  - **Depends:** T12210 to T12213.
+  - **Accept:** the pages no longer send the user through the Git host, except to Portainer and a managed cloud. They say where
+    pushes go during a move, that they may wait, what an abort leaves, and what to do with a lost server.
+  - **Verify:** `pnpm lint`.
+  - **Effort:** low.
+- [ ] T12215 (live, the founder, after the release) A move on real servers
+  - **Accept:** a move to a new server, one abort and one `--server-lost`, each with GitHub holding no secret and each push on the
+    right server; a label taken off stays off after the runner restarts; a `cloudflare move`. Recorded in
+    `docs/e2e-coverage.md`.

@@ -79,6 +79,18 @@ describe("runner tokens", () => {
 });
 
 describe("listRunners and deleteRunner", () => {
+  it("reads every page", async () => {
+    const page = (id: number, next?: string): FakeReply => ({
+      body: { total_count: 2, runners: [{ id, name: `r${id}`, status: "online", labels: [] }] },
+      ...(next === undefined ? {} : { headers: { link: `<${next}>; rel="next"` } }),
+    });
+    const { fetch } = fakeFetch({
+      [`GET ${RUNNERS}`]: [page(1, `${GITHUB_API}${RUNNERS}?per_page=100&page=2`), page(2)],
+    });
+    const listed = await new GitHubClient({ token: TOKEN, fetch }).listRunners("acme", "shop");
+    expect(listed.map(({ id }) => id)).toEqual([1, 2]);
+  });
+
   it("lists the repository's runners with their labels and whether each runs a job", async () => {
     const { fetch, calls } = fakeFetch({
       [`GET ${RUNNERS}`]: {
@@ -149,6 +161,33 @@ describe("listRunners and deleteRunner", () => {
       });
       const error = await failure(call(new GitHubClient({ token: TOKEN, fetch })));
       expect(error.hint).toContain(needed);
+    }
+  });
+});
+
+describe("a runner's label", () => {
+  const LABELS = `${RUNNERS}/23/labels`;
+  const LABEL = "opscrew-shop-prod";
+
+  it("is added beside the ones the runner has", async () => {
+    const { fetch, calls } = fakeFetch({ [`POST ${LABELS}`]: { body: { total_count: 1 } } });
+    await new GitHubClient({ token: TOKEN, fetch }).addRunnerLabel("acme", "shop", 23, LABEL);
+    expect(calls[0]).toMatchObject({ method: "POST", path: LABELS, body: { labels: [LABEL] } });
+  });
+
+  it("is not added to a runner GitHub doesn't know", async () => {
+    const { fetch } = fakeFetch({ [`POST ${LABELS}`]: NOT_FOUND });
+    const error = await failure(
+      new GitHubClient({ token: TOKEN, fetch }).addRunnerLabel("acme", "shop", 23, LABEL),
+    );
+    expect(error.message).toContain(LABEL);
+  });
+
+  it("is taken off alone, and one that isn't there (404) counts as taken off", async () => {
+    for (const reply of [{ body: { total_count: 3 } }, NOT_FOUND]) {
+      const { fetch, calls } = fakeFetch({ [`DELETE ${LABELS}/${LABEL}`]: reply });
+      await new GitHubClient({ token: TOKEN, fetch }).removeRunnerLabel("acme", "shop", 23, LABEL);
+      expect(calls).toHaveLength(1);
     }
   });
 });

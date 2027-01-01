@@ -2125,16 +2125,15 @@ export class GitHubClient {
     return knownHostsLines(this.#parse(MetaSchema, json, what).ssh_keys);
   }
 
-  /** The repository's self-hosted runners (up to 100). Needs Administration. */
+  /** The repository's self-hosted runners, every page. Needs Administration. */
   async listRunners(owner: string, repo: string): Promise<RunnerInfo[]> {
     const what = "list the repository's self-hosted runners";
-    const { json } = await this.#request(
-      "GET",
-      `/repos/${owner}/${repo}/actions/runners?per_page=100`,
-      what,
-      { permission: ADMINISTRATION_READ },
-    );
-    return this.#parse(RunnersSchema, json, what).runners.map((runner) => ({
+    const path = `/repos/${owner}/${repo}/actions/runners?per_page=100`;
+    const runners: z.infer<typeof RunnersSchema>["runners"] = [];
+    for await (const { json } of this.#pages(path, what, { permission: ADMINISTRATION_READ })) {
+      runners.push(...this.#parse(RunnersSchema, json, what).runners);
+    }
+    return runners.map((runner) => ({
       id: runner.id,
       name: runner.name,
       status: runner.status,
@@ -2150,6 +2149,32 @@ export class GitHubClient {
       "DELETE",
       `/repos/${owner}/${repo}/actions/runners/${id}`,
       `remove the self-hosted runner ${id}`,
+      { ok: [404], permission: ADMINISTRATION },
+    );
+  }
+
+  /**
+   * Adds the custom label `label` to a self-hosted runner, which then takes the jobs that ask for it:
+   * a `github-settings` change the caller shows first.
+   */
+  async addRunnerLabel(owner: string, repo: string, id: number, label: string): Promise<void> {
+    await this.#request(
+      "POST",
+      `/repos/${owner}/${repo}/actions/runners/${id}/labels`,
+      `give the self-hosted runner ${id} the label ${label}`,
+      { body: { labels: [label] }, permission: ADMINISTRATION },
+    );
+  }
+
+  /**
+   * Takes the custom label `label` off a self-hosted runner; one without it, or a missing runner
+   * (404), counts as done. A `github-settings` change the caller shows first.
+   */
+  async removeRunnerLabel(owner: string, repo: string, id: number, label: string): Promise<void> {
+    await this.#request(
+      "DELETE",
+      `/repos/${owner}/${repo}/actions/runners/${id}/labels/${encodeURIComponent(label)}`,
+      `take the label ${label} off the self-hosted runner ${id}`,
       { ok: [404], permission: ADMINISTRATION },
     );
   }

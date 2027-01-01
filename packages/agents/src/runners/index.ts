@@ -13,6 +13,15 @@ export {
 } from "./cloud";
 export { type GithubSettingsChange, type RunnerGitHubApi, SAFE_FORK_PR_POLICY } from "./github";
 export {
+  approveLabelMove,
+  giveLabel,
+  type LabelMove,
+  type LabelSide,
+  planLabelMove,
+  runnerOfSide,
+  takeLabel,
+} from "./label";
+export {
   type LocalRunner,
   type LocalRunnerServices,
   localRunnerEnv,
@@ -50,6 +59,7 @@ export {
   checkedRepositoryUrl,
   checkRunnerRepository,
   deleteRegistrations,
+  isPlatform,
   knownPlace,
   lazyRepository,
   plannedWording,
@@ -71,7 +81,13 @@ export {
   serverRunner,
   serverRunnerName,
 } from "./server";
-export { type RunnerStatus, runnerChecks, runnerStatus, runnerStatusLines } from "./status";
+export {
+  type RunnerStatus,
+  readRunnerAgeRecipient,
+  runnerChecks,
+  runnerStatus,
+  runnerStatusLines,
+} from "./status";
 export {
   deployJobPlace,
   namedEnvironmentFlag,

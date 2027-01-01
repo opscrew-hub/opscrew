@@ -22,6 +22,7 @@ import { cancelTerm, destroyTexts, snapshotsOutlive } from "../destroy/texts";
 import { commandFlags } from "../environments/choice";
 import { lostWritesNote } from "../move/copies";
 import { publishDeploySetup } from "../provision";
+import { settleStoreMove } from "../provision/server-secrets";
 import { previousBucketKeyFile } from "../provision/storage";
 import { deployBranchOf, endBilling, readOldOwnServer, trackedFiles } from "../shared";
 import { reasonOf } from "../shared/errors";
@@ -50,6 +51,7 @@ import { resumeEnd } from "./managed-ended";
 import { endMoveKey, leaveMoveNetwork } from "./network";
 import { clearPending } from "./pending";
 import { planBounded, planThenApply } from "./plans";
+import { forgetRunner, sideRunnerName } from "./runner";
 import { endMoveServers } from "./servers";
 import {
   auditStep,
@@ -70,6 +72,7 @@ import { cloudProviders, moveSide, placeWords, sideWords } from "./sides";
 import { finishSiteMove } from "./site-end";
 import { pendingStop } from "./steps";
 import { startStoppedApp } from "./stopped-app";
+import { requireSameStoreSetting } from "./store";
 import { requireSwitchSettled } from "./switch";
 import {
   ABORT_COMMAND,
@@ -260,6 +263,8 @@ async function finish(
   const left = await leaveMoveNetwork(session);
   if (left !== undefined) return left;
 
+  // The old server's runner at GitHub, known by its login, which the removal may forget.
+  const runner = await sideRunnerName(session, "old");
   // 1. The old side's removal, after the typed name. No look for other apps on an old server
   // OpsCrew created (FR-3012): the move's start refused while one shared it, and no app joins a
   // server whose first app is moving (`firstApp`); after the switch the recorded address is the
@@ -289,7 +294,10 @@ async function finish(
   if ("stop" in bucket) return bucket.stop;
 
   // 2. Cleanup: host keys, the Portainer deploy branch, final files, plan, snapshot record, phase.
-  const remaining: string[] = [...bucket.remaining];
+  const remaining: string[] = [
+    ...bucket.remaining,
+    ...(await forgetRunner(session, "old", runner)),
+  ];
   // The devices' configurations name the old app server, with its key and address.
   const devices = session.plan.network?.devices.map((device) => device.name) ?? [];
   if (move.from.member !== undefined && devices.length > 0) {
@@ -328,6 +336,7 @@ async function finish(
   );
   const storage = keys === undefined ? [] : await writeStorageFiles(session, finalPlan);
   await endMoveKey(deps, move, "finished");
+  await settleStoreMove(deps, "new");
   await savePlan(session, finalPlan);
   await removeSnapshotRecord(deps, "retarget");
   await clearPending(deps);
@@ -353,6 +362,12 @@ async function finish(
         : [comesBackText(session.plan, oldSideTarget(move))]),
       ...(lost ? lostLeft(from.provider, app) : []),
       ...(rotate.length === 0 ? [] : [rotate.join("\n")]),
+    );
+  }
+  // The new server's runner is installed without them, and a move schedules none.
+  if (isCloudProvider(fresh.provider) && finalPlan.snapshots?.drills !== undefined) {
+    remaining.push(
+      `The restore drills are not scheduled on ${sideWords(fresh, "new")} yet: the next \`opscrew provision${await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app)}\` schedules them.`,
     );
   }
   // A website beside a first app whose server's firewall doesn't fit it yet (108).
@@ -444,6 +459,7 @@ export async function finishRetarget(
     if (ended !== undefined) return ended;
     throw noMove("finish");
   }
+  await requireSameStoreSetting(deps, plan, move);
   // A site's move between site hosts finishes in steps of its own (plan.md "6.").
   if (isServerlessTarget(plan.target)) return finishSiteMove(deps, plan, options);
   if (inCloudMove(plan)) return finishCloudMove(deps, plan, options);

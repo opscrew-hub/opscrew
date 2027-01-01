@@ -142,10 +142,23 @@ again, and says under which name. OpsCrew never stores that token there itself.
 
 ## Move to another server
 
-[`npx opscrew retarget`](retarget.md) deploys to the new server with the Git host's secrets, so it refuses this
-setting. Until it can ([#774](https://github.com/opscrew-hub/opscrew/issues/774)), move back to the Git host as
-above, run `retarget`, then turn the setting on again. The same goes for
-[a move to another Cloudflare account](cloudflare-move.md).
+[`npx opscrew retarget`](retarget.md) writes the secrets on the new server, from this computer's values and a plan
+you approve by its hash. GitHub gets none of them. Like every move, it works only for a repository on GitHub.
+
+- **Before it starts,** this computer must have written the old server's current set, and a deploy must have read
+  it. Otherwise the move stops and says what to run. It never copies values from one server to the other.
+- **During the move** each server has its own set. Pushes go to the server whose
+  [runner has the label](runners.md#moving-to-another-server), and may wait for a short time.
+- **The finish** removes the old set with the app's folder. On a server that `--finish` deletes, it goes with it.
+- **An abort** leaves the old server's set as it was, and the new one goes with the app there.
+- **Don't change the setting** during a move. OpsCrew stops until you put it back.
+
+Your Portainer, AWS, Azure and Google Cloud have no place for this set. Before a move there,
+[move back to the Git host](#move-back-to-the-git-host), then switch to
+[GitHub's machines](runners.md#moving-to-another-server).
+
+[A move to another Cloudflare account](cloudflare-move.md) writes the new account's values into the server's set
+at its finish, also by a plan you approve, and keeps the other secrets.
 
 ## When the server is lost
 
@@ -159,9 +172,11 @@ npx opscrew secrets restore --key-file ~/opscrew-shop-age-key.txt
 Your own tokens, such as the cloud's, aren't in the copy. Set them again as environment variables.
 
 - **To go on with a new server and the app's data:** use
-  [`npx opscrew retarget --server-lost app`](retarget.md#when-the-old-server-is-lost). First take
-  `secrets: server` out of `opscrew/plan.yaml` and set `runner: github`, then run `npx opscrew design`. After the
-  move, turn both on again.
+  [`npx opscrew retarget --server-lost app`](retarget.md#when-the-old-server-is-lost). It writes this computer's
+  values on the new server. Nobody can compare them with the lost ones any more: if another computer changed one
+  since, bring it here first. When a dashboard agent's token is missing here, the move names it before it changes
+  anything. Into your Portainer, AWS, Azure or Google Cloud, first take `secrets: server` out of
+  `opscrew/plan.yaml`, set `runner: github` and run `npx opscrew design`.
 - **To start with an empty server:** run `npx opscrew provision`. It writes the whole set on the new server.
 
 When only the set is gone and the server still runs, `npx opscrew provision` writes it again.

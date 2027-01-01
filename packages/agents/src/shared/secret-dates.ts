@@ -173,20 +173,29 @@ export function laterSecretDates(copy: string, local: string | undefined): strin
   const [theirs, mine] = [parseDates(copy), parseDates(local)];
   return secretDatesText(
     Object.fromEntries(
-      Object.entries(theirs).map(([repo, secrets]) => [
-        repo,
-        Object.fromEntries(
-          Object.entries(secrets).map(([key, date]) => {
-            const here = mine[repo]?.[key];
-            const newer =
-              here !== undefined && Date.parse(here.updatedAt) > Date.parse(date.updatedAt);
-            return [key, newer ? here : date];
-          }),
-        ),
-      ]),
+      Object.entries(theirs).map(([repo, secrets]) => {
+        const here = mine[repo] ?? {};
+        // A move's two versions belong together: one of them alone names no server.
+        if (repo === APP_SERVER_KEY) return [repo, latest(here) > latest(secrets) ? here : secrets];
+        return [
+          repo,
+          Object.fromEntries(
+            Object.entries(secrets).map(([key, date]) => {
+              const own = here[key];
+              const newer =
+                own !== undefined && Date.parse(own.updatedAt) > Date.parse(date.updatedAt);
+              return [key, newer ? own : date];
+            }),
+          ),
+        ];
+      }),
     ),
   );
 }
+
+/** When the latest of `dates` was, in milliseconds; 0 without one. */
+const latest = (dates: SecretDates[string]): number =>
+  Math.max(0, ...Object.values(dates).map(({ updatedAt }) => Date.parse(updatedAt) || 0));
 
 function parseDates(text: string | undefined): SecretDates {
   try {
@@ -199,32 +208,76 @@ function parseDates(text: string | undefined): SecretDates {
 /** Under what the file keeps the set of deploy secrets on the app's own server: no repository's name. */
 const APP_SERVER_KEY = "app-server";
 const STORE_KEY = "deploy-secrets";
+/** While the app moves to another server: of the one it leaves. */
+const OLD_STORE_KEY = "deploy-secrets-old-server";
+
+const storeDates = async (paths: Paths) => (await readSecretDates(paths))?.[APP_SERVER_KEY] ?? {};
 
 /**
  * The version id of the set of deploy secrets this computer last wrote on the app's own server
- * (`environment.secrets: server`, feature 122), if any. Another one there says that something else
- * wrote them since.
+ * (`environment.secrets: server`, feature 122), if any: during a move, on the new one. Another one
+ * there says that something else wrote them since.
  */
 export async function keptStoreVersion(paths: Paths): Promise<string | undefined> {
-  return (await readSecretDates(paths))?.[APP_SERVER_KEY]?.[STORE_KEY]?.version;
+  return (await storeDates(paths))[STORE_KEY]?.version;
 }
 
-/** Keeps the version on the app's server, with its time by the server's clock; `undefined` forgets it. */
+/** {@link keptStoreVersion}, and during a move that of the server the app leaves. */
+export async function keptStoreVersions(paths: Paths): Promise<string[]> {
+  const { [STORE_KEY]: store, [OLD_STORE_KEY]: old } = await storeDates(paths);
+  return [store?.version, old?.version].filter((version) => version !== undefined);
+}
+
+/**
+ * Keeps the version on the app's server, with its time by the server's clock; `undefined` forgets it.
+ * With `onNewServer` the app moves there: the version of the server it leaves is kept beside it until
+ * {@link endStoreMove}.
+ */
 export async function keepStoreVersion(
   paths: Paths,
   store: { version: string; updatedAt: string } | undefined,
+  options: { onNewServer?: boolean } = {},
 ): Promise<void> {
-  const { [APP_SERVER_KEY]: old, ...others } = (await readSecretDates(paths)) ?? {};
-  if (store === undefined && old === undefined) return;
-  const next =
-    store === undefined
-      ? others
+  const { [STORE_KEY]: before, [OLD_STORE_KEY]: old } = await storeDates(paths);
+  await writeStoreDates(
+    paths,
+    store === undefined ? undefined : { updatedAt: store.updatedAt, version: store.version },
+    // Without a version of the server it leaves, that is kept too: an abort then forgets this one.
+    options.onNewServer === true && store !== undefined
+      ? (old ?? before ?? { updatedAt: store.updatedAt })
+      : old,
+  );
+}
+
+/**
+ * The app stays on the server it was leaving (`old`, an abort), whose version counts again, or left it
+ * (`new`, a finish). Nothing to do without a version of a server it leaves.
+ */
+export async function endStoreMove(paths: Paths, stays: "old" | "new"): Promise<void> {
+  const { [STORE_KEY]: store, [OLD_STORE_KEY]: old } = await storeDates(paths);
+  if (old === undefined) return;
+  const left = old.version === undefined ? undefined : old;
+  await writeStoreDates(paths, stays === "old" ? left : store, undefined);
+}
+
+async function writeStoreDates(
+  paths: Paths,
+  store: z.infer<typeof SecretDateSchema> | undefined,
+  old: z.infer<typeof SecretDateSchema> | undefined,
+): Promise<void> {
+  const { [APP_SERVER_KEY]: before, ...others } = (await readSecretDates(paths)) ?? {};
+  if (store === undefined && old === undefined && before === undefined) return;
+  const next = {
+    ...others,
+    ...(store === undefined && old === undefined
+      ? {}
       : {
-          ...others,
           [APP_SERVER_KEY]: {
-            [STORE_KEY]: { updatedAt: store.updatedAt, version: store.version },
+            ...(store === undefined ? {} : { [STORE_KEY]: store }),
+            ...(old === undefined ? {} : { [OLD_STORE_KEY]: old }),
           },
-        };
+        }),
+  };
   await writeFileAtomic(join(paths.projectHomeDir, SECRET_DATES_FILE), secretDatesText(next), {
     mode: 0o600,
   });

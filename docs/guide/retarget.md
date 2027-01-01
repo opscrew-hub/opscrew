@@ -24,8 +24,8 @@ until you finish it.
 It works only for a repository on GitHub so far, and stops before anything happens elsewhere.
 
 If the old server is gone for good, see [When the old server is lost](#when-the-old-server-is-lost).
-An app that keeps its [deploy secrets on its server](server-secrets.md#move-to-another-server) moves them to
-the Git host first.
+An app that keeps its [deploy secrets on its server](server-secrets.md#move-to-another-server) takes them along
+to another server. Only for your Portainer, AWS, Azure or Google Cloud do they move to the Git host first.
 
 | `--to` | Moves the app to |
 |---|---|
@@ -140,7 +140,8 @@ expected length. Nothing changes until you continue.
      approval).
 
    Until you finish or abort the move, a push to your branch deploys to the new side only, so hold
-   changes until the switch.
+   changes until the switch. An app that [its server's own runner](runners.md#moving-to-another-server)
+   deploys gets a new runner in this step, and a push may wait for it.
 4. **The copy and the maintenance window.** The data is copied while the old side still serves
    your visitors, then the maintenance window copies what changed since (see below). The window
    needs its own approval.
@@ -769,7 +770,8 @@ old side. Then it lists what it removes and asks you to type the app's name:
 A bucket that moved is deleted next, after its own name (see [Buckets](#buckets)). OpsCrew forgets
 the old server's host key and opens a pull request with the final infrastructure files: merge it,
 so the repository describes the new deployment. The move is then done, and `opscrew provision` and
-the other commands work as usual.
+the other commands work as usual. With [restore drills](snapshots.md#restore-drills) on, a new server at a
+cloud provider doesn't run them yet: the next `npx opscrew provision` schedules them, and the finish says so.
 
 ## Aborting the move
 
@@ -783,6 +785,8 @@ OpsCrew starts the app on the old side again if it was stopped. After you type t
 points the deploy secrets back to the old side, removes the new side (a new cloud server is deleted;
 on your own server, your Portainer or another app's server only the app goes), deletes a new bucket
 after its own name and restores your plan. Once you have typed the name, the move can only be aborted, not continued.
+Pushes then deploy to the old side again, also those of an app with
+[its server's own runner](runners.md#moving-to-another-server).
 
 In a move to [AWS, Azure or Google Cloud](#moving-to-aws-azure-or-google-cloud), or
 [from one](#moving-from-aws-azure-or-google-cloud-to-a-server), you can go back until `--finish`.
@@ -832,7 +836,7 @@ flags:
 | `--approve <hash>` | Applies exactly the saved plan with this hash and continues |
 | `--allow-downtime` | Allows the maintenance window |
 | `--dns-switched` | You changed the DNS records (or the address) to the new side yourself |
-| `--yes` | Approves storing the GitHub deploy secrets, pausing the scheduled check, the push and the pull request |
+| `--yes` | Approves storing the GitHub deploy secrets, moving the label of the server's runner, pausing the scheduled check, the push and the pull request |
 | `--confirm <name>` | With `--finish` or `--abort`, the app's name instead of typing it; for a bucket's deletion, the bucket's name |
 | `--engine <name>` | `tofu` or `terraform` |
 
@@ -915,7 +919,8 @@ it. For any other app that had data, `provision` refuses and names this move.
 - **This computer needs the app's secrets.** Run the command on the computer that set the app up. On
   another one, bring them back with your
   [recovery copy](secrets-recovery.md#restoring-on-a-new-computer) first. The move names what is
-  missing before it changes anything.
+  missing before it changes anything. That also goes for
+  [secrets the lost server kept](server-secrets.md#when-the-server-is-lost).
 - **A database with a [standby](databases.md#read-replicas-and-a-standby) on another server** moves
   there first, with `npx opscrew db promote <name>`. The standby has newer data than any copy.
 - **Servers that OpsCrew made on demand** for the app would run on and cost money, as only the lost
@@ -1069,7 +1074,6 @@ The move is refused, with nothing changed and another way named, for:
   [netcup](netcup.md) or [Proxmox VE](proxmox.md));
 - an app behind its provider's load balancer, or behind your own proxy with Portainer and Cloudflare
   DNS;
-- an app whose deploys ran on the lost server (`runner: server`): switch to `runner: github` first;
 - an app with copies on other servers, when its data comes back from a copy: the refusal says how to
   stop them first;
 - a move from a lost Portainer into another one, and putting a copy back into a Portainer: move to a

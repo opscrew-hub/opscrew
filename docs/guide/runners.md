@@ -77,6 +77,38 @@ restarts by itself and starts with the server.
 - **On a server you already have**, the host plan's root part installs the packages and lets
   `deploy`'s services run, like its other steps.
 
+### Moving to another server
+
+Every server of an environment gives its runner the same label, so the label decides where a push deploys.
+[`npx opscrew retarget`](retarget.md) moves it, and two servers never have it at once:
+
+| The move is at | A push deploys to |
+|---|---|
+| The start, and while the new server is set up | the old server |
+| The deploy step, from your approval until the new runner is installed | nowhere yet: it waits at GitHub for up to 24 hours |
+| After that, until the finish | the new server |
+| After an abort | the old server |
+
+- **What you approve:** the label's move, which names both runners, then the new server's host plan with its
+  runner. If that plan is refused or fails, pushes wait until you run `npx opscrew retarget` again or abort.
+- **A push that waited** may run first on the new server. The move deploys again after it.
+- **An abort** gives the label back to the old server's runner. When a push was queued with the new server's
+  secrets, the abort says so and gives the command that deploys again. It cancels no run.
+- **The old runner** stays on its server without the label, and takes no job. `--finish` removes it there and at
+  GitHub, and an abort does the same with the new one. If GitHub refuses, OpsCrew names the runner to delete.
+- **Several runners that could be the old server's:** OpsCrew lists them and stops before it changes anything.
+  Delete those you no longer use under the repository's Settings → Actions → Runners.
+- **A move you began with OpsCrew 0.2.18** left the label on the old runner. Run `npx opscrew retarget` again: it
+  moves the label before it stops the app for the switch. If it already switched, run
+  `npx opscrew retarget --finish` before you push again, then `npx opscrew provision`.
+- **With an [encrypted values file](encrypted-files.md#deploying-with-sops-and-age),** the new runner has its own key. The move stops and
+  names the public key to add until the file on your deploy branch is encrypted to it, and the finish names the old one to take out.
+- **[When the old server is lost](retarget.md#when-the-old-server-is-lost),** its runner loses the label too, so it
+  takes no job if that server comes back.
+
+Your Portainer, AWS, Azure and Google Cloud have no server for this runner, so the move there is refused. First
+run `npx opscrew env set <env> --runner github`, then `npx opscrew provision`, and merge its pull request.
+
 ### The registration token is never stored
 
 GitHub registers a runner with a token valid for one hour. OpsCrew fetches it only while the host
