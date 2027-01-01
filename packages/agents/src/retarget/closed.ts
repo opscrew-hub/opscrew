@@ -103,7 +103,8 @@ export async function stillClosed(session: MoveBase): Promise<string> {
 
 /**
  * The plan as it was before its move, for what the move changed in it: the target, the deploy
- * settings, the image build, the tuning, the snapshots, the bucket and the network. Its cost stays the new side's.
+ * settings, the image build, the tuning, the services a scheduled snapshot stops, the bucket and the
+ * network. Its cost stays the new side's.
  */
 export function planBeforeMove(plan: DeployPlan): DeployPlan {
   const { from } = moveOf({ plan });
@@ -112,6 +113,7 @@ export function planBeforeMove(plan: DeployPlan): DeployPlan {
   const { build: _moved, ...unbuilt } = rest.app;
   // Whom the web ports are open to was recorded for the new side.
   const { webPortsOpenTo: _web, ...deployment } = rest.deployment;
+  const snapshots = snapshotsBeforeMove(plan);
   return {
     ...rest,
     app: from.build === undefined ? unbuilt : { ...unbuilt, build: from.build },
@@ -119,8 +121,7 @@ export function planBeforeMove(plan: DeployPlan): DeployPlan {
     deployment,
     deploy: from.deploy,
     ...(from.tuning === undefined ? {} : { tuning: from.tuning }),
-    // Absent in a move an earlier version started, which leaves them as they are.
-    ...(from.snapshots === undefined ? {} : { snapshots: from.snapshots }),
+    ...(snapshots === undefined ? {} : { snapshots }),
     ...(from.objectStorage !== undefined
       ? { storage: { ...rest.storage, objectStorage: from.objectStorage } }
       : {}),
@@ -130,14 +131,30 @@ export function planBeforeMove(plan: DeployPlan): DeployPlan {
 }
 
 /**
+ * The plan's `snapshots` with the services its schedule stopped before the move, when the new side
+ * can't stop them (`retarget.from.scheduleStop`, #785). The rest is as it is now: a move changes
+ * nothing else there, so what differs is the user's own change, a schedule turned off included.
+ */
+export function snapshotsBeforeMove(plan: DeployPlan): DeployPlan["snapshots"] {
+  const { from } = moveOf({ plan });
+  const { services, snapshots, target } = plan;
+  const schedule = snapshots?.schedule;
+  const stop = from.scheduleStop ?? [];
+  if (schedule === undefined || stop.length === 0) return snapshots;
+  if (withScheduleStops({ target, services }, schedule, stop).stop !== undefined) return snapshots;
+  const before = withScheduleStops({ target: from.target, services }, schedule, stop);
+  return { ...snapshots, schedule: before };
+}
+
+/**
  * The services of `plan` whose place in `snapshots.schedule.stop` an abort of its move can't know:
- * an earlier version started the move without recording the list (`retarget.from.snapshots`, #785),
- * and the new side stops no service for a copy, so the user took the list out to move there.
+ * an earlier version started the move without recording the list (`retarget.from.scheduleStop`,
+ * #785), and the new side stops no service for a copy, so the user took the list out to move there.
  */
 export function unrecordedStops(plan: DeployPlan): string[] {
   const { from } = moveOf({ plan });
   const schedule = plan.snapshots?.schedule;
-  if (from.snapshots !== undefined || schedule === undefined || schedule.stop !== undefined) {
+  if (from.scheduleStop !== undefined || schedule === undefined || schedule.stop !== undefined) {
     return [];
   }
   const { services } = plan;

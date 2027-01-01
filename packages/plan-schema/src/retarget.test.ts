@@ -340,18 +340,17 @@ describe("existing plans", () => {
   });
 });
 
-describe("the snapshots before the move (#785)", () => {
+describe("the services a scheduled snapshot stopped before the move (#785)", () => {
   it("keeps them on the move's record, and takes a move without them", async () => {
-    const snapshots = { schedule: { every: "daily", keep: 7, stop: ["stream"] } };
     const plan = await moving(undefined, {}, { target: portainer() });
-    const before = { ...plan.retarget.from, snapshots };
+    const before = { ...plan.retarget.from, scheduleStop: ["stream"] };
     const parsed = DeployPlanSchema.parse({
       ...plan,
       snapshots: { schedule: { every: "daily", keep: 7 } },
       retarget: { ...plan.retarget, from: before },
     });
-    expect(parsed.retarget?.from.snapshots).toEqual(snapshots);
-    expect(DeployPlanSchema.parse(plan).retarget?.from).not.toHaveProperty("snapshots");
+    expect(parsed.retarget?.from.scheduleStop).toEqual(["stream"]);
+    expect(DeployPlanSchema.parse(plan).retarget?.from).not.toHaveProperty("scheduleStop");
   });
 });
 

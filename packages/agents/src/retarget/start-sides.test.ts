@@ -78,6 +78,9 @@ const portainer = (web: object) => ({
   web,
 });
 
+/** A copy of each snapshot off the server. */
+const OFFSITE = { provider: "r2", bucket: "shop-backups", days: 90 } as const;
+
 /** Runs `opscrew retarget` with the harness's services and `options`; the error it stops with. */
 async function refused(h: MoveHarness, options: RetargetOptions): Promise<OpsCrewError> {
   const error = await runRetarget(h.deps, { services: h.services, ...options }).catch(
@@ -650,9 +653,19 @@ describe.skipIf(!findExecutable("git"))("startMove onto the user's own server or
   });
 
   it.each([
-    { what: "gives the schedule its list of services back", earlier: false },
-    { what: "says what an earlier version's move didn't record", earlier: true },
-  ])("an aborted move to a Portainer $what (#785)", async ({ earlier }) => {
+    { what: "gives the schedule its list of services back", changed: {}, earlier: false },
+    {
+      what: "keeps the copy off the server turned on during it",
+      changed: { schedule: { every: "6h", keep: 7 }, offsite: OFFSITE },
+      earlier: false,
+    },
+    {
+      what: "leaves a schedule off that was turned off during it",
+      changed: { schedule: undefined, offsite: OFFSITE },
+      earlier: false,
+    },
+    { what: "says what an earlier version's move didn't record", changed: {}, earlier: true },
+  ])("an aborted move to a Portainer $what (#785)", async ({ changed, earlier }) => {
     const h = await moveHarness();
     h.deps.env.PORTAINER_API_KEY = PORTAINER_TOKEN;
     const services: RetargetServices = {
@@ -660,7 +673,6 @@ describe.skipIf(!findExecutable("git"))("startMove onto the user's own server or
       portainer: portainerServices(h.hosts.docker(PORTAINER)),
     };
     const service = { enabled: true, reason: "the app uses it", memoryMb: 1024 };
-    const snapshots = { schedule: { every: "daily", keep: 7, stop: ["stream"] } };
     const before = DeployPlanSchema.parse({
       ...h.plan,
       services: [
@@ -668,7 +680,7 @@ describe.skipIf(!findExecutable("git"))("startMove onto the user's own server or
         { ...service, name: "stream", kind: "kafka", version: "4.3", licence: "Apache-2.0" },
       ],
       deploy: { ...h.plan.deploy, snapshotStop: ["stream"] },
-      snapshots,
+      snapshots: { schedule: { every: "daily", keep: 7, stop: ["stream"] } },
     });
     await writeArtifact("plan", h.paths.files.plan, before);
     await startMove(h.deps, before, {
@@ -679,15 +691,20 @@ describe.skipIf(!findExecutable("git"))("startMove onto the user's own server or
     });
     const moving = await readArtifact("plan", h.paths.files.plan);
     expect(moving.snapshots).toEqual({ schedule: { every: "daily", keep: 7 } });
-    expect(moving.retarget?.from.snapshots).toEqual(snapshots);
-    if (earlier && moving.retarget !== undefined) {
-      const { snapshots: _unknown, ...from } = moving.retarget.from;
-      await writeArtifact(
-        "plan",
-        h.paths.files.plan,
-        DeployPlanSchema.parse({ ...moving, retarget: { ...moving.retarget, from } }),
-      );
-    }
+    const { scheduleStop, ...from } = moving.retarget?.from ?? { scheduleStop: undefined };
+    expect(scheduleStop).toEqual(["stream"]);
+    // The settings changed during the move, and the record as the earlier version wrote it.
+    const { schedule, ...rest } = { ...moving.snapshots, ...changed };
+    const snapshots = { ...rest, ...(schedule === undefined ? {} : { schedule }) };
+    await writeArtifact(
+      "plan",
+      h.paths.files.plan,
+      DeployPlanSchema.parse({
+        ...moving,
+        snapshots,
+        retarget: { ...moving.retarget, from: earlier ? from : moving.retarget?.from },
+      }),
+    );
 
     expect(await abortRetarget(h.deps, { services, confirm: h.confirm })).toMatchObject({
       step: "aborted",
@@ -698,10 +715,14 @@ describe.skipIf(!findExecutable("git"))("startMove onto the user's own server or
     const said =
       "If they stopped stream before the move, name that again in snapshots.schedule.stop of opscrew/plan.yaml, then run `opscrew provision`.";
     if (earlier) {
-      expect(restored.snapshots).toEqual(moving.snapshots);
+      expect(restored.snapshots).toEqual(snapshots);
       expect(h.reporter.text()).toContain(said);
     } else {
-      expect(restored.snapshots).toEqual(snapshots);
+      expect(restored.snapshots).toEqual(
+        schedule === undefined
+          ? snapshots
+          : { ...snapshots, schedule: { ...schedule, stop: ["stream"] } },
+      );
       expect(h.reporter.text()).not.toContain("snapshots.schedule.stop of");
     }
   });

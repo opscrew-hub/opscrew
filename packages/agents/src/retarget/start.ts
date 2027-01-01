@@ -1501,7 +1501,7 @@ export async function startMove(
         ...(network !== undefined ? { member: network.member } : {}),
         ...runningOf(plan),
         ...(plan.tuning === undefined ? {} : { tuning: plan.tuning }),
-        ...(plan.snapshots === undefined ? {} : { snapshots: plan.snapshots }),
+        scheduleStop: plan.snapshots?.schedule?.stop ?? [],
       },
       step: "started",
       empty: lost?.data.empty ?? [],
