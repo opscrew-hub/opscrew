@@ -62,7 +62,7 @@ describe("encryptedEnvSummary for each tool (127, FR-12701, FR-12705)", () => {
   const FILE = "config/prod.env";
   const plan = {
     environment: {
-      deploySource: { from: "main" },
+      deploySource: { from: "main" as const },
       runner: "server" as const,
       encryptedEnvFile: FILE,
     },
