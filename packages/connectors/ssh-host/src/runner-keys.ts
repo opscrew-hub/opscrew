@@ -12,7 +12,13 @@
  * - `keep`: what is there stays, and nothing is planned.
  * Removing the step's folder removes all of them.
  */
-import { ENCRYPTION_TOOLS, isSharedKeyTool, listText, type SharedKeyTool, upperFirst } from "@opscrew/core";
+import {
+  ENCRYPTION_TOOLS,
+  isSharedKeyTool,
+  listText,
+  type SharedKeyTool,
+  upperFirst,
+} from "@opscrew/core";
 import { z } from "zod";
 import { RUNNERS_DIR, runnerDir } from "./constants";
 import type { RunnerSopsFact } from "./facts";
@@ -251,7 +257,11 @@ export function runnerKeyStep(
   if (desired.kind === "gpg") {
     const found = fact?.gpg;
     if (found?.whole === true && host.gpg !== false) {
-      return step(title, "in-place", `Already made (${found.email}, fingerprint ${found.fingerprint}).`);
+      return step(
+        title,
+        "in-place",
+        `Already made (${found.email}, fingerprint ${found.fingerprint}).`,
+      );
     }
     if (host.gpg === false && host.runAs === "login") {
       return step(

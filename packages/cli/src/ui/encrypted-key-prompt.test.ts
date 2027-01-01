@@ -35,8 +35,8 @@ describe("encryptedKeyPrompt", () => {
   });
 
   it("stops plainly when the user cancels", async () => {
-    await expect(
-      encryptedKeyPrompt(new ScriptedPrompts([CANCEL]))(question),
-    ).rejects.toMatchObject({ code: "APPROVAL_REFUSED" });
+    await expect(encryptedKeyPrompt(new ScriptedPrompts([CANCEL]))(question)).rejects.toMatchObject(
+      { code: "APPROVAL_REFUSED" },
+    );
   });
 });

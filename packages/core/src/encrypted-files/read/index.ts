@@ -78,10 +78,7 @@ export function namedKeyIds(
  * own: a runner gets no key it doesn't need. The plain content is read for that and goes nowhere.
  * @throws OpsCrewError as {@link readEncryptedFile}, when none does.
  */
-export async function sharedKeyFor(
-  tool: SharedKeyTool,
-  input: EncryptedInput,
-): Promise<SharedKey> {
+export async function sharedKeyFor(tool: SharedKeyTool, input: EncryptedInput): Promise<SharedKey> {
   const opens = (key: Buffer) => readEncryptedFile(tool, { ...input, key });
   const keys = SHARED_KEYS[tool].keys(input);
   for (const shared of keys) {

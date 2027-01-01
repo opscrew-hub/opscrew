@@ -133,11 +133,7 @@ interface KeyedFile {
 }
 
 /** The encrypted file as the last commit has it, which is what a deploy reads; else as it is here. */
-async function committed(
-  deps: KeyDeps,
-  plan: DeployPlan,
-  tool: SharedKeyTool,
-): Promise<KeyedFile> {
+async function committed(deps: KeyDeps, plan: DeployPlan, tool: SharedKeyTool): Promise<KeyedFile> {
   const file = plan.environment?.encryptedEnvFile ?? "";
   const here = await readFile(join(deps.paths.root, file));
   const { opensInPlace } = ENCRYPTION_TOOLS[tool];

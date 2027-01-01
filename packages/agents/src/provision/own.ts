@@ -87,14 +87,14 @@ import {
   checkedRepositoryUrl,
   lazyRepository,
   planServerRunner,
+  type RunnerKey,
   type RunnerRepository,
   removeKeptRegistrations,
-  type RunnerKey,
   reportRunnerSopsOutcome,
-  runnerKey,
-  runnerKeySecret,
   repositoryUrl,
   runnerCalls,
+  runnerKey,
+  runnerKeySecret,
   runnerPlace,
 } from "../runners";
 import {
@@ -416,7 +416,10 @@ export async function ownWebSources(
  */
 export async function desiredHost(
   deps: Pick<PhaseDeps, "paths" | "runner" | "env" | "redactor" | "clock">,
-  run: Pick<OwnServerRun, "session" | "facts" | "target" | "webSources" | "runner" | "runnerKey"> & {
+  run: Pick<
+    OwnServerRun,
+    "session" | "facts" | "target" | "webSources" | "runner" | "runnerKey"
+  > & {
     first?: Pick<FirstAppView, "plan">;
     home?: Pick<OwnHomeRun, "sshFrom" | "updater">;
   },

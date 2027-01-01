@@ -80,12 +80,12 @@ import {
   runPhaseCommand,
   runPlanOnlyCommand,
 } from "../ui/deploy";
+import { encryptedKeyPrompt } from "../ui/encrypted-key-prompt";
 import { createEnvBatchPrompt, createEnvPrompt } from "../ui/env-prompt";
 import { addEnvOption, type ChosenEnvironment, chooseEnvironment } from "../ui/environment";
 import { printNextSteps } from "../ui/output";
 import { cancelled, type UiPrompts } from "../ui/prompts";
 import { recoveryOptions, userPath } from "../ui/recovery";
-import { encryptedKeyPrompt } from "../ui/encrypted-key-prompt";
 import { createStorageKeyPrompt } from "../ui/storage-key-prompt";
 
 /** Flags shared by `provision` and `dns`. */

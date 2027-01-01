@@ -47,6 +47,7 @@ import {
   runApprovalPlanOnly,
   runPhaseCommand,
 } from "../ui/deploy";
+import { encryptedKeyPrompt } from "../ui/encrypted-key-prompt";
 import { addEnvOption, type ChosenEnvironment, chooseEnvironment } from "../ui/environment";
 import { recordPlans } from "../ui/events/result";
 import { ON_HOSTING_INSTEAD, requireServer } from "../ui/hosting";
@@ -54,7 +55,6 @@ import { chooseOption } from "../ui/options";
 import { printNextSteps } from "../ui/output";
 import { checkPortainerCert, PORTAINER_CERT_DESCRIPTION } from "../ui/portainer";
 import { startQuestion } from "../ui/retarget";
-import { encryptedKeyPrompt } from "../ui/encrypted-key-prompt";
 import { createStorageKeyPrompt } from "../ui/storage-key-prompt";
 import {
   addHostKeyOption,

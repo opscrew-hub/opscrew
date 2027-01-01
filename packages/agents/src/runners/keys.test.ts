@@ -77,11 +77,7 @@ describe.skipIf(!GIT)("the runner's key for the encrypted file (127, FR-12703)",
   beforeEach(() => setDeploys(true));
   afterEach(() => setDeploys(false));
 
-  async function project(
-    content: string | Buffer,
-    env: Record<string, string> = {},
-    file = FILE,
-  ) {
+  async function project(content: string | Buffer, env: Record<string, string> = {}, file = FILE) {
     const plan = keyedPlan(file);
     const made = await createProject(plan);
     await writeFile(join(made.root, file), content);
@@ -401,9 +397,12 @@ describe("what OpsCrew says of a runner's key (127, FR-12703, FR-12706)", () => 
   };
 
   it("prints a made key's public half and the command that adds it", () => {
-    const publicKey = "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nabc\n-----END PGP PUBLIC KEY BLOCK-----";
+    const publicKey =
+      "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nabc\n-----END PGP PUBLIC KEY BLOCK-----";
     const email = "opscrew-runner-0a1b2c3d@shop.invalid";
-    const gpg = said({ runnerGpgKeys: { shop: { fingerprint: "A".repeat(40), email, publicKey } } });
+    const gpg = said({
+      runnerGpgKeys: { shop: { fingerprint: "A".repeat(40), email, publicKey } },
+    });
     expect(gpg).toContain(publicKey);
     expect(gpg).toContain(`git secret tell ${email}`);
 

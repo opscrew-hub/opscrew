@@ -14,9 +14,9 @@ import {
   rejection,
   runnerDesired,
   runnerToken,
-  scriptsFor,
   SHOP_PROJECT,
   SHOP_REPOSITORY,
+  scriptsFor,
 } from "./__fixtures__/helpers";
 import { BASH_AVAILABLE, ShellHarness } from "./__fixtures__/shell-harness";
 import { inspectHost, inspectRunners } from "./inspect";
