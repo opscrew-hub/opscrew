@@ -178,8 +178,10 @@ live passes of 074 to 077 are left.
   host holds none.
 - **`123` The server deploys only commits the user signed** (the founder, 2026-12-31;
   [#765](https://github.com/opscrew-hub/opscrew/issues/765), for 0.2.19). Whoever controls the Git host
-  can then run nothing on the server. It changes the safety model: its spec is reviewed on its own
-  before any code. Goes with 122.
+  can then run nothing on the server. First releases from the user's own computer, which the founder
+  approved on 2027-01-01 together with one command for each release and builds on the server within a memory
+  limit; then signed releases, which change the safety model and wait for the founder's approval of their
+  exact words. Goes with 122. [specs/123-signed-commits/](123-signed-commits/).
 - **`124` Database patches through provision** (merged 2027-01-01, for 0.2.19; lead proposal of
   2026-12-30, from #744; [#766](https://github.com/opscrew-hub/opscrew/issues/766)). The image of an app's database
   carries its major version or release line only, so a patch reaches an existing app through Dependabot
@@ -197,11 +199,12 @@ live passes of 074 to 077 are left.
   and git-secret files, encrypted files other than dotenv, and values needed while the image is made.
   [specs/127-encrypted-files-deploys/](127-encrypted-files-deploys/).
 
-**The order from here** (2027-01-01): #763, 122, 124 and #776 (merged), 123 (its spec is reviewed on its
-own first), the two that 122 left open ([#774](https://github.com/opscrew-hub/opscrew/issues/774) `retarget`,
-[#775](https://github.com/opscrew-hub/opscrew/issues/775) `rotate` on other Git hosts), two older bugs
-([#779](https://github.com/opscrew-hub/opscrew/issues/779) MongoDB's memory,
-[#778](https://github.com/opscrew-hub/opscrew/issues/778) a storage server's release snapshot), 127, 125, 126.
+**The order from here** (2027-01-01): #763, 122, 124, #776 and #779 (merged),
+[#781](https://github.com/opscrew-hub/opscrew/issues/781) what `values set` says when a later step fails, the
+two that 122 left open ([#774](https://github.com/opscrew-hub/opscrew/issues/774) `retarget`,
+[#775](https://github.com/opscrew-hub/opscrew/issues/775) `rotate` on other Git hosts), 127, an older bug
+([#778](https://github.com/opscrew-hub/opscrew/issues/778) a storage server's release snapshot), 123's first
+part, 125, 126, and 123's second part once its words are approved.
 
 - **Completed release blocker (2026-11-29).** The fix for [#96](https://github.com/opscrew-hub/opscrew/issues/96) landed
   before further feature work. GitHub rejected affected deploy workflows before starting
