@@ -2111,8 +2111,8 @@ export function movedImages(plan: DeployPlan, server: string): string[] {
  * one that is stopped or still starting is started first, on the image it has. One that isn't healthy
  * then, or that restarts, would fail the copy and with it the release that may repair it, as when the
  * user takes a broken image back (#773): it is warned about, named in `$_unfit`, added to `$_absent`,
- * and `$_again` is set, for a snapshot once it runs. `$_fit` is set when any can be copied. Nothing
- * here stops the deploy.
+ * and `$_again` is set, for a snapshot once it runs. `$_fit` is set when any can be copied, or may be:
+ * one whose state can't be read moves only with its copy. Nothing here stops the deploy.
  */
 export function fitServices(plan: DeployPlan, server: string, where: string): string[] {
   const warning = `::warning::%s on ${where} isn't healthy, so OpsCrew can't copy its data before this release starts it. The release goes on, since its image or settings may be what repairs the service, and the data stays where it is. OpsCrew takes the snapshot once it is healthy.`;
@@ -2127,7 +2127,7 @@ export function fitServices(plan: DeployPlan, server: string, where: string): st
     '      if docker compose up -d --no-deps --no-recreate --wait "$_service" > /dev/null 2>&1; then _state="running healthy"; fi ;;',
     "  esac",
     '  case "$_state" in',
-    '    "running " | "running healthy") _fit=1 ;;',
+    '    "" | "running " | "running healthy") _fit=1 ;;',
     "    *)",
     '      _unfit="$_unfit $_service"; _absent="$_absent --skip $_service"; _again=1',
     `      printf ${printfFormat(warning)} "$_service" ;;`,

@@ -2334,7 +2334,7 @@ describe("the start script's database lines", () => {
       environment: undefined,
       app: { ...staging.app, name: "shop" },
     });
-    const deployStep = 'if [ "$MODE" = deploy ] && [ -n "$running" ]';
+    const deployStep = 'if [ "$MODE" = deploy ] && { { [ -n "$running" ]';
     expect(script(prod)).toContain(".rollback-database");
     expect(script(prod)).toContain(deployStep);
     expect(script(staging)).toContain(deployStep);

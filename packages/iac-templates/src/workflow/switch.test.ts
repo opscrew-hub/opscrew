@@ -747,9 +747,9 @@ describe("the app's server start with a PostgreSQL standby there (057, T5711)", 
     expect(script.slice(at, at + rule.length)).toEqual(rule);
     expect(script[at - 2]?.trim()).toBe("docker compose pull");
     expect(script[at - 1]).toBe("fi");
-    expect(script.slice(at + rule.length).find((line) => line.includes("up -d"))).toMatch(
-      /^docker compose up -d --no-deps --wait /,
-    );
+    expect(
+      script.slice(at + rule.length).find((line) => line.startsWith("docker compose up")),
+    ).toMatch(/^docker compose up -d --no-deps --wait /);
     // Only the rule names the standby: the services' up, the port repair and the setup don't.
     const others = withoutPromotion([
       ...script.slice(0, at),
