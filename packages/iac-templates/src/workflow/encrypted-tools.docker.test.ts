@@ -939,10 +939,10 @@ describe.skipIf(Boolean(reason))("deploys from a file of each tool, on Docker (T
 
   /** The versions that have a set of files on the server. */
   const sets = () =>
-    spawnSync("find", [join(appFolder(), ".files"), "-name", ".list"], { encoding: "utf8" })
+    spawnSync("find", [join(appFolder(), ".files"), "-name", ":list"], { encoding: "utf8" })
       .stdout.split("\n")
       .filter(Boolean)
-      .map((list) => list.slice(list.indexOf("@sha256:"), -"/.list".length))
+      .map((list) => list.slice(list.indexOf("@sha256:"), -"/:list".length))
       .sort();
   const digestOf = (image: string) => image.slice(image.indexOf("@"));
 

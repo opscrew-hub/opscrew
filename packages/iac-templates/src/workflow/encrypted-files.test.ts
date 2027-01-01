@@ -255,6 +255,45 @@ describe.skipIf(skips)("the files on a server (T12705)", () => {
     expect(made.deploy(two, IMAGE("b")).status).toBe(0);
   });
 
+  it("goes on after a run that was cut off with a file half in its place", async () => {
+    const made = machine();
+    const commit = made.commit({ [SECRET]: await seal("git-crypt", "one") });
+    fakeBin(made.work, { mv: '#!/bin/sh\nkill -9 "$PPID"' });
+    expect(made.deploy(commit, IMAGE("a")).status).not.toBe(0);
+    expect(made.inSet(IMAGE("a"))).toBeUndefined();
+    rmSync(join(made.work, "bin", "mv"));
+    const left = Object.keys(made.everything()).length;
+    const { status, output } = made.deploy(commit, IMAGE("a"));
+    expect(status, output).toBe(0);
+    expect(made.inSet(IMAGE("a"))?.toString()).toBe("one");
+    // The file and the set's list, which was there: what the first run left became the file.
+    expect(Object.keys(made.everything())).toHaveLength(left);
+  });
+
+  it("takes a path that looks like one of its own files", async () => {
+    const mounts = {
+      "a.enc": "/app/key.new",
+      "b.enc": "/app/key",
+      "c.enc": "/.list",
+      "d.enc": "/.list.new",
+      "e.enc": "/new",
+    };
+    const made = machine(mounts);
+    const sealed: Record<string, Sealed> = {};
+    for (const [at, file] of Object.keys(mounts).entries()) {
+      sealed[file] = await seal("git-crypt", `text of ${file}`, String(at));
+    }
+    const commit = made.commit(sealed);
+    // The second time every file is there already.
+    for (const _ of [1, 2]) {
+      const { status, output } = made.deploy(commit, IMAGE("a"));
+      expect(status, output).toBe(0);
+      for (const [file, mount] of Object.entries(mounts)) {
+        expect(made.inSet(IMAGE("a"), mount)?.toString(), mount).toBe(`text of ${file}`);
+      }
+    }
+  });
+
   it("gives the version before a file the plan has added, so that a rollback can start", async () => {
     const made = machine();
     const first = made.commit({ [SECRET]: await seal("git-crypt", "one") });

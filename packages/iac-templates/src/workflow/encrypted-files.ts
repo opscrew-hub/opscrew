@@ -24,8 +24,14 @@ import { planFilePath } from "./shared";
 /** The largest encrypted file a deploy takes: they travel in a shell variable. */
 export const MAX_ENCRYPTED_FILE_BYTES = 1024 * 1024;
 
-/** In a set: `<SHA-256 of the encrypted file, or -> <name>` for each file. */
-const LIST = ".list";
+/**
+ * In a set: `<SHA-256 of the encrypted file, or -> <name>` for each file. A `mountPath` has no `:`,
+ * so this and {@link PART} are never the name of one of the app's files.
+ */
+const LIST = ":list";
+
+/** In a set: the file that is written now, before it gets its name. */
+const PART = ":new";
 
 /** How a step tells the commit of the version it deploys. */
 export type VersionCommit =
@@ -125,9 +131,11 @@ const PUT_FILES: readonly string[] = [
   "      continue",
   "    fi",
   '    mkdir -p "$(dirname "$to")"',
-  '    cp "$new/$name" "$to.new"',
-  '    chmod 0444 "$to.new"',
-  '    mv -f "$to.new" "$to"',
+  // A run that was cut off can have left one, which nobody may write to.
+  `    rm -f "$set_dir/${PART}"`,
+  `    cp "$new/$name" "$set_dir/${PART}"`,
+  `    chmod 0444 "$set_dir/${PART}"`,
+  `    mv -f "$set_dir/${PART}" "$to"`,
   `    if [ "$2" = missing ]; then echo "- $name" >> "$set_dir/${LIST}"; fi`,
   `  done < "$new/${LIST}"`,
   '  if [ "$2" = all ]; then',
