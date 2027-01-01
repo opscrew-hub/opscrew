@@ -145,7 +145,11 @@ function project(plan: DeployPlan) {
       }
       writeFileSync(join(dir, "compose.yaml"), content);
       const result = runSh(switchCommands(plan, initStepsFor(plan)), [IMAGE], env);
-      expect(result.status, result.output).toBe(0);
+      const logs = () =>
+        plan.services
+          .map(({ name }) => compose("logs", "--no-color", "--tail", "40", name).slice(-4000))
+          .join("\n");
+      expect(result.status, result.status === 0 ? "" : `${result.output}\n${logs()}`).toBe(0);
       return result.output;
     },
     sh: (service: string, script: string) =>
@@ -180,8 +184,15 @@ afterAll(() => {
       if (ids.length > 0) spawnSync("docker", [kind, "rm", ...force, ...ids], { stdio: "ignore" });
     }
   }
+  if (root !== "") {
+    // The services' containers leave files of their own users in the app's folder.
+    const mount = `${root}:/made`;
+    const clean = ["run", "--rm", "-v", mount, IMAGES.busybox.ref, "rm", "-rf", "/made/apps"];
+    const env = { ...process.env, MSYS_NO_PATHCONV: "1", MSYS2_ARG_CONV_EXCL: "*" };
+    spawnSync("docker", clean, { stdio: "ignore", env });
+    rmSync(root, { recursive: true, force: true });
+  }
   for (const ref of made) spawnSync("docker", ["image", "rm", ref], { stdio: "ignore" });
-  if (root !== "") rmSync(root, { recursive: true, force: true });
 }, 300_000);
 
 describe.skipIf(reason !== undefined)(
