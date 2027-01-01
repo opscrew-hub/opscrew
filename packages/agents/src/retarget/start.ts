@@ -50,8 +50,10 @@ import {
   keptReleaseTimeout,
   ROLLING_NOTE,
   releaseTimeoutNote,
+  scheduleStopsNote,
   snapshotSettings,
   snapshotStopNote,
+  withScheduleStops,
 } from "../design/strategy";
 import { forgetHostKeys } from "../destroy/deletion";
 import { followsBranch, workflowBranch } from "../environments/branches";
@@ -581,8 +583,13 @@ function buildChanges(plan: DeployPlan, next: NewSide): string[] {
   }
   const release = releaseTimeoutNote(plan.deploy, { target: next.target, cicd: plan.cicd });
   if (release !== undefined) changes.push(release);
-  const stop = snapshotStopNote({ target: next.target, services: plan.services }, plan.deploy);
-  if (stop !== undefined) changes.push(stop);
+  const there = { target: next.target, services: plan.services };
+  for (const stops of [
+    snapshotStopNote(there, plan.deploy),
+    scheduleStopsNote(there, plan.snapshots?.schedule),
+  ]) {
+    if (stops !== undefined) changes.push(stops);
+  }
   const { dropped } = tuningAfterMove(plan, next.target);
   if (dropped.length > 0) {
     changes.push(
@@ -1494,6 +1501,7 @@ export async function startMove(
         ...(network !== undefined ? { member: network.member } : {}),
         ...runningOf(plan),
         ...(plan.tuning === undefined ? {} : { tuning: plan.tuning }),
+        ...(plan.snapshots === undefined ? {} : { snapshots: plan.snapshots }),
       },
       step: "started",
       empty: lost?.data.empty ?? [],
@@ -1503,6 +1511,7 @@ export async function startMove(
     // The move's plan, recorded only once the summary is confirmed.
     const { tuning: _tuning, ...untuned } = plan;
     const { kept: tuningKept } = tuningAfterMove(plan, next.target);
+    const schedule = plan.snapshots?.schedule;
     const moving: DeployPlan = {
       ...untuned,
       ...(tuningKept === undefined ? {} : { tuning: tuningKept }),
@@ -1511,6 +1520,18 @@ export async function startMove(
       cost: carryRecords(next.cost, plan.cost),
       app: { ...plan.app, build: next.build },
       deploy: next.deploy,
+      ...(schedule === undefined
+        ? {}
+        : {
+            snapshots: {
+              ...plan.snapshots,
+              schedule: withScheduleStops(
+                { target: next.target, services: plan.services },
+                schedule,
+                schedule.stop,
+              ),
+            },
+          }),
       ...(moves !== undefined ? { storage: { ...plan.storage, objectStorage: moves.next } } : {}),
       ...(network !== undefined ? { network: network.network } : {}),
       ...(lost === undefined || plan.scaling === undefined

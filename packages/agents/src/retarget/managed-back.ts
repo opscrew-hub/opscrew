@@ -563,6 +563,7 @@ export async function startBack(
         ...(old.app.build === undefined ? {} : { build: old.app.build }),
         ...runningOf(old),
         ...(old.tuning === undefined ? {} : { tuning: old.tuning }),
+        ...(old.snapshots === undefined ? {} : { snapshots: old.snapshots }),
         plan: old,
       },
       step: "started",

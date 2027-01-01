@@ -340,6 +340,21 @@ describe("existing plans", () => {
   });
 });
 
+describe("the snapshots before the move (#785)", () => {
+  it("keeps them on the move's record, and takes a move without them", async () => {
+    const snapshots = { schedule: { every: "daily", keep: 7, stop: ["stream"] } };
+    const plan = await moving(undefined, {}, { target: portainer() });
+    const before = { ...plan.retarget.from, snapshots };
+    const parsed = DeployPlanSchema.parse({
+      ...plan,
+      snapshots: { schedule: { every: "daily", keep: 7 } },
+      retarget: { ...plan.retarget, from: before },
+    });
+    expect(parsed.retarget?.from.snapshots).toEqual(snapshots);
+    expect(DeployPlanSchema.parse(plan).retarget?.from).not.toHaveProperty("snapshots");
+  });
+});
+
 describe("the old side's running cost items (031 US4)", () => {
   it("keeps them on the move's record, as the cost's breakdown items, until it ends", async () => {
     const running = [

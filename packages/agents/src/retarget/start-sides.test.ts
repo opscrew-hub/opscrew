@@ -30,6 +30,7 @@ import {
   ScriptedRunner,
 } from "../testing";
 import { NEW_IPV4, PORTAINER } from "./__fixtures__/pairs";
+import { abortRetarget } from "./abort";
 import { runRetarget } from "./run";
 import { startMove } from "./start";
 import type { RetargetOptions, RetargetServices, RetargetSummary } from "./types";
@@ -646,6 +647,62 @@ describe.skipIf(!findExecutable("git"))("startMove onto the user's own server or
     expect(recorded.portainer).toMatchObject({ environmentId: 3 });
     expect(recorded.retarget).toMatchObject({ next: { ipv4: NEW_IPV4 } });
     expect(h.reporter.text()).not.toContain(new URL(PORTAINER_URL).hostname);
+  });
+
+  it.each([
+    { what: "gives the schedule its list of services back", earlier: false },
+    { what: "says what an earlier version's move didn't record", earlier: true },
+  ])("an aborted move to a Portainer $what (#785)", async ({ earlier }) => {
+    const h = await moveHarness();
+    h.deps.env.PORTAINER_API_KEY = PORTAINER_TOKEN;
+    const services: RetargetServices = {
+      ...h.services,
+      portainer: portainerServices(h.hosts.docker(PORTAINER)),
+    };
+    const service = { enabled: true, reason: "the app uses it", memoryMb: 1024 };
+    const snapshots = { schedule: { every: "daily", keep: 7, stop: ["stream"] } };
+    const before = DeployPlanSchema.parse({
+      ...h.plan,
+      services: [
+        ...h.plan.services,
+        { ...service, name: "stream", kind: "kafka", version: "4.3", licence: "Apache-2.0" },
+      ],
+      deploy: { ...h.plan.deploy, snapshotStop: ["stream"] },
+      snapshots,
+    });
+    await writeArtifact("plan", h.paths.files.plan, before);
+    await startMove(h.deps, before, {
+      services,
+      to: "portainer",
+      portainer: PORTAINER_ANSWERS,
+      portainerAddress: { ipv4: NEW_IPV4 },
+    });
+    const moving = await readArtifact("plan", h.paths.files.plan);
+    expect(moving.snapshots).toEqual({ schedule: { every: "daily", keep: 7 } });
+    expect(moving.retarget?.from.snapshots).toEqual(snapshots);
+    if (earlier && moving.retarget !== undefined) {
+      const { snapshots: _unknown, ...from } = moving.retarget.from;
+      await writeArtifact("plan", h.paths.files.plan, {
+        ...moving,
+        retarget: { ...moving.retarget, from },
+      });
+    }
+
+    expect(await abortRetarget(h.deps, { services, confirm: h.confirm })).toMatchObject({
+      step: "aborted",
+    });
+    const restored = await readArtifact("plan", h.paths.files.plan);
+    expect(restored.retarget).toBeUndefined();
+    expect(restored.deploy.snapshotStop).toEqual(["stream"]);
+    const said =
+      "If they stopped stream before the move, name that again in snapshots.schedule.stop of opscrew/plan.yaml, then run `opscrew provision`.";
+    if (earlier) {
+      expect(restored.snapshots).toEqual(moving.snapshots);
+      expect(h.reporter.text()).toContain(said);
+    } else {
+      expect(restored.snapshots).toEqual(snapshots);
+      expect(h.reporter.text()).not.toContain("snapshots.schedule.stop of");
+    }
   });
 
   it.each([

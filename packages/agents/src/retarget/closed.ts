@@ -9,6 +9,7 @@ import { OpsCrewError, upperFirst } from "@opscrew/core";
 import { canClose } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { withScheduleStops } from "../design/strategy";
 import { commandFlags } from "../environments/choice";
 import { askClosedAgain } from "../shared/closed";
 import { oldSideTarget } from "./layouts";
@@ -102,7 +103,7 @@ export async function stillClosed(session: MoveBase): Promise<string> {
 
 /**
  * The plan as it was before its move, for what the move changed in it: the target, the deploy
- * settings, the image build, the tuning, the bucket and the network. Its cost stays the new side's.
+ * settings, the image build, the tuning, the snapshots, the bucket and the network. Its cost stays the new side's.
  */
 export function planBeforeMove(plan: DeployPlan): DeployPlan {
   const { from } = moveOf({ plan });
@@ -118,12 +119,32 @@ export function planBeforeMove(plan: DeployPlan): DeployPlan {
     deployment,
     deploy: from.deploy,
     ...(from.tuning === undefined ? {} : { tuning: from.tuning }),
+    // Absent in a move an earlier version started, which leaves them as they are.
+    ...(from.snapshots === undefined ? {} : { snapshots: from.snapshots }),
     ...(from.objectStorage !== undefined
       ? { storage: { ...rest.storage, objectStorage: from.objectStorage } }
       : {}),
     // The old app server's member of the private network is `app` again.
     ...(rest.network !== undefined ? { network: networkBeforeMove(plan) } : {}),
   };
+}
+
+/**
+ * The services of `plan` whose place in `snapshots.schedule.stop` an abort of its move can't know:
+ * an earlier version started the move without recording the list (`retarget.from.snapshots`, #785),
+ * and the new side stops no service for a copy, so the user took the list out to move there.
+ */
+export function unrecordedStops(plan: DeployPlan): string[] {
+  const { from } = moveOf({ plan });
+  const schedule = plan.snapshots?.schedule;
+  if (from.snapshots !== undefined || schedule === undefined || schedule.stop !== undefined) {
+    return [];
+  }
+  const { services } = plan;
+  const names = services.map(({ name }) => name);
+  const stops = (target: DeployPlan["target"]) =>
+    withScheduleStops({ target, services }, schedule, names).stop ?? [];
+  return stops(plan.target).length > 0 ? [] : stops(from.target);
 }
 
 /**
