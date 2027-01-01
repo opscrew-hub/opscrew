@@ -570,7 +570,11 @@ import {
 import { requireCloudServerFit, requireServerFit } from "./server-fit";
 import { movingBack, requireServerSecrets } from "./server-secrets";
 import { endMoveBack, removeHostCopies, requireAgentsAtHost } from "./server-secrets-move";
-import { provisionServerSecrets, REST_ON_SERVER } from "./server-secrets-provision";
+import {
+  provisionServerSecrets,
+  REST_ON_SERVER,
+  SERVER_SECRETS_FOLLOW,
+} from "./server-secrets-provision";
 import {
   deletedStorageVolumes,
   liftRemovedProtection,
@@ -2789,6 +2793,9 @@ async function provisionFlow(
     if (firstKey?.waits !== undefined) {
       deps.reporter.info(firstKey.waits);
       later.push({ why: firstKey.waits, noPlan: "the run that applies this plan asks for it" });
+    }
+    if (secretsOnServer(plan) && options.secrets !== false) {
+      follows(deps, later, SERVER_SECRETS_FOLLOW);
     }
     /** The host plan of the app's server, when it has one. */
     let appHost: HostPlanOutcome | undefined;

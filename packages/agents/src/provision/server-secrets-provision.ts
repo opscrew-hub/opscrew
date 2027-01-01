@@ -18,6 +18,7 @@ import {
   type ServerSecretsResult,
   type ServerSecretsWrite,
 } from "./server-secrets";
+import type { PlanToCome } from "./types";
 
 /**
  * The set the plan's deploy reads on the server: each of `secrets` it names, an empty value for one
@@ -42,6 +43,13 @@ export function serverSecretValues(
   }
   return { values, keep };
 }
+
+/** What `--plan-only` says of the deploy secrets, whose approvals only the run that applies asks for. */
+export const SERVER_SECRETS_FOLLOW: PlanToCome = {
+  plan: "the plan that writes the deploy secrets on the app's own server",
+  when: "if they changed",
+  why: "Two approvals of the deploy secrets follow in the run that applies this, if they changed: the plan that writes them on the app's own server, and what the build reads at the Git host.",
+};
 
 /** What the Git host's approval says of the secrets it doesn't get. */
 export const REST_ON_SERVER =

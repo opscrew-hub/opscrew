@@ -30,12 +30,14 @@ import {
   ScriptedApprovalHandler,
   SERVER_IPV4,
   testPlan,
+  withServerSecrets,
   writeFakeState,
 } from "../testing";
 import { noOtherApps } from "../testing/other-apps";
 import { crashLoopConfirmPhrase } from "./crash-loop";
 import { followingPlans, notCheckedTexts } from "./more-plans";
 import { runProvision, unfinished } from "./run";
+import { SERVER_SECRETS_FOLLOW } from "./server-secrets-provision";
 import type { ProvisionServices } from "./types";
 
 const ISOLATION = "other_apps:\npreviews:no\nother_runner:no\nalert:yes\n";
@@ -91,6 +93,20 @@ async function deployed(plan: DeployPlan) {
   };
   return { ...project, deps, engine, handler, host, ran, services };
 }
+
+describe.skipIf(!findExecutable("git"))("provision --plan-only with server secrets (122)", () => {
+  it("says in one line that the deploy secrets have two approvals later", async () => {
+    const line = (s: Awaited<ReturnType<typeof deployed>>) =>
+      s.deps.reporter.lines.filter((each) => JSON.stringify(each).includes("Two approvals"));
+    const s = await deployed(withServerSecrets(testPlan({ deployed: true })));
+    const planned = await runProvision(s.deps, { services: s.services, planOnly: true });
+    expect(line(s)).toHaveLength(1);
+    expect(planned.later).toContainEqual(SERVER_SECRETS_FOLLOW);
+    const other = await deployed(testPlan({ deployed: true }));
+    await runProvision(other.deps, { services: other.services, planOnly: true });
+    expect(line(other)).toEqual([]);
+  });
+});
 
 describe.skipIf(!findExecutable("git"))("provision --plan-only on a created server (#536)", () => {
   const base = testPlan({ deployed: true });
