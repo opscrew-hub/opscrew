@@ -337,13 +337,20 @@ export async function approveRestore(run: SnapshotRun, input: RestoreApproval): 
     ),
   );
   const names = holders.flatMap((holder) => holder.parts.map((part) => part.name));
+  // Each server's part has its own time when a server took none of a later copy (#778).
+  const apart = new Set(holders.map((holder) => formatUtc(holder.about.taken))).size > 1;
+  const times = holders.map((holder) => `${formatUtc(holder.about.taken)} on ${holder.name}`);
+  const lost = holders.map(
+    (holder) =>
+      `to ${listText(holder.parts.map((part) => part.name))} since ${formatUtc(holder.about.taken)}`,
+  );
   const hash = restoreHash(run, input);
   const name = plan.app.name;
   const notCopied = notCopiedText(plan);
   const lines = [
-    `The snapshot ${id} ${KIND_WORDS[about.kind]}, ${formatUtc(about.taken)}${options.from === "offsite" ? `, from its copy in the off-server ${offsiteNoun(plan)}` : ""}.`,
-    `It puts back exactly as they were then: ${listText(parts)}.`,
-    `What is lost: everything written to ${listText(names)} since ${formatUtc(about.taken)}.`,
+    `The snapshot ${id} ${KIND_WORDS[about.kind]}, ${apart ? listText(times) : formatUtc(about.taken)}${options.from === "offsite" ? `, from its copy in the off-server ${offsiteNoun(plan)}` : ""}.`,
+    `It puts back exactly as they were then${apart ? ", each at its own server's time" : ""}: ${listText(parts)}.`,
+    `What is lost: everything written ${apart ? listText(lost) : `to ${listText(names)} since ${formatUtc(about.taken)}`}.`,
     ...(input.earlier === undefined ? [] : [input.earlier]),
     // A PostgreSQL's restore is SQL on its primary, which its standby follows (057, plan 22.); a
     // cold one replaces the primary's data folder with a new generation, which it can't follow.
