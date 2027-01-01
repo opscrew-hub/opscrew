@@ -488,6 +488,7 @@ import {
   keptReleaseTimeout,
   releaseTimeoutNote,
   snapshotSettings,
+  snapshotStopNote,
 } from "./strategy";
 import { designWording } from "./wording";
 
@@ -5233,7 +5234,7 @@ function keepPlanSettings(
         ? {
             ...fresh.deploy,
             drainSeconds: previous.deploy.drainSeconds,
-            ...(fresh.target.provider === "kubernetes" ? {} : snapshotSettings(previous.deploy)),
+            ...snapshotSettings(fresh, previous.deploy),
           }
         : keptDeploy(fresh, previous)),
       ...(gameServer?.runtime === "linuxgsm"
@@ -5276,10 +5277,11 @@ function keepPlanSettings(
       declared?.app?.releaseTimeoutMinutes === undefined
         ? releaseTimeoutNote(previous.deploy, kept.data)
         : undefined;
+    const stop = snapshotStopNote(kept.data, previous.deploy);
     return {
       plan: kept.data,
       added: names,
-      notes: [...notes, ...(release === undefined ? [] : [release])],
+      notes: [...notes, ...[stop, release].filter((note) => note !== undefined)],
     };
   }
   const portainer = previous.portainer;
