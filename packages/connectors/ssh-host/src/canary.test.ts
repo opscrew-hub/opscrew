@@ -222,7 +222,11 @@ describe("a login that becomes root only through Docker (#784)", () => {
   const ROOT_IMAGE = `caddy:2@sha256:${"d".repeat(64)}`;
   /** Answers the privilege probe with `docker`, then ends every command with `exit 1`. */
   const dockerLogin = () => {
-    const calls: { command: string; input: string | undefined }[] = [];
+    const calls: {
+      command: string;
+      input: string | undefined;
+      timeoutMs: number | undefined;
+    }[] = [];
     const remote: RemoteExec = {
       host: "127.0.0.1",
       run: async (command, options) => {

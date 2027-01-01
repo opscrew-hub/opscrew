@@ -303,7 +303,7 @@ describe("Headscale on your own server, whose deploy login is root only through 
     };
     const services = { remote };
     const enabled = await headscaleEnable(deps, await readArtifact("plan", deps.paths.files.plan), {
-      hostname: "hs",
+      hostname: "hs.example.com",
       baseDomain: "tail.internal",
       adminUsers: ["alice@example.com"],
       skipOtherAppsCheck: true,
