@@ -279,6 +279,20 @@ describe("dataWarning", () => {
     );
   });
 
+  it("names what Portainer and Beszel's hub keep on the server (#791)", () => {
+    const base = testPlan({ postgres: false });
+    const withTools = (mode: "hub" | "agent") =>
+      ({
+        ...base,
+        portainer: { ...base.portainer, enabled: true },
+        observability: { ...base.observability, beszel: { enabled: true, mode } },
+      }) as typeof base;
+    expect(dataWarning(withTools("hub"), true)).toContain(
+      "Portainer's users and settings, Beszel's users and history and ",
+    );
+    expect(dataWarning(withTools("agent"), true)).not.toContain("Beszel");
+  });
+
   it("on DigitalOcean, says the database goes with the Droplet and the backups stay a while", () => {
     const base = testPlan();
     const plan = {

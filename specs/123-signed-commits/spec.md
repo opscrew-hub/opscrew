@@ -23,8 +23,14 @@ secrets. The server runs no job of the host. It takes a version only from the us
   apart from them changes to `opscrew/`, the Dockerfile and lockfiles, all from the local repository and never from
   the host's website. After an approval bound to the commit, the environment and the script's hash, it sends the
   commit over SSH and follows the deploy.
-- **FR-12304 (built on the server):** from that commit's files, within a memory limit, while the running version stays. Too
-  little memory or disk stops it before the build, with the size that is needed. Secret build values come from the store.
+- **FR-12304 (built where the host can't reach):** from that commit's files, never from the working folder, while the running
+  version stays.
+  - **On the server,** within a memory limit, when at least 2 GB stays free for the build beside 512 MB for the server.
+    `--build-memory <MB>` asks for less or more. Secret build values come from the store.
+  - **On the user's computer,** with its Docker, when the server has less, or with `--build computer`. The image goes to the server
+    over the same SSH login. Secret build values are this computer's.
+  - What is shown for the approval says where the image is built and why. Too little memory or disk on the server, and no Docker on
+    the computer, stops before the build and names both sizes.
 - **FR-12305 (one release at a time):** the same script, checks, holds and automatic rollback as today. A failure leaves the
   running version.
 - **FR-12306 (rollback):** `opscrew rollback` releases an earlier commit, from the kept image when it is still there.
@@ -64,7 +70,7 @@ Portainer, Buildpacks and Railpack.
 
 - Several signatures for one release. Checking who wrote each commit. Writing results to the Git host: the
   server would need a key that can write there.
-- Builds on the user's computer, for servers too small to build. The likely next step.
+- Builds on another machine of the user's.
 
 ## Success criteria
 

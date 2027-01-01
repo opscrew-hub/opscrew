@@ -41,12 +41,11 @@ import {
   APP_SERVER,
   backupsBucketOf,
   type DeployPlan,
-  giteaOf,
-  headscaleOf,
   servicesOn,
   snapshotOffsiteOf,
 } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
+import { GITEA_ADDON, HEADSCALE_ADDON } from "../addons/with-data";
 import { planUptimeTeardown } from "../check/uptime";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
@@ -635,29 +634,23 @@ function hasMail(plan: DeployPlan, facts: HostFacts): boolean {
  */
 const LEFT_ADDONS = [
   {
-    id: "gitea",
-    label: "self-hosted Gitea",
+    ...GITEA_ADDON,
     project: GITEA_HOST_PROJECT,
     dir: giteaHostDir("root"),
-    data: "its repositories and database",
     /** Turned off with its data kept, its folder stays too. */
     keepsDir: false,
     /** What goes of a folder that stays. */
     files: [],
     /** Its networks outside its Compose project. */
     networks: [GITEA_PUBLIC_NETWORK],
-    on: (plan: DeployPlan) => giteaOf(plan) !== undefined,
   },
   {
-    id: "headscale",
-    label: "self-hosted Headscale",
+    ...HEADSCALE_ADDON,
     project: HEADSCALE_HOST_PROJECT,
     dir: headscaleHostDir("root"),
-    data: "its database, private key and access policy",
     keepsDir: true,
     files: ["compose.yaml", "config/config.yaml"],
     networks: [],
-    on: (plan: DeployPlan) => headscaleOf(plan) !== undefined,
   },
 ] as const;
 
