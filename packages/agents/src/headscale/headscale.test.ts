@@ -285,7 +285,11 @@ describe("self-hosted Headscale agent lifecycle", () => {
 describe("Headscale on your own server, whose deploy login is root only through Docker (#790)", () => {
   it("is enabled and removed as root in the pinned image", async () => {
     const { deps } = await makeWorkspace();
-    await writeArtifact("plan", deps.paths.files.plan, ownPlan({ deployed: true }));
+    const own = ownPlan({ deployed: true });
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...own,
+      dns: { ...own.dns, proxied: false },
+    });
     const remote: RemoteExec = {
       host: "198.51.100.10",
       async run(command, options): Promise<CommandResult> {
