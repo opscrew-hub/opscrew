@@ -3,6 +3,7 @@ import {
   type CloudflareAccessSettings,
   type DeployPlan,
   DeployPlanSchema,
+  type EncryptedFileMount,
   readArtifact,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
@@ -41,10 +42,17 @@ export interface EnvironmentSettings {
    */
   cloudflareAccess?: CloudflareAccessSettings | null;
   /**
-   * Repo-relative path to a SOPS-encrypted dotenv file decrypted on the environment's own runner
-   * (`environment.encryptedEnvFile`, feature 116, FR-11607), or `null` to remove it.
+   * Repo-relative path to a dotenv file encrypted with one of `ENCRYPTION_TOOLS`, which the
+   * environment's own runner decrypts (`environment.encryptedEnvFile`, features 116 and 127,
+   * FR-11607, FR-12701), or `null` to remove it.
    */
   encryptedEnvFile?: string | null;
+  /**
+   * Encrypted files the app reads (`environment.encryptedFiles`, FR-12707): `add` joins the ones
+   * there, or takes the place of one at the same path in the container; with `removeOthers` only
+   * `add` stays, and none when it is empty.
+   */
+  encryptedFiles?: { add: readonly EncryptedFileMount[]; removeOthers?: boolean };
   /** Keep the deploy secrets on the app's own server (`environment.secrets: server`, feature 122). */
   secrets?: "server";
 }
@@ -97,22 +105,45 @@ export async function setEnvironment(
     const { encryptedEnvFile: _prevFile, ...restEnv } = plan.environment;
     plan = { ...plan, environment: restEnv };
   }
+  if (
+    settings.encryptedFiles?.removeOthers === true &&
+    plan.environment?.encryptedFiles !== undefined
+  ) {
+    const { encryptedFiles: _prevFiles, ...restEnv } = plan.environment;
+    plan = { ...plan, environment: restEnv };
+  }
   if (settings.runner !== undefined) plan = await withRunner(paths, plan, settings.runner);
-  if (typeof settings.encryptedEnvFile === "string") {
+  const added = settings.encryptedFiles?.add ?? [];
+  if (typeof settings.encryptedEnvFile === "string" || added.length > 0) {
     const current = plan.environment ?? {
       deploySource: { from: "main" as const },
       runner: "github" as const,
     };
     const parsed = DeployPlanSchema.safeParse({
       ...plan,
-      environment: { ...current, encryptedEnvFile: settings.encryptedEnvFile },
+      environment: {
+        ...current,
+        ...(typeof settings.encryptedEnvFile === "string"
+          ? { encryptedEnvFile: settings.encryptedEnvFile }
+          : {}),
+        ...(added.length === 0
+          ? {}
+          : {
+              encryptedFiles: [
+                ...(current.encryptedFiles ?? []).filter(
+                  ({ mountPath }) => !added.some((file) => file.mountPath === mountPath),
+                ),
+                ...added,
+              ],
+            }),
+      },
     });
     if (!parsed.success) {
       const first = parsed.error.issues[0];
       const field = first && first.path.length > 0 ? `${first.path.join(".")} ` : "";
       throw new OpsCrewError(
         "INVALID_INPUT",
-        `${field}${first?.message ?? "Invalid encryptedEnvFile setting."} Nothing was changed.`,
+        `${field}${first?.message ?? "Invalid setting of an encrypted file."} Nothing was changed.`,
       );
     }
     plan = parsed.data;

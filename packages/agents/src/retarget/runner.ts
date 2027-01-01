@@ -5,7 +5,13 @@
  * that one and gives it back; the removed side's registration at GitHub goes with its server.
  */
 import { basename } from "node:path";
-import { encryptedFile, listText, OpsCrewError } from "@opscrew/core";
+import {
+  ENCRYPTION_TOOLS,
+  type EncryptionTool,
+  encryptedFile,
+  listText,
+  OpsCrewError,
+} from "@opscrew/core";
 import { runnerLabel } from "@opscrew/iac-templates";
 import { onOneServer } from "@opscrew/plan-schema";
 import { workflowBranch } from "../environments/branches";
@@ -16,7 +22,8 @@ import {
   isPlatform,
   type LabelSide,
   planLabelMove,
-  readRunnerAgeRecipient,
+  publicKeyLines,
+  readRunnerPublicKey,
   repositoryUrl,
   runnerOfSide,
   runnerRepository,
@@ -24,7 +31,9 @@ import {
   takeLabel,
 } from "../runners";
 import type { RunnerRepository as GitHubRunners } from "../runners/github";
+import { readServerAddresses, updateServerAddresses } from "../shared";
 import { deploymentBranchSnapshot } from "../shared/deploy-branch";
+import { decryptedFilesOf, toolsByFile } from "../shared/encrypted-files";
 import { reasonOf } from "../shared/errors";
 import type { MoveServer } from "./removal";
 import { type MoveSession, moveOf } from "./session";
@@ -64,7 +73,7 @@ async function labelSide(session: MoveSession, which: MoveServer): Promise<Label
 /**
  * The deploy step's part (D10, D11): the new server's runner, installed by its host plan once the
  * old server's lost the label. Before the GitHub secrets are pointed at the new side. Returns a
- * script's stop, or the one for the new runner's age key (D17). A second run changes nothing.
+ * script's stop, or the one for the new runner's key of the encrypted files (D17). A second run changes nothing.
  */
 export async function moveRunnerLabel(
   session: MoveSession,
@@ -82,6 +91,8 @@ export async function moveRunnerLabel(
   let waiting = !first.listed.some(({ labels }) => labels.includes(label));
   const deploysAgain = moveOf(session).step === "created";
   const firstOnNew = `A push made during the wait may run first on ${to.words}${deploysAgain ? "; the move deploys again after it" : ""}.`;
+  // A run that made the new runner's key and then failed told nobody.
+  const untold = await keyUntold(session);
   const waits = `No runner takes the deploys of ${plan.app.name} now: a push waits at GitHub for up to 24 hours. \`${command}\` continues the move. ${firstOnNew} \`${ABORT_COMMAND}\` gives the deploys back to ${from.words}, where the app still runs.`;
   try {
     const installed = await side.installRunner(session, async () => {
@@ -97,11 +108,14 @@ export async function moveRunnerLabel(
       // Only now: when GitHub refused that, the old server's runner still takes the deploys.
       waiting = move.to === undefined || move.give !== undefined;
       await giveLabel(deps, repository, plan, move, "retarget");
+      // Before the plan that makes the key: whatever ends this run after it, the next one says it.
+      if (!untold && decryptedFilesOf(plan).length > 0) await noteKeyUntold(session, true);
     });
     if (installed.stop !== undefined) {
       const { stop } = installed;
       return waiting ? { ...stop, next: [...stop.next, waits] } : stop;
     }
+    if (!untold && installed.newKey !== true) await noteKeyUntold(session, false);
     const now = await planLabelMove(repository, plan, { from, to });
     const runners = `${repositoryUrl(repository)}/settings/actions/runners`;
     if (now.to === undefined || now.give !== undefined) {
@@ -124,7 +138,7 @@ export async function moveRunnerLabel(
         },
       );
     }
-    return await ageKeyStop(session, side, to);
+    return await fileKeyStop(session, side, to, installed.newKey === true);
   } catch (error) {
     if (waiting) deps.reporter.warn(waits);
     throw error;
@@ -147,7 +161,7 @@ export async function settleRunnerLabel(
   const [from, to] = [await labelSide(session, "old"), await labelSide(session, "new")];
   const now = await planLabelMove(repository, plan, { from, to });
   if (now.to !== undefined && now.give === undefined && now.take.length === 0) {
-    return ageKeyStop(session, side, to);
+    return fileKeyStop(session, side, to, false);
   }
   const stop = await moveRunnerLabel(session, side);
   if (stop === undefined) {
@@ -178,43 +192,95 @@ export async function requireOldRunner(session: MoveSession): Promise<void> {
 }
 
 /**
- * D17: the new runner can't open the app's encrypted values file until its public key is among those
- * the file on the deploy branch is encrypted to. Each run asks, by the key the server has. Only for a
- * file SOPS encrypted to age keys: another tool's isn't opened with this key.
+ * D17: the new runner can't open the app's encrypted files until they are encrypted to the key it
+ * made, for a tool whose readers each have one. A file SOPS encrypted to age keys names them: each
+ * run reads it on the deploy branch and stops until the runner's key is there. Another such tool's
+ * file doesn't say whose keys open it, so a run stops once for it: the one that made the key
+ * (`newKey`), or the next one when that one failed before it could ({@link keyUntold}).
  */
-async function ageKeyStop(
+async function fileKeyStop(
   session: MoveSession,
   side: MoveSide,
   to: LabelSide,
+  newKey: boolean,
 ): Promise<RetargetResult | undefined> {
   const { deps, plan, command } = session;
-  const file = plan.environment?.encryptedEnvFile;
-  if (file === undefined) return undefined;
-  const runnerShell = await side.shell?.(session);
-  const key = await readRunnerAgeRecipient(deps, plan, runnerShell ? { runnerShell } : {});
-  if (key === undefined) return undefined;
+  const files = decryptedFilesOf(plan);
+  const shell = files.length === 0 ? undefined : await side.shell?.(session);
+  if (shell === undefined) return undefined;
   const branch = workflowBranch(plan, session.github.defaultBranch);
   const { sha, read } = await deploymentBranchSnapshot(deps, branch);
   if (sha === undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `OpsCrew couldn't read the branch ${branch} to see whether the runner on ${to.words} can open ${file}.`,
+      `OpsCrew couldn't read the branch ${branch} to see whether the runner on ${to.words} can open ${listText(files)}.`,
       { hint: `Check that \`git fetch\` works here, then run \`${command}\` again.` },
     );
   }
-  const text = (await read(file)) ?? "";
-  const keys: string[] =
-    encryptedFile(file, text)?.tool === "SOPS" ? (text.match(/\bage1[a-z0-9]+/g) ?? []) : [];
-  if (keys.length === 0 || keys.includes(key)) return undefined;
+  const untold = await keyUntold(session);
+  const found = await readRunnerPublicKey(shell, plan.app.name, "SOPS");
+  const key = found?.kind === "age" ? found.recipient : undefined;
+  const closed: string[] = [];
+  const unknown: { file: string; tool: EncryptionTool }[] = [];
+  for (const file of files) {
+    const text = (await read(file)) ?? "";
+    const tool = encryptedFile(file, text)?.tool;
+    if (tool === undefined || ENCRYPTION_TOOLS[tool].key !== "own") continue;
+    if (ENCRYPTION_TOOLS[tool].opensWith !== "sops") {
+      if (untold) unknown.push({ file, tool });
+      continue;
+    }
+    const keys: string[] = text.match(/\bage1[a-z0-9]+/g) ?? [];
+    if (key !== undefined && keys.length > 0 && !keys.includes(key)) closed.push(file);
+  }
+  if (closed.length === 0 && unknown.length === 0) return undefined;
+  // The run that makes a key shows it. A later one reads it, and says it again while it can't.
+  let shown = true;
+  for (const tool of newKey ? [] : new Set(unknown.map((one) => one.tool))) {
+    const made = await readRunnerPublicKey(shell, plan.app.name, tool);
+    if (made === undefined) shown = false;
+    else deps.reporter.info(publicKeyLines(made, []).join("\n").trim());
+  }
+  if (unknown.length > 0 && shown) await noteKeyUntold(session, false);
+  const half = shown
+    ? "whose public half is above"
+    : "whose public half couldn't be read now (the next run shows it)";
+  const keep = "Keep the old server's key there until the move is finished.";
+  const fails = `A push before that fails on ${to.words}, and changes nothing for the app's users.`;
   return {
     step: moveOf(session).step,
     done: false,
     next: [
-      `Add the public key of the runner on ${to.words} to .sops.yaml: ${key}. Keep the old server's key there until the move is finished.`,
-      `Run \`sops updatekeys ${file}\`, then commit both files and push them to ${branch}. A push before that fails on ${to.words}, and changes nothing for the app's users.`,
+      ...(closed.length === 0
+        ? []
+        : [
+            `Add the public key of the runner on ${to.words} to .sops.yaml: ${key}. ${keep}`,
+            `Run ${listText(closed.map((file) => `\`sops updatekeys ${file}\``))}, then commit .sops.yaml and ${listText(closed)} and push them to ${branch}. ${fails}`,
+          ]),
+      ...(unknown.length === 0
+        ? []
+        : [
+            `The runner on ${to.words} made a key, ${half}, and it has to be one that opens ${listText(unknown.map(({ file }) => file))}. ${keep}`,
+            ...unknown.map(({ file, tool }) => `${ENCRYPTION_TOOLS[tool].addKey(file)}.`),
+            `Commit what changed and push it to ${branch}. ${fails}`,
+          ]),
       `Run \`${command}\` again to continue.`,
     ],
   };
+}
+
+/** Whether the new runner got a key whose stop no run of this move came to yet. */
+async function keyUntold({ deps }: MoveSession): Promise<boolean> {
+  return (await readServerAddresses(deps.paths)).retarget?.runnerKeyUntold === true;
+}
+
+/** Records {@link keyUntold} on this computer, with the rest of the move's record. */
+async function noteKeyUntold(session: MoveSession, untold: boolean): Promise<void> {
+  if (untold === (await keyUntold(session))) return;
+  await updateServerAddresses(session.deps.paths, (current) => {
+    const { runnerKeyUntold: _was, ...move } = current.retarget ?? {};
+    return { ...current, retarget: { ...move, ...(untold ? { runnerKeyUntold: true } : {}) } };
+  });
 }
 
 /**
@@ -321,10 +387,13 @@ export async function forgetRunner(
       `The self-hosted runner ${name} of ${words} may still be listed at GitHub (${why}): delete it under the repository's Settings → Actions → Runners. It takes no job.`,
     );
   }
-  const file = plan.environment?.encryptedEnvFile;
-  if (file !== undefined) {
+  for (const { file, tool = "SOPS" } of await toolsByFile(deps, plan)) {
+    const { key, opensWith, replaceKey } = ENCRYPTION_TOOLS[tool];
+    if (key !== "own") continue;
     left.push(
-      `If .sops.yaml names the public key of the runner on ${words}, take it out, then run \`sops updatekeys ${file}\` and \`sops rotate -i ${file}\`, and commit both files.`,
+      opensWith === "sops"
+        ? `If .sops.yaml names the public key of the runner on ${words}, take it out, then run \`sops updatekeys ${file}\` and \`sops rotate -i ${file}\`, and commit both files.`
+        : `If ${file} is open to the key of the runner on ${words}: ${replaceKey(file)}. Then commit what changed.`,
     );
   }
   return left;

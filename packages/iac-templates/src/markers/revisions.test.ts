@@ -146,6 +146,54 @@ const BEHIND_ACCESS: readonly [string, DeployPlan, TemplateId][] = [
   ],
 ];
 
+/** `plan` with its variables in an encrypted file of the repository, opened on the server's runner. */
+const withEncryptedEnv = (plan: DeployPlan): DeployPlan =>
+  DeployPlanSchema.parse({
+    ...plan,
+    environment: { ...plan.environment, runner: "server", encryptedEnvFile: ".env.production" },
+  });
+
+/** `plan` for an app Railpack builds, with a secret its build reads: the build's other steps. */
+const withRailpackSecret = (plan: DeployPlan): DeployPlan =>
+  DeployPlanSchema.parse({
+    ...plan,
+    app: {
+      ...plan.app,
+      build: {
+        builder: "railpack",
+        chosen: "auto",
+        reason: "The test chose it.",
+        runtime: { language: "node", version: "24" },
+        probe: "bash",
+      },
+      env: [
+        ...plan.app.env,
+        { name: "NPM_TOKEN", secret: true, source: "user", buildSecret: true },
+      ],
+    },
+  });
+
+/** The app on a Docker Swarm in the user's own server. */
+const ownSwarmPlan = (): DeployPlan =>
+  DeployPlanSchema.parse({
+    ...testPlan({ provider: "own" }),
+    target: { provider: "own", mode: "vps-compose", arch: "amd64", access: "public", swarm: true },
+  });
+
+/** Each pipeline that builds the image with Railpack, for {@link withRailpackSecret}. */
+const RAILPACK: readonly [string, () => DeployPlan, TemplateId][] = [
+  ["cloud-server", serverPlan, "gha-deploy"],
+  ["preview", () => previewPlan({ secrets: "environment" }), "gha-preview"],
+  ["portainer", portainerTestPlan, "gha-portainer"],
+  ["own-swarm", ownSwarmPlan, "gha-own-swarm"],
+  ["kubernetes", () => clusterPlan("k3s"), "gha-kubernetes"],
+  [
+    "forgejo",
+    () => onCi(serverPlan(), { provider: "forgejo-actions", registry: "forgejo-registry" }),
+    "forgejo-gitea-deploy",
+  ],
+];
+
 const ctx = () => testContext({ cloudflare: testCloudflare() });
 const withCheck = (plan: DeployPlan): DeployPlan =>
   DeployPlanSchema.parse({ ...plan, observability: { check: { enabled: true } } });
@@ -231,20 +279,7 @@ const FIXTURES: readonly {
   })),
   {
     name: "own-swarm",
-    files: () =>
-      renderWorkflowFiles(
-        DeployPlanSchema.parse({
-          ...testPlan({ provider: "own" }),
-          target: {
-            provider: "own",
-            mode: "vps-compose",
-            arch: "amd64",
-            access: "public",
-            swarm: true,
-          },
-        }),
-        testContext(),
-      ),
+    files: () => renderWorkflowFiles(ownSwarmPlan(), testContext()),
     templates: [[/./, "gha-own-swarm"]],
   },
   {
@@ -307,6 +342,26 @@ const FIXTURES: readonly {
     files: () => renderWorkflowFiles(onCi(serverPlan(), { provider, registry }), testContext()),
     templates: [[/./, "forgejo-gitea-deploy"]] as [RegExp, TemplateId][],
   })),
+  ...(
+    [
+      ["github", "github-actions", "ghcr", "gha-deploy"],
+      ["gitlab", "gitlab-ci", "gitlab-registry", "gitlab-deploy"],
+      ["forgejo", "forgejo-actions", "forgejo-registry", "forgejo-gitea-deploy"],
+      ["gitea", "gitea-actions", "gitea-registry", "forgejo-gitea-deploy"],
+    ] as const
+  ).map(([name, provider, registry, template]) => ({
+    name: `${name}-encrypted-env`,
+    files: () =>
+      renderWorkflowFiles(
+        withEncryptedEnv(onCi(serverPlan(), { provider, registry })),
+        testContext(),
+      ),
+    templates: [
+      [/\/read-encrypted\.mjs$/, "encrypted-reader"],
+      [/\/deploy-steps\//, "deploy-steps"],
+      [/./, template],
+    ] as [RegExp, TemplateId][],
+  })),
   {
     name: "azure-pipelines",
     files: () =>
@@ -361,6 +416,19 @@ const FIXTURES: readonly {
         ),
       ),
     templates: [[/./, template]] as [RegExp, TemplateId][],
+  })),
+  ...RAILPACK.map(([name, plan, id]) => ({
+    name: `${name}-railpack-secret`,
+    files: () => {
+      const built = withRailpackSecret(plan());
+      return id === "gha-preview"
+        ? [renderPreviewWorkflow(built, testContext())]
+        : renderWorkflowFiles(built, testContext());
+    },
+    templates: [
+      [/\/deploy-steps\//, "deploy-steps"],
+      [/./, id],
+    ] as [RegExp, TemplateId][],
   })),
   ...BEHIND_ACCESS.map(([name, plan, id]) => ({
     name: `${name}-access`,

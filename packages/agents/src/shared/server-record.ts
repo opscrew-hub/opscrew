@@ -723,6 +723,12 @@ const ServerAddressesSchema = z.strictObject({
           checking: z.iso.datetime().optional(),
         })
         .optional(),
+      /**
+       * The new server's runner has, or gets now, a key of its own that the app's encrypted files
+       * must be opened to (feature 127), until a run has told the user so: the run that made the key
+       * can end before that.
+       */
+      runnerKeyUntold: z.literal(true).optional(),
       /** The old side's login when it is a server the user owns (its `own`, set aside). */
       fromOwn: OwnServerSchema.optional(),
       /** The old side's connection when it is the user's Portainer (its `portainer`, set aside). */

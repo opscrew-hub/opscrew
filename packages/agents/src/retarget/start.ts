@@ -67,6 +67,7 @@ import { forgetDeploySecretsServer, readRequirements, requireStorageKey } from "
 import { requireNoCloudflareMove } from "../provision/guard";
 import { requireKnownValues, requireNewestValues } from "../provision/known-values";
 import type { LargerApproval } from "../provision/pool-from-here";
+import { requireKeyOpensFile } from "../runners";
 import {
   boundHostAdapter,
   carryRecords,
@@ -1579,6 +1580,8 @@ export async function startMove(
       await offsiteLogin(session, session.plan, "new", "Nothing was changed.");
     }
     await requireOldRunner(session);
+    // The new server's runner opens the encrypted files: a shared key it can't ask for is needed now.
+    if (plan.environment?.runner === "server") await requireKeyOpensFile(deps, plan, services);
     if (options.confirmOff !== undefined) session.confirmedOff = true;
     if (options.identity !== undefined) session.identity = options.identity;
     const copy = lost?.data.copy;

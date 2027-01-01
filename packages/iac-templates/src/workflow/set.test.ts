@@ -63,6 +63,26 @@ describe("pipelineSets", () => {
     );
   });
 
+  it.each(["github-actions", "gitlab-ci", "forgejo-actions", "gitea-actions"] as const)(
+    "puts the reader of encrypted files with the pipeline of %s that starts it (127)",
+    (provider) => {
+      const base = onHost(serverPlan(), provider);
+      const plan = DeployPlanSchema.parse({
+        ...base,
+        environment: {
+          ...base.environment,
+          runner: "server",
+          encryptedEnvFile: ".env.production",
+        },
+      });
+      const files = renderWorkflowFiles(plan, testContext());
+      const reader = "opscrew/deploy-steps/read-encrypted.mjs";
+      const [set] = pipelineSets(files);
+      expect(pipelineScripts(set?.files[0]?.content ?? "")).toContain(reader);
+      expect(set?.files.map((file) => file.path)).toContain(reader);
+    },
+  );
+
   it("keeps a pipeline that runs no script of the repository to itself", () => {
     const files = renderWorkflowFiles(onHost(serverPlan(), "gitlab-ci"), testContext());
     expect(pipelineSets(files).map((set) => set.files.length)).toEqual([1]);

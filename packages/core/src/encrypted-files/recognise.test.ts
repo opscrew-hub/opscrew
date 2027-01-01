@@ -10,7 +10,8 @@ import {
   sopsValue,
   sopsYaml,
 } from "./fixtures";
-import { encryptedFile, isEncryptedValue, recoveryCopyProblem, shownValueName } from "./recognise";
+import { shownValueName } from "./names";
+import { encryptedFile, isEncryptedValue, recoveryCopyProblem } from "./recognise";
 
 const enc = sopsValue("one");
 const plainOf = (path: string, text: string) =>

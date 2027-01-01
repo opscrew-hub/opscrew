@@ -400,7 +400,9 @@ async function changedSecrets(run: Run): Promise<SecretChange> {
     const { mine, filled } = ownValues(plan);
     // A value that left the encrypted file since the last deploy is the user's own again. The
     // promotion holds the deploys, so none can run first.
-    const stillEncrypted = encrypted?.names;
+    // What the last deploy decrypted stands for a file whose names nothing here can read.
+    const stillEncrypted =
+      encrypted?.unread === true ? serverRead.encryptedNames : encrypted?.names;
     for (const name of mine) {
       if (stillEncrypted?.has(name)) continue;
       const value = record[name];

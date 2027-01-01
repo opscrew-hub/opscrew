@@ -226,6 +226,7 @@ import {
   writePlan,
 } from "../shared";
 import { recordGeneratedEntries } from "../shared/app-secrets";
+import { decryptedFilesOf, readAppFiles } from "../shared/encrypted-files";
 import { reasonOf } from "../shared/errors";
 import {
   gitHubOnlySettingWarnings,
@@ -241,6 +242,7 @@ import type { OwnServerSession } from "../shared/own-server";
 import { requireSecondAppFits } from "../shared/own-server-design";
 import { buildStatusLines, runPhase, supplyChainLines } from "../shared/phase-status";
 import { releaseText, runningRelease } from "../shared/running-release";
+import { readEncryptedEnvFile } from "../shared/values-file";
 import { refuseRootProbes } from "../shared/wordpress-site";
 import { servesWeb } from "../shares/first-app";
 import type { OtherAppsServices } from "../shares/guard";
@@ -3530,7 +3532,7 @@ async function design(
   const checkRepo: CheckRepositoryFacts =
     plan.observability?.check?.enabled === true ||
     plan.dataEncryption !== undefined ||
-    plan.environment?.encryptedEnvFile !== undefined
+    decryptedFilesOf(plan).length > 0
       ? {
           // As the clone knows it, when GitHub isn't asked or doesn't answer.
           defaultBranch: facts.git.defaultBranch,
@@ -3556,9 +3558,11 @@ async function design(
     ...(cryptVolumeLine === undefined ? {} : { volumeMonthly: cryptVolumeLine.monthly }),
   }).map(say);
   for (const line of cryptLines) reporter.info(line);
-  // Encrypted repository values file (feature 116, FR-11611): what stays off the Git host and
-  // what OpsCrew still keeps there.
+  // The repository's encrypted files (features 116 and 127, FR-11611, FR-12701, FR-12708): what
+  // stays off the Git host, what OpsCrew still keeps there, and where the app reads its files.
   const encryptedEnv = encryptedEnvSummary(plan, {
+    encrypted: await readEncryptedEnvFile(deps, plan),
+    appFiles: readAppFiles(deps, plan),
     ...(checkRepo.public === undefined ? {} : { isPublic: checkRepo.public }),
   });
   const encryptedEnvLines = [...encryptedEnv.lines, ...serverSecretsSummary(plan)].map(say);

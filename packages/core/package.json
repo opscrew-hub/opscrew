@@ -7,6 +7,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./encrypted-reader": "./src/encrypted-files/read/script.ts",
     "./key-lines": "./src/key-lines.ts",
     "./redact": "./src/redact.ts",
     "./start-secrets": "./src/start-secrets.ts",

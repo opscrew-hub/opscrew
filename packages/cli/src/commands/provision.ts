@@ -80,6 +80,7 @@ import {
   runPhaseCommand,
   runPlanOnlyCommand,
 } from "../ui/deploy";
+import { encryptedKeyPrompt } from "../ui/encrypted-key-prompt";
 import { createEnvBatchPrompt, createEnvPrompt } from "../ui/env-prompt";
 import { addEnvOption, type ChosenEnvironment, chooseEnvironment } from "../ui/environment";
 import { printNextSteps } from "../ui/output";
@@ -595,6 +596,7 @@ export async function runInfraCommand(
                 askEnvBatch: createEnvBatchPrompt(promptsOf(ctx), flag, ctx.stdout),
                 askCheckWebhook: checkWebhookPrompt(promptsOf(ctx)),
                 askStorageKey: createStorageKeyPrompt(promptsOf(ctx), ctx.stdout),
+                askEncryptedKey: encryptedKeyPrompt(promptsOf(ctx)),
                 askPagesVerification: pagesVerificationPrompt(promptsOf(ctx)),
               }
             : {}),

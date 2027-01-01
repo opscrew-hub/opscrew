@@ -22,6 +22,7 @@ import {
   renderWorkflowFiles,
 } from "./index";
 import { opscrewCliPackageSpec } from "./kubernetes";
+import { templateOf } from "./template";
 
 type GhaStep = {
   id?: string;
@@ -157,7 +158,7 @@ describe("Kubernetes CI/CD workflows (T11108)", () => {
       expect(files).toHaveLength(1);
       const file = files[0];
       expect(file.path).toBe(".github/workflows/opscrew-deploy.yml");
-      expect(file.template).toEqual({ id: "gha-kubernetes", revision: 1 });
+      expect(file.template).toEqual(templateOf("gha-kubernetes"));
 
       // Never uses kubectl or any admin kubeconfig.
       expect(file.content).not.toMatch(/\bkubectl\b/i);

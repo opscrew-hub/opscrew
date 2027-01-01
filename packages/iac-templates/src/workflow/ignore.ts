@@ -1,5 +1,6 @@
 import { cleanRepoPath, type DeployPlan } from "@opscrew/plan-schema";
 import { buildReads } from "./build";
+import { encryptedBuildReads } from "./encrypted-env";
 
 /**
  * One rule of what an app's image reads. A changed repository path is decided by the last rule
@@ -169,7 +170,8 @@ export function dockerIgnoreRules(text: string, context: string): IgnoreRule[] |
  * What the image of `plan`'s app reads (FR-7710): every path in the build context
  * (`app.buildContext`), less what `ignore` leaves out, plus the build's own reads
  * ({@link buildReads}: the Dockerfile of a build from one, the ignore file itself and the
- * Dockerfile's own ignore file), which the builder always gets. Buildpacks, Railpack with a
+ * Dockerfile's own ignore file, and the encrypted file with its secrets), which the builder always
+ * gets. Buildpacks, Railpack with a
  * `railpack.json` in the context (`railpack`), an ignore file not read (`undefined`) or one the
  * matcher can't translate give the whole context.
  */
@@ -181,14 +183,13 @@ export function imageRules(
   const context = cleanRepoPath(plan.app.buildContext);
   const all = { re: context === "." ? "^.*$" : `^${literal(context)}/.*$`, exclude: false };
   const builder = plan.app.build?.builder;
+  const own = (paths: readonly string[]) =>
+    paths.map((path) => ({ re: `^${literal(cleanRepoPath(path))}$`, exclude: false }));
+  const whole = [all, ...own(encryptedBuildReads(plan))];
   if (ignore === undefined || builder === "buildpacks" || (builder === "railpack" && railpack)) {
-    return [all];
+    return whole;
   }
   const rules = "absent" in ignore ? [] : dockerIgnoreRules(ignore.text, context);
-  if (rules === undefined) return [all];
-  const again = buildReads(plan, { buildIgnore: ignore }).map((path) => ({
-    re: `^${literal(cleanRepoPath(path))}$`,
-    exclude: false,
-  }));
-  return [all, ...rules, ...again];
+  if (rules === undefined) return whole;
+  return [all, ...rules, ...own(buildReads(plan, { buildIgnore: ignore }))];
 }

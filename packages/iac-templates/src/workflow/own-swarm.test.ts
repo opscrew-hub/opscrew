@@ -8,6 +8,7 @@ import { ownSwarmImageTag } from "../swarm";
 import { inEnvironment, ofApp, serverPlan, withPlan } from "./__fixtures__/plans";
 import { deploySecretNamesFor, renderWorkflow } from "./index";
 import { valuesOnlyRollout } from "./shared";
+import { templateOf } from "./template";
 
 type Step = { name?: string; env?: Record<string, string>; run?: string; uses?: string };
 type Job = {
@@ -46,7 +47,7 @@ describe("the workflow of an app on the user's own Docker Swarm", () => {
     const server = parse(
       renderWorkflow(testPlan({ provider: "own" }), testContext()).content,
     ) as Workflow;
-    expect(file.template).toEqual({ id: "gha-own-swarm", revision: 1 });
+    expect(file.template).toEqual(templateOf("gha-own-swarm"));
     expect(doc.jobs.build).toEqual(server.jobs.build);
     expect(Object.keys(doc.jobs)).toEqual([
       "branch",

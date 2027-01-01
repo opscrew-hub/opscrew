@@ -22,10 +22,9 @@ import {
   planRunnerHost,
   planUndo,
 } from "@opscrew/connector-ssh-host";
-import type { PhaseName } from "@opscrew/contracts";
+import type { PhaseName, RemoteExec } from "@opscrew/contracts";
 import {
   currentProjectFile,
-  isAgeRecipient,
   listText,
   normalizeHostName,
   OpsCrewError,
@@ -69,6 +68,7 @@ import {
   type OwnServerSession,
   ownServerLoginCheck,
 } from "../shared/own-server";
+import { type EncryptedKeyServices, runnerKey, runnerKeySecret } from "./keys";
 import {
   allowRunnerOn,
   checkedRepositoryUrl,
@@ -86,7 +86,6 @@ import {
 } from "./repository";
 import {
   desiredRunner,
-  desiredRunnerSops,
   removeKeptRegistrations,
   reportRunnerSopsOutcome,
   runnerCalls,
@@ -104,7 +103,7 @@ export type RunnerHostServices = Pick<
 >;
 
 /** What the runner machine flows use: the machine's services and the Git platform's runner API. */
-export interface MachineRunnerServices extends RunnerRepositoryServices {
+export interface MachineRunnerServices extends RunnerRepositoryServices, EncryptedKeyServices {
   /** The runner machine of `runner: host` (default: SSH with its recorded login, ssh-host). */
   runnerMachine?: RunnerHostServices;
 }
@@ -374,23 +373,22 @@ async function connectRecorded(
 }
 
 /**
- * Reads the runner's `age1…` public key (`age.pub`, never `age.key`) from a recorded runner
- * machine (`runner: host`) for `opscrew status` (feature 116, L2). Returns `undefined` when the
- * machine is not recorded, unreachable, or has no valid age public key yet.
+ * What `read` finds on the recorded runner machine of `plan` (`runner: host`), for `opscrew status`.
+ * Undefined when the machine isn't recorded or can't be reached.
  */
-export async function readMachineAgeRecipient(
+export async function readFromRunnerMachine<T>(
   deps: PhaseDeps,
   plan: DeployPlan,
+  read: (shell: RemoteExec) => Promise<T>,
   services?: RunnerHostServices,
-): Promise<string | undefined> {
+): Promise<T | undefined> {
   const name = plan.environment?.runner === "host" ? plan.environment.runnerHost?.name : undefined;
   if (name === undefined) return undefined;
   try {
     const record = await readRunnerHost(deps.paths, name);
     if (record === undefined) return undefined;
-    const { facts } = await connectRecorded(deps, record, { services });
-    const pub = facts.runners.find((r) => r.app === plan.app.name)?.sops?.recipient;
-    return pub !== null && pub !== undefined && isAgeRecipient(pub) ? pub : undefined;
+    const { session } = await connectRecorded(deps, record, { services });
+    return await read(session.remote);
   } catch {
     return undefined;
   }
@@ -1130,13 +1128,17 @@ export async function applyMachineRunner(
   if (arch !== record.arch) await updateRunnerHost(deps.paths, name, (r) => ({ ...r, arch }));
   await requirePlannedArch(deps.paths.root, plan, arch);
   const runner = await desiredRunner(plan, { arch, host: record.login.host }, repository);
-  const sops = desiredRunnerSops(plan, arch);
   const app = plan.app.name;
+  const key = await runnerKey(deps, plan, {
+    arch,
+    found: facts.runners.find((found) => found.app === app),
+    ask: services,
+  });
   const hostPlan = planRunnerHost(
     facts,
     {
       repositoryUrl: repositoryUrl(repository),
-      runners: [{ app, runner, ...(sops !== undefined ? { sops } : {}) }],
+      runners: [{ app, runner, ...(key !== undefined ? { sops: key.desired } : {}) }],
       ...hardeningOf(record.harden, session),
     },
     command,
@@ -1150,6 +1152,7 @@ export async function applyMachineRunner(
     command,
     phase: input.phase,
     ...(input.planOnly === true ? { planOnly: true } : {}),
+    secrets: async (steps) => runnerKeySecret(key, steps),
     ...runnerCalls(deps, async () => repository, {
       phase: input.phase,
       own: { plan, host: record.login.host },

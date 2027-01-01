@@ -10,6 +10,7 @@ import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import { type DeployPlan, onGitHub } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { gitClient, githubCoordinates } from "../shared";
+import { decryptedFilesOf, decryptedFilesSetting } from "../shared/encrypted-files";
 import * as github from "./github";
 import {
   checkPlatformRepository,
@@ -157,6 +158,11 @@ export function plannedWording(plan: DeployPlan): RunnerWording {
     : platformWording(gitPlatformByCicdProvider(plan.cicd.provider));
 }
 
+const decrypts = (plan: DeployPlan) => ({
+  files: decryptedFilesOf(plan),
+  setting: decryptedFilesSetting(plan),
+});
+
 /**
  * Whether a self-hosted runner may serve the repository: on GitHub {@link github.checkRunnerRepository}
  * (a change to its settings may allow it); elsewhere it stops when one may not.
@@ -166,9 +172,7 @@ export async function checkRunnerRepository(
   plan: DeployPlan,
 ): Promise<{ settings?: github.GithubSettingsChange; refusal?: string }> {
   if (!isPlatform(repository)) {
-    return github.checkRunnerRepository(repository, {
-      encryptedEnvFile: plan.environment?.encryptedEnvFile,
-    });
+    return github.checkRunnerRepository(repository, decrypts(plan));
   }
   await checkPlatformRepository(repository, plan);
   return {};
@@ -193,10 +197,7 @@ export async function allowRunnerOn(
 ): Promise<void> {
   if (isPlatform(repository)) await checkPlatformRepository(repository, plan);
   else {
-    await github.allowRunnerOn(deps, repository, {
-      ...run,
-      encryptedEnvFile: plan.environment?.encryptedEnvFile,
-    });
+    await github.allowRunnerOn(deps, repository, { ...run, decrypts: decrypts(plan) });
   }
 }
 

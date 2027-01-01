@@ -5,11 +5,20 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { findExecutable, generateAgeIdentity } from "@opscrew/core";
-import { dotenvxValue, sopsDotenv } from "@opscrew/core/testing";
+import {
+  ageArmor,
+  dotenvxKeyPair,
+  openPgpMessage,
+  sealDotenvx,
+  sopsDotenv,
+  sopsSection,
+  sopsValue,
+} from "@opscrew/core/testing";
 import { beforeEach, describe, expect, it } from "vitest";
 import { cliAnswer, listedRunner, OLD_IPV4 } from "../testing";
 import { NEW_IPV4 } from "./__fixtures__/pairs";
 import {
+  type CloudHost,
   type Kinds,
   LABEL,
   NEW_RUNNER,
@@ -21,7 +30,7 @@ import {
 import { abortRetarget } from "./abort";
 import { finishRetarget } from "./finish";
 import { runRetarget } from "./run";
-import { moveRunnerLabel } from "./runner";
+import { forgetRunner, moveRunnerLabel } from "./runner";
 import { moveOf } from "./session";
 import { moveSide } from "./sides";
 import { deployStep, prepareStep } from "./steps";
@@ -31,6 +40,15 @@ const FIRST = /may run first on [^;]*new server[^;]*; the move deploys again aft
 
 /** The host plans applied on the new server. */
 const applies = (h: RunnerMove) => (h.to === "own" ? h.own.applies : h.cloud.applies);
+/** From now on the new server's runner has its key, so no plan makes one. */
+function keepsItsKey(h: RunnerMove) {
+  const host: Pick<CloudHost, "apply"> = h.to === "own" ? h.own : h.cloud;
+  const apply = host.apply.bind(host);
+  host.apply = async (...args) => {
+    const result = await apply(...args);
+    return { ...result, applied: result.applied.filter((id) => id !== "runner-sops") };
+  };
+}
 /** The whole deploy step of the new side. */
 async function deployed(h: RunnerMove) {
   expect(await deployStep(h.session, {})).toBeUndefined();
@@ -267,6 +285,34 @@ describe.skipIf(!findExecutable("git"))("the server's runner in a move (#774)", 
     );
   });
 
+  it("the own server's first host plan asks for no key of the encrypted file, and has none", async () => {
+    const path = ".env.production";
+    const { privateKey, publicKey } = dotenvxKeyPair();
+    const h = await runnerMove(["hetzner", "own"], {
+      step: "renamed",
+      environment: { runner: "server", encryptedEnvFile: path },
+    });
+    await writeFile(
+      join(h.root, path),
+      `DOTENV_PUBLIC_KEY="${publicKey}"\nA="${sealDotenvx(privateKey, "a")}"\n`,
+    );
+    await h.git(h.root, "add", path);
+    await h.git(h.root, "commit", "-q", "-m", "the app's values");
+    await h.git(h.root, "push", "-q", "-f", h.bare, "HEAD:refs/heads/main");
+    let asked = 0;
+    h.services.askEncryptedKey = async () => {
+      asked++;
+      return privateKey;
+    };
+    expect(await prepareStep(h.session, {})).toBeUndefined();
+    expect(asked).toBe(0);
+    expect(await moveRunnerLabel(h.session, moveSide(h.session, "new"))).toBeUndefined();
+    expect(asked).toBe(1);
+    const given = h.own.applies.map(({ options }) => options.secrets?.runnerKey !== undefined);
+    expect(given.slice(0, -1)).not.toContain(true);
+    expect(given.at(-1)).toBe(true);
+  });
+
   it("finds the old runner whose name was made from a private address", async () => {
     const h = await runnerMove(["hetzner", "own"]);
     const other = nameOn("10.0.0.2");
@@ -383,9 +429,134 @@ describe.skipIf(!findExecutable("git"))("the server's runner in a move (#774)", 
       const side = moveSide(h.session, "new");
       await push(file.replace(/age1[a-z0-9]{58}/, key));
       expect(await moveRunnerLabel(h.session, side)).toBeUndefined();
-      // Another tool's file waits for no age key.
-      await push(`DOTENV_PUBLIC_KEY="03${"a".repeat(64)}"\nA="${dotenvxValue("a")}"\n`);
+      // A file with a shared key waits for none: the runner gets that key.
+      const { privateKey, publicKey } = dotenvxKeyPair();
+      await push(`DOTENV_PUBLIC_KEY="${publicKey}"\nA="${sealDotenvx(privateKey, "a")}"\n`);
+      h.deps.env = { ...h.deps.env, DOTENV_PRIVATE_KEY: privateKey };
       expect(await moveRunnerLabel(h.session, side)).toBeUndefined();
+      expect(applies(h).at(-1)?.options.secrets?.runnerKey).toBeDefined();
+    });
+
+    it(`stops once for a file that doesn't name its keys, to ${kinds[1]}`, async () => {
+      for (const [path, text, step] of [
+        ["production.env.age", ageArmor("the app's values"), "one more `-r`"],
+        ["production.env.secret", openPgpMessage(), "git secret tell"],
+      ] as const) {
+        const h = await runnerMove(kinds, {
+          environment: { runner: "server", encryptedEnvFile: path },
+        });
+        await writeFile(join(h.root, path), text);
+        await h.git(h.root, "add", path);
+        await h.git(h.root, "commit", "-q", "-m", "the app's values");
+        await h.git(h.root, "push", "-q", "-f", h.bare, "HEAD:refs/heads/main");
+        const stop = await deployStep(h.session, {});
+        expect(stop).toMatchObject({ step: "created", done: false });
+        expect(stop?.next.join(" ")).toContain(step);
+        expect(stop?.next.join(" ")).toContain("until the move is finished");
+        expect(h.github.runs).toEqual([]);
+        expect(h.api.who()).toBe("new");
+        // The runner has its key now, so nothing is made and the move goes on.
+        const plan = applies(h).at(-1)?.plan;
+        expect(plan?.steps.find(({ id }) => id === "runner-sops")?.state).toBe("change");
+        keepsItsKey(h);
+        expect(await moveRunnerLabel(h.session, moveSide(h.session, "new"))).toBeUndefined();
+        // Once the old server is gone, its key has to go too.
+        expect((await forgetRunner(h.session, "old", OLD_RUNNER)).join(" ")).toContain(
+          `If ${path} is open to the key of the runner on`,
+        );
+      }
+    });
+
+    it(`still stops once when the run that made the key failed after it, to ${kinds[1]}`, async () => {
+      const path = "production.env.age";
+      const fails = {
+        "GitHub doesn't list the runner yet": (h: RunnerMove) => {
+          const applied = h.api.applied.bind(h.api);
+          h.api.applied = (plan) => {
+            const facts = applied(plan);
+            const made = h.api.runners;
+            h.api.runners = made.filter(({ name }) => name !== NEW_RUNNER);
+            later.push(() => {
+              h.api.runners = made;
+              h.api.applied = applied;
+            });
+            return facts;
+          };
+        },
+        "the branch can't be read": (h: RunnerMove) => {
+          const { runner } = h.deps;
+          const run = runner.run.bind(runner);
+          runner.run = async (command, args, options) =>
+            args.includes("fetch")
+              ? { exitCode: 1, stdout: "", stderr: "" }
+              : run(command, args, options);
+          later.push(() => {
+            runner.run = run;
+          });
+        },
+        "the connection ends right after the key": (h: RunnerMove) => {
+          const host: Pick<CloudHost, "apply"> = h.to === "own" ? h.own : h.cloud;
+          const apply = host.apply.bind(host);
+          host.apply = async (...args) => {
+            await apply(...args);
+            throw new Error("the connection was lost");
+          };
+          later.push(() => {
+            host.apply = apply;
+          });
+        },
+      };
+      const later: (() => void)[] = [];
+      for (const [name, fail] of Object.entries(fails)) {
+        const h = await runnerMove(kinds, {
+          environment: { runner: "server", encryptedEnvFile: path },
+        });
+        h.newKey.age = generateAgeIdentity(undefined, { postQuantum: false }).recipient;
+        await writeFile(join(h.root, path), ageArmor("the app's values"));
+        await h.git(h.root, "add", path);
+        await h.git(h.root, "commit", "-q", "-m", "the app's values");
+        await h.git(h.root, "push", "-q", "-f", h.bare, "HEAD:refs/heads/main");
+        fail(h);
+        await expect(deployStep(h.session, {}), name).rejects.toThrow();
+        const made = applies(h)
+          .at(-1)
+          ?.plan.steps.find(({ id }) => id === "runner-sops");
+        expect(made?.state, name).toBe("change");
+        for (const undo of later.splice(0)) undo();
+        keepsItsKey(h);
+        h.reporter.lines.length = 0;
+        const stop = await deployStep(h.session, {});
+        expect(stop, name).toMatchObject({ step: "created", done: false });
+        expect(stop?.next.join(" "), name).toContain("one more `-r`");
+        // This run made no key, so it reads the one that is there.
+        expect(h.reporter.text(), name).toContain(h.newKey.age);
+        expect(h.github.runs, name).toEqual([]);
+        // Said once: the next run goes on.
+        expect(await moveRunnerLabel(h.session, moveSide(h.session, "new")), name).toBeUndefined();
+      }
+    });
+
+    it(`stops for a file the app reads that SOPS didn't encrypt to the new key, to ${kinds[1]}`, async () => {
+      const path = "config/service.enc.json";
+      const h = await runnerMove(kinds, {
+        environment: {
+          runner: "server",
+          encryptedFiles: [{ file: path, mountPath: "/app/service.json" }],
+        },
+      });
+      h.newKey.age = generateAgeIdentity(undefined, { postQuantum: false }).recipient;
+      await mkdir(dirname(join(h.root, path)), { recursive: true });
+      await writeFile(
+        join(h.root, path),
+        JSON.stringify({ token: sopsValue("token"), sops: sopsSection() }, null, 2),
+      );
+      await h.git(h.root, "add", path);
+      await h.git(h.root, "commit", "-q", "-m", "the app's file");
+      await h.git(h.root, "push", "-q", "-f", h.bare, "HEAD:refs/heads/main");
+      const stop = await deployStep(h.session, {});
+      expect(stop?.next.join(" ")).toContain(h.newKey.age);
+      expect(stop?.next.join(" ")).toContain(`sops updatekeys ${path}`);
+      expect(h.github.runs).toEqual([]);
     });
   }
 

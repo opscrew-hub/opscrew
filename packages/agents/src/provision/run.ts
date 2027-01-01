@@ -198,6 +198,7 @@ import {
   planFile,
   provisionRunnerMachines,
   type RunnerRepository,
+  requireKeyOpensFile,
 } from "../runners";
 import { sealingRecipients } from "../secrets/recipients";
 import {
@@ -1815,6 +1816,10 @@ async function provisionFlow(
         approving: approveHash !== undefined,
         command: rerun,
       });
+    }
+    // The new server's runner has no key yet, and its host plan comes only once the server runs.
+    if (plan.environment?.runner === "server") {
+      await requireKeyOpensFile(deps, plan, options.planOnly === true ? undefined : services);
     }
     await resolveEarlierOrder(deps, { plan, outputs: createdState, services });
     await ownEngineEnv(
@@ -3489,7 +3494,11 @@ async function provisionFlow(
       phase,
       outputs: applied.outputs,
       services,
-      firstBoot: { sshPublicKey: ctx.deploySshPublicKey.trim(), checkKeyLine: ctx.checkKeyLine },
+      firstBoot: {
+        sshPublicKey: ctx.deploySshPublicKey.trim(),
+        checkKeyLine: ctx.checkKeyLine,
+        packages: ctx.firstBootPackages,
+      },
       command: rerun,
     });
     const pinned = await readyNewServer(deps, {

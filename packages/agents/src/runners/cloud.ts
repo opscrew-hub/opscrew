@@ -22,8 +22,14 @@ import { VPS_PROVIDERS } from "../providers";
 import { desiredDrills, drillEnv } from "../provision/drills";
 import { follows } from "../provision/plan-steps";
 import type { LaterPlan, ProvisionServices } from "../provision/types";
-import { approveAndApplyHostPlan, type HostAdapterApi, type HostPlanOutcome } from "../shared";
+import {
+  approveAndApplyHostPlan,
+  type HostAdapterApi,
+  type HostPlanOutcome,
+  hasDeployment,
+} from "../shared";
 import { deployShell } from "../status/certificates";
+import { type RunnerKey, requireKeyOpensFile, runnerKey, runnerKeySecret } from "./keys";
 import {
   allowRunnerOn,
   lazyRepository,
@@ -34,7 +40,6 @@ import {
 } from "./repository";
 import {
   desiredRunner,
-  desiredRunnerSops,
   removeKeptRegistrations,
   reportRunnerSopsOutcome,
   runnerCalls,
@@ -51,7 +56,7 @@ export interface CloudRunnerHost {
 /** The services the cloud runner uses: the deploy user's shell, the host adapter and GitHub. */
 export type CloudRunnerServices = Pick<
   ProvisionServices,
-  "remote" | "runnerHost" | "runnerGitHub" | "gitPlatform"
+  "remote" | "runnerHost" | "runnerGitHub" | "gitPlatform" | "askEncryptedKey"
 > & {
   /** The deploy user's shell on a move's new server: `deployment` names the old one until the end. */
   newServer?: RemoteExec;
@@ -84,7 +89,8 @@ async function readCloudRunners(
 /**
  * Before any change on a server OpsCrew creates, with `runner: server`: a server that already
  * exists must have the first boot's parts the runner needs (else the plain stop of
- * {@link unpreparedServer}); then the repository's check and, for a public repository, the fork-PR
+ * {@link unpreparedServer}), and for one that doesn't exist yet the key of the encrypted file must be
+ * at hand ({@link requireKeyOpensFile}); then the repository's check and, for a public repository, the fork-PR
  * policy's change after its own approval (FR-1527). Returns the repository, for
  * {@link applyCloudRunner} (none on another runner).
  */
@@ -101,13 +107,22 @@ export async function checkCloudRunner(
   },
 ): Promise<RunnerRepository | undefined> {
   if (plan.environment?.runner !== "server") return undefined;
-  const read = await readCloudRunners(deps, plan, services).catch((error: unknown) => {
-    if (run.unread === undefined) throw error;
-    run.unread(error);
-    return undefined;
-  });
+  let there = hasDeployment(plan);
+  const read = await readCloudRunners(deps, plan, services).then(
+    (found) => {
+      there ||= found !== undefined;
+      return found;
+    },
+    (error: unknown) => {
+      if (run.unread === undefined) throw error;
+      run.unread(error);
+      there = true;
+      return undefined;
+    },
+  );
   if (read !== undefined && !read.facts.prepared)
     throw await unpreparedServer(deps.paths.root, plan);
+  await requireKeyOpensFile(deps, plan, there || run.planOnly ? undefined : services);
   const repository = await runnerRepository(deps, services);
   await allowRunnerOn(deps, repository, plan, run);
   return repository;
@@ -127,8 +142,17 @@ export async function cloudRunnerPlan(
   plan: DeployPlan,
   services: CloudRunnerServices,
   repository: () => Promise<RunnerPlace | RunnerRepository>,
+  /** Takes, and where needed asks for, the key of the encrypted file ({@link runnerKey}). */
+  asks = false,
 ): Promise<
-  { plan: HostPlan; facts: RunnerFacts; remote: RemoteExec; host: CloudRunnerHost } | undefined
+  | {
+      plan: HostPlan;
+      facts: RunnerFacts;
+      remote: RemoteExec;
+      host: CloudRunnerHost;
+      key: RunnerKey | undefined;
+    }
+  | undefined
 > {
   const read = await readCloudRunners(deps, plan, services);
   if (read === undefined) return undefined;
@@ -138,15 +162,23 @@ export async function cloudRunnerPlan(
     plan.environment?.runner === "server"
       ? await desiredRunner(plan, { arch, host: remote.host }, await repository())
       : undefined;
-  const sops = runner !== undefined ? desiredRunnerSops(plan, arch) : undefined;
+  const key =
+    runner === undefined
+      ? undefined
+      : await runnerKey(deps, plan, {
+          arch,
+          found: facts.runners.find(({ app }) => app === plan.app.name),
+          ...(asks ? { ask: services } : {}),
+        });
   const drills = await desiredDrills(deps, plan);
   return {
     ...read,
+    key,
     plan: planRunner(facts, {
       app: plan.app.name,
       drillImage: IMAGES.busybox.ref,
       ...(runner !== undefined ? { runner } : {}),
-      ...(sops !== undefined ? { sops } : {}),
+      ...(key !== undefined ? { sops: key.desired } : {}),
       ...(drills !== undefined ? { drills } : {}),
     }),
   };
@@ -202,7 +234,7 @@ export async function applyCloudRunner(
   const installs = plan.environment?.runner === "server";
   const drills = plan.snapshots?.drills?.schedule !== undefined;
   const repo = lazyRepository(deps, services, input.repository);
-  const planned = await cloudRunnerPlan(deps, plan, services, repo);
+  const planned = await cloudRunnerPlan(deps, plan, services, repo, true);
   if (planned === undefined) {
     // Without the server's address there is no runner or drill of this computer's to remove either.
     if (!installs && !drills) return undefined;
@@ -266,10 +298,13 @@ export async function applyCloudRunner(
       : {}),
     ...(input.planOnly === true ? { planOnly: true } : {}),
     // The drill's values, when its step installs them: on stdin only, checked by their SHA-256.
-    secrets: async (steps) =>
-      steps.some((step) => step.id === "drills" && step.params.remove !== true)
+    // The key of the encrypted file the same way, checked against the file before the approval.
+    secrets: async (steps) => ({
+      ...(steps.some((step) => step.id === "drills" && step.params.remove !== true)
         ? { previewValues: (await drillEnv(deps, plan)).values }
-        : {},
+        : {}),
+      ...runnerKeySecret(planned.key, steps),
+    }),
     ...runnerCalls(deps, repo, {
       phase: input.phase,
       own: { plan, host: planned.remote.host },

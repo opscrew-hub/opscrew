@@ -202,6 +202,7 @@ export {
   addRunnerHost,
   applyRunnerHost,
   deployJobPlace,
+  type EncryptedKeyQuestion,
   type GithubSettingsChange,
   type LocalRunner,
   type LocalRunnerServices,

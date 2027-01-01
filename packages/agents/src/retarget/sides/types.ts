@@ -64,6 +64,8 @@ export type SideStop = RetargetResult | undefined;
 /** What {@link MoveSide.installRunner} did: a script's stop, or the runner is there. */
 export interface RunnerInstalled {
   stop?: RetargetResult;
+  /** This run gave the runner what opens the encrypted files, such as a key it made. */
+  newKey?: boolean;
 }
 
 /**

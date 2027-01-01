@@ -131,9 +131,18 @@ Both commands work only for a repository on GitHub, as before, so GitHub is the 
 - **D16, the old runner's registration goes at the finish,** by its name, as `deleteRegistrations` also asks for the
   label today. An abort does the same with the new one, after its server is gone. If GitHub refuses, the command names the
   runner to delete.
-- **D17, an encrypted values file (feature 116):** the new runner has a new age key. The move stops and
-  says which public key to add, on every run until the file on the deploy branch is encrypted to it. Only for a file that
-  SOPS encrypted to age keys: no other tool uses this key. The old key stays in the file until the finish.
+- **D17, encrypted files of the repository (features 116 and 127):** the new runner needs a key that opens the values file
+  and the files the app reads. What the move does depends on the tool:
+  - **SOPS, with age keys:** the new runner has a new age key. The move stops and says which public key to add, on every
+    run until each such file on the deploy branch is encrypted to it.
+  - **age and git-secret:** the new runner makes a key too, but a file doesn't say which keys open it. The move stops
+    once, with the public half and the command that adds it. This computer's record of the move keeps that the stop is
+    due, so a run that fails right after the key was made doesn't lose it.
+  - **dotenvx and git-crypt:** everyone who reads the file has the same key. The move asks for it, or takes it from the
+    environment, checks it against the file and gives it to the new runner. A script without it stops before anything
+    changes.
+
+  The old server's key stays among the readers until the finish, which says for each file how to take it out.
 
 ### Steps, and what is where
 

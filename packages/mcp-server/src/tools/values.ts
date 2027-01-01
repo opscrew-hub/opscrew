@@ -66,6 +66,9 @@ export interface ValuesToolOptions {
 
 function formatValueRow(row: AppValueRow): string {
   const kind = row.secret ? "secret" : "plain";
+  if (row.encryptedFile !== undefined) {
+    return `- ${row.name} (${kind}, encrypted in ${row.encryptedFile})`;
+  }
   const state = row.set === undefined ? "set: unknown" : row.set ? "set" : "unset";
   const plain =
     !row.secret && row.value !== undefined ? `, value: ${formatPlainAppValue(row.value)}` : "";
@@ -154,7 +157,7 @@ export function registerValuesTools(
           };
         }
         const atCloud = cloudValuesNote(plan, flag);
-        const encryptedNote = encryptedValuesNote(plan);
+        const encryptedNote = encryptedValuesNote(plan, encryptedEnv);
         const onServer = serverSecretsNote(plan);
         const lines = [
           `App values in ${name}:`,
@@ -239,6 +242,7 @@ export function registerValuesTools(
         }
         const plan = await readArtifact("plan", phase.paths.files.plan);
         const record = await readAppValues(phase);
+        const encryptedEnv = await readEncryptedEnvNames(phase, plan).catch(() => undefined);
         const recordedSecrets = recordedSecretValues(plan, record);
         const valueRedactor = makeRecordRedactor(recordedSecrets);
         // Enforce strict name, declaration, secret, and build-value boundaries BEFORE CI or dialog.
@@ -289,11 +293,17 @@ export function registerValuesTools(
           }
           if (declared.secret) {
             phase.redactor.addLiteral(val, "app-env");
+            const inFile = appValueRows(plan, record, encryptedEnv).find(
+              (row) => row.name === key,
+            )?.encryptedFile;
             throw new OpsCrewError(
               "INVALID_INPUT",
               `${key} is marked secret in opscrew/plan.yaml, so it cannot be set through MCP chat tools. Nothing was changed.`,
               {
-                hint: `Run \`npx opscrew values set${flag} ${key}\` in your own terminal so the secret never enters chat.`,
+                hint:
+                  inFile !== undefined
+                    ? `Its value is in ${inFile}, encrypted: change it there in your own terminal, so the secret never enters chat.`
+                    : `Run \`npx opscrew values set${flag} ${key}\` in your own terminal so the secret never enters chat.`,
               },
             );
           }

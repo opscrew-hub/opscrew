@@ -1,5 +1,5 @@
 import { PoolRecipeSchema, WorkerAutoscalePolicySchema } from "@opscrew/controllers";
-import { isRepositoryAddress } from "@opscrew/core";
+import { isRepositoryAddress, isSharedKeyTool, type SharedKeyTool } from "@opscrew/core";
 import { z } from "zod";
 import {
   ECDSA_HOST_KEY_TYPES,
@@ -11,6 +11,7 @@ import {
   StorageRootSchema,
 } from "./constants";
 import { canonicalIpv4Cidr, canonicalSshSource } from "./ip-parse";
+import type { RemovedRunnerKey, RunnerGpgKey } from "./runner-keys";
 import { DesiredTuningSchema } from "./tuning-settings";
 
 /** Version of the host plan format (`HostPlan.schemaVersion`). */
@@ -385,6 +386,35 @@ export const DesiredRunnerSopsSchema = z.strictObject({
 });
 export type DesiredRunnerSops = z.infer<typeof DesiredRunnerSopsSchema>;
 
+/**
+ * What names a key that everyone who reads a file holds (feature 127): its public half (33 bytes,
+ * dotenvx) or the SHA-256 of its key file (git-crypt).
+ */
+export const RunnerKeyIdSchema = z.string().regex(/^(?:0[23])?[0-9a-f]{64}$/);
+
+/** A tool whose files are all opened with one key that everyone who reads them holds. */
+export const SharedKeyToolSchema = z.custom<SharedKeyTool>(
+  (tool) => typeof tool === "string" && isSharedKeyTool(tool),
+  { message: "must be a tool whose files are opened with one shared key" },
+);
+
+/**
+ * What a runner opens the app's encrypted file with (`runner-sops` step): SOPS, or one of the keys of
+ * `runner-keys.ts` (feature 127, D5). A plan names a `given` key and never holds it.
+ */
+export const DesiredRunnerKeySchema = z.union([
+  DesiredRunnerSopsSchema,
+  z.strictObject({ kind: z.literal("age") }),
+  z.strictObject({ kind: z.literal("gpg") }),
+  z.strictObject({
+    kind: z.literal("given"),
+    tool: SharedKeyToolSchema,
+    id: RunnerKeyIdSchema,
+  }),
+  z.strictObject({ kind: z.literal("keep") }),
+]);
+export type DesiredRunnerKey = z.infer<typeof DesiredRunnerKeySchema>;
+
 /** More SSH sources (`sshFrom`) than anyone names by hand. */
 export const MAX_SSH_SOURCES = 32;
 
@@ -410,7 +440,7 @@ export const DesiredRunnerHostSchema = z
       z.strictObject({
         app: AppNameSchema,
         runner: AnyRunnerSchema.optional(),
-        sops: DesiredRunnerSopsSchema.optional(),
+        sops: DesiredRunnerKeySchema.optional(),
       }),
     ),
     /**
@@ -1054,11 +1084,10 @@ export const DesiredHostSchema = z
      */
     runner: AnyRunnerSchema.optional(),
     /**
-     * The runner's pinned `sops` binary and local age key (`runner-sops`, feature 116), for
-     * environments with `environment.encryptedEnvFile`. Absent: any `.sops` folder for this app's
-     * runner is removed.
+     * What the runner opens `environment.encryptedEnvFile` with (`runner-sops`, features 116 and
+     * 127). Absent: any `.sops` folder for this app's runner is removed.
      */
-    sops: DesiredRunnerSopsSchema.optional(),
+    sops: DesiredRunnerKeySchema.optional(),
     /**
      * A home app's address updater (DNS on Cloudflare), installed by the `dns-updater` step: its
      * timer keeps the app's A/AAAA records at this server's own address. Absent: an updater the app
@@ -1340,6 +1369,10 @@ export interface ApplySecrets {
    * names: exactly those its plan names as new or changed (`deploySecretsToSend`).
    */
   deploySecrets?: Record<string, string>;
+  /**
+   * The key file, as base64, of the `given` key the plan names (`runner-sops`, feature 127).
+   */
+  runnerKey?: string;
 }
 
 export type SecretName = keyof ApplySecrets;
@@ -1431,4 +1464,8 @@ export interface ApplyResult {
    * (feature 116, D5), so the caller can instruct the user to update `.sops.yaml` and rotate values.
    */
   removedRunnerAgeRecipients?: Record<string, string>;
+  /** The public half of each GnuPG key a `runner-sops` step made or confirmed, by app name. */
+  runnerGpgKeys?: Record<string, RunnerGpgKey>;
+  /** The keys besides SOPS's that a `runner-sops` removal took off a runner, by app name. */
+  removedRunnerKeys?: Record<string, RemovedRunnerKey[]>;
 }

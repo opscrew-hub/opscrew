@@ -3,8 +3,8 @@ import { isAgeRecipient } from "@opscrew/core";
 import { LOCAL_TOOLS } from "@opscrew/iac-templates";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { FakeRunnerGitHub, ownPlan } from "../testing";
-import { desiredRunnerSops, planServerRunner, reportRunnerSopsOutcome } from "./server";
+import { ownPlan } from "../testing";
+import { desiredRunnerSops, reportRunnerSopsOutcome } from "./server";
 
 describe("desiredRunnerSops & reportRunnerSopsOutcome (FR-11608, D5, D7)", () => {
   it("returns undefined without encryptedEnvFile and uses LOCAL_TOOLS.sops when set", () => {
@@ -32,20 +32,6 @@ describe("desiredRunnerSops & reportRunnerSopsOutcome (FR-11608, D5, D7)", () =>
       sha256: LOCAL_TOOLS.sops.assets["linux-arm64"].sha256,
       arch: "arm64",
     });
-  });
-
-  it("includes sops in planServerRunner for a private repository with encryptedEnvFile", async () => {
-    const api = new FakeRunnerGitHub();
-    const plan = DeployPlanSchema.parse({
-      ...ownPlan(),
-      environment: { runner: "server", encryptedEnvFile: ".env.production" },
-    });
-    const planned = await planServerRunner({ api, owner: "acme", repo: "shop" }, plan, {
-      arch: "amd64",
-      host: "203.0.113.10",
-    });
-    expect(planned.step).toBeDefined();
-    expect(planned.sops).toEqual(desiredRunnerSops(plan, "amd64"));
   });
 
   it("prints the public age key on install and D5 rotation warning on removal", () => {
@@ -77,7 +63,8 @@ describe("desiredRunnerSops & reportRunnerSopsOutcome (FR-11608, D5, D7)", () =>
       { removedRunnerAgeRecipients: { shop: recipient } },
       plan,
     );
-    expect(warns).toHaveLength(1);
+    expect(warns).toHaveLength(2);
+    expect(warns[1]).toContain("/srv/apps/shop/.files");
     expect(warns[0]).toContain(recipient);
     expect(warns[0]).toContain(".sops.yaml");
     expect(warns[0]).toContain("sops updatekeys");

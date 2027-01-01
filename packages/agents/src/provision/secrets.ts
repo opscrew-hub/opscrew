@@ -8,6 +8,7 @@ import type {
 } from "@opscrew/connector-github";
 import type { PhaseName } from "@opscrew/contracts";
 import {
+  ENCRYPTION_TOOLS,
   errorText,
   listText,
   OpsCrewError,
@@ -74,6 +75,7 @@ import { USER_TOKENS, userTokenValue } from "../rotate/inventory";
 import { assertValuesCurrent } from "../rotate/record";
 import { tokenFirstSeen } from "../rotate/record-tokens";
 import { readPendingRotation, unfinishedRotation } from "../rotate/values-pending";
+import { requireKeyOpensFile } from "../runners/keys";
 import {
   type AppEnvironment,
   type AssembleAppEnvOptions,
@@ -85,6 +87,7 @@ import {
   newGeneratedValue,
   randomPassword,
   readValidJson,
+  removeFromEncrypted,
   type StorageLogin,
 } from "../shared";
 import {
@@ -233,11 +236,12 @@ function givenValuesFile(
 }
 
 /**
- * Stops before anything changes when the file {@link buildAppEnvironment} will read is encrypted.
- * @throws OpsCrewError `INVALID_INPUT` ({@link readValuesFile}).
+ * Stops before anything changes when the file {@link buildAppEnvironment} will read is encrypted, and
+ * when a key given for the environment's encrypted file doesn't open it.
+ * @throws OpsCrewError `INVALID_INPUT` ({@link readValuesFile}), or {@link requireKeyOpensFile}'s.
  */
 export async function requireReadableValues(
-  deps: Pick<PhaseDeps, "paths" | "env" | "interactive">,
+  deps: Pick<PhaseDeps, "paths" | "env" | "interactive" | "redactor">,
   services: ProvisionServices,
   plan?: DeployPlan,
 ): Promise<void> {
@@ -254,11 +258,12 @@ export async function requireReadableValues(
         "INVALID_INPUT",
         `Both ${encrypted.file} and OpsCrew's generated compose.yaml define ${listText(composeReserved)}, so OpsCrew's setting would silently override ${encrypted.file}. Nothing was changed.`,
         {
-          hint: `Remove ${listText(composeReserved)} from ${encrypted.file} with \`sops edit ${encrypted.file}\`, then run the command again.`,
+          hint: `Remove ${listText(composeReserved)} from ${encrypted.file} ${removeFromEncrypted(encrypted)}, then run the command again.`,
         },
       );
     }
   }
+  if (plan !== undefined) await requireKeyOpensFile(deps, plan);
   const given = givenValuesFile(deps, services);
   if (given === undefined) return;
   if (encrypted !== undefined && sameProjectFile(deps.paths.root, given.file, encrypted.file)) {
@@ -366,7 +371,7 @@ export async function buildAppEnvironment(
   }
   if (encryptedEnv !== undefined) {
     deps.reporter.info(
-      `Values in ${encryptedEnv.file} stay encrypted on the Git host and are decrypted on the runner at deploy time; change them with \`sops edit ${encryptedEnv.file}\`.`,
+      `Values in ${encryptedEnv.file} stay encrypted on the Git host and are decrypted on the runner at deploy time; change them ${ENCRYPTION_TOOLS[encryptedEnv.tool].change(encryptedEnv.file)}.`,
     );
   }
   const previous = (await readGenerated(deps)) as

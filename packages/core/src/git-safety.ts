@@ -180,11 +180,18 @@ export function gitSync(
     maxBuffer?: number;
   },
 ): string {
+  return gitBytesSync(args, options).toString("utf8");
+}
+
+/** {@link gitSync} for what isn't text. */
+export function gitBytesSync(
+  args: readonly string[],
+  options: Parameters<typeof gitSync>[1],
+): Buffer {
   const env = options.env ?? process.env;
   const refusal = gitRefusal("git", args, process.cwd(), env);
   if (refusal !== undefined) throw new Error(refusal);
   return execFileSync("git", args, {
-    encoding: "utf8",
     env: withGitSafety(env),
     timeout: options.timeout,
     ...(options.maxBuffer === undefined ? {} : { maxBuffer: options.maxBuffer }),

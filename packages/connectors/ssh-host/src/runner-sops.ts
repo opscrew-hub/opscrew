@@ -16,23 +16,25 @@ import { isAgeRecipient, listText, OpsCrewError } from "@opscrew/core";
 import { z } from "zod";
 import { RUNNERS_DIR, runnerDir } from "./constants";
 import type { HostFacts, RunnerFact, RunnerSopsFact } from "./facts";
+import {
+  blockedRunnerKeyStep,
+  RUNNER_KEYS_REMOVED,
+  RUNNER_SOPS_DIR_NAME,
+  runnerKeyNames,
+  runnerKeyParams,
+  runnerKeyScripts,
+  runnerKeyStep,
+  runnerSopsDir,
+} from "./runner-keys";
 import { buildScript } from "./shell";
 import type { StepScripts } from "./steps";
 import {
   AppNameSchema,
-  type DesiredRunnerSops,
+  type DesiredRunnerKey,
   DesiredRunnerSopsSchema,
   type HostPlan,
   type HostStep,
 } from "./types";
-
-/** Subdirectory under `/srv/runners/<app>` holding the runner's age key and pinned `sops`. */
-export const RUNNER_SOPS_DIR_NAME = ".sops";
-
-/** `/srv/runners/<app>/.sops` for `app`. */
-export function runnerSopsDir(app: string): string {
-  return `${runnerDir(app)}/${RUNNER_SOPS_DIR_NAME}`;
-}
 
 /** Exact paths on the runner for `app`'s age key, public recipient and pinned `sops` binary. */
 export function runnerSopsPaths(app: string): {
@@ -107,7 +109,11 @@ export function parseRunnerSops(text: string): Map<string, RunnerSopsFact> {
 /** True when inspection found any `runner-sops` state on disk for an app. */
 export function hasRunnerSops(sops: RunnerSopsFact | undefined): boolean {
   return (
-    sops !== undefined && (sops.keyPresent || sops.recipient !== null || sops.sopsSha256 !== null)
+    sops !== undefined &&
+    (sops.keyPresent ||
+      sops.recipient !== null ||
+      sops.sopsSha256 !== null ||
+      runnerKeyNames(sops).length > 0)
   );
 }
 
@@ -205,7 +211,19 @@ export function runnerSopsRemovalStep(
   extra: HostStep["params"] = {},
   why = "",
   scope: HostStep["scope"] = "app",
+  fact?: RunnerSopsFact,
 ): HostStep {
+  const sopsOnly = fact?.gpg === undefined && fact?.given === undefined;
+  if (fact !== undefined && (!sopsOnly || (fact.sopsSha256 === null && fact.keyPresent))) {
+    return {
+      id: "runner-sops",
+      title: `Remove the keys for encrypted files from the runner of "${app}"`,
+      state: "change",
+      params: { app, remove: true, ...extra },
+      reason: `${why}As deploy, removes ${runnerSopsDir(app)} with ${listText(runnerKeyNames(fact))}${fact.sopsSha256 === null ? "" : " and the program sops"}. OpsCrew then says how to close the repository's files to each key. Replace every value it could open.`,
+      scope,
+    };
+  }
   return {
     id: "runner-sops",
     title: `Remove the runner's age key and sops for "${app}"`,
@@ -217,8 +235,14 @@ export function runnerSopsRemovalStep(
 }
 
 /** Blocked `runner-sops` step when the host has fatal findings. */
-export function blockedRunnerSopsStep(desired: DesiredRunnerSops, reason: string): HostStep {
-  return {
+export function blockedRunnerSopsStep(
+  app: string,
+  desired: DesiredRunnerKey | undefined,
+  reason: string,
+): HostStep[] {
+  if (desired === undefined) return [];
+  if ("kind" in desired) return blockedRunnerKeyStep(app, desired, reason);
+  const step: HostStep = {
     id: "runner-sops",
     title: `Install sops ${desired.version} and create the runner's age key`,
     state: "blocked",
@@ -226,6 +250,7 @@ export function blockedRunnerSopsStep(desired: DesiredRunnerSops, reason: string
     reason,
     scope: "app",
   };
+  return [step];
 }
 
 /**
@@ -236,9 +261,9 @@ export function blockedRunnerSopsStep(desired: DesiredRunnerSops, reason: string
  *   otherwise plans a `change` that keeps an existing `age.key` intact.
  */
 export function runnerSopsStep(
-  facts: Pick<HostFacts, "arch" | "runners">,
+  facts: Pick<HostFacts, "arch" | "runners" | "gpg">,
   app: string,
-  desired: DesiredRunnerSops | undefined,
+  desired: DesiredRunnerKey | undefined,
   runAs: "root" | "login",
 ): HostStep | undefined {
   const found: RunnerFact | undefined = facts.runners.find((item) => item.app === app);
@@ -250,8 +275,11 @@ export function runnerSopsStep(
       app,
       login,
       "This environment no longer decrypts an encrypted values file on the runner. ",
+      "app",
+      sops,
     );
   }
+  if ("kind" in desired) return runnerKeyStep(app, desired, sops, { gpg: facts.gpg, runAs });
   const hostArch = facts.arch === "arm64" ? "arm64" : "amd64";
   if (desired.arch !== hostArch) {
     throw new OpsCrewError(
@@ -336,6 +364,53 @@ const NO_LINKS = `no_links() {
   done
 }`;
 
+/** Shell: makes the age key in the folder `$tmp`, keeps one that is there, and prints its public half. */
+const AGE_KEY = `if [ ! -s "$KEY_FILE" ]; then
+  for tool in openssl awk od; do
+    command -v "$tool" >/dev/null 2>&1 || fail "$tool is required to generate the runner's age key."
+  done
+  cat <<'OPSCREW_BECH32_AWK' > "$tmp/bech32.awk"
+${AGE_KEYGEN_AWK}
+OPSCREW_BECH32_AWK
+  openssl genpkey -algorithm X25519 -outform DER -out "$tmp/pkcs8.der" 2>/dev/null ||
+    fail "openssl could not generate an X25519 key for the runner."
+  chmod 0600 "$tmp/pkcs8.der"
+  openssl pkey -in "$tmp/pkcs8.der" -inform DER -pubout -outform DER -out "$tmp/spki.der" 2>/dev/null ||
+    fail "openssl could not derive the runner's public key."
+  tail -c 32 "$tmp/pkcs8.der" | od -An -tx1 -v | awk -v hrp='age-secret-key-' -v upper=1 -f "$tmp/bech32.awk" > "$tmp/age.key" ||
+    fail "Could not encode the runner's age identity."
+  tail -c 32 "$tmp/spki.der" | od -An -tx1 -v | awk -v hrp='age' -v upper=0 -f "$tmp/bech32.awk" > "$tmp/age.pub" ||
+    fail "Could not encode the runner's age public key."
+  rm -f "$tmp/pkcs8.der" "$tmp/spki.der" "$tmp/bech32.awk"
+  chmod 0600 "$tmp/age.key"
+  chmod 0644 "$tmp/age.pub"
+  grep -qE '^AGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}$' "$tmp/age.key" ||
+    fail "Generated runner age identity did not match expected format."
+  grep -qE '^age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}$' "$tmp/age.pub" ||
+    fail "Generated runner age recipient did not match expected format."
+  if [ ! -s "$KEY_FILE" ]; then
+    # The key last: a run cut off between the two makes a new pair, and never keeps a key without
+    # its public half.
+    mv -f "$tmp/age.pub" "$PUB_FILE"
+    mv -f "$tmp/age.key" "$KEY_FILE"
+  fi
+else
+  chmod 0600 "$KEY_FILE"
+  if [ ! -s "$PUB_FILE" ] || ! grep -qE '^age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}$' "$PUB_FILE"; then
+    fail "The runner's age key exists at $KEY_FILE, but $PUB_FILE is missing or invalid."
+  fi
+fi
+
+pub=$(head -n 1 "$PUB_FILE" | tr -d '\\r\\n')
+echo "runner.ageRecipient=$pub"`;
+
+/** Shell: the age key is whole and deploy's alone. */
+const AGE_STATE = `  [ ! -L "$SOPS_DIR" ] && [ -d "$SOPS_DIR" ] || return 1
+  [ ! -L "$KEY_FILE" ] && [ -f "$KEY_FILE" ] && [ -s "$KEY_FILE" ] || return 1
+  [ "$(stat -c %a "$KEY_FILE" 2>/dev/null)" = "600" ] || return 1
+  [ ! -L "$PUB_FILE" ] && [ -f "$PUB_FILE" ] || return 1
+  grep -qE '^age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}$' "$PUB_FILE" || return 1`;
+
 /** Fixed shell scripts (`check`, `apply`, `verify`) for the `runner-sops` step. */
 export function runnerSopsScripts(plan: HostPlan, step: HostStep): StepScripts {
   const parsedApp = z.object({ app: AppNameSchema }).safeParse(step.params);
@@ -383,9 +458,10 @@ no_links "$RUNNERS_DIR" "$DIR" "$SOPS_DIR"
 if [ ! -L "$PUB_FILE" ] && [ -f "$PUB_FILE" ]; then
   pub=$(head -n 1 "$PUB_FILE" 2>/dev/null | tr -d '\\r\\n') || pub=''
   case "$pub" in
-    age1*) echo "runner.removedAgeRecipient=$pub" ;;
+    age1*) if [ -e "$SOPS_BIN" ]; then echo "runner.removedAgeRecipient=$pub"; else echo "runner.removedKey=age $pub"; fi ;;
   esac
 fi
+${RUNNER_KEYS_REMOVED}
 rm -rf "$SOPS_DIR"`,
       ),
       verify: buildScript(
@@ -400,6 +476,14 @@ if ! (${verify}); then fail "The runner's .sops folder is still present on the h
     };
   }
 
+  const key = runnerKeyParams(step.params);
+  if (key !== undefined) {
+    return runnerKeyScripts(key, {
+      helpers: `${FAIL_FN}\n${NO_LINKS}`,
+      ageState: `check_state() {\n${AGE_STATE}\n}`,
+      ageKey: `tmp=$(mktemp -d)\ntrap 'rm -rf "$tmp"' EXIT\n${AGE_KEY}`,
+    });
+  }
   const parsed = RunnerSopsInstallParams.safeParse(step.params);
   if (!parsed.success) {
     throw new OpsCrewError("INVALID_INPUT", `Host step "runner-sops" install params are invalid.`);
@@ -412,11 +496,7 @@ if ! (${verify}); then fail "The runner's .sops folder is still present on the h
     SOPS_SHA256: p.sha256,
   };
   const verifyFn = `check_state() {
-  [ ! -L "$SOPS_DIR" ] && [ -d "$SOPS_DIR" ] || return 1
-  [ ! -L "$KEY_FILE" ] && [ -f "$KEY_FILE" ] && [ -s "$KEY_FILE" ] || return 1
-  [ "$(stat -c %a "$KEY_FILE" 2>/dev/null)" = "600" ] || return 1
-  [ ! -L "$PUB_FILE" ] && [ -f "$PUB_FILE" ] || return 1
-  grep -qE '^age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}$' "$PUB_FILE" || return 1
+${AGE_STATE}
   [ ! -L "$SOPS_BIN" ] && [ -x "$SOPS_BIN" ] || return 1
   [ "$(sha256sum "$SOPS_BIN" 2>/dev/null | cut -d ' ' -f 1)" = "$SOPS_SHA256" ] || return 1
 }`;
@@ -456,44 +536,7 @@ if [ ! -x "$SOPS_BIN" ] || [ "$(sha256sum "$SOPS_BIN" 2>/dev/null | cut -d ' ' -
 fi
 
 # 2. Local X25519 age key (generated on the runner; existing key is always kept on a second run).
-if [ ! -s "$KEY_FILE" ]; then
-  for tool in openssl awk od; do
-    command -v "$tool" >/dev/null 2>&1 || fail "$tool is required to generate the runner's age key."
-  done
-  cat <<'OPSCREW_BECH32_AWK' > "$tmp/bech32.awk"
-${AGE_KEYGEN_AWK}
-OPSCREW_BECH32_AWK
-  openssl genpkey -algorithm X25519 -outform DER -out "$tmp/pkcs8.der" 2>/dev/null ||
-    fail "openssl could not generate an X25519 key for the runner."
-  chmod 0600 "$tmp/pkcs8.der"
-  openssl pkey -in "$tmp/pkcs8.der" -inform DER -pubout -outform DER -out "$tmp/spki.der" 2>/dev/null ||
-    fail "openssl could not derive the runner's public key."
-  tail -c 32 "$tmp/pkcs8.der" | od -An -tx1 -v | awk -v hrp='age-secret-key-' -v upper=1 -f "$tmp/bech32.awk" > "$tmp/age.key" ||
-    fail "Could not encode the runner's age identity."
-  tail -c 32 "$tmp/spki.der" | od -An -tx1 -v | awk -v hrp='age' -v upper=0 -f "$tmp/bech32.awk" > "$tmp/age.pub" ||
-    fail "Could not encode the runner's age public key."
-  rm -f "$tmp/pkcs8.der" "$tmp/spki.der" "$tmp/bech32.awk"
-  chmod 0600 "$tmp/age.key"
-  chmod 0644 "$tmp/age.pub"
-  grep -qE '^AGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}$' "$tmp/age.key" ||
-    fail "Generated runner age identity did not match expected format."
-  grep -qE '^age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}$' "$tmp/age.pub" ||
-    fail "Generated runner age recipient did not match expected format."
-  if [ ! -s "$KEY_FILE" ]; then
-    # The key last: a run cut off between the two makes a new pair, and never keeps a key without
-    # its public half.
-    mv -f "$tmp/age.pub" "$PUB_FILE"
-    mv -f "$tmp/age.key" "$KEY_FILE"
-  fi
-else
-  chmod 0600 "$KEY_FILE"
-  if [ ! -s "$PUB_FILE" ] || ! grep -qE '^age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}$' "$PUB_FILE"; then
-    fail "The runner's age key exists at $KEY_FILE, but $PUB_FILE is missing or invalid."
-  fi
-fi
-
-pub=$(head -n 1 "$PUB_FILE" | tr -d '\\r\\n')
-echo "runner.ageRecipient=$pub"`,
+${AGE_KEY}`,
     ),
     verify: buildScript(
       "runner-sops.verify",

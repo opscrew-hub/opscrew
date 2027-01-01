@@ -71,6 +71,7 @@ import {
   type ServerAddress,
   serverlessName,
 } from "../shared";
+import { firstBootPackages } from "../shared/encrypted-files";
 import { requireGitPlatformRemote, requirePlanRemote } from "../shared/git-platform";
 import { githubClientFromToken } from "../shared/github";
 import { readOwnServerRecord, requireOwnServerRecord } from "../shared/own-server";
@@ -276,6 +277,7 @@ export async function deploymentRenderContext(
   const others = await otherAppDirs(deps.paths);
   const buildFiles = await buildFilesContext(deps, input.plan);
   const serverSshPorts = await ownServerSshPorts(deps, input.plan);
+  const packages = await firstBootPackages(deps, input.plan);
   // The probe rule of an edge in front of a WordPress site leaves its sign-in open (T8313).
   const wordpress = await siteForProbeRule(deps.paths, input.plan);
   const gameAgentRemoved =
@@ -298,6 +300,7 @@ export async function deploymentRenderContext(
     ...(own?.sshPort !== undefined ? { sshPort: own.sshPort } : {}),
     ...(input.builderBranch !== undefined ? { builderBranch: input.builderBranch } : {}),
     ...(input.checkKeyLine !== undefined ? { checkKeyLine: input.checkKeyLine } : {}),
+    ...(packages !== undefined ? { firstBootPackages: packages } : {}),
     ...(others.length > 0 ? { otherAppDirs: others } : {}),
     ...buildFiles,
     ...(Object.keys(serverSshPorts).length > 0 ? { serverSshPorts } : {}),

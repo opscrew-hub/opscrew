@@ -1,6 +1,7 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: bash and GitHub Actions syntax, not JavaScript templates.
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { ACTIONS } from "../pins";
+import { ENCRYPTED_READER_FILE } from "../runtime/encrypted-reader";
 import { artefactsFolder } from "../runtime-dir";
 import type { RenderedFile } from "../types";
 import { templateOf } from "./template";
@@ -43,6 +44,9 @@ export function workflowStepPaths(plan: DeployPlan, workflow: string): string[] 
     }
   }
   if (paths.size > 0) paths.add(`${folder}/.gitattributes`);
+  // A moved script that starts the reader has its path in a comment of the step.
+  const reader = `${folder}/${ENCRYPTED_READER_FILE}`;
+  if (workflow.includes(reader)) paths.add(reader);
   return [...paths];
 }
 
@@ -146,8 +150,10 @@ export function moveLongRuns(
     used.add(name);
     const path = `${folder}/${name}.sh`;
     files.push({ path, content: script, kind: "runtime", mode: 0o644, template: STEPS });
+    const reader = `${folder}/${ENCRYPTED_READER_FILE}`;
     out.push(
       ...step.slice(0, run + 1),
+      ...(script.includes(reader) ? [`    # It starts ${reader}.`] : []),
       `    exec ${bashFor(shell)} "$GITHUB_WORKSPACE/${path}"`,
       ...step.slice(run + 1 + body.length, end),
       ...step.slice(end),

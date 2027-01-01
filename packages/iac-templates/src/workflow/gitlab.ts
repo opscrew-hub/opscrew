@@ -14,6 +14,7 @@ import type { RuntimeContext } from "../runtime";
 import { shellQuote } from "../runtime/services";
 import type { RenderedFile } from "../types";
 import { accessCheckLines, outsideAccessCheck } from "./access-check";
+import { encryptedEnvReads } from "./encrypted-env";
 import { imageScanLines, SCAN_FROM_DOCKER } from "./image-scan";
 import { deployJobMinutes, gitlabJobTimeouts } from "./job-limit";
 import { renderKubernetesGitLabPipeline } from "./kubernetes";
@@ -408,7 +409,7 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
     stage: "deploy",
     ...sshMachine,
     variables:
-      plan.environment?.encryptedEnvFile === undefined
+      encryptedEnvReads(plan).length === 0
         ? rollbackTimeouts
         : { ...rollbackTimeouts, GIT_DEPTH: "0" },
     resource_group: `opscrew-${app}`,

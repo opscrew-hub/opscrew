@@ -193,7 +193,7 @@ describe("encrypted-env deploy workflow rendering (116, FR-11609, SC-11603)", ()
         "decrypt --input-type dotenv --output-type dotenv --filename-override",
       );
       expect(allText).toContain("::add-mask::");
-      expect(allText).toContain('git show "${_opscrew_commit}:${_opscrew_enc_file}"');
+      expect(allText).toContain('git cat-file blob "$_opscrew_commit:$_opscrew_enc_file"');
       expect(allText).not.toContain("exec-file");
     }
 
@@ -211,7 +211,7 @@ describe("encrypted-env deploy workflow rendering (116, FR-11609, SC-11603)", ()
       "decrypt --input-type dotenv --output-type dotenv --filename-override",
     );
     expect(gitlab.content).not.toContain("::add-mask::");
-    expect(gitlab.content).toContain('git show "${_opscrew_commit}:${_opscrew_enc_file}"');
+    expect(gitlab.content).toContain('git cat-file blob "$_opscrew_commit:$_opscrew_enc_file"');
     expect(gitlab.content).not.toContain("exec-file");
   });
 });
@@ -472,7 +472,7 @@ describe.skipIf(!shWorks())(
       expect(portCollision.res.output).toContain("PORT");
     });
 
-    it("on rollback reads the encrypted file from the rolled-back commit (git show <sha>:<path>)", () => {
+    it("on rollback reads the encrypted file from the rolled-back commit (git cat-file blob <sha>:<path>)", () => {
       const work = makeTmp("opscrew-enc-env-rb-");
       mkdirSync(join(work, "bin"), { recursive: true });
       const repo = join(work, "repo");

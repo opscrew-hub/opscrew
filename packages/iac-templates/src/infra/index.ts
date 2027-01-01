@@ -971,5 +971,5 @@ export function renderInfra(plan: DeployPlan, ctx: RenderContext): RenderedFile[
     throw new Error("A Cloudflare zone id is required to render DNS for this plan.");
   }
   const root = rootModule(plan, ctx);
-  return root === undefined ? [] : rootModuleFiles(plan, root);
+  return root === undefined ? [] : rootModuleFiles(plan, root, ctx.firstBootPackages);
 }

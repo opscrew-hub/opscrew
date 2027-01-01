@@ -107,7 +107,8 @@ export class CloudHost extends FakeCloudRunnerHost {
     this.apply = async (remote, plan, options) => {
       const result = await apply(remote, plan, options);
       this.api.applied(plan);
-      return result;
+      const keyed = plan.steps.some(({ id, state }) => id === "runner-sops" && state === "change");
+      return keyed ? { ...result, applied: [...result.applied, "runner-sops"] } : result;
     };
   }
   override inspect = async (): Promise<RunnerFacts> => this.facts;
@@ -145,7 +146,7 @@ export async function runnerMove([from, to]: Kinds, options: PairOptions = {}) {
     if (address !== NEW_IPV4) return shell;
     const run: RemoteExec["run"] = async (command, runOptions) =>
       command.includes("/.sops/age.pub")
-        ? { exitCode: 0, stdout: `${newKey.age ?? ""}\n`, stderr: "" }
+        ? { exitCode: 0, stdout: `runner.ageRecipient=${newKey.age ?? ""}\n`, stderr: "" }
         : shell.run(command, runOptions);
     return { ...shell, host: shell.host, run };
   };

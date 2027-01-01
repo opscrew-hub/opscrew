@@ -47,6 +47,7 @@ import {
   runApprovalPlanOnly,
   runPhaseCommand,
 } from "../ui/deploy";
+import { encryptedKeyPrompt } from "../ui/encrypted-key-prompt";
 import { addEnvOption, type ChosenEnvironment, chooseEnvironment } from "../ui/environment";
 import { recordPlans } from "../ui/events/result";
 import { ON_HOSTING_INSTEAD, requireServer } from "../ui/hosting";
@@ -420,6 +421,7 @@ async function runCommand(
     ...(ctx.isInteractive
       ? {
           askStorageKey: createStorageKeyPrompt(promptsOf(ctx), ctx.stdout),
+          askEncryptedKey: encryptedKeyPrompt(promptsOf(ctx)),
           askPagesVerification: pagesVerificationPrompt(promptsOf(ctx), {
             what: "the move",
             rerun: "opscrew retarget",

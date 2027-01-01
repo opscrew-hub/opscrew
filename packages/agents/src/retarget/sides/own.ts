@@ -59,7 +59,10 @@ import { sshSide } from "./ssh";
 import type { MoveSide, RunnerInstalled, SideStop } from "./types";
 
 /** What an own side reaches the server with: the host adapter and logins (fakes in tests). */
-export type OwnSideServices = Pick<ProvisionServices, "own" | "runnerGitHub" | "gitPlatform">;
+export type OwnSideServices = Pick<
+  ProvisionServices,
+  "own" | "runnerGitHub" | "gitPlatform" | "askEncryptedKey"
+>;
 
 /** A new own side's choices from the command line (a script's `--host-key`, `--password-logins`). */
 export type OwnSideOptions = Pick<ProvisionOptions, "hostKey" | "passwordLogins">;
@@ -152,6 +155,7 @@ function connect(
   session: MoveSession,
   services: OwnSideServices,
   options: OwnSideOptions,
+  runnerLater = false,
 ): Promise<OwnServerRun> {
   const { deps, plan, command } = session;
   return prepareOwnServer(deps, {
@@ -168,6 +172,7 @@ function connect(
     phase: "retarget",
     command,
     placesServices: true,
+    runnerLater,
   });
 }
 
@@ -211,8 +216,8 @@ async function installRunner(
     session.approve = given;
   }
   await before();
-  await applyHere(session, run, options, false);
-  return {};
+  const { steps } = await applyHere(session, run, options, false);
+  return { newKey: steps.includes("runner-sops") };
 }
 
 /**
@@ -228,7 +233,7 @@ async function prepare(
   options: OwnSideOptions,
 ): Promise<SideStop> {
   const { deps, plan, command } = session;
-  const { runner: _runner, sops: _sops, ...run } = await connect(session, services, options);
+  const run = await connect(session, services, options, true);
   await requireNoForeignPreviews(deps.paths, plan, run.facts, command);
   // The proxy every OpsCrew app on the server shares: another one is refused while others are there.
   const others = otherActiveApps(run.facts.apps, plan.app.name).map((record) => record.app);

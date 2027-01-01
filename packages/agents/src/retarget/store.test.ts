@@ -1,6 +1,8 @@
 // #774: `retarget` with the deploy secrets on the app's own server (T12211, D12 to D14).
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { findExecutable, type OpsCrewError } from "@opscrew/core";
+import { gitCryptKey, sealGitCrypt } from "@opscrew/core/testing";
 import { type DeployPlan, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { beforeEach, describe, expect, it } from "vitest";
 import { requireNewestStore } from "../provision/known-values";
@@ -10,7 +12,14 @@ import { appValuesFile } from "../values/record";
 import { caught, run } from "./__fixtures__/assert";
 import { NEW_IPV4 } from "./__fixtures__/pairs";
 import type { Kinds } from "./__fixtures__/runners";
-import { noSecretAt, OLD_SET, type StoreMove, storedApp, storeMove } from "./__fixtures__/stores";
+import {
+  noSecretAt,
+  OLD_SET,
+  ON_SERVER,
+  type StoreMove,
+  storedApp,
+  storeMove,
+} from "./__fixtures__/stores";
 import { abortRetarget } from "./abort";
 import { finishRetarget } from "./finish";
 import { runRetarget } from "./run";
@@ -252,6 +261,22 @@ describe.skipIf(!findExecutable("git"))("the deploy secrets on the app's server 
       expect(h.handler.requests).toEqual([]);
       expect(await keptStoreVersions(h.paths)).toEqual([FIRST_STORE_VERSION]);
     }
+  });
+
+  it("stops at the start when the new server's runner needs the key of an encrypted file and nobody gives it (127)", async () => {
+    const environment = {
+      ...ON_SERVER,
+      encryptedFiles: [{ file: "app.pem", mountPath: "/app/keys/app.pem" }],
+    } as DeployPlan["environment"];
+    const h = await storedApp({ interactive: false, fields: { environment } });
+    await writeFile(join(h.root, "app.pem"), sealGitCrypt(gitCryptKey(), Buffer.from("pem")));
+    await h.git(h.root, "add", "app.pem");
+    await h.git(h.root, "commit", "-q", "-m", "the app's file");
+    const before = await readFile(h.paths.files.plan, "utf8");
+    const error: OpsCrewError = await caught(run(h));
+    expect(error.message).toContain("needs the git-crypt key that opens app.pem");
+    expect(await readFile(h.paths.files.plan, "utf8")).toBe(before);
+    expect(h.api.servers).toEqual(["old"]);
   });
 });
 

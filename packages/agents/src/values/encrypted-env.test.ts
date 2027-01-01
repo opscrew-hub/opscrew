@@ -1,7 +1,14 @@
 // Feature 116: values, provision, status & secure with environment.encryptedEnvFile (T11610, FR-11610, FR-11611, D6, SC-11602).
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { fakeSecret, sopsDotenv, sopsValue } from "@opscrew/core/testing";
+import {
+  ageArmor,
+  dotenvxKeyPair,
+  fakeSecret,
+  sealDotenvx,
+  sopsDotenv,
+  sopsValue,
+} from "@opscrew/core/testing";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { buildAppEnvironment, requireReadableValues } from "../provision/secrets";
@@ -76,7 +83,7 @@ describe("provision, values, and status with environment.encryptedEnvFile (T1161
 
     await writeFile(join(project.root, ".env.production"), "STRIPE_SECRET_KEY=plain-value\n");
     await expect(readEncryptedEnvNames(deps, plan)).rejects.toThrow(
-      ".env.production is not a SOPS-encrypted dotenv file",
+      ".env.production is not a dotenv file encrypted with SOPS",
     );
 
     const leaked = fakeSecret("stripe-live-key", "plain-in-enc");
@@ -155,6 +162,47 @@ describe("provision, values, and status with environment.encryptedEnvFile (T1161
     await expect(buildAppEnvironment(deps, plan, services)).rejects.toThrow("PORT");
   });
 
+  it("never guesses what a file encrypted as a whole has (127, FR-12705)", async () => {
+    const plan = encryptedPlan({ withPostgres: true });
+    const { root } = await createProject(plan);
+    await writeFile(join(root, ".env.production"), ageArmor("values"));
+    const typed = fakeSecret("generic-password", "whole-file");
+    await writeFile(join(root, ".env"), `EXTRA_TOKEN=${typed}-development\n`);
+    await writeFile(join(root, "given.env"), `EXTRA_TOKEN=${typed}\n`);
+
+    // A terminal isn't asked for what may be in the file, and its development values stay out.
+    const terminal = await createTestPhaseDeps({ root, interactive: true });
+    const asked: string[] = [];
+    const askEnv = async ({ name }: { name: string }) => {
+      asked.push(name);
+      return { value: typed };
+    };
+    await expect(requireReadableValues(terminal, { askEnv }, plan)).resolves.toBeUndefined();
+    const open = await buildAppEnvironment(terminal, plan, { askEnv });
+    expect(asked).toEqual([]);
+    expect(Object.keys(open.values.app)).toEqual(["DATABASE_URL"]);
+    expect(open.notes?.join(" ")).toContain(
+      "OpsCrew has no value for EXTRA_TOKEN and STRIPE_SECRET_KEY, so they have to be in .env.production.",
+    );
+
+    // What a script's file gives is OpsCrew's, and the rest doesn't stop it.
+    const script = await createTestPhaseDeps({ root, env: { OPSCREW_APP_ENV_FILE: "given.env" } });
+    const given = await buildAppEnvironment(script, plan, {});
+    expect(given.values.app.EXTRA_TOKEN).toBe(typed);
+    expect(given.notes?.join(" ")).toContain("OpsCrew has no value for STRIPE_SECRET_KEY, so it");
+
+    // The server's names are then the only ones known.
+    const server = new Set(["EXTRA_TOKEN"]);
+    const text = `DATABASE_URL=postgres://db\nEXTRA_TOKEN=${typed}\n`;
+    expect(await stripEncryptedEnvText(script, plan, text, undefined, server)).toBe(
+      "DATABASE_URL=postgres://db\n",
+    );
+    const local = await readEncryptedEnvNames(script, plan);
+    expect(() =>
+      requireDeployedEncryptedNames(plan, local, { names: server, appEnv: text }),
+    ).not.toThrow();
+  });
+
   it("stripEncryptedEnvText removes encrypted-file keys and aborts when encryptedEnvFile is unreadable (116, B1)", async () => {
     const plan = encryptedPlan();
     const project = await createProject(plan);
@@ -217,9 +265,55 @@ describe("provision, values, and status with environment.encryptedEnvFile (T1161
       encryptedFile: ".env.production",
     });
 
-    const note = encryptedValuesNote(plan);
+    const note = encryptedValuesNote(plan, enc);
     expect(note).toContain("sops edit .env.production");
     expect(note).toContain("Git host's secrets");
+  });
+
+  it("names the tool the file really uses, and says that a whole file's names aren't known (127, FR-12705)", async () => {
+    const { privateKey, publicKey } = dotenvxKeyPair();
+    const plan = encryptedPlan({ deployed: true });
+    const values = async (content: string) => {
+      const project = await createProject(plan);
+      await writeFile(join(project.root, ".env.production"), content);
+      const deps = await createTestPhaseDeps({ root: project.root });
+      await writeAppValues(deps, plan, { app: { EXTRA_TOKEN: "val" }, build: {} });
+      return { deps, note: encryptedValuesNote(plan, await readEncryptedEnvNames(deps, plan)) };
+    };
+
+    const dotenvx = await values(
+      `DOTENV_PUBLIC_KEY_PRODUCTION="${publicKey}"\nSTRIPE_SECRET_KEY="${sealDotenvx(privateKey, "s")}"\n`,
+    );
+    expect(dotenvx.note).toContain(
+      "change them with `dotenvx set <name> <value> -f .env.production`",
+    );
+    await expect(
+      checkValueChange(dotenvx.deps, plan, { set: ["STRIPE_SECRET_KEY"], unset: [] }),
+    ).rejects.toMatchObject({ hint: expect.stringContaining("Change it with `dotenvx set") });
+    expect(dotenvx.deps.reporter.text()).not.toContain("encrypted as a whole");
+
+    const age = await values(ageArmor("values"));
+    expect(age.note).toContain("can't tell which variables it has");
+    expect(age.note).not.toContain("sops");
+    await checkValueChange(age.deps, plan, { set: ["STRIPE_SECRET_KEY"], unset: [] });
+    expect(age.deps.reporter.text()).toContain(
+      ".env.production is encrypted as a whole, so OpsCrew can't tell whether it has STRIPE_SECRET_KEY. If it does, the next deploy stops and names it",
+    );
+  });
+
+  it("names the files the app reads beside the values (127, FR-12707)", () => {
+    const base = encryptedPlan({ deployed: true });
+    const { encryptedEnvFile: _values, ...environment } = base.environment ?? {};
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      environment: {
+        ...environment,
+        encryptedFiles: [{ file: "app.age", mountPath: "/run/secrets/app" }],
+      },
+    });
+    expect(encryptedValuesNote(plan)).toBe(
+      "The app also reads app.age at /run/secrets/app, which the runner decrypts at deploy time; `opscrew values` doesn't change it.",
+    );
   });
 
   it("status and secure enforce private repository (even on GitHub with safe fork-PR policy) and display encryptedEnvFile", async () => {

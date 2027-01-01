@@ -82,6 +82,7 @@ import { requireBasicAuthSecret } from "../shared/app-secrets";
 import { deploymentBranchSnapshot } from "../shared/deploy-branch";
 import { readableDeployPause, requireDeploysRun } from "../shared/deploy-pause";
 import { deployWaitMs } from "../shared/deploy-run";
+import { firstBootPackages } from "../shared/encrypted-files";
 import { codeOf, hintOf, reasonOf } from "../shared/errors";
 import { moveProvider } from "../shared/vps-target";
 import { readWorkflowScripts } from "../shared/workflow-scripts";
@@ -263,6 +264,7 @@ async function waitForNewServer(
                 plan,
                 `${session.github.owner}/${session.github.repo}`,
               ),
+              packages: await firstBootPackages(deps, plan),
               web: true,
             }),
           command: session.command,

@@ -1171,6 +1171,7 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
     // The declared schema re-pinned after feature 091's T9113 reworded game.rcon's description.
     // The declared and plan schemas re-pinned after #629's security.probeRule.
     // The plan schema re-pinned after feature 113's environment.previews.privateImage.
+    // The plan schema re-pinned after feature 127's environment.encryptedFiles.
     // The plan schema re-pinned after #785's retarget.from.scheduleStop.
     const BEFORE = {
       "plan.yaml": "840f365f6c73e5be81fb61baacbfec35e975bebfb6afb456049316dd85e5bcb0",
@@ -1195,7 +1196,7 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       "schema declared": "fd4d756ec99151ab0c6a80b173a5d75838999b3d539c693d0aefd241dc3705b5",
       "schema architecture": "1bb6131eac5776f8e38829b7fc6312569aef702fe20bb94641701b6192073d3d",
       "schema requirements": "09e6e326aaa604422b02f4a6caec9c95859a800c5224b90cc09c0273bace58e5",
-      "schema plan": "9946d17312a1f8e2d2374f8d97a997f30e8b16dc8e36910743ee2a2feb3c2ac7",
+      "schema plan": "1eaa055f0a3241ab027d7bec0d27579c2765e0655f98dfa2d71d198c37be5175",
       "schema credentials": "af61145a075699203195868646dcc112147808ea51c9d8c436b9b357fd34962c",
     };
 

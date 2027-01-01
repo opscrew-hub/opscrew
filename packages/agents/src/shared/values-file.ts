@@ -4,12 +4,15 @@
  */
 import { isAbsolute, join, resolve } from "node:path";
 import {
+  ENCRYPTION_TOOLS,
   type EncryptedFile,
   type EncryptionTool,
   encryptedFile,
+  gitSync,
   isEncryptedValue,
   listText,
   OpsCrewError,
+  orText,
   readTextIfExists,
 } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
@@ -51,14 +54,15 @@ export function encryptedValuesStop(
   tool: EncryptionTool,
   { from, stopped }: ValuesRead,
 ): OpsCrewError {
+  const { opensInPlace } = ENCRYPTION_TOOLS[tool];
   return new OpsCrewError(
     "INVALID_INPUT",
     `${file} is encrypted with ${tool}, and OpsCrew can't decrypt it, so the app would get the encrypted text as its values. ${stopped}`,
     {
       hint:
-        tool === "git-crypt"
-          ? "Open the repository's files with `git-crypt unlock`, then run the command again."
-          : NEXT_STEP[from](file),
+        opensInPlace === undefined
+          ? NEXT_STEP[from](file)
+          : `Open the repository's files with \`${opensInPlace}\`, then run the command again.`,
     },
   );
 }
@@ -105,14 +109,57 @@ export function sameProjectFile(root: string, a: string, b: string): boolean {
 /** Variable names declared in `plan.environment.encryptedEnvFile` (read without ever decrypting). */
 export interface EncryptedEnvNames {
   file: string;
+  /** What encrypted it. */
+  tool: EncryptionTool;
+  /** Empty when {@link unread}. */
   names: ReadonlySet<string>;
+  /**
+   * The file is encrypted as a whole, so nothing here tells which variables it has. Nobody guesses
+   * them: the deploy, which decrypts the file, checks its names (FR-12705).
+   */
+  unread?: true;
+}
+
+/**
+ * The encrypted file at `file`, from the project's folder, as Git has it: `text` is what is there
+ * now, and where a tool opened it on this computer, such as `git-crypt unlock`, what the last
+ * commit stores counts. Undefined when it isn't encrypted.
+ */
+function encryptedInGit(root: string, file: string, text: string): EncryptedFile | undefined {
+  const here = encryptedValues(file, text);
+  if (here !== undefined) return here;
+  let stored: string;
+  try {
+    stored = gitSync(["-C", root, "cat-file", "blob", `HEAD:./${file}`], { timeout: 10_000 });
+  } catch {
+    return undefined;
+  }
+  const found = encryptedFile(file, stored);
+  // Another tool's file that is plain here is one somebody decrypted and would commit.
+  return found !== undefined && ENCRYPTION_TOOLS[found.tool].opensInPlace !== undefined
+    ? found
+    : undefined;
+}
+
+/**
+ * What `plan.environment.encryptedEnvFile` is encrypted with, for `opscrew design`; undefined
+ * without the setting, without the file, and for a file that isn't encrypted.
+ */
+export async function readEncryptedEnvFile(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: Pick<DeployPlan, "environment">,
+): Promise<EncryptedFile | undefined> {
+  const file = plan.environment?.encryptedEnvFile;
+  if (file === undefined) return undefined;
+  const text = await readTextIfExists(join(deps.paths.root, file));
+  return text === undefined ? undefined : encryptedInGit(deps.paths.root, file, text);
 }
 
 /**
  * Reads the variable names declared in `plan.environment.encryptedEnvFile` without ever decrypting
  * it (feature 116, FR-11610, D6). Returns `undefined` when `encryptedEnvFile` is not set.
- * @throws OpsCrewError `INVALID_INPUT` when the file is missing, is not a SOPS-encrypted dotenv
- * file, is damaged, or contains any non-empty plain (unencrypted) value.
+ * @throws OpsCrewError `INVALID_INPUT` when the file is missing, is not an encrypted dotenv file,
+ * is damaged, or contains any non-empty plain (unencrypted) value.
  */
 export async function readEncryptedEnvNames(
   deps: Pick<PhaseDeps, "paths">,
@@ -127,23 +174,28 @@ export async function readEncryptedEnvNames(
       "INVALID_INPUT",
       `${file} does not exist, and opscrew/plan.yaml names it as environment.encryptedEnvFile. ${stopped}`,
       {
-        hint: `Create and encrypt ${file} with SOPS and age, or clear environment.encryptedEnvFile with \`opscrew env set --no-encrypted-env-file\`.`,
+        hint: `Create and encrypt ${file}, or clear environment.encryptedEnvFile with \`opscrew env set --no-encrypted-env-file\`.`,
       },
     );
   }
-  const parsed = encryptedValues(file, text);
-  if (parsed === undefined || parsed.tool !== "SOPS" || parsed.format !== "dotenv") {
+  const parsed = encryptedInGit(deps.paths.root, file, text);
+  const tool = parsed === undefined ? undefined : ENCRYPTION_TOOLS[parsed.tool];
+  if (
+    parsed === undefined ||
+    tool === undefined ||
+    (tool.readable !== undefined && parsed.format !== "dotenv")
+  ) {
     throw new OpsCrewError(
       "INVALID_INPUT",
-      `${file} is not a SOPS-encrypted dotenv file. ${stopped}`,
+      `${file} is not a dotenv file encrypted with ${orText(Object.keys(ENCRYPTION_TOOLS))}. ${stopped}`,
       {
-        hint: `Encrypt ${file} with SOPS and age (\`sops encrypt --input-type dotenv --output-type dotenv\`), then run the command again.`,
+        hint: `Encrypt it with one of them, then run the command again. With SOPS: ${ENCRYPTION_TOOLS.SOPS.encrypt(file)}.`,
       },
     );
   }
   if (parsed.damage !== undefined) {
     throw new OpsCrewError("INVALID_INPUT", `${file} is damaged (${parsed.damage}). ${stopped}`, {
-      hint: `Fix or re-encrypt ${file} with SOPS, then run the command again.`,
+      hint: `Fix or re-encrypt ${file} with ${parsed.tool}, then run the command again.`,
     });
   }
   const plainNames = [
@@ -154,9 +206,14 @@ export async function readEncryptedEnvNames(
       "INVALID_INPUT",
       `${file} has plain (unencrypted) values for ${listText(plainNames)}. ${stopped}`,
       {
-        hint: `Encrypt them with \`sops edit ${file}\` and rotate any exposed secret before running the command again.`,
+        hint: `For each of them, ${tool.readable?.encryptPlain(file)}. Rotate any exposed secret before running the command again.`,
       },
     );
   }
-  return { file, names: new Set(parsed.names) };
+  return {
+    file,
+    tool: parsed.tool,
+    names: new Set(parsed.names),
+    ...(tool.readable === undefined ? { unread: true as const } : {}),
+  };
 }
