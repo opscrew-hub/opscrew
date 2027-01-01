@@ -107,7 +107,7 @@ const fourDatabases = inEnvironment(
  * restore (the script names `pg_restore`, `mongorestore` or `DROP DATABASE`) copies the script's
  * `/snapshot/<file>` there, unless RESTORE_FAIL names the folder, or `<folder>:<service>` (it then leaves the database
  * `partial`); a copy writes it to `<folder>/<file>`, unless DUMP_FAIL names the service, and either
- * way with FILL_DISK fills the disk ($WORK/disk-full). A busybox one-off with a service's volumes, or the
+ * way with FILL_DISK (1, or the service) fills the disk ($WORK/disk-full). A busybox one-off with a service's volumes, or the
  * SQLite volume's Python one-off (the kept folder's busybox one-off: $WORK/db-files), reads or
  * writes the data on stdin and stdout. Failures print SECRET_ROW, as a
  * database's error can quote a row. kamal-proxy's `deploy` routes to a copy ($WORK/routes/<app>)
@@ -123,6 +123,7 @@ const FAKE_DOCKER = [
   "#!/bin/sh",
   'echo "docker $*" >> "$WORK/docker.log"',
   ...COMPOSE_PROLOGUE,
+  'fill() { case "${FILL_DISK:-}" in 1 | "$1") touch "$WORK/disk-full" ;; esac; }',
   'case "$1 $2" in',
   // With pipefail, closing stdin before the producer writes turns the step into SIGPIPE (141).
   '  "login "*) cat > /dev/null ;;',
@@ -171,10 +172,10 @@ const FAKE_DOCKER = [
   "        fi",
   '        cp "$file" "$WORK/db-$service" ;;',
   "      *)",
-  '        case " ${DUMP_FAIL:-} " in *" $service "*) echo "dump failed at $SECRET_ROW"; if [ -n "${FILL_DISK:-}" ]; then touch "$WORK/disk-full"; fi; exit 1 ;; esac',
+  '        case " ${DUMP_FAIL:-} " in *" $service "*) echo "dump failed at $SECRET_ROW"; fill "$service"; exit 1 ;; esac',
   '        if [ ! -f "$WORK/started-$service" ]; then case " ${HALTED:-} ${BROKEN:-} ${UNWELL:-} " in *" $service "*) echo "not running"; exit 1 ;; esac; fi',
   '        cp "$WORK/db-$service" "$file"',
-  '        if [ -n "${FILL_DISK:-}" ]; then touch "$WORK/disk-full"; fi ;;',
+  '        fill "$service" ;;',
   "    esac ;;",
   '  "run --rm")',
   '    service=""; script=""; p1=""',
@@ -188,7 +189,7 @@ const FAKE_DOCKER = [
   '      "find /data -mindepth 1 -delete") : > "$WORK/db-$service" ;;',
   '      *"sys.stdout"*) if [ -s "$WORK/db-$service" ]; then cat "$WORK/db-$service"; else exit 3; fi ;;',
   '      *"-cf -"*)',
-  '        case " ${DUMP_FAIL:-} " in *" $service "*) if [ -n "${FILL_DISK:-}" ]; then touch "$WORK/disk-full"; fi; exit 1 ;; esac',
+  '        case " ${DUMP_FAIL:-} " in *" $service "*) fill "$service"; exit 1 ;; esac',
   '        cat "$WORK/db-$service" ;;',
   '      *"sys.stdin"* | *"-xpf -"* | *"> /data/dump.rdb"* | *appendonlydir*) cat > "$WORK/db-$service" ;;',
   "    esac ;;",
@@ -955,7 +956,7 @@ describe.skipIf(!shWorks())(
         const result = rollback(staging, { DISK_TOTAL_KB: "5000000", DISK_FREE_KB: "900000" });
         expect(result.status).toBe(1);
         expect(result.output).toContain(
-          "::error::The server has too little free disk to save the current database before changing it, so the rollback stopped and changed nothing. Free some space and run opscrew rollback again.",
+          "::error::The server has too little free disk to save the current database before changing it, so the rollback changed nothing there. Free some space and run opscrew rollback again.",
         );
         expect(oneOffs()).toEqual([]);
         expect(callAt(STOP)).toBe(-1);
@@ -1357,7 +1358,7 @@ describe.skipIf(!shWorks())(
           const result = run(switchCommands(every, []), B, "deploy", {
             ...moved,
             DUMP_FAIL: "kafka",
-            FILL_DISK: "1",
+            FILL_DISK: "kafka",
             START_FAIL: "kafka",
           });
           expect(result.status, result.output).toBe(1);
@@ -1375,7 +1376,7 @@ describe.skipIf(!shWorks())(
         approve(A, "snapshot");
         const result = run(switchCommands(every, []), A, "rollback", {
           DUMP_FAIL: "kafka",
-          FILL_DISK: "1",
+          FILL_DISK: "kafka",
           START_FAIL: "kafka",
         });
         expect(result.status, result.output).toBe(1);
@@ -1918,7 +1919,7 @@ describe.skipIf(!shWorks() || !BASH_WORKS)(
           ...plan,
           services: plan.services.map((service) =>
             service.name === "docs"
-              ? { ...service, name: "stream", kind: "kafka", version: "4.1", options: undefined }
+              ? { ...withServices([{ kind: "kafka", name: "stream" }]).services[0], server: "more" }
               : service,
           ),
           deploy: { ...plan.deploy, snapshotStop: ["stream"] },
@@ -1931,7 +1932,7 @@ describe.skipIf(!shWorks() || !BASH_WORKS)(
           MODE: "deploy",
           HOST: HOSTS.more,
           DUMP_FAIL: "stream",
-          FILL_DISK: "1",
+          FILL_DISK: "stream",
           START_FAIL: "stream",
           ...env,
         });
@@ -2108,7 +2109,7 @@ describe.skipIf(!shWorks() || !BASH_WORKS)(
           const others = step(steps.others, common);
           expect(others.status).toBe(1);
           expect(others.output).toContain(
-            "::error::OpsCrew could not write to the disk of the server data, which may be full, so the rollback changed nothing there. Free some space and run opscrew rollback again.",
+            "::error::OpsCrew could not write to the disk of the server more, which may be full, so the rollback changed nothing there. Free some space and run opscrew rollback again.",
           );
           expect(callAt("compose stop app")).toBe(-1);
           expect([db("db"), db("queue")]).toEqual(["rows of B\n", "queue of B\n"]);
@@ -2123,7 +2124,7 @@ describe.skipIf(!shWorks() || !BASH_WORKS)(
         const others = step(STEPS.others, { ...common, ...full });
         expect(others.status).toBe(1);
         expect(others.output).toContain(
-          "::error::The disk of the server data has too little free space to save its data before changing it, so the rollback stopped and changed nothing. Free some space and run opscrew rollback again.",
+          "::error::The disk of the server data has too little free space to save its data before changing it, so the rollback changed nothing. Free some space and run opscrew rollback again.",
         );
         expect(callAt("compose stop app")).toBe(-1);
         expect(both()).toEqual(["rows of B\n", "docs of B\n"]);
@@ -3204,7 +3205,8 @@ describe("storage server snapshots (feature 076, T7617)", () => {
         encoding: "utf8",
         input: [
           "docker() { echo c-bucket; }",
-          "snapshot_stop() { :; }",
+          "snapshot_stop_clean() { :; }",
+          "snapshot_room() { :; }",
           // The run is cancelled during the copy, and again while the service starts, which also
           // ends Docker's own command.
           'snapshot_box() { kill -s TERM "$$"; }',
@@ -3212,7 +3214,7 @@ describe("storage server snapshots (feature 076, T7617)", () => {
           '  if [ ! -e cut ]; then : > cut; kill -s INT "$$"; return 130; fi',
           "  echo started",
           "}",
-          tar.replace(/> \S*\.tar;/, "> copy.tar;"),
+          tar.replace(/_half=\S+/, "_half=copy.tar"),
           "snapshot_tar bucket version",
         ].join("\n"),
       });
