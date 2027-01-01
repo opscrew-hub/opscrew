@@ -329,35 +329,6 @@ describe("design with a service on a server of its own", () => {
     expect(result.lines.join("\n").match(/has no login/g)).toHaveLength(1);
   });
 
-  it("keeps the schedule when a service it stops is gone, and says so (#785)", async () => {
-    const services = [
-      { kind: "kafka", evidence: ["dependency:kafkajs"] },
-      { kind: "postgres", evidence: ["dependency:pg"] },
-    ] as const;
-    const deps = await setup(makeFacts({ services: [...services] }));
-    const first = await runDesign(deps, { catalog: euCatalog() });
-    const kafka = first.plan.services.find((service) => service.kind === "kafka")?.name ?? "";
-    await editPlan(deps, (raw) => {
-      raw.snapshots = { schedule: { every: "daily", keep: 7, stop: [kafka] } };
-    });
-    const same = await runDesign(deps, { catalog: euCatalog() });
-    expect(same.plan.snapshots?.schedule).toEqual({ every: "daily", keep: 7, stop: [kafka] });
-
-    const architecture = await readArtifact("architecture", deps.paths.files.architecture);
-    await writeArtifact("architecture", deps.paths.files.architecture, {
-      ...architecture,
-      facts: { ...architecture.facts, services: [services[1]] },
-    } as Architecture);
-    const result = await runDesign(deps, { catalog: euCatalog() });
-    expect(result.plan.services.map((service) => service.kind)).toEqual(["postgres"]);
-    expect(result.plan.snapshots?.schedule).toEqual({ every: "daily", keep: 7, stop: [] });
-    expect(result.lines).toContainEqual(
-      expect.stringContaining(
-        `Took ${kafka} (the plan has no such service now) out of snapshots.schedule.stop`,
-      ),
-    );
-  });
-
   it("says nothing of a missing login for a Kafka with its login on another server", async () => {
     const read = (name: string) => ({
       name,

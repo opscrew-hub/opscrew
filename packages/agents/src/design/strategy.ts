@@ -116,7 +116,10 @@ function stopsForCopies({ provider }: SnapshotPlan["target"]): boolean {
   return onOneServer(provider) || provider === "localhost";
 }
 
-/** Why `plan` refuses the service `name` in `deploy.snapshotStop`; undefined when it can have it. */
+/**
+ * Why `plan` refuses the service `name` among those a snapshot stops (`deploy.snapshotStop`,
+ * `snapshots.schedule.stop`); undefined when it can have it.
+ */
 function notStoppable(plan: SnapshotPlan, name: string): string | undefined {
   const service = plan.services.find((candidate) => candidate.name === name);
   if (service === undefined) return "the plan has no such service now";
@@ -124,6 +127,44 @@ function notStoppable(plan: SnapshotPlan, name: string): string | undefined {
   return ONLINE_SNAPSHOT_KINDS.some((kind) => kind === service.kind)
     ? `a snapshot copies ${service.kind} while it runs`
     : undefined;
+}
+
+/**
+ * Of `names`, the services a snapshot stops, those `plan` can have: all of them go where no service
+ * stops for a copy, and an empty list, the user's choice of no service, stays.
+ */
+function keptStops(plan: SnapshotPlan, names: readonly string[] | undefined): string[] | undefined {
+  if (names === undefined || (names.length > 0 && !stopsForCopies(plan.target))) return undefined;
+  return names.filter((name) => notStoppable(plan, name) === undefined);
+}
+
+/**
+ * What a new design or a move says when `plan` can't keep the `names` of `setting`: those left out,
+ * each with its reason, and with none left what `each` snapshot leaves out. Undefined when all stay.
+ */
+function stopsNote(
+  plan: SnapshotPlan,
+  setting: string,
+  names: readonly string[],
+  each: string,
+): string | undefined {
+  if (names.length === 0) return undefined;
+  const kept = keptStops(plan, names);
+  if (kept === undefined) {
+    const { provider } = plan.target;
+    const where = isManagedCloudProvider(provider)
+      ? officialPluginSpec(provider).displayName
+      : targetName(provider);
+    return `${setting} (${listText(names)}) is left out: OpsCrew stops no service for a copy on ${where}.`;
+  }
+  const gone = names.flatMap((name) => {
+    const why = notStoppable(plan, name);
+    return why === undefined ? [] : [`${name} (${why})`];
+  });
+  if (gone.length === 0) return undefined;
+  const none =
+    kept.length === 0 ? `, so ${each} leaves out every service that must stop for a copy` : "";
+  return `Took ${listText(gone)} out of ${setting}, which is [${kept.join(", ")}] now${none}.`;
 }
 
 /**
@@ -137,46 +178,48 @@ export function snapshotSettings(
   plan: SnapshotPlan,
   deploy: DeployPlan["deploy"],
 ): Pick<DeployPlan["deploy"], "snapshots" | "keepSnapshots" | "snapshotStop"> {
-  const { snapshots, keepSnapshots, snapshotStop: names } = deploy;
+  const { snapshots, keepSnapshots } = deploy;
   if (plan.target.provider === "kubernetes") return {};
-  const stops = names?.length === 0 || stopsForCopies(plan.target);
+  const snapshotStop = keptStops(plan, deploy.snapshotStop);
   return {
     ...(snapshots === undefined ? {} : { snapshots }),
     ...(keepSnapshots === undefined ? {} : { keepSnapshots }),
-    ...(names === undefined || !stops
-      ? {}
-      : { snapshotStop: names.filter((name) => notStoppable(plan, name) === undefined) }),
+    ...(snapshotStop === undefined ? {} : { snapshotStop }),
   };
 }
 
-/**
- * What a new design or a move says when `plan` can't keep the names of `deploy.snapshotStop`: those
- * left out, each with its reason. Undefined when all stay.
- */
+/** What a new design or a move says when `plan` can't keep the names of `deploy.snapshotStop`. */
 export function snapshotStopNote(
   plan: SnapshotPlan,
   deploy: DeployPlan["deploy"],
 ): string | undefined {
-  const names = deploy.snapshotStop ?? [];
-  if (names.length === 0) return undefined;
-  const { provider } = plan.target;
-  if (!stopsForCopies(plan.target)) {
-    const where = isManagedCloudProvider(provider)
-      ? officialPluginSpec(provider).displayName
-      : targetName(provider);
-    return `deploy.snapshotStop (${listText(names)}) is left out: OpsCrew stops no service for a copy on ${where}.`;
-  }
-  const gone = names.flatMap((name) => {
-    const why = notStoppable(plan, name);
-    return why === undefined ? [] : [`${name} (${why})`];
-  });
-  if (gone.length === 0) return undefined;
-  const { snapshotStop: kept = [] } = snapshotSettings(plan, deploy);
-  const none =
-    kept.length === 0
-      ? ", so each release's snapshot leaves out every service that must stop for a copy"
-      : "";
-  return `Took ${listText(gone)} out of deploy.snapshotStop, which is [${kept.join(", ")}] now${none}.`;
+  return stopsNote(
+    plan,
+    "deploy.snapshotStop",
+    deploy.snapshotStop ?? [],
+    "each release's snapshot",
+  );
+}
+
+type SnapshotSchedule = NonNullable<DeployPlan["snapshots"]>["schedule"];
+
+/** `schedule` with the services of `stop` (the user's, for each scheduled snapshot) `plan` can have. */
+export function withScheduleStops<T extends NonNullable<SnapshotSchedule>>(
+  plan: SnapshotPlan,
+  schedule: T,
+  stop: readonly string[] | undefined,
+): T {
+  const { stop: _stop, ...rest } = schedule;
+  const kept = keptStops(plan, stop);
+  return { ...rest, ...(kept === undefined ? {} : { stop: kept }) } as T;
+}
+
+/** What a new design or a move says when `plan` can't keep the names of `snapshots.schedule.stop`. */
+export function scheduleStopsNote(
+  plan: SnapshotPlan,
+  schedule: SnapshotSchedule,
+): string | undefined {
+  return stopsNote(plan, "snapshots.schedule.stop", schedule?.stop ?? [], "a scheduled snapshot");
 }
 
 /**

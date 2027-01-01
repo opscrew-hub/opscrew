@@ -477,6 +477,7 @@ import {
 import {
   droppedOffsiteLine,
   noProviderBackupsText,
+  scheduleStopNote,
   snapshotDesignLines,
   withDesignedSnapshots,
 } from "./snapshots";
@@ -3461,9 +3462,10 @@ async function design(
       : [previewNeedsText(plan, cap)]),
   ].map(say);
   for (const line of componentLines) reporter.info(line);
-  const droppedOffsite = droppedOffsiteLine(plan, previous);
   const snapshotLines = [
-    ...(droppedOffsite === undefined ? [] : [droppedOffsite]),
+    ...[droppedOffsiteLine(plan, previous), scheduleStopNote(plan, previous)].filter(
+      (line) => line !== undefined,
+    ),
     ...snapshotDesignLines(plan, await commandFlags(paths.root, name, paths.app)),
   ].map(say);
   for (const line of snapshotLines) reporter.info(line);
