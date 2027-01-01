@@ -166,7 +166,8 @@ export const ENCRYPTION_TOOLS: Readonly<Record<EncryptionTool, EncryptionToolFac
     keyName: "age key",
     opensWith: "reader",
     deploys: false,
-    encrypt: (file) => `Encrypt the plain file with \`age -R <public keys> -o ${file} <plain file>\``,
+    encrypt: (file) =>
+      `Encrypt the plain file with \`age -R <public keys> -o ${file} <plain file>\``,
     addKey: (file) =>
       `Encrypt ${file} again from the plain file, with its public key as one more \`-r\``,
     replaceKey: (file) => `Encrypt ${file} again from the plain file, without its public key`,

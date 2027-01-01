@@ -113,23 +113,26 @@ describe("a file that is open on this computer", () => {
       timeout: 30_000,
     });
 
-  it.each(tools)("counts as %s encrypted it only where the tool opens files in place", async (tool) => {
-    const { path, good } = FILES[tool];
-    const plan = planWith(path);
-    const { root, deps, write } = await projectOf(plan);
-    await write(good);
-    git(root, "init", "-q");
-    git(root, "-c", "core.autocrlf=false", "add", "-f", "--", path);
-    git(root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "encrypted");
-    await write(`API_KEY=${PLAIN}\n`);
+  it.each(tools)(
+    "counts as %s encrypted it only where the tool opens files in place",
+    async (tool) => {
+      const { path, good } = FILES[tool];
+      const plan = planWith(path);
+      const { root, deps, write } = await projectOf(plan);
+      await write(good);
+      git(root, "init", "-q");
+      git(root, "-c", "core.autocrlf=false", "add", "-f", "--", path);
+      git(root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "encrypted");
+      await write(`API_KEY=${PLAIN}\n`);
 
-    const found = await readEncryptedEnvFile(deps, plan);
-    if (ENCRYPTION_TOOLS[tool].opensInPlace === undefined) {
-      expect(found).toBeUndefined();
-      await expect(readEncryptedEnvNames(deps, plan)).rejects.toThrow("is not a SOPS-encrypted");
-    } else {
-      expect(found).toMatchObject({ tool });
-      await expect(readEncryptedEnvNames(deps, plan)).rejects.toThrow("don't decrypt that yet");
-    }
-  });
+      const found = await readEncryptedEnvFile(deps, plan);
+      if (ENCRYPTION_TOOLS[tool].opensInPlace === undefined) {
+        expect(found).toBeUndefined();
+        await expect(readEncryptedEnvNames(deps, plan)).rejects.toThrow("is not a SOPS-encrypted");
+      } else {
+        expect(found).toMatchObject({ tool });
+        await expect(readEncryptedEnvNames(deps, plan)).rejects.toThrow("don't decrypt that yet");
+      }
+    },
+  );
 });

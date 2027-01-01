@@ -11,7 +11,7 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { generateAgeIdentity, type ReaderTool, READER_EXIT } from "@opscrew/core";
+import { generateAgeIdentity, READER_EXIT, type ReaderTool } from "@opscrew/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { docker } from "../__fixtures__/docker";
 import { IMAGES, TOOL_RELEASES, TOOLS } from "../pins";
@@ -48,9 +48,17 @@ function tools(name: string, script: string): string {
   mkdirSync(folder, { recursive: true });
   const user = `${process.getuid?.() ?? 0}:${process.getgid?.() ?? 0}`;
   return docker(
-    ["run", "--rm", "-i", "--network", "none", "--user", user, "-e", "HOME=/tmp"].concat(
-      ["-v", `${folder}:/work`, "-w", "/work", IMAGE, "bash", "-euo", "pipefail", "-s"],
-    ),
+    ["run", "--rm", "-i", "--network", "none", "--user", user, "-e", "HOME=/tmp"].concat([
+      "-v",
+      `${folder}:/work`,
+      "-w",
+      "/work",
+      IMAGE,
+      "bash",
+      "-euo",
+      "pipefail",
+      "-s",
+    ]),
     { input: `exec 2>&1\n${script}\n` },
   );
 }
@@ -118,7 +126,10 @@ function valuesOf(output: Buffer): Record<string, string> {
 function dotenvxGives(folder: string, file: string): Record<string, string> {
   const script = `dotenvx get -q -f ${file} > given.json 2> given.err || { cat given.err; exit 1; }`;
   tools(folder, script);
-  const given = JSON.parse(readFileSync(at(folder, "given.json"), "utf8")) as Record<string, string>;
+  const given = JSON.parse(readFileSync(at(folder, "given.json"), "utf8")) as Record<
+    string,
+    string
+  >;
   return Object.fromEntries(
     Object.entries(given).filter(([name]) => !name.startsWith("DOTENV_PUBLIC_KEY")),
   );
@@ -226,17 +237,21 @@ describe.skipIf(Boolean(reason))("the reader of encrypted files, with the real t
       ["a command in no quotes", "RUNS=$(echo ran)", "ran"],
       ["a variable", 'RUNS="$HOME"', "/tmp"],
       ["a variable in braces", 'RUNS="${HOME}"', "/tmp"],
-    ])("stops at %s, which dotenvx itself runs or replaces", (_what, line, given) => {
-      const folder = `dotenvx-runs-${randomBytes(3).toString("hex")}`;
-      const unsafe = encrypt(folder, `FINE=${secret}\n${line}\n`);
-      expect(dotenvxGives(folder, ".env.production").RUNS).toBe(given);
-      const message = refused(read("dotenvx", keys(folder), unsafe), READER_EXIT.file, [
-        secret,
-        "echo ran",
-        "HOME",
-      ]);
-      expect(message).toContain("RUNS");
-    }, 120_000);
+    ])(
+      "stops at %s, which dotenvx itself runs or replaces",
+      (_what, line, given) => {
+        const folder = `dotenvx-runs-${randomBytes(3).toString("hex")}`;
+        const unsafe = encrypt(folder, `FINE=${secret}\n${line}\n`);
+        expect(dotenvxGives(folder, ".env.production").RUNS).toBe(given);
+        const message = refused(read("dotenvx", keys(folder), unsafe), READER_EXIT.file, [
+          secret,
+          "echo ran",
+          "HOME",
+        ]);
+        expect(message).toContain("RUNS");
+      },
+      120_000,
+    );
 
     it("stops for another file's key, and for a file that is plain, cut off or changed", () => {
       refused(read("dotenvx", keys("dotenvx-other"), sealed), READER_EXIT.wrongKey, [secret]);
@@ -251,9 +266,9 @@ describe.skipIf(Boolean(reason))("the reader of encrypted files, with the real t
       );
       expect(message).toContain("UNQUOTED");
       const added = Buffer.concat([sealed, Buffer.from(`\nLATER=${secret}\n`)]);
-      expect(refused(read("dotenvx", keys("dotenvx"), added), READER_EXIT.file, [secret])).toContain(
-        "LATER",
-      );
+      expect(
+        refused(read("dotenvx", keys("dotenvx"), added), READER_EXIT.file, [secret]),
+      ).toContain("LATER");
       writeFileSync(at("no-key"), "not a key\n", { mode: 0o600 });
       refused(read("dotenvx", at("no-key"), sealed), READER_EXIT.noKey, ["not a key"]);
     }, 120_000);
@@ -290,13 +305,17 @@ describe.skipIf(Boolean(reason))("the reader of encrypted files, with the real t
       }
     }, 120_000);
 
-    it.each(["git-crypt", "git-crypt-named"])("opens what Git stores, byte for byte (%s)", (folder) => {
-      const sealed = readFileSync(at(folder, "env.sealed"));
-      expect(sealed.includes(secret)).toBe(false);
-      expect(opened("git-crypt", at(folder, "key"), sealed)).toEqual(text);
-      const big = opened("git-crypt", at(folder, "key"), readFileSync(at(folder, "bin.sealed")));
-      expect(big.equals(binary)).toBe(true);
-    }, 60_000);
+    it.each(["git-crypt", "git-crypt-named"])(
+      "opens what Git stores, byte for byte (%s)",
+      (folder) => {
+        const sealed = readFileSync(at(folder, "env.sealed"));
+        expect(sealed.includes(secret)).toBe(false);
+        expect(opened("git-crypt", at(folder, "key"), sealed)).toEqual(text);
+        const big = opened("git-crypt", at(folder, "key"), readFileSync(at(folder, "bin.sealed")));
+        expect(big.equals(binary)).toBe(true);
+      },
+      60_000,
+    );
 
     it("stops for another repository's key, and for a file that is plain, cut off or changed", () => {
       const key = at("git-crypt", "key");
@@ -352,7 +371,9 @@ describe.skipIf(Boolean(reason))("the reader of encrypted files, with the real t
       const own = at("age", "own");
       const sealed = readFileSync(at("age", "env.age"));
       const big = readFileSync(at("age", "bin.age"));
-      refused(read("age", own, readFileSync(at("age", "other.age"))), READER_EXIT.wrongKey, [secret]);
+      refused(read("age", own, readFileSync(at("age", "other.age"))), READER_EXIT.wrongKey, [
+        secret,
+      ]);
       refused(read("age", own, text), READER_EXIT.file, [secret]);
       refused(read("age", own, sealed.subarray(0, -1)), READER_EXIT.file, [secret]);
       refused(read("age", own, big.subarray(0, -10)), READER_EXIT.file);

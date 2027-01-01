@@ -30,7 +30,9 @@ async function problem(tool: ReaderTool, content: Buffer | string, key: Buffer |
   const { code, message, hint = "" } = error as OpsCrewError;
   const text = `${message} ${hint}`;
   expect(text).not.toContain(SECRET);
-  for (const part of Buffer.from(key).toString("latin1").match(/\w{20,}/g) ?? []) {
+  for (const part of Buffer.from(key)
+    .toString("latin1")
+    .match(/\w{20,}/g) ?? []) {
     if (part !== "DOTENV_PRIVATE_KEY") expect(text).not.toContain(part);
   }
   return { code, text };

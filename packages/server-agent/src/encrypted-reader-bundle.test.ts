@@ -16,7 +16,9 @@ describe("the encrypted-file reader's bundle", () => {
 
   it("imports only Node's built-in modules", () => {
     const specifiers = [
-      ...ENCRYPTED_READER_SCRIPT.matchAll(/^\s*(?:import|export)\b[^"'`;]*?\bfrom\s*["']([^"']+)["']/gm),
+      ...ENCRYPTED_READER_SCRIPT.matchAll(
+        /^\s*(?:import|export)\b[^"'`;]*?\bfrom\s*["']([^"']+)["']/gm,
+      ),
       ...ENCRYPTED_READER_SCRIPT.matchAll(/^\s*import\s*["']([^"']+)["']/gm),
       ...ENCRYPTED_READER_SCRIPT.matchAll(/\bimport\(\s*["']([^"']+)["']\s*\)/g),
       ...ENCRYPTED_READER_SCRIPT.matchAll(/\brequire\(\s*["']([^"']+)["']\s*\)/g),

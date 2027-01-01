@@ -30,8 +30,7 @@ const LINE = /^\s*(?:export\s+)?([\w.-]+)\s*=\s*(.*)$/;
 /** A value dotenvx wrote: in the quotes the plain one had, with the comment it had. */
 const SEALED = /^(["'`]?)encrypted:([A-Za-z0-9+/]+={0,2})\1\s*(?:#.*)?$/;
 const EMPTY = /^(?:""|''|``)?\s*(?:#.*)?$/;
-const PUBLIC_KEY_VALUE =
-  /^(["'`]?)(0[23][0-9a-fA-F]{64}|04[0-9a-fA-F]{128})\1\s*(?:#.*)?$/;
+const PUBLIC_KEY_VALUE = /^(["'`]?)(0[23][0-9a-fA-F]{64}|04[0-9a-fA-F]{128})\1\s*(?:#.*)?$/;
 /** A name an environment variable can have everywhere the app's values go. */
 const VARIABLE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
@@ -54,7 +53,14 @@ interface SealedFile {
 }
 
 const names = (found: readonly string[]) => [...new Set(found)].map(shownValueName).join(", ");
-const compressed = (key: string) => ECDH.convertKey(key, CURVE, "hex", "hex", "compressed");
+/** A public key in its short form; undefined when it is no point on the curve. */
+function compressed(key: string): string | undefined {
+  try {
+    return ECDH.convertKey(key, CURVE, "hex", "hex", "compressed") as string;
+  } catch {
+    return undefined;
+  }
+}
 
 /** The file's lines, each of which has to be one that dotenvx wrote: nothing is passed over. */
 function parse(file: string, text: string): SealedFile {
@@ -69,11 +75,11 @@ function parse(file: string, text: string): SealedFile {
     }
     if (name.startsWith("DOTENV_PUBLIC_KEY")) {
       const key = PUBLIC_KEY_VALUE.exec(value)?.[2];
-      try {
-        parsed.publicKeys.push(compressed(key ?? ""));
-      } catch {
+      const publicKey = key === undefined ? undefined : compressed(key);
+      if (publicKey === undefined) {
         throw damagedFile(file, `its ${shownValueName(name)} isn't a public key`);
       }
+      parsed.publicKeys.push(publicKey);
       continue;
     }
     if (!VARIABLE.test(name)) {

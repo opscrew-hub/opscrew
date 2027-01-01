@@ -4,8 +4,8 @@
  */
 import { isAbsolute, join, resolve } from "node:path";
 import {
-  type EncryptedFile,
   ENCRYPTION_TOOLS,
+  type EncryptedFile,
   type EncryptionTool,
   encryptedFile,
   gitSync,

@@ -38,7 +38,12 @@ const mount = (source: string, target: string) =>
  * Docker would write the plain text into the container's log on the runner's disk, so it keeps none.
  * The program runs as the runner's user: without capabilities even root can't read that user's key.
  */
-export function encryptedReaderCommand({ tool, file, script, keyFile }: EncryptedReaderRun): string {
+export function encryptedReaderCommand({
+  tool,
+  file,
+  script,
+  keyFile,
+}: EncryptedReaderRun): string {
   return [
     "docker run --rm -i --log-driver none --network none --read-only --cap-drop ALL",
     '--security-opt no-new-privileges --user "$(id -u):$(id -g)"',

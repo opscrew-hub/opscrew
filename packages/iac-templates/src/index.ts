@@ -194,6 +194,12 @@ export {
 } from "./runtime/companions";
 export { oneOffStart, STORAGE_MOUNT, storageFolder } from "./runtime/components";
 export {
+  ENCRYPTED_READER_FILE,
+  type EncryptedReaderRun,
+  encryptedReaderCommand,
+  renderEncryptedReader,
+} from "./runtime/encrypted-reader";
+export {
   buildGameAgentBounds,
   checkGameServerAgent,
   GAME_AGENT_APP_CONTROL_DIR,
@@ -229,12 +235,6 @@ export {
   renderGameAgentBounds,
   renderGameAgentFiles,
 } from "./runtime/game-agent";
-export {
-  ENCRYPTED_READER_FILE,
-  type EncryptedReaderRun,
-  encryptedReaderCommand,
-  renderEncryptedReader,
-} from "./runtime/encrypted-reader";
 export { renderGameAgentScript } from "./runtime/game-agent-script";
 export {
   appHealthcheck,

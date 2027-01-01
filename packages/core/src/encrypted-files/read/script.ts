@@ -43,7 +43,10 @@ export async function runEncryptedReader(
   };
   const [tool = "", keyFile, file, ...more] = args;
   if (!isReaderTool(tool) || keyFile === undefined || file === undefined || more.length > 0) {
-    return stop(READER_EXIT.failed, "Usage: read-encrypted.mjs <dotenvx|git-crypt|age> <key file> <name>");
+    return stop(
+      READER_EXIT.failed,
+      "Usage: read-encrypted.mjs <dotenvx|git-crypt|age> <key file> <name>",
+    );
   }
   let key: Buffer;
   try {
