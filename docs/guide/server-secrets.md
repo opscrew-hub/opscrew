@@ -129,7 +129,8 @@ again, and says under which name. OpsCrew never stores that token there itself.
 ## Move to another server
 
 [`npx opscrew retarget`](retarget.md) deploys to the new server with the Git host's secrets, so it refuses this
-setting. Move back to the Git host as above, run `retarget`, then turn the setting on again.
+setting. Move back to the Git host as above, run `retarget`, then turn the setting on again. The same goes for
+[a move to another Cloudflare account](cloudflare-move.md).
 
 ## When the server is lost
 

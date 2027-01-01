@@ -81,7 +81,7 @@ describe("who writes a secret at a Git host (122, D4)", () => {
         "agents/src/provision/promotion.ts",
         "agents/src/rotate/storage.ts",
         "agents/src/serverless/shared.ts",
-        // Another Cloudflare account, which only an app with secrets at GitHub moves to.
+        // A move to another Cloudflare account, refused at its start (`requireSecretsOnGitHub`).
         "agents/src/cloudflare-move/deploy-secrets.ts",
         // A move to another server, refused at its start (`refuseServerSecrets`).
         "agents/src/retarget/steps.ts",
