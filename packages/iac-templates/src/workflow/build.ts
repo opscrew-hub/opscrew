@@ -12,7 +12,7 @@ import {
 } from "@opscrew/plan-schema";
 import { appRoot } from "../app-root";
 import { SECRET_FILE_PATTERNS } from "../docker";
-import { supercronic, supercronicAdd } from "../docker/stacks";
+import { isBuildValue, supercronic, supercronicAdd } from "../docker/stacks";
 import { ACTIONS, IMAGES, TOOLS, toolDownloadUrl } from "../pins";
 import { railpackLaravel } from "../railpack-laravel";
 import {
@@ -41,6 +41,7 @@ import {
   imageFolder,
   imageSubpath,
   job,
+  opscrew,
   planFilePath,
   run,
   secret,
@@ -834,6 +835,41 @@ function buildpacksSteps(plan: DeployPlan): string[] {
 }
 
 /**
+ * What stands for a secret's value when Railpack plans the build: it leaves a name with an empty
+ * value out of its plan, and then the build never gets that secret. The plan has to have the name
+ * alone, so {@link nameOnlyCheck} stops a build whose plan has this text.
+ */
+export const RAILPACK_NAME_ONLY = "opscrew-name-only";
+
+/**
+ * After Railpack planned the build: stops when it used {@link RAILPACK_NAME_ONLY} as a value, which
+ * it does for a secret named as one of its own settings (`RAILPACK_BUILD_CMD`), and says which
+ * secret build values the Git host doesn't have: the plan never names those, so the image is built
+ * without them.
+ */
+function nameOnlyCheck(plan: DeployPlan, secrets: DeployPlan["app"]["env"]): string[] {
+  if (secrets.length === 0) return [];
+  const fromFile = new Set(fileBuildSecrets(plan).map(({ name }) => name));
+  const stored = buildSecretsOf(plan).length === 0 ? [] : secrets;
+  const needed = stored.filter(({ name, optional }) => optional !== true && !fromFile.has(name));
+  return [
+    `if grep -q ${RAILPACK_NAME_ONLY} "$RUNNER_TEMP/railpack-plan.json"; then`,
+    `  echo "::error::Railpack reads a secret build value of ${planFilePath(plan)} as one of its own settings, which can't be secret, so nothing was built. Look for a variable whose name starts with RAILPACK_ there and set secret: false on it, or give it another name. Then run \\\`${opscrew(plan, "provision")}\\\` again."`,
+    "  exit 1",
+    "fi",
+    ...(needed.length === 0
+      ? []
+      : [
+          `for name in ${needed.map(({ name }) => name).join(" ")}; do`,
+          '  if ! grep -q "^$name=." <<< "${BUILD_SECRETS:-}"; then',
+          `    echo "::warning::$name is a secret build value in ${planFilePath(plan)}, but it isn't stored with the Git host, so the image is built without it. Store it with \\\`${opscrew(plan, "values set")} $name\\\`, then run this again."`,
+          "  fi",
+          "done",
+        ]),
+  ];
+}
+
+/**
  * Railpack: installs the pinned CLI (checksum from pins.ts), plans the build with the runtime
  * version, a plain PHP app's web root ({@link webRootSetting}), a PHP app's extensions
  * ({@link phpExtensionsRead}), the non-secret build values and the names of the secret ones,
@@ -860,8 +896,8 @@ function railpackSteps(plan: DeployPlan): string[] {
     ...(php ? ["RAILPACK_PHP_EXTENSIONS=${{ steps.prepare.outputs.php_extensions }}"] : []),
   ];
   const fromFile = fileBuildSecrets(plan);
-  // Railpack leaves a name with an empty value out of its plan, and the build never gets that secret.
-  const named = fromFile.length === 0 ? "" : "named";
+  const secretValues = plan.app.env.filter((one) => one.secret && isBuildValue(one));
+  const named = secretValues.length === 0 ? "" : RAILPACK_NAME_ONLY;
   return [
     ...installTool(plan, "railpack", "Railpack"),
     "- id: prepare",
@@ -893,6 +929,7 @@ function railpackSteps(plan: DeployPlan): string[] {
       '  echo "::error::Railpack could not plan the build (exit code $code); its output above says why."',
       "  exit 1",
       "fi",
+      ...nameOnlyCheck(plan, secretValues),
       // A new non-secret value changes the cache key, so it is not served from the cache.
       ...(buildsOnRunner(plan)
         ? [

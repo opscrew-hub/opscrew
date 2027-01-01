@@ -14,6 +14,7 @@ import { renderEncryptedReader } from "../runtime/encrypted-reader";
 import { DOCKER_READER, FILE, GPG, seal, secret } from "./__fixtures__/encrypted";
 import { withBuild } from "./__fixtures__/plans";
 import { fakeBin, runSh, shWorks, write } from "./__fixtures__/sh";
+import { RAILPACK_NAME_ONLY } from "./build";
 import {
   decryptEncryptedEnvLines,
   encryptedReaderPath,
@@ -137,11 +138,13 @@ describe("the pipelines of such a build", () => {
     }
   });
 
-  it("names each secret to Railpack with a value, as it leaves a name without one out of its plan", () => {
+  it("names each secret to Railpack, those of the file too", () => {
     const steps = buildSteps(buildPlan("github-actions", { builder: "railpack" }));
     const script = steps.find(({ id }) => id === "prepare")?.run ?? "";
-    expect(script).toContain("--env NPM_TOKEN=named");
-    expect(script).toContain('--env "${line%%=*}=named"');
+    expect(script).toContain(`--env NPM_TOKEN=${RAILPACK_NAME_ONLY}`);
+    expect(script).toContain(`--env "\${line%%=*}=${RAILPACK_NAME_ONLY}"`);
+    // The step that opens the file says when it lacks one.
+    expect(script).not.toContain("::warning::$name");
   });
 
   it("gives the finished image the provenance and the SBOM it has without the file", () => {

@@ -26,6 +26,7 @@ import {
   withProcesses,
   withSqlite,
 } from "./__fixtures__/plans";
+import { RAILPACK_NAME_ONLY } from "./build";
 import { DEPLOY_SECRETS, renderWorkflow } from "./index";
 
 type Step = {
@@ -1178,6 +1179,80 @@ describe.skipIf(!bashWorks())("the build scripts in bash", { timeout: 180_000 },
         .trim()
         .split("\n"),
     ).toHaveLength(1);
+  });
+
+  describe("with a secret build value in the plan", () => {
+    const withEnv = (...env: DeployPlan["app"]["env"]) => {
+      const plan = planFor("railpack");
+      return DeployPlanSchema.parse({ ...plan, app: { ...plan.app, env } });
+    };
+    const npm = { name: "NPM_TOKEN", secret: true, source: "user", buildSecret: true } as const;
+    const prepare = (plan: DeployPlan) => step(buildJob(plan), "prepare")?.run ?? "";
+    /** Railpack, whose plan has the names alone, and with `reads` that one's value too. */
+    const railpack = (reads = "-") =>
+      [
+        "railpack() {",
+        '  echo "$@" > "$RUNNER_TEMP/calls"; : > "$RUNNER_TEMP/railpack-plan.json"',
+        '  for word in "$@"; do',
+        `    case "$word" in ${reads}=*) echo "\${word#*=}" >> "$RUNNER_TEMP/railpack-plan.json" ;; esac`,
+        "  done",
+        "}",
+      ].join("\n");
+
+    it("names it with a text in place of the value, as Railpack drops a name without one", () => {
+      const token = fakeSecret("github-token");
+      const result = bash(`${railpack()}\n${prepare(withEnv(npm))}`, {
+        BUILD_ENV: "A=1\n",
+        BUILD_SECRETS: `NPM_TOKEN=${token}\n`,
+      });
+      expect(result.status, result.output).toBe(0);
+      expect(result.output).not.toContain("::warning::");
+      const calls = readFileSync(join(work, "tmp", "calls"), "utf8");
+      expect(calls).toMatch(new RegExp(`--env A=1 --env NPM_TOKEN=${RAILPACK_NAME_ONLY}\n$`));
+      expect(calls).not.toContain(token);
+    });
+
+    it("builds nothing when Railpack took that text for a setting of its own", () => {
+      const plan = withEnv({ ...npm, name: "RAILPACK_BUILD_CMD" });
+      const result = bash(`${railpack("RAILPACK_BUILD_CMD")}\n${prepare(plan)}`, {
+        BUILD_SECRETS: `RAILPACK_BUILD_CMD=${fakeSecret("github-token")}\n`,
+      });
+      expect(result.status).toBe(1);
+      expect(result.output).toContain("::error::Railpack reads a secret build value");
+      expect(output()).toBe("");
+    });
+
+    it("says which one isn't stored, and doesn't name it to Railpack", () => {
+      const plan = withEnv(
+        npm,
+        { ...npm, name: "SENTRY_TOKEN" },
+        { ...npm, name: "EXTRA_TOKEN", optional: true },
+      );
+      const result = bash(`${railpack()}\n${prepare(plan)}`, {
+        BUILD_SECRETS: `NPM_TOKEN=${fakeSecret("github-token")}\n`,
+      });
+      expect(result.status, result.output).toBe(0);
+      expect(result.output).toContain("::warning::SENTRY_TOKEN is a secret build value");
+      expect(result.output).toContain("`opscrew values set SENTRY_TOKEN`");
+      expect(result.output.match(/::warning::/g)).toHaveLength(1);
+      const calls = readFileSync(join(work, "tmp", "calls"), "utf8");
+      expect(calls).not.toMatch(/SENTRY_TOKEN|EXTRA_TOKEN/);
+    });
+
+    it("leaves the pipeline of every other app as it was", () => {
+      const before = rendered(planFor("railpack"));
+      const others = [
+        withEnv({ name: "API_TOKEN", secret: true, source: "user" }),
+        withEnv({ name: "NEXT_PUBLIC_SITE", secret: false, source: "user" }),
+      ];
+      for (const plan of others) {
+        expect(buildJob(plan)).toEqual(parse(before).jobs.build);
+      }
+      for (const builder of ["own-dockerfile", "buildpacks"] as const) {
+        expect(rendered(planFor(builder))).not.toContain(RAILPACK_NAME_ONLY);
+      }
+      expect(before).not.toContain(RAILPACK_NAME_ONLY);
+    });
   });
 
   it("gives railpack prepare a plain PHP app's web root and drivers before the build values", () => {

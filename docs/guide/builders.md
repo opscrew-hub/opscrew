@@ -481,7 +481,10 @@ machine builds the image, the value can come from
   app with a Ruby runtime, for [private npm packages](ruby-runtimes.md#private-npm-packages).
   OpsCrew refuses the mark on any other variable there.
 - **Railpack** gets it as a build secret. Its `composer install` step reads the ones whose names
-  start with `COMPOSER`.
+  start with `COMPOSER`. While Railpack plans the build it sees only the name, so its own
+  settings (`RAILPACK_…`) can't be secret: the workflow stops before the build when one got into the
+  plan. A value that isn't stored yet is named in a warning in the workflow's log, and the image is
+  built without it.
 - **Buildpacks** has no secret mounts, so OpsCrew refuses the mark there.
 
 OpsCrew also refuses the mark where no build could read it: on a managed cloud (AWS, Azure, Google

@@ -5,7 +5,10 @@
  * them, each job with a new Buildx builder as `setup-buildx-action` makes it:
  * - GitHub's build of the user's own Dockerfile, which pushes the finished image;
  * - GitHub's build with Railpack, from its plan to the image the seal starts from;
- * - GitLab's build job.
+ * - GitLab's build job;
+ * - GitHub's build with Railpack of a plan without an encrypted file, whose secrets the Git host has,
+ *   to the finished image. `build-push-action`'s steps run as the same `docker buildx build`, without
+ *   GitHub's cache.
  *
  * After each, no value may be in any layer, configuration or provenance in the registry, in the
  * layers of the build's cache (the folder the job keeps on the machine, and the builder's own), in
@@ -31,6 +34,7 @@ import { testContext, testPlan } from "../__fixtures__/plans";
 import { IMAGES } from "../pins";
 import { withBuild } from "./__fixtures__/plans";
 import { skipReason } from "./__fixtures__/sh";
+import { RAILPACK_NAME_ONLY } from "./build";
 import { renderWorkflowFiles } from "./index";
 
 const reason =
@@ -99,7 +103,12 @@ function pushed<T>(look: (folder: string) => T): T {
   }
 }
 
-function planFor(provider: DeployPlan["cicd"]["provider"], builder: "own-dockerfile" | "railpack") {
+/** Without `file` the plan has no encrypted file; `more` are further secret build values. */
+function planFor(
+  provider: DeployPlan["cicd"]["provider"],
+  builder: "own-dockerfile" | "railpack",
+  { file = true, more = [] }: { file?: boolean; more?: string[] } = {},
+) {
   const base = withBuild(testPlan(), builder, { language: "node", version: "22" });
   const { registry: kind, workflowPath } = CICD_HOSTS[provider];
   const mark = { secret: true, source: "user", buildSecret: true };
@@ -112,6 +121,7 @@ function planFor(provider: DeployPlan["cicd"]["provider"], builder: "own-dockerf
         { name: "API_TOKEN", secret: true, source: "user" },
         { name: "NPM_TOKEN", ...mark },
         { name: "STORED_TOKEN", ...mark },
+        ...more.map((name) => ({ name, ...mark })),
       ],
     },
     services: [],
@@ -129,7 +139,7 @@ function planFor(provider: DeployPlan["cicd"]["provider"], builder: "own-dockerf
       runner: "host",
       runnerHost: { name: "builder", arch: "amd64" },
       build: "runner",
-      encryptedEnvFile: ENV_FILE,
+      ...(file ? { encryptedEnvFile: ENV_FILE } : {}),
     },
   });
 }
@@ -171,13 +181,15 @@ function repository(name: string, plan: DeployPlan, files: Record<string, string
   };
   git("init", "-q", "-b", "main");
   git("remote", "add", "origin", `https://github.com/acme/${APP}.git`);
-  /** Commits the file with `values`, encrypted for the runner. */
+  /** Commits the file with `values`, encrypted for the runner; without any, the app's files alone. */
   const commit = (values: Record<string, string>) => {
     secrets.push(...Object.values(values));
     const text = Object.entries(values)
       .map(([variable, one]) => `${variable}=${one}\n`)
       .join("");
-    writeFileSync(join(root, ENV_FILE), ageEncrypt(Buffer.from(text), [identity.recipient]));
+    if (text !== "") {
+      writeFileSync(join(root, ENV_FILE), ageEncrypt(Buffer.from(text), [identity.recipient]));
+    }
     git("add", "-A", "-f");
     git("commit", "-q", "-m", "values");
     return git("rev-parse", "HEAD");
@@ -222,15 +234,58 @@ interface Step {
   id?: string;
   name?: string;
   uses?: string;
+  with?: Record<string, unknown>;
   env?: Record<string, unknown>;
   run?: string;
 }
 
-/** GitHub's build job up to the step that builds the image, with a builder of its own. */
-function githubBuild(repo: ReturnType<typeof repository>, commit: string, stored: string) {
+/** What `build-push-action` runs for its inputs `given`, whose cache is GitHub's own. */
+function buildPush(given: Record<string, string>, cwd: string, env: Record<string, string>) {
+  const { context = ".", file, push, tags, provenance, sbom, secrets: values, ...rest } = given;
+  const known = ["build-args", "cache-from", "cache-to"];
+  expect(Object.keys(rest).filter((name) => !known.includes(name))).toEqual([]);
+  expect(push).toBe("true");
+  const lines = (text = "") => text.split("\n").filter((line) => line.trim() !== "");
+  const metadata = join(work, "tmp", "metadata.json");
+  const secret: Record<string, string> = {};
+  const args = ["--push", "--metadata-file", metadata, "--tag", tags ?? "", "--file", file ?? ""];
+  for (const line of lines(rest["build-args"])) args.push("--build-arg", line);
+  for (const line of lines(values)) {
+    const at = line.indexOf("=");
+    const name = line.slice(0, at);
+    secret[`GIVEN_${name}`] = line.slice(at + 1);
+    args.push("--secret", `id=${name},env=GIVEN_${name}`);
+  }
+  args.push(`--provenance=${provenance}`, `--sbom=${sbom ?? "false"}`, context);
+  const words = args.map((word) => `'${word.replaceAll("'", "'\\''")}'`).join(" ");
+  const done = run(`docker buildx build ${words}`, cwd, { ...env, ...secret });
+  const digest =
+    done.status === 0
+      ? (JSON.parse(readFileSync(metadata, "utf8"))["containerimage.digest"] as string)
+      : "";
+  rmSync(metadata, { force: true });
+  return { ...done, digest };
+}
+
+/**
+ * GitHub's build job with a builder of its own: up to the step that builds the image from the file's
+ * secrets, and in a plan without the file up to the finished image (`push`).
+ */
+function githubBuild(
+  repo: ReturnType<typeof repository>,
+  commit: string,
+  stored: string,
+  o: {
+    /** The step whose failure is expected, and then the log is the result. */
+    failsAt?: string;
+    /** What the secret has once the build is planned. */
+    later?: string;
+  } = {},
+): string {
   const { jobs } = parse(repo.content) as { jobs: { build: { steps: Step[] } } };
   const steps = jobs.build.steps;
-  const last = steps.findIndex((step) => step.run?.includes("docker buildx build") === true);
+  const opens = steps.findIndex((step) => step.run?.includes("docker buildx build") === true);
+  const last = opens < 0 ? steps.findIndex(({ id }) => id === "push") : opens;
   expect(last).toBeGreaterThan(0);
   const builder = `opscrew-encbuild-${RUN}-${builders.size}`;
   const config = join(work, "tmp", "buildkitd.toml");
@@ -246,24 +301,28 @@ function githubBuild(repo: ReturnType<typeof repository>, commit: string, stored
   );
   builders.add(builder);
   const outputs: Record<string, { outputs: Record<string, string> }> = {};
+  const given = stored.includes("=") ? stored : `STORED_TOKEN=${stored}\n`;
   const text = (raw: unknown) =>
     String(raw).replace(/\$\{\{(.*?)\}\}/g, (_, expression: string) =>
       String(
         runInNewContext(expression, {
           steps: outputs,
-          secrets: { OPSCREW_BUILD_SECRETS: `STORED_TOKEN=${stored}\n` },
+          secrets: { OPSCREW_BUILD_SECRETS: outputs.prepare ? (o.later ?? given) : given },
           github: { sha: commit },
+          runner: { temp: join(work, "tmp") },
         }) ?? "",
       ),
     );
   let done = { status: 0 as number | null, log: "" };
   try {
     for (const step of steps.slice(0, last + 1)) {
+      const builds = step.uses?.startsWith("docker/build-push-action@") === true;
+      if (step.run === undefined && !builds) continue;
       // The settings of its own are this test's HOME.
-      if (step.run === undefined || step.name?.startsWith("Keep this job's Docker")) continue;
+      if (step.name?.startsWith("Keep this job's Docker")) continue;
       const output = join(work, "tmp", "output");
       writeFileSync(output, "");
-      done = run(step.run, repo.root, {
+      const env = {
         BUILDX_BUILDER: builder,
         GITHUB_OUTPUT: output,
         GITHUB_PATH: join(work, "tmp", "path"),
@@ -274,7 +333,18 @@ function githubBuild(repo: ReturnType<typeof repository>, commit: string, stored
         GITHUB_RUN_ID: "7",
         RUNNER_OS: "Linux",
         ...Object.fromEntries(Object.entries(step.env ?? {}).map(([name, v]) => [name, text(v)])),
-      });
+      };
+      if (builds) {
+        const inputs = Object.entries(step.with ?? {}).map(([name, v]) => [name, text(v)]);
+        const built = buildPush(Object.fromEntries(inputs), repo.root, env);
+        done = built;
+        writeFileSync(output, `digest=${built.digest}\n`);
+      } else done = run(step.run ?? "", repo.root, env);
+      if (step.id !== undefined && step.id === o.failsAt) {
+        expect(done.status, done.log).not.toBe(0);
+        rmSync(output);
+        return done.log;
+      }
       expect(done.status, done.log).toBe(0);
       if (step.id !== undefined) {
         outputs[step.id] = {
@@ -409,7 +479,8 @@ describe.skipIf(Boolean(reason))("builds with secrets of the encrypted file (T12
     expect(untagged()).toBe(untaggedBefore);
   }, 1_200_000);
 
-  it("GitHub's build with Railpack", () => {
+  /** An app of Node that Railpack builds, whose build says what it got of its secrets. */
+  const railpackApp = () => {
     const build = [
       'const { mkdirSync, writeFileSync } = require("node:fs");',
       `mkdirSync("out", { recursive: true });`,
@@ -418,11 +489,15 @@ describe.skipIf(Boolean(reason))("builds with secrets of the encrypted file (T12
       'writeFileSync("built", require("node:crypto").randomUUID());',
       `writeFileSync("stage", ${JSON.stringify(STAGE)});`,
     ].join("\n");
-    const repo = repository("railpack", planFor("github-actions", "railpack"), {
+    return {
       "package.json": `${JSON.stringify({ name: "shop", version: "1.0.0", scripts: { build: "node build.js", start: "node index.js" } })}\n`,
       "build.js": `${build}\n`,
       "index.js": "setInterval(() => {}, 1000);\n",
-    });
+    };
+  };
+
+  it("GitHub's build with Railpack", () => {
+    const repo = repository("railpack", planFor("github-actions", "railpack"), railpackApp());
     const stored = value(20);
     secrets.push(stored);
     const first = repo.commit({ NPM_TOKEN: value(9), API_TOKEN: value(30) });
@@ -434,6 +509,48 @@ describe.skipIf(Boolean(reason))("builds with secrets of the encrypted file (T12
     const next = githubBuild(repo, second, stored);
     expect(told(next).size).toBe("26 40");
     nothingLeft(next);
+  }, 1_800_000);
+
+  it("GitHub's build with Railpack of secrets the Git host has, without an encrypted file", () => {
+    const plan = planFor("github-actions", "railpack", { file: false });
+    const repo = repository("railpack-stored", plan, railpackApp());
+    const commit = repo.commit({});
+    const [npm, stored] = [value(9), value(20)];
+    secrets.push(npm, stored);
+    const both = `NPM_TOKEN=${npm}\nSTORED_TOKEN=${stored}\n`;
+    const image = githubBuild(repo, commit, both);
+    expect(told(image).size).toBe("18 40");
+    nothingLeft(image);
+    const provenance = docker(
+      ["buildx", "imagetools", "inspect", image].concat(["--format", "{{json .Provenance}}"]),
+    );
+    expect(provenance).toContain("buildkit");
+    for (const secret of secrets) expect(provenance.includes(secret)).toBe(false);
+
+    // One isn't stored: the log says so, and the build has nothing in its place.
+    const without = githubBuild(repo, commit, `NPM_TOKEN=${npm}\n`);
+    expect(told(without).size).toBe("18 0");
+    expect(logs.join("\n")).toContain("::warning::STORED_TOKEN is a secret build value");
+    // One that Railpack's plan names and the build doesn't get: no image.
+    const gone = githubBuild(repo, commit, both, {
+      failsAt: "railpack",
+      later: `NPM_TOKEN=${npm}\n`,
+    });
+    expect(gone).toMatch(/STORED_TOKEN.*not found/);
+    // The text that stands for a value while Railpack plans is in no image of any build here.
+    expect(pushed((folder) => holding(folder, [RAILPACK_NAME_ONLY]))).toEqual([]);
+
+    // Railpack would take this one's text as the build's command, so nothing is built.
+    const setting = planFor("github-actions", "railpack", {
+      file: false,
+      more: ["RAILPACK_BUILD_CMD"],
+    });
+    const other = repository("railpack-setting", setting, railpackApp());
+    const log = githubBuild(other, other.commit({}), `${both}RAILPACK_BUILD_CMD=${npm}\n`, {
+      failsAt: "prepare",
+    });
+    expect(log).toContain("::error::Railpack reads a secret build value");
+    nothingLeft(image);
   }, 1_800_000);
 
   it("GitLab's build job", () => {
