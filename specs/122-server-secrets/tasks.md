@@ -79,7 +79,7 @@ one before, except T12213, which needs only T12209. Run Vitest with `--maxWorker
     `pnpm --filter @opscrew/agents exec vitest run --maxWorkers=2 src/runners src/retarget src/provision/own` and
     `pnpm turbo run typecheck --filter=@opscrew/agents --filter=@opscrew/connector-github`.
   - **Effort:** high.
-- [ ] T12211 `retarget` with the secrets on the server
+- [x] T12211 `retarget` with the secrets on the server
   - **Owns:** `packages/agents/src/retarget/**`, `packages/agents/src/provision/server-secrets*.ts`.
   - **Accept:** D13, D14, the table's steps and failures, and the refused cases with their way out. In each phase a fake GitHub holds
     no secret but the scheduled check's, and the old server's store is byte for byte as it was until the finish. After an
@@ -89,7 +89,7 @@ one before, except T12213, which needs only T12209. Run Vitest with `--maxWorker
   - **Verify:** `pnpm --filter @opscrew/agents exec vitest run --maxWorkers=2 src/retarget src/provision/server-secrets` and
     `pnpm turbo run typecheck --filter=@opscrew/agents`.
   - **Effort:** high.
-- [ ] T12212 `retarget --server-lost`
+- [x] T12212 `retarget --server-lost`
   - **Owns:** `packages/agents/src/retarget/**`.
   - **Accept:** D15, with the secrets on the server and at GitHub. It also works when GitHub no longer lists the lost runner, when the
     machine was set up anew at the same address, and when the old server dies in the middle of a move. Missing values,
@@ -98,7 +98,7 @@ one before, except T12213, which needs only T12209. Run Vitest with `--maxWorker
   - **Verify:** `pnpm --filter @opscrew/agents exec vitest run --maxWorkers=2 src/retarget` and
     `pnpm turbo run typecheck --filter=@opscrew/agents`.
   - **Effort:** medium.
-- [ ] T12213 `cloudflare move` with the secrets on the server
+- [x] T12213 `cloudflare move` with the secrets on the server
   - **Owns:** `packages/agents/src/cloudflare-move/**`, `packages/agents/src/provision/server-secrets-writers.test.ts`.
   - **Depends:** T12209.
   - **Accept:** D18 to D22. A run killed right before and right after the store's write recovers to the right account. A

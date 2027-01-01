@@ -2,11 +2,11 @@
  * The finish's step 1 (plan 7.1): what the app reads that names the account it runs on, pointed at
  * the account the move goes to. On a server, the deploy secrets that hold such values (the origin
  * certificate, the app's settings with its bucket's endpoint and key, the off-server copies'
- * settings) take B's in one `github-secrets` approval, then one deploy writes them on the server
- * and starts the app. In the user's Portainer, one stack plan with B's values, approved by its
- * hash. A site, GitHub Pages and a hosting account read nothing of the kind. Each change is kept by
- * its hash (`cloudflare-move/finish-point.json`, no value in it), so a run after it changes nothing
- * again.
+ * settings) take B's in one `github-secrets` approval, or in a host plan for an app that keeps them
+ * on its own server (`server-store.ts`), then one deploy starts the app on them. In the user's
+ * Portainer, one stack plan with B's values, approved by its hash. A site, GitHub Pages and a hosting
+ * account read nothing of the kind. Each change is kept by its hash
+ * (`cloudflare-move/finish-point.json`, no value in it), so a run after it changes nothing again.
  */
 
 import type { ApprovalRecord } from "@opscrew/contracts";
@@ -30,6 +30,7 @@ import {
   type DeployPlan,
   isHostingTarget,
   isServerlessProvider,
+  secretsOnServer,
 } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
@@ -69,6 +70,7 @@ import { SEALED, type StoredSecret, secretPlace, storeSecrets } from "./deploy-s
 import { moveFolder } from "./paths";
 import { readAppProgress } from "./progress";
 import { requireNoPromotion } from "./promotion";
+import { requireStoreOnA, storeWriteForB } from "./server-store";
 import { accountWords, appWords, bug, environmentDeps, lostWay, MOVE_PHASE } from "./texts";
 import type { MoveEnvironment, MoveSession, MoveSide, StepStop } from "./types";
 
@@ -83,7 +85,8 @@ export interface PointingAtB extends PointAtB {
   pointing: boolean;
   /**
    * The hash of the approval {@link PointingAtB.approve} asks (a script's `--approve <hash>`), and
-   * what that approval shows; absent when nothing is asked (B's values written already).
+   * what that approval shows; absent when nothing is asked (B's values written already). The hash of a
+   * host plan is known to a script alone: a terminal plans it when it asks.
    */
   asks?: { hash: string; details?: string };
   /**
@@ -280,7 +283,8 @@ async function recordedAppEnvForSide(
  * The deploy secrets `side`'s values take on a server, whether its `app.env` holds that side's
  * bucket settings already, and whether `/srv/apps/<app>/app.env` does not exist on the server yet
  * (no deploy has run there). A server that is given up counts as one without it: the app's values
- * come from this computer's record.
+ * come from this computer's record. So do those of an app that keeps its secrets on its server: one set
+ * after the last deploy is in the record, and not in `app.env` yet.
  */
 async function serverSecrets(
   session: MoveSession,
@@ -332,20 +336,35 @@ async function serverSecrets(
     const serverRead =
       environment.lost === true ? undefined : await serverAppEnv(session, environment);
     const text = serverRead?.text;
-    if (text === undefined) {
-      serverMissingAppEnv = true;
+    const fromRecord = secretsOnServer(plan);
+    serverMissingAppEnv = text === undefined;
+    if (text === undefined || fromRecord) {
       const reconstructed = await recordedAppEnvForSide(deps, plan, storage, side === "a" ? a : b);
       if (reconstructed === undefined) {
         throw new OpsCrewError(
           "PHASE_PRECONDITION",
-          `No ${appDir(plan)}/app.env exists on ${serverWords(plan)} yet, and this computer has no recorded app values (app_values.json), so OpsCrew cannot update ${DEPLOY_SECRETS.appEnv} to point at ${accountWords(session.accounts[side])}'s R2 bucket. Nothing was changed.`,
+          `${text === undefined ? `No ${appDir(plan)}/app.env exists on ${serverWords(plan)} yet, and this` : "This"} computer has no recorded app values (app_values.json), so OpsCrew cannot update ${DEPLOY_SECRETS.appEnv} to point at ${accountWords(session.accounts[side])}'s R2 bucket. Nothing was changed.`,
           {
             hint: `Restore the recovery copy (\`opscrew secrets restore\`) or run \`opscrew provision\` on this computer first so OpsCrew can update ${DEPLOY_SECRETS.appEnv}, then run \`${session.command}\` again.`,
           },
         );
       }
-      set.push(place(DEPLOY_SECRETS.appEnv, reconstructed));
-    } else {
+      set.push(
+        place(
+          DEPLOY_SECRETS.appEnv,
+          fromRecord && environment.lost !== true
+            ? await stripEncryptedEnvText(
+                deps,
+                plan,
+                reconstructed,
+                "OpsCrew stopped before it changed the app's deploy secrets, so decrypted values are not stored with them.",
+                serverRead?.encryptedNames,
+              )
+            : reconstructed,
+        ),
+      );
+    }
+    if (text !== undefined) {
       const lines = text.split(/\r?\n/);
       const pairs = storagePairs([...parseDotenv(text).keys()], storage, a, b);
       const to = side === "a" ? "old" : "new";
@@ -353,14 +372,16 @@ async function serverSecrets(
       onSide =
         Object.keys(pairs).length > 0 &&
         Object.entries(pairs).every(([name, pair]) => lines.includes(dotenvLine(name, pair[to])));
-      const nextAppEnv = await stripEncryptedEnvText(
-        deps,
-        plan,
-        withAppEnv(text, pairs, to),
-        "OpsCrew stopped before updating the Git host's deploy secrets so decrypted values are not stored there.",
-        serverRead?.encryptedNames,
-      );
-      set.push(place(DEPLOY_SECRETS.appEnv, nextAppEnv));
+      if (!fromRecord) {
+        const nextAppEnv = await stripEncryptedEnvText(
+          deps,
+          plan,
+          withAppEnv(text, pairs, to),
+          "OpsCrew stopped before updating the Git host's deploy secrets so decrypted values are not stored there.",
+          serverRead?.encryptedNames,
+        );
+        set.push(place(DEPLOY_SECRETS.appEnv, nextAppEnv));
+      }
     }
   }
   return { set, onSide, serverMissingAppEnv };
@@ -449,9 +470,26 @@ async function serverPointAtB(
     !serverMissingAppEnv;
   const settled = (now: Applied | undefined) =>
     now?.sha256 === hash && now.deployed === true && !restored;
-  const done = settled(applied);
-  // No deploy runs when none ever ran on the server.
   const lost = environment.lost === true;
+  // The app's own server keeps its secrets. Without it nothing is written anywhere but in this
+  // computer's record, from which `opscrew retarget --server-lost` writes them on the new server.
+  const keptThere = secretsOnServer(environment.plan);
+  const store =
+    keptThere && !lost
+      ? await storeWriteForB(
+          session,
+          environment,
+          Object.fromEntries(set.map((stored) => [stored.name, stored.value])),
+        )
+      : undefined;
+  /** What is asked at GitHub: nothing once it was stored, or for secrets that are never there. */
+  const asksGitHub = (now: Applied | undefined) => !keptThere && now?.sha256 !== hash;
+  const stored =
+    keptThere && lost
+      ? `This computer's record of ${environment.environment} has the deploy secrets' values for ${accountWords(session.accounts.b)}, for the new server.`
+      : `The deploy secrets of ${environment.environment} hold their values for ${accountWords(session.accounts.b)}.`;
+  const done = settled(applied) && store?.asks === undefined;
+  // No deploy runs when none ever ran on the server.
   const inputs =
     done || lost || serverMissingAppEnv ? {} : await deployInputs(session, environment);
   const name = environment.environment;
@@ -471,10 +509,12 @@ async function serverPointAtB(
     // When no deploy has ever run on the server yet, there is no running app to stop for a window.
     // Once one ran on B's values, B's bucket is the newer one, whatever a restore put back.
     pointing: lost || onSide || serverMissingAppEnv || applied?.deployed === true,
-    ...(applied?.sha256 === hash ? {} : { asks: { hash, details: `${title}\n${details}` } }),
+    ...(store?.asks === undefined ? {} : { asks: store.asks }),
+    ...(asksGitHub(applied) ? { asks: { hash, details: `${title}\n${details}` } } : {}),
     approve: async () => {
-      if ((await readApplied(environment))?.sha256 === hash) return;
+      if (store?.asks === undefined && !asksGitHub(await readApplied(environment))) return;
       await requireNoPromotion(session, environment);
+      if (store !== undefined) return store.approve();
       await requestApproval(deps, {
         kind: "github-secrets",
         title,
@@ -489,13 +529,11 @@ async function serverPointAtB(
       approved = true;
     },
     secrets: async () => {
-      if ((await readApplied(environment))?.sha256 === hash) {
-        deps.reporter.info(
-          `The deploy secrets of ${name} hold their values for ${accountWords(session.accounts.b)}.`,
-        );
+      if (store?.asks === undefined && (await readApplied(environment))?.sha256 === hash) {
+        deps.reporter.info(stored);
         return;
       }
-      if (!approved) throw unapproved();
+      if (!keptThere && !approved) throw unapproved();
       // Read again: what is written must be what was approved.
       const now = await serverSecrets(session, environment, "b");
       if (changeHash(session, environment, now.set) !== hash) {
@@ -505,12 +543,11 @@ async function serverPointAtB(
           { hint: `Run \`${session.command}\` again to see the change and approve it.` },
         );
       }
-      await storeSecrets(session, environment, now.set);
+      await store?.write();
+      if (!keptThere) await storeSecrets(session, environment, now.set);
       await recordStoredAppEnv(session, environment, now.set);
       await writeApplied(environment, { sha256: hash });
-      deps.reporter.success(
-        `The deploy secrets of ${name} hold their values for ${accountWords(session.accounts.b)}.`,
-      );
+      deps.reporter.success(stored);
     },
     deploy: async () => {
       if (settled(await readApplied(environment))) return;
@@ -669,11 +706,13 @@ export async function pointAtB(
  * approval): on a server, the bucket settings among the deploy secrets take A's values again,
  * unless they are recorded as A's (a write of B's may have stopped part-way); B's origin
  * certificate stays (A's edge no longer serves the zone). No deploy: none ran on B's values, and
- * the server's files are still A's. Nothing in Portainer, whose stack gets B's values only after
- * that point.
+ * the server's files are still A's. An app that keeps its secrets on its server has nothing to undo:
+ * B's were not written there, which is checked. Nothing in Portainer, whose stack gets B's values
+ * only after that point.
  */
 export async function backToA(session: MoveSession, environment: MoveEnvironment): Promise<void> {
   if (runsOn(environment.plan) !== "server") return;
+  if (secretsOnServer(environment.plan)) return requireStoreOnA(session, environment);
   const { set } = await serverSecrets(session, environment, "a");
   const hash = changeHash(session, environment, set);
   if (set.length === 0 || (await readApplied(environment))?.sha256 === hash) return;

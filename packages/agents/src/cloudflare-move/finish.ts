@@ -33,11 +33,13 @@ import { endLostWindow, giveUpLostServers } from "./lost";
 import {
   clearPending,
   type MovePlanKey,
+  markWindow,
   readAppProgress,
   recordWindowStop,
   writePending,
 } from "./progress";
 import { advancedMove, writeMoveRecord } from "./record";
+import { requireStoresToMove, storeOnB } from "./server-store";
 import { bSetup, openMoveSession } from "./session";
 import {
   patchTfvars,
@@ -136,7 +138,9 @@ function requireFinishable(session: MoveSession): void {
  * The window's recovery, first: when an earlier run stopped the environment's app for the window
  * and its settings did not point at B yet, the app starts again on A's (`recoverWindow`). The app's
  * file can lose the window's stop (a damaged file reads as absent), so the app's deploys still
- * paused for the move tell it too: the stop is recorded again before the recovery.
+ * paused for the move tell it too: the stop is recorded again before the recovery. With the app's
+ * secrets on its own server, B's values there say that the settings did point at B: the window only
+ * goes forward then.
  */
 async function recoverFirst(run: Run, environment: MoveEnvironment): Promise<void> {
   // No app is left to start again there; what the window paused goes on after step 1.
@@ -154,6 +158,14 @@ async function recoverFirst(run: Run, environment: MoveEnvironment): Promise<voi
       `The deploys of ${appWords(environment)} are still paused for the move's maintenance window, and this computer has no record of where the window got to: OpsCrew takes it as stopped before the app pointed at the new account.`,
     );
     await recordWindowStop(deps, environment.environment);
+  }
+  const stopped = (await readAppProgress(deps.paths)).window;
+  if (
+    stopped?.environment === environment.environment &&
+    stopped.pointingAt === undefined &&
+    (await storeOnB(session, environment))
+  ) {
+    await markWindow(deps, "pointingAt");
   }
   await steps.recoverWindow(session, environment, () => steps.backToA(session, environment));
 }
@@ -455,6 +467,10 @@ export async function finishMove(
   for (const environment of session.environments) {
     if (!adopted(environment)) await requireNoCopyWrites(run, environment);
   }
+  await requireStoresToMove(
+    session,
+    session.environments.filter((environment) => !adopted(environment)),
+  );
   for (const environment of session.environments) {
     if (adopted(environment)) continue;
     const stop = await adopt(run, environment);
