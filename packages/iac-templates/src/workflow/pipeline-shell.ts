@@ -31,8 +31,10 @@ import { storedDeployValues } from "./deploy-values";
 import { COMMIT_LABEL, pipelineDeployedLines, sayNotDeployed, saysDeployed } from "./deployed-line";
 import {
   decryptEncryptedEnvLines,
+  encryptedBuildLines,
   encryptedEnvNamesRemoval,
   encryptedEnvNamesWriteCommand,
+  rebuildWhenFileChanged,
 } from "./encrypted-env";
 import {
   openEncryptedFilesLines,
@@ -325,7 +327,8 @@ function runtimeUploadPaths(
  * build argument named like BuildKit's own settings (`BUILDKIT_*`, such as `BUILDKIT_SYNTAX`, which
  * chooses the program that builds the image) stops the build: whoever may start a run can give it
  * its own `OPSCREW_BUILD_ENV`. With `commit`, a shell word, the image says its commit
- * ({@link COMMIT_LABEL}), which a later rollback to it prints.
+ * ({@link COMMIT_LABEL}), which a later rollback to it prints. The build secrets that come from the
+ * repository's encrypted file are added last ({@link encryptedBuildLines}).
  */
 export function dockerBuildLines(
   plan: DeployPlan,
@@ -385,6 +388,8 @@ export function dockerBuildLines(
           "fi",
         ]
       : []),
+    ...encryptedBuildLines(plan, { stored: '[ -e "$BUILD_SECRETS_DIR/$_opscrew_name" ]' }),
+    ...rebuildWhenFileChanged(plan),
     `docker build --pull -f ${shellQuote(dockerfile)} "$@"${commit === undefined ? "" : ` --label "${COMMIT_LABEL}=${commit}"`} -t "${imageTag}" ${shellQuote(context)}`,
   ];
   return [lines.join("\n")];

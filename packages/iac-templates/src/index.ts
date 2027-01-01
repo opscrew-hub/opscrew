@@ -328,6 +328,8 @@ export {
   ENCRYPTED_ENV_NAMES_VAR,
   encryptedEnvNamesWrite,
   encryptedEnvNamesWriteCommand,
+  fileBuildSecrets,
+  readsFromEncryptedFile,
 } from "./workflow/encrypted-env";
 export { MAX_ENCRYPTED_FILE_BYTES } from "./workflow/encrypted-files";
 export {

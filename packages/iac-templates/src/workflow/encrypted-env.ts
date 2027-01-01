@@ -37,20 +37,21 @@ import {
   READER_EXIT,
 } from "@opscrew/core";
 import { type DeployPlan, linuxGsmOf } from "@opscrew/plan-schema";
+import { isBuildValue } from "../docker/stacks";
 import { composeEnvironmentNames } from "../runtime";
+import { encryptedFilesOf } from "../runtime/encrypted-files";
 import {
   ENCRYPTED_READER_FILE,
   encryptedReaderFunction,
   READ_ENCRYPTED,
   renderEncryptedReader,
 } from "../runtime/encrypted-reader";
-import { encryptedFilesOf } from "../runtime/encrypted-files";
 import { shellQuote } from "../runtime/services";
 import { artefactsFolder } from "../runtime-dir";
 import type { RenderedFile } from "../types";
 import { PIPELINE_FACTS } from "./git-host-facts";
 import { STEP_SCRIPTS_FOLDER } from "./long-runs";
-import { imageOutput, opscrew, provisionCommand } from "./shared";
+import { buildsOnRunner, imageOutput, onRunnerMachine, opscrew, provisionCommand } from "./shared";
 import { templateOf } from "./template";
 
 /**
@@ -159,6 +160,50 @@ export function encryptedReaderFiles(
 function decryptedFiles(plan: DeployPlan): string[] {
   const env = plan.environment?.encryptedEnvFile;
   return [...(env === undefined ? [] : [env]), ...encryptedFilesOf(plan).map(({ file }) => file)];
+}
+
+/**
+ * Whether the image's build runs on the environment's runner machine, which has the key of its
+ * encrypted files: with `environment.build` `runner`, and on a Git host where a runner machine
+ * builds without it ({@link GitHostFacts.runnerMachineBuilds}).
+ */
+export function buildsOnRunnerMachine(plan: DeployPlan): boolean {
+  return (
+    onRunnerMachine(plan) &&
+    (buildsOnRunner(plan) || PIPELINE_FACTS[plan.cicd.provider].runnerMachineBuilds)
+  );
+}
+
+/**
+ * The variables marked as build secrets (`buildSecret: true`) that the image's build takes from
+ * `environment.encryptedEnvFile` when the file has them (FR-12710); none when the build runs where
+ * the file can't be opened. The running app doesn't get them, as it gets no other build secret.
+ */
+export function fileBuildSecrets(plan: DeployPlan): DeployPlan["app"]["env"] {
+  return plan.environment?.encryptedEnvFile === undefined || !buildsOnRunnerMachine(plan)
+    ? []
+    : plan.app.env.filter(({ buildSecret }) => buildSecret === true);
+}
+
+/**
+ * Whether the app, or the image's build, takes `variable` from `environment.encryptedEnvFile` when
+ * the file has it: every variable of the running app, and the build secrets that a build on the
+ * runner machine can open the file for ({@link fileBuildSecrets}). Any other value of a build comes
+ * from the Git host's secrets, which a runner of the Git host's can read.
+ */
+export function readsFromEncryptedFile(
+  plan: DeployPlan,
+  variable: Parameters<typeof isBuildValue>[0],
+): boolean {
+  return (
+    !isBuildValue(variable) || fileBuildSecrets(plan).some(({ name }) => name === variable.name)
+  );
+}
+
+/** What a build reads for {@link fileBuildSecrets}; none without any. */
+export function encryptedBuildReads(plan: DeployPlan): string[] {
+  const file = plan.environment?.encryptedEnvFile;
+  return file === undefined || fileBuildSecrets(plan).length === 0 ? [] : [file];
 }
 
 /** What a deploy reads for its encrypted files, for the push filter; none without any. */
@@ -312,6 +357,32 @@ const PARSE_DECRYPTED_AWK_FUNCTIONS = [
   "}",
 ].join("\n");
 
+/** The rest of those programs: each entry in `cur_key` and `cur_val`, and `flush_entry` after it. */
+const READ_ENTRIES_AWK = [
+  'BEGIN { has_cur = 0; cur_key = ""; cur_val = "" }',
+  "{",
+  '  sub(/\\r$/, "")',
+  "  raw = $0",
+  "  trimmed = raw",
+  '  sub(/^[[:space:]]+/, "", trimmed)',
+  '  if (trimmed == "" || substr(trimmed, 1, 1) == "#") { flush_entry(); next }',
+  "  cand = trimmed",
+  '  sub(/^export[[:space:]]+/, "", cand)',
+  '  eq = index(cand, "=")',
+  "  if (eq > 1) {",
+  "    k = substr(cand, 1, eq - 1)",
+  '    sub(/[[:space:]]+$/, "", k)',
+  "    if (k ~ /^[A-Za-z_][A-Za-z0-9_]*$/) {",
+  "      flush_entry()",
+  "      has_cur = 1; cur_key = k; cur_val = substr(cand, eq + 1)",
+  "      next",
+  "    }",
+  "  }",
+  '  if (has_cur) cur_val = cur_val "\\n" raw',
+  "}",
+  "END { flush_entry() }",
+].join("\n");
+
 /** The shortest line of a decrypted value that the job's log masks. */
 export const MIN_MASKED_LENGTH = 4;
 
@@ -353,28 +424,7 @@ const EMIT_ADD_MASK_AWK = [
   "function flush_entry() {",
   '  if (has_cur) { emit_mask(cur_val); has_cur = 0; cur_key = ""; cur_val = "" }',
   "}",
-  'BEGIN { has_cur = 0; cur_key = ""; cur_val = "" }',
-  "{",
-  '  sub(/\\r$/, "")',
-  "  raw = $0",
-  "  trimmed = raw",
-  '  sub(/^[[:space:]]+/, "", trimmed)',
-  '  if (trimmed == "" || substr(trimmed, 1, 1) == "#") { flush_entry(); next }',
-  "  cand = trimmed",
-  '  sub(/^export[[:space:]]+/, "", cand)',
-  '  eq = index(cand, "=")',
-  "  if (eq > 1) {",
-  "    k = substr(cand, 1, eq - 1)",
-  '    sub(/[[:space:]]+$/, "", k)',
-  "    if (k ~ /^[A-Za-z_][A-Za-z0-9_]*$/) {",
-  "      flush_entry()",
-  "      has_cur = 1; cur_key = k; cur_val = substr(cand, eq + 1)",
-  "      next",
-  "    }",
-  "  }",
-  '  if (has_cur) cur_val = cur_val "\\n" raw',
-  "}",
-  "END { flush_entry() }",
+  READ_ENTRIES_AWK,
 ].join("\n");
 
 /**
@@ -404,28 +454,21 @@ const FORMAT_COMPOSE_DOTENV_AWK = [
   "function flush_entry() {",
   '  if (has_cur) { print cur_key "=" compose_quote(unquote_val(cur_val)); has_cur = 0; cur_key = ""; cur_val = "" }',
   "}",
-  'BEGIN { has_cur = 0; cur_key = ""; cur_val = "" }',
-  "{",
-  '  sub(/\\r$/, "")',
-  "  raw = $0",
-  "  trimmed = raw",
-  '  sub(/^[[:space:]]+/, "", trimmed)',
-  '  if (trimmed == "" || substr(trimmed, 1, 1) == "#") { flush_entry(); next }',
-  "  cand = trimmed",
-  '  sub(/^export[[:space:]]+/, "", cand)',
-  '  eq = index(cand, "=")',
-  "  if (eq > 1) {",
-  "    k = substr(cand, 1, eq - 1)",
-  '    sub(/[[:space:]]+$/, "", k)',
-  "    if (k ~ /^[A-Za-z_][A-Za-z0-9_]*$/) {",
-  "      flush_entry()",
-  "      has_cur = 1; cur_key = k; cur_val = substr(cand, eq + 1)",
-  "      next",
-  "    }",
-  "  }",
-  '  if (has_cur) cur_val = cur_val "\\n" raw',
+  READ_ENTRIES_AWK,
+].join("\n");
+
+/**
+ * POSIX `awk` program printing the value of the variable `want` as it is, with a `.` after it, so
+ * that `$(…)` keeps its last line ends; nothing without the variable.
+ */
+const PICK_VALUE_AWK = [
+  PARSE_DECRYPTED_AWK_FUNCTIONS,
+  "function flush_entry() {",
+  "  if (has_cur && cur_key == want) { found = 1; picked = unquote_val(cur_val) }",
+  '  has_cur = 0; cur_key = ""; cur_val = ""',
   "}",
-  "END { flush_entry() }",
+  READ_ENTRIES_AWK,
+  'END { if (found) printf "%s.", picked }',
 ].join("\n");
 
 /** POSIX `awk` program extracting only valid `KEY` names from dotenv text (never prints values). */
@@ -719,6 +762,122 @@ export function openLines(
   ];
 }
 
+/** `$_opscrew_enc_file` is read from the checkout: it has to be a file there. */
+const readCheckoutLines = (indent: string): string[] => [
+  `${indent}if [ ! -f "$_opscrew_enc_file" ] || [ -L "$_opscrew_enc_file" ] || [ ! -s "$_opscrew_enc_file" ]; then`,
+  `${indent}  echo "Encrypted environment file $_opscrew_enc_file is missing, empty, or a symbolic link, so nothing changed." >&2`,
+  `${indent}  exit 1`,
+  `${indent}fi`,
+  `${indent}_opscrew_commit=""`,
+];
+
+/**
+ * The lines that open `environment.encryptedEnvFile` (`file`) into `$_opscrew_dec_raw` and mask its
+ * values in the log where the runner can; `readCiphertext` says which commit's file it is.
+ */
+function openValuesLines(
+  plan: DeployPlan,
+  file: string,
+  sopsDir: string,
+  readCiphertext: readonly string[],
+): string[] {
+  return [
+    "set +x",
+    `_opscrew_enc_file=${shellQuote(file)}`,
+    ...readCiphertext,
+    "_opscrew_cipher() {",
+    '  if [ -n "$_opscrew_commit" ]; then git cat-file blob "$_opscrew_commit:$_opscrew_enc_file"; else cat "$_opscrew_enc_file"; fi',
+    "}",
+    ...encryptedReaderFunction(`$PWD/${encryptedReaderPath(plan)}`),
+    ...openLines(plan, { file, sopsDir, as: "dotenv" }),
+    ...(PIPELINE_FACTS[plan.cicd.provider].supportsAddMask
+      ? [
+          'printf \'%s\\n\' "$_opscrew_dec_raw" | awk -v public="${TAG:-}@sha256:" \'',
+          ...EMIT_ADD_MASK_AWK.split("\n"),
+          "'",
+        ]
+      : []),
+  ];
+}
+
+/** The encrypted file's Git blob id, of which {@link encryptedBuildLines} sets the first part. */
+export const ENCRYPTED_FILE_ID = "_opscrew_file_id";
+
+/**
+ * The lines that give an image's build its secrets from `environment.encryptedEnvFile`
+ * ({@link fileBuildSecrets}, FR-12710): they open the file as a deploy does, and add a `--secret`
+ * to the shell's arguments (`"$@"`) for each variable it has, whose value only the build's command
+ * gets, in its environment: none is written to a file. `stored` is the shell condition that the Git
+ * host's own secrets have the variable `$_opscrew_name`, in which case a value in the file too
+ * stops the build, as one without either does unless the app can do without it. With `empty` the
+ * build gets an empty value for that one, for a builder that has every name from the start.
+ *
+ * {@link ENCRYPTED_FILE_ID} is then the start of the file's Git blob id, which everyone who can read
+ * the repository has already (D9): a build that has it in its cache key runs again when the file
+ * changed, which a secret alone never does. It is empty when the build takes nothing from the file.
+ */
+export function encryptedBuildLines(
+  plan: DeployPlan,
+  { stored, empty = false }: { stored: string; empty?: boolean },
+): string[] {
+  const file = plan.environment?.encryptedEnvFile;
+  const variables = fileBuildSecrets(plan);
+  if (file === undefined || variables.length === 0) return [];
+  const optional = variables.filter((one) => one.optional === true).map(({ name }) => name);
+  return [
+    "# The build's secrets that the repository's encrypted file has, straight into the build (FR-12710).",
+    ...openValuesLines(plan, file, runnerSopsDir(plan.app.name), readCheckoutLines("")),
+    "_opscrew_pick() {",
+    '  printf \'%s\\n\' "$_opscrew_dec_raw" | awk -v want="$1" \'',
+    ...PICK_VALUE_AWK.split("\n"),
+    "'",
+    "}",
+    `${ENCRYPTED_FILE_ID}=""`,
+    `for _opscrew_name in ${variables.map(({ name }) => name).join(" ")}; do`,
+    '  _opscrew_value="$(_opscrew_pick "$_opscrew_name")"',
+    '  _opscrew_value="${_opscrew_value%.}"',
+    `  if ${stored}; then`,
+    '    if [ -n "$_opscrew_value" ]; then',
+    `      echo "Both $_opscrew_enc_file and the Git host's secrets have a value for $_opscrew_name, so nothing was built. Take it out of $_opscrew_enc_file, or remove the other one with \\\`${opscrew(plan, "values unset")} $_opscrew_name\\\`, and run this again." >&2`,
+    "      exit 1",
+    "    fi",
+    "    continue",
+    "  fi",
+    '  if [ -z "$_opscrew_value" ]; then',
+    ...(optional.length === variables.length
+      ? []
+      : [
+          ...(optional.length === 0
+            ? []
+            : [`    case "$_opscrew_name" in ${optional.join(" | ")}) ;; *)`]),
+          '    echo "The build needs $_opscrew_name, a build secret in the plan, and $_opscrew_enc_file has no value for it, so nothing was built. Add it to $_opscrew_enc_file and push." >&2',
+          "    exit 1",
+          ...(optional.length === 0 ? [] : ["    ;; esac"]),
+        ]),
+    empty ? "    :" : "    continue",
+    "  fi",
+    '  export "OPSCREW_FILE_SECRET_$_opscrew_name=$_opscrew_value"',
+    '  set -- "$@" --secret "id=$_opscrew_name,env=OPSCREW_FILE_SECRET_$_opscrew_name"',
+    `  ${ENCRYPTED_FILE_ID}="$(git hash-object --no-filters "$_opscrew_enc_file" | cut -c 1-40)"`,
+    "done",
+    "unset _opscrew_dec_raw _opscrew_value _opscrew_enc _opscrew_plain",
+  ];
+}
+
+/**
+ * The line that makes each `RUN` of a Dockerfile's build run again once the encrypted file changed
+ * ({@link ENCRYPTED_FILE_ID}, FR-12711). BuildKit leaves a secret's value out of its cache key. The
+ * name of the machine a `RUN` sees is in that key, yet not in the image or its history. None
+ * without {@link fileBuildSecrets}.
+ */
+export function rebuildWhenFileChanged(plan: DeployPlan): string[] {
+  return fileBuildSecrets(plan).length === 0
+    ? []
+    : [
+        `if [ -n "$${ENCRYPTED_FILE_ID}" ]; then set -- "$@" --build-arg "BUILDKIT_SANDBOX_HOSTNAME=opscrew-$${ENCRYPTED_FILE_ID}"; fi`,
+      ];
+}
+
 /**
  * Shell lines that verify, decrypt through a pipe, mask decrypted lines in CI logs (where the
  * runner supports `::add-mask::`), format them with Compose-safe quoting, check for variable
@@ -735,7 +894,6 @@ export function decryptEncryptedEnvLines(
   if (file === undefined) return [];
   const sopsDir = options.sopsDir ?? runnerSopsDir(plan.app.name);
   const outVar = options.outVar ?? options.baseVar;
-  const supportsAddMask = PIPELINE_FACTS[plan.cicd.provider].supportsAddMask;
   const composeNames = composeEnvironmentNames(plan);
 
   const readFromCommitLines = (indent: string, readCommit: string[]): string[] => [
@@ -757,14 +915,6 @@ export function decryptEncryptedEnvLines(
     `${indent}esac`,
   ];
 
-  const readCheckoutLines = (indent: string): string[] => [
-    `${indent}if [ ! -f "$_opscrew_enc_file" ] || [ -L "$_opscrew_enc_file" ] || [ ! -s "$_opscrew_enc_file" ]; then`,
-    `${indent}  echo "Encrypted environment file $_opscrew_enc_file is missing, empty, or a symbolic link, so nothing changed." >&2`,
-    `${indent}  exit 1`,
-    `${indent}fi`,
-    `${indent}_opscrew_commit=""`,
-  ];
-
   const readCiphertext: string[] =
     options.rollback.kind === "image-label"
       ? readFromCommitLines("", [
@@ -783,13 +933,12 @@ export function decryptEncryptedEnvLines(
           ]
         : readCheckoutLines("");
 
-  const addMaskLines = supportsAddMask
-    ? [
-        'printf \'%s\\n\' "$_opscrew_dec_raw" | awk -v public="${TAG:-}@sha256:" \'',
-        ...EMIT_ADD_MASK_AWK.split("\n"),
-        "'",
-      ]
-    : [];
+  // A build secret of the file's goes to the image's build alone.
+  const builds = fileBuildSecrets(plan).map(({ name }) => `/^${name}=/d`);
+  const buildOnly =
+    builds.length === 0
+      ? []
+      : [`_opscrew_dec="$(printf '%s\\n' "$_opscrew_dec" | sed '${builds.join("; ")}')"`];
 
   const composeReservedLines =
     composeNames.length > 0
@@ -821,19 +970,12 @@ export function decryptEncryptedEnvLines(
 
   return [
     "# Decrypt the repository's dotenv file through a pipe and join it with OpsCrew's values (FR-11609, FR-12704).",
-    "set +x",
-    `_opscrew_enc_file=${shellQuote(file)}`,
-    ...readCiphertext,
-    "_opscrew_cipher() {",
-    '  if [ -n "$_opscrew_commit" ]; then git cat-file blob "$_opscrew_commit:$_opscrew_enc_file"; else cat "$_opscrew_enc_file"; fi',
-    "}",
-    ...encryptedReaderFunction(`$PWD/${encryptedReaderPath(plan)}`),
-    ...openLines(plan, { file, sopsDir, as: "dotenv" }),
-    ...addMaskLines,
+    ...openValuesLines(plan, file, sopsDir, readCiphertext),
     "_opscrew_dec=\"$(printf '%s\\n' \"$_opscrew_dec_raw\" | awk '",
     ...FORMAT_COMPOSE_DOTENV_AWK.split("\n"),
     "')\"",
     "unset _opscrew_dec_raw",
+    ...buildOnly,
     `${ENCRYPTED_ENV_NAMES_VAR}="$(printf '%s\\n' "$_opscrew_dec" | awk '{ sub(/\\r$/, ""); eq = index($0, "="); if (eq > 1) { k = substr($0, 1, eq - 1); if (k ~ /^[A-Za-z_][A-Za-z0-9_]*$/ && !seen[k]++) print k } }' | LC_ALL=C sort)"`,
     ...joinLines(
       options.readBase === undefined ? `"\${${options.baseVar}:-}"` : `"$(${options.readBase})"`,

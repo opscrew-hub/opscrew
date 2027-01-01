@@ -1,0 +1,463 @@
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: shell syntax in the test's programs and values.
+/**
+ * Builds on real Docker whose secret comes from the repository's encrypted file (feature 127,
+ * T12706, SC-12705). The scripts are the rendered pipelines' own, run as a runner machine runs
+ * them, each job with a new Buildx builder as `setup-buildx-action` makes it:
+ * - GitHub's build of the user's own Dockerfile, which pushes the finished image;
+ * - GitHub's build with Railpack, from its plan to the image the seal starts from;
+ * - GitLab's build job.
+ *
+ * After each, no value may be in any layer, configuration or provenance in the registry, in the
+ * layers of the build's cache (the folder the job keeps on the machine, and the builder's own), in
+ * the image's history, in a log or in any other file. A file that changed gives the next image its
+ * new value, and one that didn't is not built again.
+ *
+ * Runs only with OPSCREW_DOCKER_TESTS=1, and on x86-64, where the test's Railpack is from.
+ */
+import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { runInNewContext } from "node:vm";
+import { gunzipSync, zstdDecompressSync } from "node:zlib";
+import { generateAgeIdentity } from "@opscrew/core";
+import { ageEncrypt } from "@opscrew/core/testing";
+import { CICD_HOSTS, type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { parse, parseAllDocuments } from "yaml";
+import { docker, hasImage } from "../__fixtures__/docker";
+import { testContext, testPlan } from "../__fixtures__/plans";
+import { IMAGES } from "../pins";
+import { withBuild } from "./__fixtures__/plans";
+import { skipReason } from "./__fixtures__/sh";
+import { renderWorkflowFiles } from "./index";
+
+const reason =
+  skipReason() ?? (process.arch === "x64" ? undefined : "its Railpack is the one for x86-64");
+if (reason) console.warn(`[iac-templates] skipping the builds from an encrypted file: ${reason}`);
+
+const RUN = randomBytes(3).toString("hex");
+const APP = `encbuild${RUN}`;
+const REGISTRY = `opscrew-encbuild-registry-${RUN}`;
+const REGISTRY_IMAGE =
+  "registry:3@sha256:b16f50434f3fc0f545c4b340b166b0d80f229c027859729bff1407396d006586";
+const ENV_FILE = ".env.production";
+/** What the finished image has, and what only a stage before it has: the searches have to find both. */
+const LAYER = `in-the-image-${RUN}`;
+const STAGE = `in-a-stage-${RUN}`;
+
+const identity = generateAgeIdentity(undefined, { postQuantum: false });
+/** A value of `bytes` bytes, as long as no other one here: its length is all an image may tell. */
+const value = (bytes: number) => randomBytes(bytes).toString("hex");
+
+let work = "";
+let registry = "";
+let untaggedBefore = "";
+const pulled: string[] = [];
+const secrets: string[] = [];
+const logs: string[] = [];
+const builders = new Set<string>();
+
+const untagged = () => docker(["images", "-q", "--no-trunc", "--filter", "dangling=true"]);
+
+/** The bytes of a blob as they were before their compression. */
+function opened(bytes: Buffer): Buffer {
+  if (bytes.length > 4 && bytes[0] === 0x1f && bytes[1] === 0x8b) return gunzipSync(bytes);
+  if (bytes.length > 4 && bytes.readUInt32LE(0) === 0xfd2fb528) return zstdDecompressSync(bytes);
+  return bytes;
+}
+
+/** The files under `folder` that have one of `texts`, compressed ones too. */
+function holding(folder: string, texts: readonly string[]): string[] {
+  return readdirSync(folder, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => join(entry.parentPath, entry.name))
+    .filter((file) => {
+      const bytes = opened(readFileSync(file));
+      return texts.some((text) => bytes.includes(text));
+    });
+}
+
+/** Everything the registry has: each pushed layer, configuration, manifest, SBOM and provenance. */
+function pushed<T>(look: (folder: string) => T): T {
+  const folder = mkdtempSync(join(tmpdir(), "opscrew-encbuild-pushed-"));
+  try {
+    docker(["cp", `${REGISTRY}:/var/lib/registry`, folder]);
+    return look(folder);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+}
+
+function planFor(provider: DeployPlan["cicd"]["provider"], builder: "own-dockerfile" | "railpack") {
+  const base = withBuild(testPlan(), builder, { language: "node", version: "22" });
+  const { registry: kind, workflowPath } = CICD_HOSTS[provider];
+  const mark = { secret: true, source: "user", buildSecret: true };
+  return DeployPlanSchema.parse({
+    ...base,
+    app: {
+      ...base.app,
+      name: APP,
+      env: [
+        { name: "API_TOKEN", secret: true, source: "user" },
+        { name: "NPM_TOKEN", ...mark },
+        { name: "STORED_TOKEN", ...mark },
+      ],
+    },
+    services: [],
+    dns: { provider: "none", proxied: false },
+    security: { ...base.security, imageScan: false },
+    cicd: {
+      ...base.cicd,
+      provider,
+      registry: kind,
+      workflowPath: workflowPath([]),
+      branch: "main",
+    },
+    environment: {
+      ...base.environment,
+      runner: "host",
+      runnerHost: { name: "builder", arch: "amd64" },
+      build: "runner",
+      encryptedEnvFile: ENV_FILE,
+    },
+  });
+}
+
+/** What the build tells of its secrets: how long each is, and a name of its own for each run. */
+const TOLD = (folder: string) =>
+  `printf '%s %s' "\${#NPM_TOKEN}" "\${#STORED_TOKEN}" > ${folder}/size && cat /proc/sys/kernel/random/uuid > ${folder}/built`;
+
+const DOCKERFILE = [
+  `# syntax=${IMAGES.dockerfileSyntax.ref}`,
+  `FROM ${IMAGES.busybox.ref} AS build`,
+  `RUN echo ${STAGE} > /stage && mkdir /out`,
+  `RUN --mount=type=secret,id=NPM_TOKEN,env=NPM_TOKEN --mount=type=secret,id=STORED_TOKEN,env=STORED_TOKEN ${TOLD("/out")}`,
+  `FROM ${IMAGES.busybox.ref}`,
+  `RUN echo ${LAYER} > /layer`,
+  "COPY --from=build /out /app",
+  "USER 1000:1000",
+  'CMD ["true"]',
+  "",
+].join("\n");
+
+/** A repository with `plan`'s pipeline, and the app's files. */
+function repository(name: string, plan: DeployPlan, files: Record<string, string>) {
+  const root = join(work, "repos", name);
+  const workflow = renderWorkflowFiles(plan, testContext({ github: { owner: "acme", repo: APP } }));
+  const all = Object.fromEntries(workflow.map(({ path, content }) => [path, content]));
+  for (const [path, content] of Object.entries({ ...all, ...files })) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), content);
+  }
+  const git = (...args: string[]) => {
+    const done = spawnSync(
+      "git",
+      ["-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "core.autocrlf=false", ...args],
+      { cwd: root, encoding: "utf8" },
+    );
+    if (done.status !== 0) throw new Error(`git ${args.join(" ")}: ${done.stderr}`);
+    return done.stdout.trim();
+  };
+  git("init", "-q", "-b", "main");
+  git("remote", "add", "origin", `https://github.com/acme/${APP}.git`);
+  /** Commits the file with `values`, encrypted for the runner. */
+  const commit = (values: Record<string, string>) => {
+    secrets.push(...Object.values(values));
+    const text = Object.entries(values)
+      .map(([variable, one]) => `${variable}=${one}\n`)
+      .join("");
+    writeFileSync(join(root, ENV_FILE), ageEncrypt(Buffer.from(text), [identity.recipient]));
+    git("add", "-A", "-f");
+    git("commit", "-q", "-m", "values");
+    return git("rev-parse", "HEAD");
+  };
+  return { root, content: workflow[0]?.content ?? "", commit };
+}
+
+/** `script` with the server's folders in this test's, and the image's registry here. */
+const inWork = (script: string) =>
+  script.replaceAll("/srv/", `${join(work, "srv")}/`).replace(/\bghcr\.io(?=\/)/g, registry);
+
+/** Runs `script` as the runner does; no line of the log but the ones that say what to hide counts. */
+function run(script: string, cwd: string, env: Record<string, string>) {
+  const { status, stdout, stderr } = spawnSync(
+    "bash",
+    ["--noprofile", "--norc", "-eo", "pipefail", "-c", inWork(script)],
+    {
+      cwd,
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+      env: {
+        PATH: `${join(work, "tmp", "bin")}:${process.env.PATH ?? ""}`,
+        HOME: join(work, "home"),
+        TMPDIR: join(work, "tmp"),
+        RUNNER_TEMP: join(work, "tmp"),
+        RUNNER_TOOL_CACHE: join(work, "tools"),
+        ...env,
+      },
+    },
+  );
+  const log = `${stdout}\n${stderr}`
+    .split(/\r?\n/)
+    .filter((line) => !line.startsWith("::add-mask::"))
+    .join("\n");
+  logs.push(log);
+  return { status, log };
+}
+
+interface Step {
+  id?: string;
+  name?: string;
+  uses?: string;
+  env?: Record<string, unknown>;
+  run?: string;
+}
+
+/** GitHub's build job up to the step that builds the image, with a builder of its own. */
+function githubBuild(repo: ReturnType<typeof repository>, commit: string, stored: string) {
+  const { jobs } = parse(repo.content) as { jobs: { build: { steps: Step[] } } };
+  const steps = jobs.build.steps;
+  const last = steps.findIndex((step) => step.run?.includes("docker buildx build") === true);
+  expect(last).toBeGreaterThan(0);
+  const builder = `opscrew-encbuild-${RUN}-${builders.size}`;
+  const config = join(work, "tmp", "buildkitd.toml");
+  writeFileSync(config, `[registry."${registry}"]\n  http = true\n`);
+  docker(
+    ["buildx", "create", "--name", builder, "--driver", "docker-container", "--bootstrap"].concat([
+      "--driver-opt",
+      "network=host,provenance-add-gha=false",
+      "--buildkitd-config",
+      config,
+    ]),
+    { env: { ...process.env, HOME: join(work, "home") } },
+  );
+  builders.add(builder);
+  const outputs: Record<string, { outputs: Record<string, string> }> = {};
+  const text = (raw: unknown) =>
+    String(raw).replace(/\$\{\{(.*?)\}\}/g, (_, expression: string) =>
+      String(
+        runInNewContext(expression, {
+          steps: outputs,
+          secrets: { OPSCREW_BUILD_SECRETS: `STORED_TOKEN=${stored}\n` },
+          github: { sha: commit },
+        }) ?? "",
+      ),
+    );
+  let done = { status: 0 as number | null, log: "" };
+  try {
+    for (const step of steps.slice(0, last + 1)) {
+      // The settings of its own are this test's HOME.
+      if (step.run === undefined || step.name?.startsWith("Keep this job's Docker")) continue;
+      const output = join(work, "tmp", "output");
+      writeFileSync(output, "");
+      done = run(step.run, repo.root, {
+        BUILDX_BUILDER: builder,
+        GITHUB_OUTPUT: output,
+        GITHUB_PATH: join(work, "tmp", "path"),
+        GITHUB_STEP_SUMMARY: join(work, "tmp", "summary"),
+        GITHUB_SERVER_URL: "https://github.com",
+        GITHUB_REPOSITORY: `acme/${APP}`,
+        GITHUB_SHA: commit,
+        GITHUB_RUN_ID: "7",
+        RUNNER_OS: "Linux",
+        ...Object.fromEntries(Object.entries(step.env ?? {}).map(([name, v]) => [name, text(v)])),
+      });
+      expect(done.status, done.log).toBe(0);
+      if (step.id !== undefined) {
+        outputs[step.id] = {
+          outputs: Object.fromEntries(
+            readFileSync(output, "utf8")
+              .split("\n")
+              .filter((line) => line.includes("="))
+              .map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]),
+          ),
+        };
+      }
+      rmSync(output);
+    }
+    // The builder's own snapshots aren't compressed. They have the stage, so the search looks there.
+    const inBuilder = (texts: readonly string[]) =>
+      spawnSync(
+        "docker",
+        ["exec", "-i", `buildx_buildkit_${builder}0`, "grep", "-rlaF", "-f", "-"].concat(
+          "/var/lib/buildkit",
+        ),
+        { input: `${texts.join("\n")}\n`, encoding: "utf8" },
+      ).stdout.trim();
+    expect(inBuilder([STAGE])).not.toBe("");
+    expect(inBuilder(secrets)).toBe("");
+  } finally {
+    docker(["buildx", "rm", "--force", builder], {
+      env: { ...process.env, HOME: join(work, "home") },
+    });
+  }
+  const { digest = "" } = outputs[steps[last]?.id ?? ""]?.outputs ?? {};
+  expect(digest).toMatch(/^sha256:[0-9a-f]{64}$/);
+  return `${registry}/acme/${APP}@${digest}`;
+}
+
+/** What the image says of its build's secrets ({@link TOLD}). */
+function told(image: string): { size: string; built: string } {
+  const read = (file: string) =>
+    docker(["run", "--rm", "--entrypoint", "cat", image, `/app/${file}`]);
+  return { size: read("size"), built: read("built") };
+}
+
+/** No value is anywhere but in the encrypted file. */
+function nothingLeft(image: string): void {
+  expect(pushed((folder) => holding(folder, secrets))).toEqual([]);
+  expect(holding(work, secrets)).toEqual([]);
+  const said = `${docker(["history", "--no-trunc", image])}${docker(["inspect", image])}`;
+  for (const secret of secrets) {
+    expect(said.includes(secret)).toBe(false);
+    for (const log of logs) expect(log.includes(secret)).toBe(false);
+  }
+  // Nor does the image say which encrypted file its build read.
+  expect(said).not.toContain("BUILDKIT_SANDBOX_HOSTNAME");
+  expect(said).not.toMatch(/opscrew-[0-9a-f]{40}/);
+  expect(docker(["ps", "-aq", "--filter", `ancestor=${IMAGES.nodeAlpine.ref}`])).toBe("");
+}
+
+describe.skipIf(Boolean(reason))("builds with secrets of the encrypted file (T12706)", () => {
+  beforeAll(async () => {
+    work = mkdtempSync(join(tmpdir(), "opscrew-encbuild-"));
+    for (const folder of ["home", "tmp", "tools"]) mkdirSync(join(work, folder));
+    const keys = join(work, "srv", "runners", APP, ".sops");
+    mkdirSync(keys, { recursive: true, mode: 0o700 });
+    writeFileSync(join(keys, "age.key"), `${identity.identity}\n`, { mode: 0o600 });
+    for (const image of [IMAGES.nodeAlpine.ref, IMAGES.busybox.ref, REGISTRY_IMAGE]) {
+      if (hasImage(image)) continue;
+      docker(["pull", "-q", image]);
+      pulled.push(image);
+    }
+    untaggedBefore = untagged();
+    docker(["run", "-d", "--name", REGISTRY, "-p", "127.0.0.1::5000", REGISTRY_IMAGE]);
+    registry = `localhost:${docker(["port", REGISTRY, "5000/tcp"]).split(":").at(-1) ?? ""}`;
+    for (let i = 0; i < 50; i++) {
+      const up = await fetch(`http://${registry}/v2/`).then(
+        ({ ok }) => ok,
+        () => false,
+      );
+      if (up) break;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+  }, 300_000);
+
+  afterAll(() => {
+    const quiet = (...args: string[]) => spawnSync("docker", args, { stdio: "ignore" });
+    quiet("rm", "-f", "-v", REGISTRY);
+    const own = spawnSync("docker", ["images", "-q", `${registry}/acme/${APP}`], {
+      encoding: "utf8",
+    });
+    for (const id of new Set(own.stdout.split("\n").filter(Boolean))) quiet("rmi", "-f", id);
+    for (const image of pulled) quiet("rmi", image);
+    if (work !== "") rmSync(work, { recursive: true, force: true });
+  }, 120_000);
+
+  it("GitHub's build of the user's own Dockerfile", () => {
+    const repo = repository("github", planFor("github-actions", "own-dockerfile"), {
+      Dockerfile: DOCKERFILE,
+    });
+    const stored = value(20);
+    secrets.push(stored);
+    const cache = join(work, "tools", "opscrew-build", APP);
+
+    const first = repo.commit({ NPM_TOKEN: value(8), API_TOKEN: value(30) });
+    const image = githubBuild(repo, first, stored);
+    const before = told(image);
+    expect(before.size).toBe("16 40");
+    nothingLeft(image);
+    // What the searches look through has the layers, and the cache every stage's.
+    expect(pushed((folder) => holding(folder, [LAYER])).length).toBeGreaterThan(0);
+    expect(pushed((folder) => holding(folder, [STAGE]))).toEqual([]);
+    expect(holding(cache, [STAGE]).length).toBeGreaterThan(0);
+    // The provenance is there, with the name of the secret and not its value.
+    const provenance = docker([
+      "buildx",
+      "imagetools",
+      "inspect",
+      image,
+      "--format",
+      "{{json .Provenance}}",
+    ]);
+    expect(provenance).toContain("https://github.com/acme/");
+    expect(provenance).toContain("NPM_TOKEN");
+    for (const secret of secrets) expect(provenance.includes(secret)).toBe(false);
+
+    // The same file: the step with the secret comes from the cache.
+    expect(told(githubBuild(repo, first, stored)).built).toBe(before.built);
+
+    const second = repo.commit({ NPM_TOKEN: value(12), API_TOKEN: value(30) });
+    const next = githubBuild(repo, second, stored);
+    const after = told(next);
+    expect(after.size).toBe("24 40");
+    expect(after.built).not.toBe(before.built);
+    nothingLeft(next);
+    expect(untagged()).toBe(untaggedBefore);
+  }, 1_200_000);
+
+  it("GitHub's build with Railpack", () => {
+    const build = [
+      'const { mkdirSync, writeFileSync } = require("node:fs");',
+      `mkdirSync("out", { recursive: true });`,
+      'const length = (name) => (process.env[name] ?? "").length;',
+      `writeFileSync("size", \`\${length("NPM_TOKEN")} \${length("STORED_TOKEN")}\`);`,
+      'writeFileSync("built", require("node:crypto").randomUUID());',
+      `writeFileSync("stage", ${JSON.stringify(STAGE)});`,
+    ].join("\n");
+    const repo = repository("railpack", planFor("github-actions", "railpack"), {
+      "package.json": `${JSON.stringify({ name: "shop", version: "1.0.0", scripts: { build: "node build.js", start: "node index.js" } })}\n`,
+      "build.js": `${build}\n`,
+      "index.js": "setInterval(() => {}, 1000);\n",
+    });
+    const stored = value(20);
+    secrets.push(stored);
+    const first = repo.commit({ NPM_TOKEN: value(9), API_TOKEN: value(30) });
+    const image = githubBuild(repo, first, stored);
+    const before = told(image);
+    expect(before.size).toBe("18 40");
+    nothingLeft(image);
+    const second = repo.commit({ NPM_TOKEN: value(13), API_TOKEN: value(30) });
+    const next = githubBuild(repo, second, stored);
+    expect(told(next).size).toBe("26 40");
+    nothingLeft(next);
+  }, 1_800_000);
+
+  it("GitLab's build job", () => {
+    const repo = repository("gitlab", planFor("gitlab-ci", "own-dockerfile"), {
+      // Another stage than GitHub's: this Docker's own builder keeps its layers.
+      Dockerfile: DOCKERFILE.replace(STAGE, `${STAGE}-gitlab`),
+    });
+    const jobs = parseAllDocuments(repo.content).at(-1)?.toJS() as Record<
+      string,
+      { script: string[] }
+    >;
+    const stored = value(20);
+    secrets.push(stored);
+    const build = (commit: string) => {
+      const { status, log } = run(jobs.build?.script.join("\n") ?? "", repo.root, {
+        CI_REGISTRY: registry,
+        CI_REGISTRY_IMAGE: `${registry}/acme/${APP}`,
+        CI_REGISTRY_USER: "gitlab-ci-token",
+        CI_JOB_TOKEN: "job-token",
+        CI_COMMIT_SHA: commit,
+        OPSCREW_BUILD_SECRETS: `STORED_TOKEN=${stored}\n`,
+      });
+      expect(status, log).toBe(0);
+      const made = readFileSync(join(repo.root, "build.env"), "utf8");
+      return /^APP_IMAGE=(.+)$/m.exec(made)?.[1] ?? "";
+    };
+    const first = repo.commit({ NPM_TOKEN: value(10), API_TOKEN: value(30) });
+    const image = build(first);
+    const before = told(image);
+    expect(before.size).toBe("20 40");
+    nothingLeft(image);
+    expect(told(build(first)).built).toBe(before.built);
+    const second = repo.commit({ NPM_TOKEN: value(14), API_TOKEN: value(30) });
+    const next = build(second);
+    expect(told(next).size).toBe("28 40");
+    nothingLeft(next);
+  }, 1_200_000);
+});

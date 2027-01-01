@@ -51,6 +51,11 @@ export interface GitHostFacts {
    * dynamically during a job (GitHub Actions, Forgejo Actions, Gitea Actions).
    */
   supportsAddMask: boolean;
+  /**
+   * Whether the image is built on the environment's runner machine whenever it has one
+   * (`environment.runner` `host`); elsewhere only with `environment.build` `runner`.
+   */
+  runnerMachineBuilds: boolean;
   /** Whether OpsCrew writes a pipeline there that deploys to the user's Kubernetes cluster. */
   deploysToCluster: boolean;
   /** The login the cluster's pods pull the image with; only where {@link deploysToCluster}. */
@@ -104,6 +109,7 @@ const PLAIN = {
   namesInstance: false,
   singleFile: false,
   supportsAddMask: true,
+  runnerMachineBuilds: false,
   deploysToCluster: false,
   unlocksData: true,
   // GitHub's, which Forgejo's and Gitea's runners set too.
@@ -157,6 +163,7 @@ export const PIPELINE_FACTS: Readonly<Record<CicdProvider, GitHostFacts>> = {
       hint: `In the project on GitLab, open Settings > Repository > Deploy tokens and create one with only the read_registry scope. Set ${PULL_USER_VAR} to its username and ${PULL_TOKEN_VAR} to its value, then run the command again. OpsCrew puts it only into the app's namespace. If everyone may read the project's container registry, run the command with \`--public-image\` instead.`,
     },
     supportsAddMask: false,
+    runnerMachineBuilds: true,
     unlocksData: false,
     formerEnvironment: "production",
     runId: "CI_PIPELINE_ID",

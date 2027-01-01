@@ -15,6 +15,13 @@ import { SECRET_FILE_PATTERNS } from "../docker";
 import { supercronic, supercronicAdd } from "../docker/stacks";
 import { ACTIONS, IMAGES, TOOLS, toolDownloadUrl } from "../pins";
 import { railpackLaravel } from "../railpack-laravel";
+import {
+  ENCRYPTED_FILE_ID,
+  encryptedBuildLines,
+  encryptedBuildReads,
+  fileBuildSecrets,
+  rebuildWhenFileChanged,
+} from "./encrypted-env";
 import { onForge } from "./forgejo-gitea";
 import { SCAN_FROM_DOCKER, scanWarning } from "./image-scan";
 import {
@@ -447,6 +454,29 @@ function sealsImage(plan: DeployPlan): boolean {
  * the secret `GITHUB_TOKEN` (`secrets` takes one `id=value` per line); the seal build never does.
  */
 function dockerfileSteps(plan: DeployPlan): string[] {
+  const seals = sealsImage(plan);
+  if (fileBuildSecrets(plan).length > 0) {
+    return [
+      ...buildWithFileSecrets(plan, {
+        id: seals ? "own" : "push",
+        name: seals ? "Build the image from your Dockerfile" : "Build and push the image",
+        tag: seals ? intermediateImage(plan) : "${{ steps.image.outputs.image }}",
+        final: !seals,
+        file: JSON.stringify(plan.app.dockerfile || "Dockerfile"),
+        env:
+          plan.app.build?.githubToken === true ? ["OPSCREW_GITHUB_TOKEN: ${{ github.token }}"] : [],
+        values: eachLine("${BUILD_ENV:-}", ['set -- "$@" --build-arg "$line"']),
+        add:
+          plan.app.build?.githubToken === true
+            ? ['set -- "$@" --secret id=GITHUB_TOKEN,env=OPSCREW_GITHUB_TOKEN']
+            : [],
+        changed: rebuildWhenFileChanged(plan),
+      }),
+      ...(seals
+        ? sealSteps(plan, "own", [...supercronicSeal(plan), ...keptFoldersSeal(plan)])
+        : []),
+    ];
+  }
   const source = [
     `context: ${JSON.stringify(plan.app.buildContext || ".")}`,
     `file: ${JSON.stringify(plan.app.dockerfile || "Dockerfile")}`,
@@ -462,7 +492,7 @@ function dockerfileSteps(plan: DeployPlan): string[] {
         ]
       : secrets.map((value) => `secrets: ${value}`)),
   ];
-  if (!sealsImage(plan)) {
+  if (!seals) {
     const note = "# The provenance records build arguments: only non-secret values go there.";
     return finalBuild("Build and push the image", [...source, note, ...values], "");
   }
@@ -478,6 +508,96 @@ function dockerfileSteps(plan: DeployPlan): string[] {
     "    cache-from: type=gha",
     "    cache-to: type=gha,mode=max",
     ...sealSteps(plan, "own", [...supercronicSeal(plan), ...keptFoldersSeal(plan)]),
+  ];
+}
+
+/** The lines of `text` (a shell word) with a `NAME=value`, each as `$line` to `commands`. */
+function eachLine(text: string, commands: readonly string[]): string[] {
+  return [
+    "while IFS= read -r line; do",
+    '  [[ "$line" == \\#* || "$line" != *=* ]] && continue',
+    ...commands.map((command) => `  ${command}`),
+    `done <<< "${text}"`,
+  ];
+}
+
+/** {@link eachLine}'s commands for a secret: its value goes to the build's command as a variable. */
+const SECRET_LINE = [
+  'name="${line%%=*}"',
+  'export "OPSCREW_BUILD_SECRET_$name=${line#*=}"',
+  'set -- "$@" --secret "id=$name,env=OPSCREW_BUILD_SECRET_$name"',
+];
+
+/**
+ * The build step of a plan whose build secrets may come from the repository's encrypted file
+ * ({@link fileBuildSecrets}, FR-12710), instead of one of `build-push-action`, whose inputs the job
+ * would keep: one script opens the file and builds, and each value is only in this step's memory.
+ * It pushes `tag` and has the image's `digest` as its output; the `final` image gets the same
+ * provenance and SBOM as {@link finalBuild}'s.
+ *
+ * GitHub's cache isn't within a script's reach, and the image's registry may be open to more people
+ * than the repository. So the build's cache, with the layers of every stage, stays on the runner
+ * machine, in the runner's own folder, and each build replaces it.
+ */
+function buildWithFileSecrets(
+  plan: DeployPlan,
+  o: {
+    id: string;
+    name: string;
+    tag: string;
+    final: boolean;
+    /** The Dockerfile, as a shell word. */
+    file: string;
+    /** More `env:` entries of the step. */
+    env: readonly string[];
+    /** The lines that add the values that are no secret, and after them the other arguments. */
+    values: readonly string[];
+    add: readonly string[];
+    /** The lines that make the build run again when the encrypted file changed. */
+    changed: readonly string[];
+    /** The builder has every build secret's name from the start. */
+    allNames?: boolean;
+  },
+): string[] {
+  const runUrl =
+    "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/${GITHUB_RUN_ATTEMPT:-1}";
+  return [
+    `- id: ${o.id}`,
+    `  name: ${o.name}`,
+    "  env:",
+    "    # The log masks no part of it.",
+    "    TAG: ${{ steps.image.outputs.image }}",
+    `    IMAGE: ${o.tag}`,
+    `    BUILD_ENV: ${secret(plan, DEPLOY_SECRETS.buildEnv)}`,
+    ...buildSecretsOf(plan).map((value) => `    BUILD_SECRETS: ${value}`),
+    ...o.env.map((entry) => `    ${entry}`),
+    ...run([
+      "set -euo pipefail",
+      "set --",
+      ...o.values,
+      'stored=" "',
+      ...eachLine("${BUILD_SECRETS:-}", [...SECRET_LINE, 'stored="$stored$name "']),
+      ...encryptedBuildLines(plan, {
+        stored: '[[ "$stored" == *" $_opscrew_name "* ]]',
+        ...(o.allNames === true ? { empty: true } : {}),
+      }),
+      ...o.add,
+      ...o.changed,
+      "# The layers of every stage stay on this machine, for the next build.",
+      `cache="\${RUNNER_TOOL_CACHE:-$HOME/.cache}/opscrew-build/${plan.app.name}"`,
+      'if [[ -f "$cache/index.json" ]]; then set -- "$@" --cache-from "type=local,src=$cache"; fi',
+      'rm -rf "$cache.new"',
+      'docker buildx build "$@" \\',
+      `  --file ${o.file} --tag "$IMAGE" --push \\`,
+      o.final
+        ? `  --provenance "mode=max,builder-id=${runUrl}" --sbom=true \\`
+        : "  --provenance=false \\",
+      '  --cache-to "type=local,dest=$cache.new,mode=max,ignore-error=true" \\',
+      `  --metadata-file "$RUNNER_TEMP/opscrew-build.json" ${JSON.stringify(plan.app.buildContext || ".")}`,
+      'if [[ -f "$cache.new/index.json" ]]; then rm -rf "$cache"; mv "$cache.new" "$cache"; fi',
+      `digest="$(sed -nE 's/.*"containerimage\\.digest": *"(sha256:[0-9a-f]{64})".*/\\1/p' "$RUNNER_TEMP/opscrew-build.json" | head -n 1)"`,
+      'echo "digest=$digest" >> "$GITHUB_OUTPUT"',
+    ]),
   ];
 }
 
@@ -739,6 +859,7 @@ function railpackSteps(plan: DeployPlan): string[] {
     ...fixed,
     ...(php ? ["RAILPACK_PHP_EXTENSIONS=${{ steps.prepare.outputs.php_extensions }}"] : []),
   ];
+  const fromFile = fileBuildSecrets(plan);
   return [
     ...installTool(plan, "railpack", "Railpack"),
     "- id: prepare",
@@ -756,6 +877,9 @@ function railpackSteps(plan: DeployPlan): string[] {
       ...buildSecretsOf(plan).flatMap(() =>
         envPairs("values", '"${BUILD_SECRETS:-}"', '"${line%%=*}="'),
       ),
+      ...(fromFile.length === 0
+        ? []
+        : [`values+=(${fromFile.map(({ name }) => `--env ${name}=`).join(" ")})`]),
       "for attempt in 1 2 3; do",
       "  code=0",
       `  railpack prepare ${context} --plan-out "$RUNNER_TEMP/railpack-plan.json" --info-out "$RUNNER_TEMP/railpack-info.json" ${arrayArgs(plan, "values")} || code=$?`,
@@ -777,25 +901,49 @@ function railpackSteps(plan: DeployPlan): string[] {
             'echo "hash=$(printf \'%s\' "${BUILD_ENV:-}" | sha256sum | cut -d \' \' -f 1)" >> "$GITHUB_OUTPUT"',
           ]),
     ]),
-    "- id: railpack",
-    "  name: Build the image with Railpack",
-    uses("buildPush"),
-    "  with:",
-    `    context: ${context}`,
-    "    file: ${{ runner.temp }}/railpack-plan.json",
-    "    push: true",
-    `    tags: ${intermediateImage(plan)}`,
-    "    provenance: false",
-    "    build-args: |",
-    `      BUILDKIT_SYNTAX=${IMAGES.railpackFrontend.ref}`,
-    "      secrets-hash=${{ steps.prepare.outputs.hash }}",
-    "    # The frontend reads every value the plan lists as a secret, the runtime version too.",
-    "    secrets: |",
-    ...secrets.map((setting) => `      ${setting}`),
-    `      ${secret(plan, DEPLOY_SECRETS.buildEnv)}`,
-    ...buildSecretsOf(plan).map((value) => `      ${value}`),
-    "    cache-from: type=gha,scope=railpack",
-    "    cache-to: type=gha,mode=min,scope=railpack",
+    ...(fromFile.length > 0
+      ? buildWithFileSecrets(plan, {
+          id: "railpack",
+          name: "Build the image with Railpack",
+          tag: intermediateImage(plan),
+          final: false,
+          file: '"$RUNNER_TEMP/railpack-plan.json"',
+          env: [
+            "VALUES_HASH: ${{ steps.prepare.outputs.hash }}",
+            ...(php ? ["PHP_EXTENSIONS: ${{ steps.prepare.outputs.php_extensions }}"] : []),
+          ],
+          values: [
+            "# The frontend reads every value the plan lists as a secret, the runtime version too.",
+            ...[...fixed, ...(php ? ['"RAILPACK_PHP_EXTENSIONS=$PHP_EXTENSIONS"'] : [])].flatMap(
+              (setting) => [`line=${setting}`, ...SECRET_LINE],
+            ),
+            ...eachLine("${BUILD_ENV:-}", SECRET_LINE),
+          ],
+          add: [`set -- "$@" --build-arg BUILDKIT_SYNTAX=${IMAGES.railpackFrontend.ref}`],
+          changed: [`set -- "$@" --build-arg "secrets-hash=$VALUES_HASH$${ENCRYPTED_FILE_ID}"`],
+          allNames: true,
+        })
+      : [
+          "- id: railpack",
+          "  name: Build the image with Railpack",
+          uses("buildPush"),
+          "  with:",
+          `    context: ${context}`,
+          "    file: ${{ runner.temp }}/railpack-plan.json",
+          "    push: true",
+          `    tags: ${intermediateImage(plan)}`,
+          "    provenance: false",
+          "    build-args: |",
+          `      BUILDKIT_SYNTAX=${IMAGES.railpackFrontend.ref}`,
+          "      secrets-hash=${{ steps.prepare.outputs.hash }}",
+          "    # The frontend reads every value the plan lists as a secret, the runtime version too.",
+          "    secrets: |",
+          ...secrets.map((setting) => `      ${setting}`),
+          `      ${secret(plan, DEPLOY_SECRETS.buildEnv)}`,
+          ...buildSecretsOf(plan).map((value) => `      ${value}`),
+          "    cache-from: type=gha,scope=railpack",
+          "    cache-to: type=gha,mode=min,scope=railpack",
+        ]),
     ...sealSteps(plan, "railpack", [
       ...(writable.length === 0
         ? []
@@ -907,7 +1055,8 @@ export function railpackConfigPath(plan: DeployPlan): string {
  * context, and with `ctx.buildIgnore` the ignore file of a Dockerfile or Railpack build, there or
  * not, so that no skip entry leaves out a change to it. A Dockerfile build then also reads the
  * Dockerfile's own ignore file ({@link dockerfileIgnorePath}), which a push may add later.
- * Buildpacks read only the context.
+ * Buildpacks read only the context. A build that takes secrets from the repository's encrypted file
+ * reads it too ({@link encryptedBuildReads}).
  */
 export function buildReads(
   plan: DeployPlan,
@@ -915,9 +1064,11 @@ export function buildReads(
 ): string[] {
   const builder = plan.app.build?.builder;
   if (builder === "buildpacks") return [];
-  if (ctx.buildIgnore === undefined) return builder === "railpack" ? [] : [plan.app.dockerfile];
-  if (builder === "railpack") return [ctx.buildIgnore.path];
-  return [...new Set([plan.app.dockerfile, ctx.buildIgnore.path, dockerfileIgnorePath(plan)])];
+  const own = builder === "railpack" ? [] : [plan.app.dockerfile];
+  const secrets = encryptedBuildReads(plan);
+  if (ctx.buildIgnore === undefined) return [...own, ...secrets];
+  if (builder === "railpack") return [ctx.buildIgnore.path, ...secrets];
+  return [...new Set([...own, ctx.buildIgnore.path, dockerfileIgnorePath(plan), ...secrets])];
 }
 
 /**
