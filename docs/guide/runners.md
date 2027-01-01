@@ -98,8 +98,10 @@ Every server of an environment gives its runner the same label, so the label dec
   GitHub, and an abort does the same with the new one. If GitHub refuses, OpsCrew names the runner to delete.
 - **Several runners that could be the old server's:** OpsCrew lists them and stops before it changes anything.
   Delete those you no longer use under the repository's Settings → Actions → Runners.
-- **With an [encrypted values file](encrypted-files.md#deploying-with-sops-and-age),** the new runner has its own key. The move stops once to
-  name the public key to add, and the finish names the old one to take out.
+- **A move you began with OpsCrew 0.2.18** left the label on the old runner. Run `npx opscrew retarget` again: it
+  moves the label before it stops the app for the switch.
+- **With an [encrypted values file](encrypted-files.md#deploying-with-sops-and-age),** the new runner has its own key. The move stops and
+  names the public key to add until the file on your deploy branch is encrypted to it, and the finish names the old one to take out.
 - **[When the old server is lost](retarget.md#when-the-old-server-is-lost),** its runner loses the label too, so it
   takes no job if that server comes back.
 

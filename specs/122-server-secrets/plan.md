@@ -98,16 +98,25 @@ Both commands work only for a repository on GitHub, as before, so GitHub is the 
   (Facts). So while no runner has the label, the secrets still are the old side's: a push that waits then has the values of
   the server it deploys to after an abort. When the move goes on, the new server takes it with the old side's values, held
   by the marker, and the move's own deploy follows it. The approval and the printed steps say so.
+  When a runner other than the two sides' still is listed with the label afterwards, the move stops and names it.
 - **D11, the new runner is installed in the deploy step,** after the move's marker and the store are there, and after
   the old one lost the label. The new server's first host plan leaves it out. *Why:* a runner there earlier
   could take a push that has no store, or no marker that holds the app for its data. It uses the existing host plans
   (`applyOwnHostPlan`, `applyCloudRunner`), the second with the new server's shell and without the restore drills.
-  A script stops at the host plan's hash while the old runner still has the label, so no push waits for its next run.
-  This is for every app with `runner: server`, wherever its secrets are.
+  A script always looks at the host plan first. When it has changes and `--approve` isn't its hash (none given, another
+  plan's, or one the store's plan used up), it stops while the old runner still has the label, so no push waits for its
+  next run. This is for every app with `runner: server`, wherever its secrets are.
+  *A move that OpsCrew 0.2.18 took past its deploy step* left the label on the old runner. So the next run does the same
+  step before the maintenance window, and names the command that deploys again. Nothing is asked when the new server's
+  runner alone has the label. A move already past its window is not changed here: the old server's runner goes at the
+  finish, and the next `opscrew provision` installs a missing one.
 - **D12, a store per side.** The writers take the server's shell from the caller; a move gives the new side's
   (`MoveSide.shell`). Before the first write there, the kept version id moves to a second entry of `secret_dates.json`
   for the old server. The finish drops that entry, an abort puts it back. `status` compares the old server with it.
   Until the move ends the two ids stay, also after a `--lost` switch: they tell that the setting was changed meanwhile.
+  *Beyond the issue:* turning `secrets: server` on or off is refused during every move, `--server-lost` and
+  `cloudflare move` too, as the rest of the move would write the values to the other place. Without kept ids, a setting
+  added meanwhile looks the same as another computer than the one that started the move, so the message names both.
 - **D13, the values come from this computer, never from the old server.** They are built as for GitHub, with the
   agents' tokens (D8). Before anything changes, a move of a server that runs needs: a whole store that this computer
   wrote last, with no name this computer has no value for; a deploy that read it; and a deploy branch whose
@@ -122,8 +131,9 @@ Both commands work only for a repository on GitHub, as before, so GitHub is the 
 - **D16, the old runner's registration goes at the finish,** by its name, as `deleteRegistrations` also asks for the
   label today. An abort does the same with the new one, after its server is gone. If GitHub refuses, the command names the
   runner to delete.
-- **D17, an encrypted values file (feature 116):** the new runner has a new age key. The run that installs it stops and
-  says which public key to add. The next run deploys. The old key stays in the file until the finish.
+- **D17, an encrypted values file (feature 116):** the new runner has a new age key. The move stops and
+  says which public key to add, on every run until the file on the deploy branch is encrypted to it. Only for a file that
+  SOPS encrypted to age keys: no other tool uses this key. The old key stays in the file until the finish.
 
 ### Steps, and what is where
 
