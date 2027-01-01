@@ -2604,8 +2604,8 @@ describe.skipIf(!findExecutable("git"))("runProvision hands the plan's build to 
     const workflowFile = join(run.root, ".github/workflows/opscrew-deploy.yml");
     // Dependabot moves Postgres to a newer digest of its tag and checkout to a newer release.
     const compose = await readFile(composeFile, "utf8");
-    const postgres = /postgres:17-alpine@sha256:[0-9a-f]{64}/.exec(compose)?.[0] as string;
-    const newerPostgres = `postgres:17-alpine@sha256:${"e".repeat(64)}`;
+    const postgres = /postgres:[\w.-]+@sha256:[0-9a-f]{64}/.exec(compose)?.[0] as string;
+    const newerPostgres = postgres.replace(/[0-9a-f]{64}$/, "e".repeat(64));
     await writeFile(composeFile, compose.replace(postgres, newerPostgres));
     const workflow = await readFile(workflowFile, "utf8");
     const checkout = /actions\/checkout@[0-9a-f]{40} # \S+/.exec(workflow)?.[0] as string;

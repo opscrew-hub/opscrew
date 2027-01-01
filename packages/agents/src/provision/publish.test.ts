@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { CommandRunner } from "@opscrew/contracts";
 import {
   agePostQuantumAvailable,
@@ -8,6 +8,7 @@ import {
   generateAgeIdentity,
   shortAgeRecipient,
 } from "@opscrew/core";
+import { EARLIER_POSTGRES_PINS, IMAGES } from "@opscrew/iac-templates";
 import { DeployPlanSchema, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { FAKE_SOPS, FakeSops } from "../secrets/__fixtures__/fake-sops";
@@ -949,5 +950,69 @@ describe.skipIf(!findExecutable("git"))("chooseDeployBranch UX (#717)", () => {
     expect(chosen.branch).toBe(`${DEPLOY_SETUP_BRANCH}-2`);
     expect(chosen.pullRequest).toBeUndefined();
     expect(p.deps.reporter.text()).toContain("into deploy/staging");
+  });
+
+  describe("a service's new image (124)", () => {
+    const earlier = EARLIER_POSTGRES_PINS[0] as string;
+    const compose = (image: string) =>
+      `services:\n  db:\n    image: ${image}\n    restart: unless-stopped\n`;
+    const PATHS = ["compose.yaml", "data-2/compose.yaml", "portainer-stack.yaml"].map(
+      (name) => `opscrew/runtime/${name}`,
+    );
+    const write = async (p: Provisioned, image: string) => {
+      for (const path of PATHS) {
+        await mkdir(dirname(join(p.root, path)), { recursive: true });
+        await writeFile(join(p.root, path), compose(image));
+      }
+    };
+    /** The first setup with `image`, merged. */
+    const merged = async (p: Provisioned, image: string) => {
+      await write(p, image);
+      await p.writeWorkflow();
+      await p.publish({ paths: ["opscrew/plan.yaml", p.workflowPath, ...PATHS] });
+      expect(p.github.pulls[0]?.body).not.toContain("new image");
+      await p.merge();
+    };
+    const LINES = [
+      "**These services get a new image and restart once, at the deploy after the merge.** The app can't reach them until they are up again. Their data stays where it is:",
+      "",
+      ...PATHS.map((path) => `- PostgreSQL \`db\` (\`${path}\`): 17.11 to 17.12`),
+      "",
+      "What to know before: https://docs.opscrew.dev/supply-chain/#when-an-image-changes",
+    ].join("\n");
+
+    it("is in a new pull request, and stays when a later run updates it", async () => {
+      const p = await provisioned();
+      await merged(p, earlier);
+      await write(p, IMAGES.postgres.ref);
+      const { branch } = await p.publish({ paths: PATHS });
+      expect(p.github.pulls[0]?.body).toContain(LINES);
+
+      p.github.openPulls.set(branch, OPEN);
+      await writeFile(join(p.root, "opscrew/RUNBOOK.md"), "# Runbook\n");
+      await p.publish({ paths: ["opscrew/RUNBOOK.md"] });
+      expect(await p.committed()).toEqual(["opscrew/RUNBOOK.md"]);
+      expect(p.github.pullUpdates.at(-1)?.body).toContain(LINES);
+    });
+
+    it("is there too when git cannot diff the branch", async () => {
+      const p = await provisioned();
+      await merged(p, earlier);
+      await write(p, IMAGES.postgres.ref);
+      p.world.failDiff = true;
+      await p.publish({ paths: PATHS });
+      expect(p.github.pulls[0]?.body).toContain(LINES);
+    });
+
+    it("is not there when the files change and no image does", async () => {
+      const p = await provisioned();
+      await merged(p, IMAGES.postgres.ref);
+      for (const path of PATHS) {
+        await writeFile(join(p.root, path), `# New.\n${compose(IMAGES.postgres.ref)}`);
+      }
+      await p.publish({ paths: PATHS });
+      expect(p.github.pulls[0]?.body).toContain("This pull request updates the deployment");
+      expect(p.github.pulls[0]?.body).not.toMatch(/new image|restart/);
+    });
   });
 });

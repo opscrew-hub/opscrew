@@ -79,7 +79,9 @@ gets a security fix in an image only after the pin moves.
    ```
 
    It changes nothing. `refresh` is the same tag with a newer build, `patch` a newer patch of the
-   same line, `newer` a newer minor or major. Add `--all` to list current pins too.
+   same line, `newer` a newer minor or major. Add `--all` to list current pins too, or `--databases`
+   for the images of the catalog's services alone: databases, caches, queues and search engines. The
+   workflow "Database pins" runs that every Monday and is red when a patch of one is out.
 2. **Take every `refresh` and `patch`.** Read the release notes between the two versions first, on the
    project's own pages, for security fixes and for changes to stored data. Leave each `newer` alone
    unless the pinned line no longer gets fixes, and say so in the pull request.
@@ -97,14 +99,21 @@ gets a security fix in an image only after the pin moves.
    When an add-on's image moves to another version (Portainer, Headscale, Beszel, Gitea, Prometheus,
    Loki, Grafana or Alloy), add the one before it to
    `packages/iac-templates/src/addons/earlier-pins.ts`: add-ons already installed stay on it.
-   When `postgres:17-alpine` moves to another digest, add the one the last release pinned to
-   `packages/iac-templates/src/catalog/earlier-pins.ts`: databases already set up keep it, and adding
-   `vector` to one accepts only the images on that list.
+   When the image of one of the catalog's services moves, the script adds the one it replaces to
+   `packages/iac-templates/src/catalog/earlier-pins.ts`, with the version inside: `provision` moves the
+   databases that still run an image on that list, and never one it doesn't know. So change only the
+   tag by hand and leave the digest to the script, and commit both files together.
 4. **Update the copies.** The first command names every file that repeats a pin: the packages under
    `packages/providers`, and tests that start an image themselves.
-5. **Bump a revision** only when the guard test reports one (see "Before you start"). A refresh of the
-   pins alone needs none: the test compares the templates without them.
-6. **Run the container tests on GitHub** for every image that moved, above all the databases, the
+5. **Write the release notes by hand.** The script can't know what a patch asks of users. For each
+   database that moved, read what its project says between the two versions: a `REINDEX`, an index or
+   setting that changed, a collation refresh after a new ICU. Put it into the changelog and into
+   `docs/guide/supply-chain.md`, "When an image changes".
+6. **Bump a revision** only when the guard test reports one (see "Before you start"). A refresh of the
+   pins alone needs none: the test compares the templates without them. Two tests keep a hash of whole
+   files, pins included: refresh their snapshots with `vitest run -u src/python/regression.test.ts
+   src/workflow/linuxgsm-servers.test.ts`, and check that nothing else in them changed.
+7. **Run the container tests on GitHub** for every image that moved, above all the databases, the
    caches and the web servers, then the whole suite:
 
    ```bash
@@ -112,7 +121,7 @@ gets a security fix in an image only after the pin moves.
    gh workflow run full-check.yml --ref <branch>
    ```
 
-7. **Tell users** in the changelog which databases and web servers moved: each restarts once when an
+8. **Tell users** in the changelog which databases and web servers moved: each restarts once when an
    app takes the new image (`docs/guide/supply-chain.md`, "When an image changes").
 
 ## 1. Choose the version

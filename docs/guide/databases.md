@@ -20,10 +20,12 @@ OpsCrew picks the database from the client library your app uses (`pg`, `mysql2`
 MariaDB. The GPL and the SSPL put no conditions on your app's own code when you run the database
 for it; they are about sharing or offering the database software itself.
 
-Each database runs from its official image, pinned by digest. [Dependabot](https://docs.github.com/en/code-security/dependabot) proposes newer releases
-of the same major version in your repository, never a new major one: moving to a new major version
-can need a data migration, so that choice is yours. A newer image restarts the database once, at the
-deploy after you merge it (see [When an image changes](supply-chain.md#when-an-image-changes)).
+Each database runs from its official image, pinned by digest. Its patches come with
+[Dependabot](https://docs.github.com/en/code-security/dependabot)'s pull requests and with `npx opscrew provision` after you update OpsCrew. Neither
+moves it to a new major version, nor MySQL, MariaDB and MongoDB to a new release line (such as 8.4 to
+9.0): that can need a data migration, so the choice is yours. A newer image restarts the database once,
+at the deploy after you merge it, and the pull request names both versions (see
+[When an image changes](supply-chain.md#when-an-image-changes)).
 
 ## What your app receives
 
@@ -389,8 +391,8 @@ services:
 
 | Extensions | Image OpsCrew runs | Architectures |
 |---|---|---|
-| `pgcrypto`, `uuid-ossp`, `pg_trgm`, `citext`, `hstore`, `unaccent`, `fuzzystrmatch`, `btree_gin`, `btree_gist`, `ltree`, `intarray`, `cube`, `earthdistance`, `tablefunc`, `isn`, `lo`, `bloom` | `postgres:17-alpine` (no image change) | `amd64`, `arm64` |
-| `vector` (plus any of the `contrib` extensions above) | `pgvector/pgvector:0.8.7-pg17-trixie` (pinned by digest) | `amd64`, `arm64` |
+| `pgcrypto`, `uuid-ossp`, `pg_trgm`, `citext`, `hstore`, `unaccent`, `fuzzystrmatch`, `btree_gin`, `btree_gist`, `ltree`, `intarray`, `cube`, `earthdistance`, `tablefunc`, `isn`, `lo`, `bloom` | `postgres:17.12-alpine` (no image change) | `amd64`, `arm64` |
+| `vector` (plus any of the `contrib` extensions above) | `pgvector/pgvector:1.0.0-pg17-trixie` (pinned by digest) | `amd64`, `arm64` |
 | `postgis`, `postgis_topology`, `postgis_raster`, `postgis_sfcgal` (plus any of the `contrib` extensions above) | `postgis/postgis:17-3.7-alpine` (pinned by digest) | `amd64` only |
 
 - **PostGIS needs an `amd64` server:** the official `postgis/postgis` image publishes only `linux/amd64` manifests, so design and `npx opscrew provision` refuse placing a PostGIS database on an `arm64` host (your own server, a Portainer host, this computer, or an ARM cloud server type).
@@ -406,7 +408,7 @@ when `npx opscrew provision` creates it:
 
 - **Same-image trusted extensions:** on a deployed PostgreSQL database with `logins: separate` on a
   cloud server or your own Linux server, adding extensions that keep the same pinned PostgreSQL
-  image (for example adding `pg_trgm` or `pgcrypto` to an existing `postgres:17-alpine`,
+  image (for example adding `pg_trgm` or `pgcrypto` to an existing `postgres:17.12-alpine`,
   `pgvector`, or `postgis` database) is probed read-only against PostgreSQL's
   `pg_available_extension_versions.trusted` catalog. When every missing extension is marked trusted,
   `npx opscrew provision --plan-only` shows a hash-bound plan; approving it enables the extensions
@@ -464,7 +466,7 @@ keeps the extensions listed under `options.extensions` through that, even when t
 before they were added:
 
 - Before anything is dropped, the restore checks that the database's image offers every one of
-  them. If one is missing, for example because the service still runs `postgres:17-alpine` while
+  them. If one is missing, for example because the service still runs `postgres:17.12-alpine` while
   the plan asks for `vector`, the restore stops with a message naming the extensions, and the
   database stays as it was.
 - The superuser `app` then installs each one the dump lacks into `public`. With a single login,

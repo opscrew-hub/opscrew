@@ -605,7 +605,7 @@ export async function maintainApp(
   try {
     for (const server of stopped) {
       deps.reporter.step(`Starting the app's databases on server ${server.name}`);
-      const lines = wakeStoppedLines(plan, server.name);
+      const lines = wakeStoppedLines(plan, server.name, { required: true });
       await step(server, "start what `opscrew stop` stopped", lines, { wakes: true });
     }
     for (const server of wakes.filter(({ web: runs }) => runs)) {

@@ -9,7 +9,7 @@
  * unit-tested in `rotation-support.test.ts`.
  */
 import { stripVTControlCharacters } from "node:util";
-import { pinnedVersion, serviceSpec } from "@opscrew/iac-templates";
+import { serviceSpec } from "@opscrew/iac-templates";
 import {
   type CredentialsRecord,
   type DeployPlan,
@@ -126,7 +126,7 @@ export function withServices(
       return PlanServiceSchema.parse({
         name,
         kind,
-        version: pinnedVersion(spec),
+        version: spec.defaultVersion,
         memoryMb: spec.memory.defaultMb,
         ...((REDIS_PROTOCOL_KINDS as readonly string[]).includes(kind)
           ? { options: { mode: "cache" } }

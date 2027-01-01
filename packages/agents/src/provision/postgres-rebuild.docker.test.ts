@@ -533,7 +533,7 @@ describe.skipIf(reason !== undefined)("the rebuild's look on Docker (T4508)", ()
       preparedContainers.push(finalName, `opscrew-frozen-${cutoverHash.slice(0, 20)}`);
       docker(["stop", "-t", "30", NAME]);
       const copy = await mapped.run("sh -s", {
-        input: finalCopyScript(input, hash, cutoverHash),
+        input: finalCopyScript(input, hash, cutoverHash, IMAGES.pgvector.ref),
         timeoutMs: HOOK_MS,
       });
       expect(copy.stdout).toMatch(new RegExp(`verified ${cutoverHash} [0-9a-f]{64} [0-9a-f]{64}`));

@@ -740,6 +740,9 @@ describe("opscrew maintenance off (107)", () => {
     w.executed.length = 0;
     expect(await w.run("off")).toMatchObject({ closed: false, changed: true });
     expect(w.steps()).toEqual(["data: wake", ...OPENING]);
+    // A line of its own, so the step fails when they can't start (#773).
+    const wake = w.executed.find(({ command }) => command.includes("$_wake_svcs"));
+    expect(wake?.command).toMatch(/^ *docker compose start --wait \$_wake_svcs$/m);
     expect(w.data.marker).toBeUndefined();
     expect(new Set(Object.values(w.states()))).toEqual(new Set(["running"]));
     expect(w.handler.requests.at(-1)?.details).toContain(

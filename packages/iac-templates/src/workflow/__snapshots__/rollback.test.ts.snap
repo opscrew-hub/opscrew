@@ -266,6 +266,11 @@ exports[`the deploy job per strategy > matches the snapshot for recreate 1`] = `
                 *" $_about_part "*)
                   _about_file="$(part_file "$_about_part")"
                   _about_image="$(part_image "$_about_part")"
+                  if [ -n "$_about_image" ]; then
+                    _about_runs="$(docker compose ps -aq "$_about_part" 2> /dev/null | head -n 1)"
+                    _about_runs="$(docker inspect -f '{{.Config.Image}}' "$_about_runs" 2> /dev/null || true)"
+                    case "$_about_runs" in *[!A-Za-z0-9._/:@-]*) ;; *?@sha256:*) _about_image="$_about_runs" ;; esac
+                  fi
                   if [ -n "$_about_image" ]; then _about_image=",\\"image\\":\\"$_about_image\\""; fi
                   _about_generation=""
                   case " $SNAPSHOT_ONLINE " in *" $_about_part "*) ;; *) if [ -f .snapshots/generations ]; then _about_generation="$(awk -v s="$_about_part" '$1 == s && $2 ~ /^[1-9][0-9]*$/ { g = $2 } END { if (g != "") print g }' .snapshots/generations)"; fi ;; esac
@@ -1217,9 +1222,10 @@ exports[`the deploy job per strategy > matches the snapshot for recreate 1`] = `
               fi
             done
             if [ -n "$_wake_svcs" ]; then
-              docker compose start --wait $_wake_svcs
+              if docker compose start --wait $_wake_svcs; then rm -f .stopped; fi
+            else
+              rm -f .stopped
             fi
-            rm -f .stopped
           fi
           keep_failed() {
             (
@@ -1237,6 +1243,7 @@ exports[`the deploy job per strategy > matches the snapshot for recreate 1`] = `
             docker compose pull
           fi
           docker compose up -d --no-deps --wait db
+          rm -f .stopped
           install_edge() {
           mkdir -p "$EDGE_DIR"/sites "$EDGE_DIR"/tls
           (
@@ -2059,6 +2066,11 @@ exports[`the deploy job per strategy > matches the snapshot for rolling 1`] = `
                 *" $_about_part "*)
                   _about_file="$(part_file "$_about_part")"
                   _about_image="$(part_image "$_about_part")"
+                  if [ -n "$_about_image" ]; then
+                    _about_runs="$(docker compose ps -aq "$_about_part" 2> /dev/null | head -n 1)"
+                    _about_runs="$(docker inspect -f '{{.Config.Image}}' "$_about_runs" 2> /dev/null || true)"
+                    case "$_about_runs" in *[!A-Za-z0-9._/:@-]*) ;; *?@sha256:*) _about_image="$_about_runs" ;; esac
+                  fi
                   if [ -n "$_about_image" ]; then _about_image=",\\"image\\":\\"$_about_image\\""; fi
                   _about_generation=""
                   case " $SNAPSHOT_ONLINE " in *" $_about_part "*) ;; *) if [ -f .snapshots/generations ]; then _about_generation="$(awk -v s="$_about_part" '$1 == s && $2 ~ /^[1-9][0-9]*$/ { g = $2 } END { if (g != "") print g }' .snapshots/generations)"; fi ;; esac
@@ -3010,9 +3022,10 @@ exports[`the deploy job per strategy > matches the snapshot for rolling 1`] = `
               fi
             done
             if [ -n "$_wake_svcs" ]; then
-              docker compose start --wait $_wake_svcs
+              if docker compose start --wait $_wake_svcs; then rm -f .stopped; fi
+            else
+              rm -f .stopped
             fi
-            rm -f .stopped
           fi
           keep_failed() {
             (
@@ -3030,6 +3043,7 @@ exports[`the deploy job per strategy > matches the snapshot for rolling 1`] = `
             docker compose pull
           fi
           docker compose up -d --no-deps --wait db
+          rm -f .stopped
           install_edge() {
           mkdir -p "$EDGE_DIR"/sites "$EDGE_DIR"/tls
           (
@@ -3904,6 +3918,11 @@ exports[`the deploy job per strategy > matches the snapshot with services, worke
                 *" $_about_part "*)
                   _about_file="$(part_file "$_about_part")"
                   _about_image="$(part_image "$_about_part")"
+                  if [ -n "$_about_image" ]; then
+                    _about_runs="$(docker compose ps -aq "$_about_part" 2> /dev/null | head -n 1)"
+                    _about_runs="$(docker inspect -f '{{.Config.Image}}' "$_about_runs" 2> /dev/null || true)"
+                    case "$_about_runs" in *[!A-Za-z0-9._/:@-]*) ;; *?@sha256:*) _about_image="$_about_runs" ;; esac
+                  fi
                   if [ -n "$_about_image" ]; then _about_image=",\\"image\\":\\"$_about_image\\""; fi
                   _about_generation=""
                   case " $SNAPSHOT_ONLINE " in *" $_about_part "*) ;; *) if [ -f .snapshots/generations ]; then _about_generation="$(awk -v s="$_about_part" '$1 == s && $2 ~ /^[1-9][0-9]*$/ { g = $2 } END { if (g != "") print g }' .snapshots/generations)"; fi ;; esac
@@ -4875,9 +4894,10 @@ exports[`the deploy job per strategy > matches the snapshot with services, worke
               fi
             done
             if [ -n "$_wake_svcs" ]; then
-              docker compose start --wait $_wake_svcs
+              if docker compose start --wait $_wake_svcs; then rm -f .stopped; fi
+            else
+              rm -f .stopped
             fi
-            rm -f .stopped
           fi
           keep_failed() {
             (
@@ -4895,6 +4915,7 @@ exports[`the deploy job per strategy > matches the snapshot with services, worke
             docker compose pull
           fi
           docker compose up -d --no-deps --wait db cache
+          rm -f .stopped
           install_edge() {
           mkdir -p "$EDGE_DIR"/sites "$EDGE_DIR"/tls
           (

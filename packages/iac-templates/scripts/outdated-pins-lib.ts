@@ -58,53 +58,62 @@ export function withTimeout(send: typeof fetch, ms: number): typeof fetch {
   };
 }
 
-/** The numbers of a version, and the text around them: `v1.2-alpine` is `v#-alpine`, [[1, 2]]. */
-function shape(version: string): { text: string; numbers: number[][] } {
+/**
+ * The numbers of a version, and the text around them: `v1.2-alpine` is `v#2-alpine`, [[1, 2]]. With
+ * `anyLength`, its first version may have any count of numbers (`#-alpine`).
+ */
+function shape(version: string, anyLength: boolean): { text: string; numbers: number[][] } {
   const numbers: number[][] = [];
   const text = version.replace(/\d+(?:\.\d+)*/g, (match) => {
     numbers.push(match.split(".").map(Number));
-    return `#${match.split(".").length}`;
+    return anyLength && numbers.length === 1 ? "#" : `#${match.split(".").length}`;
   });
   return { text, numbers };
 }
 
-/** Negative when `a` is the older; both have the same shape. */
+/** Negative when `a` is the older; both have the same shape. A missing number is 0. */
 function compare(a: number[][], b: number[][]): number {
-  const [x, y] = [a.flat(), b.flat()];
-  for (let i = 0; i < x.length; i++) {
-    const difference = (x[i] ?? 0) - (y[i] ?? 0);
-    if (difference !== 0) return difference;
+  for (const [i, x] of a.entries()) {
+    const y = b[i] ?? [];
+    for (let j = 0; j < Math.max(x.length, y.length); j++) {
+      const difference = (x[j] ?? 0) - (y[j] ?? 0);
+      if (difference !== 0) return difference;
+    }
   }
   return 0;
 }
 
 /**
  * Whether `next` is a patch release of `now`: in every number of three parts or more only the last
- * may differ, a date (`20261218`) may differ, and anything shorter names a line and stays.
+ * may differ, a date (`20261218`) may differ, and anything shorter names a line and stays. With
+ * `line`, that many numbers of the first version name its line.
  */
-function sameLine(now: number[][], next: number[][]): boolean {
+function sameLine(now: number[][], next: number[][], line?: number): boolean {
   return now.every((parts, i) => {
     const other = next[i] ?? [];
     if (parts.length === 1 && String(parts[0]).length === 8) return true;
-    const fixed = parts.length >= 3 ? parts.length - 1 : parts.length;
+    const short = parts.length >= 3 ? parts.length - 1 : parts.length;
+    const fixed = i === 0 && line !== undefined && parts.length > line ? line : short;
     return parts.slice(0, fixed).every((part, j) => part === other[j]);
   });
 }
 
 /**
  * The newest patch release of `current`'s line in `versions`, and the newest of all, each only when
- * newer. A version of another shape (another variant, a release candidate) is left out.
+ * newer. A version of another shape (another variant, a release candidate) is left out. `line` is how
+ * many numbers name the release line, for a service whose versions have not always three.
  */
 export function newerVersions(
   current: string,
   versions: readonly string[],
+  line?: number,
 ): { patch?: string; newest?: string } {
-  const now = shape(current);
+  const now = shape(current, line !== undefined);
   const newer = versions
-    .map((version) => ({ version, ...shape(version) }))
+    .map((version) => ({ version, ...shape(version, line !== undefined) }))
     .filter((v) => v.text === now.text && compare(v.numbers, now.numbers) > 0)
     .sort((a, b) => compare(a.numbers, b.numbers));
-  const patch = newer.filter((v) => sameLine(now.numbers, v.numbers)).at(-1)?.version;
+  const patch = newer.filter((v) => sameLine(now.numbers, v.numbers, line)).at(-1)?.version;
   const newest = newer.at(-1)?.version;
   return {
     ...(patch === undefined ? {} : { patch }),

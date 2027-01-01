@@ -243,7 +243,10 @@ it.skipIf(!enabled)(
         base: commit,
         source: look.facts,
       };
-      const first = await postgresWindow(remote, input, pending, commit);
+      const first = await postgresWindow(remote, input, pending, {
+        commit,
+        image: IMAGES.pgvector.ref,
+      });
       const record = sha256Hex("fixture-checkpoint");
       save(".opscrew-postgres-release.json", "fixture-checkpoint");
       attempts.push(first.hash);
@@ -263,7 +266,13 @@ it.skipIf(!enabled)(
       expect(
         docker(["inspect", "-f", "{{.State.Running}} {{.HostConfig.RestartPolicy.Name}}", appName]),
       ).toBe("true unless-stopped");
-      const failedStart = await postgresWindow(remote, input, pending, commit, first.hash);
+      const failedStart = await postgresWindow(
+        remote,
+        input,
+        pending,
+        { commit, image: IMAGES.pgvector.ref },
+        first.hash,
+      );
       attempts.push(failedStart.hash);
       const refuseStart = cutoverScript(input, pending, failedStart, targetText, {
         record,
@@ -273,7 +282,13 @@ it.skipIf(!enabled)(
       );
       expect(await shell(refuseStart)).toBe(`window ${failedStart.hash} recovered`);
       expect(sql("SET ROLE app_runtime; SELECT body FROM notes ORDER BY id")).toBe("initial");
-      const changedPolicy = await postgresWindow(remote, input, pending, commit, failedStart.hash);
+      const changedPolicy = await postgresWindow(
+        remote,
+        input,
+        pending,
+        { commit, image: IMAGES.pgvector.ref },
+        failedStart.hash,
+      );
       attempts.push(changedPolicy.hash);
       const tamper = cutoverScript(input, pending, changedPolicy, targetText, { record }).replace(
         'target_digest="$(',
@@ -285,7 +300,13 @@ it.skipIf(!enabled)(
       expect(
         await shell(cutoverScript(input, pending, changedPolicy, targetText, { record })),
       ).toBe(`window ${changedPolicy.hash} recovered`);
-      const second = await postgresWindow(remote, input, pending, commit, changedPolicy.hash);
+      const second = await postgresWindow(
+        remote,
+        input,
+        pending,
+        { commit, image: IMAGES.pgvector.ref },
+        changedPolicy.hash,
+      );
       attempts.push(second.hash);
       const normal = cutoverScript(input, pending, second, targetText, { record });
       const afterWrite = normal.replace(

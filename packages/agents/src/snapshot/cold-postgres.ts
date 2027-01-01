@@ -1,6 +1,7 @@
 import { ColdRestoreIdentitySchema, coldPostgresWriterCheck } from "@opscrew/connector-ssh-host";
 import { canonicalJson, OpsCrewError, sha256Hex } from "@opscrew/core";
 import {
+  EARLIER_PGVECTOR_PINS,
   extensionsCheck,
   IMAGES,
   LOGINS_LOAD_NOTE,
@@ -15,6 +16,7 @@ import {
   postgresGenerationFolder,
 } from "@opscrew/plan-schema";
 import { z } from "zod";
+import { pgvectorImage, WITHOUT_TAG, withoutTag } from "../provision/postgres-rebuild-host";
 import type { ScriptHost } from "./hosts";
 import { requireSnapshotId } from "./store";
 
@@ -29,6 +31,8 @@ export interface ColdPostgres {
   generation: string;
   compose: string;
   machine: string;
+  /** The app's pgvector image when an earlier release pinned it; absent for this release's. */
+  image?: string;
   archive?: string;
   fence?: z.infer<typeof ColdRestoreIdentitySchema> & {
     ready: boolean;
@@ -55,6 +59,18 @@ function privateLayout(root: string, old: string, generation: string): string {
 }
 export const coldReceipt = (id: string, expected: ColdPostgres) =>
   sha256Hex(canonicalJson({ id, ...expected }));
+
+/**
+ * Stops unless the app's Compose file runs a pgvector image that OpsCrew pinned for this database, and
+ * prints an earlier release's: the restore must use the image that opens the files afterwards.
+ */
+function imageCheck(service: string): string {
+  const earlier = EARLIER_PGVECTOR_PINS.map((ref) => shellQuote(withoutTag(ref))).join("|");
+  return [
+    `image="$(docker compose config --images ${shellQuote(service)} | ${WITHOUT_TAG})"`,
+    `case "$image" in ${shellQuote(withoutTag(IMAGES.pgvector.ref))}) ;; ${earlier}) printf 'image %s\\n' "$image" ;; *) exit 1 ;; esac`,
+  ].join("; ");
+}
 
 const mountCheck = `import json, sys
 s=json.load(sys.stdin)["services"][sys.argv[1]]
@@ -125,7 +141,7 @@ export async function coldPostgresPlan(
     ...(privateGeneration ? [writers] : []),
     `running="$(docker ps -q --filter ${shellQuote("label=com.docker.compose.project=" + plan.app.name)})"; test -z "$running"`,
     `test -f ${shellQuote(name + ".env")}; test ! -L ${shellQuote(name + ".env")}; test -f compose.yaml; test ! -L compose.yaml`,
-    `test "$(docker compose config --images ${shellQuote(name)})" = ${shellQuote(IMAGES.pgvector.ref)}`,
+    imageCheck(name),
     `docker compose config --no-env-resolution --format json | python3 -I -c ${shellQuote(mountCheck)} ${shellQuote(name)} "$folder"`,
     'grep -Eq "^[0-9a-f]{32}$" /etc/machine-id; machine="$(sha256sum /etc/machine-id | cut -d " " -f 1)"; compose="$(sha256sum compose.yaml | cut -d " " -f 1)"',
     'a=absent; test ! -L "$archive"; if [ -e "$archive" ]; then test -f "$archive"; test "$(readlink -f "$archive")" = "$PWD/$archive"; a="$(sha256sum "$archive" | cut -d " " -f 1)"; fi',
@@ -142,6 +158,11 @@ export async function coldPostgresPlan(
   if (reply.exitCode !== 0 || reply.timedOut) throw failed();
   if (reply.stdout.trim() === "present") return undefined;
   const lines = reply.stdout.trim().split(/\r?\n/);
+  let image: string | undefined;
+  if (lines[0]?.startsWith("image ")) {
+    image = pgvectorImage((lines.shift() ?? "").slice("image ".length));
+    if (image === undefined) throw failed();
+  }
   let fence: ColdPostgres["fence"];
   if (privateGeneration) {
     const [tag, dataRoot, parent, uid, authority, state, ...extra] = (lines.shift() ?? "").split(
@@ -167,6 +188,7 @@ export async function coldPostgresPlan(
     generation,
     machine: m[1],
     compose: m[2],
+    ...(image === undefined ? {} : { image }),
     ...(fence ? { fence } : {}),
     ...(m[3] === "absent" ? {} : { archive: m[3] }),
   };
@@ -189,6 +211,8 @@ export function coldPostgresScript(plan: DeployPlan, id: string, expected: ColdP
   hash.parse(expected.compose);
   const service = plan.services.find((s) => s.name === name && s.kind === "postgres");
   if (!service) throw failed();
+  const image = pgvectorImage(expected.image ?? IMAGES.pgvector.ref);
+  if (image === undefined) throw failed();
   const extensions = postgresExtensions(service);
   const token = coldReceipt(id, expected);
   const marker = "opscrew:cold-generation:" + generation;
@@ -226,8 +250,8 @@ export function coldPostgresScript(plan: DeployPlan, id: string, expected: ColdP
         ]
       : []),
     'mkdir -p -m 700 "$root"; work="$(mktemp -d "$root/.opscrew-cold-restore.XXXXXXXX")"; mkdir -m 700 "$work/data"',
-    `docker image inspect -f '{{.Id}}' ${shellQuote(IMAGES.pgvector.ref)} >/dev/null 2>&1 || docker pull -q ${shellQuote(IMAGES.pgvector.ref)} >/dev/null`,
-    `cid="$(docker create --network none --restart no --env-file ${shellQuote(name + ".env")} --label ${shellQuote("dev.opscrew.cold-restore=" + token)} --mount "type=bind,source=$work/data,target=/var/lib/postgresql/data" --mount "type=bind,source=$archive,target=/restore/input.dump,readonly" ${shellQuote(IMAGES.pgvector.ref)})"`,
+    `docker image inspect -f '{{.Id}}' ${shellQuote(image)} >/dev/null 2>&1 || docker pull -q ${shellQuote(image)} >/dev/null`,
+    `cid="$(docker create --network none --restart no --env-file ${shellQuote(name + ".env")} --label ${shellQuote("dev.opscrew.cold-restore=" + token)} --mount "type=bind,source=$work/data,target=/var/lib/postgresql/data" --mount "type=bind,source=$archive,target=/restore/input.dump,readonly" ${shellQuote(image)})"`,
     "trap 'docker stop -t 30 \"$cid\" >/dev/null 2>&1 && docker rm -v \"$cid\" >/dev/null 2>&1 || true' EXIT; trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM",
     'docker start "$cid" >/dev/null; n=0; until docker exec "$cid" pg_isready -q -h 127.0.0.1 -U app -d app; do n=$((n+1)); test "$n" -lt 120; sleep 1; done',
     // Its output can quote data: only what the load left out of the database is shown.

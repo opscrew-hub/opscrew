@@ -1,5 +1,5 @@
-import { writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { type FakeContainer, FakeDocker } from "@opscrew/connector-docker/testing";
 import { type PinnedStream, portainerClient } from "@opscrew/connector-portainer";
@@ -264,6 +264,7 @@ async function harness(options: HarnessOptions = {}) {
       handler.requests.map((item) => [item.title, item.details]),
     ]);
   return {
+    project,
     plan,
     deps,
     docker,
@@ -326,6 +327,22 @@ describe("the Portainer side of a move", () => {
     expect(await h.side.prepare(h.session)).toBeUndefined();
     expect(h.portainer.mutations()).toEqual([]);
     expect(h.github.holds.size).toBe(0);
+  });
+
+  it("keeps a newer database image that GitHub's branch holds (124)", async () => {
+    const h = await harness();
+    const newer = `postgres:17.13-alpine@sha256:${"c".repeat(64)}`;
+    const { root, bare, git } = h.project;
+    const path = "opscrew/runtime/compose.yaml";
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), `services:\n  db:\n    image: ${newer}\n`);
+    await git(root, "add", path);
+    await git(root, "commit", "-q", "-m", "a newer PostgreSQL");
+    await git(root, "push", "-q", bare, "HEAD:refs/heads/main");
+    await h.side.deploy(h.session);
+    const sent = h.github.holds.get("opscrew-deploy")?.content ?? "";
+    expect(sent).toContain(`image: ${newer}`);
+    expect(sent).not.toContain(IMAGES.postgres.ref);
   });
 
   it("deploys the old side's image through a stack plan approved by hash, checks the app and stops Caddy", async () => {

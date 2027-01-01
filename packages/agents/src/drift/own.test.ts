@@ -808,10 +808,10 @@ describe.skipIf(!findExecutable("git"))("runDrift on a server the user owns", ()
       await provisionOwn(s);
       const file = join(s.root, "opscrew", "runtime", "compose.yaml");
       const compose = await readFile(file, "utf8");
-      const postgres = /postgres:17-alpine@sha256:[0-9a-f]{64}/.exec(compose)?.[0] as string;
+      const postgres = /postgres:[\w.-]+@sha256:[0-9a-f]{64}/.exec(compose)?.[0] as string;
       await writeFile(
         file,
-        compose.replace(postgres, `postgres:17-alpine@sha256:${"e".repeat(64)}`),
+        compose.replace(postgres, postgres.replace(/[0-9a-f]{64}$/, "e".repeat(64))),
       );
       // The deploy workflow copied the committed file to the server.
       await deployed(s);
