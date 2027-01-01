@@ -43,9 +43,13 @@ const REGISTRY = `opscrew-encbuild-registry-${RUN}`;
 const REGISTRY_IMAGE =
   "registry:3@sha256:b16f50434f3fc0f545c4b340b166b0d80f229c027859729bff1407396d006586";
 const ENV_FILE = ".env.production";
-/** What the finished image has, and what only a stage before it has: the searches have to find both. */
+/**
+ * What the finished image has, and what only a stage before it has: the searches have to find both.
+ * The Dockerfile, which the provenance has as a whole, writes them in two parts ({@link writes}).
+ */
 const LAYER = `in-the-image-${RUN}`;
 const STAGE = `in-a-stage-${RUN}`;
+const writes = (text: string) => `printf '%s%s' ${text.slice(0, 5)} ${text.slice(5)}`;
 
 const identity = generateAgeIdentity(undefined, { postQuantum: false });
 /** A value of `bytes` bytes, as long as no other one here: its length is all an image may tell. */
@@ -132,10 +136,10 @@ const TOLD = (folder: string) =>
 const DOCKERFILE = [
   `# syntax=${IMAGES.dockerfileSyntax.ref}`,
   `FROM ${IMAGES.busybox.ref} AS build`,
-  `RUN echo ${STAGE} > /stage && mkdir /out`,
+  `RUN ${writes(STAGE)} > /stage && mkdir /out`,
   `RUN --mount=type=secret,id=NPM_TOKEN,env=NPM_TOKEN --mount=type=secret,id=STORED_TOKEN,env=STORED_TOKEN ${TOLD("/out")}`,
   `FROM ${IMAGES.busybox.ref}`,
-  `RUN echo ${LAYER} > /layer`,
+  `RUN ${writes(LAYER)} > /layer`,
   "COPY --from=build /out /app",
   "USER 1000:1000",
   'CMD ["true"]',
@@ -178,7 +182,7 @@ function repository(name: string, plan: DeployPlan, files: Record<string, string
 
 /** `script` with the server's folders in this test's, and the image's registry here. */
 const inWork = (script: string) =>
-  script.replaceAll("/srv/", `${join(work, "srv")}/`).replace(/\bghcr\.io(?=\/)/g, registry);
+  script.replaceAll("/srv/", `${join(work, "srv")}/`).replace(/\bghcr\.io(?=\/acme\/)/g, registry);
 
 /** Runs `script` as the runner does; no line of the log but the ones that say what to hide counts. */
 function run(script: string, cwd: string, env: Record<string, string>) {
@@ -428,7 +432,7 @@ describe.skipIf(Boolean(reason))("builds with secrets of the encrypted file (T12
   it("GitLab's build job", () => {
     const repo = repository("gitlab", planFor("gitlab-ci", "own-dockerfile"), {
       // Another stage than GitHub's: this Docker's own builder keeps its layers.
-      Dockerfile: DOCKERFILE.replace(STAGE, `${STAGE}-gitlab`),
+      Dockerfile: DOCKERFILE.replace(writes(STAGE), writes(`${STAGE}-gitlab`)),
     });
     const jobs = parseAllDocuments(repo.content).at(-1)?.toJS() as Record<
       string,

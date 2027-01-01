@@ -165,7 +165,7 @@ describe("runnerStatusLines", () => {
   it("shows the runner's age public key from age.pub when environment.encryptedEnvFile is set (116, L2)", async () => {
     const api = new FakeRunnerGitHub();
     api.runners = [listedRunner(2, "server-shop-prod", LABEL, { status: "online" })];
-    const key = generateAgeIdentity();
+    const key = generateAgeIdentity(undefined, { postQuantum: false });
     const commands: string[] = [];
     const runnerShell: RemoteExec = {
       host: "10.0.0.1",

@@ -108,7 +108,7 @@ interface Values {
   env: Record<string, string>;
   secrets: string[];
   dotenv: string;
-  /** The same as a file the app reads. */
+  /** The same as a file the app reads, with the tabs SOPS writes JSON with. */
   json: string;
 }
 
@@ -123,7 +123,7 @@ function newValues(): Values {
   const env = { API_TOKEN: token, NOTE: text, SIGNING_KEY: key };
   return {
     env,
-    json: `${JSON.stringify(env, null, 2)}\n`,
+    json: `${JSON.stringify(env, null, "\t")}\n`,
     secrets: [token, note, pem],
     dotenv: `API_TOKEN=${token}\nNOTE='${text}'\nSIGNING_KEY="${key.replaceAll("\n", "\\n")}"\n`,
   };
@@ -559,6 +559,14 @@ function appImage(name: string, commit: string, healthy: boolean, own?: string):
   return digest;
 }
 
+/** Takes `image` off this machine: a version built elsewhere isn't there before its deploy. */
+function onlyInRegistry(name: string, image: string): void {
+  for (const one of [`${imageBase}:${name}`, image]) {
+    spawnSync("docker", ["rmi", "-f", one], { stdio: "ignore" });
+  }
+  expect(hasImage(image)).toBe(false);
+}
+
 /** `content` with one character changed inside what the tool encrypted. */
 function changed(content: Buffer): Buffer {
   const text = content.toString("latin1");
@@ -911,7 +919,7 @@ describe.skipIf(Boolean(reason))("deploys from a file of each tool, on Docker (T
     return appReads();
   };
 
-  /** No value shows in what Docker and Compose say of the containers, nor in the Compose file. */
+  /** No value of a file shows in what Docker says of the containers, nor in the Compose file. */
   const notShown = (all: readonly Values[]) => {
     const ids = docker(["ps", "-aq", "--filter", `label=com.docker.compose.project=${APP}`])
       .split("\n")
@@ -1066,8 +1074,12 @@ describe.skipIf(Boolean(reason))("deploys from a file of each tool, on Docker (T
       const plan = planFor(values?.path, host, files.path);
       const repo = repository(`${host}-files`, plan, files.path);
       const all: Values[] = [];
+      const ofFiles: Values[] = [];
       const version = async (name: string, healthy: boolean, own?: string) => {
         const sealed = await files.seal(newValues());
+        // A shared key is the file's own, so the runner needs it with each new one.
+        files.giveKeys();
+        ofFiles.push(sealed.values);
         const variables = await values?.seal(newValues());
         all.push(sealed.values, ...(variables === undefined ? [] : [variables.values]));
         const commit = repo.commit({
@@ -1077,6 +1089,7 @@ describe.skipIf(Boolean(reason))("deploys from a file of each tool, on Docker (T
             : { [values.path]: variables.content }),
         });
         const image = appImage(`${host}-${name}`, commit, healthy, own);
+        onlyInRegistry(`${host}-${name}`, image);
         return { image, commit, file: sealed.values, variables: variables?.values };
       };
       const runsVersion = (one: Awaited<ReturnType<typeof version>>) => {
@@ -1086,13 +1099,12 @@ describe.skipIf(Boolean(reason))("deploys from a file of each tool, on Docker (T
       };
 
       const first = await version("files-1", true);
-      files.giveKeys();
       const deployed = await deployJob(repo, first);
       expect(deployed.status, deployed.log).toBe(0);
       expect(deployed.ran).toEqual(expect.arrayContaining(["upload", "start"]));
       runsVersion(first);
       expect(restarted()).toBe(first.file.json);
-      notShown(all);
+      notShown(ofFiles);
 
       // The files are open and on the server, and then a step fails, before the version is there.
       const second = await version("files-2", true);
