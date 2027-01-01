@@ -384,6 +384,12 @@ async function swapStates(
   return undefined;
 }
 
+/** Whether the main root's state was swapped: everything before the swap is done. */
+async function swapBegan(roots: readonly ShadowRoot[]): Promise<boolean> {
+  const main = roots.find((root) => root.name === "main");
+  return main !== undefined && (await exists(shadowFiles(main).removalState));
+}
+
 /**
  * Steps 1 to 6 of plan 7. for `environment`, in order, each skipped when done: B's origin
  * certificate, step 1 in the window, the last copy of the snapshots' copies, the connector, a
@@ -394,8 +400,7 @@ async function swapStates(
 async function adopt(run: Run, environment: MoveEnvironment): Promise<StepStop | undefined> {
   const { session, steps } = run;
   const roots = await shadowRoots(session, environment);
-  const main = roots.find((root) => root.name === "main");
-  const swapping = main !== undefined && (await exists(shadowFiles(main).removalState));
+  const swapping = await swapBegan(roots);
   if (!swapping) {
     const before: (() => Promise<StepStop | undefined>)[] = [
       () => originForB(run, environment),
@@ -473,12 +478,13 @@ export async function finishMove(
   for (const environment of session.environments) {
     if (!adopted(environment)) await requireNoCopyWrites(run, environment);
   }
-  await steps.requireConnectorLogins(
-    session,
-    session.environments.filter(
-      (environment) => !adopted(environment) && environment.lost !== true,
-    ),
-  );
+  const connectorsToChange: MoveEnvironment[] = [];
+  for (const environment of session.environments) {
+    if (adopted(environment) || environment.lost === true) continue;
+    if (await swapBegan(await shadowRoots(session, environment))) continue;
+    connectorsToChange.push(environment);
+  }
+  await steps.requireConnectorLogins(session, connectorsToChange);
   await requireStoresToMove(
     session,
     session.environments.filter((environment) => !adopted(environment)),

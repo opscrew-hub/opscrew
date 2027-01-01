@@ -1264,6 +1264,21 @@ describe.skipIf(!findExecutable("git"))("runDestroy on a server the user owns", 
         "PHASE_PRECONDITION",
       );
       expect(error.hint).toContain("`docker compose -p opscrew-gitea down`");
+      expect(error.hint).toContain("`docker network rm -f opscrew-gitea-public`");
+      expect(s.host.applies).toHaveLength(applies);
+    });
+
+    it("keeps Headscale's access policy and backups in the commands that keep its data", async () => {
+      const { s, applies } = await withAddons({ runs: ["headscale"], data: ["headscale"] });
+      const error = await expectError(
+        runDestroy(s.deps, { services: services(s) }),
+        "PHASE_PRECONDITION",
+      );
+      expect(error.hint).toContain("`docker compose -p opscrew-headscale down`");
+      expect(error.hint).toContain(
+        "/sites/opscrew-headscale.* /srv/opscrew/addons/headscale/compose.yaml /srv/opscrew/addons/headscale/config/config.yaml`",
+      );
+      expect(error.hint).not.toContain("rm -rf");
       expect(s.host.applies).toHaveLength(applies);
     });
 

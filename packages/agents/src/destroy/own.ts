@@ -25,7 +25,7 @@ import {
   readableRecords,
   snapshotsDir,
 } from "@opscrew/connector-ssh-host";
-import type { ApprovalRecord, ResourceChange } from "@opscrew/contracts";
+import { type ApprovalRecord, GITEA_PUBLIC_NETWORK, type ResourceChange } from "@opscrew/contracts";
 import {
   listText,
   lowerFirst,
@@ -642,6 +642,10 @@ const LEFT_ADDONS = [
     data: "its repositories and database",
     /** Turned off with its data kept, its folder stays too. */
     keepsDir: false,
+    /** What goes of a folder that stays. */
+    files: [],
+    /** Its networks outside its Compose project. */
+    networks: [GITEA_PUBLIC_NETWORK],
     on: (plan: DeployPlan) => giteaOf(plan) !== undefined,
   },
   {
@@ -651,6 +655,8 @@ const LEFT_ADDONS = [
     dir: headscaleHostDir("root"),
     data: "its database, private key and access policy",
     keepsDir: true,
+    files: ["compose.yaml", "config/config.yaml"],
+    networks: [],
     on: (plan: DeployPlan) => headscaleOf(plan) !== undefined,
   },
 ] as const;
@@ -661,11 +667,19 @@ function addonRuns(facts: HostFacts, addon: LeftAddon): boolean {
   return facts.containers.some((container) => container.project === addon.project);
 }
 
-/** The commands that remove a running add-on of {@link LEFT_ADDONS} by hand; its data stays. */
-function addonByHand({ id, project, dir }: LeftAddon): string[] {
+/**
+ * The commands that remove a running add-on of {@link LEFT_ADDONS} by hand; its Docker volumes stay.
+ * With `keepData` so does what `addon disable` keeps of its folder.
+ */
+function addonByHand(addon: LeftAddon, keepData: boolean): string[] {
+  const { id, project, dir, files, networks } = addon;
+  const sites = `${EDGE_DIR}/sites/opscrew-${id}.*`;
   return [
     `\`docker compose -p ${project} down\``,
-    `\`rm -rf ${EDGE_DIR}/sites/opscrew-${id}.* ${dir}\``,
+    ...networks.map((network) => `\`docker network rm -f ${network}\``),
+    keepData && addon.keepsDir
+      ? `\`rm -f ${[sites, ...files.map((file) => `${dir}/${file}`)].join(" ")}\``
+      : `\`rm -rf ${sites} ${dir}\``,
   ];
 }
 
@@ -710,7 +724,7 @@ async function requireAddonsOff(
   throw refusedBeforeChange(
     "PHASE_PRECONDITION",
     `Your server still runs ${listText(running.map((addon) => addon.label))}, which holds the network of the shared edge that goes with ${name}, and ${name} can't turn it off any more.`,
-    `To remove it yourself, its data kept, run as root on the server: ${running.flatMap(addonByHand).join(" and ")}. ${again}`,
+    `To remove it yourself, its data kept, run as root on the server: ${running.flatMap((addon) => addonByHand(addon, true)).join(" and ")}. ${again}`,
   );
 }
 
@@ -725,12 +739,12 @@ function addonsLeft(plan: DeployPlan, facts: HostFacts): string[] {
     if (runs ? !addon.on(plan) : !volumes) return [];
     const place = `the Docker volumes of the Compose project "${addon.project}"${runs || addon.keepsDir ? ` and the folder ${addon.dir}` : ""}`;
     const commands = [
-      ...(runs ? addonByHand(addon) : []),
+      ...(runs ? addonByHand(addon, false) : []),
       ...(volumes ? [volumeRm(addon.project)] : []),
       ...(!runs && addon.keepsDir ? [`\`rm -rf ${addon.dir}\``] : []),
     ];
     return [
-      `${upperFirst(addon.label)}${runs ? " keeps running on your server, with" : "'s data stays on your server:"} ${addon.data} (${place}). To remove ${runs ? "it with its data" : "that"} yourself when you no longer need it, run as root on the server: ${commands.join(" and ")}.`,
+      `${upperFirst(addon.label)}${runs ? " keeps running on your server, with" : "'s data stays on your server:"} ${addon.data} (${place}). To remove ${runs ? "it with its data" : "that"} yourself when you no longer need it, run as root on the server: ${commands.join(" and ")}.${runs ? " The shared edge (Caddy) forgets its address at the next deploy of an app there." : ""}`,
     ];
   });
 }

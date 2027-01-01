@@ -469,6 +469,10 @@ describe.skipIf(!findExecutable("git"))("finishMove", () => {
     expect(await finish(w, asScript(w, hash))).toMatchObject({ done: true });
     // The steps before the swap are not run again.
     expect(trail).toEqual(["recover prod", "remove A adopted", "end"]);
+    // Nor is the login needed any more for the connector they changed (#790).
+    expect(steps.requireConnectorLogins.mock.calls.map(([, those]) => those.length)).toEqual([
+      1, 0,
+    ]);
     expect(await stepOf(w)).toBe("adopted");
   });
 
