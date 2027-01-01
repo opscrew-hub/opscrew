@@ -110,6 +110,15 @@ describe.skipIf(!findExecutable("git"))("the server's runner in a move (#774)", 
         expect(labelAsks(h)).toHaveLength(1);
       });
 
+      it("a label GitHub won't take off leaves the deploys on the old server, and no push is said to wait", async () => {
+        h.api.removeRunnerLabel = async () => {
+          throw new Error("GitHub is down");
+        };
+        await expect(deployStep(h.session, {})).rejects.toThrow("GitHub is down");
+        expect(h.api.who()).toBe("old");
+        expect(h.reporter.text()).not.toContain("No runner takes the deploys");
+      });
+
       it("an abort while no runner has it gives it back to the old server's", async () => {
         h.handler.answer = (request) => request.kind !== "host-apply";
         await expect(deployStep(h.session, {})).rejects.toThrow();

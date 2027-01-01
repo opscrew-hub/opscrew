@@ -263,6 +263,7 @@ it("on a computer without the move's version ids, says so beside the changed set
   expect(error.message).toContain("was added under environment");
   expect(error.message).toContain("isn't the computer that started it");
   expect(error.hint).toContain("on the computer that started the move");
+  expect(error.hint).toContain("`opscrew secrets restore");
 });
 
 describe("a move to where no store can be (#774)", () => {

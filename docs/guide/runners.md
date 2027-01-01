@@ -99,7 +99,8 @@ Every server of an environment gives its runner the same label, so the label dec
 - **Several runners that could be the old server's:** OpsCrew lists them and stops before it changes anything.
   Delete those you no longer use under the repository's Settings → Actions → Runners.
 - **A move you began with OpsCrew 0.2.18** left the label on the old runner. Run `npx opscrew retarget` again: it
-  moves the label before it stops the app for the switch.
+  moves the label before it stops the app for the switch. If it already switched, run
+  `npx opscrew retarget --finish` before you push again, then `npx opscrew provision`.
 - **With an [encrypted values file](encrypted-files.md#deploying-with-sops-and-age),** the new runner has its own key. The move stops and
   names the public key to add until the file on your deploy branch is encrypted to it, and the finish names the old one to take out.
 - **[When the old server is lost](retarget.md#when-the-old-server-is-lost),** its runner loses the label too, so it

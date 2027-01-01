@@ -7,6 +7,7 @@
 import { OpsCrewError, type ProjectPaths, writeFileAtomic } from "@opscrew/core";
 import { secretsOnServer } from "@opscrew/plan-schema";
 import { z } from "zod";
+import { commandFlags } from "../environments/choice";
 import { requireNewestStore } from "../provision/known-values";
 import {
   type ApprovedStoreWrite,
@@ -166,12 +167,13 @@ export async function requireSameStoreSetting(
     const on = secretsOnServer(plan);
     if (on === (await keptStoreVersions(own)).length > 0) continue;
     const { file } = await planWhere(paths.root, plan);
+    const flags = await commandFlags(own.root, own.environment, own.app);
     // Without a kept version the two can't be told apart: another computer has the ids.
     throw refusal(
       on
         ? `Either \`secrets: server\` was added under environment in ${file} after this move started, or this isn't the computer that started it. A move goes on only as it started, and this computer has no record of the deploy secrets on the app's server.`
         : `\`secrets: server\` was taken out under environment in ${file} after this move started, and a move goes on only as it started.`,
-      `${on ? `If another computer started the move, run \`${command}\` on the computer that started the move. If you added the setting, take it out again` : "Put it back"}, then run \`${command}\` again. Change it once the move is finished, or undone with \`${ABORT_COMMAND}\`.`,
+      `${on ? `If another computer started the move, run \`${command}\` on the computer that started the move, or bring its state here with \`opscrew secrets restore${flags}\`. If you added the setting, take it out again` : "Put it back"}, then run \`${command}\` again. Change it once the move is finished, or undone with \`${ABORT_COMMAND}\`.`,
     );
   }
 }

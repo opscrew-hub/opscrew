@@ -93,8 +93,9 @@ export async function moveRunnerLabel(
         command,
         after: `The runner on ${to.words} is installed by that server's own plan, which is asked for on its own. ${firstOnNew} \`${ABORT_COMMAND}\` gives the label back.`,
       });
-      waiting = move.to === undefined || move.give !== undefined;
       await takeLabel(deps, repository, plan, move, "retarget");
+      // Only now: when GitHub refused that, the old server's runner still takes the deploys.
+      waiting = move.to === undefined || move.give !== undefined;
       await giveLabel(deps, repository, plan, move, "retarget");
     });
     if (installed.stop !== undefined) {

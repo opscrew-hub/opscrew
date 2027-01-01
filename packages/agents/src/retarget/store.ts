@@ -89,7 +89,7 @@ export async function requireSameStoreSetting(
     on
       ? "Either `secrets: server` was added under environment in opscrew/plan.yaml after this move started, or this isn't the computer that started it. A move goes on only as it started, and this computer has no record of the deploy secrets on the app's server."
       : "`secrets: server` was taken out under environment in opscrew/plan.yaml after this move started, and a move goes on only as it started.",
-    `${on ? "If another computer started the move, go on with it on the computer that started the move. If you added the setting, take it out again" : "Put it back"}, then run the same command again. Change it after the move is finished, or undone with \`${ABORT_COMMAND}${flags}\`.`,
+    `${on ? "If another computer started the move, go on with it on the computer that started the move, or bring its state here with `opscrew secrets restore${flags}`. If you added the setting, take it out again" : "Put it back"}, then run the same command again. Change it after the move is finished, or undone with \`${ABORT_COMMAND}${flags}\`.`,
   );
 }
 
