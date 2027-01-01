@@ -47,9 +47,9 @@ import {
 } from "../provision/data-encryption";
 import {
   atGitHost,
+  deployedOverSsh,
   deploySecretNames,
   deploySecretPlaces,
-  deployedOverSsh,
   forgetSecretAt,
   placeText,
   readSecretsRecord,
