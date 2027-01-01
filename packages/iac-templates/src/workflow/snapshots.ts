@@ -84,14 +84,20 @@ function snapshotsMountDir(dir: string, folder: string): string {
 /** The last run's copies' and restores' output, never printed (plan.md 12.3). */
 export const SNAPSHOT_LOG = `${SNAPSHOTS_DIR}/snapshot.log`;
 
-/** The file whose ISO time says that `.snapshots/<id>` was taken (written before `about.json`). */
-export function snapshotTakenPath(id: string): string {
-  return `${SNAPSHOTS_DIR}/${id}/taken`;
+/**
+ * The file whose ISO time says that `.snapshots/<id>` was taken (written before `about.json`), in
+ * `dir`, the server's snapshots' folder ({@link storageSnapshotsDir}).
+ */
+export function snapshotTakenPath(id: string, dir: string = SNAPSHOTS_DIR): string {
+  return `${dir}/${id}/taken`;
 }
 
-/** The file that describes the complete snapshot `.snapshots/<id>`, written last (024 plan.md 1.). */
-export function snapshotAboutPath(id: string): string {
-  return `${SNAPSHOTS_DIR}/${id}/about.json`;
+/**
+ * The file that describes the complete snapshot `.snapshots/<id>`, written last (024 plan.md 1.), in
+ * `dir`, the server's snapshots' folder ({@link storageSnapshotsDir}).
+ */
+export function snapshotAboutPath(id: string, dir: string = SNAPSHOTS_DIR): string {
+  return `${dir}/${id}/about.json`;
 }
 
 /**
