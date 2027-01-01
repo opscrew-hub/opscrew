@@ -597,7 +597,21 @@ describe.skipIf(!findExecutable("git"))("startMove onto the user's own server or
       portainer: portainerServices(h.hosts.docker(PORTAINER)),
     };
     let summary: RetargetSummary | undefined;
-    const session = await startMove(h.deps, h.plan, {
+    const stream = {
+      name: "stream",
+      kind: "kafka",
+      version: "4.1",
+      enabled: true,
+      reason: "the app uses it",
+      licence: "Apache-2.0",
+      memoryMb: 1024,
+    };
+    const plan = DeployPlanSchema.parse({
+      ...h.plan,
+      services: [...h.plan.services, stream],
+      deploy: { ...h.plan.deploy, keepSnapshots: 5, snapshotStop: ["stream"] },
+    });
+    const session = await startMove(h.deps, plan, {
       services,
       to: "portainer",
       portainer: PORTAINER_ANSWERS,
@@ -612,6 +626,12 @@ describe.skipIf(!findExecutable("git"))("startMove onto the user's own server or
       environmentId: 3,
       web: { mode: "caddy", records: true },
     });
+    // A Portainer stops no service for a copy, which the summary says before the start (#785).
+    expect(session.plan.deploy.keepSnapshots).toBe(5);
+    expect(session.plan.deploy).not.toHaveProperty("snapshotStop");
+    expect(summary?.changes).toContain(
+      "deploy.snapshotStop (stream) is left out: OpsCrew stops no service for a copy on a Portainer target.",
+    );
     // About 15 MB/s through Portainer's proxy: 50 MB fit in a first minute, copied while the
     // app serves, and again in the window.
     expect(summary?.preCopyMinutes).toBe(3);

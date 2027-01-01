@@ -1538,8 +1538,11 @@ describe("the storage server (076)", () => {
       ),
     );
     // Garage must stop for its copy: a release, or the schedule, copies it only when it is named.
-    const copies = async (schedule: object) => {
-      await editPlan(deps, (raw) => Object.assign(raw, { snapshots: { schedule } }));
+    const copies = async (schedule: object, deploy: object = {}) => {
+      await editPlan(deps, (raw) => {
+        raw.snapshots = { schedule };
+        raw.deploy = { ...(raw.deploy as object), ...deploy };
+      });
       const designed = await runDesign(deps, { catalog: storageCatalog(), keys: testKeyMaker() });
       return designed.lines.filter((line) => line.includes("a full copy of the files"));
     };
@@ -1548,5 +1551,13 @@ describe("the storage server (076)", () => {
     expect(await copies({ keep: 2, stop: ["garage"] })).toEqual([
       "Each scheduled snapshot keeps a full copy of the files on server files's volume: with the last 2 kept, the files can use about 11 GB of its 50 GB.",
     ]);
+    // The release's list stays on a later design (#785).
+    expect(await copies({ keep: 2 }, { snapshotStop: ["garage"], keepSnapshots: 2 })).toEqual([
+      "Each release keeps a full copy of the files on server files's volume: with the last 2 kept, the files can use about 11 GB of its 50 GB.",
+    ]);
+    expect((await readArtifact("plan", deps.paths.files.plan)).deploy).toMatchObject({
+      snapshotStop: ["garage"],
+      keepSnapshots: 2,
+    });
   });
 });

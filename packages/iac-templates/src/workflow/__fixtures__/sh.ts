@@ -123,6 +123,16 @@ export const COMPOSE_PROLOGUE: readonly string[] = [
 ];
 
 /**
+ * A `mkdir` of a disk with no room at all: it makes no folder in `.snapshots`, nor that one. The
+ * fake `df` says from then on that the disk is full.
+ */
+export const FULL_MKDIR = [
+  "#!/bin/sh",
+  'case "$*" in *.snapshots*) touch "$WORK/disk-full"; echo "mkdir: No space left on device" >&2; exit 1 ;; esac',
+  'exec /bin/mkdir "$@"',
+].join("\n");
+
+/**
  * The fake `ssh` of a deploy step: a bash function that runs the command, or the script on its
  * stdin, here, with `/srv/` and `/mnt/` in $WORK, in a file it writes too; each call is logged in
  * $WORK/calls.log.

@@ -40,7 +40,7 @@ const CONTAINERS: Record<string, readonly string[]> = {
 /**
  * The fake `docker`: a container `c-<service>` is the folder $WORK/c/c-<service>, with its `state`
  * (`running` or `exited`), `policy` and `exit`. A folder's copy prints which containers ran
- * meanwhile; it fails for COPY_FAIL's folder, first sends the script SIGNAL for SIGNAL_AT's, and
+ * meanwhile; it fails for COPY_FAIL's folder (and fills the disk with FILL_DISK), first sends the script SIGNAL for SIGNAL_AT's, and
  * locks the encrypted data for LOCK_AT's. A folder has FOLDER_KB. `ps` fails with PS_FAILS. Each
  * start notes the unfinished copy that is still on the disk then. The first time the script asks
  * whether WAIT_SIGNAL_AT is healthy, it starts still, and the script and its copy get SIGNAL. The
@@ -90,7 +90,7 @@ const FAKE_DOCKER = [
   '    case "$*" in *"du -sk"*) printf "%s\\t/data\\n" "${FOLDER_KB:-1000}"; exit 0 ;; esac',
   '    if [ "$v" = "${LOCK_AT:-}" ]; then rm -f "$OPSCREW_UNLOCKED_DIR/shop"; fi',
   '    if [ "$v" = "${SIGNAL_AT:-}" ]; then kill -s "$SIGNAL" "$PPID" "$SNAP_PID"; fi',
-  '    if [ "$v" = "${COPY_FAIL:-}" ]; then echo "tar: no space" >&2; exit 1; fi',
+  '    if [ "$v" = "${COPY_FAIL:-}" ]; then echo "tar: no space" >&2; if [ -n "${FILL_DISK:-}" ]; then touch "$WORK/disk-full"; fi; exit 1; fi',
   '    echo "$v with$(for d in "$c"/*; do if runs "$d"; then printf " %s" "$(cat "$d/service")"; fi; done)" ;;',
   "esac",
 ].join("\n");
@@ -309,6 +309,16 @@ describe.skipIf(!shWorks())("snapshot.sh take with a stopped folder", { timeout:
     expect(policies()).toEqual(POLICIES);
     expect(snapshots()).toEqual([]);
     expect(existsSync(`${dir()}/${STOPPED_CONTAINERS}`)).toBe(false);
+  });
+
+  it("says the disk is too full when a copy failed for want of room (#786)", () => {
+    server();
+    const taken = take({ COPY_FAIL: PG, FILL_DISK: "1" });
+    expect(taken.status).toBe(2);
+    expect(taken.output).toContain(`The copy of ${PG} failed.`);
+    expect(taken.output).toContain("so OpsCrew took no snapshot. Free some space");
+    expect(running()).toEqual(ALL);
+    expect(snapshots()).toEqual([]);
   });
 
   it.each(["app", "worker", "pg"])(

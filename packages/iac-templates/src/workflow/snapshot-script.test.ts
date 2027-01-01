@@ -29,6 +29,7 @@ import {
   COMPOSE_PROLOGUE,
   FAKE_DF,
   FAKE_FLOCK,
+  FULL_MKDIR,
   fakeBin,
   runSh,
   runShLost,
@@ -692,6 +693,19 @@ describe.skipIf(!shWorks())("snapshot.sh", { timeout: 300_000 }, () => {
       expect(snapshots()).toEqual([]);
     });
 
+    it("refuses with exit 2 on a disk nothing can be written to (#786)", () => {
+      server();
+      fakeBin(work, { mkdir: FULL_MKDIR });
+      // The first time the disk fills at the first write; the second it is full before.
+      for (let i = 0; i < 2; i++) {
+        const result = snap(["take", "manual"]);
+        expect(result.status, result.output).toBe(2);
+        expect(result.stdout).toBe("");
+        expect(result.stderr).toContain("so OpsCrew took no snapshot. Free some space");
+        expect(existsSync(at(".snapshots"))).toBe(false);
+      }
+    });
+
     it("takes a release snapshot under the running digest with deploy.snapshotStop's services, keeping deploy.keepSnapshots", () => {
       const plan = withSnapshots(BASE, { snapshotStop: ["kafka"], keepSnapshots: 2 });
       server(plan);
@@ -877,6 +891,20 @@ describe.skipIf(!shWorks())("snapshot.sh", { timeout: 300_000 }, () => {
       expect(without.status).toBe(1);
       expect(without.stderr).toContain(`The snapshot ${other.stdout} holds no copy of kafka`);
       expect(callAt("compose stop app")).toBe(-1);
+    });
+
+    it("refuses on a full disk before the app is held or stopped (#786)", () => {
+      const id = taken();
+      const before = snapshots();
+      approve(id);
+      const result = snap(["restore", id], { DISK_TOTAL_KB: "5000000", DISK_FREE_KB: "900000" });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain(
+        `The disk that holds ${appDir()} has too little free space to copy the current data before the restore, so nothing was changed. Free some space and run opscrew restore again.`,
+      );
+      expect(calls().filter((call) => !call.startsWith("flock"))).toEqual([]);
+      expect(snapshots()).toEqual(before);
+      for (const part of PARTS) expect(data(part)).toBe(`${part} rows of now`);
     });
 
     it("starts a service --no-wait names without waiting for its health check, and waits for the others", () => {
@@ -1919,6 +1947,9 @@ describe.skipIf(!shWorks())("snapshot.sh", { timeout: 300_000 }, () => {
       for (let i = 0; i < 2; i++) {
         const result = runSh(lines(scheduled), [], env());
         expect(result.status, result.output).toBe(0);
+        // The next deploy writes nothing, so a full disk, which takes no crontab, can't stop it (#786).
+        expect(calls()).toEqual(i === 0 ? ["crontab -"] : []);
+        rmSync(`${work}/docker.log`, { force: true });
       }
       expect(read(`${work}/crontab`)).toBe(`15 3 * * * /home/deploy/own-job\n${line()}\n`);
       const off = runSh(lines(BASE), [], env());
@@ -1943,8 +1974,9 @@ describe.skipIf(!shWorks())("snapshot.sh", { timeout: 300_000 }, () => {
       deploy(shop);
       deploy(admin);
       expect(read(`${work}/crontab`)).toBe(`${lineOf("shop")}\n${lineOf("shop-admin")}\n`);
-      deploy(shop);
-      expect(read(`${work}/crontab`)).toBe(`${lineOf("shop-admin")}\n${lineOf("shop")}\n`);
+      const weekly = { snapshots: { schedule: { every: "weekly" as const } } };
+      deploy(withSnapshots(withServices([{ kind: "postgres", name: "db" }]), weekly));
+      expect(read(`${work}/crontab`)).toBe(`${lineOf("shop")}\n${lineOf("shop-admin")}\n`);
       // Off for shop: only its own line goes, and then shop's deploy writes nothing.
       const off = withServices([{ kind: "postgres", name: "db" }]);
       deploy(off);

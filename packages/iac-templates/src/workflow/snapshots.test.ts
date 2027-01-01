@@ -9,6 +9,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -39,6 +40,7 @@ import {
   COMPOSE_PROLOGUE,
   FAKE_DF,
   FAKE_FLOCK,
+  FULL_MKDIR,
   fakeBin,
   runSh,
   shWorks,
@@ -104,8 +106,8 @@ const fourDatabases = inEnvironment(
  * snapshot's folder at `-v <folder>:/snapshot`) plays its data, the file $WORK/db-<service>: a
  * restore (the script names `pg_restore`, `mongorestore` or `DROP DATABASE`) copies the script's
  * `/snapshot/<file>` there, unless RESTORE_FAIL names the folder, or `<folder>:<service>` (it then leaves the database
- * `partial`); a copy writes it to `<folder>/<file>`, unless DUMP_FAIL names the service, and with
- * FILL_DISK fills the disk ($WORK/disk-full). A busybox one-off with a service's volumes, or the
+ * `partial`); a copy writes it to `<folder>/<file>`, unless DUMP_FAIL names the service, and either
+ * way with FILL_DISK fills the disk ($WORK/disk-full). A busybox one-off with a service's volumes, or the
  * SQLite volume's Python one-off (the kept folder's busybox one-off: $WORK/db-files), reads or
  * writes the data on stdin and stdout. Failures print SECRET_ROW, as a
  * database's error can quote a row. kamal-proxy's `deploy` routes to a copy ($WORK/routes/<app>)
@@ -167,7 +169,7 @@ const FAKE_DOCKER = [
   "        fi",
   '        cp "$file" "$WORK/db-$service" ;;',
   "      *)",
-  '        case " ${DUMP_FAIL:-} " in *" $service "*) echo "dump failed at $SECRET_ROW"; exit 1 ;; esac',
+  '        case " ${DUMP_FAIL:-} " in *" $service "*) echo "dump failed at $SECRET_ROW"; if [ -n "${FILL_DISK:-}" ]; then touch "$WORK/disk-full"; fi; exit 1 ;; esac',
   '        if [ ! -f "$WORK/started-$service" ]; then case " ${HALTED:-} ${BROKEN:-} ${UNWELL:-} " in *" $service "*) echo "not running"; exit 1 ;; esac; fi',
   '        cp "$WORK/db-$service" "$file"',
   '        if [ -n "${FILL_DISK:-}" ]; then touch "$WORK/disk-full"; fi ;;',
@@ -628,6 +630,33 @@ describe.skipIf(!shWorks())(
         expect(callAt("run --rm --no-deps -T release")).toBeGreaterThan(-1);
       });
 
+      it("deploys without one when a dump fails for want of room (#786)", () => {
+        runningA();
+        const result = deploy(release, { DUMP_FAIL: "db", FILL_DISK: "1" });
+        expect(result.status, result.output).toBe(0);
+        expect(result.output).toContain("The copy of db failed.");
+        expect(result.output).toContain("::warning::The disk that holds");
+        expect(snapshots()).toEqual([]);
+        expect(read(".env")).toBe(`APP_IMAGE=${image(B)}\n`);
+      });
+
+      it.each([
+        ["from the start", true],
+        ["from the first write on", false],
+      ])("deploys without one on a disk nothing can be written to, %s (#786)", (_, full) => {
+        runningA();
+        fakeBin(work, { mkdir: FULL_MKDIR });
+        if (full) write(`${work}/disk-full`, "");
+        const result = deploy(release);
+        expect(result.status, result.output).toBe(0);
+        expect(result.output).toContain(
+          `::warning::The disk that holds ${appDir()} has less than 1 GiB or 10% free, so OpsCrew takes no snapshot of the data this time`,
+        );
+        expect(existsSync(at(".snapshots"))).toBe(false);
+        expect(oneOffs()).toEqual([]);
+        expect(read(".env")).toBe(`APP_IMAGE=${image(B)}\n`);
+      });
+
       it("stops the deploy when a dump fails, naming the log and deploy.snapshots, printing none of it", () => {
         runningA();
         const result = deploy(release, { DUMP_FAIL: "db" });
@@ -931,6 +960,33 @@ describe.skipIf(!shWorks())(
         expect(existsSync(at(".database.changed"))).toBe(false);
         expect(run(rollbackCommands(staging), A).stdout).toBe("unchanged");
       });
+
+      it.skipIf(windows)(
+        "stops nothing when a full disk can't take the rollback's record (#786)",
+        () => {
+          runningB();
+          approve(A, "snapshot");
+          // The script removes an earlier run's record first; the next one meets a disk with no room.
+          fakeBin(work, {
+            rm: [
+              "#!/bin/sh",
+              '/bin/rm "$@" || exit 1',
+              'if [ "$2" = .database.changed ] && [ ! -e "$WORK/full" ]; then touch "$WORK/full"; ln -s /dev/full .database.changed; fi',
+            ].join("\n"),
+          });
+          const result = rollback(staging);
+          expect(result.status).toBe(1);
+          expect(result.output).toContain(
+            "::error::OpsCrew could not write to the disk of the server, which may be full, so the rollback changed nothing there. Free some space and run opscrew rollback again.",
+          );
+          expect(callAt(STOP)).toBe(-1);
+          expect(oneOffs()).toEqual([]);
+          expect(db()).toBe("rows of B\n");
+          expect(read(".env")).toBe(`APP_IMAGE=${image(B)}\n`);
+          expect(readdirSync(appDir())).not.toContain(".database.changed");
+          expect(paused()).toBe(false);
+        },
+      );
 
       it("refuses before any change when the snapshot is not complete or .env names no other digest", () => {
         runningB();
@@ -1765,6 +1821,21 @@ describe.skipIf(!shWorks() || !BASH_WORKS)(
       expect(callAt("docker compose up -d --wait --remove-orphans")).toBe(-1);
     });
 
+    it("deploys without a copy on an extra server whose disk takes nothing more (#786)", () => {
+      const outgoing = step(STEPS.outgoing, {});
+      fakeBin(work, { mkdir: FULL_MKDIR });
+      const result = step(STEPS.data, {
+        IMAGE: image(B),
+        RUNNING: outgoing.outputs.image ?? "",
+        MODE: "deploy",
+        HOST: HOSTS.data,
+      });
+      expect(result.status, result.output).toBe(0);
+      expect(result.output).toContain("so OpsCrew takes no snapshot of the data there this time");
+      expect(existsSync(on("data", ".snapshots"))).toBe(false);
+      expect(callAt("docker compose up -d --wait --remove-orphans")).toBeGreaterThan(-1);
+    });
+
     it("stops the job at its first contact with the app's server while a restore holds the app", () => {
       write(at(".snapshots/.held"), "");
       const outgoing = step(STEPS.outgoing, {});
@@ -1839,6 +1910,24 @@ describe.skipIf(!shWorks() || !BASH_WORKS)(
         expect(step(STEPS.running, {}).status).toBe(0);
         expect(readOn("more", RUNNING_FILE)).toBe(`${image(A)}\n`);
       });
+
+      it.skipIf(windows)(
+        "changes nothing on a server whose full disk can't take its record (#786)",
+        () => {
+          runningB();
+          approve(A);
+          const { common } = deploy(A, "rollback");
+          symlinkSync("/dev/full", on("data", ".database.changed"));
+          const others = step(STEPS.others, common);
+          expect(others.status).toBe(1);
+          expect(others.output).toContain(
+            "::error::OpsCrew could not save the data on the server data before changing it (a copy failed, or the disk is too full), so the rollback changed nothing there.",
+          );
+          expect(both()).toEqual(["rows of B\n", "docs of B\n"]);
+          expect(readdirSync(hostDir("data"))).not.toContain(".database.changed");
+          expect(callAt(`${B}.partial:/snapshot:rw`)).toBe(-1);
+        },
+      );
 
       it("keeps the queue the approval names, and a server that holds only it changes nothing", () => {
         // A Valkey queue on the server more instead of MongoDB.
