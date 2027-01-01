@@ -202,7 +202,7 @@ async function ageKeyStop(
     );
   }
   const text = (await read(file)) ?? "";
-  const keys =
+  const keys: string[] =
     encryptedFile(file, text)?.tool === "SOPS" ? (text.match(/\bage1[a-z0-9]+/g) ?? []) : [];
   if (keys.length === 0 || keys.includes(key)) return undefined;
   return {
