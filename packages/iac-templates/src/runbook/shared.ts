@@ -590,12 +590,21 @@ export function serverCommands(
   ];
 }
 
-/** The first line of the note on where the deploy key is stored; each runbook ends it its own way. */
+/** Where the deploy key is stored, then `logins`: what each runbook says of the server's logins. */
 export function deployKeyStored(
   plan: DeployPlan,
   environments: readonly string[] | undefined,
-): string {
-  return `The deploy key is stored only on the machine where you ran \`${opscrew(plan, "provision", environments)}\` (and as a GitHub Actions`;
+  logins: string,
+): string[] {
+  const only = `The deploy key is stored only on the machine where you ran \`${opscrew(plan, "provision", environments)}\``;
+  return secretsOnServer(plan)
+    ? [`${only}.`, logins]
+    : [`${only} (and as a GitHub Actions`, `secret). ${logins}`];
+}
+
+/** What a runbook calls the deploy secrets where the environment keeps them. */
+export function deploySecretsNamed(plan: DeployPlan): string {
+  return secretsOnServer(plan) ? "deploy secrets on the server" : "GitHub deploy secrets";
 }
 
 /**
@@ -682,7 +691,7 @@ export function settingsSection(
           `- For changes to the game service, review the host plan with \`${opscrew(plan, "provision", environments)}\`.`,
         ]
       : [
-          `- **App environment variables:** run \`${opscrew(plan, "provision", environments)}\` again; it updates the GitHub deploy secrets. Then re-run the`,
+          `- **App environment variables:** run \`${opscrew(plan, "provision", environments)}\` again; it updates the ${deploySecretsNamed(plan)}. Then re-run the`,
           "  deploy workflow so the server picks them up.",
         ]),
     ...bullets,

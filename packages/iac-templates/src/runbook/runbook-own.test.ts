@@ -283,3 +283,26 @@ describe("renderRunbook for a server the user owns", () => {
     ).toMatchSnapshot("tunnel with Portainer");
   });
 });
+
+describe("a runbook whose deploy secrets stay on the server (122)", () => {
+  it("names no secret at GitHub: the key, the values and what destroy removes", () => {
+    for (const provider of ["own", "hetzner"] as const) {
+      const plan = testPlan({ provider });
+      const text = (secrets: "server" | undefined) =>
+        renderRunbook(
+          { ...plan, environment: { runner: "server", ...(secrets && { secrets }) } },
+          ctx,
+        ).content;
+      expect(text(undefined)).toMatch(/GitHub Actions\nsecret\)\./);
+      expect(text(undefined)).toContain("GitHub deploy secrets");
+      const server = text("server");
+      expect(server).not.toMatch(/GitHub Actions\s+secret|GitHub deploy secrets/);
+      expect(server).toContain("it updates the deploy secrets on the server.");
+      expect(server).toContain("the deploy secrets on the server");
+      if (provider === "hetzner") {
+        expect(server).toContain("**Move the deploy secrets back first:**");
+        expect(text(undefined)).not.toContain("Move the deploy secrets back first");
+      }
+    }
+  });
+});

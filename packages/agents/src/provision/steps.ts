@@ -9,6 +9,7 @@ import {
   DeployPlanSchema,
   isCloudTarget,
   type OneTimeCost,
+  secretsOnServer,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { failureReason } from "../destroy/deletion";
@@ -16,7 +17,7 @@ import { workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
 import type { MoveShell } from "../move/shells";
 import { type PromotionOnBranch, promotionOnBranch } from "../replica/stay-paused";
-import { planFile } from "../runners/words";
+import { planFile, secretsKept } from "../runners/words";
 import {
   type PlanApproval,
   type ProjectEngine,
@@ -233,7 +234,7 @@ export function deploymentRecord(
 }
 
 /**
- * Whether GitHub Actions has the deploy secrets after this run: stored now (`store`, its approval
+ * Whether the deploy secrets are stored after this run: stored now (`store`, its approval
  * asked by `save`), or else stored for `where` by an earlier run from this computer, where the
  * `plan`'s environment keeps them; a warning says when they are not, because a deploy would then
  * fail. `noun` names what they are for.
@@ -255,7 +256,7 @@ export async function deploySecretsStep(
   const stored = await deploySecretsStoredFor(deps, input.plan, input.where);
   if (!stored) {
     deps.reporter.warn(
-      `The deploy secrets are not stored in GitHub Actions for this ${input.noun} yet, so a deploy would fail. Before merging the pull request, run \`opscrew provision\` in a terminal in the project directory to store them.`,
+      `The deploy secrets are not stored ${secretsKept(input.plan)}${secretsOnServer(input.plan) ? "" : ` for this ${input.noun}`} yet, so a deploy would fail. Before merging the pull request, run \`opscrew provision\` in a terminal in the project directory to store them.`,
     );
   }
   return stored;
@@ -315,7 +316,7 @@ export async function publishDeployment(
  * how a changed value reaches the running app; else `undefined`.
  */
 export function mergeDeploysNote(
-  plan: Pick<DeployPlan, "cicd">,
+  plan: Pick<DeployPlan, "cicd" | "environment">,
   published: PublishResult,
   storedNow: boolean,
   /** The deploy workflow's `on.push.paths` (`workflowPushPaths`), when it has a filter. */
@@ -340,7 +341,7 @@ export function mergeDeploysNote(
       : undefined;
   }
   return storedNow
-    ? `OpsCrew stored the deploy secrets in GitHub Actions again. If you changed a value, the running app gets it on its next deploy: run ${posix.basename(plan.cicd.workflowPath)} on ${base} in GitHub Actions, or push a commit.`
+    ? `OpsCrew stored the deploy secrets ${secretsKept(plan)} again. If you changed a value, the running app gets it on its next deploy: run ${posix.basename(plan.cicd.workflowPath)} on ${base} in GitHub Actions, or push a commit.`
     : undefined;
 }
 

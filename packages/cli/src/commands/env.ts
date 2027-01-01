@@ -19,6 +19,7 @@ import {
   DeployProviderSchema,
   readArtifact,
   requireWebProcess,
+  secretsOnServer,
 } from "@opscrew/plan-schema";
 import { CLOUD_TARGET_PROVIDERS } from "@opscrew/providers";
 import { type Command, Option } from "commander";
@@ -487,7 +488,7 @@ async function set(ctx: CliContext, name: string, flags: SetFlags) {
         ]),
     ...(hasEncryptedEnvFile
       ? [
-          `The ${name} environment decrypts ${plan.environment?.encryptedEnvFile} on its own runner during deploy. The Git host still holds the values OpsCrew makes itself, such as a database's password.`,
+          `The ${name} environment decrypts ${plan.environment?.encryptedEnvFile} on its own runner during deploy. ${secretsOnServer(plan) ? "Its server" : "The Git host"} still holds the values OpsCrew makes itself, such as a database's password.`,
         ]
       : []),
     ...(clearsEncryptedEnvFile

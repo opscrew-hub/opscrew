@@ -717,6 +717,16 @@ describe("opscrew env add", () => {
       expect(
         (await readArtifact("plan", planFile(ctxClear.cwd, "prod"))).environment?.encryptedEnvFile,
       ).toBeUndefined();
+
+      // With the deploy secrets on the server, it is the server that holds the rest (122).
+      const onServer = projectContext(project);
+      const both = ["--secrets", "server", "--encrypted-env-file", ".env.production"];
+      expect(
+        await run(onServer, "env", "set", "prod", "--runner", "server", ...both),
+        onServer.errors,
+      ).toBe(0);
+      expect(onServer.output).toContain("Its server still holds");
+      expect(onServer.output).not.toContain("Git host still holds");
     });
   });
 
