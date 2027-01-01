@@ -99,6 +99,7 @@ import {
   STACK_CRONTAB,
 } from "./components";
 import { cryptVolumeDevice, cryptVolumeName } from "./crypt-paths";
+import { APP_IMAGE_REF, type EncryptedFileVolume, encryptedFileVolumes } from "./encrypted-files";
 import {
   checkGameServerAgent,
   gameAgentAppEnvironment,
@@ -303,6 +304,21 @@ export function siteHosts(plan: DeployPlan): string[] {
  * @throws OpsCrewError `INVALID_INPUT` for a service OpsCrew cannot run as planned, or a SQLite
  * or kept folder in an image whose app folder OpsCrew does not know.
  */
+/** The mounts of {@link encryptedFileVolumes} from the set of the version `image`; `{}` without any. */
+function versionVolumes(volumes: unknown, image: string): { volumes?: unknown[] } {
+  if (!Array.isArray(volumes) || volumes.every((volume) => typeof volume === "string")) return {};
+  return {
+    volumes: (volumes as (string | EncryptedFileVolume)[]).map((volume) =>
+      typeof volume === "string"
+        ? volume
+        : {
+            ...structuredClone(volume),
+            source: volume.source.replace(APP_IMAGE_REF, () => image),
+          },
+    ),
+  };
+}
+
 /** Derives the Compose `canary` profile service from `app` with its own image and deep-cloned `depends_on`. */
 function canaryServiceOf(
   app: Record<string, unknown>,
@@ -320,6 +336,7 @@ function canaryServiceOf(
       : undefined;
   return {
     ...rest,
+    ...versionVolumes(rest.volumes, canaryImage),
     image: canaryImage,
     profiles: ["canary"],
     ...(clonedDependsOn !== undefined ? { depends_on: clonedDependsOn } : {}),
@@ -403,7 +420,7 @@ export function renderCompose(
           `# Game-server standing approval bounds SHA-256: ${boundsHash} (ADR 0043 D1; any change requires a new hash-approved plan).`,
         ]),
   ].join("\n");
-  const image = "${APP_IMAGE:?APP_IMAGE is not set; deploy with the OpsCrew workflow}";
+  const image = APP_IMAGE_REF;
   const canaryImage =
     "${CANARY_IMAGE:-${APP_IMAGE:?APP_IMAGE is not set; deploy with the OpsCrew workflow}}";
   const healthcheck = appHealthcheck(plan);
@@ -631,7 +648,7 @@ export function renderServerCompose(
   const hasWorkers = plan.processes.workers.some(
     (worker) => worker.enabled && (worker.servers?.includes(name) ?? false),
   );
-  const image = "${APP_IMAGE:?APP_IMAGE is not set; deploy with the OpsCrew workflow}";
+  const image = APP_IMAGE_REF;
   const canaryImage =
     "${CANARY_IMAGE:-${APP_IMAGE:?APP_IMAGE is not set; deploy with the OpsCrew workflow}}";
   const web = webProcessOf(plan);
@@ -653,10 +670,12 @@ export function renderServerCompose(
   const volumes = [...rendered.volumes];
   if (isWebCopy && web !== undefined) {
     const healthcheck = appHealthcheck(plan);
+    const files = encryptedFileVolumes(plan);
     services.app = {
       image,
       restart: "unless-stopped",
       ...environment(),
+      ...(files.length > 0 ? { volumes: files } : {}),
       ...(healthcheck === undefined ? {} : { healthcheck }),
       ...phpTmpfs(plan),
       ...pythonTmpfs(plan),

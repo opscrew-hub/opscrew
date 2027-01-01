@@ -161,6 +161,7 @@ import {
   RESTORE_ENCRYPTED_ENV_NAMES,
   RETIRE_ENCRYPTED_ENV_NAMES,
 } from "./encrypted-env";
+import { forgetFilesCommands, hiddenByFilesCheck } from "./encrypted-files";
 import { maskFileScript } from "./env-files";
 import { gameAgentRemoval, gameAgentRestart } from "./game-agent";
 import { TARGET_TIMEOUT_SECONDS } from "./kamal-proxy";
@@ -1168,6 +1169,11 @@ export function pruneAppImagesCommands(): string[] {
     "  fi",
     "fi",
   ];
+}
+
+/** {@link pruneAppImagesCommands}, then the decrypted files of the versions whose image went (127). */
+function pruneVersions(plan: DeployPlan): string[] {
+  return [...pruneAppImagesCommands(), ...forgetFilesCommands(plan)];
 }
 
 /**
@@ -4377,6 +4383,7 @@ export function switchCommands(
       ? []
       : [`public_network ${publicNetwork} ${composeProject(plan)}`]),
     ...pull,
+    ...hiddenByFilesCheck(plan),
     ...linuxgsmImageCheck(plan),
     ...(canary && preReleaseServices.length > 0
       ? ['if [ "$MODE" != canary ]; then', ...preReleaseServices.map((line) => `  ${line}`), "fi"]
@@ -4481,10 +4488,10 @@ export function switchCommands(
       : canary
         ? [
             'if [ "$MODE" != canary ]; then',
-            ...pruneAppImagesCommands().map((line) => `  ${line}`),
+            ...pruneVersions(plan).map((line) => `  ${line}`),
             "fi",
           ]
-        : pruneAppImagesCommands()),
+        : pruneVersions(plan)),
     ...(autoscaleCopies
       ? [
           `if [ -f ${ACTIVE_COPIES_FILE} ]; then`,
@@ -5435,7 +5442,7 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
         ).map((line) => `  ${line}`),
         "  _release_ran=false",
         ...writeReleaseRecord({}, { includeSettingsHash: true }).map((line) => `  ${line}`),
-        ...pruneAppImagesCommands().map((line) => `  ${line}`),
+        ...pruneVersions(plan).map((line) => `  ${line}`),
         `  echo finished > ${START_OUTCOME}`,
         "  exit 0",
         "fi",
@@ -5534,10 +5541,10 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
     ...(canary
       ? [
           'if [ "$MODE" != canary ]; then',
-          ...pruneAppImagesCommands().map((line) => `  ${line}`),
+          ...pruneVersions(plan).map((line) => `  ${line}`),
           "fi",
         ]
-      : pruneAppImagesCommands()),
+      : pruneVersions(plan)),
     `echo finished > ${START_OUTCOME}`,
   ];
 }

@@ -114,6 +114,7 @@ import {
   encryptedEnvStepEnv,
   encryptedReaderFiles,
 } from "./encrypted-env";
+import { openEncryptedFilesLines, putEncryptedFilesLines } from "./encrypted-files";
 import {
   APP_ENV_FILE,
   appEnvFiles,
@@ -730,6 +731,12 @@ function remote(script: readonly string[]): string[] {
 
 /** Over SSH as `deploy`, from GitHub's machines (after `ssh_opts`). */
 const OVER_SSH: On = (command) => `ssh "\${ssh_opts[@]}" "deploy@\${HOST}" '${command}'`;
+
+/** A step's lines that decrypt the files the app reads, and those that put them on a machine (127). */
+const openFilesLines = (plan: DeployPlan) =>
+  openEncryptedFilesLines(plan, { from: "tag" }).map((line) => `    ${line}`);
+const putFilesLines = (plan: DeployPlan, dir: string, on: On) =>
+  putEncryptedFilesLines(plan, dir, '"$IMAGE"', on).map((line) => `    ${line}`);
 
 /** Shown when the origin certificate's deploy secret holds no certificate and key. */
 function originTlsMissing(plan: DeployPlan): string {
@@ -1631,6 +1638,7 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
       alsoJoin: createdAppEnvSecrets(plan),
       rollback: { kind: "tag" },
     }).map((line) => `    ${line}`),
+    ...openFilesLines(plan),
     sshOpts,
     ...(upload.held
       ? [
@@ -1640,6 +1648,7 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
         ]
       : []),
     `    ${OVER_SSH(`mkdir -p ${dir}`)}`,
+    ...putFilesLines(plan, dir, OVER_SSH),
     ...composeTakeOver(plan, dir, OVER_SSH).map((line) => `    ${line}`),
     `    scp -r "\${ssh_opts[@]}" ${upload.files.join(" ")} "deploy@\${HOST}:${dir}/"`,
     ...(linuxGsmOf(plan) === undefined ? [keepValuesLine(dir, OVER_SSH, plan)] : []),
@@ -2214,7 +2223,13 @@ function extraServerSteps(
           : isCopy
             ? [`    IMAGE: ${imageOutput(plan, "image")}`]
             : []),
-        ...(isCopy ? encryptedEnvStepEnv(plan, { hasMode: release, modeLine: modeEnv(plan) }) : []),
+        ...(isCopy
+          ? encryptedEnvStepEnv(plan, {
+              hasMode: release,
+              modeLine: modeEnv(plan),
+              hasImage: true,
+            })
+          : []),
         "  run: |",
         "    set -euo pipefail",
         // The server's shell reads the arguments again: only checked words reach it.
@@ -2238,12 +2253,14 @@ function extraServerSteps(
               rollback: { kind: "tag" },
             }).map((line) => `    ${line}`)
           : []),
+        ...(isCopy ? openFilesLines(plan) : []),
         `    ssh_opts=(-i ${serversFile("key")} -o UserKnownHostsFile=${serversFile("known_hosts")} -F ${serversFile("config")} ${SSH_OPTS_BASE}${portOption(port)})`,
         // The storage server's volume first: nothing changes there without it.
         ...(storage.length === 0
           ? []
           : [`    ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s <<'REMOTE'`, ...remote(storage)]),
         `    ${OVER_SSH(`mkdir -p ${folders.length === 0 ? dir : `${dir}/services`}`)}`,
+        ...(isCopy ? putFilesLines(plan, dir, OVER_SSH) : []),
         `    scp "\${ssh_opts[@]}" ${serverComposePath(plan, server.name)} "deploy@\${HOST}:${dir}/compose.yaml"`,
         ...(folders.length === 0
           ? []
@@ -2360,7 +2377,11 @@ function copyPrepullSteps(
       ...envFileEnv(plan, envFiles),
       ...(hasServices
         ? []
-        : encryptedEnvStepEnv(plan, { hasMode: false, modeLine: modeEnv(plan) })),
+        : encryptedEnvStepEnv(plan, {
+            hasMode: false,
+            modeLine: modeEnv(plan),
+            hasImage: true,
+          })),
       `    IMAGE: ${imageOutput(plan, "image")}`,
       "    REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}",
       "  run: |",
@@ -2372,11 +2393,13 @@ function copyPrepullSteps(
             baseVar: copyServerEnvSecrets(name).appEnv,
             rollback: { kind: "tag" },
           }).map((line) => `    ${line}`)),
+      ...(hasServices ? [] : openFilesLines(plan)),
       `    ssh_opts=(-i ${serversFile("key")} -o UserKnownHostsFile=${serversFile("known_hosts")} -F ${serversFile("config")} ${SSH_OPTS_BASE}${portOption(port)})`,
       ...(hasServices
         ? []
         : [
             `    ${OVER_SSH(`mkdir -p ${dir}`)}`,
+            ...putFilesLines(plan, dir, OVER_SSH),
             `    scp "\${ssh_opts[@]}" ${serverComposePath(plan, name)} "deploy@\${HOST}:${dir}/compose.yaml"`,
             keepValuesLine(dir, OVER_SSH, plan),
             ...envFileWrites(envFiles, dir, OVER_SSH, plan),
@@ -2631,6 +2654,7 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
       alsoJoin: createdAppEnvSecrets(plan),
       rollback: { kind: "tag" },
     }).map((line) => `    ${line}`),
+    ...openFilesLines(plan),
     dir,
     ...(upload.held
       ? [
@@ -2640,6 +2664,7 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
         ]
       : []),
     '    mkdir -p "$dir"',
+    ...putFilesLines(plan, '"$dir"', HERE),
     ...composeTakeOver(plan, '"$dir"', HERE).map((line) => `    ${line}`),
     `    cp -r ${upload.files.join(" ")} "$dir"/`,
     ...(linuxGsmOf(plan) === undefined ? [keepValuesLine('"$dir"', HERE, plan)] : []),

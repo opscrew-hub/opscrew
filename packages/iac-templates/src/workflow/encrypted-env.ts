@@ -44,6 +44,7 @@ import {
   READ_ENCRYPTED,
   renderEncryptedReader,
 } from "../runtime/encrypted-reader";
+import { encryptedFilesOf } from "../runtime/encrypted-files";
 import { shellQuote } from "../runtime/services";
 import { artefactsFolder } from "../runtime-dir";
 import type { RenderedFile } from "../types";
@@ -154,29 +155,39 @@ export function encryptedReaderFiles(
   ];
 }
 
-/** What a deploy reads for `environment.encryptedEnvFile`, for the push filter; none without it. */
-export function encryptedEnvReads(plan: DeployPlan): string[] {
-  const file = plan.environment?.encryptedEnvFile;
-  return file === undefined ? [] : [file, encryptedReaderPath(plan)];
+/** The encrypted files of the repository that the plan's deploys decrypt. */
+function decryptedFiles(plan: DeployPlan): string[] {
+  const env = plan.environment?.encryptedEnvFile;
+  return [...(env === undefined ? [] : [env]), ...encryptedFilesOf(plan).map(({ file }) => file)];
 }
 
-/** `actions/checkout` `with:` line so rollbacks can read the encrypted file from an earlier commit. */
+/** What a deploy reads for its encrypted files, for the push filter; none without any. */
+export function encryptedEnvReads(plan: DeployPlan): string[] {
+  const files = decryptedFiles(plan);
+  return files.length === 0 ? [] : [...new Set(files), encryptedReaderPath(plan)];
+}
+
+/** `actions/checkout` `with:` line so a deploy can read the encrypted files of an earlier commit. */
 export function encryptedEnvCheckoutWith(plan: DeployPlan): string[] {
-  return plan.environment?.encryptedEnvFile === undefined ? [] : ["    fetch-depth: 0"];
+  return decryptedFiles(plan).length === 0 ? [] : ["    fetch-depth: 0"];
 }
 
 /**
- * Extra `env:` lines on a GitHub/Forgejo/Gitea upload step when `environment.encryptedEnvFile` is
- * set so rollbacks can identify the target commit from `$TAG` (`<name>:<40-hex>[-<env>]`).
+ * Extra `env:` lines on a GitHub/Forgejo/Gitea upload step that decrypts files, so that it can tell
+ * the version's commit from `$TAG` (`<name>:<40-hex>[-<env>]`), and with files for the app, which
+ * are kept by version, its image.
  */
 export function encryptedEnvStepEnv(
   plan: DeployPlan,
-  options: { hasMode?: boolean; modeLine?: string } = {},
+  options: { hasMode?: boolean; modeLine?: string; hasImage?: boolean } = {},
 ): string[] {
-  if (plan.environment?.encryptedEnvFile === undefined) return [];
+  if (decryptedFiles(plan).length === 0) return [];
   return [
     ...(options.hasMode === true || options.modeLine === undefined ? [] : [options.modeLine]),
     `    TAG: ${imageOutput(plan, "tag")}`,
+    ...(options.hasImage === true || encryptedFilesOf(plan).length === 0
+      ? []
+      : [`    IMAGE: ${imageOutput(plan, "image")}`]),
   ];
 }
 
@@ -456,7 +467,7 @@ function keyHelp(
 }
 
 /** `message` on standard error and the end of the deploy, where only names were read so far. */
-const stop = (message: string): string[] => [`echo "${message}" >&2`, "exit 1"];
+export const stop = (message: string): string[] => [`echo "${message}" >&2`, "exit 1"];
 
 const NO_KEY = stop(
   "The runner has no $_opscrew_key_name for $_opscrew_enc_file ($_opscrew_key), so nothing changed. $_opscrew_missing",
@@ -490,25 +501,96 @@ const READER_STOPPED = [
 ];
 
 /**
+ * What the scripts below leave: `dotenv`, plain dotenv lines in `$_opscrew_dec_raw`, or `file`, the
+ * file's own bytes as one line of base64 in `$_opscrew_b64`, since a shell variable holds no NUL.
+ */
+export type OpenedAs = "dotenv" | "file";
+
+/** `$_opscrew_b64` from what `command` prints, and `$_opscrew_rc` when any part of it fails. */
+const toBase64 = (command: string) =>
+  `_opscrew_b64="$(set -o pipefail; ${command} | base64 | tr -d '\\n')" || _opscrew_rc=$?`;
+
+/** The variables of the job that would give sops another key than the runner's. */
+const UNSET_SOPS =
+  "unset SOPS_AGE_KEY SOPS_AGE_KEY_CMD SOPS_AGE_RECIPIENTS SOPS_PGP_FP SOPS_KMS_ARN SOPS_GCP_KMS_IDS SOPS_AZURE_KEYVAULT_URLS SOPS_HC_VAULT_TRANSIT_URI SOPS_CONFIG";
+
+/** {@link OPENERS}' `sops` for a dotenv file, whose values it checks before it decrypts. */
+const SOPS_DOTENV: readonly string[] = [
+  '_opscrew_enc="$(_opscrew_cipher)"',
+  "_opscrew_check_rc=0",
+  "_opscrew_check=\"$(printf '%s\\n' \"$_opscrew_enc\" | awk '",
+  ...VALIDATE_SOPS_DOTENV_AWK.split("\n"),
+  "')\" || _opscrew_check_rc=$?",
+  'if [ "$_opscrew_check_rc" -ne 0 ] || [ "$_opscrew_check" != OK ]; then',
+  '  case "$_opscrew_check" in',
+  "    PLAIN:*)",
+  '      _opscrew_plain="${_opscrew_check#PLAIN:}"',
+  '      echo "$_opscrew_enc_file has plain (unencrypted) value(s) for $_opscrew_plain, so nothing changed. Encrypt them with \\`sops edit $_opscrew_enc_file\\` and rotate any exposed secret before deploying." >&2',
+  "      ;;",
+  "    NOT_SOPS)",
+  '      echo "$_opscrew_enc_file is not a SOPS-encrypted dotenv file, so nothing changed." >&2',
+  "      ;;",
+  "    *)",
+  '      echo "$_opscrew_enc_file is damaged or not a valid dotenv file, so nothing changed." >&2',
+  "      ;;",
+  "  esac",
+  "  exit 1",
+  "fi",
+  'if ! _opscrew_dec_raw="$(',
+  `  ${UNSET_SOPS}`,
+  '  printf \'%s\\n\' "$_opscrew_enc" | SOPS_AGE_KEY_FILE="$_opscrew_key" "$_opscrew_sops" decrypt --input-type dotenv --output-type dotenv --filename-override "$_opscrew_enc_file" 2>/dev/null',
+  ')"; then',
+  "  echo \"OpsCrew could not decrypt $_opscrew_enc_file with the runner's age key, so nothing changed. Check that the runner's public key is in .sops.yaml and run \\`sops updatekeys $_opscrew_enc_file\\`.\" >&2",
+  "  exit 1",
+  "fi",
+];
+
+/** What sops ends with when none of its keys opens the file. */
+const SOPS_NO_KEY = 128;
+
+/** The same for any other file, whose format sops tells from its name. A plain value may be meant. */
+const SOPS_FILE: readonly string[] = [
+  "_opscrew_rc=0",
+  toBase64(
+    `{ ${UNSET_SOPS}; _opscrew_cipher | SOPS_AGE_KEY_FILE="$_opscrew_key" "$_opscrew_sops" decrypt --filename-override "$_opscrew_enc_file" 2> /dev/null; }`,
+  ),
+  'case "$_opscrew_rc" in',
+  "  0) ;;",
+  `  ${SOPS_NO_KEY})`,
+  ...WRONG_KEY,
+  "    ;;",
+  "  *)",
+  ...stop(
+    "$_opscrew_enc_file is damaged, or was changed without sops, so nothing changed. Put back its last good version, and change it with \\`sops edit $_opscrew_enc_file\\`.",
+  ),
+  "    ;;",
+  "esac",
+];
+
+/**
  * The script for each way to open a file: it reads the encrypted bytes from `_opscrew_cipher` and
- * the key at `$_opscrew_key`, and leaves the plain dotenv text in `$_opscrew_dec_raw`, or stops.
+ * the key at `$_opscrew_key`, and leaves the plain text as {@link OpenedAs} says, or stops.
  */
 const OPENERS: Readonly<
   Record<
     EncryptionToolFacts["opensWith"],
-    (context: { dir: string; provision: string }) => string[]
+    (context: { dir: string; provision: string; as: OpenedAs }) => string[]
   >
 > = {
-  reader: () => [
+  reader: ({ as }) => [
     'if [ ! -e "$_opscrew_key" ] || [ -L "$_opscrew_key" ]; then',
     ...NO_KEY,
     "fi",
     "_opscrew_rc=0",
-    `_opscrew_dec_raw="$(_opscrew_cipher | ${READ_ENCRYPTED} "$_opscrew_key" "$_opscrew_tool" /key "$_opscrew_enc_file" --dotenv)" || _opscrew_rc=$?`,
+    as === "dotenv"
+      ? `_opscrew_dec_raw="$(_opscrew_cipher | ${READ_ENCRYPTED} "$_opscrew_key" "$_opscrew_tool" /key "$_opscrew_enc_file" --dotenv)" || _opscrew_rc=$?`
+      : toBase64(
+          `_opscrew_cipher | ${READ_ENCRYPTED} "$_opscrew_key" "$_opscrew_tool" /key "$_opscrew_enc_file"`,
+        ),
     ...READER_STOPPED,
   ],
   // GnuPG can end well without having decrypted anything, so what it says it did is read first.
-  gpg: ({ provision }) => [
+  gpg: ({ provision, as }) => [
     "if ! command -v gpg > /dev/null 2>&1; then",
     ...stop(
       `GnuPG isn't installed on the runner's machine, so nothing changed. Run \\\`${provision}\\\`, which says how to install it.`,
@@ -536,18 +618,24 @@ const OPENERS: Readonly<
     "    ;;",
     "esac",
     "_opscrew_rc=0",
-    '_opscrew_plain="$(_opscrew_gpg)" || _opscrew_rc=$?',
+    as === "dotenv"
+      ? '_opscrew_plain="$(_opscrew_gpg)" || _opscrew_rc=$?'
+      : toBase64("_opscrew_gpg"),
     "_opscrew_gpg_end",
     'if [ "$_opscrew_rc" -ne 0 ]; then',
     ...stop(
       "GnuPG stopped while it decrypted $_opscrew_enc_file, so nothing changed. Deploy again.",
     ),
     "fi",
-    `_opscrew_dec_raw="$(printf '%s\\n' "$_opscrew_plain" | ${READ_ENCRYPTED} "" --plain "$_opscrew_enc_file")" || _opscrew_rc=$?`,
-    "unset _opscrew_plain",
-    ...READER_STOPPED,
+    ...(as === "dotenv"
+      ? [
+          `_opscrew_dec_raw="$(printf '%s\\n' "$_opscrew_plain" | ${READ_ENCRYPTED} "" --plain "$_opscrew_enc_file")" || _opscrew_rc=$?`,
+          "unset _opscrew_plain",
+          ...READER_STOPPED,
+        ]
+      : []),
   ],
-  sops: ({ dir, provision }) => [
+  sops: ({ dir, provision, as }) => [
     `_opscrew_sops=${shellQuote(`${dir}/sops`)}`,
     'if [ ! -f "$_opscrew_sops" ] || [ -L "$_opscrew_sops" ] || [ ! -x "$_opscrew_sops" ]; then',
     `  echo "The runner's sops binary ($_opscrew_sops) is missing, so nothing changed. Run \\\`${provision}\\\` to install it." >&2`,
@@ -557,35 +645,79 @@ const OPENERS: Readonly<
     `  echo "The runner's age key ($_opscrew_key) is missing, so nothing changed. Run \\\`${provision}\\\` to create it and add its public key to .sops.yaml." >&2`,
     "  exit 1",
     "fi",
-    '_opscrew_enc="$(_opscrew_cipher)"',
-    "_opscrew_check_rc=0",
-    "_opscrew_check=\"$(printf '%s\\n' \"$_opscrew_enc\" | awk '",
-    ...VALIDATE_SOPS_DOTENV_AWK.split("\n"),
-    "')\" || _opscrew_check_rc=$?",
-    'if [ "$_opscrew_check_rc" -ne 0 ] || [ "$_opscrew_check" != OK ]; then',
-    '  case "$_opscrew_check" in',
-    "    PLAIN:*)",
-    '      _opscrew_plain="${_opscrew_check#PLAIN:}"',
-    '      echo "$_opscrew_enc_file has plain (unencrypted) value(s) for $_opscrew_plain, so nothing changed. Encrypt them with \\`sops edit $_opscrew_enc_file\\` and rotate any exposed secret before deploying." >&2',
-    "      ;;",
-    "    NOT_SOPS)",
-    '      echo "$_opscrew_enc_file is not a SOPS-encrypted dotenv file, so nothing changed." >&2',
-    "      ;;",
-    "    *)",
-    '      echo "$_opscrew_enc_file is damaged or not a valid dotenv file, so nothing changed." >&2',
-    "      ;;",
-    "  esac",
-    "  exit 1",
-    "fi",
-    'if ! _opscrew_dec_raw="$(',
-    "  unset SOPS_AGE_KEY SOPS_AGE_KEY_CMD SOPS_AGE_RECIPIENTS SOPS_PGP_FP SOPS_KMS_ARN SOPS_GCP_KMS_IDS SOPS_AZURE_KEYVAULT_URLS SOPS_HC_VAULT_TRANSIT_URI SOPS_CONFIG",
-    '  printf \'%s\\n\' "$_opscrew_enc" | SOPS_AGE_KEY_FILE="$_opscrew_key" "$_opscrew_sops" decrypt --input-type dotenv --output-type dotenv --filename-override "$_opscrew_enc_file" 2>/dev/null',
-    ')"; then',
-    "  echo \"OpsCrew could not decrypt $_opscrew_enc_file with the runner's age key, so nothing changed. Check that the runner's public key is in .sops.yaml and run \\`sops updatekeys $_opscrew_enc_file\\`.\" >&2",
-    "  exit 1",
-    "fi",
+    ...(as === "dotenv" ? SOPS_DOTENV : SOPS_FILE),
   ],
 };
+
+/** How a file that SOPS encrypted shows without a container, in `_opscrew_cipher`'s output. */
+const SOPS_MARK: Readonly<Record<OpenedAs, string>> = {
+  dotenv: "grep -ac '^sops_mac='",
+  file: "grep -acF 'ENC[AES256_GCM,'",
+};
+
+/** Stands for `$_opscrew_enc_file` in a text that {@link openLines} writes. */
+const ANY_FILE = "@FILE@";
+
+/**
+ * The lines that open the file `_opscrew_cipher` prints, named by `$_opscrew_enc_file`: they find
+ * its tool from the bytes, then its key on the runner, and leave its text as `as` says, or stop.
+ * `file` is its path for the messages; without one they name `$_opscrew_enc_file`, so that the
+ * lines serve any file. The reader's function ({@link encryptedReaderFunction}) comes before them.
+ */
+export function openLines(
+  plan: DeployPlan,
+  { file = ANY_FILE, sopsDir, as }: { file?: string; sopsDir: string; as: OpenedAs },
+): string[] {
+  const provision = provisionCommand(plan);
+  const status = opscrew(plan, "status");
+  const all = Object.keys(ENCRYPTION_TOOLS) as EncryptionTool[];
+  const tools = as === "file" ? all.filter((tool) => ENCRYPTION_TOOLS[tool].anyFile) : all;
+  const variablesOnly = all.filter((tool) => !tools.includes(tool));
+  return [
+    // A file of SOPS's needs no container. For any other the reader says which tool's it is.
+    `_opscrew_tool=${toolsOf("sops")[0]}`,
+    `if [ "$(_opscrew_cipher | LC_ALL=C ${SOPS_MARK[as]} || true)" = 0 ]; then`,
+    `  if ! _opscrew_tool="$(_opscrew_cipher | ${READ_ENCRYPTED} "" --tool "$_opscrew_enc_file")"; then`,
+    ...NO_READER,
+    "  fi",
+    "fi",
+    'case "$_opscrew_tool" in',
+    ...tools.flatMap((tool) => [
+      `  ${tool})`,
+      `_opscrew_key=${shellQuote(runnerKeyPath(tool, sopsDir))}`,
+      ...(as === "dotenv" && ENCRYPTION_TOOLS[tool].opensWith === "sops"
+        ? []
+        : keyHelp(tool, file, { provision, status }).map((line) =>
+            line.replaceAll(ANY_FILE, `'"$_opscrew_enc_file"'`),
+          )),
+      "    ;;",
+    ]),
+    ...(variablesOnly.length === 0
+      ? []
+      : [
+          `  ${variablesOnly.join(" | ")})`,
+          ...stop(
+            `$_opscrew_tool encrypts the values of a dotenv file, not a file the app reads, so nothing changed. Name $_opscrew_enc_file as environment.encryptedEnvFile, and the app gets its values as environment variables, or encrypt the file with ${orText(tools)}.`,
+          ),
+          "    ;;",
+        ]),
+    "  *)",
+    ...stop(
+      `$_opscrew_enc_file isn't encrypted with a tool OpsCrew can open (${listText(tools)}), or it is damaged, so nothing changed. If it is plain text, encrypt it, and replace every secret that was in it.`,
+    ),
+    "    ;;",
+    "esac",
+    'case "$_opscrew_tool" in',
+    ...(Object.keys(OPENERS) as (keyof typeof OPENERS)[]).flatMap((opensWith) => [
+      `  ${toolsOf(opensWith)
+        .filter((tool) => tools.includes(tool))
+        .join(" | ")})`,
+      ...OPENERS[opensWith]({ dir: sopsDir, provision, as }),
+      "    ;;",
+    ]),
+    "esac",
+  ];
+}
 
 /**
  * Shell lines that verify, decrypt through a pipe, mask decrypted lines in CI logs (where the
@@ -603,9 +735,6 @@ export function decryptEncryptedEnvLines(
   if (file === undefined) return [];
   const sopsDir = options.sopsDir ?? runnerSopsDir(plan.app.name);
   const outVar = options.outVar ?? options.baseVar;
-  const provision = provisionCommand(plan);
-  const status = opscrew(plan, "status");
-  const tools = Object.keys(ENCRYPTION_TOOLS) as EncryptionTool[];
   const supportsAddMask = PIPELINE_FACTS[plan.cicd.provider].supportsAddMask;
   const composeNames = composeEnvironmentNames(plan);
 
@@ -699,35 +828,7 @@ export function decryptEncryptedEnvLines(
     '  if [ -n "$_opscrew_commit" ]; then git cat-file blob "$_opscrew_commit:$_opscrew_enc_file"; else cat "$_opscrew_enc_file"; fi',
     "}",
     ...encryptedReaderFunction(`$PWD/${encryptedReaderPath(plan)}`),
-    // A file of SOPS's needs no container. For any other the reader says which tool's it is.
-    `_opscrew_tool=${toolsOf("sops")[0]}`,
-    "if [ \"$(_opscrew_cipher | LC_ALL=C grep -ac '^sops_mac=' || true)\" = 0 ]; then",
-    `  if ! _opscrew_tool="$(_opscrew_cipher | ${READ_ENCRYPTED} "" --tool "$_opscrew_enc_file")"; then`,
-    ...NO_READER,
-    "  fi",
-    "fi",
-    'case "$_opscrew_tool" in',
-    ...tools.flatMap((tool) => [
-      `  ${tool})`,
-      `_opscrew_key=${shellQuote(runnerKeyPath(tool, sopsDir))}`,
-      ...(ENCRYPTION_TOOLS[tool].opensWith === "sops"
-        ? []
-        : keyHelp(tool, file, { provision, status })),
-      "    ;;",
-    ]),
-    "  *)",
-    ...stop(
-      `$_opscrew_enc_file isn't encrypted with a tool OpsCrew can open (${listText(tools)}), or it is damaged, so nothing changed. If it is plain text, encrypt it, and replace every secret that was in it.`,
-    ),
-    "    ;;",
-    "esac",
-    'case "$_opscrew_tool" in',
-    ...(Object.keys(OPENERS) as (keyof typeof OPENERS)[]).flatMap((opensWith) => [
-      `  ${toolsOf(opensWith).join(" | ")})`,
-      ...OPENERS[opensWith]({ dir: sopsDir, provision }),
-      "    ;;",
-    ]),
-    "esac",
+    ...openLines(plan, { file, sopsDir, as: "dotenv" }),
     ...addMaskLines,
     "_opscrew_dec=\"$(printf '%s\\n' \"$_opscrew_dec_raw\" | awk '",
     ...FORMAT_COMPOSE_DOTENV_AWK.split("\n"),
