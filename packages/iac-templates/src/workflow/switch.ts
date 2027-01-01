@@ -3861,6 +3861,11 @@ function approvalCheck(plan: DeployPlan, others: boolean, othersAt: number): str
   ];
 }
 
+/** A rollback that can't write its own record on `where`, before it changes anything there. */
+function cannotRecord(where: string): string {
+  return `::error::OpsCrew could not write to the disk of ${where}, which may be full, so the rollback changed nothing there. Free some space and run opscrew rollback again.`;
+}
+
 /** Where the dumps' and restores' output is, in a printf format whose `%s` is the app's folder. */
 function snapshotLogNote(plan: DeployPlan): string {
   return `The output of the dumps and restores ${serverLogNote(plan, SNAPSHOT_LOG)}`;
@@ -4028,7 +4033,12 @@ function databaseStep(plan: DeployPlan, others: boolean, o: ScriptOptions): stri
     ).map((line) => `  ${line}`),
     '  saved=""',
     "  before=\"$(sed -n 's/^APP_IMAGE=//p' .env)\"",
-    mark(0),
+    // A full disk takes no marker: the app still runs then, and nothing changed (#786).
+    `${mark(0)} || {`,
+    `    rm -f ${DATABASE_CHANGED}`,
+    `    echo ${shellQuote(cannotRecord("the server"))}`,
+    "    exit 1",
+    "  }",
     ...holdRequests(plan, exitCommands(plan, o)).map((line) => `  ${line}`),
     `  ${stopApp(plan)}`,
     ...save,
@@ -4924,7 +4934,7 @@ export function serverRollbackCommands(plan: DeployPlan, server: string): string
           ? [
               `    rm -f ${ROLLBACK_KEPT_FILE}`,
               '    if [ "$choice" = snapshot ] && [ -n "$kept" ]; then',
-              `      (umask 077; printf '%s %s\\n' "$target" "$kept" > ${ROLLBACK_KEPT_FILE})`,
+              `      (umask 077; printf '%s %s\\n' "$target" "$kept" > ${ROLLBACK_KEPT_FILE}) || { echo ${shellQuote(cannotRecord(where))} >&2; exit 1; }`,
               "    fi",
             ]
           : []),
@@ -4960,8 +4970,8 @@ export function serverRollbackCommands(plan: DeployPlan, server: string): string
               "    fi",
             ]
           : []),
-        '    mark 0 "$2"',
-        '    if ! snapshot_take "$running" release "$running" $parts; then',
+        // A full disk takes no marker either (#786).
+        '    if ! mark 0 "$2" || ! snapshot_take "$running" release "$running" $parts; then',
         `      rm -f ${marker}`,
         `      ${said(`::error::OpsCrew could not save the data on ${where} before changing it (a copy failed, or the disk is too full), so the rollback changed nothing there. ${log}`)} ${place} >&2`,
         "      exit 1",

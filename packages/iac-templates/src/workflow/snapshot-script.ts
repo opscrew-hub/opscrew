@@ -445,6 +445,8 @@ function restoreCommand(plan: DeployPlan, server: string): string[] {
   const start = app ? [`    if [ -z "$_held" ]; then ${startApp(plan)}; fi`] : [];
   // None for an app without a web process, workers and cron; a shell refuses an empty block.
   const before = [...recordRunning(plan), ...holdRequests(plan, [])];
+  /** Too little disk for the copy before the restore, said before the app is held or stopped. */
+  const noRoom = `${said("The disk that holds %s has too little free space to copy the current data before the restore, so nothing was changed. Free some space and run opscrew restore again.")} ${folder} >&2`;
   const note = `The output of the copies and restores stays on the server in %s/${SNAPSHOT_LOG} (it can quote data, so it is not printed here).`;
   return [
     "snapshot_cmd_restore() {",
@@ -497,6 +499,7 @@ function restoreCommand(plan: DeployPlan, server: string): string[] {
     `    ${said("The snapshot %s holds no copy of %s, so nothing was changed.")} "$_id" "$_only" >&2`,
     "    return 1",
     "  fi",
+    `  if [ -n "$_parts" ] && ! snapshot_room; then ${noRoom}; return 1; fi`,
     ...(app
       ? [
           ...aloneLines(plan, server, "$_parts", "return 1").map((line) => `  ${line}`),
@@ -521,7 +524,7 @@ function restoreCommand(plan: DeployPlan, server: string): string[] {
     '  if [ "$_rc" -ne 0 ]; then',
     ...start,
     '    if [ "$_rc" -eq 2 ]; then',
-    `      ${said("The disk that holds %s has too little free space to copy the current data before the restore, so nothing was changed. Free some space and run opscrew restore again.")} ${folder} >&2`,
+    `      ${noRoom}`,
     "    else",
     `      ${said(`OpsCrew could not copy the current data before the restore, so nothing was changed. ${note}`)} ${folder} >&2`,
     "    fi",

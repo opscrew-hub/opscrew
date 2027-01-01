@@ -1566,6 +1566,7 @@ function stoppedFunctions(plan: DeployPlan, folder: string): string[] {
     `      rm -f ${SNAPSHOTS_DIR}/"$_st_to"/"$(part_file "$_st_part")"`,
     '    elif [ "$_st_rc" -ne 0 ]; then',
     `      printf ${printfFormat("The copy of %s failed.")} "$_st_part" >&2`,
+    "      snapshot_room || exit 2",
     "      exit 1",
     "    fi",
     "    snapshot_room || exit 2",
@@ -1676,8 +1677,8 @@ function partCase(
  *   `.snapshots/<id>.taking` (by hand) or `<id>.partial`, the disk checked before and after each,
  *   writes `taken` and then `about.json` (a part with nothing to copy skipped), and renames it
  *   `.snapshots/<id>`, replacing an earlier one; returns 1 when a copy failed and 2 when the disk
- *   was too full, with no partial left (on a storage server also when nothing can be written there
- *   for want of room, and never when no part is to be copied);
+ *   is too full, with no partial left: also when nothing can be written there, or a copy failed, for
+ *   want of room, and never for want of room alone when no part is to be copied;
  *   A volume with `snapshot: "stopped"` is copied after the others ({@link stoppedFunctions});
  * - `snapshot_complete <id>`: whether `.snapshots/<id>` has `about.json` and each file it names;
  * - `snapshot_parts <id>`: the parts whose file `.snapshots/<id>` holds;
@@ -1783,8 +1784,8 @@ function functionPieces(
   const emptied = project === undefined ? parts.find((part) => part.kind === "sqlite") : undefined;
   const wasEmpty = (part: string, id: string) =>
     `[ -n "\${SNAPSHOT_PUT_BACK:-}" ] && [ "${part}" = ${emptied?.name} ] && [ -f ${dir}/"${id}"/${SQLITE_EMPTY} ]`;
-  // On a storage volume with no room at all even a folder can't be made: too full, not failed (#778).
-  const cannotWrite = isStorage ? "{ snapshot_room || return 2; return 1; }" : "return 1";
+  // On a disk with no room left even a folder can't be made: too full, not failed (#778, #786).
+  const cannotWrite = "{ snapshot_room || return 2; return 1; }";
   const box = `docker run --rm -i --network none --volumes-from "$_box:$1" ${IMAGES.busybox.ref} sh -c "$3" 2>> ${log}`;
   return {
     parts: [
@@ -1960,10 +1961,12 @@ function functionPieces(
       '  _take_folder="$_take_id.partial"',
       '  if [ "$_take_kind" = manual ]; then _take_folder="$_take_id.taking"; fi',
       `  _take_in=${dir}/"$_take_folder"`,
-      `  (umask 077 && mkdir -p ${dir} && rm -rf ${temp} && mkdir "$_take_in" && : > ${log}) || ${cannotWrite}`,
-      // A storage server whose only part is left out (Garage, unless it is named) adds nothing, so
-      // its full volume keeps no other server's part from a rollback.
-      isStorage ? '  [ "$#" -eq 0 ] || snapshot_room || return 2' : "  snapshot_room || return 2",
+      // What an earlier copy left goes first: it may be what fills the disk.
+      `  rm -rf ${temp} || return 1`,
+      // With every part left out (Garage on a storage server, unless it is named) a snapshot adds
+      // nothing, so a full disk there keeps no other server's part from a rollback.
+      '  [ "$#" -eq 0 ] || snapshot_room || return 2',
+      `  (umask 077 && mkdir -p ${dir} && mkdir "$_take_in" && : > ${log}) || ${cannotWrite}`,
       '  _take_done=""',
       ...(stopped.length > 0 ? ['  _take_stopped=""'] : []),
       '  for _take_part in "$@"; do',
@@ -1981,15 +1984,17 @@ function functionPieces(
       ...(emptied === undefined
         ? []
         : [
-            `      if [ "$_take_part" = ${emptied.name} ]; then (umask 077; : > "$_take_in"/${SQLITE_EMPTY}) || return 1; fi`,
+            `      if [ "$_take_part" = ${emptied.name} ]; then (umask 077; : > "$_take_in"/${SQLITE_EMPTY}) || ${cannotWrite}; fi`,
           ]),
       ...(isStorage
         ? ['    elif [ "$_take_rc" -eq 2 ]; then', '      rm -rf "$_take_in"', "      return 2"]
         : []),
       '    elif [ "$_take_rc" -ne 0 ]; then',
       `      printf ${printfFormat("The copy of %s failed.")} "$_take_part" >&2`,
+      // Its own half may have filled the disk, so the room is read before that goes.
+      "      _take_rc=1; snapshot_room || _take_rc=2",
       '      rm -rf "$_take_in"',
-      "      return 1",
+      '      return "$_take_rc"',
       "    else",
       '      _take_done="$_take_done $_take_part"',
       "    fi",
@@ -2288,6 +2293,11 @@ export function snapshotScheduleLines(plan: DeployPlan, server: string): string[
     `  echo ${shellQuote(`::error::${where} has no crontab, which runs the scheduled snapshots (snapshots.schedule in ${planFilePath(plan)}). Install cron there (on Debian and Ubuntu: apt install cron) and push again, or turn the schedule off with opscrew snapshot schedule off.`)}`,
     "  exit 1",
     "fi",
-    `{ crontab -l 2> /dev/null | grep -v ${mine} || true; printf ${shellQuote(line)} "$APPS_DIR" ${shellQuote(scheduleTag(plan))}; } | crontab -`,
+    `_cron_line="$(printf ${shellQuote(line)} "$APPS_DIR" ${shellQuote(scheduleTag(plan))})"`,
+    // A line that is there already is not written again: a full disk, which takes no crontab, stops
+    // no deploy before its snapshot says so (#786).
+    'if ! crontab -l 2> /dev/null | grep -qxF -e "$_cron_line"; then',
+    `  { crontab -l 2> /dev/null | grep -v ${mine} || true; printf '%s\\n' "$_cron_line"; } | crontab -`,
+    "fi",
   ];
 }
