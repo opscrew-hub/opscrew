@@ -1,6 +1,11 @@
 /**
  * A login that is root only through Docker (the deploy user) needs the image that makes it root in
  * every apply with a root step (#784, #790): a caller that forgets it stops after the approval.
+ *
+ * It reads the source file by file, so it can't catch:
+ * - a second apply without the image in a file that names `rootImage` for another one;
+ * - an apply without it through an injected adapter (`host.apply`, `services.host`), which names no
+ *   `applyHostPlan`. The adapters that add the image themselves have tests of their own.
  */
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
