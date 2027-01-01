@@ -91,6 +91,7 @@ import { recordAppEnvText } from "../values/record";
 import { passwordKey } from "../vpn/grants";
 import { appSecretNames, appSuccessNote, isAppName, newAppValues, withAppEnv } from "./app-values";
 import { rotateOwnSwarmServices } from "./own-swarm";
+import { rotatesOnPlatform } from "./on-platform";
 import {
   approveRotation,
   approveUndo,
@@ -144,7 +145,7 @@ export function requireRotationOnGitHub(plan: Pick<DeployPlan, "cicd">, flags: s
     "PHASE_PRECONDITION",
     `\`opscrew rotate\` replaces the deploy secrets and pauses the deploys meanwhile, which OpsCrew does only for a repository on GitHub so far, and this one is on ${displayName}. Nothing was changed.`,
     {
-      hint: `For one of the app's own secrets, make a new value where it comes from, then give it to the app with \`opscrew values set <name>${flags}\`.`,
+      hint: `${rotatesOnPlatform(plan) ? `There it rotates deploy-key, registry-token and recovery-key. ` : ""}For one of the app's own secrets, make a new value where it comes from, then give it to the app with \`opscrew values set <name>${flags}\`.`,
     },
   );
 }

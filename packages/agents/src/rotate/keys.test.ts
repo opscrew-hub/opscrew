@@ -38,6 +38,7 @@ import {
   testPlan,
 } from "../testing";
 import { withCreatedCopies } from "../testing/on-demand";
+import { AZURE_CICD, FakePipelines, RUN_PAGE } from "./__fixtures__/pipelines";
 import { type OwnHostPlanInput, rotateSshKey, type SshKeyGitHub, type SshKeyName } from "./keys";
 import { bareKey } from "./keys-files";
 import { addKeyScript, keyHolders, keyLine, removeKeyScript } from "./keys-servers";
@@ -949,5 +950,146 @@ describe("the authorized_keys scripts", () => {
       (await sh(removeKeyScript("ssh-ed25519 AAAAold", "ssh-ed25519 AAAAnew new"), home)).exitCode,
     ).toBe(0);
     expect(await readFile(file, "utf8")).toBe("ssh-ed25519 AAAAnew new\n");
+  });
+});
+
+// 059 (T5912, #763): the same promise on a Git host whose deploys prove a key.
+describe("rotateSshKey: the deploy key off GitHub", () => {
+  const SECRET = "OPSCREW_SSH_PRIVATE_KEY";
+
+  async function azure(answer?: ScriptedApprovalHandler) {
+    const w = await split("cloud", answer, undefined, { cicd: AZURE_CICD });
+    const host = new FakePipelines();
+    const run = (which: SshKeyName = "deploy-key") =>
+      rotateSshKey(w.deps, w.plan, which, {
+        platform: host.setup(),
+        remote: w.servers.remote,
+        sleep: async () => {},
+      });
+    const handler = w.deps.approvalHandler as ScriptedApprovalHandler;
+    return { ...w, host, run, handler };
+  }
+
+  /** Both servers still open with the old key. */
+  async function oldKeyWorks(w: Awaited<ReturnType<typeof azure>>) {
+    for (const host of [APP, DATA]) {
+      expect(await w.servers.keys(host)).toContain(w.old.publicKeyOpenSsh);
+    }
+  }
+
+  it("adds the new key, replaces the pipeline's, proves it with a deploy, then removes the old one", async () => {
+    const w = await azure();
+    const old = w.old.publicKeyOpenSsh;
+    const atDeploy: string[][] = [];
+    w.host.onTrigger = async () => {
+      atDeploy.push(await w.servers.keys(APP), await w.servers.keys(DATA));
+    };
+    const result = await w.run();
+    const fresh = await deployKeyNow(w);
+    expect(fresh).not.toBe(old);
+    expect(atDeploy).toEqual([
+      [old, fresh],
+      [old, fresh],
+    ]);
+    expect(await w.servers.keys(APP)).toEqual([fresh]);
+    expect(await w.servers.keys(DATA)).toEqual([fresh]);
+    const privateKey = await readFile(w.deps.paths.files.deployKey, "utf8");
+    expect(w.host.secrets.get(SECRET)).toBe(privateKey);
+    // Who may use the key is limited before it is stored, and the deploy comes last.
+    expect(w.host.calls).toEqual([
+      "restrict",
+      "pipeline .azure-pipelines/opscrew-deploy.yml production main",
+      `secret production/${SECRET}`,
+      "run .azure-pipelines/opscrew-deploy.yml main",
+    ]);
+    const [request, ...others] = w.handler.requests;
+    expect(others).toEqual([]);
+    expect(request).toMatchObject({ kind: "remote-exec", planHash: result.hash });
+    expect(request?.details).toContain(
+      `Azure DevOps's secret ${SECRET} (in the environment production) of acme/Shop/web is replaced`,
+    );
+    expect(request?.details).toContain("lets only it, and only from the branch main");
+    expect(request?.details).not.toContain("GitHub");
+    const record = await readArtifact("credentials", credentialsRecordFile(w.deps.paths));
+    expect(record.environments.prod?.["deploy-key"]?.generation).toBe(2);
+    const said = [
+      w.deps.reporter.text(),
+      JSON.stringify(w.deps.audit.entries),
+      JSON.stringify(w.handler.requests),
+    ].join("\n");
+    for (const line of [...keyLines(privateKey), ...keyLines(w.old.privateKeyOpenSsh)]) {
+      expect(said).not.toContain(line);
+    }
+  });
+
+  it.each([
+    ["fails", ["running", "failed"], "did not succeed (failed)"],
+    ["is cancelled", ["cancelled"], "did not succeed (cancelled)"],
+    ["skips its jobs", ["skipped"], "without running all of its jobs"],
+    ["can't be followed", [new OpsCrewError("PROVIDER_ERROR", "Busy.")], "could not follow"],
+    ["ends in an unknown state", ["unknown"], "could not follow"],
+    ["never ends", ["running"], "didn't end within"],
+  ] as const)("keeps the old key when the deploy %s, and goes on from there", async (_how, reads, said) => {
+    const w = await azure();
+    w.host.reads = [...reads];
+    const error = await failure(w.run());
+    expect(error.message).toContain(said);
+    expect(error.message).toContain(RUN_PAGE);
+    expect(error.message).toContain("The old key still works beside the new one");
+    expect(error.hint).toContain("`opscrew rotate deploy-key` again");
+    await oldKeyWorks(w);
+    expect(await deployKeyNow(w)).toBe(w.old.publicKeyOpenSsh);
+    const stored = w.host.secrets.get(SECRET);
+
+    w.host.reads = ["success"];
+    await w.run();
+    // The same new key, not another one.
+    expect(w.host.secrets.get(SECRET)).toBe(stored);
+    expect(await w.servers.keys(APP)).toEqual([await deployKeyNow(w)]);
+  });
+
+  it("goes on following after a read that failed", async () => {
+    const w = await azure();
+    const busy = new OpsCrewError("PROVIDER_ERROR", "Busy.");
+    w.host.reads = [busy, "running", busy, busy, "success"];
+    await w.run();
+    expect(await w.servers.keys(APP)).toEqual([await deployKeyNow(w)]);
+  });
+
+  it("keeps the old key when Azure DevOps doesn't take the new one", async () => {
+    const w = await azure();
+    w.host.failing = [SECRET];
+    const error = await failure(w.run());
+    expect(error.message).toContain("The old key still works beside the new one");
+    expect(w.host.calls.join()).not.toContain("run ");
+    await oldKeyWorks(w);
+  });
+
+  it("stops before anything while a deploy is queued, and before the key is replaced when one came since", async () => {
+    const w = await azure();
+    w.host.listed = ["running"];
+    const error = await failure(w.run());
+    expect(error.message).toContain("Nothing was changed.");
+    expect(w.handler.requests).toEqual([]);
+    expect(await w.servers.keys(APP)).toEqual([w.old.publicKeyOpenSsh]);
+
+    const late = await azure(
+      new ScriptedApprovalHandler(() => {
+        late.host.listed = ["queued"];
+        return true;
+      }),
+    );
+    const stopped = await failure(late.run());
+    expect(stopped.message).toContain("Azure DevOps still has the old key.");
+    expect(late.host.calls).toEqual([]);
+    await oldKeyWorks(late);
+  });
+
+  it("changes nothing when it isn't approved", async () => {
+    const w = await azure(new ScriptedApprovalHandler(() => false));
+    const error = await failure(w.run());
+    expect(error.message).toContain("Nothing on the servers or in Azure DevOps was changed.");
+    expect(w.host.calls).toEqual([]);
+    expect(await w.servers.keys(APP)).toEqual([w.old.publicKeyOpenSsh]);
   });
 });

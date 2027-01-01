@@ -59,6 +59,12 @@ export interface GitHostFacts {
   unlocksData: boolean;
   /** The variable of the run that holds its id, digits only (`.deploy-progress`'s first column). */
   runId: string;
+  /**
+   * Whether OpsCrew rotates the deploy key and the registry login there, off GitHub: the host's
+   * client replaces a stored secret without a moment in which a deploy finds none, and calls a run
+   * a success only when all of its jobs ran (059, D21 and D22).
+   */
+  provesRotations?: true;
   /** What a deploy that fails does there, in words. */
   rollsBack: string;
   /**
@@ -170,6 +176,7 @@ export const PIPELINE_FACTS: Readonly<Record<CicdProvider, GitHostFacts>> = {
     ...PLAIN,
     supportsAddMask: false,
     unlocksData: false,
+    provesRotations: true,
     runId: "BUILD_BUILDID",
     rollsBack: "rolling back to the previous version when the deploy fails or is canceled",
     valuesPlace: ([variable, secret]) =>

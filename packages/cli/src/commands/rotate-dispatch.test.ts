@@ -3,7 +3,7 @@
 // a rotation on this computer that GitHub doesn't deploy.
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { VpnServices } from "@opscrew/agents";
+import { ensureDeployKey, type VpnServices } from "@opscrew/agents";
 import {
   FAKE_SOPS,
   FakeEngine,
@@ -29,7 +29,7 @@ import type {
   ApprovalRequest,
   RemoteExec,
 } from "@opscrew/contracts";
-import { type ProjectPaths, resolveProjectPaths } from "@opscrew/core";
+import { type ProjectPaths, Redactor, resolveProjectPaths } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { setMailServerEnabledForTests } from "@opscrew/plan-schema/testing";
@@ -298,6 +298,96 @@ describe.skipIf(GIT === undefined)("opscrew rotate's dispatch", () => {
     const refused = context(p, { services }).ctx;
     expect(await run(refused, "rotate", "deploy-key")).not.toBe(0);
     expect(refused.errors).toContain("this one is on GitLab");
+  });
+
+  /** Azure DevOps, whose deploys pass. */
+  class AzurePipelines extends FakeGitPlatform {
+    readonly changes: string[] = [];
+    override async triggerPipeline() {
+      this.calls.push("run");
+      return this.passed() as never;
+    }
+    async listPipelineRuns() {
+      return [this.passed()];
+    }
+    async getPipelineRun() {
+      return this.passed();
+    }
+    override async createChangeRequest(
+      remote: { fullPath: string; host: string },
+      input: { title: string; head: string; base: string },
+    ) {
+      this.changes.push(input.title);
+      return super.createChangeRequest(remote, input);
+    }
+    private passed() {
+      return { id: 3, status: "success", url: "https://dev.azure.com/acme/Shop/_build/3" };
+    }
+  }
+
+  async function onAzure() {
+    const plan = DeployPlanSchema.parse({
+      ...testPlan({ deployed: true, userSecret: false }),
+      cicd: {
+        provider: "azure-pipelines",
+        registry: "acr",
+        registryHost: "acmeshop.azurecr.io",
+        branch: "main",
+        workflowPath: ".azure-pipelines/opscrew-deploy.yml",
+      },
+    });
+    const made = await setup(plan, "https://dev.azure.com/acme/Shop/_git/web");
+    const host = new AzurePipelines();
+    const remote = (address: string): RemoteExec => ({
+      host: address,
+      run: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+    });
+    const services: CliServices = {
+      provision: {
+        gitPlatform: host.client,
+        remote,
+        sleep: async () => {},
+        engine: async () => new FakeEngine({ changes: [] }),
+      },
+      // The registry takes every login.
+      fetch: async (_url, init) =>
+        new Response(null, { status: init?.method === "POST" ? 202 : 200 }),
+    };
+    return { ...made, plan, host, services };
+  }
+
+  it("the deploy key and the registry token rotate on Azure DevOps, and the rest says so (#763)", async () => {
+    const { p, paths, host, services } = await onAzure();
+    await ensureDeployKey(paths, new Redactor());
+    const old = await readFile(paths.files.deployKeyPub, "utf8");
+    const { ctx, github } = context(p, { services });
+    expect(await run(ctx, "rotate", "deploy-key"), ctx.errors).toBe(0);
+    expect(host.calls).toEqual(["secret OPSCREW_SSH_PRIVATE_KEY", "run"]);
+    expect(await readFile(paths.files.deployKeyPub, "utf8")).not.toBe(old);
+    expect(host.changes).toEqual([expect.stringContaining("rotated deploy-key of shop in prod")]);
+    expect(ctx.output).toContain("/acme/Shop/web/pulls/9");
+    expect(github.dispatches).toEqual([]);
+
+    const refused = context(p, { services }).ctx;
+    expect(await run(refused, "rotate", "db")).not.toBe(0);
+    expect(refused.errors).toContain("this one is on Azure DevOps. Nothing was changed.");
+    expect(refused.errors).toContain("deploy-key, registry-token and recovery-key");
+  });
+
+  it("registry-token on Azure DevOps stores the login set here and proposes its record (#763)", async () => {
+    const { p, host, services } = await onAzure();
+    const token = fakeSecret("generic-password", "cli-dispatch-registry");
+    p.env.OPSCREW_REGISTRY_USER = "acme";
+    p.env.OPSCREW_REGISTRY_TOKEN = token;
+    const { ctx } = context(p, { services });
+    expect(await run(ctx, "rotate", "registry-token"), ctx.errors).toBe(0);
+    expect(host.calls).toEqual([
+      "secret OPSCREW_REGISTRY_USER",
+      "secret OPSCREW_REGISTRY_TOKEN",
+      "run",
+    ]);
+    expect(host.changes).toHaveLength(1);
+    expect(ctx.output + ctx.errors).not.toContain(token);
   });
 
   it("services in Portainer reach the Portainer rotation", async () => {

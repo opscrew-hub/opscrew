@@ -1,0 +1,236 @@
+/**
+ * What a rotation proven by a deploy does at a Git host that isn't GitHub (059, D21-D24): looks for
+ * a deploy that runs, stores the new secrets where the deploy pipeline reads them, then starts that
+ * pipeline and follows its run to the end. Only where the host's facts say that a finished run
+ * tells whether it deployed (`GitHostFacts.provesRotations`).
+ */
+import { listText, OpsCrewError, realSleep } from "@opscrew/core";
+import { gitPlatformWording } from "@opscrew/git-platforms";
+import { PIPELINES } from "@opscrew/iac-templates";
+import type { DeployPlan } from "@opscrew/plan-schema";
+import type { PhaseDeps } from "../context";
+import { type GitPlatformSetup, warnIfUnmaskedSecret } from "../provision/git-platform";
+import { platformEnvironmentName } from "../provision/platform-environment";
+import { DeployRunError, deployWaitMs } from "../shared/deploy-run";
+import { codeOf, hintOf, reasonOf } from "../shared/errors";
+import { hostDeploy } from "../shared/host-deploy";
+
+/** The time between two reads of a run. */
+const READ_MS = 10_000;
+/** How many reads in a row may fail, or say nothing, before OpsCrew stops following a run. */
+const MISSES = 6;
+
+/** A deploy to start and follow. */
+export interface PlatformProof {
+  /** The rotation's hash, for the audit. */
+  hash: string;
+  /** The rotation's command, to run again. */
+  again: string;
+  /** What the deploy proves, after "the proof of". */
+  proves: string;
+  /** What isn't true until it passed, after "so". */
+  waits: string;
+}
+
+/** {@link platformHost}'s calls. */
+export interface PlatformHost {
+  /** The host's name: `Azure DevOps`. */
+  name: string;
+  /** The repository's full path there. */
+  repository: string;
+  /** The branch the deploy pipeline runs from. */
+  branch: string;
+  /** The environment whose secrets the pipeline reads, when the host keeps them by environment. */
+  environment: string | undefined;
+  /** What storing a secret changes there besides the secret, for the approval. */
+  notes: string[];
+  /**
+   * Refuses while a deploy is queued or runs, which may still read the old secret; warns when the
+   * host doesn't say. `unchanged` says what was left alone.
+   */
+  requireNoDeploy(again: string, unchanged: string): Promise<void>;
+  /** Limits who may use the pipeline's secrets, as provision does, before any is stored. */
+  limit(): Promise<void>;
+  /** Stores one secret, audited by its name. */
+  store(name: string, value: string): Promise<void>;
+  /** Starts a deploy and follows it. @throws DeployRunError unless it deployed. */
+  prove(proof: PlatformProof): Promise<void>;
+}
+
+/** The Git host of `setup` for a rotation in `plan`'s environment. */
+export async function platformHost(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  setup: GitPlatformSetup,
+  sleep: (ms: number) => Promise<void> = realSleep,
+): Promise<PlatformHost> {
+  const { client, platform, remote } = setup;
+  const name = platform.displayName;
+  const { branch, workflowPath } = plan.cicd;
+  const { available, branchProtected } = await client.environmentCapability(remote, { branch });
+  const environment = available ? platformEnvironmentName(plan) : undefined;
+  const pipeline =
+    client.ensurePipeline === undefined || environment === undefined
+      ? undefined
+      : { workflowFile: workflowPath, environment, branch };
+  const access = gitPlatformWording(platform).pipelineAccess;
+  return {
+    name,
+    repository: remote.fullPath,
+    branch,
+    environment,
+    notes: [
+      ...(pipeline === undefined || access === undefined ? [] : [access({ remote, ...pipeline })]),
+      ...(client.restrictPipelineVariables === undefined
+        ? []
+        : [
+            `Pipeline variables stay turned off in the project holding ${remote.fullPath}, or are turned off, so no run can replace the secret.`,
+          ]),
+    ],
+    requireNoDeploy: async (again, unchanged) => {
+      const { running, unseen } = await hostDeploy(deps, plan, { platform, remote, client });
+      if (unseen !== undefined) deps.reporter.warn(unseen);
+      if (running === undefined) return;
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `A deploy is queued or runs on ${name} (${running}) and may still read the old secret. ${unchanged}`,
+        { hint: `Let it end, then run \`${again}\` again.` },
+      );
+    },
+    limit: async () => {
+      await client.restrictPipelineVariables?.(remote);
+      if (pipeline !== undefined) await client.ensurePipeline?.(remote, pipeline);
+    },
+    store: async (secret, value) => {
+      const stored = await client.setSecret(remote, secret, value, {
+        ...(environment === undefined ? {} : { environment }),
+        ...(branchProtected === undefined ? {} : { protected: branchProtected }),
+      });
+      warnIfUnmaskedSecret(deps.reporter, name, secret, stored);
+      await deps.audit.append({
+        kind: "secret-set",
+        actor: "opscrew",
+        action: "set",
+        target: remote.fullPath,
+        decision: "approved",
+        detail: `${secret}${environment === undefined ? "" : ` (${environment})`}`,
+      });
+    },
+    prove: (proof) => proveByDeploy(deps, plan, setup, proof, sleep),
+  };
+}
+
+/** Starts the deploy pipeline of `plan` and follows its run until it deployed. */
+async function proveByDeploy(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  { client, platform, remote }: GitPlatformSetup,
+  proof: PlatformProof,
+  sleep: (ms: number) => Promise<void>,
+): Promise<void> {
+  const { displayName } = platform;
+  const { branch, workflowPath } = plan.cicd;
+  const { environmentInput } = PIPELINES[plan.cicd.provider];
+  const target = deps.paths.environment;
+  const { again, waits } = proof;
+  const found = `Look for the run on ${displayName}; once none runs, run \`${again}\` again.`;
+  deps.reporter.step(`Starting ${workflowPath} on ${branch}: the proof of ${proof.proves}`);
+  const started = await client
+    .triggerPipeline(remote, {
+      ref: branch,
+      workflowFile: workflowPath,
+      ...(environmentInput === undefined
+        ? {}
+        : { inputs: { [environmentInput]: platformEnvironmentName(plan) } }),
+    })
+    .catch((error: unknown) => {
+      throw new DeployRunError(
+        { kind: "unknown" },
+        codeOf(error),
+        deps.redactor.redact(
+          `OpsCrew can't tell whether ${displayName} started ${target}'s deploy: ${reasonOf(error)}. So ${waits}.`,
+        ),
+        `${hintOf(error)}${found}`,
+        error,
+      );
+    });
+  await deps.audit.append({
+    kind: "provider-call",
+    actor: "opscrew",
+    action: "trigger pipeline",
+    target: remote.fullPath,
+    detail: `${workflowPath} on ${branch}: the proof of ${proof.proves} (rotation ${proof.hash})`,
+  });
+  if (started === undefined) {
+    throw new DeployRunError(
+      { kind: "unknown" },
+      "PROVIDER_ERROR",
+      `${displayName} started ${target}'s deploy but didn't say which run it is, so ${waits}.`,
+      found,
+    );
+  }
+  const { id, url } = started;
+  deps.reporter.step(`Waiting for the deploy run (${url})`);
+  const unknown = (why: string, hint: string, cause?: unknown) =>
+    new DeployRunError({ kind: "unknown", runId: id }, "PHASE_PRECONDITION", why, hint, cause);
+  const limit = deployWaitMs(plan);
+  let misses = 0;
+  let missed = "";
+  for (let waited = 0; waited <= limit; waited += READ_MS) {
+    await sleep(READ_MS);
+    let status: Awaited<ReturnType<typeof client.getPipelineRun>>["status"] = "unknown";
+    try {
+      ({ status } = await client.getPipelineRun(remote, id));
+      missed = "it is in a state OpsCrew doesn't know";
+    } catch (error) {
+      missed = reasonOf(error);
+    }
+    if (status === "queued" || status === "running") {
+      misses = 0;
+      continue;
+    }
+    if (status === "unknown") {
+      misses += 1;
+      if (misses < MISSES) continue;
+      throw unknown(
+        deps.redactor.redact(
+          `OpsCrew could not follow ${target}'s deploy run to its end (${url}): ${missed}. So ${waits}.`,
+        ),
+        `Open the run to see how it ends, then run \`${again}\` again.`,
+      );
+    }
+    await deps.audit.append({
+      kind: "provider-call",
+      actor: "opscrew",
+      action: "deploy workflow",
+      target: url,
+      decision: status === "success" ? "approved" : "refused",
+      detail: `pipeline run ${id} finished: ${status}`,
+    });
+    if (status === "success") return;
+    const skipped = status === "skipped";
+    throw new DeployRunError(
+      { kind: "failed", conclusion: status, runUrl: url, runId: id },
+      "COMMAND_FAILED",
+      skipped
+        ? `${target}'s deploy run ended without running all of its jobs (${url}), so nothing shows that it deployed, and ${waits}.`
+        : `${target}'s deploy run did not succeed (${status}): ${url}. So ${waits}.`,
+      skipped
+        ? `Open the run to see which job was skipped and why, and fix that. Then run \`${again}\` again.`
+        : `Open the run to see which job failed and fix what it says, then run \`${again}\` again.`,
+    );
+  }
+  throw unknown(
+    `${target}'s deploy run didn't end within ${Math.round(limit / 60_000)} minutes (${url}), so ${waits}.`,
+    `Open the run: it may wait for an agent or for an approval. Once it ended, run \`${again}\` again.`,
+  );
+}
+
+/** `Azure DevOps's secrets A and B of Shop/web (production)`. */
+export function platformSecretsText(
+  host: Pick<PlatformHost, "name" | "repository" | "environment">,
+  names: readonly string[],
+): string {
+  const where = host.environment === undefined ? "" : ` (in the environment ${host.environment})`;
+  return `${host.name}'s secret${names.length === 1 ? "" : "s"} ${listText(names)}${where} of ${host.repository}`;
+}

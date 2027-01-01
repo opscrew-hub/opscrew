@@ -19,8 +19,10 @@ import {
   mailcowPasswordsText,
   managedCloudName,
   type PhaseDeps,
+  platformRepository,
   type ProvisionServices,
   publishDeploySetup,
+  publishPlatformRotation,
   publishRotatedKey,
   pushStorageEnvAndRedeploy,
   type RefreshRecoveryResult,
@@ -56,6 +58,7 @@ import {
   rotateStorageLinks,
   rotateStorageSftp,
   rotatesNativeRcon,
+  rotatesOnPlatform,
   rotateTunnelToken,
   type SshKeyName,
   settleRecoveryKeys,
@@ -621,6 +624,66 @@ async function followingApi(deps: PhaseDeps) {
   return api;
 }
 
+/**
+ * The deploy key's or the registry login's rotation at a Git host that isn't GitHub, with the
+ * branch its record is proposed on chosen before anything changes.
+ */
+async function rotateOnPlatform(
+  ctx: CliContext,
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  request: Extract<Request, { kind: "key" | "token" }>,
+  input: { flag: string; hashes: readonly string[]; settleCopy: () => Promise<void> },
+): Promise<void> {
+  const services = servicesOf(ctx);
+  const provision = services.provision ?? {};
+  const name = request.kind === "key" ? request.which : request.name;
+  const git = await requireGitRepo(deps);
+  const setup = await setupGitPlatform(deps, plan, {
+    ...(provision.gitPlatform === undefined ? {} : { client: provision.gitPlatform }),
+  });
+  const branch = await chooseDeployBranch(
+    deps,
+    git,
+    platformRepository(setup),
+    plan,
+    "provision",
+    { again: `opscrew rotate ${name}${input.flag}` },
+  );
+  await input.settleCopy();
+  let copy: RefreshRecoveryResult | undefined;
+  if (request.kind === "key") {
+    ({ copy } = await rotateSshKey(deps, plan, request.which, {
+      platform: setup,
+      provision,
+      ...(provision.remote === undefined ? {} : { remote: provision.remote }),
+      ...(provision.sleep === undefined ? {} : { sleep: provision.sleep }),
+      ...(provision.engine === undefined ? {} : { engine: provision.engine }),
+      approveHashes: input.hashes,
+    }));
+  } else {
+    await replaceToken(deps, plan, request.name, {
+      ...(services.init === undefined ? {} : { init: services.init }),
+      platform: setup,
+      server: provision,
+    });
+  }
+  if (copy?.warning !== undefined) deps.reporter.warn(deps.redactor.redact(copy.warning));
+  if (copy?.changed === true && copy.folderCopy !== undefined) {
+    deps.reporter.info(`Wrote the encrypted recovery copy to ${copy.folderCopy}.`);
+  }
+  const published = await publishPlatformRotation(deps, {
+    git,
+    setup,
+    branch,
+    names: [name],
+    copy,
+  });
+  if (published.prUrl !== undefined) {
+    ctx.stdout(`${upperFirst(setup.platform.texts.changeRequestNoun)}: ${published.prUrl}\n`);
+  }
+}
+
 /** One rotation in the chosen environment: `requested`, or with `--all` every service and `app`. */
 async function rotate(
   ctx: CliContext,
@@ -778,7 +841,11 @@ async function rotate(
       .filter((c) => rotates(c) && !together(c) && c.kind !== "app-secret")
       // Outside GitHub every other one is refused.
       .filter(
-        (c) => onGitHub(plan.cicd) || c.name === "controller-token" || c.name === "recovery-key",
+        (c) =>
+          onGitHub(plan.cicd) ||
+          c.name === "controller-token" ||
+          c.name === "recovery-key" ||
+          (c.name === "deploy-key" && rotatesOnPlatform(plan)),
       )
       .map((c) => `\`opscrew rotate ${c.name}${flag}\``);
     if (names.length === 0) {
@@ -809,6 +876,15 @@ async function rotate(
     const { copy } = await rotateSiteAppSecrets(deps, plan, request.names, { platform, undo });
     if (!undo || copy.changed) await publish(ctx, deps, undefined, copy);
     printNextSteps(ctx, others);
+    return;
+  }
+  // The two that a deploy followed on another Git host proves (#763).
+  if (
+    rotatesOnPlatform(plan) &&
+    ((request.kind === "key" && request.which === "deploy-key") ||
+      (request.kind === "token" && request.name === "registry-token"))
+  ) {
+    await rotateOnPlatform(ctx, deps, plan, request, { flag, hashes, settleCopy });
     return;
   }
   const repository = await repositoryOf(ctx, deps, plan, flag);
@@ -1107,6 +1183,7 @@ export function register(program: Command, ctx: CliContext): void {
         "  opscrew rotate grant:laptop/cache       a new password for laptop's login to cache",
         "  opscrew rotate recovery-key --key-out <path>   a new age key for the recovery copy",
         "  opscrew rotate hetzner                  after you set a new HCLOUD_TOKEN",
+        "  opscrew rotate registry-token           Azure DevOps: after you set a new OPSCREW_REGISTRY_USER and OPSCREW_REGISTRY_TOKEN",
         "  opscrew rotate controller-token         servers on demand: after you set a new OPSCREW_CONTROLLER_HCLOUD_TOKEN",
         "  opscrew rotate dns-updater              a server at home: after you set a new OPSCREW_DNS_UPDATER_TOKEN",
         "  opscrew rotate dnssrv-acme              an edge in front of OpsCrew Managed DNS: after you set a new OPSCREW_DNSSRV_ACME_TOKEN",
