@@ -28,13 +28,12 @@ import {
 import { shellQuote } from "../runtime/services";
 import { agentSecretOf, agentVariablesOf, connectionLines, connectionParts } from "./agent-hosts";
 import { PIPELINE_FACTS } from "./git-host-facts";
+import { type DeployValue, deployValueEnv, readSecretName, storeReadLines } from "./secret-store";
 import {
-  deploySecretName,
   MOVE_HELD_TEST,
   opscrew,
   printfFormat,
   provisionCommand,
-  secret,
 } from "./shared";
 
 /** Per-environment bearer token secret for the game-server action agent (ADR 0043 D2). */
@@ -75,6 +74,26 @@ export function nativeRconVariable(plan: DeployPlan): string | undefined {
   return linuxGsmOf(plan) === undefined ? undefined : gameServerAgentOf(plan)?.rcon?.passwordVar;
 }
 
+/** A game's agent's address and token: a repository variable and a secret at the Git host. */
+const agentConnection = (): DeployValue[] => [
+  { name: GAME_AGENT_URL_VARIABLE, variable: true, optional: true },
+  { name: GAME_AGENT_TOKEN_SECRET, optional: true },
+];
+
+/**
+ * What {@link nativeGameAgentStep} reads; nothing for a plan without a native game's agent. The
+ * token of a game that makes its console's token itself can be missing, as its connection can.
+ */
+export function nativeGameAgentValues(plan: DeployPlan): readonly DeployValue[] {
+  if (linuxGsmOf(plan) === undefined || gameServerAgentOf(plan) === undefined) return [];
+  if (nativeRconVariable(plan) === undefined) return agentConnection();
+  const rcon = { name: GAME_RCON_PASSWORD_SECRET };
+  return [
+    ...agentConnection(),
+    linuxGsmRconToken(plan) ? { ...rcon, optional: true } : rcon,
+  ];
+}
+
 /**
  * Native code and permissions belong to the approved host plan. This single step
  * only replaces the deploy user's credentials. Keep secret values out of argv,
@@ -94,18 +113,15 @@ export function nativeGameAgentStep(
   const { rcon } = agent;
   const token = linuxGsmRconToken(plan);
   const { clear, install, active } = nativeAgentCommands(plan, on);
+  const values = nativeGameAgentValues(plan);
+  const env = [...reach.env, ...deployValueEnv(plan, values)];
   return [
     "- name: Deliver the native game agent credentials",
-    "  env:",
-    ...reach.env,
-    `    ${GAME_AGENT_URL_VARIABLE}: \${{ vars.${GAME_AGENT_URL_VARIABLE} }}`,
-    `    ${GAME_AGENT_TOKEN_SECRET}: ${secret(plan, GAME_AGENT_TOKEN_SECRET)}`,
-    ...(rcon === undefined
-      ? []
-      : [`    ${GAME_RCON_PASSWORD_SECRET}: ${secret(plan, GAME_RCON_PASSWORD_SECRET)}`]),
+    ...(env.length > 0 ? ["  env:", ...env] : []),
     "  run: |",
     "    set +x",
     "    set -euo pipefail",
+    ...storeReadLines(plan, values),
     '    _url="${OPSCREW_GAME_AGENT_URL:-}"',
     '    _token="${OPSCREW_GAME_AGENT_TOKEN:-}"',
     "    export -n _url _token",
@@ -135,7 +151,7 @@ export function nativeGameAgentStep(
         : [
             '    elif [[ ! "$_rcon" =~ ^[A-Za-z0-9]{24,128}$ ]]; then',
             `      ${clear}`,
-            `      echo "::error::RCON's password (the secret ${deploySecretName(plan, GAME_RCON_PASSWORD_SECRET)}) isn't 24 to 128 letters and digits. Leave ${rcon.passwordVar} to OpsCrew, which generates it: run opscrew provision (opscrew game migrate while a move from Docker is not finished), then this workflow again." >&2`,
+            `      echo "::error::RCON's password (the secret ${readSecretName(plan, GAME_RCON_PASSWORD_SECRET)}) isn't 24 to 128 letters and digits. Leave ${rcon.passwordVar} to OpsCrew, which generates it: run opscrew provision (opscrew game migrate while a move from Docker is not finished), then this workflow again." >&2`,
             "      exit 1",
           ]),
     "    else",
@@ -194,7 +210,7 @@ export function nativeGameAgentLines(
     agent.rcon === undefined
       ? undefined
       : {
-          name: deploySecretName(plan, GAME_RCON_PASSWORD_SECRET),
+          name: readSecretName(plan, GAME_RCON_PASSWORD_SECRET),
           variable: agent.rcon.passwordVar,
         };
   const single = PIPELINE_FACTS[plan.cicd.provider].pinsServerAddress;
@@ -278,7 +294,7 @@ function tokenLines(
   plan: DeployPlan,
   { clear, install, variable }: { clear: string; install: string; variable: string },
 ): string[] {
-  const name = deploySecretName(plan, GAME_RCON_PASSWORD_SECRET);
+  const name = readSecretName(plan, GAME_RCON_PASSWORD_SECRET);
   return [
     '    elif [[ -z "$_rcon" ]]; then',
     `      printf 'OPSCREW_GAME_AGENT_URL=%s\\nOPSCREW_GAME_AGENT_TOKEN=%s\\n' "$_url" "$_token" | ${install}`,
@@ -290,13 +306,11 @@ function tokenLines(
   ];
 }
 
-/** Upload step `env:` lines delivering the game-server agent URL and per-environment token. */
-export function gameAgentUploadEnv(plan: DeployPlan): string[] {
-  if (linuxGsmOf(plan) !== undefined || gameServerAgentOf(plan) === undefined) return [];
-  return [
-    `    ${GAME_AGENT_URL_VARIABLE}: \${{ vars.${GAME_AGENT_URL_VARIABLE} }}`,
-    `    ${GAME_AGENT_TOKEN_SECRET}: ${secret(plan, GAME_AGENT_TOKEN_SECRET)}`,
-  ];
+/** What the upload step reads for a Docker game's agent: its URL and the environment's token. */
+export function gameAgentUploadValues(plan: DeployPlan): readonly DeployValue[] {
+  return linuxGsmOf(plan) !== undefined || gameServerAgentOf(plan) === undefined
+    ? []
+    : agentConnection();
 }
 
 /** The base name of the secret with the game agent's token on `plan`'s Git host. */
@@ -323,7 +337,7 @@ export function gameAgentVariables(plan: DeployPlan): string[] {
     }),
     ...(nativeRconVariable(plan) === undefined
       ? []
-      : [deploySecretName(plan, GAME_RCON_PASSWORD_SECRET)]),
+      : [readSecretName(plan, GAME_RCON_PASSWORD_SECRET)]),
   ];
 }
 
@@ -388,7 +402,7 @@ export function gameAgentPrivateMkdir(agent: GameServerAgent, prefix = ""): stri
  *   and the `game-agent.audit.jsonl` file
  *   (`chmod 0640`) so Docker never creates root-owned directories in their place.
  * `read` is the shell, inside double quotes, that gives a variable's value: by default the step's
- * own, which GitHub's `env:` names without the environment's prefix ({@link gameAgentUploadEnv}).
+ * own, which GitHub's `env:` names without the environment's prefix ({@link gameAgentUploadValues}).
  */
 export function gameAgentUploadLines(
   plan: DeployPlan,

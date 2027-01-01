@@ -9,6 +9,7 @@ import {
   type PlanService,
   postgresLogins,
   publicPortsOf,
+  secretsOnServer,
   serverOfService,
   serviceOf,
   servicesOn,
@@ -26,6 +27,7 @@ import { appFolder, artefactsFolder, runtimeDir } from "../runtime-dir";
 import { isOwnSwarmPlan } from "../swarm/own";
 import type { RenderContext } from "../types";
 import { DEPLOY_PAUSED_VARIABLE } from "../workflow/pause";
+import { SECRET_STORE } from "../workflow/secret-store";
 import {
   appFlag,
   builderBranchOf,
@@ -159,8 +161,9 @@ export function environmentRows(
   if (environment?.secrets !== undefined) {
     const names =
       environment.name === undefined ? "" : `, named \`${deploySecretName(plan, "OPSCREW_…")}\``;
-    const where =
-      githubEnvironment(plan) === undefined
+    const where = secretsOnServer(plan)
+      ? `on the server, in \`${appDir(plan)}/${SECRET_STORE.folder}\`, which only the login \`deploy\` reads, and not at the Git host. Whoever can change what the runner runs can still read them`
+      : githubEnvironment(plan) === undefined
         ? `repository secrets${names}`
         : `the GitHub environment \`${githubEnvironment(plan)}\`${names}; the build values are repository secrets`;
     rows.push(`| Deploy secrets | ${cell(where)} |`);

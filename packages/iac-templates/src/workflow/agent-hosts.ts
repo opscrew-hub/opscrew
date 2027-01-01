@@ -3,7 +3,7 @@ import type { DeployPlan } from "@opscrew/plan-schema";
 import { NATIVE_GAME_URL_PATTERN } from "../runtime/native-game-agent-script";
 import { shellQuote } from "../runtime/services";
 import { PIPELINE_FACTS } from "./git-host-facts";
-import { deploySecretName } from "./shared";
+import { readSecretName } from "./secret-store";
 
 /** The base names of an agent's address and token, and of the one variable with both. */
 interface AgentNames {
@@ -18,8 +18,8 @@ interface AgentNames {
  */
 export function agentVariablesOf(plan: DeployPlan, names: AgentNames): string[] {
   return PIPELINE_FACTS[plan.cicd.provider].pinsServerAddress
-    ? [deploySecretName(plan, names.connection)]
-    : [names.url, deploySecretName(plan, names.token)];
+    ? [readSecretName(plan, names.connection)]
+    : [names.url, readSecretName(plan, names.token)];
 }
 
 /** The base name of the secret that holds an agent's token on `plan`'s Git host. */

@@ -23,6 +23,7 @@ import {
   buildsOnRunner,
   cpuCheck,
   DEPLOY_SECRETS,
+  deploySecretSource,
   DIGEST_REF_PATTERN,
   DOCKER_CONTEXT_HOST,
   environmentName,
@@ -450,12 +451,12 @@ function dockerfileSteps(plan: DeployPlan): string[] {
     `context: ${JSON.stringify(plan.app.buildContext || ".")}`,
     `file: ${JSON.stringify(plan.app.dockerfile || "Dockerfile")}`,
   ];
-  const secrets = secret(plan, DEPLOY_SECRETS.buildSecrets);
+  const secrets = buildSecretsOf(plan);
   const values = [
     `build-args: ${secret(plan, DEPLOY_SECRETS.buildEnv)}`,
     ...(plan.app.build?.githubToken === true
-      ? ["secrets: |", `  ${secrets}`, "  GITHUB_TOKEN=${{ github.token }}"]
-      : [`secrets: ${secrets}`]),
+      ? ["secrets: |", ...secrets.map((value) => `  ${value}`), "  GITHUB_TOKEN=${{ github.token }}"]
+      : secrets.map((value) => `secrets: ${value}`)),
   ];
   if (!sealsImage(plan)) {
     const note = "# The provenance records build arguments: only non-secret values go there.";
@@ -474,6 +475,16 @@ function dockerfileSteps(plan: DeployPlan): string[] {
     "    cache-to: type=gha,mode=max",
     ...sealSteps(plan, "own", [...supercronicSeal(plan), ...keptFoldersSeal(plan)]),
   ];
+}
+
+/**
+ * The deploy secret with the build's secret values, as the pipeline reads it; none when the deploy
+ * secrets are on the app's server, whose plan has no such value (`serverSecretsRefusals`).
+ */
+function buildSecretsOf(plan: DeployPlan): string[] {
+  return deploySecretSource(plan, DEPLOY_SECRETS.buildSecrets) === "server"
+    ? []
+    : [secret(plan, DEPLOY_SECRETS.buildSecrets)];
 }
 
 /**
@@ -730,7 +741,7 @@ function railpackSteps(plan: DeployPlan): string[] {
     "  name: Plan the Railpack build",
     "  env:",
     `    BUILD_ENV: ${secret(plan, DEPLOY_SECRETS.buildEnv)}`,
-    `    BUILD_SECRETS: ${secret(plan, DEPLOY_SECRETS.buildSecrets)}`,
+    ...buildSecretsOf(plan).map((value) => `    BUILD_SECRETS: ${value}`),
     ...run([
       "set -euo pipefail",
       "# The plan lists the names; the build reads the values as BuildKit secrets. Railpack",
@@ -738,7 +749,9 @@ function railpackSteps(plan: DeployPlan): string[] {
       ...phpExtensionsRead(plan, context),
       `values=(${prepared.map((setting) => `--env ${setting}`).join(" ")})`,
       ...envPairs("values", '"${BUILD_ENV:-}"'),
-      ...envPairs("values", '"${BUILD_SECRETS:-}"', '"${line%%=*}="'),
+      ...buildSecretsOf(plan).flatMap(() =>
+        envPairs("values", '"${BUILD_SECRETS:-}"', '"${line%%=*}="'),
+      ),
       "for attempt in 1 2 3; do",
       "  code=0",
       `  railpack prepare ${context} --plan-out "$RUNNER_TEMP/railpack-plan.json" --info-out "$RUNNER_TEMP/railpack-info.json" ${arrayArgs(plan, "values")} || code=$?`,
@@ -776,7 +789,7 @@ function railpackSteps(plan: DeployPlan): string[] {
     "    secrets: |",
     ...secrets.map((setting) => `      ${setting}`),
     `      ${secret(plan, DEPLOY_SECRETS.buildEnv)}`,
-    `      ${secret(plan, DEPLOY_SECRETS.buildSecrets)}`,
+    ...buildSecretsOf(plan).map((value) => `      ${value}`),
     "    cache-from: type=gha,scope=railpack",
     "    cache-to: type=gha,mode=min,scope=railpack",
     ...sealSteps(plan, "railpack", [

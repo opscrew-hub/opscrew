@@ -318,7 +318,6 @@ export {
   gameAgentRemoval,
   gameAgentRestart,
   gameAgentSecret,
-  gameAgentUploadEnv,
   gameAgentUploadLines,
   nativeRconVariable,
 } from "./workflow/game-agent";
