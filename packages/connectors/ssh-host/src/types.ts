@@ -27,6 +27,7 @@ export const HOST_PLAN_SCHEMA_VERSION = 1;
  * `planUptimeReport` (and removed by a teardown or an undo). `data-volume` is planned by
  * `planDataVolume` alone: a storage server's volume, or the user's folder for it (feature 076);
  * `storage` by `planStorage` alone: the storage server's SFTP login and storage edge, after it.
+ * `deploy-secrets` is planned by `planDeploySecrets` alone (feature 122).
  */
 export const HOST_STEP_IDS = [
   "package-repair",
@@ -77,6 +78,7 @@ export const HOST_STEP_IDS = [
   "game-migrate",
   "linuxgsm",
   "steam-login",
+  "deploy-secrets",
   "mailcow-install",
   "mailcow-admin",
   "mailcow-open",
@@ -1333,6 +1335,11 @@ export interface ApplySecrets {
   steamPassword?: string;
   /** A Steam Guard code (`steam-login`): used once, then gone. OpsCrew keeps it nowhere. */
   steamGuardCode?: string;
+  /**
+   * The app's deploy secrets the step sends (`deploy-secrets`, feature 122), by their unprefixed
+   * names: exactly those its plan names as new or changed (`deploySecretsToSend`).
+   */
+  deploySecrets?: Record<string, string>;
 }
 
 export type SecretName = keyof ApplySecrets;

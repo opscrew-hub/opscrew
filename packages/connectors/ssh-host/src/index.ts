@@ -546,6 +546,17 @@ export {
 } from "./crypt-move";
 export type { DataVolumeFacts, DataVolumeInput } from "./data-volume";
 export {
+  DEPLOY_SECRETS_LOCK,
+  DEPLOY_SECRETS_STORE,
+  DEPLOY_SECRETS_VERSION_FILE,
+  type DeploySecretsChange,
+  type DeploySecretsLook,
+  deploySecretsToSend,
+  isDeploySecretsVersion,
+  planDeploySecrets,
+  readDeploySecrets,
+} from "./deploy-secrets";
+export {
   DNS_UPDATER_CONFIG_DIR,
   DNS_UPDATER_ERRORS,
   DNS_UPDATER_RECORD_COMMENT,

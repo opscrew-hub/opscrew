@@ -27,6 +27,7 @@ import {
   MAX_PREVIEW_VALUES_BYTES,
 } from "./constants";
 import { CRYPT_DATA_KEY_RE, parseCryptHeaderBackup } from "./crypt";
+import { areDeploySecrets, deploySecretLines, INVALID_DEPLOY_SECRETS } from "./deploy-secrets";
 import {
   alloyOwners,
   assumedApps,
@@ -319,6 +320,12 @@ const SECRET_CHECKS: { [K in SecretName]: SecretCheck<K> } = {
     invalid: "The DNS provider's token must be 16 to 500 letters, digits, _, ., - or $.",
     hint: "Set the token the message of `opscrew provision` names, then try again.",
   },
+  deploySecrets: {
+    label: "deploy-secret",
+    needs: "the app's deploy secrets",
+    valid: areDeploySecrets,
+    invalid: INVALID_DEPLOY_SECRETS,
+  },
   steamUser: steamSecret("user", "steam-user", "the game's Steam user name"),
   steamPassword: steamSecret("password", "steam-password", "the game's Steam password"),
   steamGuardCode: steamSecret("code", "steam-guard-code", "the Steam Guard code"),
@@ -387,6 +394,14 @@ function checkSecret<K extends SecretName>(
     if (encoded !== "") {
       redactor.addLiteral(Buffer.from(encoded, "utf8").toString("base64"), check.label);
     }
+  } else if (name === "deploySecrets") {
+    for (const text of Object.values(value as Record<string, string>)) {
+      // The whole secret, each of its lines and each line's value, as above.
+      for (const part of [text, ...text.split(/\r?\n/), ...previewValueTexts(text)]) {
+        redactor.addLiteral(part, check.label);
+      }
+      redactor.addLiteral(Buffer.from(text, "utf8").toString("base64"), check.label);
+    }
   } else {
     const tls = value as { certificate: string; key: string };
     // Each line too: a failed script's detail joins its last lines.
@@ -429,7 +444,7 @@ function encodeWireGuardPsks(map: Readonly<Record<string, string>>): string {
 /**
  * What goes on stdin for a step's secrets: one line each, in order; the Beszel hub's key and the
  * preview values (several lines) as their base64, the previews' certificate and key as two lines
- * of base64. Undefined when none is supplied.
+ * of base64; the deploy secrets as `<name> <base64>` a line. Undefined when none is supplied.
  */
 export function stdinOf(names: readonly SecretName[], secrets: ApplySecrets): string | undefined {
   if (names.every((name) => secrets[name] === undefined)) return undefined;
@@ -444,6 +459,9 @@ export function stdinOf(names: readonly SecretName[], secrets: ApplySecrets): st
       if (map === undefined) return "";
       const encoded = encodeWireGuardPsks(map);
       return encoded === "" ? "" : b64(encoded);
+    }
+    if (name === "deploySecrets") {
+      return deploySecretLines(secrets.deploySecrets ?? {}).trimEnd();
     }
     const value = secrets[name] ?? "";
     return name === "beszelHubKey" ||

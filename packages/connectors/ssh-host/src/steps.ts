@@ -139,6 +139,7 @@ import {
   dataVolumeMarker,
   GIB,
 } from "./data-volume";
+import { deploySecretsStepScripts } from "./deploy-secrets";
 import {
   DNS_UPDATER_CONFIG_DIR,
   DNS_UPDATER_PRIVATE_STATE_DIR,
@@ -6383,7 +6384,8 @@ ${RUNNER_ROOT_SERVICE}`,
 
 /**
  * Steps that run as the login (the deploy user) on the servers OpsCrew creates (`runAs: "login"`):
- * a second app's deploy key and folders too.
+ * a second app's deploy key and folders too. The app's deploy secrets too, which are
+ * the deploy user's on every server.
  */
 const LOGIN_STEPS: ReadonlySet<HostStepId> = new Set([
   "portainer",
@@ -6402,6 +6404,7 @@ const LOGIN_STEPS: ReadonlySet<HostStepId> = new Set([
   "headscale",
   "deploy-key",
   "app-dirs",
+  "deploy-secrets",
 ]);
 
 /**
@@ -6520,6 +6523,8 @@ export function stepScripts(plan: HostPlan, step: HostStep): StepScripts {
       return linuxGsmStepScripts(step);
     case "steam-login":
       return steamGuardStepScripts(step);
+    case "deploy-secrets":
+      return deploySecretsStepScripts(step);
     case "mailcow-install":
     case "mailcow-admin":
     case "mailcow-open":
