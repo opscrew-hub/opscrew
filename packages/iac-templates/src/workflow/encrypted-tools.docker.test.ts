@@ -720,7 +720,13 @@ describe.skipIf(Boolean(reason))("deploys from a file of each tool, on Docker (T
         return (
           existsSync(env) &&
           readFileSync(env, "utf8").includes(third.values.secrets[0] ?? "") &&
-          ids.some((id) => docker(["inspect", "--format", "{{.Config.Image}}", id]) === v3)
+          // The deploy may have replaced one of them since: that one is not there to ask.
+          ids.some(
+            (id) =>
+              spawnSync("docker", ["inspect", "--format", "{{.Config.Image}}", id], {
+                encoding: "utf8",
+              }).stdout.trim() === v3,
+          )
         );
       };
       const cancelled = await job("deploy", { APP_IMAGE: v3 }, started);
