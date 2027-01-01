@@ -17,7 +17,12 @@ import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { selfHostedServices } from "../design/sizing";
 import { providerProfile } from "../providers";
-import { createTestPhaseDeps, ScriptedRunner, unsupportedKexRunner } from "../testing";
+import {
+  createTestPhaseDeps,
+  ScriptedApprovalHandler,
+  ScriptedRunner,
+  unsupportedKexRunner,
+} from "../testing";
 import {
   approveAndWriteRenderedFiles,
   assembleAppEnv,
@@ -786,21 +791,13 @@ describe("a service's new image in the approval (124)", () => {
   /** Writes `after` over `before`, both by path, with everything approved. */
   async function provision(before: Record<string, string>, after: Record<string, string>) {
     const root = await temp();
-    const requests: { title: string; details: string }[] = [];
-    const deps = await createTestPhaseDeps({
-      root,
-      approvalHandler: {
-        request: async ({ title, details }) => {
-          requests.push({ title, details });
-          return { approved: true };
-        },
-      },
-    });
+    const approvalHandler = new ScriptedApprovalHandler();
+    const deps = await createTestPhaseDeps({ root, approvalHandler });
     const files = (texts: Record<string, string>) =>
       Object.entries(texts).map(([path, content]) => ({ path, content, kind: "runtime" as const }));
     await writeRenderedFiles(root, files(before), { version: deps.version });
     await approveAndWriteRenderedFiles(deps, root, files(after));
-    return { requests, reported: deps.reporter.text() };
+    return { requests: approvalHandler.requests, reported: deps.reporter.text() };
   }
 
   it("names each service that restarts, its versions, when, and where the notes are", async () => {
