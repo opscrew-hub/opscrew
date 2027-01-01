@@ -26,6 +26,7 @@ import {
   recordedSecretValues,
   refreshFolderRecoveryCopy,
   requireGitRepo,
+  type ServerSecretsServices,
   serverSecretsNote,
   settleRecoveryKeys,
   setupGitHub,
@@ -44,11 +45,10 @@ import { type CallExtra, registerDialogTool } from "./dialog-tool";
 import { dialogHandler, REQUIRES_USER, requireDialogs } from "./elicitation";
 import { appInput, environmentInput, projectDirInput, runTool, toolEnvironment } from "./shared";
 
+type StoreServices = Pick<ServerSecretsServices, "remote" | "host">;
+
 /** What reaches the app's own server, where a plan may keep its deploy secrets. */
-const storeServices = ({
-  remote,
-  host,
-}: Pick<ProvisionServices, "remote" | "host">): Pick<ProvisionServices, "remote" | "host"> => ({
+const storeServices = ({ remote, host }: StoreServices): StoreServices => ({
   ...(remote === undefined ? {} : { remote }),
   ...(host === undefined ? {} : { host }),
 });
@@ -57,8 +57,9 @@ const storeServices = ({
 export interface ValuesToolOptions {
   provisionServices?: Pick<
     ProvisionServices,
-    "github" | "gitPlatform" | "askStorageKey" | "objectStorage" | "remote" | "host"
-  >;
+    "github" | "gitPlatform" | "askStorageKey" | "objectStorage"
+  > &
+    StoreServices;
 }
 
 function formatValueRow(row: AppValueRow): string {
