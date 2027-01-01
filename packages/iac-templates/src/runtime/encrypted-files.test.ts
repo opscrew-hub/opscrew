@@ -4,7 +4,7 @@ import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { testPlan } from "../__fixtures__/plans";
-import { withFiles, withProcesses, withSqlite } from "../workflow/__fixtures__/plans";
+import { withBuild, withFiles, withProcesses, withSqlite } from "../workflow/__fixtures__/plans";
 import { poolPlan, scalingPlan } from "../workflow/__fixtures__/scaling";
 import { encryptedFileVolumes } from "./encrypted-files";
 import { renderCompose, renderRuntimeFiles, renderServerCompose } from "./index";
@@ -13,6 +13,9 @@ const FILES = [
   { file: "config/service.enc.json", mountPath: "/app/config/service.json" },
   { file: "keys/app.p12.age", mountPath: "/run/secrets/app.p12" },
 ];
+
+/** An app with a Dockerfile of its own, whose WORKDIR OpsCrew knows. */
+const OWN = withBuild(testPlan(), "own-dockerfile");
 
 const withEncryptedFiles = (plan: DeployPlan, encryptedFiles = FILES): DeployPlan => ({
   ...plan,
@@ -93,7 +96,7 @@ describe("the encrypted files in the app's containers (T12705, FR-12708)", () =>
   });
 
   it("keeps the app's own volumes beside them", () => {
-    const plan = withEncryptedFiles(withSqlite(testPlan(), { workdir: "/app" }));
+    const plan = withEncryptedFiles(withSqlite(OWN, { workdir: "/app" }));
     const { app } = servicesOf(renderCompose(plan).content);
     expect(app?.volumes?.some((volume) => typeof volume === "string")).toBe(true);
     expect(filesOf(app)).toEqual(mounts());
@@ -101,7 +104,7 @@ describe("the encrypted files in the app's containers (T12705, FR-12708)", () =>
 
   it("refuses a path at, in or around a volume of the app's", () => {
     const workdir = "/app";
-    for (const plan of [withSqlite(testPlan(), { workdir }), withFiles(testPlan(), { workdir })]) {
+    for (const plan of [withSqlite(OWN, { workdir }), withFiles(OWN, { workdir })]) {
       const services = servicesOf(renderCompose(plan).content);
       const volume = services.app?.volumes?.find((one) => typeof one === "string") as string;
       const folder = volume.split(":")[1] ?? "";

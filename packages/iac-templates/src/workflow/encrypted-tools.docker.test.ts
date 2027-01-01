@@ -541,14 +541,15 @@ function nothingLeft(all: readonly Values[], images: readonly string[]): void {
 }
 
 /**
- * Builds and pushes an image of the app built from `commit`; without `healthy` its check fails.
+ * Builds and pushes an image of the app built from `commit`, with the shell as its entrypoint as
+ * Railpack's have; without `healthy` its check fails.
  * `own` is what the image itself has where the app reads its file.
  */
 function appImage(name: string, commit: string, healthy: boolean, own?: string): string {
   const tag = `${imageBase}:${name}`;
   const health = healthy ? "mkdir -p /www/api && echo ok > /www/api/health" : "mkdir -p /www";
   docker(["build", "-q", "-t", tag, "-"], {
-    input: `FROM ${IMAGES.busybox.ref}\nLABEL dev.opscrew.commit="${commit}"\nRUN ${health}\n${own === undefined ? "" : `RUN mkdir -p ${dirname(MOUNT)} && echo ${own} > ${MOUNT}\n`}USER 1000:1000\nCMD ["sh", "-c", "exec httpd -f -p \${PORT:-3000} -h /www"]\n`,
+    input: `FROM ${IMAGES.busybox.ref}\nLABEL dev.opscrew.commit="${commit}"\nRUN ${health}\n${own === undefined ? "" : `RUN mkdir -p ${dirname(MOUNT)} && echo ${own} > ${MOUNT}\n`}USER 1000:1000\nENTRYPOINT ["sh", "-c"]\nCMD ["exec httpd -f -p \${PORT:-3000} -h /www"]\n`,
   });
   docker(["push", "-q", tag]);
   const [digest = ""] = JSON.parse(
@@ -1026,7 +1027,7 @@ describe.skipIf(Boolean(reason))("deploys from a file of each tool, on Docker (T
         };
       }
       rmSync(output);
-      if (one.id === o.failAfter) state.failed = true;
+      if (o.failAfter !== undefined && one.id === o.failAfter) state.failed = true;
     }
     return { status: state.failed || state.cancelled ? 1 : 0, log: shown.join("\n"), ran };
   }
