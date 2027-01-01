@@ -11,7 +11,7 @@ import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import { OFFSITE_KEY_VARS, STORAGE_KEY_VARS } from "@opscrew/agents";
 import { AGE_VERSION } from "@opscrew/core/testing";
-import { kafkaTool, OFFSITE_PREFIX, pinnedVersion, serviceSpec } from "@opscrew/iac-templates";
+import { kafkaTool, OFFSITE_PREFIX, serviceSpec } from "@opscrew/iac-templates";
 import { type DeployPlan, PlanServiceSchema } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { ServerContainer } from "./components-support";
@@ -106,7 +106,7 @@ export function withSnapshotServices(plan: DeployPlan, kafka: boolean): DeployPl
   const service = PlanServiceSchema.parse({
     name: KAFKA_SERVICE,
     kind: "kafka",
-    version: pinnedVersion(spec),
+    version: spec.defaultVersion,
     memoryMb: spec.memory.defaultMb,
     reason: "Added in plan.yaml by the snapshots live test: a service copied while stopped.",
     licence: spec.licence.id,

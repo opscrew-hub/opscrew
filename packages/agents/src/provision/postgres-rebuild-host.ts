@@ -15,7 +15,13 @@
  */
 import type { RemoteExec } from "@opscrew/contracts";
 import { errorMessage, OpsCrewError, POSTGRES_SESSION, sha256Hex } from "@opscrew/core";
-import { EARLIER_POSTGRES_PINS, IMAGES, shellQuote } from "@opscrew/iac-templates";
+import {
+  EARLIER_PGVECTOR_PINS,
+  EARLIER_POSTGRES_PINS,
+  IMAGES,
+  serviceImagesOf,
+  shellQuote,
+} from "@opscrew/iac-templates";
 import { AppNameSchema } from "@opscrew/plan-schema";
 import { z } from "zod";
 import { withoutData } from "../retarget/server-ops";
@@ -352,11 +358,12 @@ export function parseRebuildLook(service: string, stdout: string): RebuildLook {
 
 /**
  * The stock PostgreSQL image the source runs, as this or an earlier release pinned it; `undefined`
- * for any other image. The rebuild compares the source with it and reads the source's files with it,
- * never with this release's own pin: that may be a newer PostgreSQL.
+ * for any other image. The rebuild compares the source with it ({@link withoutTag}) and reads the
+ * source's files with it, never with this release's own pin: that may be a newer PostgreSQL. An
+ * earlier release's tag comes first, so a rehearsal approved with that release keeps its hash.
  */
 export function stockImage(facts: Pick<RebuildFacts, "digests">): string | undefined {
-  return [IMAGES.postgres.ref, ...EARLIER_POSTGRES_PINS].find((ref) =>
+  return [...EARLIER_POSTGRES_PINS, IMAGES.postgres.ref].find((ref) =>
     facts.digests.some((digest) => digest.endsWith(ref.slice(ref.indexOf("@")))),
   );
 }
@@ -366,6 +373,47 @@ export function sourceImage(facts: Pick<RebuildFacts, "digests">): string {
   const image = stockImage(facts);
   if (image === undefined) throw new Error("The PostgreSQL source doesn't run a stock image.");
   return image;
+}
+
+/**
+ * A pinned image without its tag (`postgres@sha256:…`): releases have pinned one image by different
+ * tags, and a container keeps the one it was created with.
+ */
+export function withoutTag(ref: string): string {
+  return ref.replace(/:[^:@/]+@/, "@");
+}
+
+/** Shell filter that does what {@link withoutTag} does. */
+export const WITHOUT_TAG = "sed 's/:[^:@/]*@/@/'";
+
+/** Shell that prints the image of the container `id` (a quoted word) as {@link withoutTag} does. */
+export function containerImage(id: string): string {
+  return `docker inspect -f '{{.Config.Image}}' ${id} | ${WITHOUT_TAG}`;
+}
+
+/**
+ * `ref` as this or an earlier release pinned it, whatever its tag; `undefined` when it isn't
+ * OpsCrew's pgvector image. A database keeps the image of the release that rebuilt it until the next
+ * deploy from a newer one.
+ */
+export function pgvectorImage(ref: string): string | undefined {
+  return [IMAGES.pgvector.ref, ...EARLIER_PGVECTOR_PINS].find(
+    (pinned) => withoutTag(pinned) === withoutTag(ref),
+  );
+}
+
+/**
+ * The pgvector image of the release `compose` that the database goes live with. Another release of
+ * OpsCrew than the one that staged it may go on with the cutover, with another image of its own.
+ */
+export function releaseImage(compose: string, service: string): string {
+  const image = pgvectorImage(serviceImagesOf(compose)[service] ?? "");
+  if (image !== undefined) return image;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    "The approved PostgreSQL release has a pgvector image that this version of OpsCrew doesn't know. Keep deploys paused.",
+    { hint: "Go on with the OpsCrew version that staged the release, or a newer one." },
+  );
 }
 
 /** How long the look may take. */

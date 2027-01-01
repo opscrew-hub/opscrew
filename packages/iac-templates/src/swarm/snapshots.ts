@@ -1068,7 +1068,12 @@ function systemdOnCalendar(every: string): string {
  */
 export function renderOwnSwarmSnapshotUnits(
   plan: DeployPlan,
-  options: { clusterId: string; dataNodeId: string },
+  options: {
+    clusterId: string;
+    dataNodeId: string;
+    /** The images of the services that don't run OpsCrew's, by name, for the restore drill. */
+    images?: Readonly<Record<string, string>>;
+  },
 ): RenderedOwnSwarmSnapshotUnits {
   const schedule = snapshotScheduleOf(plan);
   if (schedule === undefined) {
@@ -1366,7 +1371,7 @@ export function renderOwnSwarmSnapshotUnits(
         drillSteps.push(
           `if [ -f "$latest/${part.file}" ]; then`,
           `  _c="${container}"; _began="$(date +%s)"; _ready=0`,
-          `  if docker run -d --network none ${label} --name "$_c" ${initEnv} ${serviceImageRef(svc)} >/dev/null; then`,
+          `  if docker run -d --network none ${label} --name "$_c" ${initEnv} ${options.images?.[svc.name] ?? serviceImageRef(svc)} >/dev/null; then`,
           `    note_drill_volumes "$_c"`,
           `    _tries=60`,
           `    while [ "$_tries" -gt 0 ]; do`,

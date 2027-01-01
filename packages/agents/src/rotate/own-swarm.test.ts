@@ -4,7 +4,7 @@ import { readFile, rm, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
 import { exists, OpsCrewError, sha256Hex } from "@opscrew/core";
-import { serviceSpec, swarmAppVariable } from "@opscrew/iac-templates";
+import { IMAGES, serviceSpec, swarmAppVariable } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
   DeployPlanSchema,
@@ -111,12 +111,18 @@ class Manager {
   /** Each command run in a container, and the hold then. */
   readonly execs: { service: string; id: string; held: string | undefined }[] = [];
   /** Each stack file sent, with its values and the hold then. */
-  readonly deploys: { file: string; values: Record<string, string>; held: string | undefined }[] =
-    [];
+  readonly deploys: {
+    file: string;
+    content: string;
+    values: Record<string, string>;
+    held: string | undefined;
+  }[] = [];
   /** The generation of each service's values, as the app's snapshots name it. */
   readonly generations = new Map<string, number>();
   /** Every command line SSH got. */
   readonly commands: string[] = [];
+  /** Whether the services' images can't be read. */
+  unreadable = false;
   #stack: FakeSwarmStack | undefined;
 
   constructor(private readonly plan: DeployPlan) {}
@@ -179,6 +185,8 @@ class Manager {
           this.held = undefined;
         }
         return said("");
+      case "swarm-versions":
+        return this.unreadable ? said("", 1) : undefined;
       case "swarm-generation":
         if (this.held !== holder) return said("", HELD);
         this.generations.set(param("SERVICE") ?? "", Number(param("GENERATION")));
@@ -224,7 +232,7 @@ class Manager {
     );
     const path = param("STACK_FILE");
     const content = this.base.files.get(path) ?? "";
-    this.deploys.push({ file: basename(path), values, held: this.held });
+    this.deploys.push({ file: basename(path), content, values, held: this.held });
     this.#stack ??= new FakeSwarmStack(this.plan, content, [NODE, OTHER]);
     this.#stack.deploy(values, content);
   }
@@ -550,6 +558,77 @@ describe("rotateServices on the user's own Docker Swarm (#631)", () => {
     // The next deploy goes on with the new values.
     await w.provision();
     expectOn(w, now, w.old);
+  });
+
+  it("leaves a database on the newer image that provision kept (124)", async () => {
+    const w = await world();
+    const { services } = w.manager.base;
+    const newer = `postgres:17.13-alpine@sha256:${"c".repeat(64)}`;
+    const image = () => services.get("db")?.image;
+    expect(image()).toBe(IMAGES.postgres.ref);
+    Object.assign(services.get("db") ?? {}, { image: newer });
+    await w.provision();
+    expect(image()).toBe(newer);
+
+    await w.rotate(NAMES);
+    expect(image()).toBe(newer);
+    expectOn(w, await current(w), w.old);
+  });
+
+  it("moves no service that runs an earlier release's image (#773)", async () => {
+    const w = await world();
+    const { files, services } = w.manager.base;
+    const file = "/srv/apps/shop/swarm-stack.yaml";
+    const digest = `sha256:${"c".repeat(64)}`;
+    // The images 0.2.17 pinned, and an older one of the web server.
+    const older: Record<string, string> = {
+      db: "postgres:17-alpine@sha256:eee6c6e1b0894fa4fe0075eb054af9fd1cf39a35321c2d4110626cfe506411fb",
+      cache:
+        "valkey/valkey:8-alpine@sha256:081c2f5cb575efc901aa80ff9cdbd1ec6a301682fd35e1ebb4b0990a4a4a8507",
+      caddy: `caddy:2.10.0-alpine@${digest}`,
+    };
+    const images = () =>
+      Object.fromEntries(Object.keys(older).map((name) => [name, services.get(name)?.image]));
+    for (const [name, image] of Object.entries(older)) {
+      const was = services.get(name)?.image;
+      if (was === undefined) throw new Error(`The stack has no service ${name}.`);
+      // Its setup job and the stack's file too, as that release's provision left them.
+      for (const each of services.values()) if (each.image === was) each.image = image;
+      files.set(file, (files.get(file) ?? "").replaceAll(was, image));
+    }
+    const deploys = w.manager.deploys.length;
+    await w.rotate(NAMES);
+    expect(images()).toEqual(older);
+    const sent = w.manager.deploys.slice(deploys);
+    expect(sent.length).toBeGreaterThan(1);
+    for (const { content } of sent) {
+      expect(content).not.toContain(IMAGES.postgres.ref);
+      expect(content).not.toContain(IMAGES.valkey.ref);
+    }
+    // Provision is what moves them.
+    await w.provision();
+    expect(images()).toMatchObject({ db: IMAGES.postgres.ref, cache: IMAGES.valkey.ref });
+  });
+
+  it("stops before anything when it can't read the running images (124)", async () => {
+    const w = await world();
+    await w.provision();
+    const [asked, deploys, before] = [
+      w.handler.requests.length,
+      w.manager.deploys.length,
+      await current(w),
+    ];
+    w.manager.unreadable = true;
+    await expect(w.rotate(NAMES)).rejects.toMatchObject({
+      message: expect.stringMatching(/could not read which images .* Nothing was changed\.$/),
+      hint: expect.stringContaining("`docker service inspect`"),
+    });
+    expect(w.handler.requests).toHaveLength(asked);
+    expect(w.manager.deploys).toHaveLength(deploys);
+    expect(w.manager.execs).toEqual([]);
+    expect(w.manager.held).toBeUndefined();
+    expectOn(w, before, new Map());
+    expect(await current(w)).toEqual(before);
   });
 
   it("records each service's generation for its snapshots, and the one before after an undo", async () => {

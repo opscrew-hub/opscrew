@@ -8,7 +8,7 @@
 import { createHash } from "node:crypto";
 import { plannedComponents, STORAGE_KEY_VARS, type StorageLogin } from "@opscrew/agents";
 import { upperFirst } from "@opscrew/core";
-import { EDGE_PROJECT, IMAGES, pinnedVersion, serviceSpec } from "@opscrew/iac-templates";
+import { EDGE_PROJECT, IMAGES, serviceSpec } from "@opscrew/iac-templates";
 import { type DeployPlan, PlanServiceSchema } from "@opscrew/plan-schema";
 import { parse } from "yaml";
 
@@ -176,7 +176,7 @@ export function withSearchEngine(plan: DeployPlan): DeployPlan {
   const service = PlanServiceSchema.parse({
     name: ADDED_ENGINE,
     kind: ADDED_ENGINE,
-    version: pinnedVersion(spec),
+    version: spec.defaultVersion,
     memoryMb: spec.memory.defaultMb,
     reason: "Added in plan.yaml by the live test, for the kernel setting it needs.",
     licence: spec.licence.id,

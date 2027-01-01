@@ -4,7 +4,7 @@ import { type DeployPlan, DeployPlanSchema, serializeArtifact } from "@opscrew/p
 import { parseDocument } from "yaml";
 import { z } from "zod";
 import { planFile } from "../runners/words";
-import { PG17_DATA_DIR } from "./postgres-rebuild-host";
+import { PG17_DATA_DIR, withoutTag } from "./postgres-rebuild-host";
 import { editableMap, literalString, literalStrings } from "./postgres-rebuild-yaml";
 
 const HASH = z.string().regex(/^[a-f0-9]{64}$/);
@@ -92,7 +92,7 @@ export function postgresRelease(
   if (
     doc.errors.length ||
     !spec ||
-    literalString(spec.get("image", true)) !== sourceRef ||
+    withoutTag(literalString(spec.get("image", true)) ?? "") !== withoutTag(sourceRef) ||
     (generationId.startsWith("private-") && (spec.has("command") || spec.has("entrypoint"))) ||
     volumes?.length !== 1 ||
     volumes[0] !== `/srv/data/${plan.app.name}/${service}:${PG17_DATA_DIR}`

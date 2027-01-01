@@ -536,7 +536,7 @@ describe.skipIf(!findExecutable("git"))("the PHP app's move: a kept folder and M
       };
     }
     expect(await maintenanceWindow(h.session, { allowDowntime: true })).toBe("done");
-    expect(requests.some((request) => request.includes('"mysql:8.4@'))).toBe(true);
+    expect(requests.some((request) => /"mysql:8\.4[\d.]*@/.test(request))).toBe(true);
     for (const request of requests) expect(request).not.toContain(ROOT_PASSWORD);
     // The dump, its check on each side, the ping and the restore each got the login file.
     expect(logins.length).toBeGreaterThanOrEqual(4);

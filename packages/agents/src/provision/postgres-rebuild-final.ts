@@ -1,7 +1,6 @@
 import {
   appDir,
   extensionsCheck,
-  IMAGES,
   LOGINS_LOAD_NOTE,
   loginsCheck,
   loginsLoad,
@@ -30,6 +29,8 @@ export function finalCopyScript(
   input: RebuildInput,
   rehearsal: string,
   approved: string,
+  /** The release's pgvector image (`releaseImage`), which goes live on the files made here. */
+  image: string,
   config?: StockConfig,
 ): string {
   const { plan, change, facts } = input;
@@ -112,7 +113,7 @@ export function finalCopyScript(
     `source_digest="$(${databaseFingerprint('"$frozen"')}\n)"`,
     'docker stop -t 30 "$frozen" > /dev/null; frozen=""',
     ...(config ? [privateWorkingCopy(approved).cleanup, "cleanup_clone"] : []),
-    `final="$(docker create --network none --restart no --name ${shellQuote(`opscrew-final-${approved.slice(0, 20)}`)} --label ${shellQuote(`dev.opscrew.postgres-cutover=${approved}`)} --env-file ${env} --mount "type=bind,source=$result,target=${PG17_DATA_DIR}" --mount "type=bind,source=$work/final.dump,target=${archive},readonly" ${shellQuote(IMAGES.pgvector.ref)})"`,
+    `final="$(docker create --network none --restart no --name ${shellQuote(`opscrew-final-${approved.slice(0, 20)}`)} --label ${shellQuote(`dev.opscrew.postgres-cutover=${approved}`)} --env-file ${env} --mount "type=bind,source=$result,target=${PG17_DATA_DIR}" --mount "type=bind,source=$work/final.dump,target=${archive},readonly" ${shellQuote(image)})"`,
     'printf "%s\\n" "$final" > "$work/target-container"',
     'docker start "$final" > /dev/null; ready "$final"',
     // Its output can quote data: only what the load left out of the database is shown.

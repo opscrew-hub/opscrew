@@ -829,7 +829,7 @@ describe("114 Wave 4 — MongoDB HCL rendering, byte-identity & zero secrets (T1
     const dbTf = files.find((f) => f.path.endsWith("database.tf"))?.content ?? "";
     expect(dbTf).toContain("associate_public_ip_address = false");
     expect(dbTf).toContain("nvme-Amazon_Elastic_Block_Store_");
-    expect(dbTf).toContain("mongo:8.0@sha256:");
+    expect(dbTf).toMatch(/mongo:8\.0(\.\d+)*@sha256:/);
     expect(dbTf).toContain("CN=opscrew-local-admin");
     expect(dbTf).toContain("chmod 600");
     // B2 + L8: no root-user bootstrap env vars or .bootstrap mount; app user gets least privilege via SSM

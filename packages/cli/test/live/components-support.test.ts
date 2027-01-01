@@ -4,7 +4,7 @@
  */
 import { createHash } from "node:crypto";
 import { fakeSecret } from "@opscrew/core/testing";
-import { hostSysctl, IMAGES, pinnedVersion, serviceSpec } from "@opscrew/iac-templates";
+import { hostSysctl, IMAGES, serviceSpec } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import {
@@ -153,7 +153,7 @@ describe("the plan edits", () => {
       expect.objectContaining({
         name: "opensearch",
         kind: "opensearch",
-        version: pinnedVersion(spec),
+        version: spec.defaultVersion,
         memoryMb: spec.memory.defaultMb,
         enabled: true,
       }),
