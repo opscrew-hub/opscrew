@@ -484,6 +484,41 @@ dashboard lists git platforms), and a guide page `docs/guide/azure-devops.md` co
 requirement for a self-hosted agent, the Azure subscription link for free hosted minutes and the project-wide
 queue-time setting.
 
+## R10. Replacing the deploy key and the registry token (#763, fetched 2027-01-01)
+
+- **A secure file's content can't be replaced.** "After you upload a secure file, you can't edit or
+  replace its contents. To update a secure file, delete the existing file and then upload a new
+  version."
+  (https://learn.microsoft.com/en-us/azure/devops/pipelines/library/secure-files?view=azure-devops)
+- **Its name can.** The REST API has Delete, Download, Get, Query, Update ("Update the name or
+  properties of an existing secure file", `PATCH …/securefiles/{secureFileId}`, body `id`, `name`,
+  `properties`) and Upload, all `7.2-preview.1`, scope `vso.securefiles_manage`. In the page on
+  updating several, "Properties provided override the existing one entirely", so a rename sends them
+  again.
+  (https://learn.microsoft.com/en-us/rest/api/azure/devops/distributedtask/securefiles?view=azure-devops-rest-7.2,
+  https://learn.microsoft.com/en-us/rest/api/azure/devops/distributedtask/securefiles/update-secure-file?view=azure-devops-rest-7.2)
+- **A new file starts without a pipeline.** A YAML pipeline has to be authorized for each secure file.
+  (the secure files page) Pipeline permissions are `PATCH
+  …/pipelines/pipelinepermissions/{resourceType}/{resourceId}`, by the resource's id and not its
+  name, scope `vso.pipelineresources_manage`.
+  (https://learn.microsoft.com/en-us/rest/api/azure/devops/approvalsandchecks/pipeline-permissions/update-pipeline-permisions-for-resource?view=azure-devops-rest-7.1)
+- **Variable group secrets:** an update is a `PUT` of the whole group with a `value` and `isSecret`
+  for each variable, scope `vso.variablegroups_manage`. The page doesn't say what an omitted secret
+  value does (D16's assumption stands), and nothing returns a secret's value, so an old registry
+  token can't be put back by OpsCrew.
+  (https://learn.microsoft.com/en-us/rest/api/azure/devops/distributedtask/variablegroups/update?view=azure-devops-rest-7.1)
+- **What ran in a run:** `GET …/build/builds/{buildId}/timeline` gives records with a `type` and a
+  `result`, one of `succeeded`, `succeededWithIssues`, `failed`, `canceled`, `skipped`, `abandoned`;
+  scope `vso.build`.
+  (https://learn.microsoft.com/en-us/rest/api/azure/devops/build/timeline/get?view=azure-devops-rest-7.1)
+- **Token scopes:** none beyond those `AZURE_DEVOPS_TOKEN` has (R2): Secure Files manage, Variable
+  Groups manage, Pipeline Resources manage, Build read and execute.
+
+**Unverified** (not on these pages; the live pass checks them): that a renamed file keeps its
+id, its pipeline permission and its checks; that two files can't have one name (OpsCrew never makes
+two); the timeline's `type` strings (`Stage`, `Phase`, `Job`, `Task`), and that a run whose jobs'
+conditions were all false ends as `succeeded`; which file a run queued before a swap looks for.
+
 ---
 
 ## URLs used (fetched 2026-12-02)

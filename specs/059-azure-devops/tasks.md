@@ -2,7 +2,7 @@
 
 **Input**: [spec.md](spec.md), [plan.md](plan.md) (decisions written "D<n>"), [research.md](research.md).
 
-**Numbering**: T5901–T5908. Issue `#85`.
+**Numbering**: T5901–T5914. Issue `#85`; T5909–T5914 are `#763`.
 
 **Rules for every task:**
 - **Test first.** Secret-shaped values in tests come from `fakeSecret` (`azure-devops-token` once
@@ -240,3 +240,43 @@
       in the pull request; its results go into `docs/e2e-coverage.md` when run.
   - **Verify:** `pnpm lint`
   - **Effort:** high
+
+## Rotating the deploy key and the registry token (#763)
+
+One pull request, in this order; plan D21–D24, research R10.
+
+- [x] T5909 The client swaps the secure file (D21)
+  - **Owns:** `packages/git-platforms/azure-devops/src/**`
+  - **Accept:** each failing step leaves a file of the key's name in use, or says that none is; a
+    second run leaves one file; a file of the user's under a name the swap needs is refused before
+    any change.
+  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/git-azure-devops`
+  - **Effort:** high
+- [x] T5910 The client tells a run that deployed from one that skipped (D22)
+  - **Owns:** `packages/git-platforms/azure-devops/src/**`
+  - **Accept:** a succeeded run with a skipped stage, phase or job, or with no job, is `skipped`.
+  - **Verify:** as T5909
+  - **Effort:** medium
+- [x] T5911 `rotate/platform-host.ts`: limit, store, start and follow a deploy off GitHub (D23)
+  - **Owns:** `packages/agents/src/rotate/**`, `packages/agents/src/shared/host-deploy.ts`,
+    `packages/iac-templates/src/workflow/git-host-facts.ts`
+  - **Accept:** no host's id is compared; only names reach the audit log; a run that failed, was
+    cancelled or skipped, never ends or can't be read proves nothing.
+  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/agents`
+  - **Effort:** high
+- [x] T5912 `rotate deploy-key` off GitHub (D23)
+  - **Owns:** `packages/agents/src/rotate/keys*.ts`, `packages/cli/src/commands/rotate*.ts`
+  - **Accept:** the old key leaves the servers only after a deploy with the new one passed; every
+    failure before that leaves both working, and the next run goes on with the same new key. GitHub's
+    rotation and its texts don't change.
+  - **Verify:** as T5911, and `pnpm turbo run typecheck test --filter=opscrew`
+  - **Effort:** high
+- [x] T5913 `rotate registry-token` (D24)
+  - **Owns:** `packages/agents/src/rotate/**`, `packages/cli/src/commands/rotate*.ts`
+  - **Accept:** a login the registry refuses, or can't be asked about, is never stored; the rotation
+    is recorded only after the deploy passed; the token is in no output.
+  - **Verify:** as T5912
+  - **Effort:** high
+- [ ] T5914 (founder) The live check: step 7 of [the pass](../../docs/e2e.md#azure-devops)
+  - **Depends:** T5909–T5913, and T5908's pass.
+  - **Accept:** the results, and what research R10 marks unverified, are in `docs/e2e-coverage.md`.

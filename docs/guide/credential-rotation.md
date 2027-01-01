@@ -45,7 +45,9 @@ to commit them.
 
 Rotating works only for a repository on GitHub so far, except `controller-token`, `recovery-key` and a
 bare-metal LinuxGSM game's [RCON password](game-server-agent.md#the-rcon-password), which work on
-every host. For one on GitLab, Forgejo, Gitea, Azure DevOps or Bitbucket, any other
+every host. On Azure DevOps `deploy-key` and `registry-token` work
+[too](azure-devops.md#a-new-deploy-key-or-registry-token), each proven by a deploy OpsCrew follows
+to its end. For one on GitLab, Forgejo, Gitea, Azure DevOps or Bitbucket, any other
 `opscrew rotate <name>` stops before anything changes: give the app a new value of one of its own
 secrets with `npx opscrew values set <name>`. The RCON password's rotation starts the pipeline there
 and doesn't wait for its end, so check that it passes.
@@ -226,7 +228,8 @@ For an app on [AWS](aws.md#mongodb-on-aws-ec2-ebs-mongodb-and-mongodb-atlas-aws)
 | `preview-key` | The [preview](previews.md) server. For previews in your Portainer, see [`preview-token`](#the-preview-gates-token). |
 
 A new pair is made on this computer, and its public half is added on every server it opens,
-beside the old one. GitHub's secret is replaced. Then the new key proves itself: a deploy, a
+beside the old one. GitHub's secret (for the deploy key on Azure DevOps, the pipeline's secure
+file) is replaced. Then the new key proves itself: a deploy, a
 check run or the preview server's check. Only after that is the old half removed. Nothing is down
 meanwhile.
 
@@ -350,6 +353,7 @@ The other tokens:
 | `ntfy` | `OPSCREW_CHECK_NTFY_TOKEN` |
 | `dns-updater` | `OPSCREW_DNS_UPDATER_TOKEN` |
 | `dnssrv-acme` | `OPSCREW_DNSSRV_ACME_TOKEN` |
+| `registry-token` | `OPSCREW_REGISTRY_USER` and `OPSCREW_REGISTRY_TOKEN` |
 | `controller-token` | `OPSCREW_CONTROLLER_HCLOUD_TOKEN` at Hetzner; `OPSCREW_CONTROLLER_DIGITALOCEAN_TOKEN` at DigitalOcean; `OPSCREW_CONTROLLER_SCW_SECRET_KEY` and `OPSCREW_CONTROLLER_SCW_PROJECT_ID` at Scaleway; `OPSCREW_CONTROLLER_OVH_CLIENT_ID`, `OPSCREW_CONTROLLER_OVH_CLIENT_SECRET` and `OPSCREW_CONTROLLER_OVH_PROJECT_ID` at OVHcloud; `OPSCREW_CONTROLLER_LINODE_TOKEN` at Linode |
 
 `dns-updater` is the address updater's token of a [server at home](home-hosting.md): its only copy
@@ -362,6 +366,11 @@ is replaced the same way. OpsCrew checks only its format: whether it may write i
 next renewal. With Bunny DNS or Gcore DNS the server has
 [another key](bunny.md#the-servers-certificate), which `opscrew rotate` doesn't list: set the new one in
 `OPSCREW_BUNNY_ACME_KEY` or `OPSCREW_GCORE_ACME_TOKEN` and run `npx opscrew provision`.
+
+`registry-token` is the login of your container registry on
+[Azure DevOps](azure-devops.md#a-new-deploy-key-or-registry-token), which the pipeline pushes the image
+with and the server pulls it with. OpsCrew asks the registry whether the new one may do both, stores it
+in the pipeline's variable group and proves it with a deploy. You delete the old token at the registry.
 
 `controller-token` is the token that makes and deletes an app's
 [servers on demand](scaling.md#on-demand-cloud-pool-autoscaling-version-2). OpsCrew's copy is on the

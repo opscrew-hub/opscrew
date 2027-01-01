@@ -156,9 +156,11 @@ export {
   rotateNetwork,
 } from "./rotate/network";
 export { type GrantRotation, type GrantRotationOptions, rotateGrant } from "./rotate/network-grant";
+export { rotatesOnPlatform } from "./rotate/on-platform";
 export { type PortainerRotationServices, rotatePortainerServices } from "./rotate/portainer";
 export type { DockerRotation, DockerUndo } from "./rotate/portainer-localhost";
 export { rotatePreviewToken } from "./rotate/previews";
+export { publishPlatformRotation } from "./rotate/publish-platform";
 export { credentialsRecordFile, USER_TOKEN_NAMES, type UserTokenName } from "./rotate/record";
 export {
   type DeviceLoginRotation,

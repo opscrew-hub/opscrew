@@ -185,6 +185,7 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "rotate/network.ts": { elsewhere: 1 },
   "rotate/plan.ts": { elsewhere: 2 },
   "rotate/portainer-localhost.ts": { elsewhere: 2 },
+  "rotate/registry-token.ts": { elsewhere: 1 },
   "rotate/storage.ts": { elsewhere: 2 },
   "rotate/tokens.ts": { elsewhere: 1 },
   "runners/cloud.ts": { planned: 1 },

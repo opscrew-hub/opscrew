@@ -196,8 +196,9 @@ live passes of 074 to 077 are left.
   [#769](https://github.com/opscrew-hub/opscrew/issues/769)): deploys that decrypt dotenvx, git-crypt
   and git-secret files, encrypted files other than dotenv, and values needed while the image is made.
 
-**The order from here** (2027-01-01): #763 and 122, 123 (its spec is reviewed on its own first), 124,
-127, 125, 126.
+**The order from here** (2027-01-01): #763 (merged), 122, 123 (its spec is reviewed on its own first),
+124, the two that 122 left open ([#774](https://github.com/opscrew-hub/opscrew/issues/774) `retarget`,
+[#775](https://github.com/opscrew-hub/opscrew/issues/775) `rotate` on other Git hosts), 127, 125, 126.
 
 - **Completed release blocker (2026-11-29).** The fix for [#96](https://github.com/opscrew-hub/opscrew/issues/96) landed
   before further feature work. GitHub rejected affected deploy workflows before starting

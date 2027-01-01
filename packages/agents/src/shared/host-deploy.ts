@@ -15,7 +15,7 @@ import { errorText } from "@opscrew/core";
 import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { gitPlatformConnectorFor, requirePlanRemote } from "./git-platform";
+import { type GitPlatformTarget, gitPlatformConnectorFor, requirePlanRemote } from "./git-platform";
 
 /** How long the host may take to answer. */
 const ANSWER_MS = 30_000;
@@ -38,10 +38,14 @@ const reason = (why: string) =>
     .trim()
     .replace(/\.$/, "");
 
-/** A run of the deploys of `plan`, whose repository isn't on GitHub, at its host. Never throws. */
+/**
+ * A run of the deploys of `plan`, whose repository isn't on GitHub, at its host (`target` when the
+ * caller has its client already). Never throws.
+ */
 export async function hostDeploy(
   deps: Pick<PhaseDeps, "paths" | "runner" | "env" | "redactor" | "fetch" | "version">,
   plan: DeployPlan,
+  target?: GitPlatformTarget,
 ): Promise<HostDeploy> {
   const { branch, workflowPath } = plan.cicd;
   const { displayName } = gitPlatformByCicdProvider(plan.cicd.provider);
@@ -49,8 +53,9 @@ export async function hostDeploy(
     unseen: `OpsCrew can't see whether a deploy runs on ${displayName} (${reason(deps.redactor.redact(why))}): let a running one end first.`,
   });
   const ask = async (): Promise<HostDeploy> => {
-    const { platform, remote } = await requirePlanRemote(deps, plan);
-    const { client } = await gitPlatformConnectorFor(deps, platform, remote.host, remote);
+    const { platform, remote } = target ?? (await requirePlanRemote(deps, plan));
+    const { client } =
+      target ?? (await gitPlatformConnectorFor(deps, platform, remote.host, remote));
     if (client === undefined) {
       return unseen(`no ${displayName} token is set in ${platform.credentials.envVars[0]}`);
     }

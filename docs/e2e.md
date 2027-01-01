@@ -5141,14 +5141,31 @@ The steps:
    (for example `echo "$(OPSCREW_REGISTRY_TOKEN)" | base64`), and queue OpsCrew's pipeline on it.
    The run must stop at the Branch control check, before any job runs; no log may hold the token,
    encoded or not.
-7. **Destroy and the hand cleanup.** `opscrew destroy --confirm <app>`, each plan approved by its
+7. **A new deploy key and registry token** (#763). Note the secure file's id first
+   (`GET {project}/_apis/distributedtask/securefiles?namePattern=opscrew-<repo>-production-ssh-key`).
+   - `npx opscrew rotate deploy-key`: the run it starts must download the new file without waiting
+     for a permission, and pass. Afterwards one secure file of that name exists, with another id,
+     open to OpsCrew's pipeline alone with its **Branch control** check on `refs/heads/main`. None
+     ends in `-next` or `-previous`. The old key (keep a copy for this) is refused by the server.
+     This settles whether a renamed file keeps its permission and check, which Microsoft Learn
+     doesn't say.
+   - Push a commit whose Dockerfile fails, then rotate again once that run ended: the rotation must
+     stop at its deploy, name the run, and both keys must log in. Fix the commit, let it deploy and
+     run the command again: it goes on with the same new key.
+   - Read the timeline of a run that passed
+     (`GET {project}/_apis/build/builds/<id>/timeline`): no `Stage`, `Phase` or `Job` of a deploy
+     that passed may be `skipped`, or OpsCrew would call it one that didn't deploy.
+   - Make a second registry token, set it and run `npx opscrew rotate registry-token`. Delete the old
+     one at the registry, then push a change: it must deploy. With a token that may only pull, the
+     command must stop before the variable group changes.
+8. **Destroy and the hand cleanup.** `opscrew destroy --confirm <app>`, each plan approved by its
    hash. Then delete by hand what the guide lists (the pipeline, the group, the secure file, the
    environment), and list each of them gone through the API with the same token.
-8. **Nothing leaked**, always: neither the personal access token nor the registry token, nor any
+9. **Nothing leaked**, always: neither the personal access token nor a registry token, nor any
    other known secret, in any CLI output, pipeline log, audit entry, saved plan, state file,
    report, commit or pull request of the run.
 
-**Cleanup:** after the pass, or when it stops, `opscrew destroy` if provision ran, then step 7's
+**Cleanup:** after the pass, or when it stops, `opscrew destroy` if provision ran, then step 8's
 hand cleanup in Azure DevOps, the images in the registry, the branch `e2e-leak`, and the token
 itself (revoke it under **User settings > Personal access tokens**). Turn **Limit variables that
 can be set at queue time** off again only if the project is the pass's alone and you want it as it

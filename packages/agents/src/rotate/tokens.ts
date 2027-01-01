@@ -28,6 +28,7 @@ import { OLD_PACKAGE_TOKEN } from "../previews/gate-tokens";
 import { providerProfile, tokenNotSet } from "../providers";
 import { setupGitHub } from "../provision/credentials";
 import { replaceOriginCertificateToken } from "../provision/dnssrv-edge";
+import type { GitPlatformSetup } from "../provision/git-platform";
 import { requireNoCloudflareMove } from "../provision/guard";
 import { type RunProvisionOptions, runProvision } from "../provision/run";
 import {
@@ -44,6 +45,7 @@ import { replaceUpdaterToken } from "./dns-updater";
 import { credentialInventory, USER_TOKENS, type UserTokenEntry, userTokenValue } from "./inventory";
 import { readCredentialsRecord, recordRotation, type UserTokenName } from "./record";
 import { tokenFirstSeen, tokenSeenAt } from "./record-tokens";
+import { replaceRegistryLogin } from "./registry-token";
 
 /** What OpsCrew knows of one of the user's tokens; never its value. */
 export interface TokenExpiry {
@@ -61,13 +63,14 @@ export interface TokenExpiry {
 /**
  * A copy OpsCrew made of a user's token: a GitHub secret, Portainer's registry entry, the preview
  * gate's, or the token file of the address updater on a server at home, or of a certificate's
- * renewal (#599).
+ * renewal (#599), or the secrets of a pipeline that isn't GitHub's.
  */
 export type TokenCopy =
   | ({ kind: "github-secret" } & SecretPlace)
   | { kind: "portainer-registry" }
   | { kind: "preview-gate" }
-  | { kind: "server-file" };
+  | { kind: "server-file" }
+  | { kind: "platform-secret" };
 
 /** What {@link replaceToken} did. */
 export interface ReplacedToken {
@@ -89,6 +92,8 @@ export interface ReplaceTokenOptions {
   /** Provision's services: the server and Cloudflare of the host plan that replaces the address
    * updater's token, and the user's Portainer. */
   server?: ProvisionServices;
+  /** The repository's Git host, for the registry's login in its deploy pipeline. */
+  platform?: GitPlatformSetup;
 }
 
 /** How each of the user's tokens is named and where its expiry comes from. */
@@ -118,6 +123,7 @@ const TOKEN_WORDS: Readonly<Record<Exclude<UserTokenName, CloudProvider>, TokenW
     perEnvironment: true,
   },
   "dnssrv-acme": { title: "OpsCrew Managed DNS ACME token", perEnvironment: true },
+  "registry-token": { title: "registry credentials", perEnvironment: true },
 };
 
 /**
@@ -178,6 +184,8 @@ function deletePage(name: UserTokenName): string {
       return "your ntfy server's access tokens (Account → Access tokens; on ntfy.sh: https://ntfy.sh/account)";
     case "dnssrv-acme":
       return "the OpsCrew dashboard's Managed DNS tokens";
+    case "registry-token":
+      return "your container registry's token settings";
   }
 }
 
@@ -296,6 +304,8 @@ function initChecksOf(name: UserTokenName, plan: DeployPlan): InitCheckId[] {
     case "dns-updater":
     // The server asks for a certificate with it only when one is due; its format is checked first.
     case "dnssrv-acme":
+    // The registry is asked itself, right before its login is stored (`checkRegistryLogin`).
+    case "registry-token":
       return [];
   }
 }
@@ -327,6 +337,8 @@ async function tokenCopies(
     case "dns-updater":
     case "dnssrv-acme":
       return [{ kind: "server-file" }];
+    case "registry-token":
+      return [{ kind: "platform-secret" }];
     default:
       return [];
   }
@@ -360,6 +372,9 @@ function copyText(name: UserTokenName, copy: TokenCopy): string {
   }
   if (copy.kind === "preview-gate") {
     return "  the preview gate's in your Portainer, by provision's stack plan, which shows its own hash";
+  }
+  if (copy.kind === "platform-secret") {
+    return "  the deploy pipeline's secrets, in a plan with its own hash, then proven by a deploy";
   }
   if (copy.kind === "server-file") {
     const what =
@@ -421,7 +436,13 @@ export async function replaceToken(
     throw new OpsCrewError(
       "INVALID_INPUT",
       `${variable} ${many ? "hold" : "holds"} the ${title} OpsCrew already knows, not ${many ? "new ones" : "a new one"}. Nothing was changed.`,
-      { hint: setFirst },
+      {
+        // `provision` stores this login too, and then its rotation has nothing left to replace.
+        hint:
+          name === "registry-token"
+            ? `If \`opscrew provision\` stored ${it} after you set ${it}, only two things are left: a deploy that passes, then deleting the old ones ${onPage(page)}. To replace ${it}: ${setFirst}`
+            : setFirst,
+      },
     );
   }
   const inventory = await credentialInventory(deps, plan);
@@ -490,6 +511,14 @@ export async function replaceToken(
       refused: { plan: `replacement of the ${title}`, unchanged: "Nothing was changed.", again },
     });
     for (const place of places) await setSecretAt(deps, github, place, set.value);
+  }
+  if (copies.some((copy) => copy.kind === "platform-secret")) {
+    if (options.platform === undefined) throw new Error("the registry login needs its Git host");
+    await replaceRegistryLogin(deps, plan, {
+      setup: options.platform,
+      again,
+      ...(options.server?.sleep === undefined ? {} : { sleep: options.server.sleep }),
+    });
   }
   const provision =
     options.provision ??

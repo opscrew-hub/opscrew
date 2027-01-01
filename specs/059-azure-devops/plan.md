@@ -130,6 +130,32 @@ The lead's technical choices for what the decisions leave open (plan's own, smal
   the user names the registry in `opscrew/plan.yaml`'s `cicd` block, as GitLab users name their
   host. The guide shows the block. Provision checks the registry's credentials before any change.
 
+### Rotating the deploy key and the registry token (#763)
+
+- **D21. A secure file is swapped, not deleted first.** Its content can't change, its name can
+  (research R10). The client uploads `<name>-next`, marks it, gives it the group's branch check and
+  pipeline, renames the current file to `<name>-previous` and the new one to `<name>`, then deletes
+  the old one. A failure before the renames leaves the old file in use; a failed rename, the first
+  included since its answer may be what got lost, gives the old file its name back. Files a stopped swap left are OpsCrew's by their marker and go with the
+  next one. Provision's own re-upload gets the same. *Why:* before, a failed upload left the deploys
+  without a key. *Left:* between the two renames (two requests) a deploy finds no file.
+- **D22. A succeeded run counts only when all of it ran.** Every job of the pipeline has a condition,
+  and a run that skips them still succeeds. `getPipelineRun` reads the timeline of a succeeded run
+  and answers `skipped` when a stage, phase or job was skipped, or none ran. Lists stay one request.
+- **D23. The deploy key's rotation is 025's, with the Git host behind `rotate/platform-host.ts`.**
+  The same stages, files, hash and texts; only the secret's place and the proof differ. OpsCrew
+  refuses while a run is queued or running, before the approval and again before the key is
+  replaced: there is no pause outside GitHub, and such a run may look for the old file. The fact
+  `provesRotations` in `PIPELINE_FACTS` turns it on, so another host gets it by meeting D21 and
+  D22, not by its id.
+- **D24. The registry's login is checked before it is stored.** The old one can't be read back, so a
+  wrong new one would stop every deploy. `rotate/registry-login.ts` asks as Docker does, over HTTPS:
+  a token for pull and push, an upload started and cancelled, the image looked up. Then both secrets
+  are stored and a deploy proves them. The two are stored one after the other (the contract stores
+  one secret at a time), and the second is tried again once. **By hand:** deleting the old token,
+  since OpsCrew has no access to the registry's accounts; and storing a login of a registry this
+  computer can't reach, by `opscrew provision`.
+
 ## Contract (T5901, `packages/contracts`, shared, the lead's)
 
 Two additive, optional members; nothing existing changes.

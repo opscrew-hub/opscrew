@@ -49,6 +49,9 @@ describe("who writes a secret at a Git host (122, D4)", () => {
       // The key of encrypted data, which the plan schema refuses beside `environment.secrets: server`.
       "agents/src/provision/data-encryption.ts": 2,
       "agents/src/rotate/data-key.ts": 1,
+      // Rotations a followed deploy proves, on Azure DevOps alone: the plan schema refuses
+      // `environment.secrets: server` there, which has no runner on the app's server.
+      "agents/src/rotate/platform-host.ts": 1,
       // The recovery key of a run on GitHub, refused like the other platforms'.
       "cli/src/ui/recovery.ts": 1,
     });
