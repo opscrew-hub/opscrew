@@ -246,6 +246,8 @@ describe.skipIf(reason !== undefined)(
           'if [ "$1" = logout ]; then exit 0; fi',
           `exec "${real}" "$@"`,
         ].join("\n"),
+        // Git Bash has no flock, and nothing else deploys here.
+        ...(process.platform === "win32" ? { flock: "#!/bin/sh\nexit 0" } : {}),
       });
     };
 
@@ -284,7 +286,9 @@ describe.skipIf(reason !== undefined)(
     });
 
     it.skipIf(REFUSED)("moves MongoDB the same way, where the earlier image starts", () => {
-      moves(`docs${RUN}`, [MONGO], "docs");
+      // On a busy computer its first setup and the health check's shells together pass the default limit.
+      const service = { ...MONGO.service, memoryMb: 1024 };
+      moves(`docs${RUN}`, [{ ...MONGO, service }], "docs");
     });
 
     it.runIf(REFUSED)(
