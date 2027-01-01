@@ -65,6 +65,8 @@ let untaggedBefore = "";
 const pulled: string[] = [];
 const secrets: string[] = [];
 const logs: string[] = [];
+/** The pipelines of the repositories here: Railpack copies the whole repository into the image. */
+const pipelines: string[] = [];
 const builders = new Set<string>();
 
 /** Images without a name; one pulled by its digest has no tag either, but it has its repository. */
@@ -90,6 +92,17 @@ function holding(folder: string, texts: readonly string[]): string[] {
       const bytes = opened(readFileSync(file));
       return texts.some((text) => bytes.includes(text));
     });
+}
+
+/** The files of {@link holding} that have `text` outside the repositories' own pipelines. */
+function besidesPipelines(files: readonly string[], text: string): string[] {
+  return files.filter((file) => {
+    let rest = opened(readFileSync(file)).toString("latin1");
+    for (const pipeline of pipelines) {
+      rest = rest.replaceAll(Buffer.from(pipeline).toString("latin1"), "");
+    }
+    return rest.includes(text);
+  });
 }
 
 /** Everything the registry has: each pushed layer, configuration, manifest, SBOM and provenance. */
@@ -170,6 +183,7 @@ function repository(name: string, plan: DeployPlan, files: Record<string, string
     mkdirSync(dirname(join(root, path)), { recursive: true });
     writeFileSync(join(root, path), content);
   }
+  pipelines.push(...Object.values(all));
   const git = (...args: string[]) => {
     const done = spawnSync(
       "git",
@@ -537,8 +551,13 @@ describe.skipIf(Boolean(reason))("builds with secrets of the encrypted file (T12
       later: `NPM_TOKEN=${npm}\n`,
     });
     expect(gone).toMatch(/STORED_TOKEN.*not found/);
-    // The text that stands for a value while Railpack plans is in no image of any build here.
-    expect(pushed((folder) => holding(folder, [RAILPACK_NAME_ONLY]))).toEqual([]);
+    // The text that stands for a value while Railpack plans is in no image of any build here, but
+    // for the repository's own pipeline, which writes it.
+    pushed((folder) => {
+      const files = holding(folder, [RAILPACK_NAME_ONLY]);
+      expect(files.length).toBeGreaterThan(0);
+      expect(besidesPipelines(files, RAILPACK_NAME_ONLY)).toEqual([]);
+    });
 
     // Railpack would take this one's text as the build's command, so nothing is built.
     const setting = planFor("github-actions", "railpack", {
