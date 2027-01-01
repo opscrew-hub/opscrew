@@ -26,6 +26,7 @@ import {
   pushStorageEnvAndRedeploy,
   type RefreshRecoveryResult,
   type RotateServicesOptions,
+  type RotationRepository,
   readPendingRotation,
   refuseCloudRotation,
   replaceToken,
@@ -56,8 +57,8 @@ import {
   rotateStatePassphrase,
   rotateStorageLinks,
   rotateStorageSftp,
+  rotatesAtHost,
   rotatesNativeRcon,
-  rotatesOnPlatform,
   rotateTunnelToken,
   type SshKeyName,
   settleRecoveryKeys,
@@ -389,28 +390,57 @@ export function rotationApprovals(
     );
 }
 
-/** The repository a rotation records itself in: its clone, GitHub and the deploy branch. */
-interface Repository {
+/** The repository a rotation records itself in: its clone, its Git host and the deploy branch. */
+type Repository = {
   git: Awaited<ReturnType<typeof requireGitRepo>>;
-  github: GitHubSetup;
   branch: DeployBranch;
-}
+} & (
+  | { github: GitHubSetup; platform?: undefined }
+  /** `names` are the credentials', for the change request. */
+  | {
+      platform: Awaited<ReturnType<typeof setupGitPlatform>>;
+      names: readonly string[];
+      github?: undefined;
+    }
+);
+
+/** Whether OpsCrew rotates what `request` names for the repository of `plan`. */
+const rotatesHere = (plan: DeployPlan, request: Request): boolean =>
+  rotatesAtHost(plan, {
+    kind: request.kind,
+    ...(request.kind === "key"
+      ? { name: request.which }
+      : request.kind === "token"
+        ? { name: request.name }
+        : {}),
+  });
 
 /**
  * The repository of `plan`, with the deploy branch chosen before anything changes (a branch check
- * stops there); none for an app on this computer that GitHub does not deploy.
+ * stops there); none for an app on this computer that GitHub does not deploy. Refuses what OpsCrew
+ * doesn't rotate at the repository's Git host.
  */
 async function repositoryOf(
   ctx: CliContext,
   deps: PhaseDeps,
   plan: DeployPlan,
-  flag: string,
+  request: Request,
+  { flag, names, again }: { flag: string; names: readonly string[]; again: string },
 ): Promise<Repository | undefined> {
   if (plan.target.provider === "localhost" && plan.environment?.runner !== "local")
     return undefined;
-  requireRotationOnGitHub(plan, flag);
+  if (!rotatesHere(plan, request)) requireRotationOnGitHub(plan, flag);
   const git = await requireGitRepo(deps);
-  const github = await setupGitHub(deps, git, servicesOf(ctx).provision ?? {});
+  const provision = servicesOf(ctx).provision ?? {};
+  if (!onGitHub(plan.cicd)) {
+    const platform = await setupGitPlatform(deps, plan, {
+      ...(provision.gitPlatform === undefined ? {} : { client: provision.gitPlatform }),
+    });
+    const repository = platformRepository(platform);
+    const branch = await chooseDeployBranch(deps, git, repository, plan, "provision", { again });
+    return { git, platform, names, branch };
+  }
+  const github = await setupGitHub(deps, git, provision);
   return { git, github, branch: await chooseDeployBranch(deps, git, github, plan) };
 }
 
@@ -446,6 +476,20 @@ async function publish(
       printNextSteps(ctx, [
         `commit ${listText(changed)}, so the other computers you work from know of the rotation.`,
       ]);
+    }
+    return;
+  }
+  if (repository.platform !== undefined) {
+    const { git, platform, branch, names } = repository;
+    const published = await publishPlatformRotation(deps, {
+      git,
+      setup: platform,
+      branch,
+      names,
+      copy,
+    });
+    if (published.prUrl !== undefined) {
+      ctx.stdout(`${upperFirst(platform.platform.texts.changeRequestNoun)}: ${published.prUrl}\n`);
     }
     return;
   }
@@ -565,17 +609,19 @@ async function rotateServicesOf(
   options: {
     undo: boolean;
     github: () => GitHubSetup;
+    /** The repository's Git host, for a rotation on servers. */
+    host: () => RotationRepository;
     provision: NonNullable<CliServices["provision"]>;
     /** The servers' shell and the waits for a running deploy. */
     servers: Pick<RotateServicesOptions, "remote" | "sleep" | "now">;
   },
 ): Promise<RefreshRecoveryResult | undefined> {
-  const { undo, github, provision, servers } = options;
+  const { undo, github, host, provision, servers } = options;
   const provider = plan.target.provider;
   if (onOneServer(provider) && !rotatesNativeRcon(plan, names)) {
     return (
       await rotateServices(deps, plan, names, {
-        github: github(),
+        ...host(),
         ...(undo ? { undo: true } : {}),
         ...(provision.host === undefined ? {} : { host: provision.host }),
         ...servers,
@@ -623,61 +669,6 @@ async function followingApi(deps: PhaseDeps) {
   const api = await githubClientFromToken(deps);
   if (api === undefined) throw new Error("rotate found no GitHub token after setupGitHub");
   return api;
-}
-
-/**
- * The deploy key's or the registry login's rotation at a Git host that isn't GitHub, with the
- * branch its record is proposed on chosen before anything changes.
- */
-async function rotateOnPlatform(
-  ctx: CliContext,
-  deps: PhaseDeps,
-  plan: DeployPlan,
-  request: Extract<Request, { kind: "key" | "token" }>,
-  input: { flag: string; hashes: readonly string[]; settleCopy: () => Promise<void> },
-): Promise<void> {
-  const services = servicesOf(ctx);
-  const provision = services.provision ?? {};
-  const name = request.kind === "key" ? request.which : request.name;
-  const git = await requireGitRepo(deps);
-  const setup = await setupGitPlatform(deps, plan, {
-    ...(provision.gitPlatform === undefined ? {} : { client: provision.gitPlatform }),
-  });
-  const branch = await chooseDeployBranch(deps, git, platformRepository(setup), plan, "provision", {
-    again: `opscrew rotate ${name}${input.flag}`,
-  });
-  await input.settleCopy();
-  let copy: RefreshRecoveryResult | undefined;
-  if (request.kind === "key") {
-    ({ copy } = await rotateSshKey(deps, plan, request.which, {
-      platform: setup,
-      provision,
-      ...(provision.remote === undefined ? {} : { remote: provision.remote }),
-      ...(provision.sleep === undefined ? {} : { sleep: provision.sleep }),
-      ...(provision.engine === undefined ? {} : { engine: provision.engine }),
-      approveHashes: input.hashes,
-    }));
-  } else {
-    await replaceToken(deps, plan, request.name, {
-      ...(services.init === undefined ? {} : { init: services.init }),
-      platform: setup,
-      server: provision,
-    });
-  }
-  if (copy?.warning !== undefined) deps.reporter.warn(deps.redactor.redact(copy.warning));
-  if (copy?.changed === true && copy.folderCopy !== undefined) {
-    deps.reporter.info(`Wrote the encrypted recovery copy to ${copy.folderCopy}.`);
-  }
-  const published = await publishPlatformRotation(deps, {
-    git,
-    setup,
-    branch,
-    names: [name],
-    copy,
-  });
-  if (published.prUrl !== undefined) {
-    ctx.stdout(`${upperFirst(setup.platform.texts.changeRequestNoun)}: ${published.prUrl}\n`);
-  }
 }
 
 /** One rotation in the chosen environment: `requested`, or with `--all` every service and `app`. */
@@ -835,14 +826,8 @@ async function rotate(
     const names = inventory.filter((c) => rotates(c) && together(c)).map((c) => c.name);
     others = inventory
       .filter((c) => rotates(c) && !together(c) && c.kind !== "app-secret")
-      // Outside GitHub every other one is refused.
-      .filter(
-        (c) =>
-          onGitHub(plan.cicd) ||
-          c.name === "controller-token" ||
-          c.name === "recovery-key" ||
-          (c.name === "deploy-key" && rotatesOnPlatform(plan)),
-      )
+      // Another Git host's repository can't have every one rotated.
+      .filter((c) => rotatesHere(plan, requestOf(c.name, flag)))
       .map((c) => `\`opscrew rotate ${c.name}${flag}\``);
     if (names.length === 0) {
       ctx.stdout(`${plan.app.name} has no services or app secrets to rotate in ${name}.\n`);
@@ -878,19 +863,23 @@ async function rotate(
     printNextSteps(ctx, others);
     return;
   }
-  // The two that a deploy followed on another Git host proves (#763).
-  if (
-    rotatesOnPlatform(plan) &&
-    ((request.kind === "key" && request.which === "deploy-key") ||
-      (request.kind === "token" && request.name === "registry-token"))
-  ) {
-    await rotateOnPlatform(ctx, deps, plan, request, { flag, hashes, settleCopy });
-    return;
-  }
-  const repository = await repositoryOf(ctx, deps, plan, flag);
+  const names =
+    request.kind === "services"
+      ? flags.dropPrevious === true
+        ? await dropPreviousNames(deps, plan)
+        : request.names
+      : [request.kind === "token" ? request.name : nameOf(request)];
+  const given =
+    flags.all === true
+      ? "--all"
+      : flags.dropPrevious === true
+        ? "--drop-previous"
+        : names.join(" ");
+  const again = `opscrew rotate ${given}${undo ? " --undo" : ""}${flag}`;
+  const repository = await repositoryOf(ctx, deps, plan, request, { flag, names, again });
   await settleCopy();
   const github = () => {
-    if (repository === undefined) {
+    if (repository?.github === undefined) {
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
         `This rotation goes through the app's GitHub repository, and GitHub doesn't deploy ${plan.app.name} in ${name}. Nothing was changed.`,
@@ -899,6 +888,9 @@ async function rotate(
     }
     return repository.github;
   };
+  /** The Git host of a rotation on servers, or of one a deploy there proves. */
+  const host = (): RotationRepository =>
+    repository?.platform === undefined ? { github: github() } : { platform: repository.platform };
   /** The client of a rotation that starts a run and follows it. */
   const following = async () => servicesOf(ctx).rotate?.github ?? (await followingApi(deps));
   /**
@@ -919,21 +911,24 @@ async function rotate(
   let copy: RefreshRecoveryResult | undefined;
   switch (request.kind) {
     case "services":
-      copy = await rotateServicesOf(
-        ctx,
-        deps,
-        plan,
-        flags.dropPrevious === true ? await dropPreviousNames(deps, plan) : request.names,
-        { undo, github, provision, servers: { ...remote, ...waits } },
-      );
+      copy = await rotateServicesOf(ctx, deps, plan, names, {
+        undo,
+        github,
+        host,
+        provision,
+        servers: { ...remote, ...waits },
+      });
       break;
     case "key":
       copy = (
         await rotateSshKey(deps, plan, request.which, {
           // The proof dispatches a deploy (or a check run) and follows it.
-          github: { ...github(), api: await following() },
+          ...(repository?.platform === undefined
+            ? { github: { ...github(), api: await following() } }
+            : { platform: repository.platform }),
           provision,
           ...remote,
+          ...(provision.sleep === undefined ? {} : { sleep: provision.sleep }),
           ...(provision.engine === undefined ? {} : { engine: provision.engine }),
           approveHashes: hashes,
         })
@@ -963,7 +958,7 @@ async function rotate(
       const rotated = await rotateGrant(deps, plan, request.device, request.service, {
         services: vpn,
         servers: {
-          github: github(),
+          ...host(),
           ...(undo ? { undo: true } : {}),
           ...remote,
           ...waits,
@@ -1093,6 +1088,7 @@ async function rotate(
         ...(provision.github === undefined || provision.github === null
           ? {}
           : { github: provision.github }),
+        ...(repository?.platform === undefined ? {} : { platform: repository.platform }),
         // The address updater's token goes to a server at home through its host plan.
         server: provision,
       });

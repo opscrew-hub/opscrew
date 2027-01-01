@@ -296,7 +296,7 @@ describe.skipIf(GIT === undefined)("opscrew rotate's dispatch", () => {
     expect(all.output).not.toMatch(/opscrew rotate (?!controller-token|recovery-key)/);
 
     const refused = context(p, { services }).ctx;
-    expect(await run(refused, "rotate", "deploy-key")).not.toBe(0);
+    expect(await run(refused, "rotate", "access-token")).not.toBe(0);
     expect(refused.errors).toContain("this one is on GitLab");
   });
 
@@ -369,9 +369,71 @@ describe.skipIf(GIT === undefined)("opscrew rotate's dispatch", () => {
     expect(github.dispatches).toEqual([]);
 
     const refused = context(p, { services }).ctx;
-    expect(await run(refused, "rotate", "db")).not.toBe(0);
+    expect(await run(refused, "rotate", "access-token")).not.toBe(0);
     expect(refused.errors).toContain("this one is on Azure DevOps. Nothing was changed.");
-    expect(refused.errors).toContain("deploy-key, registry-token and recovery-key");
+    expect(refused.errors).toContain("the app's services, its own secrets (app), deploy-key");
+  });
+
+  /** An app on a server, deployed from GitLab, whose server answers nothing useful. */
+  async function onGitLab() {
+    const base = testPlan({ deployed: true, userSecret: false });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      supplyChain: { ...base.supplyChain, sign: false },
+      cicd: {
+        provider: "gitlab-ci",
+        registry: "gitlab-registry",
+        branch: "main",
+        workflowPath: ".gitlab-ci.yml",
+        deployTags: { enabled: false },
+      },
+    });
+    const made = await setup(plan, "https://gitlab.com/acme/shop.git");
+    const host = new AzurePipelines();
+    const hosts: string[] = [];
+    const remote = (address: string): RemoteExec => ({
+      host: address,
+      run: async () => {
+        hosts.push(address);
+        return { exitCode: 1, stdout: "", stderr: "the fake server stops here" };
+      },
+    });
+    const services: CliServices = {
+      provision: {
+        gitPlatform: host.client,
+        remote,
+        sleep: async () => {},
+        engine: async () => new FakeEngine({ changes: [] }),
+      },
+    };
+    return { ...made, host, hosts, services };
+  }
+
+  it.each([["db"], ["app"], ["--all"], ["grant:laptop/db"]])(
+    "%s reaches the server's rotation from a repository on GitLab too (#775)",
+    async (name) => {
+      const { p, host, hosts, services } = await onGitLab();
+      const { ctx, github } = context(p, { services });
+      expect(await run(ctx, "rotate", name)).not.toBe(0);
+      expect(ctx.errors).not.toContain("only for a repository on GitHub");
+      if (name !== "grant:laptop/db") expect(hosts.length).toBeGreaterThan(0);
+      expect(host.calls).toEqual([]);
+      expect(github.secrets.size).toBe(0);
+    },
+  );
+
+  it("what needs nothing of the Git host rotates on GitLab, recorded in a merge request (#775)", async () => {
+    const { p, paths, host, services } = await onGitLab();
+    await mkdir(paths.projectHomeDir, { recursive: true });
+    await writeFile(
+      paths.files.statePassphrase,
+      fakeSecret("generic-password", "cli-dispatch-passphrase"),
+    );
+    const { ctx, github } = context(p, { services });
+    expect(await run(ctx, "rotate", "state-passphrase"), ctx.errors).toBe(0);
+    expect(host.calls).toEqual([]);
+    expect(host.changes).toEqual([expect.stringContaining("rotated state-passphrase of shop")]);
+    expect(github.dispatches).toEqual([]);
   });
 
   it("registry-token on Azure DevOps stores the login set here and proposes its record (#763)", async () => {
