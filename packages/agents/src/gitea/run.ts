@@ -1,9 +1,9 @@
 import {
   applyHostPlan,
   GITEA_HOST_PROJECT,
-  giteaHostDir,
   hostPlanHash,
   planGitea,
+  readGiteaAppToken,
 } from "@opscrew/connector-ssh-host";
 import type { PolicyResult } from "@opscrew/contracts";
 import { exists, OpsCrewError } from "@opscrew/core";
@@ -13,6 +13,7 @@ import {
   type GiteaAppConnectionSpec,
   giteaAppIntegration,
   giteaBootstrapScript,
+  IMAGES,
   renderGiteaCompose,
   renderGiteaProxySite,
 } from "@opscrew/iac-templates";
@@ -255,18 +256,20 @@ export async function giteaEnable(
     approvedHash: hash,
     command,
     secrets: envSecrets,
+    rootImage: IMAGES.caddy.ref,
     verifyLogin: async () => true,
   });
 
   // Capture the newly bootstrapped non-admin bot token from the server into 0600 local
   // gitea_secrets.json (included in `opscrew secrets backup`) and register it with the redactor.
   if (settings.appIntegration.enabled) {
-    const tokenFile = `${giteaHostDir(runAs)}/.app-token`;
-    const readRes = await remote
-      .run(`if [ -s '${tokenFile}' ]; then cat '${tokenFile}'; fi`, { timeoutMs: 30_000 })
-      .catch(() => ({ exitCode: 1, stdout: "", stderr: "" }));
-    const captured = readRes.exitCode === 0 ? readRes.stdout.trim() : "";
-    if (captured.length >= 16 && !/\s/.test(captured)) {
+    const captured = await readGiteaAppToken(remote, runAs, { rootImage: IMAGES.caddy.ref });
+    if (captured === undefined && secrets.appApiToken === undefined) {
+      deps.reporter.warn(
+        `Gitea runs, but OpsCrew couldn't read its API token for your app on the server, so the token isn't saved on this computer. Run \`${approveCommand}\` again to save it.`,
+      );
+    }
+    if (captured !== undefined) {
       const updated = registerGiteaSecrets(deps.redactor, { ...secrets, appApiToken: captured });
       await writeGiteaSecrets(deps.paths, updated);
     }
@@ -377,6 +380,7 @@ export async function giteaDisable(
   const result = await applyHostPlan(remote, hostPlan, {
     approvedHash: hash,
     command,
+    rootImage: IMAGES.caddy.ref,
     verifyLogin: async () => true,
   });
 

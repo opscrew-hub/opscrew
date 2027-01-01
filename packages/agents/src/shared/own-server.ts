@@ -60,7 +60,8 @@ import {
 
 /**
  * The image a second app's deploy login becomes root in through Docker on a server OpsCrew
- * created (its inspection, and its record's step): the edge's pinned image, already there.
+ * created (its inspection, and its record's step): the pinned Caddy image, there already when Caddy
+ * is the server's edge, and pulled by the first call otherwise.
  */
 export const SECOND_APP_ROOT_IMAGE = IMAGES.caddy.ref;
 

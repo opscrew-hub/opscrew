@@ -8,9 +8,11 @@ import type {
   RemoteExec,
 } from "@opscrew/contracts";
 import { Redactor, resolveProjectPaths } from "@opscrew/core";
+import { IMAGES } from "@opscrew/iac-templates";
 import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import type { PhaseDeps } from "../context";
+import { ownPlan } from "../testing";
 import {
   describeHeadscaleStatus,
   HEADSCALE_VERSION,
@@ -277,5 +279,45 @@ describe("self-hosted Headscale agent lifecycle", () => {
 
     const offSummary = describeHeadscaleStatus(headscaleStatusOf(base));
     expect(offSummary).toBe("Self-hosted Headscale: off.");
+  });
+});
+
+describe("Headscale on your own server, whose deploy login is root only through Docker (#790)", () => {
+  it("is enabled and removed as root in the pinned image", async () => {
+    const { deps } = await makeWorkspace();
+    const own = ownPlan({ deployed: true });
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...own,
+      dns: { ...own.dns, proxied: false },
+    });
+    const remote: RemoteExec = {
+      host: "198.51.100.10",
+      async run(command, options): Promise<CommandResult> {
+        const answer = (stdout: string, exitCode = 0) => ({ exitCode, stdout, stderr: "" });
+        if (command.includes("# opscrew-host: privilege")) return answer("docker\n");
+        const asRoot =
+          command.startsWith("docker run --rm -i --privileged") &&
+          command.includes(IMAGES.caddy.ref);
+        if (!asRoot) return answer("", 1);
+        const script = options?.input ?? "";
+        const check =
+          script.includes("echo state=change") && script.includes("echo state=in-place");
+        return answer(check ? "state=change\n" : "");
+      },
+    };
+    const services = { remote };
+    const enabled = await headscaleEnable(deps, await readArtifact("plan", deps.paths.files.plan), {
+      hostname: "hs.example.com",
+      baseDomain: "tail.internal",
+      adminUsers: ["alice@example.com"],
+      skipOtherAppsCheck: true,
+      services,
+    });
+    expect(enabled.hostApplied).toBe(true);
+    const after = await readArtifact("plan", deps.paths.files.plan);
+    expect(after.headscale?.enabled).toBe(true);
+    const disabled = await headscaleDisable(deps, after, { skipOtherAppsCheck: true, services });
+    expect(disabled.hostApplied).toBe(true);
+    expect((await readArtifact("plan", deps.paths.files.plan)).headscale).toBeUndefined();
   });
 });

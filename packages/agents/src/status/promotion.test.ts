@@ -1,9 +1,10 @@
 import type { RemoteExec } from "@opscrew/contracts";
+import { IMAGES } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { networked, splitPlan } from "../network/__fixtures__/plans";
 import { updateServerAddresses } from "../shared";
-import { createTestPhaseDeps, SERVER_IPV4 } from "../testing";
+import { createTestPhaseDeps, ownPlan, SERVER_IPV4 } from "../testing";
 import { promotionStatusReport } from "./promotion";
 
 const DATA_IPV4 = "203.0.113.20";
@@ -108,5 +109,32 @@ describe("a canary's promotion that never finished, in the status (#611, finding
     const without = await world({}, false);
     expect(without.report).toEqual({ lines: [] });
     expect(without.asked).toEqual([]);
+  });
+
+  it("reads your own server's canary in the root image, as `canary status` does (#784)", async () => {
+    const base = ownPlan({ deployed: true });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      target: { ...base.target, edge: "caddy" },
+      scaling: { canary: { enabled: true } },
+    });
+    const deps = await createTestPhaseDeps();
+    await updateServerAddresses(deps.paths, (current) => ({
+      ...current,
+      own: { host: SERVER_IPV4, port: 22, user: "ops", agent: true },
+    }));
+    const commands: string[] = [];
+    const remote = (host: string): RemoteExec => ({
+      host,
+      run: async (command) => {
+        commands.push(command);
+        const probe = command.includes("# opscrew-host: privilege");
+        return { exitCode: 0, stdout: probe ? "docker\n" : output(OLD, ""), stderr: "" };
+      },
+    });
+    const report = await promotionStatusReport(deps, plan, { remote });
+    expect(report.lines.join()).not.toContain("could not read the canary");
+    expect(commands.at(-1)).toMatch(/^docker run --rm -i --privileged /);
+    expect(commands.at(-1)).toContain(IMAGES.caddy.ref);
   });
 });

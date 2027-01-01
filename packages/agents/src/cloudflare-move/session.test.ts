@@ -365,6 +365,31 @@ describe.skipIf(!findExecutable("git"))("the move's refusals before any change",
     expect(h.cloudflare.calls).toEqual([]);
   });
 
+  it("refuses a second app whose first app's folder isn't on this computer, before any call (#783)", async () => {
+    const base = ownPlan({ domain: `inventory.${ZONE}` });
+    const inventory = DeployPlanSchema.parse({
+      ...base,
+      app: { ...base.app, name: "inventory" },
+      target: { ...base.target, shares: { app: "shop", provider: "hetzner" } },
+    });
+    const h = await moveHarness({ plans: () => ({ prod: inventory }) });
+    await recordOwnServer(h.deps.paths, {
+      host: SERVER_IPV4,
+      user: "deploy",
+      agent: false,
+      keyPath: h.deps.paths.files.deployKey,
+      hostKey: ED25519_FINGERPRINT,
+      shares: { root: "D:\\opscrew-no-such-folder\\shop" },
+      joined: true,
+    });
+    const error = await refused(h, h.open({ to: "New" }));
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    expect(error.message).toContain(
+      "A move to another Cloudflare account needs the repository folder of the app whose server this app shares, and that folder isn't on this computer",
+    );
+    expect(h.cloudflare.calls).toEqual([]);
+  });
+
   it("refuses a second app that knows the first app only by the server's facts, before any call", async () => {
     const base = ownPlan({ domain: `inventory.${ZONE}` });
     const inventory = DeployPlanSchema.parse({

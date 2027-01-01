@@ -19,7 +19,7 @@ export interface NetworkServer {
   remote: RemoteExec;
   /** What inspection found there just now. */
   facts: HostFacts;
-  /** The host adapter's apply, with the root image bound on a server OpsCrew created. */
+  /** The host adapter's apply, with the root image bound for a login that is root through Docker. */
   apply: HostAdapterApi["apply"];
   /** Opens new SSH connections, for the host adapter after an SSH or firewall change. */
   verifyLogin: () => Promise<boolean>;

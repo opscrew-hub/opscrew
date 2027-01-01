@@ -159,6 +159,7 @@ import {
   privilegeProbeScript,
   probePrivilege,
   type RemoteCall,
+  ROOT_IMAGE_TIMEOUT_MS,
   readAsRoot,
   readFailure,
   rootCall,
@@ -1550,7 +1551,7 @@ export async function inspectHost(
     undefined,
     options.rootImage,
   );
-  const read = await run(remote, call, 180_000);
+  const read = await run(remote, call, ROOT_IMAGE_TIMEOUT_MS);
   if (!read.stdout.includes(SECTION_MARK)) {
     throw new OpsCrewError(
       "COMMAND_FAILED",

@@ -318,6 +318,18 @@ describe("runInterview on the server of another app", () => {
     expect(await seen(project)).not.toContain(project.firstKey);
   });
 
+  it("never reads a folder recorded on another system as one here, nor repeats its path (#783)", async () => {
+    const other = process.platform === "win32" ? "/home/you/shop" : "D:\\work\\shop";
+    const error = await answersToSharedServer(split({ shares: other }), {
+      root: join(tmpdir(), "landing"),
+    }).catch((e: unknown) => e);
+    expect(error).toMatchObject({
+      code: "INVALID_INPUT",
+      message: expect.stringContaining("server.shares: there is no such folder on this computer"),
+    });
+    expect(String((error as Error).message)).not.toContain("shop");
+  });
+
   it("asks which server, then the folder, the app and the environment in a terminal", async () => {
     const project = await secondApp();
     const { deps } = project;

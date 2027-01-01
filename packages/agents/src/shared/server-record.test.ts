@@ -323,6 +323,25 @@ describe("a second app on a server OpsCrew created for another app, in server.js
     expect(own?.joined).toBe(true);
   });
 
+  it("reads a folder recorded on Windows or not, whatever system reads it (#783)", async () => {
+    const p = await paths();
+    for (const root of [
+      "D:\\apps\\first",
+      "D:/apps/first",
+      "\\\\nas\\apps\\first",
+      "/home/you/first",
+    ]) {
+      await recordOwnServer(p, { ...SHARED_OWN(p), shares: { root } });
+      expect((await readServerAddresses(p)).own?.shares).toEqual({ root, environment: "prod" });
+    }
+    for (const root of ["first", "./first", "..\\first", "D:first"]) {
+      await expect(
+        recordOwnServer(p, { ...SHARED_OWN(p), shares: { root } }),
+        root,
+      ).rejects.toThrow();
+    }
+  });
+
   it("refuses reachable, serve, home and any login but deploy beside shares", async () => {
     const p = await paths();
     for (const extra of [

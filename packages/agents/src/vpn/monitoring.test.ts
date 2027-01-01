@@ -118,11 +118,13 @@ async function repository(o: {
     host: {
       async inspect(remote, options) {
         inspected.push({ server: remote.host, ...options });
-        return cloudFacts(
+        const facts = cloudFacts(
           remote.host === "monitoring"
             ? (o.monitoringInterfaces ?? ["wg-opscrew0", "wg-opscrew1"])
             : [],
         );
+        const target = owner?.servers?.find((server) => server.name === remote.host)?.target;
+        return target?.provider === "own" ? { ...facts, user: "ops", privilege: "sudo" } : facts;
       },
       async apply(remote: RemoteExec, plan: HostPlan, options: ApplyOptions): Promise<ApplyResult> {
         if (options.approvedHash !== hostPlanHash(plan)) throw new Error("host plan hash mismatch");

@@ -42,6 +42,7 @@ import { requestApproval } from "../shared/approvals";
 import { followDeploy } from "../shared/deploy-run";
 import { type EngineFactory, infrastructureOutputs } from "../shared/engine";
 import { codeOf, continued } from "../shared/errors";
+import { requireFirstAppHere } from "../shares/reference";
 import { type DeployReads, requireDeploysGo } from "./deploys";
 import { replaceDeployKeyObject } from "./infra";
 import {
@@ -550,6 +551,8 @@ export async function rotateSshKey(
   await requireNoUnmigratedRuntimeSwitch(deps, plan, again, { flags });
   requireKey(deps, plan, which, again);
   const ownHostPlan = services.ownHostPlan ?? ownHostPlans(deps, plan, again, services);
+  // Its host plan compares a second app with the first app's plan: stopped before any approval.
+  if (which === "deploy-key") await requireFirstAppHere(deps.paths);
   await assertValuesCurrent(deps);
   const holders = await keyHolders(deps, plan, which);
   if (holders.length === 0) {

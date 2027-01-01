@@ -15,6 +15,7 @@ import {
   defaultMeshOperatorTag,
   defaultMeshServerTag,
   HEADSCALE_PINNED_VERSION,
+  IMAGES,
   type MeshAclPolicy,
   mergeMeshAclPolicy,
   removeMeshAclPolicy,
@@ -41,6 +42,7 @@ import {
   tailscaleMeshHostPlan,
   tailscaleOAuthFromEnv,
 } from "../network";
+import type { NetworkServer } from "../provision/network";
 import {
   type HostPlanOutcome,
   outcomeSummary,
@@ -98,6 +100,14 @@ export interface VpnMeshResult {
   policyApplied?: boolean;
   applied: boolean;
   removed?: boolean;
+}
+
+/** How Headscale's policy is read as root on `server`; the login reads it when it can't be root. */
+function rootAccess({ facts }: NetworkServer) {
+  const { privilege } = facts;
+  return privilege === "sudo-password" || privilege === "none"
+    ? undefined
+    : { privilege, rootImage: IMAGES.caddy.ref };
 }
 
 function validateMeshConfig(
@@ -413,7 +423,11 @@ export async function vpnMesh(deps: PhaseDeps, options: VpnMeshOptions): Promise
         headscaleHost ?? (options.applyPolicy === true ? removalServers[0] : undefined);
       if (targetServer !== undefined) {
         const readPolicy = services.readHeadscalePolicy ?? readHeadscalePolicy;
-        const existingPolicy = await readPolicy(targetServer.remote, options.headscalePolicyPath);
+        const existingPolicy = await readPolicy(
+          targetServer.remote,
+          options.headscalePolicyPath,
+          rootAccess(targetServer),
+        );
         const removed = removeMeshAclPolicy(existingPolicy, existing.appliedPolicy, {
           previous: existing.appliedPolicy,
         });
@@ -613,7 +627,11 @@ export async function vpnMesh(deps: PhaseDeps, options: VpnMeshOptions): Promise
     const targetServer = headscaleHost ?? (options.applyPolicy === true ? inspected[0] : undefined);
     if (targetServer !== undefined) {
       const readPolicy = services.readHeadscalePolicy ?? readHeadscalePolicy;
-      const existingPolicy = await readPolicy(targetServer.remote, options.headscalePolicyPath);
+      const existingPolicy = await readPolicy(
+        targetServer.remote,
+        options.headscalePolicyPath,
+        rootAccess(targetServer),
+      );
       const desired = buildMeshAclPolicy(plan, aclOptions);
       let merged: ReturnType<typeof mergeMeshAclPolicy>;
       try {

@@ -26,7 +26,8 @@ import {
   HEADSCALE_HOST_PROJECT,
   UFW_NETWORK_SSH_COMMENT,
 } from "./constants";
-import { APT_FUNCTIONS, buildScript } from "./shell";
+import { type HostPrivilege, readAsRoot, readFailure } from "./privilege";
+import { APT_FUNCTIONS, buildScript, shellQuote } from "./shell";
 import type { HostStep, SecretName } from "./types";
 import { spaceList } from "./types";
 
@@ -571,42 +572,80 @@ export async function readTailscaleStatus(remote: RemoteExec): Promise<Tailscale
 }
 
 /**
- * Reads the current Headscale policy on `remote` (read-only): prefers `headscale policy get`
- * (database mode), falling back to reading `policyPath` (file mode). Returns `""` when no policy
- * is present yet.
+ * How `headscale policy get` says that no policy is set, which it ends with an error too. From
+ * Headscale's source at the version the add-on pins (v0.29.9):
+ * - `policy.mode: database` with no row: `hscontrol/types/policy.go`,
+ *   `ErrPolicyNotFound = errors.New("acl policy not found")`.
+ * - `policy.mode: file` with no `policy.path`: `hscontrol/grpcv1.go` opens the empty path and returns
+ *   `fmt.Errorf("reading policy from path %q: %w", absPath, err)`.
+ *
+ * v0.23.0, v0.25.0, v0.26.0 and v0.28.0 have the same lines. Any other error may hide a policy.
+ */
+const NO_HEADSCALE_POLICY = ["acl policy not found", 'reading policy from path "": '] as const;
+
+/**
+ * Reads the current Headscale policy on `remote` (read-only): Headscale's own answer
+ * (`headscale policy get`) where its command is installed, else the policy file (`policyPath`, then
+ * the add-on's). Returns `""` only when Headscale says that none is set
+ * ({@link NO_HEADSCALE_POLICY}), or without its command and a file. With `access` it reads as root,
+ * as the apply writes it: on a server the user owns the add-on's policy is in root's folder.
+ * @throws OpsCrewError when the policy can't be read: it is never taken for an empty one, which
+ * would replace the user's rules.
  */
 export async function readHeadscalePolicy(
   remote: RemoteExec,
   policyPath: string = DEFAULT_HEADSCALE_POLICY_PATH,
+  access?: { privilege: HostPrivilege; rootImage: string },
 ): Promise<string> {
   const parsed = HeadscalePolicyPathSchema.safeParse(policyPath);
   if (!parsed.success) {
     throw new OpsCrewError("INVALID_INPUT", `Invalid Headscale policy path: ${policyPath}.`);
   }
+  const [noRow, noPath] = NO_HEADSCALE_POLICY;
   const script = buildScript(
     "headscale-policy.read",
     { POLICY_PATH: parsed.data },
     `if command -v headscale >/dev/null 2>&1; then
-  if out=$(headscale policy get 2>/dev/null) && [ -n "$out" ]; then
-    printf '%s\\n' "$out"
+  if out=$(headscale policy get 2>/dev/null); then
+    [ -z "$out" ] || printf '%s\\n' "$out"
     exit 0
   fi
+  # The command's own words, which name no policy text when it fails.
+  if why=$(headscale policy get 2>&1); then why=''; fi
+  case "$why" in
+    *${shellQuote(noRow)}*) exit 0 ;;
+    *${shellQuote(noPath)}*) ;;
+    *)
+      echo "opscrew: Headscale is installed on the server, but it didn't say which access policy it has (\`headscale policy get\` failed)." >&2
+      exit 1
+      ;;
+  esac
 fi
-if [ -f "$POLICY_PATH" ] && [ ! -L "$POLICY_PATH" ]; then
-  cat "$POLICY_PATH"
-  exit 0
-fi
-for _addon_policy in '${ADDONS_DIR}/headscale/config/policy.hujson' '${CLOUD_ADDONS_DIR}/headscale/config/policy.hujson'; do
-  if [ -f "$_addon_policy" ] && [ ! -L "$_addon_policy" ]; then
-    cat "$_addon_policy"
-    exit 0
+for _policy in "$POLICY_PATH" '${ADDONS_DIR}/headscale/config/policy.hujson' '${CLOUD_ADDONS_DIR}/headscale/config/policy.hujson'; do
+  if [ -e "$_policy" ] || [ -L "$_policy" ]; then
+    [ ! -L "$_policy" ] && cat "$_policy" && exit 0
+    echo "opscrew: OpsCrew could not read Headscale's access policy in $_policy on the server." >&2
+    exit 1
   fi
 done`,
     { tolerant: true },
   );
-  const result = await remote.run(script, { timeoutMs: 30_000 });
-  if (result.exitCode !== 0) return "";
-  return result.stdout;
+  const read =
+    access === undefined
+      ? await remote.run(script, { timeoutMs: 30_000 })
+      : await readAsRoot(
+          remote,
+          access.privilege,
+          access.rootImage,
+          script,
+          "OpsCrew lost the connection while reading Headscale's policy.",
+        );
+  if (read.exitCode === 0) return read.stdout;
+  throw readFailure(
+    read,
+    "OpsCrew could not read Headscale's policy on the server.",
+    "Check on the server that `headscale policy get` answers and that Docker runs, then run the command again.",
+  );
 }
 
 /**

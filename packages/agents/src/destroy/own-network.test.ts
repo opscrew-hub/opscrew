@@ -3,7 +3,12 @@ import { join } from "node:path";
 import { HostFactsSchema } from "@opscrew/connector-ssh-host";
 import type { ApprovalRequest, CommandResult, RemoteExec } from "@opscrew/contracts";
 import { findExecutable, type OpsCrewError, tfstateFile } from "@opscrew/core";
-import { networkInterface, readArtifact, writeArtifact } from "@opscrew/plan-schema";
+import {
+  DeployPlanSchema,
+  networkInterface,
+  readArtifact,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { ownProject, provisionOwn } from "../drift/__fixtures__/own-project";
 import { allocateNetwork } from "../network";
@@ -73,17 +78,37 @@ describe.skipIf(!findExecutable("git"))(
       s.host.facts = HostFactsSchema.parse(facts);
       const before = s.host.applies.length;
 
-      await runDestroy(s.deps, {
-        services: {
-          engine: s.services.engine,
-          github: s.github,
-          cloudflare: { verifyToken: async () => ({ ok: true, message: "ok" }) },
-          ...(s.services.sharedCloudflare ? { sharedCloudflare: s.services.sharedCloudflare } : {}),
-          own: { ...s.services.own, verifyLogin: async () => true },
-          remote: rootShell,
-        },
-        confirm: async () => true,
-      });
+      const destroy = () =>
+        runDestroy(s.deps, {
+          services: {
+            engine: s.services.engine,
+            github: s.github,
+            cloudflare: { verifyToken: async () => ({ ok: true, message: "ok" }) },
+            ...(s.services.sharedCloudflare
+              ? { sharedCloudflare: s.services.sharedCloudflare }
+              : {}),
+            own: { ...s.services.own, verifyLogin: async () => true },
+            remote: rootShell,
+          },
+          confirm: async () => true,
+        });
+      // An add-on the teardown leaves stops it before SSH opens (#790).
+      const gitea = {
+        enabled: true,
+        version: "27.1.0",
+        hostname: "git.example.com",
+        adminEmail: "admin@example.com",
+      };
+      await writeArtifact(
+        "plan",
+        s.deps.paths.files.plan,
+        DeployPlanSchema.parse({ ...plan, gitea }),
+      );
+      await expect(destroy()).rejects.toThrow(/has self-hosted Gitea, .* Nothing was changed\.$/);
+      expect(s.host.applies).toHaveLength(before);
+      await writeArtifact("plan", s.deps.paths.files.plan, plan);
+
+      await destroy();
 
       const applied = s.host.applies.slice(before).map((a) => ({
         purpose: a.plan.purpose,

@@ -16,7 +16,7 @@ import {
   otherAppsOnServer,
   repositoryOf,
 } from "../shares/guard";
-import { readShares } from "../shares/reference";
+import { hasFirstAppFolder, readShares } from "../shares/reference";
 import { proxiedWebsites } from "../shares/web";
 import { firstAppPlace, firstPlanIn, readFirstAppWeb, siteServing } from "../shares/web-ports";
 
@@ -78,8 +78,9 @@ export function sharedPortsStep(
  * What stays limited once the second app `plan` (a website behind Cloudflare's proxy) leaves the
  * server `facts` were read from, when no other website there is behind it: the web ports in the
  * first app's plan (spec FR-10807), which cuts off a later site that isn't behind it. `ref` is this
- * app's reference to the first app, read before the removal forgets it. None for any other app, or
- * while a record there can't be read: the first app's design decides then.
+ * app's reference to the first app, read before the removal forgets it; when its folder isn't on this
+ * computer, as in CI, the plan may still limit them. None for any other app, or while a record there
+ * can't be read: the first app's design decides then.
  */
 export async function removedSiteLines(
   deps: { paths: ProjectPaths },
@@ -88,17 +89,19 @@ export async function removedSiteLines(
   ref: OwnShares | undefined,
 ): Promise<string[]> {
   if (siteServing(plan) !== "cloudflare" || ref === undefined) return [];
+  if (plan.target.provider !== "own" || plan.target.shares === undefined) return [];
   if (facts.apps.some((app) => app.record === null)) return [];
   const others = readableRecords(facts.apps).filter(
     (record: AppRecord) => record.app !== plan.app.name,
   );
   if (proxiedWebsites(others).length > 0) return [];
   // From the server's facts OpsCrew knows only what the plan said when they were exported.
-  const known = "facts" in ref ? undefined : ref.root;
+  const known = hasFirstAppFolder(ref) ? ref.root : undefined;
   const first = "facts" in ref ? ref.facts.plan : await firstPlanIn(deps, ref);
-  if (first === undefined || servesWeb(first)) return [];
-  if (known !== undefined && !sharesWebFromCloudflare(first)) return [];
-  const { name } = first.app;
+  if (first === undefined && known !== undefined) return [];
+  if (first !== undefined && servesWeb(first)) return [];
+  if (first !== undefined && known !== undefined && !sharesWebFromCloudflare(first)) return [];
+  const name = first?.app.name ?? plan.target.shares.app;
   return [
     `The plan of "${name}" ${known === undefined ? "may still let" : "still lets"} only Cloudflare's addresses reach ports 80 and 443 (target.sharedWeb), which no website there needs now. A later website there that isn't behind Cloudflare's proxy can't be reached until you open them to everyone again: in the ${firstAppPlace(name, known)}, run \`opscrew design\`, then \`opscrew provision\`.`,
   ];
@@ -154,6 +157,11 @@ export async function secondAppPortsLines(
   if (first === undefined) return [];
   const { app, root } = first;
   if (first.plan === undefined) {
+    if (first.away === true) {
+      return [
+        `The folder of "${app}" isn't on this computer, so OpsCrew can't read in its plan whether the firewall of its server lets ${listText(wanted)} in.`,
+      ];
+    }
     return [
       `OpsCrew couldn't read the plan of "${app}", so it doesn't know whether the firewall of its server lets ${listText(wanted)} in.`,
     ];

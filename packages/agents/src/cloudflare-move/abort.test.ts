@@ -649,6 +649,17 @@ describe.skipIf(!findExecutable("git"))("abortMove: by target", () => {
     expect(await h.leaks(secrets, JSON.stringify(result))).toBe(false);
   });
 
+  it("changes nothing when your own server's login is root only through Docker (#790)", async () => {
+    const { h, host, services } = await ownTunnelWorld();
+    host.facts = { ...host.facts, privilege: "docker" };
+    h.deps.interactive = true;
+    await expect(h.run({ services })).rejects.toThrow(
+      /becomes root only through Docker .* Nothing was changed\.$/,
+    );
+    expect(asked(h)).toEqual([]);
+    expect(h.github.secrets.size).toBe(3);
+  });
+
   it("an own server in tunnel mode as a script: stops at the beside connector's removal before New's tunnel is waited on, then goes on with its hash", async () => {
     const { h, tunnel, host, services, secrets } = await ownTunnelWorld();
     const waits = () =>

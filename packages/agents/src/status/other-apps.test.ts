@@ -1,4 +1,6 @@
 import { rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { HostFacts } from "@opscrew/connector-ssh-host";
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
 import {
@@ -327,6 +329,10 @@ describe("a second app's site beside a first app without one (108)", () => {
     expect(await secondAppPortsLines(s.deps, inventoryWithPorts())).toEqual([
       `OpsCrew couldn't read the plan of "shop", so it doesn't know whether the firewall of its server lets 2466/udp and 2467/udp in.`,
     ]);
+    await rm(s.shared.ref.root, { recursive: true, force: true });
+    expect(await secondAppPortsLines(s.deps, inventoryWithPorts())).toEqual([
+      `The folder of "shop" isn't on this computer, so OpsCrew can't read in its plan whether the firewall of its server lets 2466/udp and 2467/udp in.`,
+    ]);
   });
 
   it("with the server's facts, the last line says when to skip the step (095)", async () => {
@@ -364,6 +370,17 @@ describe("a second app's site beside a first app without one (108)", () => {
     const [cut] = await secondAppWebStep(s.deps, dnsOnly(inventoryPlan()), { plan: limited.plan });
     expect(cut).toContain(`Next: in the project of "shop", ${opening}.`);
     expect(cut).toContain(skip);
+  });
+
+  it("says it may still limit them when the first app's folder isn't here, as in CI (#783)", async () => {
+    const { s } = await besideBot();
+    const ref = { ...s.shared.ref, root: join(tmpdir(), "opscrew-no-such-folder", "shop") };
+    const left = (plan = inventoryPlan()) =>
+      removedSiteLines(s.deps, plan, createdServerFacts([secondAppRecord()]), ref);
+    expect(await left()).toEqual([
+      "The plan of \"shop\" may still let only Cloudflare's addresses reach ports 80 and 443 (target.sharedWeb), which no website there needs now. A later website there that isn't behind Cloudflare's proxy can't be reached until you open them to everyone again: in the project of \"shop\", run `opscrew design`, then `opscrew provision`.",
+    ]);
+    expect(await left(dnsOnly(inventoryPlan()))).toEqual([]);
   });
 
   it("says after the last such site left what the first app's plan still limits (FR-10807)", async () => {

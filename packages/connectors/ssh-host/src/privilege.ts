@@ -45,6 +45,13 @@ export function requireRootImage(image: string | undefined): string {
   return image;
 }
 
+/**
+ * The limit of a call that may be the first one in the root image, which Docker then pulls: a server
+ * whose edge isn't the image's Caddy doesn't have it yet, and a slow pull must not look like a lost
+ * connection.
+ */
+export const ROOT_IMAGE_TIMEOUT_MS = 180_000;
+
 /** A command for the server and what goes on its standard input. */
 export interface RemoteCall {
   command: string;

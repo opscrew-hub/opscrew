@@ -1143,6 +1143,162 @@ describe.skipIf(!findExecutable("git"))("runDestroy on a server the user owns", 
     expect(`${later}\n${undo.remaining.join("\n")}`).not.toContain("--delete-data");
   });
 
+  describe("with self-hosted Gitea or Headscale on the server (#790)", () => {
+    const GITEA = {
+      enabled: true,
+      version: "27.1.0",
+      hostname: "git.example.com",
+      adminEmail: "admin@example.com",
+    };
+    const HEADSCALE = {
+      enabled: true,
+      version: "0.29.8",
+      hostname: "hs.example.com",
+      baseDomain: "mesh.internal",
+    };
+    type Addon = "gitea" | "headscale";
+
+    /** The app's server with `on` in the plan, and `runs` and `data` on the server. */
+    async function withAddons(o: {
+      on?: Partial<Record<Addon, unknown>>;
+      runs?: Addon[];
+      data?: Addon[];
+    }) {
+      const s = await deployed();
+      const plan = await readArtifact("plan", s.deps.paths.files.plan);
+      await writeArtifact(
+        "plan",
+        s.deps.paths.files.plan,
+        DeployPlanSchema.parse({
+          ...plan,
+          ...o.on,
+          // Headscale runs only without an edge proxy.
+          ...(o.on?.headscale === undefined ? {} : { dns: { ...plan.dns, proxied: false } }),
+        }),
+      );
+      s.host.facts = HostFactsSchema.parse({
+        ...s.host.facts,
+        containers: [
+          ...s.host.facts.containers,
+          ...(o.runs ?? []).map((id) => ({
+            name: `opscrew-${id}-1`,
+            project: `opscrew-${id}`,
+            ports: "",
+            running: true,
+          })),
+        ],
+        volumeProjects: [
+          ...s.host.facts.volumeProjects,
+          ...(o.data ?? []).map((id) => `opscrew-${id}`),
+        ],
+      });
+      s.handler.requests.length = 0;
+      return { s, applies: s.host.applies.length };
+    }
+
+    it.each([false, true])(
+      "stops before any change while the plan has them, naming the commands (--delete-data: %s)",
+      async (deleteData) => {
+        const { s, applies } = await withAddons({
+          on: { gitea: GITEA, headscale: HEADSCALE },
+          runs: ["gitea", "headscale"],
+          data: ["gitea", "headscale"],
+        });
+        const error = await expectError(
+          runDestroy(s.deps, { services: services(s), deleteData }),
+          "PHASE_PRECONDITION",
+        );
+        expect(error.message).toMatch(
+          /^Your server has self-hosted Gitea and self-hosted Headscale, .* Nothing was changed\.$/,
+        );
+        expect(error.hint).toContain("`opscrew addon disable gitea`");
+        expect(error.hint).toContain("`opscrew addon disable headscale`");
+        expect(s.handler.requests).toEqual([]);
+        expect(s.host.applies).toHaveLength(applies);
+        expect(s.engine.plans.filter((p) => p.destroy)).toEqual([]);
+      },
+    );
+
+    it.each([false, true])(
+      "goes on once they are off and says what stays (--delete-data: %s)",
+      async (deleteData) => {
+        const { s } = await withAddons({ data: ["gitea", "headscale"] });
+        const previews: DestroyPreview[] = [];
+        const result = await runDestroy(s.deps, {
+          services: services(s),
+          deleteData,
+          confirm: async (preview) => {
+            previews.push(preview);
+            return true;
+          },
+        });
+        const remaining = result.remaining.join("\n");
+        for (const text of deleteData ? [remaining, previews[0]?.dataWarning] : [remaining]) {
+          expect(text).toContain("Self-hosted Gitea's data stays on your server");
+          expect(text).toContain("label=com.docker.compose.project=opscrew-gitea");
+          expect(text).toContain("Self-hosted Headscale's data stays on your server");
+          expect(text).toContain("`rm -rf /srv/opscrew/addons/headscale`");
+        }
+      },
+    );
+
+    it("with the app's deploy key gone beside another app, goes on and names the add-on that stays", async () => {
+      const { s } = await withAddons({ on: { gitea: GITEA }, runs: ["gitea"], data: ["gitea"] });
+      const facts = withOtherApp({ facts: s.host.facts });
+      // An earlier destroy stopped after it took this app's key off the server.
+      s.host.facts = HostFactsSchema.parse({
+        ...facts,
+        deployUser: { ...facts.deployUser, keys: [OTHER_DEPLOY_KEY] },
+      });
+      const result = await runDestroy(s.deps, { services: services(s) });
+      expect(result.remaining.join("\n")).toContain(
+        "Self-hosted Gitea keeps running on your server",
+      );
+      expect(result.remaining.join("\n")).toContain("`docker compose -p opscrew-gitea down`");
+    });
+
+    it("stops with the commands to run by hand when one still runs beside the last app and nothing can turn it off", async () => {
+      const { s, applies } = await withAddons({ runs: ["gitea"], data: ["gitea"] });
+      const error = await expectError(
+        runDestroy(s.deps, { services: services(s) }),
+        "PHASE_PRECONDITION",
+      );
+      expect(error.hint).toContain("`docker compose -p opscrew-gitea down`");
+      expect(error.hint).toContain("`docker network rm -f opscrew-gitea-public`");
+      expect(s.host.applies).toHaveLength(applies);
+    });
+
+    it("keeps Headscale's access policy and backups in the commands that keep its data", async () => {
+      const { s, applies } = await withAddons({ runs: ["headscale"], data: ["headscale"] });
+      const error = await expectError(
+        runDestroy(s.deps, { services: services(s) }),
+        "PHASE_PRECONDITION",
+      );
+      expect(error.hint).toContain("`docker compose -p opscrew-headscale down`");
+      expect(error.hint).toContain(
+        "/sites/opscrew-headscale.* /srv/opscrew/addons/headscale/compose.yaml /srv/opscrew/addons/headscale/config/config.yaml`",
+      );
+      expect(error.hint).not.toContain("rm -rf");
+      expect(s.host.applies).toHaveLength(applies);
+    });
+
+    it("undoes the host setup after an earlier destroy, the add-on still in the plan", async () => {
+      const { s } = await withAddons({ on: { gitea: GITEA }, data: ["gitea"] });
+      const plan = await readArtifact("plan", s.deps.paths.files.plan);
+      const { gitea: _off, ...without } = plan;
+      await writeArtifact("plan", s.deps.paths.files.plan, without as typeof plan);
+      await runDestroy(s.deps, { services: services(s) });
+      const after = await readArtifact("plan", s.deps.paths.files.plan);
+      await writeArtifact(
+        "plan",
+        s.deps.paths.files.plan,
+        DeployPlanSchema.parse({ ...after, gitea: GITEA }),
+      );
+      const result = await runDestroy(s.deps, { services: services(s), undoHost: true });
+      expect(result.hostPlans?.undo).toMatch(/^[0-9a-f]{64}$/);
+    });
+  });
+
   it("with a second app on the server, removes only this app's parts: the other app and the edge stay", async () => {
     const s = await deployed();
     s.host.facts = withOtherApp({ facts: s.host.facts });

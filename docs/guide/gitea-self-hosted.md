@@ -218,9 +218,14 @@ npx opscrew addon disable gitea
 npx opscrew addon disable gitea --delete-data
 ```
 
-- **Server teardown (`opscrew destroy`):** destroying the app's server permanently deletes any
-  self-hosted Gitea repositories and database hosted on it. OpsCrew names Gitea in the destroy
-  confirmation prompt; back up or mirror your repositories off-server first.
+- **Removing the app (`opscrew destroy`):**
+  - **On a server OpsCrew created**, the server goes, and every self-hosted Gitea repository and the
+    database on it with it. OpsCrew names Gitea in the destroy confirmation prompt; back up or
+    mirror your repositories off-server first.
+  - **On your own server**, which stays, `destroy` doesn't remove Gitea. It stops before any change
+    while the app's plan has Gitea: turn it off first with `opscrew addon disable gitea`, which keeps
+    its data, or with `--delete-data`, which deletes it. When its data was kept, `destroy` ends with
+    the commands that remove it.
 - **Known gap — secret rotation:** `opscrew rotate` does not yet automate rotating Gitea's internal
   keys (`SECRET_KEY`, `INTERNAL_TOKEN`, JWT secrets) or Postgres password. Keep `gitea_secrets.json`
   backed up via `opscrew secrets backup` so re-enables always reuse the existing `SECRET_KEY`.

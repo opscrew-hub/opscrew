@@ -8,9 +8,11 @@ import type {
   RemoteExec,
 } from "@opscrew/contracts";
 import { Redactor, resolveProjectPaths } from "@opscrew/core";
+import { IMAGES } from "@opscrew/iac-templates";
 import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import type { PhaseDeps } from "../context";
+import { ownPlan } from "../testing";
 import {
   describeGiteaStatus,
   giteaDisable,
@@ -320,5 +322,95 @@ describe("giteaEnable / giteaDisable / giteaStatusOf", () => {
     ).rejects.toThrow(/first-app/);
     expect(approvals).toHaveLength(0);
     expect(calls).toHaveLength(0);
+  });
+});
+
+/**
+ * Your own server whose deploy login is root only through Docker: it answers a call that runs in
+ * the root image, and refuses what only root may do or read from any other.
+ */
+function dockerOnly(
+  calls: { command: string; input?: string }[],
+  answers: { fails?: string; token?: string },
+): RemoteExec {
+  return {
+    host: "198.51.100.10",
+    async run(command, options): Promise<CommandResult> {
+      calls.push({ command, ...(options?.input === undefined ? {} : { input: options.input }) });
+      const answer = (stdout: string, exitCode = 0) => ({ exitCode, stdout, stderr: "" });
+      if (command.includes("# opscrew-host: privilege")) return answer("docker\n");
+      if (!command.startsWith("docker run --rm -i --privileged")) return answer("", 1);
+      if (!command.includes(IMAGES.caddy.ref)) return answer("", 1);
+      const script = options?.input ?? "";
+      if (answers.fails !== undefined && script.includes(answers.fails)) return answer("", 1);
+      if (script.includes(".app-token' ]; then cat")) return answer(answers.token ?? "");
+      return answer(
+        script.includes("echo state=change") && script.includes("echo state=in-place")
+          ? "state=change\n"
+          : "",
+      );
+    },
+  };
+}
+
+describe("Gitea on your own server, whose deploy login is root only through Docker (#790)", () => {
+  const request = {
+    hostname: "git.example.com",
+    adminEmail: "admin@example.com",
+    skipOtherAppsCheck: true,
+  };
+  const TOKEN = "syntheticbottoken0123456789abcdef";
+
+  /** The workspace with a plan on your own server, and what OpsCrew warned. */
+  async function onOwnServer() {
+    const w = await makeWorkspace();
+    const warnings: string[] = [];
+    w.deps.reporter.warn = (text: string) => void warnings.push(text);
+    await writeArtifact("plan", w.deps.paths.files.plan, ownPlan({ deployed: true }));
+    return { ...w, warnings, plan: await readArtifact("plan", w.deps.paths.files.plan) };
+  }
+
+  it("enables it as root in the pinned image, reads the token as root, and removes it", async () => {
+    const { deps, plan, warnings } = await onOwnServer();
+    const calls: { command: string; input?: string }[] = [];
+    const remote = dockerOnly(calls, { token: `${TOKEN}\n` });
+    const enabled = await giteaEnable(deps, plan, { ...request, services: { remote } });
+    expect(enabled.hostApplied).toBe(true);
+    expect((await readGiteaSecrets(deps))?.appApiToken).toBe(TOKEN);
+    expect(calls.at(-1)?.input).toContain("/srv/opscrew/addons/gitea/.app-token");
+    expect(warnings.join()).not.toContain("API token");
+    const after = await readArtifact("plan", deps.paths.files.plan);
+    const disabled = await giteaDisable(deps, after, {
+      skipOtherAppsCheck: true,
+      services: { remote },
+    });
+    expect(disabled.hostApplied).toBe(true);
+    expect((await readArtifact("plan", deps.paths.files.plan)).gitea).toBeUndefined();
+  });
+
+  it("goes on with the same secrets when an earlier run stopped after writing them", async () => {
+    const { deps, plan } = await onOwnServer();
+    const stopped = dockerOnly([], { fails: "/etc/opscrew/host.json" });
+    await expect(
+      giteaEnable(deps, plan, { ...request, services: { remote: stopped } }),
+    ).rejects.toThrow();
+    const first = await readGiteaSecrets(deps);
+    expect(first).toBeDefined();
+    expect((await readArtifact("plan", deps.paths.files.plan)).gitea).toBeUndefined();
+
+    const remote = dockerOnly([], { token: TOKEN });
+    const again = await giteaEnable(deps, plan, { ...request, services: { remote } });
+    expect(again.status.enabled).toBe(true);
+    expect(await readGiteaSecrets(deps)).toEqual({ ...first, appApiToken: TOKEN });
+  });
+
+  it("says that the token isn't saved when it can't be read", async () => {
+    const { deps, plan, warnings } = await onOwnServer();
+    const remote = dockerOnly([], {});
+    await giteaEnable(deps, plan, { ...request, services: { remote } });
+    expect((await readGiteaSecrets(deps))?.appApiToken).toBeUndefined();
+    expect(warnings.join("\n")).toMatch(
+      /couldn't read its API token .* Run `opscrew addon enable gitea .*` again to save it\./,
+    );
   });
 });

@@ -212,6 +212,54 @@ async function expectUnchanged(w: World, before: string): Promise<void> {
   expect(await w.passwords()).toEqual({});
 }
 
+/** `db` on the user's own server `data`, whose login is root only through Docker (#790). */
+async function dockerLogin(grants: Grant[] = []) {
+  const w = await world(networked(splitPlan({ data: "own" }), grants, { data: freshFacts() }));
+  await updateServerAddresses(w.deps.paths, (current) => ({
+    ...current,
+    ownServers: { data: { host: "192.0.2.77", port: 22, user: "ops", agent: true } },
+  }));
+  return w;
+}
+
+describe("a login to your own server that is root only through Docker (#790)", () => {
+  const REFUSED = /becomes root only through Docker .* Nothing was changed\.$/;
+
+  it.each([false, true])(
+    "stops a grant before anything is written (full access: %s)",
+    async (full) => {
+      const w = await dockerLogin(
+        full ? [{ device: "laptop", service: "db", access: "read-only" }] : [],
+      );
+      const before = await readFile(w.deps.paths.files.plan, "utf8");
+      const file = loginFilePath(w.deps.paths, "laptop", "db");
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, "the read-only login");
+      const error = await failure(
+        vpnGrant(w.deps, "laptop", "db", {
+          services: w.services,
+          ...(full ? { full: true, yesFullAccess: true } : {}),
+        }),
+      );
+      expect(error.message).toMatch(REFUSED);
+      expect(await readFile(w.deps.paths.files.plan, "utf8")).toBe(before);
+      expect(await w.passwords()).toEqual({});
+      expect(existsSync(file)).toBe(true);
+      expect(w.handler.requests).toEqual([]);
+    },
+  );
+
+  it("stops a revoke before the login's file goes", async () => {
+    const w = await dockerLogin([{ device: "laptop", service: "db", access: "read-only" }]);
+    const file = loginFilePath(w.deps.paths, "laptop", "db");
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, "the read-only login");
+    const error = await failure(vpnRevoke(w.deps, "laptop", "db", { services: w.services }));
+    expect(error.message).toMatch(REFUSED);
+    expect(existsSync(file)).toBe(true);
+  });
+});
+
 describe("opscrew vpn grant", () => {
   it("gives the device a read-only Postgres login on the service's server, then admits it there, and returns the details once", async () => {
     const { plan, privateKeys, prefix } = split();
@@ -728,7 +776,9 @@ describe("opscrew vpn grant --login-file", () => {
     await mkdir(loginFilePath(w.deps.paths, "laptop", "db"), { recursive: true });
     const error = await failure(vpnRevoke(w.deps, "laptop", "db", { services: w.services }));
     expect(error.message).toContain("could not delete");
-    await expectUnchanged(w, before);
+    // The server was only looked at.
+    expect(w.applies).toEqual([]);
+    expect(await readFile(w.deps.paths.files.plan, "utf8")).toBe(before);
   });
 });
 
