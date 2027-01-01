@@ -180,7 +180,8 @@ export function ownOrNoCopy(repositoryCopy: string | undefined, record: Recovery
 /**
  * Stops with `SECRETS_COPY_CHANGED_ELSEWHERE` when the environment's copy in the repository is not
  * the one this computer last wrote or restored from: another computer updated it, so writing this
- * computer's files over it could lose that computer's secrets (FR-1417).
+ * computer's files over it could lose that computer's secrets (FR-1417). Without a record (a new
+ * clone or worktree) nothing says who wrote it, and the message says just that.
  */
 export function requireOwnCopy(
   paths: Pick<ProjectPaths, "root" | "artefactsDir">,
@@ -190,7 +191,9 @@ export function requireOwnCopy(
   if (ownOrNoCopy(repositoryCopy, record)) return;
   throw new OpsCrewError(
     "SECRETS_COPY_CHANGED_ELSEWHERE",
-    `${copyPath(paths)} in the repository is not the copy this computer last wrote: another computer updated it, so OpsCrew did not update it from this computer's files.`,
+    record.copySha256 === undefined
+      ? `${copyPath(paths)} is in the repository, but this checkout has no record of writing or restoring it, so OpsCrew can't tell whether it holds secrets this computer doesn't have. OpsCrew did not update it from this computer's files.`
+      : `${copyPath(paths)} in the repository is not the copy this computer last wrote: another computer or checkout updated it, so OpsCrew did not update it from this computer's files.`,
     {
       hint:
         "Run `opscrew secrets restore` first: it shows which files and generated values differ, by name only, and lets you choose which side to keep." +

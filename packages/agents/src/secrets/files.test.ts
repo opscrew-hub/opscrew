@@ -172,6 +172,39 @@ describe("the recovery copy's files", () => {
     expect(deps.redactor.redact(`x ${password} y`)).not.toContain(password);
   });
 
+  it("keep the values the user gave as plain readable, a secret and a derived value masked (#781)", async () => {
+    const deps = await createTestPhaseDeps();
+    const key = fakeSecret("stripe-live-key", "copy-plain");
+    const made = fakeSecret("generic-password", "copy-plain-made");
+    await writeAppValues(
+      deps,
+      { app: { env: [] } },
+      {
+        app: { FEATURE_MODE: "gradual", STRIPE_SECRET_KEY: key, CACHE_LINK: made },
+        build: { VITE_THEME: "midnight" },
+      },
+    );
+    const base = testPlan();
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      app: {
+        ...base.app,
+        env: [
+          { name: "FEATURE_MODE", secret: false, source: "user" },
+          { name: "VITE_THEME", secret: false, source: "user" },
+          { name: "STRIPE_SECRET_KEY", secret: true, source: "user" },
+          { name: "CACHE_LINK", secret: false, source: "derived" },
+        ],
+      },
+    });
+    await writeArtifact("plan", deps.paths.files.plan, plan);
+    await readLocalFiles(deps.paths, deps.redactor);
+    expect(deps.redactor.redact("gradual midnight")).toBe("gradual midnight");
+    for (const value of [key, made]) {
+      expect(deps.redactor.redact(`x ${value} y`)).not.toContain(value);
+    }
+  });
+
   it("mask every recorded value when the plan no longer reads, and still read the files", async () => {
     const deps = await createTestPhaseDeps();
     await writeAppValues(

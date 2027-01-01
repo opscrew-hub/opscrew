@@ -502,9 +502,17 @@ describe("changeAppValues on a server", () => {
       "GitHub cannot start the workflow opscrew-deploy.yml on main: Not Found.",
     );
     const inputs = dispatchedInputs(w.github, [refusal]);
-    await expect(w.change({ set: { STRIPE_SECRET_KEY: NEW_KEY }, redeploy: true })).rejects.toBe(
-      refusal,
-    );
+    await expect(
+      w.change({ set: { STRIPE_SECRET_KEY: NEW_KEY }, redeploy: true }),
+    ).rejects.toMatchObject({
+      code: refusal.code,
+      // The values are stored by then, and the error says so (#781).
+      message: expect.stringMatching(
+        /^The change to STRIPE_SECRET_KEY in prod is stored already.*Not Found\.$/,
+      ),
+      hint: expect.stringContaining("Start opscrew-deploy.yml on main at GitHub"),
+      cause: refusal,
+    });
     expect(inputs).toEqual([{ values_only: "true" }]);
   });
 

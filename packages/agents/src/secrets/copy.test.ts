@@ -430,6 +430,7 @@ describe("refreshRecoveryCopy", () => {
     await writeLocal(deps, { "state/server.json": '{"ipv4":"203.0.113.11"}\n' });
     const error = await failure(refreshRecoveryCopy(deps, PLAN));
     expect(error.code).toBe("SECRETS_COPY_CHANGED_ELSEWHERE");
+    expect(error.message).toContain("another computer or checkout updated it");
     expect(error.hint).toContain("opscrew secrets restore");
     expect(sops.calls).toHaveLength(1);
 
@@ -439,9 +440,11 @@ describe("refreshRecoveryCopy", () => {
       { path: "opscrew/secrets.sops.json", content: "{}\n", kind: "doc" },
     ]);
     await writeLocal(fresh.deps, provisionedFiles());
-    expect((await failure(refreshRecoveryCopy(fresh.deps, PLAN))).code).toBe(
-      "SECRETS_COPY_CHANGED_ELSEWHERE",
-    );
+    const unknown = await failure(refreshRecoveryCopy(fresh.deps, PLAN));
+    expect(unknown.code).toBe("SECRETS_COPY_CHANGED_ELSEWHERE");
+    // Nothing says who wrote it, so the message doesn't either.
+    expect(unknown.message).toContain("this checkout has no record of writing or restoring it");
+    expect(unknown.message).not.toContain("updated it");
   });
 
   it("without sops: a warning, the local files as they were, nothing recorded or written (FR-1416)", async () => {
