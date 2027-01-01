@@ -306,7 +306,6 @@ import {
   elixirSettingsOf,
 } from "./elixir-runtime";
 import { encryptedEnvSummary } from "./encrypted-env";
-import { serverSecretsSummary } from "./server-secrets";
 import { keepFolderCopies } from "./folder-copies";
 import { gameExtraDiskGb, gameServerFit } from "./game-capacity";
 import {
@@ -457,6 +456,7 @@ import {
 import { resolveRuntime } from "./runtime-version";
 import { checkPoolSize, withLoadBalancerCost } from "./scaling";
 import { applied, appServerChange, deployedAppServer } from "./server-changes";
+import { serverSecretsSummary } from "./server-secrets";
 import {
   buildServerlessOption,
   pagesAllowedFor,
