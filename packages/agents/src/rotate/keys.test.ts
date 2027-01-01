@@ -1051,6 +1051,45 @@ describe("rotateSshKey: the deploy key off GitHub", () => {
     },
   );
 
+  it("keeps the old key when it can't tell whether, or which, deploy started", async () => {
+    const lost = await azure();
+    lost.host.onTrigger = async () => {
+      throw new OpsCrewError("PROVIDER_ERROR", "Lost.");
+    };
+    const unnamed = await azure();
+    unnamed.host.named = false;
+    for (const [w, said] of [
+      [lost, "can't tell whether Azure DevOps started"],
+      [unnamed, "didn't say which run it is"],
+    ] as const) {
+      const error = await failure(w.run());
+      expect(error.message).toContain(said);
+      expect(error.message).toContain("The old key still works beside the new one");
+      expect(error.hint).toContain("`opscrew rotate deploy-key` again");
+      await oldKeyWorks(w);
+      expect(await deployKeyNow(w)).toBe(w.old.publicKeyOpenSsh);
+    }
+  });
+
+  it("says what is deleted and what else the plan reaches, and binds the hash to it", async () => {
+    const w = await azure(new ScriptedApprovalHandler(() => false));
+    await failure(w.run());
+    await failure(w.run());
+    const moved = { ...w.plan, cicd: { ...w.plan.cicd, branch: "release" } };
+    await failure(
+      rotateSshKey(w.deps, moved, "deploy-key", {
+        platform: w.host.setup(),
+        remote: w.servers.remote,
+        sleep: async () => {},
+      }),
+    );
+    const [first, same, other] = w.handler.requests;
+    expect(first?.details).toContain("deletes the secure file it replaces");
+    expect(first?.details).toContain("every pipeline in that project, your own included");
+    expect(same?.planHash).toBe(first?.planHash);
+    expect(other?.planHash).not.toBe(first?.planHash);
+  });
+
   it("goes on following after a read that failed", async () => {
     const w = await azure();
     const busy = new OpsCrewError("PROVIDER_ERROR", "Busy.");
@@ -1083,7 +1122,7 @@ describe("rotateSshKey: the deploy key off GitHub", () => {
       }),
     );
     const stopped = await failure(late.run());
-    expect(stopped.message).toContain("Azure DevOps still has the old key.");
+    expect(stopped.message).toContain("This run changed nothing in Azure DevOps.");
     expect(late.host.calls).toEqual([]);
     await oldKeyWorks(late);
   });

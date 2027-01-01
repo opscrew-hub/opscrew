@@ -31,6 +31,9 @@ export class FakePipelines {
   /** Runs when the deploy starts: what the servers hold then. */
   onTrigger: () => Promise<void> = async () => {};
 
+  /** Whether starting a deploy says which run it is. */
+  named = true;
+
   get client(): GitPlatformClient {
     return this as unknown as GitPlatformClient;
   }
@@ -85,7 +88,7 @@ export class FakePipelines {
   async triggerPipeline(_remote: unknown, input: { ref: string; workflowFile?: string }) {
     this.calls.push(`run ${input.workflowFile} ${input.ref}`);
     await this.onTrigger();
-    return this.run("queued");
+    return this.named ? this.run("queued") : undefined;
   }
   async getPipelineRun() {
     const read = this.reads.length > 1 ? this.reads.shift() : this.reads[0];

@@ -40,6 +40,8 @@ export interface PlatformHost {
   repository: string;
   /** The branch the deploy pipeline runs from. */
   branch: string;
+  /** The deploy pipeline's file, which the proof runs. */
+  workflowPath: string;
   /** The environment whose secrets the pipeline reads, when the host keeps them by environment. */
   environment: string | undefined;
   /** What storing a secret changes there besides the secret, for the approval. */
@@ -78,13 +80,14 @@ export async function platformHost(
     name,
     repository: remote.fullPath,
     branch,
+    workflowPath,
     environment,
     notes: [
       ...(pipeline === undefined || access === undefined ? [] : [access({ remote, ...pipeline })]),
       ...(client.restrictPipelineVariables === undefined
         ? []
         : [
-            `Pipeline variables stay turned off in the project holding ${remote.fullPath}, or are turned off, so no run can replace the secret.`,
+            `Turns off pipeline variables in the project holding ${remote.fullPath}, unless they are off already, so no one can replace the secret when starting a pipeline. This applies to every pipeline in that project, your own included.`,
           ]),
     ],
     requireNoDeploy: async (again, unchanged) => {

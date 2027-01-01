@@ -254,6 +254,8 @@ interface KeyPlan {
   secret: SecretPlace | undefined;
   /** `owner/repo`. */
   repository: string;
+  /** What else is approved where the Git host isn't GitHub. */
+  host: PlatformHost | undefined;
 }
 
 function planHash(deps: PhaseDeps, plan: DeployPlan, keyPlan: KeyPlan): string {
@@ -272,6 +274,13 @@ function planHash(deps: PhaseDeps, plan: DeployPlan, keyPlan: KeyPlan): string {
         via: holder.via,
       })),
       secret: keyPlan.secret ?? null,
+      ...(keyPlan.host === undefined
+        ? {}
+        : {
+            branch: keyPlan.host.branch,
+            workflow: keyPlan.host.workflowPath,
+            notes: keyPlan.host.notes,
+          }),
     }),
   );
 }
@@ -328,9 +337,8 @@ async function approve(
   keyPlan: KeyPlan,
   again: string,
   branch: string,
-  host: PlatformHost | undefined,
 ): Promise<string> {
-  const { which, holders, secret, repository } = keyPlan;
+  const { which, holders, secret, repository, host } = keyPlan;
   const at = host?.name ?? "GitHub";
   const name = NAMES[which];
   const hash = planHash(deps, plan, keyPlan);
@@ -613,10 +621,10 @@ export async function rotateSshKey(
         holders,
         secret,
         repository,
+        host,
       },
       again,
       branch,
-      host,
     );
     try {
       await addEverywhere(deps, which, {
@@ -631,7 +639,7 @@ export async function rotateSshKey(
         await setSecretAt(deps, onlyGitHub(services), secret, next.privateKeyOpenSsh);
       } else if (secret !== undefined && host !== undefined) {
         // A run queued since would look for the file the new one replaces.
-        await host.requireNoDeploy(again, `${host.name} still has the old key.`);
+        await host.requireNoDeploy(again, `This run changed nothing in ${host.name}.`);
         await host.limit();
         deps.reporter.step(`Replacing ${secretText(secret, repository, host)}`);
         await host.store(secret.name, next.privateKeyOpenSsh);
@@ -669,10 +677,10 @@ export async function rotateSshKey(
         holders,
         secret,
         repository,
+        host,
       },
       again,
       branch,
-      host,
     );
   }
   try {

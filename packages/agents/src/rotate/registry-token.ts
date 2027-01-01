@@ -49,6 +49,9 @@ export async function replaceRegistryLogin(
       place: host.environment ?? null,
       secrets: [userSecret, tokenSecret],
       image,
+      branch: host.branch,
+      workflow: host.workflowPath,
+      notes: host.notes,
       fingerprint: sha256Hex(`${user}\n${token}`),
     }),
   );
@@ -74,14 +77,19 @@ export async function replaceRegistryLogin(
     deps.reporter.step(`Asking the registry whether the new login may push and pull ${image}`);
     await checkRegistryLogin(deps, { image, user, token });
     await host.requireNoDeploy(again, "");
-    await host.limit();
   } catch (error) {
     throw continued(error, {
-      said: `${host.name} still has the old login, and the deploys go on with it.`,
+      said: `This run changed nothing in ${host.name}.`,
       next: `Then run \`${again}\` again.`,
       fallback: `Fix what it names (a token of the registry that may push and pull this image). Where this computer can't reach the registry, \`opscrew provision\` stores the login without asking it. `,
     });
   }
+  await host.limit().catch((error: unknown) => {
+    throw continued(error, {
+      said: `This run didn't replace the login in ${host.name}.`,
+      next: `Then run \`${again}\` again.`,
+    });
+  });
   deps.reporter.step(`Replacing ${secrets}`);
   await host.store(userSecret, user).catch((error: unknown) => {
     throw continued(error, {

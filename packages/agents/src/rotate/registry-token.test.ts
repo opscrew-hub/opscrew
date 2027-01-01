@@ -15,12 +15,14 @@ const SESSION = fakeSecret("generic-password", "registry-new-session");
 const USER = "OPSCREW_REGISTRY_USER";
 const SECRET = "OPSCREW_REGISTRY_TOKEN";
 
-async function world(approve = true) {
+async function world(approve: boolean | (() => boolean) = true) {
   const plan = DeployPlanSchema.parse({ ...testPlan({ deployed: true }), cicd: AZURE_CICD });
   const registry = new FakeRegistry();
   registry.login = `acme:${TOKEN}`;
   registry.session = SESSION;
-  const handler = new ScriptedApprovalHandler(() => approve);
+  const handler = new ScriptedApprovalHandler(() =>
+    typeof approve === "boolean" ? approve : approve(),
+  );
   const deps = await createTestPhaseDeps({
     approvalHandler: handler,
     env: { [USER]: "acme", [SECRET]: TOKEN },
@@ -78,6 +80,7 @@ describe("replaceToken: the registry's login off GitHub", () => {
     // The same login again is no new one.
     const again = await failure(run());
     expect(again.code).toBe("INVALID_INPUT");
+    expect(again.hint).toContain("a deploy that passes, then deleting the old ones");
     expect(host.calls).toHaveLength(5);
   });
 
@@ -94,7 +97,7 @@ describe("replaceToken: the registry's login off GitHub", () => {
       const { registry, deps, host, run } = await world();
       Object.assign(registry, change);
       const error = await failure(run());
-      expect(error.message).toContain("Azure DevOps still has the old login");
+      expect(error.message).toContain("This run changed nothing in Azure DevOps.");
       expect(error.hint).toContain("`opscrew rotate registry-token`");
       expect(error.hint).toContain("`opscrew provision`");
       expect(host.calls).toEqual([]);
@@ -109,6 +112,37 @@ describe("replaceToken: the registry's login off GitHub", () => {
     expect(error.message).toContain("Nothing was changed.");
     expect(handler.requests).toEqual([]);
     expect(host.calls).toEqual([]);
+  });
+
+  it("stores nothing when a deploy was queued since the approval", async () => {
+    const late = await world(() => {
+      late.host.listed = ["queued"];
+      return true;
+    });
+    const error = await failure(late.run());
+    expect(error.message).toContain("is queued or runs");
+    expect(error.message).toContain("This run changed nothing in Azure DevOps.");
+    expect(late.host.calls).toEqual([]);
+  });
+
+  it("says what a deploy may find when the user name can't be stored", async () => {
+    const { host, run } = await world();
+    host.failing = [USER];
+    const error = await failure(run());
+    expect(error.message).toContain("may have the new user name with the old token");
+    expect(error.hint).toContain("`opscrew rotate registry-token` again now");
+    expect(host.secrets.size).toBe(0);
+  });
+
+  it("binds the approval to the branch the proof deploys", async () => {
+    const { deps, plan, host, handler, run } = await world(false);
+    await failure(run());
+    await failure(run());
+    const moved = { ...plan, cicd: { ...plan.cicd, branch: "release" } };
+    await failure(replaceToken(deps, moved, "registry-token", { platform: host.setup() }));
+    const [first, same, other] = handler.requests.map((r) => r.planHash);
+    expect(same).toBe(first);
+    expect(other).not.toBe(first);
   });
 
   it("stores the token again when that fails once, and says what a deploy finds when it fails twice", async () => {

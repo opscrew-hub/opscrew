@@ -436,7 +436,13 @@ export async function replaceToken(
     throw new OpsCrewError(
       "INVALID_INPUT",
       `${variable} ${many ? "hold" : "holds"} the ${title} OpsCrew already knows, not ${many ? "new ones" : "a new one"}. Nothing was changed.`,
-      { hint: setFirst },
+      {
+        // `provision` stores this login too, and then its rotation has nothing left to replace.
+        hint:
+          name === "registry-token"
+            ? `If \`opscrew provision\` stored ${it} after you set ${it}, only two things are left: a deploy that passes, then deleting the old ones ${onPage(page)}. To replace ${it}: ${setFirst}`
+            : setFirst,
+      },
     );
   }
   const inventory = await credentialInventory(deps, plan);
