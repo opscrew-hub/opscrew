@@ -860,6 +860,8 @@ function railpackSteps(plan: DeployPlan): string[] {
     ...(php ? ["RAILPACK_PHP_EXTENSIONS=${{ steps.prepare.outputs.php_extensions }}"] : []),
   ];
   const fromFile = fileBuildSecrets(plan);
+  // Railpack leaves a name with an empty value out of its plan, and the build never gets that secret.
+  const named = fromFile.length === 0 ? "" : "named";
   return [
     ...installTool(plan, "railpack", "Railpack"),
     "- id: prepare",
@@ -875,11 +877,11 @@ function railpackSteps(plan: DeployPlan): string[] {
       `values=(${prepared.map((setting) => `--env ${setting}`).join(" ")})`,
       ...envPairs("values", '"${BUILD_ENV:-}"'),
       ...buildSecretsOf(plan).flatMap(() =>
-        envPairs("values", '"${BUILD_SECRETS:-}"', '"${line%%=*}="'),
+        envPairs("values", '"${BUILD_SECRETS:-}"', `"\${line%%=*}=${named}"`),
       ),
       ...(fromFile.length === 0
         ? []
-        : [`values+=(${fromFile.map(({ name }) => `--env ${name}=`).join(" ")})`]),
+        : [`values+=(${fromFile.map(({ name }) => `--env ${name}=${named}`).join(" ")})`]),
       "for attempt in 1 2 3; do",
       "  code=0",
       `  railpack prepare ${context} --plan-out "$RUNNER_TEMP/railpack-plan.json" --info-out "$RUNNER_TEMP/railpack-info.json" ${arrayArgs(plan, "values")} || code=$?`,

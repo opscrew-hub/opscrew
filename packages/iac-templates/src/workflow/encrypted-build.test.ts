@@ -137,6 +137,13 @@ describe("the pipelines of such a build", () => {
     }
   });
 
+  it("names each secret to Railpack with a value, as it leaves a name without one out of its plan", () => {
+    const steps = buildSteps(buildPlan("github-actions", { builder: "railpack" }));
+    const script = steps.find(({ id }) => id === "prepare")?.run ?? "";
+    expect(script).toContain("--env NPM_TOKEN=named");
+    expect(script).toContain('--env "${line%%=*}=named"');
+  });
+
   it("gives the finished image the provenance and the SBOM it has without the file", () => {
     const script = buildSteps(buildPlan()).find(({ id }) => id === "push")?.run;
     expect(script).toContain('--provenance "mode=max,builder-id=$GITHUB_SERVER_URL/');
