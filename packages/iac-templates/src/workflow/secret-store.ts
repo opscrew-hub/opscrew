@@ -52,6 +52,10 @@ export function deployValueEnv(plan: DeployPlan, values: readonly DeployValue[])
   );
 }
 
+/** The line of a deploy that says where the store is, before it reads it. */
+export const storeLine = (plan: DeployPlan): string =>
+  `store=${appDir(plan)}/${SECRET_STORE.folder}`;
+
 /**
  * POSIX sh that takes the store's lock and checks the store: a set with its version id, each file it
  * names, and each of `values` that isn't optional. Anything missing stops the job, naming the command
@@ -63,12 +67,11 @@ function openStore(
   values: readonly DeployValue[],
   o: { annotate: boolean; unchanged: boolean },
 ): string[] {
-  const store = `${appDir(plan)}/${SECRET_STORE.folder}`;
   const required = values.filter(({ optional }) => optional !== true).map(({ name }) => name);
   const again = `${o.unchanged ? "Nothing was changed. " : ""}Run \`${provisionCommand(plan)}\` on the computer that set the app up, which writes them again, then deploy again.`;
   const say = `${o.annotate ? "::error::" : ""}The app's deploy secrets on its server`;
   return [
-    `store=${store}`,
+    storeLine(plan),
     `store_stop() { printf '%s\\n' ${shellQuote(say)}" $1. "${shellQuote(again)}${o.annotate ? "" : " >&2"}; exit 1; }`,
     `if [ ! -r "$store/${SECRET_STORE.version}" ] || [ ! -r "$store.lock" ]; then store_stop "are missing ($store)"; fi`,
     'exec 8< "$store.lock"',
