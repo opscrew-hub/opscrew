@@ -218,6 +218,8 @@ export interface ApprovedStoreWrite {
   /** The plan's hash, and whether it changes anything. */
   hash: string;
   changes: boolean;
+  /** The version id the store has once it is written. */
+  version: string;
   /** With `planOnly`, nothing is written. */
   write(): Promise<ServerSecretsResult>;
 }

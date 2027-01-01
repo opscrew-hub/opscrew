@@ -22,6 +22,7 @@ import { cancelTerm, destroyTexts, snapshotsOutlive } from "../destroy/texts";
 import { commandFlags } from "../environments/choice";
 import { lostWritesNote } from "../move/copies";
 import { publishDeploySetup } from "../provision";
+import { settleStoreMove } from "../provision/server-secrets";
 import { previousBucketKeyFile } from "../provision/storage";
 import { deployBranchOf, endBilling, readOldOwnServer, trackedFiles } from "../shared";
 import { reasonOf } from "../shared/errors";
@@ -71,6 +72,7 @@ import { cloudProviders, moveSide, placeWords, sideWords } from "./sides";
 import { finishSiteMove } from "./site-end";
 import { pendingStop } from "./steps";
 import { startStoppedApp } from "./stopped-app";
+import { requireSameStoreSetting } from "./store";
 import { requireSwitchSettled } from "./switch";
 import {
   ABORT_COMMAND,
@@ -334,6 +336,7 @@ async function finish(
   );
   const storage = keys === undefined ? [] : await writeStorageFiles(session, finalPlan);
   await endMoveKey(deps, move, "finished");
+  await settleStoreMove(deps, "new");
   await savePlan(session, finalPlan);
   await removeSnapshotRecord(deps, "retarget");
   await clearPending(deps);
@@ -359,6 +362,12 @@ async function finish(
         : [comesBackText(session.plan, oldSideTarget(move))]),
       ...(lost ? lostLeft(from.provider, app) : []),
       ...(rotate.length === 0 ? [] : [rotate.join("\n")]),
+    );
+  }
+  // The new server's runner is installed without them, and a move schedules none.
+  if (isCloudProvider(fresh.provider) && finalPlan.snapshots?.drills !== undefined) {
+    remaining.push(
+      `The restore drills are not scheduled on ${sideWords(fresh, "new")} yet: the next \`opscrew provision${await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app)}\` schedules them.`,
     );
   }
   // A website beside a first app whose server's firewall doesn't fit it yet (108).
@@ -450,6 +459,7 @@ export async function finishRetarget(
     if (ended !== undefined) return ended;
     throw noMove("finish");
   }
+  await requireSameStoreSetting(deps, plan, move);
   // A site's move between site hosts finishes in steps of its own (plan.md "6.").
   if (isServerlessTarget(plan.target)) return finishSiteMove(deps, plan, options);
   if (inCloudMove(plan)) return finishCloudMove(deps, plan, options);

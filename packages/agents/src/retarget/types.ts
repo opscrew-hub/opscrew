@@ -20,6 +20,7 @@ import type { OwnServerAnswers } from "../interview/own-server";
 import type { PortainerAnswers } from "../interview/portainer";
 import type { ImageReads } from "../promote/types";
 import type { GitHubApi, ProvisionServices } from "../provision";
+import type { ServerSecretsServices } from "../provision/server-secrets";
 import type { ServerAddress, SharesReference } from "../shared";
 import type { LostProbe } from "./lost-check";
 import type { CloudProbe } from "./managed-probe";
@@ -33,7 +34,9 @@ export interface RetargetGitHubApi
       | "deleteBranch"
       // The build of a promoted site, which a move deploys again.
       | "runArtifacts"
-    > {
+    >,
+    // The deploys that wait for a runner, which an abort names.
+    Partial<Pick<GitHubClient, "listWorkflowRuns">> {
   /** Waits for the dispatched run `runId` to complete. */
   waitForWorkflowRun(
     owner: string,
@@ -56,39 +59,41 @@ export interface RetargetGitHubApi
  */
 export interface RetargetServices
   extends Pick<
-    ProvisionServices,
-    | "engine"
-    | "cloudflare"
-    | "tcpConnect"
-    | "remote"
-    | "askEnv"
-    | "askEnvBatch"
-    | "askStorageKey"
-    // The sides on the user's own server and in their Portainer.
-    | "own"
-    | "runnerGitHub"
-    // The runner's host adapter on a server OpsCrew created (`runner: server`, #774).
-    | "runnerHost"
-    | "gitPlatform"
-    | "portainer"
-    // A site's move: OpsCrew's rules in the zone, and the Pages verification record's value.
-    | "sharedCloudflare"
-    | "askPagesVerification"
-    // The private network's and the monitoring's host plans on servers OpsCrew created.
-    | "serverHost"
-    // The look for apps from other repositories on the server a move starts from.
-    | "otherApps"
-    // The firewalls a provider's connector applies (ADR 0029, D8).
-    | "firewalls"
-    // The object storage a server's design orders, in a move from a managed cloud (104).
-    | "objectStorage"
-    // OpsCrew Managed DNS (#187): the domain's records at the cutover.
-    | "dnssrv"
-    // A third-party edge or DNS provider (#607): its key's check, its zone and its origin server.
-    | "edgeFetch"
-    // A lost app server's servers on demand, deleted from this computer (100, 105).
-    | "serverPool"
-  > {
+      ProvisionServices,
+      | "engine"
+      | "cloudflare"
+      | "tcpConnect"
+      | "remote"
+      | "askEnv"
+      | "askEnvBatch"
+      | "askStorageKey"
+      // The sides on the user's own server and in their Portainer.
+      | "own"
+      | "runnerGitHub"
+      // The runner's host adapter on a server OpsCrew created (`runner: server`, #774).
+      | "runnerHost"
+      | "gitPlatform"
+      | "portainer"
+      // A site's move: OpsCrew's rules in the zone, and the Pages verification record's value.
+      | "sharedCloudflare"
+      | "askPagesVerification"
+      // The private network's and the monitoring's host plans on servers OpsCrew created.
+      | "serverHost"
+      // The look for apps from other repositories on the server a move starts from.
+      | "otherApps"
+      // The firewalls a provider's connector applies (ADR 0029, D8).
+      | "firewalls"
+      // The object storage a server's design orders, in a move from a managed cloud (104).
+      | "objectStorage"
+      // OpsCrew Managed DNS (#187): the domain's records at the cutover.
+      | "dnssrv"
+      // A third-party edge or DNS provider (#607): its key's check, its zone and its origin server.
+      | "edgeFetch"
+      // A lost app server's servers on demand, deleted from this computer (100, 105).
+      | "serverPool"
+    >,
+    // The host adapter of the deploy secrets' store on a server (#774).
+    Pick<ServerSecretsServices, "host" | "randomBytes"> {
   /** Credential checks per provider (default: `vpsConnector(id).verifyCredentials`). */
   providers?: Partial<
     Record<VpsProviderId, { configured: boolean; verify(): Promise<CredentialCheck> }>

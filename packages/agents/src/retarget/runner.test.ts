@@ -2,26 +2,19 @@
  * Which server takes a push in a move of an app with `runner: server` (#774, T12210): GitHub gives
  * the deploy job to a runner with the label, so it is on one runner at most, whatever step stops.
  */
-import type {
-  ApplyOptions,
-  ApplyResult,
-  HostPlan,
-  RunnerFact,
-  RunnerFacts,
-} from "@opscrew/connector-ssh-host";
-import type { RemoteExec } from "@opscrew/contracts";
-import { findExecutable, sha256Hex } from "@opscrew/core";
+import { findExecutable } from "@opscrew/core";
 import { beforeEach, describe, expect, it } from "vitest";
-import { FakeCloudRunnerHost } from "../runners/__fixtures__/cloud-host";
+import { cliAnswer, listedRunner, OLD_IPV4 } from "../testing";
+import { NEW_IPV4 } from "./__fixtures__/pairs";
 import {
-  cliAnswer,
-  FakeHostServer,
-  FakeRunnerGitHub,
-  listedRunner,
-  OLD_IPV4,
-  preparedServerFacts,
-} from "../testing";
-import { NEW_IPV4, type PairOptions, pairHarness } from "./__fixtures__/pairs";
+  type Kinds,
+  LABEL,
+  NEW_RUNNER,
+  nameOn,
+  OLD_RUNNER,
+  type RunnerMove,
+  runnerMove,
+} from "./__fixtures__/runners";
 import { abortRetarget } from "./abort";
 import { finishRetarget } from "./finish";
 import { moveRunnerLabel } from "./runner";
@@ -29,122 +22,8 @@ import { moveOf } from "./session";
 import { moveSide } from "./sides";
 import { deployStep, prepareStep } from "./steps";
 
-const LABEL = "opscrew-shop-prod";
-const nameOn = (host: string) => `${sha256Hex(host).slice(0, 8)}-shop-prod`;
-const OLD_RUNNER = nameOn(OLD_IPV4);
-const NEW_RUNNER = nameOn(NEW_IPV4);
-
-/** GitHub with the runners: `servers` is who takes a push, after each change of the runners. */
-class JobGitHub extends FakeRunnerGitHub {
-  /** `old`, `new`, or `nobody` while a push waits; never more than one. */
-  readonly servers: string[] = ["old"];
-  override runners = [listedRunner(1, OLD_RUNNER, LABEL)];
-  /** Thrown by a deletion. */
-  refuses: Error | undefined;
-
-  who(): string {
-    const taking = this.runners.filter((runner) => runner.labels.includes(LABEL));
-    expect(taking.length).toBeLessThanOrEqual(1);
-    const name = taking[0]?.name;
-    return name === undefined ? "nobody" : name === NEW_RUNNER ? "new" : "old";
-  }
-  note(): void {
-    if (this.servers.at(-1) !== this.who()) this.servers.push(this.who());
-  }
-  override async addRunnerLabel(owner: string, repo: string, id: number, label: string) {
-    await super.addRunnerLabel(owner, repo, id, label);
-    this.note();
-  }
-  override async removeRunnerLabel(owner: string, repo: string, id: number, label: string) {
-    await super.removeRunnerLabel(owner, repo, id, label);
-    this.note();
-  }
-  override async deleteRunner(owner: string, repo: string, id: number) {
-    if (this.refuses !== undefined) throw this.refuses;
-    await super.deleteRunner(owner, repo, id);
-    this.note();
-  }
-  /** What a runner's step did: registered under its name, with the label, or gone. */
-  applied(plan: HostPlan): RunnerFact[] | undefined {
-    const step = plan.steps.find((s) => s.id === "github-runner" && s.state === "change");
-    if (step === undefined) return undefined;
-    const { name, label, app, version, repositoryUrl, remove } = step.params;
-    if (remove === true) return [];
-    this.runners = [...this.runners, listedRunner(2, String(name), String(label))];
-    this.note();
-    return [
-      {
-        app: String(app),
-        registered: true,
-        active: true,
-        unitCurrent: true,
-        version: String(version),
-        label: String(label),
-        repositoryUrl: String(repositoryUrl),
-      },
-    ];
-  }
-}
-
-/** The user's own server, whose host plan registers the runner at GitHub. */
-class OwnHost extends FakeHostServer {
-  ageKey: string | undefined;
-  constructor(
-    readonly api: JobGitHub,
-    projectId: string,
-  ) {
-    super(preparedServerFacts(projectId));
-  }
-  override async apply(remote: RemoteExec, plan: HostPlan, options: ApplyOptions) {
-    const result: ApplyResult = await super.apply(remote, plan, options);
-    const runners = this.api.applied(plan);
-    if (runners !== undefined) this.facts = { ...this.facts, runners };
-    return runners?.length === 1 && this.ageKey !== undefined
-      ? { ...result, runnerAgeRecipients: { shop: this.ageKey } }
-      : result;
-  }
-}
-
-/** A server OpsCrew created, the same way. */
-class CloudHost extends FakeCloudRunnerHost {
-  constructor(readonly api: JobGitHub) {
-    super();
-    const apply = this.apply;
-    this.apply = async (remote, plan, options) => {
-      const result = await apply(remote, plan, options);
-      this.api.applied(plan);
-      return result;
-    };
-  }
-  override inspect = async (): Promise<RunnerFacts> => this.facts;
-}
-
-type Kinds = ["hetzner", "own"] | ["own", "hetzner"];
-
-/** A move of an app whose deploys run on its server, at step `created` unless said otherwise. */
-async function runnerMove([from, to]: Kinds, options: PairOptions = {}) {
-  const h = await pairHarness(from, to, {
-    step: "created",
-    environment: { runner: "server" },
-    ...options,
-  });
-  const api = new JobGitHub();
-  const own = new OwnHost(api, h.paths.projectId);
-  const cloud = new CloudHost(api);
-  Object.assign(h.services, {
-    own: { ...h.services.own, host: own },
-    runnerHost: cloud,
-    runnerGitHub: api,
-  });
-  h.session.services = h.services;
-  h.github.runsOn = () => {
-    const who = api.who();
-    if (who === "nobody") throw new Error("the deploy waits: no runner has its label");
-    return who === "new" ? NEW_IPV4 : OLD_IPV4;
-  };
-  return { ...h, api, own, cloud, to };
-}
-type RunnerMove = Awaited<ReturnType<typeof runnerMove>>;
+/** What the approval and the warning say of a push in between. */
+const FIRST = /may run first on [^;]*new server[^;]*; the move deploys again after it/;
 
 /** The host plans applied on the new server. */
 const applies = (h: RunnerMove) => (h.to === "own" ? h.own.applies : h.cloud.applies);
@@ -184,6 +63,7 @@ describe.skipIf(!findExecutable("git"))("the server's runner in a move (#774)", 
         for (const part of [OLD_RUNNER, NEW_RUNNER, LABEL, "waits at GitHub", "24 hours"]) {
           expect(asked?.details).toContain(part);
         }
+        expect(asked?.details).toMatch(FIRST);
         for (const address of [OLD_IPV4, NEW_IPV4]) expect(asked?.details).not.toContain(address);
       });
 
@@ -219,6 +99,7 @@ describe.skipIf(!findExecutable("git"))("the server's runner in a move (#774)", 
         await expect(deployStep(h.session, {})).rejects.toMatchObject({ code: "APPROVAL_REFUSED" });
         expect(h.api.who()).toBe("nobody");
         expect(h.reporter.text()).toContain("a push waits at GitHub for up to 24 hours");
+        expect(h.reporter.text()).toMatch(FIRST);
         h.handler.answer = () => true;
         await deployStep(h.session, {});
         expect(h.api.servers).toEqual(["old", "nobody", "new"]);
@@ -313,10 +194,27 @@ describe.skipIf(!findExecutable("git"))("the server's runner in a move (#774)", 
     const other = nameOn("10.0.0.2");
     h.api.runners = [listedRunner(1, other, LABEL)];
     await deployed(h);
-    expect(labelAsks(h)[0]?.details).toContain(other);
+    expect(labelAsks(h)[0]?.details).toContain(`${other} on`);
+    expect(labelAsks(h)[0]?.details).toContain("the only other runner of this app and environment");
     await abort(h);
     expect(h.api.runners).toMatchObject([{ name: other }]);
     expect(h.api.who()).toBe("old");
+  });
+
+  it("stops and names them when several runners could be the old server's, also one without the label", async () => {
+    const h = await runnerMove(["hetzner", "own"]);
+    const [one, two] = [nameOn("10.0.0.2"), nameOn("10.0.0.3")];
+    h.api.runners = [
+      listedRunner(1, one, LABEL),
+      { ...listedRunner(2, two, LABEL), labels: ["self-hosted"] },
+    ];
+    await expect(deployStep(h.session, {})).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining(`${one} and ${two}`),
+    });
+    expect(labelAsks(h)).toEqual([]);
+    expect(h.api.servers).toEqual(["old"]);
+    expect(applies(h)).toEqual([]);
   });
 
   it("without the old runner at GitHub, an abort says what brings it back", async () => {
@@ -335,8 +233,23 @@ describe.skipIf(!findExecutable("git"))("the server's runner in a move (#774)", 
     h.api.runners = h.api.runners.map((runner) =>
       runner.name === NEW_RUNNER ? { ...runner, status: "offline" } : runner,
     );
+    const run = (id: number, status: string) => ({
+      id,
+      status,
+      conclusion: null,
+      htmlUrl: `https://github.com/acme/shop/actions/runs/${id}`,
+      headSha: "a".repeat(40),
+      createdAt: "2026-11-06T12:30:00Z",
+    });
+    Object.assign(h.github, {
+      listWorkflowRuns: async () => [run(7, "queued"), run(6, "completed")],
+    });
     await abort(h);
-    expect(h.reporter.text()).toContain("was queued with the secrets of");
+    const said = h.reporter.text();
+    expect(said).toContain("was queued with the secrets of");
+    expect(said).toContain("actions/runs/7");
+    expect(said).not.toContain("actions/runs/6");
+    expect(said).toContain("`gh workflow run opscrew-deploy.yml --repo acme/shop --ref main`");
   });
 
   it("the finish deletes the old runner's registration, or names it when GitHub refuses", async () => {

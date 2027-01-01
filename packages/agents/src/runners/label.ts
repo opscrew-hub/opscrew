@@ -35,7 +35,8 @@ const has = (runner: RunnerInfo, label: string) => runner.labels.includes(label)
 
 /**
  * The runner of `side` among those GitHub lists, by its name. For the old server without one, it is
- * the only other runner named as a server's of this environment, or the only such one with the label.
+ * the only other runner named as a server's of this environment.
+ * @throws OpsCrewError `PHASE_PRECONDITION` when several are, naming them: none is guessed.
  */
 export function runnerOfSide(
   listed: readonly RunnerInfo[],
@@ -52,11 +53,20 @@ export function runnerOfSide(
       name.endsWith(suffix) &&
       /^[0-9a-f]{8}$/.test(name.slice(0, -suffix.length)),
   );
-  const labelled = rest.filter((runner) => has(runner, runnerLabel(plan)));
-  return rest.length === 1 ? rest[0] : labelled.length === 1 ? labelled[0] : undefined;
+  if (rest.length < 2) return rest[0];
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `GitHub lists ${rest.length} self-hosted runners that could be the one on ${side.words}: ${listText(rest.map(({ name }) => name))}. OpsCrew doesn't guess which one it is, so it changed none of them.`,
+    {
+      hint: "Under the repository's Settings → Actions → Runners, remove those whose server is gone or no longer deploys this app, then run the command again.",
+    },
+  );
 }
 
-/** What gives the label to `to`'s runner alone, as GitHub lists them now. */
+/**
+ * What gives the label to `to`'s runner alone, as GitHub lists them now.
+ * @throws OpsCrewError `PHASE_PRECONDITION` as {@link runnerOfSide} does.
+ */
 export async function planLabelMove(
   repository: RunnerRepository,
   plan: DeployPlan,
@@ -65,6 +75,8 @@ export async function planLabelMove(
   const label = runnerLabel(plan);
   const listed = await repository.api.listRunners(repository.owner, repository.repo);
   const to = runnerOfSide(listed, plan, sides.to, sides.from);
+  // Stops when several could be the old server's: none of them loses its label by a guess.
+  runnerOfSide(listed, plan, sides.from, sides.to);
   return {
     listed,
     // Back to an old server whose runner isn't found: only the new one's loses it.
@@ -86,7 +98,6 @@ export async function planLabelMove(
  */
 export async function approveLabelMove(
   deps: Pick<PhaseDeps, "approvals">,
-  repository: RunnerRepository,
   plan: DeployPlan,
   move: LabelMove,
   run: { from: LabelSide; to: LabelSide; command: string; after: string },
@@ -98,6 +109,9 @@ export async function approveLabelMove(
   const names = listText(take.map((runner) => runner.name));
   const gets = give?.name ?? to.name ?? "the runner";
   const takes = take.length > 1 ? "runners" : "runner";
+  const found = take.some((runner) => runner.name === from.name)
+    ? ""
+    : " (found by its name, as the only other runner of this app and environment)";
   const approval = await deps.approvals.request({
     kind: "github-settings",
     title: `Move the deploys of ${plan.app.name} from ${from.words} to ${to.words} at GitHub`,
@@ -105,7 +119,7 @@ export async function approveLabelMove(
       `GitHub gives the deploy job to the self-hosted runner with the label ${label}.`,
       take.length === 0
         ? `No runner of ${from.words} has it.`
-        : `OpsCrew takes it off the ${takes} ${names} on ${from.words}.`,
+        : `OpsCrew takes it off the ${takes} ${names} on ${from.words}${found}.`,
       `The runner ${gets} on ${to.words} gets it${give === undefined ? " when it is installed" : ""}, so pushes deploy there.`,
       "In between no runner has it: a push then waits at GitHub, for up to 24 hours, and deploys once a runner has it again. The app keeps running.",
       run.after,

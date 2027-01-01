@@ -4,8 +4,10 @@
  * deploy step takes it off the old server's and installs the new server's; an abort takes it off
  * that one and gives it back; the removed side's registration at GitHub goes with its server.
  */
-import { OpsCrewError } from "@opscrew/core";
+import { basename } from "node:path";
+import { listText, OpsCrewError } from "@opscrew/core";
 import { onOneServer } from "@opscrew/plan-schema";
+import { workflowBranch } from "../environments/branches";
 import {
   approveLabelMove,
   deleteRegistrations,
@@ -75,11 +77,11 @@ export async function moveRunnerLabel(
   try {
     const installed = await side.installRunner(session, async () => {
       const move = await planLabelMove(repository, plan, { from, to });
-      await approveLabelMove(deps, repository, plan, move, {
+      await approveLabelMove(deps, plan, move, {
         from,
         to,
         command,
-        after: `The runner on ${to.words} is installed by that server's own plan, which is asked for on its own. \`${ABORT_COMMAND}\` gives the label back.`,
+        after: `The runner on ${to.words} is installed by that server's own plan, which is asked for on its own. ${firstOnNew(to)} \`${ABORT_COMMAND}\` gives the label back.`,
       });
       waiting = move.to === undefined || move.give !== undefined || move.take.length > 0;
       await takeLabel(deps, repository, plan, move, "retarget");
@@ -101,11 +103,28 @@ export async function moveRunnerLabel(
   } catch (error) {
     if (waiting) {
       deps.reporter.warn(
-        `No runner takes the deploys of ${plan.app.name} now: a push waits at GitHub for up to 24 hours. \`${command}\` continues the move, and \`${ABORT_COMMAND}\` gives them back to ${from.words}, where the app still runs.`,
+        `No runner takes the deploys of ${plan.app.name} now: a push waits at GitHub for up to 24 hours. \`${command}\` continues the move. ${firstOnNew(to)} \`${ABORT_COMMAND}\` gives the deploys back to ${from.words}, where the app still runs.`,
       );
     }
     throw error;
   }
+}
+
+/** What a push made while no runner has the label does, once the move goes on. */
+const firstOnNew = (to: LabelSide): string =>
+  `A push made during the wait may run first on ${to.words}; the move deploys again after it.`;
+
+/**
+ * Before a move starts: GitHub's runners can be read, and the old server's is one of them alone.
+ * @throws OpsCrewError `PHASE_PRECONDITION` naming them when several could be it; nothing was changed.
+ */
+export async function requireOldRunner(session: MoveSession): Promise<void> {
+  if (!byLabel(session)) return;
+  const repository = await runnersOf(session);
+  if (repository === undefined) return;
+  const listed = await repository.api.listRunners(repository.owner, repository.repo);
+  const sides = [await labelSide(session, "old"), await labelSide(session, "new")] as const;
+  runnerOfSide(listed, session.plan, ...sides);
 }
 
 /** D17: the new runner can't open the app's encrypted values file until its public key is in it. */
@@ -136,12 +155,13 @@ export async function approveRunnerBack(session: MoveSession): Promise<() => Pro
   const { deps, plan, command } = session;
   const [from, to] = [await labelSide(session, "new"), await labelSide(session, "old")];
   const move = await planLabelMove(repository, plan, { from, to });
-  await approveLabelMove(deps, repository, plan, move, {
+  await approveLabelMove(deps, plan, move, {
     from,
     to,
     command,
     after: `The move is then undone: ${from.words} deploys nothing more.`,
   });
+  const waiting = await waitingRuns(session);
   return async () => {
     await takeLabel(deps, repository, plan, move, "retarget");
     await giveLabel(deps, repository, plan, move, "retarget");
@@ -155,11 +175,31 @@ export async function approveRunnerBack(session: MoveSession): Promise<() => Pro
     // GitHub reads a repository secret when the push is queued, an environment's when its job starts.
     const queuedWith = !["server", "environment"].includes(plan.environment?.secrets ?? "");
     if (heldBack && queuedWith) {
+      const { workflowPath } = plan.cicd;
+      const branch = workflowBranch(plan, session.github.defaultBranch);
+      const runs =
+        waiting.length === 0
+          ? "A push that waited for it"
+          : `The deploy ${listText(waiting)} waited for it: a run like that`;
       deps.reporter.warn(
-        `The runner of ${from.words} was ${was.status === "offline" ? "offline" : "running a job"}. A push that waited for it was queued with the secrets of ${from.words} and now deploys to ${to.words} with them: cancel it at ${repositoryUrl(repository)}/actions and run it again there.`,
+        `The runner of ${from.words} was ${was.status === "offline" ? "offline" : "running a job"}. ${runs} was queued with the secrets of ${from.words}, and now runs on ${to.words} with them. Once the abort is done, deploy again: \`gh workflow run ${basename(workflowPath)} --repo ${repository.owner}/${repository.repo} --ref ${branch}\`.`,
       );
     }
   };
+}
+
+/** The pages of the deploy workflow's runs that haven't ended, where GitHub says. */
+async function waitingRuns({ githubApi, github, plan }: MoveSession): Promise<string[]> {
+  try {
+    const runs = await githubApi.listWorkflowRuns?.(github.owner, github.repo, {
+      workflowFile: plan.cicd.workflowPath,
+      branch: workflowBranch(plan, github.defaultBranch),
+      perPage: 20,
+    });
+    return (runs ?? []).filter(({ status }) => status !== "completed").map((run) => run.htmlUrl);
+  } catch {
+    return [];
+  }
 }
 
 /**

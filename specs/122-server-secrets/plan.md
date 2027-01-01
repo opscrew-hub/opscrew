@@ -92,11 +92,12 @@ Both commands work only for a repository on GitHub, as before, so GitHub is the 
   `github-settings` approval that names both runners, like the approval that re-points the secrets today. The
   API needs "Administration: write", which registering a runner needs already. Runners are found by their name
   (`<hash of the host>-<app>-<env>`), so nothing is recorded. The old server's may have been installed over a private
-  address, so it is then the only other runner named as one of this environment.
+  address, so it is then the only other runner named as one of this environment, and the approval says so. With two or
+  more of them, the command names them and stops, at the start already, before anything changes.
   *The order (T12210):* GitHub reads a repository secret when a push is queued, and an environment's when its job starts
   (Facts). So while no runner has the label, the secrets still are the old side's: a push that waits then has the values of
   the server it deploys to after an abort. When the move goes on, the new server takes it with the old side's values, held
-  by the marker, and the move's own deploy follows it.
+  by the marker, and the move's own deploy follows it. The approval and the printed steps say so.
 - **D11, the new runner is installed in the deploy step,** after the move's marker and the store are there, and after
   the old one lost the label. The new server's first host plan leaves it out. *Why:* a runner there earlier
   could take a push that has no store, or no marker that holds the app for its data. It uses the existing host plans
@@ -106,16 +107,18 @@ Both commands work only for a repository on GitHub, as before, so GitHub is the 
 - **D12, a store per side.** The writers take the server's shell from the caller; a move gives the new side's
   (`MoveSide.shell`). Before the first write there, the kept version id moves to a second entry of `secret_dates.json`
   for the old server. The finish drops that entry, an abort puts it back. `status` compares the old server with it.
+  Until the move ends the two ids stay, also after a `--lost` switch: they tell that the setting was changed meanwhile.
 - **D13, the values come from this computer, never from the old server.** They are built as for GitHub, with the
   agents' tokens (D8). Before anything changes, a move of a server that runs needs: a whole store that this computer
   wrote last, with no name this computer has no value for; a deploy that read it; and a deploy branch whose
   pipeline reads it. Else it stops and names `secrets restore` or `provision`. *Why:* a copy between servers would
-  need a step that reads values, and the check makes it needless.
+  need a step that reads values, and the check makes it needless. In practice the names without a value are the agents'.
 - **D14, GitHub gets only the build's values that aren't secret,** and the scheduled check's server entry when that is
   on, as `provision` does (`restOnServer`).
 - **D15, `--lost` works with `runner: server`.** This computer's values and the recovery copy are the source. Nobody
   can compare versions, so the approval says that the values are this computer's. The lost server's runner loses the
-  label, so it takes no job if that server comes back. Its refusal goes for every `runner: server`.
+  label, so it takes no job if that server comes back. Its refusal goes for every `runner: server`. An app with its
+  secrets at GitHub gets no such line: its values are checked as before.
 - **D16, the old runner's registration goes at the finish,** by its name, as `deleteRegistrations` also asks for the
   label today. An abort does the same with the new one, after its server is gone. If GitHub refuses, the command names the
   runner to delete.
@@ -147,12 +150,14 @@ is missing. The old app serves until the window.
 - **Window and switch:** as today; no secret and no label changes there.
 - **Abort:** it asks for the label first, points GitHub's secrets back, takes the label off the new runner, then gives it
   back to the old. A push that waited at GitHub then deploys to the old server. Only one that was queued with repository
-  secrets while the new runner was offline or busy has the new side's values, and the abort says so. A stop between the two leaves
+  secrets while the new runner was offline or busy has the new side's values. The abort says so, names such a run when GitHub
+  lists one, and gives the command that deploys again on the old server. It cancels nothing. A stop between the two leaves
   pushes waiting, and the next abort goes on. The new server is removed only after both.
 - **Other jobs with the label:** only the scheduled check's look at the server's disk. It waits as a push does, and looks at
   the server that has the label. Snapshots and restore drills run on the servers themselves. The unlock of encrypted data
   has the label too, and such an app can't move.
-- **Finish:** a registration that is left is offline and has no label, so it takes no job.
+- **Finish:** a registration that is left is offline and has no label, so it takes no job. With restore drills in the plan,
+  the finish says that the next `opscrew provision` schedules them on the new server.
 
 ### Decisions: another Cloudflare account (`cloudflare move`)
 
@@ -166,9 +171,12 @@ is missing. The old app serves until the window.
   and the write is whole or not made. So no plan to go back is needed: a run that finds the old values in the store
   starts the app on the current account, and one that finds the new values goes forward. *Why:* a second
   approval in a recovery would keep the app offline until someone answers.
+  *How:* the version id of the write is kept beside the move right before it, and compared with the server's. So a write
+  whose connection broke, but that is on the server, goes forward with a warning.
 - **D21, `--finish --server-lost` writes no store,** as there is none. The values for the new account go into
   this computer's record, and `retarget --server-lost` then writes them on the new server.
-- **D22, asked at the start and again at the finish:** D13's checks, for each environment the move covers.
+- **D22, asked at the start and again at the finish:** D13's checks, for each environment the move covers. A name this
+  computer has no value for doesn't stop it: the write keeps it as it is on the server.
 
 **When a step fails:** before the store's write, the app runs on the current account and its store is unchanged. After
 the write, the move only goes forward: the finish deploys again, and the app is down until that deploy works when it
@@ -190,9 +198,10 @@ has a window, as today. An abort is possible only before the switch, when the st
 
 ### Found on the way
 
-`storeDeploySecrets` doesn't pass the off-server copies' login (`OPSCREW_OFFSITE_ENV`), and `setDeploySecrets` deletes a
-recorded secret it isn't given. So, by reading the code, a `retarget` today takes it from GitHub until the next
-`provision`. In a store it would be empty. T12211 fixes both, with a test that fails first.
+`storeDeploySecrets` didn't pass the off-server copies' login (`OPSCREW_OFFSITE_ENV`), and `setDeploySecrets` deletes a
+recorded secret it isn't given. So a `retarget` took it from GitHub until the next `provision`, for any app with such
+copies. `offsite-login.test.ts` failed on the code before T12211 and passes now. The start needs this computer to have the
+login. An abort on a computer without it leaves GitHub's in place.
 
 ### Constitution check
 

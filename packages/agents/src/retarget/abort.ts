@@ -19,6 +19,7 @@ import { forgetHostKeys } from "../destroy/deletion";
 import type { DestroyPreview } from "../destroy/types";
 import { commandFlags } from "../environments/choice";
 import { providerProfile, vpsConnector } from "../providers";
+import { settleStoreMove } from "../provision/server-secrets";
 import { previousBucketKeyFile } from "../provision/storage";
 import {
   abortedCost,
@@ -79,6 +80,7 @@ import {
   proposeDeployFiles,
   storeDeploySecrets,
 } from "./steps";
+import { requireSameStoreSetting } from "./store";
 import { dnsSwitchPlan } from "./switch";
 import {
   ABORT_COMMAND,
@@ -560,6 +562,8 @@ async function abort(
   if (keys !== undefined) await writeStorageFiles(session, restored);
   const oldAddress = session.servers.from;
   await endMoveKey(deps, move, "aborted");
+  // The old server's store is the app's again; the new one's went with its server.
+  await settleStoreMove(deps, "old");
   await savePlan(session, restored);
   await clearPending(deps);
   // A run killed while the engine ran may have left the key of the bucket being left there.
@@ -654,6 +658,7 @@ export async function abortRetarget(
     if (ended !== undefined) return ended;
     throw noMove("abort");
   }
+  await requireSameStoreSetting(deps, plan, move);
   // A site's move between site hosts is undone in steps of its own (plan.md "6.").
   if (isServerlessTarget(plan.target)) return abortSiteMove(deps, plan, options);
   if (inCloudMove(plan)) return abortCloudMove(deps, plan, options);
