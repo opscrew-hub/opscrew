@@ -35,9 +35,33 @@ describe("AFFECTED_REVISIONS (FR-6106)", () => {
       const last = revisions.at(-1) ?? 0;
       const at = (revision: number) => affectedAdvisories(template, revision).map((a) => a.id);
       for (const revision of [1, 9, last]) expect(at(revision), template).toContain(id);
-      expect(at(last + 1), template).toEqual([]);
+      expect(at(last + 1), template).not.toContain(id);
       // What this OpsCrew writes is not among them.
       expect(TEMPLATE_REVISIONS[template as keyof typeof TEMPLATE_REVISIONS]).toBeGreaterThan(last);
+    }
+  });
+
+  it("lists every pipeline whose Railpack build had no secret build value, up to 0.2.18's", () => {
+    const fixed = AFFECTED_REVISIONS.filter((a) => a.fixedIn === "0.2.19");
+    expect(fixed.map(({ template, revisions }) => [template, revisions.at(-1)])).toEqual([
+      ["gha-deploy", 28],
+      ["gha-preview", 3],
+      ["gha-portainer", 7],
+      ["gha-own-swarm", 1],
+      ["gha-kubernetes", 1],
+      ["forgejo-gitea-deploy", 34],
+    ]);
+    for (const { id, template, revisions, summary } of fixed) {
+      expect(id).toBe("opscrew-127-railpack-build-secret");
+      const last = revisions.at(-1) ?? 0;
+      const at = (revision: number) => affectedAdvisories(template, revision).map((a) => a.id);
+      for (const revision of [1, last]) expect(at(revision), template).toContain(id);
+      expect(at(last + 1), template).not.toContain(id);
+      expect(TEMPLATE_REVISIONS[template as keyof typeof TEMPLATE_REVISIONS]).toBeGreaterThan(last);
+      // Only an app Railpack builds, and the variables by what the plan calls them.
+      for (const word of ["Railpack", "secret: true", "buildSecret: true", "NPM_TOKEN", "0.2.18"]) {
+        expect(summary).toContain(word);
+      }
     }
   });
 

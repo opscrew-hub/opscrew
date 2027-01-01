@@ -168,6 +168,7 @@ export { privilegeProbeScript, probePrivilege };
 
 import { PLATFORM_RUNNERS_LOOP, parsePlatformRunners } from "./platform-runner";
 import { RESTORE_GUARD_FUNCTION } from "./restore-guard";
+import { parseRunnerKeys, RUNNER_KEYS_SNIPPET } from "./runner-keys";
 import { parseRunnerSops, RUNNER_SOPS_SNIPPET } from "./runner-sops";
 import { asDeployUser, asLogin, asRoot, buildScript } from "./shell";
 import {
@@ -823,6 +824,7 @@ export const INSPECT_SECTIONS: readonly (readonly [string, string])[] = [
   ["df", "df -P -B1 /"],
   ["systemd", "test -d /run/systemd/system"],
   ["flock", "command -v flock"],
+  ["gpg", "command -v gpg"],
   ["addresses", "ip -o addr show scope global"],
   ["sshd", "sshd -T"],
   ["openssh", "ssh -V 2>&1"],
@@ -916,6 +918,7 @@ if [ -e ${IPV6_APPROVED_FILE} ]; then echo approved; fi`,
   ["runners", RUNNERS_SNIPPET],
   ["platform-runners", `${RUNNERS_HEAD}\n${PLATFORM_RUNNERS_LOOP}`],
   ["runner-sops", `${APP_NAME_FN}\n${RUNNER_SOPS_SNIPPET}`],
+  ["runner-keys", `${APP_NAME_FN}\n${RUNNER_KEYS_SNIPPET}`],
   ["previews", PREVIEWS_SNIPPET],
   ["snapshot-schedules", SNAPSHOT_SCHEDULES_SNIPPET],
   ["snapshot-dirs", SNAPSHOT_DIRS_SNIPPET],
@@ -1021,7 +1024,15 @@ export function inspectScript(): string {
  */
 const RUNNER_SECTIONS = [
   ...INSPECT_SECTIONS.filter(([name]) =>
-    ["dpkg-arch", "runners", "platform-runners", "runner-sops", "drills"].includes(name),
+    [
+      "dpkg-arch",
+      "gpg",
+      "runners",
+      "platform-runners",
+      "runner-sops",
+      "runner-keys",
+      "drills",
+    ].includes(name),
   ),
   [
     "runners-prepared",
@@ -1079,12 +1090,17 @@ function ok(sections: Map<string, Section>, name: string): string {
 function allRunners(sections: Map<string, Section>): RunnerFact[] {
   const others = parsePlatformRunners(section(sections, "platform-runners").text);
   const sopsMap = parseRunnerSops(section(sections, "runner-sops").text);
+  const keys = parseRunnerKeys(section(sections, "runner-keys").text);
   return parseRunners(section(sections, "runners").text).map((runner) => {
     const base = others.find((other) => other.app === runner.app) ?? runner;
     const sops = sopsMap.get(base.app);
-    return sops === undefined ? base : { ...base, sops };
+    return sops === undefined ? base : { ...base, sops: { ...sops, ...keys.get(base.app) } };
   });
 }
+
+/** `gpg: false` for a server that was asked and has none. */
+const missingGpg = (sections: Map<string, Section>): { gpg?: false } =>
+  sections.has("gpg") && section(sections, "gpg").exit !== 0 ? { gpg: false } : {};
 
 /** Whether `/etc/docker/daemon.json` is absent, OpsCrew's settings (as JSON), or the user's. */
 function daemonJson(found: Section): "absent" | "opscrew" | "other" {
@@ -1297,6 +1313,7 @@ export function factsFromOutput(output: string, privilege: HostFacts["privilege"
     diskFreeBytes: parseDf(ok(sections, "df")),
     systemd: section(sections, "systemd").exit === 0,
     flock: section(sections, "flock").exit === 0,
+    ...missingGpg(sections),
     addresses: parseAddresses(ok(sections, "addresses")),
     sshd,
     listeners,
@@ -1620,6 +1637,7 @@ export async function inspectRunners(remote: RemoteExec): Promise<RunnerFacts> {
     arch: ok(sections, "dpkg-arch").trim(),
     runners: allRunners(sections),
     drills: parseDrills(section(sections, "drills").text),
+    ...missingGpg(sections),
     prepared: section(sections, "runners-prepared").exit === 0,
   });
   if (!parsed.success) {

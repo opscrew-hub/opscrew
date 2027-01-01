@@ -3,7 +3,6 @@ import { CloudflareClient, cloudflareConnector } from "@opscrew/connector-cloudf
 import {
   type AnyRunner,
   type DesiredHost,
-  type DesiredRunnerSops,
   type HostFacts,
   type HostPlan,
   inspectHost,
@@ -88,11 +87,14 @@ import {
   checkedRepositoryUrl,
   lazyRepository,
   planServerRunner,
+  type RunnerKey,
   type RunnerRepository,
   removeKeptRegistrations,
   reportRunnerSopsOutcome,
   repositoryUrl,
   runnerCalls,
+  runnerKey,
+  runnerKeySecret,
   runnerPlace,
 } from "../runners";
 import {
@@ -224,7 +226,8 @@ export interface OwnServerRun {
    * absent, a runner the app has on the server is removed.
    */
   runner?: AnyRunner;
-  sops?: DesiredRunnerSops;
+  /** What that runner opens the encrypted file with ({@link runnerKey}). */
+  runnerKey?: RunnerKey;
   /** The project's repository, for the runner's tokens and registrations (read when needed). */
   repository: () => Promise<RunnerRepository>;
   /**
@@ -413,7 +416,10 @@ export async function ownWebSources(
  */
 export async function desiredHost(
   deps: Pick<PhaseDeps, "paths" | "runner" | "env" | "redactor" | "clock">,
-  run: Pick<OwnServerRun, "session" | "facts" | "target" | "webSources" | "runner" | "sops"> & {
+  run: Pick<
+    OwnServerRun,
+    "session" | "facts" | "target" | "webSources" | "runner" | "runnerKey"
+  > & {
     first?: Pick<FirstAppView, "plan">;
     home?: Pick<OwnHomeRun, "sshFrom" | "updater">;
   },
@@ -512,7 +518,7 @@ export async function desiredHost(
     ...(Object.keys(sysctl).length > 0 ? { sysctl } : {}),
     ...(tuning !== undefined ? { tuning } : {}),
     ...(run.runner !== undefined ? { runner: run.runner } : {}),
-    ...(run.sops !== undefined ? { sops: run.sops } : {}),
+    ...(run.runnerKey !== undefined ? { sops: run.runnerKey.desired } : {}),
     ...(filtered && run.webSources !== undefined ? { webFilter: run.webSources } : {}),
     ...(homeMode(plan) && run.home !== undefined ? homeHost(plan, run.home) : {}),
     ...(drills !== undefined ? { drills } : {}),
@@ -828,9 +834,15 @@ export async function prepareOwnServer(
     /**
      * This run is about to place the plan's services, so a kernel MongoDB doesn't start on stops it.
      * Unset where it doesn't (a key's rotation, Portainer's switch): an update of the kernel that
-     * already stopped MongoDB must not keep a leaked key in place.
+     * already stopped MongoDB must not keep a leaked key in place. Only this run takes, and where
+     * needed asks for, the key of the encrypted file ({@link runnerKey}).
      */
     placesServices?: boolean;
+    /**
+     * The app's runner is checked, and a later host plan installs it: the run has neither the runner
+     * nor its key (a move, whose marker has to be there first).
+     */
+    runnerLater?: boolean;
     /** The connection and inspection made earlier in this run ({@link connectForProvision}). */
     inspected?: OwnServerInspection;
     /**
@@ -897,6 +909,15 @@ export async function prepareOwnServer(
           host: session.connection.host,
         })
       : {};
+  const step = input.runnerLater === true ? undefined : runner.step;
+  const fileKey =
+    step === undefined
+      ? undefined
+      : await runnerKey(deps, plan, {
+          arch: target.arch,
+          found: facts.runners.find(({ app }) => app === plan.app.name),
+          ...(input.placesServices === true ? { ask: input.services } : {}),
+        });
   const home = homeMode(plan)
     ? await prepareHome(deps, {
         plan,
@@ -927,8 +948,8 @@ export async function prepareOwnServer(
         deployKeyFile: input.deployKeyFile,
         ...(own.homeDir !== undefined ? { homeDir: own.homeDir } : {}),
       }),
-    ...(runner.step !== undefined ? { runner: runner.step } : {}),
-    ...(runner.sops !== undefined ? { sops: runner.sops } : {}),
+    ...(step !== undefined ? { runner: step } : {}),
+    ...(fileKey !== undefined ? { runnerKey: fileKey } : {}),
     repository: repo,
     ...(first !== undefined ? { first } : {}),
   };
@@ -1679,6 +1700,7 @@ export async function applyOwnHostPlan(
         ...(portainerPassword !== undefined ? { portainerPassword } : {}),
         ...(dnsUpdaterToken !== undefined ? { dnsUpdaterToken } : {}),
         ...(previewValues !== undefined ? { previewValues } : {}),
+        ...runnerKeySecret(run.runnerKey, steps),
       };
     },
     ...runnerCalls(deps, run.repository, {

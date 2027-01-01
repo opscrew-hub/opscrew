@@ -13,6 +13,7 @@ import { renderServerCompose, siteHosts } from "../runtime";
 import { shellQuote } from "../runtime/services";
 import { runtimeDir } from "../runtime-dir";
 import type { RenderedFile } from "../types";
+import { createdFilesPlace, fillCreatedFiles, forgetFilesCommands } from "./encrypted-files";
 import { CONTROLLERS_DIR, hasWorkerDbEnv, healthPath, planFilePath, WORKER_DB_ENV } from "./shared";
 import { startProcesses, switchCopyApp, WRITE_ENV } from "./switch";
 
@@ -177,7 +178,7 @@ function createdCompose(plan: DeployPlan, service: string): string {
 function createdStart(plan: DeployPlan, service: string): string[] {
   const own = planOfCreated(plan, service);
   const [host] = siteHosts(plan);
-  const start = ["set -eu", 'export APP_IMAGE="$1"'];
+  const start = ["set -eu", 'export APP_IMAGE="$1"', ...createdFilesPlace(plan)];
   if (service !== APP_SERVER) {
     return [
       ...start,
@@ -188,6 +189,7 @@ function createdStart(plan: DeployPlan, service: string): string[] {
           `echo ${shellQuote(`${CREATED_WHY}The worker ${service} stopped right after its start on the server ${CREATED_SERVER_NAME}.`)}`,
         ],
       ),
+      ...forgetFilesCommands(plan),
     ];
   }
   const route = healthPath(plan, "a web copy on a created server");
@@ -214,6 +216,7 @@ function createdStart(plan: DeployPlan, service: string): string[] {
     "  sleep 2",
     "done",
     `if [ "$answered" -ne 1 ]; then echo ${shellQuote(unhealthy)}; exit 1; fi`,
+    ...forgetFilesCommands(plan),
   ];
 }
 
@@ -261,6 +264,10 @@ export function activateCreatedSet(plan: DeployPlan): string[] {
     `  rm -rf ${CREATED_SET}.new`,
     `  mkdir -p ${CREATED_SET}.new`,
     `  for file in ${files.join(" ")}; do cat "$from/$file" > "${CREATED_SET}.new/$file"; done`,
+    ...fillCreatedFiles(
+      plan,
+      services.map((service) => `${CREATED_SET}.new/${service}.start.sh`),
+    ),
     `  printf '%s\\n' "$APP_IMAGE" > ${CREATED_SET}.new/image`,
     `  rm -rf ${CREATED_SET_PREVIOUS}`,
     `  if [ -d ${CREATED_SET} ]; then mv ${CREATED_SET} ${CREATED_SET_PREVIOUS}; else mkdir ${CREATED_SET_PREVIOUS}; fi`,

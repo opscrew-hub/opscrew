@@ -186,6 +186,15 @@ describe("cloud-init template", () => {
     }
   });
 
+  it("installs the packages a runner needs on top of every server's", () => {
+    const input = { sshPublicKey: PUBLIC_KEY, web: true };
+    const more = renderCloudInit({ ...input, packages: ["gnupg"] });
+    const packages = (text: string) => (parse(text) as { packages: string[] }).packages;
+    expect(packages(more)).toEqual(["gnupg", ...packages(rendered)]);
+    expect(more.replace("  - gnupg\n", "")).toBe(rendered);
+    expect(renderCloudInit({ ...input, packages: [] })).toBe(rendered);
+  });
+
   it("allows the web's ports in ufw only on a server that serves the web", () => {
     const commands = (text: string) =>
       (parse(text) as CloudConfig).runcmd.map((c) => (Array.isArray(c) ? c.join(" ") : c));
@@ -546,6 +555,21 @@ describe.each(
       `opscrew/infra/modules/${module}/cloud-init.yaml.tftpl`,
     );
     expect(renderInfra(withRunner, ctx)).toEqual(files);
+  });
+
+  it("installs what the runner opens the encrypted file with, and changes nothing else for it", () => {
+    const plan = testPlan({ provider });
+    const ctx = testContext({ cloudflare: testCloudflare() });
+    const files = renderInfra(plan, ctx);
+    expect(renderInfra(plan, { ...ctx, firstBootPackages: [] })).toEqual(files);
+    const path = `opscrew/infra/modules/${module}/cloud-init.yaml.tftpl`;
+    expect(renderInfra(plan, { ...ctx, firstBootPackages: ["gnupg"] })).toEqual(
+      files.map((file) =>
+        file.path === path
+          ? { ...file, content: template.replace("\npackages:\n", "\npackages:\n  - gnupg\n") }
+          : file,
+      ),
+    );
   });
 });
 

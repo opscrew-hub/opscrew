@@ -138,7 +138,7 @@ async function installRunner(
   await before();
   const outcome = await applyCloudRunner(deps, input);
   if (outcome !== undefined && session.approve === outcome.hash) session.approve = undefined;
-  return {};
+  return { newKey: outcome?.steps.includes("runner-sops") === true };
 }
 
 /** The flags a scripted run repeats with each `--approve <hash>` of a removal. */

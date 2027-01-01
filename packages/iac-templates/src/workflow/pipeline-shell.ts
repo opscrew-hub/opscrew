@@ -31,9 +31,16 @@ import { storedDeployValues } from "./deploy-values";
 import { COMMIT_LABEL, pipelineDeployedLines, sayNotDeployed, saysDeployed } from "./deployed-line";
 import {
   decryptEncryptedEnvLines,
+  encryptedBuildLines,
   encryptedEnvNamesRemoval,
   encryptedEnvNamesWriteCommand,
+  rebuildWhenFileChanged,
 } from "./encrypted-env";
+import {
+  openEncryptedFilesLines,
+  putEncryptedFilesLines,
+  type VersionCommit,
+} from "./encrypted-files";
 import {
   gameAgentConnectionLines,
   gameAgentUploadLines,
@@ -320,7 +327,8 @@ function runtimeUploadPaths(
  * build argument named like BuildKit's own settings (`BUILDKIT_*`, such as `BUILDKIT_SYNTAX`, which
  * chooses the program that builds the image) stops the build: whoever may start a run can give it
  * its own `OPSCREW_BUILD_ENV`. With `commit`, a shell word, the image says its commit
- * ({@link COMMIT_LABEL}), which a later rollback to it prints.
+ * ({@link COMMIT_LABEL}), which a later rollback to it prints. The build secrets that come from the
+ * repository's encrypted file are added last ({@link encryptedBuildLines}).
  */
 export function dockerBuildLines(
   plan: DeployPlan,
@@ -380,6 +388,8 @@ export function dockerBuildLines(
           "fi",
         ]
       : []),
+    ...encryptedBuildLines(plan, { stored: '[ -e "$BUILD_SECRETS_DIR/$_opscrew_name" ]' }),
+    ...rebuildWhenFileChanged(plan),
     `docker build --pull -f ${shellQuote(dockerfile)} "$@"${commit === undefined ? "" : ` --label "${COMMIT_LABEL}=${commit}"`} -t "${imageTag}" ${shellQuote(context)}`,
   ];
   return [lines.join("\n")];
@@ -599,6 +609,15 @@ export function serverSteps(
       ]
     : [];
 
+  const openFiles = (commit: VersionCommit) => {
+    const lines = openEncryptedFilesLines(plan, commit);
+    return lines.length === 0 ? [] : [lines.join("\n")];
+  };
+  const putFiles = (image: string) => {
+    const lines = putEncryptedFilesLines(plan, targetDir, image, onTarget);
+    return lines.length === 0 ? [] : [`${onTarget(`mkdir -p ${targetDir}`)}\n${lines.join("\n")}`];
+  };
+
   const envWriteLines = envFiles.flatMap(({ file, variable }) => {
     if (file !== "app.env") {
       return [`(${read(variable)}) | ${onTarget(`umask 077 && cat > ${targetDir}/${file}`)}`];
@@ -731,16 +750,32 @@ export function serverSteps(
         ...guards,
         ...serverAgent.guard,
         ...checks,
-        ...(isRollback ? [] : decryptForDeploy),
+        ...(isRollback
+          ? []
+          : [
+              ...decryptForDeploy,
+              // The pipeline built the image from the commit it has checked out.
+              ...openFiles({ from: "command", command: "git rev-parse HEAD", rollback: false }),
+            ]),
         ...(isRollback ? [] : pauseCheckLines),
         serverLogoutFunc,
         serverLoginLine,
         "trap cleanup_logout EXIT",
         ...pulled,
-        ...(isRollback ? decryptForRollback : []),
+        ...(isRollback
+          ? [
+              ...decryptForRollback,
+              ...openFiles({
+                from: "command",
+                command: readImageLabel('"$TARGET_IMAGE"'),
+                rollback: true,
+              }),
+            ]
+          : []),
         // Before the file that lets the rollback run: without this, it would act on the last deploy.
         onTarget(lastDeployRemoval(plan, targetDir)),
         `printf 'IMAGE=%s\\nMODE=%s\\n' ${targetImage} ${isRollback ? "rollback" : "deploy"} > ${ROLLBACK_TARGET_FILE}`,
+        ...putFiles(targetImage),
         ...upload,
         ...envWriteLines,
         ...agent.write,

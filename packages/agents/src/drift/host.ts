@@ -84,7 +84,13 @@ import {
 } from "../provision/own";
 import { readRequirements, recordedEdge, siteContext } from "../provision/render";
 import type { CloudflareApi } from "../provision/types";
-import { type CloudRunnerServices, cloudRunnerPlan, runnerPlace, serverRunner } from "../runners";
+import {
+  type CloudRunnerServices,
+  cloudRunnerPlan,
+  runnerKey,
+  runnerPlace,
+  serverRunner,
+} from "../runners";
 import { namedEnvironmentFlag } from "../runners/words";
 import { committedText, lastHostSetup, passwordLoginChoice, readDeployPublicKey } from "../shared";
 import { connectAndInspectOwnServer, type OwnServerSession } from "../shared/own-server";
@@ -161,7 +167,7 @@ export const AREA_TITLES: Readonly<Record<HostStepId, string>> = {
   storage: "The storage server's SFTP login and storage edge",
   "github-runner": "The GitHub Actions runner",
   "platform-runner": "The self-hosted runner",
-  "runner-sops": "The runner's age key and sops",
+  "runner-sops": "The runner's key for the encrypted file",
   edge: "The shared edge (/srv/edge)",
   "tunnel-connector": "Cloudflare Tunnel connector",
   portainer: "Portainer",
@@ -1372,6 +1378,13 @@ export async function ownHostDrift(
           await runnerPlace(deps),
         )
       : undefined;
+  const fileKey =
+    runner === undefined
+      ? undefined
+      : await runnerKey(deps, plan, {
+          arch: target.arch,
+          found: facts.runners.find(({ app }) => app === plan.app.name),
+        });
   const home = homeMode(plan)
     ? await driftHome(deps, plan, { session, facts, host: options.own?.host })
     : undefined;
@@ -1384,6 +1397,7 @@ export async function ownHostDrift(
       target,
       ...(webSources !== undefined ? { webSources } : {}),
       ...(runner !== undefined ? { runner } : {}),
+      ...(fileKey !== undefined ? { runnerKey: fileKey } : {}),
       ...(home !== undefined ? { home } : {}),
     },
     {

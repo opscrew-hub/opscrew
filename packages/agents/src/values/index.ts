@@ -5,7 +5,14 @@
  * No value is ever shown, logged, audited or written into the plan.
  */
 import { posix } from "node:path";
-import { listText, OpsCrewError, sha256Hex, toPosixRelative } from "@opscrew/core";
+import {
+  ENCRYPTION_TOOLS,
+  listText,
+  OpsCrewError,
+  orText,
+  sha256Hex,
+  toPosixRelative,
+} from "@opscrew/core";
 import { gitPlatformWording } from "@opscrew/git-platforms";
 import {
   composeEnvironmentNames,
@@ -17,6 +24,7 @@ import {
   isOwnSwarmPlan,
   nativeRconVariable,
   providerBucket,
+  readsFromEncryptedFile,
   siteEnvSecret,
   VALUES_ONLY_INPUT,
 } from "@opscrew/iac-templates";
@@ -71,6 +79,7 @@ import {
   appEnvText,
   buildLinesText,
   publicSplitSetting,
+  removeFromEncrypted,
   type StorageLogin,
   serviceFilledNames,
   storageLoginValue,
@@ -150,11 +159,42 @@ export function serverSecretsNote(plan: Pick<DeployPlan, "environment">): string
     : undefined;
 }
 
-/** What `opscrew values list` says of an environment that decrypts `environment.encryptedEnvFile` on its runner (FR-11610, FR-11611). */
-export function encryptedValuesNote(plan: DeployPlan): string | undefined {
-  const file = plan.environment?.encryptedEnvFile;
-  if (file === undefined) return undefined;
-  return `Values in ${file} stay encrypted on the Git host and are decrypted on the runner at deploy time; change them with \`sops edit ${file}\`. OpsCrew's own values (such as a database's password) still live in the Git host's secrets.`;
+/**
+ * What `opscrew values list` says of an environment whose runner decrypts files of the repository:
+ * its values (FR-11610, FR-11611, FR-12705) and the files the app reads (FR-12707). `encrypted` is
+ * the values file as `readEncryptedEnvNames` read it, if it could.
+ */
+export function encryptedValuesNote(
+  plan: DeployPlan,
+  encrypted?: EncryptedEnvNames,
+): string | undefined {
+  const { encryptedEnvFile: file, encryptedFiles = [] } = plan.environment ?? {};
+  const notes: string[] = [];
+  if (file !== undefined) {
+    const change =
+      encrypted === undefined
+        ? ""
+        : `; change them ${ENCRYPTION_TOOLS[encrypted.tool].change(file)}`;
+    notes.push(
+      `Values in ${file} stay encrypted on the Git host and are decrypted on the runner at deploy time${change}.`,
+    );
+    if (encrypted?.unread === true) {
+      notes.push(
+        `${file} is encrypted as a whole, so OpsCrew can't tell which variables it has, and this list doesn't say.`,
+      );
+    }
+    if (!secretsOnServer(plan)) {
+      notes.push(
+        "OpsCrew's own values (such as a database's password) still live in the Git host's secrets.",
+      );
+    }
+  }
+  if (encryptedFiles.length > 0) {
+    notes.push(
+      `The app also reads ${listText(encryptedFiles.map((one) => `${one.file} at ${one.mountPath}`))}, which the runner decrypts at deploy time; \`opscrew values\` doesn't change ${encryptedFiles.length === 1 ? "it" : "them"}.`,
+    );
+  }
+  return notes.length === 0 ? undefined : notes.join(" ");
 }
 
 /** What `opscrew values list` says of an app a cloud runs, whose values are there; else nothing. */
@@ -263,7 +303,7 @@ export async function checkValueChange(
     if (reservedInEncrypted.length > 0) {
       throw refuse(
         `Both ${encryptedEnv.file} and OpsCrew's generated compose.yaml define ${listText(reservedInEncrypted)}, so OpsCrew's setting would silently override ${encryptedEnv.file}.`,
-        `Remove ${listText(reservedInEncrypted)} from ${encryptedEnv.file} with \`sops edit ${encryptedEnv.file}\`.`,
+        `Remove ${listText(reservedInEncrypted)} from ${encryptedEnv.file} ${removeFromEncrypted(encryptedEnv)}.`,
       );
     }
   }
@@ -275,10 +315,16 @@ export async function checkValueChange(
       );
     }
     const variable = variableOf(plan, name);
-    if (encryptedEnv?.names.has(name) && !isBuildValue(variable ?? { name })) {
+    // A value the Git host still has of a build secret that moved to the file stops the build.
+    const leftover = names.unset.includes(name) && record?.build[name] !== undefined;
+    if (
+      encryptedEnv?.names.has(name) &&
+      readsFromEncryptedFile(plan, variable ?? { name }) &&
+      !leftover
+    ) {
       throw refuse(
         `${name} comes from ${encryptedEnv.file}, which the runner decrypts at deploy time, so \`opscrew values\` doesn't change it.`,
-        `Change ${name} in ${encryptedEnv.file} with \`sops edit ${encryptedEnv.file}\` and push the change.`,
+        `Change it ${ENCRYPTION_TOOLS[encryptedEnv.tool].change(encryptedEnv.file)}, then commit and push the change.`,
       );
     }
     if (variable?.source === "generated") {
@@ -342,6 +388,15 @@ export async function checkValueChange(
           asks: false,
         })
       : undefined;
+  const unsure =
+    encryptedEnv?.unread === true
+      ? names.set.filter((name) => readsFromEncryptedFile(plan, variableOf(plan, name) ?? { name }))
+      : [];
+  if (encryptedEnv !== undefined && unsure.length > 0) {
+    deps.reporter.warn(
+      `${encryptedEnv.file} is encrypted as a whole, so OpsCrew can't tell whether it has ${orText(unsure)}. If it does, the next deploy stops and names ${unsure.length === 1 ? "it" : "them"}: keep each value in one place.`,
+    );
+  }
   return { names, kind, record, flags, ...(storage === undefined ? {} : { storage }) };
 }
 
@@ -1181,7 +1236,7 @@ export function appValueRows(
     if (
       encryptedEnv !== undefined &&
       base.source === "user" &&
-      !isBuildValue(variable ?? { name: base.name }) &&
+      readsFromEncryptedFile(plan, variable ?? { name: base.name }) &&
       encryptedEnv.names.has(base.name)
     ) {
       return { ...base, set: true, encryptedFile: encryptedEnv.file };

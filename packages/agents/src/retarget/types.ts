@@ -65,6 +65,7 @@ export interface RetargetServices
       | "askEnv"
       | "askEnvBatch"
       | "askStorageKey"
+      | "askEncryptedKey"
       // The sides on the user's own server and in their Portainer.
       | "own"
       | "runnerGitHub"

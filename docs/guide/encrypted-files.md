@@ -2,7 +2,8 @@
 
 Some teams keep their settings and keys in the repository itself, encrypted, so that a new version
 of the app and its settings travel together. OpsCrew recognises these files by what is in them, not
-only by their names. It never decrypts one and never asks for your key.
+only by their names. On your computer OpsCrew never decrypts one. Your own runner can, in a
+deploy: see [Deploying from encrypted files](#deploying-from-encrypted-files).
 
 | Tool | What Git holds | What is on your disk |
 |---|---|---|
@@ -20,111 +21,317 @@ only by their names. It never decrypts one and never asks for your key.
   SOPS or dotenvx encrypted count as your app's variables. An encrypted value is never read as a
   setting. Names in encrypted YAML, JSON and INI files don't count.
 - **`provision`:** stops before it changes anything when the file with your app's values is encrypted,
-  unless `environment.encryptedEnvFile` names that SOPS dotenv file for a runner of your own. When it
-  does, `provision` installs the runner's `sops` binary and age key (via a hash-approved host plan),
-  skips asking for variables already in that file, and tells you to change them there with `sops`.
-  The file with the test values of previews and restore drills still must be plain text.
-- **`drift`:** says that it can't compare the values in an encrypted file, and compares the rest.
-- **`values`:** refuses to set or unset a value that comes from `environment.encryptedEnvFile` (telling
-  you to change it with `sops edit <file>`) and refuses any encrypted value passed by hand.
-- **`status` and `secure`:** show `environment.encryptedEnvFile` on the runner and flag any non-private
-  repository as a high finding, because anyone who can run a job on that runner could read its age key.
+  unless `environment.encryptedEnvFile` names it for a runner of your own. Then `provision` gives the
+  runner what opens the file (in a host plan you approve), doesn't ask for the variables that are in
+  it, and says how to change them there. The file with the test values of previews and restore drills
+  must still be plain text.
+- **`values`:** `values list` says which values come from the encrypted file and how you change them
+  there. `values set` and `unset` refuse those, and any encrypted value passed by hand. Of a file that
+  is [encrypted as a whole](#files-whose-names-cant-be-read) they say that they don't know its
+  variables.
+- **`status`:** shows each file the runner decrypts, what encrypted it, and the public half of the key
+  the runner made, with the command that opens the file to it.
+- **`secure`:** reports a repository that isn't private as a high finding, because anyone who can run a
+  job on that runner could read its key.
+- **`drift`:** checks that the runner still has what opens the files. It can't compare the values in an
+  encrypted file, says so, and compares the rest.
 - **`publish`:** sends a `.env` file only when SOPS or dotenvx encrypted every secret value in it, in
   every commit it sends.
 
-## Deploying with SOPS and age
+## Deploying from encrypted files
 
-When you encrypt an environment's dotenv file (such as `.env.production`) with **SOPS and age**, your
-own self-hosted runner can decrypt it at deploy time so those values never touch the Git host's
-secrets store.
+Your own self-hosted runner can decrypt files of the repository while it deploys, so their secrets
+never touch the Git host's secrets store. There are two settings, and you can use both:
+
+- **`environment.encryptedEnvFile`:** a dotenv file (such as `.env.production`), whose variables become
+  the app's environment variables.
+- **`environment.encryptedFiles`:** files of any other kind, such as a service account's JSON or a
+  certificate, which [the app reads as files](#files-the-app-reads).
+
+OpsCrew tells from a file's content what encrypted it, so neither setting names the tool.
 
 ### Requirements
 
 - **A private repository.** Public and internal repositories are refused, even with fork pull-request
-  approval turned on, because anyone who can run a job on the runner could read its age key.
+  approval turned on, because anyone who can run a job on the runner could read its key.
 - **A runner of your own** (`environment.runner: server` on the app's server, or `environment.runner:
-  host` on a runner machine). Hosted runners and the local runner are refused.
+  host` on a runner machine). Hosted runners and the local runner are refused, as are previews, a mail
+  server and your own Docker Swarm.
   - **Write access, with either runner:** anyone with write access to the repository can push a
     workflow on any branch that targets the runner (the app's server with `runner: server`, the
-    runner machine with `runner: host`) and read its age key, regardless of the environment's branch
-    protection rules. Only give repository write access to people you trust with the values in
-    `environment.encryptedEnvFile`.
-- **A SOPS-encrypted dotenv file** committed to the repository, with every non-empty value encrypted.
+    runner machine with `runner: host`) and read its key, regardless of the environment's branch
+    protection rules. Only give write access to people you trust with the values in these files.
+- **Encrypted files, committed.** A plain value in a SOPS or dotenvx file stops `provision` and the
+  deploy.
+
+### The runner's own key, or a copy of yours
+
+Your files need one key on the runner. Whose key that is depends on the tool:
+
+| Tool | The runner's key | What you do once |
+|---|---|---|
+| SOPS | An age key it makes for itself | Add its public key to `.sops.yaml` and run `sops updatekeys <file>` |
+| age | An age key it makes for itself | Encrypt the file again, with its public key as one more `-r` |
+| git-secret | A GnuPG key it makes for itself | `gpg --import`, `git secret tell <its email>`, `git secret hide` |
+| dotenvx | A copy of the file's private key | Give `provision` the key |
+| git-crypt | A copy of the repository's key file | Give `provision` the key file |
+
+- **With a key of its own**, the private half is made on the runner and never leaves it. You can take
+  that one reader away later without changing anyone else's key. What it could read by then still
+  needs replacing.
+- **A shared key** is the same one that everyone who reads the files has. OpsCrew sends your copy to
+  the runner over SSH and keeps it nowhere else. To take it away from one reader you need a new key,
+  which means encrypting the files again and giving the new key to everybody.
+
+An environment's runner has one key, so all its files have to be of one tool. SOPS and age together
+are fine: the runner's age key opens both.
+
+With SOPS the runner also gets OpsCrew's pinned `sops` program, checked by its SHA-256, and with
+git-secret the package `gnupg`. For the others nothing is installed: OpsCrew reads those files
+itself, on x86-64 and ARM64 alike. git-crypt and dotenvx don't have to be on the runner.
 
 ### Setting it up
 
-1. Point the environment at your encrypted dotenv file (and a runner of your own):
+1. Point the environment at your files and at a runner of your own. For a dotenv file:
 
    ```bash
    opscrew env set --runner server --encrypted-env-file .env.production
    ```
 
-2. Run `opscrew provision`. The hash-approved host plan installs OpsCrew's pinned `sops` binary
-   (verified by SHA-256) and generates an `age` keypair directly on the runner
-   (`/srv/runners/<app>/.sops/age.key`, mode `0600`). The private half never leaves that machine;
-   OpsCrew prints only the public half (`age1…`). A second `provision` keeps the same key.
+2. Run `opscrew provision` and approve the host plan. Nothing changes before your approval.
 
-3. Add the runner's public key to your repository's `.sops.yaml`, re-encrypt the file so the runner
-   can open it, and commit the change:
+   - **SOPS, age and git-secret:** the runner makes its key, and OpsCrew prints the public half and the
+     command that opens your file to it. A later `provision` keeps the same key, and `opscrew status`
+     shows both again.
+   - **dotenvx and git-crypt:** OpsCrew asks for the key, or takes it from the environment as below.
 
-   ```bash
-   sops updatekeys .env.production
-   git add .sops.yaml .env.production
-   git commit -m "Add runner age recipient"
-   git push
-   ```
+3. With SOPS, age or git-secret, open the file to the runner's key and commit it:
+
+   - **SOPS:** add the public key (`age1…`) to `.sops.yaml`, then
+
+     ```bash
+     sops updatekeys .env.production
+     git add .sops.yaml .env.production
+     ```
+
+   - **age:** encrypt the file again from the plain one, for everyone who reads it and the runner:
+
+     ```bash
+     age -r <your public key> -r <the runner's public key> -o .env.production.age <plain file>
+     git add .env.production.age
+     ```
+
+   - **git-secret:** save the public key that OpsCrew printed, from `-----BEGIN` to `-----END`, as
+     `runner.asc`, then
+
+     ```bash
+     gpg --import runner.asc
+     git secret tell <the email OpsCrew printed>
+     git secret hide
+     git add .gitsecret .env.production.secret
+     ```
+
+     The setting names the encrypted file: `.env.production.secret`.
+
+4. Commit and push. The deploy opens the file on your runner.
+
+### The key file in a script
+
+`provision` takes a shared key from the first of these that is there:
+
+1. **dotenvx alone:** the variable dotenvx itself reads, such as `DOTENV_PRIVATE_KEY_PRODUCTION` for a
+   file with `DOTENV_PUBLIC_KEY_PRODUCTION`, or `DOTENV_PRIVATE_KEY`.
+2. **`OPSCREW_APP_ENV_KEY_FILE`:** the path of the key file, absolute or from the project's folder:
+
+   | Tool | The file it names |
+   |---|---|
+   | dotenvx | `.env.keys`, which dotenvx wrote, or a file with the private key alone |
+   | git-crypt | What `git-crypt export-key <file>` writes. Write it outside the repository |
+   | SOPS, age, git-secret | Nothing: the runner makes its own key, so the variable isn't used |
+
+3. **The key the runner has from an earlier run**, when it opens the file.
+4. **A question in the terminal.** What you type isn't shown.
+
+```bash
+git-crypt export-key ../shop.key
+OPSCREW_APP_ENV_KEY_FILE=../shop.key opscrew provision
+```
+
+Before it asks for your approval, `provision` checks that the key opens the file as your last commit
+has it. A wrong key, or a file you changed and didn't commit, stops it there. The plan you approve
+names the key by its public half or a fingerprint, never the key itself. Delete an exported key file
+when you no longer need it.
 
 ### How each deploy and rollback works
 
-- **Pipe only, never on disk:** on your runner, the deploy job checks the file for SOPS metadata and
-  refuses any plain (unencrypted) value before touching the server. It then runs
-  `sops decrypt --input-type dotenv --output-type dotenv --filename-override <file>` through a pipe
-  (never `exec-file`, which can leave a file on disk), checks that no variable appears in both your
-  encrypted file and OpsCrew's own secrets, joins them in memory, writes `app.env` over stdin, and
-  includes the decrypted values in Grafana Alloy's `mask.re` log mask.
+- **Pipe only, never on disk:** the deploy job opens the dotenv file through a pipe and checks that no
+  variable is both in it and among OpsCrew's own secrets. Then it joins them in memory, writes
+  `app.env` on the server from standard input, and puts the decrypted values into Grafana Alloy's log
+  mask.
+- **Nothing in a file runs.** A value is data. dotenvx's own program runs a `$(command)` and replaces a
+  `$NAME` in a value. OpsCrew does neither: such a value stops the deploy and names the variable. If
+  you mean it as text, write the value in single quotes, which dotenvx takes as it is.
 - **No decrypted values in logs or Git host secrets:** neither the key nor any decrypted value from
   your encrypted file is stored in the Git host's secrets or printed in the job's log. On GitHub,
   Forgejo and Gitea, the deploy job immediately emits `::add-mask::` for the decrypted lines so the
   runner masks them if any later command echoes one. It leaves out `true`, `false`, lines under 4
   characters and parts of the image's own name: a mask on such a common text would make GitHub drop
   the job's results. A variable named like a secret (`…_TOKEN`, `…_PASSWORD`) with a value that short
-  gets a warning, so give it a longer one. On Azure DevOps, the step asks the agent to mask
-  the decrypted values (8 characters or longer; not the app's own addresses) right after it decrypts
-  them. GitLab CI and Bitbucket Pipelines cannot add log masks while a job runs: there the step
-  decrypts with `set +x` through pipes and prints variable names at most, and the output of the
+  gets a warning, so give it a longer one. GitLab CI cannot add log masks while a job runs: there the
+  step decrypts with `set +x` through pipes and prints variable names at most, and the output of the
   release command and of failed containers stays on the server. Grafana Alloy still masks all
   decrypted values in server logs.
-- **Seeing the runner's public key later:** `opscrew status` shows the runner's `age1…` public key
-  beside `encrypted values: <file>` whenever it can read the runner.
 - **Changing a value:** `opscrew provision` and `opscrew values` do not ask for or overwrite variables
-  that live in `environment.encryptedEnvFile`. Edit them with `sops edit <file>` and push.
+  that live in the file. Change them there and push:
+
+  | Tool | How |
+  |---|---|
+  | SOPS | `sops edit <file>` |
+  | dotenvx | `dotenvx set <name> <value> -f <file>` |
+  | git-crypt | Edit the file once `git-crypt unlock` has opened it |
+  | git-secret | `git secret reveal`, edit the plain file, `git secret hide` |
+  | age | Change the plain file and encrypt it again |
+
 - **Rollbacks:** a rollback reads `<file>` from the commit that built the version you are going back
-  to (`git show <commit>:<file>`), so the app gets the values of that version. A version from before
-  `<file>` was in the repository has none, so OpsCrew refuses that rollback and changes nothing. Roll
-  back to a version built after the file was added, or put the older code back in a new commit that
-  keeps the file (`git revert`), and deploy that.
-- **Taking the setting away:** after `opscrew env set --no-encrypted-env-file`, give OpsCrew the values
-  (`opscrew provision` asks for them) and deploy. Until that deploy is done, `opscrew rotate` and a
-  move of a service stop: the app's server still runs on decrypted values.
+  to, so the app gets the values of that version. A version from before `<file>` was in the repository
+  has none, so OpsCrew refuses that rollback and changes nothing. Roll back to a version built after
+  the file was added, or put the older code back in a new commit that keeps the file (`git revert`),
+  and deploy that. The runner's key has to open the older file too: with a new shared key, the runner
+  keeps the earlier one for that.
 - **Variables you remove from the file, or move into it from OpsCrew:** push the file and let the
   deploy finish (or run `opscrew promote` where the environment takes promotions) before `opscrew
   rotate` or a move of a service. Both stop until then. A variable that is only new doesn't stop them.
-- **Removing a runner:** removing the runner deletes `/srv/runners/<app>/.sops/` and prints the
-  removed public key. Take that public key out of `.sops.yaml`, run `sops updatekeys <file>`, and
-  rotate every value the old runner could open (old commits remain readable by any key that could
-  open them).
+
+### Files whose names can't be read
+
+git-crypt, git-secret and age encrypt a dotenv file as a whole, names included. OpsCrew never guesses
+what is in it:
+
+- `provision` and `values` say that they don't know its variables. `provision` names the variables that
+  your app needs and OpsCrew has no value for: those have to be in the file.
+- The deploy, which opens the file, decides. A variable that is in the file and that OpsCrew sets too
+  stops it before anything changes, and the message names it.
+
+### Files the app reads
+
+`environment.encryptedFiles` gives the app's containers decrypted files. It takes what SOPS encrypted
+as YAML, JSON, INI or binary, and any file of git-crypt, git-secret or age. dotenvx encrypts only
+dotenv files, so its files go in `environment.encryptedEnvFile`.
+
+```bash
+opscrew env set --encrypted-file config/service.enc.json=/app/config/service.json
+```
+
+It adds to the files already there, or replaces the one at the same path in the container.
+`--no-encrypted-files` takes them all out. In `opscrew/plan.yaml` it looks like this:
+
+```yaml
+environment:
+  runner: server
+  encryptedFiles:
+    - file: config/service.enc.json
+      mountPath: /app/config/service.json
+```
+
+- **Where they are:** every container that runs the app's image, on every server, has the file at that
+  path and can only read it: the app, its workers, its scheduled jobs and the release command. That
+  also works with a read-only root.
+- **The plain file is on the server's disk,** as your app's values are today. It is in the app's folder,
+  under `.files/`, in a folder that only the deploy login can enter. It isn't in the image, in a
+  Compose file, in `docker inspect` or in a log. Inside the container, any user of the container can
+  read it.
+- **All files change together with the app's version.** Each version has its own set. A deploy that
+  stops halfway leaves the running version's files as they were, and a failed deploy or a rollback
+  brings back the files of the version it goes back to. A version's files go when its image goes from
+  the server.
+- **In a promotion** (`opscrew promote`), these files come from the commit the image was built from, and the
+  values of `environment.encryptedEnvFile` from the commit that the promotion runs on.
+- **A changed file alone is a new version:** push it, and the app restarts with it.
+- **A path that would hide something is refused:** one in a folder that keeps the app's data, before
+  anything changes, and one where your image already has a file, in the deploy.
+- **Limits:** 20 files of at most 1 MiB each, regular files of the repository. A link is refused.
+- **Taking a file off the list:** if the next deploy fails, the version that comes back starts without
+  that file too, because the list is the newest one.
+- **After `--no-encrypted-files`:** the plain files of earlier deploys stay in `.files/` on each server.
+  OpsCrew names the folder. Delete it once a deploy without them runs. If you take the setting out of
+  `opscrew/plan.yaml` yourself, `provision` names the folder when it removes the runner's key. While
+  `environment.encryptedEnvFile` stays, the key stays too and nothing names the folder: delete
+  `/srv/apps/<app>/.files` yourself.
+
+### Secrets the image's build needs
+
+A variable that the plan marks with `buildSecret: true` (see
+[A secret the build reads](builders.md#a-secret-the-build-reads)) can be in the encrypted dotenv file
+too, when your own runner machine builds the image:
+
+```bash
+opscrew env set --runner host --runner-host builder --build runner --encrypted-env-file .env.production
+```
+
+- **Only your own machine gets it.** An image that is built on the Git host's machines can't read the
+  file, because those never get the key. `provision` refuses a marked variable that is in the file
+  there and says why. On GitLab a runner machine always builds the image. With `--runner server` the
+  Git host's machines build, so there too the value has to be with the Git host's secrets.
+- **It reaches the build as a BuildKit secret.** It isn't in the image's layers, its history, the build
+  cache or the provenance, and the running app doesn't get it. OpsCrew can't stop your own Dockerfile
+  from writing the secret into a file it keeps, so don't do that.
+- **A changed file builds again.** Docker leaves a secret's value out of its cache key, so OpsCrew uses
+  the encrypted file's Git id instead. Every `RUN` step runs again after any change of the file. That
+  id says nothing about a value, and it isn't in the image or its history.
+- **The build cache stays on the machine,** on GitHub, Forgejo and Gitea, instead of in the Git host's
+  cache or a registry.
+- **In one place only:** a value that is in the file and with the Git host's secrets stops the build. The
+  message has the `opscrew values unset` command.
+- **Names that reach the browser are no secrets.** What starts with `NEXT_PUBLIC_`, `VITE_` and the
+  like ends up in the files that every visitor downloads, whatever it was encrypted with. A plan that
+  marks such a name as a build secret is refused.
+
+### Moving the app to another server
+
+With `runner: server`, [`opscrew retarget`](retarget.md) gives the new server a runner of its own:
+
+- **SOPS, age and git-secret:** that runner makes a key too. The move prints the public half, and stops
+  before the first deploy there until your files are open to it. Keep the old server's key among the
+  readers until the move is finished. The app runs on the old server meanwhile.
+  - For a SOPS file, each run checks the file on the deploy branch and goes on once the new key is in it.
+  - Files of age and git-secret don't say which keys open them, so the move stops once. If you go on
+    without the new key in the file, the deploy on the new server fails and the app stays where it is.
+- **dotenvx and git-crypt:** OpsCrew asks for the key again, or takes it from
+  [the environment](#the-key-file-in-a-script). A script without it stops before anything changes.
+
+When the move is finished, OpsCrew says how to take the old server's key out of each file.
+
+### Taking it away
+
+- **The setting:** after `opscrew env set --no-encrypted-env-file`, give OpsCrew the values (`opscrew
+  provision` asks for them) and deploy. Until that deploy is done, `opscrew rotate` and a move of a
+  service stop: the app's server still runs on decrypted values. When the environment decrypts nothing
+  any more, `provision` removes the key from the runner.
+- **The runner:** removing it deletes its keys too (`/srv/runners/<app>/.sops/`).
+
+Either way OpsCrew then says which key to take out of your files and how:
+
+| Tool | Closing the files to that key |
+|---|---|
+| SOPS | Take the public key out of `.sops.yaml`, run `sops updatekeys <file>`, then `sops rotate -i <file>` |
+| age | Encrypt the file again from the plain file, without that key |
+| git-secret | `git secret removeperson <its email>`, then `git secret hide` |
+| dotenvx, git-crypt | Everyone has the same key, so make a new one and encrypt the files again |
+
+In each case **replace every secret that the runner could read**: whoever has the key can still open
+the old commits.
 
 ### What the Git host still holds
 
-Even with `environment.encryptedEnvFile`, **the Git host's secrets still hold the values OpsCrew
-made itself**, such as a database's password, cache or queue credentials, OpsCrew-generated app
-secrets, and the server's deploy key. Your app's own values in `environment.encryptedEnvFile` stay
-ciphertext on the Git host and are decrypted only on your runner.
+Even with these settings, **the Git host's secrets still hold the values OpsCrew made itself**, such as
+a database's password, cache or queue credentials, OpsCrew-generated app secrets, and the server's
+deploy key. Your app's own values in the encrypted files stay encrypted on the Git host and are
+decrypted only on your runner. The others can stay on your own server instead: see
+[Deploy secrets that stay on your server](server-secrets.md).
 
 ## Giving your app its values without runner decryption
 
-If you do not use `environment.encryptedEnvFile` (for example, on a hosted runner, or with dotenvx,
-git-crypt or git-secret), your app gets its values as any app does: `provision` asks for them, or
+If you do not use `environment.encryptedEnvFile` (for example, on a hosted runner), your app gets its values as any app does: `provision` asks for them, or
 reads them from the file `OPSCREW_APP_ENV_FILE` names. When your `.env` is encrypted, do one of
 these:
 

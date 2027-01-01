@@ -52,6 +52,7 @@ import { CostEstimateSchema, CostItemSchema } from "./design";
 import { EDGES, type EdgeProviderId, SEPARATE_EDGE_PROVIDER_IDS } from "./edges";
 import { ELIXIR_BUILD_FIELDS, elixirBuildIssues } from "./elixir-runtime";
 import { checkEncryptedEnvFile, EncryptedEnvFileSchema } from "./encrypted-env";
+import { checkEncryptedFiles, EncryptedFilesSchema } from "./encrypted-files";
 import {
   CLOUD_TARGET_PROVIDER_IDS,
   type CloudProvider,
@@ -66,6 +67,7 @@ import {
   hostPlanProviderIds,
   ImageBuilderSchema,
   IsoDateTimeSchema,
+  isClientExposedEnvName,
   isCloudProvider,
   isHostingProvider,
   isKubernetesProvider,
@@ -1113,10 +1115,16 @@ export const EnvironmentSchema = z.strictObject({
   /** Set for a preview environment only: its previews' bounds, base name and seed. */
   previews: PreviewsSchema.optional(),
   /**
-   * Repo-relative path to a SOPS-encrypted dotenv file decrypted on the environment's own runner
-   * (`server` or `host`) during deploy (feature 116, FR-11607). Never used on hosted runners.
+   * Repo-relative path to a dotenv file encrypted with one of `ENCRYPTION_TOOLS`, decrypted on the
+   * environment's own runner (`server` or `host`) during deploy (features 116 and 127, FR-11607).
+   * Never used on hosted runners.
    */
   encryptedEnvFile: EncryptedEnvFileSchema.optional(),
+  /**
+   * Encrypted files the app reads as files: each one's path in the repository and in the app's
+   * container (feature 127, FR-12707). Decrypted by the same runner, under the same rules.
+   */
+  encryptedFiles: EncryptedFilesSchema.optional(),
 });
 
 /**
@@ -1575,6 +1583,9 @@ const mountsBuildSecret = (build: AppBuild, name: string): boolean =>
  * JavaScript runtime's {@link NPM_TOKEN_BUILD_SECRET} (a client-exposed secret is mounted there by its name, without it). The
  * user's own Dockerfile and Railpack get every build secret.
  *
+ * With an encrypted values file (`environment.encryptedEnvFile`), which a marked variable may come
+ * from, a name whose value ends up in the browser's files is refused: it is no secret (FR-12712).
+ *
  * Not checked here: a mark on a variable a planned service fills (`DATABASE_URL`). The catalog
  * that names those variables is not this package's, and the app keeps getting such a value from
  * its service, so that mark does nothing.
@@ -1595,7 +1606,9 @@ function checkBuildSecrets(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
             ? `is refused with Buildpacks: Buildpacks has no secret mounts, so ${name} would never reach the build; set app.build.builder to "railpack" or "own-dockerfile", or ${remove}`
             : build?.builder === "generated-dockerfile" && !mountsBuildSecret(build, name)
               ? `is refused with OpsCrew's Dockerfile: it takes the mark only for a PHP app's ${COMPOSER_AUTH_BUILD_SECRET} and a Ruby or JavaScript runtime's ${NPM_TOKEN_BUILD_SECRET}, which its install steps mount; build the image with your own Dockerfile, which can mount ${name}, or ${remove}`
-              : undefined;
+              : plan.environment?.encryptedEnvFile !== undefined && isClientExposedEnvName(name)
+                ? `is refused beside environment.encryptedEnvFile: ${name}'s prefix puts its value into the files every visitor downloads, so encrypting it keeps nothing secret; ${remove} and set secret: false on it`
+                : undefined;
     if (message === undefined) return;
     ctx.addIssue({ code: "custom", path: ["app", "env", index, "buildSecret"], message });
   });
@@ -3328,6 +3341,8 @@ export const AppVariableSchema = z
      * True when the image's build reads it as a BuildKit secret of its name, as a PHP app's
      * Composer credentials (`COMPOSER_AUTH`) or a Ruby or JavaScript app's npm registry token (`NPM_TOKEN`): it reaches the build only as that secret mount,
      * never as a build argument, an image layer or a log, and the running app does not get it.
+     * With `environment.encryptedEnvFile` it may come from that file, when the image is built on
+     * the environment's own runner machine (feature 127, FR-12710).
      * Only with `secret: true`, and only where a build can mount it ({@link checkBuildSecrets}).
      * Absent means false.
      */
@@ -4070,6 +4085,7 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
   checkAdminPorts(plan, ctx);
   if (environment !== undefined) checkEnvironment(environment, plan, ctx);
   checkEncryptedEnvFile(plan, ctx);
+  checkEncryptedFiles({ ...plan, native: linuxGsmOf(plan) !== undefined }, ctx);
   if (environment?.previews !== undefined) {
     checkPreviews(environment, environment.previews, plan, ctx);
   }

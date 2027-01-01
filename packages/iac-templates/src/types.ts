@@ -41,6 +41,12 @@ export interface RenderContext {
    * at its first boot; absent without the check (the files stay as they were).
    */
   checkKeyLine?: string;
+  /**
+   * Further Ubuntu packages a new cloud server installs at its first boot, for what its runner opens
+   * the environment's encrypted file with (`packages` in `ENCRYPTION_TOOLS`); absent for none (the
+   * files stay as they were).
+   */
+  firstBootPackages?: readonly string[];
   /** Email for TLS certificate registration (Caddy ACME). */
   acmeEmail?: string;
   cloudflare?: {

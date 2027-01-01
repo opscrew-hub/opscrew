@@ -570,7 +570,7 @@ async function list(ctx: CliContext, flags: AppEnvFlags): Promise<void> {
     ])}\n`,
   );
   const envFlags = givenFlags(flags);
-  const encryptedNote = encryptedValuesNote(plan);
+  const encryptedNote = encryptedValuesNote(plan, encryptedEnv);
   if (encryptedNote !== undefined) {
     ctx.stdout(`${encryptedNote}\n`);
   }

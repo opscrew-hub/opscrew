@@ -202,6 +202,13 @@ export {
   writeCompanionEnvFilesScript,
 } from "./runtime/companions";
 export { oneOffStart, STORAGE_MOUNT, storageFolder } from "./runtime/components";
+export { ENCRYPTED_FILES_DIR } from "./runtime/encrypted-files";
+export {
+  ENCRYPTED_READER_FILE,
+  encryptedReaderFunction,
+  READ_ENCRYPTED,
+  renderEncryptedReader,
+} from "./runtime/encrypted-reader";
 export {
   buildGameAgentBounds,
   checkGameServerAgent,
@@ -321,7 +328,10 @@ export {
   ENCRYPTED_ENV_NAMES_VAR,
   encryptedEnvNamesWrite,
   encryptedEnvNamesWriteCommand,
+  fileBuildSecrets,
+  readsFromEncryptedFile,
 } from "./workflow/encrypted-env";
+export { MAX_ENCRYPTED_FILE_BYTES } from "./workflow/encrypted-files";
 export {
   GAME_AGENT_CONNECTION_VARIABLE,
   GAME_AGENT_TOKEN_PATTERN,

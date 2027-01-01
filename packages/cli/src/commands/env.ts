@@ -13,16 +13,24 @@ import {
   SERVER_SECRETS_LIMITS,
   setEnvironment,
 } from "@opscrew/agents";
-import { hashBasicAuthPassword, listText, OpsCrewError } from "@opscrew/core";
+import {
+  ENCRYPTION_TOOLS,
+  hashBasicAuthPassword,
+  listText,
+  OpsCrewError,
+  orText,
+} from "@opscrew/core";
+import { appDir, ENCRYPTED_FILES_DIR } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
   DeployProviderSchema,
+  type EncryptedFileMount,
   readArtifact,
   requireWebProcess,
   secretsOnServer,
 } from "@opscrew/plan-schema";
 import { CLOUD_TARGET_PROVIDERS } from "@opscrew/providers";
-import { type Command, Option } from "commander";
+import { type Command, InvalidArgumentError, Option } from "commander";
 import type { CliContext } from "../context";
 import { createPhaseDeps, promptsOf, servicesOf } from "../deps";
 import { addAppOption, chooseApp, resolveCliApp } from "../ui/app";
@@ -300,6 +308,24 @@ async function readStdinPassword(): Promise<string> {
     .replace(/\r?\n$/, "");
 }
 
+/** The tools that encrypt a file of any kind, for `--encrypted-file`. */
+const anyFileTools = Object.entries(ENCRYPTION_TOOLS).flatMap(([tool, { anyFile }]) =>
+  anyFile ? [tool] : [],
+);
+
+/** `--encrypted-file <path>=<path in the container>`, added to the ones before it. */
+function collectEncryptedFiles(value: string, before: EncryptedFileMount[]): EncryptedFileMount[] {
+  const at = value.indexOf("=");
+  const file = value.slice(0, at).trim();
+  const mountPath = value.slice(at + 1).trim();
+  if (at < 1 || mountPath === "") {
+    throw new InvalidArgumentError(
+      "Give the file's path in the repository, `=`, and its path in the app's container, such as config/service.enc.json=/app/config/service.json.",
+    );
+  }
+  return [...before, { file, mountPath }];
+}
+
 /** The flags of `env set`. */
 interface SetFlags extends RunnerFlags {
   from?: string;
@@ -312,8 +338,12 @@ interface SetFlags extends RunnerFlags {
   accessEmail?: string[];
   /** `false` from `--no-access` to remove Cloudflare Access. */
   access?: boolean;
-  /** `--encrypted-env-file <path>` to deploy from a SOPS-encrypted dotenv file, or `false` from `--no-encrypted-env-file`. */
+  /** `--encrypted-env-file <path>` to deploy from an encrypted dotenv file, or `false` from `--no-encrypted-env-file`. */
   encryptedEnvFile?: string | false;
+  /** Repeatable `--encrypted-file <path>=<path in the container>`: a file the app reads, decrypted. */
+  encryptedFile?: EncryptedFileMount[];
+  /** `false` from `--no-encrypted-files`: the app reads none, or only those of `--encrypted-file`. */
+  encryptedFiles?: boolean;
   /** `--secrets server`: the deploy secrets stay on the app's own server. */
   secrets?: "server";
 }
@@ -362,6 +392,8 @@ async function set(ctx: CliContext, name: string, flags: SetFlags) {
   }
   const hasEncryptedEnvFile = typeof flags.encryptedEnvFile === "string";
   const clearsEncryptedEnvFile = flags.encryptedEnvFile === false;
+  const appFiles = flags.encryptedFile ?? [];
+  const clearsAppFiles = flags.encryptedFiles === false;
   const hasAny =
     flags.from !== undefined ||
     flags.branch !== undefined ||
@@ -372,11 +404,13 @@ async function set(ctx: CliContext, name: string, flags: SetFlags) {
     clearsAccess ||
     hasEncryptedEnvFile ||
     clearsEncryptedEnvFile ||
+    appFiles.length > 0 ||
+    clearsAppFiles ||
     flags.secrets !== undefined;
   if (!hasAny) {
     throw new OpsCrewError(
       "INVALID_INPUT",
-      "Say what to change with --from, --branch, --runner, --secrets, --encrypted-env-file, --no-encrypted-env-file, --basic-auth, --no-basic-auth, --access-email or --no-access.",
+      "Say what to change with --from, --branch, --runner, --secrets, --encrypted-env-file, --no-encrypted-env-file, --encrypted-file, --no-encrypted-files, --basic-auth, --no-basic-auth, --access-email or --no-access.",
       {
         hint: `For example \`opscrew env set ${name}${given} --from main\`, \`opscrew env set ${name}${given} --basic-auth preview\` or \`opscrew env set ${name}${given} --access-email alice@example.com\`.`,
       },
@@ -471,8 +505,14 @@ async function set(ctx: CliContext, name: string, flags: SetFlags) {
       : hasEncryptedEnvFile
         ? { encryptedEnvFile: (flags.encryptedEnvFile as string).trim() }
         : {}),
+    ...(appFiles.length > 0 || clearsAppFiles
+      ? { encryptedFiles: { add: appFiles, removeOthers: clearsAppFiles } }
+      : {}),
     ...(flags.secrets === undefined ? {} : { secrets: flags.secrets }),
   });
+  const appFilesNow = (plan.environment?.encryptedFiles ?? []).map(
+    ({ file, mountPath }) => `${file} at ${mountPath}`,
+  );
   const lines = [
     ...(flags.runner === undefined ? [] : [settingLine(name, plan, "runner", app.flag)]),
     // With --from the source's line names the branch too.
@@ -493,6 +533,16 @@ async function set(ctx: CliContext, name: string, flags: SetFlags) {
       : []),
     ...(clearsEncryptedEnvFile
       ? [`Removed environment.encryptedEnvFile from the ${name} environment.`]
+      : []),
+    ...(appFiles.length > 0
+      ? [
+          `The app's containers of ${name} read ${listText(appFilesNow)}, which each deploy decrypts on the environment's own runner. On the app's servers they are plain files, in a folder that only the deploy login can enter.`,
+        ]
+      : []),
+    ...(clearsAppFiles && appFilesNow.length === 0
+      ? [
+          `Removed environment.encryptedFiles from the ${name} environment. The plain files of earlier deploys stay on the app's servers, in ${appDir(plan)}/${ENCRYPTED_FILES_DIR}. Once a deploy without them runs, delete that folder on each server.`,
+        ]
       : []),
     ...(hasBasicAuthUser
       ? [
@@ -653,11 +703,21 @@ export function register(program: Command, ctx: CliContext): void {
     .option("--no-access", "Remove Cloudflare Access protection from this environment")
     .option(
       "--encrypted-env-file <path>",
-      "Repo-relative path to a SOPS-encrypted dotenv file decrypted on the environment's own runner (server or host) on a private repository",
+      `Repo-relative path to a dotenv file encrypted with ${orText(Object.keys(ENCRYPTION_TOOLS))}, decrypted on the environment's own runner (server or host) on a private repository`,
     )
     .option(
       "--no-encrypted-env-file",
       "Stop decrypting an encrypted dotenv file on the runner for this environment",
+    )
+    .option(
+      "--encrypted-file <path=container-path>",
+      `An encrypted file the app reads, decrypted, at that path in its container, such as config/service.enc.json=/app/config/service.json (repeatable; ${orText(anyFileTools)}; the same runner and repository)`,
+      collectEncryptedFiles,
+      [],
+    )
+    .option(
+      "--no-encrypted-files",
+      "The app reads no encrypted file any more, or only those of --encrypted-file",
     )
     .addOption(
       new Option(

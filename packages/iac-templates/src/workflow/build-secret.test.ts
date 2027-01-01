@@ -1,7 +1,8 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: bash and GitHub Actions syntax, not JavaScript templates.
 // A variable marked `buildSecret: true` (083 T8314), as a PHP app's Composer credentials
 // (`COMPOSER_AUTH`): every pipeline that builds the image passes it as a BuildKit secret from the
-// pipeline's own secret store, never as a build argument, and never names it in a rendered file.
+// pipeline's own secret store, never as a build argument. A rendered file doesn't name it either,
+// but for Railpack's, which needs the name to plan the build.
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -25,6 +26,7 @@ import { ACTIONS } from "../pins";
 import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
 import { previewPlan } from "../previews/__fixtures__/plans";
 import { serverPlan } from "./__fixtures__/plans";
+import { RAILPACK_NAME_ONLY } from "./build";
 import { DEPLOY_SECRETS, deploySecretName, renderWorkflow } from "./index";
 import { dockerBuildLines } from "./pipeline-shell";
 import { renderPreviewWorkflow } from "./preview";
@@ -101,10 +103,25 @@ describe("GitHub Actions: the build job of a plan with Composer's credentials", 
       for (const step of builds(content)) {
         expect(String(step.with?.["build-args"] ?? "")).not.toContain(secrets);
       }
-      // The name and the value live in the Actions secret only: the file names neither.
-      expect(content).not.toContain("COMPOSER_AUTH");
-      // A plan without it renders the same bytes, and so the same as before.
-      expect(content).toBe(render(phpPlan(base, builder, false)));
+      const without = render(phpPlan(base, builder, false));
+      if (builder !== "railpack") {
+        // The name and the value live in the Actions secret only: the file names neither.
+        expect(content).not.toContain("COMPOSER_AUTH");
+        // A plan without it renders the same bytes, and so the same as before.
+        expect(content).toBe(without);
+        return;
+      }
+      // Railpack drops a name without a value, so it gets a text in its place; the rest is the same.
+      expect(without).not.toContain(RAILPACK_NAME_ONLY);
+      const prepare = ({ id }: Step) => id === "prepare";
+      const [changed, before] = [parse(content), parse(without)];
+      const script = (changed.jobs.build.steps as Step[]).find(prepare)?.run ?? "";
+      expect(script).toContain(`"\${line%%=*}=${RAILPACK_NAME_ONLY}"`);
+      expect(script).toContain("for name in COMPOSER_AUTH; do");
+      for (const { jobs } of [changed, before]) {
+        for (const step of (jobs.build.steps as Step[]).filter(prepare)) step.run = "";
+      }
+      expect(changed).toEqual(before);
     },
   );
 

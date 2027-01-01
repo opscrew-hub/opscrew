@@ -34,6 +34,7 @@ import type { DnssrvClient } from "../dnssrv/client";
 import type { LocalhostServices } from "../localhost/services";
 import type { CloudRunnerHost } from "../runners/cloud";
 import type { RunnerGitHubApi } from "../runners/github";
+import type { EncryptedKeyServices } from "../runners/keys";
 import type { RunnerHostServices } from "../runners/machine";
 import type { RefreshRecoveryOptions } from "../secrets";
 import type {
@@ -275,6 +276,11 @@ export interface ProvisionServices {
    * console steps (CLI prompt, hidden input). Never logged.
    */
   askStorageKey?: (question: StorageKeyQuestion) => Promise<StorageLogin>;
+  /**
+   * Interactive question for the key of the environment's encrypted file, where everyone who reads
+   * the file has the same one, or for its key file (CLI prompt, hidden input). Never logged.
+   */
+  askEncryptedKey?: EncryptedKeyServices["askEncryptedKey"];
   /**
    * The object storage OpsCrew orders through its provider's API for a bucket there (Contabo;
    * default: the connector's `objectStorage`).

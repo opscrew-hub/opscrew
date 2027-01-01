@@ -162,6 +162,7 @@ import {
   RESTORE_ENCRYPTED_ENV_NAMES,
   RETIRE_ENCRYPTED_ENV_NAMES,
 } from "./encrypted-env";
+import { forgetFilesCommands, hiddenByFilesCheck } from "./encrypted-files";
 import { maskFileScript } from "./env-files";
 import { gameAgentRemoval, gameAgentRestart } from "./game-agent";
 import { TARGET_TIMEOUT_SECONDS } from "./kamal-proxy";
@@ -461,7 +462,8 @@ const MASK_UNION_AWK = [
  * of that run kept before the start ({@link keepValues}): `app.env` byte for byte, with its mode and
  * owner (gone when there was none), and `mask.re` as the union of the kept one and the current one
  * (Alloy follows the file, so it is written in place), which also masks values that already run
- * there, such as a copy's services'. It then removes the kept copy. A copy another run kept, or one
+ * there, such as a copy's services'. The run's own decrypted files go ({@link forgetFilesCommands}).
+ * It then removes the kept copy. A copy another run kept, or one
  * never finished, stays as it is ({@link OTHER_RUN_VALUES}), and without one nothing changes
  * ({@link NO_KEPT_VALUES}); a copy it could not put back stays too. A canary or move-waiting start
  * doesn't mark the switch, so it leaves its run's copy there: a later run that fails before its own
@@ -487,6 +489,7 @@ export function valuesBackCommands(plan: DeployPlan): string[] {
     `elif [ -f ${kept}/mask.re ]; then`,
     `  cp -p ${kept}/mask.re mask.re || exit 1`,
     "fi",
+    ...forgetFilesCommands(plan),
     `rm -rf ${kept}`,
   ];
 }
@@ -1172,6 +1175,11 @@ export function pruneAppImagesCommands(): string[] {
     "  fi",
     "fi",
   ];
+}
+
+/** {@link pruneAppImagesCommands}, then the decrypted files of the versions whose image went (127). */
+function pruneVersions(plan: DeployPlan): string[] {
+  return [...pruneAppImagesCommands(), ...forgetFilesCommands(plan)];
 }
 
 /**
@@ -4410,6 +4418,7 @@ export function switchCommands(
       ? []
       : [`public_network ${publicNetwork} ${composeProject(plan)}`]),
     ...pull,
+    ...hiddenByFilesCheck(plan),
     ...linuxgsmImageCheck(plan),
     ...(canary && preReleaseServices.length > 0
       ? ['if [ "$MODE" != canary ]; then', ...preReleaseServices.map((line) => `  ${line}`), "fi"]
@@ -4514,10 +4523,10 @@ export function switchCommands(
       : canary
         ? [
             'if [ "$MODE" != canary ]; then',
-            ...pruneAppImagesCommands().map((line) => `  ${line}`),
+            ...pruneVersions(plan).map((line) => `  ${line}`),
             "fi",
           ]
-        : pruneAppImagesCommands()),
+        : pruneVersions(plan)),
     ...(autoscaleCopies
       ? [
           `if [ -f ${ACTIVE_COPIES_FILE} ]; then`,
@@ -5238,6 +5247,7 @@ export function rollbackCommands(
         `::error::The start script of this run is still running on the server after ${startLockWaitMinutes(plan)} minutes, so the rollback step changed nothing. Check the app on the server (${runbookFilePath(plan)} has the SSH command), then run the deploy or opscrew rollback again.`,
       ),
       ...heldRefusal(plan, o, "held"),
+      ...forgetFilesCommands(plan),
       ...(single
         ? [
             ...processesBack(plan, closes, { restore }),
@@ -5547,7 +5557,7 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
         ).map((line) => `  ${line}`),
         "  _release_ran=false",
         ...writeReleaseRecord({}, { includeSettingsHash: true }).map((line) => `  ${line}`),
-        ...pruneAppImagesCommands().map((line) => `  ${line}`),
+        ...pruneVersions(plan).map((line) => `  ${line}`),
         `  echo finished > ${START_OUTCOME}`,
         "  exit 0",
         "fi",
@@ -5644,12 +5654,8 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
     "_release_ran=false",
     ...writeReleaseRecord({}, { includeSettingsHash: true }),
     ...(canary
-      ? [
-          'if [ "$MODE" != canary ]; then',
-          ...pruneAppImagesCommands().map((line) => `  ${line}`),
-          "fi",
-        ]
-      : pruneAppImagesCommands()),
+      ? ['if [ "$MODE" != canary ]; then', ...pruneVersions(plan).map((line) => `  ${line}`), "fi"]
+      : pruneVersions(plan)),
     `echo finished > ${START_OUTCOME}`,
   ];
 }
@@ -5712,6 +5718,7 @@ export function copyServerRollbackCommands(plan: DeployPlan, server: string): st
         `::error::The start script of this run is still running on the copy server ${server} after ${startLockWaitMinutes(plan)} minutes, so the rollback step changed nothing there.`,
       ),
       ...heldRefusal(plan, {}, "held"),
+      ...forgetFilesCommands(plan),
       ...staysClosed(plan, server, onExit),
       'RUN_IMAGE="$1"',
       ...keepFailed(plan),

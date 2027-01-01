@@ -5263,6 +5263,35 @@ for about an hour (a few cents), and a throwaway GitHub repository with GitHub A
 
 Cleanup: `opscrew destroy` removes both servers; list the provider's servers afterwards to prove it.
 
+## Encrypted files on your own runner
+
+Feature 127's pass (T12708), by hand. **What it needs:** one small throwaway server for about an hour (a
+few cents), a **private** throwaway GitHub repository with GitHub Actions, and `dotenvx` and `git-crypt`
+on your computer. Use made-up values only. The settings are in
+[the guide](guide/encrypted-files.md#deploying-from-encrypted-files).
+
+1. **A dotenvx file.** In `examples/nextjs-postgres`, write two made-up values to `.env.production`, run
+   `dotenvx encrypt -f .env.production` and commit it without `.env.keys`. Run
+   `opscrew env set --runner server --encrypted-env-file .env.production`, then `provision` with
+   `OPSCREW_APP_ENV_KEY_FILE=.env.keys`. The plan names the key by its public half. First give it
+   another file's key: it stops before the approval.
+2. **The deploy.** Merge. The app has both values. Neither the repository's secrets (`gh secret list`)
+   nor the job's log has one, and `opscrew status` says that the runner has a copy of the dotenvx key.
+3. **A git-crypt file the app reads.** One runner has one key, so first take the setting of step 1 away
+   (`--no-encrypted-env-file`) and give `provision` the two values. Set up git-crypt for
+   `config/service.json`, commit it, and run
+   `opscrew env set --encrypted-file config/service.json=/app/config/service.json`, then `provision` with
+   the file of `git-crypt export-key`. After the deploy the app's container reads the plain file and can't
+   write to it. `docker inspect` of the container, `compose.yaml` and the image have no part of it, and
+   another login on the server can't enter `.files/`.
+4. **A change and a rollback.** Change the file alone and push: the app restarts with the new one.
+   `opscrew rollback` brings the earlier version back with the earlier file.
+5. **Taking it away.** `opscrew env set --no-encrypted-files`, then `provision`: it removes the key from
+   the runner and says that the files have to be encrypted again and their secrets replaced.
+
+Record the pass in [the coverage page](e2e-coverage.md#live-results). Cleanup: `opscrew destroy`
+removes the server; list the provider's servers afterwards to prove it. Delete the repository.
+
 ## Price tables
 
 Before each release, check that the dated price tables OpsCrew falls back to without a token still

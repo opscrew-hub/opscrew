@@ -13,6 +13,15 @@ export {
 } from "./cloud";
 export { type GithubSettingsChange, type RunnerGitHubApi, SAFE_FORK_PR_POLICY } from "./github";
 export {
+  type EncryptedKeyQuestion,
+  type EncryptedKeyServices,
+  KEY_FILE_VARIABLE,
+  type RunnerKey,
+  requireKeyOpensFile,
+  runnerKey,
+  runnerKeySecret,
+} from "./keys";
+export {
   approveLabelMove,
   giveLabel,
   type LabelMove,
@@ -54,6 +63,7 @@ export {
   runnerHostAddresses,
   setRunnerHost,
 } from "./machine";
+export { publicKeyLines, readRunnerPublicKey } from "./public-key";
 export {
   applyRunnerSettings,
   checkedRepositoryUrl,
@@ -81,13 +91,7 @@ export {
   serverRunner,
   serverRunnerName,
 } from "./server";
-export {
-  type RunnerStatus,
-  readRunnerAgeRecipient,
-  runnerChecks,
-  runnerStatus,
-  runnerStatusLines,
-} from "./status";
+export { type RunnerStatus, runnerChecks, runnerStatus, runnerStatusLines } from "./status";
 export {
   deployJobPlace,
   namedEnvironmentFlag,

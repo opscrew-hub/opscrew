@@ -259,8 +259,8 @@ import {
   type DesiredRunner,
   type DesiredRunnerHost,
   DesiredRunnerHostSchema,
-  type DesiredRunnerSops,
-  DesiredRunnerSopsSchema,
+  type DesiredRunnerKey,
+  DesiredRunnerKeySchema,
   DesiredUptimeReportSchema,
   EnvNameSchema,
   HOST_PLAN_SCHEMA_VERSION,
@@ -2605,7 +2605,7 @@ function allBlocked(desired: DesiredHost): HostStep[] {
       : []),
   ];
   if (desired.runner !== undefined) steps.push(blockedRunnerStep(desired.runner, reason));
-  if (desired.sops !== undefined) steps.push(blockedRunnerSopsStep(desired.sops, reason));
+  steps.push(...blockedRunnerSopsStep(desired.app, desired.sops, reason));
   if (desired.tunnel !== undefined) {
     steps.push(step("tunnel-connector", TITLES.tunnel, "blocked", {}, reason));
   }
@@ -2966,7 +2966,7 @@ function secondAppBlocked(desired: DesiredHost): HostStep[] {
         ]
       : []),
     ...(desired.runner !== undefined ? [blockedRunnerStep(desired.runner, reason)] : []),
-    ...(desired.sops !== undefined ? [blockedRunnerSopsStep(desired.sops, reason)] : []),
+    ...blockedRunnerSopsStep(desired.app, desired.sops, reason),
   ];
 }
 
@@ -3246,7 +3246,13 @@ export function planTeardown(
   if (runner !== undefined) {
     if (hasRunnerSops(runner.sops) && repository !== undefined) {
       steps.push(
-        runnerSopsRemovalStep(app, image === undefined ? {} : { runAs: "login" }, "", "app"),
+        runnerSopsRemovalStep(
+          app,
+          image === undefined ? {} : { runAs: "login" },
+          "",
+          "app",
+          runner.sops,
+        ),
       );
     }
     steps.push(
@@ -3736,7 +3742,7 @@ export function planUndo(
             repository,
           );
     return repository !== undefined && hasRunnerSops(runner.sops)
-      ? [runnerSopsRemovalStep(runner.app, {}, "", "shared"), remove]
+      ? [runnerSopsRemovalStep(runner.app, {}, "", "shared", runner.sops), remove]
       : [remove];
   });
   if (repository === undefined || entry("github-runner") || entry("platform-runner")) {
@@ -6067,7 +6073,7 @@ export function planRunner(
   input: {
     app: string;
     runner?: AnyRunner;
-    sops?: DesiredRunnerSops;
+    sops?: DesiredRunnerKey;
     drills?: DesiredDrills;
     drillsStorageRoot?: string;
     drillImage: string;
@@ -6076,7 +6082,7 @@ export function planRunner(
   const f = RunnerFactsSchema.safeParse(facts);
   const app = AppNameSchema.safeParse(input.app);
   const runner = input.runner === undefined ? undefined : AnyRunnerSchema.safeParse(input.runner);
-  const sops = input.sops === undefined ? undefined : DesiredRunnerSopsSchema.safeParse(input.sops);
+  const sops = input.sops === undefined ? undefined : DesiredRunnerKeySchema.safeParse(input.sops);
   const drills =
     input.drills === undefined ? undefined : DesiredDrillsSchema.safeParse(input.drills);
   const storageRootValid =

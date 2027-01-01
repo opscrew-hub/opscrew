@@ -55,6 +55,7 @@ import {
   storageVolumeFolders,
 } from "../workflow/shared";
 import { dataRoot, postgresDataFolder } from "./data-root";
+import { type EncryptedFileVolume, encryptedFileVolumes } from "./encrypted-files";
 import { DENO_SCRIPT, denoScript, RUBY_WITHOUT_RUBYOPT } from "./healthcheck";
 import { placedReplica, servicesRunningOn } from "./move";
 import {
@@ -720,9 +721,13 @@ export function sqliteVolumeOwner(plan: DeployPlan): string | undefined {
  * ({@link sqliteFolder}), then with a kept folder the volume `files` on it ({@link filesFolder});
  * `{}` when there are none. Docker gives a new volume the owner of that folder in the image, which
  * the image makes the app's user's (the generated Dockerfile, or the seal of the other builders).
+ * Last come the repository's encrypted files ({@link encryptedFileVolumes}).
  * @throws OpsCrewError `INVALID_INPUT` for a folder OpsCrew cannot mount.
  */
-export function appVolumes(plan: DeployPlan, own: readonly string[] = []): { volumes?: string[] } {
+export function appVolumes(
+  plan: DeployPlan,
+  own: readonly string[] = [],
+): { volumes?: (string | EncryptedFileVolume)[] } {
   const sqlite = sqliteFolder(plan);
   const files = filesFolder(plan);
   const extra = storageVolumeFolders(plan);
@@ -731,6 +736,7 @@ export function appVolumes(plan: DeployPlan, own: readonly string[] = []): { vol
     ...(sqlite === undefined ? [] : [`${SQLITE_VOLUME}:${sqlite}`]),
     ...(files === undefined ? [] : [`${FILES_VOLUME}:${files}`]),
     ...extra.map((volume) => `${volume.key}:${volume.folder}`),
+    ...encryptedFileVolumes(plan, own),
   ];
   return all.length > 0 ? { volumes: all } : {};
 }

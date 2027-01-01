@@ -22,7 +22,7 @@ import {
   prepareProjectHome,
   resolveProjectPaths,
 } from "@opscrew/core";
-import { fakeSecret } from "@opscrew/core/testing";
+import { fakeSecret, sopsDotenv, sopsValue } from "@opscrew/core/testing";
 import { type DeployPlan, DeployPlanSchema, setCurrentOpscrewVersion } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { resolveMcpDeps } from "../deps";
@@ -279,6 +279,35 @@ describe.skipIf(!findExecutable("git"))("app values MCP tools (#175)", () => {
     expect(dataOf(result).hasRecord).toBe(false);
     expect(textOf(result)).toContain("set: unknown");
     expect(textOf(result)).toContain("opscrew secrets restore");
+  });
+
+  it("says which values come from the encrypted file, and sends nobody to set them elsewhere (127)", async () => {
+    const plan = valuesPlan({
+      planMutator: (base) =>
+        DeployPlanSchema.parse({
+          ...base,
+          environment: {
+            ...(base.environment ?? { deploySource: { from: "main" } }),
+            runner: "server",
+            encryptedEnvFile: ".env.production",
+          },
+        }),
+    });
+    const h = await connect({ plan, dialogs: true });
+    await writeFile(
+      path.join(h.root, ".env.production"),
+      sopsDotenv({ STRIPE_SECRET_KEY: sopsValue("stripe") }),
+    );
+    const listed = textOf(await h.call("opscrew_values_list"));
+    expect(listed).toContain("- STRIPE_SECRET_KEY (secret, encrypted in .env.production)");
+    expect(listed).toContain("change them with `sops edit .env.production`");
+    const refused = await h.call("opscrew_values_set", {
+      values: { STRIPE_SECRET_KEY: fakeSecret("stripe-live-key", "mcp-values-file") },
+    });
+    expect(refused.isError).toBe(true);
+    expect(textOf(refused)).toContain("Its value is in .env.production, encrypted");
+    expect(textOf(refused)).not.toContain("npx opscrew values set");
+    expect(h.elicited).toEqual([]);
   });
 
   it("opscrew_values_set updates declared runtime & build-time secret: false keys after dialog approval without wiping secrets", async () => {

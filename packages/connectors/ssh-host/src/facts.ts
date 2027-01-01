@@ -15,6 +15,8 @@ import {
   HomeModeSchema,
   HostStepIdSchema,
   RecipePathSchema,
+  RunnerKeyIdSchema,
+  SharedKeyToolSchema,
   StackPathSchema,
 } from "./types";
 
@@ -218,6 +220,18 @@ export const RunnerSopsFactSchema = z.object({
     .string()
     .regex(/^[0-9a-f]{64}$/)
     .nullable(),
+  /** The runner's GnuPG home (feature 127), when it has one; `whole`: with a key deploy can use. */
+  gpg: z
+    .object({
+      whole: z.boolean(),
+      fingerprint: z.string().optional(),
+      email: z.string().optional(),
+    })
+    .optional(),
+  /** The copies of shared keys it was given (feature 127), by what names them; absent for none. */
+  given: z
+    .array(z.object({ tool: SharedKeyToolSchema, id: RunnerKeyIdSchema, whole: z.boolean() }))
+    .optional(),
 });
 export type RunnerSopsFact = z.infer<typeof RunnerSopsFactSchema>;
 
@@ -597,6 +611,8 @@ export const HostFactsSchema = z.object({
   systemd: z.boolean(),
   /** `flock` (util-linux) is there: the automatic undo and its cancel take turns with it. */
   flock: z.boolean(),
+  /** False when the server has no `gpg`, which opens a git-secret file; absent when it has. */
+  gpg: z.literal(false).optional(),
   /**
    * Global addresses of the server's real interfaces (not container bridges or VPNs), and whether
    * the internet could reach each one. Local state only: never write them to committed files.
@@ -1006,6 +1022,7 @@ export const RunnerFactsSchema = HostFactsSchema.pick({
   arch: true,
   runners: true,
   drills: true,
+  gpg: true,
 }).extend({
   prepared: z.boolean(),
 });
