@@ -2,7 +2,7 @@
 
 Read in the code of `main` at `2bd24ac76` on 2027-01-01. Paths are below `packages/`. Official pages were
 read the same day; the URL is beside each fact. What was not confirmed is marked **UNVERIFIED**.
-Shared with [123](../123-signed-commits/research.md): one threat model, one design.
+Shared with [123](https://github.com/opscrew-hub/opscrew/issues/765): one threat model, one design.
 
 ## R1. The threat
 

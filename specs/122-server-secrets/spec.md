@@ -1,7 +1,7 @@
 # Specification: Deploy secrets that stay on the app's own server (122)
 
 **Feature:** `122` · **Target release:** 0.2.19 · **Issue:** [#764](https://github.com/opscrew-hub/opscrew/issues/764) ·
-**Facts:** [research.md](research.md) · **Goes with:** [123](../123-signed-commits/spec.md)
+**Facts:** [research.md](research.md) · **Goes with:** [123](https://github.com/opscrew-hub/opscrew/issues/765)
 
 ## Goal
 
@@ -13,9 +13,11 @@ writes them to the server, and the pipeline names none.
 - **Stops:** reading the app's secrets out of the Git host's storage, backups or settings.
 - **Doesn't stop:** anyone who can change what the runner runs. Such a job is root on the server in practice, and
   reads the same secrets there. Only 123 stops that, by removing the runner.
+- **Doesn't stop:** another app on the same server. Every app there deploys with the login `deploy`, which reads
+  the store.
 - **Doesn't undo:** a value that was at the Git host before. It has to be rotated.
 
-The plan's approval, design's summary and the guide say all three in these words or plainer ones.
+The plan's approval, design's summary and the guide say all of it in these words or plainer ones.
 
 ## Functional requirements
 
@@ -36,8 +38,9 @@ The plan's approval, design's summary and the guide say all three in these words
 - **FR-12206 (nothing else at the host):** the rendered pipeline names no secret but the job's own token, and, on
   Forgejo and Gitea, the optional registry token. Build values that aren't secret stay there, and the summary says
   that they are public in the image anyway.
-- **FR-12207 (one place for each writer):** `provision`, `values set` and `unset`, `rotate` and a move write to the store
-  when the plan says `server`, and never to the host.
+- **FR-12207 (one place for each writer):** `provision`, `values set` and `unset`, and `rotate` write to the store when the
+  plan says `server`, and never to the host. `retarget` and `cloudflare move` refuse such a plan and say how to go on;
+  `retarget` with this setting is [#774](https://github.com/opscrew-hub/opscrew/issues/774).
 - **FR-12208 (agent tokens):** a command takes the server agent's or the game agent's address and token at a
   hidden prompt or on standard input, writes them to the store, and keeps them for the recovery copy.
 - **FR-12209 (two computers):** a command that would write values older than the store's stops, as it does today by the
