@@ -632,6 +632,9 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
               rm -f .stopped
             fi
           fi
+          if [ "$MODE" = rollback ] && [ -n "$running" ] && [ "\${running##*@sha256:}" != "\${target##*@sha256:}" ]; then
+            if [ -f .snapshots/"\${running##*@sha256:}"/about.json ]; then (: > .snapshots/"\${running##*@sha256:}"/older) 2> /dev/null || mv -f .snapshots/"\${running##*@sha256:}"/about.json .snapshots/"\${running##*@sha256:}"/older; fi
+          fi
           _moved=""; _again=""
           if [ "$MODE" = deploy ] && [ -n "$running" ]; then
             _moved=""; _absent=""; _again=""
@@ -679,6 +682,7 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
                 0) if [ "\${running##*@sha256:}" != "\${target##*@sha256:}" ]; then echo 'OpsCrew took a snapshot of the data on the server data before this release: a rollback to the previous version can restore it.'; else echo 'OpsCrew took a snapshot of the data on the server data before this release. The app'\\''s version stays the same, so a rollback doesn'\\''t restore it: use opscrew restore with its id from opscrew snapshot list.'; fi ;;
                 2)
                   _again=""
+                  if [ -f .snapshots/"\${running##*@sha256:}"/about.json ]; then (: > .snapshots/"\${running##*@sha256:}"/older) 2> /dev/null || mv -f .snapshots/"\${running##*@sha256:}"/about.json .snapshots/"\${running##*@sha256:}"/older; fi
                   printf '::warning::The disk that holds %s on the server data has less than 1 GiB or 10%% free, so OpsCrew takes no snapshot of the data there this time, and a rollback can'\\''t restore it to this moment. Free some space, or keep fewer snapshots (deploy.keepSnapshots in opscrew/plan.yaml).\\n' "$APPS_DIR"/shop ;;
                 *)
                   printf '::error::The snapshot of the data on the server data before this release failed, so the new version was not started and the previous version keeps serving. The output of the copies and restores stays on the server data in %s/.snapshots/snapshot.log (it can quote data, so it is not printed here). Fix its cause and push again, or set deploy.snapshots: false in opscrew/plan.yaml to deploy without snapshots.\\n' "$APPS_DIR"/shop
@@ -701,6 +705,7 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
               0) if [ "\${running##*@sha256:}" != "\${target##*@sha256:}" ]; then echo 'OpsCrew took a snapshot of the data on the server data before this release: a rollback to the previous version can restore it.'; else echo 'OpsCrew took a snapshot of the data on the server data before this release. The app'\\''s version stays the same, so a rollback doesn'\\''t restore it: use opscrew restore with its id from opscrew snapshot list.'; fi ;;
               2)
                 _again=""
+                if [ -f .snapshots/"\${running##*@sha256:}"/about.json ]; then (: > .snapshots/"\${running##*@sha256:}"/older) 2> /dev/null || mv -f .snapshots/"\${running##*@sha256:}"/about.json .snapshots/"\${running##*@sha256:}"/older; fi
                 printf '::warning::The disk that holds %s on the server data has less than 1 GiB or 10%% free, so OpsCrew takes no snapshot of the data there this time, and a rollback can'\\''t restore it to this moment. Free some space, or keep fewer snapshots (deploy.keepSnapshots in opscrew/plan.yaml).\\n' "$APPS_DIR"/shop ;;
               *)
                 printf '::error::The snapshot of the data on the server data before this release failed, so the new version was not started and the previous version keeps serving. The output of the copies and restores stays on the server data in %s/.snapshots/snapshot.log (it can quote data, so it is not printed here). Fix its cause and push again, or set deploy.snapshots: false in opscrew/plan.yaml to deploy without snapshots.\\n' "$APPS_DIR"/shop
@@ -1224,6 +1229,9 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
               rm -f .stopped
             fi
           fi
+          if [ "$MODE" = rollback ] && [ -n "$running" ] && [ "\${running##*@sha256:}" != "\${target##*@sha256:}" ]; then
+            if [ -f .snapshots/"\${running##*@sha256:}"/about.json ]; then (: > .snapshots/"\${running##*@sha256:}"/older) 2> /dev/null || mv -f .snapshots/"\${running##*@sha256:}"/about.json .snapshots/"\${running##*@sha256:}"/older; fi
+          fi
           _moved=""; _again=""
           if [ "$MODE" = deploy ] && [ -n "$running" ]; then
             _moved=""; _absent=""; _again=""
@@ -1271,6 +1279,7 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
                 0) if [ "\${running##*@sha256:}" != "\${target##*@sha256:}" ]; then echo 'OpsCrew took a snapshot of the data on the server box-2 before this release: a rollback to the previous version can restore it.'; else echo 'OpsCrew took a snapshot of the data on the server box-2 before this release. The app'\\''s version stays the same, so a rollback doesn'\\''t restore it: use opscrew restore with its id from opscrew snapshot list.'; fi ;;
                 2)
                   _again=""
+                  if [ -f .snapshots/"\${running##*@sha256:}"/about.json ]; then (: > .snapshots/"\${running##*@sha256:}"/older) 2> /dev/null || mv -f .snapshots/"\${running##*@sha256:}"/about.json .snapshots/"\${running##*@sha256:}"/older; fi
                   printf '::warning::The disk that holds %s on the server box-2 has less than 1 GiB or 10%% free, so OpsCrew takes no snapshot of the data there this time, and a rollback can'\\''t restore it to this moment. Free some space, or keep fewer snapshots (deploy.keepSnapshots in opscrew/plan.yaml).\\n' "$APPS_DIR"/shop ;;
                 *)
                   printf '::error::The snapshot of the data on the server box-2 before this release failed, so the new version was not started and the previous version keeps serving. The output of the copies and restores stays on the server box-2 in %s/.snapshots/snapshot.log (it can quote data, so it is not printed here). Fix its cause and push again, or set deploy.snapshots: false in opscrew/plan.yaml to deploy without snapshots.\\n' "$APPS_DIR"/shop
@@ -1293,6 +1302,7 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
               0) if [ "\${running##*@sha256:}" != "\${target##*@sha256:}" ]; then echo 'OpsCrew took a snapshot of the data on the server box-2 before this release: a rollback to the previous version can restore it.'; else echo 'OpsCrew took a snapshot of the data on the server box-2 before this release. The app'\\''s version stays the same, so a rollback doesn'\\''t restore it: use opscrew restore with its id from opscrew snapshot list.'; fi ;;
               2)
                 _again=""
+                if [ -f .snapshots/"\${running##*@sha256:}"/about.json ]; then (: > .snapshots/"\${running##*@sha256:}"/older) 2> /dev/null || mv -f .snapshots/"\${running##*@sha256:}"/about.json .snapshots/"\${running##*@sha256:}"/older; fi
                 printf '::warning::The disk that holds %s on the server box-2 has less than 1 GiB or 10%% free, so OpsCrew takes no snapshot of the data there this time, and a rollback can'\\''t restore it to this moment. Free some space, or keep fewer snapshots (deploy.keepSnapshots in opscrew/plan.yaml).\\n' "$APPS_DIR"/shop ;;
               *)
                 printf '::error::The snapshot of the data on the server box-2 before this release failed, so the new version was not started and the previous version keeps serving. The output of the copies and restores stays on the server box-2 in %s/.snapshots/snapshot.log (it can quote data, so it is not printed here). Fix its cause and push again, or set deploy.snapshots: false in opscrew/plan.yaml to deploy without snapshots.\\n' "$APPS_DIR"/shop

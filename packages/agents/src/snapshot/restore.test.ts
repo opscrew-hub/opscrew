@@ -75,7 +75,11 @@ const KAFKA = {
 };
 
 /** Stores `record` as its snapshot's `about.json` on `server` of `world`. */
-async function store(world: SnapshotWorld, server: string, record: { id: string }): Promise<void> {
+async function store(
+  world: SnapshotWorld,
+  server: string,
+  record: { id: string; taken?: string },
+): Promise<void> {
   await world.servers[server]?.write(
     `.snapshots/${record.id}/about.json`,
     `${JSON.stringify(record)}\n`,
@@ -538,6 +542,22 @@ describe.skipIf(!SH_AVAILABLE)("opscrew restore across the app's servers (D8, D1
     const shown = everythingShown(world);
     expect(shown).not.toContain(SERVER_IPV4);
     expect(shown).not.toContain(DATA_IPV4);
+  });
+
+  it("names each server's own time when their copies are of different ones (#778)", async () => {
+    const world = await split();
+    await store(world, "data", { ...about([{ ...DB }]), taken: "2026-11-06T17:00:00Z" });
+    await restoreSnapshot(world.deps, ID, { services: world.services });
+    const details = world.handler.requests[0]?.details ?? "";
+    expect(details).toContain(
+      ", 2026-11-06 19:00 UTC on the app's server and 2026-11-06 17:00 UTC on server data.",
+    );
+    expect(details).toContain(
+      "It puts back exactly as they were then, each at its own server's time: cache (Valkey) on the app's server and db (PostgreSQL) on server data.",
+    );
+    expect(details).toContain(
+      "What is lost: everything written to cache since 2026-11-06 19:00 UTC and to db since 2026-11-06 17:00 UTC.",
+    );
   });
 
   it("takes the mark of `opscrew stop` away on each server it restored (#590)", async () => {

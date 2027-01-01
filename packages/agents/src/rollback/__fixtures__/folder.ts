@@ -10,7 +10,8 @@ import { removeScript } from "../database";
  * The app's folder on a fake server for the database step: each command runs under `sh` with the
  * server's folder (`/srv/apps/<app>`) standing for a temp folder, through `sudo -n` as a plain
  * shell, and is recorded. The plain removal of the one-time approval, which every server rollback
- * sends, needs no `sh`. `answer` answers a command first (the own server's privilege probe).
+ * sends, needs no `sh`. A created storage server's volume, `/srv/storage`, is its folder `storage`.
+ * `answer` answers a command first (the own server's privilege probe).
  */
 export class FakeAppFolder {
   readonly commands: string[] = [];
@@ -55,9 +56,14 @@ export class FakeAppFolder {
 
   /** Runs `command` under `sh`, with the server's folder standing for this one. */
   sh(command: string): CommandResult {
-    const script = command.split(shellQuote(this.serverDir)).join(shellQuote(this.dir));
+    const volume = `${this.dir}/storage/`;
+    const script = command
+      .split(shellQuote(this.serverDir))
+      .join(shellQuote(this.dir))
+      .replaceAll("/srv/storage/", volume);
     const run = spawnSync("sh", ["-c", script], { encoding: "utf8" });
-    return { exitCode: run.status ?? 1, stdout: run.stdout, stderr: run.stderr };
+    const stdout = run.stdout.replaceAll(volume, "/srv/storage/");
+    return { exitCode: run.status ?? 1, stdout, stderr: run.stderr };
   }
 
   /** Writes `text` to `path` in the folder. */
@@ -69,16 +75,18 @@ export class FakeAppFolder {
 
   /**
    * A complete release snapshot of the version `hex`, taken at `taken`: its `taken` file and its
-   * `about.json` with `services` (by default PostgreSQL `db`), as the server's script writes them.
+   * `about.json` with `services` (by default PostgreSQL `db`), as the server's script writes them,
+   * in the snapshots' folder `snapshots`.
    */
   async snapshot(
     hex: string,
     taken: string,
     services: readonly object[] = [{ name: "db", kind: "postgres", file: "db.dump", size: 4 }],
+    snapshots = ".snapshots",
   ): Promise<void> {
     const about = { id: hex, kind: "release", taken, version: `sha256:${hex}`, services };
-    await this.write(`.snapshots/${hex}/taken`, `${taken}\n`);
-    await this.write(snapshotAboutPath(hex), `${JSON.stringify(about)}\n`);
+    await this.write(`${snapshots}/${hex}/taken`, `${taken}\n`);
+    await this.write(snapshotAboutPath(hex, snapshots), `${JSON.stringify(about)}\n`);
   }
 
   /** The text of `path` in the folder, or `undefined` when there is none. */

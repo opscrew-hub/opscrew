@@ -801,9 +801,13 @@ A [storage server](object-storage.md) keeps its snapshots on its own volume unde
   so owners and modes stay intact, with file count, total bytes and SHA-256 recorded and `links.keys`
   left out); for `s3`, the Garage part with `garage bucket info`'s object count and size recorded
   just before stop.
+- **Before each release:** a storage server of kind `sftp-links` takes its part of the
+  [release's snapshot](rollback.md#snapshots-before-each-release) too, and a rollback that restores
+  the snapshot puts the files back. For `s3`, name the Garage service in `deploy.snapshotStop` for
+  that.
 - **Space:** taking a snapshot or running a drill needs free space on the storage volume of at least
-  the folder's or archive's size plus 1 GiB; with less free space, OpsCrew skips it and says how
-  much is needed.
+  the folder's or archive's size plus 1 GiB, and 10% of the volume must stay free after a snapshot;
+  with less free space, OpsCrew skips it and says how much is needed.
 - **Off-site copy:** when [off-site snapshots](#an-encrypted-copy-off-the-server) are on, the
   storage part is encrypted and uploaded alongside the rest of the snapshot (counting toward your
   off-site bucket's size for the copies kept).
