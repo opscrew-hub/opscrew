@@ -1,6 +1,7 @@
 /**
- * The key an environment's own runner opens `environment.encryptedEnvFile` with (feature 127,
- * FR-12703, D3, D5), as the host plan's `runner-sops` step gets it. SOPS, age and git-secret: the
+ * The key an environment's own runner opens the repository's encrypted files with
+ * (`environment.encryptedEnvFile` and `environment.encryptedFiles`, feature 127, FR-12703, D3, D5),
+ * as the host plan's `runner-sops` step gets it: one key, which opens them all. SOPS, age and git-secret: the
  * runner makes a key of its own. dotenvx and git-crypt: everyone who reads the file holds the same
  * key, so the user gives it; it is checked against the file before any approval, and goes to the
  * runner on standard input alone. The plan names it, and OpsCrew keeps it nowhere.
@@ -20,9 +21,17 @@ import {
   type SharedKeyTool,
   sharedKeyFor,
 } from "@opscrew/core";
+import { MAX_ENCRYPTED_FILE_BYTES } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { readEncryptedEnvFile, readEncryptedEnvNames } from "../shared/values-file";
+import {
+  decryptedFilesOf,
+  decryptedFileTools,
+  mixedToolsStop,
+  requireAppFiles,
+  runnerKeyTool,
+} from "../shared/encrypted-files";
+import { readEncryptedEnvNames } from "../shared/values-file";
 import { desiredRunnerSops } from "./server";
 
 export { KEY_FILE_VARIABLE } from "@opscrew/core";
@@ -74,8 +83,14 @@ export async function runnerKey(
 ): Promise<RunnerKey | undefined> {
   const sops = desiredRunnerSops(plan, runner.arch);
   if (sops === undefined) return undefined;
-  const tool = (await readEncryptedEnvFile(deps, plan))?.tool;
+  if (runner.ask !== undefined) await requireAppFiles(deps, plan);
+  const tools = await decryptedFileTools(deps, plan);
+  const tool = runnerKeyTool(tools);
   if (tool === undefined) return { desired: sops };
+  if (tool === "mixed") {
+    if (runner.ask === undefined) return { desired: { kind: "keep" } };
+    throw mixedToolsStop(plan, tools);
+  }
   const { key, opensWith } = ENCRYPTION_TOOLS[tool];
   if (opensWith === "sops") return { desired: sops };
   // Says what is wrong with the file.
@@ -83,9 +98,11 @@ export async function runnerKey(
   else if (key === "shared") return { desired: { kind: "keep" } };
   if (!isSharedKeyTool(tool)) return { desired: { kind: opensWith === "gpg" ? "gpg" : "age" } };
 
-  const input = await committed(deps, plan, tool);
+  const inputs = await committed(deps, plan, tool);
+  const [input] = inputs;
+  if (input === undefined) return { desired: sops };
   const given = await givenKey(deps, input);
-  if (given !== undefined) return toRunner(tool, await checked(deps, input, given));
+  if (given !== undefined) return toRunner(tool, await checked(deps, inputs, given));
   const there = (runner.found?.sops?.given ?? []).filter((k) => k.tool === tool && k.whole);
   const named = namedKeyIds(tool, input.file, input.content);
   const id = named?.find((one) => there.some((k) => k.id === one));
@@ -94,26 +111,33 @@ export async function runnerKey(
   if (named === undefined && there.length > 0) return { desired: { kind: "keep" } };
   const ask = deps.interactive ? runner.ask?.askEncryptedKey : undefined;
   if (ask === undefined) throw noKey(input);
-  return toRunner(tool, await checked(deps, input, await typedKey(deps, input, ask)));
+  return toRunner(tool, await checked(deps, inputs, await typedKey(deps, input, ask)));
 }
 
 /**
- * Checks a key given in the environment against the encrypted file, before anything changes: on a
+ * Checks the encrypted files the app reads, that one key can open all the plan names, and a key given
+ * in the environment against them, before anything changes: on a
  * server OpsCrew is about to create, the runner's own plan comes only after it. `created` are the
  * services of a run that creates that server: its runner has no key yet, so one that can't be asked
  * for later has to be given now.
- * @throws OpsCrewError for a key that doesn't open the file, and with `created` for none.
+ * @throws OpsCrewError for a file that can't be deployed, for a key that doesn't open the files, and
+ * with `created` for none.
  */
 export async function requireKeyOpensFile(
   deps: KeyDeps,
   plan: DeployPlan,
   created?: EncryptedKeyServices,
 ): Promise<void> {
-  const tool = (await readEncryptedEnvFile(deps, plan))?.tool;
+  await requireAppFiles(deps, plan);
+  const tools = await decryptedFileTools(deps, plan);
+  const tool = runnerKeyTool(tools);
+  if (tool === "mixed") throw mixedToolsStop(plan, tools);
   if (tool === undefined || !isSharedKeyTool(tool)) return;
-  const input = await committed(deps, plan, tool);
+  const inputs = await committed(deps, plan, tool);
+  const [input] = inputs;
+  if (input === undefined) return;
   const given = await givenKey(deps, input);
-  if (given !== undefined) await checked(deps, input, given);
+  if (given !== undefined) await checked(deps, inputs, given);
   else if (created !== undefined && !(deps.interactive && created.askEncryptedKey !== undefined)) {
     throw noKey(input);
   }
@@ -141,19 +165,24 @@ interface KeyedFile {
   older: boolean;
 }
 
-/** The encrypted file as the last commit has it, which is what a deploy reads; else as it is here. */
-async function committed(deps: KeyDeps, plan: DeployPlan, tool: SharedKeyTool): Promise<KeyedFile> {
-  const file = plan.environment?.encryptedEnvFile ?? "";
-  const here = await readFile(join(deps.paths.root, file));
+/** Each encrypted file as the last commit has it, which is what a deploy reads; else as it is here. */
+function committed(deps: KeyDeps, plan: DeployPlan, tool: SharedKeyTool): Promise<KeyedFile[]> {
   const { opensInPlace } = ENCRYPTION_TOOLS[tool];
-  try {
-    const content = gitBytesSync(["-C", deps.paths.root, "cat-file", "blob", `HEAD:./${file}`], {
-      timeout: 10_000,
-    });
-    return { tool, file, content, older: opensInPlace === undefined && !content.equals(here) };
-  } catch {
-    return { tool, file, content: here, older: false };
-  }
+  return Promise.all(
+    decryptedFilesOf(plan).map(async (file) => {
+      const here = await readFile(join(deps.paths.root, file)).catch(() => undefined);
+      try {
+        const content = gitBytesSync(
+          ["-C", deps.paths.root, "cat-file", "blob", `HEAD:./${file}`],
+          { timeout: 10_000, maxBuffer: 2 * MAX_ENCRYPTED_FILE_BYTES },
+        );
+        const older = opensInPlace === undefined && here !== undefined && !content.equals(here);
+        return { tool, file, content, older };
+      } catch {
+        return { tool, file, content: here ?? Buffer.alloc(0), older: false };
+      }
+    }),
+  );
 }
 
 const variablesOf = ({ tool, content }: KeyedFile): readonly string[] =>
@@ -199,8 +228,12 @@ async function typedKey(
   );
 }
 
-/** The one key in `key` that opens the file, known to the redactor in each form it could appear. */
-async function checked(deps: KeyDeps, input: KeyedFile, key: Buffer): Promise<SharedKey> {
+/** The one key in `key` that opens every file, known to the redactor in each form it could appear. */
+async function checked(
+  deps: KeyDeps,
+  inputs: readonly KeyedFile[],
+  key: Buffer,
+): Promise<SharedKey> {
   const hide = (bytes: Buffer) => {
     const text = bytes.toString("utf8");
     const lines = text.split(/\r?\n/);
@@ -215,16 +248,21 @@ async function checked(deps: KeyDeps, input: KeyedFile, key: Buffer): Promise<Sh
     }
   };
   hide(key);
-  try {
-    const shared = await sharedKeyFor(input.tool, { ...input, key });
-    hide(shared.key);
-    return shared;
-  } catch (error) {
-    if (!(error instanceof OpsCrewError)) throw error;
-    throw new OpsCrewError(error.code, `${error.message} Nothing was changed.`, {
-      hint: `${error.hint ?? ""}${input.older ? ` OpsCrew checked ${input.file} as the last commit has it, and it differs in your folder: commit your change first.` : ""}`.trim(),
-    });
+  let shared: SharedKey | undefined;
+  for (const input of inputs) {
+    try {
+      const opens = await sharedKeyFor(input.tool, { ...input, key });
+      hide(opens.key);
+      shared ??= opens;
+    } catch (error) {
+      if (!(error instanceof OpsCrewError)) throw error;
+      throw new OpsCrewError(error.code, `${error.message} Nothing was changed.`, {
+        hint: `${error.hint ?? ""}${input.older ? ` OpsCrew checked ${input.file} as the last commit has it, and it differs in your folder: commit your change first.` : ""}`.trim(),
+      });
+    }
   }
+  if (shared === undefined) throw new Error("no encrypted file to check the key against");
+  return shared;
 }
 
 function noKey(input: KeyedFile): OpsCrewError {

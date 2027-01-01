@@ -18,6 +18,7 @@ import { LOCAL_TOOLS, runnerLabel, TOOLS } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import type { HostPlanOutcome } from "../shared";
+import { decryptedFilesOf } from "../shared/encrypted-files";
 import type { GithubSettingsChange } from "./github";
 import { platformRunnerCalls, platformServerRunner, withListing } from "./platform";
 import {
@@ -85,13 +86,13 @@ export async function desiredRunner(
 /**
  * The pinned `sops` binary and local age key for the environment's runner (`runner-sops`, feature
  * 116, FR-11608, D7): uses `LOCAL_TOOLS.sops` so the runner gets the exact pinned version and
- * SHA-256 OpsCrew already fetches locally. `undefined` when `environment.encryptedEnvFile` is not set.
+ * SHA-256 OpsCrew already fetches locally. `undefined` for a plan whose deploys decrypt no file.
  */
 export function desiredRunnerSops(
   plan: DeployPlan,
   arch: "amd64" | "arm64",
 ): DesiredRunnerSops | undefined {
-  if (plan.environment?.encryptedEnvFile === undefined) return undefined;
+  if (decryptedFilesOf(plan).length === 0) return undefined;
   const pin = LOCAL_TOOLS.sops;
   const asset = pin.assets[arch === "arm64" ? "linux-arm64" : "linux-amd64"];
   return { version: pin.version, url: asset.url, sha256: asset.sha256, arch };
@@ -125,13 +126,15 @@ export function reportRunnerSopsOutcome(
   >,
   plan?: Pick<DeployPlan, "app" | "environment">,
 ): void {
-  const file = plan?.environment?.encryptedEnvFile;
+  const [file, ...others] = plan === undefined ? [] : decryptedFilesOf(plan);
   const named = file ?? "<file>";
+  const rest =
+    others.length === 0 ? "" : ` Do it for ${listText(others)} too, each the way its tool does.`;
   const ownKey = (app: string, kind: string) =>
     outcome.plan?.steps.some(
       ({ id, params }) => id === "runner-sops" && params.app === app && params.kind === kind,
     ) === true;
-  const opened = `so that the runner can decrypt ${file ?? "the encrypted file"}. The private key stays on the runner and never leaves it.`;
+  const opened = `so that the runner can decrypt ${file ?? "the encrypted file"}.${rest} The private key stays on the runner and never leaves it.`;
   for (const [app, recipient] of Object.entries(outcome.runnerAgeRecipients ?? {})) {
     if (ownKey(app, "age")) {
       deps.reporter.info(
@@ -141,7 +144,7 @@ export function reportRunnerSopsOutcome(
     }
     const updateCmd = file === undefined ? "sops updatekeys <file>" : `sops updatekeys ${file}`;
     deps.reporter.info(
-      `Runner age public key for ${app}: ${recipient}\nAdd this public key to .sops.yaml and run \`${updateCmd}\` so the runner can decrypt ${file ?? "the encrypted file"}. The private key stays on the runner and never leaves it.`,
+      `Runner age public key for ${app}: ${recipient}\nAdd this public key to .sops.yaml and run \`${updateCmd}\` so the runner can decrypt ${file ?? "the encrypted file"}.${rest} The private key stays on the runner and never leaves it.`,
     );
   }
   for (const [app, recipient] of Object.entries(outcome.removedRunnerAgeRecipients ?? {})) {
@@ -163,14 +166,14 @@ export function reportRunnerSopsOutcome(
         if (!isSharedKeyTool(key.tool)) continue;
         const { keyName, replaceKey } = ENCRYPTION_TOOLS[key.tool];
         deps.reporter.warn(
-          `Removed the copy of the ${key.tool} ${keyName} ${key.id} from the runner of ${app}. Everyone who reads the file has the same key, so only encrypting the file again with a new one replaces it: ${replaceKey(named)}. ${after}`,
+          `Removed the copy of the ${key.tool} ${keyName} ${key.id} from the runner of ${app}. Everyone who reads the file has the same key, so only encrypting the file again with a new one replaces it: ${replaceKey(named)}.${rest} ${after}`,
         );
         continue;
       }
       const email = key.kind === "gpg" ? key.email : undefined;
       const row = ownKeyTool(key.kind === "gpg" ? "gpg" : "reader");
       deps.reporter.warn(
-        `Removed the runner's ${row.keyName} for ${app} (${email === undefined ? key.id : `${email}, fingerprint ${key.id}`}). ${row.replaceKey(named, email)}. ${after}`,
+        `Removed the runner's ${row.keyName} for ${app} (${email === undefined ? key.id : `${email}, fingerprint ${key.id}`}). ${row.replaceKey(named, email)}.${rest} ${after}`,
       );
     }
   }

@@ -156,19 +156,6 @@ export async function readEncryptedEnvFile(
 }
 
 /**
- * What the first boot of a server OpsCrew creates installs so that its runner opens the encrypted
- * file: the login `deploy` can't install it later. Undefined for none.
- */
-export async function firstBootPackages(
-  deps: Pick<PhaseDeps, "paths">,
-  plan: DeployPlan,
-): Promise<readonly string[] | undefined> {
-  if (plan.environment?.runner !== "server") return undefined;
-  const tool = (await readEncryptedEnvFile(deps, plan))?.tool;
-  return tool === undefined ? undefined : ENCRYPTION_TOOLS[tool].packages;
-}
-
-/**
  * Reads the variable names declared in `plan.environment.encryptedEnvFile` without ever decrypting
  * it (feature 116, FR-11610, D6). Returns `undefined` when `encryptedEnvFile` is not set.
  * @throws OpsCrewError `INVALID_INPUT` when the file is missing, is not an encrypted dotenv file,

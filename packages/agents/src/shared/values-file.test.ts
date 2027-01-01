@@ -15,7 +15,8 @@ import {
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { createProject, createTestPhaseDeps, testPlan } from "../testing";
-import { firstBootPackages, readEncryptedEnvFile, readEncryptedEnvNames } from "./values-file";
+import { firstBootPackages } from "./encrypted-files";
+import { readEncryptedEnvFile, readEncryptedEnvNames } from "./values-file";
 
 const PLAIN = "written-in-plain-text";
 const FILES: Readonly<

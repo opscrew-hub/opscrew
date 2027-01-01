@@ -226,6 +226,7 @@ import {
   writePlan,
 } from "../shared";
 import { recordGeneratedEntries } from "../shared/app-secrets";
+import { decryptedFilesOf, readAppFiles } from "../shared/encrypted-files";
 import { reasonOf } from "../shared/errors";
 import {
   gitHubOnlySettingWarnings,
@@ -3528,7 +3529,7 @@ async function design(
   const checkRepo: CheckRepositoryFacts =
     plan.observability?.check?.enabled === true ||
     plan.dataEncryption !== undefined ||
-    plan.environment?.encryptedEnvFile !== undefined
+    decryptedFilesOf(plan).length > 0
       ? {
           // As the clone knows it, when GitHub isn't asked or doesn't answer.
           defaultBranch: facts.git.defaultBranch,
@@ -3554,10 +3555,11 @@ async function design(
     ...(cryptVolumeLine === undefined ? {} : { volumeMonthly: cryptVolumeLine.monthly }),
   }).map(say);
   for (const line of cryptLines) reporter.info(line);
-  // Encrypted repository values file (features 116 and 127, FR-11611, FR-12701): what stays off the
-  // Git host, what OpsCrew still keeps there, and a tool whose files deploys don't decrypt yet.
+  // The repository's encrypted files (features 116 and 127, FR-11611, FR-12701, FR-12708): what
+  // stays off the Git host, what OpsCrew still keeps there, and where the app reads its files.
   const encryptedEnv = encryptedEnvSummary(plan, {
     encrypted: await readEncryptedEnvFile(deps, plan),
+    appFiles: readAppFiles(deps, plan),
     ...(checkRepo.public === undefined ? {} : { isPublic: checkRepo.public }),
   });
   const encryptedEnvLines = [...encryptedEnv.lines, ...serverSecretsSummary(plan)].map(say);

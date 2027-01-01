@@ -730,6 +730,46 @@ describe("opscrew env add", () => {
     });
   });
 
+  describe("encryptedFiles (127, FR-12707)", () => {
+    const now = async (ctx: ReturnType<typeof projectContext>) =>
+      (await readArtifact("plan", planFile(ctx.cwd, "prod"))).environment?.encryptedFiles;
+
+    it("adds and clears --encrypted-file, and says where the plain files are", async () => {
+      project = await withEnvironments({ prod: testPlan() });
+      const ctx = projectContext(project);
+      const files = [
+        ...["--encrypted-file", "service.enc.json=/app/service.json"],
+        ...["--encrypted-file", "app.p12.age=/app/app.p12"],
+      ];
+      expect(await run(ctx, "env", "set", "prod", "--runner", "server", ...files), ctx.errors).toBe(
+        0,
+      );
+      expect(await now(ctx)).toEqual([
+        { file: "service.enc.json", mountPath: "/app/service.json" },
+        { file: "app.p12.age", mountPath: "/app/app.p12" },
+      ]);
+      expect(ctx.output).toContain("service.enc.json at /app/service.json");
+      expect(ctx.output).toContain("On the app's servers they are plain files");
+
+      const clear = projectContext(project);
+      expect(await run(clear, "env", "set", "prod", "--no-encrypted-files"), clear.errors).toBe(0);
+      expect(await now(clear)).toBeUndefined();
+      expect(clear.output).toContain(
+        "/.files. Once a deploy without them runs, delete that folder",
+      );
+    });
+
+    it("refuses one without its path in the container", async () => {
+      project = await withEnvironments({ prod: testPlan() });
+      const ctx = projectContext(project);
+      expect(await run(ctx, "env", "set", "prod", "--encrypted-file", "service.enc.json")).not.toBe(
+        0,
+      );
+      expect(ctx.errors).toContain("its path in the app's container");
+      expect(await now(ctx)).toBeUndefined();
+    });
+  });
+
   describe("secrets on the app's server (122, FR-12201)", () => {
     it("sets --secrets server with the server's runner, and says what it stops and what not", async () => {
       project = await withEnvironments({ prod: testPlan() });

@@ -5,7 +5,7 @@
  */
 import type { ForkPrApprovalPolicy, GitHubClient } from "@opscrew/connector-github";
 import type { PhaseName } from "@opscrew/contracts";
-import { OpsCrewError } from "@opscrew/core";
+import { listText, OpsCrewError } from "@opscrew/core";
 import { runnerLabel } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
@@ -73,7 +73,7 @@ export function repositoryUrl(repository: Pick<RunnerRepository, "owner" | "repo
 
 /**
  * Whether a self-hosted runner may serve the repository (FR-1527, FR-11607): a private one always;
- * when `options.encryptedEnvFile` is set, only a private repository is allowed (whoever can run a
+ * when the runner decrypts files of it, only a private repository is allowed (whoever can run a
  * job on the runner can read its decryption key, so a public or internal repository is refused
  * directly with no fork-PR-policy override). Otherwise, an internal one is allowed, and a public
  * one only when every outside contributor's workflow runs need an approval (`settings` is the
@@ -81,17 +81,18 @@ export function repositoryUrl(repository: Pick<RunnerRepository, "owner" | "repo
  */
 export async function checkRunnerRepository(
   repository: RunnerRepository,
-  options: { encryptedEnvFile?: string | undefined } = {},
+  /** Its encrypted files that the runner decrypts, and the plan's settings that name them. */
+  decrypts: { files: readonly string[]; setting?: string | undefined } = { files: [] },
 ): Promise<{ settings?: GithubSettingsChange; refusal?: string }> {
   const { api, owner, repo } = repository;
   const visibility = await api.repositoryVisibility(owner, repo);
-  if (options.encryptedEnvFile !== undefined) {
+  if (decrypts.files.length > 0) {
     if (visibility === "private") return {};
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `${owner}/${repo} is ${visibility}, and deploying from the encrypted file ${options.encryptedEnvFile} requires a private repository: whoever can run a job on the runner can read its decryption key. Nothing was changed.`,
+      `${owner}/${repo} is ${visibility}, and deploying from the encrypted ${decrypts.files.length === 1 ? "file" : "files"} ${listText(decrypts.files)} requires a private repository: whoever can run a job on the runner can read its decryption key. Nothing was changed.`,
       {
-        hint: "Make the repository private in its GitHub settings, or remove environment.encryptedEnvFile from the plan, then run the command again.",
+        hint: `Make the repository private in its GitHub settings, or remove ${decrypts.setting} from the plan, then run the command again.`,
       },
     );
   }
@@ -162,12 +163,10 @@ export async function allowRunnerOn(
     phase?: PhaseName;
     command: string;
     planOnly?: boolean;
-    encryptedEnvFile?: string | undefined;
+    decrypts?: Parameters<typeof checkRunnerRepository>[1];
   },
 ): Promise<void> {
-  const { settings, refusal } = await checkRunnerRepository(repository, {
-    encryptedEnvFile: run.encryptedEnvFile,
-  });
+  const { settings, refusal } = await checkRunnerRepository(repository, run.decrypts);
   if (settings !== undefined && refusal !== undefined) {
     await applyRunnerSettings(deps, repository, { settings, refusal }, run);
   }

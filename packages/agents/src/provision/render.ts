@@ -71,10 +71,10 @@ import {
   type ServerAddress,
   serverlessName,
 } from "../shared";
+import { firstBootPackages } from "../shared/encrypted-files";
 import { requireGitPlatformRemote, requirePlanRemote } from "../shared/git-platform";
 import { githubClientFromToken } from "../shared/github";
 import { readOwnServerRecord, requireOwnServerRecord } from "../shared/own-server";
-import { firstBootPackages } from "../shared/values-file";
 import { siteForProbeRule } from "../shared/wordpress-site";
 import { letsIn } from "../shares/web-ports";
 import { additionsContext } from "./additions";

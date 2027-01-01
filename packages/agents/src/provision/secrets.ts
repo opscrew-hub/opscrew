@@ -263,7 +263,7 @@ export async function requireReadableValues(
       );
     }
   }
-  if (encrypted !== undefined && plan !== undefined) await requireKeyOpensFile(deps, plan);
+  if (plan !== undefined) await requireKeyOpensFile(deps, plan);
   const given = givenValuesFile(deps, services);
   if (given === undefined) return;
   if (encrypted !== undefined && sameProjectFile(deps.paths.root, given.file, encrypted.file)) {
