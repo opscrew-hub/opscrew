@@ -703,6 +703,12 @@ export class GitLabClient implements GitPlatformClient {
     return this.#parse(z.array(PipelineSchema), json, what).map(toPipelineRun);
   }
 
+  /**
+   * One pipeline. GitLab calls a pipeline a success also when jobs of it were skipped, or canceled
+   * where they may fail, so a succeeded one is `skipped` unless its jobs show that each of them ran
+   * (https://docs.gitlab.com/api/jobs/#list-all-jobs-by-pipeline). One the user starts by hand
+   * (`manual`) doesn't count: none of OpsCrew's deploy is.
+   */
   async getPipelineRun(remote: GitPlatformRemote, runId: number): Promise<GitPlatformPipelineRun> {
     const what = `read pipeline #${runId}`;
     const { json } = await this.#request(
@@ -711,7 +717,20 @@ export class GitLabClient implements GitPlatformClient {
       what,
       { host: remote.host },
     );
-    return toPipelineRun(this.#parse(PipelineSchema, json, what));
+    const run = toPipelineRun(this.#parse(PipelineSchema, json, what));
+    if (run.status !== "success") return run;
+    const ran = `read the jobs of pipeline #${runId}`;
+    const answer = await this.#request(
+      "GET",
+      `/projects/${this.#project(remote)}/pipelines/${runId}/jobs?per_page=100`,
+      ran,
+      { host: remote.host },
+    );
+    const jobs = this.#parse(z.array(z.object({ status: z.string() })), answer.json, ran);
+    const all =
+      jobs.some(({ status }) => status === "success") &&
+      !jobs.some(({ status }) => status === "skipped" || status === "canceled");
+    return all ? run : { ...run, status: "skipped" };
   }
 
   async retryPipelineRun(remote: GitPlatformRemote, runId: number): Promise<void> {

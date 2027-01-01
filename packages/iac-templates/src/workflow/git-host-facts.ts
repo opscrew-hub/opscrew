@@ -166,6 +166,7 @@ export const PIPELINE_FACTS: Readonly<Record<CicdProvider, GitHostFacts>> = {
     runnerMachineBuilds: true,
     unlocksData: false,
     formerEnvironment: "production",
+    provesRotations: true,
     runId: "CI_PIPELINE_ID",
     rollsBack: "rolling back to the previous version when the deploy fails or is cancelled",
     environmentInput: "target",

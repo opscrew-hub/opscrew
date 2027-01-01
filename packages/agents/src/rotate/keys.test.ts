@@ -957,9 +957,28 @@ describe("the authorized_keys scripts", () => {
 describe("rotateSshKey: the deploy key off GitHub", () => {
   const SECRET = "OPSCREW_SSH_PRIVATE_KEY";
 
-  async function azure(answer?: ScriptedApprovalHandler) {
+  /** GitLab's pipeline, whose deploys prove a key too (#775). */
+  const GITLAB_CICD = {
+    provider: "gitlab-ci",
+    registry: "gitlab-registry",
+    workflowPath: ".gitlab-ci.yml",
+    branch: "main",
+    deployTags: { enabled: false },
+  };
+  const gitlab = () => azure(undefined, new FakePipelines("gitlab"), GITLAB_CICD);
+
+  async function azure(
+    answer?: ScriptedApprovalHandler,
+    host = new FakePipelines(),
+    cicd: object = AZURE_CICD,
+  ) {
+    const base = testPlan({ deployed: true });
     // Azure DevOps's pipeline deploys to the app's server only.
-    const plan = DeployPlanSchema.parse({ ...testPlan({ deployed: true }), cicd: AZURE_CICD });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      cicd,
+      supplyChain: { ...base.supplyChain, sign: false },
+    });
     const w = await world(plan, answer === undefined ? {} : { answer });
     await updateServerAddresses(w.deps.paths, () => ({
       schemaVersion: 1,
@@ -967,7 +986,6 @@ describe("rotateSshKey: the deploy key off GitHub", () => {
     }));
     const old = await ensureDeployKey(w.deps.paths, w.deps.redactor);
     await w.servers.add(APP, [old.publicKeyOpenSsh]);
-    const host = new FakePipelines();
     const run = (which: SshKeyName = "deploy-key") =>
       rotateSshKey(w.deps, w.plan, which, {
         platform: host.setup(),
@@ -1022,6 +1040,22 @@ describe("rotateSshKey: the deploy key off GitHub", () => {
     for (const line of [...keyLines(privateKey), ...keyLines(w.old.privateKeyOpenSsh)]) {
       expect(said).not.toContain(line);
     }
+  });
+
+  it("does the same on GitLab, whose variable is replaced in place (#775)", async () => {
+    const w = await gitlab();
+    await w.run();
+    expect(w.host.calls).toEqual([`secret production/${SECRET}`, "run .gitlab-ci.yml main"]);
+    expect(await w.servers.keys(APP)).toEqual([await deployKeyNow(w)]);
+    const details = w.handler.requests[0]?.details;
+    expect(details).toContain(`GitLab's secret ${SECRET} (in the environment production)`);
+    expect(details).not.toContain("GitHub");
+
+    const failed = await gitlab();
+    failed.host.reads = ["skipped"];
+    const error = await failure(failed.run());
+    expect(error.message).toContain("without running all of its jobs");
+    await oldKeyWorks(failed);
   });
 
   it.each([

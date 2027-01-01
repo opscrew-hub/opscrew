@@ -677,6 +677,30 @@ describe("GitLabClient REST API v4", () => {
     });
   });
 
+  it.each([
+    ["success", ["success", "success"], "success"],
+    // One the user starts by hand, and one of theirs that may fail.
+    ["success", ["success", "manual", "failed"], "success"],
+    ["success", ["success", "skipped"], "skipped"],
+    ["success", ["success", "canceled"], "skipped"],
+    ["success", [], "skipped"],
+    ["failed", undefined, "failed"],
+  ] as const)("reads a %s pipeline with the jobs %j as %s (#775)", async (status, jobs, read) => {
+    const run = "GET /projects/acme%2Fsub%2Fshop/pipelines/7";
+    const { fetch, calls } = fakeFetch(
+      {
+        [run]: { body: { id: 7, status, web_url: "https://gitlab.com/p/7" } },
+        ...(jobs === undefined
+          ? {}
+          : { [`${run}/jobs?per_page=100`]: { body: jobs.map((one) => ({ status: one })) } }),
+      },
+      { base: "https://gitlab.com/api/v4" },
+    );
+    const client = new GitLabClient({ token, fetch });
+    expect((await client.getPipelineRun(remote, 7)).status).toBe(read);
+    expect(calls).toHaveLength(jobs === undefined ? 1 : 2);
+  });
+
   it("lists every page of the project's own runners, and says which one is busy", async () => {
     const runner = (id: number) => ({ id, description: `runner-${id}`, status: "offline" });
     const list = "GET /projects/acme%2Fsub%2Fshop/runners?type=project_type&per_page=100";
