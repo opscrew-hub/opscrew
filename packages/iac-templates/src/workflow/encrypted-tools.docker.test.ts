@@ -165,8 +165,15 @@ function tools(folder: string, script: string): string {
   );
 }
 
-/** Images without a name, as an interrupted or unnamed build leaves. */
-const untagged = () => docker(["images", "-q", "--no-trunc", "--filter", "dangling=true"]);
+/**
+ * Images without a name, as an interrupted or unnamed build leaves. One that was pulled by its digest
+ * has no tag either, but it has its repository.
+ */
+const untagged = () =>
+  docker(["images", "--no-trunc", "--format", "{{.Repository}} {{.ID}}"])
+    .split("\n")
+    .filter((line) => line.startsWith("<none> "))
+    .join("\n");
 
 const keysFolder = () => srv("runners", APP, ".sops");
 

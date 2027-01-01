@@ -63,7 +63,12 @@ const secrets: string[] = [];
 const logs: string[] = [];
 const builders = new Set<string>();
 
-const untagged = () => docker(["images", "-q", "--no-trunc", "--filter", "dangling=true"]);
+/** Images without a name; one pulled by its digest has no tag either, but it has its repository. */
+const untagged = () =>
+  docker(["images", "--no-trunc", "--format", "{{.Repository}} {{.ID}}"])
+    .split("\n")
+    .filter((line) => line.startsWith("<none> "))
+    .join("\n");
 
 /** The bytes of a blob as they were before their compression. */
 function opened(bytes: Buffer): Buffer {
@@ -180,9 +185,11 @@ function repository(name: string, plan: DeployPlan, files: Record<string, string
   return { root, content: workflow[0]?.content ?? "", commit };
 }
 
-/** `script` with the server's folders in this test's, and the image's registry here. */
+/** `script` with the server's folders in this test's, and the app's registry here, not Railpack's. */
 const inWork = (script: string) =>
-  script.replaceAll("/srv/", `${join(work, "srv")}/`).replace(/\bghcr\.io(?=\/acme\/)/g, registry);
+  script
+    .replaceAll("/srv/", `${join(work, "srv")}/`)
+    .replace(/\bghcr\.io(?=\/(?!railwayapp\/))/g, registry);
 
 /** Runs `script` as the runner does; no line of the log but the ones that say what to hide counts. */
 function run(script: string, cwd: string, env: Record<string, string>) {
