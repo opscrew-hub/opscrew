@@ -100,6 +100,11 @@ export const COMPOSE_PROLOGUE: readonly string[] = [
   'for last in "$@"; do :; done',
   'state="$WORK/containers-$project"',
   'touch "$state"',
+  // The image a service runs on, and the one its Compose file names: another one for those in MOVED.
+  'case "$1 $2 $3" in',
+  '  "inspect -f {{.Config.Image}}") echo "pinned"; exit 0 ;;',
+  '  "compose config --images") case " ${MOVED:-} " in *" $last "*) echo "pinned-newer" ;; *) echo "pinned" ;; esac; exit 0 ;;',
+  "esac",
 ];
 
 /**

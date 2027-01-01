@@ -385,6 +385,97 @@ describe.skipIf(!shWorks())(
         expect(existsSync(at(".snapshots"))).toBe(false);
       });
 
+      describe("when a database moves to another image (#766)", () => {
+        const UP = "compose up -d --no-deps --wait db";
+
+        it("takes the release's only snapshot before Compose recreates it", () => {
+          runningA();
+          const result = deploy(release, { MOVED: "db" });
+          expect(result.status, result.output).toBe(0);
+          expect(oneOffs()).toEqual([`db ${A}.partial rw`]);
+          expect(callAt(" --entrypoint sh db ")).toBeLessThan(callAt(UP));
+          expect(read(`.snapshots/${A}/db.dump`)).toBe("rows while A ran\n");
+          expect(result.output).toContain(
+            "OpsCrew took a snapshot of the data before this release, which starts these services on another image: db. A rollback to the previous version can restore it.",
+          );
+          expect(read(".env")).toBe(`APP_IMAGE=${image(B)}\n`);
+        });
+
+        it("takes one also when the app's own image stays", () => {
+          runningA();
+          write(at(".env"), `APP_IMAGE=${image(B)}\n`);
+          const result = deploy(release, { MOVED: "db" });
+          expect(result.status, result.output).toBe(0);
+          expect(oneOffs()).toEqual([`db ${B}.partial rw`]);
+        });
+
+        it("takes none early on a first deploy, a rollback, or for a service without a container", () => {
+          upload(release);
+          setDb("rows\n");
+          const first = deploy(release, { MOVED: "db" });
+          expect(first.status, first.output).toBe(0);
+          expect(oneOffs()).toEqual([]);
+
+          runningA();
+          const back = run(switchCommands(release, []), B, "rollback", { MOVED: "db" });
+          expect(back.status, back.output).toBe(0);
+          expect(oneOffs()).toEqual([]);
+        });
+
+        it("leaves out a service that this release adds, and copies the one that moves", () => {
+          upload(fourDatabases);
+          write(at(".env"), `APP_IMAGE=${image(A)}\n`);
+          for (const service of ["db", "orders", "shopdb"]) setDb(`${service} rows\n`, service);
+          const result = run(switchCommands(fourDatabases, []), B, "deploy", {
+            MOVED: "orders",
+            NO_CONTAINER: "docs",
+          });
+          expect(result.status, result.output).toBe(0);
+          expect(oneOffs()).toEqual(
+            ["db", "orders", "shopdb"].map((service) => `${service} ${A}.partial rw`),
+          );
+          expect(result.output).toContain("on another image: orders.");
+        });
+
+        it("stops with the old database running when the copy fails", () => {
+          runningA();
+          const result = deploy(release, { MOVED: "db", DUMP_FAIL: "db" });
+          expect(result.status).toBe(1);
+          expect(result.output).toContain(
+            "::error::The snapshot of the data before this release failed, so the new version was not started and the previous version keeps serving.",
+          );
+          expect(result.output).not.toContain("row-value-from-the-database");
+          expect(callAt(UP)).toBe(-1);
+          expect(read(".env")).toBe(`APP_IMAGE=${image(A)}\n`);
+        });
+
+        it("warns once and goes on with too little disk, but never moves pgvector without its snapshot", () => {
+          const full = { MOVED: "db", DISK_TOTAL_KB: "5000000", DISK_FREE_KB: "900000" };
+          runningA();
+          const result = deploy(release, full);
+          expect(result.status, result.output).toBe(0);
+          expect(result.output.split("::warning::The disk that holds")).toHaveLength(2);
+          expect(callAt(UP)).toBeGreaterThan(-1);
+          expect(snapshots()).toEqual([]);
+
+          rmSync(`${work}/docker.log`);
+          const vector = DeployPlanSchema.parse({
+            ...release,
+            services: release.services.map((service) => ({
+              ...service,
+              options: { ...service.options, extensions: ["vector"] },
+            })),
+          });
+          runningA(vector);
+          const stopped = deploy(vector, full);
+          expect(stopped.status).toBe(1);
+          expect(stopped.output).toContain(
+            "::error::OpsCrew could not take a snapshot before upgrading pgvector, so the database image was not changed and the previous version keeps serving.",
+          );
+          expect(callAt(UP)).toBe(-1);
+        });
+      });
+
       it("warns and deploys without one when the disk has less than 1 GiB or 10% free", () => {
         for (const disk of [
           { DISK_TOTAL_KB: "5000000", DISK_FREE_KB: "900000" },

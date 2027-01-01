@@ -22,8 +22,8 @@ import { shellQuote } from "../runtime/services";
 import { fakeBin, shWorks } from "../workflow/__fixtures__/sh";
 import { snapshotScript } from "../workflow/snapshot-script";
 import {
+  movedImageSnapshotStep,
   partRestore,
-  pgvectorUpgradeSnapshotStep,
   snapshotFunctions,
   snapshotParts,
 } from "../workflow/snapshots";
@@ -315,22 +315,19 @@ describe("PostgreSQL extensions (045)", () => {
     }
   });
 
-  it("emits a fail-closed pre-upgrade snapshot step only for pgvector plans and executes branch logic (#336)", () => {
-    expect(pgvectorUpgradeSnapshotStep(testPlan(), "/srv/apps/shop")).toEqual([]);
+  it("never moves a pgvector database without a snapshot (#336)", () => {
+    const other = movedImageSnapshotStep(testPlan(), "/srv/apps/shop");
+    expect(other.join("\n")).not.toContain("pgvector");
     const vecPlan = withExtensions(testPlan(), ["vector"]);
-    const lines = pgvectorUpgradeSnapshotStep(vecPlan, "/srv/apps/shop");
+    const lines = movedImageSnapshotStep(vecPlan, "/srv/apps/shop");
     const script = lines.join("\n");
     expect(script).toContain("docker inspect -f '{{.Config.Image}}'");
-    expect(script).toContain("docker compose config --images 'db'");
-    expect(script).toContain("snapshot_cmd_take release");
-    expect(script).toContain('if [ "$_pgv_snap" -ne 0 ]; then');
-    expect(script).toContain("exit 1");
     if (!shWorks()) return;
 
     const check = spawnSync("sh", ["-n"], { input: `${script}\n`, encoding: "utf8" });
     expect(check.status, check.stderr).toBe(0);
 
-    const runBranch = (env: { cur: string; next: string; snapRc: number }) => {
+    const runBranch = (env: { cur: string; next: string; snapRc: number; version?: string }) => {
       const dir = mkdtempSync(join(tmpdir(), "opscrew-pgv-snap-"));
       try {
         fakeBin(dir, {
@@ -345,7 +342,7 @@ describe("PostgreSQL extensions (045)", () => {
         });
         writeFileSync(
           join(dir, "snapshot.sh"),
-          `snapshot_cmd_take() { echo "CALLED:$1" >> "${join(dir, "calls").replaceAll("\\", "/")}"; return ${env.snapRc}; }\n`,
+          `snapshot_version() { echo "\${FAKE_VERSION-v1}"; }\nsnapshot_cmd_take() { echo "CALLED:$1" >> "${join(dir, "calls").replaceAll("\\", "/")}"; return ${env.snapRc}; }\n`,
           "utf8",
         );
         const res = spawnSync("sh", ["-eu"], {
@@ -355,8 +352,9 @@ describe("PostgreSQL extensions (045)", () => {
             MODE: "deploy",
             FAKE_CUR: env.cur,
             FAKE_NEXT: env.next,
+            FAKE_VERSION: env.version ?? "v1",
           },
-          input: `PATH="$(cd bin && pwd):$PATH"; export PATH\n${script}\necho "TAKEN=\${_pgv_snap_taken:-0}"\n`,
+          input: `PATH="$(cd bin && pwd):$PATH"; export PATH\n${script}\necho "TAKEN=\${_snapshot_done:-0}"\n`,
           encoding: "utf8",
         });
         const calls = existsSync(join(dir, "calls"))
@@ -374,7 +372,7 @@ describe("PostgreSQL extensions (045)", () => {
     expect(same.calls).toBe("");
     expect(same.stdout).toContain("TAKEN=0");
 
-    // 2. Different image -> takes release snapshot and marks _pgv_snap_taken=1
+    // 2. Different image -> takes release snapshot and marks _snapshot_done=1
     const diff = runBranch({
       cur: "pgvector/pgvector:0.8.7-pg17-trixie@sha256:old",
       next: IMAGES.pgvector.ref,
@@ -405,6 +403,16 @@ describe("PostgreSQL extensions (045)", () => {
     expect(failed.status).toBe(1);
     expect(failed.calls).toBe("CALLED:release");
     expect(failed.stderr).toContain("could not take a snapshot before upgrading pgvector");
+
+    // 5. No version of the app was released there yet -> nothing to take one of
+    const none = runBranch({
+      cur: "pgvector/pgvector:0.8.7-pg17-trixie@sha256:old",
+      next: IMAGES.pgvector.ref,
+      snapRc: 1,
+      version: "",
+    });
+    expect(none.status, none.stderr).toBe(0);
+    expect(none.calls).toBe("");
   });
 
   it("keeps the configured extensions in every restore of a snapshot, drills and Portainer's included (T4508)", () => {

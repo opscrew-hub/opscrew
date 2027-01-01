@@ -1055,6 +1055,48 @@ describe("the storage volume's check before the rollback and the running record 
       ).toBe(false);
     });
 
+    it("copies an extra server's data for the same version only when a service there moves to another image (#766)", () => {
+      const script = serverCommands(splitPlan(), "data", []);
+      const snapshots = (moved: string, mode = "deploy") => {
+        fakeBin(work, {
+          docker: [
+            "#!/bin/sh",
+            'echo "docker $*" >> "$WORK/docker.log"',
+            'case "$1 $2 $3" in',
+            '  "compose ps "*) echo "$4" ;;',
+            '  "inspect -f "*) echo pinned ;;',
+            '  "compose config --images") if [ "$4" = "$MOVED" ]; then echo newer; else echo pinned; fi ;;',
+            '  "compose port db") echo 10.200.4.2:5432 ;;',
+            '  "compose port docs") echo 10.200.4.2:27017 ;;',
+            "esac",
+          ].join("\n"),
+        });
+        rmSync(`${work}/docker.log`, { force: true });
+        write(
+          `${work}/srv/apps/shop/snapshot.sh`,
+          'snapshot_cmd_take() { echo "snapshot take $*" >> "$WORK/docker.log"; }\n',
+        );
+        const res = runSh(script, [IMAGE, mode, IMAGE], {
+          WORK: work,
+          MOVED: moved,
+          OPSCREW_APPS_DIR: `${work}/srv/apps`,
+          OPSCREW_EDGE_DIR: `${work}/srv/edge`,
+        });
+        expect(res.status, res.output).toBe(0);
+        const log = readFileSync(`${work}/docker.log`, "utf8").split("\n");
+        const taken = log.flatMap((line, i) =>
+          line.startsWith("snapshot take release") ? [i] : [],
+        );
+        for (const i of taken) {
+          expect(i).toBeLessThan(log.indexOf("docker compose up -d --wait --remove-orphans"));
+        }
+        return taken.length;
+      };
+      expect(snapshots("")).toBe(0);
+      expect(snapshots("docs")).toBe(1);
+      expect(snapshots("docs", "rollback")).toBe(0);
+    });
+
     it("gives the start script no empty word before the restored servers (#611)", () => {
       const plan = DeployPlanSchema.parse({
         ...splitPlan(),

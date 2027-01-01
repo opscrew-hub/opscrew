@@ -202,7 +202,8 @@ import {
   aloneLines,
   holdsData,
   migratedParts,
-  pgvectorUpgradeSnapshotStep,
+  movedImageSnapshotStep,
+  movedImages,
   putBackPrefix,
   queueServices,
   ROLLBACK_APPROVAL_FILE,
@@ -4091,6 +4092,8 @@ function cryptHostDirs(plan: DeployPlan): string[] {
  * 1. pull the app's images;
  * 2. the shared edge with the app's site and the `edgeFiles` the upload left ({@link edgeCommands});
  * 3. a PostgreSQL standby there (057, after a promotion) by its own rule ({@link standbyStart}),
+ *    in mode `deploy` the release's snapshot already here when a service with data moves to another
+ *    image ({@link movedImageSnapshotStep}),
  *    then start the plan's services when they are not running (Compose recreates one only when
  *    its own configuration changed; nothing forces it), then recreate any of them published on
  *    the server's private address that came up without its port ({@link portRepair}), which
@@ -4099,7 +4102,7 @@ function cryptHostDirs(plan: DeployPlan): string[] {
  *    mode `deploy` while a move's marker is in the app's folder, the script ends here, successfully
  *    ({@link moveWaiting}); then the deploy user's crontab line for scheduled snapshots, written or
  *    removed ({@link snapshotScheduleLines}); neither in a preview's scripts;
- * 5. in mode `deploy`, the snapshot of the data under the running version ({@link
+ * 5. in mode `deploy`, unless step 3 took it, the snapshot of the data under the running version ({@link
  *    snapshotStep}, through the uploaded `snapshot.sh`);
  * 6. the release command in a one-off container of the new image, never in mode `rollback`: an
  *    earlier version's migrations must not run against a newer schema; before it the companions it
@@ -4284,7 +4287,7 @@ export function switchCommands(
     ...(cryptDirs.length === 0 ? [] : [`mkdir -p ${cryptDirs.map(shellQuote).join(" ")}`]),
     // A standby there (after a promotion) starts only by its own rule, before the other services.
     ...standbyStart(plan, APP_SERVER),
-    ...(data && o.preview !== true ? pgvectorUpgradeSnapshotStep(plan, appFolder(plan)) : []),
+    ...(data && o.preview !== true ? movedImageSnapshotStep(plan, appFolder(plan)) : []),
     ...(steady.length === 0 ? [] : [`docker compose up -d --no-deps --wait ${steady.join(" ")}`]),
     ...portRepair(plan, APP_SERVER),
     ...serviceInit(plan, init, initLog(plan)),
@@ -4557,7 +4560,9 @@ function serverLogWords(server: string): string {
  * `take release --version` copies the server's data under the running version, read for its
  * functions ({@link SNAPSHOT_FUNCTIONS}) under the start lock the script holds. A service with no
  * container yet (new on the server) has nothing to copy and is left out. A failed copy stops the
- * deploy before anything changes; too little disk warns, and the deploy goes on without its part.
+ * deploy before anything changes; too little disk warns, and the deploy goes on without its part. The
+ * same version of the app is copied too when a service there moves to another image ({@link
+ * movedImages}).
  */
 function serverSnapshotStep(plan: DeployPlan, server: string): string[] {
   const folder = appFolder(plan);
@@ -4566,8 +4571,18 @@ function serverSnapshotStep(plan: DeployPlan, server: string): string[] {
   const modeCond = canaryOnServer(plan)
     ? '{ [ "$MODE" = deploy ] || [ "$MODE" = canary ]; }'
     : '[ "$MODE" = deploy ]';
+  const find = movedImages(plan, server);
+  const another = '[ "${running##*@sha256:}" != "${target##*@sha256:}" ]';
   return [
-    `if ${modeCond} && [ -n "$running" ] && [ "\${running##*@sha256:}" != "\${target##*@sha256:}" ]; then`,
+    ...(find.length === 0
+      ? [`if ${modeCond} && [ -n "$running" ] && ${another}; then`]
+      : [
+          '_moved=""',
+          `if ${modeCond} && [ -n "$running" ]; then`,
+          ...find.map((line) => `  ${line}`),
+          "fi",
+          `if ${modeCond} && [ -n "$running" ] && { ${another} || [ -n "$_moved" ]; }; then`,
+        ]),
     '  skip=""',
     `  for part in ${names.join(" ")}; do`,
     '    if [ -z "$(docker compose ps -aq "$part")" ]; then skip="$skip --skip $part"; fi',
