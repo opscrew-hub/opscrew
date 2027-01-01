@@ -241,6 +241,7 @@ import type { OwnServerSession } from "../shared/own-server";
 import { requireSecondAppFits } from "../shared/own-server-design";
 import { buildStatusLines, runPhase, supplyChainLines } from "../shared/phase-status";
 import { releaseText, runningRelease } from "../shared/running-release";
+import { readEncryptedEnvFile } from "../shared/values-file";
 import { refuseRootProbes } from "../shared/wordpress-site";
 import { servesWeb } from "../shares/first-app";
 import type { OtherAppsServices } from "../shares/guard";
@@ -3553,9 +3554,10 @@ async function design(
     ...(cryptVolumeLine === undefined ? {} : { volumeMonthly: cryptVolumeLine.monthly }),
   }).map(say);
   for (const line of cryptLines) reporter.info(line);
-  // Encrypted repository values file (feature 116, FR-11611): what stays off the Git host and
-  // what OpsCrew still keeps there.
+  // Encrypted repository values file (features 116 and 127, FR-11611, FR-12701): what stays off the
+  // Git host, what OpsCrew still keeps there, and a tool whose files deploys don't decrypt yet.
   const encryptedEnv = encryptedEnvSummary(plan, {
+    encrypted: await readEncryptedEnvFile(deps, plan),
     ...(checkRepo.public === undefined ? {} : { isPublic: checkRepo.public }),
   });
   const encryptedEnvLines = [...encryptedEnv.lines, ...serverSecretsSummary(plan)].map(say);

@@ -6,8 +6,8 @@ import { runInNewContext } from "node:vm";
 import { z } from "zod";
 import { isAgeRecipient } from "../crypto/age";
 import { type Leaf, type ParsedFile, parseJson, parseLines, parseYaml } from "./formats";
-
-export type EncryptionTool = "SOPS" | "dotenvx" | "git-crypt" | "git-secret" | "age";
+import { isSecretShaped, shownValueName } from "./names";
+import { AGE_ARMOR, ENCRYPTION_TOOLS, type EncryptionTool, PGP_ARMOR, SOPS_VALUE } from "./tools";
 
 /** A value of an encrypted file that anyone can read. */
 export interface PlainValue {
@@ -41,55 +41,20 @@ export interface EncryptedFile {
   damage?: string;
 }
 
-const BASE64 = "(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{4}|[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)";
-const SOPS_VALUE = new RegExp(
-  `^ENC\\[AES256_GCM,data:${BASE64},iv:${BASE64},tag:${BASE64},type:(?:str|int|float|bool|bytes|comment)\\]$`,
-);
-const DOTENVX_VALUE = new RegExp(`^encrypted:(${BASE64})$`);
-/** A dotenvx value is a public key (33 bytes or more), a nonce and a tag, before the content. */
-const DOTENVX_MIN_BYTES = 65;
-
 /** Whether `value` is one that SOPS or dotenvx encrypted, whole and undamaged. */
 export function isEncryptedValue(value: string): boolean {
-  if (SOPS_VALUE.test(value)) return true;
-  const dotenvx = DOTENVX_VALUE.exec(value)?.[1];
-  return dotenvx !== undefined && Buffer.byteLength(dotenvx, "base64") >= DOTENVX_MIN_BYTES;
+  return Object.values(ENCRYPTION_TOOLS).some(({ readable }) => readable?.isEncrypted(value));
 }
-
-const AGE_ARMOR =
-  /^-----BEGIN AGE ENCRYPTED FILE-----\n[A-Za-z0-9+/=\n]+\n-----END AGE ENCRYPTED FILE-----\n?$/;
-const PGP_ARMOR =
-  /^-----BEGIN PGP MESSAGE-----\n(?:[\w-]+: [^\n]*\n)*\n?(?:[A-Za-z0-9+/]{1,76}={0,2}\n)+(?:=[A-Za-z0-9+/]{4}\n)?-----END PGP MESSAGE-----\n?$/;
-
-const GIT_CRYPT_HEADER = "\0GITCRYPT\0";
-/**
- * An OpenPGP message to a public key, read as UTF-8, where its first byte is no character: that
- * packet's tag, one to three bytes of length, and version 3.
- */
-// biome-ignore lint/suspicious/noControlCharactersInRegex: the packet's version is this byte.
-const PGP_BINARY = /^\ufffd[\s\S]{1,3}\u0003/;
 
 /** A file whose whole content is encrypted. */
 function whole(path: string, text: string): EncryptedFile | undefined {
-  const file = (tool: EncryptionTool, intact: boolean): EncryptedFile => ({
-    tool,
-    names: [],
-    plain: [],
-    ...(intact ? {} : { damage: "it is cut off or changed" }),
-  });
-  if (text.startsWith(GIT_CRYPT_HEADER)) {
-    return file("git-crypt", text.length > GIT_CRYPT_HEADER.length);
+  for (const tool of Object.keys(ENCRYPTION_TOOLS) as EncryptionTool[]) {
+    const found = ENCRYPTION_TOOLS[tool].whole?.(path, text);
+    if (found === undefined) continue;
+    const damage = found === "damaged" ? { damage: "it is cut off or changed" } : {};
+    return { tool, names: [], plain: [], ...damage };
   }
-  if (text.startsWith("age-encryption.org/v1\n")) return file("age", text.includes("\n--- "));
-  const armor = text.replaceAll("\r\n", "\n");
-  if (armor.startsWith("-----BEGIN AGE ENCRYPTED FILE-----\n")) {
-    return file("age", AGE_ARMOR.test(armor));
-  }
-  if (!/\.secret$/i.test(path)) return undefined;
-  if (armor.startsWith("-----BEGIN PGP MESSAGE-----\n")) {
-    return file("git-secret", PGP_ARMOR.test(armor));
-  }
-  return PGP_BINARY.test(text) ? file("git-secret", true) : undefined;
+  return undefined;
 }
 
 /** SOPS's own fields that aren't about a key, with what each holds. */
@@ -364,25 +329,6 @@ const RecoverySectionSchema = z.strictObject({
     ]),
   ),
 });
-
-/** Words run together in one case with a number in them, such as `AUTH0CLIENTSECRET`. */
-const NUMBERED_WORDS = /^(?:[A-Z]*\d{1,4}[A-Z]*|[a-z]*\d{1,4}[a-z]*)\d{0,2}$/;
-
-/** Whether `name` has a long part of mixed letters and digits, as keys and tokens have. */
-function isSecretShaped(name: string): boolean {
-  return (name.match(/[A-Za-z0-9]{16,}/g) ?? []).some(
-    (part) => /\d/.test(part) && /[A-Za-z]/.test(part) && !NUMBERED_WORDS.test(part),
-  );
-}
-
-/**
- * `name` for a message: only the start of one that could be a secret itself, and `?` for a character
- * that could change what a terminal shows.
- */
-export function shownValueName(name: string): string {
-  const shown = isSecretShaped(name) ? `${name.slice(0, 4)}…` : name.slice(0, 80);
-  return shown.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, "?");
-}
 
 /**
  * What keeps `text` from being a recovery copy of OpsCrew's (`secrets.sops.json`) with nothing

@@ -1,5 +1,6 @@
 import type { Finding, ScanContext, Scanner, Severity } from "@opscrew/contracts";
 import {
+  ENCRYPTION_TOOLS,
   type EncryptedFile,
   encryptedFile,
   isEncryptedValue,
@@ -491,7 +492,9 @@ function plainFinding(file: string, encrypted: EncryptedFile): Finding | undefin
   const plain = encrypted.plain.filter(isMisplaced);
   const { unread } = encrypted;
   const first = plain[0];
-  if (first === undefined) {
+  const { readable } = ENCRYPTION_TOOLS[encrypted.tool];
+  // A file whose whole content is encrypted has no plain value.
+  if (first === undefined || readable === undefined) {
     return unread === undefined ? undefined : unreadSettingFinding(file, encrypted.tool, unread);
   }
   const names = [
@@ -512,7 +515,7 @@ function plainFinding(file: string, encrypted: EncryptedFile): Finding | undefin
     line: first.line,
     evidence,
     description: `"${basename(file)}" is encrypted with ${encrypted.tool}, but ${evidence} can be read by anyone who has the file.${unread === undefined ? "" : ` OpsCrew can't read the file's ${unread} setting, so it can't tell which of them are plain on purpose.`}`,
-    remediation: `Change each value that is a secret at its service, then ${encrypted.tool === "SOPS" ? "take its line out and add it again with `sops edit <file>`" : "run `dotenvx encrypt -f <file>`"}. A setting anyone may read can stay plain: give it a name that ${encrypted.tool} leaves plain on purpose (${encrypted.tool === "SOPS" ? "`_unencrypted` at its end" : "`_PLAIN` at its end"}).${onPurpose ? " If none of these is a secret, list the file in opscrew/scan.yaml." : ""}`,
+    remediation: `Change each value that is a secret at its service, then ${readable.encryptPlain("<file>")}. A setting anyone may read can stay plain: give it a name that ${encrypted.tool} leaves plain on purpose (\`${readable.plainSuffix}\` at its end).${onPurpose ? " If none of these is a secret, list the file in opscrew/scan.yaml." : ""}`,
     source: SOURCE,
     rawMatch: `${file}\n${names.join("\n")}`,
   });

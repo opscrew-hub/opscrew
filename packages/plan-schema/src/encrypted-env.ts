@@ -1,14 +1,16 @@
 /**
  * Encrypted dotenv file setting on an environment (`environment.encryptedEnvFile`, feature 116,
- * FR-11607): names the SOPS-encrypted dotenv file decrypted on the environment's own runner
- * (`server` or `host`) during deploy. Hosted runners and targets without a runner deploy job are
- * refused so the Git host never receives the decryption key or decrypted values.
+ * FR-11607): names the encrypted dotenv file decrypted on the environment's own runner (`server` or
+ * `host`) during deploy. Hosted runners and targets without a runner deploy job are refused so the
+ * Git host never receives the decryption key or decrypted values. The setting doesn't say which
+ * tool encrypted the file: OpsCrew tells that from its content (feature 127, FR-12701), and these
+ * rules are the same for each (`ENCRYPTION_TOOLS` in `@opscrew/core`).
  */
 import { z } from "zod";
 
 /**
- * A repo-relative POSIX path to a SOPS-encrypted dotenv file, such as `.env.production` or
- * `config/prod.env`. Refuses absolute paths, drive letters, backslashes, whitespace, control
+ * A repo-relative POSIX path to an encrypted dotenv file, such as `.env.production`,
+ * `config/prod.env` or `.env.production.secret`. Refuses absolute paths, drive letters, backslashes, whitespace, control
  * characters, trailing slashes, `.`/`..`/empty/`-`-prefixed segments, and paths inside `.git/` or
  * `.opscrew/`.
  */

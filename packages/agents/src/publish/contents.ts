@@ -17,6 +17,7 @@ import {
 import type { Finding } from "@opscrew/contracts";
 import {
   checkoutTop,
+  ENCRYPTION_TOOLS,
   encryptedFile,
   isAgeRecipient,
   OpsCrewError,
@@ -121,7 +122,7 @@ const ENCRYPTED_ENV_KIND = `${ENV_KIND} encrypted with`;
 /** Why the .env file `text` stays here; undefined once SOPS or dotenvx encrypted its secrets. */
 function envFileKind(path: string, text: string): string | undefined {
   const file = encryptedFile(path, text);
-  if (file?.tool !== "SOPS" && file?.tool !== "dotenvx") return ENV_KIND;
+  if (file === undefined || ENCRYPTION_TOOLS[file.tool].readable === undefined) return ENV_KIND;
   // The rules below read no value of a binary file.
   if (isUncheckedBinary(path, text)) return ENV_KIND;
   if (file.damage !== undefined) return `${ENCRYPTED_ENV_KIND} ${file.tool}, but ${file.damage}`;

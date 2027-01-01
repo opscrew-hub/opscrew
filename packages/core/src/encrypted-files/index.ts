@@ -1,10 +1,15 @@
+export { shownValueName } from "./names";
 export { type OpenedFiles, readOpenedFiles } from "./opened";
 export {
   type EncryptedFile,
-  type EncryptionTool,
   encryptedFile,
   isEncryptedValue,
   type PlainValue,
   recoveryCopyProblem,
-  shownValueName,
 } from "./recognise";
+export {
+  ENCRYPTION_TOOLS,
+  type EncryptionTool,
+  type EncryptionToolFacts,
+  type ReadableFile,
+} from "./tools";

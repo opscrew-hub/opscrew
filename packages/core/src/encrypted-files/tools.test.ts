@@ -1,0 +1,59 @@
+import { describe, expect, it } from "vitest";
+import {
+  ageArmor,
+  dotenvxFile,
+  dotenvxValue,
+  gitCryptBlob,
+  openPgpMessage,
+  sopsDotenv,
+  sopsValue,
+} from "./fixtures";
+import { encryptedFile } from "./recognise";
+import { ENCRYPTION_TOOLS, type EncryptionTool } from "./tools";
+
+/** A dotenv file of each tool, as Git has it, read as UTF-8. */
+const FILES: Readonly<Record<EncryptionTool, { path: string; text: string }>> = {
+  SOPS: { path: ".env.production", text: sopsDotenv({ API_KEY: sopsValue("one") }) },
+  dotenvx: { path: ".env.production", text: dotenvxFile([`API_KEY=${dotenvxValue("one")}`]) },
+  "git-crypt": { path: "config/prod.env", text: gitCryptBlob().toString("utf8") },
+  "git-secret": { path: ".env.production.secret", text: openPgpMessage().toString("utf8") },
+  age: { path: "prod.env.age", text: ageArmor("file") },
+};
+
+describe.each(Object.keys(ENCRYPTION_TOOLS) as EncryptionTool[])("the row of %s", (tool) => {
+  const row = ENCRYPTION_TOOLS[tool];
+  const { path, text } = FILES[tool];
+
+  it("recognises its file, and says whether the names in it can be read", () => {
+    const file = encryptedFile(path, text);
+    expect(file).toMatchObject({ tool, plain: [] });
+    expect(file?.damage).toBeUndefined();
+    // Either the whole file is encrypted, or each value.
+    expect(row.whole === undefined).toBe(row.readable !== undefined);
+    expect(file?.names).toEqual(row.readable === undefined ? [] : ["API_KEY"]);
+  });
+
+  it("says that a cut-off file is damaged, where that shows", () => {
+    const cut = { age: text.slice(0, -40), "git-crypt": text.slice(0, 10) }[tool as string];
+    if (cut !== undefined) expect(encryptedFile(path, cut)?.damage).toContain("cut off");
+  });
+
+  it("names the file in what the user runs, and never a key", () => {
+    for (const step of [row.encrypt(path), row.replaceKey(path)]) expect(step).toContain(path);
+    for (const step of [row.encrypt(path), row.addKey(path), row.replaceKey(path)]) {
+      expect(step).toMatch(/^[\w].*[^.]$/s);
+    }
+  });
+});
+
+describe("the table", () => {
+  it("has SOPS, age and git-secret with a key for each reader, and one shared key for the others", () => {
+    const shared = Object.entries(ENCRYPTION_TOOLS).filter(([, row]) => row.key === "shared");
+    expect(shared.map(([tool]) => tool)).toEqual(["dotenvx", "git-crypt"]);
+  });
+
+  it("lets a deploy read only SOPS until the other readers are in the deploy (T12704)", () => {
+    const deployed = Object.entries(ENCRYPTION_TOOLS).filter(([, row]) => row.deploys);
+    expect(deployed.map(([tool]) => tool)).toEqual(["SOPS"]);
+  });
+});

@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import { previewPlanOf } from "./__fixtures__/preview-plan";
 import { CICD_HOSTS, type CicdProvider } from "./cicd-hosts";
+import { checkEncryptedEnvFile, type EncryptedEnvFileFields } from "./encrypted-env";
 import {
   DeployPlanSchema,
   EncryptedEnvFileSchema,
@@ -159,5 +160,48 @@ describe("DeployPlanSchema environment.encryptedEnvFile rules (116, FR-11607)", 
       });
       expect(issues.length, provider).toBeGreaterThan(0);
     }
+  });
+});
+
+describe("the setting names a file of any of the five tools (127, FR-12701)", () => {
+  const RUNNER_ON_A_SERVER: EncryptedEnvFileFields = {
+    environment: { runner: "server" },
+    target: { provider: "hetzner" },
+  };
+  const refusals = (plan: EncryptedEnvFileFields): string[] => {
+    const messages: string[] = [];
+    const ctx = { addIssue: (issue: { message?: string }) => messages.push(issue.message ?? "") };
+    checkEncryptedEnvFile(plan, ctx as unknown as Parameters<typeof checkEncryptedEnvFile>[1]);
+    return messages;
+  };
+
+  it.each([
+    ["SOPS", ".env.production"],
+    ["dotenvx", ".env.production"],
+    ["git-crypt", "config/prod.env"],
+    ["git-secret", ".env.production.secret"],
+    ["age", "secrets/prod.env.age"],
+  ])("keeps every refusal of 116 for a file of %s", (_tool, file) => {
+    expect(EncryptedEnvFileSchema.parse(file)).toBe(file);
+    const { environment, target } = RUNNER_ON_A_SERVER;
+    const on = (
+      more: Partial<NonNullable<EncryptedEnvFileFields["environment"]>>,
+      rest: Partial<EncryptedEnvFileFields> = {},
+    ) =>
+      refusals({
+        target,
+        ...rest,
+        environment: { runner: "server", ...environment, encryptedEnvFile: file, ...more },
+      });
+
+    expect(on({})).toEqual([]);
+    expect(on({ runner: "host" })).toEqual([]);
+    expect(on({ runner: "github" })).toEqual([expect.stringContaining('not "github"')]);
+    expect(on({ runner: "local" })).toEqual([expect.stringContaining('not "local"')]);
+    expect(on({ previews: {} })).toEqual([expect.stringContaining("preview environment")]);
+    expect(on({}, { mailServer: {} })).toEqual([expect.stringContaining("mail server")]);
+    expect(on({}, { target: { provider: "own", swarm: true } })).toEqual([
+      expect.stringContaining("Docker Swarm"),
+    ]);
   });
 });
