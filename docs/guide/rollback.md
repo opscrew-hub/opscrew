@@ -207,9 +207,11 @@ the moment just before the release:
   deploy. Set `deploy.keepSnapshots` (1 to 10) in `opscrew/plan.yaml` to keep more or fewer.
 - **Disk space:** each snapshot takes about as much space as the database's data, so the server
   keeps up to three copies of each database by default. When the app's disk has less than 1 GiB or
-  10% free, before or after a dump, the deploy goes ahead without a snapshot and its log has a
-  warning; that version then has no snapshot to restore. A deploy also takes longer by the time the
-  dump takes.
+  10% free, before or after a dump, or a dump fills it, the deploy goes ahead without a snapshot and
+  its log has a warning; that version then has no snapshot to restore. A snapshot by hand, a restore
+  and a rollback that changes the data are refused then, and nothing changes. A disk with no room
+  at all can still stop a deploy before that, when it sends its files. A deploy also takes longer by
+  the time the dump takes.
 - **Files on a storage server:** each release copies all of them, so they take their size once more on
   the storage volume for each version kept. The copy needs their size plus 1 GiB free, and 10% of the
   volume must stay free after it. Without that, the deploy goes ahead, and a rollback to that version
@@ -241,6 +243,10 @@ too to keep copying it; `snapshotStop: []` keeps every service running at each d
 snapshot then holds no copy of them. `opscrew design` says which services stop for the snapshot.
 A rollback that restores the snapshot puts back every service it holds, ClickHouse and Neo4j
 included, unless you keep the app's queues as they are (below).
+
+Your list stays when you run `opscrew design` again or move the app with `opscrew retarget`. A name
+the new plan can't have (a service that is gone, turned off, or copied while it runs) is left out,
+and OpsCrew says which and why. In a move to your Portainer the whole list is left out.
 
 `deploy.snapshots: false` turns them off on any environment. Preview environments never take
 snapshots. In your Portainer, `deploy.snapshotStop` doesn't apply: only the services copied while
