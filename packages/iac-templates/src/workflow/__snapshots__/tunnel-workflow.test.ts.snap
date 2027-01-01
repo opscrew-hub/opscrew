@@ -612,6 +612,9 @@ jobs:
             rm -rf .snapshots/*.partial .snapshots/*.taking
             return 1
           }
+          snapshot_leftovers() {
+            rm -rf .snapshots/*.partial .snapshots/*.taking
+          }
           snapshot_run() {
             (umask 077; docker compose run --rm --no-deps -T --user "$(id -u):$(id -g)" -v "$APPS_DIR"/shop/.snapshots/"$1":/snapshot:"$2" --entrypoint sh "$3" -c "$4" < /dev/null >> .snapshots/snapshot.log 2>&1)
           }
@@ -637,25 +640,30 @@ jobs:
             esac
           }
           snapshot_tar() {
+            _halted="$1"; _half=.snapshots/"$2"/"$1".tar; _copied=0
             _ran="$(docker compose ps -q "$1")"
-            _copied=1
             if [ -n "$_ran" ]; then
-              _tar_service="$1"
-              trap 'trap "" HUP INT TERM; snapshot_start "$_tar_service" || snapshot_start "$_tar_service"' EXIT
+              trap 'trap "" HUP INT TERM; rm -f "$_half"; snapshot_start "$_halted" || snapshot_start "$_halted" || { snapshot_down; exit 90; }' EXIT
               trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
             fi
-            if ! snapshot_stop "$1"; then
-              printf '%s did not stop cleanly within 120 seconds (Docker killed it when the time ran out, or it ran out of memory), so OpsCrew did not copy its files.\\n' "$1" >&2
-            elif snapshot_box ro "$1" "tar -C / -cf - $3" < /dev/null > .snapshots/"$2"/"$1".tar; then
-              _copied=0
-            fi
-            if [ -n "$_ran" ] && ! snapshot_start "$1"; then
+            if ! snapshot_stop_clean || ! snapshot_box ro "$_halted" "tar -C / -cf - $3" < /dev/null > "$_half"; then _copied=1; fi
+            snapshot_room || _copied=91
+            if [ "$_copied" -ne 0 ]; then rm -f "$_half"; fi
+            if [ -n "$_ran" ] && ! snapshot_start "$_halted"; then
               trap - EXIT HUP INT TERM
-              printf '%s did not start again after its copy. Its output is in %s/.snapshots/snapshot.log; start it with docker compose up -d %s in %s.\\n' "$1" "$APPS_DIR"/shop "$1" "$APPS_DIR"/shop >&2
-              return 1
+              snapshot_down
+              return 90
             fi
             trap - EXIT HUP INT TERM
             return "$_copied"
+          }
+          snapshot_stop_clean() {
+            snapshot_stop "$_halted" && return 0
+            printf '%s did not stop cleanly within 120 seconds (Docker killed it when the time ran out, or it ran out of memory), so OpsCrew did not copy its files.\\n' "$_halted" >&2
+            return 1
+          }
+          snapshot_down() {
+            printf '%s did not start again after its copy. Its output is in %s/.snapshots/snapshot.log; start it with docker compose up -d %s in %s.\\n' "$_halted" "$APPS_DIR"/shop "$_halted" "$APPS_DIR"/shop >&2
           }
           snapshot_untar() {
             docker compose stop -t 120 "$1" >> .snapshots/snapshot.log 2>&1 || return 1
@@ -734,7 +742,7 @@ jobs:
             _take_folder="$_take_id.partial"
             if [ "$_take_kind" = manual ]; then _take_folder="$_take_id.taking"; fi
             _take_in=.snapshots/"$_take_folder"
-            rm -rf .snapshots/*.partial .snapshots/*.taking || return 1
+            snapshot_leftovers || return 1
             [ "$#" -eq 0 ] || snapshot_room || return 2
             (umask 077 && mkdir -p .snapshots && mkdir "$_take_in" && : > .snapshots/snapshot.log) || { snapshot_room || return 2; return 1; }
             _take_done=""
@@ -744,8 +752,12 @@ jobs:
               if [ "$_take_rc" -eq 3 ]; then
                 rm -f "$_take_in"/"$(part_file "$_take_part")"
               elif [ "$_take_rc" -ne 0 ]; then
-                printf 'The copy of %s failed.\\n' "$_take_part" >&2
-                _take_rc=1; snapshot_room || _take_rc=2
+                if [ "$_take_rc" -ne 90 ]; then printf 'The copy of %s failed.\\n' "$_take_part" >&2; fi
+                case "$_take_rc" in
+                  90) _take_rc=1 ;;
+                  91) _take_rc=2 ;;
+                  *) _take_rc=1; snapshot_room || _take_rc=2 ;;
+                esac
                 rm -rf "$_take_in"
                 return "$_take_rc"
               else
@@ -924,7 +936,7 @@ jobs:
               printf 'The snapshot %s holds no copy of %s, so nothing was changed.\\n' "$_id" "$_only" >&2
               return 1
             fi
-            if [ -n "$_parts" ] && ! snapshot_room; then printf 'The disk that holds %s has too little free space to copy the current data before the restore, so nothing was changed. Free some space and run opscrew restore again.\\n' "$APPS_DIR"/shop >&2; return 1; fi
+            if [ -n "$_parts" ] && ! { snapshot_leftovers && snapshot_room; }; then printf 'The disk that holds %s has too little free space to copy the current data before the restore, so nothing was changed. Free some space and run opscrew restore again.\\n' "$APPS_DIR"/shop >&2; return 1; fi
             _held=""; if [ -f .snapshots/.held ]; then _held=1; fi
             _starts=", and the app starts again"
             if [ -n "$_held" ]; then _starts=", and the app stays stopped while opscrew restore holds it"; fi
@@ -1775,6 +1787,14 @@ jobs:
               echo '::error::The snapshot this rollback was approved to restore is no longer complete on the server (in .snapshots), so the rollback changed nothing. Run opscrew rollback again to choose again.'
               exit 1
             fi
+            parts=""
+            case "$database" in
+              snapshot) parts="$(snapshot_parts "$target")" ;;
+            esac
+            if [ -n "$parts" ] && ! { snapshot_leftovers && snapshot_room; }; then
+              echo '::error::The server has too little free disk to save the current database before changing it, so the rollback changed nothing there. Free some space and run opscrew rollback again.'
+              exit 1
+            fi
             echo 'The rollback changes the database: the app'\\''s requests wait, and the app stops until the earlier version starts.'
             saved=""
             before="$(sed -n 's/^APP_IMAGE=//p' .env)"
@@ -1786,10 +1806,6 @@ jobs:
             trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
             if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
             docker compose stop app
-            parts=""
-            case "$database" in
-              snapshot) parts="$(snapshot_parts "$target")" ;;
-            esac
             if [ -n "$parts" ]; then
               snap=0
               snapshot_take "$running" release "$running" $parts || snap=$?

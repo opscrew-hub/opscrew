@@ -679,6 +679,14 @@ pipelines:
                         echo '::error::The snapshot this rollback was approved to restore is no longer complete on the server (in .snapshots), so the rollback changed nothing. Run opscrew rollback again to choose again.'
                         exit 1
                       fi
+                      parts=""
+                      case "$database" in
+                        snapshot) parts="$(snapshot_parts "$target")" ;;
+                      esac
+                      if [ -n "$parts" ] && ! { snapshot_leftovers && snapshot_room; }; then
+                        echo '::error::The server has too little free disk to save the current database before changing it, so the rollback changed nothing there. Free some space and run opscrew rollback again.'
+                        exit 1
+                      fi
                       echo 'The rollback changes the database: the app'\\''s requests wait, and the app stops until the earlier version starts.'
                       saved=""
                       before="$(sed -n 's/^APP_IMAGE=//p' .env)"
@@ -690,10 +698,6 @@ pipelines:
                       trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
                       if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
                       docker compose stop app
-                      parts=""
-                      case "$database" in
-                        snapshot) parts="$(snapshot_parts "$target")" ;;
-                      esac
                       if [ -n "$parts" ]; then
                         snap=0
                         snapshot_take "$running" release "$running" $parts || snap=$?
@@ -1679,6 +1683,14 @@ pipelines:
                   echo '::error::The snapshot this rollback was approved to restore is no longer complete on the server (in .snapshots), so the rollback changed nothing. Run opscrew rollback again to choose again.'
                   exit 1
                 fi
+                parts=""
+                case "$database" in
+                  snapshot) parts="$(snapshot_parts "$target")" ;;
+                esac
+                if [ -n "$parts" ] && ! { snapshot_leftovers && snapshot_room; }; then
+                  echo '::error::The server has too little free disk to save the current database before changing it, so the rollback changed nothing there. Free some space and run opscrew rollback again.'
+                  exit 1
+                fi
                 echo 'The rollback changes the database: the app'\\''s requests wait, and the app stops until the earlier version starts.'
                 saved=""
                 before="$(sed -n 's/^APP_IMAGE=//p' .env)"
@@ -1690,10 +1702,6 @@ pipelines:
                 trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
                 if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
                 docker compose stop app
-                parts=""
-                case "$database" in
-                  snapshot) parts="$(snapshot_parts "$target")" ;;
-                esac
                 if [ -n "$parts" ]; then
                   snap=0
                   snapshot_take "$running" release "$running" $parts || snap=$?
@@ -2823,6 +2831,14 @@ pipelines:
                         echo '::error::The snapshot this rollback was approved to restore is no longer complete on the server (in .snapshots), so the rollback changed nothing. Run opscrew rollback again to choose again.'
                         exit 1
                       fi
+                      parts=""
+                      case "$database" in
+                        snapshot) parts="$(snapshot_parts "$target")" ;;
+                      esac
+                      if [ -n "$parts" ] && ! { snapshot_leftovers && snapshot_room; }; then
+                        echo '::error::The server has too little free disk to save the current database before changing it, so the rollback changed nothing there. Free some space and run opscrew rollback again.'
+                        exit 1
+                      fi
                       echo 'The rollback changes the database: the app'\\''s requests wait, and the app stops until the earlier version starts.'
                       saved=""
                       before="$(sed -n 's/^APP_IMAGE=//p' .env)"
@@ -2834,10 +2850,6 @@ pipelines:
                       trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
                       if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
                       docker compose stop app
-                      parts=""
-                      case "$database" in
-                        snapshot) parts="$(snapshot_parts "$target")" ;;
-                      esac
                       if [ -n "$parts" ]; then
                         snap=0
                         snapshot_take "$running" release "$running" $parts || snap=$?
@@ -3823,6 +3835,14 @@ pipelines:
                   echo '::error::The snapshot this rollback was approved to restore is no longer complete on the server (in .snapshots), so the rollback changed nothing. Run opscrew rollback again to choose again.'
                   exit 1
                 fi
+                parts=""
+                case "$database" in
+                  snapshot) parts="$(snapshot_parts "$target")" ;;
+                esac
+                if [ -n "$parts" ] && ! { snapshot_leftovers && snapshot_room; }; then
+                  echo '::error::The server has too little free disk to save the current database before changing it, so the rollback changed nothing there. Free some space and run opscrew rollback again.'
+                  exit 1
+                fi
                 echo 'The rollback changes the database: the app'\\''s requests wait, and the app stops until the earlier version starts.'
                 saved=""
                 before="$(sed -n 's/^APP_IMAGE=//p' .env)"
@@ -3834,10 +3854,6 @@ pipelines:
                 trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
                 if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
                 docker compose stop app
-                parts=""
-                case "$database" in
-                  snapshot) parts="$(snapshot_parts "$target")" ;;
-                esac
                 if [ -n "$parts" ]; then
                   snap=0
                   snapshot_take "$running" release "$running" $parts || snap=$?
@@ -4967,6 +4983,14 @@ pipelines:
                         echo '::error::The snapshot this rollback was approved to restore is no longer complete on the server (in .snapshots), so the rollback changed nothing. Run opscrew rollback again to choose again.'
                         exit 1
                       fi
+                      parts=""
+                      case "$database" in
+                        snapshot) parts="$(snapshot_parts "$target")" ;;
+                      esac
+                      if [ -n "$parts" ] && ! { snapshot_leftovers && snapshot_room; }; then
+                        echo '::error::The server has too little free disk to save the current database before changing it, so the rollback changed nothing there. Free some space and run opscrew rollback again.'
+                        exit 1
+                      fi
                       echo 'The rollback changes the database: the app'\\''s requests wait, and the app stops until the earlier version starts.'
                       saved=""
                       before="$(sed -n 's/^APP_IMAGE=//p' .env)"
@@ -4978,10 +5002,6 @@ pipelines:
                       trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
                       if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
                       docker compose stop app
-                      parts=""
-                      case "$database" in
-                        snapshot) parts="$(snapshot_parts "$target")" ;;
-                      esac
                       if [ -n "$parts" ]; then
                         snap=0
                         snapshot_take "$running" release "$running" $parts || snap=$?
@@ -5967,6 +5987,14 @@ pipelines:
                   echo '::error::The snapshot this rollback was approved to restore is no longer complete on the server (in .snapshots), so the rollback changed nothing. Run opscrew rollback again to choose again.'
                   exit 1
                 fi
+                parts=""
+                case "$database" in
+                  snapshot) parts="$(snapshot_parts "$target")" ;;
+                esac
+                if [ -n "$parts" ] && ! { snapshot_leftovers && snapshot_room; }; then
+                  echo '::error::The server has too little free disk to save the current database before changing it, so the rollback changed nothing there. Free some space and run opscrew rollback again.'
+                  exit 1
+                fi
                 echo 'The rollback changes the database: the app'\\''s requests wait, and the app stops until the earlier version starts.'
                 saved=""
                 before="$(sed -n 's/^APP_IMAGE=//p' .env)"
@@ -5978,10 +6006,6 @@ pipelines:
                 trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
                 if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
                 docker compose stop app
-                parts=""
-                case "$database" in
-                  snapshot) parts="$(snapshot_parts "$target")" ;;
-                esac
                 if [ -n "$parts" ]; then
                   snap=0
                   snapshot_take "$running" release "$running" $parts || snap=$?

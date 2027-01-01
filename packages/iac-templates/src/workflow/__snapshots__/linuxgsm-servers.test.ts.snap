@@ -2,58 +2,62 @@
 
 exports[`today's renders stay byte for byte (093 D8) > a Docker app with extra servers 1`] = `
 "secrets: OPSCREW_HOST OPSCREW_SSH_PRIVATE_KEY OPSCREW_SSH_KNOWN_HOSTS OPSCREW_SERVER_DATA_HOST OPSCREW_SERVER_DATA_KNOWN_HOSTS OPSCREW_SERVER_BOX_2_HOST OPSCREW_SERVER_BOX_2_KNOWN_HOSTS OPSCREW_APP_ENV OPSCREW_SERVICE_DB_ENV OPSCREW_SERVICE_DOCS_ENV OPSCREW_SERVICE_ORDERS_ENV OPSCREW_SERVICE_CACHE_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
-.github/workflows/opscrew-deploy.yml sha256:eda3465263cfc62dd8f08e01bba31688c6cabfe3bd144a19597a4d9a1cda1868
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:92f6f905dbcd7d19e5ead09a477fb77bb55072f5ad135e8bf4b183e7b9907c63
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:bddb3e01f1f3d0dc3e32be8cb5258fafe999ebf893ca2e8ec4ead388be62ff7c
-opscrew/deploy-steps/deploy-upload.sh sha256:ec587909af70b75631e317154a480c4a3d32be7b23bcd0df5b18c7225e0c6e5b
-opscrew/deploy-steps/deploy-start.sh sha256:3c3c630c8b413017716a1022a2c236e4d8d6104145942941105981e28801a92f
-opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:84c237b1a8b8079b5c006366d770a710ff34c1260032fc8573fcca268eecfd12
+.github/workflows/opscrew-deploy.yml sha256:df0ce1817fb2881afcf47c38e2486bbd35425d753606b4beeb965c555d3db2b4
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:577bf3bd8fb61e7f1660759a238c88344df78c88d5599a15b45d50d648e01371
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:c6e3c9f706290622f0b89dcda972be2087392cee53e9ff19bc68dec573c5dba4
+opscrew/deploy-steps/deploy-upload.sh sha256:d9a16bca6a8e2d97acc0050d6d1b6ce859cf69a1692434863ea8f305457046ee
+opscrew/deploy-steps/deploy-others.sh sha256:d4c00d55b43677ff1e9baceaaf17644e62d0c7ce5b9c4a5bc6489fd049250c69
+opscrew/deploy-steps/deploy-start.sh sha256:7359545c9610cdca255a0cbd0aa314c2e8c6fe30d40c0d483e02a5acb8c7bcb3
+opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:94eafe7a2a1e25f9bbc8b188e2966b57111317274fe2b0dcbe5464bb76c1d0f5
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
 `;
 
 exports[`today's renders stay byte for byte (093 D8) > a Docker app with extra servers and public SSH closed 1`] = `
 "secrets: OPSCREW_SSH_PRIVATE_KEY OPSCREW_SERVER_DATA_KNOWN_HOSTS OPSCREW_SERVER_BOX_2_KNOWN_HOSTS OPSCREW_APP_ENV OPSCREW_SERVICE_DB_ENV OPSCREW_SERVICE_DOCS_ENV OPSCREW_SERVICE_ORDERS_ENV OPSCREW_SERVICE_CACHE_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
-.github/workflows/opscrew-deploy.yml sha256:6b6c642438d5c977df2ec543fbed1bdf8d62cc69a18db499ed0f7e213831917d
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:92f6f905dbcd7d19e5ead09a477fb77bb55072f5ad135e8bf4b183e7b9907c63
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:bddb3e01f1f3d0dc3e32be8cb5258fafe999ebf893ca2e8ec4ead388be62ff7c
-opscrew/deploy-steps/deploy-upload.sh sha256:989e7f713bde1c1315097d67c09ed00881cf727197873673bf8c2f77eddd10aa
-opscrew/deploy-steps/deploy-start.sh sha256:138f690b5a0efbdec65480af60e02d42e00dd9b084ad55ca155b30bbec2985f5
-opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:a584e8820371dd673b85bf9f9cf545bab2c943c00c322bd592d307581e5633af
+.github/workflows/opscrew-deploy.yml sha256:cdf5dbac031e614dfc6d47cf0afb26d5ffd0c3938ac61e999a4e756f5b71c57c
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:577bf3bd8fb61e7f1660759a238c88344df78c88d5599a15b45d50d648e01371
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:c6e3c9f706290622f0b89dcda972be2087392cee53e9ff19bc68dec573c5dba4
+opscrew/deploy-steps/deploy-upload.sh sha256:640f26c5640f0952f1f254060ce919acd942fbdca10e77d67b33e13660d2bcff
+opscrew/deploy-steps/deploy-others.sh sha256:49a54b1079f09294bb6f90ec7f0a965949bc931300cfc75110f53137162b60d6
+opscrew/deploy-steps/deploy-start.sh sha256:5d075d3afc5303488ae16d740bc4618133324e5b6e3ce6aa45f572754d539210
+opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:f4a6090eda44ba0e78a5511a93baf4084dafdc075277eadd01a60d7c71af2691
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
 `;
 
 exports[`today's renders stay byte for byte (093 D8) > a Docker app with extra servers on Forgejo 1`] = `
 "secrets: OPSCREW_HOST OPSCREW_SSH_PRIVATE_KEY OPSCREW_SSH_KNOWN_HOSTS OPSCREW_SERVER_DATA_HOST OPSCREW_SERVER_DATA_KNOWN_HOSTS OPSCREW_SERVER_BOX_2_HOST OPSCREW_SERVER_BOX_2_KNOWN_HOSTS OPSCREW_REGISTRY_TOKEN OPSCREW_APP_ENV OPSCREW_SERVICE_DB_ENV OPSCREW_SERVICE_DOCS_ENV OPSCREW_SERVICE_ORDERS_ENV OPSCREW_SERVICE_CACHE_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
-.forgejo/workflows/opscrew-deploy.yml sha256:043156a7eed3e6b6c067e9d511ae2ab25e7228d648762bf9adfeb23146f1fa77"
+.forgejo/workflows/opscrew-deploy.yml sha256:756bd6b3c922b802aaefc80f3e2e54471c4babc461da7bbf20a6e53e813ad474"
 `;
 
 exports[`today's renders stay byte for byte (093 D8) > a Docker app with extra servers on the server's runner 1`] = `
 "secrets: OPSCREW_SSH_PRIVATE_KEY OPSCREW_SERVER_DATA_HOST OPSCREW_SERVER_DATA_KNOWN_HOSTS OPSCREW_SERVER_BOX_2_HOST OPSCREW_SERVER_BOX_2_KNOWN_HOSTS OPSCREW_APP_ENV OPSCREW_SERVICE_DB_ENV OPSCREW_SERVICE_DOCS_ENV OPSCREW_SERVICE_ORDERS_ENV OPSCREW_SERVICE_CACHE_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
-.github/workflows/opscrew-deploy.yml sha256:119fbce1aafee24f58b28c47c95e9fd7bb9ea9cd3b4ac2534bae3f2f241b8429
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:92f6f905dbcd7d19e5ead09a477fb77bb55072f5ad135e8bf4b183e7b9907c63
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:bddb3e01f1f3d0dc3e32be8cb5258fafe999ebf893ca2e8ec4ead388be62ff7c
-opscrew/deploy-steps/deploy-upload.sh sha256:989e7f713bde1c1315097d67c09ed00881cf727197873673bf8c2f77eddd10aa
-opscrew/deploy-steps/deploy-start.sh sha256:138f690b5a0efbdec65480af60e02d42e00dd9b084ad55ca155b30bbec2985f5
-opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:a584e8820371dd673b85bf9f9cf545bab2c943c00c322bd592d307581e5633af
+.github/workflows/opscrew-deploy.yml sha256:7eb7b049c5f55279fac9c6afaa4650d53bee3a0387d9e9eaa7fa247e338c7cd6
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:577bf3bd8fb61e7f1660759a238c88344df78c88d5599a15b45d50d648e01371
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:c6e3c9f706290622f0b89dcda972be2087392cee53e9ff19bc68dec573c5dba4
+opscrew/deploy-steps/deploy-upload.sh sha256:640f26c5640f0952f1f254060ce919acd942fbdca10e77d67b33e13660d2bcff
+opscrew/deploy-steps/deploy-others.sh sha256:49a54b1079f09294bb6f90ec7f0a965949bc931300cfc75110f53137162b60d6
+opscrew/deploy-steps/deploy-start.sh sha256:5d075d3afc5303488ae16d740bc4618133324e5b6e3ce6aa45f572754d539210
+opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:f4a6090eda44ba0e78a5511a93baf4084dafdc075277eadd01a60d7c71af2691
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
 `;
 
 exports[`today's renders stay byte for byte (093 D8) > a Docker game server 1`] = `
 "secrets: OPSCREW_HOST OPSCREW_SSH_PRIVATE_KEY OPSCREW_SSH_KNOWN_HOSTS OPSCREW_APP_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
 .github/workflows/opscrew-deploy.yml sha256:0e66493bc16928c611f7f42915501beb6892f416bfcc7bfb56c433f130795830
-opscrew/deploy-steps/deploy-upload.sh sha256:7402d1fbac4e07474fc1e420331d935cb9ea94b7c2414a60ef64113ee487c195
-opscrew/deploy-steps/deploy-start.sh sha256:6ec0cdf2278d219170bc116a70630dd20a45564fc34fb44ff32e4a9430589799
+opscrew/deploy-steps/deploy-upload.sh sha256:02a7c59c0a3ba2e19393a8bb76aa67def4cc21f5e249dc0aa87cd29f831fb70c
+opscrew/deploy-steps/deploy-start.sh sha256:bb57533c9cdd1f13e4af6433d63dc5628e44c4dc356b7f77d58b4a28a166aec6
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
 `;
 
 exports[`today's renders stay byte for byte (093 D8) > a Docker game server with extra servers 1`] = `
 "secrets: OPSCREW_HOST OPSCREW_SSH_PRIVATE_KEY OPSCREW_SSH_KNOWN_HOSTS OPSCREW_SERVER_DATA_HOST OPSCREW_SERVER_DATA_KNOWN_HOSTS OPSCREW_SERVER_BOX_2_HOST OPSCREW_SERVER_BOX_2_KNOWN_HOSTS OPSCREW_APP_ENV OPSCREW_SERVICE_DB_ENV OPSCREW_SERVICE_DOCS_ENV OPSCREW_SERVICE_ORDERS_ENV OPSCREW_SERVICE_CACHE_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
-.github/workflows/opscrew-deploy.yml sha256:0a0a477ed5552dc283ad6dec80c37f20d2388b4ba9e3b3b28797094b956b4389
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:92f6f905dbcd7d19e5ead09a477fb77bb55072f5ad135e8bf4b183e7b9907c63
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:bddb3e01f1f3d0dc3e32be8cb5258fafe999ebf893ca2e8ec4ead388be62ff7c
-opscrew/deploy-steps/deploy-upload.sh sha256:8afbbdc68af78dcadb562ca6c1c051e68938d9cb9ef2c476d474ca9c37784b87
-opscrew/deploy-steps/deploy-start.sh sha256:159f0aa376805e0a0c0810d795995f07395a15d07572f82f097d9f2af1f6279a
-opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:acc2aec933eebdede2586ee338b97b49d1c49fc172069241bb6e2919d678fc0c
+.github/workflows/opscrew-deploy.yml sha256:b96b1a3ffddbfb8e74626cf08d0b05f2abe2debd0774ed36a2aeed9ae24f2016
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:577bf3bd8fb61e7f1660759a238c88344df78c88d5599a15b45d50d648e01371
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:c6e3c9f706290622f0b89dcda972be2087392cee53e9ff19bc68dec573c5dba4
+opscrew/deploy-steps/deploy-upload.sh sha256:518b517d5dca940d43e02d9fb3b7930d2c77c006673cc757419542dfb0a9001a
+opscrew/deploy-steps/deploy-others.sh sha256:c603f0fbef40637e15e145d0b8636e450e3df45e6e4050836919875daa3a6b9e
+opscrew/deploy-steps/deploy-start.sh sha256:03be30d5574677063dd7f5db40a600711d5e11fc53fb3a6b39eee93099e27461
+opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:106e4effd7a24e9cc3784663f2c541e0b90e84ee7a92fe6306614df311959358
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
 `;
 
@@ -397,6 +401,9 @@ snapshot_room() {
   rm -rf .snapshots/*.partial .snapshots/*.taking
   return 1
 }
+snapshot_leftovers() {
+  rm -rf .snapshots/*.partial .snapshots/*.taking
+}
 snapshot_run() {
   (umask 077; docker compose run --rm --no-deps -T --user "$(id -u):$(id -g)" -v "$APPS_DIR"/bot/.snapshots/"$1":/snapshot:"$2" --entrypoint sh "$3" -c "$4" < /dev/null >> .snapshots/snapshot.log 2>&1)
 }
@@ -422,25 +429,30 @@ snapshot_start() {
   esac
 }
 snapshot_tar() {
+  _halted="$1"; _half=.snapshots/"$2"/"$1".tar; _copied=0
   _ran="$(docker compose ps -q "$1")"
-  _copied=1
   if [ -n "$_ran" ]; then
-    _tar_service="$1"
-    trap 'trap "" HUP INT TERM; snapshot_start "$_tar_service" || snapshot_start "$_tar_service"' EXIT
+    trap 'trap "" HUP INT TERM; rm -f "$_half"; snapshot_start "$_halted" || snapshot_start "$_halted" || { snapshot_down; exit 90; }' EXIT
     trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
   fi
-  if ! snapshot_stop "$1"; then
-    printf '%s did not stop cleanly within 120 seconds (Docker killed it when the time ran out, or it ran out of memory), so OpsCrew did not copy its files.\\n' "$1" >&2
-  elif snapshot_box ro "$1" "tar -C / -cf - $3" < /dev/null > .snapshots/"$2"/"$1".tar; then
-    _copied=0
-  fi
-  if [ -n "$_ran" ] && ! snapshot_start "$1"; then
+  if ! snapshot_stop_clean || ! snapshot_box ro "$_halted" "tar -C / -cf - $3" < /dev/null > "$_half"; then _copied=1; fi
+  snapshot_room || _copied=91
+  if [ "$_copied" -ne 0 ]; then rm -f "$_half"; fi
+  if [ -n "$_ran" ] && ! snapshot_start "$_halted"; then
     trap - EXIT HUP INT TERM
-    printf '%s did not start again after its copy. Its output is in %s/.snapshots/snapshot.log; start it with docker compose up -d %s in %s.\\n' "$1" "$APPS_DIR"/bot "$1" "$APPS_DIR"/bot >&2
-    return 1
+    snapshot_down
+    return 90
   fi
   trap - EXIT HUP INT TERM
   return "$_copied"
+}
+snapshot_stop_clean() {
+  snapshot_stop "$_halted" && return 0
+  printf '%s did not stop cleanly within 120 seconds (Docker killed it when the time ran out, or it ran out of memory), so OpsCrew did not copy its files.\\n' "$_halted" >&2
+  return 1
+}
+snapshot_down() {
+  printf '%s did not start again after its copy. Its output is in %s/.snapshots/snapshot.log; start it with docker compose up -d %s in %s.\\n' "$_halted" "$APPS_DIR"/bot "$_halted" "$APPS_DIR"/bot >&2
 }
 snapshot_untar() {
   docker compose stop -t 120 "$1" >> .snapshots/snapshot.log 2>&1 || return 1
@@ -519,7 +531,7 @@ snapshot_take() {
   _take_folder="$_take_id.partial"
   if [ "$_take_kind" = manual ]; then _take_folder="$_take_id.taking"; fi
   _take_in=.snapshots/"$_take_folder"
-  rm -rf .snapshots/*.partial .snapshots/*.taking || return 1
+  snapshot_leftovers || return 1
   [ "$#" -eq 0 ] || snapshot_room || return 2
   (umask 077 && mkdir -p .snapshots && mkdir "$_take_in" && : > .snapshots/snapshot.log) || { snapshot_room || return 2; return 1; }
   _take_done=""
@@ -529,8 +541,12 @@ snapshot_take() {
     if [ "$_take_rc" -eq 3 ]; then
       rm -f "$_take_in"/"$(part_file "$_take_part")"
     elif [ "$_take_rc" -ne 0 ]; then
-      printf 'The copy of %s failed.\\n' "$_take_part" >&2
-      _take_rc=1; snapshot_room || _take_rc=2
+      if [ "$_take_rc" -ne 90 ]; then printf 'The copy of %s failed.\\n' "$_take_part" >&2; fi
+      case "$_take_rc" in
+        90) _take_rc=1 ;;
+        91) _take_rc=2 ;;
+        *) _take_rc=1; snapshot_room || _take_rc=2 ;;
+      esac
       rm -rf "$_take_in"
       return "$_take_rc"
     else
@@ -720,7 +736,7 @@ snapshot_cmd_restore() {
     printf 'The snapshot %s holds no copy of %s, so nothing was changed.\\n' "$_id" "$_only" >&2
     return 1
   fi
-  if [ -n "$_parts" ] && ! snapshot_room; then printf 'The disk that holds %s has too little free space to copy the current data before the restore, so nothing was changed. Free some space and run opscrew restore again.\\n' "$APPS_DIR"/bot >&2; return 1; fi
+  if [ -n "$_parts" ] && ! { snapshot_leftovers && snapshot_room; }; then printf 'The disk that holds %s has too little free space to copy the current data before the restore, so nothing was changed. Free some space and run opscrew restore again.\\n' "$APPS_DIR"/bot >&2; return 1; fi
   _held=""; if [ -f .snapshots/.held ]; then _held=1; fi
   _starts=", and the app starts again"
   if [ -n "$_held" ]; then _starts=", and the app stays stopped while opscrew restore holds it"; fi
@@ -1417,6 +1433,9 @@ snapshot_room() {
   rm -rf .snapshots/*.partial .snapshots/*.taking
   return 1
 }
+snapshot_leftovers() {
+  rm -rf .snapshots/*.partial .snapshots/*.taking
+}
 snapshot_run() {
   (umask 077; docker compose run --rm --no-deps -T --user "$(id -u):$(id -g)" -v "$APPS_DIR"/bot/.snapshots/"$1":/snapshot:"$2" --entrypoint sh "$3" -c "$4" < /dev/null >> .snapshots/snapshot.log 2>&1)
 }
@@ -1442,25 +1461,30 @@ snapshot_start() {
   esac
 }
 snapshot_tar() {
+  _halted="$1"; _half=.snapshots/"$2"/"$1".tar; _copied=0
   _ran="$(docker compose ps -q "$1")"
-  _copied=1
   if [ -n "$_ran" ]; then
-    _tar_service="$1"
-    trap 'trap "" HUP INT TERM; snapshot_start "$_tar_service" || snapshot_start "$_tar_service"' EXIT
+    trap 'trap "" HUP INT TERM; rm -f "$_half"; snapshot_start "$_halted" || snapshot_start "$_halted" || { snapshot_down; exit 90; }' EXIT
     trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
   fi
-  if ! snapshot_stop "$1"; then
-    printf '%s did not stop cleanly within 120 seconds (Docker killed it when the time ran out, or it ran out of memory), so OpsCrew did not copy its files.\\n' "$1" >&2
-  elif snapshot_box ro "$1" "tar -C / -cf - $3" < /dev/null > .snapshots/"$2"/"$1".tar; then
-    _copied=0
-  fi
-  if [ -n "$_ran" ] && ! snapshot_start "$1"; then
+  if ! snapshot_stop_clean || ! snapshot_box ro "$_halted" "tar -C / -cf - $3" < /dev/null > "$_half"; then _copied=1; fi
+  snapshot_room || _copied=91
+  if [ "$_copied" -ne 0 ]; then rm -f "$_half"; fi
+  if [ -n "$_ran" ] && ! snapshot_start "$_halted"; then
     trap - EXIT HUP INT TERM
-    printf '%s did not start again after its copy. Its output is in %s/.snapshots/snapshot.log; start it with docker compose up -d %s in %s.\\n' "$1" "$APPS_DIR"/bot "$1" "$APPS_DIR"/bot >&2
-    return 1
+    snapshot_down
+    return 90
   fi
   trap - EXIT HUP INT TERM
   return "$_copied"
+}
+snapshot_stop_clean() {
+  snapshot_stop "$_halted" && return 0
+  printf '%s did not stop cleanly within 120 seconds (Docker killed it when the time ran out, or it ran out of memory), so OpsCrew did not copy its files.\\n' "$_halted" >&2
+  return 1
+}
+snapshot_down() {
+  printf '%s did not start again after its copy. Its output is in %s/.snapshots/snapshot.log; start it with docker compose up -d %s in %s.\\n' "$_halted" "$APPS_DIR"/bot "$_halted" "$APPS_DIR"/bot >&2
 }
 snapshot_untar() {
   docker compose stop -t 120 "$1" >> .snapshots/snapshot.log 2>&1 || return 1
@@ -1539,7 +1563,7 @@ snapshot_take() {
   _take_folder="$_take_id.partial"
   if [ "$_take_kind" = manual ]; then _take_folder="$_take_id.taking"; fi
   _take_in=.snapshots/"$_take_folder"
-  rm -rf .snapshots/*.partial .snapshots/*.taking || return 1
+  snapshot_leftovers || return 1
   [ "$#" -eq 0 ] || snapshot_room || return 2
   (umask 077 && mkdir -p .snapshots && mkdir "$_take_in" && : > .snapshots/snapshot.log) || { snapshot_room || return 2; return 1; }
   _take_done=""
@@ -1549,8 +1573,12 @@ snapshot_take() {
     if [ "$_take_rc" -eq 3 ]; then
       rm -f "$_take_in"/"$(part_file "$_take_part")"
     elif [ "$_take_rc" -ne 0 ]; then
-      printf 'The copy of %s failed.\\n' "$_take_part" >&2
-      _take_rc=1; snapshot_room || _take_rc=2
+      if [ "$_take_rc" -ne 90 ]; then printf 'The copy of %s failed.\\n' "$_take_part" >&2; fi
+      case "$_take_rc" in
+        90) _take_rc=1 ;;
+        91) _take_rc=2 ;;
+        *) _take_rc=1; snapshot_room || _take_rc=2 ;;
+      esac
       rm -rf "$_take_in"
       return "$_take_rc"
     else
@@ -1729,7 +1757,7 @@ snapshot_cmd_restore() {
     printf 'The snapshot %s holds no copy of %s, so nothing was changed.\\n' "$_id" "$_only" >&2
     return 1
   fi
-  if [ -n "$_parts" ] && ! snapshot_room; then printf 'The disk that holds %s has too little free space to copy the current data before the restore, so nothing was changed. Free some space and run opscrew restore again.\\n' "$APPS_DIR"/bot >&2; return 1; fi
+  if [ -n "$_parts" ] && ! { snapshot_leftovers && snapshot_room; }; then printf 'The disk that holds %s has too little free space to copy the current data before the restore, so nothing was changed. Free some space and run opscrew restore again.\\n' "$APPS_DIR"/bot >&2; return 1; fi
   _held=""; if [ -f .snapshots/.held ]; then _held=1; fi
   _starts=", and the app starts again"
   if [ -n "$_held" ]; then _starts=", and the app stays stopped while opscrew restore holds it"; fi
