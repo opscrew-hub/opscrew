@@ -17,6 +17,7 @@ import { IMAGES } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan, onOneServer } from "@opscrew/plan-schema";
 import { CLOUD_TARGET_PROVIDERS } from "@opscrew/providers";
 import type { PhaseDeps } from "../context";
+import { commandFlags } from "../environments/choice";
 import {
   hasPublicAddress,
   type KeyMaker,
@@ -153,10 +154,12 @@ export async function networkServer(
   });
   const shared = plan.target.provider === "own" && plan.target.shares !== undefined;
   if (login.own && !shared && facts.privilege === "docker") {
+    // The shared monitoring server's login is its owner's, whose `deps` these are then.
+    const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
     throw refusedBeforeChange(
       "PHASE_PRECONDITION",
       `The login ${facts.user} on server ${name} becomes root only through Docker (it is in the docker group, without passwordless sudo), so OpsCrew could not read this server's settings: it reads them as root.`,
-      `Give ${facts.user} passwordless sudo again, or connect as root or another user with passwordless sudo (\`${name === APP_SERVER ? "opscrew interview" : "opscrew design"}\` records the login), then run the command again.`,
+      `Give ${facts.user} passwordless sudo again, or connect as root or another user with passwordless sudo (\`${name === APP_SERVER ? "opscrew interview" : "opscrew design"}${flags}\` records the login), then run the command again.`,
     );
   }
   return {

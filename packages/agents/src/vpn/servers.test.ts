@@ -17,9 +17,16 @@ const HOST = "192.0.2.5";
 type Privilege = HostFacts["privilege"];
 
 /** `networkServer` for the app's server of `plan`, whose login has `privilege`; its calls. */
-async function look(plan: DeployPlan, privilege: Privilege, record: Partial<ServerAddresses>) {
+async function look(
+  plan: DeployPlan,
+  privilege: Privilege,
+  record: Partial<ServerAddresses>,
+  environment?: string,
+) {
   const shared = plan.target.provider === "own" && plan.target.shares !== undefined;
-  const deps = shared ? (await sharedServerProject()).deps : await createTestPhaseDeps();
+  const deps = shared
+    ? (await sharedServerProject()).deps
+    : await createTestPhaseDeps(environment === undefined ? {} : { environment });
   await writeArtifact("plan", deps.paths.files.plan, plan);
   if (!shared) await updateServerAddresses(deps.paths, (now) => ({ ...now, ...record }));
   const inspected: { rootImage?: string }[] = [];
@@ -58,6 +65,14 @@ describe("networkServer (#790)", () => {
     });
     expect((error as Error).message).not.toContain(HOST);
     expect(t.applied).toEqual([]);
+  });
+
+  it("names the command of the environment the server belongs to", async () => {
+    const plan = ownPlan({ deployed: true });
+    const t = await look(plan, "docker", own, "staging");
+    await expect(t.server).rejects.toMatchObject({
+      hint: expect.stringContaining("(`opscrew interview --env staging` records the login)"),
+    });
   });
 
   it.each([
