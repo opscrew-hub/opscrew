@@ -109,7 +109,7 @@ export async function ownSwarmDrift(
     }
   }
 
-  let running: Record<string, string> = {};
+  let running: Record<string, string> | undefined;
   if (facts.active && facts.controlAvailable) {
     if (existingStack === undefined) {
       differences.push({
@@ -131,8 +131,14 @@ export async function ownSwarmDrift(
           });
         }
       }
-      const versions = longRunning(plan, await swarmServiceVersions(session.remote, stackName));
-      running = runningServiceImages(plan, stackName, versions);
+      const read = await swarmServiceVersions(session.remote, stackName).catch(() => undefined);
+      const versions = longRunning(plan, read ?? []);
+      running = read && runningServiceImages(plan, stackName, versions, facts);
+      if (running === undefined) {
+        notes.push(
+          `OpsCrew could not compare the images on your Docker Swarm: it could not read which ones the app's services run. On the manager, check that \`docker service ls\` and \`docker service inspect\` work for the services of the stack ${stackName}, then run \`opscrew drift\` again.`,
+        );
+      }
       const { differences: other, updating } = swarmVersionDifferences(
         stackName,
         versions,

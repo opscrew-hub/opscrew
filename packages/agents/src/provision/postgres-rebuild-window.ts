@@ -64,7 +64,8 @@ export async function postgresWindow(
   remote: RemoteExec,
   input: RebuildInput,
   pending: PendingPostgresRelease,
-  commit: string,
+  /** The release branch's commit, and its pgvector image (`releaseImage`). */
+  { commit, image }: { commit: string; image: string },
   previous?: string,
 ): Promise<PostgresWindow> {
   const { plan, facts, change } = input;
@@ -182,7 +183,7 @@ export async function postgresWindow(
       archive: pending.archive,
       rehearsal: pending.rehearsal,
       helper: IMAGES.python.ref,
-      target: IMAGES.pgvector.ref,
+      target: image,
       release: commit,
       previous: previous ?? null,
       ...(config ? { config } : {}),

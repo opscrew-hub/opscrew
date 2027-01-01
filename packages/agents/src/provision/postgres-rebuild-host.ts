@@ -19,6 +19,7 @@ import {
   EARLIER_PGVECTOR_PINS,
   EARLIER_POSTGRES_PINS,
   IMAGES,
+  serviceImagesOf,
   shellQuote,
 } from "@opscrew/iac-templates";
 import { AppNameSchema } from "@opscrew/plan-schema";
@@ -398,6 +399,20 @@ export function containerImage(id: string): string {
 export function pgvectorImage(ref: string): string | undefined {
   return [IMAGES.pgvector.ref, ...EARLIER_PGVECTOR_PINS].find(
     (pinned) => withoutTag(pinned) === withoutTag(ref),
+  );
+}
+
+/**
+ * The pgvector image of the release `compose` that the database goes live with. Another release of
+ * OpsCrew than the one that staged it may go on with the cutover, with another image of its own.
+ */
+export function releaseImage(compose: string, service: string): string {
+  const image = pgvectorImage(serviceImagesOf(compose)[service] ?? "");
+  if (image !== undefined) return image;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    "The approved PostgreSQL release has a pgvector image that this version of OpsCrew doesn't know. Keep deploys paused.",
+    { hint: "Go on with the OpsCrew version that staged the release, or a newer one." },
   );
 }
 

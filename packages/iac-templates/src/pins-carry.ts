@@ -4,7 +4,7 @@
  * pinned gets this release's (124).
  */
 import { parse } from "yaml";
-import { SERVICE_SPECS, serviceSpec } from "./catalog";
+import { SERVICE_SPECS, serviceSpec, withoutRegistry } from "./catalog";
 import { EARLIER_PINS, LINE_PINS } from "./catalog/earlier-pins";
 import { EXTENSION_NO_MAJOR_UPDATES, NO_MAJOR_UPDATES, NO_MINOR_UPDATES } from "./dependabot";
 import { IMAGES } from "./pins";
@@ -79,6 +79,8 @@ function newer(committed: Pin | undefined, rendered: Pin, keepMajor = false): st
 /** The repository in `repo:tag@sha256:…`. */
 const repositoryOf = (ref: string) => ref.slice(0, ref.lastIndexOf(":", ref.indexOf("@")));
 const digestOf = (ref: string) => ref.slice(ref.indexOf("@") + 1);
+/** Whether `list`, which names images as Dependabot does, has `repo`. */
+const listed = (list: readonly string[], repo: string) => list.includes(withoutRegistry(repo));
 
 /** The images the catalog's services run, by repository: today's pin and the service's name. */
 const SERVICE_IMAGES: ReadonlyMap<string, { ref: string; title: string }> = new Map(
@@ -141,9 +143,9 @@ function hold(repo: string, committed: Pin, rendered: Pin): 0 | 1 | 2 | 3 {
   const [a, b] = [serviceTag(repo, committed.tag), serviceTag(repo, rendered.tag)];
   if (a === undefined || b === undefined) return committed.tag === rendered.tag ? 2 : 0;
   if (a.variant !== b.variant) return 0;
-  const locked = NO_MAJOR_UPDATES.includes(repo) || EXTENSION_NO_MAJOR_UPDATES.includes(repo);
+  const locked = listed(NO_MAJOR_UPDATES, repo) || listed(EXTENSION_NO_MAJOR_UPDATES, repo);
   if (locked && a.major !== b.major) return 3;
-  if (NO_MINOR_UPDATES.includes(repo) && a.numbers[1] !== b.numbers[1]) return 3;
+  if (listed(NO_MINOR_UPDATES, repo) && a.numbers[1] !== b.numbers[1]) return 3;
   if (EARLIER_DIGESTS.has(digest)) return 0;
   if (committed.tag === rendered.tag || namesLineOf(a, b)) return 2;
   return compareNumbers(a.numbers, b.numbers) > 0 ? 3 : 0;
@@ -206,7 +208,7 @@ export function keepNewerPins(committed: string, rendered: string): string {
             all.filter((pin) => pin.repo === repo),
             { tag, text },
           )
-        : newer(images.get(keyOf(repo, tag)), { tag, text }, NO_MAJOR_UPDATES.includes(repo)),
+        : newer(images.get(keyOf(repo, tag)), { tag, text }, listed(NO_MAJOR_UPDATES, repo)),
     )
     .replace(ACTION_PIN, (text, action: string, _commit: string, tag: string) =>
       newer(actions.get(keyOf(action, tag)), { tag, text }),

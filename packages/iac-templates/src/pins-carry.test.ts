@@ -298,6 +298,20 @@ describe("keepNewerPins for two databases of one image", () => {
   });
 });
 
+describe("keepNewerPins for every catalog image whose major is the user's", () => {
+  // The lists name an image as Dependabot does, without its registry (Dragonfly's is its own).
+  it("keeps the committed major, whatever registry it comes from", () => {
+    for (const { image } of SERVICE_SPECS.filter((spec) => spec.majorLocked)) {
+      const ours = IMAGES[image].ref;
+      const other = ours
+        .replace(/:(v?)(\d+)/, (_, v: string, major: string) => `:${v}${Number(major) - 1}`)
+        .replace(/@.*$/, `@${digest("c")}`);
+      expect(other).not.toBe(ours);
+      expect(keepNewerPins(file(other), file(ours))).toBe(file(other));
+    }
+  });
+});
+
 describe("the versions inside the images", () => {
   it("has each earlier image once, with the version its tag starts, and provision moves it", () => {
     const refs = EARLIER_PINS.map(({ ref }) => ref);

@@ -117,6 +117,8 @@ class Manager {
   readonly generations = new Map<string, number>();
   /** Every command line SSH got. */
   readonly commands: string[] = [];
+  /** Whether the services' images can't be read. */
+  unreadable = false;
   #stack: FakeSwarmStack | undefined;
 
   constructor(private readonly plan: DeployPlan) {}
@@ -179,6 +181,8 @@ class Manager {
           this.held = undefined;
         }
         return said("");
+      case "swarm-versions":
+        return this.unreadable ? said("", 1) : undefined;
       case "swarm-generation":
         if (this.held !== holder) return said("", HELD);
         this.generations.set(param("SERVICE") ?? "", Number(param("GENERATION")));
@@ -565,6 +569,27 @@ describe("rotateServices on the user's own Docker Swarm (#631)", () => {
     await w.rotate(NAMES);
     expect(image()).toBe(newer);
     expectOn(w, await current(w), w.old);
+  });
+
+  it("stops before anything when it can't read the running images (124)", async () => {
+    const w = await world();
+    await w.provision();
+    const [asked, deploys, before] = [
+      w.handler.requests.length,
+      w.manager.deploys.length,
+      await current(w),
+    ];
+    w.manager.unreadable = true;
+    await expect(w.rotate(NAMES)).rejects.toMatchObject({
+      message: expect.stringMatching(/could not read which images .* Nothing was changed\.$/),
+      hint: expect.stringContaining("`docker service inspect`"),
+    });
+    expect(w.handler.requests).toHaveLength(asked);
+    expect(w.manager.deploys).toHaveLength(deploys);
+    expect(w.manager.execs).toEqual([]);
+    expect(w.manager.held).toBeUndefined();
+    expectOn(w, before, new Map());
+    expect(await current(w)).toEqual(before);
   });
 
   it("records each service's generation for its snapshots, and the one before after an undo", async () => {

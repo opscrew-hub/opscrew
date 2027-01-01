@@ -8,8 +8,10 @@ import {
   type SwarmPublishedPort,
   type SwarmServiceUse,
   type SwarmServiceVersion,
+  swarmServiceVersions,
   swarmStackName,
 } from "@opscrew/connector-ssh-host";
+import type { RemoteExec } from "@opscrew/contracts";
 import {
   listText,
   OpsCrewError,
@@ -496,17 +498,46 @@ export function ownSwarmPublishedPorts(plan: DeployPlan): (number | SwarmPublish
   return [...web, ...extra];
 }
 
-/** The image each of `plan`'s services runs in the stack `stack`, by the service's name in the plan. */
+/**
+ * The image each of `plan`'s services runs in the stack `stack`, by the service's name in the plan;
+ * `undefined` when `versions` leaves one out that the Swarm lists (`facts`).
+ */
 export function runningServiceImages(
   plan: DeployPlan,
   stack: string,
   versions: readonly SwarmServiceVersion[],
-): Record<string, string> {
-  return Object.fromEntries(
-    plan.services.flatMap(({ name }) => {
-      const image = versions.find((version) => version.name === `${stack}_${name}`)?.image;
-      return image === undefined ? [] : [[name, image]];
-    }),
+  facts: Pick<SwarmHostFacts, "services">,
+): Record<string, string> | undefined {
+  const images: Record<string, string> = {};
+  for (const { name } of plan.services) {
+    const image = versions.find((version) => version.name === `${stack}_${name}`)?.image;
+    if (image !== undefined) images[name] = image;
+    else if (facts.services.some((service) => service.name === `${stack}_${name}`))
+      return undefined;
+  }
+  return images;
+}
+
+/**
+ * {@link runningServiceImages}, read from the manager before a deploy of a stack that runs. It stops
+ * when they can't be read: without them a deploy could take a database down to an older image.
+ */
+export async function requireRunningImages(
+  plan: DeployPlan,
+  stack: string,
+  remote: RemoteExec,
+  facts: Pick<SwarmHostFacts, "services">,
+  rerun: string,
+): Promise<Record<string, string>> {
+  const versions = await swarmServiceVersions(remote, stack).catch(() => undefined);
+  const images = versions && runningServiceImages(plan, stack, versions, facts);
+  if (images !== undefined) return images;
+  throw new OpsCrewError(
+    "COMMAND_FAILED",
+    "OpsCrew could not read which images the app's services run on your Docker Swarm, so it can't tell whether a database there is newer than the one it would deploy. Nothing was changed.",
+    {
+      hint: `On the manager, as the user OpsCrew connects with, check that \`docker service ls\` and \`docker service inspect\` work for the services of the stack ${stack}, then run \`${rerun}\` again.`,
+    },
   );
 }
 

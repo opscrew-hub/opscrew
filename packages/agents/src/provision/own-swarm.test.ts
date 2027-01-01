@@ -942,8 +942,11 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     const ours = IMAGES.postgres.ref;
     const other = (tag: string) => `postgres:${tag}@sha256:${"c".repeat(64)}`;
 
-    /** A stack whose database runs `image`, or whose images can't be read (`null`). */
-    async function running(image: string | null) {
+    /**
+     * A stack whose database runs `image`, or whose images can't be read: the command fails (`null`),
+     * or doesn't say the database's (`undefined`).
+     */
+    async function running(image: string | null | undefined) {
       const world = await fresh();
       const base = world.plan;
       const plan = DeployPlanSchema.parse({
@@ -955,7 +958,10 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
       await changeGenerated(world.deps, () => ({ dbPassword: "the-running-one" }));
       const stack = `opscrew-${plan.app.name}`;
       const { remote, calls } = makeFakeRemote(
-        swarmInspectStdout({ stacks: [{ Name: stack, Services: 2 }] }),
+        swarmInspectStdout({
+          stacks: [{ Name: stack, Services: 2 }],
+          services: [{ ID: "db", Name: `${stack}_db`, Replicas: "1/1", Ports: "" }],
+        }),
       );
       const own: RemoteExec = {
         ...remote,
@@ -963,7 +969,10 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
           const answer = await remote.run(command, options);
           if (!command.includes("swarm-versions")) return answer;
           if (image === null) return { ...answer, exitCode: 1 };
-          const services = { app: IMAGE, db: image, "db-init": image };
+          const services = {
+            app: IMAGE,
+            ...(image === undefined ? {} : { db: image, "db-init": image }),
+          };
           const lines = Object.entries(services).map(([name, runs]) =>
             JSON.stringify({ name: `${stack}_${name}`, image: runs, update: "" }),
           );
@@ -1031,15 +1040,30 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
       );
     });
 
-    it("sends OpsCrew's images when it can't read the running ones, and says so", async () => {
-      const { images, details, said } = await provisioned(null);
-      expect(new Set(images)).toEqual(new Set([ours]));
-      expect(details).not.toContain("restarts once");
-      expect(said).toContain("warn: OpsCrew could not read which images the app's services run");
+    it("stops before anything when it can't read the running images", async () => {
+      // The command fails, or leaves out a database that the Swarm lists.
+      for (const image of [null, undefined]) {
+        for (const planOnly of [true, false]) {
+          const { deps, plan, services, asked, calls } = await running(image);
+          await expect(provisionOwnSwarm(deps, plan, { planOnly, services })).rejects.toMatchObject(
+            {
+              message: expect.stringMatching(
+                /could not read which images .* Nothing was changed\.$/,
+              ),
+              hint: expect.stringMatching(
+                /`docker service inspect` .* run `opscrew provision` again/,
+              ),
+            },
+          );
+          expect(asked).toEqual([]);
+          const sent = calls.filter(({ cmd }) => /swarm-(write-file|deploy|hold)/.test(cmd));
+          expect(sent).toEqual([]);
+        }
+      }
     });
 
     it("drift compares by the same rules", async () => {
-      const drift = async (image: string) => {
+      const drift = async (image: string | null | undefined) => {
         const { deps, plan, services } = await running(image);
         const report = await ownSwarmDrift(deps, plan, { services });
         return {
@@ -1064,6 +1088,12 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
       const kept = await drift(other("17-alpine"));
       expect(kept.images).toEqual([]);
       expect(kept.notes).toContain("Kept the image of PostgreSQL db on your Docker Swarm");
+      for (const image of [null, undefined]) {
+        const { images, notes } = await drift(image);
+        expect(images).toEqual([]);
+        expect(notes).toContain("OpsCrew could not compare the images on your Docker Swarm");
+        expect(notes).toContain("run `opscrew drift` again");
+      }
     });
   });
 

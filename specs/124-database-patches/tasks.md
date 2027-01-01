@@ -29,8 +29,10 @@ decided as recommended. Part A is T12401 to T12404, part B the rest.
     `packages/agents/src/retarget/sides/portainer.ts`, `packages/iac-templates/src/pins-carry.ts`, with
     tests.
   - **Depends:** T12402.
-  - **Accept:** FR-12408, SC-12405. Every stage of the stack names the same image. A first deploy and a
-    Swarm whose images can't be read behave as today. The approval's hash covers the stack that is sent.
+  - **Accept:** FR-12408, SC-12405. Every stage of the stack names the same image. A first deploy behaves as
+    today. When the stack exists but its images can't be read, provision and rotate stop before anything
+    changes, say why and what to do next, and drift says that it couldn't compare. The approval's hash
+    covers the stack that is sent.
   - **Effort:** high.
 - [ ] T12404 pgvector images of earlier releases in the cold restore and `db retire-source` (D4)
   - **Owns:** `packages/agents/src/snapshot/cold-postgres.ts`,

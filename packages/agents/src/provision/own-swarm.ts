@@ -33,7 +33,6 @@ import {
   swarmServiceEnv,
   swarmServiceReplicas,
   swarmServiceUses,
-  swarmServiceVersions,
   swarmSnapshotScheduleHash,
   swarmStackName,
   swarmStackState,
@@ -98,8 +97,8 @@ import {
   requireNoOldSwarmCompanion,
   requireOwnSwarmDeploys,
   requireOwnSwarmStack,
+  requireRunningImages,
   resolveOwnSwarmNode,
-  runningServiceImages,
   runningStackValues,
   swarmCloudflareAccessWarnings,
   swarmEncryptionRefusal,
@@ -638,26 +637,6 @@ function formatSwarmPlanDetails(
   return lines.join("\n");
 }
 
-/**
- * The images `plan`'s services run on the Swarm now. None when they can't be read: the stack then has
- * OpsCrew's, and a warning says so.
- */
-async function runningImages(
-  deps: Pick<PhaseDeps, "reporter">,
-  plan: DeployPlan,
-  remote: RemoteExec,
-  stackName: string,
-): Promise<Record<string, string>> {
-  try {
-    return runningServiceImages(plan, stackName, await swarmServiceVersions(remote, stackName));
-  } catch {
-    deps.reporter.warn(
-      "OpsCrew could not read which images the app's services run on your Docker Swarm, so it could not compare them: this deploy gives each of them the image of this release of OpsCrew.",
-    );
-    return {};
-  }
-}
-
 /** How the user gives the manager's Docker a login that reads the app's image. */
 const LOG_IN =
   "Log Docker in on the manager, as the user OpsCrew connects with: `docker login ghcr.io`, with the name of a GitHub user who can read the package and, as the password, that user's classic token with only read:packages. Docker keeps that login there and hands it to the nodes that pull the image; OpsCrew never sees or stores it. Or make the package public in its settings on GitHub.";
@@ -930,7 +909,7 @@ export async function provisionOwnSwarm(
     run,
     usedCompanions(plan, stackName, uses),
     runs && image !== undefined
-      ? await runningImages(deps, plan, session.remote, stackName)
+      ? await requireRunningImages(plan, stackName, session.remote, facts, rerun)
       : undefined,
   );
   for (const kept of images.kept) deps.reporter.info(keptSwarmImageText(kept, stackName));
