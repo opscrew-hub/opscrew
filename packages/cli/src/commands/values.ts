@@ -3,7 +3,6 @@ import {
   afterValuesStored,
   agentValueRows,
   appValueRows,
-  retryAfterValues,
   changeAgentValues,
   changeAppValues,
   changePlatformAppValues,
@@ -34,6 +33,7 @@ import {
   refreshFolderRecoveryCopy,
   requireDecrypted,
   requireGitRepo,
+  retryAfterValues,
   serverSecretsNote,
   settleRecoveryKeys,
   setupGitHub,
@@ -408,7 +408,11 @@ async function change(
       changed.unchanged === true
         ? await publish()
         : await afterValuesStored(
-            { names: [...setNames, ...unsetNames], environment: name, next: retryAfterValues(changed.planChanged, checked.flags) },
+            {
+              names: [...setNames, ...unsetNames],
+              environment: name,
+              next: retryAfterValues(changed.planChanged, checked.flags),
+            },
             publish,
           );
     const noun = setup.platform.texts.changeRequestNoun;
@@ -482,7 +486,11 @@ async function change(
     changed.unchanged === true
       ? await publish()
       : await afterValuesStored(
-          { names: [...setNames, ...unsetNames], environment: name, next: retryAfterValues(changed.planChanged, checked.flags) },
+          {
+            names: [...setNames, ...unsetNames],
+            environment: name,
+            next: retryAfterValues(changed.planChanged, checked.flags),
+          },
           publish,
         );
   const note = valuesNextStepNote({

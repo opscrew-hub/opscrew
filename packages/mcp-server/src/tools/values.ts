@@ -4,7 +4,6 @@ import {
   afterValuesStored,
   agentValueRows,
   appValueRows,
-  retryAfterValues,
   changeAppValues,
   changePlatformAppValues,
   changesAgentValues,
@@ -28,6 +27,7 @@ import {
   recordedSecretValues,
   refreshFolderRecoveryCopy,
   requireGitRepo,
+  retryAfterValues,
   type ServerSecretsServices,
   serverSecretsNote,
   settleRecoveryKeys,
@@ -391,7 +391,11 @@ export function registerValuesTools(
             changed.unchanged === true
               ? await publish()
               : await afterValuesStored(
-                  { names, environment: name, next: retryAfterValues(changed.planChanged, checked.flags) },
+                  {
+                    names,
+                    environment: name,
+                    next: retryAfterValues(changed.planChanged, checked.flags),
+                  },
                   publish,
                 );
           const noun = setup.platform.texts.changeRequestNoun;
@@ -481,7 +485,11 @@ export function registerValuesTools(
           changed.unchanged === true
             ? await publish()
             : await afterValuesStored(
-                { names, environment: name, next: retryAfterValues(changed.planChanged, checked.flags) },
+                {
+                  names,
+                  environment: name,
+                  next: retryAfterValues(changed.planChanged, checked.flags),
+                },
                 publish,
               );
         const note =
