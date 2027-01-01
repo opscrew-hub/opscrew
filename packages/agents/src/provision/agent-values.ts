@@ -231,6 +231,8 @@ export async function changeAgentValues(
         command: `opscrew values ${setting ? "set" : "unset"}${flags} ${names.join(" ")}`,
         phase: "provision",
         planOnly,
+        // Not one of those a move takes from the Git host, whose agent keeps the connection it has.
+        whileMoving: true,
         services,
       })
     : undefined;

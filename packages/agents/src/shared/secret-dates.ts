@@ -214,7 +214,8 @@ export async function keepStoreVersion(
   paths: Paths,
   store: { version: string; updatedAt: string } | undefined,
 ): Promise<void> {
-  const { [APP_SERVER_KEY]: _old, ...others } = (await readSecretDates(paths)) ?? {};
+  const { [APP_SERVER_KEY]: old, ...others } = (await readSecretDates(paths)) ?? {};
+  if (store === undefined && old === undefined) return;
   const next =
     store === undefined
       ? others

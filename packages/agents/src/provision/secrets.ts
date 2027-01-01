@@ -1996,7 +1996,8 @@ export async function setDeploySecrets(
       // The check's secret is the check's, never a deploy secret to move or delete. The recorded
       // ones this run keeps without storing them stay recorded.
       names: [...names.filter((name) => name !== checkName), ...left].sort(),
-      ...recordedEnvironment(onServer && left.length > 0 ? previous?.environment : environment),
+      // For a server plan, where they were before: `destroy` and a move back look there.
+      ...recordedEnvironment(onServer ? previous?.environment : environment),
       ...(previous?.createdEnvironment === true ? { createdEnvironment: true } : {}),
       ...(previous?.reviewersDeclined === true ? { reviewersDeclined: true } : {}),
       ...(previous?.deploymentBranch !== undefined

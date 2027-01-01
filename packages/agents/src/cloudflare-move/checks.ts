@@ -19,6 +19,7 @@ import type { PhaseDeps } from "../context";
 import { hasGameMigration, requireNoUnmigratedRuntimeSwitch } from "../game-migrate";
 import { UPDATER_RECORD_COMMENT } from "../home/records";
 import { portainerCloudflare } from "../provision/credentials";
+import { requireMovedBack } from "../provision/server-secrets";
 import {
   checkR2Key,
   keyFromEnv,
@@ -92,6 +93,7 @@ export async function requireNoGameMigrationInEnvs(
  * environment, and committed files the move can use.
  */
 export async function checkMoveStart(session: MoveSession): Promise<void> {
+  for (const { paths, plan } of session.environments) await requireMovedBack({ paths }, plan);
   await requireStates(session);
   await requireActiveZone(session);
   await requireNoOtherMove(session);

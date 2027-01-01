@@ -33,6 +33,7 @@ import {
   refreshFolderRecoveryCopy,
   requireDecrypted,
   requireGitRepo,
+  serverSecretsNote,
   settleRecoveryKeys,
   setupGitHub,
   setupGitPlatform,
@@ -528,6 +529,8 @@ async function list(ctx: CliContext, flags: AppEnvFlags): Promise<void> {
   if (encryptedNote !== undefined) {
     ctx.stdout(`${encryptedNote}\n`);
   }
+  const onServer = serverSecretsNote(plan);
+  if (onServer !== undefined) ctx.stdout(`${onServer}\n`);
   const atCloud = cloudValuesNote(plan, envFlags);
   if (atCloud !== undefined) {
     ctx.stdout(`${atCloud}\n`);

@@ -102,7 +102,11 @@ import {
 import { firstPasswordNote } from "../provision/first-password";
 import { requireValidGameServerPolicies } from "../provision/game-agent";
 import { gameUfwPorts, linuxGsmPortsOf } from "../provision/linuxgsm";
-import { type ApprovedStoreWrite, approveServerSecrets } from "../provision/server-secrets";
+import {
+  type ApprovedStoreWrite,
+  approveServerSecrets,
+  requireMovedBack,
+} from "../provision/server-secrets";
 import { readStartScript, startScriptApprovalNote } from "../provision/start-script";
 import {
   type DeployFilesProposal,
@@ -2790,7 +2794,10 @@ export async function runGameMigration(
   }
 
   // The secret's GitHub access too: without it the native deploy after the cutover would fail.
-  if (rconSecret) await gitHub();
+  if (rconSecret) {
+    await requireMovedBack(deps, destination);
+    await gitHub();
+  }
 
   // Approve EVERY changing plan UP FRONT before touching the server!
   await approvePlansUpFront(deps, allPlans, options.approveHashes, disclosure);

@@ -84,7 +84,7 @@ export function refuseServerSecrets(plan: DeployPlan, flags: string, lost: boole
     `${plan.app.name}'s deploy secrets are on ${lost ? "the lost server" : "the server it would leave"} (environment.secrets: server), and a move deploys to the new server with the Git host's.`,
     lost
       ? `This computer has the values, or the recovery copy brings them here (\`opscrew secrets restore${flags}\`). In opscrew/plan.yaml, take \`secrets: server\` out under environment and set \`runner: github\`, run \`opscrew design${flags}\`, then run the same command again. After the move, ${again}.`
-      : `Move them to the Git host for the time of the move: in opscrew/plan.yaml, take \`secrets: server\` out under environment, run \`opscrew provision${flags}\`, merge its pull request and let the deploy pass, then run the same command again. After the move, ${again}.`,
+      : `Move them to the Git host for the time of the move: in opscrew/plan.yaml, take \`secrets: server\` out under environment, run \`opscrew provision${flags}\`, merge its pull request and let the deploy pass, run it once more so that it removes them from the server, then run the same command again. After the move, ${again}.`,
   );
 }
 

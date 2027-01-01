@@ -272,6 +272,7 @@ export {
   readWorkflowPushPaths,
   recordedSecretValues,
   redeployApprovalLines,
+  serverSecretsNote,
   type ValueNames,
   valuesNextStepNote,
   willMergeTriggerDeploy,

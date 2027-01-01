@@ -58,6 +58,7 @@ import {
   type ApprovedStoreWrite,
   approveServerSecrets,
   changedOnServer,
+  requireMovedBack,
   type ServerSecretsServices,
 } from "../provision/server-secrets";
 import { requireStorageKey } from "../provision/storage";
@@ -141,6 +142,13 @@ const refuse = (message: string, hint?: string) =>
 const stop = (message: string, hint: string) =>
   new OpsCrewError("PHASE_PRECONDITION", nothing(message), { hint });
 
+/** Said under the app's values by `opscrew values list`; `undefined` for any other plan. */
+export function serverSecretsNote(plan: Pick<DeployPlan, "environment">): string | undefined {
+  return secretsOnServer(plan)
+    ? "The app's settings are on your server, not at the Git host, which has only what the build reads."
+    : undefined;
+}
+
 /** What `opscrew values list` says of an environment that decrypts `environment.encryptedEnvFile` on its runner (FR-11610, FR-11611). */
 export function encryptedValuesNote(plan: DeployPlan): string | undefined {
   const file = plan.environment?.encryptedEnvFile;
@@ -210,6 +218,7 @@ export async function checkValueChange(
     );
   }
   requireNoMoveInProgress(plan);
+  await requireMovedBack(deps, plan);
   if (plan.move !== undefined) {
     throw stop(
       `A move of ${plan.move.service} between the app's servers is under way, and it rewrites the app's values.`,

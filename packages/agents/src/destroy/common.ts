@@ -30,6 +30,7 @@ import {
   ghcrImageFor,
   onGitHub as isOnGitHub,
   isServerlessTarget,
+  secretsOnServer,
 } from "@opscrew/plan-schema";
 import { appPaths } from "../apps/list";
 import { changeCheckPause } from "../check/pause";
@@ -45,6 +46,7 @@ import {
   readDataKey,
 } from "../provision/data-encryption";
 import {
+  atGitHost,
   deploySecretNames,
   deploySecretPlaces,
   forgetSecretAt,
@@ -53,6 +55,7 @@ import {
   type SecretPlace,
   secretsEnvironment,
 } from "../provision/secrets";
+import { recordedHostCopies } from "../provision/server-secrets";
 import {
   composeHasAgent,
   platformScope,
@@ -79,6 +82,7 @@ import {
 } from "../shared";
 import { hintOf, reasonOf } from "../shared/errors";
 import { detectProjectGitPlatform } from "../shared/git-platform";
+import { keepStoreVersion } from "../shared/secret-dates";
 import {
   requireTunnelClosed,
   tunnelBusyError,
@@ -126,6 +130,8 @@ export interface GitHubTarget {
   skipReason?: string;
   /** With a `skipReason`: the app's deploy secrets another app or environment also reads. */
   shared?: readonly SharedSecret[];
+  /** With a `skipReason`: the deploy secrets to delete by hand ({@link secretsToRemove}). */
+  left?: readonly SecretPlace[];
   /** For a repository on another platform: what the teardown leaves there. */
   elsewhere?: PlatformLeft;
 }
@@ -271,7 +277,8 @@ async function leftOnPlatform(deps: PhaseDeps, plan: DeployPlan): Promise<Platfo
     ? [deploySecretName(plan, agentSecret(plan))]
     : [];
   const deploy =
-    record?.names ?? deploySecretNamesFor(plan).map((name) => deploySecretName(plan, name));
+    record?.names ??
+    deploySecretNamesFor(await atGitHost(deps, plan)).map((name) => deploySecretName(plan, name));
   const secrets =
     record !== undefined && agent.length === 0
       ? record.names
@@ -310,14 +317,11 @@ export async function resolveGitHub(
   }
   const skipped = async (github: GitHubTarget & { skipReason: string }): Promise<GitHubTarget> => {
     const { owner, repo } = github;
-    const shared = await secretsOthersRead(
-      deps,
-      deploySecretPlaces(plan, ownSecretsEnvironment(plan)),
-      {
-        ...(owner !== undefined && repo !== undefined ? { repository: { owner, repo } } : {}),
-        placeOf: secretsEnvironment,
-      },
-    );
+    const left = await secretsToRemove(deps, plan);
+    const shared = await secretsOthersRead(deps, left, {
+      ...(owner !== undefined && repo !== undefined ? { repository: { owner, repo } } : {}),
+      placeOf: secretsEnvironment,
+    });
     const keep =
       shared.length === 0
         ? ""
@@ -325,7 +329,7 @@ export async function resolveGitHub(
     deps.reporter.warn(
       `OpsCrew cannot remove the deploy secrets from GitHub Actions: ${github.skipReason}. The teardown continues; delete them yourself afterwards at ${secretsPage(github)}.${keep}`,
     );
-    return shared.length === 0 ? github : { ...github, shared };
+    return { ...github, left, ...(shared.length === 0 ? {} : { shared }) };
   };
   const git = gitClient(deps);
   let coordinates: { owner: string; repo: string };
@@ -762,6 +766,34 @@ function ownSecretsEnvironment(plan: DeployPlan): string | undefined {
   return prods ? undefined : environment;
 }
 
+/**
+ * Where the Git host holds the deploy secrets of `plan`'s environment. One that keeps them on the app's
+ * server (122) has only its build values there, and until its move is finished also those from before:
+ * those this computer's record names, or without a record every one its deploy read.
+ */
+async function secretsToRemove(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
+): Promise<SecretPlace[]> {
+  const places = deploySecretPlaces(plan, ownSecretsEnvironment(plan));
+  if (!secretsOnServer(plan)) return places;
+  const before = await atGitHost(deps, plan);
+  const environment = ownSecretsEnvironment(before);
+  const old = deploySecretPlaces(before, environment).filter(
+    ({ name }) => !places.some((place) => place.name === name),
+  );
+  const recorded = await recordedHostCopies(deps, plan);
+  if (recorded === undefined) return [...places, ...old];
+  return [
+    ...places,
+    ...recorded.map(
+      (name) =>
+        old.find((place) => place.name === name) ??
+        (environment === undefined ? { name } : { name, environment }),
+    ),
+  ];
+}
+
 /** The API tells whether a secret exists, by its name. */
 function readsSecrets(
   api: DestroyGitHubApi,
@@ -812,7 +844,7 @@ export async function removeDeploySecrets(
   const { api, owner, repo } = github;
   if (!api || !owner || !repo) return [];
   const where = `${owner}/${repo}`;
-  const environment = ownSecretsEnvironment(input.plan);
+  const environment = ownSecretsEnvironment(await atGitHost(deps, input.plan));
   const cryptEnv =
     input.plan.dataEncryption === undefined ? undefined : githubEnvironment(input.plan);
   const cryptNames =
@@ -831,7 +863,7 @@ export async function removeDeploySecrets(
   // For encrypted environments, OPSCREW_DATA_KEY and OPSCREW_UNLOCK_SSH_KEY always live in the
   // GitHub environment (ADR 0044 D2/D4).
   const all: SecretPlace[] = [
-    ...deploySecretPlaces(input.plan, environment).filter(
+    ...(await secretsToRemove(deps, input.plan)).filter(
       (place) => !(cryptSecretSet?.has(place.name) ?? false),
     ),
     ...cryptPlaces,
@@ -1028,6 +1060,8 @@ export async function recordTeardown(
   await writePlan(deps, deps.paths.files.plan, destroyed);
   if (opts.forgetAddress) await recordServerAddress(deps.paths, undefined);
   await rm(deps.paths.files.deploySecrets, { force: true });
+  // The app's server had them in the app's folder (122), which is gone.
+  await keepStoreVersion(deps.paths, undefined);
   await rm(applyMarkerFile(deps.paths), { force: true });
   await removeLoginFiles(deps);
   await deps.state.markPhase("provision", "skipped", opts.summary);
@@ -1055,7 +1089,7 @@ export function deploySecretsLeft(
   if (input.removed.length > 0 || github.skipReason === undefined) return [];
   const environment = ownSecretsEnvironment(input.plan);
   const { shared = [] } = github;
-  const names = deploySecretNames(input.plan)
+  const names = (github.left?.map(({ name }) => name) ?? deploySecretNames(input.plan))
     .filter((name) => !shared.some((one) => one.name === name))
     .sort();
   return [

@@ -31,6 +31,7 @@ import { stateHoldsNothing } from "../shared/infra-state";
 import { editedPipelineFiles, pipelineProblem } from "../shared/pipeline-set";
 import { leftPoolLine, unreadPoolLine } from "../shared/pool-record";
 import { appDeployed } from "../status/run";
+import { deploySecretsDrift } from "../status/server-secrets";
 import { storageVolumeDrift } from "../storage-server/status";
 import { tuningDrift } from "../tuning";
 import { adoptionDrift } from "./adopted";
@@ -338,6 +339,16 @@ async function driftOf(
   const cryptDiffs = await dataCryptDrift(deps, plan, services, notes);
   if (cryptDiffs.length > 0) {
     host = { ...host, differences: [...(host?.differences ?? []), ...cryptDiffs] };
+  }
+  // The app's deploy secrets, when its server has them (feature 122).
+  const storeDiffs = await deploySecretsDrift(
+    deps,
+    plan,
+    services.remote === undefined ? undefined : { remote: services.remote },
+    notes,
+  );
+  if (storeDiffs.length > 0) {
+    host = { ...host, differences: [...(host?.differences ?? []), ...storeDiffs] };
   }
   // 5d1a. The kernel settings of `tuning` (feature 106) on every server but the user's own `app`,
   // whose setup is compared above.

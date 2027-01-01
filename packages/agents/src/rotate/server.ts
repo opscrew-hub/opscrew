@@ -73,6 +73,7 @@ import { dbEnvFiles, deploySecretPlace, setSecretAt } from "../provision/secrets
 import {
   type ApprovedStoreWrite,
   approveServerSecrets,
+  requireMovedBack,
   type ServerSecretsServices,
 } from "../provision/server-secrets";
 import type { ProvisionServices } from "../provision/types";
@@ -1329,6 +1330,7 @@ async function runRotation(
     again,
     flags,
   });
+  await requireMovedBack(deps, plan);
   // One that began wrote some of them itself, and goes on with the values it kept.
   if (!begun) {
     await requireNewestValues(deps, plan, options.github, { again });

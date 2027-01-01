@@ -29,7 +29,7 @@ export function withServerSecrets(plan: DeployPlan): DeployPlan {
 
 export class FakeSecretStore {
   version = FIRST_STORE_VERSION;
-  /** The version the last deploy that worked read. */
+  /** The version the last deploy that worked read: of a set that is there at first, its own. */
   used: string | undefined;
   damaged = false;
   /** Called before each write. */
@@ -42,7 +42,9 @@ export class FakeSecretStore {
     public secrets?: Record<string, string>,
     /** Every other command on the server. */
     private readonly otherwise?: RemoteExec,
-  ) {}
+  ) {
+    if (secrets !== undefined) this.used = FIRST_STORE_VERSION;
+  }
 
   /** This computer's access to the server, and its record that it wrote the set there last. */
   async reach(deps: PhaseDeps, options: { byOther?: true } = {}): Promise<void> {

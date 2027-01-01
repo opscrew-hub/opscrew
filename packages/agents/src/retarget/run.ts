@@ -22,6 +22,7 @@ import {
 import { lostWritesNote, requireNoCopiesElsewhere, requireNoRemovedServers } from "../move/copies";
 import { requireNoSharedPreviews } from "../previews/host";
 import { requireNoCloudflareMove } from "../provision/guard";
+import { requireMovedBack } from "../provision/server-secrets";
 import { settleRecoveryKeys } from "../secrets/recipients";
 import { platformBesideGitHub } from "../shared/git-platform";
 import { withMoveHostKeys } from "../shared/host-keys";
@@ -305,6 +306,8 @@ export async function runRetarget(
     await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app),
     options.serverLost !== undefined,
   );
+  // Without the server nothing is left to wait for: the next provision finds no store on the new one.
+  if (plan.retarget === undefined && !startsLost) await requireMovedBack(deps, plan);
   if (startsLost && options.serverLost !== undefined) {
     // Its staged files are why the plan names a PostgreSQL this version can't move.
     if (options.serverLost === LOST_NAME) await requireNoPostgresRebuild(deps, plan);

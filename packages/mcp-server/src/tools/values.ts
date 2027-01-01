@@ -26,6 +26,7 @@ import {
   recordedSecretValues,
   refreshFolderRecoveryCopy,
   requireGitRepo,
+  serverSecretsNote,
   settleRecoveryKeys,
   setupGitHub,
   setupGitPlatform,
@@ -151,10 +152,12 @@ export function registerValuesTools(
         }
         const atCloud = cloudValuesNote(plan, flag);
         const encryptedNote = encryptedValuesNote(plan);
+        const onServer = serverSecretsNote(plan);
         const lines = [
           `App values in ${name}:`,
           ...rows.map(formatValueRow),
           ...(encryptedNote !== undefined ? ["", encryptedNote] : []),
+          ...(onServer !== undefined ? ["", onServer] : []),
           ...(atCloud !== undefined
             ? ["", atCloud]
             : record === undefined

@@ -55,6 +55,7 @@ import {
 import {
   type ApprovedStoreWrite,
   approveServerSecrets,
+  requireMovedBack,
   type ServerSecretsServices,
 } from "../provision/server-secrets";
 import type { ProvisionServices } from "../provision/types";
@@ -524,6 +525,7 @@ export async function rotateSiteAppSecrets(
   }
   const words = rcon ? RCON_WORDS : SITE_WORDS;
   await assertValuesCurrent(deps);
+  await requireMovedBack(deps, plan);
   await registerAppSecrets(deps, plan);
   const named = await appSecretNames(deps, plan, names);
   const again = rotateCommand(named, flags);

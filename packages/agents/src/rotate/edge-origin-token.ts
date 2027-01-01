@@ -60,7 +60,7 @@ import {
 } from "../provision/edge-origin-token";
 import { requireNoMoveInProgress } from "../provision/guard";
 import { deploySecretPlace, setSecretAt } from "../provision/secrets";
-import { approveServerSecrets } from "../provision/server-secrets";
+import { approveServerSecrets, requireMovedBack } from "../provision/server-secrets";
 import type { ProvisionServices } from "../provision/types";
 import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy";
 import { generatedValuesFile } from "../shared/app-secrets";
@@ -200,6 +200,7 @@ export async function rotateEdgeOriginToken(
     requireNoMoveInProgress(plan);
     await requireOwnPlace(deps, plan, { command: "rotate edge-origin-token" });
   }
+  await requireMovedBack(deps, plan);
   const existing = await readEdgeOriginToken(deps);
   if (existing === undefined) {
     throw new OpsCrewError(
@@ -329,7 +330,7 @@ export async function rotateEdgeOriginToken(
     secretPlace?.on === "server"
       ? await approveServerSecrets(deps, plan, {
           values: { [secretPlace.name]: both },
-          then: { [secretPlace.name]: nextOnly },
+          afterwards: { [secretPlace.name]: nextOnly },
           remove: [],
           command,
           phase: "provision",

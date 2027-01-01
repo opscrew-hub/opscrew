@@ -156,7 +156,7 @@ describe("the deploy secrets are written on the app's server (122, FR-12204)", (
     const { approve, approvals, applied, server, store } = await setup({ store: values });
     const both = { ...values, OPSCREW_APP_ENV: "TOKEN=new,old\n" };
     const narrow = { ...both, OPSCREW_APP_ENV: "TOKEN=new\n" };
-    const { first, second } = await approve({ values: both, remove: [], then: narrow });
+    const { first, second } = await approve({ values: both, remove: [], afterwards: narrow });
     expect(approvals.map(({ planHash }) => planHash)).toEqual([first.hash, second?.hash]);
     expect(applied).toEqual([]);
     await first.write();
@@ -168,7 +168,7 @@ describe("the deploy secrets are written on the app's server (122, FR-12204)", (
       ["OPSCREW_APP_ENV"],
     ]);
     // Cut in between: what is there is still this computer's own.
-    await (await approve({ values: both, remove: [], then: narrow })).first.write();
+    await (await approve({ values: both, remove: [], afterwards: narrow })).first.write();
     await store({ values: narrow, remove: [] });
     expect(server.secrets).toEqual(narrow);
   });

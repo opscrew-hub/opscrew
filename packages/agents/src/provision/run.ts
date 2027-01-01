@@ -568,7 +568,8 @@ import {
   setDeploySecrets,
 } from "./secrets";
 import { requireCloudServerFit, requireServerFit } from "./server-fit";
-import { requireServerSecrets } from "./server-secrets";
+import { movingBack, requireServerSecrets } from "./server-secrets";
+import { endMoveBack, removeHostCopies, requireAgentsAtHost } from "./server-secrets-move";
 import { provisionServerSecrets, REST_ON_SERVER } from "./server-secrets-provision";
 import {
   deletedStorageVolumes,
@@ -1329,6 +1330,15 @@ async function provisionFlow(
     gitPlatform === undefined ? await setupGitHub(deps, git, services) : undefined;
   await requireServerSecrets(deps, gitPlatform ?? (github as GitHubSetup), plan);
   await requireKeyOffGitHost(deps, plan, options.recovery, github !== undefined);
+  // From the app's server back to the Git host (122): every secret goes there before anything else ends.
+  const secretsGoBack = await movingBack(deps, plan);
+  if (secretsGoBack && options.secrets === false && !refusable) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "The plan keeps the deploy secrets at the Git host again, where the deploys need them from the next pull request on, and this command stores none. Nothing was changed.",
+      { hint: "Run `opscrew provision` for this environment first, then the command again." },
+    );
+  }
   const repoCoords =
     gitPlatform !== undefined
       ? {
@@ -1355,7 +1365,7 @@ async function provisionFlow(
     };
     // Once the app's server has its secrets, its set says how new they are; until then the Git host's.
     const onServer =
-      secretsOnServer(plan) &&
+      (secretsOnServer(plan) || secretsGoBack) &&
       (await requireNewestStore(deps, plan, {
         again: rerun,
         planOnly: options.planOnly,
@@ -1363,7 +1373,9 @@ async function provisionFlow(
         mayMiss: true,
       }));
     const at = secretsOnServer(plan) && !onServer ? await atGitHost(deps, plan) : plan;
-    if (github !== undefined) await requireNewestValues(deps, at, github, look);
+    if (secretsGoBack && onServer) {
+      // What the Git host has is from before the move to the server, or from this run's first try.
+    } else if (github !== undefined) await requireNewestValues(deps, at, github, look);
     else if (!onServer) {
       const host = gitPlatform?.platform.displayName ?? "your Git host";
       await requireKnownValues(deps, at, { ...look, host });
@@ -1384,6 +1396,7 @@ async function provisionFlow(
       agentSource !== undefined &&
       (await agentTokenPlaces(agentSource, plan, gameAgentSecret(plan))).length > 0,
   );
+  if (agentSource !== undefined) await requireAgentsAtHost(deps, plan, agentSource, agent);
   // A deploy secret another app keeps a value of its own in stops here where the names say it
   // (#642), also a run without secrets; once a server is there, only what the values show does.
   const secretHost = gitPlatform?.remote.fullPath ?? (github as GitHubSetup);
@@ -3947,16 +3960,21 @@ async function provisionFlow(
           );
         }
       };
-      if (!onServer) return atHost();
+      const host = gitPlatform ?? (github as GitHubSetup);
+      const move = { command, phase, services };
+      if (!onServer) {
+        await atHost();
+        await endMoveBack(deps, plan, host, move);
+        return;
+      }
       await provisionServerSecrets(deps, plan, {
         ctx,
         secrets: secretValues,
         variableNames: environment.names,
         atHost,
-        command,
-        phase,
-        services,
+        ...move,
       });
+      await removeHostCopies(deps, plan, host, move);
     },
     where: { host: secretsTarget.host, owner: repoCoords.owner, repo: repoCoords.repo },
     noun: "server",

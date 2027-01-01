@@ -12,12 +12,14 @@ import {
   deploySecretsToSend,
   isDeploySecretsVersion,
   planDeploySecrets,
+  planDeploySecretsRemoval,
   probePrivilege,
   readDeploySecrets,
 } from "@opscrew/connector-ssh-host";
 import type { PhaseName, RemoteExec } from "@opscrew/contracts";
 import { listText, OpsCrewError, writeFileAtomic } from "@opscrew/core";
 import { EDGE_PROVIDERS } from "@opscrew/edge-providers";
+import { deploySecretName, deploySecretNamesFor } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type DeployPlan,
@@ -28,6 +30,7 @@ import { cloudProvider } from "@opscrew/providers";
 import { z } from "zod";
 import { RECOVERY_KEY_SECRET } from "../apps/secret-names";
 import type { PhaseDeps } from "../context";
+import { commandFlags } from "../environments/choice";
 import { readValidJson } from "../shared/files";
 import {
   applyApprovedHostPlan,
@@ -40,6 +43,7 @@ import { keepStoreVersion, keptStoreVersion } from "../shared/secret-dates";
 import { loginShell } from "../shared/servers";
 import { deployShell } from "../status/certificates";
 import type { AgentGitHub, AgentPlatform } from "./agent";
+import { readSecretsRecord } from "./secrets";
 import type { ProvisionServices } from "./types";
 
 /** What keeping the deploy secrets on the app's server does and doesn't do, before the user chooses. */
@@ -130,7 +134,7 @@ export interface ServerSecretsWrite {
    * What a second write changes them to, later in the same command: a rotation whose old value works
    * until a deploy has read the new one. Approved together with the first.
    */
-  then?: Readonly<Record<string, string>> | undefined;
+  afterwards?: Readonly<Record<string, string>> | undefined;
   /**
    * What becomes of the server's other secrets: `others` removes them all, since `values` is the whole
    * set (`opscrew provision`); a list removes only those it names and keeps the rest.
@@ -138,6 +142,11 @@ export interface ServerSecretsWrite {
   remove: "others" | readonly string[];
   /** With `others`: names that stay when the server has them, though this computer has no value. */
   keep?: readonly string[] | undefined;
+  /**
+   * Goes on while the deploys may still read the Git host's copies ({@link requireMovedOver}): for
+   * values that were never there from OpsCrew.
+   */
+  whileMoving?: true;
   /** Said before the plan: what the command changes besides. */
   intro?: readonly string[] | undefined;
   /** The command that applies the plan, with the environment's flags. */
@@ -235,10 +244,11 @@ export async function acceptServerSecrets(
  *
  * The ids of plans that aren't applied yet wait in `.opscrew/plans/deploy-secrets.json`, so the same
  * change has the same hash when `--approve <hash>` follows on this computer.
- * @returns the write of `values` and, with `then`, the second one.
+ * @returns the write of `values` and, with `afterwards`, the second one.
  * @throws OpsCrewError `PHASE_PRECONDITION` when this computer has no deploy login for the server, when
- * only some secrets are given and the server has no whole set to add them to, or when another computer
- * wrote the set since this one did (FR-12209); `APPROVAL_REFUSED`.
+ * only some secrets are given and the server has no whole set to add them to or no deploy has read it
+ * yet ({@link requireMovedOver}), or when another computer wrote the set since this one did (FR-12209);
+ * `APPROVAL_REFUSED`.
  */
 export async function approveServerSecrets(
   deps: PhaseDeps,
@@ -246,7 +256,7 @@ export async function approveServerSecrets(
   write: ServerSecretsWrite,
 ): Promise<{ first: ApprovedStoreWrite; second?: ApprovedStoreWrite }> {
   const { values, remove, services } = write;
-  for (const set of [values, write.then ?? {}]) {
+  for (const set of [values, write.afterwards ?? {}]) {
     for (const [name, value] of Object.entries(set)) deps.redactor.addLiteral(value, name);
   }
   const shell = await secretsShell(deps, plan, services);
@@ -259,6 +269,7 @@ export async function approveServerSecrets(
       { hint: "Run `opscrew provision` for this environment: it writes all of them." },
     );
   }
+  if (remove !== "others" && write.whileMoving !== true) await requireMovedOver(deps, plan, look);
   const first = await approveWrite(deps, plan, shell, look, write);
   if (
     look.version !== undefined &&
@@ -271,11 +282,11 @@ export async function approveServerSecrets(
       updatedAt: look.time ?? deps.clock.now().toISOString(),
     });
   }
-  const { then } = write;
-  if (then === undefined) {
+  const { afterwards } = write;
+  if (afterwards === undefined) {
     return { first: { ...first, write: () => first.write().then(done(deps, write)) } };
   }
-  const names = Object.keys(then);
+  const names = Object.keys(afterwards);
   const second = await approveWrite(
     deps,
     plan,
@@ -284,9 +295,9 @@ export async function approveServerSecrets(
       state: "whole",
       version: first.version,
       names: first.names,
-      same: names.filter((name) => then[name] === values[name]),
+      same: names.filter((name) => afterwards[name] === values[name]),
     },
-    { ...write, values: then, remove: [] },
+    { ...write, values: afterwards, remove: [] },
   );
   return { first, second: { ...second, write: () => second.write().then(done(deps, write)) } };
 }
@@ -391,11 +402,117 @@ function newerStore(command: string): OpsCrewError {
   );
 }
 
+/** The names the record of this computer says the Git host has though `plan` keeps them on the server. */
+export async function recordedHostCopies(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
+): Promise<string[] | undefined> {
+  const stay = new Set(deploySecretNamesFor(plan).map((name) => deploySecretName(plan, name)));
+  return (await readSecretsRecord(deps))?.names.filter((name) => !stay.has(name));
+}
+
+/**
+ * Stops a change of some secrets while the environment moves to the server's store: until a deploy has
+ * read it, the pipeline in use reads the Git host's copies, which would bring the old values back.
+ * @throws OpsCrewError `PHASE_PRECONDITION`; nothing was changed.
+ */
+async function requireMovedOver(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
+  look: DeploySecretsLook,
+): Promise<void> {
+  if (look.used !== undefined) return;
+  if ((await recordedHostCopies(deps, plan))?.length === 0) return;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    "No deploy has read the deploy secrets on the app's own server yet, so the next one may still use the Git host's copies, with the old value. Nothing was changed.",
+    {
+      hint: "Merge OpsCrew's pull request and let the deploy pass, then run the command again.",
+    },
+  );
+}
+
+const flagsOf = ({ paths: { root, environment, app } }: Pick<PhaseDeps, "paths">) =>
+  commandFlags(root, environment, app);
+
+/**
+ * True for a plan that keeps its deploy secrets at the Git host again while this computer still counts
+ * with the ones it wrote on the app's server: the move back isn't finished.
+ */
+export async function movingBack(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
+): Promise<boolean> {
+  return !secretsOnServer(plan) && (await keptStoreVersion(deps.paths)) !== undefined;
+}
+
+/**
+ * Stops a command that changes one deploy secret at the Git host while the deploys may still read the
+ * app's server's ({@link movingBack}): `opscrew provision` stores them all at the host, and ends the
+ * move once the deploys read them there.
+ * @throws OpsCrewError `PHASE_PRECONDITION`; nothing was changed.
+ */
+export async function requireMovedBack(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
+): Promise<void> {
+  if (!(await movingBack(deps, plan))) return;
+  const flags = await flagsOf(deps);
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    "The plan keeps the deploy secrets at the Git host again, but their move back from the app's own server isn't finished, so the next deploy may still read the server's. Nothing was changed.",
+    {
+      hint: `Run \`opscrew provision${flags}\`, merge its pull request and let the deploy pass, then run \`opscrew provision${flags}\` once more: it removes the server's set. Then run the command again. Or put \`secrets: server\` back under environment in the plan.`,
+    },
+  );
+}
+
+/**
+ * Removes the deploy secrets from the app's server, by a host plan approved by its hash, and forgets
+ * that this computer wrote them: the last step of a move back.
+ * @throws OpsCrewError `APPROVAL_REFUSED`; the server keeps them.
+ */
+export async function removeServerSecrets(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  input: Pick<ServerSecretsWrite, "command" | "phase" | "services">,
+): Promise<void> {
+  const { command, phase, services } = input;
+  const { remote, privilege } = await secretsShell(deps, plan, services);
+  const look = await readDeploySecrets(remote, plan.app.name, {}, privilege);
+  if (look.state !== "none") {
+    const step: HostPlanStep = {
+      plan: planDeploySecretsRemoval(
+        plan.app.name,
+        look,
+        privilege === undefined ? "login" : "root",
+      ),
+      remote,
+      apply: boundHostAdapter(services?.host).apply,
+      verifyLogin: async () => true,
+      title: "Remove the app's deploy secrets from its own server",
+      intro: [
+        "The deploys read them at the Git host again, so the server's set has no use any more. The app keeps running with the settings its last deploy gave it.",
+      ],
+      server: "the server",
+      planOf: "the app's deploy secrets",
+      upToDate: "The server has no deploy secrets; nothing on it changes.",
+      command,
+      phase,
+      secrets: async () => ({}),
+      applying: "Removing the app's deploy secrets from its server",
+    };
+    await applyApprovedHostPlan(deps, step, await approveHostPlan(deps, step));
+  }
+  await keepStoreVersion(deps.paths, undefined);
+  await rm(pendingFile(deps), { force: true });
+}
+
 /** {@link approveServerSecrets}, then the write at once: for a command that changes nothing else. */
 export async function storeServerSecrets(
   deps: PhaseDeps,
   plan: DeployPlan,
-  write: Omit<ServerSecretsWrite, "then">,
+  write: Omit<ServerSecretsWrite, "afterwards">,
 ): Promise<ServerSecretsResult> {
   return (await approveServerSecrets(deps, plan, write)).first.write();
 }

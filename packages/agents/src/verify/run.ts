@@ -66,6 +66,7 @@ import {
   recordCertificateCheck,
 } from "../status/certificates";
 import { originRenewalChecks } from "../status/origin-renewal";
+import { hostCopiesCheck } from "../status/server-secrets";
 import { tuningChecks } from "../tuning";
 import { behindLoginLine } from "./access";
 import {
@@ -558,6 +559,9 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
     flag,
   });
   if (workflowCheck !== undefined) checked.push(workflowCheck);
+  // What the Git host still has of the deploy secrets the app's server keeps (feature 122).
+  const hostCopies = await hostCopiesCheck(deps, plan, github);
+  if (hostCopies !== undefined) checked.push(hostCopies);
   // The route reads as "your route"; addresses a public resolver gave (and other registered
   // names) are masked.
   const checks = checked.map((check) =>

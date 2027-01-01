@@ -30,6 +30,7 @@ import { workflowBranch } from "../environments/branches";
 import { type RunningReads, runningInputs } from "../promote/running";
 import type { ExtraOwnServerRun, OwnServerRun } from "../provision/own";
 import { copyEnvSecrets, deploySecretPlace, setSecretAt } from "../provision/secrets";
+import { requireMovedBack } from "../provision/server-secrets";
 import { serverForNetwork } from "../provision/servers";
 import { providerBucket, requireStorageKey } from "../provision/storage";
 import type { ProvisionServices } from "../provision/types";
@@ -346,6 +347,7 @@ export async function rotateStorageLinks(
       "This environment has no storage server of kind sftp-links, so there is no storage-links key to rotate. Nothing was changed.",
     );
   }
+  await requireMovedBack(deps, plan);
   const current = await readCurrentStorageValues(deps);
   const clock = options.clock ?? deps.clock;
   const nowSeconds = () => Math.floor(clock.now().getTime() / 1000);
@@ -526,6 +528,7 @@ export async function rotateStorageSftp(
       "This environment has no storage server of kind sftp-links, so there is no storage-sftp key to rotate. Nothing was changed.",
     );
   }
+  await requireMovedBack(deps, plan);
   const current = await readCurrentStorageValues(deps);
   const stagedFile = nextStorageSftpFile(deps);
   let staged = await readStagedFile(stagedFile, StagedStorageSftpSchema);
