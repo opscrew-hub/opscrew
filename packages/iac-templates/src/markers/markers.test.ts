@@ -214,11 +214,11 @@ describe("TEMPLATE_REVISIONS", () => {
   it("lists every template at its current revision", () => {
     expect(TEMPLATE_REVISIONS).toEqual({
       "gha-deploy": 30,
-      "gha-preview": 3,
+      "gha-preview": 4,
       "gha-check": 3,
       "gha-outside-check": 1,
-      "gha-portainer": 7,
-      "gha-own-swarm": 1,
+      "gha-portainer": 8,
+      "gha-own-swarm": 2,
       "gha-cloudflare-workers": 3,
       "gha-pages": 2,
       "gha-hosting": 2,
@@ -231,7 +231,7 @@ describe("TEMPLATE_REVISIONS", () => {
       "encrypted-reader": 1,
       "check-script": 14,
       "linuxgsm-ports": 3,
-      "gha-kubernetes": 1,
+      "gha-kubernetes": 2,
       "gitlab-kubernetes": 2,
     });
   });
