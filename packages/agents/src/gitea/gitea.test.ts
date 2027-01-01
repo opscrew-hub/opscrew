@@ -296,6 +296,30 @@ describe("giteaEnable / giteaDisable / giteaStatusOf", () => {
     expect(calls).toHaveLength(0);
   });
 
+  it("refuses while the app moves to another server, before touching anything (#791)", async () => {
+    const { deps, approvals, remote, calls } = await makeWorkspace(true);
+    const plan = await readArtifact("plan", deps.paths.files.plan);
+    const moving = {
+      ...plan,
+      retarget: {
+        from: { target: plan.target, deploy: plan.deploy },
+        step: "switched" as const,
+        empty: [],
+        startedAt: "2026-10-13T12:00:00.000Z",
+      },
+    };
+    await expect(
+      giteaEnable(deps, moving, {
+        hostname: "git.example.com",
+        adminEmail: "admin@example.com",
+        skipOtherAppsCheck: true,
+        services: { remote },
+      }),
+    ).rejects.toThrow(/move/i);
+    expect(approvals).toHaveLength(0);
+    expect(calls).toHaveLength(0);
+  });
+
   it("refuses a second app sharing a first app's server before touching anything (ADR 0035)", async () => {
     const { deps, approvals, remote, calls } = await makeWorkspace(true);
     const base = await readArtifact("plan", deps.paths.files.plan);

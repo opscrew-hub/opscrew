@@ -200,7 +200,7 @@ live passes of 074 to 077 are left.
   [specs/127-encrypted-files-deploys/](127-encrypted-files-deploys/).
 
 **The order from here** (2027-01-01): #763, 122, 124, 127, #774, #776, #778, #779, #781, #783,
-#784, #785, #786 and #790 (merged), the bugs #789 and #791, the one that 122 left open
+#784, #785, #786, #790 and #791 (merged), the bug #789, the one that 122 left open
 ([#775](https://github.com/opscrew-hub/opscrew/issues/775) `rotate` on other Git hosts), 123's first part,
 125, 126, and 123's second part once its words are approved.
 
