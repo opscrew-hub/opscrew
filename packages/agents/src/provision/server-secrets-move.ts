@@ -21,7 +21,7 @@ import {
   githubEnvironment,
   TUNNEL_DEPLOY_SECRETS,
 } from "@opscrew/iac-templates";
-import { type DeployPlan, gameServerAgentOf, secretsOnServer } from "@opscrew/plan-schema";
+import { type DeployPlan, gameServerAgentOf, onGitHub, secretsOnServer } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
@@ -277,7 +277,7 @@ async function valuesToReplace(
 ): Promise<string[]> {
   const had = (secret: string) => gone.some(({ name }) => name === deploySecretName(plan, secret));
   const values = had(DEPLOY_SECRETS.appEnv);
-  const rotates = (await credentialInventory(deps, plan))
+  const replaced = (await credentialInventory(deps, plan))
     .filter(({ rotation }) => rotation.mode !== "none")
     .filter(({ name, kind }) => {
       // `app` rotates each of them.
@@ -288,9 +288,13 @@ async function valuesToReplace(
       return name === "edge-origin-token" && had(DEPLOY_SECRETS.edgeOriginToken);
     })
     .map(({ name }) => name);
+  // Elsewhere `opscrew rotate` stops, and `opscrew values set` takes a new value of any of the app's own.
+  const github = onGitHub(plan.cicd);
   const own = [
     ...(values
-      ? plan.app.env.filter(({ secret, source }) => secret && source === "user").map((v) => v.name)
+      ? plan.app.env
+          .filter(({ secret, source }) => secret && (source === "user" || !github))
+          .map((v) => v.name)
       : []),
     ...(had(DEPLOY_SECRETS.basicAuth) ? ["the password in front of the app"] : []),
     ...(had(DEPLOY_SECRETS.originTls) ? ["the origin certificate"] : []),
@@ -299,6 +303,8 @@ async function valuesToReplace(
       ? ["the token of the dashboard's agent"]
       : []),
   ];
+  // The app's own generated secrets are in `own` then.
+  const rotates = github ? replaced : replaced.filter((name) => name !== "app");
   if (rotates.length + own.length === 0) return [];
   const flags = await flagsOf(deps);
   return [
@@ -306,7 +312,9 @@ async function valuesToReplace(
     ...(rotates.length === 0
       ? []
       : [
-          `  OpsCrew replaces ${listText(rotates)}: \`opscrew rotate <name>${flags}\`, one after the other.`,
+          github
+            ? `  OpsCrew replaces ${listText(rotates)}: \`opscrew rotate <name>${flags}\`, one after the other.`
+            : `  OpsCrew can't replace ${listText(rotates)} for a repository on ${host} yet.`,
         ]),
     ...(own.length === 0
       ? []

@@ -4,6 +4,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
+import { gitPlatform } from "@opscrew/git-platforms";
 import type { RuntimeContext } from "@opscrew/iac-templates";
 import { type DeployPlan, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -29,7 +30,7 @@ import { changeAppValues, checkValueChange, serverSecretsNote } from "../values"
 import { writeAppValues } from "../values/record";
 import { changeAgentValues } from "./agent-values";
 import { setDeploySecrets } from "./secrets";
-import { movingBack, requireMovedBack } from "./server-secrets";
+import { movingBack, requireMovedBack, storeServerSecrets } from "./server-secrets";
 import {
   endMoveBack,
   removeHostCopies,
@@ -248,6 +249,44 @@ describe("moving to the app's own server (122, FR-12210, SC-12202)", () => {
     // `destroy` still knows the environment OpsCrew made.
     const record = JSON.parse(await readFile(w.deps.paths.files.deploySecrets, "utf8"));
     expect(record).toMatchObject({ environment: "production", createdEnvironment: true });
+  });
+
+  it("does the same at another Git host, where rotate replaces nothing yet", async () => {
+    const w = await world();
+    const gitlab: DeployPlan = {
+      ...plan,
+      cicd: {
+        provider: "gitlab-ci",
+        workflowPath: plan.cicd.workflowPath,
+        registry: "gitlab-registry",
+      } as DeployPlan["cicd"],
+    };
+    const held = new Set(Object.keys(SECRETS));
+    const host = {
+      platform: gitPlatform("gitlab"),
+      remote: { host: "gitlab.com", owner: "acme", repo: "shop", fullPath: "acme/shop" },
+      defaultBranch: "main",
+      client: {
+        secretExists: async (_remote: unknown, name: string) => held.has(name),
+        deleteSecret: async (_remote: unknown, name: string) => held.delete(name),
+      },
+    };
+    await storeServerSecrets(w.deps, gitlab, {
+      values: { OPSCREW_APP_ENV: ENV, OPSCREW_SSH_PRIVATE_KEY: SSH_KEY },
+      remove: "others",
+      ...w.move,
+    });
+    await removeHostCopies(w.deps, gitlab, host as never, w.move);
+    expect([...held].sort()).toEqual(Object.keys(SECRETS).sort());
+
+    w.deploy(gitlab);
+    await removeHostCopies(w.deps, gitlab, host as never, w.move);
+    expect([...held]).toEqual(["OPSCREW_BUILD_ENV"]);
+    expect(w.titles()).toContain("Delete 4 deploy secrets from GitLab for acme/shop");
+    expect(w.said()).not.toContain("OpsCrew replaces");
+    expect(w.said()).toMatch(/can't replace [^.]*\bdb\b[^.]* for a repository on GitLab yet/);
+    expect(w.said()).toMatch(/Only you can replace [^:]*SESSION_SECRET/);
+    for (const value of [KEY, PASSWORD, SSH_KEY]) expect(w.seen()).not.toContain(value);
   });
 
   it("lets no command change one value while a deploy may still read GitHub's", async () => {
