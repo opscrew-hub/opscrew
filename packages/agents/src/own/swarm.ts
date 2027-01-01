@@ -24,7 +24,7 @@ import {
   COMPANION_FOLDERS_SERVICE,
   isOwnSwarmPlan,
   type KeptServiceImage,
-  keepNewerPins,
+  keptServiceImage,
   oldCompanions,
   type RenderedSwarmStack,
   type RuntimeContext,
@@ -39,6 +39,7 @@ import {
   swarmOneShots,
   swarmOverlayEncrypted,
   swarmStackEnvKeys,
+  withServiceImages,
 } from "@opscrew/iac-templates";
 import {
   allPublicPortsOf,
@@ -520,7 +521,8 @@ export function runningServiceImages(
 
 /**
  * {@link runningServiceImages}, read from the manager before a deploy of a stack that runs. It stops
- * when they can't be read: without them a deploy could take a database down to an older image.
+ * when they can't be read: without them a deploy could take a database down to an older image. With
+ * `every`, also the image of each other service there.
  */
 export async function requireRunningImages(
   plan: DeployPlan,
@@ -528,9 +530,13 @@ export async function requireRunningImages(
   remote: RemoteExec,
   facts: Pick<SwarmHostFacts, "services">,
   rerun: string,
+  every = false,
 ): Promise<Record<string, string>> {
   const versions = await swarmServiceVersions(remote, stack).catch(() => undefined);
   const images = versions && runningServiceImages(plan, stack, versions, facts);
+  if (images !== undefined && every) {
+    for (const { name, image } of versions ?? []) images[name.slice(stack.length + 1)] = image;
+  }
   if (images !== undefined) return images;
   throw new OpsCrewError(
     "COMMAND_FAILED",
@@ -550,28 +556,38 @@ export function keptSwarmImageText(kept: KeptServiceImage, stack: string): strin
   );
 }
 
-/**
- * Puts the images of `plan`'s services that stay as the Swarm runs them (`running`) in a text rendered
- * with OpsCrew's. Which stay is what a committed file's pins are carried over by
- * ({@link keepNewerPins}). Only these services are compared: a companion's image is the plan's, and a
- * Swarm has no Dependabot for OpsCrew's other images. Two of one image get the same.
- */
-function withKeptImages(
-  plan: DeployPlan,
-  stack: string,
+/** The image of each service in the stack `content` that the Swarm runs (`running`), jobs included. */
+function runningStackImages(
+  content: string,
   running: Readonly<Record<string, string>>,
-): (text: string) => string {
-  const rendered = serviceImagesOf(stack);
-  const runs = new Map<string, string[]>();
-  for (const { name } of plan.services) {
-    const [ours, image] = [rendered[name], running[name]];
-    if (ours !== undefined && image !== undefined)
-      runs.set(ours, [...(runs.get(ours) ?? []), image]);
-  }
-  const images = [...runs].map(
-    ([ours, now]) => [ours, keepNewerPins(now.join("\n"), ours)] as const,
+): Record<string, string> {
+  const { services } = parseYaml(content) as { services: Record<string, { image: string }> };
+  return Object.fromEntries(
+    Object.entries(services).flatMap(([name, { image }]) =>
+      running[name] === undefined ? [] : [[name, image]],
+    ),
   );
-  return (text) => images.reduce((sent, [ours, kept]) => sent.replaceAll(ours, kept), text);
+}
+
+/**
+ * The image each of `plan`'s services gets where OpsCrew renders `rendered` and the Swarm runs `running`:
+ * the running one where it holds its place as a committed file's does ({@link keptServiceImage}). Only these
+ * services are compared: a companion's image is the plan's, and a Swarm has no Dependabot for OpsCrew's
+ * other images.
+ */
+function keptImages(
+  plan: DeployPlan,
+  rendered: Readonly<Record<string, string>>,
+  running: Readonly<Record<string, string>>,
+): Record<string, string> {
+  return Object.fromEntries(
+    plan.services.flatMap(({ name }) => {
+      const [ours, image] = [rendered[name], running[name]];
+      return ours === undefined || image === undefined
+        ? []
+        : [[name, keptServiceImage(image, ours)]];
+    }),
+  );
 }
 
 /**
@@ -579,7 +595,8 @@ function withKeptImages(
  * settings files use `configs: "file"` (`./configs/<key>`) written beside `/srv/apps/<app>/swarm-stack.yaml`,
  * and stateful services are pinned to `dataNodeId`. `run` tells this deploy's one-time setups and
  * release command from the last one's. With `running`, the images the plan's services run there now
- * ({@link runningServiceImages}), one of them that isn't older than OpsCrew's stays, in every stage.
+ * ({@link runningServiceImages}), one of them that isn't older than OpsCrew's stays, in every stage;
+ * with `unchanged`, each service the Swarm runs keeps its image, whatever it is.
  */
 export function ownSwarmStack(
   plan: DeployPlan,
@@ -590,14 +607,15 @@ export function ownSwarmStack(
   /** The companions a version uses there now ({@link usedCompanions}). */
   keptCompanions?: readonly string[],
   running: Readonly<Record<string, string>> = {},
+  unchanged = false,
 ): {
   rendered: RenderedSwarmStack;
   configFiles: SwarmConfigFile[];
   ports: (number | SwarmPublishedPort)[];
   /** What the stack does to the images in `running`. */
   images: ServiceImageChanges;
-  /** Names the stack's images in another text rendered for the plan, such as the restore drill's. */
-  withImages: (text: string) => string;
+  /** The image of each service in `running` in the stack, for what else starts it: the restore drill. */
+  serviceImages: Readonly<Record<string, string>>;
 } {
   const ours = renderSwarmStack(plan, ctx, {
     configs: "file",
@@ -606,7 +624,18 @@ export function ownSwarmStack(
     ...(run !== undefined ? { run } : {}),
     ...(keptCompanions !== undefined ? { keptCompanions } : {}),
   });
-  const withImages = withKeptImages(plan, ours.stack.content, running);
+  const pinned = {
+    ...serviceImagesOf(ours.stack.content),
+    // Also the web server and the jobs, which that leaves out.
+    ...(unchanged ? runningStackImages(ours.stack.content, running) : {}),
+  };
+  const serviceImages = unchanged
+    ? Object.fromEntries(
+        // The app's image is the version this run sends.
+        Object.entries(running).filter(([name]) => image === undefined || pinned[name] !== image),
+      )
+    : keptImages(plan, pinned, running);
+  const withImages = (text: string) => withServiceImages(text, pinned, serviceImages);
   const rendered: RenderedSwarmStack = {
     ...ours,
     stack: { ...ours.stack, content: withImages(ours.stack.content) },
@@ -631,7 +660,7 @@ export function ownSwarmStack(
     configFiles,
     ports: ownSwarmPublishedPorts(plan),
     images: serviceImageChanges(running, serviceImagesOf(rendered.stack.content)),
-    withImages,
+    serviceImages,
   };
 }
 

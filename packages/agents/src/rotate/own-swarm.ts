@@ -368,10 +368,11 @@ export async function rotateOwnSwarmServices(
         const run = lastSwarmRun(services) + 1;
         const contactEmail = (await readRequirements(deps))?.contactEmail;
         const context = contactEmail ? { acmeEmail: contactEmail } : {};
-        // As provision: the stack there has the images that it kept.
-        const images = await requireRunningImages(plan, stack, remote, facts, again);
+        // A rotation changes values only: every service goes back with the image that runs, also an older
+        // one than this OpsCrew pins. `opscrew provision` moves it, and says so first.
+        const images = await requireRunningImages(plan, stack, remote, facts, again, true);
         const render = (number: number) =>
-          ownSwarmStack(plan, context, dataNodeId, image, String(number), undefined, images);
+          ownSwarmStack(plan, context, dataNodeId, image, String(number), undefined, images, true);
         const running = runningStackValues(render(run).rendered, stack, services);
         const hold = { clusterId, stackName: stack, holder: holderOf(values) };
         const app = services.get(`${stack}_app`) ?? new Map<string, string>();

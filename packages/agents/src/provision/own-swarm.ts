@@ -901,7 +901,7 @@ export async function provisionOwnSwarm(
     runs && companionsOf(plan).length > 0 ? await swarmServiceUses(session.remote, stackName) : [];
   // Without an image this run changes nothing on the Swarm.
   if (image !== undefined) requireNoOldSwarmCompanion(plan, stackName, uses, rerun);
-  const { rendered, configFiles, ports, images, withImages } = ownSwarmStack(
+  const { rendered, configFiles, ports, images, serviceImages } = ownSwarmStack(
     plan,
     runtimeCtx,
     resolved.dataNodeId,
@@ -1158,18 +1158,15 @@ export async function provisionOwnSwarm(
     timerName: `opscrew-swarm-drill-${plan.app.name}.timer`,
     scriptPath: `/srv/apps/${plan.app.name}/swarm-drill.sh`,
   };
-  const units =
+  const scheduleUnits =
     snapshotScheduleOf(plan) !== undefined
       ? renderOwnSwarmSnapshotUnits(plan, {
           clusterId: resolved.clusterId,
           dataNodeId: resolved.dataNodeId,
+          // A restore drill starts the image the stack runs.
+          images: serviceImages,
         })
       : undefined;
-  // A restore drill starts the image the stack runs.
-  const scheduleUnits =
-    units?.drill === undefined
-      ? units
-      : { ...units, drill: { ...units.drill, script: withImages(units.drill.script) } };
   const schedulePlan =
     scheduleUnits !== undefined
       ? planSwarmSnapshotSchedule({
