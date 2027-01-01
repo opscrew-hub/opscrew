@@ -1,6 +1,6 @@
 // Feature 122: what the Git host and the commands that write there say to `environment.secrets:
 // server` (T12201, FR-12202).
-import { OpsCrewError } from "@opscrew/core";
+import { OpsCrewError, tokenRefused } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { DEPLOY_SECRETS, FORGE_REGISTRY_TOKEN_SECRET } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
@@ -125,22 +125,28 @@ describe("what the Git host has beside the deploy secrets (122, FR-12202)", () =
     }
   });
 
-  it("says so when GitHub's token can't look into the environment", async () => {
-    const source = {
+  it("says so when GitHub's token can't look into the environment, and stops on another failure", async () => {
+    const failing = (error: OpsCrewError) => ({
       ...{ owner: "ana", repo: "shop" },
       api: {
         actionsSecretExists: async () => false,
         environmentSecretExists: async () => {
-          throw new OpsCrewError("PROVIDER_ERROR", "GitHub refused.");
+          throw error;
         },
       },
-    };
+    });
+    const source = failing(tokenRefused(403, "GitHub refused."));
     const deps = await createTestPhaseDeps();
     const warn = vi.spyOn(deps.reporter, "warn");
     await requireServerSecrets(deps, source, onServer());
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls[0]?.[0]).toContain(`GitHub environment ${ENVIRONMENT}`);
     expect(warn.mock.calls[0]?.[0]).toContain("OPSCREW_RECOVERY_KEY");
+
+    const down = failing(new OpsCrewError("PROVIDER_ERROR", "GitHub did not answer."));
+    const error = await failure(() => requireServerSecrets(deps, down, onServer()));
+    expect(error.message).toBe("GitHub did not answer.");
+    expect(warn).toHaveBeenCalledTimes(1);
   });
 
   it("asks nothing for a plan that keeps its secrets at the Git host", async () => {

@@ -10,7 +10,7 @@
  */
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { isUserFacingError, listText, OpsCrewError } from "@opscrew/core";
+import { isForbidden, isUserFacingError, listText, OpsCrewError } from "@opscrew/core";
 import {
   agentSecret,
   DEPLOY_SECRETS,
@@ -138,7 +138,7 @@ export async function secretsLeftAtHost(
     }
   } catch (error) {
     // A token without Environments: Read, which an app that never used one needs nowhere else.
-    if (!isUserFacingError(error)) throw error;
+    if (!isForbidden(error)) throw error;
     return { places, unread: environment };
   }
   return { places };

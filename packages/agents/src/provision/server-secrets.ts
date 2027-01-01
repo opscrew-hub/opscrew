@@ -18,7 +18,7 @@ import {
   readDeploySecrets,
 } from "@opscrew/connector-ssh-host";
 import type { PhaseName, RemoteExec } from "@opscrew/contracts";
-import { isUserFacingError, listText, OpsCrewError, writeFileAtomic } from "@opscrew/core";
+import { isForbidden, listText, OpsCrewError, writeFileAtomic } from "@opscrew/core";
 import { EDGE_PROVIDERS } from "@opscrew/edge-providers";
 import { deploySecretName, deploySecretNamesFor, githubEnvironment } from "@opscrew/iac-templates";
 import {
@@ -111,7 +111,7 @@ export async function requireServerSecrets(
       return await source.api.environmentSecretExists(source.owner, source.repo, environment, name);
     } catch (error) {
       // A token without Environments: Read, which an app that never used one needs nowhere else.
-      if (!isUserFacingError(error)) throw error;
+      if (!isForbidden(error)) throw error;
       unread = true;
       return false;
     }
@@ -457,24 +457,40 @@ export async function recordedHostCopies(
 }
 
 /**
+ * Whose deploy secrets the pipeline on the deploy branch reads, as the Git host has it: the app's
+ * server's `store`, the Git `host`'s, or `none` without a pipeline there; `undefined` when the branch
+ * can't be read.
+ */
+async function branchReads(
+  deps: Pick<PhaseDeps, "paths" | "runner">,
+  plan: DeployPlan,
+  defaultBranch: string,
+): Promise<"store" | "host" | "none" | undefined> {
+  const { sha, read } = await deploymentBranchSnapshot(deps, workflowBranch(plan, defaultBranch));
+  if (sha === undefined) return undefined;
+  const pipeline = await readWorkflowScripts(plan, read);
+  if (pipeline === undefined) return "none";
+  return pipeline.includes(DEPLOY_SECRETS_STORE) ? "store" : "host";
+}
+
+/**
  * Whether the pipeline on the deploy branch, as the Git host has it, reads the app's server's store;
  * `undefined` when the branch can't be read.
  */
 export async function branchReadsStore(
-  deps: Pick<PhaseDeps, "paths" | "runner">,
-  plan: DeployPlan,
-  defaultBranch: string,
+  ...of: Parameters<typeof branchReads>
 ): Promise<boolean | undefined> {
-  const { sha, read } = await deploymentBranchSnapshot(deps, workflowBranch(plan, defaultBranch));
-  if (sha === undefined) return undefined;
-  return (await readWorkflowScripts(plan, read))?.includes(DEPLOY_SECRETS_STORE) === true;
+  const reads = await branchReads(...of);
+  return reads === undefined ? undefined : reads === "store";
 }
 
 /**
  * Stops a change of some secrets while the next deploy may still read the Git host's copies, which
  * would bring the old values back: until a deploy has read the server's store, and while the deploy
  * branch's pipeline doesn't. The mark of the last read alone isn't enough, since it stays there from
- * before a move back that was never finished. A Git host without copies has nothing to bring back.
+ * before a move back that was never finished. A record without the host's copies says only what this
+ * computer stored, so it excuses a missing mark, a branch that can't be read and one without a
+ * pipeline, never a pipeline that reads the Git host's.
  * @throws OpsCrewError `PHASE_PRECONDITION`; nothing was changed.
  */
 async function requireMovedOver(
@@ -482,31 +498,30 @@ async function requireMovedOver(
   plan: DeployPlan,
   look: DeploySecretsLook,
 ): Promise<void> {
-  if ((await recordedHostCopies(deps, plan))?.length === 0) return;
+  const noneRecorded = (await recordedHostCopies(deps, plan))?.length === 0;
   const refusal = (why: string, hint: string) =>
     new OpsCrewError("PHASE_PRECONDITION", `${why} Nothing was changed.`, {
       hint: `${hint}, then run the command again.`,
     });
-  if (look.used === undefined) {
+  if (look.used === undefined && !noneRecorded) {
     throw refusal(
       "No deploy has read the deploy secrets on the app's own server yet, so the next one may still use the Git host's copies, with the old value.",
       "Merge OpsCrew's pull request and let the deploy pass",
     );
   }
   // The plan schema refuses a promoted environment, so its pipeline is on its own branch.
-  const read = await branchReadsStore(deps, plan, plan.cicd.branch);
-  if (read === undefined) {
+  const reads = await branchReads(deps, plan, plan.cicd.branch);
+  if (reads === "store" || (noneRecorded && reads !== "host")) return;
+  if (reads === undefined) {
     throw refusal(
       "OpsCrew couldn't read the deploy branch to see that its pipeline reads the deploy secrets on the app's own server, and not the Git host's copies, with the old value.",
       "Check that `git fetch` works here",
     );
   }
-  if (!read) {
-    throw refusal(
-      "The deploy branch's pipeline still reads the Git host's copies of the deploy secrets, so the next deploy would bring the old value back.",
-      `Run \`opscrew provision${await flagsOf(deps)}\`, merge its pull request and let the deploy pass`,
-    );
-  }
+  throw refusal(
+    "The deploy branch's pipeline still reads the Git host's copies of the deploy secrets, so the next deploy would bring the old value back.",
+    `Run \`opscrew provision${await flagsOf(deps)}\`, merge its pull request and let the deploy pass`,
+  );
 }
 
 const flagsOf = ({ paths: { root, environment, app } }: Pick<PhaseDeps, "paths">) =>

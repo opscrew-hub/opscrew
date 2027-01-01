@@ -1,6 +1,6 @@
 // Feature 122, T12206: an environment's deploy secrets move to the app's own server and back, and the
 // commands say where they are (FR-12210, FR-12211, FR-12213, SC-12202, D7, D9).
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
@@ -9,6 +9,7 @@ import type { RuntimeContext } from "@opscrew/iac-templates";
 import { type DeployPlan, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { recordTeardown, removeDeploySecrets } from "../destroy/common";
+import { environmentPaths } from "../environments/paths";
 import { generatedValuesFile } from "../shared/app-secrets";
 import { keptStoreVersion } from "../shared/secret-dates";
 import {
@@ -26,6 +27,7 @@ import {
   storeServerSecrets,
   testPlan,
   withServerSecrets,
+  writeStagingPlan,
 } from "../testing";
 import { changeAppValues, checkValueChange, serverSecretsNote } from "../values";
 import { writeAppValues } from "../values/record";
@@ -70,15 +72,15 @@ const MOVED = Object.keys(SECRETS).filter((name) => name !== "OPSCREW_BUILD_ENV"
 /** An app at GitHub, its server, and the deploy branch as GitHub has it. */
 async function world(options: { approve?: (title: string) => boolean } = {}) {
   const handler = new ScriptedApprovalHandler(({ title }) => options.approve?.(title) ?? true);
-  /** The pipeline on the deploy branch; `undefined`: the branch can't be fetched. */
-  const branch: { pipeline: string | undefined } = { pipeline: "secrets.OPSCREW_APP_ENV" };
+  /** The pipeline on the deploy branch; `null`: none there; `undefined`: the branch can't be fetched. */
+  const branch: { pipeline: string | null | undefined } = { pipeline: "secrets.OPSCREW_APP_ENV" };
   const runner = new ScriptedRunner((_command, args) => {
     const ok = (stdout: string) => ({ exitCode: 0, stdout, stderr: "" });
     if (args.includes("fetch"))
       return { ...ok(""), exitCode: branch.pipeline === undefined ? 1 : 0 };
     if (args.includes("rev-parse")) return ok("c".repeat(40));
     if (args.includes("show")) {
-      return String(args.at(-1)).endsWith(plan.cicd.workflowPath)
+      return branch.pipeline !== null && String(args.at(-1)).endsWith(plan.cicd.workflowPath)
         ? ok(branch.pipeline ?? "")
         : { ...ok(""), exitCode: 1 };
     }
@@ -211,12 +213,14 @@ describe("moving to the app's own server (122, FR-12210, SC-12202)", () => {
     expect(w.said()).toMatch(/Only you can replace [^:]*STRIPE_SECRET_KEY/);
   });
 
-  it("keeps them when the user refuses, and while the branch has the old pipeline or can't be read", async () => {
-    for (const how of ["refused", "old pipeline", "no branch"]) {
+  it("keeps them when the user refuses, before a deploy, and while the branch has the old pipeline or can't be read", async () => {
+    for (const how of ["refused", "no deploy", "old pipeline", "no branch"]) {
       const w = await world({ approve: (title) => how !== "refused" || title !== DELETES });
       await w.provision(atHost);
       await w.provision(plan);
       w.deploy(plan);
+      // Merged, and its deploy failed or hasn't run.
+      if (how === "no deploy") w.store.used = undefined;
       if (how === "old pipeline") w.branch.pipeline = "secrets.OPSCREW_APP_ENV";
       if (how === "no branch") w.branch.pipeline = undefined;
       await w.provision(plan);
@@ -224,6 +228,23 @@ describe("moving to the app's own server (122, FR-12210, SC-12202)", () => {
       expect(w.titles().includes(DELETES)).toBe(how === "refused");
       if (how === "refused") expect(w.said()).toContain("still has the app's");
     }
+  });
+
+  it("keeps one that another environment also reads, and deletes the rest", async () => {
+    const w = await world();
+    await w.provision(atHost);
+    await w.provision(plan);
+    w.deploy(plan);
+    await writeStagingPlan(w.deps.paths.root, atHost);
+    const staging = environmentPaths(w.deps.paths, "staging").files.deploySecrets;
+    await mkdir(dirname(staging), { recursive: true });
+    await writeFile(staging, JSON.stringify({ repo: "acme/shop", names: ["OPSCREW_HOST"] }));
+    await w.provision(plan);
+    expect([...w.api.secrets.keys()].sort()).toEqual(["OPSCREW_BUILD_ENV", "OPSCREW_HOST"]);
+    expect(w.said()).toContain("another app or environment also reads it");
+    const asked = w.handler.requests.at(-1);
+    expect(asked?.title).toBe("Delete 3 deploy secrets from GitHub for acme/shop");
+    expect(asked?.details).not.toContain("OPSCREW_HOST");
   });
 
   it("finds them in a GitHub environment, and the agent's token", async () => {
@@ -309,6 +330,31 @@ describe("moving to the app's own server (122, FR-12210, SC-12202)", () => {
     await w.change(plan, NEW_KEY);
     expect(w.store.secrets?.OPSCREW_APP_ENV).toContain(NEW_KEY);
   });
+
+  it("changes none on a computer without a record while the branch reads GitHub's", async () => {
+    const w = await world();
+    await w.provision(atHost);
+    await rm(w.deps.paths.files.deploySecrets);
+    await w.provision(plan);
+    const error = await failure(w.change(plan, NEW_KEY));
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    expect(error.message).toContain("still reads the Git host's");
+    expect(w.store.secrets?.OPSCREW_APP_ENV).toBe(ENV);
+    // Merged: the next deploy reads the server's, though none has yet.
+    w.branch.pipeline = "cd .deploy-secrets";
+    await w.change(plan, NEW_KEY);
+    expect(w.store.secrets?.OPSCREW_APP_ENV).toContain(NEW_KEY);
+  });
+
+  it("changes one of an app that never had any at GitHub before its first deploy", async () => {
+    for (const pipeline of [null, undefined]) {
+      const w = await world();
+      w.branch.pipeline = pipeline;
+      await w.provision(plan);
+      await w.change(plan, NEW_KEY);
+      expect(w.store.secrets?.OPSCREW_APP_ENV).toContain(NEW_KEY);
+    }
+  });
 });
 
 describe("moving back to the Git host (122, FR-12210)", () => {
@@ -366,6 +412,19 @@ describe("moving back to the Git host (122, FR-12210)", () => {
     w.deploy(plan);
     await w.change(plan, NEW_KEY);
     expect(w.store.secrets?.OPSCREW_APP_ENV).toContain(NEW_KEY);
+  });
+
+  it("changes none with the record of an earlier move while the branch reads GitHub's again", async () => {
+    const w = await moved();
+    const record = await readFile(w.deps.paths.files.deploySecrets, "utf8");
+    // Another computer moves it back, deploys and moves it over once more, without a merge.
+    await w.provision(atHost);
+    w.deploy(atHost);
+    await w.provision(plan);
+    await writeFile(w.deps.paths.files.deploySecrets, record);
+    const error = await failure(w.change(plan, NEW_KEY));
+    expect(error.message).toContain("still reads the Git host's");
+    expect(w.store.secrets?.OPSCREW_APP_ENV).toBe(ENV);
   });
 
   it("keeps the server's when the user refuses, and says how to go on", async () => {
