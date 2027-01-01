@@ -254,7 +254,9 @@ environment:
   that file too, because the list is the newest one.
 - **After `--no-encrypted-files`:** the plain files of earlier deploys stay in `.files/` on each server.
   OpsCrew names the folder. Delete it once a deploy without them runs. If you take the setting out of
-  `opscrew/plan.yaml` yourself, `provision` names the folder when it removes the runner's key.
+  `opscrew/plan.yaml` yourself, `provision` names the folder when it removes the runner's key. While
+  `environment.encryptedEnvFile` stays, the key stays too and nothing names the folder: delete
+  `/srv/apps/<app>/.files` yourself.
 
 ### Secrets the image's build needs
 

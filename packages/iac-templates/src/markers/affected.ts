@@ -38,7 +38,7 @@ const FOREIGN_PIPELINE =
 
 /** What a build with Railpack left out until 0.2.19 (feature 127). */
 const RAILPACK_WITHOUT_SECRETS =
-  "If Railpack builds your app (app.build.builder in opscrew/plan.yaml), its image was built without the build's secret values, and nothing said so. Those are the variables with `buildSecret: true`, such as NPM_TOKEN and COMPOSER_AUTH (since 0.2.18), and the ones with `secret: true` that the build reads, such as a NEXT_PUBLIC_ one (since 0.1.1). `npx opscrew provision` writes a pipeline that passes them, and the first deploy with it builds the image again. An app with another builder isn't affected.";
+  "If Railpack builds your app (app.build.builder in opscrew/plan.yaml), its image was built without the build's secret values, and nothing said so. Those are the variables with `buildSecret: true`, such as NPM_TOKEN and COMPOSER_AUTH (since 0.2.18), and the ones with `secret: true` that the build reads, such as a NEXT_PUBLIC_ one (since 0.1.1). `npx opscrew provision` writes a pipeline that passes them, and the next image it builds has them. An environment you promote to gets that image with its next promotion. An app with another builder isn't affected.";
 
 /** Known-affected template revisions bundled into this CLI. */
 export const AFFECTED_REVISIONS: readonly AffectedRevision[] = [
