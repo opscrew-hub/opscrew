@@ -1,5 +1,5 @@
 import { rename, rm } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
+import { join, posix, win32 } from "node:path";
 import { canonicalSshSource, isPublicAddress, MAX_SSH_SOURCES } from "@opscrew/connector-ssh-host";
 import {
   currentProjectFile,
@@ -172,8 +172,16 @@ export type OwnHome = z.output<typeof OwnHomeSchema>;
  * (`own.shares`): where that app's repository is on this computer. Local only, never committed.
  */
 const SharesFolderSchema = z.strictObject({
-  /** The first app's repository folder on this computer (absolute). */
-  root: z.string().min(1).refine(isAbsolute, { message: "must be an absolute folder" }),
+  /**
+   * The first app's repository folder on the computer that recorded it: absolute there, on Windows
+   * or not. The recovery copy brings it to other systems (#783), so a reader asks `isFolderHere`.
+   */
+  root: z
+    .string()
+    .min(1)
+    .refine((root) => posix.isAbsolute(root) || win32.isAbsolute(root), {
+      message: "must be an absolute folder",
+    }),
   /** Its app key (absent: the repository's first app) and its environment. */
   app: AppKeySchema.optional(),
   environment: EnvironmentNameSchema.default("prod"),

@@ -327,6 +327,10 @@ describe("a second app's site beside a first app without one (108)", () => {
     expect(await secondAppPortsLines(s.deps, inventoryWithPorts())).toEqual([
       `OpsCrew couldn't read the plan of "shop", so it doesn't know whether the firewall of its server lets 2466/udp and 2467/udp in.`,
     ]);
+    await rm(s.shared.ref.root, { recursive: true, force: true });
+    expect(await secondAppPortsLines(s.deps, inventoryWithPorts())).toEqual([
+      `The folder of "shop" isn't on this computer, so OpsCrew can't read in its plan whether the firewall of its server lets 2466/udp and 2467/udp in.`,
+    ]);
   });
 
   it("with the server's facts, the last line says when to skip the step (095)", async () => {

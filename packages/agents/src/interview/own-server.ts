@@ -38,6 +38,7 @@ import {
 import { ownServerKeyFile } from "../shared/own-server";
 import { readFacts, SHARED_SERVER_SECRET } from "../shares/facts";
 import { isOutsideRepository } from "../shares/outside-repository";
+import { isFolderHere, isPathHere } from "../shares/reference";
 import {
   booleanAnswer,
   FIX_ANSWERS_HINT,
@@ -637,6 +638,9 @@ function sharesFolder(answer: unknown, context: Pick<OwnServerContext, "root" | 
     { agent: false, keyPath: String(answer).trim() },
     context.env ?? {},
   );
+  // A folder recorded on Windows, kept from the last interview: never one inside this repository.
+  if (typed !== undefined && /^(?:[A-Za-z]:[\\/]|\\\\)/.test(typed) && !isPathHere(typed))
+    return typed;
   return context.root === undefined ? resolve(typed ?? "") : resolve(context.root, typed ?? "");
 }
 
@@ -1484,15 +1488,6 @@ export function answersToAdoptedServer(
   });
 }
 
-/** True when `path` is a folder on this computer. */
-async function isFolder(path: string): Promise<boolean> {
-  try {
-    return (await stat(path)).isDirectory();
-  } catch {
-    return false;
-  }
-}
-
 /** True when `path` is a file on this computer. */
 async function isFile(path: string): Promise<boolean> {
   try {
@@ -1596,7 +1591,7 @@ export async function answersToSharedServer(
   let root = previous?.root;
   if (given("shares")) {
     root = sharesFolder(text("shares"), context);
-    if (!(await isFolder(root))) {
+    if (!isFolderHere(root)) {
       problems.push(
         `server.shares: there is no folder ${root} on this computer; give the repository folder of the app whose server this app shares`,
       );

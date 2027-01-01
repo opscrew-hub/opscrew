@@ -22,6 +22,7 @@ import {
   type SharesReference,
 } from "../shared/server-record";
 import { type FirstApp, firstApp } from "./first-app";
+import { isFolderHere } from "./reference";
 
 /** What {@link secondAppLogin} needs from the phase. */
 export type SecondAppLoginDeps = OwnServerDeps & Pick<PhaseDeps, "clock">;
@@ -112,13 +113,13 @@ function notJoined(error: unknown): unknown {
 
 /**
  * A changed host key, said as the first app's: its pin is the one checked, and its repository
- * (`ref.root`) is where the server's keys are dealt with. This login takes no `--host-key`.
+ * (`ref.root`, named when it is on this computer) is where the server's keys are dealt with. This login takes no `--host-key`.
  */
 function changedKey(ref: SharesReference): NonNullable<LoginWords["changedKey"]> {
   return {
     message:
       "The server's SSH host key differs from the one the app it belongs to pinned on this computer. OpsCrew stopped and changed nothing.",
-    hint: `Check the server in its provider's console: if nobody rebuilt it or changed its SSH keys, someone may be intercepting the connection. The server is that app's, so deal with its keys in the repository of that app (${ref.root}), then run this command again.`,
+    hint: `Check the server in its provider's console: if nobody rebuilt it or changed its SSH keys, someone may be intercepting the connection. The server is that app's, so deal with its keys in the repository of that app${isFolderHere(ref.root) ? ` (${ref.root})` : ""}, then run this command again.`,
   };
 }
 

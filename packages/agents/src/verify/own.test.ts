@@ -304,6 +304,7 @@ describe("runVerify on a server the user owns", () => {
     });
     const deps = await setup(joinedPlan, { host: OWN_IPV4, port: 22 });
     const root = join(deps.paths.root, "elsewhere", "bot");
+    await mkdir(root, { recursive: true });
     await recordOwnServer(deps.paths, {
       host: OWN_IPV4,
       port: 22,

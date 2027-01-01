@@ -181,6 +181,21 @@ describe("siteWebPorts (108, FR-10805, FR-10807)", () => {
     }
   });
 
+  it("says that the first app's folder isn't on this computer, without its path (#783)", async () => {
+    const s = await secondAppProject();
+    await rm(s.shared.ref.root, { recursive: true, force: true });
+    const step = `Run \`opscrew status\` for this app on a computer that has the folder of "shop": it says whether the firewall fits this site.`;
+    expect(await siteWebPorts(s.deps, SITES.cloudflare)).toEqual({
+      serving: "cloudflare",
+      notice: {
+        kind: "unreadable",
+        message: `The folder of "shop" isn't on this computer, so OpsCrew can't read in its plan whether the firewall of its server lets the right visitors reach ports 80 and 443.`,
+        step,
+        reported: step,
+      },
+    });
+  });
+
   it("says nothing beside a first app with a website, whose own plan decides", async () => {
     const s = await secondAppProject();
     expect((await siteWebPorts(s.deps, SITES.cloudflare))?.notice).toBeUndefined();

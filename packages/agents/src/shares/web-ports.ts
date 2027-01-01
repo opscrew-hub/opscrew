@@ -18,7 +18,7 @@ import { checkResult } from "../shared/check-results";
 import { appliedWebPorts } from "../shared/provisioned-plan";
 import type { OwnShares } from "../shared/server-record";
 import { servesWeb } from "./first-app";
-import { firstAppPaths, readShares } from "./reference";
+import { firstAppPaths, isFolderHere, readShares } from "./reference";
 
 /**
  * How a website is served: through Cloudflare's proxy, with DNS only, behind another edge provider,
@@ -32,6 +32,8 @@ export interface FirstAppWeb {
   app: string;
   /** Its repository folder here; absent when this app has only the server's facts. */
   root?: string;
+  /** This app knows it by a folder that isn't on this computer, as in CI (#783). */
+  away?: true;
   /** Its plan (in the facts, as it was exported); absent when it couldn't be read. */
   plan?: DeployPlan;
 }
@@ -117,6 +119,17 @@ export function webPorts(serving: SiteServing, first: FirstAppWeb): WebPorts {
   });
   if (plan === undefined) {
     if (serving === "tunnel") return { serving };
+    if (first.away === true) {
+      return {
+        serving,
+        notice: notice(
+          "unreadable",
+          `The folder of "${app}" isn't on this computer, so OpsCrew can't read in its plan whether the firewall of its server lets the right visitors reach ports 80 and 443.`,
+          () =>
+            `Run \`opscrew status\` for this app on a computer that has the folder of "${app}": it says whether the firewall fits this site.`,
+        ),
+      };
+    }
     return {
       serving,
       notice: notice(
@@ -226,8 +239,8 @@ function firstAppStep(
 /**
  * The first app of the second app `plan` for {@link webPorts}, from this app's reference to it: its
  * folder on this computer or the server's facts. `undefined` for any other app, or when this
- * computer has no reference. A plan that is missing or damaged there is left out, never an error:
- * this app's own commands go on.
+ * computer has no reference. A folder that isn't here, or a plan that is missing or damaged there,
+ * is left out, never an error: this app's own commands go on.
  */
 export async function readFirstAppWeb(
   deps: { paths: ProjectPaths },
@@ -237,6 +250,7 @@ export async function readFirstAppWeb(
   const ref = await readShares(deps.paths);
   if (ref === undefined) return undefined;
   if ("facts" in ref) return { app: ref.facts.plan.app.name, plan: ref.facts.plan };
+  if (!isFolderHere(ref.root)) return { app: plan.target.shares.app, away: true };
   const first = await firstPlanIn(deps, ref);
   return first === undefined
     ? { app: plan.target.shares.app, root: ref.root }

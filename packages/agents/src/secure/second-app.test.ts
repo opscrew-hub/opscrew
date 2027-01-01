@@ -148,6 +148,7 @@ describe("runSecure of a second app", () => {
   it("warns while its site can be reached past Cloudflare, without this computer's folders in the report (108)", async () => {
     const deps = await secondApp();
     const root = join(deps.paths.root, "elsewhere", "shop");
+    await mkdir(root, { recursive: true });
     const { plan } = firstAppPaths(deps.paths, { root, environment: "prod" }).files;
     const limits = { sharedWeb: "cloudflare" };
     const limited = { webPortsOpenTo: "cloudflare" };

@@ -154,6 +154,11 @@ export async function secondAppPortsLines(
   if (first === undefined) return [];
   const { app, root } = first;
   if (first.plan === undefined) {
+    if (first.away === true) {
+      return [
+        `The folder of "${app}" isn't on this computer, so OpsCrew can't read in its plan whether the firewall of its server lets ${listText(wanted)} in.`,
+      ];
+    }
     return [
       `OpsCrew couldn't read the plan of "${app}", so it doesn't know whether the firewall of its server lets ${listText(wanted)} in.`,
     ];

@@ -1,7 +1,8 @@
-import { join } from "node:path";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { resolveProjectPaths } from "@opscrew/core";
 import { describe, expect, it } from "vitest";
-import { recordOwnServer } from "../shared/server-record";
+import { readOwnServer, recordOwnServer } from "../shared/server-record";
 import {
   createTestPhaseDeps,
   ED25519_FINGERPRINT,
@@ -10,7 +11,22 @@ import {
   sharedServerProject,
 } from "../testing";
 import { exportFacts } from "./facts";
-import { firstAppFolderNeeded, firstAppPaths, readShares } from "./reference";
+import {
+  firstAppFolderNeeded,
+  firstAppPaths,
+  hasFirstAppFolder,
+  isPathHere,
+  readShares,
+  requireFirstAppHere,
+} from "./reference";
+
+/** A first app's folder as another computer recorded it: the other system's path, then this one's. */
+const OTHER_COMPUTERS = [
+  process.platform === "win32" ? "/home/you/code/shop" : "D:\\apps\\shop",
+  process.platform === "win32"
+    ? "D:\\opscrew-no-such-folder\\shop"
+    : "/opscrew-no-such-folder/shop",
+];
 
 /** The server's facts of the first app, as its project exports them. */
 function factsOf(project: SharedServerProject) {
@@ -52,6 +68,7 @@ describe("firstAppPaths", () => {
   it("lays out the first app's repository as every phase does, with this computer's OpsCrew home", async () => {
     const deps = await createTestPhaseDeps();
     const root = join(deps.paths.root, "elsewhere", "shop");
+    await mkdir(root, { recursive: true });
     const paths = firstAppPaths(deps.paths, { root, environment: "prod" });
     expect(paths).toEqual(resolveProjectPaths(root, { env: { OPSCREW_HOME: deps.paths.homeDir } }));
     expect(paths.files.deployKey.startsWith(deps.paths.homeDir)).toBe(true);
@@ -60,12 +77,65 @@ describe("firstAppPaths", () => {
   it("takes the first app's app key and environment", async () => {
     const deps = await createTestPhaseDeps();
     const root = join(deps.paths.root, "elsewhere", "shop");
+    await mkdir(root, { recursive: true });
     const paths = firstAppPaths(deps.paths, { root, app: "admin", environment: "staging" });
     expect(paths.app).toBe("admin");
     expect(paths.environment).toBe("staging");
     expect(paths.files.plan).toBe(
       join(root, "opscrew", "apps", "admin", "environments", "staging", "plan.yaml"),
     );
+  });
+});
+
+describe("a first app's folder that isn't on this computer, as in CI (#783)", () => {
+  it("tells this system's full paths from the other's", () => {
+    for (const path of ["D:\\apps\\shop", "d:/apps/shop", "\\\\nas\\apps\\shop"]) {
+      expect([path, isPathHere(path, "win32"), isPathHere(path, "linux")]).toEqual([
+        path,
+        true,
+        false,
+      ]);
+    }
+    for (const path of ["/home/you/shop", "/Users/you/shop"]) {
+      expect([path, isPathHere(path, "win32"), isPathHere(path, "linux")]).toEqual([
+        path,
+        false,
+        true,
+      ]);
+    }
+  });
+
+  it.each(OTHER_COMPUTERS)(
+    "reads the record with %s, and stops only what needs the folder",
+    async (root) => {
+      const { deps, own } = await sharedServerProject();
+      // As the recovery copy brings it: the file another system wrote, restored as it is.
+      const file = join(deps.paths.stateDir, "server.json");
+      const record = JSON.parse(await readFile(file, "utf8"));
+      record.own = { ...record.own, shares: { root, environment: "prod" } };
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, JSON.stringify(record));
+
+      const ref = await readShares(deps.paths);
+      expect(ref).toEqual({ root, environment: "prod" });
+      expect((await readOwnServer(deps.paths))?.host).toBe(own.host);
+      if (ref === undefined || "facts" in ref) throw new Error("expected a folder");
+      expect(hasFirstAppFolder(ref)).toBe(false);
+      const stop = {
+        code: "PHASE_PRECONDITION",
+        message:
+          "This command needs the repository folder of the app whose server this app shares, and that folder isn't on this computer: it checks there that the two apps fit together. Nothing was changed.",
+        hint: expect.stringContaining("`opscrew shares export`"),
+      };
+      expect(() => firstAppPaths(deps.paths, ref)).toThrow(expect.objectContaining(stop));
+      await expect(requireFirstAppHere(deps.paths)).rejects.toMatchObject(stop);
+    },
+  );
+
+  it("lets a command go on with the folder here, or with no first app", async () => {
+    const { deps } = await sharedServerProject();
+    await expect(requireFirstAppHere(deps.paths)).resolves.toBeUndefined();
+    await expect(requireFirstAppHere((await createTestPhaseDeps()).paths)).resolves.toBeUndefined();
   });
 });
 

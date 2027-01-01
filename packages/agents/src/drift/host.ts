@@ -75,6 +75,7 @@ import { hasGameMigration } from "../game-migrate";
 import { readHomeNetwork, sshSourcesUnknown } from "../home/network";
 import { desiredHost, type OwnServerServices, ownTarget } from "../provision";
 import {
+  type FirstAppHost,
   hostPlanOptions,
   type OwnHomeRun,
   type OwnWebSources,
@@ -90,6 +91,7 @@ import { committedText, lastHostSetup, passwordLoginChoice, readDeployPublicKey 
 import { connectAndInspectOwnServer, type OwnServerSession } from "../shared/own-server";
 import { encryptedValues } from "../shared/values-file";
 import { servesWeb } from "../shares/first-app";
+import { hasFirstAppFolder, readShares } from "../shares/reference";
 import { PREVIEW_VALUES_FILE } from "../snapshot/drill-core";
 import {
   type AppContainer,
@@ -1334,7 +1336,8 @@ async function comparablePlan(
  * server at home is read as provision reads it ({@link driftHome}), its updater's token left as the
  * server has it. Never changes the server; the inspection is audited without the address. A second
  * app on a server OpsCrew created (`target.shares`) is compared with its own steps only, against
- * the first app's plan read from its folder, and has no host record.
+ * the first app's plan read from its folder (without it, {@link firstAppAway}), and has no host
+ * record.
  */
 export async function ownHostDrift(
   deps: PhaseDeps,
@@ -1376,6 +1379,7 @@ export async function ownHostDrift(
     ? await driftHome(deps, plan, { session, facts, host: options.own?.host })
     : undefined;
   const comparable = await comparablePlan(deps, plan);
+  const away = await firstAppAway(deps, plan);
   const desired = await desiredHost(
     deps,
     {
@@ -1385,6 +1389,7 @@ export async function ownHostDrift(
       ...(webSources !== undefined ? { webSources } : {}),
       ...(runner !== undefined ? { runner } : {}),
       ...(home !== undefined ? { home } : {}),
+      ...(away === undefined ? {} : { firstHost: away.host }),
     },
     {
       plan: comparable.plan,
@@ -1409,6 +1414,7 @@ export async function ownHostDrift(
     },
     setup,
   );
+  const notes = [comparable.note, away?.note].filter((note) => note !== undefined);
   // A second app's server is one OpsCrew created: cloud-init set it up, and it keeps no host
   // record (/etc/opscrew/host.json) to compare.
   return {
@@ -1417,7 +1423,27 @@ export async function ownHostDrift(
         (sharesOf(plan) === undefined || area !== "record") &&
         (comparable.note === undefined || area !== "drills"),
     ),
-    ...(comparable.note === undefined ? {} : { notes: [comparable.note] }),
+    ...(notes.length === 0 ? {} : { notes }),
+  };
+}
+
+/**
+ * A second app's first app when its folder isn't on this computer, as in CI (#783): only its name,
+ * which this app's own parts on the server are compared with, and `note` says what that leaves out.
+ */
+async function firstAppAway(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
+): Promise<{ host: FirstAppHost; note: string } | undefined> {
+  const app = sharesOf(plan)?.app;
+  const ref = app === undefined ? undefined : await readShares(deps.paths);
+  if (app === undefined || ref === undefined || "facts" in ref || hasFirstAppFolder(ref)) {
+    return undefined;
+  }
+  return {
+    // No web and no ports: it claims nothing this app's hostnames or ports could be compared with.
+    host: { app, hostnames: [], access: "public", memoryMb: 1, web: false },
+    note: `OpsCrew compared only this app's own parts on the server of "${app}". The folder of "${app}" isn't on this computer, so OpsCrew did not check that this app's hostnames and ports still fit beside that app's: run \`opscrew drift\` on a computer that has that folder for that.`,
   };
 }
 
