@@ -1273,7 +1273,7 @@ describe("the release snapshot on a storage server without services (076, #778)"
       'snapshot_cmd_take release --version "sha256:${running##*@sha256:}" > /dev/null || snap=$?',
     );
     // No Compose service runs there: nothing is left out for want of a container.
-    expect(step.run).not.toContain("docker compose ps");
+    expect(step.run).not.toContain('skip="$skip --skip $part"');
     const names = steps(plan).map((s) => s.id ?? s.name);
     expect(names.indexOf("outgoing")).toBeLessThan(names.indexOf(STEP));
     expect(names.indexOf(STEP)).toBeLessThan(names.indexOf("start"));
