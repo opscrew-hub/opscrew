@@ -341,7 +341,8 @@ npx opscrew vpn mesh headscale --control-url https://headscale.example.com --pol
     policy through Headscale's CLI (`headscale policy check --file` + `headscale policy set` /
     reload) inside the hash-approved host plan when `headscale` is present on the server (or with
     `--apply-policy`). Writing the first policy to an empty Headscale tailnet explicitly warns that
-    it switches the whole tailnet from allow-all to only the approved rules.
+    it switches the whole tailnet from allow-all to only the approved rules. When Headscale's
+    current policy can't be read, the command stops instead of taking it for an empty one.
 - **Self-hosted Headscale coordinator add-on (`v0.29.9`, BSD-3-Clause):** OpsCrew can deploy and
   manage a hardened Headscale coordinator right on your server behind OpsCrew's HTTPS reverse proxy
   (`opscrew-edge`: Caddy, nginx, or OpenLiteSpeed), pinned by image digest with SQLite WAL storage,
