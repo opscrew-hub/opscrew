@@ -490,7 +490,8 @@ export async function branchReadsStore(
  * branch's pipeline doesn't. The mark of the last read alone isn't enough, since it stays there from
  * before a move back that was never finished. A record without the host's copies says only what this
  * computer stored, so it excuses a missing mark, a branch that can't be read and one without a
- * pipeline, never a pipeline that reads the Git host's.
+ * pipeline, never a pipeline that reads the Git host's. One at a path the plan no longer names isn't
+ * seen: with copies this computer never recorded, it could still deploy them.
  * @throws OpsCrewError `PHASE_PRECONDITION`; nothing was changed.
  */
 async function requireMovedOver(
@@ -519,7 +520,9 @@ async function requireMovedOver(
     );
   }
   throw refusal(
-    "The deploy branch's pipeline still reads the Git host's copies of the deploy secrets, so the next deploy would bring the old value back.",
+    reads === "none"
+      ? "The deploy branch has no pipeline that reads the deploy secrets on the app's own server yet, and the Git host still has copies with the old value."
+      : "The deploy branch's pipeline still reads the Git host's copies of the deploy secrets, so the next deploy would bring the old value back.",
     `Run \`opscrew provision${await flagsOf(deps)}\`, merge its pull request and let the deploy pass`,
   );
 }

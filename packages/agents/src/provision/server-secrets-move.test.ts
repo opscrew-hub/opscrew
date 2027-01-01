@@ -399,13 +399,15 @@ describe("moving back to the Git host (122, FR-12210)", () => {
     await w.provision(plan);
     expect(w.store.used).toBe(w.store.version);
     expect(w.api.secrets.get("OPSCREW_APP_ENV")).toBe(ENV);
-    for (const pipeline of ["secrets.OPSCREW_APP_ENV", undefined]) {
+    for (const [pipeline, why] of [
+      ["secrets.OPSCREW_APP_ENV", "still reads the Git host's"],
+      [null, "has no pipeline"],
+      [undefined, "couldn't read the deploy branch"],
+    ] as const) {
       w.branch.pipeline = pipeline;
       const error = await failure(w.change(plan, NEW_KEY));
       expect(error.code).toBe("PHASE_PRECONDITION");
-      expect(error.message).toContain(
-        pipeline === undefined ? "couldn't read the deploy branch" : "still reads the Git host's",
-      );
+      expect(error.message).toContain(why);
     }
     expect(w.store.secrets?.OPSCREW_APP_ENV).toBe(ENV);
     // Merged: the next deploy reads the server's.
