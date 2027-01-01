@@ -229,6 +229,12 @@ export {
   renderGameAgentBounds,
   renderGameAgentFiles,
 } from "./runtime/game-agent";
+export {
+  ENCRYPTED_READER_FILE,
+  type EncryptedReaderRun,
+  encryptedReaderCommand,
+  renderEncryptedReader,
+} from "./runtime/encrypted-reader";
 export { renderGameAgentScript } from "./runtime/game-agent-script";
 export {
   appHealthcheck,
