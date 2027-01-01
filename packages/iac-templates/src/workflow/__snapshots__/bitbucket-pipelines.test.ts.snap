@@ -682,7 +682,11 @@ pipelines:
                       echo 'The rollback changes the database: the app'\\''s requests wait, and the app stops until the earlier version starts.'
                       saved=""
                       before="$(sed -n 's/^APP_IMAGE=//p' .env)"
-                      (umask 077; printf 'target=%s\\nAPP_IMAGE=%s\\nsaved=%s\\nchanged=%s\\n' "$target" "$before" "$saved" 0 > .database.changed)
+                      (umask 077; printf 'target=%s\\nAPP_IMAGE=%s\\nsaved=%s\\nchanged=%s\\n' "$target" "$before" "$saved" 0 > .database.changed) || {
+                        rm -f .database.changed
+                        echo '::error::OpsCrew could not write to the disk of the server, which may be full, so the rollback changed nothing there. Free some space and run opscrew rollback again.'
+                        exit 1
+                      }
                       trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
                       if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
                       docker compose stop app
@@ -1678,7 +1682,11 @@ pipelines:
                 echo 'The rollback changes the database: the app'\\''s requests wait, and the app stops until the earlier version starts.'
                 saved=""
                 before="$(sed -n 's/^APP_IMAGE=//p' .env)"
-                (umask 077; printf 'target=%s\\nAPP_IMAGE=%s\\nsaved=%s\\nchanged=%s\\n' "$target" "$before" "$saved" 0 > .database.changed)
+                (umask 077; printf 'target=%s\\nAPP_IMAGE=%s\\nsaved=%s\\nchanged=%s\\n' "$target" "$before" "$saved" 0 > .database.changed) || {
+                  rm -f .database.changed
+                  echo '::error::OpsCrew could not write to the disk of the server, which may be full, so the rollback changed nothing there. Free some space and run opscrew rollback again.'
+                  exit 1
+                }
                 trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
                 if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
                 docker compose stop app
@@ -2818,7 +2826,11 @@ pipelines:
                       echo 'The rollback changes the database: the app'\\''s requests wait, and the app stops until the earlier version starts.'
                       saved=""
                       before="$(sed -n 's/^APP_IMAGE=//p' .env)"
-                      (umask 077; printf 'target=%s\\nAPP_IMAGE=%s\\nsaved=%s\\nchanged=%s\\n' "$target" "$before" "$saved" 0 > .database.changed)
+                      (umask 077; printf 'target=%s\\nAPP_IMAGE=%s\\nsaved=%s\\nchanged=%s\\n' "$target" "$before" "$saved" 0 > .database.changed) || {
+                        rm -f .database.changed
+                        echo '::error::OpsCrew could not write to the disk of the server, which may be full, so the rollback changed nothing there. Free some space and run opscrew rollback again.'
+                        exit 1
+                      }
                       trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
                       if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
                       docker compose stop app
@@ -3814,7 +3826,11 @@ pipelines:
                 echo 'The rollback changes the database: the app'\\''s requests wait, and the app stops until the earlier version starts.'
                 saved=""
                 before="$(sed -n 's/^APP_IMAGE=//p' .env)"
-                (umask 077; printf 'target=%s\\nAPP_IMAGE=%s\\nsaved=%s\\nchanged=%s\\n' "$target" "$before" "$saved" 0 > .database.changed)
+                (umask 077; printf 'target=%s\\nAPP_IMAGE=%s\\nsaved=%s\\nchanged=%s\\n' "$target" "$before" "$saved" 0 > .database.changed) || {
+                  rm -f .database.changed
+                  echo '::error::OpsCrew could not write to the disk of the server, which may be full, so the rollback changed nothing there. Free some space and run opscrew rollback again.'
+                  exit 1
+                }
                 trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
                 if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
                 docker compose stop app
@@ -4954,7 +4970,11 @@ pipelines:
                       echo 'The rollback changes the database: the app'\\''s requests wait, and the app stops until the earlier version starts.'
                       saved=""
                       before="$(sed -n 's/^APP_IMAGE=//p' .env)"
-                      (umask 077; printf 'target=%s\\nAPP_IMAGE=%s\\nsaved=%s\\nchanged=%s\\n' "$target" "$before" "$saved" 0 > .database.changed)
+                      (umask 077; printf 'target=%s\\nAPP_IMAGE=%s\\nsaved=%s\\nchanged=%s\\n' "$target" "$before" "$saved" 0 > .database.changed) || {
+                        rm -f .database.changed
+                        echo '::error::OpsCrew could not write to the disk of the server, which may be full, so the rollback changed nothing there. Free some space and run opscrew rollback again.'
+                        exit 1
+                      }
                       trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
                       if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
                       docker compose stop app
@@ -5950,7 +5970,11 @@ pipelines:
                 echo 'The rollback changes the database: the app'\\''s requests wait, and the app stops until the earlier version starts.'
                 saved=""
                 before="$(sed -n 's/^APP_IMAGE=//p' .env)"
-                (umask 077; printf 'target=%s\\nAPP_IMAGE=%s\\nsaved=%s\\nchanged=%s\\n' "$target" "$before" "$saved" 0 > .database.changed)
+                (umask 077; printf 'target=%s\\nAPP_IMAGE=%s\\nsaved=%s\\nchanged=%s\\n' "$target" "$before" "$saved" 0 > .database.changed) || {
+                  rm -f .database.changed
+                  echo '::error::OpsCrew could not write to the disk of the server, which may be full, so the rollback changed nothing there. Free some space and run opscrew rollback again.'
+                  exit 1
+                }
                 trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout "$_registry" > /dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
                 if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
                 docker compose stop app

@@ -286,8 +286,9 @@ exports[`the deploy job per strategy > matches the snapshot for recreate 1`] = `
             _take_folder="$_take_id.partial"
             if [ "$_take_kind" = manual ]; then _take_folder="$_take_id.taking"; fi
             _take_in=.snapshots/"$_take_folder"
-            (umask 077 && mkdir -p .snapshots && rm -rf .snapshots/*.partial .snapshots/*.taking && mkdir "$_take_in" && : > .snapshots/snapshot.log) || return 1
-            snapshot_room || return 2
+            rm -rf .snapshots/*.partial .snapshots/*.taking || return 1
+            [ "$#" -eq 0 ] || snapshot_room || return 2
+            (umask 077 && mkdir -p .snapshots && mkdir "$_take_in" && : > .snapshots/snapshot.log) || { snapshot_room || return 2; return 1; }
             _take_done=""
             for _take_part in "$@"; do
               _take_rc=0
@@ -296,15 +297,16 @@ exports[`the deploy job per strategy > matches the snapshot for recreate 1`] = `
                 rm -f "$_take_in"/"$(part_file "$_take_part")"
               elif [ "$_take_rc" -ne 0 ]; then
                 printf 'The copy of %s failed.\\n' "$_take_part" >&2
+                _take_rc=1; snapshot_room || _take_rc=2
                 rm -rf "$_take_in"
-                return 1
+                return "$_take_rc"
               else
                 _take_done="$_take_done $_take_part"
               fi
               snapshot_room || return 2
             done
             _taken="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-            (umask 077 && echo "$_taken" > "$_take_in"/taken && snapshot_about "$_take_id" "$_take_kind" "$_taken" "$_take_version" "$_take_in" $_take_done > "$_take_in"/about.json) || return 1
+            (umask 077 && echo "$_taken" > "$_take_in"/taken && snapshot_about "$_take_id" "$_take_kind" "$_taken" "$_take_version" "$_take_in" $_take_done > "$_take_in"/about.json) || { snapshot_room || return 2; return 1; }
             rm -rf .snapshots/"$_take_id" && mv "$_take_in" .snapshots/"$_take_id"
           }
           snapshot_complete() {
@@ -474,6 +476,7 @@ exports[`the deploy job per strategy > matches the snapshot for recreate 1`] = `
               printf 'The snapshot %s holds no copy of %s, so nothing was changed.\\n' "$_id" "$_only" >&2
               return 1
             fi
+            if [ -n "$_parts" ] && ! snapshot_room; then printf 'The disk that holds %s has too little free space to copy the current data before the restore, so nothing was changed. Free some space and run opscrew restore again.\\n' "$APPS_DIR"/shop >&2; return 1; fi
             _held=""; if [ -f .snapshots/.held ]; then _held=1; fi
             _starts=", and the app starts again"
             if [ -n "$_held" ]; then _starts=", and the app stays stopped while opscrew restore holds it"; fi
@@ -1375,7 +1378,11 @@ exports[`the deploy job per strategy > matches the snapshot for recreate 1`] = `
             echo 'The rollback changes the database: the app'\\''s requests wait, and the app stops until the earlier version starts.'
             saved=""
             before="$(sed -n 's/^APP_IMAGE=//p' .env)"
-            (umask 077; printf 'target=%s\\nAPP_IMAGE=%s\\nsaved=%s\\nchanged=%s\\n' "$target" "$before" "$saved" 0 > .database.changed)
+            (umask 077; printf 'target=%s\\nAPP_IMAGE=%s\\nsaved=%s\\nchanged=%s\\n' "$target" "$before" "$saved" 0 > .database.changed) || {
+              rm -f .database.changed
+              echo '::error::OpsCrew could not write to the disk of the server, which may be full, so the rollback changed nothing there. Free some space and run opscrew rollback again.'
+              exit 1
+            }
             trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
             if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
             docker compose stop app
@@ -2086,8 +2093,9 @@ exports[`the deploy job per strategy > matches the snapshot for rolling 1`] = `
             _take_folder="$_take_id.partial"
             if [ "$_take_kind" = manual ]; then _take_folder="$_take_id.taking"; fi
             _take_in=.snapshots/"$_take_folder"
-            (umask 077 && mkdir -p .snapshots && rm -rf .snapshots/*.partial .snapshots/*.taking && mkdir "$_take_in" && : > .snapshots/snapshot.log) || return 1
-            snapshot_room || return 2
+            rm -rf .snapshots/*.partial .snapshots/*.taking || return 1
+            [ "$#" -eq 0 ] || snapshot_room || return 2
+            (umask 077 && mkdir -p .snapshots && mkdir "$_take_in" && : > .snapshots/snapshot.log) || { snapshot_room || return 2; return 1; }
             _take_done=""
             for _take_part in "$@"; do
               _take_rc=0
@@ -2096,15 +2104,16 @@ exports[`the deploy job per strategy > matches the snapshot for rolling 1`] = `
                 rm -f "$_take_in"/"$(part_file "$_take_part")"
               elif [ "$_take_rc" -ne 0 ]; then
                 printf 'The copy of %s failed.\\n' "$_take_part" >&2
+                _take_rc=1; snapshot_room || _take_rc=2
                 rm -rf "$_take_in"
-                return 1
+                return "$_take_rc"
               else
                 _take_done="$_take_done $_take_part"
               fi
               snapshot_room || return 2
             done
             _taken="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-            (umask 077 && echo "$_taken" > "$_take_in"/taken && snapshot_about "$_take_id" "$_take_kind" "$_taken" "$_take_version" "$_take_in" $_take_done > "$_take_in"/about.json) || return 1
+            (umask 077 && echo "$_taken" > "$_take_in"/taken && snapshot_about "$_take_id" "$_take_kind" "$_taken" "$_take_version" "$_take_in" $_take_done > "$_take_in"/about.json) || { snapshot_room || return 2; return 1; }
             rm -rf .snapshots/"$_take_id" && mv "$_take_in" .snapshots/"$_take_id"
           }
           snapshot_complete() {
@@ -2274,6 +2283,7 @@ exports[`the deploy job per strategy > matches the snapshot for rolling 1`] = `
               printf 'The snapshot %s holds no copy of %s, so nothing was changed.\\n' "$_id" "$_only" >&2
               return 1
             fi
+            if [ -n "$_parts" ] && ! snapshot_room; then printf 'The disk that holds %s has too little free space to copy the current data before the restore, so nothing was changed. Free some space and run opscrew restore again.\\n' "$APPS_DIR"/shop >&2; return 1; fi
             _held=""; if [ -f .snapshots/.held ]; then _held=1; fi
             _starts=", and the app starts again"
             if [ -n "$_held" ]; then _starts=", and the app stays stopped while opscrew restore holds it"; fi
@@ -3175,7 +3185,11 @@ exports[`the deploy job per strategy > matches the snapshot for rolling 1`] = `
             echo 'The rollback changes the database: the app'\\''s requests wait, and the app stops until the earlier version starts.'
             saved=""
             before="$(sed -n 's/^APP_IMAGE=//p' .env)"
-            (umask 077; printf 'target=%s\\nAPP_IMAGE=%s\\nsaved=%s\\nchanged=%s\\n' "$target" "$before" "$saved" 0 > .database.changed)
+            (umask 077; printf 'target=%s\\nAPP_IMAGE=%s\\nsaved=%s\\nchanged=%s\\n' "$target" "$before" "$saved" 0 > .database.changed) || {
+              rm -f .database.changed
+              echo '::error::OpsCrew could not write to the disk of the server, which may be full, so the rollback changed nothing there. Free some space and run opscrew rollback again.'
+              exit 1
+            }
             trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
             if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
             docker compose stop app
@@ -3938,8 +3952,9 @@ exports[`the deploy job per strategy > matches the snapshot with services, worke
             _take_folder="$_take_id.partial"
             if [ "$_take_kind" = manual ]; then _take_folder="$_take_id.taking"; fi
             _take_in=.snapshots/"$_take_folder"
-            (umask 077 && mkdir -p .snapshots && rm -rf .snapshots/*.partial .snapshots/*.taking && mkdir "$_take_in" && : > .snapshots/snapshot.log) || return 1
-            snapshot_room || return 2
+            rm -rf .snapshots/*.partial .snapshots/*.taking || return 1
+            [ "$#" -eq 0 ] || snapshot_room || return 2
+            (umask 077 && mkdir -p .snapshots && mkdir "$_take_in" && : > .snapshots/snapshot.log) || { snapshot_room || return 2; return 1; }
             _take_done=""
             for _take_part in "$@"; do
               _take_rc=0
@@ -3948,15 +3963,16 @@ exports[`the deploy job per strategy > matches the snapshot with services, worke
                 rm -f "$_take_in"/"$(part_file "$_take_part")"
               elif [ "$_take_rc" -ne 0 ]; then
                 printf 'The copy of %s failed.\\n' "$_take_part" >&2
+                _take_rc=1; snapshot_room || _take_rc=2
                 rm -rf "$_take_in"
-                return 1
+                return "$_take_rc"
               else
                 _take_done="$_take_done $_take_part"
               fi
               snapshot_room || return 2
             done
             _taken="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-            (umask 077 && echo "$_taken" > "$_take_in"/taken && snapshot_about "$_take_id" "$_take_kind" "$_taken" "$_take_version" "$_take_in" $_take_done > "$_take_in"/about.json) || return 1
+            (umask 077 && echo "$_taken" > "$_take_in"/taken && snapshot_about "$_take_id" "$_take_kind" "$_taken" "$_take_version" "$_take_in" $_take_done > "$_take_in"/about.json) || { snapshot_room || return 2; return 1; }
             rm -rf .snapshots/"$_take_id" && mv "$_take_in" .snapshots/"$_take_id"
           }
           snapshot_complete() {
@@ -4126,6 +4142,7 @@ exports[`the deploy job per strategy > matches the snapshot with services, worke
               printf 'The snapshot %s holds no copy of %s, so nothing was changed.\\n' "$_id" "$_only" >&2
               return 1
             fi
+            if [ -n "$_parts" ] && ! snapshot_room; then printf 'The disk that holds %s has too little free space to copy the current data before the restore, so nothing was changed. Free some space and run opscrew restore again.\\n' "$APPS_DIR"/shop >&2; return 1; fi
             _held=""; if [ -f .snapshots/.held ]; then _held=1; fi
             _starts=", and the app starts again"
             if [ -n "$_held" ]; then _starts=", and the app stays stopped while opscrew restore holds it"; fi
@@ -5069,7 +5086,11 @@ exports[`the deploy job per strategy > matches the snapshot with services, worke
             echo 'The rollback changes the database: the app'\\''s requests wait, and the app stops until the earlier version starts.'
             saved=""
             before="$(sed -n 's/^APP_IMAGE=//p' .env)"
-            (umask 077; printf 'target=%s\\nAPP_IMAGE=%s\\nsaved=%s\\nchanged=%s\\n' "$target" "$before" "$saved" 0 > .database.changed)
+            (umask 077; printf 'target=%s\\nAPP_IMAGE=%s\\nsaved=%s\\nchanged=%s\\n' "$target" "$before" "$saved" 0 > .database.changed) || {
+              rm -f .database.changed
+              echo '::error::OpsCrew could not write to the disk of the server, which may be full, so the rollback changed nothing there. Free some space and run opscrew rollback again.'
+              exit 1
+            }
             trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app worker beat cron > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
             if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
             docker compose stop app worker beat cron
