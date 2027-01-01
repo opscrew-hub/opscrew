@@ -1318,7 +1318,8 @@ describe("ensurePipeline", () => {
       expect(error.message).toContain("stopped before using it now");
       expect(error.hint).toContain("Delete it");
       expect(error.hint).toContain("give them new values");
-      expect(error.hint).toContain("the deploy key and the registry token");
+      expect(error.hint).toContain("`opscrew rotate deploy-key`");
+      expect(error.hint).toContain("`opscrew rotate registry-token`");
     }
   });
 
