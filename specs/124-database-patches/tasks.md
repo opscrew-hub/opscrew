@@ -3,7 +3,7 @@
 One pull request, `claude/124-database-patches`. D1 to D8 of `plan.md` are
 decided as recommended. Part A is T12401 to T12404, part B the rest.
 
-- [ ] T12401 The pins, the list and the rule
+- [x] T12401 The pins, the list and the rule
   - **Owns:** `packages/iac-templates/src/pins.ts`, `src/pins-carry.ts`, `src/catalog/earlier-pins.ts`,
     `src/index.ts`, `packages/providers/aws/src/ec2-db.ts` (the same refs), and the tests and snapshots
     these change; `packages/cli/test/live/**` where a helper takes its plan's version from
@@ -14,7 +14,7 @@ decided as recommended. Part A is T12401 to T12404, part B the rest.
     and PostGIS, and one with this release's text as the older side. Existing callers of
     `EARLIER_POSTGRES_PINS` keep their meaning.
   - **Effort:** high.
-- [ ] T12402 Say what moves, what stays and what restarts
+- [x] T12402 Say what moves, what stays and what restarts
   - **Owns:** `packages/iac-templates/src/pins-carry.ts` (the comparing function),
     `packages/agents/src/shared/files.ts`, `packages/agents/src/provision/{publish,run,own,portainer-flow}.ts`,
     with tests.
@@ -23,7 +23,7 @@ decided as recommended. Part A is T12401 to T12404, part B the rest.
     updated pull request, for a server, extra servers, a standby and Portainer. Without a changed database
     the texts are as today.
   - **Effort:** high.
-- [ ] T12403 The user's own Swarm
+- [x] T12403 The user's own Swarm
   - **Owns:** `packages/agents/src/own/swarm.ts`, `packages/agents/src/provision/own-swarm.ts`,
     `packages/agents/src/drift/own-swarm.ts`, `packages/agents/src/rotate/own-swarm.ts`,
     `packages/agents/src/retarget/sides/portainer.ts`, `packages/iac-templates/src/pins-carry.ts`, with
@@ -34,21 +34,21 @@ decided as recommended. Part A is T12401 to T12404, part B the rest.
     changes, say why and what to do next, and drift says that it couldn't compare. The approval's hash
     covers the stack that is sent.
   - **Effort:** high.
-- [ ] T12404 pgvector images of earlier releases in the cold restore and `db retire-source` (D4)
+- [x] T12404 pgvector images of earlier releases in the cold restore and `db retire-source` (D4)
   - **Owns:** `packages/agents/src/snapshot/cold-postgres.ts`,
     `packages/agents/src/provision/postgres-rebuild*.ts`, with tests.
   - **Depends:** T12401.
   - **Accept:** both first have a failing test with 0.8.7, then accept it and run that same image
     everywhere they now use this release's. An image not on the list is still refused.
   - **Effort:** medium.
-- [ ] T12405 The snapshot before the restart (D5)
+- [x] T12405 The snapshot before the restart (D5)
   - **Owns:** `packages/iac-templates/src/workflow/{snapshots,switch}.ts`,
     `packages/iac-templates/src/markers/index.ts`, with tests and snapshots.
   - **Accept:** FR-12409. One snapshot per deploy, not two. Nothing runs when no image moved, on a
     rollback, a canary or a first deploy. The script stays within GitHub's limit. A container test on GitHub
     takes a database from the earlier digest to this one and finds its rows.
   - **Effort:** high.
-- [ ] T12406 OpsCrew's side (D6, D7)
+- [x] T12406 OpsCrew's side (D6, D7)
   - **Owns:** `packages/iac-templates/scripts/**`, `packages/iac-templates/src/outdated-pins.test.ts`,
     `packages/iac-templates/src/dependabot/**`, `.github/workflows/database-pins.yml`,
     `docs/releasing.md`.
@@ -57,7 +57,7 @@ decided as recommended. Part A is T12401 to T12404, part B the rest.
     it replaces to the list, with the version inside, and running it twice adds nothing. The workflow has
     read access only. The release steps name what is left to do by hand: the release notes.
   - **Effort:** medium.
-- [ ] T12407 The guide and the changelog's entry
+- [x] T12407 The guide and the changelog's entry
   - **Owns:** `docs/guide/supply-chain.md`, `docs/guide/databases.md`, `docs/guide/docker-swarm.md`,
     `docs/guide/portainer-target.md`, `docs/e2e-coverage.md`, `docs/e2e.md`.
   - **Depends:** T12402, T12403, T12405.
