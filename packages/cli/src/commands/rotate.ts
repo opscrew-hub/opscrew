@@ -873,7 +873,7 @@ async function rotate(
     flags.all === true
       ? "--all"
       : flags.dropPrevious === true
-        ? "--drop-previous"
+        ? "app --drop-previous"
         : names.join(" ");
   const again = `opscrew rotate ${given}${undo ? " --undo" : ""}${flag}`;
   const repository = await repositoryOf(ctx, deps, plan, request, { flag, names, again });
