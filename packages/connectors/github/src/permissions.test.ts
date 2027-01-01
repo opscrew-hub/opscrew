@@ -137,6 +137,22 @@ const ROWS: Row[] = [
     notFound: "undefined",
   },
   {
+    method: "addRunnerLabel",
+    route: `POST ${API}/actions/runners/23/labels`,
+    call: (c) => c.addRunnerLabel("acme", "shop", 23, "opscrew-shop-prod"),
+    withHeader: ADMIN_WRITE,
+    withoutHeader: ADMIN_WRITE,
+    notFound: "generic",
+  },
+  {
+    method: "removeRunnerLabel",
+    route: `DELETE ${API}/actions/runners/23/labels/opscrew-shop-prod`,
+    call: (c) => c.removeRunnerLabel("acme", "shop", 23, "opscrew-shop-prod"),
+    withHeader: ADMIN_WRITE,
+    withoutHeader: ADMIN_WRITE,
+    notFound: "undefined",
+  },
+  {
     method: "repositoryVisibility",
     route: `GET ${API}`,
     call: (c) => c.repositoryVisibility("acme", "shop"),

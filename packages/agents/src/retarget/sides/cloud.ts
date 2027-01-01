@@ -12,6 +12,7 @@ import {
 import { destroyConfirmPrompt, noProviderSnapshot, snapshotsOutlive } from "../../destroy/texts";
 import type { DestroyPreview } from "../../destroy/types";
 import { providerProfile } from "../../providers";
+import { applyCloudRunner, checkCloudRunner } from "../../runners";
 import { describeChanges } from "../../shared";
 import { moveProvider } from "../../shared/vps-target";
 import { previousCloud, previousTarget } from "../layouts";
@@ -28,10 +29,10 @@ import {
 } from "../removal";
 import { unknownOldServer } from "../servers";
 import { type MoveSession, moveOf, serverOf, waitsOf } from "../session";
-import { createStep } from "../steps";
+import { createStep, pendingStop } from "../steps";
 import { providerWords } from "../texts";
 import { sshSide } from "./ssh";
-import type { MoveSide, SideStop } from "./types";
+import type { MoveSide, RunnerInstalled, SideStop } from "./types";
 
 /** How a cloud side is made: `snapshot` is `--finish`'s choice for the old server. */
 export interface CloudSideOptions {
@@ -93,11 +94,51 @@ export function cloudSide(which: MoveServer, options: CloudSideOptions = {}): Mo
     kind: "cloud",
     ...ssh,
     prepare: createStep,
+    ...(which === "new"
+      ? {
+          installRunner: (session: MoveSession, before: () => Promise<void>) =>
+            installRunner(session, ssh, before),
+        }
+      : {}),
     remove: (session, confirm) =>
       which === "old"
         ? removeOld(session, ssh, confirm, options)
         : removeNew(session, confirm, options),
   };
+}
+
+/**
+ * The runner on the new server OpsCrew created, by the deploy login's own host plan, as `provision`
+ * installs it. The app's restore drills are not in it: the next provision schedules them.
+ */
+async function installRunner(
+  session: MoveSession,
+  ssh: Pick<MoveSide, "shell">,
+  before: () => Promise<void>,
+): Promise<RunnerInstalled> {
+  const { deps, command } = session;
+  const { drills, ...snapshots } = session.plan.snapshots ?? {};
+  const plan = drills === undefined ? session.plan : { ...session.plan, snapshots };
+  const newServer = await ssh.shell?.(session);
+  const services = { ...session.services, ...(newServer === undefined ? {} : { newServer }) };
+  const repository = await checkCloudRunner(deps, plan, services, {
+    phase: "retarget",
+    command,
+    planOnly: false,
+  });
+  const input = { plan, services, repository, phase: "retarget" as const, command };
+  // A script sees the plan first, and goes on only when `--approve` names it: no label moves before.
+  if (!deps.interactive) {
+    const shown = await applyCloudRunner(deps, { ...input, planOnly: true });
+    const changes = shown?.plan.steps.some((step) => step.state === "change");
+    if (shown !== undefined && changes === true && shown.hash !== session.approve) {
+      return { stop: pendingStop(session, shown.hash) };
+    }
+  }
+  await before();
+  const outcome = await applyCloudRunner(deps, input);
+  if (outcome !== undefined && session.approve === outcome.hash) session.approve = undefined;
+  return { newKey: outcome?.steps.includes("runner-sops") === true };
 }
 
 /** The flags a scripted run repeats with each `--approve <hash>` of a removal. */

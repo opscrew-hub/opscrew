@@ -38,6 +38,22 @@ export class FakeRunnerGitHub implements RunnerGitHubApi {
     this.calls.push(`delete ${owner}/${repo} ${id}`);
     this.runners = this.runners.filter((runner) => runner.id !== id);
   }
+  async addRunnerLabel(owner: string, repo: string, id: number, label: string): Promise<void> {
+    this.calls.push(`add-label ${owner}/${repo} ${id} ${label}`);
+    this.runners = this.runners.map((runner) =>
+      runner.id === id && !runner.labels.includes(label)
+        ? { ...runner, labels: [...runner.labels, label] }
+        : runner,
+    );
+  }
+  async removeRunnerLabel(owner: string, repo: string, id: number, label: string): Promise<void> {
+    this.calls.push(`remove-label ${owner}/${repo} ${id} ${label}`);
+    this.runners = this.runners.map((runner) =>
+      runner.id === id
+        ? { ...runner, labels: runner.labels.filter((one) => one !== label) }
+        : runner,
+    );
+  }
   async repositoryVisibility(owner: string, repo: string) {
     this.calls.push(`visibility ${owner}/${repo}`);
     return this.visibility;

@@ -22,6 +22,15 @@ export {
   runnerKeySecret,
 } from "./keys";
 export {
+  approveLabelMove,
+  giveLabel,
+  type LabelMove,
+  type LabelSide,
+  planLabelMove,
+  runnerOfSide,
+  takeLabel,
+} from "./label";
+export {
   type LocalRunner,
   type LocalRunnerServices,
   localRunnerEnv,
@@ -54,11 +63,13 @@ export {
   runnerHostAddresses,
   setRunnerHost,
 } from "./machine";
+export { readRunnerPublicKey } from "./public-key";
 export {
   applyRunnerSettings,
   checkedRepositoryUrl,
   checkRunnerRepository,
   deleteRegistrations,
+  isPlatform,
   knownPlace,
   lazyRepository,
   plannedWording,

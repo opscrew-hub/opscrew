@@ -735,12 +735,6 @@ describe("what this version can't replace", () => {
         "another server's address in `opscrew interview --env staging`",
       ],
       [
-        "deploys that ran on the server",
-        { ...plan, environment: { ...plan.environment, runner: "server" } },
-        "runner: server",
-        "runner: github",
-      ],
-      [
         "servers without public SSH",
         { ...promoted, network: { ...promoted.network, publicSsh: false } },
         "Public SSH is closed",

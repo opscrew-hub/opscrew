@@ -838,6 +838,11 @@ export async function prepareOwnServer(
      * needed asks for, the key of the encrypted file ({@link runnerKey}).
      */
     placesServices?: boolean;
+    /**
+     * The app's runner is checked, and a later host plan installs it: the run has neither the runner
+     * nor its key (a move, whose marker has to be there first).
+     */
+    runnerLater?: boolean;
     /** The connection and inspection made earlier in this run ({@link connectForProvision}). */
     inspected?: OwnServerInspection;
     /**
@@ -904,8 +909,9 @@ export async function prepareOwnServer(
           host: session.connection.host,
         })
       : {};
+  const step = input.runnerLater === true ? undefined : runner.step;
   const fileKey =
-    runner.step === undefined
+    step === undefined
       ? undefined
       : await runnerKey(deps, plan, {
           arch: target.arch,
@@ -942,7 +948,7 @@ export async function prepareOwnServer(
         deployKeyFile: input.deployKeyFile,
         ...(own.homeDir !== undefined ? { homeDir: own.homeDir } : {}),
       }),
-    ...(runner.step !== undefined ? { runner: runner.step } : {}),
+    ...(step !== undefined ? { runner: step } : {}),
     ...(fileKey !== undefined ? { runnerKey: fileKey } : {}),
     repository: repo,
     ...(first !== undefined ? { first } : {}),

@@ -14,7 +14,6 @@ import {
   isCloudTarget,
   linuxGsmOf,
   monitoringServerName,
-  secretsOnServer,
   servicesOn,
   webProcessOf,
 } from "@opscrew/plan-schema";
@@ -73,22 +72,6 @@ function elsewhere(
 }
 
 /**
- * Refuses to move an app whose deploy secrets are on the server it leaves (`environment.secrets:
- * server`, feature 122): a move deploys to the new server from the Git host's. Before any change.
- * @throws OpsCrewError `PHASE_PRECONDITION`, with the way through the Git host and back.
- */
-export function refuseServerSecrets(plan: DeployPlan, flags: string, lost: boolean): void {
-  if (!secretsOnServer(plan)) return;
-  const again = `\`opscrew env set ${plan.environment?.name ?? "prod"} --runner server --secrets server\` keeps them on the new server`;
-  throw refused(
-    `${plan.app.name}'s deploy secrets are on ${lost ? "the lost server" : "the server it would leave"} (environment.secrets: server), and a move deploys to the new server with the Git host's.`,
-    lost
-      ? `This computer has the values, or the recovery copy brings them here (\`opscrew secrets restore${flags}\`). In opscrew/plan.yaml, take \`secrets: server\` out under environment and set \`runner: github\`, run \`opscrew design${flags}\`, then run the same command again. After the move, ${again}.`
-      : `Move them to the Git host for the time of the move: in opscrew/plan.yaml, take \`secrets: server\` out under environment, run \`opscrew provision${flags}\`, merge its pull request and let the deploy pass, run it once more so that it removes them from the server, then run the same command again. After the move, ${again}.`,
-  );
-}
-
-/**
  * Every refusal of a lost server that needs no question to anyone, before any connection or change
  * (plan "Not in this version"). `flags` are the environment's command flags.
  */
@@ -103,12 +86,6 @@ export function refuseUnsupportedLost(plan: DeployPlan, name: string, flags: str
     );
   }
   refuseLostForGood(plan, flags);
-  if (plan.environment?.runner === "server") {
-    throw refused(
-      `${plan.app.name}'s deploys ran on the lost server itself (environment.runner: server), so nothing can deploy to a new one.`,
-      `Set \`runner: github\` under environment in opscrew/plan.yaml, run \`opscrew design${flags}\`, then run the same command again. After the move you can turn it back on.`,
-    );
-  }
   if (plan.network?.publicSsh === false) {
     throw refused(
       "Public SSH is closed on your servers, and the new server must reach them before it joins the app's private network. The lost server can't open it any more.",

@@ -56,6 +56,8 @@ export interface PairOptions {
   userRecords?: boolean;
   /** The app has a release command (`app.releaseCommand`), which the window runs on the new side. */
   release?: boolean;
+  /** The plan's `environment` block: where its deploy job runs, say. */
+  environment?: object;
 }
 
 /**
@@ -87,6 +89,7 @@ export async function pairHarness(from: MoveSideKind, to: MoveSideKind, options:
       options.release === true
         ? { ...base.app, releaseCommand: "python manage.py migrate --noinput" }
         : base.app,
+    ...(options.environment === undefined ? {} : { environment: options.environment }),
     target: toTarget,
     dns: { ...base.dns, proxied: false },
     retarget: {

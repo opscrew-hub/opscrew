@@ -12,9 +12,11 @@ import {
 } from "@opscrew/core";
 import {
   checkServerSecret,
+  DEPLOY_SECRETS,
   EDGE_PROXIES,
   edgeProxy,
   MOVE_WAITING,
+  OFFSITE_ENV_SECRET,
   type RenderedFile,
   ROLLBACK_INPUTS,
   renderCloudInit,
@@ -28,6 +30,8 @@ import {
   isCloudTarget,
   isManagedCloudProvider,
   monitoringServerName,
+  secretsOnServer,
+  snapshotOffsiteOf,
   targetArch,
 } from "@opscrew/plan-schema";
 import { z } from "zod";
@@ -56,6 +60,9 @@ import {
 import { formatEdgeOriginTokenSecret } from "../provision/edge-origin-token";
 import { originTlsSecret } from "../provision/origin-tls";
 import { PORTAINER_SECRETS_RECORD, portainerDeploySecrets } from "../provision/secrets";
+import { REST_ON_SERVER } from "../provision/server-secrets-provision";
+import { offsiteEnvFile, offsiteSetup } from "../provision/storage";
+import { knownRecipients, SOPS_CONFIG_PATH } from "../secrets/store";
 import {
   continuesHint,
   createsServer,
@@ -79,6 +86,7 @@ import { firstBootPackages } from "../shared/encrypted-files";
 import { codeOf, hintOf, reasonOf } from "../shared/errors";
 import { moveProvider } from "../shared/vps-target";
 import { readWorkflowScripts } from "../shared/workflow-scripts";
+import { recordStoredValues } from "../values/record";
 import { bucketKeys, copyBucket, createBucket, movingBucket, renameBucket } from "./bucket";
 import { edgeMove, edgeOriginSecret, newOriginCertificate, recordEdgeOrigin } from "./edge";
 import { oldSideTarget, previousCloud } from "./layouts";
@@ -89,6 +97,7 @@ import { joinMoveNetwork, moveMonitoring, sideServer } from "./network";
 import { type PendingPlan, type PlanSession, planBounded, planThenApply } from "./plans";
 import { endPromotionPause, promotionToEnd } from "./promotion";
 import type { MoveServer } from "./removal";
+import { moveRunnerLabel } from "./runner";
 import { sameAddress } from "./servers";
 import {
   auditMove,
@@ -108,6 +117,7 @@ import {
 } from "./session";
 import { composeProject, moveSide, placeWords, sideTarget, sideWords } from "./sides";
 import type { MoveSide } from "./sides/types";
+import { writeNewStore } from "./store";
 import {
   ABORT_COMMAND,
   approveCommand,
@@ -602,12 +612,13 @@ async function secretsReach(session: MoveSession, which: MoveServer): Promise<Se
 }
 
 /**
- * Stores the deploy secrets for the `which` side after the `github-secrets` approval: the new one
- * at step `deployed`, the old one on abort. A side over SSH gets the deploy key, its address and
- * pinned host key and the app's environment; the user's Portainer gets the build's values only
+ * What the `which` side's deploys need, before anything is stored: its plan, where its server is
+ * reached (none in the user's Portainer), the app's environment and the values by their names. A
+ * side over SSH gets the deploy key, its address and pinned host key, the app's environment and its
+ * off-server copies' login; the user's Portainer gets the build's values only
  * (`portainerDeploySecrets`: the app's own values live in its stack's environment there).
  */
-export async function storeDeploySecrets(session: MoveSession, which: MoveServer): Promise<void> {
+async function sideSecrets(session: MoveSession, which: MoveServer) {
   const { deps } = session;
   const target = sideTarget(session, which);
   // The plan as that side runs the app: its secrets are the ones its deploy workflow reads. The
@@ -657,79 +668,147 @@ export async function storeDeploySecrets(session: MoveSession, which: MoveServer
     }
     throw error;
   }
-  deps.reporter.step(`Pointing the GitHub deploy secrets at ${words}`);
+  if (reach === undefined) {
+    return { plan, words, reach, environment, values: portainerDeploySecrets({ environment }) };
+  }
+  const basicAuthEntry = await requireBasicAuthSecret(deps, plan);
+  const originToken = await edgeOriginSecret(session);
+  // The off-server copies' login, as provision stores it.
+  const offsite = await offsiteLogin(session, plan, which);
+  const values = deploySecrets({
+    plan,
+    host: reach.host,
+    privateKey: session.deployKey.privateKeyOpenSsh,
+    knownHosts: reach.knownHosts,
+    ...(offsite === undefined ? {} : { offsite }),
+    environment,
+    ...(session.site.edge.originTls !== undefined
+      ? { originTls: originTlsSecret(session.site.values) }
+      : {}),
+    ...(basicAuthEntry !== undefined ? { basicAuth: basicAuthEntry } : {}),
+    ...(originToken === undefined
+      ? {}
+      : { edgeOriginToken: formatEdgeOriginTokenSecret(originToken) }),
+  });
+  return { plan, words, reach, environment, values };
+}
+
+/**
+ * The off-server copies' login for the `which` side's deploys, as provision stores it. An abort needs
+ * none where the old side has it still, and goes on without it.
+ */
+export async function offsiteLogin(
+  session: MoveSession,
+  plan: DeployPlan,
+  which: MoveServer,
+  already = "The deploy secrets were not changed.",
+): Promise<string | undefined> {
+  const { deps, services, cloudflare, command } = session;
+  if (snapshotOffsiteOf(plan) === undefined) return undefined;
+  if (which === "old" && secretsOnServer(plan)) return undefined;
   try {
-    if (reach === undefined) {
-      await setDeploySecrets(
-        deps,
-        session.github,
-        plan,
-        portainerDeploySecrets({ environment }),
-        environment.names,
-        "retarget",
-        { record: PORTAINER_SECRETS_RECORD },
-      );
-    } else {
-      const basicAuthEntry = await requireBasicAuthSecret(deps, plan);
-      const originToken = await edgeOriginSecret(session);
-      await setDeploySecrets(
-        deps,
-        session.github,
-        plan,
-        deploySecrets({
-          plan,
-          host: reach.host,
-          privateKey: session.deployKey.privateKeyOpenSsh,
-          knownHosts: reach.knownHosts,
-          environment,
-          ...(session.site.edge.originTls !== undefined
-            ? { originTls: originTlsSecret(session.site.values) }
-            : {}),
-          ...(basicAuthEntry !== undefined ? { basicAuth: basicAuthEntry } : {}),
-          ...(originToken === undefined
-            ? {}
-            : { edgeOriginToken: formatEdgeOriginTokenSecret(originToken) }),
-        }),
-        environment.names,
-        "retarget",
+    if ((await knownRecipients(deps.paths))?.[0] === undefined) {
+      const { root, environment, app } = deps.paths;
+      const provision = `\`opscrew provision${await commandFlags(root, environment, app)}\``;
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `The copies off the server are encrypted to the age key of the app's recovery copy, and this checkout doesn't name that key. ${already}`,
         {
-          // The extra servers stay where they are: their address and host key secrets stay too.
-          keep: (plan.servers ?? []).flatMap((server) =>
-            Object.values(serverDeploySecrets(server.name)),
-          ),
-          // The scheduled check reads each server's disk over SSH with its key: its list follows, as
-          // provision stores it.
-          ...(plan.observability?.check?.enabled === true && checkReachesOverSsh(plan)
-            ? {
-                checkServer: checkServerSecret(
-                  await checkServerEntries(deps, plan, {
-                    host: reach.host,
-                    port: reach.port,
-                    user: "deploy",
-                    knownHosts: reach.knownHosts,
-                  }),
-                ),
-              }
-            : {}),
+          hint: `The repository has it in ${SOPS_CONFIG_PATH}: bring that file here with \`git pull\`, then run \`${command}\` again. If the repository never had it, ${provision} makes one while no move is open.`,
         },
       );
+    }
+    const { values } = await offsiteSetup(deps, plan, services, {
+      key: undefined,
+      cloudflare,
+      command,
+      already,
+    });
+    return offsiteEnvFile(values);
+  } catch (error) {
+    if (which === "new" || !isUserFacingError(error)) throw error;
+    deps.reporter.warn(
+      `This computer can't give GitHub the login of the copies off the server (${error.message}), so what GitHub has of it stays. If those copies fail later, run \`opscrew provision\`.`,
+    );
+    return undefined;
+  }
+}
+
+/**
+ * Stores the deploy secrets for the `which` side after the `github-secrets` approval: the new one
+ * at step `deployed`, the old one on abort. For a plan that keeps them on the app's own server only
+ * what the build reads goes to GitHub: the new server's store is written before this
+ * ({@link writeNewStore}), and the old one's never changed.
+ */
+export async function storeDeploySecrets(session: MoveSession, which: MoveServer): Promise<void> {
+  const { deps } = session;
+  const { plan, words, reach, environment, values } = await sideSecrets(session, which);
+  const onServer = secretsOnServer(plan);
+  deps.reporter.step(
+    onServer
+      ? `Storing at GitHub what the build for ${words} reads`
+      : `Pointing the GitHub deploy secrets at ${words}`,
+  );
+  try {
+    if (reach === undefined) {
+      await setDeploySecrets(deps, session.github, plan, values, environment.names, "retarget", {
+        record: PORTAINER_SECRETS_RECORD,
+      });
+    } else {
+      await setDeploySecrets(deps, session.github, plan, values, environment.names, "retarget", {
+        ...(onServer ? { restOnServer: true as const, about: REST_ON_SERVER } : {}),
+        // The extra servers stay where they are: their address and host key secrets stay too.
+        keep: [
+          ...(plan.servers ?? []).flatMap((server) =>
+            Object.values(serverDeploySecrets(server.name)),
+          ),
+          ...(snapshotOffsiteOf(plan) === undefined ? [] : [OFFSITE_ENV_SECRET]),
+        ],
+        // The scheduled check reads each server's disk over SSH with its key: its list follows, as
+        // provision stores it.
+        ...(plan.observability?.check?.enabled === true && checkReachesOverSsh(plan)
+          ? {
+              checkServer: checkServerSecret(
+                await checkServerEntries(deps, plan, {
+                  host: reach.host,
+                  port: reach.port,
+                  user: "deploy",
+                  knownHosts: reach.knownHosts,
+                }),
+              ),
+            }
+          : {}),
+      });
     }
   } catch (error) {
     if (error instanceof OpsCrewError && error.code === "APPROVAL_REFUSED") {
       throw new OpsCrewError(
         "APPROVAL_REFUSED",
-        `The deploy secrets were not changed, so they still point to ${which === "new" ? "the old side" : "the new side"}.`,
+        onServer
+          ? "What the build reads was not stored at GitHub, so nothing was deployed."
+          : `The deploy secrets were not changed, so they still point to ${which === "new" ? "the old side" : "the new side"}.`,
         { hint: `Run \`${session.command}\` again when you are ready.` },
       );
     }
     throw error;
+  }
+  // The values the new server's store had are on record since; the old one's are the app's again.
+  const appEnv = values[DEPLOY_SECRETS.appEnv];
+  if (onServer && which === "old" && appEnv !== undefined) {
+    const buildEnv = values[DEPLOY_SECRETS.buildEnv];
+    await recordStoredValues(deps, plan, {
+      appEnv,
+      ...(buildEnv === undefined ? {} : { buildEnv }),
+    });
   }
   await auditMove(session, {
     kind: "secret-set",
     action: "point deploy secrets",
     target: `${session.github.owner}/${session.github.repo}`,
     decision: "approved",
-    detail: `deploy secrets point to ${words}`,
+    detail: onServer
+      ? `GitHub has what the build for ${words} reads; the deploy secrets are on that server`
+      : `deploy secrets point to ${words}`,
   });
 }
 
@@ -1244,6 +1323,21 @@ export async function deployStep(
     const pending = await deployFilesProposal(session, true, true);
     if (pending !== undefined) return pending;
   }
+  // Its deploy secrets, before its runner can take a deploy that reads them.
+  if (secretsOnServer(plan)) {
+    const { plan: there, values, environment } = await sideSecrets(session, "new");
+    const stored = await writeNewStore(session, side, {
+      plan: there,
+      secrets: values,
+      variableNames: environment.names,
+    });
+    if (stored !== undefined) return stored;
+  }
+  // With the server's runner its label, and no secret, decides which server takes a deploy. It goes
+  // before the secrets do: a push GitHub holds meanwhile was queued with the old side's values, and
+  // an abort lets it run there.
+  const runner = await moveRunnerLabel(session, side);
+  if (runner !== undefined) return runner;
   const where = {
     host: portainer ? PORTAINER_SECRETS_RECORD : newServer(session).ipv4,
     owner: session.github.owner,
@@ -1251,7 +1345,11 @@ export async function deployStep(
   };
   // Ones an earlier run stored may be from before the promotion.
   if (promotion === undefined && (await deploySecretsStoredFor(deps, plan, where))) {
-    deps.reporter.info(`The GitHub deploy secrets already point to ${words}.`);
+    deps.reporter.info(
+      secretsOnServer(plan)
+        ? "GitHub has what the build reads already."
+        : `The GitHub deploy secrets already point to ${words}.`,
+    );
   } else {
     await storeDeploySecrets(session, "new");
   }

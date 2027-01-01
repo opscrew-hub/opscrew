@@ -59,8 +59,9 @@ infrastructure state still names the old account's pieces, so the next provision
 - **Previews off.** An app with [previews](previews.md) per pull request is refused: turn them off
   first (`npx opscrew destroy --env <name>`, then `npx opscrew env remove <name>`), move, and turn
   them on again afterwards.
-- **Deploy secrets at GitHub.** An app that keeps them [on its own server](server-secrets.md) is refused: [move
-  them to GitHub](server-secrets.md#move-back-to-the-git-host) first, and back to the server after the move.
+- **The newest secrets on this computer,** for an app that keeps them [on its own server](server-secrets.md). The
+  start and the finish stop when another computer wrote them last, or no deploy has read them yet, and say
+  what to do. Leave the setting as it is until the move ends.
 - **What OpsCrew doesn't move.** Redo in the new account, before the switch, what you set up
   yourself (see [What OpsCrew doesn't move](#what-opscrew-doesnt-move)).
 - **The registrar's credentials,** when the domain is at Porkbun, Namecheap or GoDaddy, for the
@@ -392,6 +393,8 @@ The finish handles one environment at a time:
    With an app bucket on R2, this runs inside the maintenance window (see
    [R2 buckets](#r2-buckets)). In a terminal as in a script, OpsCrew asks this approval first,
    then the window's, both before the app stops, so nothing is asked while the app is offline.
+   An app that keeps its secrets [on its own server](server-secrets.md) gets the new values there, from a plan for
+   the server that you approve by its hash, and GitHub gets none. The server's other secrets stay.
 3. **The snapshots' copies** made since the first copy are copied once more.
 4. **The connector.** The server's connector takes the new account's tunnel token, then the one
    beside it goes.
@@ -627,7 +630,9 @@ Every plan after that is approved as in any move.
   until `retarget` has set it up again.
 - **The app's settings** for the new account come from this computer's records. When one is missing,
   the finish stops and names it: run it on the computer that set the app up, or bring its
-  [recovery copy](secrets-recovery.md#restoring-on-a-new-computer) here first.
+  [recovery copy](secrets-recovery.md#restoring-on-a-new-computer) here first. With the deploy secrets
+  [on the lost server](server-secrets.md#when-the-server-is-lost), the new account's values go into this
+  computer's records, and `retarget` writes them on the new server.
 - **R2 buckets** are copied, or emptied at an abort, from this computer. The last copy at the finish
   is a plan you approve on its own: it brings over new and changed files and deletes none, so a file
   the app deleted shortly before the loss can still be in the new bucket.

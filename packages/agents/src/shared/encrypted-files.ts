@@ -81,11 +81,26 @@ export function readAppFiles(deps: Deps, plan: Plan): AppFile[] {
   });
 }
 
-/** The tools of {@link decryptedFilesOf}, each once; a file that isn't there or is plain has none. */
+/** Each of {@link decryptedFilesOf} and its tool; a file that isn't there or is plain has none. */
+export async function toolsByFile(
+  deps: Deps,
+  plan: Plan,
+): Promise<{ file: string; tool?: EncryptionTool }[]> {
+  const values = plan.environment?.encryptedEnvFile;
+  const tool = (await readEncryptedEnvFile(deps, plan))?.tool;
+  return [
+    ...(values === undefined ? [] : [{ file: values, ...(tool === undefined ? {} : { tool }) }]),
+    ...readAppFiles(deps, plan).map(({ file, found }) => ({
+      file,
+      ...(found === undefined ? {} : { tool: found.tool }),
+    })),
+  ];
+}
+
+/** The tools of {@link toolsByFile}, each once. */
 export async function decryptedFileTools(deps: Deps, plan: Plan): Promise<EncryptionTool[]> {
-  const values = (await readEncryptedEnvFile(deps, plan))?.tool;
-  const files = readAppFiles(deps, plan).map(({ found }) => found?.tool);
-  return [...new Set([values, ...files])].filter((tool) => tool !== undefined);
+  const tools = (await toolsByFile(deps, plan)).map(({ tool }) => tool);
+  return [...new Set(tools)].filter((tool) => tool !== undefined);
 }
 
 /** Tools whose files one key of the runner's opens: SOPS opens its files with the runner's age key. */

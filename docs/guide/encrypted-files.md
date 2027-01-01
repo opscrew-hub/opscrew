@@ -281,6 +281,21 @@ opscrew env set --runner host --runner-host builder --build runner --encrypted-e
   like ends up in the files that every visitor downloads, whatever it was encrypted with. A plan that
   marks such a name as a build secret is refused.
 
+### Moving the app to another server
+
+With `runner: server`, [`opscrew retarget`](retarget.md) gives the new server a runner of its own:
+
+- **SOPS, age and git-secret:** that runner makes a key too. The move prints the public half, and stops
+  before the first deploy there until your files are open to it. Keep the old server's key among the
+  readers until the move is finished. The app runs on the old server meanwhile.
+  - For a SOPS file, each run checks the file on the deploy branch and goes on once the new key is in it.
+  - Files of age and git-secret don't say which keys open them, so the move stops once. If you go on
+    without the new key in the file, the deploy on the new server fails and the app stays where it is.
+- **dotenvx and git-crypt:** OpsCrew asks for the key again, or takes it from
+  [the environment](#the-key-file-in-a-script). A script without it stops before anything changes.
+
+When the move is finished, OpsCrew says how to take the old server's key out of each file.
+
 ### Taking it away
 
 - **The setting:** after `opscrew env set --no-encrypted-env-file`, give OpsCrew the values (`opscrew

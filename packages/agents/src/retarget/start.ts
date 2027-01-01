@@ -29,6 +29,7 @@ import {
   type ProjectFacts,
   type Retarget,
   readArtifact,
+  secretsOnServer,
   servicesOn,
   targetArch,
   tuningPlace,
@@ -63,6 +64,7 @@ import { forgetDeploySecretsServer, readRequirements, requireStorageKey } from "
 import { requireNoCloudflareMove } from "../provision/guard";
 import { requireKnownValues, requireNewestValues } from "../provision/known-values";
 import type { LargerApproval } from "../provision/pool-from-here";
+import { requireKeyOpensFile } from "../runners";
 import {
   boundHostAdapter,
   carryRecords,
@@ -132,11 +134,13 @@ import {
   oldPrimaryWarning,
 } from "./old-primary";
 import { promotionToEnd } from "./promotion";
+import { requireOldRunner } from "./runner";
 import { endMoveServers, sharesHost, startMoveServers } from "./servers";
 import { auditStep, type MoveSession, openSession, reinit, saveMove, userRecords } from "./session";
 import { cloudProviders, moveSide, placeWords, sideWords } from "./sides";
 import type { SideVolume } from "./sides/types";
-import { firstDeployInputs } from "./steps";
+import { firstDeployInputs, offsiteLogin } from "./steps";
+import { refuseNoServerThere, requireLostStore, requireOldStore } from "./store";
 import {
   ABORT_COMMAND,
   downtimeUntilDnsChange,
@@ -1360,14 +1364,15 @@ export async function startMove(
   const oldAddress = await liveOldSide(deps, plan, options);
   const to = await newTargetId(deps, plan, options);
   refuseEdgeMove(plan, to);
+  const { root, environment, app: appKey } = deps.paths;
+  const flags = await commandFlags(root, environment, appKey);
+  refuseNoServerThere(plan, to, flags, options.serverLost !== undefined);
   if (to === "own" && answersAtHome(options.ownServer)) throw homeNoMove();
   if (to === "portainer" && options.portainer?.swarm === true) throw swarmNoMove(plan, "new");
   if (to === "portainer" && (plan.network !== undefined || monitoringOf(plan) !== undefined)) {
     throw portainerNoNetwork(plan);
   }
   const isLost = options.serverLost !== undefined;
-  const { root, environment, app: appKey } = deps.paths;
-  const flags = await commandFlags(root, environment, appKey);
   const moveAgain = `${RUN_COMMAND} --to ${to}${flags}`;
   if (!isLost) requireNoSharedFirewall(plan, `${RUN_COMMAND} --to ${to}`, flags);
   if (to === from.provider) {
@@ -1536,15 +1541,25 @@ export async function startMove(
     });
     // What the new server needs behind the app's edge, before any change.
     await requireEdgeSecrets(session);
-    if (!isLost) {
-      await requireNewestValues(deps, plan, session.github, { again: moveAgain, sets });
+    const old = moveSide(session, "old");
+    const fresh = moveSide(session, "new");
+    // With the deploy secrets on the app's own server its store says how new they are, not GitHub.
+    let keepOldStore = async (): Promise<void> => undefined;
+    if (isLost) keepOldStore = await requireLostStore(session);
+    else if (secretsOnServer(plan)) {
+      keepOldStore = await requireOldStore(session, plan, old, { again: moveAgain, sets });
+    } else await requireNewestValues(deps, plan, session.github, { again: moveAgain, sets });
+    // What the new server's deploys need besides: the login of the copies off the server.
+    if (fresh.kind !== "portainer") {
+      await offsiteLogin(session, session.plan, "new", "Nothing was changed.");
     }
+    await requireOldRunner(session);
+    // The new server's runner opens the encrypted files: a shared key it can't ask for is needed now.
+    if (plan.environment?.runner === "server") await requireKeyOpensFile(deps, plan, services);
     if (options.confirmOff !== undefined) session.confirmedOff = true;
     if (options.identity !== undefined) session.identity = options.identity;
     const copy = lost?.data.copy;
     if (copy !== undefined) session.copyVersion = { version: copy.version, taken: copy.taken };
-    const old = moveSide(session, "old");
-    const fresh = moveSide(session, "new");
     // Data a restore left partly changed is not copied. A lost side is never read.
     if (lost === undefined) {
       await requireWholeData(session, old, "start");
@@ -1649,6 +1664,7 @@ export async function startMove(
     if (copy !== undefined) {
       await writeRestoreRecord(deps, newRestoreRecord(retarget.startedAt, copy));
     }
+    await keepOldStore();
     await saveMove(session, {
       ...retarget,
       empty,

@@ -1701,6 +1701,8 @@ export class FakeMoveGitHub extends FakeGitHub implements RetargetGitHubApi {
   reviewer = false;
   /** Set for a promoted environment: what its workflow asks of each run. */
   promoted: PromotedWorkflow | undefined;
+  /** With `runner: server`: the server whose runner takes the deploy job, by its label. */
+  runsOn: (() => string) | undefined;
   #inputs: Record<string, string> = {};
 
   constructor(
@@ -1752,7 +1754,7 @@ export class FakeMoveGitHub extends FakeGitHub implements RetargetGitHubApi {
   ) {
     const htmlUrl = "https://github.com/acme/shop/actions/runs/99";
     if (this.reviewer) await options.onWaiting?.(htmlUrl);
-    const host = this.secrets.get("OPSCREW_HOST");
+    const host = this.runsOn === undefined ? this.secrets.get("OPSCREW_HOST") : this.runsOn();
     let conclusion = this.conclusion;
     const { digest, tag } = this.#inputs;
     // A promoted environment's workflow checks the image's tag, and skips a paused deploy.
@@ -1838,7 +1840,7 @@ export function cliAnswer(flags: () => CliFlags) {
         ? { approved: true, confirmation: cli.confirm }
         : false;
     }
-    return ["github-secrets", "git-push", "pull-request"].includes(request.kind);
+    return ["github-secrets", "github-settings", "git-push", "pull-request"].includes(request.kind);
   };
 }
 
