@@ -46,6 +46,8 @@ interface Build {
   queueTime: string;
   definition: { id: number };
   templateParameters?: Record<string, string>;
+  /** What ran; one job that succeeded when left out. */
+  records?: { type: string; result?: string }[];
 }
 
 interface Repo {
@@ -257,6 +259,7 @@ export function fakeAzureDevOps(options: { base: string; project: string }) {
       }
       if (method === "PATCH") {
         file.properties = { ...(b.properties as Record<string, string>) };
+        file.name = String(b.name);
         const { content: _, ...shown } = file;
         return { body: shown };
       }
@@ -398,6 +401,11 @@ export function fakeAzureDevOps(options: { base: string; project: string }) {
         .filter((x) => branch === null || x.sourceBranch === branch)
         .slice(0, top);
       return { body: list(found.map(web)) };
+    }
+    if ((m = /^\/build\/builds\/(\d+)\/timeline$/.exec(p)) && method === "GET") {
+      const build = state.builds.find((x) => x.id === Number(m?.[1]));
+      if (!build) return { status: 404, body: { message: "Build not found." } };
+      return { body: { records: build.records ?? [{ type: "Job", result: "succeeded" }] } };
     }
     if ((m = /^\/build\/builds\/(\d+)$/.exec(p)) && method === "GET") {
       const build = state.builds.find((x) => x.id === Number(m?.[1]));

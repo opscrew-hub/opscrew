@@ -135,6 +135,9 @@ const groupName = (remote: Pick<GitPlatformRemote, "repo">, environment: string 
 /** The environment's deploy key's secure file: `<its group's name>-ssh-key`. */
 const secureFileName = (remote: Pick<GitPlatformRemote, "repo">, environment: string) =>
   `${groupName(remote, environment)}-ssh-key`;
+/** What a key file's name ends with while {@link AzureDevOpsClient.setSecret} replaces it (D21). */
+const NEXT_FILE = "-next";
+const PREVIOUS_FILE = "-previous";
 /**
  * The one non-secret variable every OpsCrew group holds: Azure DevOps refuses a group without
  * variables, and the group is created before its first secret (`ensurePipeline`).
@@ -300,6 +303,14 @@ const BuildSchema = z.looseObject({
   definition: z.looseObject({ id: z.number() }),
   templateParameters: z.record(z.string(), z.string()).nullable().optional(),
   _links: WebLinks,
+});
+/** What ran in a build: its stages, phases (a YAML job each), jobs and tasks. */
+const TimelineSchema = z.looseObject({
+  records: z
+    .array(
+      z.looseObject({ type: z.string().nullish(), result: z.string().nullish() }),
+    )
+    .nullish(),
 });
 const RunSchema = z.looseObject({
   id: z.number(),
@@ -842,9 +853,18 @@ export class AzureDevOpsClient implements GitPlatformClient {
     return written;
   }
 
-  /** OpsCrew's secure file of `environment` (the deploy key), refused without the marker (D17). */
-  async #secureFile(remote: GitPlatformRemote, environment: string) {
-    const name = secureFileName(remote, environment);
+  /**
+   * OpsCrew's secure file of `environment` (the deploy key), refused without the marker (D17).
+   * With `swap`, the one a replacement that stopped halfway left beside it (D21), which has the
+   * key file's own marker.
+   */
+  async #secureFile(
+    remote: GitPlatformRemote,
+    environment: string,
+    swap: "" | typeof NEXT_FILE | typeof PREVIOUS_FILE = "",
+  ) {
+    const own = secureFileName(remote, environment);
+    const name = `${own}${swap}`;
     const url = this.#url(remote, "distributedtask/securefiles", SECURE_FILES_API, {
       namePattern: name,
     });
@@ -853,7 +873,7 @@ export class AzureDevOpsClient implements GitPlatformClient {
       (f) => f.name === name,
     );
     const description = file?.properties?.description;
-    if (file && !(await this.#isOurs(remote, "secure file", name, description))) {
+    if (file && !(await this.#isOurs(remote, "secure file", own, description))) {
       throw this.#foreign("secure file", name, remote, "Pipelines > Library > Secure files");
     }
     return file;
@@ -898,46 +918,101 @@ export class AzureDevOpsClient implements GitPlatformClient {
     await this.#saveGroup(remote, environment, group, variables);
   }
 
+  /**
+   * Puts `value` in the environment's secure file. A file's content can't be changed, only its name
+   * and properties, so a file that is there is swapped (D21): the new one is uploaded beside it and
+   * limited first, then the two change names, then the old one goes. Until the names change, and
+   * again when that fails, the pipeline finds the old file.
+   */
   async #storeKeyFile(remote: GitPlatformRemote, name: string, value: string, env: string) {
     const fileName = secureFileName(remote, env);
     const existing = await this.#secureFile(remote, env);
-    // A secure file's content can't be updated, only its name and properties: replace it.
-    if (existing) await this.#deleteFile(remote, existing.id, fileName);
-    const upload = { what: `upload secure file ${fileName}`, scope: SCOPES.files };
+    const leftNext = await this.#secureFile(remote, env, NEXT_FILE);
+    const leftPrevious = await this.#secureFile(remote, env, PREVIOUS_FILE);
+    if (leftNext) await this.#deleteFile(remote, leftNext.id, leftNext.name);
+    const uploadName = existing ? `${fileName}${NEXT_FILE}` : fileName;
+    const upload = { what: `upload secure file ${uploadName}`, scope: SCOPES.files };
     const { json } = await this.#request(
       "POST",
-      this.#url(remote, "distributedtask/securefiles", SECURE_FILES_API, { name: fileName }),
+      this.#url(remote, "distributedtask/securefiles", SECURE_FILES_API, { name: uploadName }),
       upload,
       { file: value.endsWith("\n") ? value : `${value}\n` },
     );
     const file = this.#parse(SecureFileSchema, json, upload.what);
-    const mark = { what: `mark secure file ${fileName} as OpsCrew's`, scope: SCOPES.files };
+    const properties = {
+      description: marker(fileName, await this.#repoId(remote)),
+      secret: name,
+    };
     try {
-      await this.#request(
-        "PATCH",
-        this.#url(
-          remote,
-          `distributedtask/securefiles/${encodeURIComponent(file.id)}`,
-          SECURE_FILES_API,
-        ),
-        mark,
-        {
-          body: {
-            id: file.id,
-            name: fileName,
-            properties: { description: marker(fileName, await this.#repoId(remote)), secret: name },
-          },
-        },
+      await this.#updateFile(
+        remote,
+        { id: file.id, name: uploadName, properties },
+        `mark secure file ${uploadName} as OpsCrew's`,
       );
+      await this.#limitKeyFile(remote, env, { type: "securefile", id: file.id, name: uploadName });
     } catch (error) {
-      // Unmarked, the next run would take it for the user's and stop: it goes again.
-      await this.#deleteFile(remote, file.id, fileName);
+      // Unmarked, the next run would take it for the user's and stop: it goes again. What stopped
+      // this matters more than a file that stays, which nothing uses.
+      await this.#deleteFile(remote, file.id, uploadName).catch(() => undefined);
       throw error;
     }
-    // A new file has no permissions: it gets the group's branch check, then its pipeline.
+    if (leftPrevious) await this.#deleteFile(remote, leftPrevious.id, leftPrevious.name);
+    if (!existing) return;
+    const old = { id: existing.id, properties: existing.properties ?? {} };
+    const previousName = `${fileName}${PREVIOUS_FILE}`;
+    await this.#updateFile(
+      remote,
+      { ...old, name: previousName },
+      `rename secure file ${fileName} to ${previousName}`,
+    );
+    try {
+      await this.#updateFile(
+        remote,
+        { id: file.id, name: fileName, properties },
+        `rename secure file ${uploadName} to ${fileName}`,
+      );
+    } catch (error) {
+      const back = `rename secure file ${previousName} back to ${fileName}`;
+      try {
+        await this.#updateFile(remote, { ...old, name: fileName }, back);
+      } catch {
+        throw new OpsCrewError(
+          "PROVIDER_ERROR",
+          `Azure DevOps refused to put the new deploy key's secure file in place, and to ${back}: until one of them has that name, a deploy finds no key.`,
+          {
+            hint: `Run the command again, which puts the new key there. Or in Pipelines > Library > Secure files, rename ${previousName} to ${fileName} yourself.`,
+            cause: error,
+          },
+        );
+      }
+      await this.#deleteFile(remote, file.id, uploadName).catch(() => undefined);
+      throw error;
+    }
+    await this.#deleteFile(remote, existing.id, previousName);
+  }
+
+  /** Changes a secure file's name and properties, which replace those it has; its id stays. */
+  async #updateFile(
+    remote: GitPlatformRemote,
+    file: { id: string; name: string; properties: Record<string, string> },
+    what: string,
+  ) {
+    await this.#request(
+      "PATCH",
+      this.#url(
+        remote,
+        `distributedtask/securefiles/${encodeURIComponent(file.id)}`,
+        SECURE_FILES_API,
+      ),
+      { what, scope: SCOPES.files },
+      { body: file },
+    );
+  }
+
+  /** A new secure file has no permissions: it gets the group's branch check, then its pipeline. */
+  async #limitKeyFile(remote: GitPlatformRemote, env: string, resource: Resource) {
     const group = await this.#group(remote, env);
     if (!group) return;
-    const resource: Resource = { type: "securefile", id: file.id, name: fileName };
     const groupResource: Resource = {
       type: "variablegroup",
       id: String(group.id),
@@ -1010,7 +1085,15 @@ export class AzureDevOpsClient implements GitPlatformClient {
     }
     if (environment === undefined) return;
     const file = await this.#secureFile(remote, environment);
-    if (file?.properties?.secret === name) await this.#deleteFile(remote, file.id, file.name);
+    // And the ones a replacement that stopped halfway left.
+    const all = [
+      file,
+      await this.#secureFile(remote, environment, NEXT_FILE),
+      await this.#secureFile(remote, environment, PREVIOUS_FILE),
+    ];
+    for (const f of all) {
+      if (f?.properties?.secret === name) await this.#deleteFile(remote, f.id, f.name);
+    }
   }
 
   /**
@@ -1113,7 +1196,7 @@ export class AzureDevOpsClient implements GitPlatformClient {
     }
     // An earlier OpsCrew didn't check these, so the pipeline may have the secrets already.
     const exposed =
-      "If an earlier `opscrew provision` succeeded with it, that pipeline could read the app's secrets: give them new values, and replace the deploy key and the registry token by hand (\"A new deploy key or registry token\" in OpsCrew's Azure DevOps guide).";
+      "If an earlier `opscrew provision` succeeded with it, that pipeline could read the app's secrets: give them new values, and replace the deploy key with `opscrew rotate deploy-key` and the registry token with `opscrew rotate registry-token`.";
     if (type !== YAML_PROCESS || runs !== file) {
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
@@ -1597,8 +1680,25 @@ export class AzureDevOpsClient implements GitPlatformClient {
     return (await this.#get(url, op, List(BuildSchema))).value.map((b) => this.#toRun(remote, b));
   }
 
+  /**
+   * One run. A run whose jobs' conditions were all false (another branch, a variable that could
+   * run commands) still ends as succeeded, so a succeeded one is `skipped` unless its timeline
+   * shows that every stage and job of it ran (D22:
+   * https://learn.microsoft.com/en-us/rest/api/azure/devops/build/timeline/get?view=azure-devops-rest-7.1).
+   */
   async getPipelineRun(remote: GitPlatformRemote, runId: number): Promise<GitPlatformPipelineRun> {
-    return this.#toRun(remote, await this.#build(remote, runId));
+    const run = this.#toRun(remote, await this.#build(remote, runId));
+    if (run.status !== "success") return run;
+    const { records } = await this.#get(
+      this.#url(remote, `build/builds/${runId}/timeline`, API),
+      { what: `read what ran in run ${runId}`, scope: SCOPES.build },
+      TimelineSchema,
+    );
+    const jobs = (records ?? []).filter((r) => r.type === "Job");
+    const skipped = (records ?? []).some(
+      (r) => ["Stage", "Phase", "Job"].includes(r.type ?? "") && r.result === "skipped",
+    );
+    return jobs.length > 0 && !skipped ? run : { ...run, status: "skipped" };
   }
 
   /** Azure Pipelines has no rerun: this starts a new run on the old run's branch and parameters. */

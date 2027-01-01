@@ -552,6 +552,124 @@ describe("the deploy key's secure file", () => {
     expect(api.state.secureFiles).toHaveLength(1);
   });
 
+  const FILE = "opscrew-web-production-ssh-key";
+  const PATCH_FILE = "PATCH /Shop/_apis/distributedtask/securefiles/";
+  const BUSY = { status: 500, body: { message: "Busy." } };
+  /** The project with the first key's file, which the pipeline uses. */
+  async function withKey() {
+    const world = await provisioned();
+    await world.client.setSecret(remote, "OPSCREW_SSH_PRIVATE_KEY", deployKey("old"), ENV);
+    world.api.calls.length = 0;
+    return { ...world, old: structuredClone(world.api.state.secureFiles[0]) };
+  }
+
+  it("is swapped: the new file is ready, limited and named before the old one goes", async () => {
+    const { api, client, old } = await withKey();
+    await client.setSecret(remote, "OPSCREW_SSH_PRIVATE_KEY", deployKey("new"), ENV);
+    const [file] = api.state.secureFiles;
+    expect(file).toMatchObject({
+      name: FILE,
+      content: `${deployKey("new")}\n`,
+      properties: { description: FILE_MARKER, secret: "OPSCREW_SSH_PRIVATE_KEY" },
+    });
+    const pipeline = api.state.pipelines.find((p) => p.folder === "\\OpsCrew\\web")?.id;
+    expect(api.state.permissions.get(`securefile/${file?.id}`)?.pipelines).toEqual([
+      { id: pipeline, authorized: true },
+    ]);
+    const changes = api.calls
+      .filter((c) => c.method !== "GET")
+      .map((c) => {
+        const which = c.path.includes(String(old?.id)) ? "old" : "new";
+        const name = c.query.get("name") ?? (c.body as { name?: string } | undefined)?.name;
+        const kind = c.path.includes("securefiles") ? "file" : "access";
+        return [c.method, kind, which, kind === "file" ? (name ?? "") : ""].join(" ").trim();
+      });
+    expect(changes).toEqual([
+      `POST file new ${FILE}-next`,
+      `PATCH file new ${FILE}-next`,
+      "POST access new",
+      "PATCH access new",
+      `PATCH file old ${FILE}-previous`,
+      `PATCH file new ${FILE}`,
+      "DELETE file old",
+    ]);
+  });
+
+  it.each([
+    ["the upload", "POST /Shop/_apis/distributedtask/securefiles", [BUSY]],
+    ["the marker", PATCH_FILE, [BUSY]],
+    ["the branch check", "POST /Shop/_apis/pipelines/checks/configurations", [BUSY]],
+    ["the pipeline's access", "PATCH /Shop/_apis/pipelines/pipelinepermissions/", [BUSY]],
+    ["the old one's new name", PATCH_FILE, [{ body: {} }, BUSY]],
+  ])("keeps the old key's file in use when %s fails", async (_what, key, replies) => {
+    const { api, client, old } = await withKey();
+    api.reply(key, ...replies);
+    await caught(client.setSecret(remote, "OPSCREW_SSH_PRIVATE_KEY", deployKey("new"), ENV));
+    expect(api.state.secureFiles.find((f) => f.name === FILE)).toEqual(old);
+    // Run again, it replaces it and leaves nothing else.
+    await client.setSecret(remote, "OPSCREW_SSH_PRIVATE_KEY", deployKey("new"), ENV);
+    expect(api.state.secureFiles.map((f) => [f.name, f.content])).toEqual([
+      [FILE, `${deployKey("new")}\n`],
+    ]);
+  });
+
+  it("gives the old file its name back when the new one can't take it", async () => {
+    const { api, client, old } = await withKey();
+    const rename = api.fetch;
+    let renames = 0;
+    const failing = new AzureDevOpsClient({
+      token,
+      remote,
+      fetch: async (input, init) => {
+        const named = typeof init?.body === "string" && init.body.includes(`"name":"${FILE}"`);
+        if (init?.method === "PATCH" && named && ++renames === 1) api.reply(PATCH_FILE, BUSY);
+        return rename(input, init);
+      },
+    });
+    const error = await caught(
+      failing.setSecret(remote, "OPSCREW_SSH_PRIVATE_KEY", deployKey("new"), ENV),
+    );
+    expect(error.message).toContain(`rename secure file ${FILE}-next to ${FILE}`);
+    expect(renames).toBe(2);
+    expect(api.state.secureFiles).toEqual([old]);
+    await client.setSecret(remote, "OPSCREW_SSH_PRIVATE_KEY", deployKey("new"), ENV);
+    expect(api.state.secureFiles).toHaveLength(1);
+  });
+
+  it("says that no deploy finds a key when neither takes the name, and a second run repairs it", async () => {
+    const { api, client } = await withKey();
+    const failing = new AzureDevOpsClient({
+      token,
+      remote,
+      fetch: async (input, init) => {
+        const named = typeof init?.body === "string" && init.body.includes(`"name":"${FILE}"`);
+        if (init?.method === "PATCH" && named) api.reply(PATCH_FILE, BUSY);
+        return api.fetch(input, init);
+      },
+    });
+    const error = await caught(
+      failing.setSecret(remote, "OPSCREW_SSH_PRIVATE_KEY", deployKey("new"), ENV),
+    );
+    expect(error.message).toContain("a deploy finds no key");
+    expect(error.hint).toContain(`rename ${FILE}-previous to ${FILE}`);
+    expect(api.state.secureFiles.map((f) => f.name)).toEqual([`${FILE}-previous`, `${FILE}-next`]);
+    await client.setSecret(remote, "OPSCREW_SSH_PRIVATE_KEY", deployKey("new"), ENV);
+    expect(api.state.secureFiles.map((f) => [f.name, f.content])).toEqual([
+      [FILE, `${deployKey("new")}\n`],
+    ]);
+  });
+
+  it("refuses a file of the user's under a name the swap needs, before any change", async () => {
+    const { api, client } = await withKey();
+    api.state.secureFiles.push({ id: "theirs", name: `${FILE}-next`, content: "x" });
+    const error = await caught(
+      client.setSecret(remote, "OPSCREW_SSH_PRIVATE_KEY", deployKey("new"), ENV),
+    );
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    expect(error.message).toContain(`${FILE}-next`);
+    expect(api.calls.filter((c) => c.method !== "GET")).toEqual([]);
+  });
+
   it("is never replaced when it lacks OpsCrew's marker", async () => {
     const { api, client } = setup();
     api.state.secureFiles.push({
@@ -1557,6 +1675,33 @@ describe("pipeline runs", () => {
     expect(
       await client.listPipelineRuns(remote, { workflowFile: "opscrew-deploy-other.yml" }),
     ).toEqual([]);
+  });
+
+  it("call a succeeded run skipped unless every stage and job of it ran", async () => {
+    const { api, client } = await provisioned();
+    const ok = { type: "Job", result: "succeeded" };
+    const cases: [{ type: string; result?: string }[], string][] = [
+      [[{ type: "Stage", result: "succeeded" }, ok, ok], "success"],
+      [[ok, { type: "Task", result: "skipped" }], "success"],
+      [[ok, { type: "Job", result: "succeededWithIssues" }], "success"],
+      [[ok, { type: "Stage", result: "skipped" }], "skipped"],
+      [[ok, { type: "Phase", result: "skipped" }], "skipped"],
+      [[{ type: "Job", result: "skipped" }], "skipped"],
+      [[], "skipped"],
+    ];
+    for (const [i, [records, expected]] of cases.entries()) {
+      api.state.builds.push({
+        id: 800 + i,
+        status: "completed",
+        result: "succeeded",
+        sourceBranch: "refs/heads/main",
+        sourceVersion: "abc",
+        queueTime: "2026-12-01T00:00:00Z",
+        definition: { id: 1 },
+        records,
+      });
+      expect((await client.getPipelineRun(remote, 800 + i)).status, String(i)).toBe(expected);
+    }
   });
 
   it("retry by starting a new run with the old run's parameters on its branch", async () => {
