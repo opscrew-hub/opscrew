@@ -19,6 +19,12 @@ export {
   requireOwnServerKey,
 } from "../shared/own-server";
 export {
+  agentValueRows,
+  changeAgentValues,
+  changesAgentValues,
+  checkAgentValueChange,
+} from "./agent-values";
+export {
   type PoolCredentialOptions,
   type PoolTokenReprobeResult,
   reprobeAutoscalePoolToken,
@@ -153,6 +159,7 @@ export {
   deploySecrets,
   deploySecretsStoredFor,
   forgetDeploySecretsServer,
+  nativeRconPassword,
   nativeRconPasswordPlan,
   serviceEnvSecrets,
   setDeploySecrets,
@@ -163,6 +170,7 @@ export {
   consentToSharedSecrets,
   isSharedSecretsConsent,
 } from "./secrets-consent";
+export { SERVER_SECRETS_LIMITS, type ServerSecretsServices } from "./server-secrets";
 export { isRemovalLiftRequest, removalConfirmPhrase } from "./servers";
 export { describeStackPlan, ROUTE_CHANGE_NOTE } from "./stack-plan";
 export {

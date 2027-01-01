@@ -35,6 +35,7 @@ import {
   linuxGsmOf,
   linuxGsmRconGame,
   linuxGsmRconToken,
+  secretsOnServer,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { followsBranch, workflowBranch } from "../environments/branches";
@@ -51,6 +52,12 @@ import {
   type SecretPlace,
   setSecretAt,
 } from "../provision/secrets";
+import {
+  type ApprovedStoreWrite,
+  approveServerSecrets,
+  requireMovedBack,
+  type ServerSecretsServices,
+} from "../provision/server-secrets";
 import type { ProvisionServices } from "../provision/types";
 import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy";
 import { registerAppSecrets } from "../shared/app-secrets";
@@ -104,6 +111,8 @@ export interface SiteRotationOptions {
   services?: Pick<ProvisionServices, "sharedCloudflare">;
   /** `--undo`: puts the old values of the unfinished rotation back instead. */
   undo?: boolean;
+  /** What reaches the app's server, for a plan that keeps its deploy secrets there (122). */
+  store?: ServerSecretsServices;
 }
 
 /** Outside GitHub, where only a native game's RCON password rotates (#637). */
@@ -112,6 +121,8 @@ export interface PlatformRconOptions {
   platform: GitPlatformSetup;
   /** `--undo`, as in {@link SiteRotationOptions}. */
   undo?: boolean;
+  /** As in {@link SiteRotationOptions}. */
+  store?: ServerSecretsServices;
 }
 
 /** A finished rotation, or its undo. */
@@ -293,6 +304,8 @@ async function deploy(
 /** Where the rotation's secrets are and its deploy runs: GitHub, or another Git host. */
 interface RotationHost {
   name: string;
+  /** The place of the secrets in messages, as in "the game's GitHub secrets". */
+  place: string;
   /** Refuses what must not go on; answers the inputs of the deploy. */
   ready(input: { again: string; command: string; began: boolean }): Promise<Record<string, string>>;
   /** The branch the deploy runs on. */
@@ -303,6 +316,8 @@ interface RotationHost {
   notes: readonly string[];
   /** What happens to the deploy, after its name: with "so" or ":" after it. */
   deploys: string;
+  /** Asks for what storing them needs approved besides the rotation, before anything changes. */
+  approve?(side: "old" | "new", command: string): Promise<void>;
   set(side: "old" | "new"): Promise<void>;
   deploy(input: Parameters<typeof deploy>[3]): Promise<void>;
 }
@@ -318,6 +333,7 @@ function githubHost(
   const inEnvironment = secrets[0]?.environment;
   return {
     name: "GitHub",
+    place: "GitHub secrets",
     ready: async ({ again, command, began }) => {
       await requireDeploysGo(deps, plan, github, command);
       // One that began wrote some of them itself, and goes on with the values it kept.
@@ -355,6 +371,7 @@ async function platformHost(
   const where = "environment" in scope ? ` (${scope.environment})` : "";
   return {
     name: displayName,
+    place: `${displayName} secrets`,
     ready: async () =>
       // One file deploys every environment of the branch there.
       environmentInput === undefined ? {} : { [environmentInput]: platformEnvironmentName(plan) },
@@ -405,6 +422,45 @@ async function platformHost(
       deps.reporter.info(
         `Started the deploy${run === undefined ? "" : `: ${run.url}`}. Check on ${displayName} that it passes; when it fails, run it again there. Until it passed, ${words.waits}.`,
       );
+    },
+  };
+}
+
+/**
+ * `host` for a plan that keeps its deploy secrets on the app's own server (`environment.secrets:
+ * server`): they change there, by a host plan of their own, and the deploy still starts at the Git host.
+ */
+function onAppServer(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  host: RotationHost,
+  values: AppValues,
+  secrets: readonly SiteSecret[],
+  services: ServerSecretsServices | undefined,
+): RotationHost {
+  let store: ApprovedStoreWrite | undefined;
+  return {
+    ...host,
+    place: "deploy secrets on its server",
+    secretsText: `The app's server's deploy secret${secrets.length === 1 ? "" : "s"} ${listText(secrets.map((secret) => secret.name))}`,
+    approve: async (side, command) => {
+      const sides = secrets.map(({ variable, name }) => {
+        const value = values[variable]?.[side];
+        if (!value) throw new Error(`The rotation has no value of ${variable}.`);
+        return [name, value];
+      });
+      const { first } = await approveServerSecrets(deps, plan, {
+        values: Object.fromEntries(sides),
+        remove: [],
+        command,
+        phase: "provision",
+        services,
+      });
+      store = first;
+    },
+    set: async () => {
+      if (store === undefined) throw new Error("The write on the app's server isn't approved.");
+      await store.write();
     },
   };
 }
@@ -469,6 +525,7 @@ export async function rotateSiteAppSecrets(
   }
   const words = rcon ? RCON_WORDS : SITE_WORDS;
   await assertValuesCurrent(deps);
+  await requireMovedBack(deps, plan);
   await registerAppSecrets(deps, plan);
   const named = await appSecretNames(deps, plan, names);
   const again = rotateCommand(named, flags);
@@ -493,10 +550,13 @@ export async function rotateSiteAppSecrets(
     appValues,
     secrets.map((secret) => secret.name),
   );
-  const host =
+  const gitHost =
     "platform" in options
       ? await platformHost(deps, plan, options.platform, appValues, secrets)
       : githubHost(deps, plan, options, appValues, secrets);
+  const host = secretsOnServer(plan)
+    ? onAppServer(deps, plan, gitHost, appValues, secrets, options.store)
+    : gitHost;
   if (began !== undefined && began.hash !== hash) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
@@ -539,8 +599,9 @@ export async function rotateSiteAppSecrets(
         again: `${again} --undo`,
       },
     });
+    await host.approve?.("old", command);
     try {
-      deps.reporter.step(`Putting the old values back in ${words.owner}'s ${host.name} secrets`);
+      deps.reporter.step(`Putting the old values back in ${words.owner}'s ${host.place}`);
       await host.set("old");
       await host.deploy({
         again: `${again} --undo`,
@@ -565,7 +626,7 @@ export async function rotateSiteAppSecrets(
       ...(consequence === undefined ? [] : [consequence.line]),
       `New values made on this computer replace those of ${listText(named)} in ${environment}; neither the old nor the new ones are ever shown.`,
       ...(rcon ? [] : appSecretLines(appValues)),
-      `1. ${secretsText} ${secrets.length === 1 ? "is" : "are"} replaced with the new values${host.name === "GitHub" ? ", encrypted on this computer before upload" : ""}.`,
+      `1. ${secretsText} ${secrets.length === 1 ? "is" : "are"} replaced with the new values${host.place === "GitHub secrets" ? ", encrypted on this computer before upload" : ""}.`,
       `2. ${rcon ? "The" : "The site's"} deploy (${on}) ${host.deploys}${host.name === "GitHub" ? ":" : ". Once it passed,"} ${words.after}${rcon ? `.${rconRestart(plan)}` : " from then on."}`,
       "3. The new values become the app's own on this computer, the rotation is recorded, and the recovery copy is refreshed.",
       ...host.notes,
@@ -580,9 +641,10 @@ export async function rotateSiteAppSecrets(
       again,
     },
   });
+  await host.approve?.("new", command);
   await keepPendingRotation(deps, { ...pending, step: "started" });
   try {
-    deps.reporter.step(`Replacing ${words.owner}'s ${host.name} secrets with the new values`);
+    deps.reporter.step(`Replacing ${words.owner}'s ${host.place} with the new values`);
     await host.set("new");
     await host.deploy({ again, hash, words, inputs });
   } catch (error) {

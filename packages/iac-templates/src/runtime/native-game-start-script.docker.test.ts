@@ -304,7 +304,9 @@ chmod 644 /etc/dash/cert.pem`);
   }, 300_000);
 
   it("ends the agent's own start at a stop", async () => {
-    expect(ask("stop")).toMatchObject({ ok: true });
+    // The agent may be writing the password of the test before: a stop waits for that (#776).
+    const stopped = ask("stop");
+    expect(stopped, JSON.stringify(stopped)).toMatchObject({ ok: true });
     const before = starts();
     ok(`touch ${HOME}/slow`);
     must([

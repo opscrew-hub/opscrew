@@ -82,6 +82,7 @@ import {
   isMeshOnlyNetwork,
   linuxGsmOf,
   linuxGsmRconToken,
+  secretsOnServer,
 } from "@opscrew/plan-schema";
 import type { CreateQuerySocket } from "@opscrew/server-agent";
 import { parse as parseYaml } from "yaml";
@@ -93,6 +94,7 @@ import type { ImageReads } from "../promote/types";
 import {
   deploymentRenderContext,
   type GitHubSetup,
+  nativeRconPassword,
   nativeRconPasswordPlan,
   setupGitHub,
   storeNativeRconPassword,
@@ -100,6 +102,12 @@ import {
 import { firstPasswordNote } from "../provision/first-password";
 import { requireValidGameServerPolicies } from "../provision/game-agent";
 import { gameUfwPorts, linuxGsmPortsOf } from "../provision/linuxgsm";
+import {
+  type ApprovedStoreWrite,
+  approveServerSecrets,
+  requireMovedBack,
+  type ServerSecretsServices,
+} from "../provision/server-secrets";
 import { readStartScript, startScriptApprovalNote } from "../provision/start-script";
 import {
   type DeployFilesProposal,
@@ -327,6 +335,8 @@ export interface RunGameMigrationServices {
   readonly rollbackVerifyPollMs?: number | undefined;
   readonly engine?: EngineFactory | undefined;
   readonly remote?: ((host: string) => RemoteExec) | undefined;
+  /** The adapter that writes the deploy secrets kept on the app's server (default: `applyHostPlan`). */
+  readonly secretsHost?: ServerSecretsServices["host"];
   readonly otherApps?: OtherAppsServices | undefined;
 }
 
@@ -670,11 +680,17 @@ async function rconSecretDisclosure(
   const planned = await nativeRconPasswordPlan(deps, destination);
   if (planned === undefined) return undefined;
   const { place, kept } = planned;
+  const password = kept
+    ? "The game keeps the RCON password it has."
+    : "The password is a new one that OpsCrew generates.";
+  if (place.on === "server") {
+    return `Once the native game passes its check, OpsCrew adds ${place.name} to the app's deploy secrets on its own server, by a plan of its own that you approve before anything changes: the native deploy gives RCON's password to the game agent from there. ${password}`;
+  }
   const where =
     place.environment === undefined
       ? "the repository's GitHub Actions secrets"
       : `the GitHub environment ${place.environment}`;
-  return `Once the native game passes its check, OpsCrew sets the secret ${place.name} in ${where} (encrypted before upload, never shown), before it opens the pull request: the native deploy gives RCON's password to the game agent from there. ${kept ? "The game keeps the RCON password it has." : "The password is a new one that OpsCrew generates."}`;
+  return `Once the native game passes its check, OpsCrew sets the secret ${place.name} in ${where} (encrypted before upload, never shown), before it opens the pull request: the native deploy gives RCON's password to the game agent from there. ${password}`;
 }
 
 function approveFlagsHint(plans: readonly GameMigrationPlanEntry[]): string {
@@ -1883,9 +1899,30 @@ export async function runGameMigration(
     toRuntime === "linuxgsm" &&
     nativeRconVariable(destination) !== undefined &&
     !linuxGsmRconToken(destination);
+  // On the app's own server (`environment.secrets: server`): approved with the move's own plans.
+  const approveRconStore = async (): Promise<ApprovedStoreWrite> => {
+    const { first } = await approveServerSecrets(deps, destination, {
+      values: { [GAME_RCON_PASSWORD_SECRET]: await nativeRconPassword(deps, destination) },
+      remove: [],
+      command: MIGRATE_COMMAND,
+      phase: "provision",
+      services: {
+        ...(options.services?.remote === undefined ? {} : { remote: options.services.remote }),
+        ...(options.services?.secretsHost === undefined
+          ? {}
+          : { host: options.services.secretsHost }),
+      },
+    });
+    return first;
+  };
+  let rconStore: ApprovedStoreWrite | undefined;
   const proposeNativeFiles = async (): Promise<DeployFilesProposal> => {
     const files = await renderDestinationFiles();
-    if (rconSecret) await storeNativeRconPassword(deps, await gitHub(), destination, "provision");
+    if (rconSecret && secretsOnServer(destination)) {
+      await (rconStore ?? (await approveRconStore())).write();
+    } else if (rconSecret) {
+      await storeNativeRconPassword(deps, await gitHub(), destination, "provision");
+    }
     return proposeFiles({ plan: destination, files, branch });
   };
   const runDeploy = await resolveDeployWorkflowRunner(deps, options, branch);
@@ -2765,10 +2802,14 @@ export async function runGameMigration(
   }
 
   // The secret's GitHub access too: without it the native deploy after the cutover would fail.
-  if (rconSecret) await gitHub();
+  if (rconSecret) {
+    await requireMovedBack(deps, destination);
+    await gitHub();
+  }
 
   // Approve EVERY changing plan UP FRONT before touching the server!
   await approvePlansUpFront(deps, allPlans, options.approveHashes, disclosure);
+  if (rconSecret && secretsOnServer(destination)) rconStore = await approveRconStore();
 
   // 7g. Check concurrent lock BEFORE pre-hold baseline / mutations.
   if ((await host.isLockHeld?.(remote, app, migrationId)) === true) {

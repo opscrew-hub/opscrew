@@ -72,7 +72,7 @@ import {
   curlAnswer,
   SERVER_CHECKED,
 } from "./access-check";
-import { agentUploadEnv, agentUploadLines, WITH_RUN_ID } from "./agent";
+import { agentUploadLines, WITH_RUN_ID } from "./agent";
 import { REGISTRY_USER_SECRET } from "./azure-pipelines";
 import { buildReads } from "./build";
 import {
@@ -88,6 +88,14 @@ import {
 } from "./created";
 import { composeTakeOver, cryptDataMovedStep, cryptUnlockStep } from "./crypt-unlock";
 import { deployJobName } from "./deploy-job";
+import {
+  envFileValues,
+  nativeGameUploads,
+  offsiteEnvFiles,
+  storedDeployValues,
+  uploadEnvFiles,
+  uploadValues,
+} from "./deploy-values";
 import {
   deployedStep,
   inSummary,
@@ -114,10 +122,8 @@ import {
   type On,
   serviceEnvFiles,
 } from "./env-files";
-import { FORGE_REGISTRY_TOKEN_SECRET } from "./forgejo-gitea";
 import {
   GAME_RCON_PASSWORD_SECRET,
-  gameAgentUploadEnv,
   gameAgentUploadLines,
   nativeGameAgentStep,
   nativeRconVariable,
@@ -139,6 +145,13 @@ import {
   renderPortainerWorkflow,
 } from "./portainer";
 import {
+  deployValueEnv,
+  readSecretName,
+  storeCheckStep,
+  storeReadLines,
+  storeUsedStep,
+} from "./secret-store";
+import {
   copyServerEnvSecrets,
   publicSshClosed,
   serverDeploySecrets,
@@ -155,8 +168,9 @@ import {
   DISPATCH_BY_HAND,
   DOCKER_CONTEXT_HOST,
   deployBranchIf,
-  deploySecretName,
+  deploySecretSource,
   deploysInPlace,
+  FORGE_REGISTRY_TOKEN_SECRET,
   githubEnvironment,
   hasReleaseDbEnv,
   hasWorkerDbEnv,
@@ -189,7 +203,7 @@ import {
   WORKER_DB_ENV,
   workflowStart,
 } from "./shared";
-import { OFFSITE_ENV_FILE, OFFSITE_ENV_SECRET, snapshotScript } from "./snapshot-script";
+import { OFFSITE_ENV_SECRET, snapshotScript } from "./snapshot-script";
 import {
   migratedParts,
   releaseSnapshotServers,
@@ -264,9 +278,9 @@ export {
   renderCloudflareWorkersWorkflow,
 } from "./cloudflare-workers";
 export { deployJobName, PAGES_PUBLISH_JOB } from "./deploy-job";
+export { storedDeployValues } from "./deploy-values";
 export { maskFileScript } from "./env-files";
 export {
-  FORGE_REGISTRY_TOKEN_SECRET,
   forgeHosts,
   onForge,
   renderForgejoOrGiteaWorkflow,
@@ -299,6 +313,11 @@ export {
   deploysInStages,
   PORTAINER_STAGE_MARK,
 } from "./portainer-stages";
+export {
+  type DeployValue,
+  SECRET_STORE,
+  SECRET_STORE_USED_FILE,
+} from "./secret-store";
 export { copyServerEnvSecrets, serverDeploySecrets, standbysPublished } from "./servers";
 export {
   buildRunner,
@@ -306,8 +325,10 @@ export {
   companionServices,
   DEPLOY_SECRETS,
   deploySecretName,
+  deploySecretSource,
   deploysInPlace,
   environmentTag,
+  FORGE_REGISTRY_TOKEN_SECRET,
   filesFolder,
   githubEnvironment,
   hasReleaseDbEnv,
@@ -650,19 +671,9 @@ function installCloudflaredStep(machine: boolean): string[] {
   ];
 }
 
-/**
- * The off-server copy's env file on `server` ({@link OFFSITE_ENV_FILE}, the bucket's key for its
- * `snapshot.sh offsite`) with its deploy secret, when `snapshots.offsite` is on and the server
- * holds data; none otherwise.
- */
-function offsiteEnvFiles(plan: DeployPlan, server: string): EnvFile[] {
-  if (snapshotOffsiteOf(plan) === undefined || snapshotParts(plan, server).length === 0) return [];
-  return [{ file: OFFSITE_ENV_FILE, secret: OFFSITE_ENV_SECRET }];
-}
-
 /** The `env:` lines that give a step each env file's secret under its own name. */
 function envFileEnv(plan: DeployPlan, envFiles: readonly EnvFile[]): string[] {
-  return envFiles.map((env) => `    ${env.secret}: ${secret(plan, env.secret)}`);
+  return deployValueEnv(plan, envFileValues(envFiles));
 }
 
 /**
@@ -720,7 +731,7 @@ const OVER_SSH: On = (command) => `ssh "\${ssh_opts[@]}" "deploy@\${HOST}" '${co
 
 /** Shown when the origin certificate's deploy secret holds no certificate and key. */
 function originTlsMissing(plan: DeployPlan): string {
-  return `::error::The deploy secret ${deploySecretName(plan, DEPLOY_SECRETS.originTls)} must hold the app's Cloudflare origin certificate, then its private key. Run \\\`${provisionCommand(plan)}\\\` again to set it, then deploy again.`;
+  return `::error::The deploy secret ${readSecretName(plan, DEPLOY_SECRETS.originTls)} must hold the app's Cloudflare origin certificate, then its private key. Run \\\`${provisionCommand(plan)}\\\` again to set it, then deploy again.`;
 }
 
 /**
@@ -744,7 +755,7 @@ function originTlsUpload(plan: DeployPlan, dir: string, on: On): string[] {
 
 /** Shown when the shared-header edge origin-verification secret is missing or malformed. */
 function originTokenMissing(plan: DeployPlan): string {
-  return `::error::The deploy secret ${deploySecretName(plan, DEPLOY_SECRETS.edgeOriginToken)} must hold 1 or 2 lines of 64 lower-case hex characters for the app's edge origin-verification header. Run \\\`${provisionCommand(plan)}\\\` again to set it, then deploy again.`;
+  return `::error::The deploy secret ${readSecretName(plan, DEPLOY_SECRETS.edgeOriginToken)} must hold 1 or 2 lines of 64 lower-case hex characters for the app's edge origin-verification header. Run \\\`${provisionCommand(plan)}\\\` again to set it, then deploy again.`;
 }
 
 /**
@@ -795,7 +806,7 @@ function originTokenUpload(plan: DeployPlan, dir: string, on: On): string[] {
  */
 function cloudflareDnsTokenUpload(plan: DeployPlan, on: On): string[] {
   if (caddyDnsModule(plan) !== "github.com/caddy-dns/cloudflare") return [];
-  const missing = `::error::The deploy secret ${deploySecretName(plan, DEPLOY_SECRETS.cloudflareDnsToken)} must hold a zone-scoped Cloudflare Zone:DNS:Edit token for Caddy DNS-01 TLS. Run \\\`${provisionCommand(plan)}\\\` again to set it, then deploy again.`;
+  const missing = `::error::The deploy secret ${readSecretName(plan, DEPLOY_SECRETS.cloudflareDnsToken)} must hold a zone-scoped Cloudflare Zone:DNS:Edit token for Caddy DNS-01 TLS. Run \\\`${provisionCommand(plan)}\\\` again to set it, then deploy again.`;
   return [
     `    if [ -z "\${${DEPLOY_SECRETS.cloudflareDnsToken}:-}" ]; then echo "${missing}"; exit 1; fi`,
     `    printf 'CLOUDFLARE_API_TOKEN=%s\\n' "\${${DEPLOY_SECRETS.cloudflareDnsToken}}" | ${on(`umask 077 && mkdir -p ${EDGE_DIR}/tls && chmod 700 ${EDGE_DIR}/tls && cat > ${EDGE_DIR}/tls/cloudflare-dns.env.new && mv -f ${EDGE_DIR}/tls/cloudflare-dns.env.new ${EDGE_DIR}/tls/cloudflare-dns.env`)}`,
@@ -804,7 +815,7 @@ function cloudflareDnsTokenUpload(plan: DeployPlan, on: On): string[] {
 
 /** Shown when the HTTP Basic Auth deploy secret is missing or malformed. */
 function basicAuthMissing(plan: DeployPlan): string {
-  return `::error::The deploy secret ${deploySecretName(plan, DEPLOY_SECRETS.basicAuth)} must hold <username>:<bcrypt-hash> for HTTP Basic Auth. Run \\\`${provisionCommand(plan)}\\\` again to set it, then deploy again.`;
+  return `::error::The deploy secret ${readSecretName(plan, DEPLOY_SECRETS.basicAuth)} must hold <username>:<bcrypt-hash> for HTTP Basic Auth. Run \\\`${provisionCommand(plan)}\\\` again to set it, then deploy again.`;
 }
 
 /**
@@ -830,7 +841,7 @@ function basicAuthUpload(plan: DeployPlan, dir: string, on: On): string[] {
 
 /** Shown when the release command's migration login deploy secret is absent or empty. */
 function releaseDbEnvMissing(plan: DeployPlan): string {
-  return `The deploy secret ${deploySecretName(plan, RELEASE_DB_ENV.secret)} is missing or empty, so OpsCrew stopped before replacing any credential files. Run \\\`${provisionCommand(plan)}\\\` again to restore it, then deploy again.`;
+  return `The deploy secret ${readSecretName(plan, RELEASE_DB_ENV.secret)} is missing or empty, so OpsCrew stopped before replacing any credential files. Run \\\`${provisionCommand(plan)}\\\` again to restore it, then deploy again.`;
 }
 
 /**
@@ -1531,6 +1542,8 @@ interface Deploy {
 
 /** What the upload brings: the env files, the runtime files and the edge's files. */
 interface Upload {
+  /** What gives it its values instead where they are in the server's store ({@link storeReadLines}). */
+  stored: string[];
   /** The `env:` lines of the env files' and the origin certificate's secrets. */
   env: readonly string[];
   envFiles: readonly EnvFile[];
@@ -2609,6 +2622,7 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
           "    fi",
         ]
       : []),
+    ...upload.stored,
     ...releaseDbEnvCheck(plan),
     ...decryptEncryptedEnvLines(plan, {
       baseVar: DEPLOY_SECRETS.appEnv,
@@ -2709,9 +2723,15 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
  * registry of its own.
  *
  * Never the `_NEW` names a move to another Cloudflare account sets beside them for its duration,
- * which the workflows read only while they are set.
+ * which the workflows read only while they are set. Nor those on the app's own server
+ * (`environment.secrets: server`): {@link storedDeployValues} has them.
  */
 export function deploySecretNamesFor(plan: DeployPlan): string[] {
+  return secretNamesFor(plan).filter((name) => deploySecretSource(plan, name) === "git-host");
+}
+
+/** {@link deploySecretNamesFor}, with those the plan keeps on the app's server too. */
+function secretNamesFor(plan: DeployPlan): string[] {
   if (isHostingTarget(plan.target)) {
     return plan.target.panel === "sftp"
       ? Object.values(SFTP_DEPLOY_SECRETS)
@@ -2943,38 +2963,15 @@ function renderVpsFiles(
 
   checkRunnerReachesServers(plan);
 
-  // The services on the app's server; each extra server's get their env files in its own step.
-  const envFiles = [
-    ...appEnvFiles(plan),
-    ...serviceEnvFiles(servicesOn(plan, APP_SERVER)),
-    ...offsiteEnvFiles(plan, APP_SERVER),
-    ...createdEnvFiles(plan),
-  ];
   // A restore or a rotation can hold the app. The job's first contact with the app's server stops
   // it then: before the extra servers' steps when it has any (a standby's included, 093), else
   // the upload.
   const early = (plan.servers ?? []).length > 0;
+  const values = uploadValues(plan, ctx);
   const upload: Upload = {
-    env: [
-      ...envFileEnv(plan, envFiles),
-      ...(edgeFiles.originTls
-        ? [`    ${DEPLOY_SECRETS.originTls}: ${secret(plan, DEPLOY_SECRETS.originTls)}`]
-        : []),
-      ...(ctx.serverAgent === "on" ? agentUploadEnv(plan) : []),
-      ...gameAgentUploadEnv(plan),
-      ...(edgeFiles.originToken === true
-        ? [`    ${DEPLOY_SECRETS.edgeOriginToken}: ${secret(plan, DEPLOY_SECRETS.edgeOriginToken)}`]
-        : []),
-      ...(caddyDnsModule(plan) === "github.com/caddy-dns/cloudflare"
-        ? [
-            `    ${DEPLOY_SECRETS.cloudflareDnsToken}: ${secret(plan, DEPLOY_SECRETS.cloudflareDnsToken)}`,
-          ]
-        : []),
-      ...(edgeFiles.basicAuth === true
-        ? [`    ${DEPLOY_SECRETS.basicAuth}: ${secret(plan, DEPLOY_SECRETS.basicAuth)}`]
-        : []),
-    ],
-    envFiles,
+    env: deployValueEnv(plan, values),
+    stored: storeReadLines(plan, values),
+    envFiles: uploadEnvFiles(plan),
     files: [
       `${runtimeDir(plan)}/compose.yaml`,
       ...runtimeUploads(plan, ctx.serverAgent),
@@ -3011,6 +3008,7 @@ function renderVpsFiles(
     ...(selfHosted(plan)
       ? ["  with:", "    persist-credentials: false", ...encryptedEnvCheckoutWith(plan)]
       : []),
+    ...storeCheckStep(plan, storedDeployValues(plan, ctx)),
     ...edgeCheckStep(plan, edgeFiles),
     ...(early
       ? [...releaseDbEnvPreflightStep(plan), ...connect, ...outgoingStep(plan, reach)]
@@ -3047,6 +3045,10 @@ function renderVpsFiles(
           ),
         ]),
     ...deployedStep(plan, APP_STARTED),
+    ...storeUsedStep(
+      plan,
+      `${APP_STARTED}${canaryOnServer(plan) ? ` && inputs.${CANARY_INPUTS.mode} != 'canary'` : ""}`,
+    ),
     ...rolledBackStep(plan),
     ...rollbackStep(plan, ctx, reach, edgeFiles.localhost, others, copies),
     ...(others.length > 0 ? forgetHoldStep(reach) : []),
@@ -3143,9 +3145,10 @@ function linuxGsmWorkflow(
 ): [RenderedFile, ...RenderedFile[]] {
   const supporting = hasSupportingServices(plan) || ctx.serverAgent === "on";
   const publicPages = hasPublicAdminPorts(plan);
+  const uploads = nativeGameUploads(plan, ctx);
   const extra = extraServerSteps(plan, ctx, []);
   const release = gameReleaseFiles(plan);
-  const checkout = supporting || publicPages || extra.length > 0 || release.length > 0;
+  const checkout = uploads || extra.length > 0 || release.length > 0;
   const own = selfHosted(plan);
   const unit = linuxGsmService(plan);
   const folder = `${artefactsFolder(plan)}/${STEP_SCRIPTS_FOLDER}`;
@@ -3169,10 +3172,11 @@ function linuxGsmWorkflow(
     ...(checkout
       ? [`- uses: ${ACTIONS.checkout}`, "  with:", "    persist-credentials: false"]
       : []),
+    ...storeCheckStep(plan, storedDeployValues(plan, ctx)),
     ...(early ? [...connect, ...gameHoldStep(plan, reach)] : []),
     ...extra,
     ...(early ? [] : connect),
-    ...(supporting || publicPages
+    ...(uploads
       ? [
           ...cryptUnlockStep(plan, {
             inPlace: deploysInPlace(plan),
@@ -3200,6 +3204,7 @@ function linuxGsmWorkflow(
         serverAgent: ctx.serverAgent,
       }),
     ),
+    ...storeUsedStep(plan),
   ];
   const moved = split
     ? moveLongRuns(steps, { folder, job: "deploy", shell: own ? "bash" : undefined })
@@ -3225,7 +3230,7 @@ function linuxGsmWorkflow(
       [
         planFilePath(plan),
         plan.cicd.workflowPath,
-        ...(supporting || publicPages ? uploadReads(plan, upload.files, ctx.serverAgent) : []),
+        ...(uploads ? uploadReads(plan, upload.files, ctx.serverAgent) : []),
         ...serverReads,
         ...release,
         ...(moved.files.length > 0 ? [inFolder(folder)] : []),

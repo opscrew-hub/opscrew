@@ -201,6 +201,7 @@ const GAME_RUNNING = `  // Unprivileged, so no sudo rule is added. A oneshot uni
  */
 const typedAgent = (
   start: boolean,
+  controls: boolean,
 ): string => String.raw`  const revisionKey = randomBytes(32).toString("hex");
 ${GAME_RUNNING}  async function typedEdit(raw, token) {
     // Only the request's own keys go on: an envelope field never makes it a bad request.
@@ -236,7 +237,7 @@ ${GAME_RUNNING}  async function typedEdit(raw, token) {
       if (holdsToken(set[pointer], token)) return refuse("sensitive");
     }
     const changes = op !== "read";
-${start ? '    if (changes && !mutating && await gameStarts("config-edit")) return refuse("busy");\n' : ""}    if (pending >= 4 || (changes && mutating)) return refuse("busy");
+${controls ? "    if (changes) await rconSyncing;\n" : ""}${start ? '    if (changes && !mutating && await gameStarts("config-edit")) return refuse("busy");\n' : ""}    if (pending >= 4 || (changes && mutating)) return refuse("busy");
     if (changes) record({ ...entry, outcome: "requested" });
     pending++;
     if (changes) mutating = true;
@@ -330,7 +331,8 @@ const ARMA_RCON_STATE = String.raw`  // RCON's settings reach the game's config 
   // when the deploy delivers another password. The game reads its config only when it starts.
   let rconPassword;
   let rconSynced = bounds.rcon === undefined && !updatePins;
-  let rconSyncing = false;
+  // The sync while it runs, which another change waits for: it is the agent's own, and short.
+  let rconSyncing;
   let rconSyncAt = 0;
   let rconSyncFailed = false;
   // The running game's start on systemd's monotonic clock, "" while it doesn't run, undefined
@@ -369,9 +371,10 @@ const ARMA_RCON_AGENT = String.raw`  // Starts the sync when one is due. Its pas
       }
     }
     if (rconSynced || rconSyncing || mutating || now() < rconSyncAt || (bounds.rcon !== undefined && password === undefined)) return;
-    rconSyncing = mutating = true;
-    runRconSync(password).catch(() => 60000).then((wait) => {
-      rconSyncing = mutating = false;
+    mutating = true;
+    rconSyncing = runRconSync(password).catch(() => 60000).then((wait) => {
+      mutating = false;
+      rconSyncing = undefined;
       rconSyncAt = now() + wait;
       // Another password may have come meanwhile: that one still needs its own sync.
       if (wait === 0 && (bounds.rcon === undefined || password === rconPassword)) rconSynced = true;
@@ -497,6 +500,7 @@ const CONTROL_CORE = String.raw`  const dispatchControl = GAME_CONTROLS.createCo
     audit: record,
   });
   async function handleControl({ requestId, controlId, controlVersion, args }) {
+    await rconSyncing;
     if (bounds.rcon !== undefined) await readGameStart();
     return dispatchControl({ requestId, controlId, controlVersion, args });
   }
@@ -867,7 +871,7 @@ function createAgent({ env, read, execute, audit, WebSocket, now = Date.now, rea
   let mutating = false;
   let windowStart = now();
   let count = 0;
-${start ? START_SCRIPT_AGENT : ""}${typed ? typedAgent(start) : ""}${controls && !typed ? GAME_RUNNING : ""}${controls ? CONTROLS_AGENT(linuxGsmRcon, start, rconConsole ? native?.serverScript : undefined, hasDialect) : ""}${START_SECRETS_AGENT}  async function dispatch(request, token) {
+${start ? START_SCRIPT_AGENT : ""}${typed ? typedAgent(start, controls) : ""}${controls && !typed ? GAME_RUNNING : ""}${controls ? CONTROLS_AGENT(linuxGsmRcon, start, rconConsole ? native?.serverScript : undefined, hasDialect) : ""}${START_SECRETS_AGENT}  async function dispatch(request, token) {
     const { requestId, action } = request;
 ${controls ? '    // A control is no action: the controls in the bounds are its grant (spec FR-9143).\n    if (action === "control") return handleControl(request);\n' : ""}    const allowed = bounds.allowedActions.includes(action);
     const entry = { requestId, action: ACTIONS.has(action) ? action : "unknown" };
@@ -895,7 +899,7 @@ ${held ? HOLD_REFUSAL : ""}${typed ? '    if (action === "config-edit" && global
       return refuse("Console commands must fit on one printable ASCII line of up to 256 characters.");
     }
     const changes = action !== "status" && action !== "console-stream";
-${start ? "    const ends = mutating && await endsStart(action);\n    if (changes && !mutating && await gameStarts(action)) return refuse(GAME_STARTS);\n" : ""}    if (pending >= 4 || (changes && mutating${start ? " && !ends" : ""})) return refuse("Another game action is in progress.");
+${controls ? "    if (changes) await rconSyncing;\n" : ""}${start ? "    const ends = mutating && await endsStart(action);\n    if (changes && !mutating && await gameStarts(action)) return refuse(GAME_STARTS);\n" : ""}    if (pending >= 4 || (changes && mutating${start ? " && !ends" : ""})) return refuse("Another game action is in progress.");
     if (changes) record({ ...entry, outcome: "requested" });
     pending++;
     if (changes) mutating = true;

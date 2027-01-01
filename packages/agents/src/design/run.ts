@@ -456,6 +456,7 @@ import {
 import { resolveRuntime } from "./runtime-version";
 import { checkPoolSize, withLoadBalancerCost } from "./scaling";
 import { applied, appServerChange, deployedAppServer } from "./server-changes";
+import { serverSecretsSummary } from "./server-secrets";
 import {
   buildServerlessOption,
   pagesAllowedFor,
@@ -3557,7 +3558,7 @@ async function design(
   const encryptedEnv = encryptedEnvSummary(plan, {
     ...(checkRepo.public === undefined ? {} : { isPublic: checkRepo.public }),
   });
-  const encryptedEnvLines = encryptedEnv.lines.map(say);
+  const encryptedEnvLines = [...encryptedEnv.lines, ...serverSecretsSummary(plan)].map(say);
   for (const line of encryptedEnvLines) reporter.info(line);
   for (const warning of encryptedEnv.warnings) warn(warning);
   // Constitution v1.14.0 / ADR 0043 D7: surface who on the server can exceed game-agent bounds

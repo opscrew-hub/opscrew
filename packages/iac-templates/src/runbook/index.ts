@@ -7,6 +7,7 @@ import {
   type DeployPlan,
   ghcrImageFor,
   linuxGsmOf,
+  secretsOnServer,
   serviceOf,
   servicesOn,
   webProcessOf,
@@ -41,6 +42,7 @@ import {
   deployAgain,
   deployKeyStored,
   deployRows,
+  deploySecretsNamed,
   deploySections,
   driftFiles,
   externalDatabaseCell,
@@ -182,8 +184,11 @@ export function renderRunbook(plan: DeployPlan, ctx: RunbookContext): RenderedFi
       ctx.serverSshPorts,
     ),
     "",
-    deployKeyStored(plan, environments),
-    "secret). Password login and root login are disabled on the server.",
+    ...deployKeyStored(
+      plan,
+      environments,
+      "Password login and root login are disabled on the server.",
+    ),
     "",
     ...(ip === undefined
       ? [
@@ -329,6 +334,14 @@ function moving(plan: DeployPlan, environments: readonly string[] | undefined): 
         `continues where it stopped, and \`${opscrew(plan, "status", environments)}\` shows how far the move got.`,
     ),
     "",
+    ...(secretsOnServer(plan)
+      ? wrap(
+          `- **Move the deploy secrets back first:** ${retarget("")} refuses while they stay on the server. Take ` +
+            "`secrets: server` out of the plan, then run " +
+            `\`${opscrew(plan, "provision", environments)}\` until nothing is left to do.`,
+          "  ",
+        )
+      : []),
     ...wrap(
       away !== undefined
         ? `- **The database stays on the server \`${away.server}\`:** the move leaves that server as it is and copies ` +
@@ -544,7 +557,7 @@ function teardown(
       : [
           `- **The bucket \`${plan.storage.objectStorage.bucket}\`** stays with the app's files, and is billed, unless you add \`--delete-data\`.`,
         ]),
-    "- **What is removed besides the infrastructure:** the GitHub deploy secrets, so the workflow can no longer deploy,",
+    `- **What is removed besides the infrastructure:** the ${deploySecretsNamed(plan)}, so the workflow can no longer deploy,`,
     `  and ${text.hostKey} on this machine. \`${runbookFolders(plan, undefined).artefacts}/plan.yaml\` records that the deployment was destroyed.`,
     "",
     ...deployAgain(plan, environments),

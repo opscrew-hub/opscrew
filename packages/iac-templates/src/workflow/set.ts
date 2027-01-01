@@ -13,6 +13,7 @@ import {
   linuxGsmOf,
   poolerName,
   postgresPooler,
+  secretsOnServer,
 } from "@opscrew/plan-schema";
 import { enabledServices } from "../catalog";
 import { additionsPath } from "../edge";
@@ -29,8 +30,9 @@ import type { RenderedFile } from "../types";
 import { appEnvFiles, serviceEnvFiles } from "./env-files";
 import { PIPELINE_FACTS } from "./git-host-facts";
 import { runtimeUploads, TUNNEL_DEPLOY_SECRETS } from "./index";
+import { readSecretName, storeLine } from "./secret-store";
 import { serverDeploySecrets } from "./servers";
-import { DEPLOY_SECRETS, deploySecretName, deploysInPlace, processServices } from "./shared";
+import { DEPLOY_SECRETS, deploysInPlace, processServices } from "./shared";
 import {
   ACTIVE_COPIES_NOTICE_PREFIX,
   ACTIVE_WORKERS_NOTICE_PREFIX,
@@ -101,7 +103,7 @@ interface DeployNeed {
  * it: a pipeline kept from before the plan had one of these would leave the app down.
  */
 function deployNeeds(plan: DeployPlan, ctx: Pick<DeployState, "originTls">): DeployNeed[] {
-  const secret = (name: string) => deploySecretName(plan, name);
+  const secret = (name: string) => readSecretName(plan, name);
   const copies = appCopyServers(plan);
   const servers = (plan.servers ?? []).filter(
     ({ name, storage }) =>
@@ -112,6 +114,14 @@ function deployNeeds(plan: DeployPlan, ctx: Pick<DeployState, "originTls">): Dep
   );
   const { scaling } = plan;
   return [
+    ...(secretsOnServer(plan)
+      ? [
+          {
+            text: storeLine(plan),
+            does: "read the deploy secrets on the app's own server (environment.secrets: server)",
+          },
+        ]
+      : []),
     ...[...appEnvFiles(plan), ...serviceEnvFiles(enabledServices(plan))].map((env) => ({
       text: secret(env.secret),
       does: `write ${env.file}, which its containers read`,

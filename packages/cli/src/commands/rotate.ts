@@ -19,7 +19,6 @@ import {
   mailcowPasswordsText,
   managedCloudName,
   type PhaseDeps,
-  type ProvisionServices,
   platformRepository,
   publishDeploySetup,
   publishPlatformRotation,
@@ -89,7 +88,7 @@ import {
 import type { Command } from "commander";
 import { checkConfirmName, FlagConfirmation, hashListed } from "../approval";
 import type { CliContext } from "../context";
-import { createPhaseDeps, servicesOf } from "../deps";
+import { type CliServices, createPhaseDeps, servicesOf } from "../deps";
 import { quietReporter } from "../reporter";
 import { collect, refusePlanOnlyWithApprove, runApprovalPlanOnly } from "../ui/deploy";
 import { type AppEnvFlags, addEnvOption, chooseEnvironment, givenFlags } from "../ui/environment";
@@ -566,7 +565,7 @@ async function rotateServicesOf(
   options: {
     undo: boolean;
     github: () => GitHubSetup;
-    provision: ProvisionServices;
+    provision: NonNullable<CliServices["provision"]>;
     /** The servers' shell and the waits for a running deploy. */
     servers: Pick<RotateServicesOptions, "remote" | "sleep" | "now">;
   },
@@ -578,6 +577,7 @@ async function rotateServicesOf(
       await rotateServices(deps, plan, names, {
         github: github(),
         ...(undo ? { undo: true } : {}),
+        ...(provision.host === undefined ? {} : { host: provision.host }),
         ...servers,
       })
     ).copy;
@@ -609,6 +609,7 @@ async function rotateServicesOf(
     await rotateSiteAppSecrets(deps, plan, names, {
       github: { ...github(), api },
       services: provision,
+      store: provision,
       ...(undo ? { undo: true } : {}),
     })
   ).copy;
@@ -868,7 +869,11 @@ async function rotate(
       ...(provision.gitPlatform === undefined ? {} : { client: provision.gitPlatform }),
     });
     await settleCopy();
-    const { copy } = await rotateSiteAppSecrets(deps, plan, request.names, { platform, undo });
+    const { copy } = await rotateSiteAppSecrets(deps, plan, request.names, {
+      platform,
+      undo,
+      store: provision,
+    });
     if (!undo || copy.changed) await publish(ctx, deps, undefined, copy);
     printNextSteps(ctx, others);
     return;
@@ -995,6 +1000,7 @@ async function rotate(
           github: github(),
           ...engine,
           ...(provision.remote === undefined ? {} : { remote: provision.remote }),
+          ...(provision.host === undefined ? {} : { host: provision.host }),
           ...(provision.edgeFetch === undefined ? {} : { fetch: provision.edgeFetch }),
           command: `opscrew rotate edge-origin-token${givenFlags(flags)}`,
         })

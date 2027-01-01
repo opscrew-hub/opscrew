@@ -16,7 +16,13 @@ export const SECRET_DATES_FILE = "secret_dates.json";
 
 const SecretDateSchema = z.strictObject({
   updatedAt: z.string().min(1),
-  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  /** Of a secret at GitHub: its value's. */
+  sha256: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
+  /** Of the set on the app's server ({@link keptStoreVersion}): its version id. */
+  version: z.string().optional(),
 });
 
 /** By repository (`owner/repo` in lower case), then secret (`<environment>/<name>` in a GitHub environment). */
@@ -188,4 +194,38 @@ function parseDates(text: string | undefined): SecretDates {
   } catch {
     return {};
   }
+}
+
+/** Under what the file keeps the set of deploy secrets on the app's own server: no repository's name. */
+const APP_SERVER_KEY = "app-server";
+const STORE_KEY = "deploy-secrets";
+
+/**
+ * The version id of the set of deploy secrets this computer last wrote on the app's own server
+ * (`environment.secrets: server`, feature 122), if any. Another one there says that something else
+ * wrote them since.
+ */
+export async function keptStoreVersion(paths: Paths): Promise<string | undefined> {
+  return (await readSecretDates(paths))?.[APP_SERVER_KEY]?.[STORE_KEY]?.version;
+}
+
+/** Keeps the version on the app's server, with its time by the server's clock; `undefined` forgets it. */
+export async function keepStoreVersion(
+  paths: Paths,
+  store: { version: string; updatedAt: string } | undefined,
+): Promise<void> {
+  const { [APP_SERVER_KEY]: old, ...others } = (await readSecretDates(paths)) ?? {};
+  if (store === undefined && old === undefined) return;
+  const next =
+    store === undefined
+      ? others
+      : {
+          ...others,
+          [APP_SERVER_KEY]: {
+            [STORE_KEY]: { updatedAt: store.updatedAt, version: store.version },
+          },
+        };
+  await writeFileAtomic(join(paths.projectHomeDir, SECRET_DATES_FILE), secretDatesText(next), {
+    mode: 0o600,
+  });
 }

@@ -480,7 +480,7 @@ function agent(
   /** The agent's own files, which the next agent finds again. */
   files: Record<string, string | undefined> = {},
   /** Its own rendered script, and what a start waits for while the service is `activating`. */
-  o: { module?: Module; starting?: () => Promise<void> } = {},
+  o: { module?: Module; starting?: () => Promise<void>; writing?: () => Promise<void> } = {},
 ) {
   const module =
     o.module ??
@@ -518,6 +518,7 @@ function agent(
       return { code: game.state === "active" ? 0 : 3, stdout: `${game.state}\n` };
     }
     if (args.includes(DATA_HELPER)) {
+      await o.writing?.();
       const out = module.runData(f.env, JSON.parse(bounds), "--data", JSON.parse(input ?? ""));
       return { code: 0, stdout: `${JSON.stringify(out)}\n` };
     }
@@ -1071,6 +1072,29 @@ describe("the agent of a game with console: rcon", () => {
     expect(await restart).toMatchObject({ ok: true, status: 204 });
     expect(a.timeouts.get("start")).toBe(31 * 60_000);
     expect(a.timeouts.get("stop")).toBe(60_000);
+  });
+
+  it("makes a stop wait while it writes the settings by itself, and refuses no one (#776)", async () => {
+    for (const game of ["mcserver", "arma3server"]) {
+      const f = home(game);
+      let held: Promise<void> | undefined;
+      const plan = planOf(game, { rcon: 27020, actions: [...ACTIONS, "start", "stop"] });
+      const a = agent(plan, f, PASSWORD, {}, { writing: async () => held });
+      const socket = await a.open();
+      let release = () => {};
+      held = new Promise((resolve) => {
+        release = resolve;
+      });
+      a.calls.length = 0;
+      a.setPassword(randomBytes(20).toString("hex"));
+      await a.later(0, () => expect(cycleOf(a.calls)).toEqual(["data-bot"]));
+      const stop = socket.ask(ask("stop"));
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(cycleOf(a.calls)).toEqual(["data-bot"]);
+      release();
+      expect(await stop).toMatchObject({ ok: true });
+      expect(cycleOf(a.calls)).toEqual(["data-bot", "stop"]);
+    }
   });
 
   it("leaves Minecraft's restart to systemd where stop and start aren't granted", async () => {

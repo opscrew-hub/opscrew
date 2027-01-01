@@ -59,6 +59,8 @@ infrastructure state still names the old account's pieces, so the next provision
 - **Previews off.** An app with [previews](previews.md) per pull request is refused: turn them off
   first (`npx opscrew destroy --env <name>`, then `npx opscrew env remove <name>`), move, and turn
   them on again afterwards.
+- **Deploy secrets at GitHub.** An app that keeps them [on its own server](server-secrets.md) is refused: [move
+  them to GitHub](server-secrets.md#move-back-to-the-git-host) first, and back to the server after the move.
 - **What OpsCrew doesn't move.** Redo in the new account, before the switch, what you set up
   yourself (see [What OpsCrew doesn't move](#what-opscrew-doesnt-move)).
 - **The registrar's credentials,** when the domain is at Porkbun, Namecheap or GoDaddy, for the

@@ -241,7 +241,7 @@ const PARSE_DECRYPTED_AWK_FUNCTIONS = [
 ].join("\n");
 
 /** The shortest line of a decrypted value that the job's log masks. */
-const MIN_MASKED_LENGTH = 4;
+export const MIN_MASKED_LENGTH = 4;
 
 /**
  * POSIX `awk` program emitting `::add-mask::<escaped-line>` for the lines of every decrypted value

@@ -14,11 +14,17 @@ import {
 } from "@opscrew/connector-cloudflare";
 import { listText, type ProjectPaths } from "@opscrew/core";
 import { isMoveReady, opscrewRecordNames, tunnelMode, usesTunnel } from "@opscrew/iac-templates";
-import { type DeployPlan, previewEnvironmentOf, snapshotOffsiteOf } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  previewEnvironmentOf,
+  secretsOnServer,
+  snapshotOffsiteOf,
+} from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { hasGameMigration, requireNoUnmigratedRuntimeSwitch } from "../game-migrate";
 import { UPDATER_RECORD_COMMENT } from "../home/records";
 import { portainerCloudflare } from "../provision/credentials";
+import { requireMovedBack } from "../provision/server-secrets";
 import {
   checkR2Key,
   keyFromEnv,
@@ -69,6 +75,29 @@ export async function requireNoRetarget(
 }
 
 /**
+ * Stops for an environment whose deploy secrets are on the app's own server (`environment.secrets:
+ * server`, feature 122): the move gives some of them the new account's values at GitHub. Every
+ * command of the move asks, since the plan can also get the setting while one is under way.
+ */
+export async function requireSecretsOnGitHub(
+  paths: ProjectPaths,
+  environments: readonly MoveEnvironment[],
+  command: string,
+): Promise<void> {
+  const kept = environments.find((env) => secretsOnServer(env.plan));
+  if (kept === undefined) return;
+  const { file, flag } = await planWhere(paths.root, kept.plan);
+  const out = `Take \`secrets: server\` out under environment in ${file}`;
+  const name = kept.plan.environment?.name ?? "prod";
+  throw refusal(
+    `${kept.plan.app.name}'s deploy secrets are on its own server (environment.secrets: server), and a move to another Cloudflare account changes some of them at GitHub.`,
+    kept.plan.cloudflareMove !== undefined
+      ? `${out}, then run \`${command}\` again. Once the move is finished, \`opscrew env set ${name} --runner server --secrets server\` puts it back.`
+      : `${out}, run \`opscrew provision${flag}\`, merge its pull request and let the deploy pass, run it once more so that it removes them from the server, then start the move again. After the move, \`opscrew env set ${name} --runner server --secrets server\` keeps them on the server again.`,
+  );
+}
+
+/**
  * Stops while any environment of the app has a game-server runtime migration in progress (FR-9270)
  * or an unmigrated Docker-to-native game runtime switch (issue #632).
  */
@@ -92,6 +121,7 @@ export async function requireNoGameMigrationInEnvs(
  * environment, and committed files the move can use.
  */
 export async function checkMoveStart(session: MoveSession): Promise<void> {
+  for (const { paths, plan } of session.environments) await requireMovedBack({ paths }, plan);
   await requireStates(session);
   await requireActiveZone(session);
   await requireNoOtherMove(session);

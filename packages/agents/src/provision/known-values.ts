@@ -47,6 +47,7 @@ import { readValidJson } from "../shared/files";
 import {
   type DatedRepository,
   keptSecretDate,
+  keptStoreVersion,
   readSecretDates,
   secretUpdatedAt,
 } from "../shared/secret-dates";
@@ -56,6 +57,11 @@ import type { GitHubSetup } from "./credentials";
 import type { GitPlatformSetup } from "./git-platform";
 import { platformEnvironmentName } from "./platform-environment";
 import { deploySecretPlace, placeText, readSecretsRecord, type SecretPlace } from "./secrets";
+import {
+  acceptServerSecrets,
+  lookAtServerSecrets,
+  type ServerSecretsServices,
+} from "./server-secrets";
 
 const NOTHING = "Nothing was changed.";
 
@@ -371,12 +377,14 @@ export function valueState(value: {
 /**
  * Whether this computer stored the app's values where its deploys read them, by its record of the
  * deploy secrets or a date it keeps: of one of the secrets that hold them, under any name the
- * repository had. Another secret (the server's address) says nothing about the values.
+ * repository had; or on the app's own server. Another secret (the server's address) says nothing
+ * about the values.
  */
 export async function storedAppValues(
   deps: Pick<PhaseDeps, "paths">,
   plan: DeployPlan,
 ): Promise<boolean> {
+  if ((await keptStoreVersion(deps.paths)) !== undefined) return true;
   const stored = await storedSecrets(deps);
   return valueSecrets(plan).some(({ place }) => stored.has(place.name));
 }
@@ -484,8 +492,15 @@ export async function requireKnownValues(
     sets?: readonly string[];
     /** The names of the secrets the command writes, when not all of them. */
     writes?: readonly string[];
-    /** This computer set the app up, which another record says than the one of the secrets. */
-    known?: true;
+    /**
+     * Whether this computer set the app up (or stored its values last), where another record says so
+     * than the one of the secrets.
+     */
+    known?: boolean;
+    /** The secrets the app has, by their unprefixed names, where the app's server says so. */
+    held?: readonly string[];
+    /** What a message says of values that may be older ones (default: never stored in `host`). */
+    older?: OlderText;
   },
 ): Promise<readonly string[]> {
   const { again, planOnly, host, writes } = input;
@@ -494,7 +509,7 @@ export async function requireKnownValues(
       ? undefined
       : allValues(valueSecrets(plan).filter(({ place }) => writes.includes(place.name)));
   const settled = new Set([...(await givenNames(deps)), ...(input.sets ?? [])]);
-  const known = input.known === true || (await storedAppValues(deps, plan));
+  const known = input.known ?? (await storedAppValues(deps, plan));
   const stored = await storedSecrets(deps);
   const mine = await valuesHere(deps, plan);
   const generated = generatedNames(plan, settled);
@@ -513,7 +528,11 @@ export async function requireKnownValues(
       };
     }),
     ...generated.services.map((name): Looked => {
-      const seen = stored.has(deploySecretName(plan, serviceEnvSecret(name))) ? "there" : "among";
+      const secret = serviceEnvSecret(name);
+      const seen =
+        stored.has(deploySecretName(plan, secret)) || input.held?.includes(secret) === true
+          ? "there"
+          : "among";
       const kept = mine.hasSecret(name);
       return {
         group: "services",
@@ -536,7 +555,7 @@ export async function requireKnownValues(
     ...(host === undefined
       ? {}
       : {
-          older: {
+          older: input.older ?? {
             title: `Put this computer's values over the app's in ${host}`,
             what: (names) =>
               `The app is set up already, but this computer has no record that it ever stored its values in ${host}, so its own of ${names} may be older ones, and \`${again}\` would put them in place of the app's.`,
@@ -544,6 +563,70 @@ export async function requireKnownValues(
           },
         }),
   });
+}
+
+/**
+ * {@link requireKnownValues} against the set of deploy secrets on the app's own server
+ * (`environment.secrets: server`, FR-12209): stops when something else wrote it since this computer
+ * did, by its version id alone, or when this computer lacks a value the app has. In a terminal the user
+ * may say that this computer's values are the right ones, which the write then takes.
+ * @returns false when the server has none, so what the Git host has still counts.
+ * @throws OpsCrewError `PHASE_PRECONDITION` or `APPROVAL_REFUSED`, naming the values, never showing
+ * one.
+ */
+export async function requireNewestStore(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  input: {
+    again: string;
+    planOnly?: boolean | undefined;
+    sets?: readonly string[] | undefined;
+    services?: ServerSecretsServices | undefined;
+    /**
+     * `provision`, which may itself open the way to the server: one that can't be read stops nothing
+     * here, since the write asks again before it changes the set.
+     */
+    mayMiss?: true;
+  },
+): Promise<boolean> {
+  const { again, planOnly, sets, services } = input;
+  const ask = (known: boolean, held: readonly string[], older?: OlderText) =>
+    requireKnownValues(deps, plan, {
+      again,
+      planOnly,
+      ...(sets === undefined ? {} : { sets }),
+      there: () => true,
+      known,
+      held,
+      ...(older === undefined ? {} : { host: "the app's server", older }),
+    });
+  let found: Awaited<ReturnType<typeof lookAtServerSecrets>>;
+  try {
+    found = await lookAtServerSecrets(deps, plan, services);
+  } catch (error) {
+    if (input.mayMiss !== true || !(error instanceof OpsCrewError)) throw error;
+    const kept = await keptStoreVersion(deps.paths);
+    if (kept === undefined) return false;
+    await ask(true, []);
+    return true;
+  }
+  const { look, ours } = found;
+  if (look.state === "none") return false;
+  if (ours) {
+    await ask(true, look.names);
+    return true;
+  }
+  const before = (await keptStoreVersion(deps.paths)) !== undefined;
+  await ask(false, look.names, {
+    title: "Put this computer's values over the newer ones on the app's server",
+    what: (names) =>
+      before
+        ? `The deploy secrets on the app's server were written by something else after this computer last did, so this computer may have older values of ${names}, and \`${again}\` would put them back.`
+        : `The app's server has its deploy secrets already, but this computer has no record that it ever wrote them, so its own of ${names} may be older ones, and \`${again}\` would put them in place of the app's.`,
+    right: RIGHT_ONES,
+  });
+  await acceptServerSecrets(deps, look);
+  return true;
 }
 
 /** The app's values in `secrets`. */

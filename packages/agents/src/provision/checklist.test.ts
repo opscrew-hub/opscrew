@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import { ownPlan } from "../testing/own";
+import { withServerSecrets } from "../testing/server-secrets";
 import { checkWorkflowFiles, checkWorkflows, scanSecrets } from "./checklist";
 import { deploySetupPullRequestBody } from "./publish";
 
@@ -114,6 +115,21 @@ describe("the deploy-setup pull request's lists", () => {
     expect(body).not.toContain("[x]");
     expect(body).toContain(
       "For you to check:\n- [ ] Every action the workflow uses is pinned to a commit SHA, and you trust the owners of those that are not GitHub's own.",
+    );
+  });
+});
+
+describe("where the pull request says the deploy secrets are (122)", () => {
+  it("names the app's own server instead of the Git host, stored or not", () => {
+    const plan = withServerSecrets(ownPlan());
+    expect(deploySetupPullRequestBody(plan, "1.2.3")).toContain(
+      "the deploy secrets are stored on the app's own server.",
+    );
+    expect(deploySetupPullRequestBody(plan, "1.2.3", { secretsStored: false })).toContain(
+      "no record of storing the deploy secrets on the app's own server",
+    );
+    expect(deploySetupPullRequestBody(ownPlan(), "1.2.3")).toContain(
+      "the deploy secrets are stored in GitHub Actions.",
     );
   });
 });

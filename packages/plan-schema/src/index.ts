@@ -379,6 +379,7 @@ export {
   scheduleDays,
   shortestGapSeconds,
 } from "./schedule";
+export { secretsOnServer, serverSecretsRefusals } from "./server-secrets";
 export {
   publicServiceVariableNames,
   type ServiceVariables,

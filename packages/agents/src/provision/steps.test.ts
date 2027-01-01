@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { splitPlan } from "../network/__fixtures__/plans";
 import { botPlan } from "../shares/__fixtures__/first-apps";
 import { createTestPhaseDeps, ownPlan, provisioned, testPlan } from "../testing";
+import { withServerSecrets } from "../testing/server-secrets";
 import { requireDesignedPlacement } from "./servers";
 import { deploymentRecord, mergeDeploysNote, pausedMergeNote, reportPausedMerge } from "./steps";
 
@@ -223,6 +224,16 @@ describe("mergeDeploysNote", () => {
     const published = { ...opened, prUrl: pr, changed: ["opscrew/plan.yaml"] };
     expect(mergeDeploysNote(plan, published, true, { pushPaths: filter })).toBe(
       `Merging ${pr} records the change but starts no deploy, since it changes none of the files the deploy reads. The app gets it at the next deploy: run opscrew-deploy.yml on main in GitHub Actions, or wait for the next push.`,
+    );
+  });
+
+  it("names where the secrets were stored again", () => {
+    const nothing = { branch: "main", base: "main", published: false, pushed: false };
+    expect(mergeDeploysNote(plan, nothing, true)).toContain(
+      "OpsCrew stored the deploy secrets in GitHub Actions again.",
+    );
+    expect(mergeDeploysNote(withServerSecrets(ownPlan()), nothing, true)).toContain(
+      "OpsCrew stored the deploy secrets on the app's own server again.",
     );
   });
 });

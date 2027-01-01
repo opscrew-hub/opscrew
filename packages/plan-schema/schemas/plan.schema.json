@@ -94,7 +94,7 @@
         },
         "secrets": {
           "type": "string",
-          "enum": ["environment", "prefixed"]
+          "enum": ["environment", "prefixed", "server"]
         },
         "previews": {
           "type": "object",

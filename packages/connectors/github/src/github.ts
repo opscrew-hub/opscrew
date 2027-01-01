@@ -897,6 +897,11 @@ export class GitHubClient {
           },
         );
       }
+      if (response.status === 403 && response.headers.get("x-ratelimit-remaining") === "0") {
+        throw new OpsCrewError("PROVIDER_ERROR", `GitHub could not ${what}: ${message}.`, {
+          hint: "The token has used up GitHub's requests for now. Wait up to an hour, then run the command again.",
+        });
+      }
       const accepted = response.headers.get("x-accepted-github-permissions");
       if (response.status === 403 && accepted) {
         throw missingPermission(what, json, acceptedPermissions(accepted));

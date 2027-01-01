@@ -14,6 +14,7 @@ import {
   previewTestPlan,
   SERVER_IPV4,
   testPlan,
+  withServerSecrets,
 } from "../testing";
 import { withBucket } from "../testing/storage";
 import { accountNeeds, checkMoveStart, otherAppHostnames } from "./checks";
@@ -306,6 +307,25 @@ describe.skipIf(!findExecutable("git"))("the move's refusals before any change",
     expect(error.message).toContain("is moving to another server");
     expect(error.hint).toContain("`opscrew retarget --abort`");
     expect(h.cloudflare.calls).toEqual([]);
+  });
+
+  it("refuses an app whose deploy secrets are on its own server, also during the move (122)", async () => {
+    const h = await moveHarness({ plans: () => ({ prod: withServerSecrets(serverPlan()) }) });
+    const error = await refused(h, h.open({ to: "New" }));
+    expect(error.message).toContain("deploy secrets are on its own server");
+    expect(error.hint).toContain("opscrew/plan.yaml, run `opscrew provision`");
+
+    const moving = await moveHarness({
+      plans: (cloudflare) => ({ prod: recordedMove(withServerSecrets(serverPlan()), cloudflare) }),
+    });
+    const during = await refused(moving, moving.open());
+    expect(during.hint).toContain("opscrew/plan.yaml, then run `opscrew cloudflare move` again");
+
+    // One that stays in the account isn't asked.
+    const other = withServerSecrets(serverPlan(`dev.${OTHER_ZONE}`, "dev"));
+    await (await moveHarness({ plans: () => ({ prod: serverPlan(), dev: other }) })).open({
+      to: "New",
+    });
   });
 
   it("refuses when another app of the repository moves the zone to another account", async () => {

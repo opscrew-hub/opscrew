@@ -268,7 +268,10 @@ export {
   type LinuxGsmPortsWriteResult,
   renderLinuxGsmPortsHelper,
 } from "./runtime/linuxgsm-ports";
-export { renderNativeGameAgentScript } from "./runtime/native-game-agent-script";
+export {
+  NATIVE_GAME_URL_PATTERN,
+  renderNativeGameAgentScript,
+} from "./runtime/native-game-agent-script";
 export { makesIpv6Network } from "./runtime/public-network";
 export { companionWaitSeconds, releaseCompanionsStay } from "./runtime/release-companions";
 export { runtimeDir } from "./runtime-dir";
@@ -321,13 +324,13 @@ export {
 } from "./workflow/encrypted-env";
 export {
   GAME_AGENT_CONNECTION_VARIABLE,
+  GAME_AGENT_TOKEN_PATTERN,
   GAME_AGENT_TOKEN_SECRET,
   GAME_AGENT_URL_VARIABLE,
   GAME_RCON_PASSWORD_SECRET,
   gameAgentRemoval,
   gameAgentRestart,
   gameAgentSecret,
-  gameAgentUploadEnv,
   gameAgentUploadLines,
   nativeRconVariable,
 } from "./workflow/game-agent";

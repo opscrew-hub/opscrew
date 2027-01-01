@@ -180,9 +180,13 @@ function appliedFile(environment: MoveEnvironment): string {
 /** A secret to store: where it goes and its value. */
 export type StoredSecret = SecretPlace & { value: string };
 
-/** Where a secret goes, without its value. */
-export function secretPlace({ name, environment }: SecretPlace): SecretPlace {
-  return environment === undefined ? { name } : { name, environment };
+/** Where a secret goes, without its value; one of the app's own server stays one (122). */
+export function secretPlace({ name, environment, on }: SecretPlace): SecretPlace {
+  return {
+    name,
+    ...(environment === undefined ? {} : { environment }),
+    ...(on === undefined ? {} : { on }),
+  };
 }
 
 /** Stores each of `set` where GitHub keeps it, sealed on this computer; audited by name. */

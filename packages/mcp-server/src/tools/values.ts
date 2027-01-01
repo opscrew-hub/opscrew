@@ -1,9 +1,11 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import {
   type AppValueRow,
+  agentValueRows,
   appValueRows,
   changeAppValues,
   changePlatformAppValues,
+  changesAgentValues,
   checkValueChange,
   chooseDeployBranch,
   cloudValuesNote,
@@ -24,6 +26,8 @@ import {
   recordedSecretValues,
   refreshFolderRecoveryCopy,
   requireGitRepo,
+  type ServerSecretsServices,
+  serverSecretsNote,
   settleRecoveryKeys,
   setupGitHub,
   setupGitPlatform,
@@ -41,12 +45,21 @@ import { type CallExtra, registerDialogTool } from "./dialog-tool";
 import { dialogHandler, REQUIRES_USER, requireDialogs } from "./elicitation";
 import { appInput, environmentInput, projectDirInput, runTool, toolEnvironment } from "./shared";
 
+type StoreServices = Pick<ServerSecretsServices, "remote" | "host">;
+
+/** What reaches the app's own server, where a plan may keep its deploy secrets. */
+const storeServices = ({ remote, host }: StoreServices): StoreServices => ({
+  ...(remote === undefined ? {} : { remote }),
+  ...(host === undefined ? {} : { host }),
+});
+
 /** Test-only collaborators for the app values tools. */
 export interface ValuesToolOptions {
   provisionServices?: Pick<
     ProvisionServices,
     "github" | "gitPlatform" | "askStorageKey" | "objectStorage"
-  >;
+  > &
+    StoreServices;
 }
 
 function formatValueRow(row: AppValueRow): string {
@@ -122,7 +135,10 @@ export function registerValuesTools(
         const plan = await readArtifact("plan", phase.paths.files.plan);
         const record = await readAppValues(phase);
         const listRedactor = makeRecordRedactor(recordedSecretValues(plan, record));
-        const steam = await steamLoginRows(phase, plan);
+        const steam = [
+          ...(await steamLoginRows(phase, plan)),
+          ...(await agentValueRows(phase, plan)),
+        ];
         const encryptedEnv = await readEncryptedEnvNames(phase, plan).catch(() => undefined);
         const rows = [...appValueRows(plan, record, encryptedEnv), ...steam].map((row) =>
           !row.secret && row.value !== undefined
@@ -137,10 +153,12 @@ export function registerValuesTools(
         }
         const atCloud = cloudValuesNote(plan, flag);
         const encryptedNote = encryptedValuesNote(plan);
+        const onServer = serverSecretsNote(plan);
         const lines = [
           `App values in ${name}:`,
           ...rows.map(formatValueRow),
           ...(encryptedNote !== undefined ? ["", encryptedNote] : []),
+          ...(onServer !== undefined ? ["", onServer] : []),
           ...(atCloud !== undefined
             ? ["", atCloud]
             : record === undefined
@@ -244,6 +262,16 @@ export function registerValuesTools(
               },
             );
           }
+          if (changesAgentValues(plan, { set: [key], unset: [] })) {
+            phase.redactor.addLiteral(val, "agent-value");
+            throw new OpsCrewError(
+              "INVALID_INPUT",
+              `${key} connects an agent to the dashboard, so it cannot be set through MCP chat tools. Nothing was changed.`,
+              {
+                hint: `Run \`npx opscrew values set${flag} ${key}\` in your own terminal so the secret never enters chat.`,
+              },
+            );
+          }
           const declared = plan.app.env.find((variable) => variable.name === key);
           if (declared === undefined) {
             // Only register with the session redactor when the value itself looks like a secret,
@@ -332,6 +360,7 @@ export function registerValuesTools(
           });
           if (checked.kind !== "site") await settleRecoveryKeys(callPhase);
           const changed = await changePlatformAppValues(callPhase, plan, checked, values, setup, {
+            ...storeServices(services),
             decision,
             deferNextStepNote: true,
           });
@@ -415,6 +444,7 @@ export function registerValuesTools(
         // What would stop the copy's update, in the user's own folder too, stops before a value is stored.
         if (checked.kind !== "site") await settleRecoveryKeys(callPhase);
         const changed = await changeAppValues(callPhase, plan, checked, values, github, {
+          ...storeServices(services),
           decision,
           deferNextStepNote: true,
         });

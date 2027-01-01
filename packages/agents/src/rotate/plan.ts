@@ -398,12 +398,23 @@ function credentialLines(plan: DeployPlan, input: RotationPlan): string[] {
   ];
 }
 
-/** `GitHub's secrets A and B (in the GitHub environment E)`. */
+/** `GitHub's secrets A and B (in the GitHub environment E)`, or those on the app's own server. */
 function secretsText(secrets: readonly SecretPlace[]): string {
+  if (onServer(secrets)) {
+    return `The deploy secret${secrets.length === 1 ? "" : "s"} ${listText(secrets.map((place) => place.name))} on the app's server`;
+  }
   const environment = secrets.find((place) => place.environment !== undefined)?.environment;
   const names = listText(secrets.map((place) => place.name));
   return `GitHub's secret${secrets.length === 1 ? "" : "s"} ${names}${environment === undefined ? "" : ` (in the GitHub environment ${environment})`}`;
 }
+
+/** A rotation's secrets are all in one place: it changes none of those the build reads. */
+const onServer = (secrets: readonly SecretPlace[]): boolean =>
+  secrets.some((place) => place.on === "server");
+
+/** The step that replaces the secrets. */
+const replacedText = (secrets: readonly SecretPlace[]): string =>
+  `${secretsText(secrets)} ${secrets.length === 1 ? "is" : "are"} replaced with the new values, ${onServer(secrets) ? "by a plan of its own that you approve next, before anything changes" : "encrypted on this computer before upload"}.`;
 
 /** What becomes of the copies on the servers `created` on demand, which only the app's server reaches. */
 function createdText(created: readonly string[]): string {
@@ -451,7 +462,7 @@ export async function approveRotation(
       : multiCopy
         ? [
             `Deploys are paused in GitHub (the repository variable OPSCREW_DEPLOY_PAUSED) until the end, once no deploy runs.`,
-            `${secretsText(input.secrets)} ${input.secrets.length === 1 ? "is" : "are"} replaced with the new values, encrypted on this computer before upload.`,
+            replacedText(input.secrets),
             ...serviceExtras.map(
               (run) =>
                 `On ${serverWords(run.server)} (rotate.sh begin): deploys held there, and ${servicesOf(run)} ${run.steps.length === 1 ? "gets its" : "get their"} new values and env files.`,
@@ -467,7 +478,7 @@ export async function approveRotation(
           ].map((line, i) => `${i + 1}. ${line}`)
         : [
             `Deploys are paused in GitHub (the repository variable OPSCREW_DEPLOY_PAUSED) until the end, once no deploy runs.`,
-            `${secretsText(input.secrets)} ${input.secrets.length === 1 ? "is" : "are"} replaced with the new values, encrypted on this computer before upload.`,
+            replacedText(input.secrets),
             ...extras.map(
               (run) =>
                 `On ${serverWords(run.server)} (rotate.sh begin): deploys held there, and ${servicesOf(run)} ${run.steps.length === 1 ? "gets its" : "get their"} new values and env files.`,

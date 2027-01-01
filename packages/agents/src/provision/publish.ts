@@ -62,7 +62,14 @@ import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
 import { homeForwards } from "../home/forwards";
 import { hostingPullRequestBody } from "../hosting/provision-pr";
 import { planProvider, providerProfile } from "../providers";
-import { imageRegistry, pipelinePlace, planFile, planWhere, secretsPlace } from "../runners/words";
+import {
+  imageRegistry,
+  pipelinePlace,
+  planFile,
+  planWhere,
+  secretsKept,
+  secretsPlace,
+} from "../runners/words";
 import {
   copyPath,
   keyHandoverNote,
@@ -184,7 +191,7 @@ export interface PublishResult {
  * a terminal. `ready` says what is set up already; `flag` is the environment's ` --env <name>`.
  */
 function nextStepLines(
-  cicd: DeployPlan["cicd"],
+  plan: DeployPlan,
   secretsStored: boolean | undefined,
   ready: string,
   where: string,
@@ -192,11 +199,11 @@ function nextStepLines(
 ): string[] {
   return secretsStored === false
     ? [
-        `${ready}, but OpsCrew has no record of storing the deploy secrets in ${secretsPlace(cicd)}, so a deploy would fail.`,
+        `${ready}, but OpsCrew has no record of storing the deploy secrets ${secretsKept(plan)}, so a deploy would fail.`,
         `**Before merging, run \`opscrew provision${flag}\` in a terminal in the project directory.** It finds nothing to change, asks for the production environment values and stores the secrets. After that, merging this pull request deploys the app to ${where}. When the first deploy finishes, run \`opscrew verify${flag}\`.`,
       ]
     : [
-        `${ready} and the deploy secrets are stored in ${secretsPlace(cicd)}. **Merging this pull request deploys the app to ${where}.** After the first deploy finishes, run \`opscrew verify${flag}\`.`,
+        `${ready} and the deploy secrets are stored ${secretsKept(plan)}. **Merging this pull request deploys the app to ${where}.** After the first deploy finishes, run \`opscrew verify${flag}\`.`,
       ];
 }
 
@@ -325,7 +332,7 @@ export function deploySetupPullRequestBody(
     ...dependabotPullRequestLines(options.dependabot),
     "",
     ...(home ? [...homeRouterLines(plan, flag), ""] : []),
-    ...nextStepLines(plan.cicd, options.secretsStored, ready, host, flag),
+    ...nextStepLines(plan, options.secretsStored, ready, host, flag),
     ...(own ? ["", OWN_SERVER_BACKUPS_NOTE] : []),
     ...appStopLines(plan),
     ...(options.agentNote !== undefined ? ["", options.agentNote] : []),
@@ -426,7 +433,7 @@ function ec2ComposePullRequestBody(
     "",
     ...appNoteLines(options.appNote),
     ...nextStepLines(
-      plan.cicd,
+      plan,
       options.secretsStored,
       "The EC2 instance is already running",
       plan.dns.domain ?? "the EC2 instance",
@@ -589,7 +596,7 @@ function localPullRequestBody(
     ...dependabotPullRequestLines(options.dependabot),
     "",
     ...(options.secretsStored === false
-      ? nextStepLines(plan.cicd, false, "The app runs on your computer", "your computer", flag)
+      ? nextStepLines(plan, false, "The app runs on your computer", "your computer", flag)
       : [
           `The app runs on your computer and the deploy secrets are stored in GitHub Actions. **After merging, ${arrives.promoted ? `each \`opscrew promote --to ${plan.environment?.name ?? "prod"}\`` : `each push to \`${plan.cicd.branch}\``} deploys it there while \`${start}\` runs.**`,
         ]),
@@ -647,7 +654,7 @@ function sitePullRequestBody(
     ...dependabotPullRequestLines(options.dependabot),
     "",
     ...nextStepLines(
-      plan.cicd,
+      plan,
       options.secretsStored,
       workers !== undefined
         ? "The Worker and its custom domains are set up"
@@ -750,7 +757,7 @@ function portainerPullRequestBody(
     ...dependabotPullRequestLines(options.dependabot),
     "",
     ...nextStepLines(
-      plan.cicd,
+      plan,
       options.secretsStored,
       "The app's stacks are set up in your Portainer",
       where,
@@ -834,7 +841,7 @@ function kubernetesPullRequestBody(
     ...dependabotPullRequestLines(options.dependabot),
     "",
     ...nextStepLines(
-      plan.cicd,
+      plan,
       options.secretsStored,
       "The namespace is set up",
       `\`${namespace}\``,
@@ -1575,8 +1582,8 @@ function deploymentUpdate(
           ]
         : [
             options.secretsStored
-              ? "Nothing else is needed before merging: the deploy secrets are stored in GitHub Actions."
-              : `OpsCrew has no record of storing the deploy secrets in GitHub Actions, so a deploy would fail. **Before merging, run \`opscrew provision${options.flag}\` in a terminal in the project directory.**`,
+              ? `Nothing else is needed before merging: the deploy secrets are stored ${secretsKept(plan)}.`
+              : `OpsCrew has no record of storing the deploy secrets ${secretsKept(plan)}, so a deploy would fail. **Before merging, run \`opscrew provision${options.flag}\` in a terminal in the project directory.**`,
           ]),
     ...appStopLines(plan),
     ...(workflowChanged ? reviewListLines(workflowItems(options.checks?.workflow), "label") : []),
