@@ -67,6 +67,8 @@ export interface RetargetServices
     // The sides on the user's own server and in their Portainer.
     | "own"
     | "runnerGitHub"
+    // The runner's host adapter on a server OpsCrew created (`runner: server`, #774).
+    | "runnerHost"
     | "gitPlatform"
     | "portainer"
     // A site's move: OpsCrew's rules in the zone, and the Pages verification record's value.

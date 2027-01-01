@@ -88,6 +88,7 @@ import { joinMoveNetwork, moveMonitoring, sideServer } from "./network";
 import { type PendingPlan, type PlanSession, planBounded, planThenApply } from "./plans";
 import { endPromotionPause, promotionToEnd } from "./promotion";
 import type { MoveServer } from "./removal";
+import { moveRunnerLabel } from "./runner";
 import { sameAddress } from "./servers";
 import {
   auditMove,
@@ -1242,6 +1243,11 @@ export async function deployStep(
     const pending = await deployFilesProposal(session, true, true);
     if (pending !== undefined) return pending;
   }
+  // With the server's runner its label, and no secret, decides which server takes a deploy. It goes
+  // before the secrets do: a push GitHub holds meanwhile was queued with the old side's values, and
+  // an abort lets it run there.
+  const runner = await moveRunnerLabel(session, side);
+  if (runner !== undefined) return runner;
   const where = {
     host: portainer ? PORTAINER_SECRETS_RECORD : newServer(session).ipv4,
     owner: session.github.owner,

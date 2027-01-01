@@ -2154,6 +2154,32 @@ export class GitHubClient {
     );
   }
 
+  /**
+   * Adds the custom label `label` to a self-hosted runner, which then takes the jobs that ask for it:
+   * a `github-settings` change the caller shows first.
+   */
+  async addRunnerLabel(owner: string, repo: string, id: number, label: string): Promise<void> {
+    await this.#request(
+      "POST",
+      `/repos/${owner}/${repo}/actions/runners/${id}/labels`,
+      `give the self-hosted runner ${id} the label ${label}`,
+      { body: { labels: [label] }, permission: ADMINISTRATION },
+    );
+  }
+
+  /**
+   * Takes the custom label `label` off a self-hosted runner; one without it, or a missing runner
+   * (404), counts as done. A `github-settings` change the caller shows first.
+   */
+  async removeRunnerLabel(owner: string, repo: string, id: number, label: string): Promise<void> {
+    await this.#request(
+      "DELETE",
+      `/repos/${owner}/${repo}/actions/runners/${id}/labels/${encodeURIComponent(label)}`,
+      `take the label ${label} off the self-hosted runner ${id}`,
+      { ok: [404], permission: ADMINISTRATION },
+    );
+  }
+
   async repositoryVisibility(
     owner: string,
     repo: string,

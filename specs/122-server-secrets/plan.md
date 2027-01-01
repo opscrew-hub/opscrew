@@ -84,17 +84,24 @@ Both commands work only for a repository on GitHub, as before, so GitHub is the 
 
 ### Decisions: another server (`retarget`)
 
-- **D10, the label follows the move.** At most one server's runner has it. Where a move points GitHub's secrets at a
-  side today, it takes the label off the other server's runner through GitHub's API, and gives it to that side's.
+- **D10, the label follows the move.** At most one server's runner has it. Before a move points GitHub's secrets at the
+  new side, it takes the label off the old server's runner through GitHub's API, and the new one gets it. An abort points
+  the secrets back first, then moves the label back.
   *Why:* it changes nothing on the old server, works when that server is gone, and an abort undoes it with one call.
   A second label would need another pipeline, and removing the old runner would need a reinstall on abort. It is one
   `github-settings` approval that names both runners, like the approval that re-points the secrets today. The
   API needs "Administration: write", which registering a runner needs already. Runners are found by their name
-  (`<hash of the host>-<app>-<env>`), so nothing is recorded.
+  (`<hash of the host>-<app>-<env>`), so nothing is recorded. The old server's may have been installed over a private
+  address, so it is then the only other runner named as one of this environment.
+  *The order (T12210):* GitHub reads a repository secret when a push is queued, and an environment's when its job starts
+  (Facts). So while no runner has the label, the secrets still are the old side's: a push that waits then has the values of
+  the server it deploys to after an abort. When the move goes on, the new server takes it with the old side's values, held
+  by the marker, and the move's own deploy follows it.
 - **D11, the new runner is installed in the deploy step,** after the move's marker and the store are there, and after
   the old one lost the label. The new server's first host plan leaves it out. *Why:* a runner there earlier
   could take a push that has no store, or no marker that holds the app for its data. It uses the existing host plans
   (`applyOwnHostPlan`, `applyCloudRunner`), the second with the new server's shell and without the restore drills.
+  A script stops at the host plan's hash while the old runner still has the label, so no push waits for its next run.
   This is for every app with `runner: server`, wherever its secrets are.
 - **D12, a store per side.** The writers take the server's shell from the caller; a move gives the new side's
   (`MoveSide.shell`). Before the first write there, the kept version id moves to a second entry of `secret_dates.json`
@@ -110,7 +117,8 @@ Both commands work only for a repository on GitHub, as before, so GitHub is the 
   can compare versions, so the approval says that the values are this computer's. The lost server's runner loses the
   label, so it takes no job if that server comes back. Its refusal goes for every `runner: server`.
 - **D16, the old runner's registration goes at the finish,** by its name, as `deleteRegistrations` also asks for the
-  label today. An abort does the same with the new one. If GitHub refuses, the command names the runner to delete.
+  label today. An abort does the same with the new one, after its server is gone. If GitHub refuses, the command names the
+  runner to delete.
 - **D17, an encrypted values file (feature 116):** the new runner has a new age key. The run that installs it stops and
   says which public key to add. The next run deploys. The old key stays in the file until the finish.
 
@@ -120,13 +128,13 @@ Both commands work only for a repository on GitHub, as before, so GitHub is the 
 |---|---|---|---|
 | start | app, store, runner with the label | nothing | old |
 | create | the same | the server, without a runner | old |
-| deploy 1: marker, then the store's host plan, with the build's values at GitHub | the same | the marker and the store | old |
+| deploy 1: marker, then the store's host plan | the same | the marker and the store | old |
 | deploy 2: the label comes off the old runner | app, store, idle runner | the same | nobody: GitHub holds a job up to 24 hours |
 | deploy 3: the runner's host plan | the same | store, runner with the label | new |
-| deploy 4: the files' pull request if they differ, then the first deploy | the same | app, held by the marker | new |
+| deploy 4: GitHub's secrets (with the store, the build's values), the files' pull request if they differ, then the first deploy | the same | app, held by the marker | new |
 | window, switch | the app stops; store and idle runner stay | the app serves | new |
 | finish | removed, with its store; its runner's registration goes | everything | new |
-| abort, before the switch | the label comes back; nothing else changed | its label goes first, then the app or the server | old |
+| abort, before the switch | the label comes back; nothing else changed | GitHub's secrets go back, then its label goes, then the app or the server, then its runner's registration | old |
 | lost | not asked; its runner loses the label | as above, from deploy 1 | new |
 
 **When a step fails,** running the command again reads the store, the labels and the runner anew, and does only what
@@ -137,8 +145,13 @@ is missing. The old app serves until the window.
   with the 24 hours. Running again or an abort ends it.
 - **Deploy 4:** the new server has everything and the deploy can run again.
 - **Window and switch:** as today; no secret and no label changes there.
-- **Abort:** it takes the label off the new runner, then gives it back to the old. A stop between the two leaves
+- **Abort:** it asks for the label first, points GitHub's secrets back, takes the label off the new runner, then gives it
+  back to the old. A push that waited at GitHub then deploys to the old server. Only one that was queued with repository
+  secrets while the new runner was offline or busy has the new side's values, and the abort says so. A stop between the two leaves
   pushes waiting, and the next abort goes on. The new server is removed only after both.
+- **Other jobs with the label:** only the scheduled check's look at the server's disk. It waits as a push does, and looks at
+  the server that has the label. Snapshots and restore drills run on the servers themselves. The unlock of encrypted data
+  has the label too, and such an app can't move.
 - **Finish:** a registration that is left is offline and has no label, so it takes no job.
 
 ### Decisions: another Cloudflare account (`cloudflare move`)
@@ -190,6 +203,8 @@ recorded secret it isn't given. So, by reading the code, a `retarget` today take
 
 ### Facts
 
+"Organization and repository secrets are read when a workflow run is queued, and environment secrets are read when a job
+referencing the environment starts." (<https://docs.github.com/en/actions/reference/security/secrets>)
 GitHub's API adds and removes a runner's labels with "Administration: write"
 (<https://docs.github.com/en/rest/actions/self-hosted-runners>,
 <https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens>). A job waits

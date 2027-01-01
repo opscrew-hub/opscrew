@@ -153,6 +153,33 @@ describe("listRunners and deleteRunner", () => {
   });
 });
 
+describe("a runner's label", () => {
+  const LABELS = `${RUNNERS}/23/labels`;
+  const LABEL = "opscrew-shop-prod";
+
+  it("is added beside the ones the runner has", async () => {
+    const { fetch, calls } = fakeFetch({ [`POST ${LABELS}`]: { body: { total_count: 1 } } });
+    await new GitHubClient({ token: TOKEN, fetch }).addRunnerLabel("acme", "shop", 23, LABEL);
+    expect(calls[0]).toMatchObject({ method: "POST", path: LABELS, body: { labels: [LABEL] } });
+  });
+
+  it("is not added to a runner GitHub doesn't know", async () => {
+    const { fetch } = fakeFetch({ [`POST ${LABELS}`]: NOT_FOUND });
+    const error = await failure(
+      new GitHubClient({ token: TOKEN, fetch }).addRunnerLabel("acme", "shop", 23, LABEL),
+    );
+    expect(error.message).toContain(LABEL);
+  });
+
+  it("is taken off alone, and one that isn't there (404) counts as taken off", async () => {
+    for (const reply of [{ body: { total_count: 3 } }, NOT_FOUND]) {
+      const { fetch, calls } = fakeFetch({ [`DELETE ${LABELS}/${LABEL}`]: reply });
+      await new GitHubClient({ token: TOKEN, fetch }).removeRunnerLabel("acme", "shop", 23, LABEL);
+      expect(calls).toHaveLength(1);
+    }
+  });
+});
+
 describe("repositoryVisibility", () => {
   for (const visibility of ["public", "private", "internal"] as const) {
     it(`reads ${visibility}`, async () => {

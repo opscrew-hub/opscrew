@@ -50,6 +50,7 @@ import { resumeEnd } from "./managed-ended";
 import { endMoveKey, leaveMoveNetwork } from "./network";
 import { clearPending } from "./pending";
 import { planBounded, planThenApply } from "./plans";
+import { forgetRunner, sideRunnerName } from "./runner";
 import { endMoveServers } from "./servers";
 import {
   auditStep,
@@ -260,6 +261,8 @@ async function finish(
   const left = await leaveMoveNetwork(session);
   if (left !== undefined) return left;
 
+  // The old server's runner at GitHub, known by its login, which the removal may forget.
+  const runner = await sideRunnerName(session, "old");
   // 1. The old side's removal, after the typed name. No look for other apps on an old server
   // OpsCrew created (FR-3012): the move's start refused while one shared it, and no app joins a
   // server whose first app is moving (`firstApp`); after the switch the recorded address is the
@@ -289,7 +292,10 @@ async function finish(
   if ("stop" in bucket) return bucket.stop;
 
   // 2. Cleanup: host keys, the Portainer deploy branch, final files, plan, snapshot record, phase.
-  const remaining: string[] = [...bucket.remaining];
+  const remaining: string[] = [
+    ...bucket.remaining,
+    ...(await forgetRunner(session, "old", runner)),
+  ];
   // The devices' configurations name the old app server, with its key and address.
   const devices = session.plan.network?.devices.map((device) => device.name) ?? [];
   if (move.from.member !== undefined && devices.length > 0) {

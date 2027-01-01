@@ -24,6 +24,7 @@ import { edgeSwitch, readEdgeOver } from "../../provision/origin-tls";
 import {
   applyOwnHostPlan,
   connectSecondApp,
+  type OwnServerRun,
   prepareOwnServer,
   secondAppAdapter,
   sharesOf,
@@ -34,6 +35,7 @@ import {
   adapterBlocked,
   approveAndApplyHostPlan,
   boundHostAdapter,
+  type HostPlanOutcome,
   readOldOwnServer,
   readOwnServer,
   recordOldOwnServer,
@@ -54,7 +56,7 @@ import { type MoveSession, recordNewServer } from "../session";
 import { appliesNow, pendingStop } from "../steps";
 import { sideTarget } from ".";
 import { sshSide } from "./ssh";
-import type { MoveSide, SideStop } from "./types";
+import type { MoveSide, RunnerInstalled, SideStop } from "./types";
 
 /** What an own side reaches the server with: the host adapter and logins (fakes in tests). */
 export type OwnSideServices = Pick<ProvisionServices, "own" | "runnerGitHub" | "gitPlatform">;
@@ -135,24 +137,24 @@ export function ownSide(
     kind: "own",
     ...ssh,
     prepare: (session) => prepare(session, services, options),
+    ...(which === "new"
+      ? {
+          installRunner: (session: MoveSession, before: () => Promise<void>) =>
+            installRunner(session, services, options, before),
+        }
+      : {}),
     remove: (session, confirm) => remove(session, which, services, confirm),
   };
 }
 
-/**
- * Step `created` on a server the user owns: connected (pinned host key) and inspected, checked as
- * provision checks it before any change, then the own host plan, shown and approved by its hash
- * (`host-apply`). A script stops with the hash. The server's public address becomes the move's new
- * address.
- */
-async function prepare(
+/** The new server connected, inspected and checked as provision does it, before any change. */
+function connect(
   session: MoveSession,
   services: OwnSideServices,
   options: OwnSideOptions,
-): Promise<SideStop> {
+): Promise<OwnServerRun> {
   const { deps, plan, command } = session;
-  const deployPublicKey = session.deployKey.publicKeyOpenSsh;
-  const run = await prepareOwnServer(deps, {
+  return prepareOwnServer(deps, {
     plan,
     options,
     services: {
@@ -161,12 +163,69 @@ async function prepare(
         ? { cloudflare: session.services.cloudflare }
         : {}),
     },
-    deployPublicKey,
+    deployPublicKey: session.deployKey.publicKeyOpenSsh,
     deployKeyFile: session.deployKey.privateKeyFile,
     phase: "retarget",
     command,
     placesServices: true,
   });
+}
+
+/** The new server's host plan, shown and approved by its hash, or with `planOnly` only shown. */
+function applyHere(
+  session: MoveSession,
+  run: OwnServerRun,
+  options: OwnSideOptions,
+  planOnly: boolean,
+): Promise<HostPlanOutcome> {
+  return applyOwnHostPlan(session.deps, run, {
+    plan: session.plan,
+    outputs: {},
+    deployPublicKey: session.deployKey.publicKeyOpenSsh,
+    ...(options.passwordLogins !== undefined ? { passwordLogins: options.passwordLogins } : {}),
+    phase: "retarget",
+    command: session.command,
+    planOnly,
+    shown: (hash) => {
+      if (session.approve === hash) session.approve = undefined;
+    },
+  });
+}
+
+/** The app's runner on the user's own new server: the same host plan again, now with the runner. */
+async function installRunner(
+  session: MoveSession,
+  services: OwnSideServices,
+  options: OwnSideOptions,
+  before: () => Promise<void>,
+): Promise<RunnerInstalled> {
+  const run = await connect(session, services, options);
+  if (!session.deps.interactive && session.approve === undefined) {
+    const shown = await applyHere(session, run, options, true);
+    if (shown.plan.steps.some((step) => step.state === "change")) {
+      return { stop: pendingStop(session, shown.hash) };
+    }
+  }
+  await before();
+  const outcome = await applyHere(session, run, options, false);
+  const ageKey = outcome.runnerAgeRecipients?.[session.plan.app.name];
+  return ageKey === undefined ? {} : { ageKey };
+}
+
+/**
+ * Step `created` on a server the user owns: connected (pinned host key) and inspected, checked as
+ * provision checks it before any change, then the own host plan, shown and approved by its hash
+ * (`host-apply`). A script stops with the hash. The server's public address becomes the move's new
+ * address. The app's runner is not in this host plan: it could take a push before the move's marker
+ * is there ({@link installRunner}, #774).
+ */
+async function prepare(
+  session: MoveSession,
+  services: OwnSideServices,
+  options: OwnSideOptions,
+): Promise<SideStop> {
+  const { deps, plan, command } = session;
+  const { runner: _runner, sops: _sops, ...run } = await connect(session, services, options);
   await requireNoForeignPreviews(deps.paths, plan, run.facts, command);
   // The proxy every OpsCrew app on the server shares: another one is refused while others are there.
   const others = otherActiveApps(run.facts.apps, plan.app.name).map((record) => record.app);
@@ -178,18 +237,7 @@ async function prepare(
 
   // A script without `--approve` only sees the plan; `--approve` naming it is used up here.
   const planOnly = !deps.interactive && session.approve === undefined;
-  const outcome = await applyOwnHostPlan(deps, run, {
-    plan,
-    outputs: {},
-    deployPublicKey,
-    ...(options.passwordLogins !== undefined ? { passwordLogins: options.passwordLogins } : {}),
-    phase: "retarget",
-    command,
-    planOnly,
-    shown: (hash) => {
-      if (session.approve === hash) session.approve = undefined;
-    },
-  });
+  const outcome = await applyHere(session, run, options, planOnly);
   if (planOnly && outcome.plan.steps.some((step) => step.state === "change")) {
     return pendingStop(session, outcome.hash);
   }
