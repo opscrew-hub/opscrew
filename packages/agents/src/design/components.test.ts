@@ -28,7 +28,7 @@ describe("designComponents: one service per kind the app uses", () => {
     ["postgres", "dependency:pg", "db", "postgres", "17", 512, "PostgreSQL", "pg"],
     ["mysql", "dependency:mysql2", "mysql", "mysql", "8.4", 512, "GPL-2.0", "mysql2"],
     ["mariadb", "dependency:mariadb", "mariadb", "mariadb", "12.3", 384, "GPL-2.0", "mariadb"],
-    ["mongodb", "dependency:mongoose", "mongodb", "mongodb", "8.0", 512, "SSPL-1.0", "mongoose"],
+    ["mongodb", "dependency:mongoose", "mongodb", "mongodb", "8.0", 768, "SSPL-1.0", "mongoose"],
     ["amqp", "dependency:amqplib", "rabbitmq", "rabbitmq", "4.3", 384, "MPL-2.0", "amqplib"],
     ["nats", "dependency:nats", "nats", "nats", "2.15", 64, "Apache-2.0", "nats"],
     ["kafka", "dependency:kafkajs", "kafka", "kafka", "4.3", 1024, "Apache-2.0", "kafkajs"],

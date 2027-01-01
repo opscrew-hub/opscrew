@@ -991,7 +991,7 @@ describe("one-time setup and host settings in a stack", () => {
     });
     // The image's own data volumes, read-only, so Docker adds no anonymous ones.
     expect(init.volumes).toEqual(["mongodb_db:/data/db:ro", "mongodb_configdb:/data/configdb:ro"]);
-    expect([init.mem_limit, init.memswap_limit]).toEqual(["512m", "512m"]);
+    expect([init.mem_limit, init.memswap_limit]).toEqual(["768m", "768m"]);
     expect(init.security_opt).toEqual(["no-new-privileges:true"]);
     const [shell, flag, script] = init.entrypoint ?? [];
     expect([shell, flag]).toEqual(["sh", "-c"]);

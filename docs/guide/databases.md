@@ -12,7 +12,7 @@ share of the server's price (see [Components](components.md)).
 | PostgreSQL | 17 | 512 MB (256 MB) | 1 GB | PostgreSQL licence |
 | MySQL | 8.4, the long-term release | 512 MB (384 MB) | 1 GB | GPL 2.0 |
 | MariaDB | 12.3, the long-term release | 384 MB (256 MB) | 1 GB | GPL 2.0 |
-| MongoDB | 8.0 | 512 MB (384 MB) | 1 GB | SSPL |
+| MongoDB | 8.0 | 768 MB (512 MB) | 1 GB | SSPL |
 
 OpsCrew picks the database from the client library your app uses (`pg`, `mysql2`, `mongoose`,
 `pymongo` …). MariaDB runs only when your app asks for MariaDB itself (for example [Laravel](https://laravel.com/)'s
