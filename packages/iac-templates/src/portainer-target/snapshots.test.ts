@@ -719,7 +719,7 @@ const LOOPS = [
   { service: "db", image: IMAGES.postgres.ref, dirs: ["/var/lib/postgresql/data"], memory: 512 },
   { service: "orders", image: IMAGES.mysql.ref, dirs: ["/var/lib/mysql"], memory: 512 },
   { service: "ledger", image: IMAGES.mariadb.ref, dirs: ["/var/lib/mysql"], memory: 384 },
-  { service: "docs", image: IMAGES.mongodb.ref, dirs: ["/data/db", "/data/configdb"], memory: 512 },
+  { service: "docs", image: IMAGES.mongodb.ref, dirs: ["/data/db", "/data/configdb"], memory: 768 },
 ];
 
 describe("the scheduled drills in a stack", () => {
