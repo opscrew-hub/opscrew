@@ -40,9 +40,10 @@ runs these from another computer they trust, with `--env <name>` for each enviro
      every copy OpsCrew made takes the new token from step 1;
    - `npx opscrew rotate recovery-key --key-out <file>` when the age key was on that computer. Commits
      from before stay readable with the old key, which is why the passwords are rotated too.
-   For a repository on another Git host than GitHub, most of these rotations aren't there yet and stop before
-   any change: https://docs.opscrew.dev/credential-rotation/ says what to do instead. On Azure DevOps
-   `deploy-key` and `registry-token` work.
+   For a repository on another Git host than GitHub, services, `app` and most other names work on servers.
+   A few stop before any change, `deploy-key` on Forgejo, Gitea and Bitbucket among them:
+   https://docs.opscrew.dev/credential-rotation/ lists them. A deploy that starts during such a rotation
+   fails at the app's hold; the user runs it again afterwards.
 4. **Check:** `opscrew_status` no longer lists the device, and `opscrew_credentials` shows the new dates.
 
 ## Looking: what can be rotated
