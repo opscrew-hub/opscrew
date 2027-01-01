@@ -188,7 +188,7 @@ has a window, as today. An abort is possible only before the switch, when the st
 |---|---|
 | To a provider's server or the user's own public one, from either | supported |
 | To or from a server shared with other apps | supported: each app has its own runner, label and store. The existing refusals about other apps stay |
-| To Portainer or a managed cloud | refused: there is no store there. The message says how to move the secrets to GitHub first |
+| To Portainer or a managed cloud | refused: there is no store there. The message says how to move the secrets to GitHub first, then the deploys (`runner: github`). The server's runner alone is refused too: no plan can have it there |
 | From Portainer or a managed cloud | nothing to do: such a plan can't have the setting. It can be turned on after the move |
 | Extra servers, copy servers, encrypted data, previews, a promoted environment, Docker Swarm | the plan schema refuses them beside the setting |
 | A server behind a Cloudflare Tunnel, or this computer (localhost) | `retarget` refuses them for every app. `cloudflare move` works with a tunnel |
@@ -201,7 +201,8 @@ has a window, as today. An abort is possible only before the switch, when the st
 `storeDeploySecrets` didn't pass the off-server copies' login (`OPSCREW_OFFSITE_ENV`), and `setDeploySecrets` deletes a
 recorded secret it isn't given. So a `retarget` took it from GitHub until the next `provision`, for any app with such
 copies. `offsite-login.test.ts` failed on the code before T12211 and passes now. The start needs this computer to have the
-login. An abort on a computer without it leaves GitHub's in place.
+login, and the checkout to name the recovery copy's age key; a key this computer doesn't know is asked about, as in
+`provision`. An abort on a computer without it leaves GitHub's in place.
 
 ### Constitution check
 

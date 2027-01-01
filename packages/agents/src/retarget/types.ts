@@ -34,9 +34,7 @@ export interface RetargetGitHubApi
       | "deleteBranch"
       // The build of a promoted site, which a move deploys again.
       | "runArtifacts"
-    >,
-    // The deploys that wait for a runner, which an abort names.
-    Partial<Pick<GitHubClient, "listWorkflowRuns">> {
+    > {
   /** Waits for the dispatched run `runId` to complete. */
   waitForWorkflowRun(
     owner: string,

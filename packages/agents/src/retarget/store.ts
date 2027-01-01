@@ -32,24 +32,37 @@ import type { RetargetOptions, RetargetResult } from "./types";
 import { stepBefore } from "./window";
 
 /**
- * Refuses a move to a target that has no store: the user's Portainer or a managed cloud. Before any
- * change. A site host has a refusal of its own.
+ * Refuses a move to a target without a server of the app's, for a plan whose deploys run there
+ * (`runner: server`), with or without its secrets there: the user's Portainer or a managed cloud.
+ * Before any change. A site host has a refusal of its own.
  * @throws OpsCrewError `PHASE_PRECONDITION`, with the way through the Git host.
  */
-export function refuseNoStoreThere(
+export function refuseNoServerThere(
   plan: DeployPlan,
   to: NonNullable<RetargetOptions["to"]>,
   flags: string,
   lost: boolean,
 ): void {
-  if (!secretsOnServer(plan)) return;
+  if (plan.environment?.runner !== "server") return;
   if (to === "own" || isCloudProvider(to) || isServerlessProvider(to)) return;
   const where = to === "portainer" ? "your Portainer" : "a cloud's managed services";
+  const server = lost ? "the lost server" : "the app's own server";
+  const { name } = plan.app;
+  const again = "then run the same command again.";
+  const runner = "set `runner: github` under environment";
+  if (!secretsOnServer(plan)) {
+    throw refused(
+      `${name}'s deploys run on ${server} (environment.runner: server), and with ${where} there is no server that could run them.`,
+      lost
+        ? `In opscrew/plan.yaml, ${runner}, run \`opscrew design${flags}\`, ${again}`
+        : `In opscrew/plan.yaml, ${runner}, run \`opscrew provision${flags}\`, merge its pull request and let the deploy pass, ${again}`,
+    );
+  }
   throw refused(
-    `${plan.app.name}'s deploy secrets are on ${lost ? "the lost server" : "the app's own server"} (environment.secrets: server), and with ${where} there is no server that could keep them: they have to be at the Git host there.`,
+    `${name}'s deploy secrets are on ${server} (environment.secrets: server), and with ${where} there is no server that could keep them: they have to be at the Git host there.`,
     lost
-      ? `This computer has the values, or the recovery copy brings them here (\`opscrew secrets restore${flags}\`). In opscrew/plan.yaml, take \`secrets: server\` out under environment and set \`runner: github\`, run \`opscrew design${flags}\`, then run the same command again.`
-      : `Move them to the Git host first: in opscrew/plan.yaml, take \`secrets: server\` out under environment, run \`opscrew provision${flags}\`, merge its pull request and let the deploy pass, run it once more so that it removes them from the server, then run the same command again.`,
+      ? `This computer has the values, or the recovery copy brings them here (\`opscrew secrets restore${flags}\`). In opscrew/plan.yaml, take \`secrets: server\` out and ${runner}, run \`opscrew design${flags}\`, ${again}`
+      : `Move them to the Git host first: in opscrew/plan.yaml, take \`secrets: server\` out under environment, run \`opscrew provision${flags}\`, merge its pull request and let the deploy pass, and run it once more so that it removes them from the server. Then ${runner}, run it again and merge its pull request, ${again}`,
   );
 }
 

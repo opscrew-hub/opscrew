@@ -76,7 +76,7 @@ async function storeWorld() {
   };
   await publishWorkflow({ ...w, deps, paths: environment.paths, plan });
   await writeArtifact("plan", environment.paths.files.plan, plan);
-  return { ...w, store, deps };
+  return { ...w, store };
 }
 type StoreWorld = Awaited<ReturnType<typeof storeWorld>>;
 

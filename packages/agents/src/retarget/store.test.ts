@@ -16,7 +16,7 @@ import { finishRetarget } from "./finish";
 import { runRetarget } from "./run";
 import { moveOf } from "./session";
 import { deployStep } from "./steps";
-import { refuseNoStoreThere } from "./store";
+import { refuseNoServerThere } from "./store";
 
 const APP_ENV = "OPSCREW_APP_ENV";
 const abort = (h: StoreMove) =>
@@ -235,9 +235,9 @@ describe.skipIf(!findExecutable("git"))("the deploy secrets on the app's server 
 
 describe("a move to where no store can be (#774)", () => {
   const plan = withServerSecrets(testPlan());
-  const said = (to: Parameters<typeof refuseNoStoreThere>[1], lost: boolean) => {
+  const said = (to: Parameters<typeof refuseNoServerThere>[1], lost: boolean) => {
     try {
-      refuseNoStoreThere(plan, to, " --env prod", lost);
+      refuseNoServerThere(plan, to, " --env prod", lost);
     } catch (error) {
       const { message, hint } = error as OpsCrewError;
       return `${message} ${hint}`;
@@ -248,12 +248,20 @@ describe("a move to where no store can be (#774)", () => {
     expect(said("portainer", false)).toContain(
       "run `opscrew provision --env prod`, merge its pull request",
     );
+    expect(said("portainer", false)).toContain("Then set `runner: github` under environment");
     expect(said("aws", false)).toContain("a cloud's managed services");
     expect(said("portainer", true)).toContain("`opscrew secrets restore --env prod`");
   });
   it("says nothing of a server, or of another plan", () => {
     expect(said("own", false)).toBe("");
     expect(said("hetzner", true)).toBe("");
-    expect(() => refuseNoStoreThere(testPlan(), "portainer", "", false)).not.toThrow();
+    expect(() => refuseNoServerThere(testPlan(), "portainer", "", false)).not.toThrow();
+  });
+  it("is refused for the server's runner alone too, which has no server there", () => {
+    const { secrets: _secrets, ...environment } = plan.environment ?? {};
+    const runs = { ...plan, environment } as typeof plan;
+    expect(() => refuseNoServerThere(runs, "portainer", "", false)).toThrow("deploys run on");
+    expect(() => refuseNoServerThere(runs, "aws", "", true)).toThrow("the lost server");
+    expect(() => refuseNoServerThere(runs, "own", "", false)).not.toThrow();
   });
 });

@@ -139,7 +139,7 @@ import { auditStep, type MoveSession, openSession, reinit, saveMove, userRecords
 import { cloudProviders, moveSide, placeWords, sideWords } from "./sides";
 import type { SideVolume } from "./sides/types";
 import { firstDeployInputs, offsiteLogin } from "./steps";
-import { refuseNoStoreThere, requireLostStore, requireOldStore } from "./store";
+import { refuseNoServerThere, requireLostStore, requireOldStore } from "./store";
 import {
   ABORT_COMMAND,
   downtimeUntilDnsChange,
@@ -1365,7 +1365,7 @@ export async function startMove(
   refuseEdgeMove(plan, to);
   const { root, environment, app: appKey } = deps.paths;
   const flags = await commandFlags(root, environment, appKey);
-  refuseNoStoreThere(plan, to, flags, options.serverLost !== undefined);
+  refuseNoServerThere(plan, to, flags, options.serverLost !== undefined);
   if (to === "own" && answersAtHome(options.ownServer)) throw homeNoMove();
   if (to === "portainer" && options.portainer?.swarm === true) throw swarmNoMove(plan, "new");
   if (to === "portainer" && (plan.network !== undefined || monitoringOf(plan) !== undefined)) {

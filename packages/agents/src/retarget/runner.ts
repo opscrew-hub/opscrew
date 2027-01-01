@@ -191,12 +191,12 @@ export async function approveRunnerBack(session: MoveSession): Promise<() => Pro
 /** The pages of the deploy workflow's runs that haven't ended, where GitHub says. */
 async function waitingRuns({ githubApi, github, plan }: MoveSession): Promise<string[]> {
   try {
-    const runs = await githubApi.listWorkflowRuns?.(github.owner, github.repo, {
+    const runs = await githubApi.listWorkflowRuns(github.owner, github.repo, {
       workflowFile: plan.cicd.workflowPath,
       branch: workflowBranch(plan, github.defaultBranch),
       perPage: 20,
     });
-    return (runs ?? []).filter(({ status }) => status !== "completed").map((run) => run.htmlUrl);
+    return runs.filter(({ status }) => status !== "completed").map((run) => run.htmlUrl);
   } catch {
     return [];
   }

@@ -56,7 +56,7 @@ import { runSiteMove } from "./site";
 import { nativeServersNoMove, singleWebNoMove, siteServerNoMove, startMove } from "./start";
 import { deployStep, prepareStep, renameStep } from "./steps";
 import { startStoppedApp } from "./stopped-app";
-import { refuseNoStoreThere, requireSameStoreSetting } from "./store";
+import { refuseNoServerThere, requireSameStoreSetting } from "./store";
 import { completeSwitch, manualRecords, switchStep } from "./switch";
 import {
   ABORT_COMMAND,
@@ -301,15 +301,15 @@ export async function runRetarget(
   if (plan.retarget === undefined) requireRestoreOptions(options, options.serverLost !== undefined);
   // Before the refusals below, whose way on needs the server that is gone.
   const startsLost = options.serverLost !== undefined && plan.retarget === undefined;
-  const refuseNoStore = async (to: NonNullable<RetargetOptions["to"]>) =>
-    refuseNoStoreThere(
+  const refuseNoServer = async (to: NonNullable<RetargetOptions["to"]>) =>
+    refuseNoServerThere(
       plan,
       to,
       await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app),
       startsLost,
     );
   if (plan.retarget !== undefined) await requireSameStoreSetting(deps, plan, plan.retarget);
-  else if (options.to !== undefined) await refuseNoStore(options.to);
+  else if (options.to !== undefined) await refuseNoServer(options.to);
   // Without the server nothing is left to wait for: the next provision finds no store on the new one.
   if (plan.retarget === undefined && !startsLost) await requireMovedBack(deps, plan);
   if (startsLost && options.serverLost !== undefined) {
@@ -420,7 +420,7 @@ export async function runRetarget(
     }
     // To a cloud's managed services in steps of its own, beside the old side (feature 104).
     const cloud = await cloudMoveOf(deps, plan, options.to);
-    if (cloud !== undefined && plan.retarget === undefined) await refuseNoStore(cloud);
+    if (cloud !== undefined && plan.retarget === undefined) await refuseNoServer(cloud);
     // From one to a server likewise.
     const server = cloud === undefined ? await backMoveOf(deps, plan, options.to) : undefined;
     // The trial of either runs beside the old side.

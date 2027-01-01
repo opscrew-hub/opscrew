@@ -3,9 +3,13 @@
  * #774): {@link runnerMove} with a store on each of the two servers.
  */
 import { FAKE_ACCOUNT_ID, FAKE_ZONE_ID } from "@opscrew/connector-cloudflare/testing";
-import type { ApplyOptions, HostPlan } from "@opscrew/connector-ssh-host";
+import {
+  type ApplyOptions,
+  DEPLOY_SECRETS_STORE,
+  type HostPlan,
+} from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
-import { DEPLOY_SECRETS_STORE, renderDeployment } from "@opscrew/iac-templates";
+import { renderDeployment } from "@opscrew/iac-templates";
 import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { expect } from "vitest";
 import { deploymentRenderContext } from "../../provision/render";

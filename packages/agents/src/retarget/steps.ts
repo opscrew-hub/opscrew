@@ -62,6 +62,7 @@ import { originTlsSecret } from "../provision/origin-tls";
 import { PORTAINER_SECRETS_RECORD, portainerDeploySecrets } from "../provision/secrets";
 import { REST_ON_SERVER } from "../provision/server-secrets-provision";
 import { offsiteEnvFile, offsiteSetup } from "../provision/storage";
+import { knownRecipients, SOPS_CONFIG_PATH } from "../secrets/store";
 import {
   continuesHint,
   createsServer,
@@ -704,6 +705,17 @@ export async function offsiteLogin(
   if (snapshotOffsiteOf(plan) === undefined) return undefined;
   if (which === "old" && secretsOnServer(plan)) return undefined;
   try {
+    if ((await knownRecipients(deps.paths))?.[0] === undefined) {
+      const { root, environment, app } = deps.paths;
+      const provision = `\`opscrew provision${await commandFlags(root, environment, app)}\``;
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `The copies off the server are encrypted to the age key of the app's recovery copy, and this checkout doesn't name that key. ${already}`,
+        {
+          hint: `The repository has it in ${SOPS_CONFIG_PATH}: bring that file here with \`git pull\`, then run \`${command}\` again. If the repository never had it, ${provision} makes one while no move is open.`,
+        },
+      );
+    }
     const { values } = await offsiteSetup(deps, plan, services, {
       key: undefined,
       cloudflare,
