@@ -29,6 +29,9 @@ export interface LabelMove {
   take: RunnerInfo[];
   /** The one that gets it back, where it is listed without it. */
   give?: RunnerInfo;
+  /** The runner of each side, where GitHub lists it. */
+  from?: RunnerInfo;
+  to?: RunnerInfo;
 }
 
 const has = (runner: RunnerInfo, label: string) => runner.labels.includes(label);
@@ -71,12 +74,12 @@ export async function planLabelMove(
   repository: RunnerRepository,
   plan: DeployPlan,
   sides: { from: LabelSide; to: LabelSide },
-): Promise<LabelMove & { to?: RunnerInfo; listed: RunnerInfo[] }> {
+): Promise<LabelMove & { listed: RunnerInfo[] }> {
   const label = runnerLabel(plan);
   const listed = await repository.api.listRunners(repository.owner, repository.repo);
   const to = runnerOfSide(listed, plan, sides.to, sides.from);
   // Stops when several could be the old server's: none of them loses its label by a guess.
-  runnerOfSide(listed, plan, sides.from, sides.to);
+  const from = runnerOfSide(listed, plan, sides.from, sides.to);
   return {
     listed,
     // Back to an old server whose runner isn't found: only the new one's loses it.
@@ -86,6 +89,7 @@ export async function planLabelMove(
         runner.id !== to?.id &&
         (to !== undefined || sides.to.installedEarlier !== true || runner.name === sides.from.name),
     ),
+    ...(from === undefined ? {} : { from }),
     ...(to === undefined ? {} : { to }),
     ...(to === undefined || has(to, label) ? {} : { give: to }),
   };
@@ -93,25 +97,50 @@ export async function planLabelMove(
 
 /**
  * The `github-settings` approval of `move`, which names both runners, both servers and what pushes
- * do meanwhile. Nothing is asked when it changes nothing. `after` says what follows.
+ * do meanwhile. Nothing is asked when it changes nothing. `after` says what follows; `installs` when
+ * the command installs the runner of `to` next.
  * @throws OpsCrewError `APPROVAL_REFUSED`, with nothing changed.
  */
 export async function approveLabelMove(
   deps: Pick<PhaseDeps, "approvals">,
   plan: DeployPlan,
   move: LabelMove,
-  run: { from: LabelSide; to: LabelSide; command: string; after: string },
+  run: { from: LabelSide; to: LabelSide; installs: boolean; command: string; after: string },
 ): Promise<void> {
   const { take, give } = move;
   if (take.length === 0 && give === undefined) return;
   const label = runnerLabel(plan);
   const { from, to } = run;
-  const names = listText(take.map((runner) => runner.name));
-  const gets = give?.name ?? to.name ?? "the runner";
-  const takes = take.length > 1 ? "runners" : "runner";
-  const found = take.some((runner) => runner.name === from.name)
-    ? ""
-    : " (found by its name, as the only other runner of this app and environment)";
+  const old = take.find((runner) => runner.id === move.from?.id);
+  const others = take.filter((runner) => runner !== old);
+  const found =
+    old === undefined || old.name === from.name
+      ? ""
+      : " (found by its name, as the only other runner of this app and environment)";
+  const also = old === undefined ? "" : " too";
+  const off = [
+    ...(old === undefined ? [] : [`the runner ${old.name} on ${from.words}${found}`]),
+    ...(others.length === 0
+      ? []
+      : [
+          `the ${others.length === 1 ? "runner" : "runners"} ${listText(others.map(({ name }) => name))}, which ${others.length === 1 ? "has" : "have"} it${also}`,
+        ]),
+  ];
+  const name = move.to?.name ?? to.name;
+  const gets = `The runner${name === undefined ? "" : ` ${name}`} on ${to.words}`;
+  const waits =
+    "a push then waits at GitHub, for up to 24 hours, and deploys once a runner has it again. The app keeps running.";
+  const then =
+    give !== undefined
+      ? [`${gets} gets it, so pushes deploy there.`, `In between no runner has it: ${waits}`]
+      : move.to !== undefined
+        ? [`${gets} has it already, so pushes deploy there.`]
+        : run.installs
+          ? [
+              `${gets} gets it when it is installed, so pushes deploy there.`,
+              `In between no runner has it: ${waits}`,
+            ]
+          : [`GitHub lists no runner of ${to.words}, so no runner has it then: ${waits}`];
   const approval = await deps.approvals.request({
     kind: "github-settings",
     title: `Move the deploys of ${plan.app.name} from ${from.words} to ${to.words} at GitHub`,
@@ -119,9 +148,8 @@ export async function approveLabelMove(
       `GitHub gives the deploy job to the self-hosted runner with the label ${label}.`,
       take.length === 0
         ? `No runner of ${from.words} has it.`
-        : `OpsCrew takes it off the ${takes} ${names} on ${from.words}${found}.`,
-      `The runner ${gets} on ${to.words} gets it${give === undefined ? " when it is installed" : ""}, so pushes deploy there.`,
-      "In between no runner has it: a push then waits at GitHub, for up to 24 hours, and deploys once a runner has it again. The app keeps running.",
+        : `OpsCrew takes it off ${listText(off)}.`,
+      ...then,
       run.after,
     ].join("\n"),
   });

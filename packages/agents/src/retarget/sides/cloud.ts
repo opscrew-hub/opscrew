@@ -127,18 +127,18 @@ async function installRunner(
     planOnly: false,
   });
   const input = { plan, services, repository, phase: "retarget" as const, command };
-  // A script without `--approve` only sees the plan; `--approve` naming it is used up below.
-  if (!deps.interactive && session.approve === undefined) {
+  // A script sees the plan first, and goes on only when `--approve` names it: no label moves before.
+  if (!deps.interactive) {
     const shown = await applyCloudRunner(deps, { ...input, planOnly: true });
-    if (shown?.plan.steps.some((step) => step.state === "change")) {
+    const changes = shown?.plan.steps.some((step) => step.state === "change");
+    if (shown !== undefined && changes === true && shown.hash !== session.approve) {
       return { stop: pendingStop(session, shown.hash) };
     }
   }
   await before();
   const outcome = await applyCloudRunner(deps, input);
   if (outcome !== undefined && session.approve === outcome.hash) session.approve = undefined;
-  const ageKey = outcome?.runnerAgeRecipients?.[plan.app.name];
-  return ageKey === undefined ? {} : { ageKey };
+  return {};
 }
 
 /** The flags a scripted run repeats with each `--approve <hash>` of a removal. */

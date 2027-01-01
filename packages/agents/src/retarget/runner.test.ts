@@ -2,7 +2,10 @@
  * Which server takes a push in a move of an app with `runner: server` (#774, T12210): GitHub gives
  * the deploy job to a runner with the label, so it is on one runner at most, whatever step stops.
  */
-import { findExecutable } from "@opscrew/core";
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { findExecutable, generateAgeIdentity } from "@opscrew/core";
+import { dotenvxValue, sopsDotenv } from "@opscrew/core/testing";
 import { beforeEach, describe, expect, it } from "vitest";
 import { cliAnswer, listedRunner, OLD_IPV4 } from "../testing";
 import { NEW_IPV4 } from "./__fixtures__/pairs";
@@ -17,6 +20,7 @@ import {
 } from "./__fixtures__/runners";
 import { abortRetarget } from "./abort";
 import { finishRetarget } from "./finish";
+import { runRetarget } from "./run";
 import { moveRunnerLabel } from "./runner";
 import { moveOf } from "./session";
 import { moveSide } from "./sides";
@@ -165,6 +169,71 @@ describe.skipIf(!findExecutable("git"))("the server's runner in a move (#774)", 
         expect(h.api.servers).toEqual(["old", "nobody", "new", "nobody", "old"]);
       });
 
+      it("a script with another plan's hash stops with the label where it was", async () => {
+        Object.assign(h.deps, { interactive: false });
+        h.handler.answer = cliAnswer(() => h.cli);
+        h.cli.approve = "0".repeat(64);
+        h.session.approve = h.cli.approve;
+        const stop = await deployStep(h.session, {});
+        expect(stop?.pendingPlanHash).toMatch(/^[0-9a-f]{64}$/);
+        expect(stop?.next.join(" ")).not.toContain("waits at GitHub");
+        expect(h.api.servers).toEqual(["old"]);
+        expect(labelAsks(h)).toEqual([]);
+      });
+
+      it("every run says that a push waits while no runner has the label, a script's stop too", async () => {
+        h.handler.answer = (request) => request.kind !== "host-apply";
+        for (const time of [1, 2]) {
+          await expect(deployStep(h.session, {})).rejects.toMatchObject({
+            code: "APPROVAL_REFUSED",
+          });
+          expect(h.reporter.text().split("No runner takes the deploys of shop now")).toHaveLength(
+            time + 1,
+          );
+        }
+        Object.assign(h.deps, { interactive: false });
+        const stop = await deployStep(h.session, {});
+        expect(stop?.pendingPlanHash).toBeDefined();
+        expect(stop?.next.join(" ")).toContain("a push waits at GitHub for up to 24 hours");
+      });
+
+      it("stops when another runner has the label again after the move, and names it", async () => {
+        const list = h.api.listRunners.bind(h.api);
+        h.api.listRunners = async (...args: Parameters<typeof list>) =>
+          (await list(...args)).map((runner) =>
+            runner.name === OLD_RUNNER && h.api.who() === "new"
+              ? { ...runner, labels: ["self-hosted", LABEL] }
+              : runner,
+          );
+        await expect(deployStep(h.session, {})).rejects.toMatchObject({
+          code: "PHASE_PRECONDITION",
+          message: expect.stringContaining(OLD_RUNNER),
+          hint: expect.stringContaining("Settings → Actions → Runners"),
+        });
+        expect(secretsAsked(h)).toBe(false);
+      });
+
+      it("a move that OpsCrew 0.2.18 took past its deploy step gets its label before the window", async () => {
+        if (kinds[1] === "own") {
+          // It installed the runner with the server's first host plan, and left the old one's label.
+          await deployed(h);
+          h.api.runners = [listedRunner(1, OLD_RUNNER, LABEL), listedRunner(2, NEW_RUNNER, LABEL)];
+        } else {
+          // A server OpsCrew created got none.
+          h = await runnerMove(kinds, { step: "deployed" });
+        }
+        h.handler.requests.length = 0;
+        h.handler.answer = ({ kind }) => kind === "github-settings" || kind === "host-apply";
+        await runRetarget(h.deps, { services: h.services }).catch(() => undefined);
+        expect(h.api.who()).toBe("new");
+        expect(h.handler.requests[0]?.kind).toBe("github-settings");
+        expect(labelAsks(h)[0]?.details).not.toContain("the move deploys again after it");
+        expect(h.reporter.text()).toContain("`gh workflow run opscrew-deploy.yml");
+        // Another run finds it there.
+        await runRetarget(h.deps, { services: h.services }).catch(() => undefined);
+        expect(labelAsks(h)).toHaveLength(1);
+      });
+
       it("a script stops at the host plan's hash with the label where it was", async () => {
         Object.assign(h.deps, { interactive: false });
         h.handler.answer = cliAnswer(() => h.cli);
@@ -274,19 +343,42 @@ describe.skipIf(!findExecutable("git"))("the server's runner in a move (#774)", 
     }
   });
 
-  it("stops once with the new runner's age key when the app's values are in an encrypted file", async () => {
-    const h = await runnerMove(["hetzner", "own"], {
-      environment: { runner: "server", encryptedEnvFile: "secrets/production.env" },
+  for (const kinds of [
+    ["hetzner", "own"],
+    ["own", "hetzner"],
+  ] as Kinds[]) {
+    it(`stops until the encrypted file is open to the new runner's key, to ${kinds[1]}`, async () => {
+      const path = "secrets/production.env";
+      const h = await runnerMove(kinds, {
+        environment: { runner: "server", encryptedEnvFile: path },
+      });
+      const key = generateAgeIdentity(undefined, { postQuantum: false }).recipient;
+      h.newKey.age = key;
+      const push = async (text: string) => {
+        await mkdir(dirname(join(h.root, path)), { recursive: true });
+        await writeFile(join(h.root, path), text);
+        await h.git(h.root, "add", path);
+        await h.git(h.root, "commit", "-q", "-m", "the app's values");
+        await h.git(h.root, "push", "-q", "-f", h.bare, "HEAD:refs/heads/main");
+      };
+      const file = sopsDotenv({ A: "" });
+      await push(file);
+      // Also a run after one that was cut off once the runner was there.
+      for (let time = 0; time < 2; time++) {
+        const stop = await deployStep(h.session, {});
+        expect(stop).toMatchObject({ step: "created", done: false });
+        expect(stop?.next.join(" ")).toContain(key);
+        expect(stop?.next.join(" ")).toContain(`sops updatekeys ${path}`);
+        expect(h.github.runs).toEqual([]);
+      }
+      const side = moveSide(h.session, "new");
+      await push(file.replace(/age1[a-z0-9]{58}/, key));
+      expect(await moveRunnerLabel(h.session, side)).toBeUndefined();
+      // Another tool's file waits for no age key.
+      await push(`DOTENV_PUBLIC_KEY="03${"a".repeat(64)}"\nA="${dotenvxValue("a")}"\n`);
+      expect(await moveRunnerLabel(h.session, side)).toBeUndefined();
     });
-    h.own.ageKey = `age1${"q".repeat(58)}`;
-    const stop = await deployStep(h.session, {});
-    expect(stop).toMatchObject({ step: "created", done: false });
-    expect(stop?.next.join(" ")).toContain(h.own.ageKey);
-    expect(stop?.next.join(" ")).toContain("sops updatekeys secrets/production.env");
-    expect(h.github.runs).toEqual([]);
-    // The next run finds the runner there and goes on.
-    expect(await moveRunnerLabel(h.session, moveSide(h.session, "new"))).toBeUndefined();
-  });
+  }
 
   it("with `runner: github` no runner is read, asked for or installed", async () => {
     const h = await runnerMove(["hetzner", "own"], { environment: { runner: "github" } });

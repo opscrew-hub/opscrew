@@ -52,6 +52,28 @@ describe.skipIf(!findExecutable("git"))("the deploy secrets on the app's server 
     ["hetzner", "own"],
     ["own", "hetzner"],
   ] as Kinds[]) {
+    it(`a script's hash the store used up moves no label, ${kinds.join(" to ")}`, async () => {
+      const h = await storeMove(kinds);
+      Object.assign(h.deps, { interactive: false });
+      h.handler.answer = cliAnswer(() => h.cli);
+      const stored = (await deployStep(h.session, {}))?.pendingPlanHash ?? "";
+      // The run that writes the store, and the same command again after a dropped connection.
+      for (let time = 0; time < 2; time++) {
+        h.cli.approve = stored;
+        h.session.approve = stored;
+        const stop = await deployStep(h.session, {});
+        expect(stop?.pendingPlanHash).toMatch(/^[0-9a-f]{64}$/);
+        expect(stop?.pendingPlanHash).not.toBe(stored);
+        expect(h.stores.next.applied).toHaveLength(1);
+        expect(h.api.servers).toEqual(["old"]);
+      }
+    });
+  }
+
+  for (const kinds of [
+    ["hetzner", "own"],
+    ["own", "hetzner"],
+  ] as Kinds[]) {
     describe(`from ${kinds[0]} to ${kinds[1]}`, () => {
       let h: StoreMove;
       beforeEach(async () => {

@@ -200,16 +200,19 @@ async function installRunner(
   before: () => Promise<void>,
 ): Promise<RunnerInstalled> {
   const run = await connect(session, services, options);
-  if (!session.deps.interactive && session.approve === undefined) {
+  // A script sees the plan first, and goes on only when `--approve` names it: no label moves before.
+  if (!session.deps.interactive) {
+    const given = session.approve;
     const shown = await applyHere(session, run, options, true);
-    if (shown.plan.steps.some((step) => step.state === "change")) {
+    if (shown.plan.steps.some((step) => step.state === "change") && shown.hash !== given) {
       return { stop: pendingStop(session, shown.hash) };
     }
+    // Only looked at so far: the hash is used up when the plan is applied below.
+    session.approve = given;
   }
   await before();
-  const outcome = await applyHere(session, run, options, false);
-  const ageKey = outcome.runnerAgeRecipients?.[session.plan.app.name];
-  return ageKey === undefined ? {} : { ageKey };
+  await applyHere(session, run, options, false);
+  return {};
 }
 
 /**

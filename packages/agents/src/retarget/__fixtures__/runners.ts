@@ -85,7 +85,6 @@ export class JobGitHub extends FakeRunnerGitHub {
 
 /** The user's own server, whose host plan registers the runner at GitHub. */
 export class OwnHost extends FakeHostServer {
-  ageKey: string | undefined;
   constructor(
     readonly api: JobGitHub,
     projectId: string,
@@ -96,9 +95,7 @@ export class OwnHost extends FakeHostServer {
     const result: ApplyResult = await super.apply(remote, plan, options);
     const runners = this.api.applied(plan);
     if (runners !== undefined) this.facts = { ...this.facts, runners };
-    return runners?.length === 1 && this.ageKey !== undefined
-      ? { ...result, runnerAgeRecipients: { shop: this.ageKey } }
-      : result;
+    return result;
   }
 }
 
@@ -139,6 +136,19 @@ export async function runnerMove([from, to]: Kinds, options: PairOptions = {}) {
     if (who === "nobody") throw new Error("the deploy waits: no runner has its label");
     return who === "new" ? NEW_IPV4 : OLD_IPV4;
   };
-  return { ...h, api, own, cloud, to };
+  /** The public age key of the new server's runner, as its `age.pub` has it. */
+  const newKey: { age?: string } = {};
+  const { remote } = h.services;
+  if (remote === undefined) throw new Error("the harness has no shells");
+  h.services.remote = (address, ...rest) => {
+    const shell = remote(address, ...rest);
+    if (address !== NEW_IPV4) return shell;
+    const run: RemoteExec["run"] = async (command, runOptions) =>
+      command.includes("/.sops/age.pub")
+        ? { exitCode: 0, stdout: `${newKey.age ?? ""}\n`, stderr: "" }
+        : shell.run(command, runOptions);
+    return { ...shell, host: shell.host, run };
+  };
+  return { ...h, api, own, cloud, to, newKey };
 }
 export type RunnerMove = Awaited<ReturnType<typeof runnerMove>>;

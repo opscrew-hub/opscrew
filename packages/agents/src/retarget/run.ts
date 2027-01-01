@@ -50,8 +50,9 @@ import { LOST_NAME } from "./lost-refusals";
 import { changeSources, requireRestoreOptions } from "./lost-restore";
 import { cloudMoveOf, runCloudMove } from "./managed";
 import { backMoveOf, runBackMove } from "./managed-back-run";
+import { settleRunnerLabel } from "./runner";
 import { type MoveSession, moveBase, moveOf, openSession, warnUnusedApproval } from "./session";
-import { cloudProviders, placeWords, sideWords } from "./sides";
+import { cloudProviders, moveSide, placeWords, sideWords } from "./sides";
 import { runSiteMove } from "./site";
 import { nativeServersNoMove, singleWebNoMove, siteServerNoMove, startMove } from "./start";
 import { deployStep, prepareStep, renameStep } from "./steps";
@@ -220,6 +221,10 @@ async function runSteps(session: MoveSession, options: RetargetOptions): Promise
         stop = await deployStep(session, options);
         break;
       case "deployed":
+        stop =
+          (await settleRunnerLabel(session, moveSide(session, "new", options))) ??
+          (await switchStep(session, options));
+        break;
       case "migrated":
         stop = await switchStep(session, options);
         break;

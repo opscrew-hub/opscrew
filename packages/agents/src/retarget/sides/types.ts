@@ -64,8 +64,6 @@ export type SideStop = RetargetResult | undefined;
 /** What {@link MoveSide.installRunner} did: a script's stop, or the runner is there. */
 export interface RunnerInstalled {
   stop?: RetargetResult;
-  /** The public age key it made in this run, for the app's encrypted values file (feature 116). */
-  ageKey?: string;
 }
 
 /**
@@ -105,8 +103,9 @@ export interface MoveSide {
   markBeside?(session: MoveBase, held: boolean): Promise<void>;
   /**
    * A server's new side with `runner: server` (#774, D11): installs the app's self-hosted runner by
-   * the server's host plan. `before` runs once the plan may be applied (a script's first run stops
-   * at its hash before that), and takes the label off the old server's runner.
+   * the server's host plan. `before` runs once the plan may be applied (a script whose
+   * `--approve` isn't this plan's hash stops before that), and takes the label off the old server's
+   * runner.
    */
   installRunner?(session: MoveSession, before: () => Promise<void>): Promise<RunnerInstalled>;
   /** A server's side: the deploy user's shell there. */

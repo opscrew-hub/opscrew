@@ -81,7 +81,13 @@ export {
   serverRunner,
   serverRunnerName,
 } from "./server";
-export { type RunnerStatus, runnerChecks, runnerStatus, runnerStatusLines } from "./status";
+export {
+  type RunnerStatus,
+  readRunnerAgeRecipient,
+  runnerChecks,
+  runnerStatus,
+  runnerStatusLines,
+} from "./status";
 export {
   deployJobPlace,
   namedEnvironmentFlag,
