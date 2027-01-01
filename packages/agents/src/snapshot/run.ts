@@ -24,6 +24,7 @@ import { missing } from "../provision/credentials";
 import { moveInProgress } from "../provision/guard";
 import { gitClient, githubClientFromToken, githubCoordinates } from "../shared";
 import { runningDeploy } from "../shared/deploy-pause";
+import type { GitPlatformTarget } from "../shared/git-platform";
 import { hostDeploy } from "../shared/host-deploy";
 import { notOnManagedCloud } from "../shared/managed-cloud";
 import { serverWords } from "../shared/server-address";
@@ -42,6 +43,8 @@ export interface SnapshotRun {
   /** ` [--app <key>] [--env <env>]`: the flags of the commands the hints name. */
   flags: string;
   services: SnapshotServices;
+  /** The repository's host when it isn't GitHub and the caller has its client already. */
+  gitPlatform?: GitPlatformTarget;
   /** At a cloud: the snapshot whose restore puts the app's files back too. */
   withFiles?: string;
   /**
@@ -216,7 +219,7 @@ async function requireNoDeploy(
 ): Promise<void> {
   const { deps, plan, environment, services } = run;
   if (!onGitHub(plan.cicd)) {
-    const { running, unseen } = await hostDeploy(deps, plan);
+    const { running, unseen } = await hostDeploy(deps, plan, run.gitPlatform);
     if (unseen !== undefined) run.unseenDeploy = unseen;
     if (running === undefined) return;
     const { displayName, texts } = gitPlatformByCicdProvider(plan.cicd.provider);

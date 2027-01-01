@@ -22,11 +22,11 @@ import { pendingPostgresFile, pendingPostgresRelease } from "../provision/postgr
 import { rotateBesidesApp, serversBesidesApp } from "../rotate/server";
 import { completePendingRotation } from "../rotate/values";
 import {
-  ADDON_ROTATION_HASH,
   dropPendingRotation,
   type PendingRotation,
   readPendingRotation,
   rotateCommand,
+  rotationBegan,
 } from "../rotate/values-pending";
 import { planFile } from "../runners/words";
 import {
@@ -92,17 +92,13 @@ export async function requireNoPostgresRebuild(
   );
 }
 
-/** A rotation that changed something already: more than shown, and no add-on's. */
-const begun = (pending: PendingRotation): boolean =>
-  pending.step !== "planned" && pending.hash !== ADDON_ROTATION_HASH;
-
 /** What the first approval says of this computer's unfinished rotation. */
 function rotationLine(plan: DeployPlan, pending: PendingRotation, flags: string): string {
   const names = listText(pending.names);
   if (pending.step === "planned") {
     return `The rotation of ${names} was planned but never approved. OpsCrew forgets it.`;
   }
-  if (!begun(pending)) {
+  if (!rotationBegan(pending)) {
     return `The rotation of ${names} never finished. OpsCrew forgets its new values; after the move, \`${rotateCommand(pending.names, flags)}\` makes new ones.`;
   }
   const others = serversBesidesApp(plan, pending).map(serverWords);
@@ -152,7 +148,7 @@ export async function lostLeftovers(session: MoveSession, old: DeployPlan): Prom
       `If it was the lost server, nothing is left to restore: ${removePause(old)}, ${again}. If it was one of the others, first check that its services run, since that restore did not end.`,
     );
   }
-  if (pending?.hash === pause.hash && begun(pending)) return lines;
+  if (pending?.hash === pause.hash && rotationBegan(pending)) return lines;
   throw refused(
     `${since} a credential rotation that began on another computer, which alone has its new values.`,
     `Run the same command on that computer: the move finishes the rotation. If you don't have it any more, ${removePause(old)}, ${again}: the new server then starts with the values this computer has.`,
@@ -185,7 +181,7 @@ export async function endLostLeftovers(session: MoveSession): Promise<void> {
   const { root, environment, app } = deps.paths;
   const flags = await commandFlags(root, environment, app);
   const pending = await readPendingRotation(deps);
-  if (pending !== undefined && !begun(pending)) {
+  if (pending !== undefined && !rotationBegan(pending)) {
     await dropPendingRotation(deps);
     deps.reporter.info(`Forgot the unfinished rotation of ${listText(pending.names)}.`);
   } else if (pending !== undefined) {

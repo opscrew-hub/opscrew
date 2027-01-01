@@ -93,10 +93,10 @@ export const ROTATE_LOG = `${ROTATE_DIR}/rotate.log`;
  * The state of an unfinished rotation, one line: the plan's hash, the last unit done and the last
  * unit of its undo done.
  */
-const STATE = `${ROTATE_DIR}/state`;
+export const ROTATE_STATE = `${ROTATE_DIR}/state`;
 
 /** The hash of the last rotation that finished on the server. */
-const FINISHED = `${ROTATE_DIR}/finished`;
+export const ROTATE_FINISHED = `${ROTATE_DIR}/finished`;
 
 /** The app's env file in its folder on the app's server, as the deploy writes it. */
 const APP_ENV = "app.env";
@@ -456,7 +456,7 @@ function indent(pad: string, lines: readonly string[]): string[] {
  * 5. on the app's server, the app's switch with the image that runs ({@link appSwitch}), and its
  *    workers and cron; for a native game only its companions ({@link nativeSwitch}), if any;
  * 6. per step, `finish`; the hold released (only this rotation's), the `.previous` files removed.
- * Each `begin` and `finish` command is a unit of its own, and the state ({@link STATE}) records the
+ * Each `begin` and `finish` command is a unit of its own, and the state ({@link ROTATE_STATE}) records the
  * last unit done, so running it again goes on after it, under this rotation's hold only. A failure
  * stops it there with the step and how to go on or, before step 6 began, undo it; deploys stay
  * held. `--undo`, before step 6 began, puts the `.previous` env files back (the masking file and
@@ -857,10 +857,10 @@ export function renderRotateScript(
   // The hold goes last: a run that finds this rotation finished removes a hold it left.
   const release = [
     `rot_step=6; rot_what=${shellQuote("releasing the app's deploys")}`,
-    `printf '%s\\n' "$rot_hash" > ${FINISHED}`,
+    `printf '%s\\n' "$rot_hash" > ${ROTATE_FINISHED}`,
     // The set before the last deploy has the old values too, and a finished rotation has no undo.
     ...(setFiles.length === 0 ? [] : [`rm -rf ${CREATED_SET_KEPT} ${CREATED_SET_PREVIOUS}`]),
-    `rm -f ${STATE} ${files.map(previous).join(" ")}`,
+    `rm -f ${ROTATE_STATE} ${files.map(previous).join(" ")}`,
     unhold,
     'rot_what=""',
     `echo ${shellQuote(`OpsCrew rotated the credentials on ${where}: ${hasApp ? "the app runs on the new values, " : app ? `${APP_ENV} there has the new values for the game, ` : ""}the old values no longer work, and deploys are no longer held.`)}`,
@@ -894,8 +894,8 @@ export function renderRotateScript(
     "}",
     "trap 'rot_exit' EXIT",
     "rot_save() {",
-    `  printf '%s %s %s\\n' "$rot_hash" "$rot_done" "$rot_undone" > ${STATE}.new`,
-    `  mv -f ${STATE}.new ${STATE}`,
+    `  printf '%s %s %s\\n' "$rot_hash" "$rot_done" "$rot_undone" > ${ROTATE_STATE}.new`,
+    `  mv -f ${ROTATE_STATE}.new ${ROTATE_STATE}`,
     "}",
     // A service's generation in SNAPSHOT_GENERATIONS, replaced at once.
     "rot_generation() {",
@@ -951,11 +951,11 @@ export function renderRotateScript(
     `  ${said("%s, which holds the app's start lock, so the rotation changed nothing. Run %s again once it has finished.")} "$rot_runs" "$rot_cmd" >&2`,
     "  exit 1",
     "fi",
-    `if [ -f ${STATE} ]; then`,
-    `  read -r rot_state rot_done rot_undone < ${STATE} || true`,
+    `if [ -f ${ROTATE_STATE} ]; then`,
+    `  read -r rot_state rot_done rot_undone < ${ROTATE_STATE} || true`,
     '  case "${rot_done:-x}:${rot_undone:-x}" in *[!0-9:]*)',
     ...refuse(
-      `The state of the rotation on ${where} (${STATE} in the app's folder) is unreadable, so nothing was changed. Remove it once you know no rotation stopped part-way there, then run opscrew rotate again.`,
+      `The state of the rotation on ${where} (${ROTATE_STATE} in the app's folder) is unreadable, so nothing was changed. Remove it once you know no rotation stopped part-way there, then run opscrew rotate again.`,
       "    ",
     ),
     "  esac",
@@ -1005,7 +1005,7 @@ export function renderRotateScript(
           ...refuse(notBegun, "    "),
           "  fi",
         ]),
-    `elif [ "$(cat ${FINISHED} 2> /dev/null || true)" = "$rot_hash" ]; then`,
+    `elif [ "$(cat ${ROTATE_FINISHED} 2> /dev/null || true)" = "$rot_hash" ]; then`,
     '  if [ "$rot_action" = undo ]; then',
     ...refuse(
       "This rotation finished, and its old values no longer work, so it can't be undone; nothing was changed.",
@@ -1135,7 +1135,7 @@ export function renderRotateScript(
     `  rot_what=${shellQuote("releasing the app's deploys")}`,
     ...(setFiles.length === 0 ? [] : [`  rm -rf ${CREATED_SET_KEPT}`]),
     `  ${unhold}`,
-    `  rm -f ${files.map(previous).join(" ")} ${STATE}`,
+    `  rm -f ${files.map(previous).join(" ")} ${ROTATE_STATE}`,
     '  rot_what=""',
     `  echo ${shellQuote(`OpsCrew put the old values back on ${where}: ${hasApp ? "the app runs on them again, and " : app ? `${APP_ENV} there has them again, and ` : ""}deploys are no longer held.`)}`,
     "fi",
@@ -1166,7 +1166,7 @@ export function renderRotateCheck(
   ];
   return [
     ROTATE_CHECK,
-    `if [ -f ${STATE} ]; then echo unfinished; fi`,
+    `if [ -f ${ROTATE_STATE} ]; then echo unfinished; fi`,
     `if [ -f ${RESTORE_HELD} ]; then echo held $(cat ${RESTORE_HELD}); fi`,
     // Opened for reading only, so that the look makes no file.
     `if [ -f ${START_LOCK} ] && ! ( exec 7< ${START_LOCK} && flock -n 7 ); then echo busy; fi`,

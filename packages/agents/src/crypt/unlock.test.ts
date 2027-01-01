@@ -242,7 +242,7 @@ describe("unlockData (T8115, SC-8105)", () => {
     expect(text).toContain(
       "is unlocked. A credential rotation holds the app, so nothing was started.",
     );
-    expect(text).toContain("opscrew rotate --undo");
+    expect(text).toContain("`opscrew rotate <name> --undo`");
     expect(text).toContain("docker compose start <its service>");
     expect(text).not.toContain("and started the app");
   });

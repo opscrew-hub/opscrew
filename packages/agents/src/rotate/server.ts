@@ -2,21 +2,14 @@
  * `opscrew rotate <service>…` on servers, cloud and the user's own (025 plan.md 3., US1, FR-2501 to
  * FR-2505, FR-2512): new values for the services' generated secrets, kept beside the old ones on
  * this computer until done; one plan approved by its hash (`remote-exec`, as 024's restore); then,
- * with the app's deploys paused in GitHub, GitHub's secrets replaced and each server's `rotate.sh`
+ * with the app's deploys kept away (`./services-host`), the deploy secrets replaced and each server's `rotate.sh`
  * run over SSH with the env files and values on its stdin (the extra servers' `begin` before the
  * app's server's whole run and their `finish` after); the record and the recovery copy after.
- * A failure keeps the values and the deploys paused, and says the step and how to go on or put the
+ * A failure keeps the values and the deploys away, and says the step and how to go on or put the
  * old values back (`--undo`). Nothing it prints, audits or asks holds a value or a server's address.
  */
 import type { CommandResult, RemoteRunOptions } from "@opscrew/contracts";
-import {
-  describeHold,
-  isUserFacingError,
-  listText,
-  OpsCrewError,
-  parseHold,
-  upperFirst,
-} from "@opscrew/core";
+import { isUserFacingError, listText, OpsCrewError, parseHold, upperFirst } from "@opscrew/core";
 import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import {
   appDir,
@@ -25,7 +18,6 @@ import {
   CREATED_SET_KEPT,
   copyServerEnvSecrets,
   createdSetEnvFiles,
-  DEPLOY_PAUSED_VARIABLE,
   DEPLOY_SECRETS,
   hasLogin,
   hasRemoteServices,
@@ -64,12 +56,11 @@ import {
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
-import { requireNoOtherPause, withDeploysPausedUntilDone } from "../move/deploys";
+import type { MoveShell } from "../move/shells";
 import { isOwnSwarmPlan, refuseOnOwnSwarm, SWARM_SHOWS } from "../own/swarm";
-import type { GitHubSetup } from "../provision/credentials";
 import { requireNoCloudflareMove } from "../provision/guard";
-import { requireNewestStore, requireNewestValues } from "../provision/known-values";
-import { dbEnvFiles, deploySecretPlace, setSecretAt } from "../provision/secrets";
+import { requireNewestStore } from "../provision/known-values";
+import { dbEnvFiles, deploySecretPlace } from "../provision/secrets";
 import {
   type ApprovedStoreWrite,
   approveServerSecrets,
@@ -87,17 +78,17 @@ import { registerAppSecrets } from "../shared/app-secrets";
 import { APPROVAL_SECONDS } from "../shared/approvals";
 import { bringCreatedCopies } from "../shared/created-copies";
 import { codeOf, continued, hintOf } from "../shared/errors";
-import { holdUnit } from "../shared/hold-unit";
+import { holdWords } from "../shared/hold-unit";
 import { requireNoLeftPool } from "../shared/pool-record";
 import { serverWords } from "../shared/server-address";
 import { readEncryptedEnvNames } from "../shared/values-file";
 import { READ_TIMEOUT_MS, scriptSaid } from "../snapshot/hosts";
-import { requireNoDeployOrMove } from "../snapshot/run";
+import { requireNoDeployOrMove, type SnapshotRun, unseenDeployLines } from "../snapshot/run";
 import { serverShell } from "../status/servers";
 import { recordAppEnvText } from "../values/record";
 import { passwordKey } from "../vpn/grants";
 import { appSecretNames, appSuccessNote, isAppName, newAppValues, withAppEnv } from "./app-values";
-import { rotatesOnPlatform } from "./on-platform";
+import { rotatesAtHost, rotatesOnPlatform, storesRegistryLogin } from "./on-platform";
 import { rotateOwnSwarmServices } from "./own-swarm";
 import {
   approveRotation,
@@ -114,6 +105,12 @@ import {
 } from "./plan";
 import { refusePreviewServices } from "./previews";
 import { assertValuesCurrent } from "./record";
+import {
+  type HeldRun,
+  type RotationRepository,
+  type ServicesHost,
+  servicesHost,
+} from "./services-host";
 import {
   completePendingRotation,
   type GrantLogin,
@@ -140,27 +137,37 @@ import {
 } from "./values-pending";
 
 /**
- * Stops a rotation of credentials for a repository that isn't on GitHub, before anything changes. It
- * puts the new values in the deploy secrets and holds the deploys back until the servers have them
- * too, and OpsCrew does both only on GitHub: elsewhere the next push would deploy the old values.
+ * Stops the rotation of a credential that only works for a repository on GitHub, before anything
+ * changes: one proven by a deploy OpsCrew can't follow elsewhere, or that stores more at GitHub than
+ * the deploy secrets.
  * @throws OpsCrewError `PHASE_PRECONDITION`; `flags` are the hint's command's.
  */
-export function requireRotationOnGitHub(plan: Pick<DeployPlan, "cicd">, flags: string): void {
+export function requireRotationOnGitHub(
+  plan: Pick<DeployPlan, "cicd" | "target">,
+  flags: string,
+): void {
   if (onGitHub(plan.cicd)) return;
   const { displayName } = gitPlatformByCicdProvider(plan.cicd.provider);
+  const works = [
+    ...(rotatesAtHost(plan, { kind: "services" })
+      ? ["the app's services", "its own secrets (app)"]
+      : []),
+    ...(rotatesOnPlatform(plan) ? ["deploy-key"] : []),
+    ...(storesRegistryLogin(plan) ? ["registry-token"] : []),
+    "your own tokens",
+    "what needs nothing of the repository (such as recovery-key)",
+  ];
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
-    `\`opscrew rotate\` replaces the deploy secrets and pauses the deploys meanwhile, which OpsCrew does only for a repository on GitHub so far, and this one is on ${displayName}. Nothing was changed.`,
+    `OpsCrew rotates this only for a repository on GitHub so far, and this one is on ${displayName}. Nothing was changed.`,
     {
-      hint: `${rotatesOnPlatform(plan) ? `There it rotates deploy-key, registry-token and recovery-key. ` : ""}For one of the app's own secrets, make a new value where it comes from, then give it to the app with \`opscrew values set <name>${flags}\`.`,
+      hint: `There it rotates ${listText(works)}. \`opscrew rotate${flags}\` lists every credential and its age. For a secret you made yourself, give the app a new one with \`opscrew values set <name>${flags}\`.`,
     },
   );
 }
 
 /** What {@link rotateServices} reaches besides this computer. */
-export interface RotateServicesOptions {
-  /** The repository: its deploy pause, its deploy runs and its secrets. */
-  github: Pick<GitHubSetup, "api" | "owner" | "repo">;
+export interface RotateServicesOptions extends RotationRepository {
   /** `--undo`: puts the old values of the unfinished rotation back instead. */
   undo?: boolean;
   /** Tests: a server's shell, given its address (default: ssh with the login `opscrew logs` uses). */
@@ -218,6 +225,8 @@ interface RotateHost {
   /** `the app's server`, `server data`. */
   words: string;
   run(command: string, options: RemoteRunOptions): Promise<CommandResult>;
+  /** The same as the app's hold takes it (`shared/app-hold`). */
+  shell: MoveShell;
 }
 
 /**
@@ -245,11 +254,13 @@ async function rotateHost(
   );
   deps.redactor.addName(login.host, "server-address");
   const dir = appDir(plan);
+  const run = (command: string, runOptions?: RemoteRunOptions) =>
+    docker.run(`cd ${shellQuote(dir)} || exit ${NO_FOLDER}; ${asDeploy(command)}`, runOptions);
   return {
     server,
     words: serverWords(server),
-    run: (command, runOptions) =>
-      docker.run(`cd ${shellQuote(dir)} || exit ${NO_FOLDER}; ${asDeploy(command)}`, runOptions),
+    run,
+    shell: { name: server, port: login.port, remote: { host: login.host, run } },
   };
 }
 
@@ -473,7 +484,7 @@ async function requireReadyServers(
           `Finish it by running its \`opscrew rotate\` again, or put its old values back with its \`--undo\`, then run \`${again}\`.`,
         );
       case "held": {
-        const { who, end } = describeHold(parseHold(what), flags, holdUnit(plan));
+        const { who, end } = await holdWords(deps, parseHold(what), flags, plan);
         throw refuse(
           `On ${host.words}, ${who.charAt(0).toLowerCase()}${who.slice(1)} holds the app, so its credentials can't change now.`,
           end,
@@ -645,7 +656,7 @@ async function approveStore(
 }
 
 /**
- * Sets each of `secrets` (unprefixed name → value) where GitHub holds it, audited by name, or on the
+ * Sets each of `secrets` (unprefixed name → value) where the Git host holds it, audited by name, or on the
  * app's server with the write `store` approved for them. The
  * app's settings also go into OpsCrew's record of the app's values (048). When
  * `plan.environment.encryptedEnvFile` is set, strips every variable belonging to the encrypted
@@ -653,26 +664,21 @@ async function approveStore(
  * decrypted values on the server never reach the Git host or local disk (feature 116, SC-11602).
  */
 async function replaceSecrets(
-  deps: PhaseDeps,
-  github: RotateServicesOptions["github"],
-  plan: DeployPlan,
+  { deps, plan, host, store, encryptedServerNames }: Rotation,
   secrets: Readonly<Record<string, string>>,
-  serverNames?: ReadonlySet<string>,
-  store?: ApprovedStoreWrite,
 ): Promise<void> {
-  const sanitized = await storedSecrets(deps, plan, secrets, serverNames);
+  const sanitized = await storedSecrets(deps, plan, secrets, encryptedServerNames);
   await store?.write();
-  for (const [name, value] of store === undefined ? Object.entries(sanitized) : []) {
-    await setSecretAt(deps, github, deploySecretPlace(plan, name), value, undefined, {
-      fromServer: true,
-    });
+  if (store === undefined) {
+    await host.limit();
+    for (const [name, value] of Object.entries(sanitized)) await host.store(name, value);
   }
   const appEnv = sanitized[DEPLOY_SECRETS.appEnv];
   if (appEnv !== undefined) await recordAppEnvText(deps, plan, appEnv);
 }
 
 /** One rotation's facts the runs on the servers need. */
-interface Rotation {
+interface ServersRotation {
   deps: PhaseDeps;
   plan: DeployPlan;
   hash: string;
@@ -696,13 +702,24 @@ interface Rotation {
   again: string;
 }
 
+/** A rotation the repository's Git host has a part in: every one but {@link rotateOnServer}'s. */
+interface Rotation extends ServersRotation {
+  host: ServicesHost;
+  /** How the host keeps the deploys away from it. */
+  held: HeldRun;
+}
+
 /**
  * `rotate.sh <action>` of `run`, after writing it with its one-time approval of exactly this run
  * and hash (the deploy user's, owner-only), with its env files and values on stdin; audited. The
  * approval is removed again when the run failed, should it not have been read.
  * @throws OpsCrewError when the approval can't be left, or the run fails, with what it said.
  */
-async function runScript(rotation: Rotation, run: ServerRun, action: RotateAction): Promise<void> {
+async function runScript(
+  rotation: ServersRotation,
+  run: ServerRun,
+  action: RotateAction,
+): Promise<void> {
   const { deps, hash, pending } = rotation;
   const host = hostOf(rotation, run.server);
   const expiry = Math.floor(deps.clock.now().getTime() / 1000) + APPROVAL_SECONDS;
@@ -766,13 +783,13 @@ async function runScript(rotation: Rotation, run: ServerRun, action: RotateActio
 /**
  * `error` of the rotation's `stage` with what is true after it and how to go on: until the app's
  * server finished its run the rotation goes on or is undone; after it (`finish`, or a run that
- * found it `switched`) it only goes on. GitHub's failure is named before the error's words.
+ * found it `switched`) it only goes on. The Git host's failure is named before the error's words.
  */
 function stopped(error: unknown, rotation: Rotation, stage: "secrets" | "servers" | "finish") {
   const { again, from } = rotation;
   const forward = stage === "finish" || from === "switched";
   const until = forward ? `\`${again}\`` : `\`${again}\` or \`${again} --undo\``;
-  const said = `The old and the new values stay on this computer until the rotation is done or undone, and the app's deploys stay paused (${DEPLOY_PAUSED_VARIABLE}) until ${until} finishes.`;
+  const said = `The old and the new values stay on this computer until the rotation is done or undone, and ${rotation.host.stays} until ${until} finishes.`;
   const fallback = "Fix what it names. ";
   const next = forward
     ? `${linuxGsmOf(rotation.plan) === undefined ? "The app runs on the new values" : "app.env on the game's server has the new values"}, so the rotation only goes forward: run \`${again}\` again to finish it.`
@@ -781,18 +798,23 @@ function stopped(error: unknown, rotation: Rotation, stage: "secrets" | "servers
   if (!isUserFacingError(error)) return error;
   return new OpsCrewError(
     codeOf(error),
-    `OpsCrew could not replace the deploy secrets in GitHub: ${error.message.replace(/\s+$/, "")}${from === "planned" ? " No server was changed yet." : ""} ${said}`,
+    `OpsCrew could not replace the deploy secrets ${placeOf(rotation)}: ${error.message.replace(/\s+$/, "")}${from === "planned" ? " No server was changed yet." : ""} ${said}`,
     { hint: `${hintOf(error) || fallback}${next}`, cause: error },
   );
 }
 
+/** Where the deploy secrets are: at the Git host, or on the app's own server (122). */
+function placeOf({ host, store }: Pick<Rotation, "host" | "store">): string {
+  return store === undefined ? `in ${host.name}` : "on the app's server";
+}
+
 /** The rotation's server `server`. */
-function hostOf(rotation: Rotation, server: string): RotateHost {
+function hostOf(rotation: ServersRotation, server: string): RotateHost {
   return rotation.hosts.get(server) as RotateHost;
 }
 
 /**
- * The rotation's changes, with the app's deploys paused: GitHub's secrets, each extra server's
+ * The rotation's changes, with the app's deploys kept away: the deploy secrets, each extra server's
  * `begin`, the app's server's whole run (then the rotation is kept as `switched`: it only goes
  * forward), each extra server's `finish`. With copies on other servers the app's server's run has
  * two halves, and the copies switch in between: the kept ones each by its own run, the created ones
@@ -801,7 +823,6 @@ function hostOf(rotation: Rotation, server: string): RotateHost {
 async function rotateOnServers(
   rotation: Rotation,
   secrets: Readonly<Record<string, string>>,
-  github: RotateServicesOptions["github"],
 ): Promise<void> {
   const { deps, plan, runs } = rotation;
   const app = runs.find((run) => run.server === APP_SERVER) as ServerRun;
@@ -810,17 +831,9 @@ async function rotateOnServers(
   const multiCopy = hasRemoteAppCopies(plan);
   let stage: "secrets" | "servers" | "finish" = "secrets";
   try {
-    deps.reporter.step(
-      `Replacing the deploy secrets ${rotation.store === undefined ? "in GitHub" : "on the app's server"} with the new values`,
-    );
-    await replaceSecrets(
-      deps,
-      github,
-      plan,
-      secrets,
-      rotation.encryptedServerNames,
-      rotation.store,
-    );
+    deps.reporter.step(`Replacing the deploy secrets ${placeOf(rotation)} with the new values`);
+    await replaceSecrets(rotation, secrets);
+    await rotation.host.settled(rotation.held);
     stage = "servers";
     if (!multiCopy) {
       for (const run of extras) {
@@ -874,14 +887,14 @@ async function rotateOnServers(
 }
 
 /**
- * The undo of the unfinished rotation, with the app's deploys paused: on multi-copy plans, copy
+ * The undo of the unfinished rotation, with the app's deploys kept away: on multi-copy plans, copy
  * servers first in reverse order, then the app's server, then backing extra servers; otherwise the
- * app's server first, then each extra server, then GitHub's secrets with the old values.
+ * app's server first, then each extra server, then the deploy secrets with the old values, or before the
+ * servers where their undo ends what keeps the deploys away (`ServicesHost.undoesSecretsFirst`).
  */
 async function undoOnServers(
   rotation: Rotation,
   secrets: Readonly<Record<string, string>>,
-  github: RotateServicesOptions["github"],
 ): Promise<void> {
   const { deps, plan, runs, again } = rotation;
   const copies = appCopyServers(plan);
@@ -894,33 +907,29 @@ async function undoOnServers(
         ...runs.filter((run) => !copies.includes(run.server)),
       ]
     : runs;
+  const secretsBack = async () => {
+    deps.reporter.step(`Putting the old values back in the deploy secrets ${placeOf(rotation)}`);
+    await replaceSecrets(rotation, secrets);
+    await rotation.host.settled(rotation.held);
+  };
   try {
+    if (rotation.host.undoesSecretsFirst) await secretsBack();
     for (const run of ordered) {
       deps.reporter.step(`Putting the old values back on ${serverWords(run.server)}`);
       await runScript(rotation, run, "undo");
     }
     await bringCreatedCopies(deps, plan, hostOf(rotation, APP_SERVER).run);
-    deps.reporter.step(
-      `Putting the old values back in ${rotation.store === undefined ? "GitHub's deploy secrets" : "the deploy secrets on the app's server"}`,
-    );
-    await replaceSecrets(
-      deps,
-      github,
-      plan,
-      secrets,
-      rotation.encryptedServerNames,
-      rotation.store,
-    );
+    if (!rotation.host.undoesSecretsFirst) await secretsBack();
   } catch (error) {
     throw continued(error, {
-      said: `The old and the new values stay on this computer until the rotation is done or undone, and the app's deploys stay paused (${DEPLOY_PAUSED_VARIABLE}) until \`${again} --undo\` or \`${again}\` finishes.`,
+      said: `The old and the new values stay on this computer until the rotation is done or undone, and ${rotation.host.stays} until \`${again} --undo\` or \`${again}\` finishes.`,
       fallback: "Fix what it names. ",
       next: `Then run \`${again} --undo\` again to finish the undo. If it says the rotation finished on the app's server, it can only go forward: run \`${again}\` to finish it.`,
     });
   }
 }
 
-/** The env files on the servers and in GitHub with `side`'s values, by file name. */
+/** The env files on the servers and in the deploy secrets with `side`'s values, by file name. */
 async function envFilesWith(
   deps: PhaseDeps,
   plan: DeployPlan,
@@ -1011,8 +1020,8 @@ function secretValues(
  * `finish`, as the app runs on the new values already. On the app's server it runs with no step
  * too: the app's settings then get the new values of `values` (services elsewhere) and the app's
  * switch. The env files (the app's settings `appEnv` the caller read there, `values`' old ones
- * swapped for the new) and the values go on stdin. Nothing in GitHub, on this computer or in the record
- * changes, and the caller holds the deploy pause (T2520: a whole-server restore's services rotated
+ * swapped for the new) and the values go on stdin. Nothing at the Git host, on this computer or in the record
+ * changes, and the caller keeps the deploys away (T2520: a whole-server restore's services rotated
  * since its snapshot). `again` is the command the messages name.
  * @throws OpsCrewError when a run fails, with what it said.
  */
@@ -1063,7 +1072,7 @@ export async function rotateOnServer(
       ? {}
       : await createdFilesWith(deps, plan, values, createdAppEnv, "new")),
   };
-  const rotation: Rotation = {
+  const rotation: ServersRotation = {
     deps,
     plan: known,
     hash,
@@ -1110,7 +1119,7 @@ export function serversBesidesApp(plan: DeployPlan, pending: PendingRotation): s
 /**
  * Finishes the approved, unfinished rotation `pending` on the app's servers beside its own, which
  * is lost for good (105): each goes on from where it stopped, to the new values
- * ({@link rotateOnServer}). Nothing in GitHub or on this computer changes here.
+ * ({@link rotateOnServer}). Nothing at the Git host or on this computer changes here.
  * @throws OpsCrewError when a server doesn't answer or its script stops.
  */
 export async function rotateBesidesApp(
@@ -1268,7 +1277,6 @@ async function runRotation(
   flags: string,
   options: RotateServicesOptions,
 ): Promise<ServicesRotation & { values: RotationValues }> {
-  requireRotationOnGitHub(plan, flags);
   const { environment } = deps.paths;
   const { services, grants, app = [] } = request;
   const named = [...services.map((service) => service.name), ...grants.map(grantName), ...app];
@@ -1314,10 +1322,16 @@ async function runRotation(
       { hint: `It only goes forward: run \`${again}\` to finish it.` },
     );
   }
-  await requireNoDeployOrMove(
-    { deps, plan, environment, flags, services: { github: options.github.api } },
-    "rotate credentials",
-  );
+  const look: SnapshotRun = {
+    deps,
+    plan,
+    environment,
+    flags,
+    services: options.github === undefined ? {} : { github: options.github.api },
+    ...(options.platform === undefined ? {} : { gitPlatform: options.platform }),
+  };
+  await requireNoDeployOrMove(look, "rotate credentials");
+  const host = await servicesHost(deps, plan, options, options);
   const begun = reused !== undefined && reused.step !== "planned";
   // No created copy has a device's own login.
   if (!begun && (services.length > 0 || app.length > 0)) {
@@ -1326,15 +1340,11 @@ async function runRotation(
       again,
     });
   }
-  await requireNoOtherPause(deps, options.github, plan, {
-    own: begun ? reused.hash : undefined,
-    again,
-    flags,
-  });
+  await host.requireFree(begun ? reused.hash : undefined, again, flags);
   await requireMovedBack(deps, plan);
   // One that began wrote some of them itself, and goes on with the values it kept.
   if (!begun) {
-    await requireNewestValues(deps, plan, options.github, { again });
+    await host.requireNewest(again, rotatedSecrets(plan, changed));
     if (secretsOnServer(plan)) {
       await requireNewestStore(deps, plan, { again, services: options });
     }
@@ -1437,6 +1447,8 @@ async function runRotation(
     runs,
     secrets:
       runs.length === 0 ? [] : rotatedSecrets(plan, changed).map((n) => deploySecretPlace(plan, n)),
+    host,
+    unseen: unseenDeployLines(look),
   };
   const hash = rotationHash(deps, plan, input);
   // The servers' state of a rotation that began is bound to its hash.
@@ -1463,6 +1475,19 @@ async function runRotation(
     ...(copyEnvFiles.size > 0 ? { copyEnvFiles } : {}),
     encryptedServerNames,
     again,
+    host,
+    held: {
+      hash,
+      again,
+      flags,
+      undo: options.undo === true,
+      servers: [...hosts.values()].map(({ shell }) => shell),
+      unseen: look.unseenDeploy !== undefined,
+      // Nothing changed, so this rotation is again one that was only planned.
+      onUnchanged: async () => {
+        if (from === "planned") await keepPendingRotation(deps, pending);
+      },
+    },
   };
 
   if (options.undo === true) {
@@ -1475,14 +1500,7 @@ async function runRotation(
         command: `${again} --undo`,
         services: options,
       });
-      await withDeploysPausedUntilDone(
-        deps,
-        options.github,
-        plan,
-        options,
-        { command: `${again} --undo`, hash },
-        () => undoOnServers(rotation, oldSecrets, options.github),
-      );
+      await host.whileHeld(rotation.held, () => undoOnServers(rotation, oldSecrets));
     }
     await dropPendingRotation(deps);
     deps.reporter.success(
@@ -1500,14 +1518,7 @@ async function runRotation(
     });
     rotation.pending = { ...pending, step: from === "planned" ? "started" : from };
     await keepPendingRotation(deps, rotation.pending);
-    await withDeploysPausedUntilDone(
-      deps,
-      options.github,
-      plan,
-      options,
-      { command: again, hash },
-      () => rotateOnServers(rotation, newSecrets, options.github),
-    );
+    await host.whileHeld(rotation.held, () => rotateOnServers(rotation, newSecrets));
   }
   await completePendingRotation(deps, plan, values);
   deps.reporter.success(

@@ -17,10 +17,24 @@ export const AZURE_CICD = {
 
 type Status = GitPlatformPipelineRun["status"];
 
-/** Azure DevOps's secrets and runs, as its client shows them. */
+/** A Git host's secrets and runs, as its client shows them: Azure DevOps's without an `id`. */
 export class FakePipelines {
-  /** Every change, in order. */
-  readonly calls: string[] = [];
+  constructor(
+    private readonly id: Parameters<typeof gitPlatform>[0] = "azure-devops",
+    /** Every change, in order. */
+    readonly calls: string[] = [],
+  ) {
+    if (id === "azure-devops") return;
+    // Only Azure DevOps has these two; Forgejo and Gitea keep no secret by environment.
+    Object.assign(this, {
+      restrictPipelineVariables: undefined,
+      ensurePipeline: undefined,
+      ...(id === "forgejo" || id === "gitea"
+        ? { environmentCapability: async () => ({ available: false, protectedAvailable: false }) }
+        : {}),
+    });
+  }
+
   readonly secrets = new Map<string, string>();
   /** What the host lists before a rotation starts a run. */
   listed: Status[] = ["success"];
@@ -39,6 +53,15 @@ export class FakePipelines {
   }
 
   setup(): GitPlatformSetup {
+    if (this.id !== "azure-devops") {
+      return {
+        platform: gitPlatform(this.id),
+        remote: { host: "git.example.com", owner: "acme", repo: "shop", fullPath: "acme/shop" },
+        client: this.client,
+        defaultBranch: "main",
+        containerImage: "git.example.com/acme/shop",
+      };
+    }
     return {
       platform: gitPlatform("azure-devops"),
       remote: { host: "dev.azure.com", owner: "acme/Shop", repo: "web", fullPath: "acme/Shop/web" },
@@ -74,9 +97,12 @@ export class FakePipelines {
     const at = this.failing.indexOf(name);
     if (at >= 0) {
       this.failing.splice(at, 1);
-      throw new OpsCrewError("PROVIDER_ERROR", "Azure DevOps answered 503.");
+      throw new OpsCrewError(
+        "PROVIDER_ERROR",
+        `${gitPlatform(this.id).displayName} answered 503.`,
+      );
     }
-    this.calls.push(`secret ${o.environment}/${name}`);
+    this.calls.push(`secret ${o.environment === undefined ? "" : `${o.environment}/`}${name}`);
     this.secrets.set(name, value);
   }
   private run(status: Status, id = 7): GitPlatformPipelineRun {

@@ -23,7 +23,6 @@ import {
   usesTunnel,
 } from "@opscrew/iac-templates";
 import {
-  CICD_HOSTS,
   type CredentialEntry,
   type DeployPlan,
   isManagedCloudTarget,
@@ -45,7 +44,7 @@ import { readValidJson } from "../shared/files";
 import { poolPlace } from "../shared/pool-place";
 import { linksServer } from "../storage-server/values";
 import { declared } from "../vpn/grants";
-import { rotatesOnPlatform } from "./on-platform";
+import { storesRegistryLogin } from "./on-platform";
 import { SWITCH_SECONDS } from "./plan";
 import { readCredentialsRecord, type UserTokenName } from "./record";
 import { tokenSeenAt } from "./record-tokens";
@@ -290,10 +289,7 @@ export const USER_TOKENS: readonly UserTokenEntry[] = [
     name: "registry-token",
     vars: [REGISTRY_USER_SECRET, FORGE_REGISTRY_TOKEN_SECRET],
     all: true,
-    uses: (plan) =>
-      rotatesOnPlatform(plan) &&
-      linuxGsmOf(plan) === undefined &&
-      CICD_HOSTS[plan.cicd.provider].registryLogin(plan.cicd.registry) === "user-and-token",
+    uses: (plan) => storesRegistryLogin(plan) && linuxGsmOf(plan) === undefined,
   },
 ];
 

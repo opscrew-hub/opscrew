@@ -159,6 +159,10 @@ export async function dropPendingRotation(deps: Pick<PhaseDeps, "paths">): Promi
  */
 export const ADDON_ROTATION_HASH = "0".repeat(64);
 
+/** Whether `pending` may have changed something: more than shown, and no add-on's. */
+export const rotationBegan = (pending: PendingRotation): boolean =>
+  pending.step !== "planned" && pending.hash !== ADDON_ROTATION_HASH;
+
 /** Where a rotation runs: its unfinished rotation's `target`, or the servers. */
 export type RotationTarget = NonNullable<PendingRotation["target"]> | "server";
 

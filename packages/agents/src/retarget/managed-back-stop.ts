@@ -11,14 +11,14 @@ import {
   readAppControl,
 } from "@opscrew/connector-ssh-host";
 import type { ManagedRunningApp, RemoteExec } from "@opscrew/contracts";
-import { describeHold, errorText, HOLD_STOPS, OpsCrewError, parseHold } from "@opscrew/core";
+import { errorText, HOLD_STOPS, OpsCrewError, parseHold } from "@opscrew/core";
 import { APP_SERVER, type DeployPlan, isManagedCloudTarget } from "@opscrew/plan-schema";
 import { type AppControlVerb, isDown, selection, steps } from "../app-control/plan";
 import { appControlDockerShell, makeAppControlRunId, utcSecondNow } from "../app-control/servers";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { closedRefusal } from "../shared/closed";
-import { holdUnit } from "../shared/hold-unit";
+import { holdWords } from "../shared/hold-unit";
 import { hostView, isCloudHost } from "../shared/managed-cloud";
 import { olderPackage } from "../snapshot/cloud";
 import { atCloud, type BackSide } from "./managed-back-side";
@@ -76,7 +76,7 @@ async function requireFree(
   const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   const hold = held === undefined ? undefined : parseHold(held);
   if (hold !== undefined && (HOLD_STOPS[hold.by] as readonly string[]).includes("app-control")) {
-    const { who, end } = describeHold(hold, flags, holdUnit(old));
+    const { who, end } = await holdWords(deps, hold, flags, old);
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `${who} holds the app on ${cloud}. Nothing was changed.`,

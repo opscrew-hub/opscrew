@@ -29,6 +29,7 @@ import { copyEnvSecrets, serviceEnvFiles } from "../provision/secrets";
 import type { GitHubApi } from "../provision/types";
 import { copyPath } from "../secrets/files";
 import { updateServerAddresses } from "../shared";
+import { FakeHold } from "../shared/__fixtures__/app-hold";
 import { appEnvText, assembleAppEnv } from "../shared/app-env";
 import { generatedValuesFile, recordGeneratedEntries } from "../shared/app-secrets";
 import { writePoolRecord } from "../shared/pool-record";
@@ -55,6 +56,7 @@ import {
 import { poolRecordFor } from "../testing/created-servers";
 import { withCreatedCopies } from "../testing/on-demand";
 import { readAppValues, writeAppValues } from "../values/record";
+import { FakePipelines } from "./__fixtures__/pipelines";
 import { rotatesNativeRcon } from "./app-site";
 import { rotateGrant } from "./network-grant";
 import { rotationContext, serviceSteps } from "./plan";
@@ -125,11 +127,19 @@ class FakeServer {
   private approval: string | undefined;
   /** The rotation's state on this server. */
   state: "none" | "begun" | "finished" = "none";
+  /** The app's hold there, which `rotate.sh` takes, goes on under and ends too. */
+  readonly hold: FakeHold;
+  /** It doesn't answer over SSH when asked for the hold. */
+  silent = false;
 
   constructor(
     readonly name: string,
     private readonly log: string[],
-  ) {}
+  ) {
+    this.hold = new FakeHold((step) => log.push(`${name} ${step}`));
+    this.hold.refusesNew = (script) =>
+      script.includes("/finished") ? this.state === "finished" : this.state === "begun";
+  }
 
   remote = (host: string): RemoteExec => ({
     host,
@@ -141,6 +151,11 @@ class FakeServer {
     if (match?.[1] === undefined) throw new Error(`unexpected command: ${wrapped}`);
     const command = unquote(match[1]);
     this.commands.push(command);
+    if (command === "sh -s") {
+      if (this.silent) return { exitCode: 255, stdout: "", stderr: "timed out" };
+      const answer = this.hold.answer(command, input);
+      if (answer !== undefined) return answer;
+    }
     const starts = /^for s in ([^;\n]*); do/.exec(command);
     if (starts?.[1] !== undefined) {
       const lines = starts[1].split(" ").flatMap((service) => {
@@ -222,10 +237,17 @@ class FakeServer {
     if (approved !== hash || choice !== action) {
       return { exitCode: 1, stdout: "", stderr: "The one-time approval is for another rotation." };
     }
+    const mine = `rotation ${hash}`;
+    if (this.hold.line !== undefined && this.hold.line !== mine) {
+      return { exitCode: 1, stdout: "", stderr: "Something else holds the app." };
+    }
     const failure = this.fail.get(action);
     if (failure !== undefined) {
       this.fail.delete(action);
-      if (action !== "undo") this.state = "begun";
+      if (action !== "undo") {
+        this.state = "begun";
+        this.hold.line = mine;
+      }
       return { exitCode: failure.exitCode, stdout: "", stderr: failure.stderr };
     }
     if (action === "undo") {
@@ -238,6 +260,7 @@ class FakeServer {
         };
       }
       this.state = "none";
+      this.hold.line = undefined;
       if (this.previousAppEnv !== undefined) this.appEnv = this.previousAppEnv;
       return ok();
     }
@@ -248,6 +271,7 @@ class FakeServer {
       this.appEnv = Buffer.from(input.split("\n")[0] ?? "", "base64").toString("utf8");
     }
     this.state = action === "begin" && this.state !== "finished" ? "begun" : "finished";
+    this.hold.line = this.state === "finished" ? undefined : mine;
     return ok();
   }
 
@@ -809,6 +833,297 @@ describe("rotateServices with split placement", () => {
       fresh.dbPassword as string,
       fresh.services.cache?.password as string,
     ]);
+  });
+});
+
+/** Every Git host whose deploys the app's hold keeps away (#775), with its provider in the plan. */
+const HOSTS = [
+  ["gitlab", "gitlab-ci", ".gitlab-ci.yml"],
+  ["forgejo", "forgejo-actions", ".forgejo/workflows/opscrew-deploy.yml"],
+  ["gitea", "gitea-actions", ".gitea/workflows/opscrew-deploy.yml"],
+  ["azure-devops", "azure-pipelines", ".azure-pipelines/opscrew-deploy.yml"],
+  ["bitbucket", "bitbucket-pipelines", "bitbucket-pipelines.yml"],
+] as const;
+type HostRow = readonly [
+  (typeof HOSTS)[number][0],
+  (typeof HOSTS)[number][1],
+  (typeof HOSTS)[number][2],
+];
+
+describe("rotateServices at a Git host without a pause of its own (#775)", () => {
+  async function hosted(
+    [id, provider, workflowPath]: HostRow = HOSTS[0],
+    o: { split?: true; onServer?: true; answer?: Parameters<typeof world>[1] } = {},
+  ) {
+    const base = o.split ? splitStagingPlan() : stagingPlan([{ kind: "postgres", name: "db" }]);
+    const registries = {
+      "gitlab-ci": { registry: "gitlab-registry" },
+      "forgejo-actions": { registry: "forgejo-registry" },
+      "gitea-actions": { registry: "gitea-registry" },
+      "azure-pipelines": { registry: "acr", registryHost: "acmeshop.azurecr.io" },
+      "bitbucket-pipelines": { registry: "docker-hub", registryHost: "docker.io" },
+    };
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      cicd: {
+        ...base.cicd,
+        provider,
+        workflowPath,
+        deployTags: { enabled: false },
+        ...registries[provider],
+      },
+      supplyChain: { ...base.supplyChain, sign: false },
+    });
+    const w = await world(o.onServer ? withServerSecrets(plan) : plan, o.answer);
+    const host = new FakePipelines(id, w.log);
+    const store = new FakeSecretStore(
+      o.onServer ? { OPSCREW_APP_ENV: w.servers.app.appEnv as string } : undefined,
+      w.servers.app.remote(SERVER_IPV4),
+    );
+    if (o.onServer) {
+      await store.reach(w.deps);
+      store.onApply = () => w.log.push("store");
+    } else {
+      // This computer stored the app's values there before.
+      const names = ["APP_ENV", "SERVICE_DB_ENV", "SERVICE_CACHE_ENV"];
+      await writeFile(
+        w.deps.paths.files.deploySecrets,
+        JSON.stringify({ repo: "acme/shop", names: names.map((n) => `OPSCREW_STAGING_${n}`) }),
+      );
+    }
+    const run = (more: Partial<RotateServicesOptions> = {}) =>
+      rotateServices(w.deps, w.plan, o.split ? ["db", "cache"] : ["db"], {
+        platform: host.setup(),
+        remote: o.onServer
+          ? store.remote
+          : (address) => (address === SERVER_IPV4 ? w.servers.app : w.servers.data).remote(address),
+        ...(o.onServer ? { host: store.services.host } : {}),
+        sleep: async () => {},
+        ...more,
+      });
+    const stored = (name: string) => host.secrets.get(`OPSCREW_STAGING_${name}`);
+    return { w, host, store, run, stored, name: host.setup().platform.displayName };
+  }
+  /** The changes in the log, without what each host does besides and where it keeps a secret. */
+  const changes = (w: World) =>
+    w.log
+      .filter((line) => line !== "restrict" && !line.startsWith("pipeline "))
+      .map((line) => line.replace(/^secret .*OPSCREW_STAGING_/, "secret "));
+  const run1 = (status: string) => [
+    { id: 1, status: status as "success", url: "https://git.example.com/1", ref: "main" },
+  ];
+
+  it.each(HOSTS)(
+    "holds the app from before %s's secrets change until the server is done",
+    async (...at) => {
+      const { w, run, stored, name } = await hosted(at);
+      const result = await run();
+      expect(changes(w)).toEqual([
+        "app hold",
+        "secret APP_ENV",
+        "secret SERVICE_DB_ENV",
+        "app rotate",
+      ]);
+      const fresh = (await generated(w)).dbPassword as string;
+      expect(fresh).not.toBe(w.old.dbPassword);
+      expect(stored("APP_ENV")).toBe(
+        await appEnvWith(w.plan, { ...w.old, dbPassword: fresh }, w.dotenv),
+      );
+      expect(stored("SERVICE_DB_ENV")).toContain(fresh);
+      expect(w.servers.app.hold.line).toBeUndefined();
+      expect(await pending(w)).toBeUndefined();
+      const [request] = w.handler.requests;
+      expect(request?.planHash).toBe(result.hash);
+      expect(request?.details).toContain("the app is held on each server this changes");
+      expect(request?.details).toContain(`${name}'s secrets OPSCREW_STAGING_APP_ENV and`);
+      expect(request?.details).not.toContain("GitHub");
+      expectNoValue(w, [w.old.dbPassword as string, fresh]);
+    },
+  );
+
+  // Azure DevOps and Bitbucket can't keep them there.
+  it.each(HOSTS.slice(0, 3))(
+    "does so with %s's deploy secrets on the app's own server",
+    async (...at) => {
+      const { w, host, store, run } = await hosted(at, { onServer: true });
+      await run();
+      expect(w.log).toEqual(["app hold", "store", "app rotate"]);
+      expect(host.secrets.size).toBe(0);
+      expect(store.secrets?.OPSCREW_SERVICE_DB_ENV).toContain((await generated(w)).dbPassword);
+    },
+  );
+
+  it("holds every server it changes, and ends each hold with that server's last step", async () => {
+    const { w, run } = await hosted(HOSTS[1], { split: true });
+    await run();
+    expect(changes(w)).toEqual([
+      "app hold",
+      "data hold",
+      "secret APP_ENV",
+      "secret SERVICE_DB_ENV",
+      "secret SERVICE_CACHE_ENV",
+      "data begin",
+      "app rotate",
+      "data finish",
+    ]);
+    for (const { hold } of Object.values(w.servers)) expect(hold.line).toBeUndefined();
+  });
+
+  it("stops before any change while a deploy runs, and waits for one that started since", async () => {
+    const { w, host, run } = await hosted();
+    host.listed = ["running"];
+    const error = await failure(run());
+    expect(error.message).toContain("on GitLab is queued or in progress");
+    expect(w.log).toEqual([]);
+    expect(await pending(w)).toBeUndefined();
+
+    const looks = ["success", "success", "running", "success", "running", "success"];
+    host.listPipelineRuns = async () => {
+      const status = looks.shift() ?? "success";
+      w.log.push(`look ${status}`);
+      return run1(status);
+    };
+    await run();
+    expect(changes(w)).toEqual([
+      // Before the approval, and before the hold.
+      "look success",
+      "look success",
+      "app hold",
+      "look running",
+      "look success",
+      "secret APP_ENV",
+      "secret SERVICE_DB_ENV",
+      // One that read the old secrets ends at the hold first.
+      "look running",
+      "look success",
+      "app rotate",
+    ]);
+  });
+
+  it("gives up its hold when a deploy doesn't end, and is only planned again", async () => {
+    const { w, host, run } = await hosted();
+    let held = false;
+    host.listPipelineRuns = async () => {
+      held ||= w.servers.app.hold.line !== undefined;
+      return run1(held ? "running" : "success");
+    };
+    let now = 0;
+    const waits = {
+      sleep: async (ms: number) => {
+        now += ms;
+      },
+      now: () => now,
+    };
+    const error = await failure(run(waits));
+    expect(error.message).toContain("one may still run (https://git.example.com/1)");
+    expect(error.message).toContain("Nothing was changed.");
+    expect(w.log).toEqual(["app hold", "app release"]);
+    expect(host.secrets.size).toBe(0);
+    expect((await pending(w))?.step).toBe("planned");
+  });
+
+  it("says which commands end a hold it may have left on a server that doesn't answer", async () => {
+    const { w, host, run } = await hosted(HOSTS[2], { split: true });
+    w.servers.data.silent = true;
+    const error = await failure(run());
+    expect(error.message).toContain("OpsCrew could not end its hold of the app on server data");
+    expect(error.hint).toContain("`opscrew rotate db cache --undo`");
+    expect(w.log).toEqual(["app hold", "app release"]);
+    expect(host.secrets.size).toBe(0);
+    expect((await pending(w))?.step).toBe("started");
+
+    w.servers.data.silent = false;
+    await run({ undo: true });
+    for (const { hold } of Object.values(w.servers)) expect(hold.line).toBeUndefined();
+    expect(await pending(w)).toBeUndefined();
+    expect((await generated(w)).dbPassword).toBe(w.old.dbPassword);
+  });
+
+  it.each([false, true])(
+    "goes on, or back (undo: %s), after the host refused a secret",
+    async (undo) => {
+      const { w, host, run, stored, name } = await hosted(HOSTS[1]);
+      host.failing = ["OPSCREW_STAGING_SERVICE_DB_ENV"];
+      const error = await failure(run());
+      expect(error.message).toContain(
+        `OpsCrew could not replace the deploy secrets in ${name}: ${name} answered 503.`,
+      );
+      expect(error.message).toContain("deploys stop at the app's hold on its servers");
+      expect(w.servers.app.hold.line).toBe(`rotation ${(await pending(w))?.hash}`);
+      w.log.length = 0;
+      await run({ undo });
+      // The undo's last step on the server ends the hold, so the old secrets are back before it.
+      expect(changes(w)).toEqual([
+        "secret APP_ENV",
+        "secret SERVICE_DB_ENV",
+        undo ? "app undo" : "app rotate",
+      ]);
+      expect(w.servers.app.hold.line).toBeUndefined();
+      expect(await pending(w)).toBeUndefined();
+      const values = (await generated(w)).dbPassword;
+      expect(values === w.old.dbPassword).toBe(undo);
+      expect(stored("SERVICE_DB_ENV")).toContain(values);
+    },
+  );
+
+  it.each([false, true])(
+    "goes on, or back (undo: %s), after the server's run stopped",
+    async (undo) => {
+      const { w, run } = await hosted();
+      w.servers.app.fail.set("rotate", { exitCode: 1, stderr: "stopped at step 3 of 6" });
+      await failure(run());
+      expect(w.servers.app.hold.line).toBeDefined();
+      await run({ undo });
+      expect(w.servers.app.hold.line).toBeUndefined();
+      expect((await generated(w)).dbPassword === w.old.dbPassword).toBe(undo);
+    },
+  );
+
+  it("changes no secret once its hold is gone, nor for an undo once the server finished", async () => {
+    const { w, run, stored } = await hosted();
+    w.servers.app.fail.set("rotate", { exitCode: 1, stderr: "stopped at step 3 of 6" });
+    await failure(run());
+    w.servers.app.hold.line = undefined;
+    w.log.length = 0;
+    const gone = await failure(run());
+    expect(gone.message).toContain("is gone, so a deploy may have changed the app");
+    expect(gone.hint).toContain("--undo");
+    expect(w.log).toEqual([]);
+
+    // The process died after the server finished, before this computer noted it.
+    w.servers.app.state = "finished";
+    const done = await failure(run({ undo: true }));
+    expect(done.message).toContain("can't be undone");
+    expect(w.log).toEqual([]);
+    await run();
+    expect(w.servers.app.hold.line).toBeUndefined();
+    expect(stored("SERVICE_DB_ENV")).toContain((await generated(w)).dbPassword);
+  });
+
+  it("changes nothing when something else took the hold since it looked", async () => {
+    let take = () => {};
+    const { w, host, run } = await hosted(HOSTS[0], {
+      answer: () => {
+        take();
+        return true;
+      },
+    });
+    take = () => {
+      w.servers.app.hold.line = "promotion db:2026-11-08T10:00:00.000Z";
+    };
+    const error = await failure(run());
+    expect(error.message).toContain("A database promotion holds the app");
+    expect(w.log).toEqual([]);
+    expect(host.secrets.size).toBe(0);
+    expect((await pending(w))?.step).toBe("planned");
+  });
+
+  it("stops where this computer may have older values than the host (#580)", async () => {
+    const { w, run } = await hosted();
+    await rm(w.deps.paths.files.deploySecrets);
+    const error = await failure(run());
+    expect(error.message).toContain("no record that it ever stored its values in GitLab");
+    expect(w.log).toEqual([]);
   });
 });
 

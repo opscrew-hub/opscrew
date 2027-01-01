@@ -704,7 +704,7 @@ export async function databaseStep(
    */
   const requireFree = async () => {
     if (choice !== "snapshot") return;
-    refuseOtherHold((await folder.read([HOLD_FILE]))?.get(HOLD_FILE), run.flags);
+    await refuseOtherHold(run, (await folder.read([HOLD_FILE]))?.get(HOLD_FILE));
     if (plan.target.provider === "localhost") return;
     const { remote } = run.services;
     const restore = {
