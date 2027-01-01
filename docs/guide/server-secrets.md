@@ -9,6 +9,9 @@ that server instead. OpsCrew writes them there, and the pipeline names none of t
 - **It stops** anyone from reading the app's secrets in the Git host's storage, backups or settings.
 - **It doesn't stop** whoever can change what the server's runner runs, such as anyone who can push to the
   deployed branch. Their job can read the same secrets on the server.
+- **It doesn't stop another app on the same server.** Every app there deploys with the login `deploy`, which
+  reads these files. So whoever has another app's deploy key, or can change what that app's runner runs, can read
+  them. Give an app whose secrets must stay apart a server of its own.
 - **It doesn't undo** what was at the Git host before. Whoever read a secret there still knows it until you
   [replace it](#replace-the-values-that-were-there).
 
@@ -32,6 +35,9 @@ OpsCrew refuses the setting, and says what to do instead, for an environment wit
 - the recovery copy's key stored at the Git host (`OPSCREW_RECOVERY_KEY`). It opens the copy in your
   repository, which holds the same secrets. So OpsCrew [can't run in a pipeline](actions-runs.md) for such an
   app: run it on your own computer.
+
+OpsCrew looks for that key among the repository's secrets and those of the environment this app deploys with. It
+can't see an organisation's or a group's secrets, or another environment's. Check those yourself.
 
 When the Git host has a cloud's or Cloudflare's token, OpsCrew warns of it by name: whoever reads that token
 can change your server or your domain's records.
@@ -65,7 +71,8 @@ it.
 After step 3, OpsCrew names what was at the Git host and who can replace it. It replaces nothing by itself.
 
 - **On GitHub,** [`npx opscrew rotate <name>`](credential-rotation.md) replaces what OpsCrew made, such as a
-  database's password. OpsCrew can't do that yet for a repository on another Git host.
+  database's password. OpsCrew can't do that yet for a repository on another Git host
+  ([#775](https://github.com/opscrew-hub/opscrew/issues/775)).
 - **Only you can replace** what comes from someone else, such as a payment provider's key. Make a new one there,
   then run `npx opscrew values set <NAME>`.
 
@@ -80,6 +87,13 @@ After step 3, OpsCrew names what was at the Git host and who can replace it. It 
 In `/srv/apps/<app>/.deploy-secrets`, in files that only the `deploy` user can read. OpsCrew writes a new set
 beside the old one and then switches to it, so a deploy never reads half of one. When the set is missing or
 damaged, the deploy stops before it changes anything and says to run `npx opscrew provision`.
+
+Writing a damaged set again brings back every secret this computer has. One that only the damaged set had is lost,
+such as a [dashboard agent's token](#every-day) set from another computer. The plan lists the names it can't keep,
+so set those again afterwards.
+
+On GitLab, a job's log no longer hides the values GitLab masked while they were its variables. OpsCrew's own steps
+never print one, but a command you add to the job could.
 
 The values go to the server over SSH, on standard input. Your computer and the
 [recovery copy](secrets-recovery.md) have them too.
@@ -110,7 +124,7 @@ These say where the secrets are. None of them reads a value:
 | `npx opscrew status` | That they are on your server, since when, and whether a deploy has read them |
 | `npx opscrew values list` | That the values are on your server |
 | `npx opscrew verify` | A warning while the Git host still has one of them, by its name |
-| `npx opscrew drift` | That the set is missing, readable by others, or not the one this computer wrote |
+| `npx opscrew drift` | That the set is missing, readable by others, or not the one this computer wrote; or that a write that was cut off left another set's folder there, which `provision` removes |
 
 `npx opscrew destroy` removes them with the app's folder, and any copies the Git host still had.
 
@@ -129,7 +143,8 @@ again, and says under which name. OpsCrew never stores that token there itself.
 ## Move to another server
 
 [`npx opscrew retarget`](retarget.md) deploys to the new server with the Git host's secrets, so it refuses this
-setting. Move back to the Git host as above, run `retarget`, then turn the setting on again. The same goes for
+setting. Until it can ([#774](https://github.com/opscrew-hub/opscrew/issues/774)), move back to the Git host as
+above, run `retarget`, then turn the setting on again. The same goes for
 [a move to another Cloudflare account](cloudflare-move.md).
 
 ## When the server is lost
