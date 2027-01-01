@@ -273,7 +273,8 @@ export const LINUXGSM_RCON_AGENT = String.raw`  // RCON's settings reach the gam
   let rconPassword;
   // What the helper last answered, or failed.
   let rconFact;
-  let rconSyncing = false;
+  // The sync while it runs, which another change waits for: it is the agent's own, and short.
+  let rconSyncing;
   let rconSyncAt = bounds.rcon === undefined && !updatePins ? Infinity : 0;
   let rconLooking = false;
   let rconLookAt = 0;
@@ -321,9 +322,10 @@ export const linuxGsmRconSync = (
     }
     if (rconSyncing || mutating || (bounds.rcon === undefined ? rconFact === "ready" : password === undefined)) return;
     if (now() >= rconSyncAt) {
-      rconSyncing = mutating = true;
-      runRconSync(password).catch(() => 60000).then((wait) => {
-        rconSyncing = mutating = false;
+      mutating = true;
+      rconSyncing = runRconSync(password).catch(() => 60000).then((wait) => {
+        mutating = false;
+        rconSyncing = undefined;
         // Another password may have come meanwhile: that one still needs its own sync.
         if (password === rconPassword) rconSyncAt = now() + wait;
       });
