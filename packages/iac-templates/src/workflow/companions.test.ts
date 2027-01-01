@@ -7,7 +7,7 @@ import { renderWorkflowFiles } from "./index";
 import { renderRotateScript } from "./rotate";
 import { companionServices } from "./shared";
 import { snapshotParts } from "./snapshots";
-import { startApp, stopApp } from "./switch";
+import { startApp, stopApp, switchCommands } from "./switch";
 
 const DIGEST_A = `sha256:${"a".repeat(64)}`;
 const DIGEST_B = `sha256:${"b".repeat(64)}`;
@@ -96,6 +96,33 @@ describe("multi-container companion workflow lifecycle (Feature 070 Wave 3)", ()
     expect(startApp(plan)).toBe(
       "if [ -f .maintenance ]; then docker compose start rspamd postfix dovecot; else docker compose start rspamd postfix dovecot app; fi",
     );
+  });
+
+  it("counts the app as stopped until its companions with data have started (#773)", () => {
+    const removals = (plan: ReturnType<typeof mailSuitePlan>) => {
+      const script = switchCommands(plan, []);
+      return {
+        at: script.flatMap((line, i) => (line === "rm -f .stopped" ? [i] : [])),
+        companions: script.findIndex((line) => line.startsWith("for _companion in rspamd")),
+        services: script.findIndex((line) =>
+          line.startsWith("docker compose up -d --no-deps --wait"),
+        ),
+      };
+    };
+    const plan = mailSuitePlan();
+    const late = removals(plan);
+    expect(late.companions).toBeGreaterThan(late.services);
+    expect(late.at).toHaveLength(1);
+    expect(late.at[0]).toBeGreaterThan(late.companions);
+
+    // Without data of their own, they aren't among what the deploy wakes first.
+    const early = removals({
+      ...plan,
+      companions: plan.companions?.map((companion) => ({ ...companion, volumes: [] })),
+    });
+    expect(early.at).toHaveLength(1);
+    expect(early.at[0]).toBeGreaterThan(early.services);
+    expect(early.at[0]).toBeLessThan(early.companions);
   });
 
   it("recreates only companions with envFrom during app.env secret rotation (both apply and undo)", () => {

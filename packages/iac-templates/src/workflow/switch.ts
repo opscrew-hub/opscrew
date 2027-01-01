@@ -891,9 +891,15 @@ export function wakeStoppedLines(
   return [`if [ -f ${STOPPED_MARKER} ]; then`, ...wakeBody, "fi"];
 }
 
+/** Whether a companion is among {@link stoppedDataServices} of the app's server. */
+function wakesCompanion(plan: DeployPlan): boolean {
+  return companionsOf(plan).some((companion) => (companion.volumes?.length ?? 0) > 0);
+}
+
 /**
- * The line after the deploy started the services on `server` and found them healthy: the app is no
- * longer stopped, also when one of them couldn't start in {@link wakeStoppedLines}.
+ * The line after the deploy started what {@link wakeStoppedLines} starts on `server`, and found it
+ * healthy: the app is no longer stopped, also when one of them couldn't start there. Companions start
+ * after the services, so with one among them ({@link wakesCompanion}) it comes after those.
  */
 function wokenLines(plan: DeployPlan, server: string = APP_SERVER): string[] {
   return stoppedDataServices(plan, server).length === 0 ? [] : [`rm -f ${STOPPED_MARKER}`];
@@ -4310,7 +4316,7 @@ export function switchCommands(
     ...(steady.length === 0 ? [] : [`docker compose up -d --no-deps --wait ${steady.join(" ")}`]),
     ...portRepair(plan, APP_SERVER),
     ...serviceInit(plan, init, initLog(plan)),
-    ...(o.preview === true ? [] : wokenLines(plan)),
+    ...(o.preview === true || wakesCompanion(plan) ? [] : wokenLines(plan)),
   ];
   return [
     ...SCRIPT_ROOTS,
@@ -4426,6 +4432,7 @@ export function switchCommands(
     ...companionFolderLines(plan, takenBackLines(plan)),
     ...allCompanionLines(plan),
     ...companionsStartedLines(plan),
+    ...(o.preview !== true && wakesCompanion(plan) ? wokenLines(plan) : []),
     ...(agent ? ["progress start running"] : []),
     ...switching,
     // B1 / L4: no-web Docker apps with Docker public admin pages route them through their own
