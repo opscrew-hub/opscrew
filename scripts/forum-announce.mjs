@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Announces a release in the Announcements category of OpsCrew's forum, discuss.opscrew.dev: the
 // changelog section's opening paragraphs (what to redo), the first sentence of each entry, and the
-// links to the full notes. Without --post it only prints the post.
+// link to the full notes. Links to the guide open docs.opscrew.dev. Without --post it only prints
+// the post.
 //
 // Usage: node scripts/forum-announce.mjs <version>                                    (print)
 //        node --env-file=.env.release scripts/forum-announce.mjs <version> --post     (post)
@@ -23,7 +24,13 @@ const notes = execFileSync(
   process.execPath,
   [join(dirname(fileURLToPath(import.meta.url)), "release-notes.mjs"), version],
   { encoding: "utf8" },
-).replace(/\n\*\*Full changelog:\*\*.*\n?$/, "");
+)
+  .replace(/\n\*\*Full changelog:\*\*.*\n?$/, "")
+  // Readers of the forum get the guide on the docs site, not its source on GitHub.
+  .replace(
+    /https:\/\/github\.com\/opscrew-hub\/opscrew\/blob\/[^/)]+\/docs\/guide\/([\w-]+)\.md/g,
+    (_, page) => `https://docs.opscrew.dev/${page === "index" ? "" : `${page}/`}`,
+  );
 
 const firstSentence = (item) => {
   const bold = item.match(/^\*\*([^*]+[.!?])\*\*/);
