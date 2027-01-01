@@ -105,6 +105,18 @@ describe("the store's version during a move to another server (#774, D12)", () =
     }
   });
 
+  it("keeps nothing after an abort when it knew no version of the old server's", async () => {
+    await keepStoreVersion(paths, NEW, onNew);
+    await keepStoreVersion(paths, NEXT, onNew);
+    expect(await keptStoreVersions(paths)).toEqual([NEXT.version]);
+    await endStoreMove(paths, "old");
+    expect(await keptStoreVersions(paths)).toEqual([]);
+    // The finish keeps the new server's.
+    await keepStoreVersion(paths, NEW, onNew);
+    await endStoreMove(paths, "new");
+    expect(await keptStoreVersions(paths)).toEqual([NEW.version]);
+  });
+
   it("goes through the recovery copy with both versions of one state", async () => {
     await keepStoreVersion(paths, OLD);
     const before = await text();

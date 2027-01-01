@@ -186,13 +186,17 @@ describe.skipIf(!findExecutable("git"))("cloudflare move with the secrets on the
       ...host,
       apply: async (...args) => {
         await host.apply(...args);
-        throw new OpsCrewError("COMMAND_FAILED", "The connection broke.");
+        throw new OpsCrewError(
+          "COMMAND_FAILED",
+          `ssh: connect to host ${SERVER_IPV4} port 22: broken pipe`,
+        );
       },
     };
     await finish(w);
     expect(w.store.applied).toHaveLength(1);
     onNew(w);
     expect(w.deps.reporter.text()).toContain("but the server has them");
+    expect(w.deps.reporter.text()).not.toContain(SERVER_IPV4);
   });
 
   it("killed right before the write, the next run starts the app on the current account, then repeats the window", async () => {

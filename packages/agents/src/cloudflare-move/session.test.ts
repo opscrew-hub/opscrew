@@ -317,7 +317,8 @@ describe.skipIf(!findExecutable("git"))("the move's refusals before any change",
     });
     const error = await refused(added, added.open());
     expect(error.message).toContain("was added under environment in opscrew/plan.yaml");
-    expect(error.hint).toContain("Take it out again, then run `opscrew cloudflare move` again");
+    expect(error.hint).toContain("take it out again, then run `opscrew cloudflare move` again");
+    expect(error.message).toContain("isn't the computer that started it");
     await keepStoreVersion(added.deps.paths, version);
     await expect(added.open()).resolves.toBeDefined();
 

@@ -16,7 +16,7 @@ import { finishRetarget } from "./finish";
 import { runRetarget } from "./run";
 import { moveOf } from "./session";
 import { deployStep } from "./steps";
-import { refuseNoServerThere } from "./store";
+import { refuseNoServerThere, requireSameStoreSetting } from "./store";
 
 const APP_ENV = "OPSCREW_APP_ENV";
 const abort = (h: StoreMove) =>
@@ -231,6 +231,16 @@ describe.skipIf(!findExecutable("git"))("the deploy secrets on the app's server 
       expect(await keptStoreVersions(h.paths)).toEqual([FIRST_STORE_VERSION]);
     }
   });
+});
+
+it("on a computer without the move's version ids, says so beside the changed setting", async () => {
+  const h = await storedApp();
+  await keepStoreVersion(h.paths, undefined);
+  const plan = withServerSecrets(testPlan());
+  const error = await caught(requireSameStoreSetting(h.deps, plan, { step: "deployed" }));
+  expect(error.message).toContain("was added under environment");
+  expect(error.message).toContain("isn't the computer that started it");
+  expect(error.hint).toContain("on the computer that started the move");
 });
 
 describe("a move to where no store can be (#774)", () => {

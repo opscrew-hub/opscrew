@@ -242,7 +242,10 @@ export async function keepStoreVersion(
   await writeStoreDates(
     paths,
     store === undefined ? undefined : { updatedAt: store.updatedAt, version: store.version },
-    options.onNewServer === true ? (old ?? before) : old,
+    // Without a version of the server it leaves, that is kept too: an abort then forgets this one.
+    options.onNewServer === true && store !== undefined
+      ? (old ?? before ?? { updatedAt: store.updatedAt })
+      : old,
   );
 }
 
@@ -252,7 +255,9 @@ export async function keepStoreVersion(
  */
 export async function endStoreMove(paths: Paths, stays: "old" | "new"): Promise<void> {
   const { [STORE_KEY]: store, [OLD_STORE_KEY]: old } = await storeDates(paths);
-  if (old !== undefined) await writeStoreDates(paths, stays === "old" ? old : store, undefined);
+  if (old === undefined) return;
+  const left = old.version === undefined ? undefined : old;
+  await writeStoreDates(paths, stays === "old" ? left : store, undefined);
 }
 
 async function writeStoreDates(

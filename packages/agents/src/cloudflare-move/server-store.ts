@@ -18,7 +18,6 @@ import {
 } from "../provision/server-secrets";
 import { planWhere } from "../runners/words";
 import { readValidJson } from "../shared";
-import { reasonOf } from "../shared/errors";
 import { keptStoreVersions } from "../shared/secret-dates";
 import { moveFolder } from "./paths";
 import { ABORT_COMMAND, accountWords, bug, environmentDeps, MOVE_PHASE, refusal } from "./texts";
@@ -105,7 +104,7 @@ export async function storeWriteForB(
         // The connection may have gone after the set was there: then the app only goes forward.
         if (!(await storeOnB(session, environment).catch(() => false))) throw error;
         deps.reporter.warn(
-          `Writing the deploy secrets on the app's server ended with an error (${reasonOf(error)}), but the server has them, so the move goes on.`,
+          "Writing the deploy secrets on the app's server ended with an error, but the server has them, so the move goes on.",
         );
       }
     },
@@ -167,9 +166,12 @@ export async function requireSameStoreSetting(
     const on = secretsOnServer(plan);
     if (on === (await keptStoreVersions(own)).length > 0) continue;
     const { file } = await planWhere(paths.root, plan);
+    // Without a kept version the two can't be told apart: another computer has the ids.
     throw refusal(
-      `\`secrets: server\` was ${on ? "added" : "taken out"} under environment in ${file} after this move started, and a move goes on only as it started.`,
-      `${on ? "Take it out again" : "Put it back"}, then run \`${command}\` again. Change it once the move is finished, or undone with \`${ABORT_COMMAND}\`.`,
+      on
+        ? `Either \`secrets: server\` was added under environment in ${file} after this move started, or this isn't the computer that started it. A move goes on only as it started, and this computer has no record of the deploy secrets on the app's server.`
+        : `\`secrets: server\` was taken out under environment in ${file} after this move started, and a move goes on only as it started.`,
+      `${on ? `If another computer started the move, run \`${command}\` on the computer that started the move. If you added the setting, take it out again` : "Put it back"}, then run \`${command}\` again. Change it once the move is finished, or undone with \`${ABORT_COMMAND}\`.`,
     );
   }
 }
