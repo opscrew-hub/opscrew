@@ -110,7 +110,7 @@ describe("the catalog", () => {
       dragonfly: [512, 384, 2048],
       mysql: [512, 384, 1024],
       mariadb: [384, 256, 1024],
-      mongodb: [512, 384, 1024],
+      mongodb: [768, 512, 1024],
       rabbitmq: [384, 256, 1024],
       nats: [64, 32, 512],
       kafka: [1024, 768, 2048],
@@ -436,9 +436,9 @@ describe("the services' settings", () => {
     // After the root password's own file (rotation.test.ts), mongod through the image's entrypoint.
     const start = (fields: Record<string, unknown>) =>
       mongodb.command?.(only("mongodb", fields))?.[2]?.split("; exec docker-entrypoint.sh ")[1];
-    expect(start({})).toBe("mongod --wiredTigerCacheSizeGB 0.25 --bind_ip_all");
+    expect(start({})).toBe("mongod --wiredTigerCacheSizeGB 0.37 --bind_ip_all");
     expect(start({ memoryMb: 1024 })).toBe("mongod --wiredTigerCacheSizeGB 0.5 --bind_ip_all");
-    expect(start({ memoryMb: 384 })).toBe("mongod --wiredTigerCacheSizeGB 0.25 --bind_ip_all");
+    expect(start({ memoryMb: 512 })).toBe("mongod --wiredTigerCacheSizeGB 0.25 --bind_ip_all");
     expect(mongodb.dataDir).toEqual({ db: "/data/db", configdb: "/data/configdb" });
 
     const replica = only("mongodb", { options: { replicaSet: true } });
@@ -446,7 +446,7 @@ describe("the services' settings", () => {
     expect([bash, flag]).toEqual(["bash", "-c"]);
     // Written once, as root, into the configdb volume; then the image's own entrypoint.
     expect(script).toMatch(
-      /; \[ -f \/data\/configdb\/keyfile \] \|\| \{ head -c 756 \/dev\/urandom \| base64 -w 0 > \/data\/configdb\/keyfile && chmod 400 \/data\/configdb\/keyfile && chown 999:999 \/data\/configdb\/keyfile; \}; exec docker-entrypoint\.sh mongod --replSet rs0 --keyFile \/data\/configdb\/keyfile --wiredTigerCacheSizeGB 0\.25 --bind_ip_all$/,
+      /; \[ -f \/data\/configdb\/keyfile \] \|\| \{ head -c 756 \/dev\/urandom \| base64 -w 0 > \/data\/configdb\/keyfile && chmod 400 \/data\/configdb\/keyfile && chown 999:999 \/data\/configdb\/keyfile; \}; exec docker-entrypoint\.sh mongod --replSet rs0 --keyFile \/data\/configdb\/keyfile --wiredTigerCacheSizeGB 0\.37 --bind_ip_all$/,
     );
     expect(mongodb.init?.(only("mongodb"))).toEqual([]);
   });

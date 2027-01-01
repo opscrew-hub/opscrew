@@ -1194,8 +1194,9 @@ const MONGODB: ServiceSpec = {
     permissive: false,
     note: "MongoDB is under the SSPL: using it as your own app's database is unrestricted; its extra conditions apply only when you offer MongoDB itself as a service to others.",
   },
-  // Idle 121–157 MiB with a 0.25 GB cache.
-  memory: { defaultMb: 512, minimumMb: 384, smallestServerMb: 1024 },
+  // Idle 121–157 MiB with a 0.25 GB cache. Each `mongosh` beside it (the first setup, the health check,
+  // the replica set's setup) counts too: a first start peaks at 411–440 MiB, and 384 MB ended it (#779).
+  memory: { defaultMb: 768, minimumMb: 512, smallestServerMb: 1024 },
   port: 27017,
   loginInData: true,
   // The image declares both as volumes: each needs a mount, or Docker adds an anonymous one.

@@ -378,7 +378,7 @@ describe("the databases' recipes", () => {
     expect(mongodb.command?.(plain)).toEqual([
       "bash",
       "-c",
-      `set -e; ${keep("MONGO_INITDB_ROOT_PASSWORD")}; exec docker-entrypoint.sh mongod --wiredTigerCacheSizeGB 0.25 --bind_ip_all`,
+      `set -e; ${keep("MONGO_INITDB_ROOT_PASSWORD")}; exec docker-entrypoint.sh mongod --wiredTigerCacheSizeGB 0.37 --bind_ip_all`,
     ]);
     const set = only("mongodb", { options: { replicaSet: true } });
     expect(mongodb.command?.(set)?.[2]).toMatch(
