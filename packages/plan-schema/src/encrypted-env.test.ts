@@ -205,3 +205,37 @@ describe("the setting names a file of any of the five tools (127, FR-12701)", ()
     ]);
   });
 });
+
+describe("a build secret beside an encrypted values file (127, FR-12712)", () => {
+  it("refuses one whose value the browser gets, and only there", async () => {
+    const plan = await loadPlanFixture();
+    const marked = (name: string, encryptedEnvFile?: string) => ({
+      ...plan,
+      app: {
+        ...plan.app,
+        build: {
+          builder: "own-dockerfile",
+          chosen: "user",
+          reason: "The test chose it.",
+          runtime: { language: "node", version: "22" },
+          probe: "none",
+        },
+        env: [{ name, secret: true, source: "user", buildSecret: true }],
+      },
+      environment: {
+        ...plan.environment,
+        runner: "server",
+        ...(encryptedEnvFile === undefined ? {} : { encryptedEnvFile }),
+      },
+    });
+    expectIssue(
+      planIssues(marked("NEXT_PUBLIC_KEY", ".env.production")),
+      "app.env.0.buildSecret",
+      "every visitor downloads",
+      "remove buildSecret from NEXT_PUBLIC_KEY",
+    );
+    expect(planIssues(marked("NPM_TOKEN", ".env.production"))).toEqual([]);
+    // A plan without the file means what it did.
+    expect(planIssues(marked("NEXT_PUBLIC_KEY"))).toEqual([]);
+  });
+});
