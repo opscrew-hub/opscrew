@@ -15,7 +15,12 @@
  */
 import type { RemoteExec } from "@opscrew/contracts";
 import { errorMessage, OpsCrewError, POSTGRES_SESSION, sha256Hex } from "@opscrew/core";
-import { EARLIER_POSTGRES_PINS, IMAGES, shellQuote } from "@opscrew/iac-templates";
+import {
+  EARLIER_PGVECTOR_PINS,
+  EARLIER_POSTGRES_PINS,
+  IMAGES,
+  shellQuote,
+} from "@opscrew/iac-templates";
 import { AppNameSchema } from "@opscrew/plan-schema";
 import { z } from "zod";
 import { withoutData } from "../retarget/server-ops";
@@ -377,9 +382,23 @@ export function withoutTag(ref: string): string {
   return ref.replace(/:[^:@/]+@/, "@");
 }
 
+/** Shell filter that does what {@link withoutTag} does. */
+export const WITHOUT_TAG = "sed 's/:[^:@/]*@/@/'";
+
 /** Shell that prints the image of the container `id` (a quoted word) as {@link withoutTag} does. */
 export function containerImage(id: string): string {
-  return `docker inspect -f '{{.Config.Image}}' ${id} | sed 's/:[^:@/]*@/@/'`;
+  return `docker inspect -f '{{.Config.Image}}' ${id} | ${WITHOUT_TAG}`;
+}
+
+/**
+ * `ref` as this or an earlier release pinned it, whatever its tag; `undefined` when it isn't
+ * OpsCrew's pgvector image. A database keeps the image of the release that rebuilt it until the next
+ * deploy from a newer one.
+ */
+export function pgvectorImage(ref: string): string | undefined {
+  return [IMAGES.pgvector.ref, ...EARLIER_PGVECTOR_PINS].find(
+    (pinned) => withoutTag(pinned) === withoutTag(ref),
+  );
 }
 
 /** How long the look may take. */

@@ -148,3 +148,8 @@ export const LINE_PINS: readonly VersionedPin[] = [
 export const EARLIER_POSTGRES_PINS: readonly string[] = EARLIER_PINS.map(({ ref }) => ref).filter(
   (ref) => ref.startsWith("postgres:"),
 );
+
+/** The pgvector images earlier releases pinned: a database whose server was rebuilt then runs one. */
+export const EARLIER_PGVECTOR_PINS: readonly string[] = EARLIER_PINS.map(({ ref }) => ref).filter(
+  (ref) => ref.startsWith("pgvector/pgvector:"),
+);
