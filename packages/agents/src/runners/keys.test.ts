@@ -444,10 +444,8 @@ describe("what OpsCrew says of a runner's key (127, FR-12703, FR-12706)", () => 
       expect(text).toContain("delete that folder on each server");
       // The app still reads such files, or its folder goes with the app.
       const plan = keyedPlan();
-      plan.environment = {
-        ...plan.environment,
-        encryptedFiles: [{ file: "config/a.enc.json", mountPath: "/app/a.json" }],
-      };
+      const encryptedFiles = [{ file: "config/a.enc.json", mountPath: "/app/a.json" }];
+      Object.assign(plan.environment ?? {}, { encryptedFiles });
       expect(said(removed, FILE, plan)).not.toContain(folder);
       const teardown = { purpose: "teardown", steps: [] } as unknown as HostPlan;
       expect(said({ ...removed, plan: teardown })).not.toContain(folder);
