@@ -173,13 +173,31 @@ live passes of 074 to 077 are left.
   - **Git hosts:** what shared code asks by name moves to each platform's definition.
   - **Object storage:** a provider's endpoint, regions and prices come from its `declaration.json`.
 - **`122` Deploy secrets that stay on the app's own server** (the founder, 2026-12-31;
-  [#764](https://github.com/opscrew-hub/opscrew/issues/764), no release planned yet). For a Git host that
-  somebody else runs: with a runner on the app's server, OpsCrew writes each deploy secret there, and the
-  Git host holds none.
+  [#764](https://github.com/opscrew-hub/opscrew/issues/764), for 0.2.19). For a Git host that somebody
+  else runs: with a runner on the app's server, OpsCrew writes each deploy secret there, and the Git
+  host holds none.
 - **`123` The server deploys only commits the user signed** (the founder, 2026-12-31;
-  [#765](https://github.com/opscrew-hub/opscrew/issues/765), no release planned yet). Whoever controls the
-  Git host can then run nothing on the server. It changes the safety model: its spec is reviewed on its
-  own before any code. Goes with 122.
+  [#765](https://github.com/opscrew-hub/opscrew/issues/765), for 0.2.19). Whoever controls the Git host
+  can then run nothing on the server. It changes the safety model: its spec is reviewed on its own
+  before any code. Goes with 122.
+- **`124` Database patches through provision** (lead proposal of 2026-12-30, from #744; placed
+  2027-01-01; [#766](https://github.com/opscrew-hub/opscrew/issues/766)). The image of an app's database
+  carries its major version or release line only, so a patch reaches an existing app through Dependabot
+  and not through `opscrew provision`. Pin PostgreSQL, MySQL, MariaDB, MongoDB and Valkey by full
+  version, so that a new pin arrives in provision's pull request.
+- **`125` Databases inside the user's Kubernetes cluster** (111's open part; placed 2027-01-01;
+  [#767](https://github.com/opscrew-hub/opscrew/issues/767)): an app's database in the app's own
+  namespace, with snapshots, their schedule, restores and restore drills.
+- **`126` Load balancers of more providers** (112's open part; placed 2027-01-01;
+  [#768](https://github.com/opscrew-hub/opscrew/issues/768)), by research: which other providers'
+  balancers keep 112's promise that no server holds a key that can change the balancer. Then canary
+  releases behind a balancer, and replacing a lost main server behind it.
+- **`127` More kinds of encrypted repository files in deploys** (116's open part; placed 2027-01-01;
+  [#769](https://github.com/opscrew-hub/opscrew/issues/769)): deploys that decrypt dotenvx, git-crypt
+  and git-secret files, encrypted files other than dotenv, and values needed while the image is made.
+
+**The order from here** (2027-01-01): #763 and 122, 123 (its spec is reviewed on its own first), 124,
+127, 125, 126.
 
 - **Completed release blocker (2026-11-29).** The fix for [#96](https://github.com/opscrew-hub/opscrew/issues/96) landed
   before further feature work. GitHub rejected affected deploy workflows before starting
@@ -1616,20 +1634,9 @@ for a model too weak for the Code-change agent.
 
 ## Later, not yet placed
 
-- **Database patches through provision's pull request** (lead proposal, 2026-12-30, from #744): the
-  image of an app's Postgres database carries its major version only, so a patch reaches an existing
-  app through Dependabot and not through `opscrew provision`. Pin it, and the other databases
-  tagged by release line only (MySQL, MariaDB, MongoDB, Valkey), by full version.
-
 - **Other privilege tools, if requested.** Evaluate OpenDoas and systemd run0 when operators of
   supported hosts need them. Require narrowly scoped, non-interactive grants and leave existing
   account policies alone.
-
-- **Previews checked by a test run before promoting** (the dashboard's lead, 2026-11-25, for a
-  module that writes end-to-end tests and runs them in the user's Actions): `promote` reads a named
-  check's result for the preview's commit and refuses a failed one unless the user overrides it,
-  and each preview's address is published in a known place a later workflow can read. Nothing is
-  needed before that module's second version.
 
 - **Node.js and Python apps through cPanel's Application Manager and Plesk's Node.js, if users
   ask** (founder, 2026-11-18, from 027's plan 8.): on a cPanel host without CloudLinux. 027 runs
@@ -1638,63 +1645,18 @@ for a model too weak for the Code-change agent.
   (`PassengerApps::register_application`) only registers an app already on disk, so OpsCrew would
   bring the runtime and the packages, and the founder's test account (CloudLinux, LiteSpeed, no
   `node` or `npm` outside the selector) can't test it live.
-- **Database replicas** (founder, 2026-11-15): a second database server that copies the main one
-  continuously, for reads (Rails and Laravel send reads there by configuration; Django through a
-  database router) and as a standby, at the same provider or a second one, so that 033's copies at
-  two providers survive one of them failing. The standby takes over through an approved switch the
-  user starts first; taking over by itself only after research (Patroni and the like).
 - **Left out** (founder, 2026-11-15, from an outside proposal of 20 features, a third of which
   OpsCrew already has): a local dashboard (the hosted control plane is the dashboard), a templates
   marketplace, an operations knowledge base, chaos testing, and compliance evidence reports until
   a customer asks. Sharding a database too: the app must be written for it, it pays off only far
   beyond one large server, and AWS's managed databases (034) serve apps that big.
-- **073 Down migrations for Alembic projects with several heads** (in progress, #241):
-  [research](073-alembic-multi-head/research.md), [spec](073-alembic-multi-head/spec.md),
-  [plan](073-alembic-multi-head/plan.md), [tasks](073-alembic-multi-head/tasks.md). Extends
-  Alembic and Flask-Migrate migration recording and rollback to multi-head projects (multiple bases
-  or `branch_labels`): records one sorted `version=<rev>` line per head, downgrades changed target
-  revisions and steps newly added branches down one revision at a time (`<head>@-1`), verifies
-  exact state match fail-closed, and emits `app.migrations` during detection alongside
-  `upgrade heads`.
-- **A password in front of an environment, as a follow-up to 022** (founder, 2026-11-05, from
-  022; kept for later as 022's follow-up, founder, 2026-11-06): HTTP basic authentication in the
-  Caddy site (a bcrypt hash made on the user's computer; the health route left open), opt-in per
-  environment, because a login can break what calls the app (webhooks, OAuth callbacks, API and
-  mobile clients). 022 gave previews and the other environments hidden addresses instead (022
-  research R6). Cloudflare Access in front of Cloudflare-hosted sites belongs here too.
 - **Moves between a site and a server, through a Cloudflare Tunnel, or between two Portainer
   environments** (lead, 2026-11-05, from 023's plan): `retarget` moves between any two server
   targets and between site hosts. A site becoming a server app (or back) changes its whole design.
   A tunnel on either side needs two DNS changes with an outage between them. Two Portainer
   environments would share one deploy branch and webhook. All three stay refused with the steps to
   do them by hand.
-- **Tailscale or Headscale as the private network** (lead proposal, 2026-10-18; the founder is
-  interested in Headscale), next to 018's plain WireGuard:
-  - Tailscale for users with a tailnet: OpsCrew joins the servers with tags and writes the ACLs,
-    with an auth key. Its free Personal plan is for non-commercial use only, and OpsCrew says so.
-  - Headscale (BSD-3-Clause) coordinates the official Tailscale apps from the user's own server,
-    with no Tailscale account. Research first: its version, how far its ACL support goes, and the
-    mobile apps' custom-server setting.
-- **A Docker Swarm the user already runs, and Swarm environments in Portainer** (founder,
-  2026-10-21). Swarm gives true zero-downtime redeploys (`deploy.update_config.order:
-  start-first`). It needs a Swarm variant of the stack: Portainer's swarm-stack API,
-  `deploy.resources` for memory limits, overlay networks, no `depends_on` conditions, and no
-  `env_file: stack.env`. 018's research chose WireGuard plus Compose over Swarm for OpsCrew's own
-  servers.
-  - **`075`, in 0.2.15, the release's last feature** (the founder, 2026-12-09; after 074, 077, 078
-    and 076): [specs/075-docker-swarm/](075-docker-swarm/) on
-    [#257](https://github.com/opscrew-hub/opscrew/pull/257), taken over by the core's lead.
-    0.2.15 ships Swarm environments in Portainer with a single manager, refusing every plan
-    feature not yet supported; the user's own Swarm over SSH (T7507, a second host-plan type and
-    its ADR) follows in the next release. Its live pass runs on a local Swarm and Portainer in
-    Docker, at no cost.
-- **074 Proxmox VE as a provider** (started 2026-12-07:
-  [specs/074-proxmox/](074-proxmox/); founder, 2026-10-15): OpsCrew creates the VM through the
-  Proxmox API from a cloud-init template, then 009's host setup and tunnel path (Terraform
-  provider `bpg/proxmox` to be researched). Until then, Proxmox users create a VM themselves and
-  use their own server (009) or their Portainer (010).
 - **Other code hosts and CI** (founder, 2026-10-14):
   - **Placed:** GitLab is 042 and Forgejo and Gitea are 043. Azure DevOps Git is 059, followed by
     the Bitbucket adapter (062). Both follow 042's Git platform contract.
   - **Not planned:** Jenkins; Ansible is not used.
-- **Kubernetes:** placed as `111` and built for 0.2.18 (see Next, above).
