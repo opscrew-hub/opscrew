@@ -290,7 +290,14 @@ describe("a runbook whose deploy secrets stay on the server (122)", () => {
       const plan = testPlan({ provider });
       const text = (secrets: "server" | undefined) =>
         renderRunbook(
-          { ...plan, environment: { runner: "server", ...(secrets && { secrets }) } },
+          {
+            ...plan,
+            environment: {
+              deploySource: { from: "main" },
+              runner: "server",
+              ...(secrets && { secrets }),
+            },
+          },
           ctx,
         ).content;
       expect(text(undefined)).toMatch(/GitHub Actions\nsecret\)\./);

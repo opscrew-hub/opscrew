@@ -51,8 +51,8 @@ import {
   databaseDump,
   deployAgain,
   deployKeyStored,
-  deploySecretsNamed,
   deployRows,
+  deploySecretsNamed,
   deploySections,
   driftFiles,
   externalDatabaseCell,
@@ -205,11 +205,7 @@ export function renderOwnRunbook(
           ]
         : []),
     "",
-    ...deployKeyStored(
-      plan,
-      environments,
-      "OpsCrew turned off password logins on the server.",
-    ),
+    ...deployKeyStored(plan, environments, "OpsCrew turned off password logins on the server."),
     "",
     ...(homeMode(plan) ? homeSection(plan, environments) : []),
     "## Backups",

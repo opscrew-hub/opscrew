@@ -20,11 +20,7 @@ import {
 import type { PhaseName, RemoteExec } from "@opscrew/contracts";
 import { isUserFacingError, listText, OpsCrewError, writeFileAtomic } from "@opscrew/core";
 import { EDGE_PROVIDERS } from "@opscrew/edge-providers";
-import {
-  deploySecretName,
-  deploySecretNamesFor,
-  githubEnvironment,
-} from "@opscrew/iac-templates";
+import { deploySecretName, deploySecretNamesFor, githubEnvironment } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type DeployPlan,
@@ -112,12 +108,7 @@ export async function requireServerSecrets(
       return source.client.secretExists(source.remote, name, { environment, sure: true });
     }
     try {
-      return await source.api.environmentSecretExists(
-        source.owner,
-        source.repo,
-        environment,
-        name,
-      );
+      return await source.api.environmentSecretExists(source.owner, source.repo, environment, name);
     } catch (error) {
       // A token without Environments: Read, which an app that never used one needs nowhere else.
       if (!isUserFacingError(error)) throw error;

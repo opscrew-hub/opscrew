@@ -60,7 +60,14 @@ import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
 import { homeForwards } from "../home/forwards";
 import { hostingPullRequestBody } from "../hosting/provision-pr";
 import { planProvider, providerProfile } from "../providers";
-import { imageRegistry, pipelinePlace, planFile, planWhere, secretsKept, secretsPlace } from "../runners/words";
+import {
+  imageRegistry,
+  pipelinePlace,
+  planFile,
+  planWhere,
+  secretsKept,
+  secretsPlace,
+} from "../runners/words";
 import {
   copyPath,
   keyHandoverNote,

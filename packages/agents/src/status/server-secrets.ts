@@ -169,8 +169,8 @@ export async function deploySecretsDrift(
       kept === undefined
         ? "This computer has no record of writing the set there. Bring it here: `git pull`, then `opscrew secrets restore`."
         : "Something else wrote another set since this computer last did. Bring its values here: `git pull`, then `opscrew secrets restore`.",
-          false,
-        );
+      false,
+    );
   } catch (error) {
     notes.push(
       deps.redactor.redact(

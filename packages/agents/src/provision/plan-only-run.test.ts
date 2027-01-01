@@ -15,6 +15,7 @@ import {
   writeArtifact,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { FakeCloudRunnerHost } from "../runners/__fixtures__/cloud-host";
 import { boundHostAdapter, readServerAddresses, recordServerAddress } from "../shared";
 import { readApprovedControllerHashes } from "../status/controllers";
 import {
@@ -23,6 +24,7 @@ import {
   FakeEngine,
   FakeGitHub,
   FakeHostServer,
+  FakeRunnerGitHub,
   FakeTunedServers,
   freshTuning,
   projectRunner,
@@ -99,7 +101,12 @@ describe.skipIf(!findExecutable("git"))("provision --plan-only with server secre
     const line = (s: Awaited<ReturnType<typeof deployed>>) =>
       s.deps.reporter.lines.filter((each) => JSON.stringify(each).includes("Two approvals"));
     const s = await deployed(withServerSecrets(testPlan({ deployed: true })));
-    const planned = await runProvision(s.deps, { services: s.services, planOnly: true });
+    const services: ProvisionServices = {
+      ...s.services,
+      runnerHost: new FakeCloudRunnerHost(),
+      runnerGitHub: new FakeRunnerGitHub(),
+    };
+    const planned = await runProvision(s.deps, { services, planOnly: true });
     expect(line(s)).toHaveLength(1);
     expect(planned.later).toContainEqual(SERVER_SECRETS_FOLLOW);
     const other = await deployed(testPlan({ deployed: true }));
