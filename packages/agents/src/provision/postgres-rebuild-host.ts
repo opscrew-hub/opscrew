@@ -352,11 +352,12 @@ export function parseRebuildLook(service: string, stdout: string): RebuildLook {
 
 /**
  * The stock PostgreSQL image the source runs, as this or an earlier release pinned it; `undefined`
- * for any other image. The rebuild compares the source with it and reads the source's files with it,
- * never with this release's own pin: that may be a newer PostgreSQL.
+ * for any other image. The rebuild compares the source with it ({@link withoutTag}) and reads the
+ * source's files with it, never with this release's own pin: that may be a newer PostgreSQL. An
+ * earlier release's tag comes first, so a rehearsal approved with that release keeps its hash.
  */
 export function stockImage(facts: Pick<RebuildFacts, "digests">): string | undefined {
-  return [IMAGES.postgres.ref, ...EARLIER_POSTGRES_PINS].find((ref) =>
+  return [...EARLIER_POSTGRES_PINS, IMAGES.postgres.ref].find((ref) =>
     facts.digests.some((digest) => digest.endsWith(ref.slice(ref.indexOf("@")))),
   );
 }
@@ -366,6 +367,19 @@ export function sourceImage(facts: Pick<RebuildFacts, "digests">): string {
   const image = stockImage(facts);
   if (image === undefined) throw new Error("The PostgreSQL source doesn't run a stock image.");
   return image;
+}
+
+/**
+ * A pinned image without its tag (`postgres@sha256:…`): releases have pinned one image by different
+ * tags, and a container keeps the one it was created with.
+ */
+export function withoutTag(ref: string): string {
+  return ref.replace(/:[^:@/]+@/, "@");
+}
+
+/** Shell that prints the image of the container `id` (a quoted word) as {@link withoutTag} does. */
+export function containerImage(id: string): string {
+  return `docker inspect -f '{{.Config.Image}}' ${id} | sed 's/:[^:@/]*@/@/'`;
 }
 
 /** How long the look may take. */

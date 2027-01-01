@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { keepNewerPins } from "./index";
+import { EARLIER_PINS, LINE_PINS } from "./catalog/earlier-pins";
+import { IMAGES, keepNewerPins, pinnedVersion, SERVICE_SPECS } from "./index";
 
 const digest = (c: string) => `sha256:${c.repeat(64)}`;
 const sha = (c: string) => c.repeat(40);
@@ -166,5 +167,140 @@ describe("keepNewerPins", () => {
     const geo17 = `    image: postgis/postgis:17-3.7-alpine@${digest("b")}\n`;
     const geo18 = `    image: postgis/postgis:18-3.7-alpine@${digest("a")}\n`;
     expect(keepNewerPins(geo17, geo18)).toBe(geo17);
+  });
+});
+
+/** Each database image a plan can have; `line` is the tag 0.2.18 and the releases before it pinned. */
+const DATABASES = [
+  {
+    image: "postgres",
+    line: "postgres:17-alpine",
+    newer: "postgres:17.13-alpine",
+    major: "postgres:16.15-alpine",
+  },
+  { image: "mysql", line: "mysql:8.4", newer: "mysql:8.4.14", major: "mysql:9.7.1" },
+  { image: "mariadb", line: "mariadb:12.3", newer: "mariadb:12.3.5", major: "mariadb:11.8.9" },
+  { image: "mongodb", line: "mongo:8.0", newer: "mongo:8.0.41", major: "mongo:7.0.40" },
+  {
+    image: "valkey",
+    line: "valkey/valkey:8-alpine",
+    newer: "valkey/valkey:8.1.14-alpine",
+    major: undefined,
+  },
+  {
+    image: "pgvector",
+    line: undefined,
+    newer: "pgvector/pgvector:1.0.1-pg17-trixie",
+    major: "pgvector/pgvector:1.0.1-pg16-trixie",
+  },
+  {
+    image: "postgis",
+    line: undefined,
+    newer: "postgis/postgis:17-3.8-alpine",
+    major: "postgis/postgis:16-3.7-alpine",
+  },
+] as const;
+
+const repoOf = (ref: string) => ref.slice(0, ref.lastIndexOf(":", ref.indexOf("@")));
+const digestOf = (ref: string) => ref.slice(ref.indexOf("@") + 1);
+const file = (ref: string) => `services:\n  db:\n    image: ${ref}\n    restart: always\n`;
+
+/** The rule 0.2.18 and the releases before it have for these images: the same or a higher tag stays. */
+function earlierRule(committed: string, rendered: string): string {
+  const numbers = (ref: string) => (/:v?([\d.]+)/.exec(ref)?.[1] ?? "").split(".").map(Number);
+  const [a, b] = [numbers(committed), numbers(rendered)];
+  const at = [0, 1, 2, 3].find((i) => (a[i] ?? 0) !== (b[i] ?? 0));
+  return at === undefined || (a[at] ?? 0) > (b[at] ?? 0) ? committed : rendered;
+}
+
+describe.each(DATABASES)("keepNewerPins for $image", ({ image, line, newer, major }) => {
+  const ours = IMAGES[image].ref;
+  const tag = ours.slice(0, ours.indexOf("@"));
+  const earlier = EARLIER_PINS.map(({ ref }) => ref).filter((ref) => repoOf(ref) === repoOf(ours));
+  const older = earlier.filter((ref) => digestOf(ref) !== digestOf(ours));
+  /** What `provision` writes over a file with `committed`. */
+  const written = (committed: string, rendered: string = ours) =>
+    keepNewerPins(file(committed), file(rendered));
+
+  it("leaves our digest under any tag as the repository has it", () => {
+    for (const other of [line, newer, `${repoOf(ours)}:latest`, tag]) {
+      if (other === undefined) continue;
+      expect(written(`${other}@${digestOf(ours)}`)).toBe(file(`${other}@${digestOf(ours)}`));
+    }
+  });
+
+  it("moves every image an earlier release pinned to ours, whatever tag names it", () => {
+    expect(older.length).toBeGreaterThan(0);
+    for (const ref of older) {
+      expect(written(ref)).toBe(file(ours));
+      expect(written(`${tag}@${digestOf(ref)}`)).toBe(file(ours));
+    }
+  });
+
+  it.runIf(line !== undefined)("keeps an unknown digest of a tag that names our line only", () => {
+    expect(written(`${line}@${digest("b")}`)).toBe(file(`${line}@${digest("b")}`));
+  });
+
+  it("keeps an unknown digest of our tag", () => {
+    expect(written(`${tag}@${digest("b")}`)).toBe(file(`${tag}@${digest("b")}`));
+  });
+
+  it("keeps a higher version, and replaces a lower one", () => {
+    expect(written(`${newer}@${digest("b")}`)).toBe(file(`${newer}@${digest("b")}`));
+    expect(written(ours, `${newer}@${digest("a")}`)).toBe(file(`${newer}@${digest("a")}`));
+  });
+
+  it.runIf(major !== undefined)("never crosses the major, up or down", () => {
+    const other = `${major}@${digest("b")}`;
+    expect(written(other)).toBe(file(other));
+    for (const ref of [ours, ...earlier]) expect(written(ref, other)).toBe(file(ref));
+  });
+
+  it("is never taken down by an older OpsCrew", () => {
+    for (const ref of earlier) expect(earlierRule(ours, ref)).toBe(ours);
+  });
+});
+
+describe("keepNewerPins for two databases of one image", () => {
+  const ours = IMAGES.postgres.ref;
+  const two = (a: string, b: string) => `${file(a)}${file(b).replace("db", "db2")}`;
+  const listed = EARLIER_PINS[0]?.ref as string;
+
+  it("takes neither down when one has an image OpsCrew doesn't know", () => {
+    const unknown = `postgres:17-alpine@${digest("b")}`;
+    for (const other of [listed, ours]) {
+      expect(keepNewerPins(two(other, unknown), two(ours, ours))).toBe(two(unknown, unknown));
+      expect(keepNewerPins(two(unknown, other), two(ours, ours))).toBe(two(unknown, unknown));
+    }
+  });
+
+  it("moves both when both have an earlier release's", () => {
+    expect(keepNewerPins(two(listed, listed), two(ours, ours))).toBe(two(ours, ours));
+  });
+});
+
+describe("the versions inside the images", () => {
+  it("has each earlier image once, with the version its tag starts, and provision moves it", () => {
+    const refs = EARLIER_PINS.map(({ ref }) => ref);
+    expect(new Set(refs.map(digestOf)).size).toBe(refs.length);
+    for (const { ref, version } of EARLIER_PINS) {
+      const tag = /:v?([\d.]+)[^:@]*@sha256:[0-9a-f]{64}$/.exec(ref)?.[1];
+      if (repoOf(ref) !== "pgvector/pgvector") {
+        expect(`${version}.`.startsWith(`${tag}.`), ref).toBe(true);
+      }
+      const ours = Object.values(IMAGES).find((pin) => repoOf(pin.ref) === repoOf(ref))?.ref ?? "";
+      const same = digestOf(ours) === digestOf(ref);
+      expect(keepNewerPins(file(ref), file(ours)), ref).toBe(file(same ? ref : ours));
+    }
+  });
+
+  it("knows the version of each of today's pins whose tag names a line only", () => {
+    // Typesense's versions have two numbers.
+    const lines = SERVICE_SPECS.filter(
+      (spec) => spec.kind !== "typesense" && pinnedVersion(spec) === spec.defaultVersion,
+    ).map((spec) => IMAGES[spec.image].ref);
+    expect(LINE_PINS.map(({ ref }) => ref).sort()).toEqual(
+      [...lines, IMAGES.pgvector.ref, IMAGES.postgis.ref].sort(),
+    );
   });
 });

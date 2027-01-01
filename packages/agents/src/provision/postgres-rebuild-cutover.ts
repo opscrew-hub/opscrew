@@ -13,7 +13,7 @@ import { inspectStockConfig, privateConfigFence } from "./postgres-rebuild-confi
 import { privateWorkingCopy } from "./postgres-rebuild-copy";
 import { sourceFence } from "./postgres-rebuild-fence";
 import { finalCopyScript } from "./postgres-rebuild-final";
-import { sourceImage } from "./postgres-rebuild-host";
+import { containerImage, sourceImage, withoutTag } from "./postgres-rebuild-host";
 import { generationRecord } from "./postgres-rebuild-layout";
 import { postgresSnapshotScripts } from "./postgres-rebuild-release";
 import type { PendingPostgresRelease } from "./postgres-rebuild-stage";
@@ -155,7 +155,7 @@ export function cutoverScript(
     "  fi",
     '  ids="$(docker ps -aq --no-trunc)" || return 1',
     `  if printf '%s\\n' "$ids" | grep -Fxq ${db.id}; then docker update --restart ${shellQuote(policy(db))} ${db.id} >/dev/null && docker start ${db.id} >/dev/null || return 1; else docker compose up -d --no-deps --pull never ${shellQuote(service)} >/dev/null 2>&1 || return 1; fi`,
-    `  old="$(docker compose ps -q ${shellQuote(service)})"; test -n "$old" && test "$(docker inspect -f '{{.Config.Image}}' "$old")" = ${shellQuote(stock)} && test "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Source}}{{end}}{{end}}' "$old")" = "$original" && wait_db "$old" || return 1`,
+    `  old="$(docker compose ps -q ${shellQuote(service)})"; test -n "$old" && test "$(${containerImage('"$old"')})" = ${shellQuote(withoutTag(stock))} && test "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Source}}{{end}}{{end}}' "$old")" = "$original" && wait_db "$old" || return 1`,
     ...(config ? ["  cleanup_clone || return 1"] : []),
     '  printf "%s\\n" "$old" > "$journal/recovered-source"; sync -f "$journal"; resume_writers || return 1; advance recovered',
     "}",
