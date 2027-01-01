@@ -9,6 +9,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -26,6 +27,7 @@ import { inEnvironment, jobYaml, linksPlan, serverPlan, splitPlan } from "./__fi
 import { FAKE_DF, FAKE_FLOCK, FAKE_SSH, fakeBin, runSh, shWorks, write } from "./__fixtures__/sh";
 import { DEPLOY_SECRETS, deploySecretNamesFor, serverDeploySecrets } from "./index";
 import { portRepair, standbysPublished } from "./servers";
+import { snapshotScript } from "./snapshot-script";
 import { ROLLBACK_APPROVAL_FILE, RUNNING_FILE } from "./snapshots";
 import {
   runningCommands,
@@ -1083,6 +1085,22 @@ describe("the storage volume's check before the rollback and the running record 
         };
       };
 
+      it("marks an earlier copy of the running version that it can't or doesn't replace (#778)", () => {
+        const part = `${work}/srv/apps/shop/.snapshots/${"b".repeat(64)}`;
+        for (const [env, mode, marked] of [
+          [{}, "deploy", false],
+          [{ TAKE: "2" }, "deploy", true],
+          [{}, "rollback", true],
+        ] as const) {
+          rmSync(part, { recursive: true, force: true });
+          write(`${part}/about.json`, "{}\n");
+          const result = update(env, { mode, running: OTHER });
+          expect(result.status, result.output).toBe(0);
+          expect(existsSync(`${part}/older`), mode).toBe(marked);
+          expect(existsSync(`${part}/about.json`)).toBe(true);
+        }
+      });
+
       it("copies its data for the same version only then (#766)", () => {
         for (const [env, mode, count] of [
           [{}, "deploy", 0],
@@ -1365,6 +1383,70 @@ describe("the release snapshot on a storage server without services (076, #778)"
       expect(output).toContain("::warning::The disk that holds ");
       expect(output).toContain("so OpsCrew takes no snapshot of the data there this time");
       expect(existsSync(taken())).toBe(false);
+    });
+
+    /** No room for anything on the storage volume: `df` says so, and no folder can be made there. */
+    const fillVolume = () => {
+      write(`${work}/disk-full`, "");
+      fakeBin(work, {
+        mkdir: [
+          "#!/bin/sh",
+          'case "$*" in *"/mnt/files"*) echo "mkdir: No space left on device" >&2; exit 1 ;; esac',
+          'exec /bin/mkdir "$@"',
+        ].join("\n"),
+      });
+    };
+
+    it("warns and goes on when nothing at all can be written to the volume", () => {
+      fillVolume();
+      const { status, output } = deploy(OLD);
+      expect(status, output).toBe(0);
+      expect(output).toContain("so OpsCrew takes no snapshot of the data there this time");
+      expect(existsSync(taken())).toBe(false);
+    });
+
+    it("keeps no copy for a rollback when even its mark can't be written", () => {
+      expect(deploy(OLD).status).toBe(0);
+      fillVolume();
+      // Stands for a file the full volume can't create.
+      symlinkSync(`${work}/missing/older`, `${taken()}/older`);
+      const { status, output } = deploy(OLD);
+      expect(status, output).toBe(0);
+      expect(existsSync(`${taken()}/about.json`)).toBe(false);
+      expect(existsSync(`${taken()}/older`)).toBe(true);
+      expect(existsSync(`${taken()}/storage-files.tar`)).toBe(true);
+    });
+
+    it("marks an earlier copy of the version a rollback leaves, before the rollback changes data", () => {
+      expect(deploy(OLD).status).toBe(0);
+      const { status, output } = deploy(OLD, "rollback");
+      expect(status, output).toBe(0);
+      expect(existsSync(`${taken()}/about.json`)).toBe(true);
+      expect(existsSync(`${taken()}/older`)).toBe(true);
+      const names = steps(linksPlan()).map((s) => s.id ?? s.name);
+      expect(names.indexOf(STEP)).toBeLessThan(names.indexOf("others"));
+    });
+
+    it("takes its empty part of Garage that no release copies, however full the volume is", () => {
+      write(`${work}/disk-full`, "");
+      const moved = (line: string) =>
+        line.replaceAll("/srv/", `${work}/srv/`).replaceAll("/mnt/", `${work}/mnt/`);
+      const app = `${work}/srv/apps/shop`;
+      const script = snapshotScript(garageStoragePlan({ dir: "/mnt/files" }), "files");
+      write(`${app}/snapshot.sh`, `${script.map(moved).join("\n")}\n`);
+      const { status, output } = runSh(
+        [
+          `cd ${app}`,
+          "OPSCREW_SNAPSHOT_FUNCTIONS=1 . ./snapshot.sh",
+          `snapshot_cmd_take release --version sha256:${"a".repeat(64)}`,
+        ],
+        [],
+        { WORK: work },
+      );
+      expect(status, output).toBe(0);
+      expect(JSON.parse(readFileSync(`${taken()}/about.json`, "utf8")).services).toEqual([
+        { name: "bucket", kind: "garage", skipped: true },
+      ]);
     });
 
     it("marks an earlier copy of the same version when the disk is too full for a new one", () => {
