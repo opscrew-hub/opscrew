@@ -10,6 +10,7 @@ import {
   SERVICE_SPECS,
   serviceImageChanges,
   serviceImagesOf,
+  withServiceImages,
 } from "./index";
 import { portainerTestPlan } from "./portainer-target/__fixtures__/plans";
 
@@ -274,14 +275,15 @@ describe.each(DATABASES)("keepNewerPins for $image", ({ image, line, newer, majo
 
 describe("keepNewerPins for two databases of one image", () => {
   const ours = IMAGES.postgres.ref;
-  const two = (a: string, b: string) => `${file(a)}${file(b).replace("db", "db2")}`;
+  const two = (a: string, b: string) =>
+    `${file(a)}  orders:\n    image: ${b}\n    restart: always\n`;
   const listed = EARLIER_PINS[0]?.ref as string;
 
   it("takes neither down when one has an image OpsCrew doesn't know", () => {
     const unknown = `postgres:17-alpine@${digest("b")}`;
     for (const other of [listed, ours]) {
-      expect(keepNewerPins(two(other, unknown), two(ours, ours))).toBe(two(unknown, unknown));
-      expect(keepNewerPins(two(unknown, other), two(ours, ours))).toBe(two(unknown, unknown));
+      expect(keepNewerPins(two(other, unknown), two(ours, ours))).toBe(two(ours, unknown));
+      expect(keepNewerPins(two(unknown, other), two(ours, ours))).toBe(two(unknown, ours));
     }
   });
 
@@ -293,8 +295,102 @@ describe("keepNewerPins for two databases of one image", () => {
     }
   });
 
+  it("leaves the one the user took to another major there, whatever the other has (#773)", () => {
+    const raised = `postgres:18.1-alpine@${digest("c")}`;
+    for (const other of [listed, ours]) {
+      expect(keepNewerPins(two(raised, other), two(ours, ours))).toBe(two(raised, ours));
+      expect(keepNewerPins(two(other, raised), two(ours, ours))).toBe(two(ours, raised));
+    }
+  });
+
+  it("gives a database no companion's image (#773)", () => {
+    const companion = `postgres:17-alpine@${digest("d")}`;
+    expect(keepNewerPins(two(listed, companion), two(ours, companion))).toBe(two(ours, companion));
+    expect(keepNewerPins(two(companion, listed), two(companion, ours))).toBe(two(companion, ours));
+  });
+
+  it("gives each one's jobs its image (#773)", () => {
+    const raised = `postgres:18.1-alpine@${digest("c")}`;
+    const job = (name: string, ref: string) => `  ${name}:\n    image: ${ref}\n    restart: "no"\n`;
+    const all = (db: string, orders: string) =>
+      `${two(db, orders)}${job("db-init", db)}${job("snapshot-orders", orders)}${job("drill-orders", orders)}`;
+    // The user changed the services' lines only, and the last job is new.
+    const committed = `${two(listed, raised)}${job("db-init", listed)}${job("snapshot-orders", listed)}`;
+    expect(keepNewerPins(committed, all(ours, ours))).toBe(all(ours, raised));
+  });
+
+  it("finds a service the file doesn't have by its image", () => {
+    const newer = `postgres:17.13-alpine@${digest("c")}`;
+    expect(keepNewerPins(file(newer).replace("db:", "database:"), file(ours))).toBe(file(newer));
+  });
+
   it("moves both when both have an earlier release's", () => {
     expect(keepNewerPins(two(listed, listed), two(ours, ours))).toBe(two(ours, ours));
+  });
+});
+
+describe("keepNewerPins for an image the user wrote (#773)", () => {
+  const ours = IMAGES.postgres.ref;
+  const unknown = `@${digest("c")}`;
+  const kept = [
+    `postgres:17.13-alpine3.23${unknown}`,
+    `postgres:17.13-bookworm${unknown}`,
+    `postgres:18.1-bookworm${unknown}`,
+    `postgres:16.15-bookworm${unknown}`,
+    `docker.io/library/postgres:17.13-alpine${unknown}`,
+    `docker.io/postgres:18-alpine${unknown}`,
+    "docker.io/library/postgres:18.1",
+    "postgres:18-alpine",
+    "postgres:17.13-alpine",
+    "postgres:17-alpine",
+    "postgres:17",
+    "postgres",
+    `postgres${unknown}`,
+    `postgres:latest${unknown}`,
+  ];
+
+  it.each(kept)("leaves %s as it is", (image) => {
+    expect(keepNewerPins(file(image), file(ours))).toBe(file(image));
+    expect(serviceImageChanges({ db: image }, { db: image }).moved).toEqual([]);
+  });
+
+  it.each([
+    [`postgres:17.9-bookworm${unknown}`, "17.9", "17.12"],
+    ["postgres:17.9-alpine", "17.9", "17.12"],
+    ["docker.io/library/postgres:17.9", "17.9", "17.12"],
+    [`postgres:17.12-bookworm${unknown}`, "17.12-bookworm", "17.12-alpine"],
+    ["ghcr.io/acme/postgres:18", "ghcr.io/acme/postgres:18", "17.12"],
+    ["$DATABASE_IMAGE", "$DATABASE_IMAGE", "17.12"],
+  ])("replaces %s, and says so", (image, from, to) => {
+    const before = file(image);
+    const after = keepNewerPins(before, file(ours));
+    expect(after).toBe(file(ours));
+    expect(serviceImageChanges(serviceImagesOf(before), serviceImagesOf(after)).moved).toEqual([
+      { service: "db", title: "PostgreSQL", from, to },
+    ]);
+  });
+
+  it("says which image without a full version it keeps", () => {
+    for (const image of ["postgres:17-alpine", "postgres", `postgres:17-bookworm${unknown}`]) {
+      const { kept: said } = serviceImageChanges({ db: image }, { db: image });
+      expect(said).toEqual([{ service: "db", title: "PostgreSQL", image, ours, version: "17.12" }]);
+    }
+  });
+});
+
+describe("withServiceImages", () => {
+  const ours = IMAGES.postgres.ref;
+  it("gives each service and its jobs the image by its name, and leaves the rest", () => {
+    const stack = (db: string, orders: string) =>
+      `services:\n  db:\n    image: ${db}\n  orders:\n    image: ${orders}\n  orders-init:\n    image: ${orders}\n  other:\n    image: ${ours}\n`;
+    const pins = { db: ours, orders: ours, other: ours };
+    expect(withServiceImages(stack(ours, ours), pins, { db: "a:1", orders: "b:2" })).toBe(
+      stack("a:1", "b:2"),
+    );
+    // A stage without the service itself.
+    expect(
+      withServiceImages(`services:\n  orders-init:\n    image: ${ours}\n`, pins, { orders: "b:2" }),
+    ).toBe("services:\n  orders-init:\n    image: b:2\n");
   });
 });
 
@@ -433,12 +529,17 @@ describe("serviceImageChanges", () => {
     }
   });
 
-  it("says nothing of a new service, a removed one, another image or a change of the tag only", () => {
+  it("names a database that gets an extension's image", () => {
+    expect(changes(IMAGES.postgres.ref, IMAGES.pgvector.ref).moved).toEqual([
+      { service: "db", title: "PostgreSQL", from: "17.12", to: "17.12 with pgvector 1.0.0" },
+    ]);
+  });
+
+  it("says nothing of a new service, a removed one or a change of the tag only", () => {
     const ours = IMAGES.postgres.ref;
     const none = { moved: [], kept: [] };
     expect(serviceImageChanges({}, { db: ours })).toEqual(none);
     expect(serviceImageChanges({ db: ours }, {})).toEqual(none);
-    expect(changes(ours, IMAGES.pgvector.ref)).toEqual(none);
     expect(changes(`postgres:17-alpine@${digestOf(ours)}`, ours)).toEqual(none);
     expect(changes(`caddy:2.10.0@${digest("a")}`, `caddy:2.11.7@${digest("b")}`)).toEqual(none);
   });

@@ -126,10 +126,12 @@ export * from "./pins";
 export {
   type KeptServiceImage,
   keepNewerPins,
+  keptServiceImage,
   type MovedServiceImage,
   type ServiceImageChanges,
   serviceImageChanges,
   serviceImagesOf,
+  withServiceImages,
 } from "./pins-carry";
 export * from "./portainer-host";
 export * from "./portainer-target";

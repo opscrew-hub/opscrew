@@ -839,7 +839,7 @@ describe("a service's new image in the approval (124)", () => {
     );
     expect(requests).toEqual([]);
     expect(reported).toContain(
-      `Kept the image of PostgreSQL db in ${PRIMARY}: ${unknown} names only a release line, and OpsCrew doesn't know this build, so it may be newer than the 17.12 OpsCrew pins. When you know it is older, write ${ours} there instead.`,
+      `Kept the image of PostgreSQL db in ${PRIMARY}: ${unknown} doesn't name its full version, and OpsCrew doesn't know this build, so it may be newer than the 17.12 OpsCrew pins. When you know it is older, write ${ours} there instead.`,
     );
   });
 

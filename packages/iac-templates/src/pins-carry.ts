@@ -3,7 +3,7 @@
  * Dependabot updated is not reverted (FR-1222), and a database still on an image an earlier release
  * pinned gets this release's (124).
  */
-import { parse } from "yaml";
+import { isMap, isScalar, parse, parseDocument } from "yaml";
 import { SERVICE_SPECS, serviceSpec, withoutRegistry } from "./catalog";
 import { EARLIER_PINS, LINE_PINS } from "./catalog/earlier-pins";
 import { EXTENSION_NO_MAJOR_UPDATES, NO_MAJOR_UPDATES, NO_MINOR_UPDATES } from "./dependabot";
@@ -76,6 +76,27 @@ function newer(committed: Pin | undefined, rendered: Pin, keepMajor = false): st
   return (compareTags(committed.tag, rendered.tag) ?? 0) > 0 ? committed.text : rendered.text;
 }
 
+/** A service's image as a Compose file names it: its repository without Docker Hub's prefix. */
+interface ServicePin extends Pin {
+  repo: string;
+  /** None for an image the user wrote by its tag only. */
+  digest?: string;
+}
+
+/** The parts of an image's reference; `undefined` for a text that is none, such as a variable. */
+function imageOf(text: string): ServicePin | undefined {
+  const match =
+    /^([a-z0-9][\w./-]*(?::\d+\/[\w./-]+)?)(?::(\w[\w.-]*))?(?:@(sha256:[0-9a-f]{64}))?$/.exec(
+      text,
+    );
+  if (match === null) return undefined;
+  const [, name = "", tag = "latest", digest] = match;
+  const repo = name
+    .replace(/^(?:(?:index|registry-1)\.)?docker\.io\//, "")
+    .replace(/^library\//, "");
+  return { repo, tag, text, ...(digest === undefined ? {} : { digest }) };
+}
+
 /** The repository in `repo:tag@sha256:…`. */
 const repositoryOf = (ref: string) => ref.slice(0, ref.lastIndexOf(":", ref.indexOf("@")));
 const digestOf = (ref: string) => ref.slice(ref.indexOf("@") + 1);
@@ -93,7 +114,13 @@ const SERVICE_IMAGES: ReadonlyMap<string, { ref: string; title: string }> = new 
   ].map((image) => [repositoryOf(image.ref), image]),
 );
 
-const EARLIER_DIGESTS: ReadonlySet<string> = new Set(EARLIER_PINS.map(({ ref }) => digestOf(ref)));
+/** The tag of each earlier release's image, by its digest. */
+const EARLIER_TAGS: ReadonlyMap<string, string> = new Map(
+  EARLIER_PINS.map(({ ref }) => [
+    digestOf(ref),
+    ref.slice(repositoryOf(ref).length + 1, ref.indexOf("@")),
+  ]),
+);
 
 /** The PostgreSQL images with an extension: its name, and where its version and PostgreSQL's major are. */
 const EXTENSION_IMAGES: Readonly<Record<string, { name: string; tag: RegExp }>> = {
@@ -132,49 +159,120 @@ function namesLineOf(tag: ServiceTag, full: ServiceTag): boolean {
   );
 }
 
+/** What a committed pin's tag says of its version; an earlier release's image has that release's tag. */
+const pinVersion = ({ repo, tag, digest }: ServicePin) =>
+  serviceTag(repo, EARLIER_TAGS.get(digest ?? "") ?? tag);
+
 /**
- * How strongly the committed pin of a service holds its place against the rendered one: 0 not at all,
- * 1 the same image, 2 an image OpsCrew doesn't know, which may be newer, 3 a higher version or another
- * major.
+ * How strongly the committed pin of a service holds its place against the rendered one of the same
+ * repository: 0 not at all, 1 the same image, 2 an image that may be newer, since its tag names no
+ * full version or the rendered one's and OpsCrew doesn't know its build, 3 a higher version or another
+ * major. The variant (`-alpine`) decides nothing: data doesn't depend on it, and a version does.
  */
-function hold(repo: string, committed: Pin, rendered: Pin): 0 | 1 | 2 | 3 {
-  const digest = digestOf(committed.text);
-  if (digest === digestOf(rendered.text)) return 1;
-  const [a, b] = [serviceTag(repo, committed.tag), serviceTag(repo, rendered.tag)];
-  if (a === undefined || b === undefined) return committed.tag === rendered.tag ? 2 : 0;
-  if (a.variant !== b.variant) return 0;
+function hold(committed: ServicePin, rendered: ServicePin): 0 | 1 | 2 | 3 {
+  const { repo, digest } = committed;
+  if (digest !== undefined && digest === rendered.digest) return 1;
+  // The rendered pin's own tag: an earlier release may have pinned the same image by its line only.
+  const [a, b] = [pinVersion(committed), serviceTag(repo, rendered.tag)];
+  const earlier = EARLIER_TAGS.has(digest ?? "");
+  if (a === undefined || b === undefined) return earlier ? 0 : 2;
   const locked = listed(NO_MAJOR_UPDATES, repo) || listed(EXTENSION_NO_MAJOR_UPDATES, repo);
   if (locked && a.major !== b.major) return 3;
-  if (listed(NO_MINOR_UPDATES, repo) && a.numbers[1] !== b.numbers[1]) return 3;
-  if (EARLIER_DIGESTS.has(digest)) return 0;
+  if (
+    listed(NO_MINOR_UPDATES, repo) &&
+    a.numbers[1] !== undefined &&
+    a.numbers[1] !== b.numbers[1]
+  ) {
+    return 3;
+  }
+  if (earlier) return 0;
   if (committed.tag === rendered.tag || namesLineOf(a, b)) return 2;
   return compareNumbers(a.numbers, b.numbers) > 0 ? 3 : 0;
 }
 
+/** The image a service gets that has `committed`, where OpsCrew renders `rendered` ({@link hold}). */
+export function keptServiceImage(committed: string, rendered: string): string {
+  const [was, ours] = [imageOf(committed), imageOf(rendered)];
+  if (was === undefined || ours === undefined || was.repo !== ours.repo) return rendered;
+  return hold(was, ours) > 0 ? committed : rendered;
+}
+
 /**
- * The pin of a service's image: the committed one that holds its place most strongly ({@link hold}),
- * of those the highest version and then the first, or else the rendered one. One of another major
- * counts only when none has the rendered one's: it is another database, or a companion.
+ * The pin of a service the committed file lacks: the committed one of its image that holds its place
+ * most strongly ({@link hold}), of those the highest version and then the first, or else the rendered
+ * one. One of another major counts only when none has the rendered one's: it is another database, or a
+ * companion.
  */
-function servicePin(repo: string, committed: readonly Pin[], rendered: Pin): string {
-  const major = serviceTag(repo, rendered.tag)?.major;
-  const same = committed.filter(({ tag }) => serviceTag(repo, tag)?.major === major);
-  let kept: { pin: Pin; holds: number } | undefined;
+function pinByImage(committed: readonly ServicePin[], rendered: ServicePin): string {
+  const major = serviceTag(rendered.repo, rendered.tag)?.major;
+  const same = committed.filter((pin) => pinVersion(pin)?.major === major);
+  let kept: { pin: ServicePin; holds: number } | undefined;
   for (const pin of same.length > 0 ? same : committed) {
-    const holds = hold(repo, pin, rendered);
+    const holds = hold(pin, rendered);
     if (
       holds > (kept?.holds ?? 0) ||
       (kept !== undefined &&
         holds === kept.holds &&
-        compareNumbers(
-          serviceTag(repo, pin.tag)?.numbers ?? [],
-          serviceTag(repo, kept.pin.tag)?.numbers ?? [],
-        ) > 0)
+        compareNumbers(pinVersion(pin)?.numbers ?? [], pinVersion(kept.pin)?.numbers ?? []) > 0)
     ) {
       kept = { pin, holds };
     }
   }
   return kept?.pin.text ?? rendered.text;
+}
+
+/** A service in the text of a Compose file or stack: where it is, and its image. */
+interface ServiceBlock {
+  name: string;
+  start: number;
+  end: number;
+  image?: string;
+}
+
+/** The services of a Compose file or stack; none for any other text. */
+function serviceBlocks(text: string): ServiceBlock[] {
+  if (!/^["']?services["']?\s*:|^\s*\{/m.test(text)) return [];
+  const doc = parseDocument(text, { logLevel: "silent" });
+  const services = doc.errors.length > 0 || !isMap(doc.contents) ? undefined : doc.get("services");
+  if (!isMap(services)) return [];
+  return services.items.flatMap(({ key, value }) => {
+    if (!isScalar(key) || !isMap(value) || !key.range || !value.range) return [];
+    const image = value.get("image");
+    return [
+      {
+        name: String(key.value),
+        start: key.range[0],
+        end: value.range[2],
+        ...(typeof image === "string" ? { image } : {}),
+      },
+    ];
+  });
+}
+
+/** The service whose data a one-time or scheduled job beside it works on, by the job's name. */
+function jobsService(name: string): string | undefined {
+  const match = /^(?:snapshot|drill)-(.+)$|^(.+)-init$/.exec(name);
+  return match?.[1] ?? match?.[2];
+}
+
+/**
+ * `text`, a stack or a stage of it, with the image in `images` for each service there and its jobs, in
+ * place of the one in `ours`, both by the service's name.
+ */
+export function withServiceImages(
+  text: string,
+  ours: Readonly<Record<string, string>>,
+  images: Readonly<Record<string, string>>,
+): string {
+  let [sent, at] = ["", 0];
+  for (const { name, start, end } of serviceBlocks(text)) {
+    const owner = ours[name] === undefined ? (jobsService(name) ?? name) : name;
+    const [from, to] = [ours[owner], images[owner]];
+    if (from === undefined || to === undefined) continue;
+    sent += text.slice(at, start) + text.slice(start, end).replaceAll(from, () => to);
+    at = end;
+  }
+  return sent + text.slice(at);
 }
 
 /**
@@ -185,31 +283,51 @@ function servicePin(repo: string, committed: readonly Pin[], rendered: Pin): str
  * committed major version stays, so a new OpsCrew pin never moves Postgres from 17 to 18, and
  * those it keeps on their minor too ({@link NO_MINOR_UPDATES}: Meilisearch) keep their minor.
  *
- * The image of a catalog service (124) is also compared by its digest. In this order:
+ * The image of a catalog service (124) is the committed one of the service of that name, and a job's the
+ * one of the service it works for, so two databases of one image never get each other's. Only a service
+ * the committed text lacks, and a text that is no Compose file, look for it by the image. In this order:
  * - the rendered digest under any tag: the committed pin stays, so nothing restarts for a text;
- * - a digest an earlier release pinned ({@link EARLIER_PINS}), of the same major: the rendered pin;
- * - a tag that names only the rendered one's release line, with another digest: the committed pin
- *   stays, since it may be the newer one (Dependabot refreshes such a tag);
- * - everything else as above, by PostgreSQL's major for pgvector and PostGIS.
+ * - another major, or release line, than the rendered one's where that is the user's choice: it stays
+ *   (PostgreSQL's major counts for pgvector and PostGIS);
+ * - a digest an earlier release pinned ({@link EARLIER_PINS}): the rendered pin;
+ * - a tag that names no full version, or the rendered one's, with another digest or none: the committed
+ *   pin stays, since it may be the newer one (Dependabot refreshes such a tag);
+ * - else the higher version, whatever the variant.
+ * Such an image stays as the user wrote it, also without a digest or with Docker Hub's prefix.
  */
 export function keepNewerPins(committed: string, rendered: string): string {
   const images = pinsOf(committed, IMAGE_PIN, 2);
   const actions = pinsOf(committed, ACTION_PIN, 3);
-  const all = [...committed.matchAll(IMAGE_PIN)].map(([text, repo, tag]) => ({
-    repo,
-    tag: tag as string,
-    text,
-  }));
+  const blocks = serviceBlocks(rendered);
+  const theirs = new Map(
+    (blocks.length > 0 ? serviceBlocks(committed) : []).map(({ name, image }) => [name, image]),
+  );
+  const all = [
+    ...[...committed.matchAll(IMAGE_PIN)].map(([text]) => text),
+    ...[...theirs.values()].filter((image) => image !== undefined),
+  ].flatMap((text) => imageOf(text) ?? []);
+  const running = blocks.length > 0 ? serviceImagesOf(rendered) : {};
+  /** The committed service whose image the one at `offset` is; `undefined` when the text has none. */
+  const serviceAt = (offset: number) => {
+    const name = blocks.find(({ start, end }) => offset >= start && offset < end)?.name;
+    if (name === undefined) return undefined;
+    const of = running[name] === undefined ? jobsService(name) : undefined;
+    return [of, name].find((each) => each !== undefined && theirs.has(each));
+  };
   return rendered
-    .replace(IMAGE_PIN, (text, repo: string, tag: string) =>
-      SERVICE_IMAGES.has(repo)
-        ? servicePin(
-            repo,
-            all.filter((pin) => pin.repo === repo),
-            { tag, text },
+    .replace(IMAGE_PIN, (text, repo: string, tag: string, _digest: string, offset: number) => {
+      const pin = imageOf(text);
+      if (pin === undefined || !SERVICE_IMAGES.has(pin.repo)) {
+        return newer(images.get(keyOf(repo, tag)), { tag, text }, listed(NO_MAJOR_UPDATES, repo));
+      }
+      const service = serviceAt(offset);
+      return service === undefined
+        ? pinByImage(
+            all.filter((each) => each.repo === pin.repo),
+            pin,
           )
-        : newer(images.get(keyOf(repo, tag)), { tag, text }, listed(NO_MAJOR_UPDATES, repo)),
-    )
+        : keptServiceImage(theirs.get(service) ?? "", text);
+    })
     .replace(ACTION_PIN, (text, action: string, _commit: string, tag: string) =>
       newer(actions.get(keyOf(action, tag)), { tag, text }),
     );
@@ -220,14 +338,17 @@ export interface MovedServiceImage {
   service: string;
   /** What it runs: `PostgreSQL`. */
   title: string;
-  /** The version inside, before and after: `17.11`, or `17.12 with pgvector 0.8.7`. */
+  /**
+   * The version inside, before and after: `17.11`, or `17.12 with pgvector 0.8.7`. The tags when only
+   * the variant differs, and the image itself before when it was another one than OpsCrew's.
+   */
   from: string;
   to: string;
   /** The extension whose own version changes too. */
   extension?: string;
 }
 
-/** A catalog service kept on an image OpsCrew doesn't know, whose tag names only a release line. */
+/** A catalog service kept on an image OpsCrew doesn't know, whose tag names no full version. */
 export interface KeptServiceImage {
   service: string;
   title: string;
@@ -246,16 +367,9 @@ const INSIDE: ReadonlyMap<string, string> = new Map(
   [...EARLIER_PINS, ...LINE_PINS].map(({ ref, version: inside }) => [digestOf(ref), inside]),
 );
 
-/** `repo:tag@sha256:…` in its parts; `undefined` for any other image. */
-function pinParts(ref: string): { repo: string; pin: Pin } | undefined {
-  const [match] = ref.matchAll(IMAGE_PIN);
-  if (match === undefined || match[0] !== ref) return undefined;
-  return { repo: match[1] as string, pin: { tag: match[2] as string, text: ref } };
-}
-
 /** The version inside a service's image: from OpsCrew's lists, or else what its tag says. */
-function versionInside(repo: string, { tag, text }: Pin): string {
-  const inside = INSIDE.get(digestOf(text));
+function versionInside({ repo, tag, digest }: ServicePin): string {
+  const inside = INSIDE.get(digest ?? "");
   const extension = EXTENSION_IMAGES[repo];
   const parsed = serviceTag(repo, tag);
   if (parsed === undefined) return inside ?? tag;
@@ -302,8 +416,8 @@ export function serviceImagesOf(text: string): Record<string, string> {
 
 /**
  * What happens to the catalog services' images between `before` and `after`, each by service name
- * ({@link serviceImagesOf}): the ones that move to another image, and the ones that stay on an image
- * OpsCrew doesn't know where it pins a full version ({@link keepNewerPins}).
+ * ({@link serviceImagesOf}): every one that moves to another image, whatever it had, and the ones that
+ * stay on an image OpsCrew doesn't know where it pins a full version ({@link keepNewerPins}).
  */
 export function serviceImageChanges(
   before: Readonly<Record<string, string>>,
@@ -311,34 +425,44 @@ export function serviceImageChanges(
 ): ServiceImageChanges {
   const changes: ServiceImageChanges = { moved: [], kept: [] };
   for (const [service, image] of Object.entries(after)) {
-    const [was, now] = [pinParts(before[service] ?? ""), pinParts(image)];
+    const [earlier, now] = [before[service], imageOf(image)];
     const known = now === undefined ? undefined : SERVICE_IMAGES.get(now.repo);
-    if (was === undefined || now === undefined || known === undefined || was.repo !== now.repo) {
-      continue;
-    }
-    const { repo } = now;
-    if (digestOf(was.pin.text) !== digestOf(image)) {
-      const extension = EXTENSION_IMAGES[repo]?.name;
-      const [a, b] = [serviceTag(repo, was.pin.tag), serviceTag(repo, now.pin.tag)];
+    if (earlier === undefined || now === undefined || known === undefined) continue;
+    const was = imageOf(earlier);
+    if (earlier !== image) {
+      // Another text of the same image.
+      if (was?.digest !== undefined && was.digest === now.digest) continue;
+      const same = was !== undefined && SERVICE_IMAGES.get(was.repo)?.title === known.title;
+      const versions = {
+        from: same ? versionInside(was) : (earlier.split("@")[0] as string),
+        to: versionInside(now),
+      };
+      const tags = same && versions.from === versions.to && was.tag !== now.tag;
+      const extension = EXTENSION_IMAGES[now.repo]?.name;
+      const [a, b] = [
+        was?.repo === now.repo ? serviceTag(now.repo, was.tag) : undefined,
+        serviceTag(now.repo, now.tag),
+      ];
       changes.moved.push({
         service,
         title: known.title,
-        from: versionInside(repo, was.pin),
-        to: versionInside(repo, now.pin),
-        ...(extension !== undefined && compareNumbers(a?.numbers ?? [], b?.numbers ?? []) !== 0
+        ...(tags ? { from: was.tag, to: now.tag } : versions),
+        ...(extension !== undefined &&
+        a !== undefined &&
+        compareNumbers(a.numbers, b?.numbers ?? []) !== 0
           ? { extension }
           : {}),
       });
       continue;
     }
-    const ours = pinParts(known.ref)?.pin as Pin;
-    if (now.pin.tag !== ours.tag && hold(repo, now.pin, ours) === 2) {
+    const ours = imageOf(known.ref) as ServicePin;
+    if (now.tag !== ours.tag && hold(now, ours) === 2) {
       changes.kept.push({
         service,
         title: known.title,
         image,
         ours: known.ref,
-        version: versionInside(repo, ours),
+        version: versionInside(ours),
       });
     }
   }
