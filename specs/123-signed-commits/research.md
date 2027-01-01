@@ -34,7 +34,7 @@ image must be built from the signed commit on a machine the host doesn't command
 Docker warns that a host short of memory starts killing processes, Docker's included
 (<https://docs.docker.com/engine/containers/resource_constraints/>). The `docker-container` build driver takes `memory` and
 `cpu-quota` limits and loads the result with `--load`
-(<https://docs.docker.com/build/builders/drivers/docker-container/>). How much common apps need to build is **UNVERIFIED**.
+(<https://docs.docker.com/build/builders/drivers/docker-container/>). How much common apps need: R9.
 
 ## R3. The deploy's steps exist without any platform
 
@@ -130,3 +130,22 @@ where they are; and a release is picked up later if the server was off.
 - The signer: compose files and deploy scripts come from the signed commit and run as `deploy`, so a signer is root
   on the server in practice. That is as much as the deploy key can do today.
 - Git names commits by SHA-1. What a crafted collision could do here was not studied: **UNVERIFIED**.
+
+## R9. How much memory an image build needs
+
+Measured on 2027-01-01 on GitHub's Linux machines (`ubuntu-24.04`, amd64). Each app's own Dockerfile was built without a cache by
+a `docker-container` builder with that limit and no swap:
+
+| App | 512 MB to 1.5 GB | 2 GB | 4 GB |
+|---|---|---|---|
+| [umami](https://github.com/umami-software/umami) at `5144ae1` (Next.js) | killed | built in 84 s | built in 110 s |
+| [mealie](https://github.com/mealie-recipes/mealie) at `cc2962f` (Nuxt and Python) | killed | built in 91 s | built in 88 s |
+| [linkwarden](https://github.com/linkwarden/linkwarden) at `3299696` (Next.js, a monorepo) | killed | killed | built in 291 s |
+
+The limits tried were 512 MB, 768 MB, 1 GB, 1.5 GB, 2 GB and 4 GB. Six tiny example apps had built within 384 to 448 MB.
+
+- **An app of a usual size needs about 2 GB free, a larger one up to 4 GB.** A server with 2 GB has about 448 MB free beside a
+  running app, so it can't build one. One with 4 GB can, when the app leaves room.
+- The builder's limit works as Docker says: the build was killed inside it, and the machine went on.
+- The peak tells nothing: it includes the file cache, which grows to the limit.
+- Not measured: arm64, a build with a warm cache, other languages, and how slow the site gets meanwhile.
