@@ -245,6 +245,7 @@ describe.skipIf(!shWorks())("the build's script (T12706)", () => {
           TAG: "ghcr.io/acme/shop:1",
           IMAGE: "ghcr.io/acme/shop:1",
           DIGEST: "a".repeat(64),
+          APP_IMAGE_BASE: "registry.example.com/acme/shop",
           CI_COMMIT_SHA: "b".repeat(40),
           ...env,
         },

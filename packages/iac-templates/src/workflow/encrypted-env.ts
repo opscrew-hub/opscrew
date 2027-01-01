@@ -38,7 +38,7 @@ import {
 } from "@opscrew/core";
 import { type DeployPlan, linuxGsmOf } from "@opscrew/plan-schema";
 import { isBuildValue } from "../docker/stacks";
-import { composeEnvironmentNames } from "../runtime";
+import { composeEnvironmentNames } from "../runtime/compose-environment";
 import { encryptedFilesOf } from "../runtime/encrypted-files";
 import {
   ENCRYPTED_READER_FILE,
