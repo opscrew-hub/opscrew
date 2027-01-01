@@ -91,7 +91,7 @@ describe.each(PROVIDERS)("a container game's agent from %s (#589)", (provider) =
     for (const script of uploads(planOn(provider, { agent: AGENT }))) {
       const start = script.indexOf("START_SCRIPT_TMP=");
       for (const part of [
-        "umask 077 && cat > /srv/apps/shop/game-agent.env",
+        "umask 077 && cat > /srv/apps/shop/.upload/game-agent.env",
         "mkdir -p game-data/d",
         "touch game-agent.audit.jsonl && chmod 0640 game-agent.audit.jsonl",
         "OPSCREW_DEPLOY_UID=%s",
@@ -155,6 +155,8 @@ describe.each(PROVIDERS)("a container game's agent from %s (#589)", (provider) =
           [
             "set -eu",
             "SSH_OPTS= DEPLOY_HOST=server",
+            "upload_failed() { exit 1; }",
+            'mkdir "$WORK/srv/apps/shop/.upload"',
             `ssh() { shift; echo "ssh $*" >> "$WORK/calls.log"; sh -c "$*"; }`,
             ...lines,
           ],
@@ -171,14 +173,14 @@ describe.each(PROVIDERS)("a container game's agent from %s (#589)", (provider) =
         if (status !== 0) {
           // Nothing reached the server.
           expect(existsSync(`${work}/calls.log`)).toBe(false);
-          expect(existsSync(`${app}/game-agent.env`)).toBe(false);
+          expect(existsSync(`${app}/.upload/game-agent.env`)).toBe(false);
           return { output: result.output };
         }
         return {
           output: result.output,
           calls: readFileSync(`${work}/calls.log`, "utf8"),
-          file: readFileSync(`${app}/game-agent.env`, "utf8"),
-          mode: statSync(`${app}/game-agent.env`).mode & 0o777,
+          file: readFileSync(`${app}/.upload/game-agent.env`, "utf8"),
+          mode: statSync(`${app}/.upload/game-agent.env`).mode & 0o777,
           env: readFileSync(`${app}/.env`, "utf8"),
           data: statSync(`${app}/game-data/d`).isDirectory(),
           audit: statSync(`${app}/game-agent.audit.jsonl`),
@@ -296,7 +298,7 @@ describe("what each platform needs of its own (#589)", () => {
       expect(lines).toHaveLength(2);
       for (const line of lines) expect(line).not.toMatch(/\bssh\b/);
       expect(lines.join("\n")).toContain(
-        "| ( umask 077 && cat > /srv/apps/shop-staging/game-agent.env )",
+        "| ( umask 077 && cat > /srv/apps/shop-staging/.upload/game-agent.env )",
       );
     }
   });

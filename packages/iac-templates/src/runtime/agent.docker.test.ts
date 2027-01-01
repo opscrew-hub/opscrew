@@ -499,11 +499,13 @@ describe.skipIf(reason !== undefined)("OpsCrew's agent on Docker", { timeout: 60
       OPSCREW_AGENT_TOKEN: TOKEN,
     };
     // The deploy's upload lines: agent.env, the ids in .env, and `upload running`.
+    mkdirSync(`${dir}/.upload`, { recursive: true });
     const upload = deployLines(
       agentUploadLines(dir, (command) => `sh -c '${command}'`),
       uploadEnv,
     );
     expect(upload.status, `${upload.stdout}${upload.stderr}`).toBe(0);
+    renameSync(`${dir}/.upload/agent.env`, `${dir}/agent.env`);
 
     for (const ref of pulled) docker(["pull", "-q", ref]);
     docker([
@@ -923,11 +925,13 @@ describe.skipIf(reason !== undefined)("OpsCrew's agent on Docker", { timeout: 60
         networks: ["internal"],
       },
     });
+    mkdirSync(`${dir}/.upload`, { recursive: true });
     const upload = deployLines(
       agentUploadLines(dir, (command) => `sh -c '${command}'`, plan),
       uploadEnv,
     );
     expect(upload.status, `${upload.stdout}${upload.stderr}`).toBe(0);
+    renameSync(`${dir}/.upload/agent.env`, `${dir}/agent.env`);
     const list = `${dir}/${ACTIVE_WORKERS_DIR}/mailer`;
     writeFileSync(list, "app\nw-2\n");
     const connected = dashboard.firsts.length;

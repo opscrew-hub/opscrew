@@ -300,8 +300,8 @@ export async function applyLocal(
 }
 
 /**
- * Before `app.env` in the app's `folder` changes, what the workflow's write of it does
- * (`appEnvWrite`): an earlier switch's marker goes, and the `app.env` the app runs with stays as
+ * Before `app.env` in the app's `folder` changes, what the workflow's upload of it does
+ * (`uploads.ts` of `@opscrew/iac-templates`): an earlier switch's marker goes, and the `app.env` the app runs with stays as
  * `app.env.previous` (owner-only), or an earlier one goes when there is none. The localhost
  * target's own workflow writes there too, so a rollback puts back only values the app ran with.
  */

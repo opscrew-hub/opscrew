@@ -126,7 +126,7 @@ describe("the deploy on the nginx edge", () => {
   it("uploads the nginx additions and puts them next to the site", () => {
     const c = { ...ctx, additions: true };
     expect(step(dnsOnly, c, "Upload runtime files and environment").run).toContain(
-      ' opscrew/runtime/compose.yaml opscrew/runtime/edge opscrew/proxy/additions.nginx "deploy@${HOST}:/srv/apps/shop/"\n',
+      ' opscrew/runtime/compose.yaml opscrew/runtime/edge opscrew/proxy/additions.nginx "deploy@${HOST}:/srv/apps/shop/.upload/" || upload_failed\n',
     );
     expect(edgePart(dnsOnly, c)).toContain(
       '  cp additions.nginx "$EDGE_DIR"/sites/shop.additions\n',

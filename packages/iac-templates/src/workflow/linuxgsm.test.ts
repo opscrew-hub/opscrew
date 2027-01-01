@@ -456,7 +456,7 @@ describe("bare-metal LinuxGSM deployment (#367)", () => {
         .map((file) => file.content)
         .join("\n");
       expect(text).not.toContain(".values.before");
-      expect(text).toContain("snapshot.sh.new");
+      expect(text).toContain("/.upload/snapshot.sh");
       expect(text).toContain("snapshot.sh take scheduled");
       expect(text).toContain("| crontab -");
     },

@@ -326,7 +326,6 @@ export {
 export {
   ENCRYPTED_ENV_NAMES_FILE,
   ENCRYPTED_ENV_NAMES_VAR,
-  encryptedEnvNamesWrite,
   encryptedEnvNamesWriteCommand,
   fileBuildSecrets,
   readsFromEncryptedFile,

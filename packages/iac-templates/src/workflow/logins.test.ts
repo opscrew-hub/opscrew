@@ -52,9 +52,9 @@ describe("the release's env file, release.db.env (047)", () => {
   it("is written owner-only next to app.env, from its deploy secret", () => {
     const content = workflow(withLogins(serverPlan()));
     const lines = content.split("\n");
-    const app = lines.findIndex((line) => line.includes("cat > /srv/apps/shop/app.env"));
+    const app = lines.findIndex((line) => line.includes("cat > /srv/apps/shop/.upload/app.env"));
     expect(lines[app + 1]?.trim()).toBe(
-      `printf '%s\\n' "\${OPSCREW_RELEASE_DB_ENV}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop/release.db.env'`,
+      `printf '%s\\n' "\${OPSCREW_RELEASE_DB_ENV}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop/.upload/release.db.env' || upload_failed`,
     );
     expect(content).toContain(
       "    OPSCREW_RELEASE_DB_ENV: ${{ secrets.OPSCREW_RELEASE_DB_ENV }}\n",
@@ -69,7 +69,7 @@ describe("the release's env file, release.db.env (047)", () => {
   it("is written by the deploy on this computer too", () => {
     const content = workflow(withLogins(inEnvironment(localhostPlan(), { runner: "local" })));
     expect(content).toContain(
-      `printf '%s\\n' "\${OPSCREW_RELEASE_DB_ENV}" | (umask 077 && cat > "$dir"/release.db.env)`,
+      `printf '%s\\n' "\${OPSCREW_RELEASE_DB_ENV}" | (umask 077 && cat > "$dir"/.upload/release.db.env)`,
     );
   });
 
@@ -93,7 +93,7 @@ describe("the release's env file, release.db.env (047)", () => {
       prodRun.indexOf("mkdir -p /srv/apps/shop"),
     );
     expect(prodRun.indexOf("OPSCREW_RELEASE_DB_ENV")).toBeLessThan(
-      prodRun.indexOf("cat > /srv/apps/shop/app.env"),
+      prodRun.indexOf("cat > /srv/apps/shop/.upload/app.env"),
     );
     for (const line of prodRun
       .split("\n")
@@ -218,10 +218,12 @@ describe("the release's env file, release.db.env (047)", () => {
         expect(ok.status, ok.stderr).toBe(0);
         expect(`${ok.stdout ?? ""}\n${ok.stderr ?? ""}`).not.toContain("owner-secret-val");
         expect(`${ok.stdout ?? ""}\n${ok.stderr ?? ""}`).not.toContain("runtime-secret-val");
-        expect(readFileSync(join(remoteDir, "app.env"), "utf8").trim()).toBe(
+        expect(readFileSync(join(remoteDir, ".upload/app.env"), "utf8").trim()).toBe(
           baseEnv.OPSCREW_APP_ENV,
         );
-        expect(readFileSync(join(remoteDir, "release.db.env"), "utf8").trim()).toBe(validRelease);
+        expect(readFileSync(join(remoteDir, ".upload/release.db.env"), "utf8").trim()).toBe(
+          validRelease,
+        );
 
         // Shared-login workflow continues to succeed with no OPSCREW_RELEASE_DB_ENV set.
         const sharedRun = `${stubPrelude}\n${getUpload(serverPlan())}`;
@@ -430,7 +432,9 @@ describe("the deploy workflow with a PostgreSQL's own logins (047)", () => {
         where,
       ).toEqual([]);
       const uploaded = runs(content).flatMap((run) =>
-        [...run.matchAll(/<<'SNAPSHOT'\n([\s\S]*?)\nSNAPSHOT$/gm)].map((match) => match[1]),
+        [...run.matchAll(/<<'SNAPSHOT' \|\| upload_failed\n([\s\S]*?)\nSNAPSHOT$/gm)].map(
+          (match) => match[1],
+        ),
       );
       for (const server of servers) {
         expect(uploaded, `${where}: ${server}'s snapshot.sh`).toContain(

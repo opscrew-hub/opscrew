@@ -399,7 +399,7 @@ describe("a native game with services on extra servers (093)", () => {
         `\${{ secrets.${DEPLOY_SECRETS.appEnv} }}`,
       );
       expect(login?.text).toContain("umask 077");
-      expect(login?.text).toContain("cat > /srv/apps/bot/app.env");
+      expect(login?.text).toContain("cat > /srv/apps/bot/.upload/app.env");
       expect(login?.text).toContain("mkdir -p /srv/apps/bot");
       for (const { text } of gameHostSteps(plan)) expect(text).not.toContain("docker compose");
     });
@@ -408,7 +408,7 @@ describe("a native game with services on extra servers (093)", () => {
       const plan = nativeServersPlan({ host: "own", game: "armarserver", serverRunner: true });
       const login = deploySteps(plan).find(({ name }) => name === LOGIN);
       expect(login?.text).toContain("dir=/srv/apps/bot");
-      expect(login?.text).toContain('cat > "$dir"/app.env');
+      expect(login?.text).toContain('cat > "$dir"/.upload/app.env');
       expect(login?.text).not.toContain("ssh ");
     });
   });

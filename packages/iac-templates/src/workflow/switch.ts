@@ -185,6 +185,7 @@ import {
   companionServices,
   environmentName,
   healthPath,
+  INTO_ENV,
   MOVE_COPIED,
   MOVE_HELD_TEST,
   MOVE_HOLD_SENTINEL,
@@ -228,6 +229,7 @@ import {
   storageSnapshotsDir,
   vectorStays,
 } from "./snapshots";
+import { PUT_OVER } from "./uploads";
 
 /**
  * The first lines of every script (contracts/localhost.md "The script roots"): the apps' and the
@@ -350,7 +352,7 @@ const CANARY_RUN_FILE = ".canary.run";
 /**
  * The marker of a switch in the app's folder: the start script leaves it once its switch wrote
  * `.env`, from when the app's containers may run the values `app.env` holds. Every write of
- * `app.env` removes it first ({@link appEnvWrite}, and this computer's `applyLocal`): on each of
+ * `app.env` removes it first (`uploads.ts`, and this computer's `applyLocal`): on each of
  * the app's servers, the upload of this run's values before any start. The app's start script
  * removes it as well once the deploy may go on, for a start with no write of `app.env` before it
  * (this computer's rollback). A rollout of new values with the image the app already runs
@@ -390,21 +392,13 @@ function markSwitched(
     : `${marked} && ${RETIRE_ENCRYPTED_ENV_NAMES}`;
 }
 
-/**
- * The command that writes `app.env` in the app's folder `dir` from its stdin, owner-only. The
- * `app.env` it replaces stays beside it as `app.env.previous`, also owner-only, and an earlier
- * one goes when there is none, so the rollback puts back the values the running containers have
- * ({@link valuesChanged}). The marker of the last switch goes first ({@link START_SWITCHED}): no
- * container runs the new values yet.
- */
-export function appEnvWrite(dir: string): string {
-  const path = `${dir}/app.env`;
-  return `rm -f ${dir}/${START_SWITCHED} && umask 077 && { if [ -f ${path} ]; then cp -p ${path} ${path}.previous; else rm -f ${path}.previous; fi; } && cat > ${path}`;
-}
+/** Keeps `.env`, the running version's, as `.env.previous` in the app's folder: whole, or not at all. */
+export const KEEP_ENV =
+  "cp .env .env.previous.new && mv -f .env.previous.new .env.previous || exit 1";
 
 /**
  * The command a pipeline runs before it changes anything in the app's folder `dir`: the kept values
- * of the last deploy ({@link appEnvWrite}, their names too) and its marker ({@link START_SWITCHED})
+ * of the last deploy (`uploads.ts`, their names too) and its marker ({@link START_SWITCHED})
  * go. A run that then fails before it writes `app.env` has no switch and no earlier values to its
  * name, so its rollback leaves the running version and its values alone. GitHub's, Forgejo's and
  * Gitea's jobs need none: there a step tells the rollback how far the run got ({@link keepValues}).
@@ -458,6 +452,14 @@ const MASK_UNION_AWK = [
 ].join(" ");
 
 /**
+ * Puts the file `from` back as `to` in the app's folder, with {@link PUT_OVER}: in the file that
+ * OpsCrew's agent for the dashboard reads, and on a full disk as another file of that name.
+ */
+function putBack(from: string, to: string): string {
+  return `{ { [ -f ${to} ] && put_over ${from} ${to}; } || mv -f ${from} ${to}; }`;
+}
+
+/**
  * The script (POSIX sh, `$1` = the run's id) that puts back, in the app's folder, the values a step
  * of that run kept before the start ({@link keepValues}): `app.env` byte for byte, with its mode and
  * owner (gone when there was none), and `mask.re` as the union of the kept one and the current one
@@ -465,7 +467,8 @@ const MASK_UNION_AWK = [
  * there, such as a copy's services'. The run's own decrypted files go ({@link forgetFilesCommands}).
  * It then removes the kept copy. A copy another run kept, or one
  * never finished, stays as it is ({@link OTHER_RUN_VALUES}), and without one nothing changes
- * ({@link NO_KEPT_VALUES}); a copy it could not put back stays too. A canary or move-waiting start
+ * ({@link NO_KEPT_VALUES}); what it could not put back stays there. A full disk stops neither
+ * `app.env` nor the names, and leaves `mask.re` whole. A canary or move-waiting start
  * doesn't mark the switch, so it leaves its run's copy there: a later run that fails before its own
  * keep only warns that the copy is not its own, and changes nothing (accepted, #331's re-review).
  */
@@ -477,22 +480,26 @@ export function valuesBackCommands(plan: DeployPlan): string[] {
     `if [ ! -d ${appFolder(plan)}/${kept} ]; then exit ${NO_KEPT_VALUES}; fi`,
     `cd ${appFolder(plan)} || exit 1`,
     `if [ -z "\${1:-}" ] || [ "$(cat ${kept}/${KEPT_RUN} 2> /dev/null)" != "$1" ]; then exit ${OTHER_RUN_VALUES}; fi`,
-    `if [ -f ${kept}/app.env ]; then cp -p ${kept}/app.env app.env || exit 1; else rm -f app.env || exit 1; fi`,
+    ...PUT_OVER,
+    `if [ -f ${kept}/app.env ]; then ${putBack(`${kept}/app.env`, "app.env")} || exit 1; else rm -f app.env || exit 1; fi`,
     ...(plan.environment?.encryptedEnvFile === undefined
       ? []
       : [
-          `if [ -f ${kept}/${ENCRYPTED_ENV_NAMES_FILE} ]; then cp -p ${kept}/${ENCRYPTED_ENV_NAMES_FILE} ${ENCRYPTED_ENV_NAMES_FILE} || exit 1; else rm -f ${ENCRYPTED_ENV_NAMES_FILE} || exit 1; fi`,
+          `if [ -f ${kept}/${ENCRYPTED_ENV_NAMES_FILE} ]; then mv -f ${kept}/${ENCRYPTED_ENV_NAMES_FILE} ${ENCRYPTED_ENV_NAMES_FILE} || exit 1; else rm -f ${ENCRYPTED_ENV_NAMES_FILE} || exit 1; fi`,
         ]),
     `if [ -f ${kept}/mask.re ] && [ -f mask.re ]; then`,
     `  mask="$(LC_ALL=C awk ${shellQuote(MASK_UNION_AWK)} ${kept}/mask.re mask.re)" || exit 1`,
-    `  printf '%s' "$mask" > mask.re || exit 1`,
+    `  (umask 077; printf '%s' "$mask" > ${kept}/mask.new) && put_over ${kept}/mask.new mask.re || exit 1`,
     `elif [ -f ${kept}/mask.re ]; then`,
-    `  cp -p ${kept}/mask.re mask.re || exit 1`,
+    `  mv -f ${kept}/mask.re mask.re || exit 1`,
     "fi",
     ...forgetFilesCommands(plan),
     `rm -rf ${kept}`,
   ];
 }
+
+/** In the app's folder: the masking file a rollback writes, before its text goes into `mask.re`. */
+const NEW_MASK = ".mask.new";
 
 /**
  * The rollback's first lines about the app's values on `server`: `values` is set when this run's
@@ -503,9 +510,10 @@ export function valuesBackCommands(plan: DeployPlan): string[] {
  * go back with them (116).
  */
 function valuesChanged(plan: DeployPlan, server: string, preview = false): string[] {
-  const mask = maskFileScript(plan, server, ".");
+  const mask = maskFileScript(plan, server, ".", NEW_MASK);
   const encNames = plan.environment?.encryptedEnvFile !== undefined;
   return [
+    ...PUT_OVER,
     "values=",
     "if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi",
     ...(encNames
@@ -517,14 +525,19 @@ function valuesChanged(plan: DeployPlan, server: string, preview = false): strin
     '  if [ -n "$values" ]; then',
     ...(encNames
       ? [
-          "    if [ -f app.env.previous ]; then cp -p app.env.previous app.env; fi",
-          `    if [ -f ${ENCRYPTED_ENV_NAMES_FILE}.previous ]; then cp -p ${ENCRYPTED_ENV_NAMES_FILE}.previous ${ENCRYPTED_ENV_NAMES_FILE}; else rm -f ${ENCRYPTED_ENV_NAMES_FILE}; fi`,
+          `    if [ -f app.env.previous ]; then ${putBack("app.env.previous", "app.env")}; fi`,
+          `    if [ -f ${ENCRYPTED_ENV_NAMES_FILE}.previous ]; then mv -f ${ENCRYPTED_ENV_NAMES_FILE}.previous ${ENCRYPTED_ENV_NAMES_FILE}; else rm -f ${ENCRYPTED_ENV_NAMES_FILE}; fi`,
         ]
       : [
-          "    cp -p app.env.previous app.env",
+          `    ${putBack("app.env.previous", "app.env")}`,
           ...(preview ? [] : [`    [ ! -f ${START_SWITCHED} ] || ${RESTORE_ENCRYPTED_ENV_NAMES}`]),
         ]),
-    ...(mask === "" ? [] : [`    bash -c ${shellQuote(mask)} >&2`]),
+    ...(mask === ""
+      ? []
+      : [
+          `    bash -c ${shellQuote(mask)} >&2`,
+          `    if [ -f mask.re ]; then put_over ${NEW_MASK} mask.re; rm -f ${NEW_MASK}; else mv -f ${NEW_MASK} mask.re; fi`,
+        ]),
     "  fi",
     "}",
   ];
@@ -592,7 +605,7 @@ export function writeEnvKeepingExisting(
         ]
       : []),
   ];
-  return `{ ${emitLines.join(" && ")} && { [ ! -e .env ] || sed '${dropPatterns}' .env; }; } > .env.tmp && mv -f .env.tmp .env`;
+  return `{ ${emitLines.join(" && ")} && { [ ! -e .env ] || sed '${dropPatterns}' .env; }; } ${INTO_ENV}`;
 }
 
 /**
@@ -600,7 +613,7 @@ export function writeEnvKeepingExisting(
  * when the server runs behind a dynamic-VPC managed load balancer (DigitalOcean) so plain
  * `docker compose ps/exec/logs` always have the variable without needing shell exports.
  */
-export const WRITE_ENV = "printf 'APP_IMAGE=%s\\n' \"$APP_IMAGE\" > .env";
+export const WRITE_ENV = `printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" ${INTO_ENV}`;
 
 function writeEnvFor(plan: DeployPlan, server: string, base: string = WRITE_ENV): string {
   const bind = loadBalancerPrivateBind(plan, server);
@@ -1417,7 +1430,8 @@ export function recordProcesses(services: readonly string[], scaled = false): st
       ? [`  if idle_worker "$service"; then echo "$service" >> ${IDLE_PROCESSES}; continue; fi`]
       : []),
     '  if [ -n "$(docker compose ps -q "$service")" ]; then echo "$service"; fi',
-    `done > ${PREVIOUS_PROCESSES}`,
+    `done > ${PREVIOUS_PROCESSES}.new`,
+    `mv -f ${PREVIOUS_PROCESSES}.new ${PREVIOUS_PROCESSES}`,
   ];
 }
 
@@ -5603,10 +5617,10 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
     ...(canary ? [...canaryPercentCheck(), ...closedCanaryRefusal(plan)] : []),
     ...(canary
       ? [
-          'if [ "$_ctrl_rb" != 1 ] && [ "$MODE" != canary ]; then rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi; fi',
+          `if [ "$_ctrl_rb" != 1 ] && [ "$MODE" != canary ]; then if [ -f .env ]; then ${KEEP_ENV}; else rm -f .env.previous; fi; fi`,
         ]
       : [
-          'if [ "$_ctrl_rb" != 1 ]; then rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi; fi',
+          `if [ "$_ctrl_rb" != 1 ]; then if [ -f .env ]; then ${KEEP_ENV}; else rm -f .env.previous; fi; fi`,
         ]),
     'export APP_IMAGE="$target"',
     'RUN_IMAGE="$target"',

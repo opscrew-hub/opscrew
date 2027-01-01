@@ -201,6 +201,7 @@ import {
   secret,
   selfHosted,
   serviceEnvSecret,
+  uploadDir,
   VALUES_ONLY_INPUT,
   valuesOnlyMayGoBack,
   WORKER_DB_ENV,
@@ -219,7 +220,6 @@ import {
 import {
   ACTIVE_COPIES_NOTICE_PREFIX,
   ACTIVE_WORKERS_NOTICE_PREFIX,
-  appEnvWrite,
   appFolder,
   appHoldCommands,
   CLOSED_NOTICE_PREFIX,
@@ -236,6 +236,7 @@ import {
   HELD_STOP,
   heldProbe,
   heldSaid,
+  KEEP_ENV,
   KEPT_START_SCRIPT,
   keepValues,
   MOVE_COPIED_NOTICE,
@@ -390,6 +391,8 @@ export {
   STOPPED_MARKER,
   switchCommands,
 } from "./switch";
+
+import { orUploadFailed, uploadPlace, uploadStart } from "./uploads";
 
 /**
  * The Cloudflare Access service token the deploy workflow reaches SSH through the tunnel with
@@ -726,6 +729,9 @@ function runBlock(script: readonly string[]): string[] {
     .map((line) => (line.length > 0 ? `    ${line}` : ""));
 }
 
+/** How messages name the app's server. */
+const APP_SERVER_WORDS = "the app's server";
+
 /** The lines of a server script for a `run: |` block, ended by the heredoc's `REMOTE`. */
 function remote(script: readonly string[]): string[] {
   return [...runBlock(script), "    REMOTE"];
@@ -738,7 +744,7 @@ const OVER_SSH: On = (command) => `ssh "\${ssh_opts[@]}" "deploy@\${HOST}" '${co
 const openFilesLines = (plan: DeployPlan) =>
   openEncryptedFilesLines(plan, { from: "tag" }).map((line) => `    ${line}`);
 const putFilesLines = (plan: DeployPlan, dir: string, on: On) =>
-  putEncryptedFilesLines(plan, dir, '"$IMAGE"', on).map((line) => `    ${line}`);
+  putEncryptedFilesLines(plan, dir, '"$IMAGE"', on, orUploadFailed).map((line) => `    ${line}`);
 
 /** Shown when the origin certificate's deploy secret holds no certificate and key. */
 function originTlsMissing(plan: DeployPlan): string {
@@ -759,8 +765,8 @@ function originTlsUpload(plan: DeployPlan, dir: string, on: On): string[] {
     '      *"-----BEGIN CERTIFICATE-----"*"PRIVATE KEY-----"*) ;;',
     `      *) echo "${originTlsMissing(plan)}"; exit 1 ;;`,
     "    esac",
-    `    printf '%s\\n' ${value} | sed '/-BEGIN [A-Z ]*PRIVATE KEY-/,$d' | ${on(`umask 077 && mkdir -p ${dir} && chmod 700 ${dir} && cat > ${dir}/origin.pem.new`)}`,
-    `    printf '%s\\n' ${value} | sed -n '/-BEGIN [A-Z ]*PRIVATE KEY-/,$p' | ${on(`umask 077 && cat > ${dir}/origin.key.new`)}`,
+    `    printf '%s\\n' ${value} | sed '/-BEGIN [A-Z ]*PRIVATE KEY-/,$d' | ${on(`umask 077 && mkdir -p ${dir} && chmod 700 ${dir} && cat > ${dir}/origin.pem.new`)} || upload_failed`,
+    `    printf '%s\\n' ${value} | sed -n '/-BEGIN [A-Z ]*PRIVATE KEY-/,$p' | ${on(`umask 077 && cat > ${dir}/origin.key.new`)} || upload_failed`,
   ];
 }
 
@@ -806,7 +812,7 @@ function originTokenUpload(plan: DeployPlan, dir: string, on: On): string[] {
     '      origin_pattern="${origin_pattern:+${origin_pattern}|}${_tok}"',
     `    done <<< "\${${DEPLOY_SECRETS.edgeOriginToken}:-}"`,
     `    if [ "$origin_count" -lt 1 ] || [ "$origin_count" -gt 2 ]; then echo "${missing}"; exit 1; fi`,
-    `    ${render} | ${on(`umask 077 && mkdir -p ${dir} && chmod 700 ${dir} && cat > ${dir}/${file}.new`)}`,
+    `    ${render} | ${on(`umask 077 && mkdir -p ${dir} && chmod 700 ${dir} && cat > ${dir}/${file}.new`)} || upload_failed`,
     "    unset _tok origin_pattern origin_count",
   ];
 }
@@ -820,7 +826,7 @@ function cloudflareDnsTokenUpload(plan: DeployPlan, on: On): string[] {
   const missing = `::error::The deploy secret ${readSecretName(plan, DEPLOY_SECRETS.cloudflareDnsToken)} must hold a zone-scoped Cloudflare Zone:DNS:Edit token for Caddy DNS-01 TLS. Run \\\`${provisionCommand(plan)}\\\` again to set it, then deploy again.`;
   return [
     `    if [ -z "\${${DEPLOY_SECRETS.cloudflareDnsToken}:-}" ]; then echo "${missing}"; exit 1; fi`,
-    `    printf 'CLOUDFLARE_API_TOKEN=%s\\n' "\${${DEPLOY_SECRETS.cloudflareDnsToken}}" | ${on(`umask 077 && mkdir -p ${EDGE_DIR}/tls && chmod 700 ${EDGE_DIR}/tls && cat > ${EDGE_DIR}/tls/cloudflare-dns.env.new && mv -f ${EDGE_DIR}/tls/cloudflare-dns.env.new ${EDGE_DIR}/tls/cloudflare-dns.env`)}`,
+    `    printf 'CLOUDFLARE_API_TOKEN=%s\\n' "\${${DEPLOY_SECRETS.cloudflareDnsToken}}" | ${on(`umask 077 && mkdir -p ${EDGE_DIR}/tls && chmod 700 ${EDGE_DIR}/tls && cat > ${EDGE_DIR}/tls/cloudflare-dns.env.new && mv -f ${EDGE_DIR}/tls/cloudflare-dns.env.new ${EDGE_DIR}/tls/cloudflare-dns.env`)} || upload_failed`,
   ];
 }
 
@@ -845,7 +851,7 @@ function basicAuthUpload(plan: DeployPlan, dir: string, on: On): string[] {
   return [
     `    IFS=: read -r _ba_user _ba_hash <<< "\${${DEPLOY_SECRETS.basicAuth}:-}"`,
     `    ${basicAuthShellCheck(`echo "${missing}"; exit 1`)}`,
-    `    ${render} | ${on(`umask 077 && mkdir -p ${dir} && chmod 700 ${dir} && cat > ${dir}/${file}.new`)}`,
+    `    ${render} | ${on(`umask 077 && mkdir -p ${dir} && chmod 700 ${dir} && cat > ${dir}/${file}.new`)} || upload_failed`,
     "    unset _ba_user _ba_hash",
   ];
 }
@@ -887,9 +893,9 @@ function releaseDbEnvPreflightStep(plan: DeployPlan): string[] {
 
 /**
  * Each env file onto the machine on the stdin of a command `on` it, from its secret (the step's
- * variable of the same name), never in a command line or the log; `dir` is the app's folder.
- * `app.env` keeps the one it replaces for the rollback ({@link appEnvWrite}); the names of its
- * decrypted values go right before it.
+ * variable of the same name), never in a command line or the log, into the upload's folder
+ * (`uploads.ts`) in the app's folder `dir`; the names of the decrypted values go right before
+ * `app.env`.
  */
 function envFileWrites(
   envFiles: readonly EnvFile[],
@@ -899,16 +905,11 @@ function envFileWrites(
 ): string[] {
   return envFiles.flatMap((env) => {
     const value = env.required ? `"\${${env.secret}}"` : `"\${${env.secret}:-}"`;
-    const write =
-      env.file === APP_ENV_FILE.file ? appEnvWrite(dir) : `umask 077 && cat > ${dir}/${env.file}`;
-    const line = `    printf '%s\\n' ${value} | ${on(write)}`;
+    const write = `umask 077 && cat > ${uploadDir(dir)}/${env.file}`;
+    const line = `    ${orUploadFailed(`printf '%s\\n' ${value} | ${on(write)}`)}`;
     if (env.file !== APP_ENV_FILE.file || plan === undefined) return [line];
-    const names = encryptedEnvNamesWriteCommand(plan, dir, on);
-    return [
-      ...(names === undefined ? [] : [`    ${names}`]),
-      line,
-      ...encryptedEnvNamesRemoval(plan, dir).map((removal) => `    ${on(removal)}`),
-    ];
+    const names = encryptedEnvNamesWriteCommand(plan, uploadDir(dir), on);
+    return [...(names === undefined ? [] : [`    ${orUploadFailed(names)}`]), line];
   });
 }
 
@@ -919,13 +920,37 @@ function envFileWrites(
 const THIS_RUN = '"$GITHUB_RUN_ID.${GITHUB_RUN_ATTEMPT:-1}"';
 
 /**
- * The line before a step's writes of `app.env` and `mask.re` in the app's folder `dir` on the
- * machine `on` reaches, before any start there: it keeps both as they are, for this run
+ * The line before a step's upload gets in place ({@link placeLines}) in the app's folder `dir` on the
+ * machine `on` reaches, before any start there: it keeps `app.env` and `mask.re` as they are, for this run
  * ({@link keepValues}). When this or a later step fails before the start, the rollback step puts
  * them back ({@link valuesBackBeforeStart}); the switch there removes them ({@link VALUES_BEFORE}).
  */
 function keepValuesLine(dir: string, on: On, plan?: DeployPlan): string {
-  return `    printf '%s\\n' ${THIS_RUN} | ${on(keepValues(dir, plan))}`;
+  return `    ${orUploadFailed(`printf '%s\\n' ${THIS_RUN} | ${on(keepValues(dir, plan))}`)}`;
+}
+
+/** The start of a step's upload to the app's folder `dir` on the machine `on` reaches. */
+function uploadLines(dir: string, on: On, machine: string, tls?: string): string[] {
+  const say = (message: string) => `printf '::error::%s\\n' ${message}`;
+  const to = { dir, on, machine, say, ...(tls === undefined ? {} : { tls }) };
+  return uploadStart(to).map((line) => `    ${line}`);
+}
+
+/** The end of a step's upload: all of it in place ({@link uploadPlace}). */
+function placeLines(dir: string, on: On): string[] {
+  return uploadPlace(dir, on).map((line) => `    ${line}`);
+}
+
+/** {@link maskFileWrite} into a step's upload. */
+function maskLines(
+  plan: DeployPlan,
+  server: string,
+  envFiles: readonly EnvFile[],
+  dir: string,
+  on: On,
+): string[] {
+  const lines = maskFileWrite(plan, server, envFiles, uploadDir(dir), on);
+  return lines.map((line, i) => `    ${i === lines.length - 1 ? orUploadFailed(line) : line}`);
 }
 
 /** The `id` of the upload, the step that keeps the values on the app's machine. */
@@ -960,15 +985,15 @@ function valuesOutcomeVariable(server: string): string {
 
 /**
  * The upload of `server`'s {@link snapshotScript} into the app's folder `dir` there, on the stdin
- * of a command `on` the machine: written as `snapshot.sh.new` and renamed in place, so a snapshot
+ * of a command `on` the machine, with the step's other files: it is renamed in place, so a snapshot
  * that runs meanwhile keeps reading its own copy. None without data on the server.
  */
 function snapshotUpload(plan: DeployPlan, server: string, dir: string, on: On): string[] {
   const script = snapshotScript(plan, server);
   if (script.length === 0) return [];
-  const path = `${dir}/${SNAPSHOT_SCRIPT}`;
+  const path = `${uploadDir(dir)}/${SNAPSHOT_SCRIPT}`;
   return [
-    `    ${on(`umask 077 && cat > ${path}.new && mv -f ${path}.new ${path}`)} <<'SNAPSHOT'`,
+    `    ${orUploadFailed(`${on(`umask 077 && cat > ${path}`)} <<'SNAPSHOT'`)}`,
     ...runBlock(script),
     "    SNAPSHOT",
   ];
@@ -979,13 +1004,13 @@ function snapshotUpload(plan: DeployPlan, server: string, dir: string, on: On): 
  * earlier run's database marker ({@link DATABASE_CHANGED}) goes, so this run's rollback step never
  * acts on it.
  */
-const SAVE_PREVIOUS = `rm -f .env.previous ${DATABASE_CHANGED} && if [ -f .env ]; then cp .env .env.previous && sed -n "s/^APP_IMAGE=//p" .env; fi`;
+const SAVE_PREVIOUS = `rm -f ${DATABASE_CHANGED} && if [ -f .env ]; then ${KEEP_ENV} && sed -n "s/^APP_IMAGE=//p" .env; else rm -f .env.previous; fi`;
 
 /**
  * {@link SAVE_PREVIOUS} with OpsCrew's agent, whose upload writes the deploy user's ids into `.env`
  * first: a `.env` that names no image (a first deploy) holds no previous version.
  */
-const SAVE_PREVIOUS_AGENT = `rm -f .env.previous ${DATABASE_CHANGED} && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous && sed -n "s/^APP_IMAGE=//p" .env; fi`;
+const SAVE_PREVIOUS_AGENT = `rm -f ${DATABASE_CHANGED} && if grep -qs "^APP_IMAGE=" .env; then ${KEEP_ENV} && sed -n "s/^APP_IMAGE=//p" .env; else rm -f .env.previous; fi`;
 
 /** What the start step runs in the app's folder to save the running version ({@link Upload}). */
 function savePrevious(plan: DeployPlan, upload: Upload): string {
@@ -1649,17 +1674,16 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
           ...valuesOnlyCheck(plan, OVER_SSH(readRunning(dir))),
         ]
       : []),
-    `    ${OVER_SSH(`mkdir -p ${dir}`)}`,
+    ...uploadLines(dir, OVER_SSH, APP_SERVER_WORDS, `${EDGE_DIR}/tls/${plan.app.name}`),
     ...putFilesLines(plan, dir, OVER_SSH),
     ...composeTakeOver(plan, dir, OVER_SSH).map((line) => `    ${line}`),
-    `    scp -r "\${ssh_opts[@]}" ${upload.files.join(" ")} "deploy@\${HOST}:${dir}/"`,
-    ...(linuxGsmOf(plan) === undefined ? [keepValuesLine(dir, OVER_SSH, plan)] : []),
+    `    ${orUploadFailed(`scp -r "\${ssh_opts[@]}" ${upload.files.join(" ")} "deploy@\${HOST}:${uploadDir(dir)}/"`)}`,
     ...envFileWrites(upload.envFiles, dir, OVER_SSH, plan),
-    ...(upload.serverAgent === "on" ? agentUploadLines(dir, OVER_SSH, plan) : []),
-    ...gameAgentUploadLines(plan, dir, OVER_SSH),
-    ...maskFileWrite(plan, APP_SERVER, appEnvFiles(plan), dir, OVER_SSH).map(
-      (line) => `    ${line}`,
-    ),
+    ...(upload.serverAgent === "on"
+      ? agentUploadLines(dir, OVER_SSH, plan).map(orUploadFailed)
+      : []),
+    ...gameAgentUploadLines(plan, dir, OVER_SSH).map(orUploadFailed),
+    ...maskLines(plan, APP_SERVER, appEnvFiles(plan), dir, OVER_SSH),
     ...(upload.edgeFiles.originTls
       ? originTlsUpload(plan, `${EDGE_DIR}/tls/${plan.app.name}`, OVER_SSH)
       : []),
@@ -1671,6 +1695,9 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
       ? basicAuthUpload(plan, `${EDGE_DIR}/tls/${plan.app.name}`, OVER_SSH)
       : []),
     ...snapshotUpload(plan, APP_SERVER, dir, OVER_SSH),
+    ...(linuxGsmOf(plan) === undefined ? [keepValuesLine(dir, OVER_SSH, plan)] : []),
+    ...placeLines(dir, OVER_SSH),
+    ...encryptedEnvNamesRemoval(plan, dir).map((removal) => `    ${OVER_SSH(removal)}`),
   ];
   return {
     connect,
@@ -1683,7 +1710,7 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
         `umask 077 && mkdir -p ${dir}/${CONTROLLERS_DIR} && cat > ${dir}/${KEPT_START_SCRIPT}.new && chmod 700 ${dir}/${KEPT_START_SCRIPT}.new && mv -f ${dir}/${KEPT_START_SCRIPT}.new ${dir}/${KEPT_START_SCRIPT}`,
       ),
       readRunning: OVER_SSH(readRunning(dir)),
-      machine: "the app's server",
+      machine: APP_SERVER_WORDS,
       held,
       paused,
       login: [
@@ -2222,7 +2249,7 @@ function extraServerSteps(
       const envFiles = [...serviceEnvFiles(services), ...copyEnv, ...offsite];
       // The mask also holds a moving service's old copy's values while it still runs there.
       const maskFiles = [...serviceEnvFiles(running(server.name)), ...copyEnv];
-      const mask = maskFileWrite(plan, server.name, maskFiles, dir, OVER_SSH);
+      const mask = maskLines(plan, server.name, maskFiles, dir, OVER_SSH);
       const folders = settingsFolders(plan, services, rendered);
       const release = snapshotting.includes(server.name);
       const storage = storageVolumeCheck(plan, server.name);
@@ -2259,18 +2286,20 @@ function extraServerSteps(
         ...(storage.length === 0
           ? []
           : [`    ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s <<'REMOTE'`, ...remote(storage)]),
-        `    ${OVER_SSH(`mkdir -p ${folders.length === 0 ? dir : `${dir}/services`}`)}`,
+        ...uploadLines(dir, OVER_SSH, `the server ${server.name}`),
         ...(isCopy ? putFilesLines(plan, dir, OVER_SSH) : []),
-        `    scp "\${ssh_opts[@]}" ${serverComposePath(plan, server.name)} "deploy@\${HOST}:${dir}/compose.yaml"`,
+        `    ${orUploadFailed(`scp "\${ssh_opts[@]}" ${serverComposePath(plan, server.name)} "deploy@\${HOST}:${uploadDir(dir)}/compose.yaml"`)}`,
         ...(folders.length === 0
           ? []
           : [
-              `    scp -r "\${ssh_opts[@]}" ${folders.join(" ")} "deploy@\${HOST}:${dir}/services/"`,
+              `    ${orUploadFailed(OVER_SSH(`mkdir ${uploadDir(dir)}/services`))}`,
+              `    ${orUploadFailed(`scp -r "\${ssh_opts[@]}" ${folders.join(" ")} "deploy@\${HOST}:${uploadDir(dir)}/services/"`)}`,
             ]),
-        ...(isCopy ? [keepValuesLine(dir, OVER_SSH, plan)] : []),
         ...envFileWrites(envFiles, dir, OVER_SSH, isCopy ? plan : undefined),
-        ...mask.map((line) => `    ${line}`),
+        ...mask,
         ...snapshotUpload(plan, server.name, dir, OVER_SSH),
+        ...(isCopy ? [keepValuesLine(dir, OVER_SSH, plan)] : []),
+        ...placeLines(dir, OVER_SSH),
         release
           ? withRelease
           : isCopy
@@ -2318,9 +2347,10 @@ function extraServerSteps(
         ...(storage.length === 0
           ? []
           : [`    ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s <<'REMOTE'`, ...remote(storage)]),
-        `    ${OVER_SSH(`mkdir -p ${dir}`)}`,
+        ...uploadLines(dir, OVER_SSH, `the server ${server.name}`),
         ...envFileWrites(offsite, dir, OVER_SSH),
         ...upload,
+        ...placeLines(dir, OVER_SSH),
         release ? withRelease : `    ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s <<'REMOTE'`,
         ...remote(storageServerCommands(plan, server.name, release)),
       ];
@@ -2364,7 +2394,7 @@ function copyPrepullSteps(
     const isWebCopy = plan.app.servers?.includes(name) ?? false;
     const canary = canaryOnServer(plan);
     const envFiles = hasServices ? [] : copyServerEnvFiles(plan, name);
-    const mask = hasServices ? [] : maskFileWrite(plan, name, envFiles, dir, OVER_SSH);
+    const mask = hasServices ? [] : maskLines(plan, name, envFiles, dir, OVER_SSH);
     const title = `Prepare and pre-pull on copy server ${name}`;
     return [
       // Without services there, this step keeps the copy's values.
@@ -2396,12 +2426,13 @@ function copyPrepullSteps(
       ...(hasServices
         ? []
         : [
-            `    ${OVER_SSH(`mkdir -p ${dir}`)}`,
+            ...uploadLines(dir, OVER_SSH, `the copy server ${name}`),
             ...putFilesLines(plan, dir, OVER_SSH),
-            `    scp "\${ssh_opts[@]}" ${serverComposePath(plan, name)} "deploy@\${HOST}:${dir}/compose.yaml"`,
-            keepValuesLine(dir, OVER_SSH, plan),
+            `    ${orUploadFailed(`scp "\${ssh_opts[@]}" ${serverComposePath(plan, name)} "deploy@\${HOST}:${uploadDir(dir)}/compose.yaml"`)}`,
             ...envFileWrites(envFiles, dir, OVER_SSH, plan),
-            ...mask.map((line) => `    ${line}`),
+            ...mask,
+            keepValuesLine(dir, OVER_SSH, plan),
+            ...placeLines(dir, OVER_SSH),
           ]),
       `    printf '%s\\n' "$REGISTRY_TOKEN" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" "DOCKER_CONFIG=${dockerConfig(plan)} docker login ghcr.io -u '\${GITHUB_ACTOR}' --password-stdin"`,
       `    ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- "$IMAGE" <<'REMOTE'`,
@@ -2624,6 +2655,7 @@ function localDeployLock(plan: DeployPlan): string[] {
 function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
   const app = plan.app.name;
   const local = plan.environment?.runner === "local";
+  const machine = local ? "this computer" : APP_SERVER_WORDS;
   const dir = local ? `    dir="$OPSCREW_APPS_DIR/${app}"` : `    dir=${appDir(plan)}`;
   const tls = local ? `    tls="$OPSCREW_EDGE_DIR/tls/${app}"` : `    tls=${EDGE_DIR}/tls/${app}`;
   const held = heldProbe(plan, '"$dir"');
@@ -2654,6 +2686,7 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
     }).map((line) => `    ${line}`),
     ...openFilesLines(plan),
     dir,
+    tls,
     ...(upload.held
       ? [
           ...heldCheck(plan, held),
@@ -2661,26 +2694,23 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
           ...valuesOnlyCheck(plan, `(${readRunning('"$dir"')})`),
         ]
       : []),
-    '    mkdir -p "$dir"',
+    ...uploadLines('"$dir"', HERE, machine, '"$tls"'),
     ...putFilesLines(plan, '"$dir"', HERE),
     ...composeTakeOver(plan, '"$dir"', HERE).map((line) => `    ${line}`),
-    `    cp -r ${upload.files.join(" ")} "$dir"/`,
-    ...(linuxGsmOf(plan) === undefined ? [keepValuesLine('"$dir"', HERE, plan)] : []),
+    `    ${orUploadFailed(`cp -r ${upload.files.join(" ")} ${uploadDir('"$dir"')}/`)}`,
     ...envFileWrites(upload.envFiles, '"$dir"', HERE, plan),
-    ...(upload.serverAgent === "on" ? agentUploadLines('"$dir"', HERE, plan) : []),
-    ...gameAgentUploadLines(plan, '"$dir"', HERE),
-    ...maskFileWrite(plan, APP_SERVER, appEnvFiles(plan), '"$dir"', HERE).map(
-      (line) => `    ${line}`,
-    ),
-    ...(upload.edgeFiles.originTls ||
-    upload.edgeFiles.originToken === true ||
-    upload.edgeFiles.basicAuth === true
-      ? [tls]
+    ...(upload.serverAgent === "on"
+      ? agentUploadLines('"$dir"', HERE, plan).map(orUploadFailed)
       : []),
+    ...gameAgentUploadLines(plan, '"$dir"', HERE).map(orUploadFailed),
+    ...maskLines(plan, APP_SERVER, appEnvFiles(plan), '"$dir"', HERE),
     ...(upload.edgeFiles.originTls ? originTlsUpload(plan, '"$tls"', HERE) : []),
     ...(upload.edgeFiles.originToken === true ? originTokenUpload(plan, '"$tls"', HERE) : []),
     ...(upload.edgeFiles.basicAuth === true ? basicAuthUpload(plan, '"$tls"', HERE) : []),
     ...snapshotUpload(plan, APP_SERVER, '"$dir"', HERE),
+    ...(linuxGsmOf(plan) === undefined ? [keepValuesLine('"$dir"', HERE, plan)] : []),
+    ...placeLines('"$dir"', HERE),
+    ...encryptedEnvNamesRemoval(plan, '"$dir"').map((removal) => `    ${HERE(removal)}`),
   ];
   return {
     connect: [],
@@ -2693,7 +2723,7 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
         `umask 077 && mkdir -p "$dir"/${CONTROLLERS_DIR} && cat > "$dir"/${KEPT_START_SCRIPT}.new && chmod 700 "$dir"/${KEPT_START_SCRIPT}.new && mv -f "$dir"/${KEPT_START_SCRIPT}.new "$dir"/${KEPT_START_SCRIPT}`,
       ),
       readRunning: `(${readRunning('"$dir"')})`,
-      machine: local ? "this computer" : "the app's server",
+      machine,
       held,
       paused,
       // The scripts run here, so they must not inherit the job's token. On this computer the app's

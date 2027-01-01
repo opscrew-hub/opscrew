@@ -57,14 +57,14 @@ describe("the masking file in the deploy job (Grafana Cloud)", () => {
     }
   });
 
-  it("writes mask.re in the app's folder, owner-only and in place, right after app.env", () => {
+  it("sends mask.re with the upload, owner-only, right after app.env", () => {
     const all = lines(grafana());
-    const appEnv = all.findIndex((line) => line.includes("cat > /srv/apps/shop/app.env"));
-    const mask = all.findIndex((line) => line.includes("cat > /srv/apps/shop/mask.re"));
+    const appEnv = all.findIndex((line) => line.includes("cat > /srv/apps/shop/.upload/app.env"));
+    const mask = all.findIndex((line) => line.includes("cat > /srv/apps/shop/.upload/mask.re"));
     expect(appEnv).toBeGreaterThan(0);
     expect(mask).toBeGreaterThan(appEnv);
     expect(all[mask]?.trim()).toBe(
-      `printf '%s' "$mask" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop/mask.re'`,
+      `printf '%s' "$mask" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop/.upload/mask.re' || upload_failed`,
     );
     expect(all.slice(appEnv, mask).join("\n")).toContain('done <<< "${OPSCREW_APP_ENV:-}"');
   });
@@ -74,7 +74,7 @@ describe("the masking file in the deploy job (Grafana Cloud)", () => {
       inEnvironment(grafana(), { runner: "server" }),
       testContext(),
     ).content;
-    expect(content).toContain(`printf '%s' "$mask" | (umask 077 && cat > "$dir"/mask.re)`);
+    expect(content).toContain(`printf '%s' "$mask" | (umask 077 && cat > "$dir"/.upload/mask.re)`);
   });
 
   it("holds app.env's values of 8 characters or more as one escaped RE2 alternation", async () => {
@@ -216,7 +216,7 @@ describe("the masking file on every server (monitoring on)", () => {
     const run = stepRun(plan, UPLOAD);
     expect(maskScript(run)).toBe(maskScript(workflowWithScripts(grafana(), testContext()).content));
     expect(run).toContain(
-      `printf '%s' "$mask" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop/mask.re'`,
+      `printf '%s' "$mask" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop/.upload/mask.re' || upload_failed`,
     );
     expect(maskFileScript(plan)).toBe(maskFileScript(grafana()));
   });
@@ -227,15 +227,17 @@ describe("the masking file on every server (monitoring on)", () => {
       [BOX, "orders.env"],
     ] as const) {
       const all = stepRun(split(), name).split("\n");
-      const envFile = all.findIndex((line) => line.includes(`cat > /srv/apps/shop/${last}'`));
-      const mask = all.findIndex((line) => line.includes("cat > /srv/apps/shop/mask.re"));
+      const envFile = all.findIndex((line) =>
+        line.includes(`cat > /srv/apps/shop/.upload/${last}'`),
+      );
+      const mask = all.findIndex((line) => line.includes("cat > /srv/apps/shop/.upload/mask.re"));
       // With the snapshot before each release (on by default), the script takes the image too.
       const remote = all.findIndex((line) => / sh -s (-- .+ )?<<'REMOTE'$/.test(line));
       expect(envFile).toBeGreaterThan(0);
       expect(mask).toBeGreaterThan(envFile);
       expect(remote).toBeGreaterThan(mask);
       expect(all[mask]).toBe(
-        `printf '%s' "$mask" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop/mask.re'`,
+        `printf '%s' "$mask" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop/.upload/mask.re' || upload_failed`,
       );
     }
   });
@@ -273,8 +275,10 @@ describe("the masking file on every server (monitoring on)", () => {
       inEnvironment(split(), { runner: "server" }),
       testContext(),
     ).content;
-    expect(content).toContain(`printf '%s' "$mask" | (umask 077 && cat > "$dir"/mask.re)`);
-    expect(content.match(/'umask 077 && cat > \/srv\/apps\/shop\/mask\.re'/g)).toHaveLength(2);
+    expect(content).toContain(`printf '%s' "$mask" | (umask 077 && cat > "$dir"/.upload/mask.re)`);
+    expect(
+      content.match(/'umask 077 && cat > \/srv\/apps\/shop\/\.upload\/mask\.re'/g),
+    ).toHaveLength(2);
   });
 
   it("keeps a moving service's old copy's values in its server's mask while it still runs there", async () => {
@@ -295,7 +299,7 @@ describe("the masking file on every server (monitoring on)", () => {
     expect(step?.env).toHaveProperty("OPSCREW_SERVICE_ORDERS_ENV");
     const run = step?.run ?? "";
     // Its env file is no longer written there: only the old copy, which keeps its own, runs.
-    expect(run).not.toContain("cat > /srv/apps/shop/orders.env");
+    expect(run).not.toContain("cat > /srv/apps/shop/.upload/orders.env");
     expect(run).toContain("# Grafana Alloy's masking file: orders.env's values as");
     const password = fakeSecret("github-token", "orders");
     const mask = await maskOf(run, { OPSCREW_SERVICE_ORDERS_ENV: `MYSQL_PASSWORD=${password}\n` });
@@ -324,7 +328,7 @@ describe("the masking file on every server (monitoring on)", () => {
       );
     }
     for (const name of [DATA, BOX]) {
-      expect(stepRun(splitGrafana(), name)).not.toContain("mask.re");
+      expect(stepRun(splitGrafana(), name)).not.toMatch(/cat > \S*mask\.re/);
     }
   });
 });

@@ -21,13 +21,13 @@ import { appDir } from "../edge";
 import { poolPlan, scalingPlan } from "./__fixtures__/scaling";
 import { Host, NEW, OLD, running } from "./__fixtures__/server";
 import { runSh, shWorks, write } from "./__fixtures__/sh";
+import { uploadText } from "./__fixtures__/uploads";
 import { renderAzurePipeline } from "./azure-pipelines";
 import { renderBitbucketPipeline } from "./bitbucket-pipelines";
 import {
   decryptEncryptedEnvLines,
   ENCRYPTED_ENV_NAMES_FILE,
   encryptedEnvCheckoutWith,
-  encryptedEnvNamesWrite,
   encryptedEnvStepEnv,
 } from "./encrypted-env";
 import { APP_ENV_FILE, HERE, maskFileWrite } from "./env-files";
@@ -35,7 +35,6 @@ import { renderGitLabPipeline } from "./gitlab";
 import { renderWorkflowFiles } from "./index";
 import { DEPLOY_SECRETS } from "./shared";
 import {
-  appEnvWrite,
   keepValues,
   lastDeployRemoval,
   rollbackCommands,
@@ -564,14 +563,14 @@ describe.skipIf(!shWorks())(
       expect(gh).toContain(".encrypted-env-names");
       expect(gh).toContain(".encrypted-env-names.previous");
       expect(gh).toContain("_OPSCREW_ENCRYPTED_ENV_NAMES");
-      expect(gh).toContain("cp -p .encrypted-env-names.previous .encrypted-env-names");
+      expect(gh).toContain("mv -f .encrypted-env-names.previous .encrypted-env-names");
 
       const plainPlan = runnerPlan({ runner: "server" });
       const ghPlain = renderWorkflowFiles(plainPlan, testContext())
         .map((f) => f.content)
         .join("\n");
       // Without the setting, only the lines that take an earlier deploy's names away and back.
-      expect(ghPlain).not.toContain("cat > /srv/apps/shop/.encrypted-env-names");
+      expect(ghPlain).not.toMatch(/cat > \S*\/\.encrypted-env-names/);
       expect(ghPlain).not.toContain("_OPSCREW_ENCRYPTED_ENV_NAMES");
     });
 
@@ -594,8 +593,10 @@ describe.skipIf(!shWorks())(
         [
           "set -eu",
           `printf '42.1\\n' | ${HERE(keepValues(posixApp, plan))}`,
-          `printf 'NEW_SECRET\\n' | ${HERE(encryptedEnvNamesWrite(posixApp))}`,
-          `printf 'DATABASE_URL=postgres://new\\n' > ${JSON.stringify(`${posixApp}/app.env`)}`,
+          uploadText(posixApp, {
+            [ENCRYPTED_ENV_NAMES_FILE]: "NEW_SECRET\n",
+            "app.env": "DATABASE_URL=postgres://new\n",
+          }),
           `OPSCREW_APPS_DIR=${JSON.stringify(posixApps)} sh -s -- 42.1 <<'RB'\n${valuesBackCommands(plan).join("\n")}\nRB`,
         ],
         [],
@@ -619,7 +620,7 @@ describe.skipIf(!shWorks())(
       const postUpload = runSh(
         [
           "set -eu",
-          `printf 'NEXT_ONLY\\n' | ${HERE(encryptedEnvNamesWrite(posixRb))}`,
+          uploadText(posixRb, { [ENCRYPTED_ENV_NAMES_FILE]: "NEXT_ONLY\n" }),
           `OPSCREW_APPS_DIR=${JSON.stringify(posixApps2)} sh -s -- ${img} <<'RB'\n${rollbackCommands(plan).join("\n")}\nRB`,
         ],
         [],
@@ -905,7 +906,10 @@ describe("encrypted values with the app's other settings (116, review of #712)",
     host.write("app.env.previous", "KEY=two deploys ago\n");
     host.write(ENCRYPTED_ENV_NAMES_FILE, "KEY\n");
     host.write(".env.previous", `APP_IMAGE=${OLD}\n`);
-    upload(host, `printf 'KEY\\nNEW\\n' | ${HERE(encryptedEnvNamesWrite("."))}`);
+    const files = { [ENCRYPTED_ENV_NAMES_FILE]: "KEY\nNEW\n", "app.env": "KEY=next\nNEW=1\n" };
+    const cut = `mv -f "$up/${ENCRYPTED_ENV_NAMES_FILE}"`;
+    expect(host.run([`cd '${toPosix(host.app)}'`, uploadText(".", files, cut)], []).status).toBe(1);
+    expect(host.read(ENCRYPTED_ENV_NAMES_FILE)).toBe("KEY\nNEW\n");
     const back = host.run(rollbackCommands(plan), [NEW]);
     expect(back.status, back.stdout + back.stderr).toBe(0);
     expect(host.read("app.env")).toBe("KEY=running\n");
@@ -938,7 +942,7 @@ describe("encrypted values with the app's other settings (116, review of #712)",
       const values = (text: string) => {
         host.write(".env", `APP_IMAGE=${OLD}\n`);
         host.write(".env.previous", `APP_IMAGE=${OLD}\n`);
-        upload(host, `printf '%s\\n' '${text}' | ${HERE(appEnvWrite("."))}`);
+        upload(host, uploadText(".", { "app.env": `${text}\n` }));
       };
       const deploy = (env: Record<string, string> = {}) =>
         host.run(switchCommands(plan, []), [NEW, "deploy"], env);

@@ -1046,7 +1046,7 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
       });
       expect(result.status, result.output).toBe(0);
       expect(containers()).toEqual([`${image}@${target}`]);
-      // The pipeline's own values; appEnvWrite replaced the stale copy with the running ones.
+      // The pipeline's own values; the upload replaced the stale copy with the running ones.
       expect(read("app.env")).toBe(DEBUG);
       expect(containerValues()).toEqual([DEBUG]);
       expect(read("app.env.previous")).toBe(INFO);
@@ -2101,7 +2101,7 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
     it("copies the services' settings files, the crontab and the edge's files to the app's folder", () => {
       expect(run(scripts(services).upload).status).toBe(0);
       expect(file("scp.log")).toMatch(
-        / opscrew\/runtime\/compose\.yaml opscrew\/runtime\/services opscrew\/runtime\/crontab opscrew\/runtime\/edge deploy@203\.0\.113\.10:\/srv\/apps\/shop\/$/,
+        / opscrew\/runtime\/compose\.yaml opscrew\/runtime\/services opscrew\/runtime\/crontab opscrew\/runtime\/edge deploy@203\.0\.113\.10:\/srv\/apps\/shop\/\.upload\/$/,
       );
       expect(file("scp.log")).toMatch(/^scp -r /);
     });
@@ -2109,7 +2109,7 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
     it("copies only compose.yaml and the edge's files when the plan has nothing else", () => {
       expect(run(rolling.upload).status).toBe(0);
       expect(file("scp.log")).toMatch(
-        / opscrew\/runtime\/compose\.yaml opscrew\/runtime\/edge deploy@203\.0\.113\.10:\/srv\/apps\/shop\/$/,
+        / opscrew\/runtime\/compose\.yaml opscrew\/runtime\/edge deploy@203\.0\.113\.10:\/srv\/apps\/shop\/\.upload\/$/,
       );
     });
 
@@ -2145,7 +2145,7 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
     /** Both values the masking file holds once the values before are back: masking more is safe. */
     const BOTH_MASKED = "(hello-from-the-new-run|hello-from-before)";
 
-    it("fails after writing app.env and mask.re, and the rollback step puts app.env back byte for byte, masking both values (T7718)", () => {
+    it("fails before or after the upload is in place, and the rollback step leaves app.env as it was byte for byte, masking both values (T7718, #789)", () => {
       const guarded = scripts(withMonitoring(withPlan(plan, { deploy: { snapshots: true } })));
       expect(guarded.upload).toContain("snapshot.sh");
       const values = "GREETING=hello-from-before\r\nLAST=no-newline-at-the-end";
@@ -2167,7 +2167,7 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
       expect(readFileSync(appFile(".values.before/mask.re"), "utf8")).toBe(mask);
       const calls = Number(file("ssh-count"));
 
-      // The last call, the snapshot script's upload, comes after both writes.
+      // The last call puts the upload in place: without it, nothing changed.
       setUp();
       arrange();
       const failed = run(guarded.upload, {
@@ -2175,7 +2175,18 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
         SSH_FAIL_AT: String(calls),
       });
       expect(failed.status).not.toBe(0);
-      // The step only kept them: the rollback step, next, puts them back.
+      expect(failed.output).toContain("could not put the new version's files on the app's server");
+      expect(readFileSync(appFile("app.env"), "utf8")).toBe(values);
+      expect(readFileSync(appFile("mask.re"), "utf8")).toBe(mask);
+      const unchanged = run(guarded.rollback, { STARTED: "skipped", UPLOAD: "failure" });
+      expect(unchanged.output).toBe(`${PUT_BACK}\n`);
+      expect(readFileSync(appFile("app.env"), "utf8")).toBe(values);
+      expect(readFileSync(appFile("mask.re"), "utf8")).toBe(mask);
+
+      // Cut off right after it: the step only kept them, and the rollback step, next, puts them back.
+      setUp();
+      arrange();
+      expect(run(guarded.upload, { OPSCREW_APP_ENV: now }).status).toBe(0);
       expect(read("app.env")).toBe(now);
       expect(readFileSync(appFile(".values.before/app.env"), "utf8")).toBe(values);
       const back = run(guarded.rollback, { STARTED: "skipped", UPLOAD: "failure" });

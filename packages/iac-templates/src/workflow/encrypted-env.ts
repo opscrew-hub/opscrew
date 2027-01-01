@@ -65,20 +65,10 @@ export const ENCRYPTED_ENV_NAMES_FILE = ".encrypted-env-names";
 export const ENCRYPTED_ENV_NAMES_VAR = "_OPSCREW_ENCRYPTED_ENV_NAMES";
 
 /**
- * Remote command writing {@link ENCRYPTED_ENV_NAMES_FILE} beside `app.env` in `dir`, owner-only
- * (`0600`), keeping the previous copy as `${ENCRYPTED_ENV_NAMES_FILE}.previous` for rollbacks. It
- * runs right before `app.env` is written, so no decrypted value is ever there without its name.
- * The `app.env.previous` of an earlier deploy goes first: should this run stop before it writes
- * `app.env`, a rollback then leaves the running `app.env` alone.
- */
-export function encryptedEnvNamesWrite(dir: string): string {
-  const path = `${dir}/${ENCRYPTED_ENV_NAMES_FILE}`;
-  return `rm -f ${dir}/app.env.previous && umask 077 && { if [ -f ${path} ]; then cp -p ${path} ${path}.previous; else rm -f ${path}.previous; fi; } && cat > ${path}`;
-}
-
-/**
  * Shell command piping the in-memory decrypted variable names (never any values) into
- * {@link encryptedEnvNamesWrite} via `on`; `undefined` when `encryptedEnvFile` is absent.
+ * {@link ENCRYPTED_ENV_NAMES_FILE} in `dir`, the upload's folder, owner-only (`0600`), via `on`;
+ * `undefined` when `encryptedEnvFile` is absent. The upload keeps the file it replaces for rollbacks
+ * (`uploads.ts`).
  */
 export function encryptedEnvNamesWriteCommand(
   plan: DeployPlan,
@@ -86,7 +76,7 @@ export function encryptedEnvNamesWriteCommand(
   on: (cmd: string) => string,
 ): string | undefined {
   if (plan.environment?.encryptedEnvFile === undefined) return undefined;
-  return `{ if [ -n "\${${ENCRYPTED_ENV_NAMES_VAR}:-}" ]; then printf '%s\\n' "\${${ENCRYPTED_ENV_NAMES_VAR}}"; fi; } | ${on(encryptedEnvNamesWrite(dir))}`;
+  return `{ if [ -n "\${${ENCRYPTED_ENV_NAMES_VAR}:-}" ]; then printf '%s\\n' "\${${ENCRYPTED_ENV_NAMES_VAR}}"; fi; } | ${on(`umask 077 && cat > ${dir}/${ENCRYPTED_ENV_NAMES_FILE}`)}`;
 }
 
 /**

@@ -2265,15 +2265,15 @@ describe("the deploy's upload of snapshot.sh", () => {
   };
   const UPLOAD = "Upload runtime files and environment";
 
-  it("writes each server's script beside its runtime files, renamed in place, over SSH or on the runner's machine", () => {
+  it("sends each server's script with its runtime files, over SSH or on the runner's machine", () => {
     const plan = splitPlan();
     const content = workflowWithScripts(plan, testContext()).content;
     const upload = step(content, UPLOAD);
     expect(upload).toContain(
-      `ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop/snapshot.sh.new && mv -f /srv/apps/shop/snapshot.sh.new /srv/apps/shop/snapshot.sh' <<'SNAPSHOT'`,
+      `ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop/.upload/snapshot.sh' <<'SNAPSHOT' || upload_failed`,
     );
     expect(upload).toContain("          SNAPSHOT_PARTS='cache'");
-    expect(upload).toMatch(/\n {10}SNAPSHOT$/);
+    expect(upload).toMatch(/\n {10}SNAPSHOT\n/);
     expect(step(content, "Update the services on the server data")).toContain(
       "          SNAPSHOT_PARTS='db docs'",
     );
@@ -2282,13 +2282,13 @@ describe("the deploy's upload of snapshot.sh", () => {
       testContext(),
     ).content;
     expect(own).toContain(
-      `(umask 077 && cat > "$dir"/snapshot.sh.new && mv -f "$dir"/snapshot.sh.new "$dir"/snapshot.sh) <<'SNAPSHOT'`,
+      `(umask 077 && cat > "$dir"/.upload/snapshot.sh) <<'SNAPSHOT' || upload_failed`,
     );
   });
 
   it("writes the app's server's hold and resume when only extra servers hold data (D13)", () => {
     const upload = step(workflowWithScripts(extraOnly(), testContext()).content, UPLOAD);
-    expect(upload).toContain("/srv/apps/shop/snapshot.sh.new");
+    expect(upload).toContain("/srv/apps/shop/.upload/snapshot.sh");
     expect(upload).toContain("          snapshot_cmd_hold() {");
   });
 
@@ -2446,7 +2446,7 @@ describe("the deploy's upload of snapshot.sh", () => {
     });
     const content = workflowWithScripts(offsite, testContext()).content;
     const write = (dir: string) =>
-      `printf '%s\\n' "\${OPSCREW_OFFSITE_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > ${dir}/offsite.env'`;
+      `printf '%s\\n' "\${OPSCREW_OFFSITE_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > ${dir}/.upload/offsite.env' || upload_failed`;
     const servers = ["data", "box-2"].map((name) => `Update the services on the server ${name}`);
     for (const name of [UPLOAD, ...servers]) {
       const lines = step(content, name);
@@ -2456,12 +2456,12 @@ describe("the deploy's upload of snapshot.sh", () => {
     // The file only ever goes from the secret's reference to stdin, never into an argument.
     for (const line of content.split("\n").filter((l) => /OPSCREW_OFFSITE_ENV\b/.test(l))) {
       expect(line.trim()).toMatch(
-        /^(OPSCREW_OFFSITE_ENV: \$\{\{ secrets\.OPSCREW_OFFSITE_ENV \}\}|printf '%s\\n' "\$\{OPSCREW_OFFSITE_ENV:-\}" \| ssh .*'umask 077 && cat > \/srv\/apps\/shop\/offsite\.env')$/,
+        /^(OPSCREW_OFFSITE_ENV: \$\{\{ secrets\.OPSCREW_OFFSITE_ENV \}\}|printf '%s\\n' "\$\{OPSCREW_OFFSITE_ENV:-\}" \| ssh .*'umask 077 && cat > \/srv\/apps\/shop\/\.upload\/offsite\.env' \|\| upload_failed)$/,
       );
     }
     expect(deploySecretNamesFor(offsite)).toContain(OFFSITE_ENV_SECRET);
 
-    // On the server's own runner, written in place.
+    // On the server's own runner, written there.
     const own = workflowWithScripts(
       withSnapshots(inEnvironment(serverPlanWithRunner(), { name: "staging", runner: "server" }), {
         snapshots: { offsite: { provider: "r2", bucket: "shop-backups" } },
@@ -2469,7 +2469,7 @@ describe("the deploy's upload of snapshot.sh", () => {
       testContext(),
     ).content;
     expect(own).toContain(
-      `printf '%s\\n' "\${OPSCREW_OFFSITE_ENV:-}" | (umask 077 && cat > "$dir"/offsite.env)`,
+      `printf '%s\\n' "\${OPSCREW_OFFSITE_ENV:-}" | (umask 077 && cat > "$dir"/.upload/offsite.env)`,
     );
 
     // Without it: no file, no secret.
@@ -2500,7 +2500,7 @@ describe("the deploy's upload of snapshot.sh", () => {
     const filesStep = step(content, "Update snapshots on the storage server data");
     expect(filesStep).toContain("SNAPSHOT_PARTS='data'");
     expect(filesStep).toContain("storage-files.tar");
-    expect(filesStep).toContain("/srv/apps/shop/snapshot.sh.new");
+    expect(filesStep).toContain("/srv/apps/shop/.upload/snapshot.sh");
     expect(filesStep).toContain("take scheduled > /dev/null 2>&1");
   });
 });

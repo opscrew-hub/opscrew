@@ -152,9 +152,13 @@ describe.skipIf(skips)("the files on a server (T12705)", () => {
       image: string,
       o: { mode?: "deploy" | "rollback"; cut?: number } = {},
     ) => {
-      const put = putEncryptedFilesLines(plan, `"${posix(app)}"`, '"$IMAGE"', (command) =>
+      const put = putEncryptedFilesLines(
+        plan,
+        `"${posix(app)}"`,
+        '"$IMAGE"',
         // The connection that is lost before all of it is there.
-        o.cut === undefined ? command : `head -c ${o.cut} | ${command}`,
+        (command) => (o.cut === undefined ? command : `head -c ${o.cut} | ${command}`),
+        (line) => line,
       );
       const { status, output } = runSh(
         [

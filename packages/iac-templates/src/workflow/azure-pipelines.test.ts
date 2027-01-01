@@ -939,7 +939,7 @@ describe("Azure Pipelines: values a run could forge (059 US3)", () => {
       const s = steps();
       const deploy = runStep(s.deploy, { values: group(), builtImage: `${IMAGE}@${DIGEST}` });
       expect(deploy.status, deploy.stderr).toBe(0);
-      expect(deploy.calls.match(/^ssh .*sh -s -- .*$/gm)).toEqual([
+      expect(deploy.calls.match(/^ssh .*sh -s -- acmeshop.*$/gm)).toEqual([
         expect.stringContaining(`sh -s -- ${IMAGE}@${DIGEST}`),
       ]);
       expect(deploy.deployEnv).toBe(`PREVIOUS_IMAGE=${IMAGE}@${RUNNING}\nSWITCHED=yes\n`);
@@ -959,7 +959,7 @@ describe("Azure Pipelines: values a run could forge (059 US3)", () => {
 
       const rollback = runStep(s.rollback, { values: group(), rollbackTo: DIGEST });
       expect(rollback.status, rollback.stderr).toBe(0);
-      expect(rollback.calls.match(/^ssh .*sh -s -- .*$/gm)).toEqual([
+      expect(rollback.calls.match(/^ssh .*sh -s -- acmeshop.*$/gm)).toEqual([
         expect.stringContaining(`sh -s -- ${IMAGE}@${DIGEST} rollback`),
       ]);
       expect(rollback.rollbackEnv).toBe(

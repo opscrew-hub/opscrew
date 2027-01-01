@@ -252,6 +252,10 @@ function listsIn(
   });
 }
 
+/** The end of the loop that notes the workers, in this version's start script and in earlier ones. */
+const endsRecord = (line: string) =>
+  line === `done > ${PREVIOUS_PROCESSES}.new` || line === `done > ${PREVIOUS_PROCESSES}`;
+
 /** What the scripts start on each server against what the plan has there. */
 function startShortfalls(plan: DeployPlan, lines: readonly string[]): string[] {
   const servers = [APP_SERVER, ...appCopyServers(plan)];
@@ -265,7 +269,7 @@ function startShortfalls(plan: DeployPlan, lines: readonly string[]): string[] {
     // The loop that notes which workers ran before the switch: once in each start script with any.
     ...listShortfalls(
       servers.map((server) => processServices(plan, server)),
-      listsIn(lines, PROCESS_LOOP, (after) => after.includes(`done > ${PREVIOUS_PROCESSES}`)),
+      listsIn(lines, PROCESS_LOOP, (after) => after.some(endsRecord)),
     ),
     ...listShortfalls(
       servers.map((server) => steadyServices(plan, server)),

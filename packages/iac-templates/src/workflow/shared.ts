@@ -1076,3 +1076,17 @@ export function job(j: Job): string[] {
 export function homeDnsOnly(plan: DeployPlan): boolean {
   return homeMode(plan) && !(usesCloudflare(plan) && plan.dns.proxied);
 }
+
+/** In the app's folder on a server: where a deploy's upload arrives (`uploads.ts`). */
+export const UPLOAD_DIR = ".upload";
+
+/** {@link UPLOAD_DIR} of the app's folder `dir`. */
+export function uploadDir(dir: string): string {
+  return `${dir}/${UPLOAD_DIR}`;
+}
+
+/**
+ * The end of a command whose output becomes `.env` in the app's folder: whole, or not at all. A
+ * full disk ends the script there, also where `set -e` would go on (before a `&&`).
+ */
+export const INTO_ENV = "> .env.tmp && mv -f .env.tmp .env || exit 1";

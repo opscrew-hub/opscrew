@@ -209,12 +209,16 @@ exports[`the deploy job on a runner machine > runs on the environment's label an
                 ;;
             esac
           fi
-          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'mkdir -p /srv/apps/shop-staging'
-          scp -r "\${ssh_opts[@]}" opscrew/environments/staging/runtime/compose.yaml opscrew/environments/staging/runtime/edge "deploy@\${HOST}:/srv/apps/shop-staging/"
-          printf '%s\\n' "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -rf /srv/apps/shop-staging/.values.before && umask 077 && mkdir /srv/apps/shop-staging/.values.before && for f in app.env mask.re; do if [ -f /srv/apps/shop-staging/$f ]; then cp -p /srv/apps/shop-staging/$f /srv/apps/shop-staging/.values.before/ || exit 1; fi; done && cat > /srv/apps/shop-staging/.values.before/run'
-          printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -f /srv/apps/shop-staging/.start.switched && umask 077 && { if [ -f /srv/apps/shop-staging/app.env ]; then cp -p /srv/apps/shop-staging/app.env /srv/apps/shop-staging/app.env.previous; else rm -f /srv/apps/shop-staging/app.env.previous; fi; } && cat > /srv/apps/shop-staging/app.env'
-          printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop-staging/db.env'
-          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop-staging/snapshot.sh.new && mv -f /srv/apps/shop-staging/snapshot.sh.new /srv/apps/shop-staging/snapshot.sh' <<'SNAPSHOT'
+          upload_failed() {
+            _room="$( ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'set -- $(df -Pk /srv/apps/shop-staging | tail -n 1); rm -rf /srv/apps/shop-staging/.upload; rm -f /srv/edge/tls/shop-staging/*.new; if [ "\${4:-1024}" -lt 1024 ]; then echo full; fi' || true)"
+            if [ "$_room" = full ]; then printf '::error::%s\\n' 'The disk of the app'\\''s server is full, so OpsCrew could not put the new version'\\''s files there. The version that runs there keeps its files as they were. Free some space on it (docker system df shows what Docker uses; opscrew snapshot delete removes snapshots you no longer need) or give it a larger disk, then run the deploy again.'; else printf '::error::%s\\n' 'OpsCrew could not put the new version'\\''s files on the app'\\''s server; the reason is above. The version that runs there keeps its files as they were. Run the deploy again.'; fi
+            exit 1
+          }
+          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'mkdir -p /srv/apps/shop-staging && rm -rf /srv/apps/shop-staging/.upload && umask 077 && mkdir /srv/apps/shop-staging/.upload' || upload_failed
+          scp -r "\${ssh_opts[@]}" opscrew/environments/staging/runtime/compose.yaml opscrew/environments/staging/runtime/edge "deploy@\${HOST}:/srv/apps/shop-staging/.upload/" || upload_failed
+          printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop-staging/.upload/app.env' || upload_failed
+          printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop-staging/.upload/db.env' || upload_failed
+          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop-staging/.upload/snapshot.sh' <<'SNAPSHOT' || upload_failed
           # OpsCrew's snapshots of shop-staging's data on the app's server, generated from opscrew/environments/staging/plan.yaml; each deploy uploads it.
           #   sh snapshot.sh take <manual|release|scheduled> [--skip <service>]... [--stop <service>]... [--id <id>] [--version sha256:<hex>]
           #   sh snapshot.sh restore <id> [--only <service>] [--no-wait <service>]...
@@ -1083,6 +1087,65 @@ exports[`the deploy job on a runner machine > runs on the environment's label an
               exit 1 ;;
           esac
           SNAPSHOT
+          printf '%s\\n' "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -rf /srv/apps/shop-staging/.values.before && umask 077 && mkdir /srv/apps/shop-staging/.values.before && for f in app.env mask.re; do if [ -f /srv/apps/shop-staging/$f ]; then cp -p /srv/apps/shop-staging/$f /srv/apps/shop-staging/.values.before/ || exit 1; fi; done && cat > /srv/apps/shop-staging/.values.before/run' || upload_failed
+          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'sh -s -- /srv/apps/shop-staging' <<'OPSCREW_PLACE' || upload_failed
+          size_of() { echo $(($(wc -c < "$1"))); }
+          cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
+          reserve() {
+            _had="$(size_of "$2")"
+            _more=$(($(size_of "$1") - _had))
+            if [ "$_more" -le 0 ] || head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi
+            cut_to "$2" "$_had"
+            return 1
+          }
+          write_over() { dd if="$1" of="$2" bs=65536 conv=notrunc 2> /dev/null && cut_to "$2" "$(size_of "$1")"; }
+          put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
+          up=.upload
+          uploaded() { (cd "$up" && find . ! -type d) | sed "s,^\\./,,"; }
+          mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
+          place() {
+            set -eu
+            cd "$1"
+            values=""
+            for f in .encrypted-env-names app.env; do
+              if [ ! -f "$up/$f" ]; then continue; fi
+              values="$values $f"
+              if [ -f "$f" ]; then cp -p "$f" "$up/$f.previous"; fi
+            done
+            (cd "$up" && find . -type d) | while IFS= read -r d; do mkdir -p "$d"; done
+            uploaded | while IFS= read -r f; do
+              if [ -d "$f" ]; then
+                echo "$1/$f is a folder on the server, where this version has a file. Remove that folder, then run the deploy again." >&2
+                exit 1
+              fi
+              if [ ! -f "$f" ]; then continue; fi
+              if cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; else chmod "$(mode_of "$f")" "$up/$f"; fi
+            done
+            longer=""
+            for new in "$up"/*.env "$up/mask.re"; do
+              f="\${new#"$up/"}"
+              if [ ! -f "$new" ] || [ ! -f "$f" ]; then continue; fi
+              had="$(size_of "$f")"
+              if ! reserve "$new" "$f"; then
+                for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done
+                exit 1
+              fi
+              longer="$longer $f:$had"
+            done
+            for f in $values; do
+              rm -f .start.switched
+              if [ -f "$up/$f.previous" ]; then mv -f "$up/$f.previous" "$f.previous"; elif [ ! -f "$f" ]; then rm -f "$f.previous"; fi
+            done
+            if [ -f "$up/.encrypted-env-names" ]; then mv -f "$up/.encrypted-env-names" .encrypted-env-names; fi
+            uploaded | while IFS= read -r f; do if [ ! -e "$f" ]; then mv -f "$up/$f" "$f"; fi; done
+            for new in "$up"/*.env "$up/mask.re"; do
+              if [ -f "$new" ]; then write_over "$new" "\${new#"$up/"}"; rm -f "$new"; fi
+            done
+            uploaded | while IFS= read -r f; do mv -f "$up/$f" "$f"; done
+            rm -rf "$up"
+          }
+          (place "$1")
+          OPSCREW_PLACE
       - id: start
         name: Start the new version
         env:
@@ -1099,7 +1162,7 @@ exports[`the deploy job on a runner machine > runs on the environment's label an
           fi
           echo "Deploying \${TAG:-the new image} as $IMAGE"
           ssh_opts=(-i "$RUNNER_TEMP/opscrew-ssh/opscrew" -o UserKnownHostsFile="$RUNNER_TEMP/opscrew-ssh/known_hosts" -F "$RUNNER_TEMP/opscrew-ssh/config" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=10)
-          previous="$(ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'cd /srv/apps/shop-staging && rm -f .env.previous .database.changed && if [ -f .env ]; then cp .env .env.previous && sed -n "s/^APP_IMAGE=//p" .env; fi')"
+          previous="$(ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'cd /srv/apps/shop-staging && rm -f .database.changed && if [ -f .env ]; then cp .env .env.previous.new && mv -f .env.previous.new .env.previous || exit 1 && sed -n "s/^APP_IMAGE=//p" .env; else rm -f .env.previous; fi')"
           if [[ "$previous" == opscrew-local/* ]]; then previous=; fi
           if [[ -n "$previous" && ! "$previous" =~ ^ghcr\\.io/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]]; then previous=unknown; fi
           echo "previous=$previous" >> "$GITHUB_OUTPUT"
@@ -1500,7 +1563,7 @@ exports[`the deploy job on a runner machine > runs on the environment's label an
             docker compose up -d --no-deps app-proxy
             install_edge
             docker compose up --no-start --no-deps app
-            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env.tmp && mv -f .env.tmp .env || exit 1
             echo "waiting $APP_IMAGE" > .start.outcome
             echo '::notice::A move to this server copies the app'\\''s data here first (opscrew retarget), so this deploy pulled the image and started only the app'\\''s services. The release command, the app, its workers and cron start after the copy.'
             printf '%s\\n' 'opscrew-deployed: staging none waiting'
@@ -1619,7 +1682,7 @@ exports[`the deploy job on a runner machine > runs on the environment's label an
             _switch_mode=rolling
             install_edge
             _switch_mode=""
-            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
+            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env.tmp && mv -f .env.tmp .env || exit 1 && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
             for id in $old; do
               docker stop "$id" > /dev/null
               docker rm "$id" > /dev/null
@@ -1635,7 +1698,7 @@ exports[`the deploy job on a runner machine > runs on the environment's label an
             fi
             trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop-staging < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop-staging < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi; docker logout ghcr.io > /dev/null 2>&1' EXIT
             if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop-staging --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop-staging --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
-            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
+            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env.tmp && mv -f .env.tmp .env || exit 1 && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
             docker compose up -d --no-deps --remove-orphans app
             new="$(docker compose ps -aq app)"
             name="$(docker inspect --format '{{.Name}}' "$new")"
@@ -1802,12 +1865,23 @@ exports[`the deploy job on a runner machine > runs on the environment's label an
           if [ ! -d "$APPS_DIR"/shop-staging/.values.before ]; then exit 4; fi
           cd "$APPS_DIR"/shop-staging || exit 1
           if [ -z "\${1:-}" ] || [ "$(cat .values.before/run 2> /dev/null)" != "$1" ]; then exit 3; fi
-          if [ -f .values.before/app.env ]; then cp -p .values.before/app.env app.env || exit 1; else rm -f app.env || exit 1; fi
+          size_of() { echo $(($(wc -c < "$1"))); }
+          cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
+          reserve() {
+            _had="$(size_of "$2")"
+            _more=$(($(size_of "$1") - _had))
+            if [ "$_more" -le 0 ] || head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi
+            cut_to "$2" "$_had"
+            return 1
+          }
+          write_over() { dd if="$1" of="$2" bs=65536 conv=notrunc 2> /dev/null && cut_to "$2" "$(size_of "$1")"; }
+          put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
+          if [ -f .values.before/app.env ]; then { { [ -f app.env ] && put_over .values.before/app.env app.env; } || mv -f .values.before/app.env app.env; } || exit 1; else rm -f app.env || exit 1; fi
           if [ -f .values.before/mask.re ] && [ -f mask.re ]; then
             mask="$(LC_ALL=C awk 'function add(v) { if (v != "" && !(v in seen)) { seen[v] = 1; items[++n] = v } } $0 != "[^\\\\s\\\\S]" { s = $0; if (substr(s, 1, 1) == "(") s = substr(s, 2, length(s) - 2); v = ""; for (i = 1; i <= length(s); i++) { c = substr(s, i, 1); if (c == "\\\\") { v = v c substr(s, i + 1, 1); i++ } else if (c == "|") { add(v); v = "" } else v = v c }; add(v) } END { for (i = 2; i <= n; i++) { v = items[i]; for (j = i - 1; j > 0 && length(items[j]) < length(v); j--) items[j + 1] = items[j]; items[j + 1] = v }; out = ""; for (i = 1; i <= n; i++) out = out (i > 1 ? "|" : "") items[i]; printf "%s", (n > 0 ? "(" out ")" : "[^\\\\s\\\\S]") }' .values.before/mask.re mask.re)" || exit 1
-            printf '%s' "$mask" > mask.re || exit 1
+            (umask 077; printf '%s' "$mask" > .values.before/mask.new) && put_over .values.before/mask.new mask.re || exit 1
           elif [ -f .values.before/mask.re ]; then
-            cp -p .values.before/mask.re mask.re || exit 1
+            mv -f .values.before/mask.re mask.re || exit 1
           fi
           rm -rf .values.before
           REMOTE
@@ -1856,11 +1930,22 @@ exports[`the deploy job on a runner machine > runs on the environment's label an
             ) || true
           }
           edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
+          size_of() { echo $(($(wc -c < "$1"))); }
+          cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
+          reserve() {
+            _had="$(size_of "$2")"
+            _more=$(($(size_of "$1") - _had))
+            if [ "$_more" -le 0 ] || head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi
+            cut_to "$2" "$_had"
+            return 1
+          }
+          write_over() { dd if="$1" of="$2" bs=65536 conv=notrunc 2> /dev/null && cut_to "$2" "$(size_of "$1")"; }
+          put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
           values=
           if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi
           restore_values() {
             if [ -n "$values" ]; then
-              cp -p app.env.previous app.env
+              { { [ -f app.env ] && put_over app.env.previous app.env; } || mv -f app.env.previous app.env; }
               [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
             fi
           }
@@ -1906,7 +1991,7 @@ exports[`the deploy job on a runner machine > runs on the environment's label an
               docker compose up -d --no-deps app-proxy
               trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop-staging < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop-staging < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi' EXIT
               if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop-staging --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop-staging --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
-              printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+              printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env.tmp && mv -f .env.tmp .env || exit 1
               docker compose up -d --no-deps --remove-orphans app
               new="$(docker compose ps -aq app)"
               name="$(docker inspect --format '{{.Name}}' "$new")"
@@ -1964,7 +2049,7 @@ exports[`the deploy job on a runner machine > runs on the environment's label an
               docker rm -f "$new" > /dev/null
               exit 1
             fi
-            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env.tmp && mv -f .env.tmp .env || exit 1
             for id in $old; do
               docker stop "$id" > /dev/null
               docker rm "$id" > /dev/null

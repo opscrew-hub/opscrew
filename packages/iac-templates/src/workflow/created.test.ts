@@ -431,7 +431,7 @@ describe("the deploy workflow with a pool", () => {
     expect(upload?.run).toContain("opscrew/runtime/created ");
     // biome-ignore lint/suspicious/noTemplateCurlyInString: GitHub's syntax.
     expect(upload?.env?.OPSCREW_POOL_APP_ENV).toBe("${{ secrets.OPSCREW_POOL_APP_ENV }}");
-    expect(upload?.run).toContain("umask 077 && cat > /srv/apps/shop/created/app.env");
+    expect(upload?.run).toContain("umask 077 && cat > /srv/apps/shop/.upload/created/app.env");
     const files = (upload?.run ?? "").split("\n");
     expect(files.findIndex((l) => l.includes("scp -r"))).toBeLessThan(
       files.findIndex((l) => l.includes("created/app.env")),

@@ -613,12 +613,23 @@ jobs:
           if [ ! -d "$APPS_DIR"/shop/.values.before ]; then exit 4; fi
           cd "$APPS_DIR"/shop || exit 1
           if [ -z "\${1:-}" ] || [ "$(cat .values.before/run 2> /dev/null)" != "$1" ]; then exit 3; fi
-          if [ -f .values.before/app.env ]; then cp -p .values.before/app.env app.env || exit 1; else rm -f app.env || exit 1; fi
+          size_of() { echo $(($(wc -c < "$1"))); }
+          cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
+          reserve() {
+            _had="$(size_of "$2")"
+            _more=$(($(size_of "$1") - _had))
+            if [ "$_more" -le 0 ] || head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi
+            cut_to "$2" "$_had"
+            return 1
+          }
+          write_over() { dd if="$1" of="$2" bs=65536 conv=notrunc 2> /dev/null && cut_to "$2" "$(size_of "$1")"; }
+          put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
+          if [ -f .values.before/app.env ]; then { { [ -f app.env ] && put_over .values.before/app.env app.env; } || mv -f .values.before/app.env app.env; } || exit 1; else rm -f app.env || exit 1; fi
           if [ -f .values.before/mask.re ] && [ -f mask.re ]; then
             mask="$(LC_ALL=C awk 'function add(v) { if (v != "" && !(v in seen)) { seen[v] = 1; items[++n] = v } } $0 != "[^\\\\s\\\\S]" { s = $0; if (substr(s, 1, 1) == "(") s = substr(s, 2, length(s) - 2); v = ""; for (i = 1; i <= length(s); i++) { c = substr(s, i, 1); if (c == "\\\\") { v = v c substr(s, i + 1, 1); i++ } else if (c == "|") { add(v); v = "" } else v = v c }; add(v) } END { for (i = 2; i <= n; i++) { v = items[i]; for (j = i - 1; j > 0 && length(items[j]) < length(v); j--) items[j + 1] = items[j]; items[j + 1] = v }; out = ""; for (i = 1; i <= n; i++) out = out (i > 1 ? "|" : "") items[i]; printf "%s", (n > 0 ? "(" out ")" : "[^\\\\s\\\\S]") }' .values.before/mask.re mask.re)" || exit 1
-            printf '%s' "$mask" > mask.re || exit 1
+            (umask 077; printf '%s' "$mask" > .values.before/mask.new) && put_over .values.before/mask.new mask.re || exit 1
           elif [ -f .values.before/mask.re ]; then
-            cp -p .values.before/mask.re mask.re || exit 1
+            mv -f .values.before/mask.re mask.re || exit 1
           fi
           rm -rf .values.before
           REMOTE
@@ -667,11 +678,22 @@ jobs:
             ) || true
           }
           edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
+          size_of() { echo $(($(wc -c < "$1"))); }
+          cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
+          reserve() {
+            _had="$(size_of "$2")"
+            _more=$(($(size_of "$1") - _had))
+            if [ "$_more" -le 0 ] || head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi
+            cut_to "$2" "$_had"
+            return 1
+          }
+          write_over() { dd if="$1" of="$2" bs=65536 conv=notrunc 2> /dev/null && cut_to "$2" "$(size_of "$1")"; }
+          put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
           values=
           if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi
           restore_values() {
             if [ -n "$values" ]; then
-              cp -p app.env.previous app.env
+              { { [ -f app.env ] && put_over app.env.previous app.env; } || mv -f app.env.previous app.env; }
               [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
             fi
           }
@@ -717,7 +739,7 @@ jobs:
               docker compose up -d --no-deps app-proxy
               trap 'if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; fi; if [ -f .maintenance ]; then docker compose stop app > /dev/null 2>&1 || true; fi' EXIT
               if ! [ -f .maintenance ]; then docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; fi
-              printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+              printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env.tmp && mv -f .env.tmp .env || exit 1
               docker compose up -d --no-deps --remove-orphans app
               new="$(docker compose ps -aq app)"
               name="$(docker inspect --format '{{.Name}}' "$new")"
@@ -775,7 +797,7 @@ jobs:
               docker rm -f "$new" > /dev/null
               exit 1
             fi
-            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env.tmp && mv -f .env.tmp .env || exit 1
             for id in $old; do
               docker stop "$id" > /dev/null
               docker rm "$id" > /dev/null

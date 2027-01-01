@@ -131,7 +131,7 @@ describe("the deploy on the OpenLiteSpeed edge", () => {
   it("uploads the OpenLiteSpeed additions and puts them next to the site", () => {
     const c = { ...ctx, additions: true };
     expect(step(dnsOnly, c, "Upload runtime files and environment").run).toContain(
-      ' opscrew/runtime/compose.yaml opscrew/runtime/edge opscrew/proxy/additions.openlitespeed "deploy@${HOST}:/srv/apps/shop/"\n',
+      ' opscrew/runtime/compose.yaml opscrew/runtime/edge opscrew/proxy/additions.openlitespeed "deploy@${HOST}:/srv/apps/shop/.upload/" || upload_failed\n',
     );
     expect(edgePart(dnsOnly, c)).toContain(
       '  cp additions.openlitespeed "$EDGE_DIR"/sites/shop.additions\n',
