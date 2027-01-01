@@ -512,6 +512,16 @@ export class FakeHost implements RemoteExec {
     string,
     { identity: string; recipient: string; keyMode: string; sopsSha256: string }
   >();
+  /** Each app's other runner keys in `.sops/` (feature 127); `given`: the base64 by `<tool> <id>`. */
+  runnerKeys = new Map<
+    string,
+    {
+      gpg?: { fingerprint: string; email: string; publicKey: string };
+      given: Map<string, string>;
+    }
+  >();
+  /** The server has the program `gpg`. */
+  gpg = true;
   /** What the runners' `config.sh` did with GitHub, in order (never a token). */
   runnerLog: string[] = [];
   /** `config.sh remove` fails (GitHub no longer knows the runner). */
@@ -662,9 +672,16 @@ export class FakeHost implements RemoteExec {
       if (!deploy) throw new Error(`fake host: ${name} must run as deploy`);
       return this.platformRunnerScript(name, params, input ?? "");
     }
+    if (name === "runner-sops.packages") {
+      if (!root || deploy) throw new Error("fake host: packages need root");
+      this.gpg = true;
+      return result();
+    }
     if (/^runner-sops(\.remove)?\.(check|apply|verify)$/.test(name)) {
       if (!deploy) throw new Error(`fake host: ${name} must run as deploy`);
-      return this.runnerSopsScript(name, params);
+      return "KIND" in params && params.KIND !== "age"
+        ? this.runnerKeyScript(name, params, input ?? "")
+        : this.runnerSopsScript(name, params);
     }
     if (/^grant\.(check|apply|verify)$/.test(name)) {
       if (!deploy) throw new Error(`fake host: ${name} must run as deploy`);
@@ -977,12 +994,22 @@ export class FakeHost implements RemoteExec {
 
   /** The `runner-sops` inspection section, as `RUNNER_SOPS_SNIPPET` prints it. */
   private runnerSopsLines(): string {
-    return [...this.runnerSops.entries()]
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(
-        ([app, entry]) =>
-          `${app} ${entry.identity ? "yes" : "no"} ${entry.keyMode || "-"} ${entry.recipient || "-"} ${entry.sopsSha256 || "-"}`,
-      )
+    return [...new Set([...this.runnerSops.keys(), ...this.runnerKeys.keys()])]
+      .sort((a, b) => a.localeCompare(b))
+      .map((app) => {
+        const entry = this.runnerSops.get(app);
+        return `${app} ${entry?.identity ? "yes" : "no"} ${entry?.keyMode || "-"} ${entry?.recipient || "-"} ${entry?.sopsSha256 || "-"}`;
+      })
+      .join("\n");
+  }
+
+  /** The `runner-keys` inspection section, as `RUNNER_KEYS_SNIPPET` prints it. */
+  private runnerKeyLines(): string {
+    return [...this.runnerKeys.entries()]
+      .flatMap(([app, { gpg, given }]) => [
+        ...(gpg === undefined ? [] : [`gpg ${app} yes ${gpg.fingerprint} ${gpg.email}`]),
+        ...[...given.keys()].map((key) => `given ${app} ${key} yes`),
+      ])
       .join("\n");
   }
 
@@ -993,9 +1020,11 @@ export class FakeHost implements RemoteExec {
   private runnersInspection(): string {
     return [
       ["dpkg-arch", this.arch, 0],
+      ["gpg", "", this.gpg ? 0 : 1],
       ["runners", this.runnerLines(), 0],
       ["platform-runners", this.platformRunnerLines(), 0],
       ["runner-sops", this.runnerSopsLines(), 0],
+      ["runner-keys", this.runnerKeyLines(), 0],
       ["drills", this.drillLines(), 0],
       ["runners-prepared", "", this.runnerPrepared ? 0 : 1],
     ]
@@ -1039,6 +1068,7 @@ export class FakeHost implements RemoteExec {
       `Filesystem     1-blocks       Used   Available Capacity Mounted on\n/dev/sda1   80000000000 20000000000 ${this.diskFreeBytes} 25% /`,
     );
     add("systemd", "", this.systemd ? 0 : 1);
+    add("gpg", "", this.gpg ? 0 : 1);
     add("flock", this.flock ? "/usr/bin/flock" : "", this.flock ? 0 : 1);
     add("addresses", this.addresses.join("\n"));
     add("sshd", root ? this.sshdT() : "", root ? 0 : 1);
@@ -1278,6 +1308,7 @@ export class FakeHost implements RemoteExec {
     add("runners", this.runnerLines());
     add("platform-runners", this.platformRunnerLines());
     add("runner-sops", this.runnerSopsLines());
+    add("runner-keys", this.runnerKeyLines());
     add("previews", this.previewLines());
     add("snapshot-schedules", this.snapshotScheduleLines());
     add("snapshot-dirs", this.snapshotDirLines());
@@ -3798,7 +3829,7 @@ export class FakeHost implements RemoteExec {
           existing.identity.length > 0 &&
           existing.keyMode === "600" &&
           existing.recipient.startsWith("age1") &&
-          existing.sopsSha256 === (p.SOPS_SHA256 ?? "");
+          (p.KIND === "age" || existing.sopsSha256 === (p.SOPS_SHA256 ?? ""));
         return name.endsWith("check") ? this.check(ok) : this.verify(ok, p);
       }
       case "runner-sops.apply": {
@@ -3816,23 +3847,71 @@ export class FakeHost implements RemoteExec {
           identity: made.identity,
           recipient: made.recipient,
           keyMode: "600",
-          sopsSha256: p.SOPS_SHA256 ?? "",
+          sopsSha256: p.KIND === "age" ? (existing?.sopsSha256 ?? "") : (p.SOPS_SHA256 ?? ""),
         };
         this.runnerSops.set(app, next);
         return result(`runner.ageRecipient=${next.recipient}\n`);
       }
       case "runner-sops.remove.check":
       case "runner-sops.remove.verify": {
-        const ok = !this.runnerSops.has(app);
+        const ok = !this.runnerSops.has(app) && !this.runnerKeys.has(app);
         return name.endsWith("check") ? this.check(ok) : this.verify(ok, p);
       }
       case "runner-sops.remove.apply": {
-        const pub = existing?.recipient;
+        const keys = this.runnerKeys.get(app);
+        const lines = [
+          ...(existing === undefined
+            ? []
+            : [
+                existing.sopsSha256 === ""
+                  ? `runner.removedKey=age ${existing.recipient}`
+                  : `runner.removedAgeRecipient=${existing.recipient}`,
+              ]),
+          ...(keys?.gpg === undefined
+            ? []
+            : [`runner.removedKey=gpg ${keys.gpg.fingerprint} ${keys.gpg.email}`]),
+          ...[...(keys?.given.keys() ?? [])].map((key) => `runner.removedKey=given ${key}`),
+        ];
         this.runnerSops.delete(app);
-        return result(pub ? `runner.removedAgeRecipient=${pub}\n` : "");
+        this.runnerKeys.delete(app);
+        return result(lines.map((line) => `${line}\n`).join(""));
       }
     }
     throw new Error(`fake host: unknown runner-sops script ${name}`);
+  }
+
+  /** Simulates the kinds `gpg` and `given` of the `runner-sops` step (feature 127). */
+  private runnerKeyScript(name: string, p: Record<string, string>, input: string): CommandResult {
+    const app = p.APP ?? "";
+    const keys = this.runnerKeys.get(app) ?? { given: new Map<string, string>() };
+    const given = `${(p.KEYS_DIR ?? "").split("/").at(-1)} ${p.KEY_ID}`;
+    if (name !== "runner-sops.apply") {
+      const ok = p.KIND === "gpg" ? this.gpg && keys.gpg !== undefined : keys.given.has(given);
+      return name.endsWith("check") ? this.check(ok) : this.verify(ok, p);
+    }
+    if (p.KIND === "gpg") {
+      if (!this.gpg) return fail("This runner has no program gpg.");
+      keys.gpg ??= {
+        fingerprint: sha256(app).slice(0, 40).toUpperCase(),
+        email: `opscrew-runner-${sha256(app).slice(0, 8)}@${app}.invalid`,
+        publicKey: [
+          "-----BEGIN PGP PUBLIC KEY BLOCK-----",
+          "",
+          Buffer.from(sha256(app)).toString("base64"),
+          "-----END PGP PUBLIC KEY BLOCK-----",
+        ].join("\n"),
+      };
+      this.runnerKeys.set(app, keys);
+      const { fingerprint, email, publicKey } = keys.gpg;
+      return result(
+        `runner.gpgKey=${fingerprint} ${email} ${Buffer.from(publicKey).toString("base64")}\n`,
+      );
+    }
+    const line = input.trim();
+    if (line === "") return fail("The key didn't arrive on standard input, so nothing was written.");
+    keys.given.set(given, line);
+    this.runnerKeys.set(app, keys);
+    return result();
   }
 
   private deadMan(action: string, step: string, p: Record<string, string>): CommandResult {

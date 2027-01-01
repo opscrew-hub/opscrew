@@ -978,11 +978,16 @@ export {
   PublicSshParamsSchema,
 } from "./public-ssh";
 export {
+  type RemovedRunnerKey,
+  RUNNER_SOPS_DIR_NAME,
+  type RunnerGpgKey,
+  runnerKeyPaths,
+  runnerSopsDir,
+} from "./runner-keys";
+export {
   hasRunnerSops,
   parseRemovedRunnerAgeRecipient,
   parseRunnerAgeRecipient,
-  RUNNER_SOPS_DIR_NAME,
-  runnerSopsDir,
   runnerSopsPaths,
 } from "./runner-sops";
 export {
@@ -1251,6 +1256,8 @@ export {
   DesiredPoolSchema,
   type DesiredRunner,
   type DesiredRunnerHost,
+  type DesiredRunnerKey,
+  DesiredRunnerKeySchema,
   type DesiredRunnerSops,
   DesiredRunnerSopsSchema,
   type DesiredUptimeReport,

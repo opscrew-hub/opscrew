@@ -50,6 +50,12 @@ import {
   requireRootImage,
   rootCall,
 } from "./privilege";
+import {
+  parseRemovedRunnerKeys,
+  parseRunnerGpgKey,
+  type RemovedRunnerKey,
+  type RunnerGpgKey,
+} from "./runner-keys";
 import { parseRemovedRunnerAgeRecipient, parseRunnerAgeRecipient } from "./runner-sops";
 import { asDeployUser, asLogin } from "./shell";
 import {
@@ -329,6 +335,13 @@ const SECRET_CHECKS: { [K in SecretName]: SecretCheck<K> } = {
   steamUser: steamSecret("user", "steam-user", "the game's Steam user name"),
   steamPassword: steamSecret("password", "steam-password", "the game's Steam password"),
   steamGuardCode: steamSecret("code", "steam-guard-code", "the Steam Guard code"),
+  runnerKey: {
+    label: "runner-key",
+    needs: "the key that opens the encrypted file",
+    // A dotenvx key as text, or a git-crypt key file.
+    valid: (value) => /^[A-Za-z0-9+/]{40,4096}={0,2}$/.test(value) && value.length % 4 === 0,
+    invalid: "The key for the runner isn't one line of base64.",
+  },
   cryptDataKey: {
     label: "crypt-data-key",
     needs: "the environment's data encryption key",
@@ -370,8 +383,11 @@ function checkSecret<K extends SecretName>(
   const valid = check.valid(value);
   if (typeof value === "string") {
     redactor.addLiteral(value, check.label);
-    if (name === "cryptDataKey" && valid) {
+    if ((name === "cryptDataKey" || name === "runnerKey") && valid) {
       redactor.addLiteral(Buffer.from(value, "base64").toString("hex"), check.label);
+    }
+    if (name === "runnerKey" && valid) {
+      redactor.addLiteral(Buffer.from(value, "base64").toString("latin1").trim(), check.label);
     }
     if (
       name === "previewValues" ||
@@ -506,6 +522,9 @@ interface Context {
   runnerAgeRecipients: Record<string, string>;
   /** Public age recipients removed by `runner-sops`, keyed by app name. */
   removedRunnerAgeRecipients: Record<string, string>;
+  /** See `ApplyResult.runnerGpgKeys` and `ApplyResult.removedRunnerKeys`. */
+  runnerGpgKeys: Record<string, RunnerGpgKey>;
+  removedRunnerKeys: Record<string, RemovedRunnerKey[]>;
   /** The add-on removals whose check found a history (`data/`) that stays on the server. */
   historyKept: Set<string>;
   /** Written to the host record as `opscrewVersion`. */
@@ -1018,6 +1037,10 @@ async function runStep(ctx: Context, step: HostStep, scripts: StepScripts): Prom
       if (removed !== undefined && appName !== "") {
         ctx.removedRunnerAgeRecipients[appName] = removed;
       }
+      const gpgKey = parseRunnerGpgKey(result.stdout);
+      if (gpgKey !== undefined && appName !== "") ctx.runnerGpgKeys[appName] = gpgKey;
+      const removedKeys = parseRemovedRunnerKeys(result.stdout);
+      if (removedKeys.length > 0 && appName !== "") ctx.removedRunnerKeys[appName] = removedKeys;
     }
   }
   if (scripts.postApply !== undefined) {
@@ -1281,6 +1304,8 @@ export async function applyHostPlan(
     cryptHeaderBackup: undefined,
     runnerAgeRecipients: {},
     removedRunnerAgeRecipients: {},
+    runnerGpgKeys: {},
+    removedRunnerKeys: {},
     historyKept: new Set(),
     version: opts.version ?? HOST_ADAPTER_VERSION,
     now: opts.now ?? (() => new Date()),
@@ -1422,6 +1447,8 @@ export async function applyHostPlan(
     cryptHeaderBackup,
     runnerAgeRecipients,
     removedRunnerAgeRecipients,
+    runnerGpgKeys,
+    removedRunnerKeys,
   } = ctx;
   return {
     applied,
@@ -1432,5 +1459,7 @@ export async function applyHostPlan(
     ...(cryptHeaderBackup !== undefined ? { cryptHeaderBackup } : {}),
     ...(Object.keys(runnerAgeRecipients).length > 0 ? { runnerAgeRecipients } : {}),
     ...(Object.keys(removedRunnerAgeRecipients).length > 0 ? { removedRunnerAgeRecipients } : {}),
+    ...(Object.keys(runnerGpgKeys).length > 0 ? { runnerGpgKeys } : {}),
+    ...(Object.keys(removedRunnerKeys).length > 0 ? { removedRunnerKeys } : {}),
   };
 }
