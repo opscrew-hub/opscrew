@@ -70,6 +70,23 @@ async function caught(promise: Promise<unknown>): Promise<OpsCrewError> {
   throw new Error("expected the call to fail");
 }
 
+describe("a lost connection", () => {
+  it("is an error of OpsCrew's that says what may have happened", async () => {
+    const client = new AzureDevOpsClient({
+      token,
+      remote,
+      fetch: async () => {
+        throw new TypeError(`fetch failed ${token}`);
+      },
+    });
+    const error = await caught(client.setSecret(remote, "OPSCREW_HOST", "x", ENV));
+    expect(error.code).toBe("PROVIDER_ERROR");
+    expect(error.message).toMatch(/lost the connection .* may or may not have happened/);
+    expect(error.hint).toContain("run the command again");
+    expect(error.message).not.toContain(token);
+  });
+});
+
 type Planted = ReturnType<typeof setup>["api"]["state"]["pipelines"][number];
 /** What OpsCrew's own pipeline runs, and the deploy file it is registered for. */
 const OWN_FILE = { type: "yaml", path: ".azure-pipelines/opscrew-deploy.yml" };
@@ -651,12 +668,48 @@ describe("the deploy key's secure file", () => {
       failing.setSecret(remote, "OPSCREW_SSH_PRIVATE_KEY", deployKey("new"), ENV),
     );
     expect(error.message).toContain("a deploy finds no key");
-    expect(error.hint).toContain(`rename ${FILE}-previous to ${FILE}`);
+    expect(error.hint).toContain(`rename ${FILE}-previous to ${FILE} yourself`);
     expect(api.state.secureFiles.map((f) => f.name)).toEqual([`${FILE}-previous`, `${FILE}-next`]);
     await client.setSecret(remote, "OPSCREW_SSH_PRIVATE_KEY", deployKey("new"), ENV);
     expect(api.state.secureFiles.map((f) => [f.name, f.content])).toEqual([
       [FILE, `${deployKey("new")}\n`],
     ]);
+  });
+
+  it("gives the old file its name back when the answer to its first rename is lost", async () => {
+    const { api, client, old } = await withKey();
+    const losing = new AzureDevOpsClient({
+      token,
+      remote,
+      fetch: async (input, init) => {
+        const answer = await api.fetch(input, init);
+        const lost =
+          typeof init?.body === "string" && init.body.includes(`"name":"${FILE}-previous"`);
+        if (init?.method === "PATCH" && lost) throw new TypeError("fetch failed");
+        return answer;
+      },
+    });
+    const error = await caught(
+      losing.setSecret(remote, "OPSCREW_SSH_PRIVATE_KEY", deployKey("new"), ENV),
+    );
+    expect(error.message).toContain(`rename secure file ${FILE} to ${FILE}-previous`);
+    expect(api.state.secureFiles).toEqual([old]);
+    await client.setSecret(remote, "OPSCREW_SSH_PRIVATE_KEY", deployKey("new"), ENV);
+    expect(api.state.secureFiles.map((f) => f.content)).toEqual([`${deployKey("new")}\n`]);
+  });
+
+  it("goes with its secret, and so do the ones a stopped replacement left", async () => {
+    const { api, client, old } = await withKey();
+    for (const suffix of ["-next", "-previous"]) {
+      api.state.secureFiles.push({
+        id: `left${suffix}`,
+        name: `${FILE}${suffix}`,
+        content: "x",
+        properties: { ...old?.properties },
+      });
+    }
+    await client.deleteSecret(remote, "OPSCREW_SSH_PRIVATE_KEY", ENV);
+    expect(api.state.secureFiles).toEqual([]);
   });
 
   it("refuses a file of the user's under a name the swap needs, before any change", async () => {
@@ -1153,7 +1206,7 @@ describe("ensurePipeline", () => {
         branch: "main",
       }),
     ).toBe(
-      "Registers the pipeline .azure-pipelines/opscrew-deploy-docs-staging.yml in the folder \\OpsCrew\\My Web and lets only it, and only from the branch main, use the variable group opscrew-my-web-docs-staging, the deploy key's secure file opscrew-my-web-docs-staging-ssh-key and the environment opscrew-my-web-docs-staging; no other pipeline may use them. The environment runs one deploy or rollback at a time.",
+      "Registers the pipeline .azure-pipelines/opscrew-deploy-docs-staging.yml in the folder \\OpsCrew\\My Web and lets only it, and only from the branch main, use the variable group opscrew-my-web-docs-staging, the deploy key's secure file opscrew-my-web-docs-staging-ssh-key and the environment opscrew-my-web-docs-staging; no other pipeline may use them. The environment runs one deploy or rollback at a time. Storing the deploy key deletes the secure file it replaces, and any opscrew-my-web-docs-staging-ssh-key-next or -previous that an earlier replacement left.",
     );
     for (const repo of ["___", "äö", " - "]) {
       expect(() => azureRepoSlug(repo), repo).toThrow(/has no letter a-z or digit/);

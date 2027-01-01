@@ -158,7 +158,7 @@ export function azurePipelineAccess(input: {
     input.pool === undefined
       ? ""
       : ` It lets this pipeline use the agent pool ${input.pool} too, and changes no other pipeline's access to that pool.`;
-  return `Registers the pipeline ${input.workflowFile} in the folder ${pipelineFolder(input.remote)} and lets only it, and only from the branch ${input.branch}, use the variable group ${groupName(input.remote, input.environment)}, the deploy key's secure file ${secureFileName(input.remote, input.environment)} and the environment ${groupName(input.remote, input.environment)}; no other pipeline may use them. The environment runs one deploy or rollback at a time.${pool}`;
+  return `Registers the pipeline ${input.workflowFile} in the folder ${pipelineFolder(input.remote)} and lets only it, and only from the branch ${input.branch}, use the variable group ${groupName(input.remote, input.environment)}, the deploy key's secure file ${secureFileName(input.remote, input.environment)} and the environment ${groupName(input.remote, input.environment)}; no other pipeline may use them. The environment runs one deploy or rollback at a time. Storing the deploy key deletes the secure file it replaces, and any ${secureFileName(input.remote, input.environment)}${NEXT_FILE} or ${PREVIOUS_FILE} that an earlier replacement left.${pool}`;
 }
 
 /** The id of the pipeline this run is of (`System.DefinitionId`), when it runs in Azure Pipelines. */
@@ -493,8 +493,21 @@ export class AzureDevOpsClient implements GitPlatformClient {
       headers["Content-Type"] = "application/json";
       init.body = JSON.stringify(options.body);
     }
-    const response = await this.#fetch(url, init);
-    const text = await response.text();
+    let response: Response;
+    let text: string;
+    try {
+      response = await this.#fetch(url, init);
+      text = await response.text();
+    } catch (error) {
+      const why = error instanceof Error ? error.message : String(error);
+      throw new OpsCrewError(
+        "PROVIDER_ERROR",
+        this.#redactor.redact(
+          `OpsCrew lost the connection to Azure DevOps (${why}) while it tried to ${op.what}, so that may or may not have happened.`,
+        ),
+        { hint: "Check your network connection, then run the command again.", cause: error },
+      );
+    }
     let json: unknown;
     let isJson = true;
     if (text.length > 0) {
@@ -958,12 +971,13 @@ export class AzureDevOpsClient implements GitPlatformClient {
     if (!existing) return;
     const old = { id: existing.id, properties: existing.properties ?? {} };
     const previousName = `${fileName}${PREVIOUS_FILE}`;
-    await this.#updateFile(
-      remote,
-      { ...old, name: previousName },
-      `rename secure file ${fileName} to ${previousName}`,
-    );
+    // An error doesn't say that nothing was renamed: the answer may be what got lost.
     try {
+      await this.#updateFile(
+        remote,
+        { ...old, name: previousName },
+        `rename secure file ${fileName} to ${previousName}`,
+      );
       await this.#updateFile(
         remote,
         { id: file.id, name: fileName, properties },
@@ -976,9 +990,9 @@ export class AzureDevOpsClient implements GitPlatformClient {
       } catch {
         throw new OpsCrewError(
           "PROVIDER_ERROR",
-          `Azure DevOps refused to put the new deploy key's secure file in place, and to ${back}: until one of them has that name, a deploy finds no key.`,
+          `OpsCrew could not put the new deploy key's secure file in place, nor ${back}: while no file has that name, a deploy finds no key.`,
           {
-            hint: `Run the command again, which puts the new key there. Or in Pipelines > Library > Secure files, rename ${previousName} to ${fileName} yourself.`,
+            hint: `Run the command again, which puts the new key there. Or, if Pipelines > Library > Secure files shows no ${fileName}, rename ${previousName} to ${fileName} yourself.`,
             cause: error,
           },
         );

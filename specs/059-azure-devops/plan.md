@@ -135,8 +135,8 @@ The lead's technical choices for what the decisions leave open (plan's own, smal
 - **D21. A secure file is swapped, not deleted first.** Its content can't change, its name can
   (research R10). The client uploads `<name>-next`, marks it, gives it the group's branch check and
   pipeline, renames the current file to `<name>-previous` and the new one to `<name>`, then deletes
-  the old one. A failure before the renames leaves the old file in use; a failed second rename gives
-  the old file its name back. Files a stopped swap left are OpsCrew's by their marker and go with the
+  the old one. A failure before the renames leaves the old file in use; a failed rename, the first
+  included since its answer may be what got lost, gives the old file its name back. Files a stopped swap left are OpsCrew's by their marker and go with the
   next one. Provision's own re-upload gets the same. *Why:* before, a failed upload left the deploys
   without a key. *Left:* between the two renames (two requests) a deploy finds no file.
 - **D22. A succeeded run counts only when all of it ran.** Every job of the pipeline has a condition,

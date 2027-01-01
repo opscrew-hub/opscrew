@@ -301,8 +301,10 @@ approve one plan by its hash, then OpsCrew:
 
 If a step fails before the last one, both keys work and your deploys go on. The message says what
 to fix; run the same command again and it goes on with the same new key. In one case a deploy finds
-no key until you do: Azure DevOps takes the old file's name away and then refuses both renames that
-follow. The message says so and which file to rename.
+no key until you do: the swap stops between its two renames. That happens when you press Ctrl-C right
+there, or when the connection drops and OpsCrew can't give the old file its name back. Run the command
+again at once, or in **Pipelines > Library > Secure files** rename the file ending in `-previous` to the
+name without that ending.
 
 **The registry token:** make a new one at the registry that may push and pull the app's image. Set
 `OPSCREW_REGISTRY_USER` and `OPSCREW_REGISTRY_TOKEN` to it, then run
@@ -322,6 +324,9 @@ one has the new one too:
 If this computer can't reach the registry (one on a private network), the command stops before it
 changes anything. Then set the two variables and run `npx opscrew provision`, which stores them
 without asking the registry, and check that the next deploy passes.
+
+After `opscrew provision` stored a new login, `opscrew rotate registry-token` refuses it as one it already
+knows. What is left then is a deploy that passes and deleting the old token.
 
 After either rotation OpsCrew proposes its record in a pull request.
 
