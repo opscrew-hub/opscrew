@@ -241,7 +241,7 @@ describe("who a canary is read and changed as (#784)", () => {
     mode: "vps-compose",
     arch: "amd64",
     access: "public",
-    edge: "kamal-proxy",
+    edge: "caddy",
   } as const;
   const planOn = (target: DeployPlan["target"]): DeployPlan => {
     const base = testPlan();
