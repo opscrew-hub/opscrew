@@ -6,6 +6,10 @@
  * 2. Each database then runs this release's image on the same data, and the row is there.
  * 3. The next deploy, where no image moves, takes none.
  * 4. A pgvector database gets this release's image and its extension's update the same way.
+ * 5. MongoDB has a case of its own, by the host's kernel: the earlier release's 8.0.34 refuses to start
+ *    on some (SERVER-121912), Ubuntu's 7.0 ones included, which GitHub's runners have. Where it starts,
+ *    it moves as the others do. Where it refuses, its data is written by this release's image first, and
+ *    the deploy repairs it: so GitHub alone doesn't show that 8.0.40 opens the data 8.0.34 wrote.
  * It pulls the pinned images, so it runs only with OPSCREW_DOCKER_TESTS=1, and removes its own
  * containers, volumes, networks, images and folder.
  */
@@ -55,16 +59,28 @@ const DATA: readonly Data[] = [
   { service: { kind: "mysql", name: "orders" }, ...sql("mysql", "MYSQL") },
   { service: { kind: "mariadb", name: "shopdb" }, ...sql("mariadb", "MARIADB") },
   {
-    service: { kind: "mongodb", name: "docs" },
-    write: mongo('t.insertOne({ v: "kept" })'),
-    read: mongo("print(t.findOne().v)"),
-  },
-  {
     service: { kind: "valkey", name: "cache", options: { mode: "queue" } },
     write: 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli SET t kept',
     read: 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli GET t',
   },
 ];
+
+const MONGO: Data = {
+  service: { kind: "mongodb", name: "docs" },
+  write: mongo('t.insertOne({ v: "kept" })'),
+  read: mongo("print(t.findOne().v)"),
+};
+
+/**
+ * Whether MongoDB 8.0.34 refuses this host's kernel: 6.19.0 to 7.0.13 as the kernel's name says, which
+ * for Ubuntu's 7.0 kernels is always 7.0.0 (`pins.ts`). Each case checks it on the container too.
+ */
+function refusesKernel(): boolean {
+  const release = docker(["info", "--format", "{{.KernelVersion}}"]).trim();
+  const [major = 0, minor = 0, patch = 0] = (release.split("-")[0] ?? "").split(".").map(Number);
+  return (major === 6 && minor >= 19) || (major === 7 && minor === 0 && patch <= 13);
+}
+const REFUSED = reason === undefined && refusesKernel();
 
 /** An app without a web process and with `services`, in an image that is only here. */
 function planFor(name: string, services: readonly Data["service"][]): DeployPlan {
@@ -133,17 +149,27 @@ function project(plan: DeployPlan) {
   };
   const compose = (...args: string[]) =>
     docker(["compose", ...args], { cwd: dir, env: { ...process.env, APP_IMAGE: IMAGE } });
+  /** Writes the plan's Compose file, with the earlier images when `old`. */
+  const write = (old: boolean) => {
+    let content = renderCompose(plan).content;
+    for (const service of plan.services) {
+      const ref = serviceImageRef(service);
+      for (const each of [ref, earlier(ref)]) if (!hasImage(each)) made.add(each);
+      expect(content).toContain(ref);
+      if (old) content = content.replaceAll(ref, earlier(ref));
+    }
+    writeFileSync(join(dir, "compose.yaml"), content);
+  };
   return {
+    /** Starts the services on the earlier images without a deploy, healthy or not. */
+    putBack: () => {
+      write(true);
+      compose("up", "-d", ...plan.services.map(({ name }) => name));
+    },
+    logs: (service: string) => compose("logs", "--no-color", service),
     /** Deploys the plan's Compose file, with the earlier images when `old`. */
     deploy: (old: boolean) => {
-      let content = renderCompose(plan).content;
-      for (const service of plan.services) {
-        const ref = serviceImageRef(service);
-        for (const each of [ref, earlier(ref)]) if (!hasImage(each)) made.add(each);
-        expect(content).toContain(ref);
-        if (old) content = content.replaceAll(ref, earlier(ref));
-      }
-      writeFileSync(join(dir, "compose.yaml"), content);
+      write(old);
       const result = runSh(switchCommands(plan, initStepsFor(plan)), [IMAGE], env);
       const logs = () =>
         plan.services
@@ -223,26 +249,25 @@ describe.skipIf(reason !== undefined)(
       });
     };
 
-    it("copies each from its old container first, and keeps its rows on the new image", () => {
+    /** Deploys `data` on the earlier images with a row in each, then on this release's. */
+    const moves = (name: string, data: readonly Data[], said: string) => {
       start();
       const plan = planFor(
-        `moved${RUN}`,
-        DATA.map(({ service }) => service),
+        name,
+        data.map(({ service }) => service),
       );
       const app = project(plan);
       const pins = new Map(plan.services.map((each) => [each.name, serviceImageRef(each)]));
       app.deploy(true);
-      for (const { service, write } of DATA) {
+      for (const { service, write } of data) {
         expect(app.image(service.name)).toBe(earlier(pins.get(service.name) ?? ""));
         app.sh(service.name, write);
       }
 
-      expect(app.deploy(false)).toContain(
-        "which starts these services on another image: db orders shopdb docs cache.",
-      );
+      expect(app.deploy(false)).toContain(`which starts these services on another image: ${said}.`);
       const taken = app.snapshots();
       expect(taken).toHaveLength(1);
-      for (const { service, read } of DATA) {
+      for (const { service, read } of data) {
         expect(app.image(service.name)).toBe(pins.get(service.name));
         expect(app.sh(service.name, read), service.name).toBe("kept");
         const copy = taken[0]?.services.find((each) => each.name === service.name);
@@ -252,7 +277,41 @@ describe.skipIf(reason !== undefined)(
 
       expect(app.deploy(false)).not.toContain("took a snapshot");
       expect(app.snapshots()).toEqual(taken);
+    };
+
+    it("copies each from its old container first, and keeps its rows on the new image", () => {
+      moves(`moved${RUN}`, DATA, "db orders shopdb cache");
     });
+
+    it.skipIf(REFUSED)("moves MongoDB the same way, where the earlier image starts", () => {
+      moves(`docs${RUN}`, [MONGO], "docs");
+    });
+
+    it.runIf(REFUSED)(
+      "repairs a MongoDB that doesn't start on this kernel, with its rows",
+      async () => {
+        start();
+        const plan = planFor(`docs${RUN}`, [MONGO.service]);
+        const app = project(plan);
+        app.deploy(false);
+        app.sh("docs", MONGO.write);
+        app.putBack();
+        await expect
+          .poll(() => app.logs("docs"), { timeout: 120_000, interval: 2000 })
+          .toContain("MongoDB cannot start");
+
+        const output = app.deploy(false);
+        expect(output).toContain("::warning::docs on the app's server isn't healthy");
+        expect(output).not.toContain("which starts these services on another image");
+        const now = serviceImageRef(plan.services[0] as DeployPlan["services"][number]);
+        expect(app.image("docs")).toBe(now);
+        expect(app.sh("docs", MONGO.read)).toBe("kept");
+        // The only snapshot is the one taken once it was healthy again.
+        const taken = app.snapshots();
+        expect(taken).toHaveLength(1);
+        expect(taken[0]?.services.find(({ name }) => name === "docs")?.image).toBe(now);
+      },
+    );
 
     it("does the same for pgvector, whose extension is then updated", () => {
       start();
