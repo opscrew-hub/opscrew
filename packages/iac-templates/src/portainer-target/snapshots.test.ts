@@ -1,6 +1,7 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: Compose interpolation and shell syntax in expected contents, not JavaScript templates.
 import { spawnSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -21,7 +22,7 @@ import { PORTAINER_OFFSITE_VARIABLES } from "../offsite";
 import { IMAGES, TOOLS, toolDownloadUrl } from "../pins";
 import { shellQuote } from "../runtime/services";
 import { withFiles, withSqlite } from "../workflow/__fixtures__/plans";
-import { shWorks } from "../workflow/__fixtures__/sh";
+import { FAKE_DF, shWorks } from "../workflow/__fixtures__/sh";
 import { SQLITE_COPY } from "../workflow/snapshots";
 import { portainerTestPlan } from "./__fixtures__/plans";
 import {
@@ -296,9 +297,8 @@ describe("the snapshot before each release in a stack", () => {
     expect(text).toContain('if [ "$out" = "$OPSCREW_APP_IMAGE" ]; then exit 0; fi');
     expect(text).toContain('take /snapshots/"$hex".partial');
     const finalizer = script(release.stack.services.snapshot);
-    expect(finalizer).toContain(
-      'finish /snapshots/"$hex".partial "$hex" release && prune release 3',
-    );
+    expect(finalizer).toContain('if ! finish /snapshots/"$hex".partial "$hex" release; then');
+    expect(finalizer).toContain("prune release 3");
     for (const name of ["snapshot-db", "snapshot-queue", "snapshot-sqlite", "snapshot"]) {
       expect(shParses(script(release.stack.services[name])), name).toBe(true);
     }
@@ -946,14 +946,105 @@ describe.skipIf(!SH)("the snapshot scripts under sh", () => {
     });
   });
 
+  describe("a release on a disk with too little room for its snapshot (#789)", () => {
+    const HEX = "0a".repeat(32);
+    /** `bin` holds fakes: `df` of a full disk once `disk-full` is there, and no wait. */
+    const setUp = () => {
+      volume();
+      writeFileSync(join(root, ".running"), `ghcr.io/acme/shop@sha256:${HEX}\n`);
+      mkdirSync(join(root, "bin"));
+      for (const [name, text] of Object.entries({
+        df: FAKE_DF,
+        sleep: "#!/bin/sh",
+        chown: "#!/bin/sh",
+      })) {
+        writeFileSync(join(root, "bin", name), `${text}\n`);
+        chmodSync(join(root, "bin", name), 0o755);
+      }
+    };
+    const env = { OPSCREW_RELEASE: "run", OPSCREW_APP_IMAGE: IMAGE };
+    const inVolume = (text: string, disk: Record<string, string> = {}) =>
+      run(`PATH="$(cd /snapshots/bin && pwd):$PATH"; export PATH\n${text}`, {
+        ...env,
+        WORK: root,
+        ...disk,
+      });
+    /** The part `name`, whose copy is `copy` instead of its tool's. */
+    const part = (name: string, copy: string, disk?: Record<string, string>) => {
+      const lines = script(release.stack.services[`snapshot-${name}`]).split("\n");
+      const from = lines.findIndex((line) => line.startsWith("  (umask 077 && "));
+      const to = lines.findIndex((line, i) => i >= from && line.endsWith("); r=$?"));
+      lines.splice(from, to - from + 1, `  (umask 077 && ${copy}); r=$?`);
+      return inVolume(lines.join("\n"), disk);
+    };
+    const finalize = (disk?: Record<string, string>) =>
+      inVolume(script(release.stack.services.snapshot), disk);
+    const COPY = 'echo rows > "$t"';
+    const LOW = { DISK_FREE_KB: "1048575" };
+    const partial = () => join(root, `${HEX}.partial`);
+    const WARNING =
+      /^OpsCrew: WARNING: .* less than 1 GiB or 10% free, so this release goes on without a snapshot .*deploy\.keepSnapshots in /m;
+
+    it("takes the snapshot with room", () => {
+      setUp();
+      for (const name of ["db", "queue", "sqlite"]) expect(part(name, COPY).status, name).toBe(0);
+      const result = finalize();
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stderr).not.toContain("WARNING");
+      expect(readdirSync(join(root, HEX)).sort()).toEqual([
+        "about.json",
+        "db.dump",
+        "queue.rdb",
+        "sqlite.tar",
+      ]);
+    });
+
+    it("warns and goes on when there is too little from the start", () => {
+      for (const disk of [LOW, { DISK_TOTAL_KB: "1000000000", DISK_FREE_KB: "99999999" }]) {
+        setUp();
+        for (const name of ["db", "queue", "sqlite"]) {
+          const result = part(name, COPY, disk);
+          expect(result.status, result.stderr).toBe(0);
+          expect(result.stderr).toContain(`too little free space to copy ${name}`);
+        }
+        const result = finalize(disk);
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.stderr).toMatch(WARNING);
+        expect(readdirSync(root).sort()).toEqual([".running", "bin"]);
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it("drops what the others copied when one copy fills the disk", () => {
+      setUp();
+      expect(part("db", COPY).status).toBe(0);
+      const filled = part("queue", `${COPY}; touch "$WORK/disk-full"; exit 1`);
+      expect(filled.status, filled.stderr).toBe(0);
+      expect(readdirSync(partial()).sort()).toEqual(["db.done", "db.dump"]);
+      // Its copy went, so the disk has room again when the last part and the finalizer look.
+      rmSync(join(root, "disk-full"));
+      expect(part("sqlite", COPY).status).toBe(0);
+      const result = finalize();
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stderr).toMatch(WARNING);
+      expect(readdirSync(root).sort()).toEqual([".running", "bin"]);
+    });
+
+    it("still stops the release when a copy fails with room", () => {
+      setUp();
+      const failed = part("db", `${COPY}; exit 1`);
+      expect(failed.status).toBe(1);
+      expect(existsSync(join(partial(), "db.failed"))).toBe(true);
+      expect(existsSync(join(partial(), "db.dump"))).toBe(false);
+    });
+  });
+
   describe("the guard on data a rollback restored (D19)", () => {
     const OLD = `ghcr.io/acme/shop@sha256:${"0a".repeat(32)}`;
     const RESTORE = "opscrew restore 20261011T120000Z --env staging";
     // The finalizer, which prints the snapshot's key instead of finishing it.
-    const finalizer = script(release.stack.services.snapshot).replace(
-      'finish /snapshots/"$hex".partial "$hex" release && prune release 3',
-      'echo "hex=$hex"',
-    );
+    const whole = script(release.stack.services.snapshot);
+    const finalizer = `${whole.slice(0, whole.indexOf("for name in db queue sqlite; do"))}echo "hex=$hex"`;
     const finalize = (restored: string | undefined, env: Record<string, string>) => {
       volume();
       writeFileSync(join(root, ".running"), `${OLD}\n`);
@@ -1049,7 +1140,9 @@ describe.skipIf(!SH)("the snapshot scripts under sh", () => {
           // A file, since dash takes no hyphen in a function's name.
           mkdirSync(join(root, "bin"));
           writeFileSync(join(root, "bin", tool), "#!/bin/sh\nexit 3\n", { mode: 0o755 });
-          const copy = shFunction(script(scheduled.stack.services[`${prefix}-${name}`]), "take");
+          const text = script(scheduled.stack.services[`${prefix}-${name}`]);
+          const room = prefix === "snapshot" ? "room() { :; }\n" : "";
+          const copy = `${room}${shFunction(text, "take")}`;
           const result = run(`PATH=/snapshots/bin:$PATH\n${copy}\ntake /snapshots/slot.partial`);
           expect(result.status, `${prefix}-${name}`).toBe(1);
           expect(result.stderr).toContain(`the snapshot of ${name} failed`);

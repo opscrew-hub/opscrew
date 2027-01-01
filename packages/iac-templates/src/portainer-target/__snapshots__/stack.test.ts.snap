@@ -470,10 +470,22 @@ services:
       - sh
       - -c
       - |-
+        room() {
+          set -- $$(df -Pk /snapshots | tail -n 1)
+          [ -n "$\${4:-}" ] || return 0
+          [ "$$4" -ge 1048576 ] && [ $$(( $$4 * 10 )) -ge "$$2" ]
+        }
         take() {
-          mkdir -p "$$1" && rm -f "$$1"/db.done "$$1"/db.failed "$$1"/db.skipped || return 1
           t="$$1"/db.dump.tmp
+          rm -f "$$1"/db.done "$$1"/db.failed "$$1"/db.skipped "$$t" "$$1"/db.dump
+          room || return 2
+          mkdir -p "$$1" || { room && return 1; return 2; }
           (umask 077 && export PGPASSWORD="$$POSTGRES_PASSWORD" && pg_dump -h db -U app -Fc -f "$$t" app); r=$$?
+          if ! room; then
+            if [ "$$r" != 0 ]; then sleep 5; fi
+            rm -f "$$t"
+            return 2
+          fi
           if [ "$$r" = 0 ] && mv "$$t" "$$1"/db.dump; then
             touch "$$1"/db.done
           else
@@ -491,7 +503,12 @@ services:
           echo 'OpsCrew: /snapshots/.running in the snapshots volume names no image pinned by digest, so the snapshot before this release can'\\''t be taken.' >&2
           exit 1
         fi
-        take /snapshots/"$$hex".partial
+        take /snapshots/"$$hex".partial; r=$$?
+        if [ "$$r" = 2 ]; then
+          echo 'OpsCrew: too little free space to copy db; the log of the container "snapshot" says more.' >&2
+          exit 0
+        fi
+        exit "$$r"
     volumes:
       - db_data:/var/lib/postgresql/data:ro
       - snapshots:/snapshots
@@ -521,10 +538,22 @@ services:
       - sh
       - -c
       - |-
+        room() {
+          set -- $$(df -Pk /snapshots | tail -n 1)
+          [ -n "$\${4:-}" ] || return 0
+          [ "$$4" -ge 1048576 ] && [ $$(( $$4 * 10 )) -ge "$$2" ]
+        }
         take() {
-          mkdir -p "$$1" && rm -f "$$1"/cache.done "$$1"/cache.failed "$$1"/cache.skipped || return 1
           t="$$1"/cache.rdb.tmp
+          rm -f "$$1"/cache.done "$$1"/cache.failed "$$1"/cache.skipped "$$t" "$$1"/cache.rdb
+          room || return 2
+          mkdir -p "$$1" || { room && return 1; return 2; }
           (umask 077 && export REDISCLI_AUTH="$$VALKEY_PASSWORD" && valkey-cli -h cache --rdb "$$t"); r=$$?
+          if ! room; then
+            if [ "$$r" != 0 ]; then sleep 5; fi
+            rm -f "$$t"
+            return 2
+          fi
           if [ "$$r" = 0 ] && mv "$$t" "$$1"/cache.rdb; then
             touch "$$1"/cache.done
           else
@@ -542,7 +571,12 @@ services:
           echo 'OpsCrew: /snapshots/.running in the snapshots volume names no image pinned by digest, so the snapshot before this release can'\\''t be taken.' >&2
           exit 1
         fi
-        take /snapshots/"$$hex".partial
+        take /snapshots/"$$hex".partial; r=$$?
+        if [ "$$r" = 2 ]; then
+          echo 'OpsCrew: too little free space to copy cache; the log of the container "snapshot" says more.' >&2
+          exit 0
+        fi
+        exit "$$r"
     volumes:
       - cache_data:/data:ro
       - snapshots:/snapshots
@@ -577,6 +611,11 @@ services:
       - sh
       - -c
       - |-
+        room() {
+          set -- $$(df -Pk /snapshots | tail -n 1)
+          [ -n "$\${4:-}" ] || return 0
+          [ "$$4" -ge 1048576 ] && [ $$(( $$4 * 10 )) -ge "$$2" ]
+        }
         finish() {
           img=$$(cat /snapshots/.running 2> /dev/null)
           {
@@ -608,6 +647,11 @@ services:
             if [ -f "$$d"/about.json ] && grep -q "\\"kind\\":\\"$$1\\"" "$$d"/about.json; then echo "$$(sed -n 's/.*"taken":"\\([^"]*\\)".*/\\1/p' "$$d"/about.json) $$d"; fi
           done | sort -r | sed "1,$$2d" | while read -r _ d; do rm -rf "$$d"; done
         }
+        without() {
+          rm -rf /snapshots/"$$hex".partial
+          echo 'OpsCrew: WARNING: the disk that holds this stack'\\''s snapshots has less than 1 GiB or 10% free, so this release goes on without a snapshot of the data, and a rollback can'\\''t restore it to this moment. Free some space, or keep fewer snapshots (deploy.keepSnapshots in opscrew/plan.yaml).' >&2
+          exit 0
+        }
         if [ -f /snapshots/.restored ] && [ "$$(sed -n '1s/.*@//p' /snapshots/.restored)" != "$\${OPSCREW_APP_IMAGE##*@}" ]; then
           if [ "$$(sed -n 1p /snapshots/.restored)" = 'no version (a restore failed halfway)' ]; then
             echo "OpsCrew: a restore failed halfway and left this stack's data partly changed, so no version starts on it. Run $$(sed -n 2p /snapshots/.restored) on your computer: it changes nothing and names the restore that puts the data back." >&2
@@ -625,7 +669,14 @@ services:
           echo 'OpsCrew: /snapshots/.running in the snapshots volume names no image pinned by digest, so the snapshot before this release can'\\''t be taken.' >&2
           exit 1
         fi
-        finish /snapshots/"$$hex".partial "$$hex" release && prune release 3
+        for name in db cache; do
+          if [ ! -e /snapshots/"$$hex".partial/"$$name".done ] && [ ! -e /snapshots/"$$hex".partial/"$$name".skipped ]; then without; fi
+        done
+        if ! finish /snapshots/"$$hex".partial "$$hex" release; then
+          if room; then exit 1; fi
+          without
+        fi
+        prune release 3
     volumes:
       - snapshots:/snapshots
     mem_limit: 16m
@@ -1150,10 +1201,22 @@ services:
       - sh
       - -c
       - |-
+        room() {
+          set -- $$(df -Pk /snapshots | tail -n 1)
+          [ -n "$\${4:-}" ] || return 0
+          [ "$$4" -ge 1048576 ] && [ $$(( $$4 * 10 )) -ge "$$2" ]
+        }
         take() {
-          mkdir -p "$$1" && rm -f "$$1"/mysql.done "$$1"/mysql.failed "$$1"/mysql.skipped || return 1
           t="$$1"/mysql.dump.tmp
+          rm -f "$$1"/mysql.done "$$1"/mysql.failed "$$1"/mysql.skipped "$$t" "$$1"/mysql.dump
+          room || return 2
+          mkdir -p "$$1" || { room && return 1; return 2; }
           (umask 077 && export MYSQL_PWD="$$MYSQL_ROOT_PASSWORD" && { mysql -h mysql -u root -N -B -e "SELECT CONCAT('ALTER DATABASE CHARACTER SET ', DEFAULT_CHARACTER_SET_NAME, ' COLLATE ', DEFAULT_COLLATION_NAME, ';') FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = 'app'" && mysqldump -h mysql -u root --max-allowed-packet=1G --single-transaction --routines --events --triggers --no-tablespaces app; } > "$$t"); r=$$?
+          if ! room; then
+            if [ "$$r" != 0 ]; then sleep 5; fi
+            rm -f "$$t"
+            return 2
+          fi
           if [ "$$r" = 0 ] && mv "$$t" "$$1"/mysql.dump; then
             touch "$$1"/mysql.done
           else
@@ -1171,7 +1234,12 @@ services:
           echo 'OpsCrew: /snapshots/.running in the snapshots volume names no image pinned by digest, so the snapshot before this release can'\\''t be taken.' >&2
           exit 1
         fi
-        take /snapshots/"$$hex".partial
+        take /snapshots/"$$hex".partial; r=$$?
+        if [ "$$r" = 2 ]; then
+          echo 'OpsCrew: too little free space to copy mysql; the log of the container "snapshot" says more.' >&2
+          exit 0
+        fi
+        exit "$$r"
     volumes:
       - mysql_data:/var/lib/mysql:ro
       - snapshots:/snapshots
@@ -1201,9 +1269,16 @@ services:
       - sh
       - -c
       - |-
+        room() {
+          set -- $$(df -Pk /snapshots | tail -n 1)
+          [ -n "$\${4:-}" ] || return 0
+          [ "$$4" -ge 1048576 ] && [ $$(( $$4 * 10 )) -ge "$$2" ]
+        }
         take() {
-          mkdir -p "$$1" && rm -f "$$1"/sqlite.done "$$1"/sqlite.failed "$$1"/sqlite.skipped || return 1
           t="$$1"/sqlite.tar.tmp
+          rm -f "$$1"/sqlite.done "$$1"/sqlite.failed "$$1"/sqlite.skipped "$$t" "$$1"/sqlite.tar
+          room || return 2
+          mkdir -p "$$1" || { room && return 1; return 2; }
           (umask 077 && python3 -c 'import os, sqlite3, sys, tarfile, tempfile
         d = sys.argv[1]
         s = os.stat(d)
@@ -1246,6 +1321,11 @@ services:
                         with open(copy, "rb") as f:
                             tar.addfile(info, f)
                         os.remove(copy)' /sqlite > "$$t"); r=$$?
+          if ! room; then
+            if [ "$$r" != 0 ]; then sleep 5; fi
+            rm -f "$$t"
+            return 2
+          fi
           if [ "$$r" = 0 ] && mv "$$t" "$$1"/sqlite.tar; then
             touch "$$1"/sqlite.done
           elif [ "$$r" = 3 ]; then
@@ -1265,7 +1345,12 @@ services:
           echo 'OpsCrew: /snapshots/.running in the snapshots volume names no image pinned by digest, so the snapshot before this release can'\\''t be taken.' >&2
           exit 1
         fi
-        take /snapshots/"$$hex".partial
+        take /snapshots/"$$hex".partial; r=$$?
+        if [ "$$r" = 2 ]; then
+          echo 'OpsCrew: too little free space to copy sqlite; the log of the container "snapshot" says more.' >&2
+          exit 0
+        fi
+        exit "$$r"
     volumes:
       - sqlite:/sqlite
       - snapshots:/snapshots
@@ -1295,6 +1380,11 @@ services:
       - sh
       - -c
       - |-
+        room() {
+          set -- $$(df -Pk /snapshots | tail -n 1)
+          [ -n "$\${4:-}" ] || return 0
+          [ "$$4" -ge 1048576 ] && [ $$(( $$4 * 10 )) -ge "$$2" ]
+        }
         finish() {
           img=$$(cat /snapshots/.running 2> /dev/null)
           {
@@ -1326,6 +1416,11 @@ services:
             if [ -f "$$d"/about.json ] && grep -q "\\"kind\\":\\"$$1\\"" "$$d"/about.json; then echo "$$(sed -n 's/.*"taken":"\\([^"]*\\)".*/\\1/p' "$$d"/about.json) $$d"; fi
           done | sort -r | sed "1,$$2d" | while read -r _ d; do rm -rf "$$d"; done
         }
+        without() {
+          rm -rf /snapshots/"$$hex".partial
+          echo 'OpsCrew: WARNING: the disk that holds this stack'\\''s snapshots has less than 1 GiB or 10% free, so this release goes on without a snapshot of the data, and a rollback can'\\''t restore it to this moment. Free some space, or keep fewer snapshots (deploy.keepSnapshots in opscrew/plan.yaml).' >&2
+          exit 0
+        }
         if [ -f /snapshots/.restored ] && [ "$$(sed -n '1s/.*@//p' /snapshots/.restored)" != "$\${OPSCREW_APP_IMAGE##*@}" ]; then
           if [ "$$(sed -n 1p /snapshots/.restored)" = 'no version (a restore failed halfway)' ]; then
             echo "OpsCrew: a restore failed halfway and left this stack's data partly changed, so no version starts on it. Run $$(sed -n 2p /snapshots/.restored) on your computer: it changes nothing and names the restore that puts the data back." >&2
@@ -1343,7 +1438,14 @@ services:
           echo 'OpsCrew: /snapshots/.running in the snapshots volume names no image pinned by digest, so the snapshot before this release can'\\''t be taken.' >&2
           exit 1
         fi
-        finish /snapshots/"$$hex".partial "$$hex" release && prune release 3
+        for name in mysql sqlite; do
+          if [ ! -e /snapshots/"$$hex".partial/"$$name".done ] && [ ! -e /snapshots/"$$hex".partial/"$$name".skipped ]; then without; fi
+        done
+        if ! finish /snapshots/"$$hex".partial "$$hex" release; then
+          if room; then exit 1; fi
+          without
+        fi
+        prune release 3
     volumes:
       - snapshots:/snapshots
     mem_limit: 16m
@@ -1848,10 +1950,22 @@ services:
       - sh
       - -c
       - |-
+        room() {
+          set -- $$(df -Pk /snapshots | tail -n 1)
+          [ -n "$\${4:-}" ] || return 0
+          [ "$$4" -ge 1048576 ] && [ $$(( $$4 * 10 )) -ge "$$2" ]
+        }
         take() {
-          mkdir -p "$$1" && rm -f "$$1"/mysql.done "$$1"/mysql.failed "$$1"/mysql.skipped || return 1
           t="$$1"/mysql.dump.tmp
+          rm -f "$$1"/mysql.done "$$1"/mysql.failed "$$1"/mysql.skipped "$$t" "$$1"/mysql.dump
+          room || return 2
+          mkdir -p "$$1" || { room && return 1; return 2; }
           (umask 077 && export MYSQL_PWD="$$MYSQL_ROOT_PASSWORD" && { mysql -h mysql -u root -N -B -e "SELECT CONCAT('ALTER DATABASE CHARACTER SET ', DEFAULT_CHARACTER_SET_NAME, ' COLLATE ', DEFAULT_COLLATION_NAME, ';') FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = 'app'" && mysqldump -h mysql -u root --max-allowed-packet=1G --single-transaction --routines --events --triggers --no-tablespaces app; } > "$$t"); r=$$?
+          if ! room; then
+            if [ "$$r" != 0 ]; then sleep 5; fi
+            rm -f "$$t"
+            return 2
+          fi
           if [ "$$r" = 0 ] && mv "$$t" "$$1"/mysql.dump; then
             touch "$$1"/mysql.done
           else
@@ -1869,7 +1983,12 @@ services:
           echo 'OpsCrew: /snapshots/.running in the snapshots volume names no image pinned by digest, so the snapshot before this release can'\\''t be taken.' >&2
           exit 1
         fi
-        take /snapshots/"$$hex".partial
+        take /snapshots/"$$hex".partial; r=$$?
+        if [ "$$r" = 2 ]; then
+          echo 'OpsCrew: too little free space to copy mysql; the log of the container "snapshot" says more.' >&2
+          exit 0
+        fi
+        exit "$$r"
     volumes:
       - mysql_data:/var/lib/mysql:ro
       - snapshots:/snapshots
@@ -1902,6 +2021,11 @@ services:
       - sh
       - -c
       - |-
+        room() {
+          set -- $$(df -Pk /snapshots | tail -n 1)
+          [ -n "$\${4:-}" ] || return 0
+          [ "$$4" -ge 1048576 ] && [ $$(( $$4 * 10 )) -ge "$$2" ]
+        }
         finish() {
           img=$$(cat /snapshots/.running 2> /dev/null)
           {
@@ -1925,6 +2049,11 @@ services:
             if [ -f "$$d"/about.json ] && grep -q "\\"kind\\":\\"$$1\\"" "$$d"/about.json; then echo "$$(sed -n 's/.*"taken":"\\([^"]*\\)".*/\\1/p' "$$d"/about.json) $$d"; fi
           done | sort -r | sed "1,$$2d" | while read -r _ d; do rm -rf "$$d"; done
         }
+        without() {
+          rm -rf /snapshots/"$$hex".partial
+          echo 'OpsCrew: WARNING: the disk that holds this stack'\\''s snapshots has less than 1 GiB or 10% free, so this release goes on without a snapshot of the data, and a rollback can'\\''t restore it to this moment. Free some space, or keep fewer snapshots (deploy.keepSnapshots in opscrew/plan.yaml).' >&2
+          exit 0
+        }
         if [ -f /snapshots/.restored ] && [ "$$(sed -n '1s/.*@//p' /snapshots/.restored)" != "$\${OPSCREW_APP_IMAGE##*@}" ]; then
           if [ "$$(sed -n 1p /snapshots/.restored)" = 'no version (a restore failed halfway)' ]; then
             echo "OpsCrew: a restore failed halfway and left this stack's data partly changed, so no version starts on it. Run $$(sed -n 2p /snapshots/.restored) on your computer: it changes nothing and names the restore that puts the data back." >&2
@@ -1942,7 +2071,14 @@ services:
           echo 'OpsCrew: /snapshots/.running in the snapshots volume names no image pinned by digest, so the snapshot before this release can'\\''t be taken.' >&2
           exit 1
         fi
-        finish /snapshots/"$$hex".partial "$$hex" release && prune release 3
+        for name in mysql; do
+          if [ ! -e /snapshots/"$$hex".partial/"$$name".done ] && [ ! -e /snapshots/"$$hex".partial/"$$name".skipped ]; then without; fi
+        done
+        if ! finish /snapshots/"$$hex".partial "$$hex" release; then
+          if room; then exit 1; fi
+          without
+        fi
+        prune release 3
     volumes:
       - snapshots:/snapshots
     mem_limit: 16m
