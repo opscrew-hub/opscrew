@@ -1222,9 +1222,10 @@ exports[`the deploy job per strategy > matches the snapshot for recreate 1`] = `
               fi
             done
             if [ -n "$_wake_svcs" ]; then
-              docker compose start --wait $_wake_svcs || true
+              if docker compose start --wait $_wake_svcs; then rm -f .stopped; fi
+            else
+              rm -f .stopped
             fi
-            rm -f .stopped
           fi
           keep_failed() {
             (
@@ -1242,6 +1243,7 @@ exports[`the deploy job per strategy > matches the snapshot for recreate 1`] = `
             docker compose pull
           fi
           docker compose up -d --no-deps --wait db
+          rm -f .stopped
           install_edge() {
           mkdir -p "$EDGE_DIR"/sites "$EDGE_DIR"/tls
           (
@@ -3020,9 +3022,10 @@ exports[`the deploy job per strategy > matches the snapshot for rolling 1`] = `
               fi
             done
             if [ -n "$_wake_svcs" ]; then
-              docker compose start --wait $_wake_svcs || true
+              if docker compose start --wait $_wake_svcs; then rm -f .stopped; fi
+            else
+              rm -f .stopped
             fi
-            rm -f .stopped
           fi
           keep_failed() {
             (
@@ -3040,6 +3043,7 @@ exports[`the deploy job per strategy > matches the snapshot for rolling 1`] = `
             docker compose pull
           fi
           docker compose up -d --no-deps --wait db
+          rm -f .stopped
           install_edge() {
           mkdir -p "$EDGE_DIR"/sites "$EDGE_DIR"/tls
           (
@@ -4890,9 +4894,10 @@ exports[`the deploy job per strategy > matches the snapshot with services, worke
               fi
             done
             if [ -n "$_wake_svcs" ]; then
-              docker compose start --wait $_wake_svcs || true
+              if docker compose start --wait $_wake_svcs; then rm -f .stopped; fi
+            else
+              rm -f .stopped
             fi
-            rm -f .stopped
           fi
           keep_failed() {
             (
@@ -4910,6 +4915,7 @@ exports[`the deploy job per strategy > matches the snapshot with services, worke
             docker compose pull
           fi
           docker compose up -d --no-deps --wait db cache
+          rm -f .stopped
           install_edge() {
           mkdir -p "$EDGE_DIR"/sites "$EDGE_DIR"/tls
           (

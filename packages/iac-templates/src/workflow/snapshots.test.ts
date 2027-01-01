@@ -572,6 +572,22 @@ describe.skipIf(!shWorks())(
           expect(result.output).not.toContain("A rollback to the previous version can restore it");
         });
 
+        it("counts a tag without a digest as moved when it names another build since (#773)", () => {
+          runningA();
+          const result = deploy(release, { RETAGGED: "db" });
+          expect(result.status, result.output).toBe(0);
+          expect(result.output).toContain("starts these services on another image: db.");
+          expect(callAt(" --entrypoint sh db ")).toBeLessThan(callAt(UP));
+
+          rmSync(`${work}/docker.log`);
+          rmSync(at(".snapshots"), { recursive: true, force: true });
+          runningA();
+          const same = deploy(release, { TAGGED: "db" });
+          expect(same.status, same.output).toBe(0);
+          expect(same.output).not.toContain("on another image");
+          expect(callAt(UP)).toBeLessThan(callAt(" --entrypoint sh db "));
+        });
+
         it("counts no service as moved for the image of what it depends on (#773)", () => {
           runningA();
           const result = deploy(release);

@@ -832,16 +832,22 @@ describe("a service's new image in the approval (124)", () => {
     );
   });
 
-  it("names a database it keeps on an unknown image, also when no file changes", async () => {
-    const { requests, reported } = await provision(
-      { [PRIMARY]: compose(unknown) },
-      { [PRIMARY]: compose(ours) },
-    );
-    expect(requests).toEqual([]);
-    expect(reported).toContain(
-      `Kept the image of PostgreSQL db in ${PRIMARY}: ${unknown} doesn't name its full version, and OpsCrew doesn't know this build, so it may be newer than the 17.12 OpsCrew pins. When you know it is older, write ${ours} there instead.`,
-    );
-  });
+  it.each([
+    [unknown, ""],
+    ["postgres:17-alpine", "Its tag can also name another build at any deploy. "],
+  ])(
+    "names a database it keeps on an unknown image, also when no file changes (%s)",
+    async (image, moves) => {
+      const { requests, reported } = await provision(
+        { [PRIMARY]: compose(image) },
+        { [PRIMARY]: compose(ours) },
+      );
+      expect(requests).toEqual([]);
+      expect(reported).toContain(
+        `Kept the image of PostgreSQL db in ${PRIMARY}: ${image} doesn't name its full version, and OpsCrew doesn't know this build, so it may be newer than the 17.12 OpsCrew pins. ${moves}When you know it is older, write ${ours} there instead.`,
+      );
+    },
+  );
 
   it("says nothing of images when a file changes and no image does", async () => {
     const { requests, reported } = await provision(

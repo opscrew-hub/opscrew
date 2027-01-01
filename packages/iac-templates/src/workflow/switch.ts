@@ -842,12 +842,13 @@ function stoppedDataServices(plan: DeployPlan, server: string = APP_SERVER): str
  * POSIX sh lines that wake a stopped app ({@link STOPPED_MARKER}, feature 079 T7908): when the
  * marker exists, starts any data services on `server` (`docker compose start --wait ...`) before
  * the pre-release snapshot and release command, then removes the marker. One that can't start stops
- * nothing here (#773). Without the marker, nothing runs.
+ * no deploy here (#773), and the marker stays until {@link wokenLines}; with `required`, for a caller
+ * that starts nothing again, it fails the script. Without the marker, nothing runs.
  */
 export function wakeStoppedLines(
   plan: DeployPlan,
   server: string = APP_SERVER,
-  o: { canary?: boolean } = {},
+  o: { canary?: boolean; required?: boolean } = {},
 ): string[] {
   const data = stoppedDataServices(plan, server);
   const wakeBody =
@@ -861,10 +862,16 @@ export function wakeStoppedLines(
           "    fi",
           "  done",
           '  if [ -n "$_wake_svcs" ]; then',
-          // One that can't start may be repaired by this deploy, which starts and checks each again.
-          "    docker compose start --wait $_wake_svcs || true",
-          "  fi",
-          `  rm -f ${STOPPED_MARKER}`,
+          ...(o.required === true
+            ? ["    docker compose start --wait $_wake_svcs", "  fi", `  rm -f ${STOPPED_MARKER}`]
+            : [
+                // One that can't start may be repaired by this deploy, which starts and checks each
+                // again: the marker stays until then ({@link wokenLines}).
+                `    if docker compose start --wait $_wake_svcs; then rm -f ${STOPPED_MARKER}; fi`,
+                "  else",
+                `    rm -f ${STOPPED_MARKER}`,
+                "  fi",
+              ]),
         ];
   if (o.canary === true) {
     return [
@@ -882,6 +889,14 @@ export function wakeStoppedLines(
     return [`if [ -f ${STOPPED_MARKER} ]; then rm -f ${STOPPED_MARKER}; fi`];
   }
   return [`if [ -f ${STOPPED_MARKER} ]; then`, ...wakeBody, "fi"];
+}
+
+/**
+ * The line after the deploy started the services on `server` and found them healthy: the app is no
+ * longer stopped, also when one of them couldn't start in {@link wakeStoppedLines}.
+ */
+function wokenLines(plan: DeployPlan, server: string = APP_SERVER): string[] {
+  return stoppedDataServices(plan, server).length === 0 ? [] : [`rm -f ${STOPPED_MARKER}`];
 }
 
 /**
@@ -4295,6 +4310,7 @@ export function switchCommands(
     ...(steady.length === 0 ? [] : [`docker compose up -d --no-deps --wait ${steady.join(" ")}`]),
     ...portRepair(plan, APP_SERVER),
     ...serviceInit(plan, init, initLog(plan)),
+    ...(o.preview === true ? [] : wokenLines(plan)),
   ];
   return [
     ...SCRIPT_ROOTS,
@@ -4719,6 +4735,7 @@ export function serverCommands(
         ? []
         : [`docker compose up -d --no-deps --wait ${steady.join(" ")}`]
       : ["docker compose up -d --wait --remove-orphans"]),
+    ...wokenLines(plan, server),
     ...(snapshot?.after ?? []),
     ...portRepair(plan, server),
     ...serviceInit(plan, init, initLog(plan), server),

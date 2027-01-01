@@ -635,7 +635,7 @@ export function keptImageText(
   where: string,
   change: string,
 ): string {
-  return `Kept the image of ${title} ${service} ${where}: ${image} doesn't name its full version, and OpsCrew doesn't know this build, so it may be newer than the ${version} OpsCrew pins. When you know it is older, ${change}. ${NEW_IMAGE_GUIDE}`;
+  return `Kept the image of ${title} ${service} ${where}: ${image} doesn't name its full version, and OpsCrew doesn't know this build, so it may be newer than the ${version} OpsCrew pins. ${image.includes("@") ? "" : "Its tag can also name another build at any deploy. "}When you know it is older, ${change}. ${NEW_IMAGE_GUIDE}`;
 }
 
 /** A changed file OpsCrew doesn't replace without its own approval, and why. */

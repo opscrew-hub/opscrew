@@ -1320,9 +1320,10 @@ exports[`the deploy job on a runner machine > runs on the environment's label an
               fi
             done
             if [ -n "$_wake_svcs" ]; then
-              docker compose start --wait $_wake_svcs || true
+              if docker compose start --wait $_wake_svcs; then rm -f .stopped; fi
+            else
+              rm -f .stopped
             fi
-            rm -f .stopped
           fi
           keep_failed() {
             (
@@ -1345,7 +1346,14 @@ exports[`the deploy job on a runner machine > runs on the environment's label an
               _id="$(docker compose ps -aq "$_service" 2> /dev/null | head -n 1)"
               if [ -z "$_id" ]; then _absent="$_absent --skip $_service"; continue; fi
               _runs="$(docker inspect -f '{{.Config.Image}}' "$_id" 2> /dev/null || true)"
-              if [ -z "$_runs" ] || ! docker compose config --images "$_service" 2> /dev/null | grep -qxF -e "$_runs"; then _moved="$_moved $_service"; fi
+              _stays=""
+              if [ -n "$_runs" ] && docker compose config --images "$_service" 2> /dev/null | grep -qxF -e "$_runs"; then
+                case "$_runs" in
+                  *@*) _stays=1 ;;
+                  *) if _names="$(docker image inspect -f '{{.Id}}' "$_runs" 2> /dev/null)" && [ "$_names" = "$(docker inspect -f '{{.Image}}' "$_id" 2> /dev/null)" ]; then _stays=1; fi ;;
+                esac
+              fi
+              if [ -z "$_stays" ]; then _moved="$_moved $_service"; fi
             done
             if [ -n "$_moved" ]; then
               OPSCREW_SNAPSHOT_FUNCTIONS=1 . ./snapshot.sh
@@ -1381,6 +1389,7 @@ exports[`the deploy job on a runner machine > runs on the environment's label an
             fi
           fi
           docker compose up -d --no-deps --wait db
+          rm -f .stopped
           install_edge() {
           mkdir -p "$EDGE_DIR"/sites "$EDGE_DIR"/tls
           (

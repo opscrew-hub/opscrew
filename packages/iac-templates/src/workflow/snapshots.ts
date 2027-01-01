@@ -2087,7 +2087,8 @@ function copiedServices(plan: DeployPlan, server: string): string[] {
 /**
  * The lines that find which services Compose is about to recreate on another image (#766), of those
  * a release's snapshot copies on `server`: `$_moved` names each whose container, running or not, has
- * another image than its Compose file's, or whose images can't be read, and `$_absent` has
+ * another image than its Compose file's, or whose images can't be read, or whose tag without a digest
+ * names another build since the pull, and `$_absent` has
  * `--skip <service>` for each without a container, which has nothing to copy yet. Compose also names
  * the images of what a service depends on, so its own is looked for among them. None without such a
  * service.
@@ -2101,7 +2102,14 @@ export function movedImages(plan: DeployPlan, server: string): string[] {
     '  _id="$(docker compose ps -aq "$_service" 2> /dev/null | head -n 1)"',
     '  if [ -z "$_id" ]; then _absent="$_absent --skip $_service"; continue; fi',
     '  _runs="$(docker inspect -f \'{{.Config.Image}}\' "$_id" 2> /dev/null || true)"',
-    '  if [ -z "$_runs" ] || ! docker compose config --images "$_service" 2> /dev/null | grep -qxF -e "$_runs"; then _moved="$_moved $_service"; fi',
+    '  _stays=""',
+    '  if [ -n "$_runs" ] && docker compose config --images "$_service" 2> /dev/null | grep -qxF -e "$_runs"; then',
+    '    case "$_runs" in',
+    "      *@*) _stays=1 ;;",
+    '      *) if _names="$(docker image inspect -f \'{{.Id}}\' "$_runs" 2> /dev/null)" && [ "$_names" = "$(docker inspect -f \'{{.Image}}\' "$_id" 2> /dev/null)" ]; then _stays=1; fi ;;',
+    "    esac",
+    "  fi",
+    '  if [ -z "$_stays" ]; then _moved="$_moved $_service"; fi',
     "done",
   ];
 }
