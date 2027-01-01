@@ -195,6 +195,7 @@ live passes of 074 to 077 are left.
 - **`127` More kinds of encrypted repository files in deploys** (116's open part; placed 2027-01-01;
   [#769](https://github.com/opscrew-hub/opscrew/issues/769)): deploys that decrypt dotenvx, git-crypt
   and git-secret files, encrypted files other than dotenv, and values needed while the image is made.
+  [specs/127-encrypted-files-deploys/](127-encrypted-files-deploys/).
 
 **The order from here** (2027-01-01): #763 and 122 (merged), 123 (its spec is reviewed on its own first),
 124, #776, the two that 122 left open ([#774](https://github.com/opscrew-hub/opscrew/issues/774) `retarget`,
