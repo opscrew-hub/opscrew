@@ -49,6 +49,7 @@ import {
   atGitHost,
   deploySecretNames,
   deploySecretPlaces,
+  deployedOverSsh,
   forgetSecretAt,
   placeText,
   readSecretsRecord,
@@ -779,7 +780,7 @@ async function secretsToRemove(
   if (!secretsOnServer(plan)) return places;
   const before = await atGitHost(deps, plan);
   const environment = ownSecretsEnvironment(before);
-  const old = deploySecretPlaces(before, environment).filter(
+  const old = deploySecretPlaces(deployedOverSsh(before), environment).filter(
     ({ name }) => !places.some((place) => place.name === name),
   );
   const recorded = await recordedHostCopies(deps, plan);

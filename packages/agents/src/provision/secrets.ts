@@ -1746,6 +1746,18 @@ export async function atGitHost(
   };
 }
 
+/**
+ * `before` ({@link atGitHost}) with its deploy on a machine of the Git host, whose secrets also hold
+ * the way to the server. An app that turned on the server's runner together with `environment.secrets:
+ * server` left those there, and only the computer that did it has a record of them.
+ */
+export function deployedOverSsh(before: DeployPlan): DeployPlan {
+  const { environment } = before;
+  return environment === undefined
+    ? before
+    : { ...before, environment: { ...environment, runner: "github" } };
+}
+
 /** The environment's record of its deploy secrets (`deps.paths.files.deploySecrets`), if any. */
 export async function readSecretsRecord(
   deps: Pick<PhaseDeps, "paths">,

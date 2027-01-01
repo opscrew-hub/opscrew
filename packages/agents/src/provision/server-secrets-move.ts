@@ -46,6 +46,7 @@ import type { GitPlatformSetup } from "./git-platform";
 import {
   atGitHost,
   deleteSecretAt,
+  deployedOverSsh,
   forgetSecretAt,
   placeText,
   readSecretsRecord,
@@ -104,7 +105,7 @@ export async function secretsLeftAtHost(
   const stay = new Set(named(deploySecretNamesFor(plan)));
   const names = [
     ...new Set([
-      ...named(deploySecretNamesFor(before)),
+      ...named(deploySecretNamesFor(deployedOverSsh(before))),
       ...(record?.repo === repositoryOf(host) ? record.names : []),
       ...named([
         agentSecret(plan),
