@@ -477,6 +477,7 @@ import {
 import {
   droppedOffsiteLine,
   noProviderBackupsText,
+  scheduleStopNote,
   snapshotDesignLines,
   withDesignedSnapshots,
 } from "./snapshots";
@@ -488,6 +489,7 @@ import {
   keptReleaseTimeout,
   releaseTimeoutNote,
   snapshotSettings,
+  snapshotStopNote,
 } from "./strategy";
 import { designWording } from "./wording";
 
@@ -3460,9 +3462,10 @@ async function design(
       : [previewNeedsText(plan, cap)]),
   ].map(say);
   for (const line of componentLines) reporter.info(line);
-  const droppedOffsite = droppedOffsiteLine(plan, previous);
   const snapshotLines = [
-    ...(droppedOffsite === undefined ? [] : [droppedOffsite]),
+    ...[droppedOffsiteLine(plan, previous), scheduleStopNote(plan, previous)].filter(
+      (line) => line !== undefined,
+    ),
     ...snapshotDesignLines(plan, await commandFlags(paths.root, name, paths.app)),
   ].map(say);
   for (const line of snapshotLines) reporter.info(line);
@@ -5233,7 +5236,7 @@ function keepPlanSettings(
         ? {
             ...fresh.deploy,
             drainSeconds: previous.deploy.drainSeconds,
-            ...(fresh.target.provider === "kubernetes" ? {} : snapshotSettings(previous.deploy)),
+            ...snapshotSettings(fresh, previous.deploy),
           }
         : keptDeploy(fresh, previous)),
       ...(gameServer?.runtime === "linuxgsm"
@@ -5276,10 +5279,11 @@ function keepPlanSettings(
       declared?.app?.releaseTimeoutMinutes === undefined
         ? releaseTimeoutNote(previous.deploy, kept.data)
         : undefined;
+    const stop = snapshotStopNote(kept.data, previous.deploy);
     return {
       plan: kept.data,
       added: names,
-      notes: [...notes, ...(release === undefined ? [] : [release])],
+      notes: [...notes, ...[stop, release].filter((note) => note !== undefined)],
     };
   }
   const portainer = previous.portainer;

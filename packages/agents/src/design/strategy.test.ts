@@ -1,5 +1,12 @@
-import type { DeployPlan, DesignOption } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  DeployPlanSchema,
+  DeployProviderSchema,
+  type DesignOption,
+  onOneServer,
+} from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { testPlan } from "../testing";
 import {
   deploySentence,
   deployStrategyFor,
@@ -9,6 +16,8 @@ import {
   SQLITE_RECREATE_NOTE,
   singleWebDeploy,
   singleWebRecreateNote,
+  snapshotSettings,
+  snapshotStopNote,
 } from "./strategy";
 
 function target(provider: DesignOption["target"]["provider"], memoryGb: number) {
@@ -93,6 +102,7 @@ describe("deployStrategyFor", () => {
 });
 
 type PlanDeploy = Pick<DeployPlan, "target" | "deploy">;
+type FreshDeploy = PlanDeploy & Pick<DeployPlan, "services">;
 
 const HETZNER = {
   provider: "hetzner",
@@ -112,9 +122,9 @@ const OWN = {
 } as const;
 
 /** A plan's target and deploy settings, with design's reason for a recreate on 512 MB. */
-function planOn(target: DeployPlan["target"], memoryGb: number, drainSeconds = 30): PlanDeploy {
+function planOn(target: DeployPlan["target"], memoryGb: number, drainSeconds = 30): FreshDeploy {
   const option = { target: { ...target, memoryGb } } as unknown as Pick<DesignOption, "target">;
-  return { target, deploy: { ...deployStrategyFor(option), drainSeconds } };
+  return { target, deploy: { ...deployStrategyFor(option), drainSeconds }, services: [] };
 }
 
 describe("keptDeploy", () => {
@@ -178,9 +188,10 @@ describe("keptDeploy", () => {
 
     // On its Swarm the user's choice stays, and an earlier design's recreate gives way.
     const swarm = { ...portainer, swarm: true } as const;
-    const rolling: PlanDeploy = {
+    const rolling: FreshDeploy = {
       target: swarm,
       deploy: { strategy: "rolling", drainSeconds: 30 },
+      services: [],
     };
     const chosen: PlanDeploy = {
       target: swarm,
@@ -205,6 +216,102 @@ describe("keptDeploy", () => {
       reason: singleWebRecreateNote(HETZNER),
       drainSeconds: 45,
     });
+  });
+});
+
+describe("the user's deploy.snapshotStop (#785)", () => {
+  const service = (name: string, kind: string, enabled = true) => ({
+    name,
+    kind,
+    version: "1",
+    enabled,
+    reason: "the app uses it",
+    licence: "Apache-2.0",
+    memoryMb: 512,
+  });
+  const base = testPlan();
+  const plan = DeployPlanSchema.parse({
+    ...base,
+    services: [
+      ...base.services,
+      service("stream", "kafka"),
+      service("search", "meilisearch", false),
+    ],
+  });
+  const names = (...snapshotStop: string[]): DeployPlan["deploy"] => ({
+    ...plan.deploy,
+    snapshotStop,
+  });
+  /** What the plan's schema says to `deploy` with the settings a later design or a move keeps. */
+  const problems = (next: DeployPlan, deploy: DeployPlan["deploy"]) =>
+    DeployPlanSchema.safeParse({
+      ...next,
+      deploy: { ...next.deploy, ...snapshotSettings(next, deploy) },
+    }).error?.issues;
+
+  it("stays as it is while the plan can have it, also when it is empty", () => {
+    for (const deploy of [names("stream"), names()]) {
+      expect(snapshotSettings(plan, deploy)).toEqual({ snapshotStop: deploy.snapshotStop });
+      expect(snapshotStopNote(plan, deploy)).toBeUndefined();
+      expect(problems(plan, deploy)).toBeUndefined();
+      const fresh = { ...plan, deploy: { strategy: "rolling" as const, drainSeconds: 30 } };
+      expect(keptDeploy(fresh, { target: plan.target, deploy }).snapshotStop).toEqual(
+        deploy.snapshotStop,
+      );
+    }
+    expect(snapshotSettings(plan, plan.deploy)).toEqual({});
+    expect(snapshotStopNote(plan, plan.deploy)).toBeUndefined();
+  });
+
+  it("loses only the names the new plan would refuse, each said with its reason", () => {
+    const deploy = names("old", "stream", "search", "db");
+    expect(DeployPlanSchema.safeParse({ ...plan, deploy }).success).toBe(false);
+    expect(snapshotSettings(plan, deploy)).toEqual({ snapshotStop: ["stream"] });
+    expect(problems(plan, deploy)).toBeUndefined();
+    expect(snapshotStopNote(plan, deploy)).toBe(
+      "Took old (the plan has no such service now), search (that service is turned off) and db (a snapshot copies postgres while it runs) out of deploy.snapshotStop, which is [stream] now.",
+    );
+    // An empty list is the user's own choice of no service, so the default doesn't come back.
+    expect(snapshotSettings(plan, names("old"))).toEqual({ snapshotStop: [] });
+    expect(snapshotStopNote(plan, names("old"))).toBe(
+      "Took old (the plan has no such service now) out of deploy.snapshotStop, which is [] now, so each release's snapshot leaves out every service that must stop for a copy.",
+    );
+  });
+
+  it("is left out where OpsCrew stops no service for a copy, and said so; an empty one stays", () => {
+    const portainer: DeployPlan = {
+      ...plan,
+      target: {
+        provider: "portainer",
+        mode: "portainer-stack",
+        environmentId: 1,
+        arch: "amd64",
+        redeploy: "updater",
+        web: { mode: "tunnel" },
+      },
+    };
+    const deploy = { ...names("stream"), keepSnapshots: 5 };
+    expect(snapshotSettings(portainer, deploy)).toEqual({ keepSnapshots: 5 });
+    expect(snapshotStopNote(portainer, deploy)).toBe(
+      "deploy.snapshotStop (stream) is left out: OpsCrew stops no service for a copy on a Portainer target.",
+    );
+    expect(snapshotSettings(portainer, names())).toEqual({ snapshotStop: [] });
+    expect(snapshotStopNote(portainer, names())).toBeUndefined();
+
+    // Every other target by its name, never its id: a hosting account by what it is, not its panel.
+    for (const provider of DeployProviderSchema.options) {
+      if (onOneServer(provider) || provider === "localhost") continue;
+      const note = snapshotStopNote({ target: { provider }, services: [] }, deploy);
+      expect(note).toMatch(/for a copy on \S.*\.$/);
+      expect(note).not.toContain(`on ${provider}.`);
+      if (provider === "hosting") expect(note).toContain("on a hosting account.");
+    }
+
+    // A cluster takes none of the other settings either.
+    const cluster = { target: { provider: "kubernetes" as const }, services: [] };
+    const all = { ...deploy, snapshots: true };
+    expect(snapshotSettings(cluster, all)).toEqual({});
+    expect(snapshotStopNote(cluster, all)).toContain("deploy.snapshotStop (stream) is left out");
   });
 });
 

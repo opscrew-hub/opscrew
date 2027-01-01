@@ -1,4 +1,4 @@
-import { officialPluginSpec } from "@opscrew/core";
+import { listText, officialPluginSpec } from "@opscrew/core";
 import { onSwarm } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
@@ -8,6 +8,7 @@ import {
   isServerlessProvider,
   LINUXGSM_INSTALL_SECONDS_DEFAULT,
   mostReleaseMinutes,
+  ONLINE_SNAPSHOT_KINDS,
   onOneServer,
   targetName,
 } from "@opscrew/plan-schema";
@@ -105,15 +106,120 @@ function serverOf({ target }: PlanDeploy): string {
   return isCloudTarget(target) ? `${target.provider}/${target.serverType}` : target.provider;
 }
 
-/** The user's snapshot settings of `deploy` (`snapshots`, `keepSnapshots`), those that are set. */
+/** The plan a later design or a move makes, as far as its snapshots before each release need it. */
+type SnapshotPlan = Pick<DeployPlan, "services"> & {
+  target: Pick<DeployPlan["target"], "provider">;
+};
+
+/** Whether OpsCrew can stop a service for the snapshot before a release on `target`. */
+function stopsForCopies({ provider }: SnapshotPlan["target"]): boolean {
+  return onOneServer(provider) || provider === "localhost";
+}
+
+/**
+ * Why `plan` refuses the service `name` among those a snapshot stops (`deploy.snapshotStop`,
+ * `snapshots.schedule.stop`); undefined when it can have it.
+ */
+function notStoppable(plan: SnapshotPlan, name: string): string | undefined {
+  const service = plan.services.find((candidate) => candidate.name === name);
+  if (service === undefined) return "the plan has no such service now";
+  if (!service.enabled) return "that service is turned off";
+  return ONLINE_SNAPSHOT_KINDS.some((kind) => kind === service.kind)
+    ? `a snapshot copies ${service.kind} while it runs`
+    : undefined;
+}
+
+/**
+ * Of `names`, the services a snapshot stops, those `plan` can have: all of them go where no service
+ * stops for a copy, and an empty list, the user's choice of no service, stays.
+ */
+function keptStops(plan: SnapshotPlan, names: readonly string[] | undefined): string[] | undefined {
+  if (names === undefined || (names.length > 0 && !stopsForCopies(plan.target))) return undefined;
+  return names.filter((name) => notStoppable(plan, name) === undefined);
+}
+
+/**
+ * What a new design or a move says when `plan` can't keep the `names` of `setting`: those left out,
+ * each with its reason, and with none left what `each` snapshot leaves out. Undefined when all stay.
+ */
+function stopsNote(
+  plan: SnapshotPlan,
+  setting: string,
+  names: readonly string[],
+  each: string,
+): string | undefined {
+  if (names.length === 0) return undefined;
+  const kept = keptStops(plan, names);
+  if (kept === undefined) {
+    const { provider } = plan.target;
+    const where = isManagedCloudProvider(provider)
+      ? officialPluginSpec(provider).displayName
+      : targetName(provider);
+    return `${setting} (${listText(names)}) is left out: OpsCrew stops no service for a copy on ${where}.`;
+  }
+  const gone = names.flatMap((name) => {
+    const why = notStoppable(plan, name);
+    return why === undefined ? [] : [`${name} (${why})`];
+  });
+  if (gone.length === 0) return undefined;
+  const none =
+    kept.length === 0 ? `, so ${each} leaves out every service that must stop for a copy` : "";
+  return `Took ${listText(gone)} out of ${setting}, which is [${kept.join(", ")}] now${none}.`;
+}
+
+/**
+ * The user's snapshot settings of `deploy` (`snapshots`, `keepSnapshots`, `snapshotStop`) that
+ * `plan` can have, those that are set. `snapshotStop` loses the names `plan` refuses, and all of it
+ * goes where no service stops for a copy, so that the default holds again on a later server; an
+ * empty one is the user's choice of no service and stays ({@link snapshotStopNote} says what went).
+ * In the user's cluster, where the app keeps no data, OpsCrew takes no snapshot.
+ */
 export function snapshotSettings(
+  plan: SnapshotPlan,
   deploy: DeployPlan["deploy"],
-): Pick<DeployPlan["deploy"], "snapshots" | "keepSnapshots"> {
+): Pick<DeployPlan["deploy"], "snapshots" | "keepSnapshots" | "snapshotStop"> {
   const { snapshots, keepSnapshots } = deploy;
+  if (plan.target.provider === "kubernetes") return {};
+  const snapshotStop = keptStops(plan, deploy.snapshotStop);
   return {
     ...(snapshots === undefined ? {} : { snapshots }),
     ...(keepSnapshots === undefined ? {} : { keepSnapshots }),
+    ...(snapshotStop === undefined ? {} : { snapshotStop }),
   };
+}
+
+/** What a new design or a move says when `plan` can't keep the names of `deploy.snapshotStop`. */
+export function snapshotStopNote(
+  plan: SnapshotPlan,
+  deploy: DeployPlan["deploy"],
+): string | undefined {
+  return stopsNote(
+    plan,
+    "deploy.snapshotStop",
+    deploy.snapshotStop ?? [],
+    "each release's snapshot",
+  );
+}
+
+type SnapshotSchedule = NonNullable<DeployPlan["snapshots"]>["schedule"];
+
+/** `schedule` with the services of `stop` (the user's, for each scheduled snapshot) `plan` can have. */
+export function withScheduleStops<T extends NonNullable<SnapshotSchedule>>(
+  plan: SnapshotPlan,
+  schedule: T,
+  stop: readonly string[] | undefined,
+): T {
+  const { stop: _stop, ...rest } = schedule;
+  const kept = keptStops(plan, stop);
+  return { ...rest, ...(kept === undefined ? {} : { stop: kept }) } as T;
+}
+
+/** What a new design or a move says when `plan` can't keep the names of `snapshots.schedule.stop`. */
+export function scheduleStopsNote(
+  plan: SnapshotPlan,
+  schedule: SnapshotSchedule,
+): string | undefined {
+  return stopsNote(plan, "snapshots.schedule.stop", schedule?.stop ?? [], "a scheduled snapshot");
 }
 
 /**
@@ -204,7 +310,10 @@ export function healthTimeoutSentence(
  * recreate with the reason design wrote is design's own and gives way to the fresh strategy. A
  * Portainer without a Swarm, an app on SQLite and one with `app.single` always recreate.
  */
-export function keptDeploy(fresh: PlanDeploy, previous: PlanDeploy): DeployPlan["deploy"] {
+export function keptDeploy(
+  fresh: PlanDeploy & SnapshotPlan,
+  previous: PlanDeploy,
+): DeployPlan["deploy"] {
   const before = previous.deploy;
   const designWrote = before.strategy === "recreate" && before.reason !== undefined;
   const userStrategy =
@@ -214,8 +323,7 @@ export function keptDeploy(fresh: PlanDeploy, previous: PlanDeploy): DeployPlan[
     !designWrote &&
     serverOf(fresh) === serverOf(previous) &&
     before.strategy !== fresh.deploy.strategy;
-  // OpsCrew takes no snapshot in the user's cluster, where the app keeps no data.
-  const snapshots = fresh.target.provider === "kubernetes" ? {} : snapshotSettings(before);
+  const snapshots = snapshotSettings(fresh, before);
   return userStrategy
     ? { strategy: before.strategy, drainSeconds: before.drainSeconds, ...snapshots }
     : { ...fresh.deploy, drainSeconds: before.drainSeconds, ...snapshots };

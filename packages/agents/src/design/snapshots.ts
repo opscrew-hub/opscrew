@@ -45,6 +45,7 @@ import {
 } from "../snapshot/schedule";
 import { swarmCopyHint } from "../snapshot/settings";
 import { storageServerOf } from "../storage-server/provision";
+import { scheduleStopsNote, withScheduleStops } from "./strategy";
 
 /**
  * True where no provider backs the app's data up, so OpsCrew's snapshots are proposed for it: the
@@ -74,6 +75,8 @@ function ownsData(plan: Pick<DeployPlan, "target">): boolean {
  * - none on a Docker Swarm in Portainer, with `deploy.snapshots: false` ({@link SWARM_SNAPSHOTS_LINE});
  * - on the same kind of target, the previous plan's (the user's, through `opscrew snapshot
  *   schedule|offsite`), on a Docker Swarm without its copy off the server ({@link droppedOffsiteLine});
+ *   its schedule, or the one proposed after a change of target, stops the services the user named that
+ *   the plan can have ({@link scheduleStopNote});
  * - after a change of target, the previous plan's off-server copy, whose bucket does not depend on
  *   the target, wherever snapshots can be (not this computer, a site, a hosting account, a preview
  *   environment or a Docker Swarm);
@@ -91,7 +94,15 @@ export function withDesignedSnapshots(
   const { snapshots: _fresh, ...rest } = plan;
   if (previous !== undefined && previous.target.provider === plan.target.provider) {
     const kept = onSwarm(plan) ? withoutOffsite(previous.snapshots) : previous.snapshots;
-    return kept === undefined ? rest : { ...rest, snapshots: kept };
+    if (kept === undefined) return rest;
+    const { schedule } = kept;
+    return {
+      ...rest,
+      snapshots:
+        schedule === undefined
+          ? kept
+          : { ...kept, schedule: withScheduleStops(plan, schedule, schedule.stop) },
+    };
   }
   // A hosting account's snapshots are dumps the agent on the account takes (ADR 0030 D5).
   const allowed =
@@ -125,10 +136,34 @@ export function withDesignedSnapshots(
       ? { provider: "r2" as const, bucket: backupsBucketName(plan), days: 90 }
       : undefined);
   const snapshots = {
-    ...(proposeSchedule ? { schedule: { every: "weekly", keep: 4 } } : {}),
+    ...(proposeSchedule
+      ? {
+          schedule: withScheduleStops(
+            plan,
+            { every: "weekly", keep: 4 },
+            previous?.snapshots?.schedule?.stop,
+          ),
+        }
+      : {}),
     ...(offsite === undefined ? {} : { offsite }),
   };
   return Object.keys(snapshots).length === 0 ? rest : { ...rest, snapshots };
+}
+
+/**
+ * What design says when `plan` has not all the services the previous plan's scheduled snapshots stop
+ * (`snapshots.schedule.stop`, #785): those it can't have, or all with a schedule it doesn't propose.
+ */
+export function scheduleStopNote(
+  plan: DeployPlan,
+  previous: DeployPlan | undefined,
+): string | undefined {
+  const before = previous?.snapshots?.schedule;
+  const stop = before?.stop ?? [];
+  if (stop.length === 0) return undefined;
+  return plan.snapshots?.schedule === undefined
+    ? `snapshots.schedule.stop (${listText(stop)}) is left out with the schedule: design turns on no scheduled snapshots on the new target.`
+    : scheduleStopsNote(plan, before);
 }
 
 /** `snapshots` without its copy off the server; undefined when nothing else is set. */

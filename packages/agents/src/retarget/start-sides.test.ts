@@ -30,6 +30,7 @@ import {
   ScriptedRunner,
 } from "../testing";
 import { NEW_IPV4, PORTAINER } from "./__fixtures__/pairs";
+import { abortRetarget } from "./abort";
 import { runRetarget } from "./run";
 import { startMove } from "./start";
 import type { RetargetOptions, RetargetServices, RetargetSummary } from "./types";
@@ -76,6 +77,9 @@ const portainer = (web: object) => ({
   redeploy: "updater",
   web,
 });
+
+/** A copy of each snapshot off the server. */
+const OFFSITE = { provider: "r2", bucket: "shop-backups", days: 90 } as const;
 
 /** Runs `opscrew retarget` with the harness's services and `options`; the error it stops with. */
 async function refused(h: MoveHarness, options: RetargetOptions): Promise<OpsCrewError> {
@@ -597,7 +601,22 @@ describe.skipIf(!findExecutable("git"))("startMove onto the user's own server or
       portainer: portainerServices(h.hosts.docker(PORTAINER)),
     };
     let summary: RetargetSummary | undefined;
-    const session = await startMove(h.deps, h.plan, {
+    const stream = {
+      name: "stream",
+      kind: "kafka",
+      version: "4.1",
+      enabled: true,
+      reason: "the app uses it",
+      licence: "Apache-2.0",
+      memoryMb: 1024,
+    };
+    const plan = DeployPlanSchema.parse({
+      ...h.plan,
+      services: [...h.plan.services, stream],
+      deploy: { ...h.plan.deploy, keepSnapshots: 5, snapshotStop: ["stream"] },
+      snapshots: { schedule: { every: "daily", keep: 7, stop: ["stream"] } },
+    });
+    const session = await startMove(h.deps, plan, {
       services,
       to: "portainer",
       portainer: PORTAINER_ANSWERS,
@@ -612,6 +631,16 @@ describe.skipIf(!findExecutable("git"))("startMove onto the user's own server or
       environmentId: 3,
       web: { mode: "caddy", records: true },
     });
+    // A Portainer stops no service for a copy, which the summary says before the start (#785).
+    expect(session.plan.deploy.keepSnapshots).toBe(5);
+    expect(session.plan.deploy).not.toHaveProperty("snapshotStop");
+    expect(summary?.changes).toContain(
+      "deploy.snapshotStop (stream) is left out: OpsCrew stops no service for a copy on a Portainer target.",
+    );
+    expect(session.plan.snapshots).toEqual({ schedule: { every: "daily", keep: 7 } });
+    expect(summary?.changes).toContain(
+      "snapshots.schedule.stop (stream) is left out: OpsCrew stops no service for a copy on a Portainer target.",
+    );
     // About 15 MB/s through Portainer's proxy: 50 MB fit in a first minute, copied while the
     // app serves, and again in the window.
     expect(summary?.preCopyMinutes).toBe(3);
@@ -621,6 +650,81 @@ describe.skipIf(!findExecutable("git"))("startMove onto the user's own server or
     expect(recorded.portainer).toMatchObject({ environmentId: 3 });
     expect(recorded.retarget).toMatchObject({ next: { ipv4: NEW_IPV4 } });
     expect(h.reporter.text()).not.toContain(new URL(PORTAINER_URL).hostname);
+  });
+
+  it.each([
+    { what: "gives the schedule its list of services back", changed: {}, earlier: false },
+    {
+      what: "keeps the copy off the server turned on during it",
+      changed: { schedule: { every: "6h", keep: 7 }, offsite: OFFSITE },
+      earlier: false,
+    },
+    {
+      what: "leaves a schedule off that was turned off during it",
+      changed: { schedule: undefined, offsite: OFFSITE },
+      earlier: false,
+    },
+    { what: "says what an earlier version's move didn't record", changed: {}, earlier: true },
+  ])("an aborted move to a Portainer $what (#785)", async ({ changed, earlier }) => {
+    const h = await moveHarness();
+    h.deps.env.PORTAINER_API_KEY = PORTAINER_TOKEN;
+    const services: RetargetServices = {
+      ...h.services,
+      portainer: portainerServices(h.hosts.docker(PORTAINER)),
+    };
+    const service = { enabled: true, reason: "the app uses it", memoryMb: 1024 };
+    const before = DeployPlanSchema.parse({
+      ...h.plan,
+      services: [
+        ...h.plan.services,
+        { ...service, name: "stream", kind: "kafka", version: "4.3", licence: "Apache-2.0" },
+      ],
+      deploy: { ...h.plan.deploy, snapshotStop: ["stream"] },
+      snapshots: { schedule: { every: "daily", keep: 7, stop: ["stream"] } },
+    });
+    await writeArtifact("plan", h.paths.files.plan, before);
+    await startMove(h.deps, before, {
+      services,
+      to: "portainer",
+      portainer: PORTAINER_ANSWERS,
+      portainerAddress: { ipv4: NEW_IPV4 },
+    });
+    const moving = await readArtifact("plan", h.paths.files.plan);
+    expect(moving.snapshots).toEqual({ schedule: { every: "daily", keep: 7 } });
+    const { scheduleStop, ...from } = moving.retarget?.from ?? { scheduleStop: undefined };
+    expect(scheduleStop).toEqual(["stream"]);
+    // The settings changed during the move, and the record as the earlier version wrote it.
+    const { schedule, ...rest } = { ...moving.snapshots, ...changed };
+    const snapshots = { ...rest, ...(schedule === undefined ? {} : { schedule }) };
+    await writeArtifact(
+      "plan",
+      h.paths.files.plan,
+      DeployPlanSchema.parse({
+        ...moving,
+        snapshots,
+        retarget: { ...moving.retarget, from: earlier ? from : moving.retarget?.from },
+      }),
+    );
+
+    expect(await abortRetarget(h.deps, { services, confirm: h.confirm })).toMatchObject({
+      step: "aborted",
+    });
+    const restored = await readArtifact("plan", h.paths.files.plan);
+    expect(restored.retarget).toBeUndefined();
+    expect(restored.deploy.snapshotStop).toEqual(["stream"]);
+    const said =
+      "If they stopped stream before the move, name that again in snapshots.schedule.stop of opscrew/plan.yaml, then run `opscrew provision`.";
+    if (earlier) {
+      expect(restored.snapshots).toEqual(snapshots);
+      expect(h.reporter.text()).toContain(said);
+    } else {
+      expect(restored.snapshots).toEqual(
+        schedule === undefined
+          ? snapshots
+          : { ...snapshots, schedule: { ...schedule, stop: ["stream"] } },
+      );
+      expect(h.reporter.text()).not.toContain("snapshots.schedule.stop of");
+    }
   });
 
   it.each([

@@ -384,7 +384,9 @@ describe("opscrew snapshot drill schedule on|off on a hosting account", () => {
 describe.skipIf(!SH_AVAILABLE)("the schedule's crontab line", () => {
   it("ends with the tag ssh-host finds the app's line by (the two packages keep a copy each)", () => {
     const plan = serverPlan({ snapshots: { schedule: { every: "daily", keep: 2 } } });
-    const write = switchCommands(plan, []).find((line) => line.endsWith("| crontab -")) as string;
+    const write = switchCommands(plan, [])
+      .filter((line) => line.startsWith("_cron_line=") || line.endsWith("| crontab -"))
+      .join("\n");
     // A crontab that starts empty and prints what it is given.
     const crontab = 'crontab() { if [ "$1" = -l ]; then return 1; fi; cat; }; APPS_DIR=/srv/apps';
     const run = spawnSync("sh", ["-c", `${crontab}\n${write}`], { encoding: "utf8" });
