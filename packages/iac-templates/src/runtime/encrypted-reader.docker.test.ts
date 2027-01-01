@@ -24,7 +24,8 @@ import { IMAGES, TOOL_RELEASES, TOOLS } from "../pins";
 import { skipReason } from "../workflow/__fixtures__/sh";
 import {
   ENCRYPTED_READER_FILE,
-  encryptedReaderCommand,
+  encryptedReaderFunction,
+  READ_ENCRYPTED,
   renderEncryptedReader,
 } from "./encrypted-reader";
 
@@ -73,13 +74,14 @@ const at = (...path: string[]) => join(work, ...path);
 
 /** Runs the deploy's own command on `content`. */
 function read(tool: ReaderTool, keyFile: string, content: Buffer): SpawnSyncReturns<Buffer> {
-  const command = encryptedReaderCommand({
-    tool,
-    file: "config/it's.env",
-    script: at(ENCRYPTED_READER_FILE),
-    keyFile,
+  const script = [
+    ...encryptedReaderFunction(at(ENCRYPTED_READER_FILE)),
+    `${READ_ENCRYPTED} "$1" "$2" /key "$3"`,
+  ].join("\n");
+  return spawnSync("bash", ["-c", script, "read", keyFile, tool, "config/it's.env"], {
+    input: content,
+    maxBuffer: 64 * 1024 * 1024,
   });
-  return spawnSync("bash", ["-c", command], { input: content, maxBuffer: 64 * 1024 * 1024 });
 }
 
 /** A folder of keys as a runner has it: the key for `content`, and an earlier one. */

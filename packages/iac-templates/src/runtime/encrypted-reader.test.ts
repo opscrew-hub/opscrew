@@ -1,18 +1,14 @@
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: shell syntax, not JavaScript templates.
 import { describe, expect, it } from "vitest";
 import { IMAGES } from "../pins";
 import {
   ENCRYPTED_READER_FILE,
-  encryptedReaderCommand,
+  encryptedReaderFunction,
   renderEncryptedReader,
 } from "./encrypted-reader";
 
-describe("encryptedReaderCommand (T12702)", () => {
-  const command = encryptedReaderCommand({
-    tool: "git-crypt",
-    file: "config/it's $(here).env",
-    script: "/srv/o'ps/read-encrypted.mjs",
-    keyFile: "/srv/keys/git-crypt key",
-  });
+describe("encryptedReaderFunction (T12702, T12704)", () => {
+  const lines = encryptedReaderFunction("$PWD/opscrew/read-encrypted.mjs").join("\n");
 
   it("gives the container no network, no disk, no rights and no log", () => {
     for (const option of [
@@ -23,17 +19,19 @@ describe("encryptedReaderCommand (T12702)", () => {
       "--security-opt no-new-privileges",
       "--log-driver none",
     ]) {
-      expect(command).toContain(option);
+      expect(lines).toContain(option);
     }
-    expect(command).toContain(IMAGES.nodeAlpine.ref);
+    expect(lines).toContain(IMAGES.nodeAlpine.ref);
   });
 
-  it("passes each path as one word that the shell takes as it is", () => {
-    expect(command).toContain("'config/it'\\''s $(here).env'");
-    expect(command).toContain(
-      `'type=bind,source=/srv/o'\\''ps/read-encrypted.mjs,target=/${ENCRYPTED_READER_FILE},readonly'`,
+  it("mounts the program and the key for reading, each path as one word", () => {
+    expect(lines).toContain(
+      `--mount "type=bind,source=$PWD/opscrew/read-encrypted.mjs,target=/${ENCRYPTED_READER_FILE},readonly"`,
     );
-    expect(command).toContain("'type=bind,source=/srv/keys/git-crypt key,target=/key,readonly'");
+    expect(lines).toContain(
+      '${_opscrew_mount:+--mount "type=bind,source=$_opscrew_mount,target=/key,readonly"}',
+    );
+    expect(lines.match(/--mount/g)).toHaveLength(2);
   });
 });
 

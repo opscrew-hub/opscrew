@@ -110,7 +110,9 @@ import {
   encryptedEnvCheckoutWith,
   encryptedEnvNamesRemoval,
   encryptedEnvNamesWriteCommand,
+  encryptedEnvReads,
   encryptedEnvStepEnv,
+  encryptedReaderFiles,
 } from "./encrypted-env";
 import {
   APP_ENV_FILE,
@@ -2933,10 +2935,11 @@ export function renderWorkflowFiles(
   ctx: RuntimeContext,
 ): [RenderedFile, ...RenderedFile[]] {
   if (linuxGsmOf(plan) !== undefined) checkGameServerAgent(plan);
-  return PIPELINES[plan.cicd.provider].render(plan, ctx, {
+  const files = PIPELINES[plan.cicd.provider].render(plan, ctx, {
     deploy: renderGitHubWorkflowFiles,
     inline: (input, context) => renderVpsFiles(input, context, false)[0],
   });
+  return [...files, ...encryptedReaderFiles(plan, files)];
 }
 
 /**
@@ -3070,9 +3073,7 @@ function renderVpsFiles(
     ...buildReads(plan, ctx),
     ...uploadReads(plan, upload.files, ctx.serverAgent),
     ...(plan.target.provider === "localhost" ? [] : [planFilePath(plan)]),
-    ...(plan.environment?.encryptedEnvFile === undefined
-      ? []
-      : [plan.environment.encryptedEnvFile]),
+    ...encryptedEnvReads(plan),
     ...(plan.servers ?? []).map((server) => serverComposePath(plan, server.name)),
     ...(moved.files.length > 0 ? [inFolder(stepsFolder)] : []),
   ];
@@ -3232,6 +3233,7 @@ function linuxGsmWorkflow(
         plan.cicd.workflowPath,
         ...(uploads ? uploadReads(plan, upload.files, ctx.serverAgent) : []),
         ...serverReads,
+        ...encryptedEnvReads(plan),
         ...release,
         ...(moved.files.length > 0 ? [inFolder(folder)] : []),
       ],

@@ -15,7 +15,7 @@ export function shWorks(): boolean {
 }
 
 /** Writes `content` to `file`, creating its folders. */
-export function write(file: string, content: string): void {
+export function write(file: string, content: string | Uint8Array): void {
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, content);
 }

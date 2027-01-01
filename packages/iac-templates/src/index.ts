@@ -204,8 +204,8 @@ export {
 export { oneOffStart, STORAGE_MOUNT, storageFolder } from "./runtime/components";
 export {
   ENCRYPTED_READER_FILE,
-  type EncryptedReaderRun,
-  encryptedReaderCommand,
+  encryptedReaderFunction,
+  READ_ENCRYPTED,
   renderEncryptedReader,
 } from "./runtime/encrypted-reader";
 export {
