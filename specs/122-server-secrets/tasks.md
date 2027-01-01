@@ -58,7 +58,7 @@ guide. `runner: none` belongs to 123: nothing here offers it.
 One pull request, `claude/774-retarget-server-secrets`. Design: "Moves (#774)" in [plan.md](plan.md). In order, each on the
 one before, except T12213, which needs only T12209. Run Vitest with `--maxWorkers=2`, and a test of shell scripts on Linux.
 
-- [ ] T12209 A store per side
+- [x] T12209 A store per side
   - **Owns:** `packages/agents/src/provision/server-secrets*.ts`, `packages/agents/src/shared/secret-dates*.ts`,
     `packages/agents/src/status/server-secrets*.ts`, `packages/agents/src/testing/server-secrets.ts`.
   - **Accept:** D12, and D13's checks as one function that both commands call. The writer works on a shell it is given; without
@@ -68,7 +68,7 @@ one before, except T12213, which needs only T12209. Run Vitest with `--maxWorker
   - **Verify:** `pnpm --filter @opscrew/agents exec vitest run --maxWorkers=2 src/provision/server-secrets src/shared/secret-dates src/status`
     and `pnpm turbo run typecheck --filter=@opscrew/agents`.
   - **Effort:** medium.
-- [ ] T12210 The runner follows the move
+- [x] T12210 The runner follows the move
   - **Owns:** `packages/connectors/github/src/**` (add and remove a runner's label), `packages/agents/src/runners/**`,
     `packages/agents/src/provision/own*.ts` (a host plan without the runner), `packages/agents/src/retarget/**`.
   - **Accept:** D10, D11, D16, D17, for every app with `runner: server`. A fake GitHub that gives a job to a runner with the

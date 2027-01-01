@@ -190,6 +190,7 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "rotate/tokens.ts": { elsewhere: 1 },
   "runners/cloud.ts": { planned: 1 },
   "runners/github.ts": { applying: 1 },
+  "runners/label.ts": { elsewhere: 1 },
   // Setting a machine up, taking it back and forgetting it are `opscrew runner host`'s.
   "runners/machine.ts": { planned: 2, elsewhere: 3 },
   "scaling/canary.ts": { elsewhere: 2 },
