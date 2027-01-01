@@ -389,6 +389,10 @@ The [scan report](security.md), `opscrew/ARCHITECTURE.md` and your own
 
 ## Where each environment's secrets live
 
+An environment whose deploy job runs on its own server can
+[keep its deploy secrets there](server-secrets.md) instead of at the Git host. The rest of this section is
+about the others.
+
 While prod is the app's only environment, its deploy secrets are repository secrets.
 Once the app has more than one environment, each environment's provision first checks what your
 repository supports, instead of assuming it. It creates a throwaway GitHub environment named

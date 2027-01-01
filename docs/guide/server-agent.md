@@ -150,7 +150,9 @@ until it is started again, as each deploy starts it.
 
 ## The token and the address
 
-Both are stored where your repository is. On GitHub:
+Both are stored where your repository is, unless the app's
+[deploy secrets stay on your server](server-secrets.md#every-day): then `npx opscrew values set` takes
+them. On GitHub:
 
 - **The token:** one per app environment, a GitHub secret named as the environment's other deploy
   secrets are: `OPSCREW_AGENT_TOKEN` for the first app's prod, `OPSCREW_STAGING_AGENT_TOKEN` for its

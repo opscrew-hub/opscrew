@@ -24,6 +24,8 @@ until you finish it.
 It works only for a repository on GitHub so far, and stops before anything happens elsewhere.
 
 If the old server is gone for good, see [When the old server is lost](#when-the-old-server-is-lost).
+An app that keeps its [deploy secrets on its server](server-secrets.md#move-to-another-server) moves them to
+the Git host first.
 
 | `--to` | Moves the app to |
 |---|---|
