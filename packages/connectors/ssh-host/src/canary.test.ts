@@ -229,7 +229,7 @@ describe("a login that becomes root only through Docker (#784)", () => {
         if (command.includes("# opscrew-host: privilege")) {
           return { stdout: "docker\n", stderr: "", exitCode: 0 };
         }
-        calls.push({ command, input: options?.input });
+        calls.push({ command, input: options?.input, timeoutMs: options?.timeoutMs });
         return { stdout: "", stderr: "", exitCode: 1 };
       },
     };
@@ -243,6 +243,11 @@ describe("a login that becomes root only through Docker (#784)", () => {
     expect(calls[0]?.command).toMatch(/^docker run --rm -i --privileged .*nsenter/);
     expect(calls[0]?.command).toContain(ROOT_IMAGE);
     expect(calls[0]?.input).toContain("runuser -u deploy -- sh -c");
+    // Docker pulls the image first on a server whose edge isn't Caddy.
+    expect(calls[0]?.timeoutMs).toBe(180_000);
+    const login = dockerLogin();
+    await expect(readCanaryStatus(login.remote, "shop", { runAs: "login" })).rejects.toThrow();
+    expect(login.calls.map((call) => call.timeoutMs)).toEqual([30_000]);
   });
 
   it("gets past the privilege check to the server with the image, and not without it", async () => {
@@ -264,6 +269,7 @@ describe("a login that becomes root only through Docker (#784)", () => {
     const given = dockerLogin();
     await expect(apply(given.remote, ROOT_IMAGE)).rejects.not.toThrow(/given no image to run/);
     expect(given.calls[0]?.command).toContain(ROOT_IMAGE);
+    expect(given.calls[0]?.timeoutMs).toBe(180_000);
   });
 
   it("changes a second app's canary as its login, with no root command", async () => {

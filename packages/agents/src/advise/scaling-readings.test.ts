@@ -2,12 +2,14 @@
  * Advise's reads of the autoscaler and the canary on the app's server (100, T10010): only for a
  * plan that has them, audited, and what can't be read said, never guessed.
  */
+import { IMAGES } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { updateServerAddresses } from "../shared";
 import type { ControllerActionEntry } from "../status/controllers";
-import { figuresOutput, testPlan } from "../testing";
+import { figuresOutput, ownPlan, testPlan } from "../testing";
 import { autoscalerOutput, type FakeAutoscaler } from "../testing/controllers";
-import { deployed, NOW, scenario } from "./__fixtures__/environment";
+import { deployed, IPS, NOW, scenario } from "./__fixtures__/environment";
 import { readAdvice, refusingSince } from "./readings";
 import { renderAdviceReport } from "./render";
 import { runAdvise } from "./run";
@@ -143,6 +145,36 @@ describe("advise's reads of autoscaling and the canary", () => {
         (c) => c.command.includes("opscrew-controllers") || c.command.includes(CANARY),
       ),
     ).toEqual([]);
+  });
+
+  it("reads your own server's canary in the root image, as `canary status` does (#784)", async () => {
+    const own = ownPlan({ deployed: true });
+    const plan: DeployPlan = {
+      ...own,
+      target: { ...own.target, edge: "caddy" } as DeployPlan["target"],
+      scaling: { canary: { enabled: true } },
+    };
+    const commands: string[] = [];
+    const w = await scenario({
+      plan,
+      host: {
+        figures: figuresOutput("shop"),
+        other: (command, input) => {
+          commands.push(command);
+          if (command.includes("# opscrew-host: privilege")) return "docker\n";
+          return `${command}${input ?? ""}`.includes(CANARY)
+            ? canaryOutput(`true|image|0|/shop-canary-1|${ago(6000)}`)
+            : undefined;
+        },
+      },
+    });
+    await updateServerAddresses(w.deps.paths, (current) => ({
+      ...current,
+      own: { host: IPS.app, port: 22, user: "ops", agent: true },
+    }));
+    const { readings } = await readAdvice(w.deps, plan, "", w.options);
+    expect(readings.canary?.percent).toBe(10);
+    expect(commands.some((command) => command.includes(IMAGES.caddy.ref))).toBe(true);
   });
 
   it("gives the autoscaler's state, the time of its recipe, its refusals and the canary", async () => {
