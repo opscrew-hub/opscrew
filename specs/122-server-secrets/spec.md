@@ -39,8 +39,9 @@ The plan's approval, design's summary and the guide say all of it in these words
   Forgejo and Gitea, the optional registry token. Build values that aren't secret stay there, and the summary says
   that they are public in the image anyway.
 - **FR-12207 (one place for each writer):** `provision`, `values set` and `unset`, and `rotate` write to the store when the
-  plan says `server`, and never to the host. `retarget` and `cloudflare move` refuse such a plan and say how to go on;
-  `retarget` with this setting is [#774](https://github.com/opscrew-hub/opscrew/issues/774).
+  plan says `server`, and never to the host. `retarget` and `cloudflare move` write a new server's store, or this one,
+  the same way ([#774](https://github.com/opscrew-hub/opscrew/issues/774), "Moves" in [plan.md](plan.md)), and refuse a move
+  to a target without a store.
 - **FR-12208 (agent tokens):** a command takes the server agent's or the game agent's address and token at a
   hidden prompt or on standard input, writes them to the store, and keeps them for the recovery copy.
 - **FR-12209 (two computers):** a command that would write values older than the store's stops, as it does today by the

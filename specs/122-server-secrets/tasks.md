@@ -85,6 +85,7 @@ one before, except T12213, which needs only T12209. Run Vitest with `--maxWorker
     no secret but the scheduled check's, and the old server's store is byte for byte as it was until the finish. After an
     abort, `provision` finds its own store and changes nothing. No value in a plan, approval, log or audit entry. The
     off-server copies' login is in the new store, and stays at GitHub for an app that keeps its secrets there.
+    The failing test for that login comes first; if it passes on today's code, say so and drop the claim from plan.md.
   - **Verify:** `pnpm --filter @opscrew/agents exec vitest run --maxWorkers=2 src/retarget src/provision/server-secrets` and
     `pnpm turbo run typecheck --filter=@opscrew/agents`.
   - **Effort:** high.

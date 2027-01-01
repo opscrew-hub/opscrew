@@ -43,7 +43,12 @@ import {
   type HostPlanOutcome,
   type HostPlanStep,
 } from "../shared/host-plan";
-import { keepStoreVersion, keptStoreVersion } from "../shared/secret-dates";
+import {
+  endStoreMove,
+  keepStoreVersion,
+  keptStoreVersion,
+  keptStoreVersions,
+} from "../shared/secret-dates";
 import { loginShell } from "../shared/servers";
 import { readWorkflowScripts } from "../shared/workflow-scripts";
 import { deployShell } from "../status/certificates";
@@ -166,6 +171,11 @@ export type ServerSecretsServices = Pick<ProvisionServices, "remote"> & {
   /** The host adapter that applies the plan on the server (default: `applyHostPlan`). */
   host?: HostAdapterApi;
   randomBytes?: (size: number) => Uint8Array;
+  /**
+   * The deploy user's shell on the server the app moves to: the store there, and not the one of the
+   * server it leaves, which every command reaches until the move ends.
+   */
+  newServer?: RemoteExec | undefined;
 };
 
 /** A write of the deploy secrets on the app's server ({@link approveServerSecrets}). */
@@ -233,15 +243,16 @@ const storeId = (look: DeploySecretsLook): string => look.version ?? look.state;
 
 /**
  * Whether this computer wrote the set on the server last, so that its own values are as new: by the
- * version id alone. True as well for a write here that was cut before its id was kept.
+ * version id alone, which no two sets share: during a move, either server's. True as well for a write
+ * here that was cut before its id was kept.
  */
 async function wroteStore(
   deps: Pick<PhaseDeps, "paths">,
   look: DeploySecretsLook,
 ): Promise<boolean> {
-  const kept = await keptStoreVersion(deps.paths);
-  if (look.version === undefined) return look.state === "none" || kept !== undefined;
-  return kept === look.version || (await readPending(deps)).versions.includes(look.version);
+  const kept = await keptStoreVersions(deps.paths);
+  if (look.version === undefined) return look.state === "none" || kept.length > 0;
+  return kept.includes(look.version) || (await readPending(deps)).versions.includes(look.version);
 }
 
 /** The set on the app's server by names, and whether this computer wrote it ({@link wroteStore}). */
@@ -319,10 +330,14 @@ export async function approveServerSecrets(
     (await keptStoreVersion(deps.paths)) !== look.version
   ) {
     // The same values: as new as what is there.
-    await keepStoreVersion(deps.paths, {
-      version: look.version,
-      updatedAt: look.time ?? deps.clock.now().toISOString(),
-    });
+    await keepStoreVersion(
+      deps.paths,
+      {
+        version: look.version,
+        updatedAt: look.time ?? deps.clock.now().toISOString(),
+      },
+      { onNewServer: services?.newServer !== undefined },
+    );
   }
   const { afterwards } = write;
   if (afterwards === undefined) {
@@ -426,10 +441,11 @@ async function approveWrite(
         // By the server's clock, so no two computers' clocks are compared.
         const now = await readDeploySecrets(remote, app, {}, privilege).catch(() => undefined);
         const time = now?.version === version ? now.time : undefined;
-        await keepStoreVersion(deps.paths, {
-          version,
-          updatedAt: time ?? deps.clock.now().toISOString(),
-        });
+        await keepStoreVersion(
+          deps.paths,
+          { version, updatedAt: time ?? deps.clock.now().toISOString() },
+          { onNewServer: services?.newServer !== undefined },
+        );
       }
       return { ...outcome, version };
     },
@@ -527,6 +543,98 @@ async function requireMovedOver(
   );
 }
 
+/**
+ * What a move that runs beside the store needs of it before anything changes, since this computer's
+ * values go on and no value is read back from the server (D13): a whole set that this computer wrote
+ * last, without one of `unknown`, the names it has no value of; a deploy that read it; and a deploy
+ * branch whose pipeline does. Nothing for a plan that keeps its secrets at the Git host.
+ * @returns the set by names, for {@link startStoreMove}.
+ * @throws OpsCrewError `PHASE_PRECONDITION`, or the server's own when it can't be read; nothing was
+ * changed.
+ */
+export async function requireStoreToMove(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  input: {
+    unknown: readonly string[];
+    defaultBranch: string;
+    services?: ServerSecretsServices | undefined;
+  },
+): Promise<DeploySecretsLook | undefined> {
+  if (!secretsOnServer(plan)) return undefined;
+  const provision = `\`opscrew provision${await flagsOf(deps)}\``;
+  const stop = (why: string, hint: string) =>
+    new OpsCrewError("PHASE_PRECONDITION", `${why} Nothing was changed.`, {
+      hint: `${hint}, then run the command again.`,
+    });
+  const { look, ours } = await lookAtServerSecrets(deps, plan, input.services);
+  if (look.state !== "whole") {
+    throw stop(
+      `The app's server has ${look.state === "none" ? "no deploy secrets yet" : "a damaged set of deploy secrets"}, so its deploys don't work.`,
+      `Run ${provision}, which writes them, and let a deploy pass`,
+    );
+  }
+  if (!ours) {
+    throw stop(
+      "The deploy secrets on the app's server were written by something else since this computer last did, so this computer's values may be older ones, and the move takes this computer's.",
+      "Bring the newer values here: `git pull`, then `opscrew secrets restore`",
+    );
+  }
+  const missing = look.names.filter((name) => input.unknown.includes(name));
+  if (missing.length > 0) {
+    throw stop(
+      `The app's server has ${listText(missing)}, and this computer has no value of ${missing.length === 1 ? "it" : "them"}. No command reads a deploy secret back from the server, so the move would lose ${missing.length === 1 ? "it" : "them"}.`,
+      `Bring ${missing.length === 1 ? "it" : "them"} here with \`opscrew secrets restore\`, or set ${missing.length === 1 ? "it" : "them"} with \`opscrew values set\``,
+    );
+  }
+  if (look.used === undefined) {
+    throw stop(
+      "No deploy has read the deploy secrets on the app's own server yet.",
+      `Merge the pull request of ${provision} and let the deploy pass`,
+    );
+  }
+  const reads = await branchReads(deps, plan, input.defaultBranch);
+  if (reads === undefined) {
+    throw stop(
+      "OpsCrew couldn't read the deploy branch to see that its pipeline reads the deploy secrets on the app's own server.",
+      "Check that `git fetch` works here",
+    );
+  }
+  if (reads !== "store") {
+    throw stop(
+      "The deploy branch's pipeline doesn't read the deploy secrets on the app's own server.",
+      `Run ${provision}, merge its pull request and let the deploy pass`,
+    );
+  }
+  return look;
+}
+
+/**
+ * Before a move's first change: the version of the set on the server the app leaves (`look`, which this
+ * computer wrote) is the one kept, with nothing left of an earlier move.
+ */
+export async function startStoreMove(
+  deps: Pick<PhaseDeps, "paths" | "clock">,
+  look: DeploySecretsLook,
+): Promise<void> {
+  const { version, time } = look;
+  if (version === undefined || (await keptStoreVersions(deps.paths)).join() === version) return;
+  await endStoreMove(deps.paths, "new");
+  await keepStoreVersion(deps.paths, {
+    version,
+    updatedAt: time ?? deps.clock.now().toISOString(),
+  });
+}
+
+/** After a move: the app stays on the server it was leaving (`old`), or left it ({@link endStoreMove}). */
+export async function settleStoreMove(
+  deps: Pick<PhaseDeps, "paths">,
+  stays: "old" | "new",
+): Promise<void> {
+  await endStoreMove(deps.paths, stays);
+  await rm(pendingFile(deps), { force: true });
+}
+
 const flagsOf = ({ paths: { root, environment, app } }: Pick<PhaseDeps, "paths">) =>
   commandFlags(root, environment, app);
 
@@ -617,7 +725,7 @@ async function secretsShell(
   plan: DeployPlan,
   services: ServerSecretsWrite["services"],
 ): Promise<StoreShell> {
-  const remote = await deployShell(deps, plan, services);
+  const remote = services?.newServer ?? (await deployShell(deps, plan, services));
   if (remote !== undefined) return { remote };
   if (plan.target.provider === "own" && plan.target.access === "tunnel") {
     const login = await loginShell(deps, plan, APP_SERVER, services ?? {});
