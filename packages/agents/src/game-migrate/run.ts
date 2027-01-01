@@ -106,6 +106,7 @@ import {
   type ApprovedStoreWrite,
   approveServerSecrets,
   requireMovedBack,
+  type ServerSecretsServices,
 } from "../provision/server-secrets";
 import { readStartScript, startScriptApprovalNote } from "../provision/start-script";
 import {
@@ -334,6 +335,8 @@ export interface RunGameMigrationServices {
   readonly rollbackVerifyPollMs?: number | undefined;
   readonly engine?: EngineFactory | undefined;
   readonly remote?: ((host: string) => RemoteExec) | undefined;
+  /** The adapter that writes the deploy secrets kept on the app's server (default: `applyHostPlan`). */
+  readonly secretsHost?: ServerSecretsServices["host"];
   readonly otherApps?: OtherAppsServices | undefined;
 }
 
@@ -1903,7 +1906,12 @@ export async function runGameMigration(
       remove: [],
       command: MIGRATE_COMMAND,
       phase: "provision",
-      services: options.services?.remote === undefined ? {} : { remote: options.services.remote },
+      services: {
+        ...(options.services?.remote === undefined ? {} : { remote: options.services.remote }),
+        ...(options.services?.secretsHost === undefined
+          ? {}
+          : { host: options.services.secretsHost }),
+      },
     });
     return first;
   };
