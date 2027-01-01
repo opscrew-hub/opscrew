@@ -44,7 +44,8 @@ const CONTAINERS: Record<string, readonly string[]> = {
  * locks the encrypted data for LOCK_AT's. A folder has FOLDER_KB. `ps` fails with PS_FAILS. Each
  * start notes the unfinished copy that is still on the disk then. The first time the script asks
  * whether WAIT_SIGNAL_AT is healthy, it starts still, and the script and its copy get SIGNAL. The
- * first start of START_CUT's ends with nothing done, as a docker command that got a signal.
+ * first start of START_CUT's ends with nothing done, as a docker command that got a signal, and
+ * START_FAIL's never starts.
  */
 const FAKE_DOCKER = [
   "#!/bin/sh",
@@ -82,6 +83,7 @@ const FAKE_DOCKER = [
   '      case " ${KILLED:-} " in *" $id "*) echo 137 ;; *) echo 0 ;; esac > "$c/$id/exit"',
   "    done ;;",
   '  "start "*)',
+  '    if [ "$last" = "${START_FAIL:-}" ]; then echo "cannot start" >&2; exit 1; fi',
   '    if [ "$last" = "${START_CUT:-}" ] && [ ! -f "$WORK/start-cut" ]; then : > "$WORK/start-cut"; exit 130; fi',
   '    ls -d "$OPSCREW_APPS_DIR"/shop/.snapshots/*.taking >> "$WORK/partial-at-start" 2> /dev/null',
   '    echo running > "$c/$last/state" ;;',
@@ -319,6 +321,26 @@ describe.skipIf(!shWorks())("snapshot.sh take with a stopped folder", { timeout:
     expect(taken.output).toContain("so OpsCrew took no snapshot. Free some space");
     expect(running()).toEqual(ALL);
     expect(snapshots()).toEqual([]);
+  });
+
+  it.each([
+    ["the app", "app"],
+    ["a companion", "pg"],
+  ])("fails, naming %s, when it does not start again on a full disk (#786)", (_, service) => {
+    for (const env of [{ COPY_FAIL: PG, FILL_DISK: "1" }, { COPY_FAIL: PG }]) {
+      server();
+      rmSync(`${work}/disk-full`, { force: true });
+      const taken = take({ ...env, START_FAIL: `c-${service}` });
+      expect(taken.status, taken.output).toBe(1);
+      expect(taken.output).toContain(
+        `${service} did not start again after the copy of its folder.`,
+      );
+      expect(taken.output).not.toContain("Free some space");
+      expect(running()).toEqual(ALL.filter((each) => each !== service));
+      expect(snapshots()).toEqual([]);
+      // The next snapshot tries again.
+      expect(read(`${dir()}/${STOPPED_CONTAINERS}`)).toContain(`c-${service} ${service} `);
+    }
   });
 
   it.each(["app", "worker", "pg"])(

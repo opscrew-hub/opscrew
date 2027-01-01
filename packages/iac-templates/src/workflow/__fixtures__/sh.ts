@@ -172,13 +172,14 @@ export const FAKE_FLOCK = [
 
 /**
  * The fake `df -Pk`: DISK_TOTAL_KB (default about 1 TB) with DISK_FREE_KB free (default half),
- * or almost nothing once $WORK/disk-full exists.
+ * or almost nothing once $WORK/disk-full exists, and while FULL_WHILE does (a path, as of a copy
+ * that an earlier run left).
  */
 export const FAKE_DF = [
   "#!/bin/sh",
   'total="${DISK_TOTAL_KB:-1000000000}"',
   'free="${DISK_FREE_KB:-500000000}"',
-  'if [ -f "$WORK/disk-full" ]; then free=1000; fi',
+  'if [ -f "$WORK/disk-full" ] || { [ -n "${FULL_WHILE:-}" ] && [ -e "$FULL_WHILE" ]; }; then free=1000; fi',
   'echo "Filesystem 1024-blocks Used Available Capacity Mounted on"',
   'echo "/dev/sda1 $total 0 $free 50% /"',
 ].join("\n");

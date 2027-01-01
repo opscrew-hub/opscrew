@@ -610,6 +610,7 @@ describe.skipIf(!findExecutable("git"))("startMove onto the user's own server or
       ...h.plan,
       services: [...h.plan.services, stream],
       deploy: { ...h.plan.deploy, keepSnapshots: 5, snapshotStop: ["stream"] },
+      snapshots: { schedule: { every: "daily", keep: 7, stop: ["stream"] } },
     });
     const session = await startMove(h.deps, plan, {
       services,
@@ -631,6 +632,10 @@ describe.skipIf(!findExecutable("git"))("startMove onto the user's own server or
     expect(session.plan.deploy).not.toHaveProperty("snapshotStop");
     expect(summary?.changes).toContain(
       "deploy.snapshotStop (stream) is left out: OpsCrew stops no service for a copy on a Portainer target.",
+    );
+    expect(session.plan.snapshots).toEqual({ schedule: { every: "daily", keep: 7 } });
+    expect(summary?.changes).toContain(
+      "snapshots.schedule.stop (stream) is left out: OpsCrew stops no service for a copy on a Portainer target.",
     );
     // About 15 MB/s through Portainer's proxy: 50 MB fit in a first minute, copied while the
     // app serves, and again in the window.

@@ -115,7 +115,8 @@ const fourDatabases = inEnvironment(
  * KILL_AT_STOP, `compose stop` kills the script that runs it, as a cancelled run would end; with
  * KILL_AT_RESTORE, a restore leaves its database `partial` and kills every process up to the
  * workflow step's (STEP_PID), as a cancel mid-restore would. A service NO_CONTAINER names has no
- * container yet, and `compose port` answers PRIVATE_ADDRESS. The app's volumes NO_VOLUME names
+ * container yet, one START_FAIL names doesn't start again after its copy, and `compose port` answers
+ * PRIVATE_ADDRESS. The app's volumes NO_VOLUME names
  * (`sqlite`, `files`) do not exist yet.
  */
 const FAKE_DOCKER = [
@@ -134,6 +135,7 @@ const FAKE_DOCKER = [
   '  "compose port") echo "${PRIVATE_ADDRESS:-}:$last" ;;',
   '  "compose up")',
   '    case " $* " in *" --no-recreate "*) case " ${BROKEN:-} " in *" $last "*) exit 1 ;; esac ;; esac',
+  '    case " ${START_FAIL:-} " in *" $last "*) exit 1 ;; esac',
   '    for arg in "$@"; do case "$arg" in -* | compose | up) ;; *) touch "$WORK/started-$arg" ;; esac; done',
   '    if [ "$project" = opscrew-edge ] || [ "$last" != app ]; then exit 0; fi',
   '    n=$(( $(cat "$WORK/next" 2> /dev/null || echo 0) + 1 ))',
@@ -185,7 +187,9 @@ const FAKE_DOCKER = [
   '    case "$script" in',
   '      "find /data -mindepth 1 -delete") : > "$WORK/db-$service" ;;',
   '      *"sys.stdout"*) if [ -s "$WORK/db-$service" ]; then cat "$WORK/db-$service"; else exit 3; fi ;;',
-  '      *"-cf -"*) cat "$WORK/db-$service" ;;',
+  '      *"-cf -"*)',
+  '        case " ${DUMP_FAIL:-} " in *" $service "*) if [ -n "${FILL_DISK:-}" ]; then touch "$WORK/disk-full"; fi; exit 1 ;; esac',
+  '        cat "$WORK/db-$service" ;;',
   '      *"sys.stdin"* | *"-xpf -"* | *"> /data/dump.rdb"* | *appendonlydir*) cat > "$WORK/db-$service" ;;',
   "    esac ;;",
   '  "compose exec")',
@@ -945,20 +949,45 @@ describe.skipIf(!shWorks())(
         expect(paused()).toBe(false);
       });
 
-      it("changes nothing when the disk is too full to save the current database first", () => {
+      it("stops nothing when the disk is too full to save the current database first (#786)", () => {
         runningB();
         approve(A, "snapshot");
         const result = rollback(staging, { DISK_TOTAL_KB: "5000000", DISK_FREE_KB: "900000" });
         expect(result.status).toBe(1);
         expect(result.output).toContain(
-          "::error::The server has too little free disk to save the current database before changing it, so the rollback changed nothing and the running version starts again. Free some space and run opscrew rollback again.",
+          "::error::The server has too little free disk to save the current database before changing it, so the rollback stopped and changed nothing. Free some space and run opscrew rollback again.",
         );
         expect(oneOffs()).toEqual([]);
-        expect(callAt(START)).toBeGreaterThan(callAt(STOP));
+        expect(callAt(STOP)).toBe(-1);
+        expect(callAt("kamal-proxy pause")).toBe(-1);
         expect(db()).toBe("rows of B\n");
         expect(read(".env")).toBe(`APP_IMAGE=${image(B)}\n`);
         expect(existsSync(at(".database.changed"))).toBe(false);
         expect(run(rollbackCommands(staging), A).stdout).toBe("unchanged");
+      });
+
+      it("gives up, and starts the app again, when the copy of the current database fills the disk", () => {
+        runningB();
+        approve(A, "snapshot");
+        const result = rollback(staging, { FILL_DISK: "1" });
+        expect(result.status).toBe(1);
+        expect(result.output).toContain(
+          "::error::The server has too little free disk to save the current database before changing it, so the rollback changed nothing and the running version starts again. Free some space and run opscrew rollback again.",
+        );
+        expect(callAt(START)).toBeGreaterThan(callAt(STOP));
+        expect(db()).toBe("rows of B\n");
+        expect(read(".env")).toBe(`APP_IMAGE=${image(B)}\n`);
+      });
+
+      it("counts the room without what an earlier copy left, which it removes (#786)", () => {
+        runningB();
+        approve(A, "snapshot");
+        const left = at(`.snapshots/${C}.partial`);
+        write(`${left}/db.dump`, "half");
+        const result = rollback(staging, { FULL_WHILE: left });
+        expect(result.status, result.output).toBe(0);
+        expect(db()).toBe("rows of A\n");
+        expect(existsSync(left)).toBe(false);
       });
 
       it.skipIf(windows)(
@@ -1314,6 +1343,49 @@ describe.skipIf(!shWorks())(
         expect(deployed.output).toContain(
           "OpsCrew took a snapshot of the data before this release",
         );
+      });
+
+      it.each([
+        ["", {}],
+        [", which this release moves to another image", { MOVED: "kafka" }],
+      ])(
+        "stops the deploy, naming it, when a stopped service does not start again on a full disk%s (#786)",
+        (_, moved) => {
+          upload(every);
+          write(at(".env"), `APP_IMAGE=${image(A)}\n`);
+          each("rows of A");
+          const result = run(switchCommands(every, []), B, "deploy", {
+            ...moved,
+            DUMP_FAIL: "kafka",
+            FILL_DISK: "1",
+            START_FAIL: "kafka",
+          });
+          expect(result.status, result.output).toBe(1);
+          expect(result.output).toContain("kafka did not start again after its copy.");
+          expect(result.output).toContain(
+            "::error::The snapshot of the data before this release failed, so the new version was not started and the previous version keeps serving.",
+          );
+          expect(result.output).not.toContain("::warning::The disk that holds");
+          expect(read(".env")).toBe(`APP_IMAGE=${image(A)}\n`);
+        },
+      );
+
+      it("refuses a rollback, naming it, when a stopped service does not start again on a full disk (#786)", () => {
+        deployedB();
+        approve(A, "snapshot");
+        const result = run(switchCommands(every, []), A, "rollback", {
+          DUMP_FAIL: "kafka",
+          FILL_DISK: "1",
+          START_FAIL: "kafka",
+        });
+        expect(result.status, result.output).toBe(1);
+        expect(result.output).toContain("kafka did not start again after its copy.");
+        expect(result.output).toContain(
+          "::error::OpsCrew could not save the current database before changing it, so the rollback changed nothing and the running version starts again.",
+        );
+        expect(callAt("compose start app")).toBeGreaterThan(callAt("compose stop app"));
+        for (const part of PARTS) expect(db(part)).toBe(`${part} rows of B\n`);
+        expect(read(".env")).toBe(`APP_IMAGE=${image(B)}\n`);
       });
 
       it("restores every kind on a rollback, after copying each under the running version", () => {
@@ -1836,6 +1908,42 @@ describe.skipIf(!shWorks() || !BASH_WORKS)(
       expect(callAt("docker compose up -d --wait --remove-orphans")).toBeGreaterThan(-1);
     });
 
+    it.each([
+      ["before its services change", {}],
+      ["once it runs again", { MOVED: "stream", UNWELL: "stream" }],
+    ])(
+      "stops the deploy, naming it, when a stopped service on a full extra server does not start again, copied %s (#786)",
+      (_, env) => {
+        const streaming = DeployPlanSchema.parse({
+          ...plan,
+          services: plan.services.map((service) =>
+            service.name === "docs"
+              ? { ...service, name: "stream", kind: "kafka", version: "4.1", options: undefined }
+              : service,
+          ),
+          deploy: { ...plan.deploy, snapshotStop: ["stream"] },
+        });
+        upload(streaming);
+        setDb("stream while A ran\n", "stream");
+        const result = step(stepsOf(streaming).more, {
+          IMAGE: image(B),
+          RUNNING: image(A),
+          MODE: "deploy",
+          HOST: HOSTS.more,
+          DUMP_FAIL: "stream",
+          FILL_DISK: "1",
+          START_FAIL: "stream",
+          ...env,
+        });
+        expect(result.status, result.output).toBe(1);
+        expect(result.output).toContain("stream did not start again after its copy.");
+        expect(result.output).toContain(
+          "::error::The snapshot of the data on the server more before this release failed",
+        );
+        expect(result.output).not.toContain("so OpsCrew takes no snapshot of the data there");
+      },
+    );
+
     it("stops the job at its first contact with the app's server while a restore holds the app", () => {
       write(at(".snapshots/.held"), "");
       const outgoing = step(STEPS.outgoing, {});
@@ -1887,6 +1995,22 @@ describe.skipIf(!shWorks() || !BASH_WORKS)(
         rmSync(`${work}/docker.log`);
       };
 
+      /** {@link plan} with a Valkey queue on the server more instead of MongoDB. */
+      const queued = DeployPlanSchema.parse({
+        ...plan,
+        services: plan.services.map((service) =>
+          service.name === "docs"
+            ? {
+                ...service,
+                name: "queue",
+                kind: "valkey",
+                version: "8",
+                options: { mode: "queue" },
+              }
+            : service,
+        ),
+      });
+
       it("holds the app, copies each server's data under the running version, restores the snapshot, then switches", () => {
         runningB();
         approve(A);
@@ -1930,21 +2054,6 @@ describe.skipIf(!shWorks() || !BASH_WORKS)(
       );
 
       it("keeps the queue the approval names, and a server that holds only it changes nothing", () => {
-        // A Valkey queue on the server more instead of MongoDB.
-        const queued = DeployPlanSchema.parse({
-          ...plan,
-          services: plan.services.map((service) =>
-            service.name === "docs"
-              ? {
-                  ...service,
-                  name: "queue",
-                  kind: "valkey",
-                  version: "8",
-                  options: { mode: "queue" },
-                }
-              : service,
-          ),
-        });
         const steps = stepsOf(queued);
         upload(queued);
         setDb("queue while A ran\n", "queue");
@@ -1976,6 +2085,48 @@ describe.skipIf(!shWorks() || !BASH_WORKS)(
           "::error::The one-time approval on the server data (.rollback-database) keeps a service that isn't one of the app's queues, so nothing was changed.",
         );
         expect(callAt("compose stop app")).toBe(-1);
+      });
+
+      it.skipIf(windows)(
+        "stops nothing when a full disk can't take the queues the approval keeps (#786)",
+        () => {
+          const steps = stepsOf(queued);
+          upload(queued);
+          setDb("queue while A ran\n", "queue");
+          runningB(steps);
+          setDb("queue of B\n", "queue");
+          approve(A, { kept: ["queue"] });
+          const { common } = deploy(A, "rollback", {}, steps);
+          // The check removes an earlier run's file first; the next one meets a disk with no room.
+          fakeBin(work, {
+            rm: [
+              "#!/bin/sh",
+              '/bin/rm "$@" || exit 1',
+              'if [ "$2" = .rollback-kept ] && [ ! -e "$WORK/full" ]; then touch "$WORK/full"; ln -s /dev/full .rollback-kept; fi',
+            ].join("\n"),
+          });
+          const others = step(steps.others, common);
+          expect(others.status).toBe(1);
+          expect(others.output).toContain(
+            "::error::OpsCrew could not write to the disk of the server data, which may be full, so the rollback changed nothing there. Free some space and run opscrew rollback again.",
+          );
+          expect(callAt("compose stop app")).toBe(-1);
+          expect([db("db"), db("queue")]).toEqual(["rows of B\n", "queue of B\n"]);
+        },
+      );
+
+      it("stops nothing when an extra server's disk is too full to save its data first (#786)", () => {
+        runningB();
+        approve(A);
+        const { common } = deploy(A, "rollback");
+        const full = { DISK_TOTAL_KB: "5000000", DISK_FREE_KB: "900000" };
+        const others = step(STEPS.others, { ...common, ...full });
+        expect(others.status).toBe(1);
+        expect(others.output).toContain(
+          "::error::The disk of the server data has too little free space to save its data before changing it, so the rollback stopped and changed nothing. Free some space and run opscrew rollback again.",
+        );
+        expect(callAt("compose stop app")).toBe(-1);
+        expect(both()).toEqual(["rows of B\n", "docs of B\n"]);
       });
 
       it("changes nothing unless every server the choice changes approved it", () => {

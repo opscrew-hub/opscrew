@@ -1,4 +1,10 @@
-import { type DeployPlan, DeployPlanSchema, type DesignOption } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  DeployPlanSchema,
+  DeployProviderSchema,
+  type DesignOption,
+  onOneServer,
+} from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { testPlan } from "../testing";
 import {
@@ -291,6 +297,15 @@ describe("the user's deploy.snapshotStop (#785)", () => {
     );
     expect(snapshotSettings(portainer, names())).toEqual({ snapshotStop: [] });
     expect(snapshotStopNote(portainer, names())).toBeUndefined();
+
+    // Every other target by its name, never its id: a hosting account by what it is, not its panel.
+    for (const provider of DeployProviderSchema.options) {
+      if (onOneServer(provider) || provider === "localhost") continue;
+      const note = snapshotStopNote({ target: { provider }, services: [] }, deploy);
+      expect(note).toMatch(/for a copy on \S.*\.$/);
+      expect(note).not.toContain(`on ${provider}.`);
+      if (provider === "hosting") expect(note).toContain("on a hosting account.");
+    }
 
     // A cluster takes none of the other settings either.
     const cluster = { target: { provider: "kubernetes" as const }, services: [] };
