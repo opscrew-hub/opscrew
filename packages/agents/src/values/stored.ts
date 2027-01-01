@@ -3,6 +3,18 @@
 import type { GitClient } from "@opscrew/connector-github";
 import { errorText, isUserFacingError, listText, OpsCrewError } from "@opscrew/core";
 
+/** What was done. "Stored", not "changed": a value set again may be the one that was there. */
+export function storedWords(
+  set: readonly string[],
+  unset: readonly string[],
+  environment: string,
+): string {
+  return [
+    ...(set.length > 0 ? [`Stored ${listText([...set])} in ${environment}.`] : []),
+    ...(unset.length > 0 ? [`Removed ${listText([...unset])} from ${environment}.`] : []),
+  ].join(" ");
+}
+
 /**
  * Runs `work`, which comes after the values `names` of `environment` changed where the deploys read
  * them and on this computer. When it fails, the error says so, and what to do instead of taking the
