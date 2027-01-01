@@ -1348,9 +1348,10 @@ function partCommands(
     return {
       take: [
         `docker volume inspect ${dataVol} >/dev/null 2>&1 || return 3`,
-        `docker compose -p ${GITEA_PROJECT} stop -t 120 gitea >> ${SNAPSHOT_LOG} 2>&1 || return 1`,
-        `docker run --rm --network none -v ${dataVol}:/var/lib/gitea:ro -v ${configVol}:/etc/gitea:ro ${IMAGES.busybox.ref} tar -C / -cf - var/lib/gitea etc/gitea < /dev/null > ${file} 2>> ${SNAPSHOT_LOG} || { docker compose -p ${GITEA_PROJECT} start gitea >> ${SNAPSHOT_LOG} 2>&1; return 1; }`,
-        `docker compose -p ${GITEA_PROJECT} start gitea >> ${SNAPSHOT_LOG} 2>&1`,
+        ...giteaCopy(
+          file,
+          `docker run --rm --network none -v ${dataVol}:/var/lib/gitea:ro -v ${configVol}:/etc/gitea:ro ${IMAGES.busybox.ref} tar -C / -cf - var/lib/gitea etc/gitea`,
+        ),
       ],
       restore,
     };
@@ -1359,9 +1360,10 @@ function partCommands(
     return {
       take: [
         `[ -n "$(docker compose -p ${GITEA_PROJECT} ps -q gitea-db 2>/dev/null)" ] || return 3`,
-        `docker compose -p ${GITEA_PROJECT} stop -t 120 gitea >> ${SNAPSHOT_LOG} 2>&1 || return 1`,
-        `docker compose -p ${GITEA_PROJECT} exec -T gitea-db sh -c 'export PGPASSWORD="$POSTGRES_PASSWORD" && pg_dump -U gitea -Fc gitea' < /dev/null > ${file} 2>> ${SNAPSHOT_LOG} || { docker compose -p ${GITEA_PROJECT} start gitea >> ${SNAPSHOT_LOG} 2>&1; return 1; }`,
-        `docker compose -p ${GITEA_PROJECT} start gitea >> ${SNAPSHOT_LOG} 2>&1`,
+        ...giteaCopy(
+          file,
+          `docker compose -p ${GITEA_PROJECT} exec -T gitea-db sh -c 'export PGPASSWORD="$POSTGRES_PASSWORD" && pg_dump -U gitea -Fc gitea'`,
+        ),
       ],
       restore,
     };
@@ -1402,6 +1404,67 @@ function partCommands(
 }
 
 /**
+ * What a part's copy ends with when the service it stopped did not start again, which it says: the
+ * snapshot then always fails, never as "too full", so a release never goes on without that service
+ * (#786). Like {@link TOO_LARGE} a code of the script's own, which no tool of a copy ends with.
+ */
+const STAYS_DOWN = 90;
+
+/** What it ends with when the copy left the disk too full; the service runs again. */
+const TOO_LARGE = 91;
+
+/**
+ * The lines of a copy to `file` while the service `name` is stopped, each a shell word or command:
+ * `stop` stops it, `copy` writes its data to stdout, `start` starts it again, and `ran` says whether
+ * it ran before. A copy that failed or left the disk too full goes before the service starts, which
+ * needs the room itself. A cancelled run (its SSH session's HUP) or a kill between the stop and the
+ * start still starts it: `part_take` runs in a subshell, so the traps end with it. No signal ends that
+ * start, twice as one still ends a docker command under way (#621).
+ */
+function copyWhileStopped(o: {
+  name: string;
+  file: string;
+  ran: string;
+  stop: string;
+  copy: string;
+  start: string;
+}): string[] {
+  return [
+    `_halted=${o.name}; _half=${o.file}; _copied=0`,
+    o.ran,
+    'if [ -n "$_ran" ]; then',
+    `  trap 'trap "" HUP INT TERM; rm -f "$_half"; ${o.start} || ${o.start} || { snapshot_down; exit ${STAYS_DOWN}; }' EXIT`,
+    "  trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM",
+    "fi",
+    `if ! ${o.stop} || ! ${o.copy} > "$_half"; then _copied=1; fi`,
+    // Read while the copy is there: its own half may be what fills the disk.
+    `snapshot_room || _copied=${TOO_LARGE}`,
+    'if [ "$_copied" -ne 0 ]; then rm -f "$_half"; fi',
+    `if [ -n "$_ran" ] && ! ${o.start}; then`,
+    "  trap - EXIT HUP INT TERM",
+    "  snapshot_down",
+    `  return ${STAYS_DOWN}`,
+    "fi",
+    "trap - EXIT HUP INT TERM",
+    'return "$_copied"',
+  ];
+}
+
+/** The copy of one of Gitea's parts to `file` by `copy`, with Gitea stopped ({@link copyWhileStopped}). */
+function giteaCopy(file: string, copy: string): string[] {
+  const gitea = (command: string) =>
+    `docker compose -p ${GITEA_PROJECT} ${command} gitea >> ${SNAPSHOT_LOG} 2>&1`;
+  return copyWhileStopped({
+    name: "gitea",
+    file,
+    ran: "_ran=1",
+    stop: gitea("stop -t 120"),
+    copy: `${copy} < /dev/null 2>> ${SNAPSHOT_LOG}`,
+    start: gitea("start"),
+  });
+}
+
+/**
  * The containers a copy stopped ({@link stoppedFunctions}), one `<id> <service> <restart policy>`
  * line each, until they run again.
  */
@@ -1424,7 +1487,8 @@ export function stoppedVolumeParts(plan: DeployPlan, server: string = APP_SERVER
  *   that need it; 120 seconds each, and one that can write there and that Docker had to kill fails
  *   the copy), each part is copied, and they start again: the companions in their order, each
  *   healthy, then the rest. Also when a copy fails or a signal ends it, once the unfinished copy is
- *   off the disk. Meanwhile their restart policy is `always`, so Docker starts them after a reboot
+ *   off the disk; when one doesn't start, that is named and the copy failed, whatever the disk (#786).
+ *   Meanwhile their restart policy is `always`, so Docker starts them after a reboot
  *   too, and {@link STOPPED_CONTAINERS} lists them. It stops nothing when Docker doesn't say what
  *   uses the folders, or when their files may not fit on the disk beside the space that
  *   `snapshot_room` keeps free. Returns 0, 1 (a copy failed) or 2 (the disk is too full);
@@ -1549,7 +1613,7 @@ function stoppedFunctions(plan: DeployPlan, folder: string): string[] {
     // stopped once more: a stop that a signal cut may still be on its way, and Docker would take a
     // start before it as one of a container that runs. From there no signal ends it before all run
     // again, which each wait's own limit bounds: a stopped app would stay down (#621).
-    `    trap 'trap "" HUP INT TERM; rm -rf ${SNAPSHOTS_DIR}/"$_st_to"; { docker stop -t 120 $_st_ids || docker stop -t 120 $_st_ids; } >> ${log} 2>&1; snapshot_stopped_start' EXIT`,
+    `    trap 'trap "" HUP INT TERM; rm -rf ${SNAPSHOTS_DIR}/"$_st_to"; { docker stop -t 120 $_st_ids || docker stop -t 120 $_st_ids; } >> ${log} 2>&1; snapshot_stopped_start || exit 1' EXIT`,
     "    trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM",
     `    docker update --restart always $_st_ids >> ${log} 2>&1 || exit 1`,
     `    if [ -n "$_st_apps" ]; then docker stop -t 120 $_st_apps >> ${log} 2>&1 || exit 1; fi`,
@@ -1651,7 +1715,8 @@ function partCase(
  * - `part_file <part>`, `part_kind <part>`, `part_image <part>`: the part's file, kind and image
  *   (nothing for the SQLite volume and the kept folder's);
  * - `snapshot_room`: whether the folder's disk has 1 GiB and 10% free; otherwise it removes the
- *   partial snapshots and fails;
+ *   partial snapshots and fails; `snapshot_leftovers`: removes those an earlier copy left, which may
+ *   be what fills the disk, so a check for room comes after it;
  * - `snapshot_run <folder> <rw|ro> <service> <script>`: `script` in a one-off container of the
  *   service (its pinned image and env file, on its network, as the deploy user), with
  *   `.snapshots/<folder>` at `/snapshot`, its output appended to {@link SNAPSHOT_LOG};
@@ -1663,7 +1728,7 @@ function partCase(
  *   `SNAPSHOT_NO_WAIT` names: its health check may log in with values it gets only then);
  * - `snapshot_tar` and `snapshot_untar`: a stop-only service's copy (stopped cleanly alone, its
  *   volumes tarred, started again when it ran, also when a hangup or kill ends the copy, or a
- *   message how to start it) and restore (stopped,
+ *   message how to start it, `snapshot_down`'s: {@link copyWhileStopped}) and restore (stopped,
  *   emptied, its folders untarred, started);
  * - `part_take <part> <folder>` (3: nothing to copy), `part_restore <part> <folder>`
  *   ({@link partCommands}), which touches nothing without the part's file, or with an empty one: no
@@ -1676,7 +1741,8 @@ function partCase(
  * - `snapshot_take <id> <kind> <version> [<part>]...`: empties the log, copies each part into
  *   `.snapshots/<id>.taking` (by hand) or `<id>.partial`, the disk checked before and after each,
  *   writes `taken` and then `about.json` (a part with nothing to copy skipped), and renames it
- *   `.snapshots/<id>`, replacing an earlier one; returns 1 when a copy failed and 2 when the disk
+ *   `.snapshots/<id>`, replacing an earlier one; returns 1 when a copy failed or a service it stopped
+ *   did not start again, whatever the disk, and 2 when the disk
  *   is too full, with no partial left: also when nothing can be written there, or a copy failed, for
  *   want of room, and never for want of room alone when no part is to be copied;
  *   A volume with `snapshot: "stopped"` is copied after the others ({@link stoppedFunctions});
@@ -1811,6 +1877,7 @@ function functionPieces(
       `  rm -rf ${temp}`,
       "  return 1",
     ]),
+    snapshot_leftovers: shellFunction("snapshot_leftovers", [`  rm -rf ${temp}`]),
     snapshot_run: shellFunction("snapshot_run", [
       `  (umask 077; ${compose} run --rm --no-deps -T --user "$(id -u):$(id -g)" -v ${mountDir}/"$1":${MOUNT}:"$2" --entrypoint sh "$3" -c "$4" < /dev/null >> ${log} 2>&1)`,
     ]),
@@ -1837,28 +1904,30 @@ function functionPieces(
       "  esac",
     ]),
     snapshot_tar: shellFunction("snapshot_tar", [
-      `  _ran="$(${compose} ps -q "$1")"`,
-      "  _copied=1",
-      // A cancelled run (its SSH session's HUP) or a kill between the stop and the start still
-      // starts the service again; part_take runs in a subshell, so these traps end with it. No
-      // signal ends that start, twice as one still ends a docker command under way (#621).
-      '  if [ -n "$_ran" ]; then',
-      '    _tar_service="$1"',
-      `    trap 'trap "" HUP INT TERM; snapshot_start "$_tar_service" || snapshot_start "$_tar_service"' EXIT`,
-      "    trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM",
-      "  fi",
-      '  if ! snapshot_stop "$1"; then',
-      `    printf ${printfFormat(`%s did not stop cleanly within 120 seconds (Docker killed it when the time ran out, or it ran out of memory), so OpsCrew did not copy its files.`)} "$1" >&2`,
-      `  elif snapshot_box ro "$1" "tar -C / -cf - $3" < /dev/null > ${dir}/"$2"/"$1".tar; then`,
-      "    _copied=0",
-      "  fi",
-      '  if [ -n "$_ran" ] && ! snapshot_start "$1"; then',
-      "    trap - EXIT HUP INT TERM",
-      `    printf ${printfFormat(`%s did not start again after its copy. Its output is in %s/${SNAPSHOT_LOG}; start it with docker compose up -d %s in %s.`)} "$1" ${folder} "$1" ${folder} >&2`,
-      "    return 1",
-      "  fi",
-      "  trap - EXIT HUP INT TERM",
-      '  return "$_copied"',
+      ...copyWhileStopped({
+        name: '"$1"',
+        file: `${dir}/"$2"/"$1".tar`,
+        ran: `_ran="$(${compose} ps -q "$1")"`,
+        stop: "snapshot_stop_clean",
+        copy: 'snapshot_box ro "$_halted" "tar -C / -cf - $3" < /dev/null',
+        start: 'snapshot_start "$_halted"',
+      }).map((line) => `  ${line}`),
+    ]),
+    snapshot_stop_clean: shellFunction("snapshot_stop_clean", [
+      '  snapshot_stop "$_halted" && return 0',
+      `  printf ${printfFormat("%s did not stop cleanly within 120 seconds (Docker killed it when the time ran out, or it ran out of memory), so OpsCrew did not copy its files.")} "$_halted" >&2`,
+      "  return 1",
+    ]),
+    snapshot_down: shellFunction("snapshot_down", [
+      ...(parts.some((part) => part.kind === "gitea")
+        ? [
+            '  if [ "$_halted" = gitea ]; then',
+            `    printf ${printfFormat(`gitea did not start again after its copy. Its output is in %s/${SNAPSHOT_LOG}; start it with docker compose -p ${GITEA_PROJECT} start gitea.`)} ${folder} >&2`,
+            "    return",
+            "  fi",
+          ]
+        : []),
+      `  printf ${printfFormat(`%s did not start again after its copy. Its output is in %s/${SNAPSHOT_LOG}; start it with docker compose up -d %s in %s.`)} "$_halted" ${folder} "$_halted" ${folder} >&2`,
     ]),
     snapshot_untar: shellFunction("snapshot_untar", [
       `  ${compose} stop -t 120 "$1" >> ${log} 2>&1 || return 1`,
@@ -1961,8 +2030,7 @@ function functionPieces(
       '  _take_folder="$_take_id.partial"',
       '  if [ "$_take_kind" = manual ]; then _take_folder="$_take_id.taking"; fi',
       `  _take_in=${dir}/"$_take_folder"`,
-      // What an earlier copy left goes first: it may be what fills the disk.
-      `  rm -rf ${temp} || return 1`,
+      "  snapshot_leftovers || return 1",
       // With every part left out (Garage on a storage server, unless it is named) a snapshot adds
       // nothing, so a full disk there keeps no other server's part from a rollback.
       '  [ "$#" -eq 0 ] || snapshot_room || return 2',
@@ -1990,9 +2058,14 @@ function functionPieces(
         ? ['    elif [ "$_take_rc" -eq 2 ]; then', '      rm -rf "$_take_in"', "      return 2"]
         : []),
       '    elif [ "$_take_rc" -ne 0 ]; then',
-      `      printf ${printfFormat("The copy of %s failed.")} "$_take_part" >&2`,
+      // A service that stays down was named, and is never a disk too full to copy.
+      `      if [ "$_take_rc" -ne ${STAYS_DOWN} ]; then printf ${printfFormat("The copy of %s failed.")} "$_take_part" >&2; fi`,
       // Its own half may have filled the disk, so the room is read before that goes.
-      "      _take_rc=1; snapshot_room || _take_rc=2",
+      '      case "$_take_rc" in',
+      `        ${STAYS_DOWN}) _take_rc=1 ;;`,
+      `        ${TOO_LARGE}) _take_rc=2 ;;`,
+      "        *) _take_rc=1; snapshot_room || _take_rc=2 ;;",
+      "      esac",
       '      rm -rf "$_take_in"',
       '      return "$_take_rc"',
       "    else",

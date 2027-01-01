@@ -123,7 +123,7 @@ const FAKE_DOCKER = [
   "#!/bin/sh",
   'echo "docker $*" >> "$WORK/docker.log"',
   ...COMPOSE_PROLOGUE,
-  'fill() { case "${FILL_DISK:-}" in 1 | "$1") touch "$WORK/disk-full" ;; esac; }',
+  'fill() { if [ -n "${FILL_DISK:-}" ]; then case "$FILL_DISK" in 1 | "$1") touch "$WORK/disk-full" ;; esac; fi; }',
   'case "$1 $2" in',
   // With pipefail, closing stdin before the producer writes turns the step into SIGPIPE (141).
   '  "login "*) cat > /dev/null ;;',
