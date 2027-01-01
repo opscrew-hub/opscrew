@@ -933,6 +933,25 @@ An app you set up with an earlier OpsCrew, which had no image to run, needs no c
 `npx opscrew provision` and go through the steps above from step 3. It keeps the passwords the earlier
 run made.
 
+### A database's patch on a Swarm
+
+A newer OpsCrew can bring a newer patch of your database, cache or queue, and that service restarts
+once with it, for a few seconds. There is no pull request for it on your own Swarm: `npx opscrew
+provision` compares the images your Swarm runs with those it would deploy, and the approval names each
+service that moves, with both versions.
+
+- **Take a snapshot first:** a deploy takes none on a Swarm. Say no, run `npx opscrew snapshot`, then run
+  `npx opscrew provision` again and approve it.
+- **Nothing goes to an older version.** A service whose image is newer than OpsCrew's stays on it. When
+  OpsCrew can't read which images run, it stops before it changes anything and says what to check on the
+  manager.
+- **An image OpsCrew doesn't know,** under a tag that names only the release line, stays too. Provision
+  says so and gives the `docker service update` command for when you know it is older.
+
+On a Swarm in your Portainer, the patch comes with provision's pull request, as on
+[every other target](supply-chain.md#when-an-image-changes). Back the data up before you merge it (see
+[Backups](#backups)).
+
 ### A private image
 
 Every node that runs the app must be able to pull its image. A private repository's image is private

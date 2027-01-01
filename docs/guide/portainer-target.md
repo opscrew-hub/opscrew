@@ -223,6 +223,14 @@ Portainer redeploys it. The stack's `release` service skips the release command 
 database stays as it is. Afterwards the app's deploys pause until `npx opscrew rollback --resume`.
 See [Rolling back a release](rollback.md).
 
+**A newer image of a database** (or a cache or queue) comes with provision's pull request, which names
+both versions; the service restarts once when Portainer redeploys the stack (see
+[When an image changes](supply-chain.md#when-an-image-changes)). In Portainer the snapshot before a
+release is taken by the new stack, so by then the database already runs the new image. Run
+`npx opscrew snapshot` before you merge.
+
+How Portainer learns of a new version:
+
 - **`updater`** (recommended): the updater stack asks Portainer once a minute, over your local
   network and with Portainer's certificate pinned, to redeploy when the branch changed. Nothing is
   opened to the internet and no Cloudflare is needed. A merged change is live within a few minutes.

@@ -87,7 +87,8 @@ and the [Compose](https://docs.docker.com/compose/) files it watches, so Dependa
 Dependabot checks weekly. Minor and patch updates come grouped, one pull request per ecosystem, so
 you get few of them. Major updates of your libraries come as separate pull requests. The [Node.js](https://nodejs.org/),
 [Python](https://www.python.org/), Caddy and Postgres images get no major updates at all: a new major version can break your
-app's libraries, and a new Postgres major cannot read the old one's data. Those moves are yours (see
+app's libraries, and a new Postgres major cannot read the old one's data. MySQL, MariaDB, MongoDB and Meilisearch get patches only, since their minor
+versions can need a migration too. Those moves are yours (see
 [Runtime versions](builders.md#runtime-versions)).
 
 When your repository already has a Dependabot configuration, OpsCrew leaves it as it is and lists
@@ -107,19 +108,51 @@ it runs:
 
 - **A new version in the tag** (for example `caddy:2.11.7-alpine` to `caddy:2.11.9-alpine`) comes with
   Dependabot's pull request, or with the first `npx opscrew provision` after you update OpsCrew.
-  Provision asks before it writes the files and lists the Compose file as changed. The approval names the
-  file, not the image: the pull request it opens shows the old and the new image line.
-- **A newer build of the same tag** (for example `mysql:8.4`, `mariadb:12.3` or `postgres:17-alpine`,
-  whose tag names the release line and not the patch) comes with Dependabot only. `npx opscrew provision`
-  keeps the digest your repository has, since it cannot tell which of two digests is newer. Without
-  Dependabot, delete the `@sha256:…` part of that image's line in the Compose file and run
-  `npx opscrew provision`: it writes the digest your version of OpsCrew pins.
+- **A database's patch** comes with provision too, also when its line still has the tag of an older
+  OpsCrew that names only the release line (`postgres:17-alpine`, `mysql:8.4`). OpsCrew knows which
+  version is inside every image it has pinned, so it replaces those with the one it pins now.
+  PostgreSQL, MySQL, MariaDB, MongoDB and Valkey carry their full version in the tag since this release,
+  for example `postgres:17.12-alpine`.
+
+What `npx opscrew provision` does with the image of a database, cache or queue in your Compose file:
+
+| Your repository has | What provision does |
+|---|---|
+| The same image as OpsCrew's, under any of its tags | Nothing: the line stays and nothing restarts |
+| An older image that OpsCrew pinned before, of the same major version | Writes the image OpsCrew pins now |
+| A newer version | Keeps yours |
+| A tag that names only the release line, with an image OpsCrew doesn't know (Dependabot refreshed it, for example) | Keeps yours and says so, since it may be newer |
+| Another major version, or another release line of MySQL, MariaDB or MongoDB | Keeps yours: that move is your choice |
+
+**To take a kept image further:** the message names the file, the service and the image to write there.
+When you know yours is older, write that image in the line and run `npx opscrew provision` again. Or
+leave it: Dependabot goes on with that line.
 
 Nothing changes on the server until you merge the pull request and the deploy runs. That deploy
 recreates the containers whose image changed, so **a database, cache or queue with a new image
 restarts once**, and your app cannot reach it until it is up again, usually for a few seconds. Its data
-stays where it is. Neither the approval nor the pull request warns about the restart, so merge a
-database's new image at a quiet hour.
+stays where it is. Provision's approval and its pull request name each of these services with the
+version it has and the one it gets, for example "PostgreSQL `db`: 17.11 to 17.12". Merge it at a quiet
+hour. On [your own Docker Swarm](docker-swarm.md#a-databases-patch-on-a-swarm) there is no pull
+request: the restart comes with the deploy you approve.
+
+- **A snapshot first.** Where a deploy takes a
+  [snapshot before each release](rollback.md#snapshots-before-each-release), it takes that one before
+  such a service restarts, with the version that wrote the data. If the copy fails, the deploy stops and
+  the database goes on as it was. With too little disk space the deploy goes on without a snapshot and
+  warns, except for a database with pgvector, which then stays on its image. [In your
+  Portainer](portainer-target.md#how-new-versions-reach-portainer) and
+  [on a Swarm](docker-swarm.md#a-databases-patch-on-a-swarm), take one yourself before you merge or approve.
+- **Reverting the pull request takes the database back** to the older version at the next deploy. Few
+  databases promise that an older version can open data a newer one wrote, and the next
+  `npx opscrew provision` proposes the new image again. When only your app is the problem, revert your
+  app's change instead.
+- **With a [standby](databases.md#read-replicas-and-a-standby),** the standby's server is updated before
+  the primary's, as PostgreSQL advises. After you switched to the standby, it is the other way round
+  for the length of one deploy. PostgreSQL works with two patches of the same major version side by side.
+- **pgvector** moves from 0.8.7 to 1.0.0 with this release, and the deploy updates the extension in your
+  database. Version 1.0 changes some of its search defaults: read
+  [pgvector's notes](https://github.com/pgvector/pgvector#upgrading) before you merge.
 
 The web server in front of your apps (Caddy, nginx or OpenLiteSpeed, with kamal-proxy) is shared by
 every app on that server. When OpsCrew changes it, the next deploy of any of those apps recreates it,
