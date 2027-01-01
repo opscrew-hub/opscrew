@@ -199,9 +199,8 @@ live passes of 074 to 077 are left.
   and git-secret files, encrypted files other than dotenv, and values needed while the image is made.
   [specs/127-encrypted-files-deploys/](127-encrypted-files-deploys/).
 
-**The order from here** (2027-01-01): #763, 122, 124, #776 and #779 (merged),
-[#781](https://github.com/opscrew-hub/opscrew/issues/781) what `values set` says when a later step fails, the
-two that 122 left open ([#774](https://github.com/opscrew-hub/opscrew/issues/774) `retarget`,
+**The order from here** (2027-01-01): #763, 122, 124, #776, #779 and #781 (merged), the two
+that 122 left open ([#774](https://github.com/opscrew-hub/opscrew/issues/774) `retarget`,
 [#775](https://github.com/opscrew-hub/opscrew/issues/775) `rotate` on other Git hosts), 127, an older bug
 ([#778](https://github.com/opscrew-hub/opscrew/issues/778) a storage server's release snapshot), 123's first
 part, 125, 126, and 123's second part once its words are approved.

@@ -100,6 +100,7 @@ import {
   redeployApprovalLines,
   valuesNextStepNote,
 } from "./redeploy";
+import { afterValuesStored } from "./stored";
 
 /** What `opscrew values set` or `unset` changes, by name: no value is read yet. */
 export interface ValueNames {
@@ -880,18 +881,27 @@ export async function changeAppValues(
         });
       },
     );
-  const run = valuesOnly
-    ? await dispatch({ [VALUES_ONLY_INPUT]: "true" }).catch(async (error: unknown) => {
-        // GitHub's 422 for a workflow written before the values-only rollout (FR-7714).
-        if (!(error instanceof OpsCrewError && /Unexpected inputs/.test(error.message))) {
-          throw error;
-        }
-        deps.reporter.info(
-          `${workflowFile} on ${branch} is older than this OpsCrew and can't roll out values with the running image, so this run builds a new image. Run \`opscrew provision${flags}\`, which updates the workflow.`,
-        );
-        return dispatch({});
-      })
-    : await dispatch({});
+  const start = () =>
+    valuesOnly
+      ? dispatch({ [VALUES_ONLY_INPUT]: "true" }).catch(async (error: unknown) => {
+          // GitHub's 422 for a workflow written before the values-only rollout (FR-7714).
+          if (!(error instanceof OpsCrewError && /Unexpected inputs/.test(error.message))) {
+            throw error;
+          }
+          deps.reporter.info(
+            `${workflowFile} on ${branch} is older than this OpsCrew and can't roll out values with the running image, so this run builds a new image. Run \`opscrew provision${flags}\`, which updates the workflow.`,
+          );
+          return dispatch({});
+        })
+      : dispatch({});
+  const run = await afterValuesStored(
+    {
+      names: [...setNames, ...names.unset],
+      environment,
+      next: `Start ${workflowFile} on ${branch} at GitHub (Actions, "Run workflow") to deploy with them, or wait for the next deploy.`,
+    },
+    start,
+  );
   deps.reporter.success(`Started the deploy of ${environment}: ${run.url}`);
   return { plan: nextPlan, planChanged, runUrl: run.url };
 }
@@ -1129,10 +1139,18 @@ export async function changePlatformAppValues(
   deps.reporter.step(
     `Starting ${plan.cicd.workflowPath} on ${branch}, which deploys the app with them`,
   );
-  const run = await setup.client.triggerPipeline(setup.remote, {
-    ref: branch,
-    workflowFile: plan.cicd.workflowPath,
-  });
+  const run = await afterValuesStored(
+    {
+      names: [...setNames, ...names.unset],
+      environment,
+      next: `Start ${plan.cicd.workflowPath} on ${branch} at ${setup.platform.displayName} to deploy with them, or wait for the next deploy.`,
+    },
+    () =>
+      setup.client.triggerPipeline(setup.remote, {
+        ref: branch,
+        workflowFile: plan.cicd.workflowPath,
+      }),
+  );
   await deps.audit.append({
     kind: "provider-call",
     actor: "opscrew",
@@ -1162,6 +1180,7 @@ export {
   valuesNextStepNote,
   willMergeTriggerDeploy,
 } from "./redeploy";
+export { afterValuesStored, retryAfterValues } from "./stored";
 
 /** One line of `opscrew values list`: name, secret flag, source, optional set state and plain value. */
 export interface AppValueRow {

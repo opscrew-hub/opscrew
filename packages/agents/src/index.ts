@@ -252,6 +252,7 @@ export * from "./status";
 // `opscrew values` (048).
 export {
   type AppValueRow,
+  afterValuesStored,
   appValueRows,
   type ChangedValues,
   type CheckedChange,
@@ -275,6 +276,7 @@ export {
   readWorkflowPushPaths,
   recordedSecretValues,
   redeployApprovalLines,
+  retryAfterValues,
   serverSecretsNote,
   type ValueNames,
   valuesNextStepNote,
