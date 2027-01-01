@@ -59,6 +59,7 @@ beforeEach(() => {
     recoverWindow: vi.fn<FinishSteps["recoverWindow"]>(async (_s, environment) => {
       trail.push(`recover ${environment.environment}`);
     }),
+    requireConnectorLogins: vi.fn<FinishSteps["requireConnectorLogins"]>(async () => {}),
     planBShared: vi.fn<FinishSteps["planBShared"]>(async () => {
       trail.push("shared");
       return undefined;
@@ -335,6 +336,16 @@ describe.skipIf(!findExecutable("git"))("finishMove", () => {
     expect(w.leaks()).toBe(false);
   });
 
+  it("looks at the connector's login before its first change (#790)", async () => {
+    const w = await world("cloud");
+    steps.requireConnectorLogins.mockRejectedValueOnce(new Error("the login can't change it"));
+    await expect(finish(w)).rejects.toThrow("the login can't change it");
+    expect(trail).toEqual(["recover prod"]);
+    expect(steps.requireConnectorLogins.mock.calls[0]?.[1].map((e) => e.environment)).toEqual([
+      "prod",
+    ]);
+  });
+
   for (const name of [
     "planBShared",
     "bucketWindow",
@@ -458,6 +469,10 @@ describe.skipIf(!findExecutable("git"))("finishMove", () => {
     expect(await finish(w, asScript(w, hash))).toMatchObject({ done: true });
     // The steps before the swap are not run again.
     expect(trail).toEqual(["recover prod", "remove A adopted", "end"]);
+    // Nor is the login needed any more for the connector they changed (#790).
+    expect(steps.requireConnectorLogins.mock.calls.map(([, those]) => those.length)).toEqual([
+      1, 0,
+    ]);
     expect(await stepOf(w)).toBe("adopted");
   });
 

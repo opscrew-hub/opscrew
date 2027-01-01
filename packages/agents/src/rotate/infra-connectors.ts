@@ -46,7 +46,8 @@ export interface TunnelConnectors {
 }
 
 /**
- * The connector of the app's tunnel on its server: `restart` inspects the app's server
+ * The connector of the app's tunnel on its server: `check` looks whether its login can make the
+ * change ({@link networkServer}, read-only); `restart` inspects the app's server
  * (read-only), then applies the connector's one-step host plan with the new token
  * ({@link tunnelTokenStep}), approved by its hash, which recreates the connector (a server runs
  * one, so the tunnel pauses for that restart). `command` is the rotation's, named when a plan is
@@ -58,8 +59,11 @@ export function serverTunnelConnectors(
   input: { command: string; services?: Pick<VpnServices, "remote" | "host"> },
 ): TunnelConnectors {
   return {
-    // The host plan has one step, the connector's: nothing else of the server's setup changes.
-    check: async () => {},
+    // The host plan has one step, the connector's, so nothing else of the server's setup can change:
+    // only a login the restart would refuse stops here, before Cloudflare has the new secret.
+    check: async () => {
+      await networkServer(deps, plan, APP_SERVER, input.services ?? {}, VPN_PHASE);
+    },
     restart: async (tunnels) => {
       for (const tunnel of tunnels) {
         const server = await networkServer(deps, plan, APP_SERVER, input.services ?? {}, VPN_PHASE);

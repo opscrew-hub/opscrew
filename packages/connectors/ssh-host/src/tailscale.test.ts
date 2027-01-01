@@ -2,6 +2,7 @@ import type { CommandResult, RemoteExec } from "@opscrew/contracts";
 import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import { FakeHost } from "./__fixtures__/fake-host";
+import { BASH_AVAILABLE, ShellHarness } from "./__fixtures__/shell-harness";
 import { applyHostPlan } from "./apply";
 import type { HostFacts } from "./facts";
 import { hostPlanHash } from "./hash";
@@ -505,6 +506,93 @@ describe("056 Tailscale and Headscale ssh-host step", () => {
     expect(await readHeadscalePolicy(remote)).toBe('{"acls":[]}\n');
     expect(fakeSecret("tailscale-key")).toMatch(/^tskey-auth-/);
     expect(fakeSecret("headscale-key")).toMatch(/^hskey-auth-/);
+  });
+
+  it("reads Headscale's policy as root when told how, and never takes a failed read for none (#790)", async () => {
+    const image = `caddy@sha256:${"a".repeat(64)}`;
+    const calls: { command: string; input?: string }[] = [];
+    const server = (exitCode: number, stdout: string): RemoteExec => ({
+      host: "203.0.113.10",
+      async run(command, options): Promise<CommandResult> {
+        calls.push({ command, ...(options?.input === undefined ? {} : { input: options.input }) });
+        return { exitCode, stdout, stderr: "" };
+      },
+    });
+    const access = { privilege: "docker", rootImage: image } as const;
+    expect(await readHeadscalePolicy(server(0, '{"acls":[]}'), undefined, access)).toBe(
+      '{"acls":[]}',
+    );
+    expect(calls[0]?.command).toMatch(/^docker run .*nsenter/);
+    expect(calls[0]?.input).toContain("/srv/opscrew/addons/headscale/config/policy.hujson");
+    await expect(
+      readHeadscalePolicy(server(1, ""), undefined, { privilege: "sudo", rootImage: image }),
+    ).rejects.toThrow(/could not read Headscale's policy/);
+    expect(calls[1]?.command).toMatch(/^sudo -n /);
+    await expect(readHeadscalePolicy(server(1, ""))).rejects.toThrow(
+      /could not read Headscale's policy/,
+    );
+  });
+
+  describe.skipIf(!BASH_AVAILABLE)("the policy read, in a real shell (#790)", () => {
+    const FILE = "/srv/hs/policy.hujson";
+    const RULES = '{"acls":[]} // mine';
+
+    /** The policy read with `headscale` answering as `cli` says (not installed without it). */
+    async function read(cli: string | undefined, files: Record<string, string> = {}, cat?: string) {
+      const shell = new ShellHarness();
+      try {
+        if (cli !== undefined) shell.stub("headscale", cli);
+        if (cat !== undefined) shell.stub("cat", cat);
+        for (const [path, content] of Object.entries(files)) shell.write(path, content);
+        const remote: RemoteExec = {
+          host: "203.0.113.10",
+          async run(command): Promise<CommandResult> {
+            const { status, stdout, stderr } = shell.run(command);
+            return { exitCode: status ?? 1, stdout, stderr };
+          },
+        };
+        return await readHeadscalePolicy(remote, FILE);
+      } finally {
+        shell.dispose();
+      }
+    }
+    const fails = (words: string) => `echo 'Error: loading ACL policy: ${words}' >&2; exit 1`;
+
+    it("takes Headscale's own answer, and its words that none is set for none", async () => {
+      expect((await read(`echo '${RULES}'`, { [FILE]: "{}" })).trim()).toBe(RULES);
+      const none = fails(
+        "rpc error: code = Unknown desc = loading ACL from database: acl policy not found",
+      );
+      expect(await read(none)).toBe("");
+      // The database has none: an old file isn't Headscale's policy.
+      expect(await read(none, { [FILE]: RULES })).toBe("");
+      const noPath = fails('reading policy from path "": open : no such file or directory');
+      expect(await read(noPath)).toBe("");
+      expect(await read(noPath, { [FILE]: RULES })).toBe(RULES);
+    });
+
+    it.each([
+      ["Headscale isn't running", "connecting to headscale: context deadline exceeded"],
+      ["the database can't be read", "loading ACL from database: database is locked"],
+      [
+        "its file is missing",
+        'reading policy from path "/etc/headscale/p.hujson": open: no such file',
+      ],
+    ])("stops when %s, with a file or without one", async (_when, words) => {
+      const unsaid = /didn't say which access policy it has/;
+      await expect(read(fails(words))).rejects.toThrow(unsaid);
+      await expect(read(fails(words), { [FILE]: RULES })).rejects.toThrow(unsaid);
+    });
+
+    it("without Headscale's command reads the file, none only when there is no file", async () => {
+      expect(await read(undefined)).toBe("");
+      expect(await read(undefined, { [FILE]: RULES })).toBe(RULES);
+      const addon = "/srv/opscrew/addons/headscale/config/policy.hujson";
+      expect(await read(undefined, { [addon]: RULES })).toBe(RULES);
+      await expect(read(undefined, { [addon]: RULES }, "exit 1")).rejects.toThrow(
+        /could not read Headscale's access policy in .*policy\.hujson/,
+      );
+    });
   });
 
   it("binds tailscale0 network-filter ACCEPT rules to -i tailscale0 (anti-spoofing) and flags spoofable rules in parser", async () => {

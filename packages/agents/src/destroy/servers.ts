@@ -681,7 +681,7 @@ export async function confirmExtraServers(
 }
 
 /** The host adapter for the user's own servers: the services' fake in tests, else ssh-host's. */
-function hostAdapter(services: DestroyServices): HostAdapterApi {
+export function hostAdapter(services: DestroyServices): HostAdapterApi {
   return boundHostAdapter(services.own?.host);
 }
 

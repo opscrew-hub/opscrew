@@ -8,6 +8,7 @@ import type {
 } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
+import { IMAGES } from "@opscrew/iac-templates";
 import { describe, expect, it } from "vitest";
 import { type PoolRecord, readPoolRecord, writePoolRecord } from "../shared/pool-record";
 import { CONTROLLERS_MARK } from "../status/controllers";
@@ -114,6 +115,8 @@ describe("rotateAutoscaleControllerToken", () => {
     const [applied] = applies;
     if (applied === undefined) throw new Error("nothing was applied");
     expect(applied.options.approvedHash).toBe(hostPlanHash(applied.plan));
+    // Root owns the file, and the deploy login is root only through Docker (#790).
+    expect(applied.options.rootImage).toBe(IMAGES.caddy.ref);
     expect(JSON.parse(applied.options.secrets?.controllerToken ?? "")).toEqual({
       OPSCREW_CONTROLLER_HCLOUD_TOKEN: POOL_TOKEN,
     });

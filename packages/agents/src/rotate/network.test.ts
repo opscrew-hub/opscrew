@@ -731,6 +731,25 @@ describe("opscrew rotate grant:<device>/<service>", () => {
     expect((await stuck.generated()).grants).toEqual({ "laptop/db": OLD_GRANT });
   });
 
+  it("stops before the login's file goes when your own server's login is root only through Docker (#790)", async () => {
+    const { plan: cloud, privateKeys } = networked(splitPlan(), [grant]);
+    const plan = { ...cloud, servers: splitPlan({ data: "own" }).servers } as DeployPlan;
+    const w = await world({ plan, privateKeys, grants: { "laptop/db": OLD_GRANT } });
+    await updateServerAddresses(w.deps.paths, (current) => ({
+      ...current,
+      ownServers: { data: { host: "192.0.2.77", port: 22, user: "ops", agent: true } },
+    }));
+    const file = loginFilePath(w.deps.paths, "laptop", "db");
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, "old");
+    const error = await failure(
+      rotateGrant(w.deps, plan, "laptop", "db", { services: w.services, servers: w.servers }),
+    );
+    expect(error.message).toMatch(/becomes root only through Docker .* Nothing was changed\.$/);
+    expect(existsSync(file)).toBe(true);
+    expect((await w.generated()).grants).toEqual({ "laptop/db": OLD_GRANT });
+  });
+
   it("rotates it beside an admin page's grant, which has no login to rotate (120)", async () => {
     const base = splitPlan();
     const { plan, privateKeys } = networked(

@@ -87,7 +87,7 @@ import { refuseMailServer } from "../shared/mail-server";
 import { managedCloudName } from "../shared/managed-cloud";
 import { inspectOwnServerForDesign } from "../shared/own-server-design";
 import { type FirstApp, firstApp } from "../shares/first-app";
-import { firstAppFolderNeeded } from "../shares/reference";
+import { firstAppFolderNeeded, hasFirstAppFolder } from "../shares/reference";
 import {
   type BranchMatches,
   branchRoleOf,
@@ -689,9 +689,9 @@ async function addContext(deps: PhaseDeps): Promise<AddContext> {
  * follow-ups for another one. When prod is a second app on the server OpsCrew created for another
  * app (`own.shares`), the default is that server again, with prod's reference: the environment
  * becomes one more app there, with its own login, deploy key, hostname and record (with the
- * server's facts in place of the first app's folder, it stops: that needs the folder). Checks its
- * runner (`runnerChoice`: a runner machine of the project with the server's CPU when it builds
- * there, never the environment's own server) and the branch it follows (`requireBranch`). An
+ * server's facts in place of the first app's folder, or without that folder here, it stops).
+ * Checks its runner (`runnerChoice`: a runner machine of the project with the server's CPU when it
+ * builds there, never the environment's own server) and the branch it follows (`requireBranch`). An
  * environment named like a branch of the repository (FR-1537: `develop` for dev) gets the setup
  * question first in an interactive run, promotion first preselected, and in a script a note
  * naming the branches, the answers deciding. Writes its own
@@ -878,7 +878,7 @@ export async function addEnvironment(
       !hasFollowUps(server) && prodShares !== undefined && "facts" in prodShares
         ? prodShares
         : await answersToSharedServer(server, context);
-    if (ref !== undefined && "facts" in ref) {
+    if (ref !== undefined && !hasFirstAppFolder(ref)) {
       throw firstAppFolderNeeded(
         ref,
         "Another environment on the server this app shares",

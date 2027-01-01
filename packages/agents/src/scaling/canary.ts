@@ -29,7 +29,7 @@ import {
 } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
 import { canonicalJson, isUserFacingError, listText, OpsCrewError, sha256Hex } from "@opscrew/core";
-import { CANARY_INPUTS, drainSecondsOf, ROLLBACK_INPUTS } from "@opscrew/iac-templates";
+import { CANARY_INPUTS, drainSecondsOf, IMAGES, ROLLBACK_INPUTS } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   canaryEnabled,
@@ -159,8 +159,27 @@ export function canaryStartHash(parts: CanaryStartParts): string {
   );
 }
 
-function canaryRunAs(plan: DeployPlan, serverName: string): "login" | undefined {
-  return targetOf(plan, serverName)?.provider === "own" ? undefined : "login";
+/**
+ * How a canary is read and changed on the server `serverName`, all of it as the deploy user: a
+ * canary's files and Docker project are that user's. On a server OpsCrew created the login is that
+ * user, also for a second app there (`target.shares`), so nothing needs root. On the user's own
+ * server the login is an admin's and becomes the deploy user through root: when only Docker makes
+ * it root, in `rootImage` (#784).
+ */
+export function canaryAccess(
+  plan: DeployPlan,
+  serverName: string,
+): { runAs: "login" } | { rootImage: string } {
+  const target = targetOf(plan, serverName);
+  return target?.provider === "own" && !("shares" in target && target.shares !== undefined)
+    ? { rootImage: IMAGES.caddy.ref }
+    : { runAs: "login" };
+}
+
+/** {@link canaryAccess}'s part that a host plan holds: whose login its step runs as. */
+function canaryRunAs(plan: DeployPlan, serverName: string): { runAs?: "login" } {
+  const access = canaryAccess(plan, serverName);
+  return "runAs" in access ? access : {};
 }
 
 function requireCanaryTarget(plan: DeployPlan, environment: string, flag: string): void {
@@ -717,10 +736,9 @@ export async function runCanary(
     }
     const validatedStart = await validateCanaryImage(deps, plan, options.image, services);
     const appRemote = await remoteOf(APP_SERVER);
-    const appRunAs = canaryRunAs(plan, APP_SERVER);
     const currentStatus = await readStatus(appRemote, plan.app.name, {
       server: APP_SERVER,
-      ...(appRunAs !== undefined ? { runAs: appRunAs } : {}),
+      ...canaryAccess(plan, APP_SERVER),
     });
     if (
       currentStatus.rolloutEnabled ||
@@ -834,16 +852,17 @@ export async function runCanary(
   }
 
   const hostAction: CanaryAction = options.action;
-  const apply = services.apply ?? applyHostPlan;
+  const applyPlan = services.apply ?? applyHostPlan;
+  const apply: typeof applyHostPlan = (remote, hostPlan, given) =>
+    applyPlan(remote, hostPlan, { ...given, rootImage: IMAGES.caddy.ref });
 
   const wanted =
     options.image !== undefined ? wantedImage(options.image, command, flag) : undefined;
   const readCanary = async (server: string) => {
     const remote = await remoteOf(server);
-    const runAs = canaryRunAs(plan, server);
     const status = await readStatus(remote, plan.app.name, {
       server,
-      ...(runAs !== undefined ? { runAs } : {}),
+      ...canaryAccess(plan, server),
     });
     return { remote, status };
   };
@@ -896,7 +915,6 @@ export async function runCanary(
   }
 
   const drafts = servers.map((server) => {
-    const runAs = canaryRunAs(plan, server);
     const image = canaries?.get(server)?.image ?? promotedImage?.image ?? "unknown";
     const restarts = canaries?.get(server)?.restarts ?? 0;
     const hostPlan = planCanaryRollout({
@@ -911,7 +929,7 @@ export async function runCanary(
       // As long as the deploy workflow's canary cleanup: a PHP runtime drains its request timeout.
       drainSeconds: drainSecondsOf(plan),
       ...(hostAction !== "abort" && restarts > 0 ? { restarts } : {}),
-      ...(runAs !== undefined ? { runAs } : {}),
+      ...canaryRunAs(plan, server),
     });
     return { server, image, hostPlan, hash: hostPlanHash(hostPlan) };
   });
@@ -1065,10 +1083,9 @@ export async function canaryStatus(
   const out: Array<{ server: string; status: CanaryStatus }> = [];
   for (const serverName of servers.length > 0 ? servers : [APP_SERVER]) {
     const remote = await remoteOf(serverName);
-    const runAs = canaryRunAs(plan, serverName);
     const status = await readStatus(remote, plan.app.name, {
       server: serverName,
-      ...(runAs !== undefined ? { runAs } : {}),
+      ...canaryAccess(plan, serverName),
     });
     out.push({ server: serverName, status });
   }

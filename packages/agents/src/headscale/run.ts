@@ -11,6 +11,7 @@ import {
   defaultMeshOperatorTag,
   defaultMeshServerTag,
   edgeProxy,
+  IMAGES,
   renderHeadscaleAddonCompose,
   renderHeadscaleAddonConfig,
   renderHeadscaleProxySite,
@@ -272,6 +273,7 @@ export async function headscaleEnable(
   const result = await applyHostPlan(remote, hostPlan, {
     approvedHash: hash,
     command,
+    rootImage: IMAGES.caddy.ref,
     verifyLogin: async () => true,
   });
 
@@ -392,6 +394,7 @@ export async function headscaleDisable(
   const result = await applyHostPlan(remote, hostPlan, {
     approvedHash: hash,
     command,
+    rootImage: IMAGES.caddy.ref,
     verifyLogin: async () => true,
   });
 

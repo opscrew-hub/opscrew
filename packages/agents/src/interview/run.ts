@@ -1,4 +1,4 @@
-import { basename, join } from "node:path";
+import { join, win32 } from "node:path";
 import {
   ensureStateDir,
   errorMessage,
@@ -730,7 +730,9 @@ export async function runInterview(
       if (mail !== undefined && shares !== undefined) {
         requireMailServerAlone({
           shares:
-            "facts" in shares ? shares.facts.plan.app.name : (shares.app ?? basename(shares.root)),
+            "facts" in shares
+              ? shares.facts.plan.app.name
+              : (shares.app ?? win32.basename(shares.root)),
           apps: [],
           name: undefined,
           swarm: false,

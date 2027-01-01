@@ -37,7 +37,7 @@ import { providerProfile, VPS_PROVIDERS } from "../providers";
 import { renderedServers } from "../provision/disk-guard";
 import type { ProvisionServices } from "../provision/types";
 import { credentialInventory } from "../rotate/inventory";
-import { canaryTrouble } from "../scaling/canary";
+import { canaryAccess, canaryTrouble } from "../scaling/canary";
 import { planScalesCopies, readAutoscalerLog, workerOf } from "../scaling/copies";
 import { type EmailDnsReading, inspectEmailDns, type TxtResolver } from "../secure/email-dns";
 import { ownServerHardening } from "../secure/own";
@@ -464,13 +464,9 @@ async function readCanary(
     deps,
     what,
     async () => {
-      const { remote, login } = await serverShell(deps, plan, APP_SERVER, services);
+      const { remote } = await serverShell(deps, plan, APP_SERVER, services);
       deps.reporter.step("Reading the canary release (read-only)");
-      const status = await readCanaryStatus(
-        remote,
-        plan.app.name,
-        login.own ? {} : { runAs: "login" },
-      );
+      const status = await readCanaryStatus(remote, plan.app.name, canaryAccess(plan, APP_SERVER));
       await deps.audit.append({
         kind: "remote-exec",
         actor: "opscrew",

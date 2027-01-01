@@ -104,7 +104,7 @@ async function newPasswordByHostPlan(
   deps: PhaseDeps,
   plan: DeployPlan,
   login: { device: string; service: PlanService; access: VpnGrantResult["access"] },
-  input: { command: string; services: VpnServices },
+  input: { command: string; flags: string; services: VpnServices },
 ): Promise<{ password: string; hash: string }> {
   const { device, service, access } = login;
   const key = passwordKey(device, service.name);
@@ -116,6 +116,8 @@ async function newPasswordByHostPlan(
   deps.redactor.addLiteral(password, "grant-password");
   const server = serverOfService(plan, service.name);
   const target = await networkServer(deps, plan, server, input.services);
+  // Its login file (`vpn grant --login-file`) holds the old password.
+  await removeLoginFile(deps, device, service.name, input.flags);
   const params = GrantParamsSchema.parse({
     service: service.name,
     kind: service.kind,
@@ -182,12 +184,11 @@ export async function rotateGrant(
       );
     }
     await assertValuesCurrent(deps);
-    await removeLoginFile(deps, device, service.name, flags);
     ({ password, hash } = await newPasswordByHostPlan(
       deps,
       plan,
       { device, service, access },
-      { command, services: options.services ?? {} },
+      { command, flags, services: options.services ?? {} },
     ));
     copy = await refreshRecoveryCopy(deps, plan);
   }

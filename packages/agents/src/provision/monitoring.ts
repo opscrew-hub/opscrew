@@ -634,9 +634,6 @@ function stackRemoval(run: Run, server: Reached): HostPlanStep {
   };
 }
 
-/** The `docker` privilege's image on a server OpsCrew created; none on the user's own. */
-const rootImageOf = (server: Reached) => (server.own ? undefined : IMAGES.caddy.ref);
-
 /**
  * The `grant` of OpsCrew's monitoring login on `postgres` (on `server`) with `password`, or its
  * removal without one, in place when the server reads it so now (`readGrant`, audited) and, for
@@ -665,7 +662,7 @@ async function grantStep(
   const secretsChanged = !remove && newLoginPassword(run);
   let inPlace = false;
   if (!secretsChanged) {
-    inPlace = await readGrant(server.remote, { app, grant }, privilege, rootImageOf(server));
+    inPlace = await readGrant(server.remote, { app, grant }, privilege, IMAGES.caddy.ref);
     await deps.audit.append({
       kind: "remote-exec",
       actor: "opscrew",

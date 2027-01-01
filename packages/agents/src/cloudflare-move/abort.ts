@@ -35,7 +35,7 @@ import {
   stringOutput,
 } from "../shared";
 import { emptyBuckets, forgetBucketKeys, moveBuckets } from "./buckets";
-import { removeBesideConnector, waitForNoConnection } from "./connector";
+import { removeBesideConnector, requireConnectorLogins, waitForNoConnection } from "./connector";
 import { dropNewCredentials } from "./deploy-secrets";
 import { deleteUpdaterCopies } from "./home";
 import { giveUpLostServers } from "./lost";
@@ -102,6 +102,12 @@ export async function abortMove(
   const reading = await switchBegun(session, move);
   if (reading.begun !== undefined) throw begunRefusal(session, move, reading.begun);
   await giveUpLostServers(session, options, "abort");
+  if (move.abort?.step !== "removed") {
+    await requireConnectorLogins(
+      session,
+      session.environments.filter((environment) => environment.lost !== true),
+    );
+  }
   if (move.abort === undefined && reading.publicDns) await confirmDelegation(session);
   if (move.abort?.step !== "removed") {
     await recordAbort(session, "started");

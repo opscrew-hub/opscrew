@@ -202,6 +202,31 @@ describe("addEnvironment for a second app", () => {
     await expect(readFile(staging.paths.files.plan, "utf8")).rejects.toThrow();
   });
 
+  it("stops before any change when the first app's folder isn't on this computer (#783)", async () => {
+    const { project, prod, staging, server, services } = await prodBesideShop();
+    const own = await readOwnServer(prod.paths);
+    if (own === undefined) throw new Error("prod's login was not recorded");
+    const root = join(tmpdir(), "opscrew-no-such-folder", "shop");
+    await recordOwnServer(prod.paths, { ...own, shares: { ...project.ref, root } });
+    const error = await addEnvironment(staging, {
+      answers: { provider: "own", domain: STAGING },
+      ownServer: { services },
+    }).then(
+      () => undefined,
+      (thrown: unknown) => thrown as { code: string; message: string; hint?: string },
+    );
+    expect(error).toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringMatching(
+        /^Another environment on the server this app shares needs the repository folder .*that folder isn't on this computer\. Nothing was changed\.$/,
+      ),
+    });
+    expect(`${error?.message} ${error?.hint}`).not.toContain(root);
+    expect(server.applies).toEqual([]);
+    expect(await readOwnServer(staging.paths)).toBeUndefined();
+    await expect(readFile(staging.paths.files.plan, "utf8")).rejects.toThrow();
+  });
+
   it("stops before any change when the answer is the server's facts", async () => {
     const { project, staging, services } = await prodBesideShop();
     const facts = await exportFacts({ ...project.deps, paths: project.first });

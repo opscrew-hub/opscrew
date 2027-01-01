@@ -120,6 +120,22 @@ function inspectServer(session: MoveSession, deps: PhaseDeps, plan: DeployPlan) 
   return networkServer(deps, plan, APP_SERVER, serverServices(deps, plan, session), MOVE_PHASE);
 }
 
+/**
+ * Looks, before a run's first change, at the user's own server of each of `environments` whose tunnel
+ * connector the run changes: a login that can't change it ({@link networkServer}) stops here, not
+ * after the new account was changed. On a server OpsCrew created no login is refused so.
+ */
+export async function requireConnectorLogins(
+  session: MoveSession,
+  environments: readonly MoveEnvironment[],
+): Promise<void> {
+  for (const environment of environments) {
+    const { plan } = environment;
+    if (plan.target.provider !== "own" || tunnelModules(plan).length === 0) continue;
+    await inspectServer(session, environmentDeps(session, environment), plan);
+  }
+}
+
 /** True when a container of the beside connector's Compose project is on the server. */
 function besideOnServer(facts: HostFacts, app: string): boolean {
   const project = `${tunnelProject(app)}-next`;

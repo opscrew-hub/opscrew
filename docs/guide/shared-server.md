@@ -354,7 +354,7 @@ Cloudflare's addresses.
   move's summary and its last lines say this step too. Take it once the move has switched.
 
 After you remove the last website behind Cloudflare, `destroy` says that the first app's plan still
-limits the ports. The bot or the game doesn't need them. But a later website that isn't behind
+limits the ports, or that it may when the first app's folder isn't on this computer. The bot or the game doesn't need them. But a later website that isn't behind
 Cloudflare's proxy needs the step below first.
 
 ### When a website can't be reached
@@ -489,16 +489,34 @@ same server by default, and becomes one more app there, with its own name and ho
 
 ## Which commands need the first app's folder
 
-`design`, `provision`, `drift` and `rotate deploy-key` of the second app read the first app's plan
-from its repository folder on this computer. Keep that folder where the interview found it, or run
-the interview again with its new place.
+`design`, `provision` (and its `--plan-only`), `rotate deploy-key` and `shares request` of the second
+app read the first app's plan from its repository folder on this computer, to check that the two apps
+fit together. Without that folder they stop before any change and say so. Keep it where the interview
+found it, or run the interview again with its new place.
 
-`destroy` doesn't need it: it logs in with the second app's own key.
+While the second app's own key isn't on the server, OpsCrew logs in with the first app's deploy key,
+which it finds through that folder. So the first `provision` needs the folder, and so does a
+`destroy` you repeat after an earlier one removed the app's key and then stopped.
+
+Once the second app is set up, its other commands log in with its own key and need no folder. They
+also run on another computer or in GitHub Actions with the recovery copy, whichever system recorded
+the folder (Windows, macOS or Linux): `restart`, `snapshot`, `canary`, `logs`, `status`, `verify`,
+`secure` and `destroy`, for example. Without the folder:
+
+- **`drift`** compares only the second app's own parts on the server, and adds a note that it did not
+  check its hostnames and ports against the first app's;
+- **`status`, `verify` and `secure`** say when they can't tell whether the server's firewall lets the
+  second app's visitors in, because the first app's plan says that.
+
+To run `design` and `provision` in GitHub Actions too, switch the second app to the server's facts.
+Export them in the first app's project ([step 1](#from-github-actions-or-without-the-first-apps-folder)),
+then run the second app's interview with the facts in `server.shares`. An app that is already set up
+keeps its key on the server, so it needs no new join.
 
 A second app set up [from the server's facts](#from-github-actions-or-without-the-first-apps-folder)
 reads the first app's plan from the facts instead, so these commands need no folder. Three things
-still need the first app's folder on this computer, and stop before any change with the facts,
-saying so:
+still need the first app's folder on this computer, and stop before any change without it, also
+with the facts:
 
 - moving the second app beside another app with `npx opscrew retarget --to own`;
 - [moving the app to another Cloudflare account](cloudflare-move.md);

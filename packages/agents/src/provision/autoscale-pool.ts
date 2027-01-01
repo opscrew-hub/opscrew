@@ -30,6 +30,7 @@ import {
   parsePoolSlots,
 } from "@opscrew/controllers";
 import { errorText, isUserFacingError, listText, OpsCrewError } from "@opscrew/core";
+import { IMAGES } from "@opscrew/iac-templates";
 import type { DeployPlan, Pool } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import { z } from "zod";
@@ -321,7 +322,12 @@ export async function rotateAutoscaleControllerToken(
   return approveAndApplyHostPlan(deps, {
     plan: planPoolCredential({ app: plan.app.name, credential: text }),
     remote,
-    apply: options.apply ?? applyHostPlan,
+    // Root owns the file, and the deploy login becomes root only through Docker.
+    apply: (shell, hostPlan, opts) =>
+      (options.apply ?? applyHostPlan)(shell, hostPlan, {
+        ...opts,
+        rootImage: IMAGES.caddy.ref,
+      }),
     verifyLogin: options.verifyLogin ?? (async () => true),
     title: `Replace the controller token of "${plan.app.name}"'s on-demand pool`,
     server: "app",

@@ -483,6 +483,9 @@ npx opscrew canary abort      # stops routing to the canary and removes the cana
   - **`opscrew status` and `opscrew canary status` say when a promotion is unfinished,** where it is
     done and what to run. [Below](#an-unfinished-promotion-in-status---json) is its JSON.
   - **A hash from an older OpsCrew** no longer matches: make the plan again.
+- **On a server of yours and on a shared server:** `canary status`, `set`, `promote` and `abort` work
+  as the app's `deploy` user there, also when the login OpsCrew uses becomes root only through
+  Docker. A [second app on another app's server](shared-server.md) needs no root for them.
 - **Plan-hash-bound approvals:** `canary start` requires approval bound to the SHA-256 hash of its
   workflow dispatch inputs, and `set`, `promote`, and `abort` require approval bound to the
   SHA-256 hash of each web server's host plan (pass `--approve <hash>` in scripts). None of `set`,

@@ -36,7 +36,7 @@ import {
 } from "@opscrew/core";
 import { z } from "zod";
 import { probePrivilege } from "./inspect";
-import { callOptions, readFailure, rootCall } from "./privilege";
+import { callOptions, ROOT_IMAGE_TIMEOUT_MS, readFailure, rootCall } from "./privilege";
 import { asDeployUser, asLogin, buildScript } from "./shell";
 import type { StepScripts } from "./steps";
 import { AppNameSchema, type HostPlan, type HostStep, ServerNameSchema } from "./types";
@@ -142,7 +142,7 @@ export const CanaryRolloutParamsSchema = z
      * server refuses once it restarted again. Absent means never.
      */
     restarts: z.number().int().min(1).optional(),
-    /** Cloud servers run directly as the `deploy` login; own servers run via sudo as `deploy`. */
+    /** Cloud servers run directly as the `deploy` login; own servers run as `deploy` through root. */
     runAs: z.literal("login").optional(),
   })
   .refine((p) => p.action !== "set" || p.percent !== undefined, {
@@ -659,8 +659,9 @@ const PROXY_JSON_MARK = "---OPSCREW_PROXY_JSON---";
 
 /**
  * Reads current canary Compose container and `kamal-proxy list --json` state (read-only), running
- * inside the host plan's privilege wrapper (`asDeploy` via sudo on own servers, direct login on
- * cloud servers). Fails plainly when `app-proxy` cannot be read.
+ * inside the host plan's privilege wrapper (`asDeploy` through root on own servers, in `rootImage`
+ * when only Docker makes the login root; direct login on cloud servers). Fails plainly when
+ * `app-proxy` cannot be read.
  */
 export async function readCanaryStatus(
   remote: RemoteExec,
@@ -699,16 +700,18 @@ printf '%s\\n' "$json"`,
 
   let command: string;
   let input: string | undefined;
+  let timeoutMs = 30_000;
   if (opts.runAs === "login") {
     command = asLogin(script);
   } else {
     const privilege = await probePrivilege(remote);
-    if (privilege === "docker") {
+    if (privilege === "docker" && opts.rootImage === undefined) {
       command = asLogin(script);
-    } else if (privilege === "root" || privilege === "sudo") {
+    } else if (privilege === "root" || privilege === "sudo" || privilege === "docker") {
       const call = rootCall(privilege, asDeployUser(script), undefined, opts.rootImage);
       command = call.command;
       input = call.input;
+      if (privilege === "docker") timeoutMs = ROOT_IMAGE_TIMEOUT_MS;
     } else {
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
@@ -722,7 +725,7 @@ printf '%s\\n' "$json"`,
   try {
     result = await remote.run(
       command,
-      callOptions({ command, ...(input !== undefined ? { input } : {}) }, 30_000),
+      callOptions({ command, ...(input !== undefined ? { input } : {}) }, timeoutMs),
     );
   } catch (error) {
     throw new OpsCrewError(

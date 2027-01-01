@@ -241,6 +241,38 @@ function paramsOf(plan: HostPlan) {
   return plan.steps.find((s) => s.id === "public-ssh")?.params;
 }
 
+describe("a login to your own server that is root only through Docker (#790)", () => {
+  /** The app on a server OpsCrew created, `db` on the user's own server `data`. */
+  async function dockerLogin(publicSsh: boolean) {
+    const { plan: cloud } = networked({
+      network: publicSsh ? {} : { publicSsh: false, publicSshAllowedCidrs: ALLOWED },
+    });
+    const { servers } = splitPlan({ data: "own" });
+    const plan = { ...cloud, servers } as DeployPlan;
+    const login = { host: DATA_IPV4, port: 22, user: "ops", agent: true };
+    const w = await world({ plan, record: { ownServers: { data: login } } });
+    const inspect = w.services.host.inspect;
+    w.services.host.inspect = async (remote) => ({
+      ...(await inspect(remote)),
+      privilege: "docker",
+    });
+    return { ...w, before: plan };
+  }
+
+  it.each([
+    ["closing", true, closePublicSsh],
+    ["opening", false, openPublicSsh],
+  ] as const)("stops %s before any server changes", async (_what, open, run) => {
+    const w = await dockerLogin(open);
+    const error = await failure(run(w.deps, { services: w.services }));
+    expect(error.message).toMatch(/becomes root only through Docker .* Nothing was changed\.$/);
+    expect(w.applies).toEqual([]);
+    expect(w.events).not.toContain("provision");
+    expect(w.handler.requests).toEqual([]);
+    expect(await w.plan()).toEqual(w.before);
+  });
+});
+
 describe("opscrew secure --close-public-ssh", () => {
   it("runs the infrastructure plan, then each server's host plan over the private network, approved by its hash", async () => {
     const { plan, prefix } = networked();

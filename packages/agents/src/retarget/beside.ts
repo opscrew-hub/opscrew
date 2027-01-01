@@ -47,7 +47,7 @@ import { requireReadableRecords, requireSecondAppFits } from "../shared/own-serv
 import { extraServers, hasExtraServers } from "../shared/servers";
 import { firstApp, hostDescription, servesWeb } from "../shares/first-app";
 import { otherAppsMemory } from "../shares/guard";
-import { firstAppFolderNeeded } from "../shares/reference";
+import { firstAppFolderNeeded, hasFirstAppFolder } from "../shares/reference";
 import { proxiedText, type ServingThere, servingThere } from "../shares/serving";
 import { firstAppWeb, letsIn, siteServing, type WebPorts, webPorts } from "../shares/web-ports";
 import { sameAddress } from "./servers";
@@ -116,7 +116,7 @@ export async function besideFirstApp(
       "Provision it as a second app there instead: name that app's folder in `opscrew interview`, then run `opscrew design` and `opscrew provision`.",
     );
   }
-  if ("facts" in ref) {
+  if (!hasFirstAppFolder(ref)) {
     throw firstAppFolderNeeded(
       ref,
       `Moving ${app} beside another app`,

@@ -22,7 +22,7 @@ import {
   requireGitRepo,
 } from "../shared";
 import { managedDeployed, refuseOnCloud } from "../shared/managed-cloud";
-import { firstAppFolderNeeded } from "../shares/reference";
+import { firstAppFolderNeeded, hasFirstAppFolder } from "../shares/reference";
 import { requireNoGameMigrationInEnvs, requireNoPreviews, requireNoRetarget } from "./checks";
 import { type MoveRecordPlan, readMoveRecords, recordedMove } from "./record";
 import { requireSameStoreSetting } from "./server-store";
@@ -315,8 +315,8 @@ async function targetAccount(
 
 /**
  * Stops, before any change, when an environment of the app runs beside another app on the server
- * OpsCrew created for that app and knows that app only by the server's facts (feature 095): the
- * move needs that app's repository folder on this computer.
+ * OpsCrew created for that app and that app's repository folder isn't on this computer, or this app
+ * knows it only by the server's facts (feature 095): the move needs that folder.
  */
 async function requireFirstAppFolder(
   environments: readonly MoveEnvironment[],
@@ -325,7 +325,7 @@ async function requireFirstAppFolder(
   for (const { paths, plan } of environments) {
     if (plan.target.provider !== "own" || plan.target.shares === undefined) continue;
     const shares = (await readOwnServer(paths))?.shares;
-    if (shares === undefined || !("facts" in shares)) continue;
+    if (shares === undefined || hasFirstAppFolder(shares)) continue;
     const flags = await commandFlags(paths.root, paths.environment, paths.app);
     throw firstAppFolderNeeded(
       shares,

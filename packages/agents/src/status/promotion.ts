@@ -10,6 +10,7 @@ import { commandFlags } from "../environments/choice";
 import type { ProvisionServices } from "../provision/types";
 import {
   type CanaryState,
+  canaryAccess,
   canaryStateLines,
   canaryStates,
   type UnfinishedPromotion,
@@ -44,10 +45,10 @@ export async function promotionStatusReport(
   };
   for (const server of webServers(plan)) {
     try {
-      const { remote, login } = await serverShell(deps, plan, server, services);
+      const { remote } = await serverShell(deps, plan, server, services);
       const status = await readCanaryStatus(remote, plan.app.name, {
         server,
-        ...(login.own ? {} : { runAs: "login" as const }),
+        ...canaryAccess(plan, server),
       });
       statuses.set(server, status);
     } catch (error) {

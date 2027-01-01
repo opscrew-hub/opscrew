@@ -47,6 +47,7 @@ import {
   callOptions,
   type HostPrivilege,
   type RemoteCall,
+  ROOT_IMAGE_TIMEOUT_MS,
   requireRootImage,
   rootCall,
 } from "./privilege";
@@ -668,7 +669,8 @@ class Recorder {
     const result = await runOk(
       ctx,
       wrapRoot(ctx, readRecordScript()),
-      60_000,
+      // The apply's first call as root.
+      ctx.privilege === "docker" ? ROOT_IMAGE_TIMEOUT_MS : 60_000,
       "reading OpsCrew's record of its changes",
     );
     const text = result.stdout.trim();

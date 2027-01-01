@@ -421,6 +421,8 @@ export async function desiredHost(
     "session" | "facts" | "target" | "webSources" | "runner" | "runnerKey"
   > & {
     first?: Pick<FirstAppView, "plan">;
+    /** The first app's description in place of `first`, for a read-only comparison without it. */
+    firstHost?: FirstAppHost;
     home?: Pick<OwnHomeRun, "sshFrom" | "updater">;
   },
   input: {
@@ -481,8 +483,10 @@ export async function desiredHost(
   const gameBoundsHash = gameAgentCfg === undefined ? undefined : gameAgentBoundsHash(plan);
   const multiCopy = appCopyServers(plan).length > 0;
   const crashLoop = multiCopy ? undefined : desiredCrashLoopOf(plan);
-  const first =
-    run.target.shares === undefined ? undefined : (run.first ?? (await readFirst(deps)));
+  const firstHost =
+    run.target.shares === undefined
+      ? undefined
+      : (run.firstHost ?? hostDescription((run.first ?? (await readFirst(deps))).plan));
   if (plan.mailServer !== undefined) {
     // mailcow is its own web server and firewall manager: the server's setup opens nothing for it.
     return {
@@ -535,9 +539,12 @@ export async function desiredHost(
     ...(plan.scaling?.autoscale !== undefined || plan.scaling?.workerAutoscale !== undefined
       ? { autoscaleApart: true }
       : { planCopies: planCopiesOf(plan) }),
-    ...(first !== undefined ? { shares: { host: hostDescription(first.plan) } } : {}),
+    ...(firstHost !== undefined ? { shares: { host: firstHost } } : {}),
   };
 }
+
+/** The first app as a second app's host plan describes it ({@link hostDescription}). */
+export type FirstAppHost = ReturnType<typeof hostDescription>;
 
 /**
  * The first app of the second app of `deps.paths`, read through its reference

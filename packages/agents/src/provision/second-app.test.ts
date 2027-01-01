@@ -11,9 +11,12 @@ import { DeployPlanSchema, readArtifact, writeArtifact } from "@opscrew/plan-sch
 import { describe, expect, it } from "vitest";
 import { sharedAccessWarning } from "../design/own";
 import { ownHostDrift } from "../drift/host";
-import { ownHostPlans } from "../rotate/keys";
+import { recordSharedServerAnswers } from "../interview/own-server";
+import { ownHostPlans, rotateSshKey, type SshKeyServices } from "../rotate/keys";
 import { knownHostsName, readOwnServer } from "../shared";
+import { inspectOwnServerForDesign } from "../shared/own-server-design";
 import { generateEd25519KeyPair } from "../shared/ssh-keys";
+import { exportFacts } from "../shares/facts";
 import { ED25519, ED25519_FINGERPRINT, SERVER_IPV4 } from "../testing";
 import {
   BEFORE,
@@ -195,10 +198,25 @@ describe("a second app's provision", () => {
     await expect(runProvision(s.deps, { services: s.services })).rejects.toMatchObject({
       code: "PHASE_PRECONDITION",
       message: expect.stringMatching(
-        /has no OpsCrew plan on this computer\. Nothing was changed\.$/,
+        /^This command needs the repository folder of the app whose server this app shares, .* Nothing was changed\.$/,
       ),
     });
     expect(s.handler.requests).toEqual([]);
+    expect(s.host.applies).toHaveLength(1);
+  });
+
+  it("goes on without that folder once the app has the server's facts, as the stop says (#783)", async () => {
+    const s = await provisioned();
+    const facts = await exportFacts({ ...s.deps, paths: s.shared.first });
+    await rm(s.shared.ref.root, { recursive: true, force: true });
+    await recordSharedServerAnswers(
+      s.deps.paths,
+      { facts },
+      { ...facts.login, hostKey: ED25519_FINGERPRINT },
+      await readOwnServer(s.deps.paths),
+    );
+    await runProvision(s.deps, { services: s.services });
+    expect(kinds(s)).not.toContain("host-apply");
     expect(s.host.applies).toHaveLength(1);
   });
 });
@@ -240,6 +258,57 @@ describe("a second app's unchanged commands", () => {
     const drift = await ownHostDrift(s.deps, plan, options);
     expect(drift.differences.map((difference) => difference.area)).toEqual(["deploy-key"]);
     await expectNoLeak(s);
+  });
+
+  it("drift without the first app's folder compares the app's own parts, and says what it left out (#783)", async () => {
+    const s = await provisioned();
+    const plan = await readArtifact("plan", s.deps.paths.files.plan);
+    const options = { own: s.services.own ?? {}, cloudflare: s.services.cloudflare ?? null };
+    await rm(s.shared.ref.root, { recursive: true, force: true });
+    const note = expect.stringMatching(
+      /^OpsCrew compared only this app's own parts on the server of "shop"\. The folder of "shop" isn't on this computer/,
+    );
+    expect(await ownHostDrift(s.deps, plan, options)).toEqual({ differences: [], notes: [note] });
+
+    const facts = structuredClone(s.host.facts);
+    if (facts.deployUser !== null) facts.deployUser.keys = [...BEFORE];
+    s.host.facts = facts;
+    const drift = await ownHostDrift(s.deps, plan, options);
+    expect(drift.differences.map((difference) => difference.area)).toEqual(["deploy-key"]);
+  });
+
+  it("provision --plan-only and design without the first app's folder stop, and say so (#783)", async () => {
+    const s = await provisioned();
+    const applies = s.host.applies.length;
+    await rm(s.shared.ref.root, { recursive: true, force: true });
+    const missing = {
+      code: "PHASE_PRECONDITION",
+      message: expect.stringMatching(
+        /^This command needs the repository folder .*that folder isn't on this computer: it checks there that the two apps fit together\. Nothing was changed\.$/,
+      ),
+    };
+    await expect(
+      runProvision(s.deps, { planOnly: true, services: s.services }),
+    ).rejects.toMatchObject(missing);
+    await expect(
+      inspectOwnServerForDesign(s.deps, { services: s.services.own ?? {} }),
+    ).rejects.toMatchObject(missing);
+    expect(s.handler.requests).toEqual([]);
+    expect(s.host.applies).toHaveLength(applies);
+  });
+
+  it("rotate deploy-key without the first app's folder stops before it asks for anything (#783)", async () => {
+    const s = await provisioned();
+    const plan = await readArtifact("plan", s.deps.paths.files.plan);
+    await rm(s.shared.ref.root, { recursive: true, force: true });
+    await expect(
+      rotateSshKey(s.deps, plan, "deploy-key", {} as SshKeyServices),
+    ).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("that folder isn't on this computer"),
+    });
+    expect(s.handler.requests).toEqual([]);
+    expect(s.host.applies).toHaveLength(1);
   });
 
   it("rotate deploy-key keeps every other line of authorized_keys, the old key until the removal", async () => {

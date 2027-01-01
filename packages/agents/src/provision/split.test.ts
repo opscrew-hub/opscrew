@@ -1693,7 +1693,10 @@ describe.skipIf(!findExecutable("git"))("runProvision with extra servers", () =>
         host: {
           async inspect(remote: RemoteExec) {
             inspected.push(remote.host);
-            return closedFacts();
+            // The user's own server is reached as its admin, here root.
+            return own && remote.host === `${prefix}.2`
+              ? { ...closedFacts(), user: "root", privilege: "root" as const }
+              : closedFacts();
           },
           async apply(remote: RemoteExec, p: HostPlan, options: ApplyOptions) {
             if (options.approvedHash !== hostPlanHash(p))

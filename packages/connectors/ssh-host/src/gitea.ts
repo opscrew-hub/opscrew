@@ -1,5 +1,10 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: shell scripts for remote host execution.
-import { DOCKER_IPV6_TEXT, GITEA_PUBLIC_NETWORK, publicNetworkShell } from "@opscrew/contracts";
+import {
+  DOCKER_IPV6_TEXT,
+  GITEA_PUBLIC_NETWORK,
+  publicNetworkShell,
+  type RemoteExec,
+} from "@opscrew/contracts";
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import { z } from "zod";
 import {
@@ -9,6 +14,7 @@ import {
   ServerAddonEdgeProxySchema,
 } from "./addon-shell";
 import { ADDONS_DIR, CLOUD_ADDONS_DIR, EDGE_DIR, MAX_COMPOSE_BYTES } from "./constants";
+import { runAsRoot } from "./privilege";
 import { shellQuote } from "./shell";
 import type { HostPlan, HostStep, SecretName } from "./types";
 import { AppNameSchema, HOST_PLAN_SCHEMA_VERSION, HostnameSchema } from "./types";
@@ -30,6 +36,28 @@ const ProxyFilenameSchema = z.string().regex(/^opscrew-gitea\.(?:caddy|conf|vhos
 /** Directory holding Gitea's Compose file and 0600 secret env files on the server. */
 export function giteaHostDir(runAs: "root" | "login"): string {
   return `${runAs === "root" ? ADDONS_DIR : CLOUD_ADDONS_DIR}/gitea`;
+}
+
+/**
+ * Reads the app's token that Gitea's setup left on the server (0600, in {@link giteaHostDir}), as
+ * the user who owns it there: root on a server the user owns (through Docker in `rootImage` when
+ * only Docker makes the login root), the login itself on one OpsCrew created. `undefined` when it
+ * can't be read or isn't one. It is a secret: never print it.
+ */
+export async function readGiteaAppToken(
+  remote: RemoteExec,
+  runAs: "root" | "login",
+  options: { rootImage: string },
+): Promise<string | undefined> {
+  const file = `${giteaHostDir(runAs)}/.app-token`;
+  const script = `if [ -s '${file}' ]; then cat '${file}'; fi`;
+  const read =
+    runAs === "login"
+      ? remote.run(script, { timeoutMs: 30_000 })
+      : runAsRoot(remote, script, { rootImage: options.rootImage, timeoutMs: 60_000 });
+  const result = await read.catch(() => undefined);
+  const token = result?.exitCode === 0 ? result.stdout.trim() : "";
+  return token.length >= 16 && !/\s/.test(token) ? token : undefined;
 }
 
 export interface GiteaEnablePlanInput {
