@@ -14,6 +14,7 @@ import {
   CHECK_SECRETS,
   CHECK_WORKFLOW_FILE,
   DEPLOY_SECRETS,
+  deploySecretName,
   deploySecretNamesFor,
   githubEnvironment,
   hasPreviewGate,
@@ -26,6 +27,7 @@ import { commandFlags } from "../environments/choice";
 import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
 import { type RunningReads, runningInputs } from "../promote/running";
 import { dataEncryptionSecretNames } from "../provision/data-encryption";
+import type { GitPlatformSetup } from "../provision/git-platform";
 import { requireNoCloudflareMove } from "../provision/guard";
 import {
   applyExtraOwnHostPlan,
@@ -63,6 +65,7 @@ import {
   runKeyScript,
   verifyKeyLineScript,
 } from "./keys-servers";
+import { type PlatformHost, platformHost, platformSecretsText } from "./platform-host";
 import { assertValuesCurrent, recordRotation } from "./record";
 
 export type { SshKeyName } from "./keys-files";
@@ -90,9 +93,18 @@ export interface OwnHostPlanInput {
   previousDeployKey?: string;
 }
 
-/** What a key's rotation reaches besides this computer's files. */
-export interface SshKeyServices {
-  github: SshKeyGitHub;
+/**
+ * What a key's rotation reaches besides this computer's files: the repository on GitHub, or for the
+ * deploy key on another Git host whose deploys prove it (`rotatesOnPlatform`), and the servers.
+ */
+export type SshKeyServices = SshKeyReach &
+  (
+    | { github: SshKeyGitHub; platform?: undefined }
+    | { platform: GitPlatformSetup; github?: undefined }
+  );
+
+/** What a key's rotation reaches besides the repository. */
+export interface SshKeyReach {
   /**
    * Applies the setup host plan of the user's own server `input.server` (ADR 0011: shown,
    * approved by its own hash, applied) with exactly these deploy keys of the app (default:
@@ -121,7 +133,7 @@ export function ownHostPlans(
   deps: PhaseDeps,
   plan: DeployPlan,
   command: string,
-  services: Pick<SshKeyServices, "provision" | "engine">,
+  services: Pick<SshKeyReach, "provision" | "engine">,
 ): (input: OwnHostPlanInput) => Promise<void> {
   const provision = services.provision ?? {};
   const base = { plan, services: provision, phase: "provision" as const, command };
@@ -171,7 +183,8 @@ const NAMES: Record<SshKeyName, string> = {
 };
 
 /** `GitHub's secret X of owner/repo`, with its GitHub environment when it has one. */
-function secretText(place: SecretPlace, repository: string): string {
+function secretText(place: SecretPlace, repository: string, host?: PlatformHost): string {
+  if (host !== undefined) return platformSecretsText(host, [place.name]);
   const where =
     place.environment === undefined ? "" : ` (in the GitHub environment ${place.environment})`;
   return `GitHub's secret ${place.name}${where} of ${repository}`;
@@ -241,6 +254,8 @@ interface KeyPlan {
   secret: SecretPlace | undefined;
   /** `owner/repo`. */
   repository: string;
+  /** What else is approved where the Git host isn't GitHub. */
+  host: PlatformHost | undefined;
 }
 
 function planHash(deps: PhaseDeps, plan: DeployPlan, keyPlan: KeyPlan): string {
@@ -259,6 +274,13 @@ function planHash(deps: PhaseDeps, plan: DeployPlan, keyPlan: KeyPlan): string {
         via: holder.via,
       })),
       secret: keyPlan.secret ?? null,
+      ...(keyPlan.host === undefined
+        ? {}
+        : {
+            branch: keyPlan.host.branch,
+            workflow: keyPlan.host.workflowPath,
+            notes: keyPlan.host.notes,
+          }),
     }),
   );
 }
@@ -266,7 +288,7 @@ function planHash(deps: PhaseDeps, plan: DeployPlan, keyPlan: KeyPlan): string {
 /** The deploy user's shell with the key in place now, as `moveShell` takes it. */
 function shellServices(
   deps: PhaseDeps,
-  { remote, provision }: Pick<SshKeyServices, "remote" | "provision">,
+  { remote, provision }: Pick<SshKeyReach, "remote" | "provision">,
 ): Pick<ProvisionServices, "remote"> {
   if (remote !== undefined) {
     return { remote: (host) => remote(host, deps.paths.files.deployKey) };
@@ -316,7 +338,8 @@ async function approve(
   again: string,
   branch: string,
 ): Promise<string> {
-  const { which, holders, secret, repository } = keyPlan;
+  const { which, holders, secret, repository, host } = keyPlan;
+  const at = host?.name ?? "GitHub";
   const name = NAMES[which];
   const hash = planHash(deps, plan, keyPlan);
   const newKey = keyFingerprint(keyPlan.newKey);
@@ -327,8 +350,9 @@ async function approve(
           `A new Ed25519 key made on this computer (${newKey}) replaces the ${name} (${oldKey}) of ${deps.paths.environment}.`,
           `1. Its public half is added beside the old one, which keeps working: ${serversText(holders)}.`,
           secret === undefined
-            ? "2. GitHub holds no copy of it: the deploy runs on the server itself."
-            : `2. ${secretText(secret, repository)} is replaced with its private half, encrypted on this computer before upload and never shown.`,
+            ? `2. ${at} holds no copy of it: the deploy runs on the server itself.`
+            : `2. ${secretText(secret, repository, host)} is replaced with its private half${host === undefined ? ", encrypted on this computer before upload and never shown" : ", sent over HTTPS and never shown"}.`,
+          ...(secret === undefined ? [] : (host?.notes ?? []).map((note) => `   ${note}`)),
           `3. ${proofText(plan, which, branch)}`,
           "4. Only once that passed is the old key removed from each server, and the new one takes its place on this computer.",
           `If a step fails before the old key goes, both keys keep working, and \`${again}\` goes on from where it stopped.`,
@@ -343,7 +367,7 @@ async function approve(
     hash,
     refused: {
       plan: `rotation of the ${name}`,
-      unchanged: "Nothing on the servers or in GitHub was changed.",
+      unchanged: `Nothing on the servers or in ${at} was changed.`,
       again,
     },
   });
@@ -417,21 +441,27 @@ async function prove(
     branch: string;
     /** What the deploy workflow is given: the version a promoted environment runs. */
     inputs: Record<string, string>;
+    /** The Git host, when it isn't GitHub. */
+    host: PlatformHost | undefined;
   },
 ): Promise<void> {
   const { holders, nextFile, nextPublicKey, repository, services, again } = input;
+  const waits = "the new deploy key has not proved itself yet";
+  if (which === "deploy-key" && !onlyHere(plan, which) && input.host !== undefined) {
+    return input.host.prove({ hash: input.hash, again, proves: "the new deploy key", waits });
+  }
   if (which === "deploy-key" && !onlyHere(plan, which)) {
     const workflowFile = posix.basename(plan.cicd.workflowPath);
     const { branch } = input;
     deps.reporter.step(`Starting ${workflowFile} on ${branch}, which deploys with the new key`);
-    const run = await followDeploy(deps, plan, services.github, {
+    const run = await followDeploy(deps, plan, onlyGitHub(services), {
       workflowFile,
       ref: branch,
       inputs: input.inputs,
       target: deps.paths.environment,
       command: again,
       detail: `${workflowFile} on ${branch}: the proof of the new deploy key (rotation ${input.hash})`,
-      waits: "the new deploy key has not proved itself yet",
+      waits,
       sleep: services.sleep,
     });
     if (run.status === "deployed") return;
@@ -481,7 +511,13 @@ async function prove(
       );
     }
   }
-  if (which === "check-key") await checkRun(deps, services.github, again);
+  if (which === "check-key") await checkRun(deps, onlyGitHub(services), again);
+}
+
+/** The repository on GitHub, for a step only GitHub's rotations reach. */
+function onlyGitHub(services: SshKeyServices): SshKeyGitHub {
+  if (services.github === undefined) throw new Error("this rotation goes through GitHub");
+  return services.github;
 }
 
 /**
@@ -526,8 +562,15 @@ export async function rotateSshKey(
     );
   }
   const name = NAMES[which];
-  const repository = `${services.github.owner}/${services.github.repo}`;
-  const branch = workflowBranch(plan, services.github.defaultBranch);
+  // Off GitHub only the deploy key has a proof.
+  if (services.platform !== undefined && which !== "deploy-key") onlyGitHub(services);
+  const host =
+    services.platform === undefined
+      ? undefined
+      : await platformHost(deps, plan, services.platform, services.sleep);
+  const repository =
+    host?.repository ?? `${onlyGitHub(services).owner}/${onlyGitHub(services).repo}`;
+  const branch = host?.branch ?? workflowBranch(plan, onlyGitHub(services).defaultBranch);
   // Where GitHub holds the key's private half.
   const secret = onlyHere(plan, which)
     ? undefined
@@ -540,14 +583,20 @@ export async function rotateSshKey(
               ? { environment: githubEnvironment(plan) }
               : {}),
           }
-        : deploySecretPlace(plan, DEPLOY_SECRETS.sshKey);
+        : host === undefined
+          ? deploySecretPlace(plan, DEPLOY_SECRETS.sshKey)
+          : {
+              name: deploySecretName(plan, DEPLOY_SECRETS.sshKey),
+              ...(host.environment === undefined ? {} : { environment: host.environment }),
+            };
   // The proof is a deploy; what is left once the key proved itself needs none.
   if (
     which === "deploy-key" &&
     !onlyHere(plan, which) &&
     !(await onlyRemovalLeft(deps.paths, which))
   ) {
-    await requireDeploysGo(deps, plan, services.github, again);
+    if (host === undefined) await requireDeploysGo(deps, plan, onlyGitHub(services), again);
+    else await host.requireNoDeploy(again, "Nothing was changed.");
   }
   let stage = await keyStage(deps.paths, which, deps.redactor);
   let hash: string;
@@ -555,8 +604,8 @@ export async function rotateSshKey(
     const { current, next, nextFile } = stage;
     // What the proof deploys, before anything is asked or changed.
     const inputs =
-      which === "deploy-key" && !onlyHere(plan, which)
-        ? await runningInputs(deps, plan, services.github, shellServices(deps, services), {
+      which === "deploy-key" && !onlyHere(plan, which) && host === undefined
+        ? await runningInputs(deps, plan, onlyGitHub(services), shellServices(deps, services), {
             unchanged: "Nothing was changed.",
             again,
           })
@@ -572,6 +621,7 @@ export async function rotateSshKey(
         holders,
         secret,
         repository,
+        host,
       },
       again,
       branch,
@@ -585,8 +635,14 @@ export async function rotateSshKey(
         services,
         ownHostPlan,
       });
-      if (secret !== undefined) {
-        await setSecretAt(deps, services.github, secret, next.privateKeyOpenSsh);
+      if (secret !== undefined && host === undefined) {
+        await setSecretAt(deps, onlyGitHub(services), secret, next.privateKeyOpenSsh);
+      } else if (secret !== undefined && host !== undefined) {
+        // A run queued since would look for the file the new one replaces.
+        await host.requireNoDeploy(again, `This run changed nothing in ${host.name}.`);
+        await host.limit();
+        deps.reporter.step(`Replacing ${secretText(secret, repository, host)}`);
+        await host.store(secret.name, next.privateKeyOpenSsh);
       }
       await prove(deps, plan, which, {
         holders,
@@ -598,6 +654,7 @@ export async function rotateSshKey(
         again,
         branch,
         inputs,
+        host,
       });
     } catch (error) {
       // Before the removal both keys work.
@@ -620,6 +677,7 @@ export async function rotateSshKey(
         holders,
         secret,
         repository,
+        host,
       },
       again,
       branch,

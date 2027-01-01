@@ -5,11 +5,14 @@
  */
 import { join } from "node:path";
 import { exists, listText } from "@opscrew/core";
+import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import {
   addressUpdaterName,
+  FORGE_REGISTRY_TOKEN_SECRET,
   hasLogin,
   hasPreviewGate,
   onSwarm,
+  REGISTRY_USER_SECRET,
   type RotationMode,
   serviceRotation,
   serviceSecrets,
@@ -20,9 +23,11 @@ import {
   usesTunnel,
 } from "@opscrew/iac-templates";
 import {
+  CICD_HOSTS,
   type CredentialEntry,
   type DeployPlan,
   isManagedCloudTarget,
+  linuxGsmOf,
   type MailServer,
   monitoringOf,
   type PlanService,
@@ -40,6 +45,7 @@ import { readValidJson } from "../shared/files";
 import { poolPlace } from "../shared/pool-place";
 import { linksServer } from "../storage-server/values";
 import { declared } from "../vpn/grants";
+import { rotatesOnPlatform } from "./on-platform";
 import { SWITCH_SECONDS } from "./plan";
 import { readCredentialsRecord, type UserTokenName } from "./record";
 import { tokenSeenAt } from "./record-tokens";
@@ -279,6 +285,16 @@ export const USER_TOKENS: readonly UserTokenEntry[] = [
     vars: ["OPSCREW_DNSSRV_ACME_TOKEN"],
     uses: (plan) => plan.dns.provider === "dnssrv" && usesDns01OriginCertificate(plan),
   },
+  // The login of the user's registry, which the pipeline pushes with and the server pulls with.
+  {
+    name: "registry-token",
+    vars: [REGISTRY_USER_SECRET, FORGE_REGISTRY_TOKEN_SECRET],
+    all: true,
+    uses: (plan) =>
+      rotatesOnPlatform(plan) &&
+      linuxGsmOf(plan) === undefined &&
+      CICD_HOSTS[plan.cicd.provider].registryLogin(plan.cicd.registry) === "user-and-token",
+  },
 ];
 
 /** A user's token as `env` holds it, once it is complete. */
@@ -397,8 +413,7 @@ export async function credentialInventory(
     {
       name: "deploy-key",
       file: paths.files.deployKey,
-      changes:
-        "The new key is added to every server and to GitHub, and the old one removed once a deploy with the new one passed.",
+      changes: `The new key is added to every server and to ${gitPlatformByCicdProvider(plan.cicd.provider).displayName}, and the old one removed once a deploy with the new one passed.`,
     },
     ...(firstAppProd
       ? [
