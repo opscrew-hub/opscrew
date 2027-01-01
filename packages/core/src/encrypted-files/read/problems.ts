@@ -9,6 +9,14 @@ export interface EncryptedInput {
   key: Buffer;
 }
 
+/** One key that everyone who reads a file holds, in the form the runner keeps it in. */
+export interface SharedKey {
+  /** What names it without giving it away: its public half, or the SHA-256 of `key`. */
+  id: string;
+  /** A key file with this key alone. */
+  key: Buffer;
+}
+
 /** The plain bytes of a file, once all of it has checked. */
 export type Reader = (input: EncryptedInput) => Buffer | Promise<Buffer>;
 

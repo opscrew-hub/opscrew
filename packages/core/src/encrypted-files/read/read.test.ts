@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,7 +15,14 @@ import {
   sopsValue,
 } from "../fixtures";
 import { ENCRYPTION_TOOLS } from "../tools";
-import { isReaderTool, type ReaderTool, readEncryptedFile } from "./index";
+import {
+  isReaderTool,
+  isSharedKeyTool,
+  namedKeyIds,
+  type ReaderTool,
+  readEncryptedFile,
+  sharedKeyFor,
+} from "./index";
 import { READER_EXIT, runEncryptedReader } from "./script";
 
 const FILE = "config/prod.env";
@@ -42,6 +50,7 @@ describe("the reader's tools", () => {
   it("are those the table says the reader opens", () => {
     for (const [tool, row] of Object.entries(ENCRYPTION_TOOLS)) {
       expect(isReaderTool(tool), tool).toBe(row.opensWith === "reader");
+      expect(isSharedKeyTool(tool), tool).toBe(row.key === "shared");
     }
     expect(isReaderTool("constructor")).toBe(false);
   });
@@ -107,8 +116,11 @@ describe("dotenvx", () => {
   });
 
   it("finds the shared point whichever of its two halves it is", async () => {
-    // Half of the points have an odd y, and one in 256 an x that starts with a zero byte.
-    const values = Array.from({ length: 300 }, (_, i) => `V${i}=${seal(`v${i}`)}`);
+    // Half of the points have an odd y. The last one's x starts with a zero byte.
+    const values = Array.from(
+      { length: 20 },
+      (_, i) => `V${i}=${sealDotenvx(pair.privateKey, `v${i}`, { zeroFirst: i === 19 })}`,
+    );
     const text = await read(fileOf(...values));
     expect(text).toBe(values.map((_, i) => `V${i}="v${i}"\n`).join(""));
   });
@@ -397,5 +409,78 @@ describe("the program", () => {
       expect(found.errors).toMatch(/^[^\n]+\n$/);
       expect(found.errors).not.toContain(SECRET);
     }
+  });
+
+  it("takes a folder of keys: the one that opens the file counts", async () => {
+    const plain = Buffer.from(`A=${SECRET}\n`);
+    const sealed = sealGitCrypt(key, plain);
+    const keys = mkdtempSync(join(folder, "keys-"));
+    const args = ["git-crypt", keys, FILE];
+    expect((await run(args, sealed)).code).toBe(READER_EXIT.noKey);
+    // One that is being written doesn't count, and neither does a file that is no key.
+    writeFileSync(join(keys, ".new"), key.file);
+    writeFileSync(join(keys, "1.key"), "nothing");
+    expect((await run(args, sealed)).code).toBe(READER_EXIT.noKey);
+    writeFileSync(join(keys, "2.key"), gitCryptKey().file);
+    expect((await run(args, sealed)).code).toBe(READER_EXIT.wrongKey);
+    writeFileSync(join(keys, "3.key"), key.file);
+    expect(await run(args, sealed)).toMatchObject({ code: 0, errors: "", out: plain });
+    expect((await run(args, plain)).code).toBe(READER_EXIT.file);
+  });
+});
+
+describe("sharedKeyFor (T12703, FR-12703)", () => {
+  it("gives the one dotenvx key that opens the file, by its public half", async () => {
+    const pair = dotenvxKeyPair();
+    const other = dotenvxKeyPair();
+    const file = [
+      `DOTENV_PUBLIC_KEY_PRODUCTION="${pair.publicKey}"`,
+      `A=${sealDotenvx(pair.privateKey, SECRET)}`,
+      "",
+    ].join("\n");
+    const content = Buffer.from(file);
+    expect(namedKeyIds("dotenvx", FILE, content)).toEqual([pair.publicKey]);
+    const key = Buffer.from(
+      `DOTENV_PRIVATE_KEY="${other.privateKey}"\nDOTENV_PRIVATE_KEY_PRODUCTION="${pair.privateKey.toUpperCase()}"\n`,
+    );
+    const found = await sharedKeyFor("dotenvx", { file: FILE, content, key });
+    expect(found.id).toBe(pair.publicKey);
+    expect(found.key.toString()).toBe(`${pair.privateKey}\n`);
+    await expect(
+      sharedKeyFor("dotenvx", { file: FILE, content, key: Buffer.from(other.privateKey) }),
+    ).rejects.toMatchObject({ code: "SECRETS_KEY_REJECTED" });
+  });
+
+  it("refuses a dotenvx file whose values need different keys", async () => {
+    const [a, b] = [dotenvxKeyPair(), dotenvxKeyPair()];
+    const content = Buffer.from(
+      `A=${sealDotenvx(a.privateKey, SECRET)}\nB=${sealDotenvx(b.privateKey, SECRET)}\n`,
+    );
+    expect(namedKeyIds("dotenvx", FILE, content)).toBeUndefined();
+    const key = Buffer.from(`${a.privateKey}\n${b.privateKey}\n`);
+    await expect(sharedKeyFor("dotenvx", { file: FILE, content, key })).rejects.toMatchObject({
+      code: "ARTIFACT_INVALID",
+      message: expect.stringContaining("different keys"),
+    });
+  });
+
+  it("gives a git-crypt key as the same file whatever its name, by that file's SHA-256", async () => {
+    const key = gitCryptKey();
+    const content = sealGitCrypt(key, Buffer.from(`A=${SECRET}\n`));
+    const found = await sharedKeyFor("git-crypt", { file: FILE, content, key: key.file });
+    expect(found.id).toBe(createHash("sha256").update(found.key).digest("hex"));
+    // `git-crypt export-key -k team` puts the key's name after the header.
+    const name = Buffer.from("team");
+    const field = Buffer.alloc(8);
+    field.writeUInt32BE(1, 0);
+    field.writeUInt32BE(name.length, 4);
+    const named = Buffer.concat([key.file.subarray(0, 16), field, name, key.file.subarray(16)]);
+    const again = await sharedKeyFor("git-crypt", { file: FILE, content, key: named });
+    expect(again.id).toBe(found.id);
+    const opened = await readEncryptedFile("git-crypt", { file: FILE, content, key: found.key });
+    expect(opened.toString()).toBe(`A=${SECRET}\n`);
+    await expect(
+      sharedKeyFor("git-crypt", { file: FILE, content, key: gitCryptKey().file }),
+    ).rejects.toMatchObject({ code: "SECRETS_KEY_REJECTED" });
   });
 });

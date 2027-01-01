@@ -3,8 +3,16 @@
  * git-crypt 0.8.0's `key.cpp`, `crypto.cpp` and `commands.cpp`: AES-256 in CTR mode, whose nonce is
  * the start of an HMAC-SHA1 of the plain content, so that the content checks once it is decrypted.
  */
-import { createDecipheriv, createHmac, timingSafeEqual } from "node:crypto";
-import { damagedFile, notAKey, notEncrypted, type Reader, wrongKey } from "./problems";
+import { createDecipheriv, createHash, createHmac, timingSafeEqual } from "node:crypto";
+import {
+  damagedFile,
+  type EncryptedInput,
+  notAKey,
+  notEncrypted,
+  type Reader,
+  type SharedKey,
+  wrongKey,
+} from "./problems";
 
 const FILE_HEADER = Buffer.from("\0GITCRYPT\0", "latin1");
 const NONCE_BYTES = 12;
@@ -62,19 +70,50 @@ function repositoryKey(bytes: Buffer): RepositoryKey | undefined {
   return key;
 }
 
+/** {@link repositoryKey}, or the stop for a file that isn't a key file. */
+function requiredKey({ file, key }: Pick<EncryptedInput, "file" | "key">): RepositoryKey {
+  const found = repositoryKey(key);
+  if (found !== undefined) return found;
+  throw notAKey(
+    `The key file for ${file} isn't one that git-crypt wrote.`,
+    "Write it with `git-crypt export-key <file>`, in a clone where the files are open.",
+  );
+}
+
+/**
+ * The key of a key file as git-crypt itself would write one with this key alone: without the key's
+ * name and its other versions, so that the same key always gives the same file and the same id.
+ */
+export const gitCryptKeys = (input: Pick<EncryptedInput, "file" | "key">): SharedKey[] => {
+  const { aes, hmac } = requiredKey(input);
+  const u32 = (...numbers: number[]) =>
+    Buffer.concat(
+      numbers.map((number) => {
+        const bytes = Buffer.alloc(4);
+        bytes.writeUInt32BE(number);
+        return bytes;
+      }),
+    );
+  const key = Buffer.concat([
+    KEY_HEADER,
+    u32(KEY_FORMAT, END),
+    u32(VERSION, 4, 0),
+    u32(AES_KEY, aes.length),
+    aes,
+    u32(HMAC_KEY, hmac.length),
+    hmac,
+    u32(END),
+  ]);
+  return [{ id: createHash("sha256").update(key).digest("hex"), key }];
+};
+
 export const readGitCrypt: Reader = ({ file, content, key }) => {
   if (!content.subarray(0, FILE_HEADER.length).equals(FILE_HEADER)) {
     throw notEncrypted(file, "git-crypt");
   }
   const start = FILE_HEADER.length + NONCE_BYTES;
   if (content.length < start) throw damagedFile(file);
-  const keys = repositoryKey(key);
-  if (keys === undefined) {
-    throw notAKey(
-      `The key file for ${file} isn't one that git-crypt wrote.`,
-      "Write it with `git-crypt export-key <file>`, in a clone where the files are open.",
-    );
-  }
+  const keys = requiredKey({ file, key });
   const nonce = content.subarray(FILE_HEADER.length, start);
   const counter = Buffer.concat([nonce, Buffer.alloc(4)]);
   const decipher = createDecipheriv("aes-256-ctr", keys.aes, counter);

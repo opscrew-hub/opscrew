@@ -164,11 +164,21 @@ export function dotenvxKeyPair(): { privateKey: string; publicKey: string } {
 }
 
 /** `value` encrypted to the private key's pair as `@dotenvx/primitives` 3.3.1 does it. */
-export function sealDotenvx(privateKey: string, value: string): string {
+export function sealDotenvx(
+  privateKey: string,
+  value: string,
+  options: {
+    /** The shared point's x starts with a zero byte, as one in 256 does. */
+    zeroFirst?: boolean;
+  } = {},
+): string {
   const reader = createECDH("secp256k1");
   reader.setPrivateKey(privateKey, "hex");
   const ephemeral = createECDH("secp256k1");
-  const sender = ephemeral.generateKeys();
+  let sender = ephemeral.generateKeys();
+  while (options.zeroFirst === true && reader.computeSecret(sender)[0] !== 0) {
+    sender = ephemeral.generateKeys();
+  }
   const shared = multiply(reader.getPublicKey(), ephemeral.getPrivateKey());
   const key = hkdfSync("sha256", Buffer.concat([sender, shared]), "", "", 32);
   const nonce = randomBytes(16);

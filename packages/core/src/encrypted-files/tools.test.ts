@@ -52,6 +52,21 @@ describe("the table", () => {
     expect(shared.map(([tool]) => tool)).toEqual(["dotenvx", "git-crypt"]);
   });
 
+  it("names the variables dotenvx itself reads a file's key from", () => {
+    const names = ENCRYPTION_TOOLS.dotenvx.keyVariables;
+    expect(names?.('#!x\nDOTENV_PUBLIC_KEY_PRODUCTION="02ab"\nA=1\n')).toEqual([
+      "DOTENV_PRIVATE_KEY_PRODUCTION",
+      "DOTENV_PRIVATE_KEY",
+    ]);
+    expect(names?.("DOTENV_PUBLIC_KEY=02ab\n")).toEqual(["DOTENV_PRIVATE_KEY"]);
+  });
+
+  it("names a git-secret reader by the email in its key", () => {
+    expect(ENCRYPTION_TOOLS["git-secret"].addKey("a.secret", "me@example.com")).toContain(
+      "git secret tell me@example.com",
+    );
+  });
+
   it("lets a deploy read only SOPS until the other readers are in the deploy (T12704)", () => {
     const deployed = Object.entries(ENCRYPTION_TOOLS).filter(([, row]) => row.deploys);
     expect(deployed.map(([tool]) => tool)).toEqual(["SOPS"]);

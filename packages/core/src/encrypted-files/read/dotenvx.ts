@@ -17,6 +17,7 @@ import {
   notAKey,
   notEncrypted,
   type Reader,
+  type SharedKey,
   wrongKey,
 } from "./problems";
 
@@ -205,8 +206,9 @@ function usable(file: string, { name, literal }: SealedValue, value: string): st
 const line = (name: string, value: string) =>
   `${name}="${value.replace(/[\\"]/g, "\\$&").replaceAll("\n", "\\n").replaceAll("\r", "\\r")}"\n`;
 
-function keysFor({ file, key }: EncryptedInput, publicKeys: readonly string[]): ECDH[] {
-  const pairs = privateKeys(file, key.toString("utf8")).map((secret) => {
+/** The key pairs of a key file. */
+function pairsIn({ file, key }: Pick<EncryptedInput, "file" | "key">): ECDH[] {
+  return privateKeys(file, key.toString("utf8")).map((secret) => {
     const ecdh = createECDH(CURVE);
     try {
       ecdh.setPrivateKey(secret);
@@ -218,8 +220,27 @@ function keysFor({ file, key }: EncryptedInput, publicKeys: readonly string[]): 
     }
     return ecdh;
   });
+}
+
+const publicKeyOf = (pair: ECDH) => pair.getPublicKey("hex", "compressed");
+
+/** Each key of a key file by its public half, alone in a file of its own. */
+export const dotenvxKeys = (input: Pick<EncryptedInput, "file" | "key">): SharedKey[] =>
+  pairsIn(input).map((pair) => ({
+    id: publicKeyOf(pair),
+    key: Buffer.from(`${pair.getPrivateKey("hex").padStart(64, "0")}\n`),
+  }));
+
+/** The public keys a file names, each of whose private halves opens it; none for a file without. */
+export const dotenvxKeyIds = (file: string, content: Buffer): string[] => [
+  ...new Set(parse(file, content.toString("utf8")).publicKeys),
+];
+
+function keysFor(input: EncryptedInput, publicKeys: readonly string[]): ECDH[] {
+  const { file } = input;
+  const pairs = pairsIn(input);
   if (publicKeys.length === 0) return pairs;
-  const own = pairs.filter((pair) => publicKeys.includes(pair.getPublicKey("hex", "compressed")));
+  const own = pairs.filter((pair) => publicKeys.includes(publicKeyOf(pair)));
   if (own.length === 0) {
     throw wrongKey(
       `The dotenvx private key doesn't open ${file}: it belongs to another public key than the file's.`,

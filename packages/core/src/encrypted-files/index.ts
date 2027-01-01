@@ -1,6 +1,16 @@
 export { shownValueName } from "./names";
 export { type OpenedFiles, readOpenedFiles } from "./opened";
-export { type EncryptedInput, isReaderTool, type ReaderTool, readEncryptedFile } from "./read";
+export {
+  type EncryptedInput,
+  isReaderTool,
+  isSharedKeyTool,
+  namedKeyIds,
+  type ReaderTool,
+  readEncryptedFile,
+  type SharedKey,
+  type SharedKeyTool,
+  sharedKeyFor,
+} from "./read";
 export { READER_EXIT } from "./read/script";
 export {
   type EncryptedFile,

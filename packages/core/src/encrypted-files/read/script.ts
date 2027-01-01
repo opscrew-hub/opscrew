@@ -1,11 +1,14 @@
 /**
- * The reader as a program: `node read-encrypted.mjs <tool> <key file> <name>`. The encrypted file
- * comes on standard input and the plain one leaves on standard output, which stays empty when
- * anything fails. `name` is the file's path in the repository, for the one message on standard error.
+ * The reader as a program: `node read-encrypted.mjs <tool> <key file or folder> <name>`. Of a folder
+ * each file is a key file, and the one that opens the encrypted file counts: a runner keeps an
+ * earlier key beside a new one, for a rollback to an older commit. The encrypted file comes on
+ * standard input and the plain one leaves on standard output, which stays empty when anything fails.
+ * `name` is the file's path in the repository, for the one message on standard error.
  */
-import { readFile } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
+import { join } from "node:path";
 import { type ErrorCode, OpsCrewError } from "../../errors";
-import { isReaderTool, readEncryptedFile } from "./index";
+import { isReaderTool, type ReaderTool, readEncryptedFile } from "./index";
 
 /** What the program ends with. 0: all of the plain content is on standard output. */
 export const READER_EXIT = {
@@ -32,6 +35,34 @@ export interface ReaderStreams {
   stderr: { write(text: string): unknown };
 }
 
+/** The key files at `path`: the file itself, or each in the folder, but for one that is being written. */
+async function keysAt(path: string): Promise<Buffer[]> {
+  if (!(await stat(path)).isDirectory()) return [await readFile(path)];
+  const names = (await readdir(path)).filter((name) => !name.startsWith(".")).sort();
+  return Promise.all(names.map((name) => readFile(join(path, name))));
+}
+
+/** What the first of `keys` that opens the file gives; else what the last one was told. */
+async function readWith(
+  tool: ReaderTool,
+  file: string,
+  content: Buffer,
+  keys: readonly Buffer[],
+): Promise<Buffer> {
+  let refused: unknown;
+  for (const key of keys) {
+    try {
+      return await readEncryptedFile(tool, { file, content, key });
+    } catch (error) {
+      const code = error instanceof OpsCrewError ? error.code : undefined;
+      if (code === "SECRETS_KEY_REJECTED") refused = error;
+      else if (code === "CREDENTIALS_INVALID") refused ??= error;
+      else throw error;
+    }
+  }
+  throw refused;
+}
+
 /** Runs the program and gives its exit code. */
 export async function runEncryptedReader(
   args: readonly string[],
@@ -45,19 +76,17 @@ export async function runEncryptedReader(
   if (!isReaderTool(tool) || keyFile === undefined || file === undefined || more.length > 0) {
     return stop(
       READER_EXIT.failed,
-      "Usage: read-encrypted.mjs <dotenvx|git-crypt|age> <key file> <name>",
+      "Usage: read-encrypted.mjs <dotenvx|git-crypt|age> <key file or folder> <name>",
     );
   }
-  let key: Buffer;
-  try {
-    key = await readFile(keyFile);
-  } catch {
+  const keys = await keysAt(keyFile).catch((): Buffer[] => []);
+  if (keys.length === 0) {
     return stop(READER_EXIT.noKey, `The key for ${file} is missing or can't be read.`);
   }
   try {
     const parts: Buffer[] = [];
     for await (const part of stdin) parts.push(Buffer.from(part));
-    const plain = await readEncryptedFile(tool, { file, content: Buffer.concat(parts), key });
+    const plain = await readWith(tool, file, Buffer.concat(parts), keys);
     await new Promise<void>((resolve, reject) => {
       stdout.write(plain, (error) => (error ? reject(error) : resolve()));
     });

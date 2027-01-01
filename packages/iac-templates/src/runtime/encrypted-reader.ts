@@ -23,7 +23,10 @@ export interface EncryptedReaderRun {
   file: string;
   /** Absolute path of the program on the runner. */
   script: string;
-  /** Absolute path of the tool's key file on the runner, which only the runner's user can read. */
+  /**
+   * Absolute path of the tool's key file on the runner, or of a folder of them, of which the one that
+   * opens the file counts. Only the runner's user can read it.
+   */
   keyFile: string;
 }
 

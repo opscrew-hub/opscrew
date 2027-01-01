@@ -11,7 +11,13 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { generateAgeIdentity, READER_EXIT, type ReaderTool } from "@opscrew/core";
+import {
+  generateAgeIdentity,
+  READER_EXIT,
+  type ReaderTool,
+  type SharedKeyTool,
+  sharedKeyFor,
+} from "@opscrew/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { docker } from "../__fixtures__/docker";
 import { IMAGES, TOOL_RELEASES, TOOLS } from "../pins";
@@ -74,6 +80,20 @@ function read(tool: ReaderTool, keyFile: string, content: Buffer): SpawnSyncRetu
     keyFile,
   });
   return spawnSync("bash", ["-c", command], { input: content, maxBuffer: 64 * 1024 * 1024 });
+}
+
+/** A folder of keys as a runner has it: the key for `content`, and an earlier one. */
+async function runnerKeys(
+  tool: SharedKeyTool,
+  content: Buffer,
+  keyFile: string,
+  earlier: string,
+): Promise<string> {
+  const folder = mkdtempSync(at("runner-keys-"));
+  const shared = await sharedKeyFor(tool, { file: "app.env", content, key: readFileSync(keyFile) });
+  writeFileSync(join(folder, `${shared.id}.key`), shared.key, { mode: 0o600 });
+  writeFileSync(join(folder, "0-earlier.key"), readFileSync(earlier), { mode: 0o600 });
+  return folder;
 }
 
 function opened(tool: ReaderTool, keyFile: string, content: Buffer): Buffer {
@@ -232,6 +252,13 @@ describe.skipIf(Boolean(reason))("the reader of encrypted files, with the real t
       expect(valuesOf(opened("dotenvx", at("dotenvx-key"), sealed))).toEqual(expected);
     }, 60_000);
 
+    it("opens a file with the one of a runner's keys that fits", async () => {
+      const folder = await runnerKeys("dotenvx", sealed, keys("dotenvx"), keys("dotenvx-other"));
+      expect(valuesOf(opened("dotenvx", folder, sealed))).toEqual(expected);
+      const other = readFileSync(at("dotenvx-other", ".env.production"));
+      expect(valuesOf(opened("dotenvx", folder, other))).toEqual({ OTHER: "value" });
+    }, 60_000);
+
     it.each([
       ["a command", 'RUNS="$(echo ran)"', "ran"],
       ["a command in no quotes", "RUNS=$(echo ran)", "ran"],
@@ -316,6 +343,23 @@ describe.skipIf(Boolean(reason))("the reader of encrypted files, with the real t
       },
       60_000,
     );
+
+    it("opens a file with the key as the runner gets it, which git-crypt itself takes too", async () => {
+      const sealed = readFileSync(at("git-crypt", "env.sealed"));
+      const [own, named] = [at("git-crypt", "key"), at("git-crypt-named", "key")];
+      const folder = await runnerKeys("git-crypt", sealed, own, named);
+      expect(opened("git-crypt", folder, sealed)).toEqual(text);
+      const shared = await sharedKeyFor("git-crypt", {
+        file: "app.env",
+        content: sealed,
+        key: readFileSync(own),
+      });
+      writeFileSync(at("git-crypt", "runner.key"), shared.key, { mode: 0o600 });
+      tools(
+        "git-crypt",
+        "git clone -q . /tmp/clone\ncd /tmp/clone\ngit-crypt unlock /work/runner.key\ncmp app.env /work/app.env",
+      );
+    }, 120_000);
 
     it("stops for another repository's key, and for a file that is plain, cut off or changed", () => {
       const key = at("git-crypt", "key");

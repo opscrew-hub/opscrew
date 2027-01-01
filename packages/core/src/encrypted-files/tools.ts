@@ -63,6 +63,11 @@ export interface EncryptionToolFacts {
   /** What that key is called, after "its" or "the". */
   keyName: string;
   /**
+   * For a `shared` key: the environment variables the tool itself reads the key of a file with this
+   * content from, the surest first. Absent for a tool that takes a key file alone.
+   */
+  keyVariables?: (text: string) => readonly string[];
+  /**
    * What opens a file in a deploy: the tool's own pinned program, GnuPG, or OpsCrew's reader
    * (`readEncryptedFile`), which never runs or expands anything in a file (D1, D3, D4).
    */
@@ -76,10 +81,13 @@ export interface EncryptionToolFacts {
   opensInPlace?: string;
   /** How a dotenv file becomes `file`, encrypted, as the start of a sentence. */
   encrypt: (file: string) => string;
-  /** How the runner gets to read `file`; the runner's public key is at hand for an `own` key. */
-  addKey: (file: string) => string;
-  /** How `file` gets closed to a key it was open to. Its values need replacing too. */
-  replaceKey: (file: string) => string;
+  /**
+   * How the runner gets to read `file`; the runner's public key is at hand for an `own` key, and
+   * `email` is the one in it, for a tool that names a reader that way.
+   */
+  addKey: (file: string, email?: string) => string;
+  /** How `file` gets closed to a key it was open to (`email` as above). Its values need replacing too. */
+  replaceKey: (file: string, email?: string) => string;
 }
 
 export const ENCRYPTION_TOOLS: Readonly<Record<EncryptionTool, EncryptionToolFacts>> = {
@@ -110,6 +118,14 @@ export const ENCRYPTION_TOOLS: Readonly<Record<EncryptionTool, EncryptionToolFac
     },
     key: "shared",
     keyName: "private key",
+    keyVariables: (text) => [
+      ...new Set([
+        ...[...text.matchAll(/^\s*(?:export\s+)?DOTENV_PUBLIC_KEY(\w*)\s*=/gm)].map(
+          ([, environment]) => `DOTENV_PRIVATE_KEY${environment}`,
+        ),
+        "DOTENV_PRIVATE_KEY",
+      ]),
+    ],
     opensWith: "reader",
     deploys: false,
     encrypt: (file) => `Encrypt ${file} with \`dotenvx encrypt -f ${file}\``,
@@ -150,10 +166,10 @@ export const ENCRYPTION_TOOLS: Readonly<Record<EncryptionTool, EncryptionToolFac
     deploys: false,
     encrypt: (file) =>
       `Encrypt ${file.replace(/\.secret$/i, "")} with \`git secret add\` and \`git secret hide\`, which write ${file}`,
-    addKey: (file) =>
-      `Import its public key with \`gpg --import\`, then run \`git secret tell <its email>\` and \`git secret hide\`, which writes ${file} again`,
-    replaceKey: (file) =>
-      `Run \`git secret removeperson <its email>\` and \`git secret hide\`, which writes ${file} again`,
+    addKey: (file, email = "<its email>") =>
+      `Import its public key with \`gpg --import\`, then run \`git secret tell ${email}\` and \`git secret hide\`, which writes ${file} again`,
+    replaceKey: (file, email = "<its email>") =>
+      `Run \`git secret removeperson ${email}\` and \`git secret hide\`, which writes ${file} again`,
   },
   age: {
     whole: (_path, text) => {
