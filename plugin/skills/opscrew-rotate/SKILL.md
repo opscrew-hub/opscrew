@@ -41,7 +41,8 @@ runs these from another computer they trust, with `--env <name>` for each enviro
    - `npx opscrew rotate recovery-key --key-out <file>` when the age key was on that computer. Commits
      from before stay readable with the old key, which is why the passwords are rotated too.
    For a repository on another Git host than GitHub, most of these rotations aren't there yet and stop before
-   any change: https://docs.opscrew.dev/credential-rotation/ says what to do instead.
+   any change: https://docs.opscrew.dev/credential-rotation/ says what to do instead. On Azure DevOps
+   `deploy-key` and `registry-token` work.
 4. **Check:** `opscrew_status` no longer lists the device, and `opscrew_credentials` shows the new dates.
 
 ## Looking: what can be rotated
@@ -83,8 +84,9 @@ Portainer; terminal only), `access-token`, `tunnel-token` (terminal only), `stat
 never read that file).
 
 **The user's own tokens:** each cloud provider's token (`opscrew rotate <provider>`),
-`cloudflare`, `github`, `cloudflare-deploy`, `ghcr`, `ntfy` and `dnssrv-acme` (OpsCrew Managed DNS
-behind Bunny.net or Gcore). OpsCrew never makes them. The user
+`cloudflare`, `github`, `cloudflare-deploy`, `ghcr`, `ntfy`, `dnssrv-acme` (OpsCrew Managed DNS
+behind Bunny.net or Gcore) and `registry-token` (Azure DevOps: the container registry's login, in
+`OPSCREW_REGISTRY_USER` and `OPSCREW_REGISTRY_TOKEN`). OpsCrew never makes them. The user
 makes the new token at the provider and sets it in its variables (all of them, where a provider
 needs several: `npx opscrew providers` lists each one's, and the provider's guide page says how
 to make a new one), then runs `npx opscrew rotate <name>`. OpsCrew checks it, replaces every copy

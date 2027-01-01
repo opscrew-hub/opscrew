@@ -284,26 +284,46 @@ file, so protect that branch as well.
 
 ### A new deploy key or registry token
 
-`opscrew rotate` doesn't replace either on Azure DevOps. Do it by hand, for example when someone
-may have read them.
+Replace either one when someone may have read it, or when it is old. Both end with a deploy, which
+OpsCrew starts and follows to its end, so let a running deploy finish first: OpsCrew refuses to
+begin while one is queued or running.
 
-**The registry token:** make a new one at the registry and revoke the old one. Set
-`OPSCREW_REGISTRY_USER` and `OPSCREW_REGISTRY_TOKEN` to the new values and run `opscrew provision`.
+**The deploy key:** `npx opscrew rotate deploy-key` (add `--env` or `--app` as elsewhere). You
+approve one plan by its hash, then OpsCrew:
 
-**The deploy key:**
+1. makes a new key on this computer and adds its public half to each server, beside the old one;
+2. puts the private half in the pipeline's secure file. Azure DevOps can't change a secure file's
+   content, so OpsCrew uploads a second file, gives it the same permission and branch check, and
+   then swaps their names. Until the swap the pipeline finds the old file;
+3. starts a deploy and waits until it passed with the new key. A run that skipped a job doesn't
+   count;
+4. only then removes the old key from the servers.
 
-1. Open OpsCrew's folder for the app, `~/.opscrew/projects/<id>/` (for another environment its
-   `environments/<env>/` folder, for a further app `apps/<app>/`). Rename `deploy_key` to
-   `old_deploy_key` and `deploy_key.pub` to `old_deploy_key.pub`.
-2. There, run `ssh-keygen -t ed25519 -f deploy_key` and leave the passphrase empty.
-3. On each server of the app, connect with the old key
-   (`ssh -i old_deploy_key deploy@<server>`), and in `~/.ssh/authorized_keys` add the line of
-   `deploy_key.pub` and delete the line of `old_deploy_key.pub`. Delete any other line you don't
-   know.
-4. Run `opscrew provision`, which stores the new key in the pipeline's secure file. Read its plan
-   before you approve: it must not replace a server.
-5. Delete `old_deploy_key` and `old_deploy_key.pub`. `opscrew secrets status` says whether the
-   [recovery copy](secrets-recovery.md) still needs the new key.
+If a step fails before the last one, both keys work and your deploys go on. The message says what
+to fix; run the same command again and it goes on with the same new key. In one case a deploy finds
+no key until you do: Azure DevOps takes the old file's name away and then refuses both renames that
+follow. The message says so and which file to rename.
+
+**The registry token:** make a new one at the registry that may push and pull the app's image. Set
+`OPSCREW_REGISTRY_USER` and `OPSCREW_REGISTRY_TOKEN` to it, then run
+`npx opscrew rotate registry-token`. After you approve, OpsCrew asks the registry whether that login
+may push and pull the image (it starts an upload and cancels it), since nobody can read the old
+token back from Azure DevOps to restore it. Then it stores both variables and proves them with a
+deploy, which pushes the image and has the server pull it.
+
+Deleting the old token stays with you: OpsCrew has no access to your registry's accounts. Do it
+once the command says the new one is in place, and once every other environment that used the old
+one has the new one too:
+
+- Azure Container Registry: the registry in the Azure portal, under **Repository permissions > Tokens**;
+- GitHub Container Registry: <https://github.com/settings/tokens>;
+- Docker Hub: **Account settings > Personal access tokens**.
+
+If this computer can't reach the registry (one on a private network), the command stops before it
+changes anything. Then set the two variables and run `npx opscrew provision`, which stores them
+without asking the registry, and check that the next deploy passes.
+
+After either rotation OpsCrew proposes its record in a pull request.
 
 ### Other settings worth turning on
 
@@ -421,8 +441,9 @@ command in a terminal.
     branch of its own, which deploys it on each push.
   - `opscrew retarget` stops before anything happens: OpsCrew moves an app to another server only for
     a repository on GitHub.
-  - `opscrew rotate <name>` stops before anything happens: it has to replace the deploy secrets and pause the
-    deploys, which OpsCrew does only on GitHub. Give the app a new value of one of its own secrets with
+  - `opscrew rotate <name>` replaces the [deploy key and the registry token](#a-new-deploy-key-or-registry-token).
+    Most other names stop before anything happens: OpsCrew has to replace the deploy secrets and pause the
+    deploys for them, which it does only on GitHub. Give the app a new value of one of its own secrets with
     `npx opscrew values set <name>`. `npx opscrew rotate recovery-key` works here too.
     So does `npx opscrew rotate app:RCON_PASSWORD`, with your variable's name, for a bare-metal LinuxGSM
     game's [RCON password](game-server-agent.md#the-rcon-password): it stores the new one and starts the
