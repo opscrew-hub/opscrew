@@ -386,6 +386,8 @@ export async function vpnGrant(
   if (access === "full" && existing?.access !== "full") {
     await confirmFullAccess(deps, options, device, service, command);
   }
+  // Looked at first: a login that can't change the server stops before anything is written here.
+  const target = await networkServer(deps, before, server, options.services ?? {});
   // A file written for a read-only login must never give full access.
   if (access === "full") await removeLoginFile(deps, device, service.name, flag);
 
@@ -410,7 +412,6 @@ export async function vpnGrant(
   let plan: DeployPlan = { ...before, network: { ...network, grants } };
   await writePlanIfChanged(deps, plan);
 
-  const target = await networkServer(deps, plan, server, options.services ?? {});
   const outcomes: HostPlanOutcome[] = [];
   if (!declared(service)) {
     const params = { service: service.name, kind: service.kind, login: device, access };
@@ -524,8 +525,9 @@ export async function vpnRevoke(
     network: { ...network, grants: network.grants.filter((g) => g !== grant) },
   };
 
-  await removeLoginFile(deps, device, service.name, flag);
+  // Looked at first: a login that can't change the server stops before the login's file goes.
   const target = await networkServer(deps, plan, server, options.services ?? {});
+  await removeLoginFile(deps, device, service.name, flag);
   const outcomes: HostPlanOutcome[] = [
     ...(
       await applyNetworkPlans(deps, {

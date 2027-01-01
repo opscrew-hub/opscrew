@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import {
   type ApplyOptions,
   type ApplyResult,
+  type HostFacts,
   HostFactsSchema,
   type HostPlan,
   hostPlanHash,
@@ -1408,7 +1409,7 @@ describe("rotateTunnelToken", () => {
 });
 
 /** The app's server's host adapter: inspection, and each applied host plan with its options. */
-function fakeServerHost() {
+function fakeServerHost(privilege: HostFacts["privilege"] = "root") {
   const applies: { plan: HostPlan; options: ApplyOptions }[] = [];
   const failures: OpsCrewError[] = [];
   const services: Pick<VpnServices, "remote" | "host"> = {
@@ -1419,7 +1420,7 @@ function fakeServerHost() {
       },
     }),
     host: {
-      inspect: async () => HostFactsSchema.parse(freshFacts({ user: "admin", privilege: "root" })),
+      inspect: async () => HostFactsSchema.parse(freshFacts({ user: "admin", privilege })),
       apply: async (_remote, plan, options): Promise<ApplyResult> => {
         if (options.approvedHash !== hostPlanHash(plan)) throw new Error("host plan hash mismatch");
         const failure = failures.shift();
@@ -1434,7 +1435,7 @@ function fakeServerHost() {
 
 describe("rotateTunnelToken on the user's own server", () => {
   /** The own server in tunnel mode, its login recorded, its connector's host plan faked. */
-  async function onServer() {
+  async function onServer(privilege?: HostFacts["privilege"]) {
     const w = await tunnelWorld(ownPlan({ access: "tunnel", deployed: true }), {
       tunnel_id: TUNNEL_ID,
     });
@@ -1442,7 +1443,7 @@ describe("rotateTunnelToken on the user's own server", () => {
       ...current,
       own: { host: "192.0.2.50", port: 22, user: "admin", agent: true },
     }));
-    const host = fakeServerHost();
+    const host = fakeServerHost(privilege);
     const run = () =>
       rotateTunnelToken(w.deps, w.plan, {
         services: { engine: async () => w.engine },
@@ -1451,6 +1452,14 @@ describe("rotateTunnelToken on the user's own server", () => {
       });
     return { ...w, host, run };
   }
+
+  it("stops before Cloudflare has the new secret when the login is root only through Docker (#790)", async () => {
+    const w = await onServer("docker");
+    const error = await failure(w.run());
+    expect(error.message).toMatch(/becomes root only through Docker .* Nothing was changed\.$/);
+    expect(w.cloudflare.calls).toEqual([]);
+    expect(w.handler.requests).toEqual([]);
+  });
 
   it("restarts the connector with the new token through its host plan, approved by its hash", async () => {
     const w = await onServer();

@@ -406,6 +406,22 @@ async function publicSshPlans(
 }
 
 /**
+ * Looks, before the first change, at each of the user's own servers {@link publicSshPlans} changes: a
+ * login that can't read its settings ({@link networkServer}) stops here, with no server changed.
+ */
+async function requireReadableServers(
+  deps: PhaseDeps,
+  closed: DeployPlan,
+  services: PublicSshServices,
+  reach?: ReadonlyMap<string, DeployPlan>,
+): Promise<void> {
+  for (const name of deviceServers(closed)) {
+    if (!(await serverLogin(deps, closed, name)).own) continue;
+    await networkServer(deps, reach?.get(name) ?? closed, name, services);
+  }
+}
+
+/**
  * Provision runs after a first change here, and stops for an app its Buildpacks builder can't build:
  * so before that change.
  */
@@ -611,6 +627,7 @@ async function closeSsh(deps: PhaseDeps, options: PublicSshOptions): Promise<Pub
   }
   const closed = closedPlan(plan);
   await requireNetworkSsh(deps, closed);
+  await requireReadableServers(deps, closed, services);
   await writePlanIfChanged(deps, closed);
   const provision = await provisionStep(
     deps,
@@ -696,6 +713,7 @@ async function openSsh(deps: PhaseDeps, options: PublicSshOptions): Promise<Publ
   const command = await commandOf(deps, "--open-public-ssh");
   const open = reopenedPlan(plan);
   const reach = await openingReach(deps, plan, open, command);
+  await requireReadableServers(deps, plan, services, reach);
   const outcomes = await publicSshPlans(deps, plan, {
     open: true,
     allowedCidrs: open.security.sshAllowedCidrs,

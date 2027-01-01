@@ -666,6 +666,7 @@ export async function prepareWorld(target: PrepareTarget, o: PrepareWorldOptions
     plans,
     engine,
     services,
+    server,
     tunnel,
     r2,
     portainer,

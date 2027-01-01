@@ -20,7 +20,7 @@ import { requireNoCopiesElsewhere, requireNoRemovedServers } from "../move/copie
 import { refuseMailServer } from "../shared/mail-server";
 import { firstCopies, measureBuckets, moveBuckets } from "./buckets";
 import { checkMoveStart, otherAppHostnames } from "./checks";
-import { besideConnector, moveTunnels } from "./connector";
+import { besideConnector, moveTunnels, requireConnectorLogins } from "./connector";
 import { addNewCredentials } from "./deploy-secrets";
 import { readMarks, writeMark } from "./marks";
 import { requireNoMaintenanceToPrepare } from "./promotion";
@@ -92,6 +92,10 @@ export async function prepareMove(
   const others = await otherAppHostnames(session);
   if (!session.environments.every(isPrepared)) {
     await checkMoveStart(session);
+    await requireConnectorLogins(
+      session,
+      session.environments.filter((environment) => !isPrepared(environment)),
+    );
     await startMove(session, options.confirmStart, others);
     const zoneStop = await zoneStep(session);
     if (zoneStop !== undefined) return stopped(session, zoneStop);

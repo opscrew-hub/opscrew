@@ -24,7 +24,12 @@ import { readableDeployPause } from "../shared/deploy-pause";
 import { leftPool } from "../shared/pool-record";
 import { hasExtraServers } from "../shared/servers";
 import { bucketWindow, forgetBucketKeys, lastAppCopy, moveBuckets, recoverWindow } from "./buckets";
-import { type MoveTunnel, moveTunnels, takeOverConnector } from "./connector";
+import {
+  type MoveTunnel,
+  moveTunnels,
+  requireConnectorLogins,
+  takeOverConnector,
+} from "./connector";
 import { backToA, lastCopyOnce, type PointingAtB, pointAtB, pointedBefore } from "./finish-point";
 import { endFinish, removeA } from "./finish-removal";
 import { adoptSite } from "./finish-site";
@@ -78,6 +83,7 @@ import type {
  */
 export const FINISH_STEPS = {
   recoverWindow,
+  requireConnectorLogins,
   planBShared,
   pointAtB,
   backToA,
@@ -467,6 +473,12 @@ export async function finishMove(
   for (const environment of session.environments) {
     if (!adopted(environment)) await requireNoCopyWrites(run, environment);
   }
+  await steps.requireConnectorLogins(
+    session,
+    session.environments.filter(
+      (environment) => !adopted(environment) && environment.lost !== true,
+    ),
+  );
   await requireStoresToMove(
     session,
     session.environments.filter((environment) => !adopted(environment)),

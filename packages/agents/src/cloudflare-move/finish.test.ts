@@ -59,6 +59,7 @@ beforeEach(() => {
     recoverWindow: vi.fn<FinishSteps["recoverWindow"]>(async (_s, environment) => {
       trail.push(`recover ${environment.environment}`);
     }),
+    requireConnectorLogins: vi.fn<FinishSteps["requireConnectorLogins"]>(async () => {}),
     planBShared: vi.fn<FinishSteps["planBShared"]>(async () => {
       trail.push("shared");
       return undefined;
@@ -333,6 +334,16 @@ describe.skipIf(!findExecutable("git"))("finishMove", () => {
     ]);
     expect(await stepOf(w)).toBe("adopted");
     expect(w.leaks()).toBe(false);
+  });
+
+  it("looks at the connector's login before its first change (#790)", async () => {
+    const w = await world("cloud");
+    steps.requireConnectorLogins.mockRejectedValueOnce(new Error("the login can't change it"));
+    await expect(finish(w)).rejects.toThrow("the login can't change it");
+    expect(trail).toEqual(["recover prod"]);
+    expect(steps.requireConnectorLogins.mock.calls[0]?.[1].map((e) => e.environment)).toEqual([
+      "prod",
+    ]);
   });
 
   for (const name of [

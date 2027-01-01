@@ -543,6 +543,16 @@ describe.skipIf(!findExecutable("git"))("prepareMove", () => {
     expect(summaries(w)).toBe(1);
   });
 
+  it("changes nothing when your own server's login is root only through Docker (#790)", async () => {
+    const w = await prepareWorld("own-tunnel");
+    w.server.facts = { ...w.server.facts, privilege: "docker" };
+    await expect(w.run()).rejects.toThrow(
+      /becomes root only through Docker .* Nothing was changed\.$/,
+    );
+    expect(w.requests).toEqual([]);
+    expect((await w.planNow()).cloudflareMove).toBeUndefined();
+  });
+
   it("changes nothing when the summary is turned down", async () => {
     const w = await prepareWorld("cloud");
     const refused = await w.run({ confirmStart: async () => false }).catch((error) => error);
