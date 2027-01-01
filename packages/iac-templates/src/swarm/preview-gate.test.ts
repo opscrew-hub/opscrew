@@ -517,12 +517,12 @@ describe("the gate's front", () => {
   it("limits good requests and guesses apart", async () => {
     const front = await startFront();
     const { perMinute, refusedPerMinute } = PREVIEW_GATE_LIMITS;
-    const guesses = await Promise.all(
-      Array.from({ length: refusedPerMinute + 15 }, () =>
-        front.send("list", { token: "Bearer x" }),
-      ),
-    );
-    const refused = guesses.map(({ status }) => status);
+    // In groups: the front drops connections past the 64 it takes at once.
+    const refused: number[] = [];
+    while (refused.length < refusedPerMinute + 15) {
+      const group = Array.from({ length: 15 }, () => front.send("list", { token: "Bearer x" }));
+      refused.push(...(await Promise.all(group)).map(({ status }) => status));
+    }
     expect(refused.filter((status) => status === 401).length).toBeLessThanOrEqual(
       refusedPerMinute + 2,
     );
