@@ -75,7 +75,11 @@ const KAFKA = {
 };
 
 /** Stores `record` as its snapshot's `about.json` on `server` of `world`. */
-async function store(world: SnapshotWorld, server: string, record: { id: string }): Promise<void> {
+async function store(
+  world: SnapshotWorld,
+  server: string,
+  record: { id: string; taken?: string },
+): Promise<void> {
   await world.servers[server]?.write(
     `.snapshots/${record.id}/about.json`,
     `${JSON.stringify(record)}\n`,
