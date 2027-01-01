@@ -3,6 +3,7 @@ import type { DeployPlan } from "@opscrew/plan-schema";
 import type { AppEnvironment } from "../runtime-dir";
 import type { RenderedFile } from "../types";
 import { planFilePath } from "../workflow/shared";
+import { CLOUD_INIT_FILE, firstBootTemplate } from "./cloud-init";
 import { MODULE_FILES } from "./modules";
 
 /** The folder `name` beside `plan.infra.dir` (in its parent folder), with forward slashes. */
@@ -133,9 +134,14 @@ export interface RootFiles {
 
 /**
  * The files of `root` in `plan.infra.dir`, then the vendored modules it uses in the `modules`
- * folder beside it.
+ * folder beside it. The first boot in those installs `packages` too
+ * (`RenderContext.firstBootPackages`).
  */
-export function rootModuleFiles(plan: Pick<DeployPlan, "infra">, root: RootFiles): RenderedFile[] {
+export function rootModuleFiles(
+  plan: Pick<DeployPlan, "infra">,
+  root: RootFiles,
+  packages: readonly string[] = [],
+): RenderedFile[] {
   const dir = plan.infra.dir.replace(/\\/g, "/").replace(/\/+$/, "");
   const modulesDir = besideInfraDir(plan, "modules");
   const files: RenderedFile[] = [
@@ -154,7 +160,12 @@ export function rootModuleFiles(plan: Pick<DeployPlan, "infra">, root: RootFiles
   )) {
     // A module's own files only: the GitHub Pages mode of `cloudflare-dns` is a folder inside it.
     if (root.modules.includes(path.slice(0, path.lastIndexOf("/")))) {
-      files.push({ path: `${modulesDir}/${path}`, content, kind: "infra" });
+      const firstBoot = packages.length > 0 && path.endsWith(`/${CLOUD_INIT_FILE}`);
+      files.push({
+        path: `${modulesDir}/${path}`,
+        content: firstBoot ? firstBootTemplate(packages) : content,
+        kind: "infra",
+      });
     }
   }
   return files;
