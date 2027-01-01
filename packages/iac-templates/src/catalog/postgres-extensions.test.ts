@@ -356,6 +356,7 @@ describe("PostgreSQL extensions (045)", () => {
             FAKE_CUR: env.cur,
             FAKE_NEXT: env.next,
             FAKE_VERSION: env.version ?? "v1",
+            RUN_IMAGE: `ghcr.io/acme/shop@sha256:${"a".repeat(64)}`,
           },
           input: `PATH="$(cd bin && pwd):$PATH"; export PATH\n${script}\necho "TAKEN=\${_snapshot_done:-0}"\n`,
           encoding: "utf8",
