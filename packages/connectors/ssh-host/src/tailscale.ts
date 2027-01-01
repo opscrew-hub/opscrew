@@ -26,6 +26,7 @@ import {
   HEADSCALE_HOST_PROJECT,
   UFW_NETWORK_SSH_COMMENT,
 } from "./constants";
+import { type HostPrivilege, readAsRoot, readFailure } from "./privilege";
 import { APT_FUNCTIONS, buildScript } from "./shell";
 import type { HostStep, SecretName } from "./types";
 import { spaceList } from "./types";
@@ -573,11 +574,14 @@ export async function readTailscaleStatus(remote: RemoteExec): Promise<Tailscale
 /**
  * Reads the current Headscale policy on `remote` (read-only): prefers `headscale policy get`
  * (database mode), falling back to reading `policyPath` (file mode). Returns `""` when no policy
- * is present yet.
+ * is present yet. With `access` it reads as root, as the apply writes it: on a server the user owns
+ * the add-on's policy is in root's folder. A failed read then stops, so that policy is never taken
+ * for an empty one and replaced.
  */
 export async function readHeadscalePolicy(
   remote: RemoteExec,
   policyPath: string = DEFAULT_HEADSCALE_POLICY_PATH,
+  access?: { privilege: HostPrivilege; rootImage: string },
 ): Promise<string> {
   const parsed = HeadscalePolicyPathSchema.safeParse(policyPath);
   if (!parsed.success) {
@@ -604,6 +608,21 @@ for _addon_policy in '${ADDONS_DIR}/headscale/config/policy.hujson' '${CLOUD_ADD
 done`,
     { tolerant: true },
   );
+  if (access !== undefined) {
+    const read = await readAsRoot(
+      remote,
+      access.privilege,
+      access.rootImage,
+      script,
+      "OpsCrew lost the connection while reading Headscale's policy.",
+    );
+    if (read.exitCode === 0) return read.stdout;
+    throw readFailure(
+      read,
+      "OpsCrew could not read Headscale's policy on the server.",
+      "Check that the server and its Docker run, then run the command again.",
+    );
+  }
   const result = await remote.run(script, { timeoutMs: 30_000 });
   if (result.exitCode !== 0) return "";
   return result.stdout;

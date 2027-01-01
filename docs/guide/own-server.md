@@ -37,7 +37,9 @@ change it would make, and changes nothing until you approve that exact list.
   (see [Host your app at home](home-hosting.md)).
 
 If your sudo user needs a password, OpsCrew stops and tells you how to allow passwordless sudo for
-that user (a line in `/etc/sudoers.d/`), or connect as `root` instead.
+that user (a line in `/etc/sudoers.d/`), or connect as `root` instead. Keep it that way: when the
+user loses `sudo` later and is only in the docker group, a change to the private network, public SSH
+or self-hosted monitoring stops before it asks for approval, and says what to change.
 
 ## Step by step
 

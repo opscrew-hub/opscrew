@@ -14,7 +14,7 @@ import {
 import type { PhaseName, RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError, orText } from "@opscrew/core";
 import { IMAGES } from "@opscrew/iac-templates";
-import { type DeployPlan, onOneServer } from "@opscrew/plan-schema";
+import { APP_SERVER, type DeployPlan, onOneServer } from "@opscrew/plan-schema";
 import { CLOUD_TARGET_PROVIDERS } from "@opscrew/providers";
 import type { PhaseDeps } from "../context";
 import {
@@ -25,6 +25,7 @@ import {
   type TailscalePolicyApi,
 } from "../network";
 import { refuseOnOwnSwarm } from "../own/swarm";
+import { refusedBeforeChange } from "../previews/host";
 import { requireNoMoveInProgress } from "../provision/guard";
 import type { NetworkServer } from "../provision/network";
 import { type HostAdapterApi, hasDeployment, serverLogin, serverRemote } from "../shared";
@@ -122,6 +123,12 @@ export function deviceServers(plan: DeployPlan): string[] {
  * OpsCrew created, which becomes root through Docker in the pinned Caddy image, bound into its
  * apply), with the port sshd listens on. The server hosts this app alone when OpsCrew created it,
  * or when no other OpsCrew app is active on it.
+ *
+ * The admin login of the user's own server that lost its sudo and is only in the docker group stops
+ * here, before any approval, as `opscrew provision` stops it: its inspection misses what only root
+ * reads through sudo (sshd's ports, and the record that says whose each network and add-on is), and
+ * a change planned without them could lock the user out or touch another app's.
+ * @throws OpsCrewError `PHASE_PRECONDITION` for such a login.
  */
 export async function networkServer(
   deps: PhaseDeps,
@@ -133,9 +140,9 @@ export async function networkServer(
   const login = await serverLogin(deps, plan, name);
   const remote = (await services.remote?.(name)) ?? (await serverRemote(deps, plan, name));
   const host = services.host ?? { inspect: inspectHost, apply: applyHostPlan };
-  const rootImage = login.own ? undefined : IMAGES.caddy.ref;
+  const rootImage = IMAGES.caddy.ref;
   deps.reporter.step(`Inspecting server ${name} (read-only)`);
-  const facts = await host.inspect(remote, rootImage === undefined ? {} : { rootImage });
+  const facts = await host.inspect(remote, { rootImage });
   await deps.audit.append({
     kind: "remote-exec",
     actor: "opscrew",
@@ -144,14 +151,19 @@ export async function networkServer(
     target: `server ${name}`,
     decision: "allow",
   });
+  const shared = plan.target.provider === "own" && plan.target.shares !== undefined;
+  if (login.own && !shared && facts.privilege === "docker") {
+    throw refusedBeforeChange(
+      "PHASE_PRECONDITION",
+      `The login ${facts.user} on server ${name} becomes root only through Docker (it is in the docker group, without passwordless sudo), so OpsCrew could not read this server's settings: it reads them as root.`,
+      `Give ${facts.user} passwordless sudo again, or connect as root or another user with passwordless sudo (\`${name === APP_SERVER ? "opscrew interview" : "opscrew design"}\` records the login), then run the command again.`,
+    );
+  }
   return {
     name,
     remote,
     facts,
-    apply:
-      rootImage === undefined
-        ? (remote, applied, options) => host.apply(remote, applied, options)
-        : (remote, applied, options) => host.apply(remote, applied, { ...options, rootImage }),
+    apply: (remote, applied, options) => host.apply(remote, applied, { ...options, rootImage }),
     // The network's steps change no SSH setting the host adapter guards.
     verifyLogin: async () => true,
     sshPort: networkSshPort(facts, login.port),

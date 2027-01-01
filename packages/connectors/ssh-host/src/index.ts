@@ -757,6 +757,7 @@ export {
   giteaStepScripts,
   type PlanGiteaOptions,
   planGitea,
+  readGiteaAppToken,
 } from "./gitea";
 export { type GrantParams, GrantParamsSchema, MONITOR_LOGIN } from "./grant";
 export { hostPlanHash } from "./hash";

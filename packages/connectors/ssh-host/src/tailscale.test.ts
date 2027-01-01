@@ -507,6 +507,29 @@ describe("056 Tailscale and Headscale ssh-host step", () => {
     expect(fakeSecret("headscale-key")).toMatch(/^hskey-auth-/);
   });
 
+  it("reads Headscale's policy as root when told how, and never takes a failed read for none (#790)", async () => {
+    const image = `caddy@sha256:${"a".repeat(64)}`;
+    const calls: { command: string; input?: string }[] = [];
+    const server = (exitCode: number, stdout: string): RemoteExec => ({
+      host: "203.0.113.10",
+      async run(command, options): Promise<CommandResult> {
+        calls.push({ command, ...(options?.input === undefined ? {} : { input: options.input }) });
+        return { exitCode, stdout, stderr: "" };
+      },
+    });
+    const access = { privilege: "docker", rootImage: image } as const;
+    expect(await readHeadscalePolicy(server(0, '{"acls":[]}'), undefined, access)).toBe(
+      '{"acls":[]}',
+    );
+    expect(calls[0]?.command).toMatch(/^docker run .*nsenter/);
+    expect(calls[0]?.input).toContain("/srv/opscrew/addons/headscale/config/policy.hujson");
+    await expect(
+      readHeadscalePolicy(server(1, ""), undefined, { privilege: "sudo", rootImage: image }),
+    ).rejects.toThrow(/could not read Headscale's policy/);
+    expect(calls[1]?.command).toMatch(/^sudo -n /);
+    expect(await readHeadscalePolicy(server(1, ""))).toBe("");
+  });
+
   it("binds tailscale0 network-filter ACCEPT rules to -i tailscale0 (anti-spoofing) and flags spoofable rules in parser", async () => {
     const { networkFilterRuleSpecs } = await import("./network-filter");
     const { parseNetworkFilterRules } = await import("./parse");
