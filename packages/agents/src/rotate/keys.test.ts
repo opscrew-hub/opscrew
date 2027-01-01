@@ -1100,6 +1100,20 @@ describe("rotateSshKey: the deploy key off GitHub", () => {
     expect(await w.servers.keys(APP)).toEqual([await deployKeyNow(w)]);
   });
 
+  it("gives Azure DevOps no key that the server didn't get first", async () => {
+    const w = await azure(
+      new ScriptedApprovalHandler(() => {
+        w.servers.offline.add(APP);
+        return true;
+      }),
+    );
+    await failure(w.run());
+    expect(w.handler.requests).toHaveLength(1);
+    expect(w.host.calls).toEqual([]);
+    w.servers.offline.delete(APP);
+    await oldKeyWorks(w);
+  });
+
   it("keeps the old key when Azure DevOps doesn't take the new one", async () => {
     const w = await azure();
     w.host.failing = [SECRET];
