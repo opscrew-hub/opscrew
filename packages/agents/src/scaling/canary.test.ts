@@ -13,6 +13,7 @@ import {
   CANARY_INPUTS,
   checkEnvironmentKey,
   DEPLOY_PAUSED_VARIABLE,
+  IMAGES,
   ROLLBACK_INPUTS,
 } from "@opscrew/iac-templates";
 import { type DeployPlan, readArtifact, writeArtifact } from "@opscrew/plan-schema";
@@ -233,6 +234,76 @@ function twoServers(statuses: Record<string, CanaryStatus | Error>) {
   };
   return { applied, services };
 }
+
+describe("who a canary is read and changed as (#784)", () => {
+  const own = {
+    provider: "own",
+    mode: "vps-compose",
+    arch: "amd64",
+    access: "public",
+    edge: "kamal-proxy",
+  } as const;
+  const planOn = (target: DeployPlan["target"]): DeployPlan => {
+    const base = testPlan();
+    return {
+      ...base,
+      target,
+      scaling: { canary: { enabled: true } },
+      deployment: { ...base.deployment, lastApplyAt: DEPLOYED_AT },
+    };
+  };
+  const cloud = testPlan().target;
+  if (cloud.provider === "own") throw new Error("testPlan runs on a cloud server");
+
+  it.each([
+    ["a server OpsCrew created", cloud, { runAs: "login" }],
+    ["your own server", own, { rootImage: IMAGES.caddy.ref }],
+    [
+      "another app's server, as a second app",
+      { ...own, shares: { app: "first", provider: "hetzner" } },
+      { runAs: "login" },
+    ],
+  ] as [string, DeployPlan["target"], { runAs?: "login"; rootImage?: string }][])(
+    "on %s: status, set, promote and abort",
+    async (_where, target, access) => {
+      const deps = await createTestPhaseDeps({
+        approvalHandler: new ScriptedApprovalHandler(() => true),
+        runner: gitOriginRunner(),
+      });
+      tempRoot = deps.paths.root;
+      const plan = planOn(target);
+      await writeArtifact("plan", deps.paths.files.plan, plan);
+      const github = new FakeCanaryGitHub();
+      await writeWorkflow(deps.paths.root, plan, github);
+      const { services } = twoServers({ app: runningStatus("shop") });
+      const reads: unknown[] = [];
+      const applies: { runAs: unknown; rootImage: string | undefined }[] = [];
+      const recording: CanaryServices = {
+        ...services,
+        github,
+        drift: cleanDrift,
+        readStatus: async (_remote, app, options) => {
+          reads.push(options);
+          return runningStatus(app);
+        },
+        apply: async (_remote, hostPlan, options) => {
+          applies.push({
+            runAs: hostPlan.steps[0]?.params.runAs,
+            rootImage: options.rootImage,
+          });
+          return { applied: ["canary-rollout"], skipped: [] };
+        },
+      };
+      await canaryStatus(deps, recording);
+      await runCanary(deps, { action: "set", percent: 50, services: recording });
+      await runCanary(deps, { action: "promote", services: recording });
+      await runCanary(deps, { action: "abort", services: recording });
+      expect(reads).toEqual(Array(4).fill({ server: "app", ...access }));
+      // Docker makes an own server's login root only in a pinned image; the login step needs none.
+      expect(applies).toEqual(Array(3).fill({ runAs: access.runAs, rootImage: IMAGES.caddy.ref }));
+    },
+  );
+});
 
 describe("the canary's image in the plans of set and abort (#605)", () => {
   const OTHER = `${REPO}@sha256:${"e".repeat(64)}`;

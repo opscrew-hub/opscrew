@@ -218,6 +218,75 @@ function shellRemote(h: ShellHarness, privilege: "root" | "docker" = "root"): Re
   };
 }
 
+describe("a login that becomes root only through Docker (#784)", () => {
+  const ROOT_IMAGE = `caddy:2@sha256:${"d".repeat(64)}`;
+  /** Answers the privilege probe with `docker`, then ends every command with `exit 1`. */
+  const dockerLogin = () => {
+    const calls: { command: string; input: string | undefined }[] = [];
+    const remote: RemoteExec = {
+      host: "127.0.0.1",
+      run: async (command, options) => {
+        if (command.includes("# opscrew-host: privilege")) {
+          return { stdout: "docker\n", stderr: "", exitCode: 0 };
+        }
+        calls.push({ command, input: options?.input });
+        return { stdout: "", stderr: "", exitCode: 1 };
+      },
+    };
+    return { remote, calls };
+  };
+
+  it("reads the status as the deploy user, whose files the canary's are", async () => {
+    const { remote, calls } = dockerLogin();
+    await expect(readCanaryStatus(remote, "shop", { rootImage: ROOT_IMAGE })).rejects.toThrow();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.command).toMatch(/^docker run --rm -i --privileged .*nsenter/);
+    expect(calls[0]?.command).toContain(ROOT_IMAGE);
+    expect(calls[0]?.input).toContain("runuser -u deploy -- sh -c");
+  });
+
+  it("gets past the privilege check to the server with the image, and not without it", async () => {
+    const plan = planCanaryRollout({
+      app: "shop",
+      server: "app",
+      action: "abort",
+      image: DIGEST_A,
+    });
+    const apply = (remote: RemoteExec, rootImage?: string) =>
+      applyHostPlan(remote, plan, {
+        approvedHash: hostPlanHash(plan),
+        command: "opscrew canary abort",
+        verifyLogin: async () => true,
+        ...(rootImage === undefined ? {} : { rootImage }),
+      });
+    const without = dockerLogin();
+    await expect(apply(without.remote)).rejects.toThrow(/given no image to run/);
+    const given = dockerLogin();
+    await expect(apply(given.remote, ROOT_IMAGE)).rejects.not.toThrow(/given no image to run/);
+    expect(given.calls[0]?.command).toContain(ROOT_IMAGE);
+  });
+
+  it("changes a second app's canary as its login, with no root command", async () => {
+    const { remote, calls } = dockerLogin();
+    const plan = planCanaryRollout({
+      app: "shop",
+      server: "app",
+      action: "abort",
+      image: DIGEST_A,
+      runAs: "login",
+    });
+    await expect(
+      applyHostPlan(remote, plan, {
+        approvedHash: hostPlanHash(plan),
+        command: "opscrew canary abort",
+        verifyLogin: async () => true,
+      }),
+    ).rejects.toThrow();
+    expect(calls.length).toBeGreaterThan(0);
+    for (const { command } of calls) expect(command).not.toMatch(/--privileged|sudo|runuser/);
+  });
+});
+
 describe("canary rollout host plans & JSON parsing (058)", () => {
   it("supports only set, promote, and abort host actions (start runs via the deploy workflow)", () => {
     expect(CANARY_ACTIONS).toEqual(["set", "promote", "abort"]);

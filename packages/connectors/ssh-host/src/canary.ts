@@ -142,7 +142,7 @@ export const CanaryRolloutParamsSchema = z
      * server refuses once it restarted again. Absent means never.
      */
     restarts: z.number().int().min(1).optional(),
-    /** Cloud servers run directly as the `deploy` login; own servers run via sudo as `deploy`. */
+    /** Cloud servers run directly as the `deploy` login; own servers run as `deploy` through root. */
     runAs: z.literal("login").optional(),
   })
   .refine((p) => p.action !== "set" || p.percent !== undefined, {
@@ -659,8 +659,8 @@ const PROXY_JSON_MARK = "---OPSCREW_PROXY_JSON---";
 
 /**
  * Reads current canary Compose container and `kamal-proxy list --json` state (read-only), running
- * inside the host plan's privilege wrapper (`asDeploy` via sudo on own servers, direct login on
- * cloud servers). Fails plainly when `app-proxy` cannot be read.
+ * inside the host plan's privilege wrapper (`asDeploy` through root on own servers, in `rootImage`
+ * when only Docker makes the login root; direct login on cloud servers). Fails plainly when `app-proxy` cannot be read.
  */
 export async function readCanaryStatus(
   remote: RemoteExec,
@@ -703,9 +703,9 @@ printf '%s\\n' "$json"`,
     command = asLogin(script);
   } else {
     const privilege = await probePrivilege(remote);
-    if (privilege === "docker") {
+    if (privilege === "docker" && opts.rootImage === undefined) {
       command = asLogin(script);
-    } else if (privilege === "root" || privilege === "sudo") {
+    } else if (privilege === "root" || privilege === "sudo" || privilege === "docker") {
       const call = rootCall(privilege, asDeployUser(script), undefined, opts.rootImage);
       command = call.command;
       input = call.input;
