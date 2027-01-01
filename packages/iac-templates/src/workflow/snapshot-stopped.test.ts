@@ -327,10 +327,11 @@ describe.skipIf(!shWorks())("snapshot.sh take with a stopped folder", { timeout:
     ["the app", "app"],
     ["a companion", "pg"],
   ])("fails, naming %s, when it does not start again on a full disk (#786)", (_, service) => {
-    for (const env of [{ COPY_FAIL: PG, FILL_DISK: "1" }, { COPY_FAIL: PG }]) {
+    const fails = { COPY_FAIL: PG, START_FAIL: `c-${service}` };
+    for (const env of [{ ...fails, FILL_DISK: "1" }, fails]) {
       server();
       rmSync(`${work}/disk-full`, { force: true });
-      const taken = take({ ...env, START_FAIL: `c-${service}` });
+      const taken = take(env);
       expect(taken.status, taken.output).toBe(1);
       expect(taken.output).toContain(
         `${service} did not start again after the copy of its folder.`,
