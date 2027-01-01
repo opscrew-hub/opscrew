@@ -1367,6 +1367,22 @@ describe("the release snapshot on a storage server without services (076, #778)"
       expect(existsSync(taken())).toBe(false);
     });
 
+    it("marks an earlier copy of the same version when the disk is too full for a new one", () => {
+      expect(deploy(OLD).status).toBe(0);
+      const older = `${taken()}/older`;
+      expect(existsSync(older)).toBe(false);
+      write(`${work}/disk-full`, "");
+      const full = deploy(OLD);
+      expect(full.status, full.output).toBe(0);
+      expect(existsSync(`${taken()}/about.json`)).toBe(true);
+      expect(existsSync(older)).toBe(true);
+      // The next copy takes its place, and is the last deploy's again.
+      rmSync(`${work}/disk-full`);
+      expect(deploy(OLD).status).toBe(0);
+      expect(existsSync(`${taken()}/about.json`)).toBe(true);
+      expect(existsSync(older)).toBe(false);
+    });
+
     it.each([
       ["a first deploy", "", "deploy"],
       ["a deploy of the version that runs", NEW, "deploy"],

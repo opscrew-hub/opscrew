@@ -101,6 +101,16 @@ export function snapshotAboutPath(id: string, dir: string = SNAPSHOTS_DIR): stri
 }
 
 /**
+ * The file that says that the snapshot `<id>` in `dir` is of an earlier deploy than the last one
+ * that replaced its version (#778): the disk of that storage server was too full for a newer copy,
+ * which would have replaced the folder and this file with it. It can still be restored by hand, and
+ * a rollback never takes it for a part of the last deploy's snapshot.
+ */
+export function snapshotOlderPath(id: string, dir: string): string {
+  return `${dir}/${id}/older`;
+}
+
+/**
  * The generation of each service's values on the server, in the app's folder (025 plan.md 12.):
  * one `<service> <generation>` line per service rotated there, the generation the rotation record
  * (`opscrew/credentials.yaml`) gives it; a service it does not name has its first values,

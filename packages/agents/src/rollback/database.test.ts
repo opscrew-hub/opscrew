@@ -844,7 +844,10 @@ describe.skipIf(!SH_AVAILABLE)("the database step with a database on an extra se
       `Database: Restore the snapshot taken 2026-10-11 11:30 UTC, when ${WORDS} stopped running. Everything written since is lost. The app's files on server data go back too, to their copy of 2026-10-11 11:28 UTC: files added since are deleted.`,
     );
     expect(data.commands[0]).toBe(
-      readScript("/srv/apps/shop", [`/srv/storage/.snapshots/${hex(TARGET)}/about.json`]),
+      readScript("/srv/apps/shop", [
+        `/srv/storage/.snapshots/${hex(TARGET)}/about.json`,
+        `/srv/storage/.snapshots/${hex(TARGET)}/older`,
+      ]),
     );
     await chosen.leave();
     const line = `${hex(TARGET)} snapshot ${EXPIRY}\n`;
@@ -893,6 +896,25 @@ describe.skipIf(!SH_AVAILABLE)("the database step with a database on an extra se
       `The snapshots of ${WORDS} are of different deploys (on the app's server at 2026-10-11 11:30 UTC and server data at 2026-10-09 08:00 UTC): a later deploy could not copy the data on every server, as when a disk is too full. Together they are no state the app was ever in, so the rollback can't restore them. What the app's server and server data keep can still be restored: roll back with --database keep, then run \`opscrew restore ${hex(TARGET)} --env staging --only db\` or \`opscrew restore ${hex(TARGET)} --env staging --only data\`. Nothing was changed.`,
     );
   });
+
+  it.each([
+    // The files' disk was full at the last deploy, an hour after the first: the copy says so.
+    ["the files'", "2026-10-11T10:30:00Z", true],
+    // The app's disk was: its part is taken last, so it can't be older than the files'.
+    ["the app's", "2026-10-11T12:30:00Z", false],
+  ])(
+    "offers no set where %s part is of a deploy an hour earlier (#778)",
+    async (_, files, marked) => {
+      const { app, data, step } = await split({ storage: "sftp-links" });
+      await app.snapshot(hex(TARGET), TAKEN);
+      await data.snapshot(hex(TARGET), files, [FILES], ON_VOLUME);
+      if (marked) await data.write(`${ON_VOLUME}/${hex(TARGET)}/older`, "");
+      expect((await step()).choice).toBe("keep");
+      expect((await failure(step({ database: "snapshot" }))).message).toContain(
+        `The snapshots of ${WORDS} are of different deploys`,
+      );
+    },
+  );
 
   it("says that the files stay when there was no folder to copy yet (#778)", async () => {
     const { app, data, step } = await split({ storage: "sftp-links" });

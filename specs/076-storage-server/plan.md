@@ -477,12 +477,14 @@ Research R9 Q3 as written, with these choices:
     running version keeps serving. A part the other server already took stays: it is a true copy of
     the running version's data, and the next deploy replaces it.
   - **Too little disk on either server** is a warning, as on the app's own server, and the deploy goes
-    on without that server's part. An older snapshot of the same version there stays: a failure
-    never deletes data.
+    on without that server's part. An older snapshot of the same version there stays, as a failure
+    never deletes data, with the file `older` in it, until a new copy takes its place.
   - **The rollback restores every server's part or none.** It offers the snapshot only when each
-    server that holds a part has it complete, and their times are within the longest the Git host lets
-    one job run, so a set of an older part and a new one is never offered as one. Otherwise it names
-    the server that lacks its part and the `opscrew restore … --only` of what the others hold.
+    server that holds a part has it complete and all are of one deploy: none is marked `older`, the
+    app's server's part, taken last, isn't older than another's (beyond 5 minutes of clock
+    difference), and all are within the longest the Git host lets one job run. Otherwise it names the
+    server that lacks its part, or each part's time, and the `opscrew restore … --only` of what the
+    servers hold.
   - **Why not stop the deploy on a full disk:** it would differ from the app's own server, where a full
     disk never blocks a fix from going out.
 

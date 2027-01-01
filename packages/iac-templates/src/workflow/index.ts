@@ -362,6 +362,7 @@ export {
   SNAPSHOT_SCRIPT,
   type SnapshotPart,
   snapshotAboutPath,
+  snapshotOlderPath,
   snapshotParts,
 } from "./snapshots";
 export {

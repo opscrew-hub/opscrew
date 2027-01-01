@@ -21,6 +21,7 @@ import {
   schemaRecordPath,
   shellQuote,
   snapshotAboutPath,
+  snapshotOlderPath,
   snapshotParts,
   storageSnapshotsDir,
 } from "@opscrew/iac-templates";
@@ -593,6 +594,8 @@ export async function databaseStep(
   const abouts = new Map<string, About>();
   const missing: string[] = [];
   const unreached: string[] = [];
+  /** Whether a server says its part is older than the last deploy's (#778). */
+  let older = false;
   const folders = new Map<string, AppFolder>();
   if (snapshots && targetHex !== undefined && about !== undefined) {
     // A folder without about.json (0.2.4's) holds no complete snapshot.
@@ -603,8 +606,11 @@ export async function databaseStep(
     for (const server of restoring) {
       const extra = await reach(server);
       // The storage server keeps its snapshots on its volume (076).
-      const path = snapshotAboutPath(targetHex, storageSnapshotsDir(plan, server));
-      const read = await extra?.read([path]);
+      const dir = storageSnapshotsDir(plan, server);
+      const path = snapshotAboutPath(targetHex, dir);
+      const marker = snapshotOlderPath(targetHex, dir);
+      const stored = plan.servers?.find(({ name }) => name === server)?.storage !== undefined;
+      const read = await extra?.read(stored ? [path, marker] : [path]);
       if (extra === undefined || read === undefined) {
         unreached.push(server);
         continue;
@@ -614,6 +620,7 @@ export async function databaseStep(
       const part = partText === undefined ? undefined : aboutOf(partText);
       if (part !== undefined) abouts.set(server, part);
       else missing.push(server);
+      if (read.has(marker)) older = true;
     }
   }
   const taken = abouts.get(APP_SERVER)?.taken ?? [...abouts.values()][0]?.taken;
@@ -635,7 +642,7 @@ export async function databaseStep(
     why.snapshot = `${where} ${missing.length > 1 ? "keep" : "keeps"} no complete snapshot of ${input.words}: a deploy takes one when it replaces a version, and ${each} those of the last ${keepSnapshotsOf(plan)}.${stillRestored(run, abouts, targetHex as string)}`;
     // Nobody asked: without this, only the deploy's log would say that a server took none.
     if (abouts.size > 0 && options.database === undefined) deps.reporter.warn(why.snapshot);
-  } else if (takenApart(plan, abouts)) {
+  } else if (older || takenApart(plan, abouts)) {
     const times = [...abouts].map(
       ([server, { taken: at }]) => `${serverWords(server)} at ${formatUtc(at)}`,
     );
@@ -889,13 +896,19 @@ function storedFiles(abouts: ReadonlyMap<string, About>): string {
     .join("");
 }
 
+/** How far apart two servers' clocks may be. */
+const CLOCKS_APART_MS = 5 * 60_000;
+
 /**
  * True when `abouts` can't be of one deploy, which takes every server's part in one job, so within
- * the longest the Git host gives a job: a disk too full for a copy lets the deploy go on, and an
- * older snapshot of the same version stays on that server.
+ * the longest the Git host gives a job, and the app's server's last: a disk too full for a copy lets
+ * the deploy go on, and an older snapshot of the same version stays on that server.
  */
 function takenApart(plan: DeployPlan, abouts: ReadonlyMap<string, About>): boolean {
   const times = [...abouts.values()].map((about) => Date.parse(about.taken));
+  const own = abouts.get(APP_SERVER);
+  if (own !== undefined && Math.max(...times) - Date.parse(own.taken) > CLOCKS_APART_MS)
+    return true;
   return Math.max(...times) - Math.min(...times) > mostJobMinutes(plan.cicd.provider) * 60_000;
 }
 
