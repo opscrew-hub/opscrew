@@ -384,13 +384,14 @@ describe("what OpsCrew says of a runner's key (127, FR-12703, FR-12706)", () => 
   const said = (
     outcome: Parameters<typeof reportRunnerSopsOutcome>[1],
     file: string | undefined = FILE,
+    plan = keyedPlan(),
   ) => {
     const lines: string[] = [];
     const push = (line: string) => lines.push(line);
     reportRunnerSopsOutcome(
       { reporter: { step: push, info: push, warn: push, error: push, success: push } },
       outcome,
-      file === undefined ? undefined : keyedPlan(),
+      file === undefined ? undefined : plan,
     );
     return lines.join("\n");
   };
@@ -429,5 +430,30 @@ describe("what OpsCrew says of a runner's key (127, FR-12703, FR-12706)", () => 
     expect(text).toContain(`git secret removeperson ${email}`);
     expect(text).toContain("only encrypting the file again with a new one replaces it");
     expect(text.match(/Then replace every value it could open\./g)).toHaveLength(3);
+  });
+
+  it("names the folder of the app's plain files once the plan has none and the key went (D8)", () => {
+    const id = `age1${"q".repeat(58)}`;
+    const folder = "/srv/apps/shop/.files";
+    for (const removed of [
+      { removedRunnerKeys: { shop: [{ kind: "age" as const, id }] } },
+      { removedRunnerAgeRecipients: { shop: id } },
+    ]) {
+      const text = said(removed);
+      expect(text.split(folder)).toHaveLength(2);
+      expect(text).toContain("delete that folder on each server");
+      // The app still reads such files, or its folder goes with the app.
+      const plan = keyedPlan();
+      plan.environment = {
+        ...plan.environment,
+        encryptedFiles: [{ file: "config/a.enc.json", mountPath: "/app/a.json" }],
+      };
+      expect(said(removed, FILE, plan)).not.toContain(folder);
+      const teardown = { purpose: "teardown", steps: [] } as unknown as HostPlan;
+      expect(said({ ...removed, plan: teardown })).not.toContain(folder);
+    }
+    // No key of this app went.
+    expect(said({ removedRunnerAgeRecipients: { other: id } })).not.toContain(".files");
+    expect(said({ runnerAgeRecipients: { shop: id } })).not.toContain(".files");
   });
 });

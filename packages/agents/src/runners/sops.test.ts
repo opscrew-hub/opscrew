@@ -63,7 +63,8 @@ describe("desiredRunnerSops & reportRunnerSopsOutcome (FR-11608, D5, D7)", () =>
       { removedRunnerAgeRecipients: { shop: recipient } },
       plan,
     );
-    expect(warns).toHaveLength(1);
+    expect(warns).toHaveLength(2);
+    expect(warns[1]).toContain("/srv/apps/shop/.files");
     expect(warns[0]).toContain(recipient);
     expect(warns[0]).toContain(".sops.yaml");
     expect(warns[0]).toContain("sops updatekeys");

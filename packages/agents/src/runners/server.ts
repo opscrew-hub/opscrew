@@ -14,7 +14,13 @@ import {
   OpsCrewError,
   sha256Hex,
 } from "@opscrew/core";
-import { LOCAL_TOOLS, runnerLabel, TOOLS } from "@opscrew/iac-templates";
+import {
+  APPS_DIR,
+  ENCRYPTED_FILES_DIR,
+  LOCAL_TOOLS,
+  runnerLabel,
+  TOOLS,
+} from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import type { HostPlanOutcome } from "../shared";
@@ -110,7 +116,8 @@ function ownKeyTool(opensWith: EncryptionToolFacts["opensWith"]): EncryptionTool
 /**
  * Says the public half of each key a `runner-sops` step made on a runner and how the file gets
  * open to it (FR-11608, FR-12703), and for each one it removed how the file gets closed to it and
- * that the values need replacing (116 D5, FR-12706). Never handles or prints any private key.
+ * that the values need replacing (116 D5, FR-12706), and where the plain files of a removed
+ * `environment.encryptedFiles` are. Never handles or prints any private key.
  */
 export function reportRunnerSopsOutcome(
   deps: Pick<PhaseDeps, "reporter">,
@@ -176,6 +183,21 @@ export function reportRunnerSopsOutcome(
         `Removed the runner's ${row.keyName} for ${app} (${email === undefined ? key.id : `${email}, fingerprint ${key.id}`}). ${row.replaceKey(named, email)}.${rest} ${after}`,
       );
     }
+  }
+  const app = plan?.app.name ?? "";
+  const keyWent = [outcome.removedRunnerAgeRecipients, outcome.removedRunnerKeys].some(
+    (removed) => removed?.[app] !== undefined,
+  );
+  // Also for a setting taken out of opscrew/plan.yaml by hand, where `env set` says nothing.
+  if (
+    keyWent &&
+    plan?.environment?.encryptedFiles === undefined &&
+    outcome.plan?.purpose !== "teardown" &&
+    outcome.plan?.purpose !== "undo"
+  ) {
+    deps.reporter.warn(
+      `If ${app} read files of the repository that its deploys decrypted (environment.encryptedFiles), the plain files of earlier deploys stay on its servers, in ${APPS_DIR}/${app}/${ENCRYPTED_FILES_DIR}. Once a deploy without them runs, delete that folder on each server.`,
+    );
   }
 }
 
