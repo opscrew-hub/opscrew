@@ -164,6 +164,10 @@ otherwise. A terminal asks with the default selected; when only keep is offered,
 offered is refused before any change, with the reason (for example "The server keeps no complete
 snapshot of 3f2a1c9 …") and the choices there are, ending "Nothing was changed.".
 
+With data on several servers, the snapshot is offered only when each of them has its complete part
+of it, all from one deploy. Otherwise the rollback names the server that lacks its part and gives the
+[`opscrew restore`](snapshots.md#restoring) command for what the others still hold.
+
 When it is done, the result says what happened to the database, for example "The database was
 restored from the snapshot taken 2026-10-31 10:01 UTC.".
 
@@ -182,7 +186,8 @@ the moment just before the release:
 - **What:** everything a [snapshot by hand](snapshots.md#what-a-snapshot-holds-and-where-it-is)
   copies while it runs: each [PostgreSQL](https://www.postgresql.org/), [MySQL](https://www.mysql.com/), [MariaDB](https://mariadb.org/) and [MongoDB](https://www.mongodb.com/) database with its own image's
   dump tool, Valkey, Redis and Dragonfly, and the app's [SQLite](databases.md#sqlite) files, on the
-  app's server and on [its other servers](split-placement.md). The services that must stop for
+  app's server and on [its other servers](split-placement.md), and the files on a
+  [storage server](object-storage.md) of kind `sftp-links`. The services that must stop for
   their copy are included when `deploy.snapshotStop` names them, and each stops alone, for a
   moment, while it is copied. When `deploy.snapshotStop` is absent, it names the
   [ClickHouse](https://clickhouse.com/) and [Neo4j](https://neo4j.com/) services, which hold an
@@ -191,7 +196,8 @@ the moment just before the release:
   data as it was when that version stopped running.
 - **Where:** in `.snapshots` in the app's folder on each server, for example
   `/srv/apps/shop/.snapshots`, in the app's folder on your computer, or in the stack's
-  `snapshots` volume in your Portainer. Only the deploy user can read the files. No password is
+  `snapshots` volume in your Portainer. A [storage server](snapshots.md#a-storage-server) keeps
+  its part on its storage volume. Only the deploy user can read the files. No password is
   ever on a command line, and no dumped value is printed. `opscrew snapshot list` lists them
   (`before a release`).
 - **How many:** the snapshots of the last 3 versions stay; older ones are deleted at the next
@@ -201,8 +207,12 @@ the moment just before the release:
   10% free, before or after a dump, the deploy goes ahead without a snapshot and its log has a
   warning; that version then has no snapshot to restore. A deploy also takes longer by the time the
   dump takes.
-- **A dump that fails** for any other reason stops the deploy before the release command, and the
-  version running keeps serving. The run's message names the log on the server
+- **Files on a storage server:** each release copies all of them, so they take their size once more on
+  the storage volume for each version kept, and a large folder makes each deploy longer. The copy
+  needs their size plus 1 GiB free. Without that, the deploy goes ahead, and the rollback to that
+  version can't restore the snapshot on any server.
+- **A dump or copy that fails** for any other reason, on any of the servers, stops the deploy before
+  the release command, and the version running keeps serving. The run's message names the log on the server
   (`.snapshots/snapshot.log` in the app's folder); it can quote data from the database, so it is
   never printed.
 
@@ -404,7 +414,10 @@ refused there, since the app would stay stopped until someone approved the run. 
 ### What a snapshot doesn't hold
 
 The app's files in object storage (its bucket at R2, Hetzner or Spaces) stay as they are on a
-rollback. A database on another server ([split placement](split-placement.md)) is in the snapshot,
+rollback. The files on a [storage server](object-storage.md) of kind `sftp-links` are in the
+snapshot: restoring it puts them back as they were and deletes those added since. An app whose only
+data is on such a server takes no snapshot before a release: OpsCrew takes one when there is a
+database, SQLite or a kept folder too. A database on another server ([split placement](split-placement.md)) is in the snapshot,
 and down migrations reach it too, since they run where the release command does.
 
 Sites ([Cloudflare's hosting](cloudflare-hosting.md), [GitHub Pages](github-pages.md)) and

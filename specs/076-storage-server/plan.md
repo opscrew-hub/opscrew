@@ -470,6 +470,21 @@ Research R9 Q3 as written, with these choices:
 - **Space** (FR-7632): before copying, free space on the volume at least the folder's size plus
   1 GiB, else nothing is taken and the message says how much is needed.
 - **Off-site:** unchanged; the part is one more file of the snapshot.
+- **Before each release** (#778, 2027-01-01): a storage server that runs no Compose service takes its
+  part in its own step of the deploy job, before the app's server takes its part and switches. What
+  the deploy does when one server's part works and another's fails:
+  - **A failed copy on either server** stops the job before the release command and the switch, so the
+    running version keeps serving. A part the other server already took stays: it is a true copy of
+    the running version's data, and the next deploy replaces it.
+  - **Too little disk on either server** is a warning, as on the app's own server, and the deploy goes
+    on without that server's part. An older snapshot of the same version there stays: a failure
+    never deletes data.
+  - **The rollback restores every server's part or none.** It offers the snapshot only when each
+    server that holds a part has it complete, and their times are within the longest the Git host lets
+    one job run, so a set of an older part and a new one is never offered as one. Otherwise it names
+    the server that lacks its part and the `opscrew restore … --only` of what the others hold.
+  - **Why not stop the deploy on a full disk:** it would differ from the app's own server, where a full
+    disk never blocks a fix from going out.
 
 ### 13. Drills
 
