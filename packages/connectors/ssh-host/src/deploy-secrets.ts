@@ -212,8 +212,7 @@ export function planDeploySecrets(app: string, change: DeploySecretsChange): Hos
   const added = sorted(given.filter((name) => !there.includes(name)));
   const changed = sorted(given.filter((name) => there.includes(name) && !same.includes(name)));
   const removed = sorted(there.filter((name) => !given.includes(name) && !kept.includes(name)));
-  const unchanged =
-    look.state === "whole" && added.length + changed.length + removed.length === 0;
+  const unchanged = look.state === "whole" && added.length + changed.length + removed.length === 0;
   const list = (what: string, names: readonly string[]) =>
     names.length === 0 ? [] : [`${what}: ${names.join(", ")}`];
   const reason = [

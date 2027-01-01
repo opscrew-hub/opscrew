@@ -13,10 +13,10 @@ import {
   postgresLogins,
   postgresPooler,
   requireWebProcess,
+  secretsOnServer,
   storageVolumeKey,
   storageVolumesOf,
   targetArch,
-  secretsOnServer,
 } from "@opscrew/plan-schema";
 import { appRoot } from "../app-root";
 import { ACTIONS, type PinArch } from "../pins";

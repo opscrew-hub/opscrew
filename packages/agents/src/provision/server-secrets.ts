@@ -80,8 +80,7 @@ export async function requireServerSecrets(
       ? source.client.secretExists(source.remote, name, { sure: true })
       : source.api.actionsSecretExists(source.owner, source.repo, name);
   const host = "client" in source ? source.platform.displayName : "GitHub";
-  const repository =
-    "client" in source ? source.remote.fullPath : `${source.owner}/${source.repo}`;
+  const repository = "client" in source ? source.remote.fullPath : `${source.owner}/${source.repo}`;
   if (await exists(RECOVERY_KEY_SECRET)) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",

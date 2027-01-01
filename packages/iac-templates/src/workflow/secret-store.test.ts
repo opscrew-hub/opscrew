@@ -49,7 +49,7 @@ function on(
   plan: DeployPlan,
   host: CicdProvider,
   more: Record<string, unknown> = {},
-  secrets: "server" | undefined = "server",
+  secrets: "server" | "host" = "server",
 ): DeployPlan {
   const { workflowPath: _path, registry: _registry, ...cicd } = plan.cicd;
   return DeployPlanSchema.parse({
@@ -58,7 +58,7 @@ function on(
     environment: {
       deploySource: { from: "main" },
       runner: "server",
-      ...(secrets === undefined ? {} : { secrets }),
+      ...(secrets === "host" ? {} : { secrets }),
     },
     ...more,
   });
@@ -91,10 +91,10 @@ const APPS: Record<string, () => DeployPlan> = {
   "a native game with a database": () => nativeGame(true),
 };
 const CASES = HOST_IDS.flatMap((host) => Object.keys(APPS).map((app) => [host, app] as const));
-const planOf = (host: Host, app: string, secrets?: "none") => {
+const planOf = (host: Host, app: string, secrets?: "host") => {
   const plan = APPS[app]?.();
   if (plan === undefined) throw new Error(app);
-  return on(plan, host, {}, secrets === "none" ? undefined : "server");
+  return on(plan, host, {}, secrets);
 };
 const context = (app: string) =>
   ctx(app === "a web app" ? {} : { originTls: undefined, serverAgent: undefined });
@@ -109,12 +109,15 @@ function readFromHost(host: Host, text: string): string[] {
   const found =
     host === "gitlab-ci"
       ? [...text.matchAll(/\$\{?(OPSCREW_[A-Z0-9_]+)/g)]
-      : [...text.matchAll(/(?:secrets|vars)\.([A-Za-z0-9_]+)|secrets\[/g)];
+      : [...text.matchAll(/\$\{\{[^}]*\}\}/g)].flatMap(([expression]) => [
+          ...expression.matchAll(/\b(?:secrets|vars)\.([A-Za-z0-9_]+)|\bsecrets\b/g),
+        ]);
   return [...new Set(found.map((match) => match[1] ?? match[0]))].sort();
 }
 
 /** GitLab's inputs and the variables OpsCrew's own script sets. */
-const GITLAB_OWN = /^OPSCREW_(MODE|TARGET|ROLLBACK_TO|CLOUD_JOB|CLOUD_ARGS|CLOUD_RUNNER|DEPLOY_[UG]ID|RUN_ID)$/;
+const GITLAB_OWN =
+  /^OPSCREW_(MODE|TARGET|ROLLBACK_TO|CLOUD_JOB|CLOUD_ARGS|CLOUD_RUNNER|DEPLOY_[UG]ID|RUN_ID|APPS_DIR|EDGE_DIR|CONTROLLER_ROLLBACK|SNAPSHOT_FUNCTIONS)$/;
 
 describe("no secret at the Git host but the job's own (122, FR-12206, SC-12201)", () => {
   it.each(CASES)("%s: %s", (host, app) => {
@@ -134,7 +137,7 @@ describe("no secret at the Git host but the job's own (122, FR-12206, SC-12201)"
     expect(deploySecretNamesFor(plan).filter((name) => !allowed.includes(name))).toEqual([]);
 
     // The same plan with its secrets at the host names more: the search finds them.
-    const before = readFromHost(host, textOf(planOf(host, app, "none"), context(app)));
+    const before = readFromHost(host, textOf(planOf(host, app, "host"), context(app)));
     expect(before).toContain(native ? "OPSCREW_GAME_AGENT_TOKEN" : "OPSCREW_APP_ENV");
   });
 
@@ -167,6 +170,7 @@ describe("no secret at the Git host but the job's own (122, FR-12206, SC-12201)"
       storedDeployValues(plan, c).map(({ name, optional }) => (optional ? `${name}?` : name));
     expect(names(planOf("github-actions", "a web app"), ctx())).toEqual([
       "OPSCREW_APP_ENV",
+      "OPSCREW_SERVICE_DB_ENV",
       "OPSCREW_ORIGIN_TLS",
       "OPSCREW_AGENT_URL?",
       "OPSCREW_AGENT_TOKEN?",
@@ -209,7 +213,9 @@ describe("the steps of GitHub, Forgejo and Gitea (122, FR-12205)", () => {
         const scripts = steps.filter(({ run }) => run !== undefined);
         expect(scripts[0]?.name, app).toBe(CHECK);
         const used = steps.findIndex(({ name }) => name === USED);
-        const check = steps.findIndex(({ name }) => /healthy|^Check .*\.service$|keeps running|responds/.test(name ?? ""));
+        const check = steps.findIndex(({ name }) =>
+          /healthy|^Check .*\.service$|keeps running|responds/.test(name ?? ""),
+        );
         expect(used, app).toBeGreaterThan(check);
         if (app === "a web app") {
           expect(steps[used]?.if).toContain("steps.start.outputs.waiting != 'true'");
@@ -220,7 +226,7 @@ describe("the steps of GitHub, Forgejo and Gitea (122, FR-12205)", () => {
 
   it("renders no such step for a plan with its secrets at the Git host", () => {
     for (const [host, app] of CASES) {
-      const text = textOf(planOf(host, app, "none"), context(app));
+      const text = textOf(planOf(host, app, "host"), context(app));
       expect(text).not.toContain(SECRET_STORE.folder);
     }
   });
@@ -262,10 +268,7 @@ describe.skipIf(process.platform === "win32")("the store read in a real shell (1
     const set = `${SECRET_STORE.folder}-${id}`;
     for (const [name, value] of Object.entries(values)) write(join(app(), set, name), value);
     const names = Object.keys(values).sort().join(" ");
-    write(
-      join(app(), set, "version"),
-      `id=${id}\ntime=2027-01-01T00:00:00Z\nnames=${names}\n`,
-    );
+    write(join(app(), set, "version"), `id=${id}\ntime=2027-01-01T00:00:00Z\nnames=${names}\n`);
     write(join(app(), SECRET_STORE.lock), "");
     rmSync(join(app(), SECRET_STORE.folder), { recursive: true, force: true });
     symlinkSync(set, join(app(), SECRET_STORE.folder));
@@ -284,6 +287,7 @@ describe.skipIf(process.platform === "win32")("the store read in a real shell (1
   const values = () => ({
     OPSCREW_APP_ENV: `STRIPE=${fakeSecret("stripe-live-key")}\nMODE=a b%c "d" $e\n`,
     OPSCREW_ORIGIN_TLS: "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
+    OPSCREW_SERVICE_DB_ENV: "POSTGRES_DB=shop\n",
     OPSCREW_BASIC_AUTH: "team:x$y",
   });
   const plan = () => planOf("github-actions", "a web app");
@@ -303,14 +307,16 @@ describe.skipIf(process.platform === "win32")("the store read in a real shell (1
     store(values());
     const run = sh(checkScript());
     expect(run).toMatchObject({ status: 0, output: "" });
-    expect(readFileSync(join(dir, "tmp/opscrew-deploy-secrets"), "utf8")).toBe("aaaa1111bbbb2222\n");
+    expect(readFileSync(join(dir, "tmp/opscrew-deploy-secrets"), "utf8")).toBe(
+      "aaaa1111bbbb2222\n",
+    );
   });
 
   it.each<[string, () => void, string]>([
     ["there is none", () => {}, "are missing"],
     [
       "a secret the plan needs isn't in it",
-      () => store({ OPSCREW_APP_ENV: "A=1\n" }),
+      () => store({ OPSCREW_APP_ENV: "A=1\n", OPSCREW_SERVICE_DB_ENV: "" }),
       "are incomplete: OPSCREW_ORIGIN_TLS is missing",
     ],
     [
@@ -385,7 +391,8 @@ describe.skipIf(process.platform === "win32")("the store read in a real shell (1
     });
     // The game's own name, as the plan has it.
     const named = part.replaceAll(`/srv/apps/${game.app.name}`, "/srv/apps/shop");
-    const then = 'printf "%s|%s|%s\\n" "$_url" "$_token" "$_rcon" > "$RUNNER_TEMP/got"; env > "$RUNNER_TEMP/env"';
+    const then =
+      'printf "%s|%s|%s\\n" "$_url" "$_token" "$_rcon" > "$RUNNER_TEMP/got"; env > "$RUNNER_TEMP/env"';
     expect(sh(`${named}\n${then}\n`).status).toBe(0);
     expect(readFileSync(join(dir, "tmp/got"), "utf8")).toBe(
       `wss://dashboard.example.com/game-agent|${token}|${"p".repeat(24)}\n`,

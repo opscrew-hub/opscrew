@@ -87,6 +87,7 @@ import {
   createdServices,
 } from "./created";
 import { composeTakeOver, cryptDataMovedStep, cryptUnlockStep } from "./crypt-unlock";
+import { deployJobName } from "./deploy-job";
 import {
   envFileValues,
   nativeGameUploads,
@@ -95,7 +96,6 @@ import {
   uploadEnvFiles,
   uploadValues,
 } from "./deploy-values";
-import { deployJobName } from "./deploy-job";
 import {
   deployedStep,
   inSummary,
@@ -168,7 +168,9 @@ import {
   DISPATCH_BY_HAND,
   DOCKER_CONTEXT_HOST,
   deployBranchIf,
+  deploySecretSource,
   deploysInPlace,
+  FORGE_REGISTRY_TOKEN_SECRET,
   githubEnvironment,
   hasReleaseDbEnv,
   hasWorkerDbEnv,
@@ -200,10 +202,8 @@ import {
   valuesOnlyMayGoBack,
   WORKER_DB_ENV,
   workflowStart,
-  FORGE_REGISTRY_TOKEN_SECRET,
-  deploySecretSource,
 } from "./shared";
-import { OFFSITE_ENV_FILE, OFFSITE_ENV_SECRET, snapshotScript } from "./snapshot-script";
+import { OFFSITE_ENV_SECRET, snapshotScript } from "./snapshot-script";
 import {
   migratedParts,
   releaseSnapshotServers,
@@ -325,8 +325,10 @@ export {
   companionServices,
   DEPLOY_SECRETS,
   deploySecretName,
+  deploySecretSource,
   deploysInPlace,
   environmentTag,
+  FORGE_REGISTRY_TOKEN_SECRET,
   filesFolder,
   githubEnvironment,
   hasReleaseDbEnv,
@@ -346,8 +348,6 @@ export {
   supercronicArch,
   VALUES_ONLY_INPUT,
   WORKER_DB_ENV,
-  FORGE_REGISTRY_TOKEN_SECRET,
-  deploySecretSource,
 } from "./shared";
 export {
   RESTORE_APPROVAL_FILE,

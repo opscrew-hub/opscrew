@@ -29,12 +29,7 @@ import { shellQuote } from "../runtime/services";
 import { agentSecretOf, agentVariablesOf, connectionLines, connectionParts } from "./agent-hosts";
 import { PIPELINE_FACTS } from "./git-host-facts";
 import { type DeployValue, deployValueEnv, readSecretName, storeReadLines } from "./secret-store";
-import {
-  MOVE_HELD_TEST,
-  opscrew,
-  printfFormat,
-  provisionCommand,
-} from "./shared";
+import { MOVE_HELD_TEST, printfFormat, provisionCommand } from "./shared";
 
 /** Per-environment bearer token secret for the game-server action agent (ADR 0043 D2). */
 export const GAME_AGENT_TOKEN_SECRET = "OPSCREW_GAME_AGENT_TOKEN";
@@ -88,10 +83,7 @@ export function nativeGameAgentValues(plan: DeployPlan): readonly DeployValue[] 
   if (linuxGsmOf(plan) === undefined || gameServerAgentOf(plan) === undefined) return [];
   if (nativeRconVariable(plan) === undefined) return agentConnection();
   const rcon = { name: GAME_RCON_PASSWORD_SECRET };
-  return [
-    ...agentConnection(),
-    linuxGsmRconToken(plan) ? { ...rcon, optional: true } : rcon,
-  ];
+  return [...agentConnection(), linuxGsmRconToken(plan) ? { ...rcon, optional: true } : rcon];
 }
 
 /**

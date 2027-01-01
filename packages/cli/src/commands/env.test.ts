@@ -728,7 +728,16 @@ describe("opscrew env add", () => {
       expect(alone.errors).toContain("--runner server --secrets server");
 
       const ctx = projectContext(project);
-      const code = await run(ctx, "env", "set", "prod", "--runner", "server", "--secrets", "server");
+      const code = await run(
+        ctx,
+        "env",
+        "set",
+        "prod",
+        "--runner",
+        "server",
+        "--secrets",
+        "server",
+      );
       expect(code, ctx.errors).toBe(0);
       expect(ctx.output).toContain("stay on its own server");
       expect(ctx.output).toContain("It stops anyone from reading");

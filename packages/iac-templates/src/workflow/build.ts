@@ -23,9 +23,9 @@ import {
   buildsOnRunner,
   cpuCheck,
   DEPLOY_SECRETS,
-  deploySecretSource,
   DIGEST_REF_PATTERN,
   DOCKER_CONTEXT_HOST,
+  deploySecretSource,
   environmentName,
   environmentTag,
   filesFolder,
@@ -455,7 +455,11 @@ function dockerfileSteps(plan: DeployPlan): string[] {
   const values = [
     `build-args: ${secret(plan, DEPLOY_SECRETS.buildEnv)}`,
     ...(plan.app.build?.githubToken === true
-      ? ["secrets: |", ...secrets.map((value) => `  ${value}`), "  GITHUB_TOKEN=${{ github.token }}"]
+      ? [
+          "secrets: |",
+          ...secrets.map((value) => `  ${value}`),
+          "  GITHUB_TOKEN=${{ github.token }}",
+        ]
       : secrets.map((value) => `secrets: ${value}`)),
   ];
   if (!sealsImage(plan)) {

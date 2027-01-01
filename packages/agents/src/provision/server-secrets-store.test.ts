@@ -126,13 +126,15 @@ describe("the deploy secrets are written on the app's server (122, FR-12204)", (
     const { deps, store, approvals, commands } = await setup();
     const result = await store();
     const files: string[] = [];
-    for (const dir of [deps.paths.files.plansDir, deps.paths.auditDir]) {
-      const names = await readdir(dir);
-      expect(names, dir).not.toEqual([]);
-      for (const name of names) files.push(await readFile(join(dir, name), "utf8"));
-    }
+    const dir = deps.paths.files.plansDir;
+    for (const name of await readdir(dir)) files.push(await readFile(join(dir, name), "utf8"));
+    expect(files).not.toEqual([]);
+    const audited = deps.audit.entries;
+    expect(audited).not.toEqual([]);
     const said = deps.reporter.lines;
-    const seen = [JSON.stringify([approvals, said, commands, result]), ...files].join("\n");
+    const seen = [JSON.stringify([approvals, said, audited, commands, result]), ...files].join(
+      "\n",
+    );
     expect(seen).toContain("OPSCREW_APP_ENV");
     for (const value of [VALUE, TOKEN, ...Object.values(values)]) {
       expect(seen).not.toContain(value);

@@ -106,9 +106,7 @@ describe("what keeps the deploy secrets at the Git host (122, FR-12202)", () => 
   });
 
   it("refuses encrypted data", async () => {
-    const [message] = refusals(
-      await onServer({ dataEncryption: { backing: "file", sizeGb: 20 } }),
-    );
+    const [message] = refusals(await onServer({ dataEncryption: { backing: "file", sizeGb: 20 } }));
     expect(message).toContain("its key would be on the disk it encrypts");
     expect(message).toContain("turn the encryption off");
   });

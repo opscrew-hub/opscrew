@@ -127,7 +127,7 @@ describe("JSON Schema export", () => {
               additionalProperties: false,
             },
             build: { enum: ["github", "runner"] },
-            secrets: { enum: ["environment", "prefixed"] },
+            secrets: { enum: ["environment", "prefixed", "server"] },
           },
         },
         portainer: { properties: { access: { enum: ["local", "subdomain"] } } },

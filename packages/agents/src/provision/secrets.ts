@@ -1432,7 +1432,7 @@ export interface SecretPlace {
    * `server`: not at the Git host but on the app's own server, under its unprefixed name
    * (`environment.secrets: server`, feature 122).
    */
-  kind?: "server";
+  on?: "server";
 }
 
 /**
@@ -1442,7 +1442,7 @@ export interface SecretPlace {
  */
 export function deploySecretPlace(plan: DeployPlan, unprefixed: string): SecretPlace {
   if (deploySecretSource(plan, unprefixed) === "server") {
-    return { name: unprefixed, kind: "server" };
+    return { name: unprefixed, on: "server" };
   }
   const environment = secretsEnvironment(plan);
   const name = deploySecretName(plan, unprefixed);
@@ -1474,7 +1474,7 @@ export async function setSecretAt(
     fromServer?: true;
   } = {},
 ): Promise<void> {
-  if (place.kind === "server") throw noServerWriter("The secret was not changed.");
+  if (place.on === "server") throw noServerWriter("The secret was not changed.");
   const { api, owner, repo } = github;
   if (deps.sealedSecrets !== undefined) {
     // Stored after this run, when nobody here can ask GitHub for its date.
@@ -1622,7 +1622,7 @@ export async function deleteSecretAt(
   place: SecretPlace,
   phase?: PhaseName,
 ): Promise<void> {
-  if (place.kind === "server") throw noServerWriter("The secret was not deleted.");
+  if (place.on === "server") throw noServerWriter("The secret was not deleted.");
   const { api, owner, repo } = github;
   if (deps.sealedSecrets !== undefined) {
     deps.sealedSecrets.recordDelete(
@@ -1668,7 +1668,7 @@ const secretAt = ({ name, environment }: SecretPlace): SecretPlace =>
 
 /** A secret's name with where it lives, when that is a GitHub environment. */
 export function placeText(place: SecretPlace): string {
-  if (place.kind === "server") return `${place.name} (on the app's server)`;
+  if (place.on === "server") return `${place.name} (on the app's server)`;
   return place.environment === undefined
     ? place.name
     : `${place.name} (in the GitHub environment ${place.environment})`;

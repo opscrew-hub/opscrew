@@ -1,6 +1,14 @@
 // Feature 122: the store of an app's deploy secrets on its own server, and the host plan that
 // writes it (T12202, FR-12203, FR-12204, SC-12203).
-import { existsSync, lstatSync, readdirSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  readdirSync,
+  readlinkSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import type { RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
@@ -22,9 +30,10 @@ const V1 = "aaaa1111bbbb2222";
 const V2 = "cccc3333dddd4444";
 const NONE: DeploySecretsLook = { state: "none", names: [], same: [] };
 
-const values = () => ({
-  OPSCREW_APP_ENV: `STRIPE=${fakeSecret("stripe-live-key")}\nEMPTY=\n`,
-  OPSCREW_ORIGIN_TLS: `-----BEGIN X-----\n${fakeSecret("cloudflare-token")}\n-----END X-----\n`,
+/** A set of deploy secrets; each `turn` has other values, but for the empty one. */
+const values = (turn = 1) => ({
+  OPSCREW_APP_ENV: `STRIPE=${fakeSecret("stripe-live-key")}${turn}\nEMPTY=\n`,
+  OPSCREW_ORIGIN_TLS: `-----BEGIN X-----\n${fakeSecret("cloudflare-token")}${turn}\n-----END X-----\n`,
   OPSCREW_RELEASE_DB_ENV: "",
 });
 
@@ -130,8 +139,7 @@ describe.skipIf(process.platform === "win32")("the store in a real shell (122, F
 
   const folder = () => shell.native("/srv/apps/shop");
   const inStore = (name: string) => shell.read(`/srv/apps/shop/.deploy-secrets/${name}`);
-  const sets = () =>
-    readdirSync(folder()).filter((name) => /^\.deploy-secrets-/.test(name));
+  const sets = () => readdirSync(folder()).filter((name) => /^\.deploy-secrets-/.test(name));
 
   async function planned(
     set: Record<string, string>,
@@ -187,9 +195,13 @@ describe.skipIf(process.platform === "win32")("the store in a real shell (122, F
   });
 
   it("replaces the set whole: changed and new ones sent, the rest taken over, old ones gone", async () => {
-    const first = { ...values(), OPSCREW_AGENT_TOKEN: fakeSecret("cloudflare-token"), OPSCREW_OLD: "x" };
+    const first = {
+      ...values(),
+      OPSCREW_AGENT_TOKEN: fakeSecret("cloudflare-token"),
+      OPSCREW_OLD: "x",
+    };
     await write(first, V1);
-    const next = { ...values(), OPSCREW_RELEASE_DB_ENV: "" };
+    const next = values(2);
     const { sent } = await write(next, V2, ["OPSCREW_AGENT_TOKEN"]);
     expect(inStore("OPSCREW_APP_ENV")).toBe(next.OPSCREW_APP_ENV);
     expect(inStore("OPSCREW_AGENT_TOKEN")).toBe(first.OPSCREW_AGENT_TOKEN);
@@ -208,10 +220,10 @@ describe.skipIf(process.platform === "win32")("the store in a real shell (122, F
   ])("leaves the old set whole when %s", async (_what, cut) => {
     const first = values();
     await write(first, V1);
-    const plan = await planned(values(), V2);
+    const plan = await planned(values(2), V2);
     const [step] = plan.steps;
     if (step === undefined) throw new Error("no step");
-    const next = values();
+    const next = values(2);
     const sending = Object.fromEntries(
       deploySecretsToSend(plan).map((name) => [name, (next as Record<string, string>)[name] ?? ""]),
     );
@@ -228,9 +240,9 @@ describe.skipIf(process.platform === "win32")("the store in a real shell (122, F
     const first = values();
     await write(first, V1);
     for (const broken of ["base64", "sync", "ln"]) {
-      const plan = await planned(values(), V2);
+      const plan = await planned(values(2), V2);
       shell.stub(broken, "exit 1");
-      await expect(write(values(), V2, [], plan)).rejects.toThrow(OpsCrewError);
+      await expect(write(values(2), V2, [], plan)).rejects.toThrow(OpsCrewError);
       rmSync(shell.native(`/bin/${broken}`));
       for (const [name, value] of Object.entries(first)) expect(inStore(name)).toBe(value);
       expect(readlinkSync(`${folder()}/.deploy-secrets`)).toBe(`.deploy-secrets-${V1}`);
@@ -240,10 +252,10 @@ describe.skipIf(process.platform === "win32")("the store in a real shell (122, F
 
   it("writes nothing when the store changed since the plan was made", async () => {
     await write(values(), V1);
-    const stale = await planned(values(), V2);
-    const other = values();
+    const stale = await planned(values(2), V2);
+    const other = values(3);
     await write(other, "eeee5555ffff6666");
-    await expect(write(values(), V2, [], stale)).rejects.toThrow("changed since this plan");
+    await expect(write(values(2), V2, [], stale)).rejects.toThrow("changed since this plan");
     expect(inStore("OPSCREW_APP_ENV")).toBe(other.OPSCREW_APP_ENV);
   });
 
@@ -275,11 +287,15 @@ describe.skipIf(process.platform === "win32")("the store in a real shell (122, F
 
   it("writes as the deploy user only, in an app's folder that is there", async () => {
     await expect(
-      applyTo(planDeploySecrets("gone", { version: V1, look: NONE, given: ["OPSCREW_A"], keep: [] })),
+      applyTo(
+        planDeploySecrets("gone", { version: V1, look: NONE, given: ["OPSCREW_A"], keep: [] }),
+      ),
     ).rejects.toThrow("isn't there");
     shell.stub("id", "echo root");
     await expect(
-      applyTo(planDeploySecrets("shop", { version: V1, look: NONE, given: ["OPSCREW_A"], keep: [] })),
+      applyTo(
+        planDeploySecrets("shop", { version: V1, look: NONE, given: ["OPSCREW_A"], keep: [] }),
+      ),
     ).rejects.toThrow("as the login deploy");
     expect(existsSync(`${folder()}/.deploy-secrets`)).toBe(false);
   });
@@ -327,7 +343,13 @@ describe("reading the store over SSH (122)", () => {
     await readDeploySecrets(remote, "shop", {}, "sudo");
     expect(seen[0]).not.toContain("runuser");
     expect(seen[1]).toMatch(/^sudo -n sh -c .*runuser -u deploy --/);
-    const change = { version: V1, look: NONE, given: ["OPSCREW_A"], keep: [], runAs: "root" } as const;
+    const change = {
+      version: V1,
+      look: NONE,
+      given: ["OPSCREW_A"],
+      keep: [],
+      runAs: "root",
+    } as const;
     const [step] = planDeploySecrets("shop", change).steps;
     if (step === undefined) throw new Error("no step");
     expect(stepScripts(planDeploySecrets("shop", change), step).asDeploy).toBe(true);
@@ -335,7 +357,8 @@ describe("reading the store over SSH (122)", () => {
 
   it("refuses a name or a value the store can't take, without showing it", async () => {
     const remote = {} as RemoteExec;
-    for (const set of [{ "../x": "a" }, { OPSCREW_A: "a\0b" }, { PATH: "a" }]) {
+    const sets: Record<string, string>[] = [{ "../x": "a" }, { OPSCREW_A: "a\0b" }, { PATH: "a" }];
+    for (const set of sets) {
       await expect(readDeploySecrets(remote, "shop", set)).rejects.toThrow("starts with OPSCREW_");
     }
   });

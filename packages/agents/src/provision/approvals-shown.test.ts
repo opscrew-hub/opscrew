@@ -140,6 +140,7 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "provision/replica.ts": { named: 2 },
   "provision/secrets-consent.ts": { applying: 1 },
   "provision/secrets.ts": { applying: 3 },
+  "provision/server-secrets.ts": { planned: 1 },
   "provision/shared-cloudflare.ts": { planned: 1 },
   "provision/stale-root.ts": { applying: 1 },
   "provision/storage.ts": { planned: 1 },

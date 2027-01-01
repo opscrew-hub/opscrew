@@ -97,7 +97,7 @@ describe("no value goes to the Git host for a plan that keeps them on the server
     const plan = onServer();
     expect(deploySecretPlace(plan, DEPLOY_SECRETS.appEnv)).toEqual({
       name: "OPSCREW_APP_ENV",
-      kind: "server",
+      on: "server",
     });
     for (const name of [DEPLOY_SECRETS.buildEnv, FORGE_REGISTRY_TOKEN_SECRET]) {
       expect(deploySecretPlace(plan, name)).toEqual({ name });
