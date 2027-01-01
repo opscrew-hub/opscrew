@@ -69,6 +69,7 @@ import {
   type OwnServerSession,
   ownServerLoginCheck,
 } from "../shared/own-server";
+import { type EncryptedKeyServices, runnerKey, runnerKeySecret } from "./keys";
 import {
   allowRunnerOn,
   checkedRepositoryUrl,
@@ -86,7 +87,6 @@ import {
 } from "./repository";
 import {
   desiredRunner,
-  desiredRunnerSops,
   removeKeptRegistrations,
   reportRunnerSopsOutcome,
   runnerCalls,
@@ -104,7 +104,7 @@ export type RunnerHostServices = Pick<
 >;
 
 /** What the runner machine flows use: the machine's services and the Git platform's runner API. */
-export interface MachineRunnerServices extends RunnerRepositoryServices {
+export interface MachineRunnerServices extends RunnerRepositoryServices, EncryptedKeyServices {
   /** The runner machine of `runner: host` (default: SSH with its recorded login, ssh-host). */
   runnerMachine?: RunnerHostServices;
 }
@@ -1130,13 +1130,17 @@ export async function applyMachineRunner(
   if (arch !== record.arch) await updateRunnerHost(deps.paths, name, (r) => ({ ...r, arch }));
   await requirePlannedArch(deps.paths.root, plan, arch);
   const runner = await desiredRunner(plan, { arch, host: record.login.host }, repository);
-  const sops = desiredRunnerSops(plan, arch);
   const app = plan.app.name;
+  const key = await runnerKey(deps, plan, {
+    arch,
+    found: facts.runners.find((found) => found.app === app),
+    ask: services,
+  });
   const hostPlan = planRunnerHost(
     facts,
     {
       repositoryUrl: repositoryUrl(repository),
-      runners: [{ app, runner, ...(sops !== undefined ? { sops } : {}) }],
+      runners: [{ app, runner, ...(key !== undefined ? { sops: key.desired } : {}) }],
       ...hardeningOf(record.harden, session),
     },
     command,
@@ -1150,6 +1154,7 @@ export async function applyMachineRunner(
     command,
     phase: input.phase,
     ...(input.planOnly === true ? { planOnly: true } : {}),
+    secrets: async (steps) => runnerKeySecret(key, steps),
     ...runnerCalls(deps, async () => repository, {
       phase: input.phase,
       own: { plan, host: record.login.host },

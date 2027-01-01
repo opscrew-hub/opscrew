@@ -1,4 +1,4 @@
-import { readdir, readFile, stat } from "node:fs/promises";
+import { readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type {
   ApplyOptions,
@@ -8,7 +8,8 @@ import type {
   RunnerFact,
 } from "@opscrew/connector-ssh-host";
 import type { ApprovalRequest, RemoteExec } from "@opscrew/contracts";
-import { findExecutable, OpsCrewError, sha256Hex } from "@opscrew/core";
+import { ENCRYPTION_TOOLS, findExecutable, OpsCrewError, sha256Hex } from "@opscrew/core";
+import { dotenvxKeyPair, sealDotenvx, sopsDotenv, sopsValue } from "@opscrew/core/testing";
 import { TOOLS } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
@@ -35,7 +36,7 @@ import {
   ownPlan,
 } from "../testing";
 import { applyRunnerSettings, checkRunnerRepository } from "./github";
-import { planServerRunner, runnerTokens } from "./server";
+import { desiredRunnerSops, planServerRunner, runnerTokens } from "./server";
 
 /** `plan` with its deploy job on the server's runner (`environment.runner: server`). */
 function onServerRunner(plan: DeployPlan, name?: string): DeployPlan {
@@ -328,6 +329,73 @@ describe.skipIf(!findExecutable("git"))("the server's runner in provision and de
     expect(gone.host?.differences.find((d) => d.area === "github-runner")).toMatchObject({
       restoredByProvision: true,
     });
+  });
+
+  it("gives the runner the key of the encrypted file with the host plan, and drift sees it in place", async () => {
+    const { deploys } = ENCRYPTION_TOOLS.dotenvx;
+    const row = ENCRYPTION_TOOLS.dotenvx as { deploys: boolean };
+    row.deploys = true;
+    try {
+      const s = await runnerProject();
+      const file = ".env.production";
+      await writeArtifact(
+        "plan",
+        s.deps.paths.files.plan,
+        DeployPlanSchema.parse({
+          ...(await readArtifact("plan", s.deps.paths.files.plan)),
+          environment: { runner: "server", encryptedEnvFile: file },
+        }),
+      );
+      const { privateKey, publicKey } = dotenvxKeyPair();
+      await writeFile(
+        join(s.root, file),
+        `DOTENV_PUBLIC_KEY_PRODUCTION=${publicKey}\nTOKEN=${sealDotenvx(privateKey, "value")}\n`,
+      );
+      s.deps.env.DOTENV_PRIVATE_KEY_PRODUCTION = privateKey;
+      await provision(s);
+      const apply = s.runnerHost.applies.at(-1);
+      expect(apply?.plan.steps.find((step) => step.id === "runner-sops")).toMatchObject({
+        state: "change",
+        params: { kind: "given", tool: "dotenvx", id: publicKey },
+      });
+      expect(apply?.options.secrets?.runnerKey).toBe(
+        Buffer.from(`${privateKey}\n`).toString("base64"),
+      );
+      expect(await everywhere(s)).not.toContain(privateKey);
+
+      const sops = {
+        ...{ keyPresent: false, keyMode: null, recipient: null, sopsSha256: null },
+        given: [{ tool: "dotenvx" as const, id: publicKey, whole: true }],
+      };
+      const { facts } = s.runnerHost;
+      s.runnerHost.facts = { ...facts, runners: facts.runners.map((r) => ({ ...r, sops })) };
+      delete s.deps.env.DOTENV_PRIVATE_KEY_PRODUCTION;
+      const report = await runDrift(s.deps, { services: s.services });
+      expect(report.host?.differences.filter((d) => d.area === "runner-sops")).toEqual([]);
+    } finally {
+      row.deploys = deploys;
+    }
+  });
+
+  it("drift doesn't take a SOPS runner's key for one to remove", async () => {
+    const s = await runnerProject();
+    await provision(s);
+    const plan = DeployPlanSchema.parse({
+      ...(await readArtifact("plan", s.deps.paths.files.plan)),
+      environment: { runner: "server", encryptedEnvFile: ".env.production" },
+    });
+    await writeArtifact("plan", s.deps.paths.files.plan, plan);
+    await writeFile(join(s.root, ".env.production"), sopsDotenv({ TOKEN: sopsValue("token") }));
+    const sops = {
+      keyPresent: true,
+      keyMode: "600",
+      recipient: `age1${"q".repeat(58)}`,
+      sopsSha256: desiredRunnerSops(plan, "amd64")?.sha256 ?? "",
+    };
+    const { facts } = s.runnerHost;
+    s.runnerHost.facts = { ...facts, runners: facts.runners.map((r) => ({ ...r, sops })) };
+    const report = await runDrift(s.deps, { services: s.services });
+    expect(report.host?.differences.filter((d) => d.area === "runner-sops")).toEqual([]);
   });
 
   it("refuses a public repository until the fork-PR policy change is approved", async () => {

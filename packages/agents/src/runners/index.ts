@@ -13,6 +13,15 @@ export {
 } from "./cloud";
 export { type GithubSettingsChange, type RunnerGitHubApi, SAFE_FORK_PR_POLICY } from "./github";
 export {
+  type EncryptedKeyQuestion,
+  type EncryptedKeyServices,
+  KEY_FILE_VARIABLE,
+  type RunnerKey,
+  requireKeyOpensFile,
+  runnerKey,
+  runnerKeySecret,
+} from "./keys";
+export {
   type LocalRunner,
   type LocalRunnerServices,
   localRunnerEnv,

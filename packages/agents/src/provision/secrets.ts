@@ -74,6 +74,7 @@ import { USER_TOKENS, userTokenValue } from "../rotate/inventory";
 import { assertValuesCurrent } from "../rotate/record";
 import { tokenFirstSeen } from "../rotate/record-tokens";
 import { readPendingRotation, unfinishedRotation } from "../rotate/values-pending";
+import { requireKeyOpensFile } from "../runners/keys";
 import {
   type AppEnvironment,
   type AssembleAppEnvOptions,
@@ -233,11 +234,12 @@ function givenValuesFile(
 }
 
 /**
- * Stops before anything changes when the file {@link buildAppEnvironment} will read is encrypted.
- * @throws OpsCrewError `INVALID_INPUT` ({@link readValuesFile}).
+ * Stops before anything changes when the file {@link buildAppEnvironment} will read is encrypted, and
+ * when a key given for the environment's encrypted file doesn't open it.
+ * @throws OpsCrewError `INVALID_INPUT` ({@link readValuesFile}), or {@link requireKeyOpensFile}'s.
  */
 export async function requireReadableValues(
-  deps: Pick<PhaseDeps, "paths" | "env" | "interactive">,
+  deps: Pick<PhaseDeps, "paths" | "env" | "interactive" | "redactor">,
   services: ProvisionServices,
   plan?: DeployPlan,
 ): Promise<void> {
@@ -259,6 +261,7 @@ export async function requireReadableValues(
       );
     }
   }
+  if (encrypted !== undefined && plan !== undefined) await requireKeyOpensFile(deps, plan);
   const given = givenValuesFile(deps, services);
   if (given === undefined) return;
   if (encrypted !== undefined && sameProjectFile(deps.paths.root, given.file, encrypted.file)) {

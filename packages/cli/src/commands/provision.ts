@@ -85,6 +85,7 @@ import { addEnvOption, type ChosenEnvironment, chooseEnvironment } from "../ui/e
 import { printNextSteps } from "../ui/output";
 import { cancelled, type UiPrompts } from "../ui/prompts";
 import { recoveryOptions, userPath } from "../ui/recovery";
+import { encryptedKeyPrompt } from "../ui/encrypted-key-prompt";
 import { createStorageKeyPrompt } from "../ui/storage-key-prompt";
 
 /** Flags shared by `provision` and `dns`. */
@@ -595,6 +596,7 @@ export async function runInfraCommand(
                 askEnvBatch: createEnvBatchPrompt(promptsOf(ctx), flag, ctx.stdout),
                 askCheckWebhook: checkWebhookPrompt(promptsOf(ctx)),
                 askStorageKey: createStorageKeyPrompt(promptsOf(ctx), ctx.stdout),
+                askEncryptedKey: encryptedKeyPrompt(promptsOf(ctx)),
                 askPagesVerification: pagesVerificationPrompt(promptsOf(ctx)),
               }
             : {}),

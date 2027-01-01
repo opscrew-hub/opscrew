@@ -252,6 +252,9 @@ export interface HostPlanOutcome extends HostChangeResult {
   runnerAgeRecipients?: Readonly<Record<string, string>>;
   /** Public age recipients removed by `runner-sops` removal steps, keyed by app name. */
   removedRunnerAgeRecipients?: Readonly<Record<string, string>>;
+  /** The runners' GnuPG keys, and the keys besides SOPS's that were removed (`ApplyResult`). */
+  runnerGpgKeys?: ApplyResult["runnerGpgKeys"];
+  removedRunnerKeys?: ApplyResult["removedRunnerKeys"];
 }
 
 /** The hashes of the host plans shown (`outcomes`, in order), and whether any was applied. */
@@ -443,6 +446,10 @@ export async function applyApprovedHostPlan(
       : {}),
     ...(result.removedRunnerAgeRecipients !== undefined
       ? { removedRunnerAgeRecipients: result.removedRunnerAgeRecipients }
+      : {}),
+    ...(result.runnerGpgKeys !== undefined ? { runnerGpgKeys: result.runnerGpgKeys } : {}),
+    ...(result.removedRunnerKeys !== undefined
+      ? { removedRunnerKeys: result.removedRunnerKeys }
       : {}),
   };
 }

@@ -54,6 +54,7 @@ import { chooseOption } from "../ui/options";
 import { printNextSteps } from "../ui/output";
 import { checkPortainerCert, PORTAINER_CERT_DESCRIPTION } from "../ui/portainer";
 import { startQuestion } from "../ui/retarget";
+import { encryptedKeyPrompt } from "../ui/encrypted-key-prompt";
 import { createStorageKeyPrompt } from "../ui/storage-key-prompt";
 import {
   addHostKeyOption,
@@ -420,6 +421,7 @@ async function runCommand(
     ...(ctx.isInteractive
       ? {
           askStorageKey: createStorageKeyPrompt(promptsOf(ctx), ctx.stdout),
+          askEncryptedKey: encryptedKeyPrompt(promptsOf(ctx)),
           askPagesVerification: pagesVerificationPrompt(promptsOf(ctx), {
             what: "the move",
             rerun: "opscrew retarget",

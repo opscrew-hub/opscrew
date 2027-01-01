@@ -6,7 +6,14 @@
  */
 import type { AnyRunner, ApplyOptions, DesiredRunnerSops } from "@opscrew/connector-ssh-host";
 import type { PhaseName } from "@opscrew/contracts";
-import { listText, OpsCrewError, sha256Hex } from "@opscrew/core";
+import {
+  ENCRYPTION_TOOLS,
+  type EncryptionToolFacts,
+  isSharedKeyTool,
+  listText,
+  OpsCrewError,
+  sha256Hex,
+} from "@opscrew/core";
 import { LOCAL_TOOLS, runnerLabel, TOOLS } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
@@ -90,18 +97,48 @@ export function desiredRunnerSops(
   return { version: pin.version, url: asset.url, sha256: asset.sha256, arch };
 }
 
+/** The row of the tool whose readers each have a key of their own that `opensWith` uses. */
+function ownKeyTool(opensWith: EncryptionToolFacts["opensWith"]): EncryptionToolFacts {
+  const found = Object.values(ENCRYPTION_TOOLS).find(
+    (row) => row.key === "own" && row.opensWith === opensWith,
+  );
+  if (found === undefined) throw new Error(`no tool opens its files with ${opensWith}`);
+  return found;
+}
+
 /**
- * Reports the public half of a runner's age key after `runner-sops` installs it (FR-11608), and
- * reminds the user to remove the public key from `.sops.yaml` and rotate values when a runner's
- * key is removed (D5). Never handles or prints any private key.
+ * Says the public half of each key a `runner-sops` step made on a runner and how the file gets
+ * open to it (FR-11608, FR-12703), and for each one it removed how the file gets closed to it and
+ * that the values need replacing (116 D5, FR-12706). Never handles or prints any private key.
  */
 export function reportRunnerSopsOutcome(
   deps: Pick<PhaseDeps, "reporter">,
-  outcome: Pick<HostPlanOutcome, "runnerAgeRecipients" | "removedRunnerAgeRecipients">,
+  outcome: Partial<
+    Pick<
+      HostPlanOutcome,
+      | "plan"
+      | "runnerAgeRecipients"
+      | "removedRunnerAgeRecipients"
+      | "runnerGpgKeys"
+      | "removedRunnerKeys"
+    >
+  >,
   plan?: Pick<DeployPlan, "app" | "environment">,
 ): void {
   const file = plan?.environment?.encryptedEnvFile;
+  const named = file ?? "<file>";
+  const ownKey = (app: string, kind: string) =>
+    outcome.plan?.steps.some(
+      ({ id, params }) => id === "runner-sops" && params.app === app && params.kind === kind,
+    ) === true;
+  const opened = `so that the runner can decrypt ${file ?? "the encrypted file"}. The private key stays on the runner and never leaves it.`;
   for (const [app, recipient] of Object.entries(outcome.runnerAgeRecipients ?? {})) {
+    if (ownKey(app, "age")) {
+      deps.reporter.info(
+        `Runner age public key for ${app}: ${recipient}\n${ownKeyTool("reader").addKey(named)}, ${opened}`,
+      );
+      continue;
+    }
     const updateCmd = file === undefined ? "sops updatekeys <file>" : `sops updatekeys ${file}`;
     deps.reporter.info(
       `Runner age public key for ${app}: ${recipient}\nAdd this public key to .sops.yaml and run \`${updateCmd}\` so the runner can decrypt ${file ?? "the encrypted file"}. The private key stays on the runner and never leaves it.`,
@@ -111,6 +148,31 @@ export function reportRunnerSopsOutcome(
     deps.reporter.warn(
       `Removed the runner's age key for ${app} (${recipient}). Remove that public key from .sops.yaml, run \`sops updatekeys\` and \`sops rotate\`, and change every value it could open.`,
     );
+  }
+  for (const [app, { fingerprint, email, publicKey }] of Object.entries(
+    outcome.runnerGpgKeys ?? {},
+  )) {
+    deps.reporter.info(
+      `Runner GnuPG public key for ${app} (${email}, fingerprint ${fingerprint}):\n${publicKey}\n${ownKeyTool("gpg").addKey(named, email)}, ${opened}`,
+    );
+  }
+  for (const [app, keys] of Object.entries(outcome.removedRunnerKeys ?? {})) {
+    for (const key of keys) {
+      const after = "Then replace every value it could open.";
+      if (key.kind === "given") {
+        if (!isSharedKeyTool(key.tool)) continue;
+        const { keyName, replaceKey } = ENCRYPTION_TOOLS[key.tool];
+        deps.reporter.warn(
+          `Removed the copy of the ${key.tool} ${keyName} ${key.id} from the runner of ${app}. Everyone who reads the file has the same key, so only encrypting the file again with a new one replaces it: ${replaceKey(named)}. ${after}`,
+        );
+        continue;
+      }
+      const email = key.kind === "gpg" ? key.email : undefined;
+      const row = ownKeyTool(key.kind === "gpg" ? "gpg" : "reader");
+      deps.reporter.warn(
+        `Removed the runner's ${row.keyName} for ${app} (${email === undefined ? key.id : `${email}, fingerprint ${key.id}`}). ${row.replaceKey(named, email)}. ${after}`,
+      );
+    }
   }
 }
 
@@ -127,16 +189,13 @@ export async function planServerRunner(
   server: { arch: "amd64" | "arm64"; host: string },
 ): Promise<{
   step?: AnyRunner;
-  sops?: DesiredRunnerSops;
   settings?: GithubSettingsChange;
   refusal?: string;
 }> {
   if (plan.environment?.runner !== "server") return {};
   const check = await checkRunnerRepository(repository, plan);
-  const sops = desiredRunnerSops(plan, server.arch);
   return {
     step: await desiredRunner(plan, server, repository),
-    ...(sops !== undefined ? { sops } : {}),
     ...check,
   };
 }

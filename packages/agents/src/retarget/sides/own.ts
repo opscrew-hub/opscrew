@@ -57,7 +57,10 @@ import { sshSide } from "./ssh";
 import type { MoveSide, SideStop } from "./types";
 
 /** What an own side reaches the server with: the host adapter and logins (fakes in tests). */
-export type OwnSideServices = Pick<ProvisionServices, "own" | "runnerGitHub" | "gitPlatform">;
+export type OwnSideServices = Pick<
+  ProvisionServices,
+  "own" | "runnerGitHub" | "gitPlatform" | "askEncryptedKey"
+>;
 
 /** A new own side's choices from the command line (a script's `--host-key`, `--password-logins`). */
 export type OwnSideOptions = Pick<ProvisionOptions, "hostKey" | "passwordLogins">;
