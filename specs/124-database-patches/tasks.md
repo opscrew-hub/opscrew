@@ -1,7 +1,7 @@
 # Tasks: Database patches through provision (124)
 
-One pull request, `claude/124-database-patches`. It starts after the lead's decisions in `plan.md`; a
-"no" there removes the named part.
+One pull request, `claude/124-database-patches`. D1 to D8 of `plan.md` are
+decided as recommended. Part A is T12401 to T12404, part B the rest.
 
 - [ ] T12401 The pins, the list and the rule
   - **Owns:** `packages/iac-templates/src/pins.ts`, `src/pins-carry.ts`, `src/catalog/earlier-pins.ts`,

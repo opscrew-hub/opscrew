@@ -1,6 +1,6 @@
 # Implementation plan: Database patches through provision (124)
 
-**Status:** proposed. Each "Decide" waits for the lead.
+**Status:** decided by the lead on 2027-01-01: D1 to D8 as recommended. "Decide" below marks what was open.
 
 ## Design
 
