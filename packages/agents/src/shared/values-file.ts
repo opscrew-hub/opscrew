@@ -12,6 +12,7 @@ import {
   isEncryptedValue,
   listText,
   OpsCrewError,
+  orText,
   readTextIfExists,
 } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
@@ -108,7 +109,15 @@ export function sameProjectFile(root: string, a: string, b: string): boolean {
 /** Variable names declared in `plan.environment.encryptedEnvFile` (read without ever decrypting). */
 export interface EncryptedEnvNames {
   file: string;
+  /** What encrypted it. */
+  tool: EncryptionTool;
+  /** Empty when {@link unread}. */
   names: ReadonlySet<string>;
+  /**
+   * The file is encrypted as a whole, so nothing here tells which variables it has. Nobody guesses
+   * them: the deploy, which decrypts the file, checks its names (FR-12705).
+   */
+  unread?: true;
 }
 
 /**
@@ -147,11 +156,23 @@ export async function readEncryptedEnvFile(
 }
 
 /**
+ * What the first boot of a server OpsCrew creates installs so that its runner opens the encrypted
+ * file: the login `deploy` can't install it later. Undefined for none.
+ */
+export async function firstBootPackages(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
+): Promise<readonly string[] | undefined> {
+  if (plan.environment?.runner !== "server") return undefined;
+  const tool = (await readEncryptedEnvFile(deps, plan))?.tool;
+  return tool === undefined ? undefined : ENCRYPTION_TOOLS[tool].packages;
+}
+
+/**
  * Reads the variable names declared in `plan.environment.encryptedEnvFile` without ever decrypting
  * it (feature 116, FR-11610, D6). Returns `undefined` when `encryptedEnvFile` is not set.
  * @throws OpsCrewError `INVALID_INPUT` when the file is missing, is not an encrypted dotenv file,
- * is damaged, or contains any non-empty plain (unencrypted) value; and when it is encrypted with a
- * tool whose files OpsCrew's deploys don't decrypt yet (feature 127).
+ * is damaged, or contains any non-empty plain (unencrypted) value.
  */
 export async function readEncryptedEnvNames(
   deps: Pick<PhaseDeps, "paths">,
@@ -160,14 +181,13 @@ export async function readEncryptedEnvNames(
 ): Promise<EncryptedEnvNames | undefined> {
   const file = plan.environment?.encryptedEnvFile;
   if (file === undefined) return undefined;
-  const { encrypt } = ENCRYPTION_TOOLS.SOPS;
   const text = await readTextIfExists(join(deps.paths.root, file));
   if (text === undefined) {
     throw new OpsCrewError(
       "INVALID_INPUT",
       `${file} does not exist, and opscrew/plan.yaml names it as environment.encryptedEnvFile. ${stopped}`,
       {
-        hint: `Create and encrypt ${file} with SOPS and age, or clear environment.encryptedEnvFile with \`opscrew env set --no-encrypted-env-file\`.`,
+        hint: `Create and encrypt ${file}, or clear environment.encryptedEnvFile with \`opscrew env set --no-encrypted-env-file\`.`,
       },
     );
   }
@@ -180,8 +200,10 @@ export async function readEncryptedEnvNames(
   ) {
     throw new OpsCrewError(
       "INVALID_INPUT",
-      `${file} is not a SOPS-encrypted dotenv file. ${stopped}`,
-      { hint: `${encrypt(file)}, then run the command again.` },
+      `${file} is not a dotenv file encrypted with ${orText(Object.keys(ENCRYPTION_TOOLS))}. ${stopped}`,
+      {
+        hint: `Encrypt it with one of them, then run the command again. With SOPS: ${ENCRYPTION_TOOLS.SOPS.encrypt(file)}.`,
+      },
     );
   }
   if (parsed.damage !== undefined) {
@@ -201,14 +223,10 @@ export async function readEncryptedEnvNames(
       },
     );
   }
-  if (!tool.deploys) {
-    throw new OpsCrewError(
-      "INVALID_INPUT",
-      `${file} is encrypted with ${parsed.tool}, and OpsCrew's deploys don't decrypt that yet. ${stopped}`,
-      {
-        hint: `${encrypt(file)}, or clear environment.encryptedEnvFile with \`opscrew env set --no-encrypted-env-file\`, then run the command again.`,
-      },
-    );
-  }
-  return { file, names: new Set(parsed.names) };
+  return {
+    file,
+    tool: parsed.tool,
+    names: new Set(parsed.names),
+    ...(tool.readable === undefined ? { unread: true as const } : {}),
+  };
 }

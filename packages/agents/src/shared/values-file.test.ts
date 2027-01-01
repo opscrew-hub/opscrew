@@ -15,7 +15,7 @@ import {
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { createProject, createTestPhaseDeps, testPlan } from "../testing";
-import { readEncryptedEnvFile, readEncryptedEnvNames } from "./values-file";
+import { firstBootPackages, readEncryptedEnvFile, readEncryptedEnvNames } from "./values-file";
 
 const PLAIN = "written-in-plain-text";
 const FILES: Readonly<
@@ -70,19 +70,15 @@ describe.each(tools)("environment.encryptedEnvFile encrypted with %s", (tool) =>
   const { path, good, damaged, plain } = FILES[tool];
   const plan = planWith(path);
 
-  it("is recognised, and deploys or is refused as not decrypted yet", async () => {
+  it("is recognised, with its names where the tool leaves them readable", async () => {
     const { deps, write } = await projectOf(plan);
     await write(good);
     expect(await readEncryptedEnvFile(deps, plan)).toMatchObject({ tool });
-    const names = readEncryptedEnvNames(deps, plan);
-    if (ENCRYPTION_TOOLS[tool].deploys) {
-      expect((await names)?.names).toEqual(new Set(["API_KEY"]));
-    } else {
-      await expect(names).rejects.toMatchObject({
-        code: "INVALID_INPUT",
-        message: `${path} is encrypted with ${tool}, and OpsCrew's deploys don't decrypt that yet. Nothing was changed.`,
-      });
-    }
+    expect(await readEncryptedEnvNames(deps, plan)).toEqual(
+      ENCRYPTION_TOOLS[tool].readable === undefined
+        ? { file: path, tool, names: new Set(), unread: true }
+        : { file: path, tool, names: new Set(["API_KEY"]) },
+    );
   });
 
   it("is refused when it is missing, plain or damaged, or has a plain value", async () => {
@@ -91,7 +87,9 @@ describe.each(tools)("environment.encryptedEnvFile encrypted with %s", (tool) =>
     expect(await readEncryptedEnvFile(deps, plan)).toBeUndefined();
 
     await write(`API_KEY=${PLAIN}\n`);
-    await expect(readEncryptedEnvNames(deps, plan)).rejects.toThrow("is not a SOPS-encrypted");
+    await expect(readEncryptedEnvNames(deps, plan)).rejects.toThrow(
+      "is not a dotenv file encrypted with SOPS, dotenvx, git-crypt, git-secret or age",
+    );
     expect(await readEncryptedEnvFile(deps, plan)).toBeUndefined();
 
     if (damaged !== undefined) {
@@ -104,6 +102,21 @@ describe.each(tools)("environment.encryptedEnvFile encrypted with %s", (tool) =>
       await expect(refused).rejects.toThrow("plain (unencrypted) values for LEAKED");
       await expect(refused).rejects.not.toThrow(PLAIN);
     }
+  });
+});
+
+describe("what a new server's first boot installs for the encrypted file (T12704)", () => {
+  it.each(tools)("is only what opens a file of %s and OpsCrew doesn't bring", async (tool) => {
+    const { path, good } = FILES[tool];
+    const plan = planWith(path);
+    const { deps, write } = await projectOf(plan);
+    expect(await firstBootPackages(deps, plan)).toBeUndefined();
+    await write(good);
+    expect(await firstBootPackages(deps, plan)).toEqual(ENCRYPTION_TOOLS[tool].packages);
+    // A runner machine of its own isn't the server that is created.
+    const host = { runner: "host", runnerHost: { name: "build-box", arch: "amd64" } } as const;
+    const elsewhere = { ...plan, environment: { ...plan.environment, ...host } } as DeployPlan;
+    expect(await firstBootPackages(deps, elsewhere)).toBeUndefined();
   });
 });
 
@@ -128,10 +141,12 @@ describe("a file that is open on this computer", () => {
       const found = await readEncryptedEnvFile(deps, plan);
       if (ENCRYPTION_TOOLS[tool].opensInPlace === undefined) {
         expect(found).toBeUndefined();
-        await expect(readEncryptedEnvNames(deps, plan)).rejects.toThrow("is not a SOPS-encrypted");
+        await expect(readEncryptedEnvNames(deps, plan)).rejects.toThrow(
+          "is not a dotenv file encrypted",
+        );
       } else {
         expect(found).toMatchObject({ tool });
-        await expect(readEncryptedEnvNames(deps, plan)).rejects.toThrow("don't decrypt that yet");
+        expect(await readEncryptedEnvNames(deps, plan)).toMatchObject({ tool, unread: true });
       }
     },
   );

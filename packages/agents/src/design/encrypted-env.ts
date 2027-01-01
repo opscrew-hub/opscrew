@@ -11,8 +11,7 @@ import { type DeployPlan, secretsOnServer } from "@opscrew/plan-schema";
  * - names the encrypted file and says it is decrypted on the environment's own runner;
  * - says plainly what the Git host still holds: the values OpsCrew makes itself, such as a
  *   database's password;
- * - for a tool whose files OpsCrew's deploys don't decrypt yet, warns that `opscrew provision`
- *   stops, and says whose key the tool's files need;
+ * - says whose key opens it there: one the runner makes, or a copy the user gives;
  * - says so when the file's variables can't be read because it is encrypted as a whole;
  * - warns if the repository is known to be public (provision refuses it until it is private).
  */
@@ -32,24 +31,14 @@ export function encryptedEnvSummary(
       : "the server's runner";
   const { encrypted } = options;
   const tool = encrypted === undefined ? undefined : ENCRYPTION_TOOLS[encrypted.tool];
-  const lines: string[] = [];
+  const key =
+    tool?.key === "shared"
+      ? `a copy of its ${tool.keyName}, which you give when you run \`opscrew provision\``
+      : `its own ${(tool ?? ENCRYPTION_TOOLS.SOPS).keyName}`;
+  const lines = [
+    `Encrypted values file: ${file} (decrypted on ${where} with ${key}; neither the key nor its decrypted values go to the Git host).${secretsOnServer(plan) ? "" : " The Git host still holds the values OpsCrew makes itself, such as a database's password."}`,
+  ];
   const warnings: string[] = [];
-  if (encrypted !== undefined && tool !== undefined && !tool.deploys) {
-    lines.push(
-      `Encrypted values file: ${file}, encrypted with ${encrypted.tool}. ${
-        tool.key === "shared"
-          ? `Everyone who reads it has the same ${tool.keyName}, so a runner would need a copy of that key.`
-          : `Everyone who reads it has a ${tool.keyName} of their own, so a runner would make one that never leaves it.`
-      }`,
-    );
-    warnings.push(
-      `OpsCrew's deploys don't decrypt files encrypted with ${encrypted.tool} yet, so \`opscrew provision\` stops at ${file} before it changes anything. ${ENCRYPTION_TOOLS.SOPS.encrypt(file)}, or clear the setting with \`opscrew env set --no-encrypted-env-file\`.`,
-    );
-  } else {
-    lines.push(
-      `Encrypted values file: ${file} (decrypted on ${where} with its own age key; neither the key nor its decrypted values go to the Git host).${secretsOnServer(plan) ? "" : " The Git host still holds the values OpsCrew makes itself, such as a database's password."}`,
-    );
-  }
   if (tool?.whole !== undefined) {
     lines.push(
       `${file} is encrypted as a whole, so OpsCrew can't tell which variables it has without its key.`,

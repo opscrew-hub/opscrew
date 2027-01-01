@@ -4,14 +4,7 @@ import { join } from "node:path";
 import { FakeZone } from "@opscrew/connector-cloudflare/testing";
 import { type HostPlan, hostPlanHash, type RunnerFact } from "@opscrew/connector-ssh-host";
 import type { ApprovalRequest } from "@opscrew/contracts";
-import {
-  canonicalJson,
-  ENCRYPTION_TOOLS,
-  type EncryptionTool,
-  findExecutable,
-  OpsCrewError,
-  sha256Hex,
-} from "@opscrew/core";
+import { canonicalJson, findExecutable, OpsCrewError, sha256Hex } from "@opscrew/core";
 import {
   ageArmor,
   dotenvxKeyPair,
@@ -24,7 +17,7 @@ import {
 } from "@opscrew/core/testing";
 import { LOCAL_TOOLS } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { runProvision } from "../provision/run";
 import type { ProvisionServices } from "../provision/types";
 import {
@@ -44,12 +37,6 @@ import { requireKeyOpensFile, runnerKey, runnerKeySecret } from "./keys";
 import { reportRunnerSopsOutcome } from "./server";
 
 const FILE = ".env.production";
-const ADDED: EncryptionTool[] = ["dotenvx", "git-crypt", "git-secret", "age"];
-
-/** As T12704 leaves it: the deploys open these tools' files. */
-function setDeploys(deploys: boolean): void {
-  for (const tool of ADDED) (ENCRYPTION_TOOLS[tool] as { deploys: boolean }).deploys = deploys;
-}
 
 function keyedPlan(file = FILE): DeployPlan {
   const base = testPlan();
@@ -69,9 +56,6 @@ function dotenvxEnv(value = "v") {
 const GIT = findExecutable("git") !== undefined;
 
 describe.skipIf(!GIT)("the runner's key for the encrypted file (127, FR-12703)", () => {
-  beforeEach(() => setDeploys(true));
-  afterEach(() => setDeploys(false));
-
   async function project(content: string | Buffer, env: Record<string, string> = {}, file = FILE) {
     const plan = keyedPlan(file);
     const made = await createProject(plan);
@@ -221,19 +205,28 @@ describe.skipIf(!GIT)("the runner's key for the encrypted file (127, FR-12703)",
     expect(await runnerKey(s.deps, s.plan, { arch: "amd64", found: undefined })).toEqual({
       desired: { kind: "keep" },
     });
-    setDeploys(false);
     const age = await project(ageArmor("values"));
     expect(await runnerKey(age.deps, age.plan, { arch: "amd64", found: undefined })).toEqual({
-      desired: { kind: "keep" },
+      desired: { kind: "age" },
     });
   });
 
-  it("offers nothing for a tool the deploys don't open yet", async () => {
-    setDeploys(false);
-    for (const content of [dotenvxEnv().text, ageArmor("values")]) {
-      const s = await project(content);
-      await expect(s.ask()).rejects.toThrow("OpsCrew's deploys don't decrypt that yet");
-    }
+  it("stops for a missing key before the server it is for is created (T12704)", async () => {
+    const { privateKey, text } = dotenvxEnv();
+    const s = await project(text);
+    // The server is there: its own plan says what its runner has.
+    await expect(requireKeyOpensFile(s.deps, s.plan)).resolves.toBeUndefined();
+    await expect(requireKeyOpensFile(s.deps, s.plan, {})).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("Nothing was changed."),
+    });
+    // A terminal asks for it once the server runs.
+    s.deps.interactive = true;
+    const askEncryptedKey = async () => privateKey;
+    await expect(requireKeyOpensFile(s.deps, s.plan, { askEncryptedKey })).resolves.toBeUndefined();
+    // A key the runner makes itself is never missing.
+    const age = await project(ageArmor("values"));
+    await expect(requireKeyOpensFile(age.deps, age.plan, {})).resolves.toBeUndefined();
   });
 
   it("sends the key only when the plan writes one", () => {
@@ -274,9 +267,6 @@ class KeyedHost extends FakeCloudRunnerHost {
 }
 
 describe.skipIf(!GIT)("a provision with a shared key (127, FR-12703, D5)", () => {
-  beforeEach(() => setDeploys(true));
-  afterEach(() => setDeploys(false));
-
   async function allFiles(dir: string): Promise<string> {
     const out: string[] = [];
     for (const entry of await readdir(dir)) {
@@ -322,13 +312,24 @@ describe.skipIf(!GIT)("a provision with a shared key (127, FR-12703, D5)", () =>
     return { ...project, deps, engine, handler, host, services };
   }
 
-  it("refuses a wrong key before the server is created, and writes the right one nowhere but to the runner", async () => {
+  it("refuses a missing and a wrong key before the server is created, and writes the right one nowhere but to the runner", async () => {
     const { privateKey, publicKey, text } = dotenvxEnv();
     const wrong = dotenvxKeyPair().privateKey;
-    const s = await setup(text, { DOTENV_PRIVATE_KEY_PRODUCTION: wrong });
+    const s = await setup(text, {});
+    // A script can't be asked for it later. Without the app's secrets to store it is the same.
+    for (const options of [{}, { secrets: false as const }]) {
+      await expect(
+        runProvision(s.deps, { ...options, services: s.services }),
+      ).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        hint: expect.stringContaining("DOTENV_PRIVATE_KEY_PRODUCTION"),
+      });
+    }
+    s.deps.env.DOTENV_PRIVATE_KEY_PRODUCTION = wrong;
     await expect(runProvision(s.deps, { services: s.services })).rejects.toMatchObject({
       code: "SECRETS_KEY_REJECTED",
     });
+    expect(s.engine.calls).toEqual([]);
     expect(s.engine.applied).toHaveLength(0);
     expect(s.handler.requests).toEqual([]);
 

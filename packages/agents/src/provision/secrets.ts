@@ -8,6 +8,7 @@ import type {
 } from "@opscrew/connector-github";
 import type { PhaseName } from "@opscrew/contracts";
 import {
+  ENCRYPTION_TOOLS,
   errorText,
   listText,
   OpsCrewError,
@@ -86,6 +87,7 @@ import {
   newGeneratedValue,
   randomPassword,
   readValidJson,
+  removeFromEncrypted,
   type StorageLogin,
 } from "../shared";
 import {
@@ -256,7 +258,7 @@ export async function requireReadableValues(
         "INVALID_INPUT",
         `Both ${encrypted.file} and OpsCrew's generated compose.yaml define ${listText(composeReserved)}, so OpsCrew's setting would silently override ${encrypted.file}. Nothing was changed.`,
         {
-          hint: `Remove ${listText(composeReserved)} from ${encrypted.file} with \`sops edit ${encrypted.file}\`, then run the command again.`,
+          hint: `Remove ${listText(composeReserved)} from ${encrypted.file} ${removeFromEncrypted(encrypted)}, then run the command again.`,
         },
       );
     }
@@ -369,7 +371,7 @@ export async function buildAppEnvironment(
   }
   if (encryptedEnv !== undefined) {
     deps.reporter.info(
-      `Values in ${encryptedEnv.file} stay encrypted on the Git host and are decrypted on the runner at deploy time; change them with \`sops edit ${encryptedEnv.file}\`.`,
+      `Values in ${encryptedEnv.file} stay encrypted on the Git host and are decrypted on the runner at deploy time; change them ${ENCRYPTION_TOOLS[encryptedEnv.tool].change(encryptedEnv.file)}.`,
     );
   }
   const previous = (await readGenerated(deps)) as

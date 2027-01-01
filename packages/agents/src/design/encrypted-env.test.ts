@@ -74,21 +74,16 @@ describe("encryptedEnvSummary for each tool (127, FR-12701, FR-12705)", () => {
     expect(encryptedEnvSummary(plan, { encrypted: of("SOPS") })).toEqual(encryptedEnvSummary(plan));
   });
 
-  it.each(tools.filter((tool) => !ENCRYPTION_TOOLS[tool].deploys))(
-    "says that deploys don't decrypt a file of %s yet, and whose key it has",
-    (tool) => {
-      const { lines, warnings } = encryptedEnvSummary(plan, { encrypted: of(tool) });
-      expect(warnings).toHaveLength(1);
-      expect(warnings[0]).toContain(`don't decrypt files encrypted with ${tool} yet`);
-      expect(warnings[0]).toContain("`opscrew provision` stops");
-      expect(lines[0]).toContain(`${FILE}, encrypted with ${tool}`);
-      expect(lines[0]).toContain(
-        ENCRYPTION_TOOLS[tool].key === "shared" ? "a copy of that key" : "never leaves it",
-      );
-      // Nothing may read as if the runner decrypted it today.
-      expect(lines.join(" ")).not.toContain("decrypted on");
-    },
-  );
+  it.each(tools)("says whose key opens a file of %s on the runner", (tool) => {
+    const { lines, warnings } = encryptedEnvSummary(plan, { encrypted: of(tool) });
+    expect(warnings).toEqual([]);
+    const { key, keyName } = ENCRYPTION_TOOLS[tool];
+    expect(lines[0]).toContain(
+      key === "shared"
+        ? `with a copy of its ${keyName}, which you give when you run \`opscrew provision\`;`
+        : `with its own ${keyName};`,
+    );
+  });
 
   it.each(tools)("says whether it can tell the variables of a file of %s", (tool) => {
     const text = encryptedEnvSummary(plan, { encrypted: of(tool) }).lines.join(" ");

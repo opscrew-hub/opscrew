@@ -76,6 +76,7 @@ import { deploymentBranchSnapshot } from "../shared/deploy-branch";
 import { readableDeployPause, requireDeploysRun } from "../shared/deploy-pause";
 import { deployWaitMs } from "../shared/deploy-run";
 import { codeOf, hintOf, reasonOf } from "../shared/errors";
+import { firstBootPackages } from "../shared/values-file";
 import { moveProvider } from "../shared/vps-target";
 import { readWorkflowScripts } from "../shared/workflow-scripts";
 import { bucketKeys, copyBucket, createBucket, movingBucket, renameBucket } from "./bucket";
@@ -252,6 +253,7 @@ async function waitForNewServer(
                 plan,
                 `${session.github.owner}/${session.github.repo}`,
               ),
+              packages: await firstBootPackages(deps, plan),
               web: true,
             }),
           command: session.command,

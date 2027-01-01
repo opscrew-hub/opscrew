@@ -60,7 +60,7 @@ export interface RunnerKey {
  * What the runner of `plan`'s environment opens the encrypted file with; undefined without the
  * setting. `found` is the app's runner as inspection read it. Without `ask` nobody is asked for a
  * key and no key is read: one the user gives stays as the runner has it.
- * @throws OpsCrewError with `ask`: a file OpsCrew can't deploy from (`readEncryptedEnvNames`), no
+ * @throws OpsCrewError with `ask`: a file that is damaged or has a plain value, no
  * key, or one that doesn't open the file.
  */
 export async function runnerKey(
@@ -76,11 +76,11 @@ export async function runnerKey(
   if (sops === undefined) return undefined;
   const tool = (await readEncryptedEnvFile(deps, plan))?.tool;
   if (tool === undefined) return { desired: sops };
-  const { key, opensWith, deploys } = ENCRYPTION_TOOLS[tool];
+  const { key, opensWith } = ENCRYPTION_TOOLS[tool];
   if (opensWith === "sops") return { desired: sops };
-  // Says what is wrong with the file, or that OpsCrew doesn't deploy from it.
+  // Says what is wrong with the file.
   if (runner.ask !== undefined) await readEncryptedEnvNames(deps, plan);
-  else if (!deploys || key === "shared") return { desired: { kind: "keep" } };
+  else if (key === "shared") return { desired: { kind: "keep" } };
   if (!isSharedKeyTool(tool)) return { desired: { kind: opensWith === "gpg" ? "gpg" : "age" } };
 
   const input = await committed(deps, plan, tool);
@@ -99,15 +99,24 @@ export async function runnerKey(
 
 /**
  * Checks a key given in the environment against the encrypted file, before anything changes: on a
- * server OpsCrew is about to create, the runner's own plan comes only after it.
- * @throws OpsCrewError for a key that doesn't open the file.
+ * server OpsCrew is about to create, the runner's own plan comes only after it. `created` are the
+ * services of a run that creates that server: its runner has no key yet, so one that can't be asked
+ * for later has to be given now.
+ * @throws OpsCrewError for a key that doesn't open the file, and with `created` for none.
  */
-export async function requireKeyOpensFile(deps: KeyDeps, plan: DeployPlan): Promise<void> {
+export async function requireKeyOpensFile(
+  deps: KeyDeps,
+  plan: DeployPlan,
+  created?: EncryptedKeyServices,
+): Promise<void> {
   const tool = (await readEncryptedEnvFile(deps, plan))?.tool;
   if (tool === undefined || !isSharedKeyTool(tool)) return;
   const input = await committed(deps, plan, tool);
   const given = await givenKey(deps, input);
   if (given !== undefined) await checked(deps, input, given);
+  else if (created !== undefined && !(deps.interactive && created.askEncryptedKey !== undefined)) {
+    throw noKey(input);
+  }
 }
 
 /** The secret of a host plan's apply: the key, when one of `steps` writes it. */

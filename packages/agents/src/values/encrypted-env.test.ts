@@ -1,7 +1,7 @@
 // Feature 116: values, provision, status & secure with environment.encryptedEnvFile (T11610, FR-11610, FR-11611, D6, SC-11602).
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { fakeSecret, sopsDotenv, sopsValue } from "@opscrew/core/testing";
+import { ageArmor, fakeSecret, sopsDotenv, sopsValue } from "@opscrew/core/testing";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { buildAppEnvironment, requireReadableValues } from "../provision/secrets";
@@ -76,7 +76,7 @@ describe("provision, values, and status with environment.encryptedEnvFile (T1161
 
     await writeFile(join(project.root, ".env.production"), "STRIPE_SECRET_KEY=plain-value\n");
     await expect(readEncryptedEnvNames(deps, plan)).rejects.toThrow(
-      ".env.production is not a SOPS-encrypted dotenv file",
+      ".env.production is not a dotenv file encrypted with SOPS",
     );
 
     const leaked = fakeSecret("stripe-live-key", "plain-in-enc");
@@ -153,6 +153,47 @@ describe("provision, values, and status with environment.encryptedEnvFile (T1161
     );
     await expect(requireReadableValues(deps, services, plan)).rejects.toThrow("PORT");
     await expect(buildAppEnvironment(deps, plan, services)).rejects.toThrow("PORT");
+  });
+
+  it("never guesses what a file encrypted as a whole has (127, FR-12705)", async () => {
+    const plan = encryptedPlan({ withPostgres: true });
+    const { root } = await createProject(plan);
+    await writeFile(join(root, ".env.production"), ageArmor("values"));
+    const typed = fakeSecret("generic-password", "whole-file");
+    await writeFile(join(root, ".env"), `EXTRA_TOKEN=${typed}-development\n`);
+    await writeFile(join(root, "given.env"), `EXTRA_TOKEN=${typed}\n`);
+
+    // A terminal isn't asked for what may be in the file, and its development values stay out.
+    const terminal = await createTestPhaseDeps({ root, interactive: true });
+    const asked: string[] = [];
+    const askEnv = async ({ name }: { name: string }) => {
+      asked.push(name);
+      return { value: typed };
+    };
+    await expect(requireReadableValues(terminal, { askEnv }, plan)).resolves.toBeUndefined();
+    const open = await buildAppEnvironment(terminal, plan, { askEnv });
+    expect(asked).toEqual([]);
+    expect(Object.keys(open.values.app)).toEqual(["DATABASE_URL"]);
+    expect(open.notes?.join(" ")).toContain(
+      "OpsCrew has no value for EXTRA_TOKEN and STRIPE_SECRET_KEY, so they have to be in .env.production.",
+    );
+
+    // What a script's file gives is OpsCrew's, and the rest doesn't stop it.
+    const script = await createTestPhaseDeps({ root, env: { OPSCREW_APP_ENV_FILE: "given.env" } });
+    const given = await buildAppEnvironment(script, plan, {});
+    expect(given.values.app.EXTRA_TOKEN).toBe(typed);
+    expect(given.notes?.join(" ")).toContain("OpsCrew has no value for STRIPE_SECRET_KEY, so it");
+
+    // The server's names are then the only ones known.
+    const server = new Set(["EXTRA_TOKEN"]);
+    const text = `DATABASE_URL=postgres://db\nEXTRA_TOKEN=${typed}\n`;
+    expect(await stripEncryptedEnvText(script, plan, text, undefined, server)).toBe(
+      "DATABASE_URL=postgres://db\n",
+    );
+    const local = await readEncryptedEnvNames(script, plan);
+    expect(() =>
+      requireDeployedEncryptedNames(plan, local, { names: server, appEnv: text }),
+    ).not.toThrow();
   });
 
   it("stripEncryptedEnvText removes encrypted-file keys and aborts when encryptedEnvFile is unreadable (116, B1)", async () => {

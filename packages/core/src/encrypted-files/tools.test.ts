@@ -67,8 +67,9 @@ describe("the table", () => {
     );
   });
 
-  it("lets a deploy read only SOPS until the other readers are in the deploy (T12704)", () => {
-    const deployed = Object.entries(ENCRYPTION_TOOLS).filter(([, row]) => row.deploys);
-    expect(deployed.map(([tool]) => tool)).toEqual(["SOPS"]);
+  it("asks for a package on the runner's machine only for what OpsCrew doesn't bring", () => {
+    for (const { opensWith, packages } of Object.values(ENCRYPTION_TOOLS)) {
+      expect(packages).toEqual(opensWith === "gpg" ? ["gnupg"] : undefined);
+    }
   });
 });

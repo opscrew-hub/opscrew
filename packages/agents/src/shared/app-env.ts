@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { listText, OpsCrewError } from "@opscrew/core";
+import { ENCRYPTION_TOOLS, listText, OpsCrewError } from "@opscrew/core";
 import {
   appDir,
   appRoot,
@@ -41,7 +41,7 @@ import {
 import type { PhaseDeps } from "../context";
 import { connectedBucketValue } from "./cloud-bucket";
 import { randomPassword } from "./ssh-keys";
-import { readEncryptedEnvNames } from "./values-file";
+import { type EncryptedEnvNames, readEncryptedEnvNames } from "./values-file";
 
 /** Parses a dotenv file (quotes, `export` prefixes, `#` comments, escaped newlines). */
 export function parseDotenv(text: string): Map<string, string> {
@@ -112,6 +112,22 @@ export function appEnvText(values: Readonly<Record<string, string>>): string {
   return `${sortedEntries(values)
     .map(([name, value]) => dotenvLine(name, value))
     .join("\n")}\n`;
+}
+
+/** How a variable goes out of the encrypted file, after "Remove it from <file> ". */
+export function removeFromEncrypted({ file, tool }: EncryptedEnvNames): string {
+  const { readable, change } = ENCRYPTION_TOOLS[tool];
+  return readable?.removeWith(file) ?? change(file);
+}
+
+/** What the user has to know of an encrypted file whose names only the deploy can read. */
+function unreadNote(file: string, expected: readonly string[]): string {
+  const one = expected.length === 1;
+  return `${file} is encrypted as a whole, so OpsCrew can't tell which variables it has: the deploy checks them, and stops when OpsCrew has one of them too.${
+    expected.length === 0
+      ? ""
+      : ` OpsCrew has no value for ${listText(expected)}, so ${one ? "it has" : "they have"} to be in ${file}.`
+  }`;
 }
 
 const NO_ENCRYPTED_NAMES_EXIT = 44;
@@ -198,18 +214,19 @@ export async function readServerEncryptedEnvNames(
  * decrypted (`server.names`, from {@link readServerEncryptedEnvNames}): a value that moved out of the
  * file and into OpsCrew's since then would be taken for a decrypted one and lost, or the other way
  * round. A name that is only new in the file, with no value in the server's `app.env`
- * (`server.appEnv`), loses nothing, so it doesn't stop. Only for a command that may still ask for a
- * deploy first.
+ * (`server.appEnv`), loses nothing, so it doesn't stop. Nor does a file whose names nothing here
+ * can read: the server's are then all there is. Only for a command that may still ask for a deploy
+ * first.
  * @throws OpsCrewError `PHASE_PRECONDITION` naming the variables.
  */
 export function requireDeployedEncryptedNames(
   plan: DeployPlan,
-  local: { file: string; names: ReadonlySet<string> } | undefined,
+  local: Pick<EncryptedEnvNames, "file" | "names" | "unread"> | undefined,
   server: { names: ReadonlySet<string> | undefined; appEnv: string },
   stopped = "Nothing was changed.",
 ): void {
   const { names } = server;
-  if (local === undefined || names === undefined) return;
+  if (local === undefined || local.unread === true || names === undefined) return;
   const values = readAppEnvText(server.appEnv);
   const added = [...local.names].filter((name) => !names.has(name) && values.has(name)).sort();
   const gone = [...names].filter((name) => !local.names.has(name)).sort();
@@ -231,10 +248,11 @@ export function requireDeployedEncryptedNames(
  * Removes every variable declared in `plan.environment.encryptedEnvFile` (both on this computer and
  * in the deployed names file read from the server when provided) from an `app.env` string before
  * it is stored in a Git host's secret (`OPSCREW_APP_ENV` or a copy server's `app.env`) or recorded
- * locally (`app_values.json`) (feature 116, FR-11609, SC-11602, M1). Returns `text` unchanged when
- * `encryptedEnvFile` is absent.
+ * locally (`app_values.json`) (feature 116, FR-11609, SC-11602, M1). For a file encrypted as a whole
+ * the server's names are the only ones known. Returns `text` unchanged when `encryptedEnvFile` is
+ * absent.
  * @throws OpsCrewError `INVALID_INPUT` when `encryptedEnvFile` is set and cannot be read or fails
- * SOPS dotenv validation, stopping before any secret is stored on the Git host.
+ * validation, stopping before any secret is stored on the Git host.
  */
 export async function stripEncryptedEnvText(
   deps: Pick<PhaseDeps, "paths">,
@@ -946,8 +964,11 @@ export interface AssembleAppEnvOptions {
    * Variable names owned by `plan.environment.encryptedEnvFile` (feature 116, FR-11610, D6):
    * non-build user variables in this set are never asked for or placed in `appEnv` (the runner
    * decrypts them at deploy time), and any collision with OpsCrew-managed variables stops the run.
+   * Of a file whose names can't be read (`unread`) nothing is guessed: a user variable keeps the
+   * value OpsCrew has for it, and one without a value is neither asked for nor missing, but named
+   * in {@link AppEnvironment.notes} as one the file has to have (feature 127, FR-12705).
    */
-  encryptedEnv?: { file: string; names: ReadonlySet<string> };
+  encryptedEnv?: EncryptedEnvNames;
 }
 
 /** Generated values to keep between runs (stored privately, never committed or logged). */
@@ -1092,6 +1113,8 @@ export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<Ap
 
   const encryptedEnv = options.encryptedEnv;
   const encryptedOwned: string[] = [];
+  /** Required variables without a value here, so the file whose names can't be read has to have them. */
+  const expected: string[] = [];
   if (encryptedEnv !== undefined) {
     const managed = new Set<string>([
       ...app.keys(),
@@ -1109,7 +1132,7 @@ export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<Ap
         "INVALID_INPUT",
         `Both ${encryptedEnv.file} and OpsCrew define ${listText(colliding)} (values OpsCrew manages itself). Nothing was changed.`,
         {
-          hint: `Remove ${listText(colliding)} from ${encryptedEnv.file} with \`sops edit ${encryptedEnv.file}\` so OpsCrew supplies its own values, then run the command again.`,
+          hint: `Remove ${listText(colliding)} from ${encryptedEnv.file} ${removeFromEncrypted(encryptedEnv)} so OpsCrew supplies its own values, then run the command again.`,
         },
       );
     }
@@ -1149,6 +1172,23 @@ export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<Ap
       encryptedEnv.names.has(variable.name)
     ) {
       encryptedOwned.push(variable.name);
+      continue;
+    }
+    if (
+      encryptedEnv?.unread === true &&
+      variable.source === "user" &&
+      !isBuildValue(variable) &&
+      !templates &&
+      options.store?.held.has(variable.name) !== true
+    ) {
+      // The local file of a terminal's run has development values: nothing says they belong here.
+      const known =
+        options.store?.given[variable.name] ??
+        (interactive ? undefined : local.get(variable.name)) ??
+        keptValues?.[variable.name];
+      if (known !== undefined && usable([variable.name, known])) {
+        applyResolvedValue(variable, known, true);
+      } else if (variable.optional !== true) expected.push(variable.name);
       continue;
     }
     const optional = variable.optional === true;
@@ -1310,7 +1350,8 @@ export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<Ap
     encryptedEnv === undefined
       ? undefined
       : [
-          `${encryptedEnv.file} holds ${encryptedOwned.length > 0 ? listText([...encryptedOwned].sort()) : "your encrypted values"} (decrypted on the runner at deploy time, never sent to the Git host); change them with \`sops edit ${encryptedEnv.file}\`.`,
+          `${encryptedEnv.file} holds ${encryptedOwned.length > 0 ? listText([...encryptedOwned].sort()) : "your encrypted values"} (decrypted on the runner at deploy time, never sent to the Git host); change them ${ENCRYPTION_TOOLS[encryptedEnv.tool].change(encryptedEnv.file)}.`,
+          ...(encryptedEnv.unread === true ? [unreadNote(encryptedEnv.file, expected.sort())] : []),
         ];
   return {
     appEnv: appEnvText(Object.fromEntries(app)),

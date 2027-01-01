@@ -22,9 +22,14 @@ import { VPS_PROVIDERS } from "../providers";
 import { desiredDrills, drillEnv } from "../provision/drills";
 import { follows } from "../provision/plan-steps";
 import type { LaterPlan, ProvisionServices } from "../provision/types";
-import { approveAndApplyHostPlan, type HostAdapterApi, type HostPlanOutcome } from "../shared";
+import {
+  approveAndApplyHostPlan,
+  type HostAdapterApi,
+  type HostPlanOutcome,
+  hasDeployment,
+} from "../shared";
 import { deployShell } from "../status/certificates";
-import { type RunnerKey, runnerKey, runnerKeySecret } from "./keys";
+import { type RunnerKey, requireKeyOpensFile, runnerKey, runnerKeySecret } from "./keys";
 import {
   allowRunnerOn,
   lazyRepository,
@@ -81,7 +86,8 @@ async function readCloudRunners(
 /**
  * Before any change on a server OpsCrew creates, with `runner: server`: a server that already
  * exists must have the first boot's parts the runner needs (else the plain stop of
- * {@link unpreparedServer}); then the repository's check and, for a public repository, the fork-PR
+ * {@link unpreparedServer}), and for one that doesn't exist yet the key of the encrypted file must be
+ * at hand ({@link requireKeyOpensFile}); then the repository's check and, for a public repository, the fork-PR
  * policy's change after its own approval (FR-1527). Returns the repository, for
  * {@link applyCloudRunner} (none on another runner).
  */
@@ -98,13 +104,22 @@ export async function checkCloudRunner(
   },
 ): Promise<RunnerRepository | undefined> {
   if (plan.environment?.runner !== "server") return undefined;
-  const read = await readCloudRunners(deps, plan, services).catch((error: unknown) => {
-    if (run.unread === undefined) throw error;
-    run.unread(error);
-    return undefined;
-  });
+  let there = hasDeployment(plan);
+  const read = await readCloudRunners(deps, plan, services).then(
+    (found) => {
+      there ||= found !== undefined;
+      return found;
+    },
+    (error: unknown) => {
+      if (run.unread === undefined) throw error;
+      run.unread(error);
+      there = true;
+      return undefined;
+    },
+  );
   if (read !== undefined && !read.facts.prepared)
     throw await unpreparedServer(deps.paths.root, plan);
+  await requireKeyOpensFile(deps, plan, there || run.planOnly ? undefined : services);
   const repository = await runnerRepository(deps, services);
   await allowRunnerOn(deps, repository, plan, run);
   return repository;

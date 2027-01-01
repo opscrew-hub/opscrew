@@ -48,6 +48,8 @@ export interface ReadableFile {
   plainSuffix: string;
   /** What to do so that a plain value in `file` is encrypted, as the end of a sentence. */
   encryptPlain: (file: string) => string;
+  /** How a variable goes out of `file`, after "Remove it from <file> ". */
+  removeWith: (file: string) => string;
 }
 
 /** One tool's row. */
@@ -77,13 +79,15 @@ export interface EncryptionToolFacts {
    * (`readEncryptedFile`), which never runs or expands anything in a file (D1, D3, D4).
    */
   opensWith: "sops" | "gpg" | "reader";
-  /** Whether OpsCrew's deploys decrypt its files. Until then `provision` stops for one (T12704). */
-  deploys: boolean;
+  /** The Ubuntu packages `opensWith` needs on the runner's machine; none for what OpsCrew brings. */
+  packages?: readonly string[];
   /**
    * For a tool that opens the repository's files where they are: the command. On a computer with
    * the key the file is then plain text, and only what Git stores is encrypted.
    */
   opensInPlace?: string;
+  /** How the values in `file` change, after "change them ". */
+  change: (file: string) => string;
   /** How a dotenv file becomes `file`, encrypted, as the start of a sentence. */
   encrypt: (file: string) => string;
   /**
@@ -102,11 +106,12 @@ export const ENCRYPTION_TOOLS: Readonly<Record<EncryptionTool, EncryptionToolFac
       mark: /^sops_mac=|ENC\[AES256_GCM,/m,
       plainSuffix: "_unencrypted",
       encryptPlain: (file) => `take its line out and add it again with \`sops edit ${file}\``,
+      removeWith: (file) => `with \`sops edit ${file}\``,
     },
     key: "own",
     keyName: "age key",
     opensWith: "sops",
-    deploys: true,
+    change: (file) => `with \`sops edit ${file}\``,
     encrypt: (file) =>
       `Encrypt ${file} with SOPS and age (\`sops encrypt --input-type dotenv --output-type dotenv\`)`,
     addKey: (file) => `Add its public key to .sops.yaml and run \`sops updatekeys ${file}\``,
@@ -122,6 +127,7 @@ export const ENCRYPTION_TOOLS: Readonly<Record<EncryptionTool, EncryptionToolFac
       mark: /^\s*(?:export\s+)?DOTENV_PUBLIC_KEY\w*\s*=|=\s*["'`]?encrypted:/m,
       plainSuffix: "_PLAIN",
       encryptPlain: (file) => `run \`dotenvx encrypt -f ${file}\``,
+      removeWith: () => "by deleting its line",
     },
     key: "shared",
     keyName: "private key",
@@ -134,7 +140,7 @@ export const ENCRYPTION_TOOLS: Readonly<Record<EncryptionTool, EncryptionToolFac
       ]),
     ],
     opensWith: "reader",
-    deploys: false,
+    change: (file) => `with \`dotenvx set <name> <value> -f ${file}\``,
     encrypt: (file) => `Encrypt ${file} with \`dotenvx encrypt -f ${file}\``,
     addKey: (file) =>
       `Give OpsCrew the DOTENV_PRIVATE_KEY of ${file}, which dotenvx keeps in .env.keys`,
@@ -149,8 +155,8 @@ export const ENCRYPTION_TOOLS: Readonly<Record<EncryptionTool, EncryptionToolFac
     key: "shared",
     keyName: "key file",
     opensWith: "reader",
-    deploys: false,
     opensInPlace: "git-crypt unlock",
+    change: (file) => `in ${file} itself once \`git-crypt unlock\` has opened it`,
     encrypt: (file) =>
       `Set ${file} to \`filter=git-crypt diff=git-crypt\` in .gitattributes before you add it to Git`,
     addKey: () =>
@@ -170,7 +176,9 @@ export const ENCRYPTION_TOOLS: Readonly<Record<EncryptionTool, EncryptionToolFac
     key: "own",
     keyName: "GnuPG key",
     opensWith: "gpg",
-    deploys: false,
+    packages: ["gnupg"],
+    change: (file) =>
+      `in ${file.replace(/\.secret$/i, "")} after \`git secret reveal\`, then run \`git secret hide\``,
     encrypt: (file) =>
       `Encrypt ${file.replace(/\.secret$/i, "")} with \`git secret add\` and \`git secret hide\`, which write ${file}`,
     addKey: (file, email = "<its email>") =>
@@ -188,7 +196,7 @@ export const ENCRYPTION_TOOLS: Readonly<Record<EncryptionTool, EncryptionToolFac
     key: "own",
     keyName: "age key",
     opensWith: "reader",
-    deploys: false,
+    change: () => "in the plain file, then encrypt it again",
     encrypt: (file) =>
       `Encrypt the plain file with \`age -R <public keys> -o ${file} <plain file>\``,
     addKey: (file) =>

@@ -8,7 +8,7 @@ import type {
   RunnerFact,
 } from "@opscrew/connector-ssh-host";
 import type { ApprovalRequest, RemoteExec } from "@opscrew/contracts";
-import { ENCRYPTION_TOOLS, findExecutable, OpsCrewError, sha256Hex } from "@opscrew/core";
+import { findExecutable, OpsCrewError, sha256Hex } from "@opscrew/core";
 import { dotenvxKeyPair, sealDotenvx, sopsDotenv, sopsValue } from "@opscrew/core/testing";
 import { TOOLS } from "@opscrew/iac-templates";
 import {
@@ -332,49 +332,42 @@ describe.skipIf(!findExecutable("git"))("the server's runner in provision and de
   });
 
   it("gives the runner the key of the encrypted file with the host plan, and drift sees it in place", async () => {
-    const { deploys } = ENCRYPTION_TOOLS.dotenvx;
-    const row = ENCRYPTION_TOOLS.dotenvx as { deploys: boolean };
-    row.deploys = true;
-    try {
-      const s = await runnerProject();
-      const file = ".env.production";
-      await writeArtifact(
-        "plan",
-        s.deps.paths.files.plan,
-        DeployPlanSchema.parse({
-          ...(await readArtifact("plan", s.deps.paths.files.plan)),
-          environment: { runner: "server", encryptedEnvFile: file },
-        }),
-      );
-      const { privateKey, publicKey } = dotenvxKeyPair();
-      await writeFile(
-        join(s.root, file),
-        `DOTENV_PUBLIC_KEY_PRODUCTION=${publicKey}\nTOKEN=${sealDotenvx(privateKey, "value")}\n`,
-      );
-      s.deps.env.DOTENV_PRIVATE_KEY_PRODUCTION = privateKey;
-      await provision(s);
-      const apply = s.runnerHost.applies.at(-1);
-      expect(apply?.plan.steps.find((step) => step.id === "runner-sops")).toMatchObject({
-        state: "change",
-        params: { kind: "given", tool: "dotenvx", id: publicKey },
-      });
-      expect(apply?.options.secrets?.runnerKey).toBe(
-        Buffer.from(`${privateKey}\n`).toString("base64"),
-      );
-      expect(await everywhere(s)).not.toContain(privateKey);
+    const s = await runnerProject();
+    const file = ".env.production";
+    await writeArtifact(
+      "plan",
+      s.deps.paths.files.plan,
+      DeployPlanSchema.parse({
+        ...(await readArtifact("plan", s.deps.paths.files.plan)),
+        environment: { runner: "server", encryptedEnvFile: file },
+      }),
+    );
+    const { privateKey, publicKey } = dotenvxKeyPair();
+    await writeFile(
+      join(s.root, file),
+      `DOTENV_PUBLIC_KEY_PRODUCTION=${publicKey}\nTOKEN=${sealDotenvx(privateKey, "value")}\n`,
+    );
+    s.deps.env.DOTENV_PRIVATE_KEY_PRODUCTION = privateKey;
+    await provision(s);
+    const apply = s.runnerHost.applies.at(-1);
+    expect(apply?.plan.steps.find((step) => step.id === "runner-sops")).toMatchObject({
+      state: "change",
+      params: { kind: "given", tool: "dotenvx", id: publicKey },
+    });
+    expect(apply?.options.secrets?.runnerKey).toBe(
+      Buffer.from(`${privateKey}\n`).toString("base64"),
+    );
+    expect(await everywhere(s)).not.toContain(privateKey);
 
-      const sops = {
-        ...{ keyPresent: false, keyMode: null, recipient: null, sopsSha256: null },
-        given: [{ tool: "dotenvx" as const, id: publicKey, whole: true }],
-      };
-      const { facts } = s.runnerHost;
-      s.runnerHost.facts = { ...facts, runners: facts.runners.map((r) => ({ ...r, sops })) };
-      delete s.deps.env.DOTENV_PRIVATE_KEY_PRODUCTION;
-      const report = await runDrift(s.deps, { services: s.services });
-      expect(report.host?.differences.filter((d) => d.area === "runner-sops")).toEqual([]);
-    } finally {
-      row.deploys = deploys;
-    }
+    const sops = {
+      ...{ keyPresent: false, keyMode: null, recipient: null, sopsSha256: null },
+      given: [{ tool: "dotenvx" as const, id: publicKey, whole: true }],
+    };
+    const { facts } = s.runnerHost;
+    s.runnerHost.facts = { ...facts, runners: facts.runners.map((r) => ({ ...r, sops })) };
+    delete s.deps.env.DOTENV_PRIVATE_KEY_PRODUCTION;
+    const report = await runDrift(s.deps, { services: s.services });
+    expect(report.host?.differences.filter((d) => d.area === "runner-sops")).toEqual([]);
   });
 
   it("drift doesn't take a SOPS runner's key for one to remove", async () => {
