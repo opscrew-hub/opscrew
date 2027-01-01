@@ -2,13 +2,8 @@
 import { readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { FakeZone } from "@opscrew/connector-cloudflare/testing";
-import {
-  type ApplyOptions,
-  type HostPlan,
-  hostPlanHash,
-  type RunnerFact,
-} from "@opscrew/connector-ssh-host";
-import type { ApprovalRequest, RemoteExec } from "@opscrew/contracts";
+import { type HostPlan, hostPlanHash, type RunnerFact } from "@opscrew/connector-ssh-host";
+import type { ApprovalRequest } from "@opscrew/contracts";
 import {
   canonicalJson,
   ENCRYPTION_TOOLS,
@@ -252,27 +247,30 @@ describe.skipIf(!GIT)("the runner's key for the encrypted file (127, FR-12703)",
 
 /** The runner's host that also keeps the keys it is given. */
 class KeyedHost extends FakeCloudRunnerHost {
-  private readonly runner = this.apply;
-  override apply = async (remote: RemoteExec, plan: HostPlan, options: ApplyOptions) => {
-    const result = await this.runner(remote, plan, options);
-    const step = plan.steps.find((s) => s.id === "runner-sops" && s.state === "change");
-    if (step === undefined) return result;
-    const { tool, id } = step.params;
-    this.facts = {
-      ...this.facts,
-      runners: this.facts.runners.map((runner) => ({
-        ...runner,
-        sops: {
-          ...{ keyPresent: false, keyMode: null, recipient: null, sopsSha256: null },
-          given: [
-            ...(runner.sops?.given ?? []),
-            { tool: tool as "dotenvx", id: String(id), whole: true },
-          ],
-        },
-      })),
+  constructor() {
+    super();
+    const install = this.apply;
+    this.apply = async (remote, plan, options) => {
+      const result = await install(remote, plan, options);
+      const step = plan.steps.find((s) => s.id === "runner-sops" && s.state === "change");
+      if (step === undefined) return result;
+      const { tool, id } = step.params;
+      this.facts = {
+        ...this.facts,
+        runners: this.facts.runners.map((runner) => ({
+          ...runner,
+          sops: {
+            ...{ keyPresent: false, keyMode: null, recipient: null, sopsSha256: null },
+            given: [
+              ...(runner.sops?.given ?? []),
+              { tool: tool as "dotenvx", id: String(id), whole: true },
+            ],
+          },
+        })),
+      };
+      return { ...result, applied: [...result.applied, "runner-sops" as const] };
     };
-    return { ...result, applied: [...result.applied, "runner-sops" as const] };
-  };
+  }
 }
 
 describe.skipIf(!GIT)("a provision with a shared key (127, FR-12703, D5)", () => {
