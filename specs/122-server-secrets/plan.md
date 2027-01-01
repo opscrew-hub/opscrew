@@ -1,6 +1,6 @@
 # Implementation plan: Deploy secrets that stay on the app's own server (122)
 
-**Draft for the lead.** "Decide" marks what is still open, with a recommendation.
+**Decided by the lead on 2027-01-01, as recommended** ([tasks.md](tasks.md)). "Decide" below marks what was open.
 
 ## One design with 123
 
