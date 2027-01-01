@@ -58,7 +58,9 @@ Fixtures use values and keys made in the test, never a secret-shaped literal. Co
     `docs/guide/encrypted-files.md`, `docs/e2e-coverage.md`, `docs/e2e.md`.
   - **Depends:** T12705, T12706.
   - **Accept:** FR-12705, FR-12706 and FR-12712 as the user reads them. The guide has the steps for each tool and the
-    difference between a runner's own key and a shared one.
+    difference between a runner's own key and a shared one. `status` shows the public half of the GnuPG key a runner
+    made, with the command that adds it, as it does an age key's. The guide explains `OPSCREW_APP_ENV_KEY_FILE`: what
+    it names for each tool, and that `provision` checks the key against the file.
   - **Effort:** medium.
 - [ ] T12708 (live, the founder, after the release) A deploy from a dotenvx file and a git-crypt file on a real runner
   - **Accept:** SC-12701 and SC-12704 on a real server; the result goes in `docs/e2e-coverage.md`.
