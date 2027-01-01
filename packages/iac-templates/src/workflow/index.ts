@@ -255,6 +255,7 @@ import {
   serverCommands,
   serverRollbackCommands,
   serverStartLock,
+  storageServerCommands,
   switchCommands,
   VALUES_BEFORE,
   valuesBackCommands,
@@ -364,6 +365,7 @@ export {
   SNAPSHOT_SCRIPT,
   type SnapshotPart,
   snapshotAboutPath,
+  snapshotOlderPath,
   snapshotParts,
 } from "./snapshots";
 export {
@@ -2151,7 +2153,8 @@ function runningStep(
  *    life, so a step whose connection is lost while it waits fails instead of hanging. A server
  *    among `snapshotting`, which holds part of the release snapshot
  *    ({@link releaseSnapshotServers}), gets the new image, the mode and the one the app's server
- *    runs ({@link outgoingStep}) as its arguments, each checked first.
+ *    runs ({@link outgoingStep}) as its arguments, each checked first. The storage server without a
+ *    Compose service (076) gets its `snapshot.sh` and {@link storageServerCommands} alone.
  */
 function extraServerSteps(
   plan: DeployPlan,
@@ -2179,6 +2182,24 @@ function extraServerSteps(
   const knownHosts = active.map((server) => serverDeploySecrets(server.name).knownHosts);
   const dir = appDir(plan);
   const rendered = renderRuntimeFiles(plan).map((file) => file.path);
+  // What a step that takes the server's part of the release snapshot gets, checks and sends on.
+  const releaseEnv = [`    IMAGE: ${imageOutput(plan, "image")}`, RUNNING_ENV, modeEnv(plan)];
+  const modeCheck = canaryOnServer(plan)
+    ? `( "$MODE" != deploy && "$MODE" != rollback && "$MODE" != canary )`
+    : `( "$MODE" != deploy && "$MODE" != rollback )`;
+  const releaseChecks = (name: string) =>
+    block(
+      [
+        ...CHECK_IMAGE,
+        ...refuse(
+          `[[ -n "$RUNNING" && ! "$RUNNING" =~ ${DIGEST_REF_PATTERN} || ${modeCheck} ]]`,
+          `The step for the server ${name} was given no running version or mode it can use, so nothing changed there; re-run the workflow.`,
+        ),
+      ],
+      4,
+    );
+  // `$RUNNING` last: ssh drops it when it is empty (a first deploy).
+  const withRelease = `    ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- "$IMAGE" "$MODE" "$RUNNING" <<'REMOTE'`;
   return [
     "- name: Configure SSH for the app's other servers",
     "  env:",
@@ -2205,10 +2226,6 @@ function extraServerSteps(
       const folders = settingsFolders(plan, services, rendered);
       const release = snapshotting.includes(server.name);
       const storage = storageVolumeCheck(plan, server.name);
-      const canary = canaryOnServer(plan);
-      const modeCheck = canary
-        ? `( "$MODE" != deploy && "$MODE" != rollback && "$MODE" != canary )`
-        : `( "$MODE" != deploy && "$MODE" != rollback )`;
       const name = `Update the services on the server ${server.name}`;
       return [
         // On a copy, this step keeps the copy's values.
@@ -2218,11 +2235,7 @@ function extraServerSteps(
         "  env:",
         `    HOST: ${extraServerHost(plan, server)}`,
         ...envFileEnv(plan, mask.length > 0 ? [...maskFiles, ...offsite] : envFiles),
-        ...(release
-          ? [`    IMAGE: ${imageOutput(plan, "image")}`, RUNNING_ENV, modeEnv(plan)]
-          : isCopy
-            ? [`    IMAGE: ${imageOutput(plan, "image")}`]
-            : []),
+        ...(release ? releaseEnv : isCopy ? [`    IMAGE: ${imageOutput(plan, "image")}`] : []),
         ...(isCopy
           ? encryptedEnvStepEnv(plan, {
               hasMode: release,
@@ -2233,20 +2246,7 @@ function extraServerSteps(
         "  run: |",
         "    set -euo pipefail",
         // The server's shell reads the arguments again: only checked words reach it.
-        ...(release
-          ? block(
-              [
-                ...CHECK_IMAGE,
-                ...refuse(
-                  `[[ -n "$RUNNING" && ! "$RUNNING" =~ ${DIGEST_REF_PATTERN} || ${modeCheck} ]]`,
-                  `The step for the server ${server.name} was given no running version or mode it can use, so nothing changed there; re-run the workflow.`,
-                ),
-              ],
-              4,
-            )
-          : isCopy
-            ? block(CHECK_IMAGE, 4)
-            : []),
+        ...(release ? releaseChecks(server.name) : isCopy ? block(CHECK_IMAGE, 4) : []),
         ...(isCopy
           ? decryptEncryptedEnvLines(plan, {
               baseVar: copyServerEnvSecrets(server.name).appEnv,
@@ -2272,8 +2272,7 @@ function extraServerSteps(
         ...mask.map((line) => `    ${line}`),
         ...snapshotUpload(plan, server.name, dir, OVER_SSH),
         release
-          ? // `$RUNNING` last: ssh drops it when it is empty (a first deploy).
-            `    ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- "$IMAGE" "$MODE" "$RUNNING" <<'REMOTE'`
+          ? withRelease
           : isCopy
             ? `    ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- "$IMAGE" <<'REMOTE'`
             : `    ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s <<'REMOTE'`,
@@ -2296,22 +2295,25 @@ function extraServerSteps(
       ];
     }),
     // Storage servers without Compose services (e.g. sftp-links) still get snapshot.sh, off-site
-    // env, and the snapshot schedule (B7, T7617).
+    // env, their part of the release snapshot (#778) and the snapshot schedule (B7, T7617).
     ...storageOnlyServers.flatMap((server) => {
       const port = ctx.serverSshPorts?.[server.name];
       checkSshPort(port);
       const offsite = offsiteEnvFiles(plan, server.name);
       const storage = storageVolumeCheck(plan, server.name);
       const upload = snapshotUpload(plan, server.name, dir, OVER_SSH);
-      const schedule = snapshotScheduleLines(plan, server.name);
-      if (upload.length === 0 && schedule.length === 0) return [];
+      const release = snapshotting.includes(server.name);
+      if (upload.length === 0 && snapshotScheduleLines(plan, server.name).length === 0) return [];
       return [
         `- name: Update snapshots on the storage server ${server.name}`,
         "  env:",
         `    HOST: ${extraServerHost(plan, server)}`,
         ...envFileEnv(plan, offsite),
+        ...(release ? releaseEnv : []),
         "  run: |",
         "    set -euo pipefail",
+        // The server's shell reads the arguments again: only checked words reach it.
+        ...(release ? releaseChecks(server.name) : []),
         `    ssh_opts=(-i ${serversFile("key")} -o UserKnownHostsFile=${serversFile("known_hosts")} -F ${serversFile("config")} ${SSH_OPTS_BASE}${portOption(port)})`,
         ...(storage.length === 0
           ? []
@@ -2319,12 +2321,8 @@ function extraServerSteps(
         `    ${OVER_SSH(`mkdir -p ${dir}`)}`,
         ...envFileWrites(offsite, dir, OVER_SSH),
         ...upload,
-        ...(schedule.length === 0
-          ? []
-          : [
-              `    ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s <<'REMOTE'`,
-              ...remote([...SCRIPT_ROOTS, "set -eu", `cd ${appFolder(plan)}`, ...schedule]),
-            ]),
+        release ? withRelease : `    ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s <<'REMOTE'`,
+        ...remote(storageServerCommands(plan, server.name, release)),
       ];
     }),
   ];

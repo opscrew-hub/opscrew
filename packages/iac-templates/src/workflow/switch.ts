@@ -119,6 +119,7 @@ import {
   takeoverLines,
 } from "../runtime/companion-takeover";
 import { writeCompanionEnvFilesScript } from "../runtime/companions";
+import { storageFolder } from "../runtime/components";
 import { GAME_AGENT_SERVICE } from "../runtime/game-agent";
 import {
   APP_COPY_HEALTH_GATE_CONTAINER_PORT,
@@ -217,11 +218,14 @@ import {
   SNAPSHOT_LOG,
   SNAPSHOT_SCRIPT,
   SNAPSHOTS_DIR,
+  snapshotAboutPath,
+  snapshotOlderPath,
   snapshotParts,
   snapshotRunning,
   snapshotScheduleLines,
   snapshotStep,
   snapshotTakenPath,
+  storageSnapshotsDir,
   vectorStays,
 } from "./snapshots";
 
@@ -4600,15 +4604,20 @@ function serverLogWords(server: string): string {
  * same version of the app is copied too when a service there moves to another image ({@link
  * movedImages}), and pgvector never moves without its copy ({@link vectorStays}). A service that
  * isn't healthy is left out ({@link fitServices}), and the lines `after` the services' start then take
- * the whole snapshot.
+ * the whole snapshot. A storage server's files (076) are no Compose service, so they are never left
+ * out; the disk and the log its messages name are its storage folder's ({@link storageFolder}).
+ * With too little disk, and in `MODE` `rollback`, an earlier copy of the running version here is
+ * marked ({@link snapshotOlderPath}), so no rollback mixes it with the other servers' newer ones.
  */
 function serverSnapshotStep(
   plan: DeployPlan,
   server: string,
 ): { before: string[]; after: string[] } {
-  const folder = appFolder(plan);
+  const folder = storageFolder(plan, server)?.root ?? appFolder(plan);
   const where = serverWords(server);
-  const names = snapshotParts(plan, server).map((part) => part.name);
+  const parts = snapshotParts(plan, server);
+  const services = servicesOn(plan, server).map((service) => service.name);
+  const names = parts.map((part) => part.name).filter((name) => services.includes(name));
   const modeCond = canaryOnServer(plan)
     ? '{ [ "$MODE" = deploy ] || [ "$MODE" = canary ]; }'
     : '[ "$MODE" = deploy ]';
@@ -4617,11 +4626,28 @@ function serverSnapshotStep(
   const log = serverLogWords(server);
   const vectorFailed = `::error::OpsCrew could not take a snapshot on ${where} before upgrading pgvector, because the disk that holds %s has less than 1 GiB or 10%% free. The database image was not changed and the previous version keeps serving. Free some space and run the deploy again.`;
   const taken = `OpsCrew took a snapshot of the data on ${where} before this release`;
+  // The files' copy is measured before it is made.
+  const afterCopy = parts.some((part) => part.kind === "storage-files")
+    ? ", or would have after this copy"
+    : "";
+  const outgoing = '"${running##*@sha256:}"';
+  const about = snapshotAboutPath(outgoing, storageSnapshotsDir(plan, server));
+  const olderFile = snapshotOlderPath(outgoing, storageSnapshotsDir(plan, server));
+  // Marks an earlier copy of the running version here. Without room for even an empty file, its
+  // `about.json` is renamed instead, so a full disk never stops the deploy and the copy's data stays.
+  const older = `if [ -f ${about} ]; then (: > ${olderFile}) 2> /dev/null || mv -f ${about} ${olderFile}; fi`;
+  // A rollback takes a new copy only where it changes data: an earlier one elsewhere is of another
+  // moment than those. Where it does, the new copy replaces this one and its mark.
+  const leaving = [
+    `if [ "$MODE" = rollback ] && [ -n "$running" ] && ${another}; then`,
+    `  ${older}`,
+    "fi",
+  ];
   const take = [
     "snap=0",
     // In this shell, which holds the start lock: `snapshot.sh` as a script would wait for it.
     SNAPSHOT_FUNCTIONS,
-    `snapshot_cmd_take release --version "sha256:\${running##*@sha256:}" $skip > /dev/null || snap=$?`,
+    `snapshot_cmd_take release --version "sha256:\${running##*@sha256:}"${names.length === 0 ? "" : " $skip"} > /dev/null || snap=$?`,
     'case "$snap" in',
     find.length === 0
       ? `  0) echo ${shellQuote(`${taken}: a rollback to the previous version can restore it.`)} ;;`
@@ -4632,21 +4658,27 @@ function serverSnapshotStep(
       : ['_again=""', ...vectorStays(plan, server, vectorFailed, folder)].map(
           (line) => `    ${line}`,
         )),
-    `    printf ${printfFormat(`::warning::The disk that holds %s on ${where} has less than 1 GiB or 10%% free, so OpsCrew takes no snapshot of the data there this time, and a rollback can't restore it to this moment. Free some space, or keep fewer snapshots (deploy.keepSnapshots in ${planFilePath(plan)}).`)} ${folder} ;;`,
+    // The other servers still take their part: an earlier one here is none of this deploy's.
+    `    ${older}`,
+    `    printf ${printfFormat(`::warning::The disk that holds %s on ${where} has less than 1 GiB or 10%% free${afterCopy}, so OpsCrew takes no snapshot of the data there this time, and a rollback can't restore it to this moment. Free some space, or keep fewer snapshots (deploy.keepSnapshots in ${planFilePath(plan)}).`)} ${folder} ;;`,
     "  *)",
     `    printf ${printfFormat(`::error::The snapshot of the data on ${where} before this release failed, so the new version was not started and the previous version keeps serving. ${log} Fix its cause and push again, or set deploy.snapshots: false in ${planFilePath(plan)} to deploy without snapshots.`)} ${folder}`,
     "    exit 1 ;;",
     "esac",
   ];
-  const withoutContainer = [
-    'skip=""',
-    `for part in ${names.join(" ")}; do`,
-    '  if [ -z "$(docker compose ps -aq "$part")" ]; then skip="$skip --skip $part"; fi',
-    "done",
-  ];
+  const withoutContainer =
+    names.length === 0
+      ? []
+      : [
+          'skip=""',
+          `for part in ${names.join(" ")}; do`,
+          '  if [ -z "$(docker compose ps -aq "$part")" ]; then skip="$skip --skip $part"; fi',
+          "done",
+        ];
   const inside = (lines: readonly string[]) => lines.map((line) => `  ${line}`);
   if (find.length === 0) {
     const before = [
+      ...leaving,
       `if ${modeCond} && [ -n "$running" ] && ${another}; then`,
       ...inside([...withoutContainer, ...take]),
       "fi",
@@ -4655,6 +4687,7 @@ function serverSnapshotStep(
   }
   return {
     before: [
+      ...leaving,
       '_moved=""; _again=""',
       `if ${modeCond} && [ -n "$running" ]; then`,
       ...inside(find),
@@ -4680,6 +4713,55 @@ function serverSnapshotStep(
 }
 
 /**
+ * The arguments of the deploy's script on the extra server `server` with the release snapshot, each
+ * checked before use: the new image, the mode and the image the app's server runs.
+ */
+function releaseArguments(plan: DeployPlan, server: string): string[] {
+  const modeReject = canaryOnServer(plan)
+    ? '{ [ "$MODE" != deploy ] && [ "$MODE" != rollback ] && [ "$MODE" != canary ]; }'
+    : '{ [ "$MODE" != deploy ] && [ "$MODE" != rollback ]; }';
+  return [
+    'target="${1:-}"',
+    'MODE="${2:-}"',
+    'running="${3:-}"',
+    ...IMAGE_REF,
+    `if [ -z "$target" ] || ! image_ref "$target" || ! image_ref "$running" || ${modeReject}; then`,
+    `  echo ${shellQuote(`::error::The deploy step of the server ${server} was given no image digests or mode it can use, so nothing changed there. Run the workflow again.`)}`,
+    "  exit 1",
+    "fi",
+  ];
+}
+
+/**
+ * The deploy's script on the storage server `server` that runs no Compose service (076,
+ * `sftp-links`; POSIX sh, in the app's folder there): with the `release` snapshot, as
+ * {@link serverCommands}, the app's lock on that server, an earlier run's {@link DATABASE_CHANGED}
+ * gone, the arguments checked and the server's part of the snapshot taken
+ * ({@link serverSnapshotStep}), a failed copy ending it before the app's switch; then the server's
+ * line for scheduled snapshots, written or removed.
+ */
+export function storageServerCommands(
+  plan: DeployPlan,
+  server: string,
+  release: boolean,
+): string[] {
+  return [
+    ...SCRIPT_ROOTS,
+    "set -eu",
+    `cd ${appFolder(plan)}`,
+    ...(release
+      ? [
+          ...serverStartLock(server),
+          `rm -f ${DATABASE_CHANGED}`,
+          ...releaseArguments(plan, server),
+          ...serverSnapshotStep(plan, server).before,
+        ]
+      : []),
+    ...snapshotScheduleLines(plan, server),
+  ];
+}
+
+/**
  * The script that updates the services on the extra server `server` (POSIX sh, in the app's folder
  * there, where the deploy uploaded the server's Compose file and its services' env files): takes
  * the app's lock on that server ({@link serverStartLock}, waiting as long as it takes) and holds it until it ends, before the app's own step begins, so it never runs beside a
@@ -4702,14 +4784,10 @@ export function serverCommands(
 ): string[] {
   const release = releaseSnapshotOn(plan, server);
   const snapshot = release ? serverSnapshotStep(plan, server) : undefined;
-  const canary = canaryOnServer(plan);
   const isCopy = appCopyServers(plan).includes(server);
   // Empty beside a standby alone. Compose takes no name for every service, the app's new version
   // too, which starts only after the release command.
   const steady = isCopy ? steadyServices(plan, server) : [];
-  const modeReject = canary
-    ? '{ [ "$MODE" != deploy ] && [ "$MODE" != rollback ] && [ "$MODE" != canary ]; }'
-    : '{ [ "$MODE" != deploy ] && [ "$MODE" != rollback ]; }';
   return [
     ...SCRIPT_ROOTS,
     "set -eu",
@@ -4717,17 +4795,7 @@ export function serverCommands(
     ...serverStartLock(server),
     ...(rollbackServers(plan).includes(server) ? [`rm -f ${DATABASE_CHANGED}`] : []),
     ...(release
-      ? [
-          'target="${1:-}"',
-          'MODE="${2:-}"',
-          'running="${3:-}"',
-          ...IMAGE_REF,
-          `if [ -z "$target" ] || ! image_ref "$target" || ! image_ref "$running" || ${modeReject}; then`,
-          `  echo ${shellQuote(`::error::The deploy step of the server ${server} was given no image digests or mode it can use, so nothing changed there. Run the workflow again.`)}`,
-          "  exit 1",
-          "fi",
-          ...(isCopy ? ['export APP_IMAGE="$target"'] : []),
-        ]
+      ? [...releaseArguments(plan, server), ...(isCopy ? ['export APP_IMAGE="$target"'] : [])]
       : isCopy
         ? [
             'target="${1:-}"',
@@ -4789,6 +4857,9 @@ export function serverCommands(
 export function serverRollbackCommands(plan: DeployPlan, server: string): string[] {
   const folder = appFolder(plan);
   const where = serverWords(server);
+  // The storage server's snapshots are in its storage folder (076).
+  const place = storageFolder(plan, server)?.root ?? folder;
+  const snapshots = storageSnapshotsDir(plan, server);
   const file = ROLLBACK_APPROVAL_FILE;
   const marker = DATABASE_CHANGED;
   const log = serverLogWords(server);
@@ -4854,7 +4925,7 @@ export function serverRollbackCommands(plan: DeployPlan, server: string): string
           "exit 1",
         ]).map((line) => `    ${line}`),
         '    if [ "$choice" = snapshot ] && ! snapshot_complete "$target"; then',
-        `      echo ${shellQuote(`::error::The snapshot this rollback was approved to restore is no longer complete on ${where} (in ${SNAPSHOTS_DIR}), so the rollback changed nothing. Run opscrew rollback again to choose again.`)} >&2`,
+        `      echo ${shellQuote(`::error::The snapshot this rollback was approved to restore is no longer complete on ${where} (in ${snapshots}), so the rollback changed nothing. Run opscrew rollback again to choose again.`)} >&2`,
         "      exit 1",
         "    fi",
         // `change` runs after `check` removed the approval: it reads the queues kept there.
@@ -4901,7 +4972,7 @@ export function serverRollbackCommands(plan: DeployPlan, server: string): string
         '    mark 0 "$2"',
         '    if ! snapshot_take "$running" release "$running" $parts; then',
         `      rm -f ${marker}`,
-        `      ${said(`::error::OpsCrew could not save the data on ${where} before changing it (a copy failed, or the disk is too full), so the rollback changed nothing there. ${log}`)} ${folder} >&2`,
+        `      ${said(`::error::OpsCrew could not save the data on ${where} before changing it (a copy failed, or the disk is too full), so the rollback changed nothing there. ${log}`)} ${place} >&2`,
         "      exit 1",
         "    fi",
         '    mark 1 "$2"',
@@ -4910,15 +4981,15 @@ export function serverRollbackCommands(plan: DeployPlan, server: string): string
         "      exit 0",
         "    fi",
         '    if snapshot_restore "$target" $parts; then',
-        `      echo "OpsCrew restored the data on ${where} from the snapshot taken $(cat ${snapshotTakenPath('"$target"')})." >&2`,
+        `      echo "OpsCrew restored the data on ${where} from the snapshot taken $(cat ${snapshotTakenPath('"$target"', snapshots)})." >&2`,
         "      exit 0",
         "    fi",
         '    if snapshot_restore "$running" $parts; then',
         `      rm -f ${marker}`,
-        `      ${said(`::error::Restoring the snapshot on ${where} failed, so OpsCrew put its data back as it was before the rollback. ${log}`)} ${folder} >&2`,
+        `      ${said(`::error::Restoring the snapshot on ${where} failed, so OpsCrew put its data back as it was before the rollback. ${log}`)} ${place} >&2`,
         "      exit 1",
         "    fi",
-        `    ${said(`::error::Restoring the snapshot on ${where} failed, and putting its data back as it was before the rollback failed too, so it may be partly changed. Its copy from before the rollback stays there in %s/${SNAPSHOTS_DIR}/%s. ${log}`)} ${folder} "$running" ${folder} >&2`,
+        `    ${said(`::error::Restoring the snapshot on ${where} failed, and putting its data back as it was before the rollback failed too, so it may be partly changed. Its copy from before the rollback stays there in %s/${SNAPSHOTS_DIR}/%s. ${log}`)} ${place} "$running" ${place} >&2`,
         "    exit 2 ;;",
         "  marked)",
         ...usage(
@@ -4942,7 +5013,7 @@ export function serverRollbackCommands(plan: DeployPlan, server: string): string
         `      echo ${shellQuote(`OpsCrew put the data on ${where} back as it was before the rollback.`)} >&2`,
         "      exit 0",
         "    fi",
-        `    ${said(`::error::Putting the data on ${where} back as it was before the rollback failed, so it may be partly changed. Its copy from before the rollback stays there in %s/${SNAPSHOTS_DIR}/%s. ${log}`)} ${folder} "$running" ${folder} >&2`,
+        `    ${said(`::error::Putting the data on ${where} back as it was before the rollback failed, so it may be partly changed. Its copy from before the rollback stays there in %s/${SNAPSHOTS_DIR}/%s. ${log}`)} ${place} "$running" ${place} >&2`,
         "    exit 1 ;;",
         "  *)",
         `    echo ${shellQuote(`::error::The rollback's script on ${where} knows only check, change, marked and back, so nothing was changed there.`)} >&2`,

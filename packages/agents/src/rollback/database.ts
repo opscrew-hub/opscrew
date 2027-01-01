@@ -8,7 +8,7 @@
 import { chmod, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { CommandResult } from "@opscrew/contracts";
-import { HOLD_FILE, listText, OpsCrewError, upperFirst } from "@opscrew/core";
+import { HOLD_FILE, listText, OpsCrewError, orText, upperFirst } from "@opscrew/core";
 import {
   appDir,
   DATABASE_CHANGED,
@@ -21,7 +21,9 @@ import {
   schemaRecordPath,
   shellQuote,
   snapshotAboutPath,
+  snapshotOlderPath,
   snapshotParts,
+  storageSnapshotsDir,
 } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
@@ -31,6 +33,7 @@ import {
   keepSnapshotsOf,
   MIGRATION_TOOLS,
   type Migrations,
+  mostJobMinutes,
   ONLINE_SNAPSHOT_KINDS,
   onOneServer,
   snapshotFolders,
@@ -374,6 +377,8 @@ function leftOutLines(plan: DeployPlan, abouts: ReadonlyMap<string, About>): str
           return `the app's kept folder${on} (its volume did not exist yet)`;
         if (service.kind === "volume")
           return `volume ${service.name}${on} (its volume did not exist yet)`;
+        if (service.kind === "storage-files")
+          return `the app's files${on} (their folder did not exist yet)`;
         const why =
           "failed" in service
             ? "its copy failed"
@@ -467,9 +472,11 @@ function notOffered(
  *    target's `about.json` on each extra server that holds part of the snapshot (Portainer:
  *    below);
  * 2. it offers the snapshot when every server that holds part of it has the target's complete
- *    snapshot (a folder without `about.json`, such as 0.2.4's, is none) and none of its copies
+ *    snapshot (a folder without `about.json`, such as 0.2.4's, is none), all from one deploy
+ *    ({@link takenApart}), and none of its copies
  *    holds a service's logins from before a rotation ({@link rotatedLogins}), down migrations when both
- *    records exist and a count tool's count did not grow going back, and keep, always;
+ *    records exist and a count tool's count did not grow going back, and keep, always; when only some
+ *    of the servers hold it, it says which lacks it and how to restore what the others hold;
  * 3. it takes `--database`, refusing a choice not offered with its reason (`PHASE_PRECONDITION`,
  *    nothing changed); else, with several offers, asks `chooseDatabase`; else the default: the
  *    snapshot on an environment other than prod, when the environment takes snapshots, keep
@@ -587,8 +594,10 @@ export async function databaseStep(
   const abouts = new Map<string, About>();
   const missing: string[] = [];
   const unreached: string[] = [];
+  /** Whether an extra server says its part isn't from when the target last stopped (#778). */
+  let older = false;
   const folders = new Map<string, AppFolder>();
-  if (snapshots && about !== undefined) {
+  if (snapshots && targetHex !== undefined && about !== undefined) {
     // A folder without about.json (0.2.4's) holds no complete snapshot.
     const text = snapshotParts(plan).length > 0 ? files.get(about) : undefined;
     const own = text === undefined ? undefined : aboutOf(text);
@@ -596,16 +605,21 @@ export async function databaseStep(
     else if (snapshotParts(plan).length > 0) missing.push(APP_SERVER);
     for (const server of restoring) {
       const extra = await reach(server);
-      const read = await extra?.read([about]);
+      // The storage server keeps its snapshots on its volume (076).
+      const dir = storageSnapshotsDir(plan, server);
+      const path = snapshotAboutPath(targetHex, dir);
+      const marker = snapshotOlderPath(targetHex, dir);
+      const read = await extra?.read([path, marker]);
       if (extra === undefined || read === undefined) {
         unreached.push(server);
         continue;
       }
       folders.set(server, extra);
-      const partText = read.get(about);
+      const partText = read.get(path);
       const part = partText === undefined ? undefined : aboutOf(partText);
       if (part !== undefined) abouts.set(server, part);
       else missing.push(server);
+      if (read.has(marker)) older = true;
     }
   }
   const taken = abouts.get(APP_SERVER)?.taken ?? [...abouts.values()][0]?.taken;
@@ -624,7 +638,15 @@ export async function databaseStep(
     const listed = listText(missing.map(serverWords));
     const where = restoring.length === 0 ? "The server" : upperFirst(listed);
     const each = restoring.length === 0 ? "the server keeps" : "each server keeps";
-    why.snapshot = `${where} ${missing.length > 1 ? "keep" : "keeps"} no complete snapshot of ${input.words}: a deploy takes one when it replaces a version, and ${each} those of the last ${keepSnapshotsOf(plan)}.`;
+    why.snapshot = `${where} ${missing.length > 1 ? "keep" : "keeps"} no complete snapshot of ${input.words}: a deploy takes one when it replaces a version, and ${each} those of the last ${keepSnapshotsOf(plan)}.${stillRestored(run, abouts, targetHex as string)}`;
+    // Nobody asked: without this, only the deploy's log would say that a server took none.
+    if (abouts.size > 0 && options.database === undefined) deps.reporter.warn(why.snapshot);
+  } else if (older || takenApart(plan, abouts)) {
+    const times = [...abouts].map(
+      ([server, { taken: at }]) => `on ${serverWords(server)} at ${formatUtc(at)}`,
+    );
+    why.snapshot = `The snapshots of ${input.words} are not all from when it last stopped running (${listText(times)}): since then, a deploy found too little room for a copy on a server, or a rollback left that version without a new copy on every server. Together they may be no state the app was ever in, so the rollback can't restore them.${stillRestored(run, abouts, targetHex as string)}`;
+    if (options.database === undefined) deps.reporter.warn(why.snapshot);
   } else {
     const { rotated, ahead } = await rotatedLogins(deps, abouts.values(), run.flags);
     // A copy ahead of this computer's record: the snapshot isn't offered, keep still is.
@@ -633,7 +655,7 @@ export async function databaseStep(
     } else if (rotated.length > 0) {
       why.snapshot = rotatedReason(run, rotated, targetHex as string, input.words);
     } else {
-      offers.push(snapshotOffer(taken, input.words));
+      offers.push(snapshotOffer(taken, input.words, storedFiles(abouts)));
     }
   }
   if (migrations === undefined) {
@@ -849,12 +871,68 @@ async function portainerStep(
   };
 }
 
-/** The offer of the snapshot taken `taken` (ISO), when the target named `words` stopped running. */
-function snapshotOffer(taken: string, words: string): DatabaseOffer {
+/**
+ * The offer of the snapshot taken `taken` (ISO), when the target named `words` stopped running, with
+ * what it does to the storage server's files (`files`, {@link storedFiles}).
+ */
+function snapshotOffer(taken: string, words: string, files = ""): DatabaseOffer {
   return {
     choice: "snapshot",
-    text: `Restore the snapshot taken ${formatUtc(taken)}, when ${words} stopped running. Everything written since is lost.`,
+    text: `Restore the snapshot taken ${formatUtc(taken)}, when ${words} stopped running. Everything written since is lost.${files}`,
   };
+}
+
+/** What restoring `abouts` does to the files on a storage server (076) they hold a copy of. */
+function storedFiles(abouts: ReadonlyMap<string, About>): string {
+  return [...abouts]
+    .filter(([, about]) =>
+      about.services.some((entry) => entry.kind === "storage-files" && "file" in entry),
+    )
+    .map(
+      ([server, about]) =>
+        ` The app's files on ${serverWords(server)} go back too, to their copy of ${formatUtc(about.taken)}: files added since are deleted.`,
+    )
+    .join("");
+}
+
+/** How far apart two servers' clocks may be. */
+const CLOCKS_APART_MS = 5 * 60_000;
+
+/**
+ * True when `abouts` can't be of one deploy, which takes every server's part in one job, so within
+ * the longest the Git host gives a job, and the app's server's last: a disk too full for a copy lets
+ * the deploy go on, and an older snapshot of the same version stays on that server.
+ */
+function takenApart(plan: DeployPlan, abouts: ReadonlyMap<string, About>): boolean {
+  const times = [...abouts.values()].map((about) => Date.parse(about.taken));
+  const own = abouts.get(APP_SERVER);
+  if (own !== undefined && Math.max(...times) - Date.parse(own.taken) > CLOCKS_APART_MS)
+    return true;
+  return Math.max(...times) - Math.min(...times) > mostJobMinutes(plan.cicd.provider) * 60_000;
+}
+
+/**
+ * How to restore what only some servers hold of the version `hex` (`abouts`), part by part, as the
+ * rollback restores all or nothing: nothing to say when none holds any. A name that parts on two
+ * servers share (a storage server `files` beside the app's kept folder) gets no command, as
+ * `--only` would put back both.
+ */
+function stillRestored(run: RollbackRun, abouts: ReadonlyMap<string, About>, hex: string): string {
+  const planned = [APP_SERVER, ...otherServers(run.plan)].flatMap((server) =>
+    snapshotParts(run.plan, server).map((part) => part.name),
+  );
+  const held = [...abouts].flatMap(([server, about]) =>
+    about.services
+      .filter(
+        ({ name, ...entry }) =>
+          "file" in entry && planned.filter((each) => each === name).length === 1,
+      )
+      .map(({ name }) => ({ server, name })),
+  );
+  if (held.length === 0) return "";
+  const servers = [...new Set(held.map(({ server }) => server))];
+  const commands = held.map(({ name }) => `\`opscrew restore ${hex}${run.flags} --only ${name}\``);
+  return ` What ${listText(servers.map(serverWords))} ${servers.length === 1 ? "keeps" : "keep"} can still be restored: roll back with --database keep, then run ${orText(commands)}.`;
 }
 
 /**
