@@ -645,7 +645,7 @@ export async function databaseStep(
     const times = [...abouts].map(
       ([server, { taken: at }]) => `on ${serverWords(server)} at ${formatUtc(at)}`,
     );
-    why.snapshot = `The snapshots of ${input.words} are not all from when it last stopped running (${listText(times)}): since then, a deploy found too little room for a copy on a server, or a rollback copied the data on some servers only. Together they may be no state the app was ever in, so the rollback can't restore them.${stillRestored(run, abouts, targetHex as string)}`;
+    why.snapshot = `The snapshots of ${input.words} are not all from when it last stopped running (${listText(times)}): since then, a deploy found too little room for a copy on a server, or a rollback left that version without a new copy on every server. Together they may be no state the app was ever in, so the rollback can't restore them.${stillRestored(run, abouts, targetHex as string)}`;
     if (options.database === undefined) deps.reporter.warn(why.snapshot);
   } else {
     const { rotated, ahead } = await rotatedLogins(deps, abouts.values(), run.flags);

@@ -104,7 +104,8 @@ export function snapshotAboutPath(id: string, dir: string = SNAPSHOTS_DIR): stri
  * The file that says that the snapshot `<id>` in `dir` on an extra server isn't from when its version
  * last stopped running (#778): the disk was too full for a newer copy, or a rollback left that version
  * without one there. A newer copy replaces the folder, this file included. The snapshot can still be
- * restored by hand, and a rollback never takes it for a part of the last release's.
+ * restored by hand, and a rollback never takes it for a part of the last release's. With no room even
+ * for this file, it is the renamed `about.json`: the data stays, but no command lists it any more.
  */
 export function snapshotOlderPath(id: string, dir: string): string {
   return `${dir}/${id}/older`;

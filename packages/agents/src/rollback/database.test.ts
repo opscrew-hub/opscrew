@@ -912,7 +912,7 @@ describe.skipIf(!SH_AVAILABLE)("the database step with a database on an extra se
     await data.snapshot(hex(TARGET), "2026-10-09T08:00:00Z", [FILES], ON_VOLUME);
     expect((await step()).choice).toBe("keep");
     expect((await failure(step({ database: "snapshot" }))).message).toBe(
-      `The snapshots of ${WORDS} are not all from when it last stopped running (on the app's server at 2026-10-11 11:30 UTC and on server data at 2026-10-09 08:00 UTC): since then, a deploy found too little room for a copy on a server, or a rollback copied the data on some servers only. Together they may be no state the app was ever in, so the rollback can't restore them. What the app's server and server data keep can still be restored: roll back with --database keep, then run \`opscrew restore ${hex(TARGET)} --env staging --only db\` or \`opscrew restore ${hex(TARGET)} --env staging --only data\`. Nothing was changed.`,
+      `The snapshots of ${WORDS} are not all from when it last stopped running (on the app's server at 2026-10-11 11:30 UTC and on server data at 2026-10-09 08:00 UTC): since then, a deploy found too little room for a copy on a server, or a rollback left that version without a new copy on every server. Together they may be no state the app was ever in, so the rollback can't restore them. What the app's server and server data keep can still be restored: roll back with --database keep, then run \`opscrew restore ${hex(TARGET)} --env staging --only db\` or \`opscrew restore ${hex(TARGET)} --env staging --only data\`. Nothing was changed.`,
     );
   });
 

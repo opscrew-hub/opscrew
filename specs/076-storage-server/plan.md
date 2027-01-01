@@ -485,7 +485,8 @@ Research R9 Q3 as written, with these choices:
     it changes any data. It copies the data again only where it changes it: after down migrations, the
     databases' copy is new and the files' is not.
   - **A storage server whose only part no release copies** (Garage, unless `deploy.snapshotStop` names
-    it) takes its empty part however full its volume is, so it withholds no other server's.
+    it) takes its empty part also under 10% free, as long as a folder can still be made there, so it
+    withholds no other server's.
   - **The rollback restores every server's part or none.** It offers the snapshot only when each
     server that holds a part has it complete and all are of one deploy: none is marked `older`, the
     app's server's part, taken last, isn't older than another's (beyond 5 minutes of clock
