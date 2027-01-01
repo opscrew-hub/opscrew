@@ -468,7 +468,9 @@ It takes the path of the prefixed variables that are marked secret. `npx opscrew
 for its value, and `npx opscrew values set COMPOSER_AUTH` changes it later. Its value must be one
 line. It reaches the build only as a BuildKit secret mount named like the variable: it is never a
 build argument, and it is not in the image's layers, configuration or provenance, in a log, or in
-the running app's environment. A later `npx opscrew design` keeps the mark.
+the running app's environment. A later `npx opscrew design` keeps the mark. When your own runner
+machine builds the image, the value can come from
+[the repository's encrypted file](encrypted-files.md#secrets-the-images-build-needs) instead.
 
 - **A Dockerfile** gets it as a secret mount, in the deploy workflow (also for a Portainer you
   already run, whose image the workflow builds), in a GitLab, Azure or Bitbucket pipeline, and on

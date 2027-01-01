@@ -55,7 +55,9 @@ Fixtures use values and keys made in the test, never a secret-shaped literal. Co
 
 - [ ] T12707 `status`, `values`, `secure`, `drift` and the guide
   - **Owns:** `packages/agents/src/{status,values,drift}/**`, `packages/mcp-server/src/tools/values.ts`,
-    `docs/guide/encrypted-files.md`, `docs/e2e-coverage.md`, `docs/e2e.md`.
+    `docs/guide/encrypted-files.md`, `docs/e2e-coverage.md`, `docs/e2e.md`. Left-over texts that name one tool:
+    `packages/agents/src/environments/set.ts`, `packages/plan-schema/src/encrypted-env.ts`,
+    `packages/agents/src/values/index.ts`, `packages/agents/src/runners/status.ts`.
   - **Depends:** T12705, T12706.
   - **Accept:** FR-12705, FR-12706 and FR-12712 as the user reads them. The guide has the steps for each tool and the
     difference between a runner's own key and a shared one. `status` shows the public half of the GnuPG key a runner
