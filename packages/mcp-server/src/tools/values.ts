@@ -394,7 +394,15 @@ export function registerValuesTools(
                   {
                     names,
                     environment: name,
-                    next: retryAfterValues(changed.planChanged, checked.flags),
+                    next: () =>
+                      retryAfterValues({
+                        git,
+                        branch: branch?.branch,
+                        base: workflowBranch(changed.plan, setup.defaultBranch),
+                        noun: setup.platform.texts.changeRequestNoun,
+                        planChanged: changed.planChanged,
+                        flags: checked.flags,
+                      }),
                   },
                   publish,
                 );
@@ -488,7 +496,15 @@ export function registerValuesTools(
                 {
                   names,
                   environment: name,
-                  next: retryAfterValues(changed.planChanged, checked.flags),
+                  next: () =>
+                    retryAfterValues({
+                      git,
+                      branch: branch?.branch,
+                      base: workflowBranch(changed.plan, github.defaultBranch),
+                      noun: "pull request",
+                      planChanged: changed.planChanged,
+                      flags: checked.flags,
+                    }),
                 },
                 publish,
               );

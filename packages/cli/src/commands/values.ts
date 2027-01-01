@@ -411,7 +411,15 @@ async function change(
             {
               names: [...setNames, ...unsetNames],
               environment: name,
-              next: retryAfterValues(changed.planChanged, checked.flags),
+              next: () =>
+                retryAfterValues({
+                  git,
+                  branch: branch?.branch,
+                  base: workflowBranch(changed.plan, setup.defaultBranch),
+                  noun: setup.platform.texts.changeRequestNoun,
+                  planChanged: changed.planChanged,
+                  flags: checked.flags,
+                }),
             },
             publish,
           );
@@ -489,7 +497,15 @@ async function change(
           {
             names: [...setNames, ...unsetNames],
             environment: name,
-            next: retryAfterValues(changed.planChanged, checked.flags),
+            next: () =>
+              retryAfterValues({
+                git,
+                branch: branch?.branch,
+                base: workflowBranch(changed.plan, github.defaultBranch),
+                noun: "pull request",
+                planChanged: changed.planChanged,
+                flags: checked.flags,
+              }),
           },
           publish,
         );

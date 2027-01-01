@@ -719,13 +719,12 @@ describe.skipIf(!findExecutable("git"))("app values MCP tools (#175)", () => {
     expect(h.github.pulls).toEqual([]);
   });
 
-  it("says the value is stored when the pull request fails after it, and the same call finishes it (#781)", async () => {
+  it("says the value is stored when the pull request fails after it, and how to finish it (#781)", async () => {
     const h = await connect({ dialogs: true, sops: true });
     await writeOwnKey(h.root);
     await h.git(h.root, "add", "opscrew/.sops.yaml");
     await h.git(h.root, "commit", "-q", "-m", "add sops config");
     await h.git(h.root, "push", "-q", "origin", "main");
-    const open = h.github.createPullRequest.bind(h.github);
     h.github.createPullRequest = async () => {
       throw new OpsCrewError("PROVIDER_ERROR", "GitHub didn't open the pull request.", {
         hint: "Wait a minute.",
@@ -735,17 +734,15 @@ describe.skipIf(!findExecutable("git"))("app values MCP tools (#175)", () => {
     expect(failed.isError).toBe(true);
     expect(textOf(failed)).toContain("The change to FEATURE_FLAG in prod is stored already");
     expect(textOf(failed)).toContain("GitHub didn't open the pull request.");
-    expect(textOf(failed)).toContain(
-      "Wait a minute. Once that is fixed, run the same command again",
-    );
+    expect(textOf(failed)).toContain("Wait a minute. Once that is fixed, finish it from");
+    expect(textOf(failed)).toContain("open a pull request from it into main if none is open");
     expect(h.github.secrets.get("OPSCREW_APP_ENV")).toContain("FEATURE_FLAG=on");
-
-    h.github.createPullRequest = open;
-    h.github.secrets.set("OPSCREW_APP_ENV", "not sent again");
-    const again = await h.call("opscrew_values_set", { values: { FEATURE_FLAG: "on" } });
-    expect(again.isError, textOf(again)).toBeFalsy();
-    expect(h.github.secrets.get("OPSCREW_APP_ENV")).toBe("not sent again");
-    expect(textOf(again)).toContain("Pull request:");
+    // What it says to finish is there: the branch this clone is on has the copy, and is pushed.
+    const branch = await h.git(h.root, "branch", "--show-current");
+    expect(textOf(failed)).toContain(`finish it from ${branch},`);
+    expect(await h.git(h.bare, "show", "--name-only", "--format=", branch)).toContain(
+      "opscrew/secrets.sops.json",
+    );
   });
 
   it("proposes the recovery copy when the values are there already but no copy has them", async () => {

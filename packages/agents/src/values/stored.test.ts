@@ -27,8 +27,36 @@ describe("what fails after the values are stored (#781)", () => {
     expect(await afterValuesStored(changed, async () => 3)).toBe(3);
   });
 
-  it("sends a changed plan to provision, which the same command would leave out", () => {
-    expect(retryAfterValues(true, " --env staging")).toContain("`opscrew provision --env staging`");
-    expect(retryAfterValues(false, "")).toContain("run the same command again");
+  it("says what finishes it from where the failure left the clone", async () => {
+    const at = (current: string | Error, planChanged = false) =>
+      retryAfterValues({
+        git: {
+          currentBranch: async () => {
+            if (current instanceof Error) throw current;
+            return current;
+          },
+        },
+        branch: "opscrew/deploy-setup",
+        base: "main",
+        noun: "merge request",
+        planChanged,
+        flags: " --env staging",
+      });
+    // The files are on the deploy branch, which the same command would refuse.
+    for (const planChanged of [true, false]) {
+      const branch = await at("opscrew/deploy-setup", planChanged);
+      expect(branch).toContain("`git push -u origin opscrew/deploy-setup`");
+      expect(branch).toContain("open a merge request from it into main");
+    }
+    expect(await at("main", true)).toContain("`opscrew provision --env staging`");
+    expect(await at("main")).toContain("run the same command again");
+    expect(await at(new Error("no git"))).toContain("run the same command again");
+  });
+
+  it("asks for a next step only when something failed", async () => {
+    const next = async () => "Later.";
+    await expect(
+      afterValuesStored({ ...changed, next }, () => Promise.reject(new Error("x"))),
+    ).rejects.toMatchObject({ hint: "Later." });
   });
 });
