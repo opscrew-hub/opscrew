@@ -154,12 +154,13 @@ describe("setting an agent's address and token (122, FR-12208)", () => {
   it("refuses a value of another form without showing it", async () => {
     const w = await world();
     const bad = `wss://me:${TOKEN}@app.example.com/agent`;
-    for (const set of [
+    const sets: Record<string, string>[] = [
       { OPSCREW_AGENT_URL: bad },
       { OPSCREW_AGENT_TOKEN: `${TOKEN} x` },
       { OPSCREW_GAME_AGENT_TOKEN: TOKEN },
-    ]) {
-      const error = await failure(w.change({ set: set as Record<string, string> }));
+    ];
+    for (const set of sets) {
+      const error = await failure(w.change({ set }));
       expect(error.code).toBe("INVALID_INPUT");
       expect(`${error.message} ${error.hint}`).not.toContain(TOKEN);
     }

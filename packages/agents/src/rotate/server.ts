@@ -165,7 +165,7 @@ export interface RotateServicesOptions {
   /** Tests: a server's shell, given its address (default: ssh with the login `opscrew logs` uses). */
   remote?: ProvisionServices["remote"];
   /** Tests: the host adapter that writes the deploy secrets kept on the app's server (122). */
-  host?: ProvisionServices["host"];
+  host?: ServerSecretsServices["host"];
   /** Tests: how the user's own Docker Swarm is reached (default: the login provision uses). */
   own?: ProvisionServices["own"];
   /** Tests: the wait for a running deploy. */

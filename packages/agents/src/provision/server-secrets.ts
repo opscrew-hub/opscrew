@@ -36,6 +36,7 @@ import {
   applyApprovedHostPlan,
   approveHostPlan,
   boundHostAdapter,
+  type HostAdapterApi,
   type HostPlanOutcome,
   type HostPlanStep,
 } from "../shared/host-plan";
@@ -122,7 +123,9 @@ export function noServerWriter(state: string): OpsCrewError {
 }
 
 /** What reaches the store: tests give the server's shell, the host adapter and a version id's randomness. */
-export type ServerSecretsServices = Pick<ProvisionServices, "remote" | "host"> & {
+export type ServerSecretsServices = Pick<ProvisionServices, "remote"> & {
+  /** The host adapter that applies the plan on the server (default: `applyHostPlan`). */
+  host?: HostAdapterApi;
   randomBytes?: (size: number) => Uint8Array;
 };
 

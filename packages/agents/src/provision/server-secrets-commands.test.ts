@@ -68,7 +68,7 @@ async function world(
       deps.audit.entries,
       store.commands,
       [...api.secrets.values()],
-      api.log,
+      api.pulls,
     ]);
   return { deps, handler, api, github, seen };
 }

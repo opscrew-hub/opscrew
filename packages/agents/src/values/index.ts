@@ -638,7 +638,7 @@ export async function changeAppValues(
     > &
       DatedRepository["api"];
   },
-  services: Pick<ProvisionServices, "remote" | "host"> & {
+  services: Pick<ServerSecretsServices, "remote" | "host"> & {
     decision?: RedeployDecision;
     deferNextStepNote?: boolean;
   } = {},
@@ -854,7 +854,7 @@ export async function changePlatformAppValues(
   checked: CheckedChange,
   values: Readonly<Record<string, string>>,
   setup: Pick<GitPlatformSetup, "platform" | "remote" | "client" | "defaultBranch">,
-  options: Pick<ProvisionServices, "remote" | "host"> & {
+  options: Pick<ServerSecretsServices, "remote" | "host"> & {
     decision?: RedeployDecision;
     deferNextStepNote?: boolean;
   } = {},

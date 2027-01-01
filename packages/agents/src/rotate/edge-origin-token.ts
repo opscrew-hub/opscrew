@@ -60,7 +60,11 @@ import {
 } from "../provision/edge-origin-token";
 import { requireNoMoveInProgress } from "../provision/guard";
 import { deploySecretPlace, setSecretAt } from "../provision/secrets";
-import { approveServerSecrets, requireMovedBack } from "../provision/server-secrets";
+import {
+  approveServerSecrets,
+  requireMovedBack,
+  type ServerSecretsServices,
+} from "../provision/server-secrets";
 import type { ProvisionServices } from "../provision/types";
 import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy";
 import { generatedValuesFile } from "../shared/app-secrets";
@@ -79,7 +83,7 @@ export interface EdgeOriginTokenRotationOptions extends Partial<RotationEngineOp
   /** Remote shell override for tests (defaults to OpsCrew's typed SSH `serverShell`). */
   remote?: ProvisionServices["remote"];
   /** The host adapter that writes the token on the app's server (122) (default ssh-host's). */
-  host?: ProvisionServices["host"];
+  host?: ServerSecretsServices["host"];
   /** Injectable CloudFront KVS writer for tests (defaults to the AWS plugin's `putCloudFrontKvsKey`). */
   putKvsKey?: PutCloudFrontKvsKeyFn;
   /** HTTP fetch override for tests. */
