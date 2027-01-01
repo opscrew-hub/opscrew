@@ -306,6 +306,7 @@ import {
   elixirSettingsOf,
 } from "./elixir-runtime";
 import { encryptedEnvSummary } from "./encrypted-env";
+import { serverSecretsSummary } from "./server-secrets";
 import { keepFolderCopies } from "./folder-copies";
 import { gameExtraDiskGb, gameServerFit } from "./game-capacity";
 import {
@@ -3557,7 +3558,7 @@ async function design(
   const encryptedEnv = encryptedEnvSummary(plan, {
     ...(checkRepo.public === undefined ? {} : { isPublic: checkRepo.public }),
   });
-  const encryptedEnvLines = encryptedEnv.lines.map(say);
+  const encryptedEnvLines = [...encryptedEnv.lines, ...serverSecretsSummary(plan)].map(say);
   for (const line of encryptedEnvLines) reporter.info(line);
   for (const warning of encryptedEnv.warnings) warn(warning);
   // Constitution v1.14.0 / ADR 0043 D7: surface who on the server can exceed game-agent bounds

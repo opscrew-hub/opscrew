@@ -8,11 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createTestPhaseDeps, testPlan } from "../testing";
 import { setPlatformDeploySecrets } from "./git-platform";
 import { deploySecretPlace, placeDeploySecrets, setDeploySecrets, setSecretAt } from "./secrets";
-import {
-  requireSecretsAtGitHost,
-  requireServerSecrets,
-  type ServerSecretsSource,
-} from "./server-secrets";
+import { requireServerSecrets, type ServerSecretsSource } from "./server-secrets";
 
 const plain = () => testPlan({ domain: "shop.example.com" });
 const onServer = (): DeployPlan =>
@@ -129,16 +125,14 @@ describe("no value goes to the Git host for a plan that keeps them on the server
           plan,
           { secrets: { [DEPLOY_SECRETS.appEnv]: value } },
         ),
-      () => requireSecretsAtGitHost(plan),
     ];
     for (const write of writes) {
       const error = await failure(write);
       expect(error.code).toBe("PHASE_PRECONDITION");
-      expect(error.message).toContain("can't write them there yet");
+      expect(error.message).toContain("can't write them there");
       expect(`${error.message} ${error.hint}`).not.toContain(value);
     }
     expect(request).not.toHaveBeenCalled();
-    expect(() => requireSecretsAtGitHost(plain())).not.toThrow();
   });
 
   it("keeps the user's choice where provision otherwise decides the place", async () => {

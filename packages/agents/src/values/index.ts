@@ -30,6 +30,7 @@ import {
   isServerlessTarget,
   linuxGsmRconToken,
   publicServiceVariableNames,
+  secretsOnServer,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { followsBranch, workflowBranch } from "../environments/branches";
@@ -38,7 +39,12 @@ import { ghcrReadCredential } from "../localhost/image";
 import type { GitHubSetup } from "../provision/credentials";
 import { type GitPlatformSetup, warnIfUnmaskedSecret } from "../provision/git-platform";
 import { requireNoMoveInProgress } from "../provision/guard";
-import { appSetUp, requireKnownValues, requireNewestValues } from "../provision/known-values";
+import {
+  appSetUp,
+  requireKnownValues,
+  requireNewestStore,
+  requireNewestValues,
+} from "../provision/known-values";
 import { platformEnvironmentName } from "../provision/platform-environment";
 import {
   copyEnvSecrets,
@@ -48,7 +54,12 @@ import {
   type SecretPlace,
   setSecretAt,
 } from "../provision/secrets";
-import { requireSecretsAtGitHost } from "../provision/server-secrets";
+import {
+  type ApprovedStoreWrite,
+  approveServerSecrets,
+  changedOnServer,
+  type ServerSecretsServices,
+} from "../provision/server-secrets";
 import { requireStorageKey } from "../provision/storage";
 import type { ProvisionServices } from "../provision/types";
 import { keptServiceSecrets } from "../replica/env-switches";
@@ -439,18 +450,78 @@ async function serverSecrets(
  * all. One without a kept date counts, since nothing says that GitHub has it.
  */
 async function unsentSecrets(
-  deps: Pick<PhaseDeps, "paths">,
+  deps: PhaseDeps,
   plan: DeployPlan,
   github: Pick<GitHubSetup, "owner" | "repo">,
   values: RecordedValues,
+  services: ServerSecretsServices,
 ): Promise<SecretChange[]> {
   const dates = await readSecretDates(deps.paths);
   const all = await serverSecrets(deps, plan, { app: {}, build: {} }, values);
+  const there = onServer(all);
+  const changed =
+    there.length === 0
+      ? []
+      : await changedOnServer(
+          deps,
+          plan,
+          Object.fromEntries(there.map(({ name, value = "" }) => [name, value])),
+          services,
+        );
   return all.filter((secret) => {
+    if (secret.on === "server") return changed.includes(secret.name);
     const kept = keptSecretDate(dates, github, secret);
     return kept?.sha256 !== sha256Hex(secret.value ?? "");
   });
 }
+
+/** Those of `secrets` that are on the app's own server (`environment.secrets: server`, feature 122). */
+const onServer = (secrets: readonly SecretChange[]) =>
+  secrets.filter((secret) => secret.on === "server");
+/** Those at the Git host. */
+const atHost = (secrets: readonly SecretChange[]) =>
+  secrets.filter((secret) => secret.on !== "server");
+
+/** Has the plan that changes `secrets` on the app's server approved; none for those at the Git host. */
+async function approveOnServer(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  secrets: readonly SecretChange[],
+  input: { command: string; services: ServerSecretsServices },
+): Promise<ApprovedStoreWrite | undefined> {
+  const there = onServer(secrets);
+  if (there.length === 0) return undefined;
+  const { first } = await approveServerSecrets(deps, plan, {
+    values: Object.fromEntries(
+      there.flatMap(({ name, value }) => (value === undefined ? [] : [[name, value]])),
+    ),
+    remove: there.filter(({ value }) => value === undefined).map(({ name }) => name),
+    command: input.command,
+    phase: "provision",
+    services: input.services,
+  });
+  return first;
+}
+
+/** What the approval of a change says of the secrets on the app's server. */
+function onServerLines(secrets: readonly SecretChange[]): string[] {
+  const there = onServer(secrets);
+  if (there.length === 0) return [];
+  return [
+    "On the app's own server, not at the Git host (names only), by a plan of its own that you approve next, before anything changes:",
+    ...there.map(({ name, value }) => `  ${name}${value === undefined ? " (removed)" : ""}`),
+  ];
+}
+
+/** What the change leaves alone. */
+const untouched = (secrets: readonly SecretChange[]): string =>
+  onServer(secrets).length === 0
+    ? "No infrastructure, Cloudflare, DNS or server change."
+    : "No infrastructure, Cloudflare or DNS change.";
+
+/** `in <the Git host>`, or `on its server` for a change that stores nothing there. */
+const changedIn = (secrets: readonly SecretChange[], host: string): string =>
+  secrets.length > 0 && atHost(secrets).length === 0 ? "on its server" : `in ${host}`;
 
 /** A site's secrets: one repository secret per variable, set or deleted. */
 function siteSecrets(
@@ -558,12 +629,11 @@ export async function changeAppValues(
     > &
       DatedRepository["api"];
   },
-  services: Pick<ProvisionServices, "remote"> & {
+  services: Pick<ProvisionServices, "remote" | "host"> & {
     decision?: RedeployDecision;
     deferNextStepNote?: boolean;
   } = {},
 ): Promise<ChangedValues> {
-  requireSecretsAtGitHost(plan);
   for (const value of Object.values(values)) deps.redactor.addLiteral(value, "app-env");
   const { names, kind, record, flags } = checked;
   if ([...names.set].sort().join() !== Object.keys(values).sort().join()) {
@@ -588,7 +658,7 @@ export async function changeAppValues(
           after,
         );
   if (secrets.length === 0 && after !== undefined)
-    secrets = await unsentSecrets(deps, plan, github, after);
+    secrets = await unsentSecrets(deps, plan, github, after, services);
   const nextPlan = changedPlan(plan, names);
   const added = nextPlan.app.env.filter((v) => variableOf(plan, v.name) === undefined);
   const removed = plan.app.env.filter((v) => names.unset.includes(v.name));
@@ -631,15 +701,22 @@ export async function changeAppValues(
     sets: [...names.set, ...names.unset],
     writes: secrets,
   });
+  if (secretsOnServer(plan)) {
+    await requireNewestStore(deps, plan, {
+      again: `opscrew values set${flags}`,
+      sets: [...names.set, ...names.unset],
+      services,
+    });
+  }
   const deploys = valuesOnly
     ? "rolls out the new values with the image the server runs, or builds a new one if the code changed since"
     : "deploys the app with them";
   const setNames = [...names.set].sort();
-  const stored = secrets.filter((secret) => secret.value !== undefined);
-  const deleted = secrets.filter((secret) => secret.value === undefined);
+  const stored = atHost(secrets).filter((secret) => secret.value !== undefined);
+  const deleted = atHost(secrets).filter((secret) => secret.value === undefined);
   const approval = await deps.approvals.request({
     kind: "github-secrets",
-    title: `Change the app's values of ${environment} in GitHub Actions for ${repository}`,
+    title: `Change the app's values of ${environment} ${changedIn(secrets, `GitHub Actions for ${repository}`)}`,
     details: [
       ...(setNames.length > 0 ? [`Set: ${listText(setNames)}.`] : []),
       ...(names.unset.length > 0 ? [`Removed: ${listText([...names.unset].sort())}.`] : []),
@@ -649,6 +726,7 @@ export async function changeAppValues(
       ...(deleted.length > 0
         ? ["Deleted (names only):", ...deleted.map((s) => `  ${placeText(s)}`)]
         : []),
+      ...onServerLines(secrets),
       ...(added.length > 0
         ? [
             `opscrew/plan.yaml lists ${listText(added.map((v) => `${v.name} (${v.secret ? "secret" : "plain"})`))} among the app's values from now on.`,
@@ -669,7 +747,7 @@ export async function changeAppValues(
         planPath,
         flags,
       }),
-      "No infrastructure, Cloudflare, DNS or server change.",
+      untouched(secrets),
     ].join("\n"),
   });
   if (!approval.approved) {
@@ -679,10 +757,15 @@ export async function changeAppValues(
       { hint: "Run the command again when you are ready." },
     );
   }
+  const store = await approveOnServer(deps, plan, secrets, {
+    command: `opscrew values set${flags}`,
+    services,
+  });
   // The record first: were it cut after GitHub got them, the next provision would undo the change.
   if (next !== undefined) await writeAppValues(deps, plan, next);
+  await store?.write();
   const at = { api: github.api, owner: github.owner, repo: github.repo };
-  for (const secret of secrets) {
+  for (const secret of atHost(secrets)) {
     const place: SecretPlace =
       secret.environment === undefined
         ? { name: secret.name }
@@ -762,12 +845,11 @@ export async function changePlatformAppValues(
   checked: CheckedChange,
   values: Readonly<Record<string, string>>,
   setup: Pick<GitPlatformSetup, "platform" | "remote" | "client" | "defaultBranch">,
-  options: {
+  options: Pick<ProvisionServices, "remote" | "host"> & {
     decision?: RedeployDecision;
     deferNextStepNote?: boolean;
   } = {},
 ): Promise<ChangedValues> {
-  requireSecretsAtGitHost(plan);
   for (const value of Object.values(values)) deps.redactor.addLiteral(value, "app-env");
   const { names, kind, record, flags } = checked;
   if ([...names.set].sort().join() !== Object.keys(values).sort().join()) {
@@ -803,7 +885,13 @@ export async function changePlatformAppValues(
     return { plan, planChanged: false, unchanged: true };
   }
   // The secret holds the app's other values too, from this computer's record (#580).
-  if (kind !== "site") {
+  if (secretsOnServer(plan)) {
+    await requireNewestStore(deps, plan, {
+      again: `opscrew values set${flags}`,
+      sets: [...names.set, ...names.unset],
+      services: options,
+    });
+  } else if (kind !== "site") {
     await requireKnownValues(deps, plan, {
       again: `opscrew values set${flags}`,
       host: setup.platform.displayName,
@@ -844,11 +932,11 @@ export async function changePlatformAppValues(
       ? undefined
       : wording.secretsNotice?.({ environment: envScope, branch: plan.cicd.branch });
   const setNames = [...names.set].sort();
-  const stored = secrets.filter((secret) => secret.value !== undefined);
-  const deleted = secrets.filter((secret) => secret.value === undefined);
+  const stored = atHost(secrets).filter((secret) => secret.value !== undefined);
+  const deleted = atHost(secrets).filter((secret) => secret.value === undefined);
   const approval = await deps.approvals.request({
     kind: "github-secrets",
-    title: `Change the app's values of ${environment} in ${setup.platform.displayName} ${setup.platform.texts.pipelineNoun} for ${repository}`,
+    title: `Change the app's values of ${environment} ${changedIn(secrets, `${setup.platform.displayName} ${setup.platform.texts.pipelineNoun} for ${repository}`)}`,
     details: [
       ...(setNames.length > 0 ? [`Set: ${listText(setNames)}.`] : []),
       ...(names.unset.length > 0 ? [`Removed: ${listText([...names.unset].sort())}.`] : []),
@@ -861,6 +949,7 @@ export async function changePlatformAppValues(
       ...(deleted.length > 0
         ? ["Deleted (names only):", ...deleted.map((s) => `  ${s.name}`)]
         : []),
+      ...onServerLines(secrets),
       ...(stored.length > 0 && secretsNotice !== undefined ? [secretsNotice] : []),
       ...(stored.length > 0 && access !== undefined ? [access] : []),
       ...(stored.length > 0 && setup.client.restrictPipelineVariables !== undefined
@@ -888,7 +977,7 @@ export async function changePlatformAppValues(
         planPath,
         flags,
       }),
-      "No infrastructure, Cloudflare, DNS or server change.",
+      untouched(secrets),
     ].join("\n"),
   });
   if (!approval.approved) {
@@ -898,6 +987,10 @@ export async function changePlatformAppValues(
       { hint: "Run the command again when you are ready." },
     );
   }
+  const store = await approveOnServer(deps, plan, secrets, {
+    command: `opscrew values set${flags}`,
+    services: options,
+  });
   if (stored.length > 0 && setup.client.restrictPipelineVariables !== undefined) {
     await setup.client.restrictPipelineVariables(setup.remote);
   }
@@ -908,7 +1001,8 @@ export async function changePlatformAppValues(
   }
   const branchProtected = capability.branchProtected;
   const protect = branchProtected === true;
-  for (const secret of secrets) {
+  await store?.write();
+  for (const secret of atHost(secrets)) {
     if (secret.value === undefined) {
       await setup.client.deleteSecret(setup.remote, secret.name, {
         ...(envScope !== undefined ? { environment: envScope } : {}),

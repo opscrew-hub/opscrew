@@ -23,12 +23,14 @@ import {
   DEPLOY_PAUSES,
   FakeDeployPause,
   FakeImageRegistry,
+  FakeSecretStore,
   imageReads,
   PromotedWorkflow,
   ScriptedApprovalHandler,
   sitePlan,
   type TestPhaseDeps,
   testPlan,
+  withServerSecrets,
 } from "../testing";
 import { rotateSiteAppSecrets, rotatesNativeRcon } from "./app-site";
 import { dropPreviousNames } from "./app-values";
@@ -549,6 +551,46 @@ describe("a native game's RCON password (feature 091)", () => {
       expect(w.handler.requests[0]?.details).toContain(words);
       expect(everythingShown(w)).not.toContain(password);
     }
+  });
+
+  it("changes it on the app's own server where the plan keeps the deploy secrets there (122)", async () => {
+    const password = hex();
+    const p = withServerSecrets(native());
+    const w = await world(p, { RCON_PASSWORD: password });
+    const store = new FakeSecretStore({
+      OPSCREW_APP_ENV: "",
+      OPSCREW_GAME_RCON_PASSWORD: password,
+    });
+    await store.reach(w.deps);
+    w.github.deployJob = "Check the LinuxGSM service";
+    const rotate = (undo = false) =>
+      rotateSiteAppSecrets(w.deps, p, [NAME], {
+        github: {
+          api: Object.assign(w.github, imageReads(w.github.registry)),
+          owner: "acme",
+          repo: "docs",
+          defaultBranch: "main",
+        },
+        store: store.services,
+        undo,
+      });
+    w.github.conclusion = "failure";
+    await failure(rotate());
+    const fresh = store.secrets?.OPSCREW_GAME_RCON_PASSWORD;
+    expect(fresh).not.toBe(password);
+    await rotate(true).catch(() => undefined);
+    expect(store.secrets?.OPSCREW_GAME_RCON_PASSWORD).toBe(password);
+    w.github.conclusion = "success";
+    await rotate(true);
+    await rotate();
+    expect(store.secrets?.OPSCREW_GAME_RCON_PASSWORD).toBe(
+      (await generatedEnv(w.deps)).RCON_PASSWORD,
+    );
+    expect(store.secrets).toHaveProperty("OPSCREW_APP_ENV");
+    expect([...w.github.secrets.keys()]).toEqual([]);
+    const said = everythingShown(w);
+    expect(said).toContain("deploy secrets on its server");
+    expect(said).not.toContain(password);
   });
 
   it("puts the old password back with --undo after a failed deploy", async () => {

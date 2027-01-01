@@ -575,6 +575,7 @@ async function rotateServicesOf(
       await rotateServices(deps, plan, names, {
         github: github(),
         ...(undo ? { undo: true } : {}),
+        ...(provision.host === undefined ? {} : { host: provision.host }),
         ...servers,
       })
     ).copy;
@@ -606,6 +607,7 @@ async function rotateServicesOf(
     await rotateSiteAppSecrets(deps, plan, names, {
       github: { ...github(), api },
       services: provision,
+      store: provision,
       ...(undo ? { undo: true } : {}),
     })
   ).copy;
@@ -806,7 +808,11 @@ async function rotate(
       ...(provision.gitPlatform === undefined ? {} : { client: provision.gitPlatform }),
     });
     await settleCopy();
-    const { copy } = await rotateSiteAppSecrets(deps, plan, request.names, { platform, undo });
+    const { copy } = await rotateSiteAppSecrets(deps, plan, request.names, {
+      platform,
+      undo,
+      store: provision,
+    });
     if (!undo || copy.changed) await publish(ctx, deps, undefined, copy);
     printNextSteps(ctx, others);
     return;
@@ -924,6 +930,7 @@ async function rotate(
           github: github(),
           ...engine,
           ...(provision.remote === undefined ? {} : { remote: provision.remote }),
+          ...(provision.host === undefined ? {} : { host: provision.host }),
           ...(provision.edgeFetch === undefined ? {} : { fetch: provision.edgeFetch }),
           command: `opscrew rotate edge-origin-token${givenFlags(flags)}`,
         })

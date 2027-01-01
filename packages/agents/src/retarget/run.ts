@@ -41,6 +41,7 @@ import {
   inPlace,
   isLostMove,
   lookAtOldSide,
+  refuseServerSecrets,
   refuseUnsupportedLost,
   requireConfirmOff,
 } from "./lost";
@@ -299,6 +300,11 @@ export async function runRetarget(
   if (plan.retarget === undefined) requireRestoreOptions(options, options.serverLost !== undefined);
   // Before the refusals below, whose way on needs the server that is gone.
   const startsLost = options.serverLost !== undefined && plan.retarget === undefined;
+  refuseServerSecrets(
+    plan,
+    await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app),
+    options.serverLost !== undefined,
+  );
   if (startsLost && options.serverLost !== undefined) {
     // Its staged files are why the plan names a PostgreSQL this version can't move.
     if (options.serverLost === LOST_NAME) await requireNoPostgresRebuild(deps, plan);

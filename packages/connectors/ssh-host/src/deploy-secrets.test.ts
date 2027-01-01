@@ -20,6 +20,7 @@ import {
   deploySecretLines,
   deploySecretsToSend,
   planDeploySecrets,
+  planDeploySecretsRemoval,
   readDeploySecrets,
 } from "./deploy-secrets";
 import { hostPlanHash } from "./hash";
@@ -101,6 +102,25 @@ describe("the plan that writes the deploy secrets (122, FR-12204)", () => {
     ]) {
       expect(() => stepScripts(plan, { ...step, params })).toThrow('"deploy-secrets" step');
     }
+  });
+});
+
+describe("the plan that removes the deploy secrets (122, FR-12210)", () => {
+  it("names what goes, sends nothing, and has nothing to do without a store", () => {
+    const look: DeploySecretsLook = {
+      state: "whole",
+      version: V1,
+      names: ["OPSCREW_B", "OPSCREW_A"],
+      same: [],
+    };
+    const plan = planDeploySecretsRemoval("shop", look);
+    expect(plan.steps[0]).toMatchObject({
+      state: "change",
+      reason: "removed: OPSCREW_A, OPSCREW_B",
+      params: { version: "", before: V1 },
+    });
+    expect(deploySecretsToSend(plan)).toEqual([]);
+    expect(planDeploySecretsRemoval("shop", NONE).steps[0]?.state).toBe("in-place");
   });
 });
 
@@ -298,6 +318,36 @@ describe.skipIf(process.platform === "win32")("the store in a real shell (122, F
       ),
     ).rejects.toThrow("as the login deploy");
     expect(existsSync(`${folder()}/.deploy-secrets`)).toBe(false);
+  });
+
+  it("says which set the last deploy that worked read", async () => {
+    await write(values(), V1);
+    const look = () => readDeploySecrets(shellRemote(shell).remote, "shop", {});
+    expect((await look()).used).toBeUndefined();
+    shell.write("/srv/apps/shop/.deploy-secrets.used", `${V1}\n`);
+    await write(values(2), V2);
+    expect(await look()).toMatchObject({ version: V2, used: V1 });
+    shell.write("/srv/apps/shop/.deploy-secrets.used", "not an id\n");
+    expect((await look()).used).toBeUndefined();
+  });
+
+  it("removes the store whole, and not one that changed since the plan was made", async () => {
+    await write(values(), V1);
+    shell.write("/srv/apps/shop/.deploy-secrets.used", `${V1}\n`);
+    const old = planDeploySecretsRemoval(
+      "shop",
+      await readDeploySecrets(shellRemote(shell).remote, "shop", {}),
+    );
+    await write(values(2), V2);
+    await expect(applyTo(old)).rejects.toThrow("nothing was removed");
+    expect(inStore("OPSCREW_APP_ENV")).toBe(values(2).OPSCREW_APP_ENV);
+    const plan = planDeploySecretsRemoval(
+      "shop",
+      await readDeploySecrets(shellRemote(shell).remote, "shop", {}),
+    );
+    await applyTo(plan);
+    expect(readdirSync(folder()).sort()).toEqual([".deploy-secrets.lock", "compose.yaml"]);
+    expect((await applyTo(plan)).skipped).toEqual(["deploy-secrets"]);
   });
 
   async function applyTo(plan: HostPlan) {

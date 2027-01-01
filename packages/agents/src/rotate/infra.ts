@@ -55,7 +55,12 @@ import {
   tunnelMode,
   usesTunnel,
 } from "@opscrew/iac-templates";
-import { backupsBucketOf, type DeployPlan, isCloudProvider } from "@opscrew/plan-schema";
+import {
+  backupsBucketOf,
+  type DeployPlan,
+  isCloudProvider,
+  secretsOnServer,
+} from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
 import { z } from "zod";
@@ -648,6 +653,8 @@ export async function rotateAccessToken(
         deps.reporter.step("Giving the deploy's GitHub secrets the new Access token");
         const secrets = accessSecrets(deps, plan, outputs, again);
         for (const [unprefixed, value] of Object.entries(secrets)) {
+          // A deploy that runs on the server itself doesn't come through Access (122).
+          if (secretsOnServer(plan)) continue;
           await setSecretAt(deps, services.github, deploySecretPlace(plan, unprefixed), value);
         }
       } catch (error) {

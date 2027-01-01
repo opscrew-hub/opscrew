@@ -17,6 +17,7 @@ import {
   formatPlainAppValue,
   inspectOpenPullRequests,
   type PublishResult,
+  type ProvisionServices,
   parseDotenv,
   platformRepository,
   publishDeploySetup,
@@ -49,7 +50,7 @@ import { readArtifact } from "@opscrew/plan-schema";
 import type { Command } from "commander";
 import type { CliContext } from "../context";
 import { createPhaseDeps, promptsOf, servicesOf } from "../deps";
-import { runApprovalPlanOnly } from "../ui/deploy";
+import { collect, runApprovalPlanOnly } from "../ui/deploy";
 import { type AppEnvFlags, addEnvOption, chooseEnvironment, givenFlags } from "../ui/environment";
 import { textTable } from "../ui/output";
 import { cancelled } from "../ui/prompts";
@@ -64,7 +65,15 @@ interface ChangeFlags extends AppEnvFlags {
   redeployNow?: boolean;
   /** `--yes`: in a script, store the secrets and propose the plan's change. */
   yes?: boolean;
+  /** `--approve <hash>`: in a script, the plan of the secrets on the app's own server (122). */
+  approve?: string[];
 }
+
+/** What reaches the app's own server, where a plan may keep its deploy secrets. */
+const storeServices = ({ remote, host }: ProvisionServices) => ({
+  ...(remote === undefined ? {} : { remote }),
+  ...(host === undefined ? {} : { host }),
+});
 
 /** Standard input: a terminal (a hidden prompt asks), or a pipe or file read whole. */
 export interface ValueInput {
@@ -250,6 +259,7 @@ async function change(
     environment: name,
     ...(flags.planOnly === true ? { planOnly: true } : {}),
     ...(flags.yes === true ? { assumeYes: true } : {}),
+    ...(flags.approve === undefined ? {} : { approveHashes: flags.approve }),
   });
   const plan = await readArtifact("plan", deps.paths.files.plan);
   // The game's Steam login (#636) stays on this computer: no GitHub, no plan entry, no deploy.
@@ -339,6 +349,7 @@ async function change(
     const values = await readValues();
     const changed = await runApprovalPlanOnly(ctx, flags.planOnly, () =>
       changePlatformAppValues(deps, plan, checked, values, setup, {
+        ...storeServices(services),
         decision,
         deferNextStepNote: true,
       }),
@@ -406,7 +417,7 @@ async function change(
   const values = await readValues();
   const changed = await runApprovalPlanOnly(ctx, flags.planOnly, () =>
     changeAppValues(deps, plan, checked, values, github, {
-      ...(services.remote !== undefined ? { remote: services.remote } : {}),
+      ...storeServices(services),
       decision,
       deferNextStepNote: true,
     }),
@@ -501,7 +512,7 @@ async function list(ctx: CliContext, flags: AppEnvFlags): Promise<void> {
   }
 }
 
-/** Adds `--plan-only`, `--redeploy`, `--redeploy-now`, and `--yes` to `command`. */
+/** Adds `--plan-only`, `--redeploy`, `--redeploy-now`, `--yes` and `--approve` to `command`. */
 function addChangeOptions(command: Command): Command {
   return command
     .option(
@@ -519,6 +530,11 @@ function addChangeOptions(command: Command): Command {
     .option(
       "--yes",
       "In a script: store them in GitHub and propose the plan's change without asking",
+    )
+    .option(
+      "--approve <hash>",
+      "In a script, for deploy secrets kept on the app's own server: apply the plan an earlier run showed, by its hash",
+      collect,
     );
 }
 

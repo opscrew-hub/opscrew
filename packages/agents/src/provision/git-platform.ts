@@ -52,6 +52,7 @@ import {
   linuxGsmOf,
   onGitHub,
   previewWorkflowPathFor,
+  secretsOnServer,
   workflowPathFor,
 } from "@opscrew/plan-schema";
 import { RECOVERY_KEY_SECRET } from "../apps/secret-names";
@@ -81,8 +82,9 @@ import {
   type PullRequestGitHub,
   type RecoveryCopy,
 } from "./publish";
+import { readSecretsRecord } from "./secrets";
 import { consentToSharedSecrets } from "./secrets-consent";
-import { requireSecretsAtGitHost } from "./server-secrets";
+import { noServerWriter } from "./server-secrets";
 import { requireOwnSecretPlaces } from "./shared-secrets";
 import type { ProvisionPhase } from "./steps";
 
@@ -401,10 +403,13 @@ export async function setPlatformDeploySecrets(
     state?: string;
     /** Secrets (unprefixed names) that are no secret, so one the platform can't mask is no news. */
     plain?: readonly string[];
+    /** As `setDeploySecrets` has it: the rest of them go to the app's server. */
+    restOnServer?: true;
   },
 ): Promise<{ capability: GitPlatformEnvironmentCapability; created: string[]; updated: string[] }> {
   const state = input.state ?? "The server is running.";
-  requireSecretsAtGitHost(plan, state);
+  const onServer = secretsOnServer(plan);
+  if (onServer && input.restOnServer !== true) throw noServerWriter(state);
   const plain = new Set((input.plain ?? []).map((name) => deploySecretName(plan, name)));
   const allowed = new Set(deploySecretNamesFor(plan));
   const placed = new Map<string, string>();
@@ -566,12 +571,18 @@ export async function setPlatformDeploySecrets(
     decision: "approved",
     detail: `${created.length} created, ${updated.length} updated${envScope ? ` in ${envScope}` : ""}${leftovers.length > 0 ? `, ${leftovers.length} removed from ${formerEnvironment}` : ""}${setup.client.restrictPipelineVariables === undefined ? "" : ", pipeline variables turned off"}${pipeline === undefined ? "" : `, pipeline ${pipeline.workflowFile} registered for ${pipeline.branch}`}`,
   });
+  // Until a deploy has read the server's, those stored before stay, on record.
+  const previous = onServer ? await readSecretsRecord(deps) : undefined;
+  const left =
+    previous?.repo === setup.remote.fullPath
+      ? previous.names.filter((name) => !names.includes(name))
+      : [];
   await writeFileAtomic(
     deps.paths.files.deploySecrets,
     `${JSON.stringify({
       host: input.secrets[DEPLOY_SECRETS.host] ?? input.record,
       repo: setup.remote.fullPath,
-      names,
+      names: [...names, ...left].sort(),
       ...(envScope !== undefined ? { environment: envScope } : {}),
     })}\n`,
   );
@@ -962,6 +973,33 @@ function storesFirstKey(
   recovery: RecoveryInput | undefined,
 ): boolean {
   return inRun(deps) && recovery?.recipient === undefined && recovery?.keyOut === undefined;
+}
+
+/**
+ * Refuses, before any change, a run that would store the first key of the recovery copy at the Git host
+ * for a plan that keeps its deploy secrets off it (`environment.secrets: server`): the key opens the copy
+ * in the repository, which holds the same values.
+ * @throws OpsCrewError `PHASE_PRECONDITION`.
+ */
+export async function requireKeyOffGitHost(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  recovery: RecoveryInput | undefined,
+  onGitHubRun: boolean,
+): Promise<void> {
+  if (!secretsOnServer(plan)) return;
+  const stores = onGitHubRun
+    ? recovery?.sealFirstKey !== undefined
+    : storesFirstKey(deps, recovery);
+  if (!stores || (await knownRecipients(deps.paths)) !== undefined) return;
+  if ((await readRecord(deps.paths)).copySha256 !== undefined) return;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `This run would make the key of the app's recovery copy and store it as ${RECOVERY_KEY_SECRET} at the Git host, where it opens a copy of the same secrets that the plan keeps on the app's server alone (environment.secrets: server). Nothing was changed.`,
+    {
+      hint: "Run `opscrew provision` on your own computer first, which asks where to keep the key. Or remove environment.secrets from the environment's plan to keep its secrets at the Git host.",
+    },
+  );
 }
 
 /**

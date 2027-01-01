@@ -100,6 +100,7 @@ import {
   type DatedRepository,
   forgetSecretDate,
   keepSecretDate,
+  keptStoreVersion,
   secretStored,
   storeDated,
 } from "../shared/secret-dates";
@@ -111,7 +112,7 @@ import {
 } from "../shared/values-file";
 import { readAppValues, recordStoredValues } from "../values/record";
 import type { GitHubSetup } from "./credentials";
-import { noServerWriter, requireSecretsAtGitHost } from "./server-secrets";
+import { noServerWriter } from "./server-secrets";
 import { requireOwnSecretPlaces } from "./shared-secrets";
 import type { ProvisionServices } from "./types";
 
@@ -1384,12 +1385,14 @@ export async function deploySecretsStoredFor(
 ): Promise<boolean> {
   const text = await readTextIfExists(deps.paths.files.deploySecrets);
   if (text === undefined) return false;
+  const onServer = secretsOnServer(plan);
+  if (onServer && (await keptStoreVersion(deps.paths)) === undefined) return false;
   try {
     const record = JSON.parse(text) as { host?: unknown; repo?: unknown; environment?: unknown };
     return (
       record.host === where.host &&
       record.repo === `${where.owner}/${where.repo}` &&
-      record.environment === secretsEnvironment(plan)
+      (onServer || record.environment === secretsEnvironment(plan))
     );
   } catch {
     return false;
@@ -1559,19 +1562,9 @@ export async function storeNativeRconPassword(
   plan: DeployPlan,
   phase: PhaseName,
 ): Promise<void> {
-  const variable = nativeRconVariable(plan);
   const planned = await nativeRconPasswordPlan(deps, plan);
-  if (variable === undefined || planned === undefined) return;
-  let value = await keptGeneratedValue(deps, variable);
-  if (value === undefined) {
-    const fresh = newGeneratedValue(variable);
-    await changeGenerated(deps, (values) => ({
-      ...values,
-      env: { ...GeneratedValuesSchema.shape.env.safeParse(values.env).data, [variable]: fresh },
-    }));
-    value = fresh;
-  }
-  deps.redactor.addLiteral(value, "app-env");
+  if (planned === undefined) return;
+  const value = await nativeRconPassword(deps, plan);
   await setSecretAt(deps, github, planned.place, value, phase);
   // In the record, a provision that no longer needs the secret deletes it.
   const record = await readSecretsRecord(deps);
@@ -1586,6 +1579,29 @@ export async function storeNativeRconPassword(
       `${JSON.stringify({ ...record, names: [...record.names, name].sort() })}\n`,
     );
   }
+}
+
+/**
+ * RCON's password of a native game with {@link nativeRconPasswordPlan}: the one this computer keeps, or
+ * a new one made as provision makes it and kept with the generated values.
+ */
+export async function nativeRconPassword(
+  deps: Pick<PhaseDeps, "paths" | "redactor">,
+  plan: DeployPlan,
+): Promise<string> {
+  const variable = nativeRconVariable(plan);
+  if (variable === undefined) throw new Error(`${plan.app.name} has no RCON on bare metal.`);
+  let value = await keptGeneratedValue(deps, variable);
+  if (value === undefined) {
+    const fresh = newGeneratedValue(variable);
+    await changeGenerated(deps, (values) => ({
+      ...values,
+      env: { ...GeneratedValuesSchema.shape.env.safeParse(values.env).data, [variable]: fresh },
+    }));
+    value = fresh;
+  }
+  deps.redactor.addLiteral(value, "app-env");
+  return value;
 }
 
 /**
@@ -1712,6 +1728,24 @@ async function addToSecretsRecord(
   );
 }
 
+/**
+ * `plan` with its deploy secrets at the Git host, where they were before it moved them to the app's
+ * server (`environment.secrets: server`): in the GitHub environment this computer's record names, else
+ * the repository's. What is still there is looked for, dated and deleted by it.
+ */
+export async function atGitHost(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
+): Promise<DeployPlan> {
+  if (plan.environment === undefined || !secretsOnServer(plan)) return plan;
+  const { secrets: _server, ...environment } = plan.environment;
+  const inEnvironment = (await readSecretsRecord(deps))?.environment !== undefined;
+  return {
+    ...plan,
+    environment: { ...environment, ...(inEnvironment ? { secrets: "environment" as const } : {}) },
+  };
+}
+
 /** The environment's record of its deploy secrets (`deps.paths.files.deploySecrets`), if any. */
 export async function readSecretsRecord(
   deps: Pick<PhaseDeps, "paths">,
@@ -1794,6 +1828,9 @@ function leftWorkflowText(plan: DeployPlan, before: string): string {
   return `The branch ${before}, which ${name} was deployed from before, still has its deploy workflow ${path}, so each push to ${before} still starts a deploy of ${name}. To stop that, delete ${path} on ${before}: \`git switch ${before} && git pull && git rm ${path} && git commit -m "Stop deploying ${name} from ${before}" && git push\`, or delete it on GitHub.`;
 }
 
+const recordedEnvironment = (environment: string | undefined) =>
+  environment === undefined ? {} : { environment };
+
 /** What the approval says before the names of the secrets stored. */
 const SEALED = "(names only; values are encrypted on this computer before upload and never shown)";
 
@@ -1834,9 +1871,18 @@ export async function setDeploySecrets(
     notes?: readonly string[];
     /** Deploy secrets (unprefixed names) that stay although this set does not hold them. */
     keep?: readonly string[];
+    /**
+     * The plan keeps the rest on the app's server, and the caller stores them there
+     * (`provisionServerSecrets`): here go only those the build reads, and what was stored before stays,
+     * on record, until a deploy has read the server's.
+     */
+    restOnServer?: true;
   } = {},
 ): Promise<void> {
-  requireSecretsAtGitHost(plan, options.refusedState ?? "The server is running.");
+  const onServer = secretsOnServer(plan);
+  if (onServer && options.restOnServer !== true) {
+    throw noServerWriter(options.refusedState ?? "The server is running.");
+  }
   const { api, owner } = github;
   const repo = `${owner}/${github.repo}`;
   const environment = secretsEnvironment(plan);
@@ -1865,7 +1911,9 @@ export async function setDeploySecrets(
   const inEnvironment = all.filter((place) => place.environment !== undefined);
   const record = await readSecretsRecord(deps);
   const previous = record?.repo === repo ? record : undefined;
-  const { stale, moved } = secretsToDelete(plan, previous, names, environment, options.keep ?? []);
+  const { stale, moved } = onServer
+    ? { stale: [], moved: [] }
+    : secretsToDelete(plan, previous, names, environment, options.keep ?? []);
   const deleted = new Set([...stale, ...moved].map((place) => place.name));
   const left = (previous?.names ?? []).filter(
     (name) => !names.includes(name) && !deleted.has(name),
@@ -1948,7 +1996,7 @@ export async function setDeploySecrets(
       // The check's secret is the check's, never a deploy secret to move or delete. The recorded
       // ones this run keeps without storing them stay recorded.
       names: [...names.filter((name) => name !== checkName), ...left].sort(),
-      ...(environment !== undefined ? { environment } : {}),
+      ...recordedEnvironment(onServer && left.length > 0 ? previous?.environment : environment),
       ...(previous?.createdEnvironment === true ? { createdEnvironment: true } : {}),
       ...(previous?.reviewersDeclined === true ? { reviewersDeclined: true } : {}),
       ...(previous?.deploymentBranch !== undefined

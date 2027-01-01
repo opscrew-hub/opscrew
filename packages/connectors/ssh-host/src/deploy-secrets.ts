@@ -29,6 +29,8 @@ import {
 export const DEPLOY_SECRETS_STORE = ".deploy-secrets";
 /** Held alone while a set is written and removed, and shared while a deploy reads one. */
 export const DEPLOY_SECRETS_LOCK = ".deploy-secrets.lock";
+/** Beside the store: the version id of the set the last deploy that worked read. */
+export const DEPLOY_SECRETS_USED = ".deploy-secrets.used";
 /** The file beside a set's secrets with its version id, its time and its names. */
 export const DEPLOY_SECRETS_VERSION_FILE = "version";
 
@@ -73,6 +75,8 @@ export interface DeploySecretsLook {
   time?: string;
   /** The secrets in it. */
   names: string[];
+  /** The version id of the set the last deploy that worked read; absent before the first one. */
+  used?: string;
   /** Those of the given values that the store has already, byte for byte. */
   same: string[];
 }
@@ -100,6 +104,7 @@ function lookScript(app: string): string {
     "deploy-secrets.look",
     { DIR: `${APPS_DIR}/${app}` },
     `${STORE_FUNCTIONS}
+sed -n '1s/^\\([a-z0-9]\\{16\\}\\)$/used=\\1/p' "$DIR/${DEPLOY_SECRETS_USED}" 2>/dev/null || true
 if whole; then
   echo state=whole
   echo "version=$id"
@@ -117,7 +122,7 @@ fi`,
 }
 
 const LookLinesSchema = z.array(
-  z.tuple([z.enum(["state", "version", "time", "name", "same"]), z.string()]),
+  z.tuple([z.enum(["state", "version", "time", "name", "same", "used"]), z.string()]),
 );
 
 /**
@@ -165,6 +170,7 @@ export async function readDeploySecrets(
   const [state] = all("state");
   const [version] = all("version");
   const [time] = all("time");
+  const [used] = all("used");
   if (state !== "whole" && state !== "none" && state !== "damaged") throw failed();
   return {
     state,
@@ -172,6 +178,7 @@ export async function readDeploySecrets(
     ...(time === undefined ? {} : { time }),
     names: all("name"),
     same: all("same"),
+    ...(used === undefined ? {} : { used }),
   };
 }
 
@@ -192,7 +199,8 @@ export interface DeploySecretsChange {
 const ParamsSchema = z.strictObject({
   app: AppNameSchema,
   runAs: z.enum(["login", "root"]),
-  version: z.string().regex(VERSION_RE),
+  /** Empty for a plan that removes the store. */
+  version: z.union([z.literal(""), z.string().regex(VERSION_RE)]),
   /** The version on the server when the plan was made; empty for none, or a damaged one. */
   before: z.union([z.literal(""), z.string().regex(VERSION_RE)]),
   /** The names whose values are sent. */
@@ -248,6 +256,41 @@ export function planDeploySecrets(app: string, change: DeploySecretsChange): Hos
   };
 }
 
+/**
+ * The host plan that removes the store of `app`, once its deploys read their secrets at the Git host
+ * again: one step, in place when there is nothing to remove.
+ */
+export function planDeploySecretsRemoval(
+  app: string,
+  look: DeploySecretsLook,
+  runAs: "login" | "root" = "login",
+): HostPlan {
+  AppNameSchema.parse(app);
+  const names = [...look.names].sort();
+  const step: HostStep = {
+    id: "deploy-secrets",
+    title: `Remove the app's deploy secrets from ${APPS_DIR}/${app}/${DEPLOY_SECRETS_STORE}`,
+    state: look.state === "none" ? "in-place" : "change",
+    scope: "app",
+    ...(names.length === 0 ? {} : { reason: `removed: ${names.join(", ")}` }),
+    params: {
+      app,
+      runAs,
+      version: "",
+      before: look.state === "whole" ? (look.version ?? "") : "",
+      write: "",
+      keep: "",
+    },
+  };
+  return {
+    schemaVersion: HOST_PLAN_SCHEMA_VERSION,
+    purpose: "setup",
+    app,
+    findings: [],
+    steps: [step],
+  };
+}
+
 /** The names of the values a plan's `deploy-secrets` step sends: what its apply has to be given. */
 export function deploySecretsToSend(plan: HostPlan): string[] {
   const step = plan.steps.find(({ id, state }) => id === "deploy-secrets" && state === "change");
@@ -272,6 +315,7 @@ export const INVALID_DEPLOY_SECRETS = `Each deploy secret needs a name that star
 /** The check, apply and verify scripts of the `deploy-secrets` step, all run as the deploy user. */
 export function deploySecretsStepScripts(step: HostStep): StepScripts {
   const { app, version, before, write, keep } = paramsOf(step);
+  if (version === "") return removalScripts(app, before);
   const params = {
     DIR: `${APPS_DIR}/${app}`,
     VERSION: version,
@@ -337,6 +381,47 @@ ${done} || fail "the deploy secrets on the server aren't the ones this plan wrot
     secrets: { names: ["deploySecrets"], required: write.length > 0 },
     asDeploy: true,
     doing: "writing the app's deploy secrets",
+    timeoutMs: 2 * 60_000,
+  };
+}
+
+/** The scripts of a `deploy-secrets` step that removes the store ({@link planDeploySecretsRemoval}). */
+function removalScripts(app: string, before: string): StepScripts {
+  const params = { DIR: `${APPS_DIR}/${app}`, BEFORE: before };
+  const gone = `[ ! -e "$STORE" ] && [ ! -L "$STORE" ]`;
+  return {
+    check: buildScript(
+      "deploy-secrets.check",
+      params,
+      `${STORE_FUNCTIONS}
+if ${gone}; then echo state=in-place; else echo state=change; fi`,
+    ),
+    apply: buildScript(
+      "deploy-secrets.apply",
+      params,
+      `trap '' HUP
+${STORE_FUNCTIONS}
+[ "$(id -un)" = deploy ] || fail "the deploy secrets are removed as the login deploy, and this is another one"
+cd "$DIR" 2>/dev/null || fail "the app's folder $DIR isn't there"
+exec 9>${DEPLOY_SECRETS_LOCK}
+flock -w 60 9 || fail "another command or a deploy still uses the deploy secrets"
+if whole; then now=$id; else now=''; fi
+[ "$now" = "$BEFORE" ] || fail "the deploy secrets on the server changed since this plan was made, so nothing was removed"
+rm -f ${DEPLOY_SECRETS_USED}
+if [ -L "$STORE" ]; then rm -f "$STORE"; else rm -rf "$STORE"; fi
+for old in ${DEPLOY_SECRETS_STORE}-*; do
+  rm -rf "$old"
+done`,
+    ),
+    verify: buildScript(
+      "deploy-secrets.verify",
+      params,
+      `${STORE_FUNCTIONS}
+${gone} || fail "the deploy secrets are still on the server"`,
+    ),
+    secrets: { names: ["deploySecrets"], required: false },
+    asDeploy: true,
+    doing: "removing the app's deploy secrets",
     timeoutMs: 2 * 60_000,
   };
 }

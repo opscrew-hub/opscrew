@@ -153,6 +153,7 @@ export {
   deploySecrets,
   deploySecretsStoredFor,
   forgetDeploySecretsServer,
+  nativeRconPassword,
   nativeRconPasswordPlan,
   serviceEnvSecrets,
   setDeploySecrets,

@@ -20,7 +20,9 @@ import { ensureDeployKey } from "../shared/ssh-keys";
 import {
   createTestPhaseDeps,
   FakeEngine,
+  FakeSecretStore,
   ScriptedApprovalHandler,
+  withServerSecrets,
   writeFakeState,
 } from "../testing";
 import { nextEdgeOriginTokenFile, rotateEdgeOriginToken } from "./edge-origin-token";
@@ -206,6 +208,70 @@ describe("third-party edge setup and zero-downtime edge-origin-token rotation (0
     expect(await readEdgeOriginToken(deps)).toEqual({ current: next });
     expect(deps.redactor.redact(`t=${next} old=${initial.current}`)).not.toContain(next);
     expect(deps.redactor.redact(`t=${next} old=${initial.current}`)).not.toContain(initial.current);
+  });
+
+  it("writes the store on the app's own server twice, both writes approved before the first change (122)", async () => {
+    const deps = await makeDeps(true);
+    const plan = withServerSecrets(bunnyPlan("bunny"));
+    const initial = await ensureEdgeOriginToken(deps, () => Buffer.alloc(32, 0x11));
+    const bunny = fakeBunnyApi({ initialToken: initial.current });
+    const snippets: string[] = [];
+    const store = new FakeSecretStore(
+      { OPSCREW_APP_ENV: "", OPSCREW_EDGE_ORIGIN_TOKEN: initial.current },
+      fakeRemote(bunny.events, snippets)("203.0.113.10"),
+    );
+    await store.reach(deps);
+    store.onApply = () => bunny.events.push("store");
+    await rotateEdgeOriginToken(deps, plan, {
+      resourceId: "55",
+      fetch: bunny.fetch,
+      remote: store.remote,
+      host: store.services.host,
+      randomBytes: () => Buffer.alloc(32, 0x22),
+    });
+    const next = "22".repeat(32);
+    // The old token stays valid at the server until the edge sends the new one.
+    expect(bunny.events).toEqual([
+      "store",
+      "server:dual-accept",
+      "edge:set:222222",
+      "server:narrow",
+      "store",
+    ]);
+    expect(store.applied.map(({ sent }) => sent.OPSCREW_EDGE_ORIGIN_TOKEN)).toEqual([
+      `${next}\n${initial.current}`,
+      next,
+    ]);
+    expect(store.secrets).toEqual({ OPSCREW_APP_ENV: "", OPSCREW_EDGE_ORIGIN_TOKEN: next });
+    for (const { plan: hostPlan } of store.applied) {
+      const text = JSON.stringify(hostPlan);
+      expect(text).not.toContain(next);
+      expect(text).not.toContain(initial.current);
+    }
+  });
+
+  it("changes nothing when the write on the app's own server is refused (122)", async () => {
+    const deps = await makeDeps(true);
+    const plan = withServerSecrets(bunnyPlan("bunny"));
+    const initial = await ensureEdgeOriginToken(deps, () => Buffer.alloc(32, 0x11));
+    const bunny = fakeBunnyApi({ initialToken: initial.current });
+    const store = new FakeSecretStore(
+      { OPSCREW_APP_ENV: "", OPSCREW_EDGE_ORIGIN_TOKEN: initial.current },
+      fakeRemote(bunny.events, [])("203.0.113.10"),
+    );
+    // Something else wrote the set last.
+    await store.reach(deps, { byOther: true });
+    await expect(
+      rotateEdgeOriginToken(deps, plan, {
+        resourceId: "55",
+        fetch: bunny.fetch,
+        ...store.services,
+        randomBytes: () => Buffer.alloc(32, 0x22),
+      }),
+    ).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+    expect(bunny.events).toEqual([]);
+    expect(store.applied).toEqual([]);
+    expect(await readEdgeOriginToken(deps)).toEqual({ current: initial.current });
   });
 
   it("B4: a refused rotation changes nothing locally, on the server, or on Bunny", async () => {

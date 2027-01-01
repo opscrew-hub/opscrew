@@ -14,6 +14,7 @@ import {
   isCloudTarget,
   linuxGsmOf,
   monitoringServerName,
+  secretsOnServer,
   servicesOn,
   webProcessOf,
 } from "@opscrew/plan-schema";
@@ -69,6 +70,22 @@ function elsewhere(
   return isCloudProvider(target.provider)
     ? `${backup} Otherwise delete the server there if it is still listed, and run \`opscrew provision${flags}\`: once you type the app's name it makes a new, empty server. Then ${data}.`
     : `${backup} Otherwise set the app up in a new environment (\`opscrew env add <name>\`, then \`opscrew design\` and \`opscrew provision\` with \`--env <name>\`), ${data}, and point its domain there.`;
+}
+
+/**
+ * Refuses to move an app whose deploy secrets are on the server it leaves (`environment.secrets:
+ * server`, feature 122): a move deploys to the new server from the Git host's. Before any change.
+ * @throws OpsCrewError `PHASE_PRECONDITION`, with the way through the Git host and back.
+ */
+export function refuseServerSecrets(plan: DeployPlan, flags: string, lost: boolean): void {
+  if (!secretsOnServer(plan)) return;
+  const again = `\`opscrew env set ${plan.environment?.name ?? "prod"} --runner server --secrets server\` keeps them on the new server`;
+  throw refused(
+    `${plan.app.name}'s deploy secrets are on ${lost ? "the lost server" : "the server it would leave"} (environment.secrets: server), and a move deploys to the new server with the Git host's.`,
+    lost
+      ? `This computer has the values, or the recovery copy brings them here (\`opscrew secrets restore${flags}\`). In opscrew/plan.yaml, take \`secrets: server\` out under environment and set \`runner: github\`, run \`opscrew design${flags}\`, then run the same command again. After the move, ${again}.`
+      : `Move them to the Git host for the time of the move: in opscrew/plan.yaml, take \`secrets: server\` out under environment, run \`opscrew provision${flags}\`, merge its pull request and let the deploy pass, then run the same command again. After the move, ${again}.`,
+  );
 }
 
 /**

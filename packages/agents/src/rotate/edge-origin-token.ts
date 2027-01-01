@@ -44,6 +44,7 @@ import {
   activeEdgeProvider,
   type DeployPlan,
   hasCloudFront,
+  secretsOnServer,
 } from "@opscrew/plan-schema";
 import { loadAwsPlugin, resolveAwsConnector } from "../aws/loader";
 import type { PutCloudFrontKvsKeyFn } from "../aws/server";
@@ -59,6 +60,7 @@ import {
 } from "../provision/edge-origin-token";
 import { requireNoMoveInProgress } from "../provision/guard";
 import { deploySecretPlace, setSecretAt } from "../provision/secrets";
+import { approveServerSecrets } from "../provision/server-secrets";
 import type { ProvisionServices } from "../provision/types";
 import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy";
 import { generatedValuesFile } from "../shared/app-secrets";
@@ -76,6 +78,8 @@ export interface EdgeOriginTokenRotationOptions extends Partial<RotationEngineOp
   github?: Pick<GitHubSetup, "api" | "owner" | "repo">;
   /** Remote shell override for tests (defaults to OpsCrew's typed SSH `serverShell`). */
   remote?: ProvisionServices["remote"];
+  /** The host adapter that writes the token on the app's server (122) (default ssh-host's). */
+  host?: ProvisionServices["host"];
   /** Injectable CloudFront KVS writer for tests (defaults to the AWS plugin's `putCloudFrontKvsKey`). */
   putKvsKey?: PutCloudFrontKvsKeyFn;
   /** HTTP fetch override for tests. */
@@ -314,19 +318,33 @@ export async function rotateEdgeOriginToken(
   await deps.approvals.assertApprovedPlan(edgePlan.hash);
 
   const secretPlace =
-    options.github === undefined
+    options.github === undefined && !secretsOnServer(plan)
       ? undefined
       : deploySecretPlace(plan, DEPLOY_SECRETS.edgeOriginToken);
 
+  const both = formatEdgeOriginTokenSecret({ current: next, previous });
+  const nextOnly = formatEdgeOriginTokenSecret({ current: next });
+  // On the app's own server (122): both writes approved here, before the first change.
+  const store =
+    secretPlace?.on === "server"
+      ? await approveServerSecrets(deps, plan, {
+          values: { [secretPlace.name]: both },
+          then: { [secretPlace.name]: nextOnly },
+          remove: [],
+          command,
+          phase: "provision",
+          services: {
+            ...(options.remote === undefined ? {} : { remote: options.remote }),
+            ...(options.host === undefined ? {} : { host: options.host }),
+          },
+        })
+      : undefined;
+
   // Step 1: Persist { current: next, previous } locally, update deploy secret, and enable dual-accept on server.
   await writeEdgeOriginToken(deps, { current: next, previous });
-  if (secretPlace !== undefined && options.github !== undefined) {
-    await setSecretAt(
-      deps,
-      options.github,
-      secretPlace,
-      formatEdgeOriginTokenSecret({ current: next, previous }),
-    );
+  if (store !== undefined) await store.first.write();
+  else if (secretPlace !== undefined && options.github !== undefined) {
+    await setSecretAt(deps, options.github, secretPlace, both);
   }
   const dualSnippet = originTokenSnippet(proxy, headerName, [next, previous]);
   await installSnippetOnServer(deps, plan, {
@@ -397,13 +415,9 @@ export async function rotateEdgeOriginToken(
     content: narrowSnippet,
     ...(options.remote === undefined ? {} : { remote: options.remote }),
   });
-  if (secretPlace !== undefined && options.github !== undefined) {
-    await setSecretAt(
-      deps,
-      options.github,
-      secretPlace,
-      formatEdgeOriginTokenSecret({ current: next }),
-    );
+  if (store !== undefined) await store.second?.write();
+  else if (secretPlace !== undefined && options.github !== undefined) {
+    await setSecretAt(deps, options.github, secretPlace, nextOnly);
   }
   await writeEdgeOriginToken(deps, { current: next });
   await rm(nextFile, { force: true });

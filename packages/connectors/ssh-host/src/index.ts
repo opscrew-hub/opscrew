@@ -554,6 +554,7 @@ export {
   deploySecretsToSend,
   isDeploySecretsVersion,
   planDeploySecrets,
+  planDeploySecretsRemoval,
   readDeploySecrets,
 } from "./deploy-secrets";
 export {

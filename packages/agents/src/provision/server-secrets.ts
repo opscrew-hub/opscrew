@@ -8,7 +8,6 @@ import { randomBytes } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
-  applyHostPlan,
   type DeploySecretsLook,
   deploySecretsToSend,
   isDeploySecretsVersion,
@@ -17,7 +16,7 @@ import {
   readDeploySecrets,
 } from "@opscrew/connector-ssh-host";
 import type { PhaseName, RemoteExec } from "@opscrew/contracts";
-import { listText, OpsCrewError, readTextIfExists, writeFileAtomic } from "@opscrew/core";
+import { listText, OpsCrewError, writeFileAtomic } from "@opscrew/core";
 import { EDGE_PROVIDERS } from "@opscrew/edge-providers";
 import {
   APP_SERVER,
@@ -26,9 +25,18 @@ import {
   secretsOnServer,
 } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
+import { z } from "zod";
 import { RECOVERY_KEY_SECRET } from "../apps/secret-names";
 import type { PhaseDeps } from "../context";
-import { approveAndApplyHostPlan, type HostAdapterApi, type HostPlanOutcome } from "../shared";
+import { readValidJson } from "../shared/files";
+import {
+  applyApprovedHostPlan,
+  approveHostPlan,
+  boundHostAdapter,
+  type HostPlanOutcome,
+  type HostPlanStep,
+} from "../shared/host-plan";
+import { keepStoreVersion, keptStoreVersion } from "../shared/secret-dates";
 import { loginShell } from "../shared/servers";
 import { deployShell } from "../status/certificates";
 import type { AgentGitHub, AgentPlatform } from "./agent";
@@ -98,44 +106,45 @@ export async function requireServerSecrets(
   );
 }
 
-/**
- * Stops a command that writes deploy secrets for a plan that keeps them on the app's server, where
- * the command can't write them yet (T12204), so that no value goes to the Git host instead.
- * @throws OpsCrewError `PHASE_PRECONDITION`.
- */
-export function requireSecretsAtGitHost(plan: DeployPlan, state = "Nothing was changed."): void {
-  if (secretsOnServer(plan)) throw noServerWriter(state);
-}
-
-/** The refusal of a write that belongs on the app's server. */
+/** The refusal of a write to the Git host that belongs on the app's server. */
 export function noServerWriter(state: string): OpsCrewError {
   return new OpsCrewError(
     "PHASE_PRECONDITION",
-    `The plan keeps this environment's deploy secrets on the app's own server (environment.secrets: server), and this command can't write them there yet, so it stored none at the Git host either. ${state}`,
+    `The plan keeps this environment's deploy secrets on the app's own server (environment.secrets: server), and this command can't write them there, so it stored none at the Git host either. ${state}`,
     {
       hint: "Remove environment.secrets from the environment's plan to keep its secrets at the Git host, then run the command again.",
     },
   );
 }
 
-/** A write of the deploy secrets on the app's server ({@link storeServerSecrets}). */
+/** What reaches the store: tests give the server's shell, the host adapter and a version id's randomness. */
+export type ServerSecretsServices = Pick<ProvisionServices, "remote" | "host"> & {
+  randomBytes?: (size: number) => Uint8Array;
+};
+
+/** A write of the deploy secrets on the app's server ({@link approveServerSecrets}). */
 export interface ServerSecretsWrite {
   /** The values, by the secrets' unprefixed names (`OPSCREW_APP_ENV`). */
   values: Readonly<Record<string, string>>;
+  /**
+   * What a second write changes them to, later in the same command: a rotation whose old value works
+   * until a deploy has read the new one. Approved together with the first.
+   */
+  then?: Readonly<Record<string, string>> | undefined;
   /**
    * What becomes of the server's other secrets: `others` removes them all, since `values` is the whole
    * set (`opscrew provision`); a list removes only those it names and keeps the rest.
    */
   remove: "others" | readonly string[];
+  /** With `others`: names that stay when the server has them, though this computer has no value. */
+  keep?: readonly string[] | undefined;
+  /** Said before the plan: what the command changes besides. */
+  intro?: readonly string[] | undefined;
   /** The command that applies the plan, with the environment's flags. */
   command: string;
   phase: PhaseName;
   planOnly?: boolean | undefined;
-  /** Tests: the server's shell, the host adapter and the randomness of a version id. */
-  services?:
-    | (Pick<ProvisionServices, "remote"> & { randomBytes?: (size: number) => Uint8Array })
-    | undefined;
-  apply?: HostAdapterApi["apply"] | undefined;
+  services?: ServerSecretsServices | undefined;
 }
 
 export interface ServerSecretsResult extends HostPlanOutcome {
@@ -143,29 +152,106 @@ export interface ServerSecretsResult extends HostPlanOutcome {
   version: string;
 }
 
-/** The letters and digits of a version id. */
-const VERSION_LETTERS = "abcdefghijklmnopqrstuvwxyz234567";
+/** A write that is approved and not made yet. */
+export interface ApprovedStoreWrite {
+  /** The plan's hash, and whether it changes anything. */
+  hash: string;
+  changes: boolean;
+  /** With `planOnly`, nothing is written. */
+  write(): Promise<ServerSecretsResult>;
+}
+
+/** The ids of changes that aren't applied yet, and a store the user said may be replaced. */
+const PendingSchema = z.object({
+  versions: z.array(z.string().refine(isDeploySecretsVersion)),
+  accepted: z.string().optional(),
+});
+type Pending = z.infer<typeof PendingSchema>;
+
+const pendingFile = (deps: Pick<PhaseDeps, "paths">): string =>
+  join(deps.paths.files.plansDir, "deploy-secrets.json");
+
+const readPending = async (deps: Pick<PhaseDeps, "paths">): Promise<Pending> =>
+  (await readValidJson(pendingFile(deps), PendingSchema)) ?? { versions: [] };
+
+const writePending = (deps: Pick<PhaseDeps, "paths">, pending: Pending): Promise<void> =>
+  writeFileAtomic(pendingFile(deps), `${JSON.stringify(pending, null, 2)}\n`);
+
+/** What names a store in {@link Pending.accepted}: its version, or that it is damaged. */
+const storeId = (look: DeploySecretsLook): string => look.version ?? look.state;
 
 /**
- * Writes the deploy secrets of `plan`'s environment to its server, through a host plan of their own
- * that is shown and approved by its hash. Neither the plan nor anything said about it has a value: only
- * names and a random version id.
- *
- * The id of a plan that isn't applied yet waits in `.opscrew/plans/deploy-secrets.json`, so the same
- * change has the same hash when `--approve <hash>` follows on this computer.
- * @throws OpsCrewError `PHASE_PRECONDITION` when this computer has no deploy login for the server, or
- * when only some secrets are given and the server has no whole set to add them to.
+ * Whether this computer wrote the set on the server last, so that its own values are as new: by the
+ * version id alone. True as well for a write here that was cut before its id was kept.
  */
-export async function storeServerSecrets(
+async function wroteStore(
+  deps: Pick<PhaseDeps, "paths">,
+  look: DeploySecretsLook,
+): Promise<boolean> {
+  const kept = await keptStoreVersion(deps.paths);
+  if (look.version === undefined) return look.state === "none" || kept !== undefined;
+  return kept === look.version || (await readPending(deps)).versions.includes(look.version);
+}
+
+/** The set on the app's server by names, and whether this computer wrote it ({@link wroteStore}). */
+export async function lookAtServerSecrets(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  services?: ServerSecretsServices,
+): Promise<{ look: DeploySecretsLook; ours: boolean }> {
+  const { remote, privilege } = await secretsShell(deps, plan, services);
+  const look = await readDeploySecrets(remote, plan.app.name, {}, privilege);
+  return { look, ours: await wroteStore(deps, look) };
+}
+
+/** Those of `values` (by their unprefixed names) that the set on the app's server doesn't have as they are. */
+export async function changedOnServer(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  values: Readonly<Record<string, string>>,
+  services?: ServerSecretsServices,
+): Promise<string[]> {
+  for (const [name, value] of Object.entries(values)) deps.redactor.addLiteral(value, name);
+  const { remote, privilege } = await secretsShell(deps, plan, services);
+  const { same } = await readDeploySecrets(remote, plan.app.name, values, privilege);
+  return Object.keys(values).filter((name) => !same.includes(name));
+}
+
+/**
+ * The user said that this computer's values may replace the set `look`, which another one wrote: the
+ * write that follows accepts exactly that one.
+ */
+export async function acceptServerSecrets(
+  deps: Pick<PhaseDeps, "paths">,
+  look: DeploySecretsLook,
+): Promise<void> {
+  await writePending(deps, { ...(await readPending(deps)), accepted: storeId(look) });
+}
+
+/**
+ * Plans the write of `plan`'s deploy secrets on its server and has each plan approved by its hash,
+ * before the command changes anything; {@link ApprovedStoreWrite.write} then makes it. Neither a plan
+ * nor anything said about it has a value: only names and a random version id.
+ *
+ * The ids of plans that aren't applied yet wait in `.opscrew/plans/deploy-secrets.json`, so the same
+ * change has the same hash when `--approve <hash>` follows on this computer.
+ * @returns the write of `values` and, with `then`, the second one.
+ * @throws OpsCrewError `PHASE_PRECONDITION` when this computer has no deploy login for the server, when
+ * only some secrets are given and the server has no whole set to add them to, or when another computer
+ * wrote the set since this one did (FR-12209); `APPROVAL_REFUSED`.
+ */
+export async function approveServerSecrets(
   deps: PhaseDeps,
   plan: DeployPlan,
   write: ServerSecretsWrite,
-): Promise<ServerSecretsResult> {
-  const { values, remove, command, services } = write;
-  for (const [name, value] of Object.entries(values)) deps.redactor.addLiteral(value, name);
-  const { remote, privilege } = await secretsShell(deps, plan, services);
+): Promise<{ first: ApprovedStoreWrite; second?: ApprovedStoreWrite }> {
+  const { values, remove, services } = write;
+  for (const set of [values, write.then ?? {}]) {
+    for (const [name, value] of Object.entries(set)) deps.redactor.addLiteral(value, name);
+  }
+  const shell = await secretsShell(deps, plan, services);
   const app = plan.app.name;
-  const look = await readDeploySecrets(remote, app, values, privilege);
+  const look = await readDeploySecrets(shell.remote, app, values, shell.privilege);
   if (remove !== "others" && look.state !== "whole") {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
@@ -173,28 +259,84 @@ export async function storeServerSecrets(
       { hint: "Run `opscrew provision` for this environment: it writes all of them." },
     );
   }
+  const first = await approveWrite(deps, plan, shell, look, write);
+  if (
+    look.version !== undefined &&
+    !first.changes &&
+    (await keptStoreVersion(deps.paths)) !== look.version
+  ) {
+    // The same values: as new as what is there.
+    await keepStoreVersion(deps.paths, {
+      version: look.version,
+      updatedAt: look.time ?? deps.clock.now().toISOString(),
+    });
+  }
+  const { then } = write;
+  if (then === undefined) {
+    return { first: { ...first, write: () => first.write().then(done(deps, write)) } };
+  }
+  const names = Object.keys(then);
+  const second = await approveWrite(
+    deps,
+    plan,
+    shell,
+    {
+      state: "whole",
+      version: first.version,
+      names: first.names,
+      same: names.filter((name) => then[name] === values[name]),
+    },
+    { ...write, values: then, remove: [] },
+  );
+  return { first, second: { ...second, write: () => second.write().then(done(deps, write)) } };
+}
+
+/** The pending ids go once the command's last write is made. */
+const done =
+  (deps: PhaseDeps, { planOnly }: ServerSecretsWrite) =>
+  async (result: ServerSecretsResult): Promise<ServerSecretsResult> => {
+    if (planOnly !== true) await rm(pendingFile(deps), { force: true });
+    return result;
+  };
+
+/** Approves one write over the set `look`. */
+async function approveWrite(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  { remote, privilege }: StoreShell,
+  look: DeploySecretsLook,
+  write: ServerSecretsWrite,
+): Promise<ApprovedStoreWrite & { version: string; names: string[] }> {
+  const { values, remove, command, services, planOnly } = write;
+  const app = plan.app.name;
   const change = {
     look,
     given: Object.keys(values),
-    keep: remove === "others" ? [] : look.names.filter((name) => !remove.includes(name)),
+    keep:
+      remove === "others" ? (write.keep ?? []) : look.names.filter((name) => !remove.includes(name)),
     runAs: privilege === undefined ? "login" : "root",
   } as const;
-  const pendingFile = join(deps.paths.files.plansDir, "deploy-secrets.json");
   const planned = (version: string) => planDeploySecrets(app, { ...change, version });
   let version = look.version ?? "0".repeat(16);
   let hostPlan = planned(version);
-  if (hostPlan.steps.some(({ state }) => state === "change")) {
-    version = await pendingVersion(pendingFile, look, services);
+  const changes = hostPlan.steps.some(({ state }) => state === "change");
+  if (changes) {
+    if (!(await wroteStore(deps, look))) {
+      const { accepted } = await readPending(deps);
+      if (accepted !== storeId(look)) throw newerStore(command);
+    }
+    version = await pendingVersion(deps, look, services);
     hostPlan = planned(version);
   }
-  const outcome = await approveAndApplyHostPlan(deps, {
+  const step: HostPlanStep = {
     plan: hostPlan,
     remote,
-    apply: write.apply ?? applyHostPlan,
+    apply: boundHostAdapter(services?.host).apply,
     // The step changes nothing about SSH or the firewall: no login check.
     verifyLogin: async () => true,
     title: "Write the app's deploy secrets on its own server",
     intro: [
+      ...(write.intro ?? []),
       "The deploy secrets stay on the app's own server; the plan below names them without their values.",
       ...SERVER_SECRETS_LIMITS,
     ],
@@ -203,16 +345,62 @@ export async function storeServerSecrets(
     upToDate: "The server has these deploy secrets already; nothing on it changes.",
     command,
     phase: write.phase,
-    ...(write.planOnly === true ? { planOnly: true } : {}),
+    ...(planOnly === true ? { planOnly: true } : {}),
     secrets: async () => ({
       deploySecrets: Object.fromEntries(
         deploySecretsToSend(hostPlan).map((name) => [name, values[name] ?? ""]),
       ),
     }),
     applying: "Writing the app's deploy secrets on its server",
-  });
-  if (outcome.applied) await rm(pendingFile, { force: true });
-  return { ...outcome, version };
+  };
+  const approved = await approveHostPlan(deps, step);
+  const kept = look.state === "whole" ? look.names : [];
+  return {
+    hash: approved.hash,
+    changes,
+    version,
+    names: [
+      ...new Set([...change.given, ...kept.filter((name) => change.keep.includes(name))]),
+    ].sort(),
+    write: async () => {
+      const outcome = await applyApprovedHostPlan(deps, step, approved);
+      if (changes && planOnly !== true) {
+        // By the server's clock, so no two computers' clocks are compared.
+        const now = await readDeploySecrets(remote, app, {}, privilege).catch(() => undefined);
+        const time = now?.version === version ? now.time : undefined;
+        await keepStoreVersion(deps.paths, {
+          version,
+          updatedAt: time ?? deps.clock.now().toISOString(),
+        });
+      }
+      return { ...outcome, version };
+    },
+  };
+}
+
+/** Something else wrote the set since this computer did. */
+function newerStore(command: string): OpsCrewError {
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    "The deploy secrets on the app's server were written by something else since this computer last did, so this computer's values may be older ones. Nothing was changed.",
+    {
+      hint: `Bring the newer values here first: \`git pull\`, then \`opscrew secrets restore\`, then run \`${command}\` again. If this computer has the right values, \`opscrew provision\` in a terminal asks you to confirm it.`,
+    },
+  );
+}
+
+/** {@link approveServerSecrets}, then the write at once: for a command that changes nothing else. */
+export async function storeServerSecrets(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  write: Omit<ServerSecretsWrite, "then">,
+): Promise<ServerSecretsResult> {
+  return (await approveServerSecrets(deps, plan, write)).first.write();
+}
+
+interface StoreShell {
+  remote: RemoteExec;
+  privilege?: "root" | "sudo";
 }
 
 /**
@@ -223,7 +411,7 @@ async function secretsShell(
   deps: PhaseDeps,
   plan: DeployPlan,
   services: ServerSecretsWrite["services"],
-): Promise<{ remote: RemoteExec; privilege?: "root" | "sudo" }> {
+): Promise<StoreShell> {
   const remote = await deployShell(deps, plan, services);
   if (remote !== undefined) return { remote };
   if (plan.target.provider === "own" && plan.target.access === "tunnel") {
@@ -243,6 +431,9 @@ async function secretsShell(
   );
 }
 
+/** The letters and digits of a version id. */
+const VERSION_LETTERS = "abcdefghijklmnopqrstuvwxyz234567";
+
 /** 80 random bits as a version id. */
 function newVersion(services: ServerSecretsWrite["services"]): string {
   return [...(services?.randomBytes ?? randomBytes)(16)]
@@ -250,15 +441,18 @@ function newVersion(services: ServerSecretsWrite["services"]): string {
     .join("");
 }
 
-/** The id of the change that isn't applied yet: the one shown before, or a new one. */
+/** The id of the next change that isn't applied yet: the one shown before, or a new one. */
 async function pendingVersion(
-  file: string,
+  deps: Pick<PhaseDeps, "paths">,
   look: DeploySecretsLook,
   services: ServerSecretsWrite["services"],
 ): Promise<string> {
-  const kept = (await readTextIfExists(file))?.match(/"version": "([^"]*)"/)?.[1] ?? "";
-  if (isDeploySecretsVersion(kept) && kept !== look.version) return kept;
+  const pending = await readPending(deps);
+  const { versions } = pending;
+  // The one after the store's own: a second write follows the first, and a cut command its first.
+  const kept = versions[look.version === undefined ? 0 : versions.indexOf(look.version) + 1];
+  if (kept !== undefined) return kept;
   const version = newVersion(services);
-  await writeFileAtomic(file, `${JSON.stringify({ version }, null, 2)}\n`);
+  await writePending(deps, { ...pending, versions: [...versions, version] });
   return version;
 }

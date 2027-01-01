@@ -41,11 +41,20 @@ import { type CallExtra, registerDialogTool } from "./dialog-tool";
 import { dialogHandler, REQUIRES_USER, requireDialogs } from "./elicitation";
 import { appInput, environmentInput, projectDirInput, runTool, toolEnvironment } from "./shared";
 
+/** What reaches the app's own server, where a plan may keep its deploy secrets. */
+const storeServices = ({
+  remote,
+  host,
+}: Pick<ProvisionServices, "remote" | "host">): Pick<ProvisionServices, "remote" | "host"> => ({
+  ...(remote === undefined ? {} : { remote }),
+  ...(host === undefined ? {} : { host }),
+});
+
 /** Test-only collaborators for the app values tools. */
 export interface ValuesToolOptions {
   provisionServices?: Pick<
     ProvisionServices,
-    "github" | "gitPlatform" | "askStorageKey" | "objectStorage"
+    "github" | "gitPlatform" | "askStorageKey" | "objectStorage" | "remote" | "host"
   >;
 }
 
@@ -332,6 +341,7 @@ export function registerValuesTools(
           });
           if (checked.kind !== "site") await settleRecoveryKeys(callPhase);
           const changed = await changePlatformAppValues(callPhase, plan, checked, values, setup, {
+            ...storeServices(services),
             decision,
             deferNextStepNote: true,
           });
@@ -415,6 +425,7 @@ export function registerValuesTools(
         // What would stop the copy's update, in the user's own folder too, stops before a value is stored.
         if (checked.kind !== "site") await settleRecoveryKeys(callPhase);
         const changed = await changeAppValues(callPhase, plan, checked, values, github, {
+          ...storeServices(services),
           decision,
           deferNextStepNote: true,
         });

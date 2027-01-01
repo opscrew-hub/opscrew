@@ -68,6 +68,7 @@ import {
   type ProjectFacts,
   readArtifact,
   rendersServerFirewall,
+  secretsOnServer,
   snapshotOffsiteOf,
   tunedServers,
 } from "@opscrew/plan-schema";
@@ -398,6 +399,7 @@ import { applyCloudGameAgent, committedHasGameAgent } from "./game-agent";
 import {
   checkOwnRunner,
   prepareFirstRecoveryKey,
+  requireKeyOffGitHost,
   publishPlatformDeployment,
   registryLoginSecrets,
   removeGitHubWorkflow,
@@ -410,6 +412,7 @@ import {
   appSetUp,
   onlyPlans,
   requireKnownValues,
+  requireNewestStore,
   requireNewestValues,
   storedAppValues,
 } from "./known-values";
@@ -553,6 +556,7 @@ import {
 import { planReplicas, provisionReplicas, replicasLeft, withoutFilledCaps } from "./replica";
 import { type LastRootFiles, lastRootFiles } from "./root-files";
 import {
+  atGitHost,
   buildAppEnvironment,
   deploySecrets,
   placeDeploySecrets,
@@ -561,7 +565,8 @@ import {
   setDeploySecrets,
 } from "./secrets";
 import { requireCloudServerFit, requireServerFit } from "./server-fit";
-import { requireSecretsAtGitHost, requireServerSecrets } from "./server-secrets";
+import { requireServerSecrets } from "./server-secrets";
+import { provisionServerSecrets, REST_ON_SERVER } from "./server-secrets-provision";
 import {
   deletedStorageVolumes,
   liftRemovedProtection,
@@ -1320,7 +1325,7 @@ async function provisionFlow(
   const github: GitHubSetup | undefined =
     gitPlatform === undefined ? await setupGitHub(deps, git, services) : undefined;
   await requireServerSecrets(deps, gitPlatform ?? (github as GitHubSetup), plan);
-  requireSecretsAtGitHost(plan);
+  await requireKeyOffGitHost(deps, plan, options.recovery, github !== undefined);
   const repoCoords =
     gitPlatform !== undefined
       ? {
@@ -1345,10 +1350,20 @@ async function provisionFlow(
       there: () =>
         appSetUp(plan, { facts: early?.facts, github, gitPlatform, mayRefuse: refusable }),
     };
-    if (github !== undefined) await requireNewestValues(deps, plan, github, look);
-    else {
+    // Once the app's server has its secrets, its set says how new they are; until then the Git host's.
+    const onServer =
+      secretsOnServer(plan) &&
+      (await requireNewestStore(deps, plan, {
+        again: rerun,
+        planOnly: options.planOnly,
+        services,
+        mayMiss: true,
+      }));
+    const at = secretsOnServer(plan) && !onServer ? await atGitHost(deps, plan) : plan;
+    if (github !== undefined) await requireNewestValues(deps, at, github, look);
+    else if (!onServer) {
       const host = gitPlatform?.platform.displayName ?? "your Git host";
-      await requireKnownValues(deps, plan, { ...look, host });
+      await requireKnownValues(deps, at, { ...look, host });
     }
   }
   // OpsCrew's agent for the dashboard (ADR 0036): on with its token and URL, by their names only;
@@ -3884,6 +3899,11 @@ async function provisionFlow(
         ...(basicAuthEntry !== undefined ? { basicAuth: basicAuthEntry } : {}),
         ...(serverReach.length > 0 ? { servers: serverReach } : {}),
       });
+      const onServer = secretsOnServer(plan);
+      const rest = onServer
+        ? ({ restOnServer: true, about: REST_ON_SERVER } as const)
+        : ({} as const);
+      const atHost = async () => {
       if (gitPlatform !== undefined) {
         // Where the host and known_hosts are pinned directly into the pipeline file, a run-time
         // variable can never redirect deploys; omit OPSCREW_HOST/OPSCREW_KNOWN_HOSTS.
@@ -3901,6 +3921,7 @@ async function provisionFlow(
           branch: plan.cicd.branch,
           protected: true,
           phase,
+          ...rest,
         });
       } else {
         await setDeploySecrets(
@@ -3910,8 +3931,20 @@ async function provisionFlow(
           secretValues,
           environment.names,
           phase,
+          rest,
         );
       }
+      };
+      if (!onServer) return atHost();
+      await provisionServerSecrets(deps, plan, {
+        ctx,
+        secrets: secretValues,
+        variableNames: environment.names,
+        atHost,
+        command,
+        phase,
+        services,
+      });
     },
     where: { host: secretsTarget.host, owner: repoCoords.owner, repo: repoCoords.repo },
     noun: "server",

@@ -2,7 +2,7 @@
  * Design summary lines for an environment that deploys from a SOPS-encrypted dotenv file
  * (`environment.encryptedEnvFile`, feature 116, FR-11611).
  */
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, secretsOnServer } from "@opscrew/plan-schema";
 
 /**
  * Plain-English summary lines and warnings shown by `opscrew design` when
@@ -23,7 +23,7 @@ export function encryptedEnvSummary(
       ? `the runner machine ${plan.environment.runnerHost.name}`
       : "the server's runner";
   const lines = [
-    `Encrypted values file: ${file} (decrypted on ${where} with its own age key; neither the key nor its decrypted values go to the Git host). The Git host still holds the values OpsCrew makes itself, such as a database's password.`,
+    `Encrypted values file: ${file} (decrypted on ${where} with its own age key; neither the key nor its decrypted values go to the Git host).${secretsOnServer(plan) ? "" : " The Git host still holds the values OpsCrew makes itself, such as a database's password."}`,
   ];
   const warnings =
     options.isPublic === true
