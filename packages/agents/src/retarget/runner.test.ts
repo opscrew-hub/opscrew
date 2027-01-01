@@ -40,6 +40,15 @@ const FIRST = /may run first on [^;]*new server[^;]*; the move deploys again aft
 
 /** The host plans applied on the new server. */
 const applies = (h: RunnerMove) => (h.to === "own" ? h.own.applies : h.cloud.applies);
+/** From now on the new server's runner has its key, so no plan makes one. */
+function keepsItsKey(h: RunnerMove) {
+  const host: Pick<CloudHost, "apply"> = h.to === "own" ? h.own : h.cloud;
+  const apply = host.apply.bind(host);
+  host.apply = async (...args) => {
+    const result = await apply(...args);
+    return { ...result, applied: result.applied.filter((id) => id !== "runner-sops") };
+  };
+}
 /** The whole deploy step of the new side. */
 async function deployed(h: RunnerMove) {
   expect(await deployStep(h.session, {})).toBeUndefined();
@@ -447,19 +456,83 @@ describe.skipIf(!findExecutable("git"))("the server's runner in a move (#774)", 
         expect(h.github.runs).toEqual([]);
         expect(h.api.who()).toBe("new");
         // The runner has its key now, so nothing is made and the move goes on.
-        const host: Pick<CloudHost, "apply"> = h.to === "own" ? h.own : h.cloud;
         const plan = applies(h).at(-1)?.plan;
         expect(plan?.steps.find(({ id }) => id === "runner-sops")?.state).toBe("change");
-        const apply = host.apply.bind(host);
-        host.apply = async (...args) => {
-          const result = await apply(...args);
-          return { ...result, applied: result.applied.filter((id) => id !== "runner-sops") };
-        };
+        keepsItsKey(h);
         expect(await moveRunnerLabel(h.session, moveSide(h.session, "new"))).toBeUndefined();
         // Once the old server is gone, its key has to go too.
         expect((await forgetRunner(h.session, "old", OLD_RUNNER)).join(" ")).toContain(
           `If ${path} is open to the key of the runner on`,
         );
+      }
+    });
+
+    it(`still stops once when the run that made the key failed after it, to ${kinds[1]}`, async () => {
+      const path = "production.env.age";
+      const fails = {
+        "GitHub doesn't list the runner yet": (h: RunnerMove) => {
+          const applied = h.api.applied.bind(h.api);
+          h.api.applied = (plan) => {
+            const facts = applied(plan);
+            const made = h.api.runners;
+            h.api.runners = made.filter(({ name }) => name !== NEW_RUNNER);
+            later.push(() => {
+              h.api.runners = made;
+              h.api.applied = applied;
+            });
+            return facts;
+          };
+        },
+        "the branch can't be read": (h: RunnerMove) => {
+          const { runner } = h.deps;
+          const run = runner.run.bind(runner);
+          runner.run = async (command, args, options) =>
+            args.includes("fetch")
+              ? { exitCode: 1, stdout: "", stderr: "" }
+              : run(command, args, options);
+          later.push(() => {
+            runner.run = run;
+          });
+        },
+        "the connection ends right after the key": (h: RunnerMove) => {
+          const host: Pick<CloudHost, "apply"> = h.to === "own" ? h.own : h.cloud;
+          const apply = host.apply.bind(host);
+          host.apply = async (...args) => {
+            await apply(...args);
+            throw new Error("the connection was lost");
+          };
+          later.push(() => {
+            host.apply = apply;
+          });
+        },
+      };
+      const later: (() => void)[] = [];
+      for (const [name, fail] of Object.entries(fails)) {
+        const h = await runnerMove(kinds, {
+          environment: { runner: "server", encryptedEnvFile: path },
+        });
+        h.newKey.age = generateAgeIdentity(undefined, { postQuantum: false }).recipient;
+        await writeFile(join(h.root, path), ageArmor("the app's values"));
+        await h.git(h.root, "add", path);
+        await h.git(h.root, "commit", "-q", "-m", "the app's values");
+        await h.git(h.root, "push", "-q", "-f", h.bare, "HEAD:refs/heads/main");
+        fail(h);
+        await expect(deployStep(h.session, {}), name).rejects.toThrow();
+        const made = applies(h)
+          .at(-1)
+          ?.plan.steps.find(({ id }) => id === "runner-sops");
+        expect(made?.state, name).toBe("change");
+        for (const undo of later.splice(0)) undo();
+        keepsItsKey(h);
+        h.reporter.lines.length = 0;
+        const stop = await deployStep(h.session, {});
+        expect(stop, name).toMatchObject({ step: "created", done: false });
+        expect(stop?.next.join(" "), name).toContain("one more `-r`");
+        // This run made no key, so it reads the one that is there.
+        expect(h.reporter.text(), name).toContain(h.newKey.age);
+        expect(h.github.runs, name).toEqual([]);
+        // Said once: the next run goes on.
+        expect(await moveRunnerLabel(h.session, moveSide(h.session, "new")), name).toBeUndefined();
       }
     });
 

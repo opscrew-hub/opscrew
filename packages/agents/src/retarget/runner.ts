@@ -22,6 +22,7 @@ import {
   isPlatform,
   type LabelSide,
   planLabelMove,
+  publicKeyLines,
   readRunnerPublicKey,
   repositoryUrl,
   runnerOfSide,
@@ -30,6 +31,7 @@ import {
   takeLabel,
 } from "../runners";
 import type { RunnerRepository as GitHubRunners } from "../runners/github";
+import { readServerAddresses, updateServerAddresses } from "../shared";
 import { deploymentBranchSnapshot } from "../shared/deploy-branch";
 import { decryptedFilesOf, toolsByFile } from "../shared/encrypted-files";
 import { reasonOf } from "../shared/errors";
@@ -89,6 +91,8 @@ export async function moveRunnerLabel(
   let waiting = !first.listed.some(({ labels }) => labels.includes(label));
   const deploysAgain = moveOf(session).step === "created";
   const firstOnNew = `A push made during the wait may run first on ${to.words}${deploysAgain ? "; the move deploys again after it" : ""}.`;
+  // A run that made the new runner's key and then failed told nobody.
+  const untold = await keyUntold(session);
   const waits = `No runner takes the deploys of ${plan.app.name} now: a push waits at GitHub for up to 24 hours. \`${command}\` continues the move. ${firstOnNew} \`${ABORT_COMMAND}\` gives the deploys back to ${from.words}, where the app still runs.`;
   try {
     const installed = await side.installRunner(session, async () => {
@@ -104,11 +108,14 @@ export async function moveRunnerLabel(
       // Only now: when GitHub refused that, the old server's runner still takes the deploys.
       waiting = move.to === undefined || move.give !== undefined;
       await giveLabel(deps, repository, plan, move, "retarget");
+      // Before the plan that makes the key: whatever ends this run after it, the next one says it.
+      if (!untold && decryptedFilesOf(plan).length > 0) await noteKeyUntold(session, true);
     });
     if (installed.stop !== undefined) {
       const { stop } = installed;
       return waiting ? { ...stop, next: [...stop.next, waits] } : stop;
     }
+    if (!untold && installed.newKey !== true) await noteKeyUntold(session, false);
     const now = await planLabelMove(repository, plan, { from, to });
     const runners = `${repositoryUrl(repository)}/settings/actions/runners`;
     if (now.to === undefined || now.give !== undefined) {
@@ -188,7 +195,8 @@ export async function requireOldRunner(session: MoveSession): Promise<void> {
  * D17: the new runner can't open the app's encrypted files until they are encrypted to the key it
  * made, for a tool whose readers each have one. A file SOPS encrypted to age keys names them: each
  * run reads it on the deploy branch and stops until the runner's key is there. Another such tool's
- * file doesn't say whose keys open it, so the run that made the key (`newKey`) stops, once.
+ * file doesn't say whose keys open it, so a run stops once for it: the one that made the key
+ * (`newKey`), or the next one when that one failed before it could ({@link keyUntold}).
  */
 async function fileKeyStop(
   session: MoveSession,
@@ -209,6 +217,7 @@ async function fileKeyStop(
       { hint: `Check that \`git fetch\` works here, then run \`${command}\` again.` },
     );
   }
+  const untold = await keyUntold(session);
   const found = await readRunnerPublicKey(shell, plan.app.name, "SOPS");
   const key = found?.kind === "age" ? found.recipient : undefined;
   const closed: string[] = [];
@@ -218,13 +227,24 @@ async function fileKeyStop(
     const tool = encryptedFile(file, text)?.tool;
     if (tool === undefined || ENCRYPTION_TOOLS[tool].key !== "own") continue;
     if (ENCRYPTION_TOOLS[tool].opensWith !== "sops") {
-      if (newKey) unknown.push({ file, tool });
+      if (untold) unknown.push({ file, tool });
       continue;
     }
     const keys: string[] = text.match(/\bage1[a-z0-9]+/g) ?? [];
     if (key !== undefined && keys.length > 0 && !keys.includes(key)) closed.push(file);
   }
   if (closed.length === 0 && unknown.length === 0) return undefined;
+  // The run that makes a key shows it. A later one reads it, and says it again while it can't.
+  let shown = true;
+  for (const tool of newKey ? [] : new Set(unknown.map((one) => one.tool))) {
+    const made = await readRunnerPublicKey(shell, plan.app.name, tool);
+    if (made === undefined) shown = false;
+    else deps.reporter.info(publicKeyLines(made, []).join("\n").trim());
+  }
+  if (unknown.length > 0 && shown) await noteKeyUntold(session, false);
+  const half = shown
+    ? "whose public half is above"
+    : "whose public half couldn't be read now (the next run shows it)";
   const keep = "Keep the old server's key there until the move is finished.";
   const fails = `A push before that fails on ${to.words}, and changes nothing for the app's users.`;
   return {
@@ -240,13 +260,27 @@ async function fileKeyStop(
       ...(unknown.length === 0
         ? []
         : [
-            `The runner on ${to.words} made a key, whose public half is above, and it has to be one that opens ${listText(unknown.map(({ file }) => file))}. ${keep}`,
+            `The runner on ${to.words} made a key, ${half}, and it has to be one that opens ${listText(unknown.map(({ file }) => file))}. ${keep}`,
             ...unknown.map(({ file, tool }) => `${ENCRYPTION_TOOLS[tool].addKey(file)}.`),
             `Commit what changed and push it to ${branch}. ${fails}`,
           ]),
       `Run \`${command}\` again to continue.`,
     ],
   };
+}
+
+/** Whether the new runner got a key whose stop no run of this move came to yet. */
+async function keyUntold({ deps }: MoveSession): Promise<boolean> {
+  return (await readServerAddresses(deps.paths)).retarget?.runnerKeyUntold === true;
+}
+
+/** Records {@link keyUntold} on this computer, with the rest of the move's record. */
+async function noteKeyUntold(session: MoveSession, untold: boolean): Promise<void> {
+  if (untold === (await keyUntold(session))) return;
+  await updateServerAddresses(session.deps.paths, (current) => {
+    const { runnerKeyUntold: _was, ...move } = current.retarget ?? {};
+    return { ...current, retarget: { ...move, ...(untold ? { runnerKeyUntold: true } : {}) } };
+  });
 }
 
 /**

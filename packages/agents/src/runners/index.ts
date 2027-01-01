@@ -63,7 +63,7 @@ export {
   runnerHostAddresses,
   setRunnerHost,
 } from "./machine";
-export { readRunnerPublicKey } from "./public-key";
+export { publicKeyLines, readRunnerPublicKey } from "./public-key";
 export {
   applyRunnerSettings,
   checkedRepositoryUrl,
