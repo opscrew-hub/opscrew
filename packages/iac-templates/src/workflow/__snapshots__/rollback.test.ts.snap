@@ -1222,7 +1222,7 @@ exports[`the deploy job per strategy > matches the snapshot for recreate 1`] = `
               fi
             done
             if [ -n "$_wake_svcs" ]; then
-              docker compose start --wait $_wake_svcs
+              docker compose start --wait $_wake_svcs || true
             fi
             rm -f .stopped
           fi
@@ -3020,7 +3020,7 @@ exports[`the deploy job per strategy > matches the snapshot for rolling 1`] = `
               fi
             done
             if [ -n "$_wake_svcs" ]; then
-              docker compose start --wait $_wake_svcs
+              docker compose start --wait $_wake_svcs || true
             fi
             rm -f .stopped
           fi
@@ -4890,7 +4890,7 @@ exports[`the deploy job per strategy > matches the snapshot with services, worke
               fi
             done
             if [ -n "$_wake_svcs" ]; then
-              docker compose start --wait $_wake_svcs
+              docker compose start --wait $_wake_svcs || true
             fi
             rm -f .stopped
           fi
