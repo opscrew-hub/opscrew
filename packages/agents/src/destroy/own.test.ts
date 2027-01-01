@@ -34,6 +34,7 @@ import {
   ownProject,
   provisionOwn,
 } from "../drift/__fixtures__/own-project";
+import { keepPendingRotation, readPendingRotation } from "../rotate/values-pending";
 import { hostPlanFile, readOwnServer, readServerAddresses } from "../shared";
 import { readPoolRecord, writePoolRecord } from "../shared/pool-record";
 import { ED25519, newerTuning, OTHER_DEPLOY_KEY, ownPlan, withOtherApp } from "../testing";
@@ -312,6 +313,26 @@ describe.skipIf(!findExecutable("git"))("runDestroy on a server the user owns", 
     expect(
       `${titles}\n${JSON.stringify(s.deps.audit.entries)}\n${result.remaining.join("\n")}`,
     ).not.toContain(OWN_IPV4);
+  });
+
+  it("waits for an unfinished rotation while the data stays, and forgets it with the data (#775)", async () => {
+    const s = await deployed();
+    const rotation = {
+      hash: "ab".repeat(32),
+      step: "started" as const,
+      names: ["db"],
+      services: {},
+    };
+    await keepPendingRotation(s.deps, rotation);
+    const options = { services: services(s), confirm: async () => true };
+    const before = s.handler.requests.length;
+    const error = await expectError(runDestroy(s.deps, options), "PHASE_PRECONDITION");
+    expect(error.message).toContain("may have its old or its new passwords. Nothing was changed.");
+    expect(error.hint).toContain("`opscrew rotate db --undo`");
+    expect(s.handler.requests).toHaveLength(before);
+
+    await runDestroy(s.deps, { ...options, deleteData: true });
+    expect(await readPendingRotation(s.deps)).toBeUndefined();
   });
 
   it("removes the app's scheduled snapshots in its teardown; another app's schedule stays", async () => {

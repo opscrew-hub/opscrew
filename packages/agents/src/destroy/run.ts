@@ -45,6 +45,7 @@ import {
   settleEmptiedPool,
 } from "../provision/pool-removal";
 import { placeWords } from "../retarget/sides";
+import { readPendingRotation, rotationBegan, unfinishedRotation } from "../rotate/values-pending";
 import {
   deleteRegistrations,
   plannedWording,
@@ -759,6 +760,18 @@ async function destroyDeployment(
   const where = await planWhere(deps.paths.root, plan);
   const here = `opscrew destroy${where.flag}`;
   await requireNoSharedPreviews(deps.paths, `destroying ${deps.paths.environment}`, here);
+  // Nor while the data that stays may have either password of an unfinished rotation.
+  if (["own", "portainer"].includes(plan.target.provider) && options.deleteData !== true) {
+    const rotation = await readPendingRotation(deps);
+    if (rotation !== undefined && rotationBegan(rotation)) {
+      throw unfinishedRotation(
+        rotation,
+        deps.paths.environment,
+        where.flag,
+        "and the app's data, which stays, may have its old or its new passwords. Nothing was changed.",
+      );
+    }
+  }
   // Those behind a preview gate in the user's Portainer (113): the gate goes with every preview.
   if (hasPreviewGate(plan)) return destroyGatePreviews(deps, plan, options);
   // Own Swarm pull-request previews (ADR 0026 & ADR 0045): remove key, GC timer, preview stacks & recipe.
