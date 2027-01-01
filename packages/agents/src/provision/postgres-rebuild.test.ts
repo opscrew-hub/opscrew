@@ -49,6 +49,8 @@ import type { ProvisionServices } from "./types";
 const MIB = 1024 * 1024;
 /** What `postgres:17-alpine` was in a release before this one. */
 const EARLIER = EARLIER_POSTGRES_PINS[0] ?? "";
+/** This release's image under the tag 0.2.18 pinned it by. */
+const EARLIER_TAG = EARLIER_POSTGRES_PINS.at(-1) ?? "";
 const CONTAINER = "a".repeat(64);
 const IMAGE_ID = `sha256:${"b".repeat(64)}`;
 
@@ -357,6 +359,11 @@ describe("the PostgreSQL rebuild's plan (T4508)", () => {
     expect(old.lines.join("\n")).toContain(`of postgres:17-alpine (${pinDigest(EARLIER)}, amd64)`);
     expect(old.lines.join("\n")).not.toContain(pinDigest(IMAGES.postgres.ref));
     expect(old.hash).not.toBe((await planFor(plan)).hash);
+    // One 0.2.18 set up, whose image this release pins by another tag: its rehearsal's hash stays.
+    const current = await planFor(plan, { digest: [`postgres@${pinDigest(EARLIER_TAG)}`] });
+    expect(current.lines.join("\n")).toContain(
+      `of postgres:17-alpine (${pinDigest(EARLIER_TAG)}, amd64)`,
+    );
   });
 
   it("binds a root-owned data parent's rehearsal to a private app and service namespace", async () => {
@@ -686,11 +693,17 @@ describe.skipIf(!findExecutable("git"))("runProvision with a PostgreSQL rebuild 
     "private",
     "cancel earlier image",
     "private earlier image",
+    "cancel earlier tag",
+    "private earlier tag",
   ])(
     "stages an actual Git release and resumes from the server checkpoint (%s)",
     async (name) => {
-      const mode = name.replace(" earlier image", "");
-      const image = name === mode ? IMAGES.postgres.ref : EARLIER;
+      const mode = name.replace(/ earlier (image|tag)$/, "");
+      const image = name.endsWith(" image")
+        ? EARLIER
+        : name.endsWith(" tag")
+          ? EARLIER_TAG
+          : IMAGES.postgres.ref;
       const plan = makePlan();
       const checksum = "b".repeat(64),
         appId = "c".repeat(64);
@@ -905,7 +918,7 @@ describe.skipIf(!findExecutable("git"))("runProvision with a PostgreSQL rebuild 
         // The guards look for the image the original runs.
         const guards = s.shell.commands.filter((cmd) => cmd.includes(`{{.Config.Image}}' "$id"`));
         expect(guards.length).toBeGreaterThan(0);
-        for (const guard of guards) expect(guard).toContain(pinDigest(image));
+        for (const guard of guards) expect(guard).toContain(`postgres@${pinDigest(image)}`);
         expect(
           await github.getRepoVariable("acme", "shop", "OPSCREW_DEPLOY_PAUSED"),
         ).toBeUndefined();
@@ -923,10 +936,11 @@ describe.skipIf(!findExecutable("git"))("runProvision with a PostgreSQL rebuild 
       await expect(runProvision(s.deps, { services })).rejects.toThrow("terminal state");
       // The copy, the fence and the recovery run and expect the source's own image only.
       const cutover = s.shell.commands.find((cmd) => cmd.includes("advance forward")) ?? "";
-      expect(cutover).toContain(image);
-      for (const ref of [IMAGES.postgres.ref, EARLIER]) {
-        if (ref !== image) expect(cutover).not.toContain(pinDigest(ref));
+      for (const digest of [IMAGES.postgres.ref, EARLIER].map(pinDigest)) {
+        expect(cutover.includes(digest)).toBe(digest === pinDigest(image));
       }
+      // The container keeps the tag it was created with, which another release may have changed.
+      expect(cutover).toContain(`postgres@${pinDigest(image)}`);
       await rm(join(s.deps.paths.projectHomeDir, "pending_postgres_rebuild.json"));
       if (mode === "changed helper") {
         await writeFile(join(root, helper), "different helper bytes\n");

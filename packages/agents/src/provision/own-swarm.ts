@@ -90,12 +90,14 @@ import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { addSplitLiterals } from "../logs/lines";
 import {
+  keptSwarmImageText,
   ownSwarmStack,
   ownSwarmStackEnv,
   recordOwnSwarmPin,
   requireNoOldSwarmCompanion,
   requireOwnSwarmDeploys,
   requireOwnSwarmStack,
+  requireRunningImages,
   resolveOwnSwarmNode,
   runningStackValues,
   swarmCloudflareAccessWarnings,
@@ -135,7 +137,7 @@ import {
 } from "../shared/app-secrets";
 import { approvalEntry } from "../shared/approvals";
 import { checkDockerFor32Bit, readDockerVersion } from "../shared/docker-32bit";
-import { approveAndWriteRenderedFiles } from "../shared/files";
+import { approveAndWriteRenderedFiles, movedImageLines } from "../shared/files";
 import { connectOwnServer } from "../shared/own-server";
 import { heldPreviousValues } from "../shared/portainer-stacks";
 import { readValuesFile, requireDecrypted } from "../shared/values-file";
@@ -601,6 +603,8 @@ function formatSwarmPlanDetails(
   plan: SwarmHostPlan,
   image: string,
   build: OwnSwarmRepository["build"],
+  /** What this deploy does to the services whose image it moves ({@link movedImageLines}). */
+  moved: readonly string[],
   multiManagerNote?: string,
 ): string {
   const lines = [
@@ -621,6 +625,7 @@ function formatSwarmPlanDetails(
       ? [`Environment keys (streamed on stdin only): ${plan.envKeys.join(", ")}`]
       : []),
     ...stageLines(app, plan),
+    ...(moved.length > 0 ? ["", ...moved] : []),
     ...(multiManagerNote !== undefined ? ["", multiManagerNote] : []),
     ...(plan.replacingExisting
       ? [
@@ -896,14 +901,18 @@ export async function provisionOwnSwarm(
     runs && companionsOf(plan).length > 0 ? await swarmServiceUses(session.remote, stackName) : [];
   // Without an image this run changes nothing on the Swarm.
   if (image !== undefined) requireNoOldSwarmCompanion(plan, stackName, uses, rerun);
-  const { rendered, configFiles, ports } = ownSwarmStack(
+  const { rendered, configFiles, ports, images, serviceImages } = ownSwarmStack(
     plan,
     runtimeCtx,
     resolved.dataNodeId,
     image,
     run,
     usedCompanions(plan, stackName, uses),
+    runs && image !== undefined
+      ? await requireRunningImages(plan, stackName, session.remote, facts, rerun)
+      : undefined,
   );
+  for (const kept of images.kept) deps.reporter.info(keptSwarmImageText(kept, stackName));
   const { stages } = rendered;
   const swarmPlan = planSwarmDeploy(facts, {
     app: plan.app.name,
@@ -1130,6 +1139,7 @@ export async function provisionOwnSwarm(
     swarmPlan,
     image,
     repository.build,
+    movedImageLines(images.moved, "with this deploy"),
     resolved.multiManagerNote,
   );
 
@@ -1153,6 +1163,8 @@ export async function provisionOwnSwarm(
       ? renderOwnSwarmSnapshotUnits(plan, {
           clusterId: resolved.clusterId,
           dataNodeId: resolved.dataNodeId,
+          // A restore drill starts the image the stack runs.
+          images: serviceImages,
         })
       : undefined;
   const schedulePlan =

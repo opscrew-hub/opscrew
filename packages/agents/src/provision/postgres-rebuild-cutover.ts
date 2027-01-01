@@ -13,7 +13,7 @@ import { inspectStockConfig, privateConfigFence } from "./postgres-rebuild-confi
 import { privateWorkingCopy } from "./postgres-rebuild-copy";
 import { sourceFence } from "./postgres-rebuild-fence";
 import { finalCopyScript } from "./postgres-rebuild-final";
-import { sourceImage } from "./postgres-rebuild-host";
+import { containerImage, releaseImage, sourceImage, withoutTag } from "./postgres-rebuild-host";
 import { generationRecord } from "./postgres-rebuild-layout";
 import { postgresSnapshotScripts } from "./postgres-rebuild-release";
 import type { PendingPostgresRelease } from "./postgres-rebuild-stage";
@@ -62,6 +62,7 @@ export function cutoverScript(
   const paths = rebuildPaths(plan, change.service, facts.layout);
   const config = window.config;
   const stock = sourceImage(facts);
+  const replacement = releaseImage(targetText, service);
   if ((facts.layout === "private") !== Boolean(config))
     throw new Error("Unbound PostgreSQL source configuration.");
   const snapshot = postgresSnapshotScripts(plan, service, change.recorded);
@@ -89,7 +90,7 @@ export function cutoverScript(
   const own = maintenanceServers(plan).find(({ name }) => name === APP_SERVER);
   const closes = [...(own?.web ? ["app"] : []), ...(own?.workers ?? [])];
   const active = { ...input, facts: { ...facts, container: db.id } };
-  const freeze = finalCopyScript(active, pending.rehearsal, window.hash, config);
+  const freeze = finalCopyScript(active, pending.rehearsal, window.hash, replacement, config);
   const undo = config
     ? privateConfigFence(paths.source, window.hash, config, "restore", stock)
     : sourceFence(plan.app.name, service, db.id, window.hash, "restore");
@@ -110,7 +111,7 @@ export function cutoverScript(
     `test "$(readlink -f ${shellQuote(paths.candidate)})" = ${shellQuote(paths.candidate)}`,
     '[ ! -L "$journal" ] && [ ! -L compose.yaml ] || exit 1',
     wait,
-    `control_digest() { docker run --rm --network none --read-only --cap-drop ALL --cap-add DAC_OVERRIDE --mount "type=bind,source=$result,target=/cluster,readonly" --entrypoint sha256sum ${shellQuote(IMAGES.pgvector.ref)} /cluster/global/pg_control; }`,
+    `control_digest() { docker run --rm --network none --read-only --cap-drop ALL --cap-add DAC_OVERRIDE --mount "type=bind,source=$result,target=/cluster,readonly" --entrypoint sha256sum ${shellQuote(replacement)} /cluster/global/pg_control; }`,
     'state() { cat "$journal/state"; }',
     'advance() { printf "%s\\n" "$1" > "$journal/state.next"; mv "$journal/state.next" "$journal/state"; sync -f "$journal"; }',
     ...resumeWriters(writers, closes),
@@ -155,7 +156,7 @@ export function cutoverScript(
     "  fi",
     '  ids="$(docker ps -aq --no-trunc)" || return 1',
     `  if printf '%s\\n' "$ids" | grep -Fxq ${db.id}; then docker update --restart ${shellQuote(policy(db))} ${db.id} >/dev/null && docker start ${db.id} >/dev/null || return 1; else docker compose up -d --no-deps --pull never ${shellQuote(service)} >/dev/null 2>&1 || return 1; fi`,
-    `  old="$(docker compose ps -q ${shellQuote(service)})"; test -n "$old" && test "$(docker inspect -f '{{.Config.Image}}' "$old")" = ${shellQuote(stock)} && test "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Source}}{{end}}{{end}}' "$old")" = "$original" && wait_db "$old" || return 1`,
+    `  old="$(docker compose ps -q ${shellQuote(service)})"; test -n "$old" && test "$(${containerImage('"$old"')})" = ${shellQuote(withoutTag(stock))} && test "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Source}}{{end}}{{end}}' "$old")" = "$original" && wait_db "$old" || return 1`,
     ...(config ? ["  cleanup_clone || return 1"] : []),
     '  printf "%s\\n" "$old" > "$journal/recovered-source"; sync -f "$journal"; resume_writers || return 1; advance recovered',
     "}",
@@ -179,7 +180,7 @@ export function cutoverScript(
     '  docker start "$next" >/dev/null 2>&1 || { recover_unstarted; return $?; }',
     `  docker update --restart ${shellQuote(policy(db))} "$next" >/dev/null || return 1`,
     `  current="$(docker compose ps --status running -q ${shellQuote(service)})"; test -n "$current" || return 1`,
-    `  test "$(docker inspect -f '{{.Config.Image}}' "$current")" = ${shellQuote(IMAGES.pgvector.ref)} || return 1`,
+    `  test "$(docker inspect -f '{{.Config.Image}}' "$current")" = ${shellQuote(replacement)} || return 1`,
     `  test "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Type}}:{{.Source}}{{end}}{{end}}' "$current")" = ${shellQuote("bind:" + generation)} || return 1`,
     '  wait_db "$current" || return 1',
     // No target network writes can be rolled back at this point. A retry must finish the same
@@ -228,7 +229,7 @@ export function cutoverScript(
     `printf '%s' ${shellQuote(Buffer.from(targetText, "utf8").toString("base64"))} | base64 -d > "$init/target"`,
     `test "$(sha256sum "$init/target" | cut -d ' ' -f 1)" = ${shellQuote(pending.targetCompose)}`,
     'docker compose --project-directory "$PWD" -f "$init/target" config -q',
-    `docker image inspect -f '{{.Id}}' ${shellQuote(IMAGES.pgvector.ref)} > /dev/null`,
+    `docker image inspect -f '{{.Id}}' ${shellQuote(replacement)} > /dev/null`,
     `docker image inspect -f '{{.Id}}' ${shellQuote(IMAGES.python.ref)} >/dev/null 2>&1 || docker pull -q ${shellQuote(IMAGES.python.ref)} >/dev/null`,
     'printf "%s\\n" working > "$init/state"; sync -f "$init"; mv -T "$init" "$journal"; sync -f "$journal"',
     'on_exit() { rc=$?; trap - EXIT HUP INT TERM; if [ "$rc" != 0 ] && [ "$(state)" = working ]; then recover || true; fi; exit "$rc"; }',
@@ -247,7 +248,7 @@ export function cutoverScript(
     "install_target",
     `docker compose up --no-start --no-deps --no-build --pull never ${shellQuote(service)} >/dev/null 2>&1`,
     `next="$(docker compose ps -aq ${shellQuote(service)})"; test -n "$next"`,
-    `test "$(docker inspect -f '{{.State.Status}} {{.State.Running}} {{.Config.Image}}' "$next")" = ${shellQuote("created false " + IMAGES.pgvector.ref)}`,
+    `test "$(docker inspect -f '{{.State.Status}} {{.State.Running}} {{.Config.Image}}' "$next")" = ${shellQuote("created false " + replacement)}`,
     `test "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Source}}{{end}}{{end}}' "$next")" = "$result"`,
     'docker update --restart no "$next" >/dev/null',
     'printf "%s\\n" "$next" > "$journal/prepared"; digest="$(control_digest)"; printf "%s\\n" "${digest%% *}" > "$journal/pg-control"; sync -f "$journal"',

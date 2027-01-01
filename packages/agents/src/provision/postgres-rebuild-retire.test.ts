@@ -318,6 +318,10 @@ describe("opscrew db retire-source (045)", () => {
       [{ containers: 0 }, /0 running containers/i],
       [{ image: IMAGES.postgres.ref }, /pinned pgvector image/i],
       [
+        { image: `pgvector/pgvector:0.8.7-pg17-trixie@sha256:${"e".repeat(64)}` },
+        /pinned pgvector image/i,
+      ],
+      [
         { dataMount: `bind:/srv/data/${plan.app.name}/db` },
         /does not mount its verified generation/i,
       ],
@@ -340,6 +344,38 @@ describe("opscrew db retire-source (045)", () => {
         }),
       ).rejects.toThrow(expected);
       expect(handler.requests).toHaveLength(0);
+    }
+  });
+
+  it("accepts the pgvector image of an earlier release, and checks for that same one before it removes (124)", async () => {
+    const plan = migratedPlan();
+    // As 0.2.17 and earlier releases pinned it, and this release's under another tag.
+    for (const image of [
+      "pgvector/pgvector:0.8.7-pg17-trixie@sha256:89947206f52eac3a9df9b663df7e76987cbdc623be6576b3a524953d568700d7",
+      IMAGES.pgvector.ref.replace(/:[^:@]+@/, ":pg17@"),
+    ]) {
+      let removal = "";
+      const remote: RemoteExec = {
+        host: "198.51.100.10",
+        async run(_cmd, opts) {
+          const body = opts?.input ?? _cmd;
+          if (body.includes(".opscrew-postgres-release.json"))
+            return { exitCode: 0, stdout: "absent\n", stderr: "" };
+          if (body.includes("rm -rf --")) {
+            removal = body;
+            return { exitCode: 0, stdout: "retired 3\n", stderr: "" };
+          }
+          return { exitCode: 0, stdout: scanStdout(plan, { image }), stderr: "" };
+        },
+      };
+      const { deps, handler, github } = await setupProject(plan, { remote });
+      const result = await retirePostgresSource(deps, {
+        services: { github, postgresRebuildRemote: async () => remote },
+      });
+      expect(result.retired).toHaveLength(3);
+      expect(handler.requests[0]?.details).toContain(`running ${image}, mounting`);
+      expect(removal).toContain(`= '${image}' ] || exit 1`);
+      expect(removal).not.toContain(IMAGES.pgvector.ref);
     }
   });
 
@@ -390,6 +426,7 @@ describe("opscrew db retire-source (045)", () => {
       generation: privateGen,
       liveFolder: postgresGenerationFolder(plan.app.name, "db", privateGen),
       container: CONTAINER,
+      image: IMAGES.pgvector.ref,
       artifacts: parsed.artifacts,
       isPrivate: true,
     });
@@ -399,6 +436,7 @@ describe("opscrew db retire-source (045)", () => {
       service: "db",
       generation: privateGen,
       container: CONTAINER,
+      image: IMAGES.pgvector.ref,
       artifacts: parsed.artifacts,
     });
     expect(remove).toContain("live-*) exit 1");

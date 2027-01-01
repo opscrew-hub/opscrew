@@ -16,7 +16,7 @@ import { requestApproval } from "../shared/approvals";
 import { clearDeployPause, deployPauseOf, waitForDeploys } from "../shared/deploy-pause";
 import { type PostgresRebuild, rebuildPaths } from "./postgres-rebuild";
 import { saveCheckpoint } from "./postgres-rebuild-checkpoint";
-import { sourceImage } from "./postgres-rebuild-host";
+import { containerImage, sourceImage, withoutTag } from "./postgres-rebuild-host";
 import { type PendingPostgresRelease, postgresRepository } from "./postgres-rebuild-stage";
 import { editableMap, literalString, literalStrings } from "./postgres-rebuild-yaml";
 import type { ProvisionServices } from "./types";
@@ -119,7 +119,7 @@ export async function cancelPostgres(
         ]
       : []),
     `test "$(sha256sum compose.yaml | cut -d ' ' -f 1)" = ${shellQuote(pending.sourceCompose)}`,
-    `id="$(docker compose ps --status running -q ${shellQuote(pending.service)})"; test -n "$id" && test "$(docker inspect -f '{{.Config.Image}}' "$id")" = ${shellQuote(sourceImage(pending.source))} && test "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Source}}{{end}}{{end}}' "$id")" = ${shellQuote(dir)} || exit 1`,
+    `id="$(docker compose ps --status running -q ${shellQuote(pending.service)})"; test -n "$id" && test "$(${containerImage('"$id"')})" = ${shellQuote(withoutTag(sourceImage(pending.source)))} && test "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Source}}{{end}}{{end}}' "$id")" = ${shellQuote(dir)} || exit 1`,
   ];
   const check = await remote.run("sh -s", { input: ["set -eu", ...guards].join("\n") + "\n" });
   if (check.timedOut || check.exitCode !== 0)

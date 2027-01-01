@@ -2,12 +2,18 @@ import type { AppBuild, DeployPlan, ProjectFacts } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { designProbe, testPlan } from "../__fixtures__/plans";
-import { SERVICE_SPECS } from "../catalog";
+import { SERVICE_SPECS, withoutRegistry } from "../catalog";
+import { IMAGES } from "../pins";
 import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
 import { portainerStackTemplatePath } from "../portainer-target/stack";
 import { cloudflarePlan, pagesPlan, ssrPlan } from "../serverless/__fixtures__/plans";
 import { inEnvironment, ofApp } from "../workflow/__fixtures__/plans";
-import { NO_MAJOR_UPDATES, renderDependabot } from "./index";
+import {
+  EXTENSION_NO_MAJOR_UPDATES,
+  NO_MAJOR_UPDATES,
+  NO_MINOR_UPDATES,
+  renderDependabot,
+} from "./index";
 
 function facts(overrides: Partial<ProjectFacts>): ProjectFacts {
   return {
@@ -426,6 +432,14 @@ describe("renderDependabot", () => {
       "typesense",
       "clickhouse",
     ]);
+    // A name that matches no image would lock nothing, here and where the pins are carried over (124).
+    const pinned = Object.values(IMAGES).map(({ ref }) =>
+      withoutRegistry(ref).replace(/:[^:@]+@.*$/, ""),
+    );
+    for (const name of [...NO_MAJOR_UPDATES, ...EXTENSION_NO_MAJOR_UPDATES, ...NO_MINOR_UPDATES]) {
+      expect(pinned).toContain(name);
+    }
+    expect(NO_MAJOR_UPDATES).toEqual(expect.arrayContaining([...NO_MINOR_UPDATES]));
     expect(NO_MAJOR_UPDATES).toEqual([
       "apache/kafka",
       "caddy",
@@ -497,5 +511,22 @@ describe("renderDependabot", () => {
       "version-update:semver-minor",
     ]);
     expect(rule("typesense/typesense")).toEqual(["version-update:semver-major"]);
+  });
+
+  it("proposes no minor of MongoDB, MySQL and MariaDB, where it is another release line (124)", () => {
+    const [sample, deployPlan] = EXAMPLES["nextjs-postgres (npm)"] as [ProjectFacts, DeployPlan];
+    const compose = updates(sample, deployPlan).find(
+      (u) => u["package-ecosystem"] === "docker-compose",
+    );
+    for (const name of ["mongo", "mysql", "mariadb"]) {
+      const rule = compose?.ignore?.find((item) => item["dependency-name"] === name);
+      expect(rule?.["update-types"], name).toEqual([
+        "version-update:semver-major",
+        "version-update:semver-minor",
+      ]);
+    }
+    // PostgreSQL's second number is its patch.
+    const own = compose?.ignore?.find((item) => item["dependency-name"] === "postgres");
+    expect(own?.["update-types"]).toEqual(["version-update:semver-major"]);
   });
 });

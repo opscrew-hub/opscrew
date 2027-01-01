@@ -8,8 +8,10 @@ import {
   type SwarmPublishedPort,
   type SwarmServiceUse,
   type SwarmServiceVersion,
+  swarmServiceVersions,
   swarmStackName,
 } from "@opscrew/connector-ssh-host";
+import type { RemoteExec } from "@opscrew/contracts";
 import {
   listText,
   OpsCrewError,
@@ -21,17 +23,23 @@ import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import {
   COMPANION_FOLDERS_SERVICE,
   isOwnSwarmPlan,
+  type KeptServiceImage,
+  keptServiceImage,
   oldCompanions,
   type RenderedSwarmStack,
   type RuntimeContext,
   renderSwarmStack,
+  type ServiceImageChanges,
   SWARM_NEW_COMPANION,
   SWARM_RELEASE_SERVICE,
+  serviceImageChanges,
+  serviceImagesOf,
   swarmAppVariable,
   swarmChecksHealthPath,
   swarmOneShots,
   swarmOverlayEncrypted,
   swarmStackEnvKeys,
+  withServiceImages,
 } from "@opscrew/iac-templates";
 import {
   allPublicPortsOf,
@@ -44,6 +52,7 @@ import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import { requireSwarmStack } from "../portainer/swarm";
 import { planFile } from "../runners/words";
+import { keptImageText } from "../shared/files";
 
 export { isOwnSwarmPlan };
 
@@ -491,10 +500,103 @@ export function ownSwarmPublishedPorts(plan: DeployPlan): (number | SwarmPublish
 }
 
 /**
+ * The image each of `plan`'s services runs in the stack `stack`, by the service's name in the plan;
+ * `undefined` when `versions` leaves one out that the Swarm lists (`facts`).
+ */
+export function runningServiceImages(
+  plan: DeployPlan,
+  stack: string,
+  versions: readonly SwarmServiceVersion[],
+  facts: Pick<SwarmHostFacts, "services">,
+): Record<string, string> | undefined {
+  const images: Record<string, string> = {};
+  for (const { name } of plan.services) {
+    const image = versions.find((version) => version.name === `${stack}_${name}`)?.image;
+    if (image !== undefined) images[name] = image;
+    else if (facts.services.some((service) => service.name === `${stack}_${name}`))
+      return undefined;
+  }
+  return images;
+}
+
+/**
+ * {@link runningServiceImages}, read from the manager before a deploy of a stack that runs. It stops
+ * when they can't be read: without them a deploy could take a database down to an older image. With
+ * `every`, also the image of each other service there.
+ */
+export async function requireRunningImages(
+  plan: DeployPlan,
+  stack: string,
+  remote: RemoteExec,
+  facts: Pick<SwarmHostFacts, "services">,
+  rerun: string,
+  every = false,
+): Promise<Record<string, string>> {
+  const versions = await swarmServiceVersions(remote, stack).catch(() => undefined);
+  const images = versions && runningServiceImages(plan, stack, versions, facts);
+  if (images !== undefined && every) {
+    for (const { name, image } of versions ?? []) images[name.slice(stack.length + 1)] = image;
+  }
+  if (images !== undefined) return images;
+  throw new OpsCrewError(
+    "COMMAND_FAILED",
+    "OpsCrew could not read which images the app's services run on your Docker Swarm, so it can't tell whether a database there is newer than the one it would deploy. Nothing was changed.",
+    {
+      hint: `On the manager, as the user OpsCrew connects with, check that \`docker service ls\` and \`docker service inspect\` work for the services of the stack ${stack}, then run \`${rerun}\` again.`,
+    },
+  );
+}
+
+/** {@link keptImageText} of a service of the stack `stack`: its image is changed on the manager. */
+export function keptSwarmImageText(kept: KeptServiceImage, stack: string): string {
+  return keptImageText(
+    kept,
+    "on your Docker Swarm",
+    `run \`docker service update --image ${kept.ours} ${stack}_${kept.service}\` on the manager`,
+  );
+}
+
+/** The image of each service in the stack `content` that the Swarm runs (`running`), jobs included. */
+function runningStackImages(
+  content: string,
+  running: Readonly<Record<string, string>>,
+): Record<string, string> {
+  const { services } = parseYaml(content) as { services: Record<string, { image: string }> };
+  return Object.fromEntries(
+    Object.entries(services).flatMap(([name, { image }]) =>
+      running[name] === undefined ? [] : [[name, image]],
+    ),
+  );
+}
+
+/**
+ * The image each of `plan`'s services gets where OpsCrew renders `rendered` and the Swarm runs `running`:
+ * the running one where it holds its place as a committed file's does ({@link keptServiceImage}). Only these
+ * services are compared: a companion's image is the plan's, and a Swarm has no Dependabot for OpsCrew's
+ * other images.
+ */
+function keptImages(
+  plan: DeployPlan,
+  rendered: Readonly<Record<string, string>>,
+  running: Readonly<Record<string, string>>,
+): Record<string, string> {
+  return Object.fromEntries(
+    plan.services.flatMap(({ name }) => {
+      const [ours, image] = [rendered[name], running[name]];
+      return ours === undefined || image === undefined
+        ? []
+        : [[name, keptServiceImage(image, ours)]];
+    }),
+  );
+}
+
+/**
  * Renders the Swarm stack for the user's own Swarm manager over SSH:
  * settings files use `configs: "file"` (`./configs/<key>`) written beside `/srv/apps/<app>/swarm-stack.yaml`,
  * and stateful services are pinned to `dataNodeId`. `run` tells this deploy's one-time setups and
- * release command from the last one's.
+ * release command from the last one's. With `running`, the images the plan's services run there now
+ * ({@link runningServiceImages}), one of them that isn't older than OpsCrew's stays, in every stage;
+ * with `unchanged`, each service the Swarm runs keeps its image, whatever it is.
  */
 export function ownSwarmStack(
   plan: DeployPlan,
@@ -504,18 +606,51 @@ export function ownSwarmStack(
   run?: string,
   /** The companions a version uses there now ({@link usedCompanions}). */
   keptCompanions?: readonly string[],
+  running: Readonly<Record<string, string>> = {},
+  unchanged = false,
 ): {
   rendered: RenderedSwarmStack;
   configFiles: SwarmConfigFile[];
   ports: (number | SwarmPublishedPort)[];
+  /** What the stack does to the images in `running`. */
+  images: ServiceImageChanges;
+  /** The image of each service in `running` in the stack, for what else starts it: the restore drill. */
+  serviceImages: Readonly<Record<string, string>>;
 } {
-  const rendered = renderSwarmStack(plan, ctx, {
+  const ours = renderSwarmStack(plan, ctx, {
     configs: "file",
     dataNodeId,
     ...(image !== undefined ? { image } : {}),
     ...(run !== undefined ? { run } : {}),
     ...(keptCompanions !== undefined ? { keptCompanions } : {}),
   });
+  const pinned = {
+    ...serviceImagesOf(ours.stack.content),
+    // Also the web server and the jobs, which that leaves out.
+    ...(unchanged ? runningStackImages(ours.stack.content, running) : {}),
+  };
+  const serviceImages = unchanged
+    ? Object.fromEntries(
+        // The app's image is the version this run sends.
+        Object.entries(running).filter(([name]) => image === undefined || pinned[name] !== image),
+      )
+    : keptImages(plan, pinned, running);
+  const withImages = (text: string) => withServiceImages(text, pinned, serviceImages);
+  const rendered: RenderedSwarmStack = {
+    ...ours,
+    stack: { ...ours.stack, content: withImages(ours.stack.content) },
+    ...(ours.stages === undefined
+      ? {}
+      : {
+          stages: {
+            ...ours.stages,
+            before: withImages(ours.stages.before),
+            ...(ours.stages.release === undefined
+              ? {}
+              : { release: withImages(ours.stages.release) }),
+          },
+        }),
+  };
   const configFiles: SwarmConfigFile[] = rendered.configs.map(({ path, content }) => ({
     path,
     content,
@@ -524,6 +659,8 @@ export function ownSwarmStack(
     rendered,
     configFiles,
     ports: ownSwarmPublishedPorts(plan),
+    images: serviceImageChanges(running, serviceImagesOf(rendered.stack.content)),
+    serviceImages,
   };
 }
 

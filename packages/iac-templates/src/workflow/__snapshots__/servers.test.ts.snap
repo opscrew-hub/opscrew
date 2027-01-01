@@ -306,6 +306,11 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
                 *" $_about_part "*)
                   _about_file="$(part_file "$_about_part")"
                   _about_image="$(part_image "$_about_part")"
+                  if [ -n "$_about_image" ]; then
+                    _about_runs="$(docker compose ps -aq "$_about_part" 2> /dev/null | head -n 1)"
+                    _about_runs="$(docker inspect -f '{{.Config.Image}}' "$_about_runs" 2> /dev/null || true)"
+                    case "$_about_runs" in *[!A-Za-z0-9._/:@-]*) ;; *?@sha256:*) _about_image="$_about_runs" ;; esac
+                  fi
                   if [ -n "$_about_image" ]; then _about_image=",\\"image\\":\\"$_about_image\\""; fi
                   _about_generation=""
                   case " $SNAPSHOT_ONLINE " in *" $_about_part "*) ;; *) if [ -f .snapshots/generations ]; then _about_generation="$(awk -v s="$_about_part" '$1 == s && $2 ~ /^[1-9][0-9]*$/ { g = $2 } END { if (g != "") print g }' .snapshots/generations)"; fi ;; esac
@@ -622,11 +627,69 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
               fi
             done
             if [ -n "$_wake_svcs" ]; then
-              docker compose start --wait $_wake_svcs
+              if docker compose start --wait $_wake_svcs; then rm -f .stopped; fi
+            else
+              rm -f .stopped
             fi
-            rm -f .stopped
           fi
-          if [ "$MODE" = deploy ] && [ -n "$running" ] && [ "\${running##*@sha256:}" != "\${target##*@sha256:}" ]; then
+          _moved=""; _again=""
+          if [ "$MODE" = deploy ] && [ -n "$running" ]; then
+            _moved=""; _absent=""; _again=""
+            for _service in db docs; do
+              _id="$(docker compose ps -aq "$_service" 2> /dev/null | head -n 1)"
+              if [ -z "$_id" ]; then _absent="$_absent --skip $_service"; continue; fi
+              _runs="$(docker inspect -f '{{.Config.Image}}' "$_id" 2> /dev/null || true)"
+              _stays=""
+              if [ -n "$_runs" ] && docker compose config --images "$_service" 2> /dev/null | grep -qxF -e "$_runs"; then
+                case "$_runs" in
+                  *@*) _stays=1 ;;
+                  *) if _names="$(docker image inspect -f '{{.Id}}' "$_runs" 2> /dev/null)" && [ "$_names" = "$(docker inspect -f '{{.Image}}' "$_id" 2> /dev/null)" ]; then _stays=1; fi ;;
+                esac
+              fi
+              if [ -z "$_stays" ]; then _moved="$_moved $_service"; fi
+            done
+          fi
+          if [ "$MODE" = deploy ] && [ -n "$running" ] && { [ "\${running##*@sha256:}" != "\${target##*@sha256:}" ] || [ -n "$_moved" ]; }; then
+            _fit=""; _unfit=""
+            for _service in db docs; do
+              case "$_absent " in *" --skip $_service "*) continue ;; esac
+              _id="$(docker compose ps -aq "$_service" 2> /dev/null | head -n 1)"
+              _state="$(docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$_id" 2> /dev/null || true)"
+              case "$_state" in
+                "exited "* | "created "* | "running starting")
+                  if docker compose up -d --no-deps --no-recreate --wait "$_service" > /dev/null 2>&1; then _state="running healthy"; fi ;;
+              esac
+              case "$_state" in
+                "" | "running " | "running healthy") _fit=1 ;;
+                *)
+                  _unfit="$_unfit $_service"; _absent="$_absent --skip $_service"; _again=1
+                  printf '::warning::%s on the server data isn'\\''t healthy, so OpsCrew can'\\''t copy its data before this release starts it. The release goes on, since its image or settings may be what repairs the service, and the data stays where it is. OpsCrew takes the snapshot once it is healthy.\\n' "$_service" ;;
+              esac
+            done
+            skip=""
+            for part in db docs; do
+              if [ -z "$(docker compose ps -aq "$part")" ]; then skip="$skip --skip $part"; fi
+            done
+            for part in $_unfit; do skip="$skip --skip $part"; done
+            if [ -z "$_unfit" ] || [ -n "$_fit" ]; then
+              snap=0
+              OPSCREW_SNAPSHOT_FUNCTIONS=1 . ./snapshot.sh
+              snapshot_cmd_take release --version "sha256:\${running##*@sha256:}" $skip > /dev/null || snap=$?
+              case "$snap" in
+                0) if [ "\${running##*@sha256:}" != "\${target##*@sha256:}" ]; then echo 'OpsCrew took a snapshot of the data on the server data before this release: a rollback to the previous version can restore it.'; else echo 'OpsCrew took a snapshot of the data on the server data before this release. The app'\\''s version stays the same, so a rollback doesn'\\''t restore it: use opscrew restore with its id from opscrew snapshot list.'; fi ;;
+                2)
+                  _again=""
+                  printf '::warning::The disk that holds %s on the server data has less than 1 GiB or 10%% free, so OpsCrew takes no snapshot of the data there this time, and a rollback can'\\''t restore it to this moment. Free some space, or keep fewer snapshots (deploy.keepSnapshots in opscrew/plan.yaml).\\n' "$APPS_DIR"/shop ;;
+                *)
+                  printf '::error::The snapshot of the data on the server data before this release failed, so the new version was not started and the previous version keeps serving. The output of the copies and restores stays on the server data in %s/.snapshots/snapshot.log (it can quote data, so it is not printed here). Fix its cause and push again, or set deploy.snapshots: false in opscrew/plan.yaml to deploy without snapshots.\\n' "$APPS_DIR"/shop
+                  exit 1 ;;
+              esac
+            fi
+          fi
+          docker compose up -d --wait --remove-orphans
+          rm -f .stopped
+          if [ -n "$_again" ]; then
+            _moved=""; _unfit=""
             skip=""
             for part in db docs; do
               if [ -z "$(docker compose ps -aq "$part")" ]; then skip="$skip --skip $part"; fi
@@ -635,14 +698,15 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
             OPSCREW_SNAPSHOT_FUNCTIONS=1 . ./snapshot.sh
             snapshot_cmd_take release --version "sha256:\${running##*@sha256:}" $skip > /dev/null || snap=$?
             case "$snap" in
-              0) echo 'OpsCrew took a snapshot of the data on the server data before this release: a rollback to the previous version can restore it.' ;;
-              2) printf '::warning::The disk that holds %s on the server data has less than 1 GiB or 10%% free, so OpsCrew takes no snapshot of the data there this time, and a rollback can'\\''t restore it to this moment. Free some space, or keep fewer snapshots (deploy.keepSnapshots in opscrew/plan.yaml).\\n' "$APPS_DIR"/shop ;;
+              0) if [ "\${running##*@sha256:}" != "\${target##*@sha256:}" ]; then echo 'OpsCrew took a snapshot of the data on the server data before this release: a rollback to the previous version can restore it.'; else echo 'OpsCrew took a snapshot of the data on the server data before this release. The app'\\''s version stays the same, so a rollback doesn'\\''t restore it: use opscrew restore with its id from opscrew snapshot list.'; fi ;;
+              2)
+                _again=""
+                printf '::warning::The disk that holds %s on the server data has less than 1 GiB or 10%% free, so OpsCrew takes no snapshot of the data there this time, and a rollback can'\\''t restore it to this moment. Free some space, or keep fewer snapshots (deploy.keepSnapshots in opscrew/plan.yaml).\\n' "$APPS_DIR"/shop ;;
               *)
                 printf '::error::The snapshot of the data on the server data before this release failed, so the new version was not started and the previous version keeps serving. The output of the copies and restores stays on the server data in %s/.snapshots/snapshot.log (it can quote data, so it is not printed here). Fix its cause and push again, or set deploy.snapshots: false in opscrew/plan.yaml to deploy without snapshots.\\n' "$APPS_DIR"/shop
                 exit 1 ;;
             esac
           fi
-          docker compose up -d --wait --remove-orphans
           published() { [ "$(docker compose port "$1" "$2" 2> /dev/null)" = "$3" ]; }
           if ! published db 5432 10.200.4.2:5432; then
             echo '::warning::The db service on the server data was running without its port 10.200.4.2:5432 on the private network (Docker starts it so when the network was not up yet), so OpsCrew recreated it.'
@@ -834,6 +898,11 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
                 *" $_about_part "*)
                   _about_file="$(part_file "$_about_part")"
                   _about_image="$(part_image "$_about_part")"
+                  if [ -n "$_about_image" ]; then
+                    _about_runs="$(docker compose ps -aq "$_about_part" 2> /dev/null | head -n 1)"
+                    _about_runs="$(docker inspect -f '{{.Config.Image}}' "$_about_runs" 2> /dev/null || true)"
+                    case "$_about_runs" in *[!A-Za-z0-9._/:@-]*) ;; *?@sha256:*) _about_image="$_about_runs" ;; esac
+                  fi
                   if [ -n "$_about_image" ]; then _about_image=",\\"image\\":\\"$_about_image\\""; fi
                   _about_generation=""
                   case " $SNAPSHOT_ONLINE " in *" $_about_part "*) ;; *) if [ -f .snapshots/generations ]; then _about_generation="$(awk -v s="$_about_part" '$1 == s && $2 ~ /^[1-9][0-9]*$/ { g = $2 } END { if (g != "") print g }' .snapshots/generations)"; fi ;; esac
@@ -1150,11 +1219,69 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
               fi
             done
             if [ -n "$_wake_svcs" ]; then
-              docker compose start --wait $_wake_svcs
+              if docker compose start --wait $_wake_svcs; then rm -f .stopped; fi
+            else
+              rm -f .stopped
             fi
-            rm -f .stopped
           fi
-          if [ "$MODE" = deploy ] && [ -n "$running" ] && [ "\${running##*@sha256:}" != "\${target##*@sha256:}" ]; then
+          _moved=""; _again=""
+          if [ "$MODE" = deploy ] && [ -n "$running" ]; then
+            _moved=""; _absent=""; _again=""
+            for _service in orders; do
+              _id="$(docker compose ps -aq "$_service" 2> /dev/null | head -n 1)"
+              if [ -z "$_id" ]; then _absent="$_absent --skip $_service"; continue; fi
+              _runs="$(docker inspect -f '{{.Config.Image}}' "$_id" 2> /dev/null || true)"
+              _stays=""
+              if [ -n "$_runs" ] && docker compose config --images "$_service" 2> /dev/null | grep -qxF -e "$_runs"; then
+                case "$_runs" in
+                  *@*) _stays=1 ;;
+                  *) if _names="$(docker image inspect -f '{{.Id}}' "$_runs" 2> /dev/null)" && [ "$_names" = "$(docker inspect -f '{{.Image}}' "$_id" 2> /dev/null)" ]; then _stays=1; fi ;;
+                esac
+              fi
+              if [ -z "$_stays" ]; then _moved="$_moved $_service"; fi
+            done
+          fi
+          if [ "$MODE" = deploy ] && [ -n "$running" ] && { [ "\${running##*@sha256:}" != "\${target##*@sha256:}" ] || [ -n "$_moved" ]; }; then
+            _fit=""; _unfit=""
+            for _service in orders; do
+              case "$_absent " in *" --skip $_service "*) continue ;; esac
+              _id="$(docker compose ps -aq "$_service" 2> /dev/null | head -n 1)"
+              _state="$(docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$_id" 2> /dev/null || true)"
+              case "$_state" in
+                "exited "* | "created "* | "running starting")
+                  if docker compose up -d --no-deps --no-recreate --wait "$_service" > /dev/null 2>&1; then _state="running healthy"; fi ;;
+              esac
+              case "$_state" in
+                "" | "running " | "running healthy") _fit=1 ;;
+                *)
+                  _unfit="$_unfit $_service"; _absent="$_absent --skip $_service"; _again=1
+                  printf '::warning::%s on the server box-2 isn'\\''t healthy, so OpsCrew can'\\''t copy its data before this release starts it. The release goes on, since its image or settings may be what repairs the service, and the data stays where it is. OpsCrew takes the snapshot once it is healthy.\\n' "$_service" ;;
+              esac
+            done
+            skip=""
+            for part in orders; do
+              if [ -z "$(docker compose ps -aq "$part")" ]; then skip="$skip --skip $part"; fi
+            done
+            for part in $_unfit; do skip="$skip --skip $part"; done
+            if [ -z "$_unfit" ] || [ -n "$_fit" ]; then
+              snap=0
+              OPSCREW_SNAPSHOT_FUNCTIONS=1 . ./snapshot.sh
+              snapshot_cmd_take release --version "sha256:\${running##*@sha256:}" $skip > /dev/null || snap=$?
+              case "$snap" in
+                0) if [ "\${running##*@sha256:}" != "\${target##*@sha256:}" ]; then echo 'OpsCrew took a snapshot of the data on the server box-2 before this release: a rollback to the previous version can restore it.'; else echo 'OpsCrew took a snapshot of the data on the server box-2 before this release. The app'\\''s version stays the same, so a rollback doesn'\\''t restore it: use opscrew restore with its id from opscrew snapshot list.'; fi ;;
+                2)
+                  _again=""
+                  printf '::warning::The disk that holds %s on the server box-2 has less than 1 GiB or 10%% free, so OpsCrew takes no snapshot of the data there this time, and a rollback can'\\''t restore it to this moment. Free some space, or keep fewer snapshots (deploy.keepSnapshots in opscrew/plan.yaml).\\n' "$APPS_DIR"/shop ;;
+                *)
+                  printf '::error::The snapshot of the data on the server box-2 before this release failed, so the new version was not started and the previous version keeps serving. The output of the copies and restores stays on the server box-2 in %s/.snapshots/snapshot.log (it can quote data, so it is not printed here). Fix its cause and push again, or set deploy.snapshots: false in opscrew/plan.yaml to deploy without snapshots.\\n' "$APPS_DIR"/shop
+                  exit 1 ;;
+              esac
+            fi
+          fi
+          docker compose up -d --wait --remove-orphans
+          rm -f .stopped
+          if [ -n "$_again" ]; then
+            _moved=""; _unfit=""
             skip=""
             for part in orders; do
               if [ -z "$(docker compose ps -aq "$part")" ]; then skip="$skip --skip $part"; fi
@@ -1163,14 +1290,15 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
             OPSCREW_SNAPSHOT_FUNCTIONS=1 . ./snapshot.sh
             snapshot_cmd_take release --version "sha256:\${running##*@sha256:}" $skip > /dev/null || snap=$?
             case "$snap" in
-              0) echo 'OpsCrew took a snapshot of the data on the server box-2 before this release: a rollback to the previous version can restore it.' ;;
-              2) printf '::warning::The disk that holds %s on the server box-2 has less than 1 GiB or 10%% free, so OpsCrew takes no snapshot of the data there this time, and a rollback can'\\''t restore it to this moment. Free some space, or keep fewer snapshots (deploy.keepSnapshots in opscrew/plan.yaml).\\n' "$APPS_DIR"/shop ;;
+              0) if [ "\${running##*@sha256:}" != "\${target##*@sha256:}" ]; then echo 'OpsCrew took a snapshot of the data on the server box-2 before this release: a rollback to the previous version can restore it.'; else echo 'OpsCrew took a snapshot of the data on the server box-2 before this release. The app'\\''s version stays the same, so a rollback doesn'\\''t restore it: use opscrew restore with its id from opscrew snapshot list.'; fi ;;
+              2)
+                _again=""
+                printf '::warning::The disk that holds %s on the server box-2 has less than 1 GiB or 10%% free, so OpsCrew takes no snapshot of the data there this time, and a rollback can'\\''t restore it to this moment. Free some space, or keep fewer snapshots (deploy.keepSnapshots in opscrew/plan.yaml).\\n' "$APPS_DIR"/shop ;;
               *)
                 printf '::error::The snapshot of the data on the server box-2 before this release failed, so the new version was not started and the previous version keeps serving. The output of the copies and restores stays on the server box-2 in %s/.snapshots/snapshot.log (it can quote data, so it is not printed here). Fix its cause and push again, or set deploy.snapshots: false in opscrew/plan.yaml to deploy without snapshots.\\n' "$APPS_DIR"/shop
                 exit 1 ;;
             esac
           fi
-          docker compose up -d --wait --remove-orphans
           published() { [ "$(docker compose port "$1" "$2" 2> /dev/null)" = "$3" ]; }
           if ! published orders 3306 10.200.4.3:3306; then
             echo '::warning::The orders service on the server box-2 was running without its port 10.200.4.3:3306 on the private network (Docker starts it so when the network was not up yet), so OpsCrew recreated it.'
@@ -1349,6 +1477,11 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
                 *" $_about_part "*)
                   _about_file="$(part_file "$_about_part")"
                   _about_image="$(part_image "$_about_part")"
+                  if [ -n "$_about_image" ]; then
+                    _about_runs="$(docker compose ps -aq "$_about_part" 2> /dev/null | head -n 1)"
+                    _about_runs="$(docker inspect -f '{{.Config.Image}}' "$_about_runs" 2> /dev/null || true)"
+                    case "$_about_runs" in *[!A-Za-z0-9._/:@-]*) ;; *?@sha256:*) _about_image="$_about_runs" ;; esac
+                  fi
                   if [ -n "$_about_image" ]; then _about_image=",\\"image\\":\\"$_about_image\\""; fi
                   _about_generation=""
                   case " $SNAPSHOT_ONLINE " in *" $_about_part "*) ;; *) if [ -f .snapshots/generations ]; then _about_generation="$(awk -v s="$_about_part" '$1 == s && $2 ~ /^[1-9][0-9]*$/ { g = $2 } END { if (g != "") print g }' .snapshots/generations)"; fi ;; esac
@@ -2705,6 +2838,54 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
           if [ "$MODE" != rollback ] || ! docker image inspect "$APP_IMAGE" > /dev/null 2>&1; then
             docker compose pull
           fi
+          if [ "$MODE" = deploy ]; then
+            _moved=""; _absent=""; _again=""
+            for _service in cache; do
+              _id="$(docker compose ps -aq "$_service" 2> /dev/null | head -n 1)"
+              if [ -z "$_id" ]; then _absent="$_absent --skip $_service"; continue; fi
+              _runs="$(docker inspect -f '{{.Config.Image}}' "$_id" 2> /dev/null || true)"
+              _stays=""
+              if [ -n "$_runs" ] && docker compose config --images "$_service" 2> /dev/null | grep -qxF -e "$_runs"; then
+                case "$_runs" in
+                  *@*) _stays=1 ;;
+                  *) if _names="$(docker image inspect -f '{{.Id}}' "$_runs" 2> /dev/null)" && [ "$_names" = "$(docker inspect -f '{{.Image}}' "$_id" 2> /dev/null)" ]; then _stays=1; fi ;;
+                esac
+              fi
+              if [ -z "$_stays" ]; then _moved="$_moved $_service"; fi
+            done
+            if [ -n "$_moved" ]; then
+              OPSCREW_SNAPSHOT_FUNCTIONS=1 . ./snapshot.sh
+              _released="$(snapshot_version)"
+              if [ -n "$_released" ]; then
+                _fit=""; _unfit=""
+                for _service in cache; do
+                  case "$_absent " in *" --skip $_service "*) continue ;; esac
+                  _id="$(docker compose ps -aq "$_service" 2> /dev/null | head -n 1)"
+                  _state="$(docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$_id" 2> /dev/null || true)"
+                  case "$_state" in
+                    "exited "* | "created "* | "running starting")
+                      if docker compose up -d --no-deps --no-recreate --wait "$_service" > /dev/null 2>&1; then _state="running healthy"; fi ;;
+                  esac
+                  case "$_state" in
+                    "" | "running " | "running healthy") _fit=1 ;;
+                    *)
+                      _unfit="$_unfit $_service"; _absent="$_absent --skip $_service"; _again=1
+                      printf '::warning::%s on the app'\\''s server isn'\\''t healthy, so OpsCrew can'\\''t copy its data before this release starts it. The release goes on, since its image or settings may be what repairs the service, and the data stays where it is. OpsCrew takes the snapshot once it is healthy.\\n' "$_service" ;;
+                  esac
+                done
+                if [ -n "$_fit" ]; then
+                  _before=0
+                  snapshot_cmd_take release $_absent > /dev/null || _before=$?
+                  case "$_before" in
+                    0) if [ "$_released" = "\${RUN_IMAGE##*@sha256:}" ]; then printf 'OpsCrew took a snapshot of the data before this release, which starts these services on another image:%s. The app'\\''s version stays the same, so a rollback doesn'\\''t restore it: use opscrew restore with its id from opscrew snapshot list.\\n' "$_moved"; else printf 'OpsCrew took a snapshot of the data before this release, which starts these services on another image:%s. A rollback to the previous version can restore it.\\n' "$_moved"; fi ;;
+                    2) _again=""; printf '::warning::The disk that holds %s has less than 1 GiB or 10%% free, so OpsCrew takes no snapshot of the data this time, and a rollback can'\\''t restore it to this moment. Free some space, or keep fewer snapshots (deploy.keepSnapshots in opscrew/plan.yaml).\\n' "$APPS_DIR"/shop ;;
+                    *) printf '::error::The snapshot of the data before this release failed, so the new version was not started and the previous version keeps serving. The copies'\\'' output stays on the server in %s/.snapshots/snapshot.log (it can quote data from the database, so it is not printed here; opscrew/RUNBOOK.md has the SSH command). Fix its cause and push again, or set deploy.snapshots: false in opscrew/plan.yaml to deploy without snapshots.\\n' "$APPS_DIR"/shop; exit 1 ;;
+                  esac
+                  if [ -z "$_again" ]; then _snapshot_done=1; fi
+                fi
+              fi
+            fi
+          fi
           docker compose up -d --no-deps --wait cache
           published() { [ "$(docker compose port "$1" "$2" 2> /dev/null)" = "$3" ]; }
           if ! published cache 6379 10.200.4.1:6379; then
@@ -2818,7 +2999,7 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
           fi
           if [ "$MODE" = deploy ] && [ -f .move.waiting ]; then echo '::notice::A move to this server is under way (opscrew retarget), so this deploy starts the app before the switch. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.'; fi
           if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots shop$'; then crontab -l | grep -v ' # opscrew-snapshots shop$' | crontab -; fi
-          if [ "$MODE" = deploy ] && [ -n "$running" ] && [ "$running" != "$target" ]; then
+          if [ "$MODE" = deploy ] && { { [ -n "$running" ] && [ "$running" != "$target" ]; } || [ -n "\${_again:-}" ]; } && [ -z "\${_snapshot_done:-}" ]; then
             OPSCREW_SNAPSHOT_FUNCTIONS=1 . ./snapshot.sh
             snap=0
             snapshot_cmd_take release > /dev/null || snap=$?
@@ -2830,7 +3011,7 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
               printf '::warning::The disk that holds %s has less than 1 GiB or 10%% free, so OpsCrew takes no snapshot of the data this time, and a rollback can'\\''t restore it to this moment. Free some space, or keep fewer snapshots (deploy.keepSnapshots in opscrew/plan.yaml).\\n' "$APPS_DIR"/shop
             fi
             if [ "$snap" -eq 0 ]; then
-              echo 'OpsCrew took a snapshot of the data before this release: a rollback to the previous version can restore it.'
+              if [ -n "$running" ] && [ "$running" != "$target" ]; then echo 'OpsCrew took a snapshot of the data before this release: a rollback to the previous version can restore it.'; else echo 'OpsCrew took a snapshot of the data before this release. The app'\\''s version stays the same, so a rollback doesn'\\''t restore it: use opscrew restore with its id from opscrew snapshot list.'; fi
             fi
           fi
           echo 'The switch begins: from here on it goes on to its end, also when this connection is lost.'

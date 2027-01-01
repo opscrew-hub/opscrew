@@ -12,11 +12,13 @@ import { renderSwarmScalerRecipe } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import {
+  keptSwarmImageText,
   longRunning,
   type OwnSwarmPin,
   ownSwarmStack,
   parseSwarmReplicas,
   readOwnSwarmPin,
+  runningServiceImages,
   SWARM_UNFINISHED,
   swarmVersionDifferences,
 } from "../own/swarm";
@@ -107,6 +109,7 @@ export async function ownSwarmDrift(
     }
   }
 
+  let running: Record<string, string> | undefined;
   if (facts.active && facts.controlAvailable) {
     if (existingStack === undefined) {
       differences.push({
@@ -128,7 +131,14 @@ export async function ownSwarmDrift(
           });
         }
       }
-      const versions = longRunning(plan, await swarmServiceVersions(session.remote, stackName));
+      const read = await swarmServiceVersions(session.remote, stackName).catch(() => undefined);
+      const versions = longRunning(plan, read ?? []);
+      running = read && runningServiceImages(plan, stackName, versions, facts);
+      if (running === undefined) {
+        notes.push(
+          `OpsCrew could not compare the images on your Docker Swarm: it could not read which ones the app's services run. On the manager, check that \`docker service ls\` and \`docker service inspect\` work for the services of the stack ${stackName}, then run \`opscrew drift\` again.`,
+        );
+      }
       const { differences: other, updating } = swarmVersionDifferences(
         stackName,
         versions,
@@ -212,7 +222,24 @@ export async function ownSwarmDrift(
       });
     }
     if (facts.nodeId !== undefined) {
-      const { rendered, configFiles, ports } = ownSwarmStack(plan, {}, facts.nodeId, pin?.image);
+      const { rendered, configFiles, ports, images } = ownSwarmStack(
+        plan,
+        {},
+        facts.nodeId,
+        pin?.image,
+        undefined,
+        undefined,
+        running,
+      );
+      for (const { title, service, from, to } of images.moved) {
+        differences.push({
+          area: "app",
+          title: `Image of ${title} ${service}`,
+          detail: `Runs ${from === to ? "an older build of " : ""}${from}; this release of OpsCrew has ${to}. \`opscrew provision\` moves it, and it restarts once.`,
+          restoredByProvision: true,
+        });
+      }
+      notes.push(...images.kept.map((kept) => keptSwarmImageText(kept, stackName)));
       const preflight = planSwarmDeploy(facts, {
         app: plan.app.name,
         stackContent: rendered.stack.content,

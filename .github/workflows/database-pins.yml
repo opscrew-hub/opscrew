@@ -1,0 +1,26 @@
+# Goes red when a patch of a database, cache, queue or search engine that OpsCrew pins is out
+# (feature 124), so that it is in the next release. It builds and changes nothing: what to do then is in
+# docs/releasing.md, "Refresh the pins".
+name: Database pins
+
+on:
+  schedule:
+    - cron: "41 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  patches:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      # Plain Node.js and no packages: the script imports only files of its own package.
+      - run: node packages/iac-templates/scripts/outdated-pins.mjs --databases

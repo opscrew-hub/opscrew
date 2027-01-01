@@ -100,6 +100,25 @@ export const COMPOSE_PROLOGUE: readonly string[] = [
   'for last in "$@"; do :; done',
   'state="$WORK/containers-$project"',
   'touch "$state"',
+  // The image a service runs on, and the one its Compose file names: another one for those in MOVED.
+  // Both by digest, except for those in TAGGED (a tag alone) and RETAGGED (one that moved since).
+  '_named="db@pinned"; case " ${TAGGED:-} ${RETAGGED:-} " in *" ${last#p-} "*) _named="tag-${last#p-}" ;; esac',
+  'case "$1 $2 $3" in',
+  '  "inspect -f {{.Config.Image}}") echo "$_named"; exit 0 ;;',
+  '  "inspect -f {{.Image}}") echo "sha256:old"; exit 0 ;;',
+  '  "image inspect -f") case " ${RETAGGED:-} " in *" ${last#tag-} "*) echo "sha256:new" ;; *) echo "sha256:old" ;; esac; exit 0 ;;',
+  // Compose names the images of what the service depends on too.
+  '  "compose config --images") echo dependency; case " ${MOVED:-} " in *" $last "*) echo "db@newer" ;; *) echo "$_named" ;; esac; exit 0 ;;',
+  // Healthy, unless HALTED (stopped) or BROKEN (stopped, and its image can't start) names it, or
+  // UNWELL (it restarts again and again), until a start that works ($WORK/started-<service>).
+  '  "inspect -f {{.State.Status}} "*)',
+  '    _of="${last#p-}"; _is="running healthy"',
+  '    if [ ! -f "$WORK/started-$_of" ]; then',
+  '      case " ${HALTED:-} ${BROKEN:-} " in *" $_of "*) _is="exited " ;; esac',
+  '      case " ${UNWELL:-} " in *" $_of "*) _is="restarting " ;; esac',
+  "    fi",
+  '    echo "$_is"; exit 0 ;;',
+  "esac",
 ];
 
 /**

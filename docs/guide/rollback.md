@@ -176,7 +176,8 @@ the moment just before the release:
 
 - **When:** at each deploy that replaces a running version, after the services are set up and
   before the release command. The first deploy has nothing to save, and a deploy of the image
-  already running takes none. So the first deploy after you turn snapshots on has no snapshot
+  already running takes none, unless it [moves a database to another
+  image](supply-chain.md#when-an-image-changes). So the first deploy after you turn snapshots on has no snapshot
   before it either.
 - **What:** everything a [snapshot by hand](snapshots.md#what-a-snapshot-holds-and-where-it-is)
   copies while it runs: each [PostgreSQL](https://www.postgresql.org/), [MySQL](https://www.mysql.com/), [MariaDB](https://mariadb.org/) and [MongoDB](https://www.mongodb.com/) database with its own image's

@@ -9,7 +9,7 @@
 import { createHash } from "node:crypto";
 import { isIP } from "node:net";
 import { opscrewNames } from "@opscrew/connector-portainer";
-import { pinnedVersion, serviceSpec } from "@opscrew/iac-templates";
+import { serviceSpec } from "@opscrew/iac-templates";
 import { type DeployPlan, PlanServiceSchema } from "@opscrew/plan-schema";
 import { z } from "zod";
 import { storageChoice } from "./components-support";
@@ -160,7 +160,7 @@ export function withMoveServices(plan: DeployPlan): DeployPlan {
       return PlanServiceSchema.parse({
         name: MOVE_SERVICES[kind],
         kind,
-        version: pinnedVersion(spec),
+        version: spec.defaultVersion,
         memoryMb: spec.memory.defaultMb,
         ...(kind === "valkey" ? { options: { mode: "queue" } } : {}),
         reason: "Added in plan.yaml by the retarget live test, for the data a move copies.",

@@ -389,7 +389,10 @@ it.skipIf(!yes)(
       };
       const record = sha256Hex("fixture-checkpoint");
       await write(".opscrew-postgres-release.json", "fixture-checkpoint");
-      let first = await postgresWindow(deploy, input, pending, commit);
+      let first = await postgresWindow(deploy, input, pending, {
+        commit,
+        image: IMAGES.pgvector.ref,
+      });
       expect(first.config?.uid).not.toBe("0");
       const register = (h: string) =>
         created.push("opscrew-frozen-" + h.slice(0, 20), "opscrew-final-" + h.slice(0, 20));
@@ -467,7 +470,13 @@ it.skipIf(!yes)(
             "label=dev.opscrew.postgres-cutover=" + first.hash,
           ]),
         ).toBe("");
-        const resumed = await postgresWindow(deploy, input, pending, commit, first.hash);
+        const resumed = await postgresWindow(
+          deploy,
+          input,
+          pending,
+          { commit, image: IMAGES.pgvector.ref },
+          first.hash,
+        );
         expect(resumed.config).toEqual(first.config);
         first = resumed;
         normal = cutoverScript(input, pending, first, target, { record });
@@ -553,7 +562,13 @@ it.skipIf(!yes)(
         deploy,
         `test "$(stat -c '%d:%i' '${privateSlot}/returned-${first.hash}')" = "$(cat '${work(first.hash)}/result.identity')" && test ! -e '${work(first.hash)}/returned-generation'`,
       );
-      const second = await postgresWindow(deploy, input, pending, commit, first.hash);
+      const second = await postgresWindow(
+        deploy,
+        input,
+        pending,
+        { commit, image: IMAGES.pgvector.ref },
+        first.hash,
+      );
       register(second.hash);
       expect(second.config).toEqual(first.config);
       const forward = cutoverScript(input, pending, second, target, { record });

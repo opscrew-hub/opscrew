@@ -20,7 +20,6 @@ import { DNS_UPDATER_RECORD_COMMENT } from "@opscrew/connector-ssh-host";
 import {
   OUTSIDE_CHECK_JOBS,
   OUTSIDE_CHECK_WORKFLOW_FILE,
-  pinnedVersion,
   runnerLabel,
   serviceSpec,
   shellQuote,
@@ -311,7 +310,7 @@ export function withPostgres(plan: DeployPlan): DeployPlan {
   const service = PlanServiceSchema.parse({
     name: MOVE_SERVICES.postgres,
     kind: "postgres",
-    version: pinnedVersion(spec),
+    version: spec.defaultVersion,
     memoryMb: spec.memory.defaultMb,
     reason: "Added in plan.yaml by the home live pass, for its restore drill and database check.",
     licence: spec.licence.id,
