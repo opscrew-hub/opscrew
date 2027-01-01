@@ -55,6 +55,7 @@ import {
   ownSwarmStackEnv,
   readOwnSwarmPin,
   resolveOwnSwarmNode,
+  runningServiceImages,
   runningStackValues,
 } from "../own/swarm";
 import { lastSwarmRun, type SwarmWait } from "../own/swarm-stages";
@@ -367,8 +368,10 @@ export async function rotateOwnSwarmServices(
         const run = lastSwarmRun(services) + 1;
         const contactEmail = (await readRequirements(deps))?.contactEmail;
         const context = contactEmail ? { acmeEmail: contactEmail } : {};
+        // As provision: the stack there has the images that it kept.
+        const images = runningServiceImages(plan, stack, await swarmServiceVersions(remote, stack));
         const render = (number: number) =>
-          ownSwarmStack(plan, context, dataNodeId, image, String(number));
+          ownSwarmStack(plan, context, dataNodeId, image, String(number), undefined, images);
         const running = runningStackValues(render(run).rendered, stack, services);
         const hold = { clusterId, stackName: stack, holder: holderOf(values) };
         const app = services.get(`${stack}_app`) ?? new Map<string, string>();

@@ -27,6 +27,7 @@ import {
   companionsInOrder,
   fillPortainerStack,
   IMAGES,
+  keepNewerPins,
   portainerStackName,
   portainerStackTemplatePath,
   portainerTarget,
@@ -42,6 +43,7 @@ import {
 import { confirmDeletion } from "../../destroy/deletion";
 import { applyTeardown, approveTeardown, describeTeardown } from "../../destroy/portainer";
 import type { DestroyPreview } from "../../destroy/types";
+import { workflowBranch } from "../../environments/branches";
 import { commandFlags } from "../../environments/choice";
 import { ensurePortainerValueKey, requirePortainerToken } from "../../provision/portainer";
 import { portainerInspect, recordedPortainerStacks } from "../../provision/portainer-flow";
@@ -58,7 +60,7 @@ import {
 import { partlyChanged, placeOf, readStopped, stackContainers } from "../../snapshot/portainer";
 import { webReadyTimeoutMs } from "../server-ops";
 import { auditMove, type MoveBase, type MoveSession, renderFiles, waitsOf } from "../session";
-import { pendingStop } from "../steps";
+import { deploymentBranchSnapshot, pendingStop } from "../steps";
 import { sideTarget } from ".";
 
 import { type MoveSide, type SideDocker, type SideVolume, STOP_SECONDS } from "./types";
@@ -348,7 +350,10 @@ export function portainerSide(input: PortainerSideInput): MoveSide {
         hint: "This is a bug in OpsCrew; please report it.",
       });
     }
-    const content = fillPortainerStack(template.content, image);
+    // The images GitHub's branch has stay, as in the pull request with the stack template.
+    const from = workflowBranch(plan, github.defaultBranch);
+    const committed = await (await deploymentBranchSnapshot(deps, from)).read(template.path);
+    const content = fillPortainerStack(keepNewerPins(committed ?? "", template.content), image);
     const exists = (await session.git.remoteBranchSha(branch)) !== undefined;
     const file = { path: DEPLOY_COMPOSE_FILE, content };
     if (exists && (await github.api.branchHoldsOnly(github.owner, github.repo, branch, file))) {

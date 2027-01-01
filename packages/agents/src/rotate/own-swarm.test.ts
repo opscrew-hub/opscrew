@@ -4,7 +4,7 @@ import { readFile, rm, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
 import { exists, OpsCrewError, sha256Hex } from "@opscrew/core";
-import { serviceSpec, swarmAppVariable } from "@opscrew/iac-templates";
+import { IMAGES, serviceSpec, swarmAppVariable } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
   DeployPlanSchema,
@@ -550,6 +550,21 @@ describe("rotateServices on the user's own Docker Swarm (#631)", () => {
     // The next deploy goes on with the new values.
     await w.provision();
     expectOn(w, now, w.old);
+  });
+
+  it("leaves a database on the newer image that provision kept (124)", async () => {
+    const w = await world();
+    const { services } = w.manager.base;
+    const newer = `postgres:17.13-alpine@sha256:${"c".repeat(64)}`;
+    const image = () => services.get("db")?.image;
+    expect(image()).toBe(IMAGES.postgres.ref);
+    Object.assign(services.get("db") ?? {}, { image: newer });
+    await w.provision();
+    expect(image()).toBe(newer);
+
+    await w.rotate(NAMES);
+    expect(image()).toBe(newer);
+    expectOn(w, await current(w), w.old);
   });
 
   it("records each service's generation for its snapshots, and the one before after an undo", async () => {

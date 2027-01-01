@@ -450,7 +450,9 @@ export async function approveAndWriteRenderedFiles(
       serviceImagesOf(content),
     );
     moved.push(...images.moved.map((image) => ({ ...image, path })));
-    for (const image of images.kept) deps.reporter.info(keptImageText(image, path));
+    for (const image of images.kept) {
+      deps.reporter.info(keptImageText(image, `in ${path}`, `write ${image.ours} there instead`));
+    }
   }
   /** The approval's lines on the images that move in those of `paths`, after an empty line. */
   const imageLines = (paths: readonly string[]): string[] => {
@@ -624,12 +626,16 @@ export function movedImageLines(
   ];
 }
 
-/** That a service stays on an image OpsCrew doesn't know, why, and how to take it further by hand. */
+/**
+ * That a service stays on an image OpsCrew doesn't know, `where`, why, and how to take it further by
+ * hand: `change` (`write … there instead`).
+ */
 export function keptImageText(
-  { service, title, image, ours, version }: KeptServiceImage,
-  path: string,
+  { service, title, image, version }: KeptServiceImage,
+  where: string,
+  change: string,
 ): string {
-  return `Kept the image of ${title} ${service} in ${path}: ${image} names only a release line, and OpsCrew doesn't know this build, so it may be newer than the ${version} OpsCrew pins. When you know it is older, write ${ours} there instead. ${NEW_IMAGE_GUIDE}`;
+  return `Kept the image of ${title} ${service} ${where}: ${image} names only a release line, and OpsCrew doesn't know this build, so it may be newer than the ${version} OpsCrew pins. When you know it is older, ${change}. ${NEW_IMAGE_GUIDE}`;
 }
 
 /** A changed file OpsCrew doesn't replace without its own approval, and why. */

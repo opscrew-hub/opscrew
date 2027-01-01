@@ -21,12 +21,17 @@ import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import {
   COMPANION_FOLDERS_SERVICE,
   isOwnSwarmPlan,
+  type KeptServiceImage,
+  keepNewerPins,
   oldCompanions,
   type RenderedSwarmStack,
   type RuntimeContext,
   renderSwarmStack,
+  type ServiceImageChanges,
   SWARM_NEW_COMPANION,
   SWARM_RELEASE_SERVICE,
+  serviceImageChanges,
+  serviceImagesOf,
   swarmAppVariable,
   swarmChecksHealthPath,
   swarmOneShots,
@@ -44,6 +49,7 @@ import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import { requireSwarmStack } from "../portainer/swarm";
 import { planFile } from "../runners/words";
+import { keptImageText } from "../shared/files";
 
 export { isOwnSwarmPlan };
 
@@ -490,11 +496,59 @@ export function ownSwarmPublishedPorts(plan: DeployPlan): (number | SwarmPublish
   return [...web, ...extra];
 }
 
+/** The image each of `plan`'s services runs in the stack `stack`, by the service's name in the plan. */
+export function runningServiceImages(
+  plan: DeployPlan,
+  stack: string,
+  versions: readonly SwarmServiceVersion[],
+): Record<string, string> {
+  return Object.fromEntries(
+    plan.services.flatMap(({ name }) => {
+      const image = versions.find((version) => version.name === `${stack}_${name}`)?.image;
+      return image === undefined ? [] : [[name, image]];
+    }),
+  );
+}
+
+/** {@link keptImageText} of a service of the stack `stack`: its image is changed on the manager. */
+export function keptSwarmImageText(kept: KeptServiceImage, stack: string): string {
+  return keptImageText(
+    kept,
+    "on your Docker Swarm",
+    `run \`docker service update --image ${kept.ours} ${stack}_${kept.service}\` on the manager`,
+  );
+}
+
+/**
+ * Puts the images of `plan`'s services that stay as the Swarm runs them (`running`) in a text rendered
+ * with OpsCrew's. Which stay is what a committed file's pins are carried over by
+ * ({@link keepNewerPins}). Only these services are compared: a companion's image is the plan's, and a
+ * Swarm has no Dependabot for OpsCrew's other images. Two of one image get the same.
+ */
+function withKeptImages(
+  plan: DeployPlan,
+  stack: string,
+  running: Readonly<Record<string, string>>,
+): (text: string) => string {
+  const rendered = serviceImagesOf(stack);
+  const runs = new Map<string, string[]>();
+  for (const { name } of plan.services) {
+    const [ours, image] = [rendered[name], running[name]];
+    if (ours !== undefined && image !== undefined)
+      runs.set(ours, [...(runs.get(ours) ?? []), image]);
+  }
+  const images = [...runs].map(
+    ([ours, now]) => [ours, keepNewerPins(now.join("\n"), ours)] as const,
+  );
+  return (text) => images.reduce((sent, [ours, kept]) => sent.replaceAll(ours, kept), text);
+}
+
 /**
  * Renders the Swarm stack for the user's own Swarm manager over SSH:
  * settings files use `configs: "file"` (`./configs/<key>`) written beside `/srv/apps/<app>/swarm-stack.yaml`,
  * and stateful services are pinned to `dataNodeId`. `run` tells this deploy's one-time setups and
- * release command from the last one's.
+ * release command from the last one's. With `running`, the images the plan's services run there now
+ * ({@link runningServiceImages}), one of them that isn't older than OpsCrew's stays, in every stage.
  */
 export function ownSwarmStack(
   plan: DeployPlan,
@@ -504,18 +558,39 @@ export function ownSwarmStack(
   run?: string,
   /** The companions a version uses there now ({@link usedCompanions}). */
   keptCompanions?: readonly string[],
+  running: Readonly<Record<string, string>> = {},
 ): {
   rendered: RenderedSwarmStack;
   configFiles: SwarmConfigFile[];
   ports: (number | SwarmPublishedPort)[];
+  /** What the stack does to the images in `running`. */
+  images: ServiceImageChanges;
+  /** Names the stack's images in another text rendered for the plan, such as the restore drill's. */
+  withImages: (text: string) => string;
 } {
-  const rendered = renderSwarmStack(plan, ctx, {
+  const ours = renderSwarmStack(plan, ctx, {
     configs: "file",
     dataNodeId,
     ...(image !== undefined ? { image } : {}),
     ...(run !== undefined ? { run } : {}),
     ...(keptCompanions !== undefined ? { keptCompanions } : {}),
   });
+  const withImages = withKeptImages(plan, ours.stack.content, running);
+  const rendered: RenderedSwarmStack = {
+    ...ours,
+    stack: { ...ours.stack, content: withImages(ours.stack.content) },
+    ...(ours.stages === undefined
+      ? {}
+      : {
+          stages: {
+            ...ours.stages,
+            before: withImages(ours.stages.before),
+            ...(ours.stages.release === undefined
+              ? {}
+              : { release: withImages(ours.stages.release) }),
+          },
+        }),
+  };
   const configFiles: SwarmConfigFile[] = rendered.configs.map(({ path, content }) => ({
     path,
     content,
@@ -524,6 +599,8 @@ export function ownSwarmStack(
     rendered,
     configFiles,
     ports: ownSwarmPublishedPorts(plan),
+    images: serviceImageChanges(running, serviceImagesOf(rendered.stack.content)),
+    withImages,
   };
 }
 

@@ -285,6 +285,14 @@ describe("keepNewerPins for two databases of one image", () => {
     }
   });
 
+  it("keeps each on its own major, as a companion beside the app's database can have another", () => {
+    const other = `postgres:16.9-alpine@${digest("c")}`;
+    for (const database of [listed, ours]) {
+      expect(keepNewerPins(two(database, other), two(ours, other))).toBe(two(ours, other));
+      expect(keepNewerPins(two(other, database), two(other, ours))).toBe(two(other, ours));
+    }
+  });
+
   it("moves both when both have an earlier release's", () => {
     expect(keepNewerPins(two(listed, listed), two(ours, ours))).toBe(two(ours, ours));
   });

@@ -25,7 +25,9 @@ decided as recommended. Part A is T12401 to T12404, part B the rest.
   - **Effort:** high.
 - [ ] T12403 The user's own Swarm
   - **Owns:** `packages/agents/src/own/swarm.ts`, `packages/agents/src/provision/own-swarm.ts`,
-    `packages/agents/src/drift/own-swarm.ts`, with tests.
+    `packages/agents/src/drift/own-swarm.ts`, `packages/agents/src/rotate/own-swarm.ts`,
+    `packages/agents/src/retarget/sides/portainer.ts`, `packages/iac-templates/src/pins-carry.ts`, with
+    tests.
   - **Depends:** T12402.
   - **Accept:** FR-12408, SC-12405. Every stage of the stack names the same image. A first deploy and a
     Swarm whose images can't be read behave as today. The approval's hash covers the stack that is sent.

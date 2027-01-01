@@ -12,11 +12,13 @@ import { renderSwarmScalerRecipe } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import {
+  keptSwarmImageText,
   longRunning,
   type OwnSwarmPin,
   ownSwarmStack,
   parseSwarmReplicas,
   readOwnSwarmPin,
+  runningServiceImages,
   SWARM_UNFINISHED,
   swarmVersionDifferences,
 } from "../own/swarm";
@@ -107,6 +109,7 @@ export async function ownSwarmDrift(
     }
   }
 
+  let running: Record<string, string> = {};
   if (facts.active && facts.controlAvailable) {
     if (existingStack === undefined) {
       differences.push({
@@ -129,6 +132,7 @@ export async function ownSwarmDrift(
         }
       }
       const versions = longRunning(plan, await swarmServiceVersions(session.remote, stackName));
+      running = runningServiceImages(plan, stackName, versions);
       const { differences: other, updating } = swarmVersionDifferences(
         stackName,
         versions,
@@ -212,7 +216,24 @@ export async function ownSwarmDrift(
       });
     }
     if (facts.nodeId !== undefined) {
-      const { rendered, configFiles, ports } = ownSwarmStack(plan, {}, facts.nodeId, pin?.image);
+      const { rendered, configFiles, ports, images } = ownSwarmStack(
+        plan,
+        {},
+        facts.nodeId,
+        pin?.image,
+        undefined,
+        undefined,
+        running,
+      );
+      for (const { title, service, from, to } of images.moved) {
+        differences.push({
+          area: "app",
+          title: `Image of ${title} ${service}`,
+          detail: `Runs ${from === to ? "an older build of " : ""}${from}; this release of OpsCrew has ${to}. \`opscrew provision\` moves it, and it restarts once.`,
+          restoredByProvision: true,
+        });
+      }
+      notes.push(...images.kept.map((kept) => keptSwarmImageText(kept, stackName)));
       const preflight = planSwarmDeploy(facts, {
         app: plan.app.name,
         stackContent: rendered.stack.content,

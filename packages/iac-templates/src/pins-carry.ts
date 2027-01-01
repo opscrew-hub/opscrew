@@ -151,11 +151,14 @@ function hold(repo: string, committed: Pin, rendered: Pin): 0 | 1 | 2 | 3 {
 
 /**
  * The pin of a service's image: the committed one that holds its place most strongly ({@link hold}),
- * of those the highest version and then the first, or else the rendered one.
+ * of those the highest version and then the first, or else the rendered one. One of another major
+ * counts only when none has the rendered one's: it is another database, or a companion.
  */
 function servicePin(repo: string, committed: readonly Pin[], rendered: Pin): string {
+  const major = serviceTag(repo, rendered.tag)?.major;
+  const same = committed.filter(({ tag }) => serviceTag(repo, tag)?.major === major);
   let kept: { pin: Pin; holds: number } | undefined;
-  for (const pin of committed) {
+  for (const pin of same.length > 0 ? same : committed) {
     const holds = hold(repo, pin, rendered);
     if (
       holds > (kept?.holds ?? 0) ||

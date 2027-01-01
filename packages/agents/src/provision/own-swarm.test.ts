@@ -17,7 +17,7 @@ import {
   tfstateFile,
 } from "@opscrew/core";
 import { dotenvxFile, dotenvxValue, fakeSecret } from "@opscrew/core/testing";
-import { serviceSpec } from "@opscrew/iac-templates";
+import { EARLIER_POSTGRES_PINS, IMAGES, serviceSpec } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
   DeployPlanSchema,
@@ -935,6 +935,136 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     expect(files).toHaveLength(1);
     expect(files[0]?.input).toContain(`image: ${IMAGE}`);
     expect(said.join("\n")).toContain("A push deploys nothing by itself");
+  });
+
+  describe("the images the app's services run there (124)", () => {
+    const earlier = EARLIER_POSTGRES_PINS[0] as string;
+    const ours = IMAGES.postgres.ref;
+    const other = (tag: string) => `postgres:${tag}@sha256:${"c".repeat(64)}`;
+
+    /** A stack whose database runs `image`, or whose images can't be read (`null`). */
+    async function running(image: string | null) {
+      const world = await fresh();
+      const base = world.plan;
+      const plan = DeployPlanSchema.parse({
+        ...base,
+        app: { ...base.app, releaseCommand: "npm run migrate" },
+        snapshots: { schedule: { every: "daily", keep: 2 }, drills: { schedule: "weekly" } },
+      });
+      await recordOwnSwarmPin(world.deps.paths, { clusterId: CLUSTER_1, dataNodeId: NODE_A });
+      await changeGenerated(world.deps, () => ({ dbPassword: "the-running-one" }));
+      const stack = `opscrew-${plan.app.name}`;
+      const { remote, calls } = makeFakeRemote(
+        swarmInspectStdout({ stacks: [{ Name: stack, Services: 2 }] }),
+      );
+      const own: RemoteExec = {
+        ...remote,
+        run: async (command, options) => {
+          const answer = await remote.run(command, options);
+          if (!command.includes("swarm-versions")) return answer;
+          if (image === null) return { ...answer, exitCode: 1 };
+          const services = { app: IMAGE, db: image, "db-init": image };
+          const lines = Object.entries(services).map(([name, runs]) =>
+            JSON.stringify({ name: `${stack}_${name}`, image: runs, update: "" }),
+          );
+          return { ...answer, stdout: lines.join("\n") };
+        },
+      };
+      return { ...world, plan, calls, services: { own: { remote: () => own } } };
+    }
+
+    /** Every PostgreSQL image in what `provision` sent, and the approval and messages of it. */
+    async function provisioned(image: string | null) {
+      const { deps, plan, services, asked, said, calls } = await running(image);
+      const preview = await provisionOwnSwarm(deps, plan, { planOnly: true, services });
+      said.length = 0;
+      await provisionOwnSwarm(deps, plan, { services });
+      const deploy = asked.find(({ title }) => title.startsWith("Deploy Docker Swarm stack"));
+      // The hash of the stack that is sent is the one shown and approved.
+      expect(deploy?.planHash).toBe(preview.swarmPlanHash);
+      const texts = calls.flatMap(({ cmd, input }) => [cmd, input ?? ""]);
+      const decoded = texts.flatMap((text) => [
+        text,
+        ...[...text.matchAll(/[A-Za-z0-9+/]{200,}={0,2}/g)].map(([part]) =>
+          Buffer.from(part, "base64").toString("utf8"),
+        ),
+      ]);
+      const images = decoded.flatMap((text) => text.match(/postgres:[\w.-]+@sha256:\w{64}/g) ?? []);
+      const stacks = texts.filter((text) => text.includes("services:") && text.includes(" db:"));
+      return { images, stacks, details: deploy?.details ?? "", said: said.join("\n") };
+    }
+
+    it("moves an earlier release's database, in every stage, and the approval says it", async () => {
+      const { images, stacks, details, said } = await provisioned(earlier);
+      expect(stacks.length).toBeGreaterThan(1);
+      expect(new Set(images)).toEqual(new Set([ours]));
+      expect(details).toContain(
+        "A service gets a new image and restarts once, with this deploy. The app can't reach it until it is up again. Its data stays where it is:\n  PostgreSQL db: 17.11 to 17.12\nWhat to know before: https://docs.opscrew.dev/supply-chain/#when-an-image-changes",
+      );
+      expect(said).not.toContain("Kept the image");
+    });
+
+    it("sends the running image on in every stage when it isn't older, without a restart", async () => {
+      for (const image of [
+        ours,
+        `postgres:17-alpine@${ours.slice(ours.indexOf("@") + 1)}`,
+        // A newer release of OpsCrew deployed it: this older one leaves it (SC-12405).
+        other("17.13-alpine"),
+        other("16.9-alpine"),
+      ]) {
+        const { images, stacks, details, said } = await provisioned(image);
+        expect(stacks.length).toBeGreaterThan(1);
+        expect(new Set(images), image).toEqual(new Set([image]));
+        expect(details).not.toContain("restarts once");
+        expect(said).not.toContain("Kept the image");
+      }
+    });
+
+    it("keeps an unknown build of the release line, and says how to change it", async () => {
+      const image = other("17-alpine");
+      const { images, details, said } = await provisioned(image);
+      expect(new Set(images)).toEqual(new Set([image]));
+      expect(details).not.toContain("restarts once");
+      expect(said).toContain("Kept the image of PostgreSQL db on your Docker Swarm: ");
+      expect(said).toMatch(
+        /run `docker service update --image postgres:17\.12-alpine@sha256:\w{64} opscrew-[\w-]+_db` on the manager/,
+      );
+    });
+
+    it("sends OpsCrew's images when it can't read the running ones, and says so", async () => {
+      const { images, details, said } = await provisioned(null);
+      expect(new Set(images)).toEqual(new Set([ours]));
+      expect(details).not.toContain("restarts once");
+      expect(said).toContain("warn: OpsCrew could not read which images the app's services run");
+    });
+
+    it("drift compares by the same rules", async () => {
+      const drift = async (image: string) => {
+        const { deps, plan, services } = await running(image);
+        const report = await ownSwarmDrift(deps, plan, { services });
+        return {
+          images: report.host?.differences.filter(({ title }) => title.startsWith("Image of")),
+          notes: (report.notes ?? []).join("\n"),
+        };
+      };
+      expect((await drift(earlier)).images).toEqual([
+        {
+          area: "app",
+          title: "Image of PostgreSQL db",
+          detail:
+            "Runs 17.11; this release of OpsCrew has 17.12. `opscrew provision` moves it, and it restarts once.",
+          restoredByProvision: true,
+        },
+      ]);
+      for (const image of [ours, other("17.13-alpine")]) {
+        const { images, notes } = await drift(image);
+        expect(images).toEqual([]);
+        expect(notes).not.toContain("Kept the image");
+      }
+      const kept = await drift(other("17-alpine"));
+      expect(kept.images).toEqual([]);
+      expect(kept.notes).toContain("Kept the image of PostgreSQL db on your Docker Swarm");
+    });
   });
 
   it("without an image it changes nothing on the Swarm: it writes the workflow and says what comes next (#619)", async () => {
