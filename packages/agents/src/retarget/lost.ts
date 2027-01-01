@@ -37,6 +37,7 @@ import {
   isCloudProvider,
   isCloudTarget,
   readArtifact,
+  secretsOnServer,
   snapshotOffsiteOf,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
@@ -97,7 +98,6 @@ import { stepBefore } from "./window";
 export {
   LOST_NAME,
   lostParts,
-  refuseServerSecrets,
   refuseUnsupportedLost,
 } from "./lost-refusals";
 
@@ -699,6 +699,11 @@ export async function approveLost(
         ]
       : []),
     ...input.notes,
+    ...(secretsOnServer(plan)
+      ? [
+          `The deploy secrets on the new server are the ones this computer has. The lost server had the app's own, and nobody can compare them now: if another computer changed one since, bring it here first (\`git pull\`, then \`opscrew secrets restore${flags}\`).`,
+        ]
+      : []),
     ...(input.pool === undefined ? [] : ["", ...input.pool.lines, ""]),
     managedDns(plan)
       ? `The DNS records of ${plan.dns.domain} point to the new address as soon as OpsCrew has it.`
