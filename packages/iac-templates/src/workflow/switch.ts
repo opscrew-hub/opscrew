@@ -200,12 +200,14 @@ import {
 } from "./shared";
 import {
   aloneLines,
+  fitServices,
   holdsData,
   migratedParts,
   movedImageSnapshotStep,
   movedImages,
   putBackPrefix,
   queueServices,
+  RESTORED_BY_HAND,
   ROLLBACK_APPROVAL_FILE,
   RUNNING_FILE,
   releaseSnapshotOn,
@@ -219,6 +221,7 @@ import {
   snapshotScheduleLines,
   snapshotStep,
   snapshotTakenPath,
+  vectorStays,
 } from "./snapshots";
 
 /**
@@ -838,8 +841,8 @@ function stoppedDataServices(plan: DeployPlan, server: string = APP_SERVER): str
 /**
  * POSIX sh lines that wake a stopped app ({@link STOPPED_MARKER}, feature 079 T7908): when the
  * marker exists, starts any data services on `server` (`docker compose start --wait ...`) before
- * the pre-release snapshot and release command, then removes the marker. Without the marker,
- * nothing runs.
+ * the pre-release snapshot and release command, then removes the marker. One that can't start stops
+ * nothing here (#773). Without the marker, nothing runs.
  */
 export function wakeStoppedLines(
   plan: DeployPlan,
@@ -858,7 +861,8 @@ export function wakeStoppedLines(
           "    fi",
           "  done",
           '  if [ -n "$_wake_svcs" ]; then',
-          "    docker compose start --wait $_wake_svcs",
+          // One that can't start may be repaired by this deploy, which starts and checks each again.
+          "    docker compose start --wait $_wake_svcs || true",
           "  fi",
           `  rm -f ${STOPPED_MARKER}`,
         ];
@@ -4562,9 +4566,14 @@ function serverLogWords(server: string): string {
  * container yet (new on the server) has nothing to copy and is left out. A failed copy stops the
  * deploy before anything changes; too little disk warns, and the deploy goes on without its part. The
  * same version of the app is copied too when a service there moves to another image ({@link
- * movedImages}).
+ * movedImages}), and pgvector never moves without its copy ({@link vectorStays}). A service that
+ * isn't healthy is left out ({@link fitServices}), and the lines `after` the services' start then take
+ * the whole snapshot.
  */
-function serverSnapshotStep(plan: DeployPlan, server: string): string[] {
+function serverSnapshotStep(
+  plan: DeployPlan,
+  server: string,
+): { before: string[]; after: string[] } {
   const folder = appFolder(plan);
   const where = serverWords(server);
   const names = snapshotParts(plan, server).map((part) => part.name);
@@ -4573,33 +4582,69 @@ function serverSnapshotStep(plan: DeployPlan, server: string): string[] {
     : '[ "$MODE" = deploy ]';
   const find = movedImages(plan, server);
   const another = '[ "${running##*@sha256:}" != "${target##*@sha256:}" ]';
-  return [
-    ...(find.length === 0
-      ? [`if ${modeCond} && [ -n "$running" ] && ${another}; then`]
-      : [
-          '_moved=""',
-          `if ${modeCond} && [ -n "$running" ]; then`,
-          ...find.map((line) => `  ${line}`),
-          "fi",
-          `if ${modeCond} && [ -n "$running" ] && { ${another} || [ -n "$_moved" ]; }; then`,
-        ]),
-    '  skip=""',
-    `  for part in ${names.join(" ")}; do`,
-    '    if [ -z "$(docker compose ps -aq "$part")" ]; then skip="$skip --skip $part"; fi',
-    "  done",
-    "  snap=0",
+  const log = serverLogWords(server);
+  const vectorFailed = `::error::OpsCrew could not take a snapshot on ${where} before upgrading pgvector, because the disk that holds %s has less than 1 GiB or 10%% free. The database image was not changed and the previous version keeps serving. Free some space and run the deploy again.`;
+  const taken = `OpsCrew took a snapshot of the data on ${where} before this release`;
+  const take = [
+    "snap=0",
     // In this shell, which holds the start lock: `snapshot.sh` as a script would wait for it.
-    `  ${SNAPSHOT_FUNCTIONS}`,
-    `  snapshot_cmd_take release --version "sha256:\${running##*@sha256:}" $skip > /dev/null || snap=$?`,
-    '  case "$snap" in',
-    `    0) echo ${shellQuote(`OpsCrew took a snapshot of the data on ${where} before this release: a rollback to the previous version can restore it.`)} ;;`,
-    `    2) printf ${printfFormat(`::warning::The disk that holds %s on ${where} has less than 1 GiB or 10%% free, so OpsCrew takes no snapshot of the data there this time, and a rollback can't restore it to this moment. Free some space, or keep fewer snapshots (deploy.keepSnapshots in ${planFilePath(plan)}).`)} ${folder} ;;`,
-    "    *)",
-    `      printf ${printfFormat(`::error::The snapshot of the data on ${where} before this release failed, so the new version was not started and the previous version keeps serving. ${serverLogWords(server)} Fix its cause and push again, or set deploy.snapshots: false in ${planFilePath(plan)} to deploy without snapshots.`)} ${folder}`,
-    "      exit 1 ;;",
-    "  esac",
-    "fi",
+    SNAPSHOT_FUNCTIONS,
+    `snapshot_cmd_take release --version "sha256:\${running##*@sha256:}" $skip > /dev/null || snap=$?`,
+    'case "$snap" in',
+    find.length === 0
+      ? `  0) echo ${shellQuote(`${taken}: a rollback to the previous version can restore it.`)} ;;`
+      : `  0) if ${another}; then echo ${shellQuote(`${taken}: a rollback to the previous version can restore it.`)}; else echo ${shellQuote(`${taken}. ${RESTORED_BY_HAND}`)}; fi ;;`,
+    "  2)",
+    ...(find.length === 0
+      ? []
+      : ['_again=""', ...vectorStays(plan, server, vectorFailed, folder)].map(
+          (line) => `    ${line}`,
+        )),
+    `    printf ${printfFormat(`::warning::The disk that holds %s on ${where} has less than 1 GiB or 10%% free, so OpsCrew takes no snapshot of the data there this time, and a rollback can't restore it to this moment. Free some space, or keep fewer snapshots (deploy.keepSnapshots in ${planFilePath(plan)}).`)} ${folder} ;;`,
+    "  *)",
+    `    printf ${printfFormat(`::error::The snapshot of the data on ${where} before this release failed, so the new version was not started and the previous version keeps serving. ${log} Fix its cause and push again, or set deploy.snapshots: false in ${planFilePath(plan)} to deploy without snapshots.`)} ${folder}`,
+    "    exit 1 ;;",
+    "esac",
   ];
+  const withoutContainer = [
+    'skip=""',
+    `for part in ${names.join(" ")}; do`,
+    '  if [ -z "$(docker compose ps -aq "$part")" ]; then skip="$skip --skip $part"; fi',
+    "done",
+  ];
+  const inside = (lines: readonly string[]) => lines.map((line) => `  ${line}`);
+  if (find.length === 0) {
+    const before = [
+      `if ${modeCond} && [ -n "$running" ] && ${another}; then`,
+      ...inside([...withoutContainer, ...take]),
+      "fi",
+    ];
+    return { before, after: [] };
+  }
+  return {
+    before: [
+      '_moved=""; _again=""',
+      `if ${modeCond} && [ -n "$running" ]; then`,
+      ...inside(find),
+      "fi",
+      `if ${modeCond} && [ -n "$running" ] && { ${another} || [ -n "$_moved" ]; }; then`,
+      ...inside([
+        ...fitServices(plan, server, where),
+        ...withoutContainer,
+        'for part in $_unfit; do skip="$skip --skip $part"; done',
+        // With none that can be copied now, `after` takes the whole snapshot.
+        'if [ -z "$_unfit" ] || [ -n "$_fit" ]; then',
+        ...inside(take),
+        "fi",
+      ]),
+      "fi",
+    ],
+    after: [
+      'if [ -n "$_again" ]; then',
+      ...inside(['_moved=""; _unfit=""', ...withoutContainer, ...take]),
+      "fi",
+    ],
+  };
 }
 
 /**
@@ -4624,6 +4669,7 @@ export function serverCommands(
   init: readonly ServiceInitStep[],
 ): string[] {
   const release = releaseSnapshotOn(plan, server);
+  const snapshot = release ? serverSnapshotStep(plan, server) : undefined;
   const canary = canaryOnServer(plan);
   const isCopy = appCopyServers(plan).includes(server);
   // Empty beside a standby alone. Compose takes no name for every service, the app's new version
@@ -4667,12 +4713,13 @@ export function serverCommands(
         : [`docker compose pull ${steady.join(" ")}`]
       : ["docker compose pull"]),
     ...wakeStoppedLines(plan, server),
-    ...(release ? serverSnapshotStep(plan, server) : []),
+    ...(snapshot?.before ?? []),
     ...(isCopy
       ? steady.length === 0
         ? []
         : [`docker compose up -d --no-deps --wait ${steady.join(" ")}`]
       : ["docker compose up -d --wait --remove-orphans"]),
+    ...(snapshot?.after ?? []),
     ...portRepair(plan, server),
     ...serviceInit(plan, init, initLog(plan), server),
     ...snapshotScheduleLines(plan, server),

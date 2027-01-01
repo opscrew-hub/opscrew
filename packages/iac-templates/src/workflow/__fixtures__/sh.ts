@@ -103,7 +103,17 @@ export const COMPOSE_PROLOGUE: readonly string[] = [
   // The image a service runs on, and the one its Compose file names: another one for those in MOVED.
   'case "$1 $2 $3" in',
   '  "inspect -f {{.Config.Image}}") echo "pinned"; exit 0 ;;',
-  '  "compose config --images") case " ${MOVED:-} " in *" $last "*) echo "pinned-newer" ;; *) echo "pinned" ;; esac; exit 0 ;;',
+  // Compose names the images of what the service depends on too.
+  '  "compose config --images") echo dependency; case " ${MOVED:-} " in *" $last "*) echo "pinned-newer" ;; *) echo "pinned" ;; esac; exit 0 ;;',
+  // Healthy, unless HALTED (stopped) or BROKEN (stopped, and its image can't start) names it, or
+  // UNWELL (it restarts again and again), until a start that works ($WORK/started-<service>).
+  '  "inspect -f {{.State.Status}} "*)',
+  '    _of="${last#p-}"; _is="running healthy"',
+  '    if [ ! -f "$WORK/started-$_of" ]; then',
+  '      case " ${HALTED:-} ${BROKEN:-} " in *" $_of "*) _is="exited " ;; esac',
+  '      case " ${UNWELL:-} " in *" $_of "*) _is="restarting " ;; esac',
+  "    fi",
+  '    echo "$_is"; exit 0 ;;',
   "esac",
 ];
 

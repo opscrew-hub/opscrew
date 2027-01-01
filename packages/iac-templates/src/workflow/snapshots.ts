@@ -2043,10 +2043,17 @@ export function snapshotStep(plan: DeployPlan, folder: string): string[] {
   const modeCond = canaryOnServer(plan)
     ? '{ [ "$MODE" = deploy ] || [ "$MODE" = canary ]; }'
     : '[ "$MODE" = deploy ]';
-  // Taken already when a service moved to another image ({@link movedImageSnapshotStep}).
-  const once = movedImages(plan, APP_SERVER).length > 0 ? ' && [ -z "${_snapshot_done:-}" ]' : "";
+  const another = '[ -n "$running" ] && [ "$running" != "$target" ]';
+  // Taken already when a service moved to another image, unless one couldn't be copied then
+  // ({@link movedImageSnapshotStep}).
+  const taken = "OpsCrew took a snapshot of the data before this release";
+  const restores = `echo ${shellQuote(`${taken}: a rollback to the previous version can restore it.`)}`;
+  const moves = movedImages(plan, APP_SERVER).length > 0;
+  const due = !moves
+    ? another
+    : `{ { ${another}; } || [ -n "\${_again:-}" ]; } && [ -z "\${_snapshot_done:-}" ]`;
   return [
-    `if ${modeCond} && [ -n "$running" ] && [ "$running" != "$target" ]${once}; then`,
+    `if ${modeCond} && ${due}; then`,
     `  ${SNAPSHOT_FUNCTIONS}`,
     "  snap=0",
     "  snapshot_cmd_take release > /dev/null || snap=$?",
@@ -2058,7 +2065,11 @@ export function snapshotStep(plan: DeployPlan, folder: string): string[] {
     `    printf ${printfFormat(lowDisk(plan))} ${folder}`,
     "  fi",
     '  if [ "$snap" -eq 0 ]; then',
-    `    echo ${shellQuote("OpsCrew took a snapshot of the data before this release: a rollback to the previous version can restore it.")}`,
+    ...(moves
+      ? [
+          `    if ${another}; then ${restores}; else echo ${shellQuote(`${taken}. ${RESTORED_BY_HAND}`)}; fi`,
+        ]
+      : [`    ${restores}`]),
     "  fi",
     "fi",
   ];
@@ -2075,69 +2086,134 @@ function copiedServices(plan: DeployPlan, server: string): string[] {
 
 /**
  * The lines that find which services Compose is about to recreate on another image (#766), of those
- * a release's snapshot copies on `server`: `$_moved` names each that runs on another image than its
- * Compose file's, or whose images can't be read, and `$_absent` has `--skip <service>` for each that
- * isn't running, which has nothing to copy yet. None without such a service.
+ * a release's snapshot copies on `server`: `$_moved` names each whose container, running or not, has
+ * another image than its Compose file's, or whose images can't be read, and `$_absent` has
+ * `--skip <service>` for each without a container, which has nothing to copy yet. Compose also names
+ * the images of what a service depends on, so its own is looked for among them. None without such a
+ * service.
  */
 export function movedImages(plan: DeployPlan, server: string): string[] {
   const names = copiedServices(plan, server);
   if (names.length === 0) return [];
   return [
-    '_moved=""; _absent=""',
+    '_moved=""; _absent=""; _again=""',
     `for _service in ${names.join(" ")}; do`,
-    '  _id="$(docker compose ps -q "$_service" 2> /dev/null || true)"',
+    '  _id="$(docker compose ps -aq "$_service" 2> /dev/null | head -n 1)"',
     '  if [ -z "$_id" ]; then _absent="$_absent --skip $_service"; continue; fi',
     '  _runs="$(docker inspect -f \'{{.Config.Image}}\' "$_id" 2> /dev/null || true)"',
-    '  _next="$(docker compose config --images "$_service" 2> /dev/null || true)"',
-    '  if [ -z "$_runs" ] || [ "$_runs" != "$_next" ]; then _moved="$_moved $_service"; fi',
+    '  if [ -z "$_runs" ] || ! docker compose config --images "$_service" 2> /dev/null | grep -qxF -e "$_runs"; then _moved="$_moved $_service"; fi',
     "done",
   ];
 }
 
 /**
+ * The lines that find which of the services {@link movedImages} found can be copied before they move:
+ * one that is stopped or still starting is started first, on the image it has. One that isn't healthy
+ * then, or that restarts, would fail the copy and with it the release that may repair it, as when the
+ * user takes a broken image back (#773): it is warned about, named in `$_unfit`, added to `$_absent`,
+ * and `$_again` is set, for a snapshot once it runs. `$_fit` is set when any can be copied. Nothing
+ * here stops the deploy.
+ */
+export function fitServices(plan: DeployPlan, server: string, where: string): string[] {
+  const warning = `::warning::%s on ${where} isn't healthy, so OpsCrew can't copy its data before this release starts it. The release goes on, since its image or settings may be what repairs the service, and the data stays where it is. OpsCrew takes the snapshot once it is healthy.`;
+  return [
+    '_fit=""; _unfit=""',
+    `for _service in ${copiedServices(plan, server).join(" ")}; do`,
+    '  case "$_absent " in *" --skip $_service "*) continue ;; esac',
+    '  _id="$(docker compose ps -aq "$_service" 2> /dev/null | head -n 1)"',
+    '  _state="$(docker inspect -f \'{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}\' "$_id" 2> /dev/null || true)"',
+    '  case "$_state" in',
+    '    "exited "* | "created "* | "running starting")',
+    '      if docker compose up -d --no-deps --no-recreate --wait "$_service" > /dev/null 2>&1; then _state="running healthy"; fi ;;',
+    "  esac",
+    '  case "$_state" in',
+    '    "running " | "running healthy") _fit=1 ;;',
+    "    *)",
+    '      _unfit="$_unfit $_service"; _absent="$_absent --skip $_service"; _again=1',
+    `      printf ${printfFormat(warning)} "$_service" ;;`,
+    "  esac",
+    "done",
+  ];
+}
+
+/**
+ * The lines that stop the deploy with `message` (its `%s` the app's folder) when a pgvector database
+ * on `server` would move without its copy: its extension is updated next. One that isn't healthy
+ * moves all the same: no copy of it can succeed, and another image is its way back.
+ */
+export function vectorStays(
+  plan: DeployPlan,
+  server: string,
+  message: string,
+  folder: string,
+): string[] {
+  const names = servicesOn(plan, server)
+    .filter((service) => service.kind === "postgres" && postgresUsesVector(service))
+    .map((service) => service.name);
+  if (names.length === 0) return [];
+  return [
+    `for _service in ${names.join(" ")}; do`,
+    '  case "$_unfit " in *" $_service "*) continue ;; esac',
+    `  case "$_moved " in *" $_service "*) printf ${printfFormat(message)} ${folder} >&2; exit 1 ;; esac`,
+    "done",
+  ];
+}
+
+/** What a snapshot says that no rollback restores, since the app's version stays the same. */
+export const RESTORED_BY_HAND =
+  "The app's version stays the same, so a rollback doesn't restore it: use opscrew restore with its id from opscrew snapshot list.";
+
+/**
  * The release's own snapshot, taken before Compose recreates a service with data on another image
- * (FR-12409, #336): in mode `deploy`, when one that runs on the app's server moves ({@link
- * movedImages}) and a version of the app runs there. {@link snapshotStep} then takes none. A failed
- * copy stops the deploy with the old container running; too little disk warns, and the deploy goes
- * on, except that a pgvector database never moves without its snapshot: its extension is updated
- * next. `folder` is the app's folder in the script.
+ * (FR-12409, #336): in mode `deploy`, when one on the app's server moves ({@link movedImages}) and a
+ * version of the app runs there. It has every service that can be copied ({@link fitServices}), and
+ * {@link snapshotStep} then takes none, unless one couldn't: that step then takes the whole snapshot
+ * again, once all are healthy. A failed copy stops the deploy with the old container running; too
+ * little disk warns, and the deploy goes on, except for pgvector ({@link vectorStays}). `folder` is
+ * the app's folder in the script.
  */
 export function movedImageSnapshotStep(plan: DeployPlan, folder: string): string[] {
   if (!releaseSnapshotOn(plan)) return [];
   const find = movedImages(plan, APP_SERVER);
   if (find.length === 0) return [];
-  const vector = servicesOn(plan, APP_SERVER)
-    .filter((service) => service.kind === "postgres" && postgresUsesVector(service))
-    .map((service) => service.name);
   const vectorFailed = `::error::OpsCrew could not take a snapshot before upgrading pgvector, so the database image was not changed and the previous version keeps serving. The copies' output ${serverLogNote(plan, SNAPSHOT_LOG)}`;
+  const taken =
+    "OpsCrew took a snapshot of the data before this release, which starts these services on another image:%s.";
   return [
     'if [ "$MODE" = deploy ]; then',
     ...find.map((line) => `  ${line}`),
     '  if [ -n "$_moved" ]; then',
     `    ${SNAPSHOT_FUNCTIONS}`,
     // Without a version of the app there, nothing was released yet.
-    '    if [ -n "$(snapshot_version)" ]; then',
-    "      _before=0",
-    "      snapshot_cmd_take release $_absent > /dev/null || _before=$?",
-    ...(vector.length === 0
-      ? []
-      : [
-          '      if [ "$_before" -ne 0 ]; then',
-          `        for _service in ${vector.join(" ")}; do`,
-          `          case "$_moved " in *" $_service "*) printf ${printfFormat(vectorFailed)} ${folder} >&2; exit 1 ;; esac`,
-          "        done",
-          "      fi",
-        ]),
-    '      case "$_before" in',
-    `        0) printf ${printfFormat("OpsCrew took a snapshot of the data before this release, which starts these services on another image:%s. A rollback to the previous version can restore it.")} "$_moved" ;;`,
-    `        2) printf ${printfFormat(lowDisk(plan))} ${folder} ;;`,
-    `        *) printf ${printfFormat(snapshotFailed(plan))} ${folder}; exit 1 ;;`,
-    "      esac",
-    "      _snapshot_done=1",
+    '    _released="$(snapshot_version)"',
+    '    if [ -n "$_released" ]; then',
+    ...fitServices(plan, APP_SERVER, "the app's server").map((line) => `      ${line}`),
+    '      if [ -n "$_fit" ]; then',
+    "        _before=0",
+    "        snapshot_cmd_take release $_absent > /dev/null || _before=$?",
+    ...indentIf(
+      '        if [ "$_before" -ne 0 ]; then',
+      vectorStays(plan, APP_SERVER, vectorFailed, folder),
+    ),
+    '        case "$_before" in',
+    `          0) if [ "$_released" = "\${RUN_IMAGE##*@sha256:}" ]; then printf ${printfFormat(`${taken} ${RESTORED_BY_HAND}`)} "$_moved"; else printf ${printfFormat(`${taken} A rollback to the previous version can restore it.`)} "$_moved"; fi ;;`,
+    `          2) _again=""; printf ${printfFormat(lowDisk(plan))} ${folder} ;;`,
+    `          *) printf ${printfFormat(snapshotFailed(plan))} ${folder}; exit 1 ;;`,
+    "        esac",
+    '        if [ -z "$_again" ]; then _snapshot_done=1; fi',
+    "      fi",
     "    fi",
     "  fi",
     "fi",
   ];
+}
+
+/** `lines` inside the `if` that `opening` starts, at its indentation; nothing without any. */
+function indentIf(opening: string, lines: readonly string[]): string[] {
+  const indent = opening.slice(0, opening.length - opening.trimStart().length);
+  return lines.length === 0
+    ? []
+    : [opening, ...lines.map((line) => `${indent}  ${line}`), `${indent}fi`];
 }
 
 /** The minute of each hour at which the deploy user's crontab runs `take scheduled`. */
