@@ -1,5 +1,7 @@
 export { shownValueName } from "./names";
 export { type OpenedFiles, readOpenedFiles } from "./opened";
+export { type EncryptedInput, isReaderTool, type ReaderTool, readEncryptedFile } from "./read";
+export { READER_EXIT } from "./read/script";
 export {
   type EncryptedFile,
   encryptedFile,
