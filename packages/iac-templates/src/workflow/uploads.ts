@@ -151,9 +151,5 @@ export function orUploadFailed(line: string): string {
 
 /** The script lines after an upload: everything in place at once, or nothing ({@link placeScript}). */
 export function uploadPlace(dir: string, on: On): string[] {
-  return [
-    orUploadFailed(`${on(`sh -s -- ${dir}`)} <<'OPSCREW_PLACE'`),
-    ...placeScript(),
-    "OPSCREW_PLACE",
-  ];
+  return [orUploadFailed(`${on(`sh -s -- ${dir}`)} <<'PLACE'`), ...placeScript(), "PLACE"];
 }

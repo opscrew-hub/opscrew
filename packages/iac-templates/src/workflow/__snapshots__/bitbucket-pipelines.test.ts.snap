@@ -237,7 +237,7 @@ pipelines:
                   - (printf '%s\\n' "\${OPSCREW_APP_ENV:-}") | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/shop/.upload/app.env' || upload_failed
                   - (printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}") | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/shop/.upload/db.env' || upload_failed
                   - |-
-                    ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/shop' <<'OPSCREW_PLACE' || upload_failed
+                    ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/shop' <<'PLACE' || upload_failed
                     size_of() { echo $(($(wc -c < "$1"))); }
                     cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
                     reserve() {
@@ -294,7 +294,7 @@ pipelines:
                       rm -rf "$up"
                     }
                     (place "$1")
-                    OPSCREW_PLACE
+                    PLACE
                   - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/shop && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous.new && mv -f .env.previous.new .env.previous || exit 1; else rm -f .env.previous; fi'
                   - |-
                     START_SCRIPT_TMP="$(umask 077 && mktemp)"
@@ -1317,7 +1317,7 @@ pipelines:
             - (printf '%s\\n' "\${OPSCREW_APP_ENV:-}") | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/shop/.upload/app.env' || upload_failed
             - (printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}") | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/shop/.upload/db.env' || upload_failed
             - |-
-              ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/shop' <<'OPSCREW_PLACE' || upload_failed
+              ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/shop' <<'PLACE' || upload_failed
               size_of() { echo $(($(wc -c < "$1"))); }
               cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
               reserve() {
@@ -1374,7 +1374,7 @@ pipelines:
                 rm -rf "$up"
               }
               (place "$1")
-              OPSCREW_PLACE
+              PLACE
             - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/shop && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous.new && mv -f .env.previous.new .env.previous || exit 1; else rm -f .env.previous; fi'
             - |-
               START_SCRIPT_TMP="$(umask 077 && mktemp)"
@@ -2541,7 +2541,7 @@ pipelines:
                   - (printf '%s\\n' "\${OPSCREW_APP_ENV:-}") | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/shop/.upload/app.env' || upload_failed
                   - (printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}") | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/shop/.upload/db.env' || upload_failed
                   - |-
-                    ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/shop' <<'OPSCREW_PLACE' || upload_failed
+                    ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/shop' <<'PLACE' || upload_failed
                     size_of() { echo $(($(wc -c < "$1"))); }
                     cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
                     reserve() {
@@ -2598,7 +2598,7 @@ pipelines:
                       rm -rf "$up"
                     }
                     (place "$1")
-                    OPSCREW_PLACE
+                    PLACE
                   - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/shop && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous.new && mv -f .env.previous.new .env.previous || exit 1; else rm -f .env.previous; fi'
                   - |-
                     START_SCRIPT_TMP="$(umask 077 && mktemp)"
@@ -3621,7 +3621,7 @@ pipelines:
             - (printf '%s\\n' "\${OPSCREW_APP_ENV:-}") | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/shop/.upload/app.env' || upload_failed
             - (printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}") | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/shop/.upload/db.env' || upload_failed
             - |-
-              ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/shop' <<'OPSCREW_PLACE' || upload_failed
+              ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/shop' <<'PLACE' || upload_failed
               size_of() { echo $(($(wc -c < "$1"))); }
               cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
               reserve() {
@@ -3678,7 +3678,7 @@ pipelines:
                 rm -rf "$up"
               }
               (place "$1")
-              OPSCREW_PLACE
+              PLACE
             - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/shop && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous.new && mv -f .env.previous.new .env.previous || exit 1; else rm -f .env.previous; fi'
             - |-
               START_SCRIPT_TMP="$(umask 077 && mktemp)"
@@ -4845,7 +4845,7 @@ pipelines:
                   - (printf '%s\\n' "\${OPSCREW_APP_ENV:-}") | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/shop/.upload/app.env' || upload_failed
                   - (printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}") | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/shop/.upload/db.env' || upload_failed
                   - |-
-                    ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/shop' <<'OPSCREW_PLACE' || upload_failed
+                    ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/shop' <<'PLACE' || upload_failed
                     size_of() { echo $(($(wc -c < "$1"))); }
                     cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
                     reserve() {
@@ -4902,7 +4902,7 @@ pipelines:
                       rm -rf "$up"
                     }
                     (place "$1")
-                    OPSCREW_PLACE
+                    PLACE
                   - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/shop && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous.new && mv -f .env.previous.new .env.previous || exit 1; else rm -f .env.previous; fi'
                   - |-
                     START_SCRIPT_TMP="$(umask 077 && mktemp)"
@@ -5925,7 +5925,7 @@ pipelines:
             - (printf '%s\\n' "\${OPSCREW_APP_ENV:-}") | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/shop/.upload/app.env' || upload_failed
             - (printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}") | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/shop/.upload/db.env' || upload_failed
             - |-
-              ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/shop' <<'OPSCREW_PLACE' || upload_failed
+              ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/shop' <<'PLACE' || upload_failed
               size_of() { echo $(($(wc -c < "$1"))); }
               cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
               reserve() {
@@ -5982,7 +5982,7 @@ pipelines:
                 rm -rf "$up"
               }
               (place "$1")
-              OPSCREW_PLACE
+              PLACE
             - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/shop && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous.new && mv -f .env.previous.new .env.previous || exit 1; else rm -f .env.previous; fi'
             - |-
               START_SCRIPT_TMP="$(umask 077 && mktemp)"

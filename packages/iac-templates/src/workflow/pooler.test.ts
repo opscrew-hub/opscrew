@@ -30,14 +30,16 @@ describe("the workers' env file, worker.db.env (050)", () => {
   it("is written owner-only next to app.env and release.db.env, from its deploy secret", () => {
     const content = workflow(withPooler(serverPlan()));
     const lines = content.split("\n");
-    const release = lines.findIndex((line) => line.includes("cat > /srv/apps/shop/release.db.env"));
+    const release = lines.findIndex((line) =>
+      line.includes("cat > /srv/apps/shop/.upload/release.db.env"),
+    );
     expect(lines[release + 1]?.trim()).toBe(
-      `printf '%s\\n' "\${OPSCREW_WORKER_DB_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop/worker.db.env'`,
+      `printf '%s\\n' "\${OPSCREW_WORKER_DB_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop/.upload/worker.db.env' || upload_failed`,
     );
     expect(content).toContain("    OPSCREW_WORKER_DB_ENV: ${{ secrets.OPSCREW_WORKER_DB_ENV }}\n");
     const local = workflow(withPooler(inEnvironment(localhostPlan(), { runner: "local" })));
     expect(local).toContain(
-      `printf '%s\\n' "\${OPSCREW_WORKER_DB_ENV:-}" | (umask 077 && cat > "$dir"/worker.db.env)`,
+      `printf '%s\\n' "\${OPSCREW_WORKER_DB_ENV:-}" | (umask 077 && cat > "$dir"/.upload/worker.db.env)`,
     );
   });
 

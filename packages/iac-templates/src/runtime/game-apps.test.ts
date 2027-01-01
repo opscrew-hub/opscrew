@@ -168,8 +168,8 @@ describe("two armarserver apps and one vhserver app on one Docker host (092, US7
         { path: GAME_AGENT_ENV_FILE, required: false },
       ]);
       // Each workflow writes env files only into its own app folder, never another app's.
-      expect(r.workflow.content).toContain(`${appDir(r.plan)}/app.env`);
-      expect(r.workflow.content).toContain(`${appDir(r.plan)}/${GAME_AGENT_ENV_FILE}`);
+      expect(r.workflow.content).toContain(`${appDir(r.plan)}/.upload/app.env`);
+      expect(r.workflow.content).toContain(`${appDir(r.plan)}/.upload/${GAME_AGENT_ENV_FILE}`);
       for (const other of rendered) {
         if (other.spec.id === r.spec.id) continue;
         expect(r.workflow.content).not.toContain(appDir(other.plan));

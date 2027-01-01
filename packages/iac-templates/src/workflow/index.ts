@@ -137,7 +137,7 @@ import { renderGithubPagesWorkflow } from "./github-pages";
 import { afterDeployJobs, deployJob, jobsBeforeDeploy } from "./jobs";
 import { kubernetesDeploySecretsFor, renderKubernetesWorkflow } from "./kubernetes";
 import { linuxGsmCheckScript } from "./linuxgsm";
-import { moveLongRuns, runsFromFile, STEP_SCRIPTS_FOLDER } from "./long-runs";
+import { moveLongRuns, STEP_SCRIPTS_FOLDER } from "./long-runs";
 import { closedPagePath } from "./maintenance";
 import { renderOwnSwarmWorkflow } from "./own-swarm";
 import { inFolder, pushPaths } from "./paths";
@@ -970,9 +970,9 @@ function valuesStepId(server: string): string {
 }
 
 /**
- * How a web copy's deploy step ended, for the canary's cleanup in the rollback step. A script longer
- * than GitHub allows inline moves to a file (`long-runs.ts`), which can't hold an expression, so it
- * reads these from the step's environment instead; a shorter one holds the expression as before.
+ * How a web copy's deploy step ended, for the canary's cleanup in the rollback step. That script
+ * is longer than GitHub allows inline and moves to a file (`long-runs.ts`), which can't hold an
+ * expression, so it reads these from the step's environment.
  */
 function copyOutcomeVariable(server: string): string {
   return `COPY_OUTCOME_${server.toUpperCase().replaceAll("-", "_")}`;
@@ -1269,22 +1269,6 @@ function rollbackStep(
   others: readonly string[],
   copies: readonly string[] = [],
 ): string[] {
-  const render = (outcomesInEnv: boolean) =>
-    renderRollbackStep(plan, ctx, reach, localhost, others, copies, outcomesInEnv);
-  const inline = render(false);
-  return canaryOnServer(plan) && runsFromFile(inline) ? render(true) : inline;
-}
-
-/** {@link rollbackStep}, with the copies' outcomes in the script or in the step's environment. */
-function renderRollbackStep(
-  plan: DeployPlan,
-  ctx: RuntimeContext,
-  reach: Reach,
-  localhost: LocalhostSite | undefined,
-  others: readonly string[],
-  copies: readonly string[],
-  outcomesInEnv: boolean,
-): string[] {
   const hold = (command: string) => `${reach.sh} -s -- ${command} < "$RUNNER_TEMP/opscrew-hold.sh"`;
   const script = '"$RUNNER_TEMP/opscrew-rollback-$server.sh"';
   const valid = `[[ "$MODE" == rollback && "\${IMAGE:-}" =~ ${DIGEST_REF_PATTERN} && "\${RUNNING:-}" =~ ${DIGEST_REF_PATTERN} ]]`;
@@ -1418,7 +1402,7 @@ function renderRollbackStep(
         `      code=0; ${reach.sh} -s -- ${THIS_RUN} < "$RUNNER_TEMP/canary-rollback.sh" > ${canaryOut} || code=$?`,
         '      canary_cleaned "the app server" "$code"',
         ...webCopies.flatMap((server) => [
-          `      if [[ "${outcomesInEnv ? `$${copyOutcomeVariable(server)}` : `\${{ steps.${copyStepId(server)}.outcome }}`}" != skipped ]]; then`,
+          `      if [[ "$${copyOutcomeVariable(server)}" != skipped ]]; then`,
           `        code=0; copy_server_sh ${server} ${THIS_RUN} < "$RUNNER_TEMP/canary-rollback.sh" > ${canaryOut} || code=$?`,
           `        canary_cleaned "copy server ${server}" "$code"`,
           "      fi",
@@ -1461,7 +1445,7 @@ function renderRollbackStep(
     ...copies.map(
       (name) => `    ${valuesOutcomeVariable(name)}: \${{ steps.${valuesStepId(name)}.outcome }}`,
     ),
-    ...(outcomesInEnv
+    ...(canary
       ? webCopies.map(
           (name) => `    ${copyOutcomeVariable(name)}: \${{ steps.${copyStepId(name)}.outcome }}`,
         )

@@ -321,7 +321,7 @@ stages:
                         ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot && rm -rf /srv/apps/bot/.upload && umask 077 && mkdir /srv/apps/bot/.upload' || upload_failed
                         scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/.upload/" || upload_failed
                         (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/bot/.upload/app.env' || upload_failed
-                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/bot' <<'OPSCREW_PLACE' || upload_failed
+                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/bot' <<'PLACE' || upload_failed
                         size_of() { echo $(($(wc -c < "$1"))); }
                         cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
                         reserve() {
@@ -378,7 +378,7 @@ stages:
                           rm -rf "$up"
                         }
                         (place "$1")
-                        OPSCREW_PLACE
+                        PLACE
                         ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous.new && mv -f .env.previous.new .env.previous || exit 1; else rm -f .env.previous; fi'
                         START_SCRIPT_TMP="$(umask 077 && mktemp)"
                         cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"
@@ -962,7 +962,7 @@ stages:
                         ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot && rm -rf /srv/apps/bot/.upload && umask 077 && mkdir /srv/apps/bot/.upload' || upload_failed
                         scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/.upload/" || upload_failed
                         (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/bot/.upload/app.env' || upload_failed
-                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/bot' <<'OPSCREW_PLACE' || upload_failed
+                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/bot' <<'PLACE' || upload_failed
                         size_of() { echo $(($(wc -c < "$1"))); }
                         cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
                         reserve() {
@@ -1019,7 +1019,7 @@ stages:
                           rm -rf "$up"
                         }
                         (place "$1")
-                        OPSCREW_PLACE
+                        PLACE
                         ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous.new && mv -f .env.previous.new .env.previous || exit 1; else rm -f .env.previous; fi'
                         START_SCRIPT_TMP="$(umask 077 && mktemp)"
                         cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"
@@ -1800,7 +1800,7 @@ stages:
                         ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot && rm -rf /srv/apps/bot/.upload && umask 077 && mkdir /srv/apps/bot/.upload' || upload_failed
                         scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/.upload/" || upload_failed
                         (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/bot/.upload/app.env' || upload_failed
-                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/bot' <<'OPSCREW_PLACE' || upload_failed
+                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/bot' <<'PLACE' || upload_failed
                         size_of() { echo $(($(wc -c < "$1"))); }
                         cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
                         reserve() {
@@ -1857,7 +1857,7 @@ stages:
                           rm -rf "$up"
                         }
                         (place "$1")
-                        OPSCREW_PLACE
+                        PLACE
                         ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous.new && mv -f .env.previous.new .env.previous || exit 1; else rm -f .env.previous; fi'
                         START_SCRIPT_TMP="$(umask 077 && mktemp)"
                         cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"
@@ -2397,7 +2397,7 @@ stages:
                         ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot && rm -rf /srv/apps/bot/.upload && umask 077 && mkdir /srv/apps/bot/.upload' || upload_failed
                         scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/.upload/" || upload_failed
                         (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/bot/.upload/app.env' || upload_failed
-                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/bot' <<'OPSCREW_PLACE' || upload_failed
+                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/bot' <<'PLACE' || upload_failed
                         size_of() { echo $(($(wc -c < "$1"))); }
                         cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
                         reserve() {
@@ -2454,7 +2454,7 @@ stages:
                           rm -rf "$up"
                         }
                         (place "$1")
-                        OPSCREW_PLACE
+                        PLACE
                         ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous.new && mv -f .env.previous.new .env.previous || exit 1; else rm -f .env.previous; fi'
                         START_SCRIPT_TMP="$(umask 077 && mktemp)"
                         cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"
@@ -3094,7 +3094,7 @@ pipelines:
                   - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/.upload/" || upload_failed
                   - (printf '%s\\n' "\${OPSCREW_APP_ENV:-}") | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/bot/.upload/app.env' || upload_failed
                   - |-
-                    ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/bot' <<'OPSCREW_PLACE' || upload_failed
+                    ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/bot' <<'PLACE' || upload_failed
                     size_of() { echo $(($(wc -c < "$1"))); }
                     cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
                     reserve() {
@@ -3151,7 +3151,7 @@ pipelines:
                       rm -rf "$up"
                     }
                     (place "$1")
-                    OPSCREW_PLACE
+                    PLACE
                   - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous.new && mv -f .env.previous.new .env.previous || exit 1; else rm -f .env.previous; fi'
                   - |-
                     START_SCRIPT_TMP="$(umask 077 && mktemp)"
@@ -3669,7 +3669,7 @@ pipelines:
             - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/.upload/" || upload_failed
             - (printf '%s\\n' "\${OPSCREW_APP_ENV:-}") | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/bot/.upload/app.env' || upload_failed
             - |-
-              ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/bot' <<'OPSCREW_PLACE' || upload_failed
+              ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/bot' <<'PLACE' || upload_failed
               size_of() { echo $(($(wc -c < "$1"))); }
               cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
               reserve() {
@@ -3726,7 +3726,7 @@ pipelines:
                 rm -rf "$up"
               }
               (place "$1")
-              OPSCREW_PLACE
+              PLACE
             - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous.new && mv -f .env.previous.new .env.previous || exit 1; else rm -f .env.previous; fi'
             - |-
               START_SCRIPT_TMP="$(umask 077 && mktemp)"
@@ -4387,7 +4387,7 @@ pipelines:
                   - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/.upload/" || upload_failed
                   - (printf '%s\\n' "\${OPSCREW_APP_ENV:-}") | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/bot/.upload/app.env' || upload_failed
                   - |-
-                    ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/bot' <<'OPSCREW_PLACE' || upload_failed
+                    ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/bot' <<'PLACE' || upload_failed
                     size_of() { echo $(($(wc -c < "$1"))); }
                     cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
                     reserve() {
@@ -4444,7 +4444,7 @@ pipelines:
                       rm -rf "$up"
                     }
                     (place "$1")
-                    OPSCREW_PLACE
+                    PLACE
                   - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous.new && mv -f .env.previous.new .env.previous || exit 1; else rm -f .env.previous; fi'
                   - |-
                     START_SCRIPT_TMP="$(umask 077 && mktemp)"
@@ -4918,7 +4918,7 @@ pipelines:
             - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/.upload/" || upload_failed
             - (printf '%s\\n' "\${OPSCREW_APP_ENV:-}") | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/bot/.upload/app.env' || upload_failed
             - |-
-              ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/bot' <<'OPSCREW_PLACE' || upload_failed
+              ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/bot' <<'PLACE' || upload_failed
               size_of() { echo $(($(wc -c < "$1"))); }
               cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
               reserve() {
@@ -4975,7 +4975,7 @@ pipelines:
                 rm -rf "$up"
               }
               (place "$1")
-              OPSCREW_PLACE
+              PLACE
             - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous.new && mv -f .env.previous.new .env.previous || exit 1; else rm -f .env.previous; fi'
             - |-
               START_SCRIPT_TMP="$(umask 077 && mktemp)"
@@ -5847,7 +5847,7 @@ jobs:
           scp -r "\${ssh_opts[@]}" opscrew/runtime/compose.yaml "deploy@\${HOST}:/srv/apps/bot/.upload/" || upload_failed
           printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/bot/.upload/app.env' || upload_failed
           printf '%s\\n' "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -rf /srv/apps/bot/.values.before && umask 077 && mkdir /srv/apps/bot/.values.before && for f in app.env mask.re; do if [ -f /srv/apps/bot/$f ]; then cp -p /srv/apps/bot/$f /srv/apps/bot/.values.before/ || exit 1; fi; done && cat > /srv/apps/bot/.values.before/run' || upload_failed
-          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'sh -s -- /srv/apps/bot' <<'OPSCREW_PLACE' || upload_failed
+          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'sh -s -- /srv/apps/bot' <<'PLACE' || upload_failed
           size_of() { echo $(($(wc -c < "$1"))); }
           cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
           reserve() {
@@ -5904,7 +5904,7 @@ jobs:
             rm -rf "$up"
           }
           (place "$1")
-          OPSCREW_PLACE
+          PLACE
       - id: start
         name: Start the new version
         env:
@@ -6869,7 +6869,7 @@ jobs:
           scp -r "\${ssh_opts[@]}" opscrew/runtime/compose.yaml "deploy@\${HOST}:/srv/apps/bot/.upload/" || upload_failed
           printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/bot/.upload/app.env' || upload_failed
           printf '%s\\n' "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -rf /srv/apps/bot/.values.before && umask 077 && mkdir /srv/apps/bot/.values.before && for f in app.env mask.re; do if [ -f /srv/apps/bot/$f ]; then cp -p /srv/apps/bot/$f /srv/apps/bot/.values.before/ || exit 1; fi; done && cat > /srv/apps/bot/.values.before/run' || upload_failed
-          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'sh -s -- /srv/apps/bot' <<'OPSCREW_PLACE' || upload_failed
+          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'sh -s -- /srv/apps/bot' <<'PLACE' || upload_failed
           size_of() { echo $(($(wc -c < "$1"))); }
           cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
           reserve() {
@@ -6926,7 +6926,7 @@ jobs:
             rm -rf "$up"
           }
           (place "$1")
-          OPSCREW_PLACE
+          PLACE
       - id: start
         name: Start the new version
         env:
@@ -7870,7 +7870,7 @@ jobs:
           scp -r "\${ssh_opts[@]}" opscrew/runtime/compose.yaml "deploy@\${HOST}:/srv/apps/bot/.upload/" || upload_failed
           printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/bot/.upload/app.env' || upload_failed
           printf '%s\\n' "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -rf /srv/apps/bot/.values.before && umask 077 && mkdir /srv/apps/bot/.values.before && for f in app.env mask.re; do if [ -f /srv/apps/bot/$f ]; then cp -p /srv/apps/bot/$f /srv/apps/bot/.values.before/ || exit 1; fi; done && cat > /srv/apps/bot/.values.before/run' || upload_failed
-          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'sh -s -- /srv/apps/bot' <<'OPSCREW_PLACE' || upload_failed
+          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'sh -s -- /srv/apps/bot' <<'PLACE' || upload_failed
           size_of() { echo $(($(wc -c < "$1"))); }
           cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
           reserve() {
@@ -7927,7 +7927,7 @@ jobs:
             rm -rf "$up"
           }
           (place "$1")
-          OPSCREW_PLACE
+          PLACE
       - id: start
         name: Start the new version
         env:
@@ -9170,7 +9170,7 @@ jobs:
           scp -r "\${ssh_opts[@]}" opscrew/runtime/compose.yaml "deploy@\${HOST}:/srv/apps/bot/.upload/" || upload_failed
           printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/bot/.upload/app.env' || upload_failed
           printf '%s\\n' "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -rf /srv/apps/bot/.values.before && umask 077 && mkdir /srv/apps/bot/.values.before && for f in app.env mask.re; do if [ -f /srv/apps/bot/$f ]; then cp -p /srv/apps/bot/$f /srv/apps/bot/.values.before/ || exit 1; fi; done && cat > /srv/apps/bot/.values.before/run' || upload_failed
-          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'sh -s -- /srv/apps/bot' <<'OPSCREW_PLACE' || upload_failed
+          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'sh -s -- /srv/apps/bot' <<'PLACE' || upload_failed
           size_of() { echo $(($(wc -c < "$1"))); }
           cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
           reserve() {
@@ -9227,7 +9227,7 @@ jobs:
             rm -rf "$up"
           }
           (place "$1")
-          OPSCREW_PLACE
+          PLACE
       - id: start
         name: Start the new version
         env:
@@ -10181,7 +10181,7 @@ deploy:
     - scp -P 22 -i ~/.ssh/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/.upload/" || upload_failed
     - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/bot/.upload/app.env' || upload_failed
     - |-
-      ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/bot' <<'OPSCREW_PLACE' || upload_failed
+      ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/bot' <<'PLACE' || upload_failed
       size_of() { echo $(($(wc -c < "$1"))); }
       cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
       reserve() {
@@ -10238,7 +10238,7 @@ deploy:
         rm -rf "$up"
       }
       (place "$1")
-      OPSCREW_PLACE
+      PLACE
     - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous.new && mv -f .env.previous.new .env.previous || exit 1; else rm -f .env.previous; fi'
     - |-
       START_SCRIPT_TMP="$(umask 077 && mktemp)"
@@ -10725,7 +10725,7 @@ rollback:
     - scp -P 22 -i ~/.ssh/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/.upload/" || upload_failed
     - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/bot/.upload/app.env' || upload_failed
     - |-
-      ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/bot' <<'OPSCREW_PLACE' || upload_failed
+      ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/bot' <<'PLACE' || upload_failed
       size_of() { echo $(($(wc -c < "$1"))); }
       cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
       reserve() {
@@ -10782,7 +10782,7 @@ rollback:
         rm -rf "$up"
       }
       (place "$1")
-      OPSCREW_PLACE
+      PLACE
     - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous.new && mv -f .env.previous.new .env.previous || exit 1; else rm -f .env.previous; fi'
     - |-
       START_SCRIPT_TMP="$(umask 077 && mktemp)"
@@ -11486,7 +11486,7 @@ deploy:
     - scp -P 22 -i ~/.ssh/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/.upload/" || upload_failed
     - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/bot/.upload/app.env' || upload_failed
     - |-
-      ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/bot' <<'OPSCREW_PLACE' || upload_failed
+      ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/bot' <<'PLACE' || upload_failed
       size_of() { echo $(($(wc -c < "$1"))); }
       cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
       reserve() {
@@ -11543,7 +11543,7 @@ deploy:
         rm -rf "$up"
       }
       (place "$1")
-      OPSCREW_PLACE
+      PLACE
     - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous.new && mv -f .env.previous.new .env.previous || exit 1; else rm -f .env.previous; fi'
     - |-
       START_SCRIPT_TMP="$(umask 077 && mktemp)"
@@ -11986,7 +11986,7 @@ rollback:
     - scp -P 22 -i ~/.ssh/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/.upload/" || upload_failed
     - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/bot/.upload/app.env' || upload_failed
     - |-
-      ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/bot' <<'OPSCREW_PLACE' || upload_failed
+      ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/bot' <<'PLACE' || upload_failed
       size_of() { echo $(($(wc -c < "$1"))); }
       cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
       reserve() {
@@ -12043,7 +12043,7 @@ rollback:
         rm -rf "$up"
       }
       (place "$1")
-      OPSCREW_PLACE
+      PLACE
     - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous.new && mv -f .env.previous.new .env.previous || exit 1; else rm -f .env.previous; fi'
     - |-
       START_SCRIPT_TMP="$(umask 077 && mktemp)"

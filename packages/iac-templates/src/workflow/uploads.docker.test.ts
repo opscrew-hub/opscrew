@@ -47,7 +47,7 @@ function strings(node: unknown): string[] {
 function uploadOf(script: string): string {
   const lines = script.split("\n");
   const from = lines.indexOf("upload_failed() {");
-  const to = lines.indexOf("OPSCREW_PLACE", from);
+  const to = lines.indexOf("PLACE", from);
   expect(from, script.slice(0, 400)).toBeGreaterThan(-1);
   expect(to).toBeGreaterThan(from);
   return lines.slice(from, to + 1).join("\n");

@@ -1398,7 +1398,7 @@ jobs:
           esac
           SNAPSHOT
           printf '%s\\n' "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -rf /srv/apps/docs/.values.before && umask 077 && mkdir /srv/apps/docs/.values.before && for f in app.env mask.re; do if [ -f /srv/apps/docs/$f ]; then cp -p /srv/apps/docs/$f /srv/apps/docs/.values.before/ || exit 1; fi; done && cat > /srv/apps/docs/.values.before/run' || upload_failed
-          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'sh -s -- /srv/apps/docs' <<'OPSCREW_PLACE' || upload_failed
+          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'sh -s -- /srv/apps/docs' <<'PLACE' || upload_failed
           size_of() { echo $(($(wc -c < "$1"))); }
           cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
           reserve() {
@@ -1455,7 +1455,7 @@ jobs:
             rm -rf "$up"
           }
           (place "$1")
-          OPSCREW_PLACE
+          PLACE
       - id: start
         name: Start the new version
         env:
