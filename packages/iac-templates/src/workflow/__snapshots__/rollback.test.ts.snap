@@ -266,6 +266,11 @@ exports[`the deploy job per strategy > matches the snapshot for recreate 1`] = `
                 *" $_about_part "*)
                   _about_file="$(part_file "$_about_part")"
                   _about_image="$(part_image "$_about_part")"
+                  if [ -n "$_about_image" ]; then
+                    _about_runs="$(docker compose ps -aq "$_about_part" 2> /dev/null | head -n 1)"
+                    _about_runs="$(docker inspect -f '{{.Config.Image}}' "$_about_runs" 2> /dev/null || true)"
+                    case "$_about_runs" in *[!A-Za-z0-9._/:@-]*) ;; *?@sha256:*) _about_image="$_about_runs" ;; esac
+                  fi
                   if [ -n "$_about_image" ]; then _about_image=",\\"image\\":\\"$_about_image\\""; fi
                   _about_generation=""
                   case " $SNAPSHOT_ONLINE " in *" $_about_part "*) ;; *) if [ -f .snapshots/generations ]; then _about_generation="$(awk -v s="$_about_part" '$1 == s && $2 ~ /^[1-9][0-9]*$/ { g = $2 } END { if (g != "") print g }' .snapshots/generations)"; fi ;; esac
@@ -2059,6 +2064,11 @@ exports[`the deploy job per strategy > matches the snapshot for rolling 1`] = `
                 *" $_about_part "*)
                   _about_file="$(part_file "$_about_part")"
                   _about_image="$(part_image "$_about_part")"
+                  if [ -n "$_about_image" ]; then
+                    _about_runs="$(docker compose ps -aq "$_about_part" 2> /dev/null | head -n 1)"
+                    _about_runs="$(docker inspect -f '{{.Config.Image}}' "$_about_runs" 2> /dev/null || true)"
+                    case "$_about_runs" in *[!A-Za-z0-9._/:@-]*) ;; *?@sha256:*) _about_image="$_about_runs" ;; esac
+                  fi
                   if [ -n "$_about_image" ]; then _about_image=",\\"image\\":\\"$_about_image\\""; fi
                   _about_generation=""
                   case " $SNAPSHOT_ONLINE " in *" $_about_part "*) ;; *) if [ -f .snapshots/generations ]; then _about_generation="$(awk -v s="$_about_part" '$1 == s && $2 ~ /^[1-9][0-9]*$/ { g = $2 } END { if (g != "") print g }' .snapshots/generations)"; fi ;; esac
@@ -3904,6 +3914,11 @@ exports[`the deploy job per strategy > matches the snapshot with services, worke
                 *" $_about_part "*)
                   _about_file="$(part_file "$_about_part")"
                   _about_image="$(part_image "$_about_part")"
+                  if [ -n "$_about_image" ]; then
+                    _about_runs="$(docker compose ps -aq "$_about_part" 2> /dev/null | head -n 1)"
+                    _about_runs="$(docker inspect -f '{{.Config.Image}}' "$_about_runs" 2> /dev/null || true)"
+                    case "$_about_runs" in *[!A-Za-z0-9._/:@-]*) ;; *?@sha256:*) _about_image="$_about_runs" ;; esac
+                  fi
                   if [ -n "$_about_image" ]; then _about_image=",\\"image\\":\\"$_about_image\\""; fi
                   _about_generation=""
                   case " $SNAPSHOT_ONLINE " in *" $_about_part "*) ;; *) if [ -f .snapshots/generations ]; then _about_generation="$(awk -v s="$_about_part" '$1 == s && $2 ~ /^[1-9][0-9]*$/ { g = $2 } END { if (g != "") print g }' .snapshots/generations)"; fi ;; esac

@@ -306,6 +306,11 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
                 *" $_about_part "*)
                   _about_file="$(part_file "$_about_part")"
                   _about_image="$(part_image "$_about_part")"
+                  if [ -n "$_about_image" ]; then
+                    _about_runs="$(docker compose ps -aq "$_about_part" 2> /dev/null | head -n 1)"
+                    _about_runs="$(docker inspect -f '{{.Config.Image}}' "$_about_runs" 2> /dev/null || true)"
+                    case "$_about_runs" in *[!A-Za-z0-9._/:@-]*) ;; *?@sha256:*) _about_image="$_about_runs" ;; esac
+                  fi
                   if [ -n "$_about_image" ]; then _about_image=",\\"image\\":\\"$_about_image\\""; fi
                   _about_generation=""
                   case " $SNAPSHOT_ONLINE " in *" $_about_part "*) ;; *) if [ -f .snapshots/generations ]; then _about_generation="$(awk -v s="$_about_part" '$1 == s && $2 ~ /^[1-9][0-9]*$/ { g = $2 } END { if (g != "") print g }' .snapshots/generations)"; fi ;; esac
@@ -626,7 +631,18 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
             fi
             rm -f .stopped
           fi
-          if [ "$MODE" = deploy ] && [ -n "$running" ] && [ "\${running##*@sha256:}" != "\${target##*@sha256:}" ]; then
+          _moved=""
+          if [ "$MODE" = deploy ] && [ -n "$running" ]; then
+            _moved=""; _absent=""
+            for _service in db docs; do
+              _id="$(docker compose ps -q "$_service" 2> /dev/null || true)"
+              if [ -z "$_id" ]; then _absent="$_absent --skip $_service"; continue; fi
+              _runs="$(docker inspect -f '{{.Config.Image}}' "$_id" 2> /dev/null || true)"
+              _next="$(docker compose config --images "$_service" 2> /dev/null || true)"
+              if [ -z "$_runs" ] || [ "$_runs" != "$_next" ]; then _moved="$_moved $_service"; fi
+            done
+          fi
+          if [ "$MODE" = deploy ] && [ -n "$running" ] && { [ "\${running##*@sha256:}" != "\${target##*@sha256:}" ] || [ -n "$_moved" ]; }; then
             skip=""
             for part in db docs; do
               if [ -z "$(docker compose ps -aq "$part")" ]; then skip="$skip --skip $part"; fi
@@ -834,6 +850,11 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
                 *" $_about_part "*)
                   _about_file="$(part_file "$_about_part")"
                   _about_image="$(part_image "$_about_part")"
+                  if [ -n "$_about_image" ]; then
+                    _about_runs="$(docker compose ps -aq "$_about_part" 2> /dev/null | head -n 1)"
+                    _about_runs="$(docker inspect -f '{{.Config.Image}}' "$_about_runs" 2> /dev/null || true)"
+                    case "$_about_runs" in *[!A-Za-z0-9._/:@-]*) ;; *?@sha256:*) _about_image="$_about_runs" ;; esac
+                  fi
                   if [ -n "$_about_image" ]; then _about_image=",\\"image\\":\\"$_about_image\\""; fi
                   _about_generation=""
                   case " $SNAPSHOT_ONLINE " in *" $_about_part "*) ;; *) if [ -f .snapshots/generations ]; then _about_generation="$(awk -v s="$_about_part" '$1 == s && $2 ~ /^[1-9][0-9]*$/ { g = $2 } END { if (g != "") print g }' .snapshots/generations)"; fi ;; esac
@@ -1154,7 +1175,18 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
             fi
             rm -f .stopped
           fi
-          if [ "$MODE" = deploy ] && [ -n "$running" ] && [ "\${running##*@sha256:}" != "\${target##*@sha256:}" ]; then
+          _moved=""
+          if [ "$MODE" = deploy ] && [ -n "$running" ]; then
+            _moved=""; _absent=""
+            for _service in orders; do
+              _id="$(docker compose ps -q "$_service" 2> /dev/null || true)"
+              if [ -z "$_id" ]; then _absent="$_absent --skip $_service"; continue; fi
+              _runs="$(docker inspect -f '{{.Config.Image}}' "$_id" 2> /dev/null || true)"
+              _next="$(docker compose config --images "$_service" 2> /dev/null || true)"
+              if [ -z "$_runs" ] || [ "$_runs" != "$_next" ]; then _moved="$_moved $_service"; fi
+            done
+          fi
+          if [ "$MODE" = deploy ] && [ -n "$running" ] && { [ "\${running##*@sha256:}" != "\${target##*@sha256:}" ] || [ -n "$_moved" ]; }; then
             skip=""
             for part in orders; do
               if [ -z "$(docker compose ps -aq "$part")" ]; then skip="$skip --skip $part"; fi
@@ -1349,6 +1381,11 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
                 *" $_about_part "*)
                   _about_file="$(part_file "$_about_part")"
                   _about_image="$(part_image "$_about_part")"
+                  if [ -n "$_about_image" ]; then
+                    _about_runs="$(docker compose ps -aq "$_about_part" 2> /dev/null | head -n 1)"
+                    _about_runs="$(docker inspect -f '{{.Config.Image}}' "$_about_runs" 2> /dev/null || true)"
+                    case "$_about_runs" in *[!A-Za-z0-9._/:@-]*) ;; *?@sha256:*) _about_image="$_about_runs" ;; esac
+                  fi
                   if [ -n "$_about_image" ]; then _about_image=",\\"image\\":\\"$_about_image\\""; fi
                   _about_generation=""
                   case " $SNAPSHOT_ONLINE " in *" $_about_part "*) ;; *) if [ -f .snapshots/generations ]; then _about_generation="$(awk -v s="$_about_part" '$1 == s && $2 ~ /^[1-9][0-9]*$/ { g = $2 } END { if (g != "") print g }' .snapshots/generations)"; fi ;; esac
@@ -2705,6 +2742,29 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
           if [ "$MODE" != rollback ] || ! docker image inspect "$APP_IMAGE" > /dev/null 2>&1; then
             docker compose pull
           fi
+          if [ "$MODE" = deploy ]; then
+            _moved=""; _absent=""
+            for _service in cache; do
+              _id="$(docker compose ps -q "$_service" 2> /dev/null || true)"
+              if [ -z "$_id" ]; then _absent="$_absent --skip $_service"; continue; fi
+              _runs="$(docker inspect -f '{{.Config.Image}}' "$_id" 2> /dev/null || true)"
+              _next="$(docker compose config --images "$_service" 2> /dev/null || true)"
+              if [ -z "$_runs" ] || [ "$_runs" != "$_next" ]; then _moved="$_moved $_service"; fi
+            done
+            if [ -n "$_moved" ]; then
+              OPSCREW_SNAPSHOT_FUNCTIONS=1 . ./snapshot.sh
+              if [ -n "$(snapshot_version)" ]; then
+                _before=0
+                snapshot_cmd_take release $_absent > /dev/null || _before=$?
+                case "$_before" in
+                  0) printf 'OpsCrew took a snapshot of the data before this release, which starts these services on another image:%s. A rollback to the previous version can restore it.\\n' "$_moved" ;;
+                  2) printf '::warning::The disk that holds %s has less than 1 GiB or 10%% free, so OpsCrew takes no snapshot of the data this time, and a rollback can'\\''t restore it to this moment. Free some space, or keep fewer snapshots (deploy.keepSnapshots in opscrew/plan.yaml).\\n' "$APPS_DIR"/shop ;;
+                  *) printf '::error::The snapshot of the data before this release failed, so the new version was not started and the previous version keeps serving. The copies'\\'' output stays on the server in %s/.snapshots/snapshot.log (it can quote data from the database, so it is not printed here; opscrew/RUNBOOK.md has the SSH command). Fix its cause and push again, or set deploy.snapshots: false in opscrew/plan.yaml to deploy without snapshots.\\n' "$APPS_DIR"/shop; exit 1 ;;
+                esac
+                _snapshot_done=1
+              fi
+            fi
+          fi
           docker compose up -d --no-deps --wait cache
           published() { [ "$(docker compose port "$1" "$2" 2> /dev/null)" = "$3" ]; }
           if ! published cache 6379 10.200.4.1:6379; then
@@ -2818,7 +2878,7 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
           fi
           if [ "$MODE" = deploy ] && [ -f .move.waiting ]; then echo '::notice::A move to this server is under way (opscrew retarget), so this deploy starts the app before the switch. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.'; fi
           if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots shop$'; then crontab -l | grep -v ' # opscrew-snapshots shop$' | crontab -; fi
-          if [ "$MODE" = deploy ] && [ -n "$running" ] && [ "$running" != "$target" ]; then
+          if [ "$MODE" = deploy ] && [ -n "$running" ] && [ "$running" != "$target" ] && [ -z "\${_snapshot_done:-}" ]; then
             OPSCREW_SNAPSHOT_FUNCTIONS=1 . ./snapshot.sh
             snap=0
             snapshot_cmd_take release > /dev/null || snap=$?

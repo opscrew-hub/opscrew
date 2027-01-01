@@ -485,6 +485,29 @@ pipelines:
                     if [ "$MODE" != rollback ] || ! docker image inspect "$APP_IMAGE" > /dev/null 2>&1; then
                       docker compose pull
                     fi
+                    if [ "$MODE" = deploy ]; then
+                      _moved=""; _absent=""
+                      for _service in db; do
+                        _id="$(docker compose ps -q "$_service" 2> /dev/null || true)"
+                        if [ -z "$_id" ]; then _absent="$_absent --skip $_service"; continue; fi
+                        _runs="$(docker inspect -f '{{.Config.Image}}' "$_id" 2> /dev/null || true)"
+                        _next="$(docker compose config --images "$_service" 2> /dev/null || true)"
+                        if [ -z "$_runs" ] || [ "$_runs" != "$_next" ]; then _moved="$_moved $_service"; fi
+                      done
+                      if [ -n "$_moved" ]; then
+                        OPSCREW_SNAPSHOT_FUNCTIONS=1 . ./snapshot.sh
+                        if [ -n "$(snapshot_version)" ]; then
+                          _before=0
+                          snapshot_cmd_take release $_absent > /dev/null || _before=$?
+                          case "$_before" in
+                            0) printf 'OpsCrew took a snapshot of the data before this release, which starts these services on another image:%s. A rollback to the previous version can restore it.\\n' "$_moved" ;;
+                            2) printf '::warning::The disk that holds %s has less than 1 GiB or 10%% free, so OpsCrew takes no snapshot of the data this time, and a rollback can'\\''t restore it to this moment. Free some space, or keep fewer snapshots (deploy.keepSnapshots in opscrew/plan.yaml).\\n' "$APPS_DIR"/shop ;;
+                            *) printf '::error::The snapshot of the data before this release failed, so the new version was not started and the previous version keeps serving. The copies'\\'' output stays on the server in %s/.snapshots/snapshot.log (it can quote data from the database, so it is not printed here; opscrew/RUNBOOK.md has the SSH command). Fix its cause and push again, or set deploy.snapshots: false in opscrew/plan.yaml to deploy without snapshots.\\n' "$APPS_DIR"/shop; exit 1 ;;
+                          esac
+                          _snapshot_done=1
+                        fi
+                      fi
+                    fi
                     docker compose up -d --no-deps --wait db
                     install_edge() {
                     mkdir -p "$EDGE_DIR"/sites "$EDGE_DIR"/tls
@@ -589,7 +612,7 @@ pipelines:
                     fi
                     if [ "$MODE" = deploy ] && [ -f .move.waiting ]; then echo '::notice::A move to this server is under way (opscrew retarget), so this deploy starts the app before the switch. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.'; fi
                     if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots shop$'; then crontab -l | grep -v ' # opscrew-snapshots shop$' | crontab -; fi
-                    if [ "$MODE" = deploy ] && [ -n "$running" ] && [ "$running" != "$target" ]; then
+                    if [ "$MODE" = deploy ] && [ -n "$running" ] && [ "$running" != "$target" ] && [ -z "\${_snapshot_done:-}" ]; then
                       OPSCREW_SNAPSHOT_FUNCTIONS=1 . ./snapshot.sh
                       snap=0
                       snapshot_cmd_take release > /dev/null || snap=$?
@@ -1431,6 +1454,29 @@ pipelines:
               if [ "$MODE" != rollback ] || ! docker image inspect "$APP_IMAGE" > /dev/null 2>&1; then
                 docker compose pull
               fi
+              if [ "$MODE" = deploy ]; then
+                _moved=""; _absent=""
+                for _service in db; do
+                  _id="$(docker compose ps -q "$_service" 2> /dev/null || true)"
+                  if [ -z "$_id" ]; then _absent="$_absent --skip $_service"; continue; fi
+                  _runs="$(docker inspect -f '{{.Config.Image}}' "$_id" 2> /dev/null || true)"
+                  _next="$(docker compose config --images "$_service" 2> /dev/null || true)"
+                  if [ -z "$_runs" ] || [ "$_runs" != "$_next" ]; then _moved="$_moved $_service"; fi
+                done
+                if [ -n "$_moved" ]; then
+                  OPSCREW_SNAPSHOT_FUNCTIONS=1 . ./snapshot.sh
+                  if [ -n "$(snapshot_version)" ]; then
+                    _before=0
+                    snapshot_cmd_take release $_absent > /dev/null || _before=$?
+                    case "$_before" in
+                      0) printf 'OpsCrew took a snapshot of the data before this release, which starts these services on another image:%s. A rollback to the previous version can restore it.\\n' "$_moved" ;;
+                      2) printf '::warning::The disk that holds %s has less than 1 GiB or 10%% free, so OpsCrew takes no snapshot of the data this time, and a rollback can'\\''t restore it to this moment. Free some space, or keep fewer snapshots (deploy.keepSnapshots in opscrew/plan.yaml).\\n' "$APPS_DIR"/shop ;;
+                      *) printf '::error::The snapshot of the data before this release failed, so the new version was not started and the previous version keeps serving. The copies'\\'' output stays on the server in %s/.snapshots/snapshot.log (it can quote data from the database, so it is not printed here; opscrew/RUNBOOK.md has the SSH command). Fix its cause and push again, or set deploy.snapshots: false in opscrew/plan.yaml to deploy without snapshots.\\n' "$APPS_DIR"/shop; exit 1 ;;
+                    esac
+                    _snapshot_done=1
+                  fi
+                fi
+              fi
               docker compose up -d --no-deps --wait db
               install_edge() {
               mkdir -p "$EDGE_DIR"/sites "$EDGE_DIR"/tls
@@ -1535,7 +1581,7 @@ pipelines:
               fi
               if [ "$MODE" = deploy ] && [ -f .move.waiting ]; then echo '::notice::A move to this server is under way (opscrew retarget), so this deploy starts the app before the switch. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.'; fi
               if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots shop$'; then crontab -l | grep -v ' # opscrew-snapshots shop$' | crontab -; fi
-              if [ "$MODE" = deploy ] && [ -n "$running" ] && [ "$running" != "$target" ]; then
+              if [ "$MODE" = deploy ] && [ -n "$running" ] && [ "$running" != "$target" ] && [ -z "\${_snapshot_done:-}" ]; then
                 OPSCREW_SNAPSHOT_FUNCTIONS=1 . ./snapshot.sh
                 snap=0
                 snapshot_cmd_take release > /dev/null || snap=$?
@@ -2521,6 +2567,29 @@ pipelines:
                     if [ "$MODE" != rollback ] || ! docker image inspect "$APP_IMAGE" > /dev/null 2>&1; then
                       docker compose pull
                     fi
+                    if [ "$MODE" = deploy ]; then
+                      _moved=""; _absent=""
+                      for _service in db; do
+                        _id="$(docker compose ps -q "$_service" 2> /dev/null || true)"
+                        if [ -z "$_id" ]; then _absent="$_absent --skip $_service"; continue; fi
+                        _runs="$(docker inspect -f '{{.Config.Image}}' "$_id" 2> /dev/null || true)"
+                        _next="$(docker compose config --images "$_service" 2> /dev/null || true)"
+                        if [ -z "$_runs" ] || [ "$_runs" != "$_next" ]; then _moved="$_moved $_service"; fi
+                      done
+                      if [ -n "$_moved" ]; then
+                        OPSCREW_SNAPSHOT_FUNCTIONS=1 . ./snapshot.sh
+                        if [ -n "$(snapshot_version)" ]; then
+                          _before=0
+                          snapshot_cmd_take release $_absent > /dev/null || _before=$?
+                          case "$_before" in
+                            0) printf 'OpsCrew took a snapshot of the data before this release, which starts these services on another image:%s. A rollback to the previous version can restore it.\\n' "$_moved" ;;
+                            2) printf '::warning::The disk that holds %s has less than 1 GiB or 10%% free, so OpsCrew takes no snapshot of the data this time, and a rollback can'\\''t restore it to this moment. Free some space, or keep fewer snapshots (deploy.keepSnapshots in opscrew/plan.yaml).\\n' "$APPS_DIR"/shop ;;
+                            *) printf '::error::The snapshot of the data before this release failed, so the new version was not started and the previous version keeps serving. The copies'\\'' output stays on the server in %s/.snapshots/snapshot.log (it can quote data from the database, so it is not printed here; opscrew/RUNBOOK.md has the SSH command). Fix its cause and push again, or set deploy.snapshots: false in opscrew/plan.yaml to deploy without snapshots.\\n' "$APPS_DIR"/shop; exit 1 ;;
+                          esac
+                          _snapshot_done=1
+                        fi
+                      fi
+                    fi
                     docker compose up -d --no-deps --wait db
                     install_edge() {
                     mkdir -p "$EDGE_DIR"/sites "$EDGE_DIR"/tls
@@ -2625,7 +2694,7 @@ pipelines:
                     fi
                     if [ "$MODE" = deploy ] && [ -f .move.waiting ]; then echo '::notice::A move to this server is under way (opscrew retarget), so this deploy starts the app before the switch. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.'; fi
                     if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots shop$'; then crontab -l | grep -v ' # opscrew-snapshots shop$' | crontab -; fi
-                    if [ "$MODE" = deploy ] && [ -n "$running" ] && [ "$running" != "$target" ]; then
+                    if [ "$MODE" = deploy ] && [ -n "$running" ] && [ "$running" != "$target" ] && [ -z "\${_snapshot_done:-}" ]; then
                       OPSCREW_SNAPSHOT_FUNCTIONS=1 . ./snapshot.sh
                       snap=0
                       snapshot_cmd_take release > /dev/null || snap=$?
@@ -3467,6 +3536,29 @@ pipelines:
               if [ "$MODE" != rollback ] || ! docker image inspect "$APP_IMAGE" > /dev/null 2>&1; then
                 docker compose pull
               fi
+              if [ "$MODE" = deploy ]; then
+                _moved=""; _absent=""
+                for _service in db; do
+                  _id="$(docker compose ps -q "$_service" 2> /dev/null || true)"
+                  if [ -z "$_id" ]; then _absent="$_absent --skip $_service"; continue; fi
+                  _runs="$(docker inspect -f '{{.Config.Image}}' "$_id" 2> /dev/null || true)"
+                  _next="$(docker compose config --images "$_service" 2> /dev/null || true)"
+                  if [ -z "$_runs" ] || [ "$_runs" != "$_next" ]; then _moved="$_moved $_service"; fi
+                done
+                if [ -n "$_moved" ]; then
+                  OPSCREW_SNAPSHOT_FUNCTIONS=1 . ./snapshot.sh
+                  if [ -n "$(snapshot_version)" ]; then
+                    _before=0
+                    snapshot_cmd_take release $_absent > /dev/null || _before=$?
+                    case "$_before" in
+                      0) printf 'OpsCrew took a snapshot of the data before this release, which starts these services on another image:%s. A rollback to the previous version can restore it.\\n' "$_moved" ;;
+                      2) printf '::warning::The disk that holds %s has less than 1 GiB or 10%% free, so OpsCrew takes no snapshot of the data this time, and a rollback can'\\''t restore it to this moment. Free some space, or keep fewer snapshots (deploy.keepSnapshots in opscrew/plan.yaml).\\n' "$APPS_DIR"/shop ;;
+                      *) printf '::error::The snapshot of the data before this release failed, so the new version was not started and the previous version keeps serving. The copies'\\'' output stays on the server in %s/.snapshots/snapshot.log (it can quote data from the database, so it is not printed here; opscrew/RUNBOOK.md has the SSH command). Fix its cause and push again, or set deploy.snapshots: false in opscrew/plan.yaml to deploy without snapshots.\\n' "$APPS_DIR"/shop; exit 1 ;;
+                    esac
+                    _snapshot_done=1
+                  fi
+                fi
+              fi
               docker compose up -d --no-deps --wait db
               install_edge() {
               mkdir -p "$EDGE_DIR"/sites "$EDGE_DIR"/tls
@@ -3571,7 +3663,7 @@ pipelines:
               fi
               if [ "$MODE" = deploy ] && [ -f .move.waiting ]; then echo '::notice::A move to this server is under way (opscrew retarget), so this deploy starts the app before the switch. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.'; fi
               if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots shop$'; then crontab -l | grep -v ' # opscrew-snapshots shop$' | crontab -; fi
-              if [ "$MODE" = deploy ] && [ -n "$running" ] && [ "$running" != "$target" ]; then
+              if [ "$MODE" = deploy ] && [ -n "$running" ] && [ "$running" != "$target" ] && [ -z "\${_snapshot_done:-}" ]; then
                 OPSCREW_SNAPSHOT_FUNCTIONS=1 . ./snapshot.sh
                 snap=0
                 snapshot_cmd_take release > /dev/null || snap=$?
@@ -4557,6 +4649,29 @@ pipelines:
                     if [ "$MODE" != rollback ] || ! docker image inspect "$APP_IMAGE" > /dev/null 2>&1; then
                       docker compose pull
                     fi
+                    if [ "$MODE" = deploy ]; then
+                      _moved=""; _absent=""
+                      for _service in db; do
+                        _id="$(docker compose ps -q "$_service" 2> /dev/null || true)"
+                        if [ -z "$_id" ]; then _absent="$_absent --skip $_service"; continue; fi
+                        _runs="$(docker inspect -f '{{.Config.Image}}' "$_id" 2> /dev/null || true)"
+                        _next="$(docker compose config --images "$_service" 2> /dev/null || true)"
+                        if [ -z "$_runs" ] || [ "$_runs" != "$_next" ]; then _moved="$_moved $_service"; fi
+                      done
+                      if [ -n "$_moved" ]; then
+                        OPSCREW_SNAPSHOT_FUNCTIONS=1 . ./snapshot.sh
+                        if [ -n "$(snapshot_version)" ]; then
+                          _before=0
+                          snapshot_cmd_take release $_absent > /dev/null || _before=$?
+                          case "$_before" in
+                            0) printf 'OpsCrew took a snapshot of the data before this release, which starts these services on another image:%s. A rollback to the previous version can restore it.\\n' "$_moved" ;;
+                            2) printf '::warning::The disk that holds %s has less than 1 GiB or 10%% free, so OpsCrew takes no snapshot of the data this time, and a rollback can'\\''t restore it to this moment. Free some space, or keep fewer snapshots (deploy.keepSnapshots in opscrew/plan.yaml).\\n' "$APPS_DIR"/shop ;;
+                            *) printf '::error::The snapshot of the data before this release failed, so the new version was not started and the previous version keeps serving. The copies'\\'' output stays on the server in %s/.snapshots/snapshot.log (it can quote data from the database, so it is not printed here; opscrew/RUNBOOK.md has the SSH command). Fix its cause and push again, or set deploy.snapshots: false in opscrew/plan.yaml to deploy without snapshots.\\n' "$APPS_DIR"/shop; exit 1 ;;
+                          esac
+                          _snapshot_done=1
+                        fi
+                      fi
+                    fi
                     docker compose up -d --no-deps --wait db
                     install_edge() {
                     mkdir -p "$EDGE_DIR"/sites "$EDGE_DIR"/tls
@@ -4661,7 +4776,7 @@ pipelines:
                     fi
                     if [ "$MODE" = deploy ] && [ -f .move.waiting ]; then echo '::notice::A move to this server is under way (opscrew retarget), so this deploy starts the app before the switch. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.'; fi
                     if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots shop$'; then crontab -l | grep -v ' # opscrew-snapshots shop$' | crontab -; fi
-                    if [ "$MODE" = deploy ] && [ -n "$running" ] && [ "$running" != "$target" ]; then
+                    if [ "$MODE" = deploy ] && [ -n "$running" ] && [ "$running" != "$target" ] && [ -z "\${_snapshot_done:-}" ]; then
                       OPSCREW_SNAPSHOT_FUNCTIONS=1 . ./snapshot.sh
                       snap=0
                       snapshot_cmd_take release > /dev/null || snap=$?
@@ -5503,6 +5618,29 @@ pipelines:
               if [ "$MODE" != rollback ] || ! docker image inspect "$APP_IMAGE" > /dev/null 2>&1; then
                 docker compose pull
               fi
+              if [ "$MODE" = deploy ]; then
+                _moved=""; _absent=""
+                for _service in db; do
+                  _id="$(docker compose ps -q "$_service" 2> /dev/null || true)"
+                  if [ -z "$_id" ]; then _absent="$_absent --skip $_service"; continue; fi
+                  _runs="$(docker inspect -f '{{.Config.Image}}' "$_id" 2> /dev/null || true)"
+                  _next="$(docker compose config --images "$_service" 2> /dev/null || true)"
+                  if [ -z "$_runs" ] || [ "$_runs" != "$_next" ]; then _moved="$_moved $_service"; fi
+                done
+                if [ -n "$_moved" ]; then
+                  OPSCREW_SNAPSHOT_FUNCTIONS=1 . ./snapshot.sh
+                  if [ -n "$(snapshot_version)" ]; then
+                    _before=0
+                    snapshot_cmd_take release $_absent > /dev/null || _before=$?
+                    case "$_before" in
+                      0) printf 'OpsCrew took a snapshot of the data before this release, which starts these services on another image:%s. A rollback to the previous version can restore it.\\n' "$_moved" ;;
+                      2) printf '::warning::The disk that holds %s has less than 1 GiB or 10%% free, so OpsCrew takes no snapshot of the data this time, and a rollback can'\\''t restore it to this moment. Free some space, or keep fewer snapshots (deploy.keepSnapshots in opscrew/plan.yaml).\\n' "$APPS_DIR"/shop ;;
+                      *) printf '::error::The snapshot of the data before this release failed, so the new version was not started and the previous version keeps serving. The copies'\\'' output stays on the server in %s/.snapshots/snapshot.log (it can quote data from the database, so it is not printed here; opscrew/RUNBOOK.md has the SSH command). Fix its cause and push again, or set deploy.snapshots: false in opscrew/plan.yaml to deploy without snapshots.\\n' "$APPS_DIR"/shop; exit 1 ;;
+                    esac
+                    _snapshot_done=1
+                  fi
+                fi
+              fi
               docker compose up -d --no-deps --wait db
               install_edge() {
               mkdir -p "$EDGE_DIR"/sites "$EDGE_DIR"/tls
@@ -5607,7 +5745,7 @@ pipelines:
               fi
               if [ "$MODE" = deploy ] && [ -f .move.waiting ]; then echo '::notice::A move to this server is under way (opscrew retarget), so this deploy starts the app before the switch. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.'; fi
               if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots shop$'; then crontab -l | grep -v ' # opscrew-snapshots shop$' | crontab -; fi
-              if [ "$MODE" = deploy ] && [ -n "$running" ] && [ "$running" != "$target" ]; then
+              if [ "$MODE" = deploy ] && [ -n "$running" ] && [ "$running" != "$target" ] && [ -z "\${_snapshot_done:-}" ]; then
                 OPSCREW_SNAPSHOT_FUNCTIONS=1 . ./snapshot.sh
                 snap=0
                 snapshot_cmd_take release > /dev/null || snap=$?
