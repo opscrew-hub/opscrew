@@ -557,6 +557,11 @@ never deletes, rebuilds or reinstalls your server.
   bucket) stays unless you add
   `--delete-data`; deleting it needs the app's name typed as well. Its name stays reserved for the
   same project, which can take the kept data again.
+- [Self-hosted Gitea](gitea-self-hosted.md) and self-hosted Headscale stay, also with
+  `--delete-data`. While the app's plan has one of them, `destroy` stops before any change: turn it
+  off first with `npx opscrew addon disable gitea` or `npx opscrew addon disable headscale` (each
+  keeps its data unless you add `--delete-data`), then run `destroy` again. Data kept that way is
+  named at the end, with the commands that remove it.
 - `npx opscrew destroy --undo-host` also reverses OpsCrew's own changes to the server (the deploy
   user, its SSH and firewall settings, automatic updates, the runtime directories), from
   the record in `/etc/opscrew/host.json`, as a separate plan you approve. It deletes the deploy

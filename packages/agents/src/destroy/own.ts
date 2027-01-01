@@ -1,11 +1,16 @@
 import { join } from "node:path";
 import {
   appDirs,
+  EDGE_DIR,
+  GITEA_HOST_PROJECT,
   gameDataOf,
+  giteaHostDir,
+  HEADSCALE_HOST_PROJECT,
   HostApplyError,
   type HostFacts,
   type HostPlan,
   HostPlanSchema,
+  headscaleHostDir,
   hostPlanHash,
   isTuningStep,
   linuxGsmHomeDir,
@@ -26,6 +31,7 @@ import {
   lowerFirst,
   OpsCrewError,
   plural,
+  readTextIfExists,
   replaceNames,
   tfstateFile,
   upperFirst,
@@ -43,7 +49,9 @@ import {
 import { cloudProvider } from "@opscrew/providers";
 import { planUptimeTeardown } from "../check/uptime";
 import type { PhaseDeps } from "../context";
+import { commandFlags } from "../environments/choice";
 import { noteNamesOfTeardown } from "../home/left";
+import { refusedBeforeChange } from "../previews/host";
 import { providerProfile } from "../providers";
 import {
   checkProvider,
@@ -105,6 +113,7 @@ import { readDeployPublicKey } from "../shared/ssh-keys";
 import { readShares } from "../shares/reference";
 import { offsiteCopiesLeft } from "../snapshot/offsite";
 import { removedAppPortsLines, removedSiteLines } from "../status/other-apps";
+import { serverShell } from "../status/servers";
 import { tuningByHand } from "../tuning";
 import {
   cancelDates,
@@ -174,6 +183,7 @@ import {
   extraProtectionVars,
   extraServersRemaining,
   forgetExtraCloudServers,
+  hostAdapter,
   project,
   readEarlierSnapshots,
   readStorageRemovalContext,
@@ -619,7 +629,116 @@ function hasMail(plan: DeployPlan, facts: HostFacts): boolean {
   return plan.mailServer !== undefined && facts.volumeProjects.includes(MAILCOW_PROJECT);
 }
 
-/** What is deleted with `deleteData`, for the warning shown before the typed confirmation. */
+/**
+ * The server-wide add-ons no teardown of the user's own server removes: `opscrew addon disable`
+ * does, from the project whose plan turned each on.
+ */
+const LEFT_ADDONS = [
+  {
+    id: "gitea",
+    label: "self-hosted Gitea",
+    project: GITEA_HOST_PROJECT,
+    dir: giteaHostDir("root"),
+    data: "its repositories and database",
+    /** Turned off with its data kept, its folder stays too. */
+    keepsDir: false,
+    on: (plan: DeployPlan) => giteaOf(plan) !== undefined,
+  },
+  {
+    id: "headscale",
+    label: "self-hosted Headscale",
+    project: HEADSCALE_HOST_PROJECT,
+    dir: headscaleHostDir("root"),
+    data: "its database, private key and access policy",
+    keepsDir: true,
+    on: (plan: DeployPlan) => headscaleOf(plan) !== undefined,
+  },
+] as const;
+
+type LeftAddon = (typeof LEFT_ADDONS)[number];
+
+function addonRuns(facts: HostFacts, addon: LeftAddon): boolean {
+  return facts.containers.some((container) => container.project === addon.project);
+}
+
+/** The commands that remove a running add-on of {@link LEFT_ADDONS} by hand; its data stays. */
+function addonByHand({ id, project, dir }: LeftAddon): string[] {
+  return [
+    `\`docker compose -p ${project} down\``,
+    `\`rm -rf ${EDGE_DIR}/sites/opscrew-${id}.* ${dir}\``,
+  ];
+}
+
+/** Whether `key` (a public key line) can still log in as the deploy user. */
+function deployLoginWorks(facts: HostFacts, key: string): boolean {
+  const parts = (line: string) => line.trim().split(/\s+/).slice(0, 2).join(" ");
+  return facts.deployUser?.keys.some((line) => parts(line) === parts(key)) === true;
+}
+
+/**
+ * Stops the teardown of `plan`'s app, before any change, while its plan has one of
+ * {@link LEFT_ADDONS}: with the app gone no project could turn it off any more, and with the
+ * server's last app it holds the edge's network, so the teardown would stop halfway. Once an
+ * earlier destroy took the app's deploy key off the server `addon disable` can't log in there: then
+ * it goes on and says what stays ({@link addonsLeft}), and only an add-on that still runs beside the
+ * server's last app stops it, with the commands that remove it by hand.
+ */
+async function requireAddonsOff(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  facts: HostFacts,
+  command: string,
+): Promise<void> {
+  const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+  const again = `Then run \`${command}${flags}\` again.`;
+  const name = plan.app.name;
+  const key = await readTextIfExists(deps.paths.files.deployKeyPub);
+  // Without the key here, `addon disable` says what to do about it.
+  const canDisable = key === undefined || deployLoginWorks(facts, key);
+  const on = canDisable ? LEFT_ADDONS.filter((addon) => addon.on(plan)) : [];
+  if (on.length > 0) {
+    const them = on.length === 1 ? "it" : "them";
+    throw refusedBeforeChange(
+      "PHASE_PRECONDITION",
+      `Your server has ${listText(on.map((addon) => addon.label))}, which ${name} turned on and removing ${name} doesn't remove: nothing could turn ${them} off afterwards.`,
+      `Turn ${them} off first: ${listText(on.map((addon) => `\`opscrew addon disable ${addon.id}${flags}\``))}. Without \`--delete-data\` that keeps ${listText(on.map((addon) => addon.data))} on the server. ${again}`,
+    );
+  }
+  if (otherApps(plan, facts).length > 0) return;
+  const running = LEFT_ADDONS.filter((addon) => addonRuns(facts, addon));
+  if (running.length === 0) return;
+  throw refusedBeforeChange(
+    "PHASE_PRECONDITION",
+    `Your server still runs ${listText(running.map((addon) => addon.label))}, which holds the network of the shared edge that goes with ${name}, and ${name} can't turn it off any more.`,
+    `To remove it yourself, its data kept, run as root on the server: ${running.flatMap(addonByHand).join(" and ")}. ${again}`,
+  );
+}
+
+/**
+ * What stays of {@link LEFT_ADDONS} on the server after the teardown, one sentence each with the
+ * commands that remove it. One that runs for another app on the server isn't this app's to name.
+ */
+function addonsLeft(plan: DeployPlan, facts: HostFacts): string[] {
+  return LEFT_ADDONS.flatMap((addon) => {
+    const runs = addonRuns(facts, addon);
+    const volumes = facts.volumeProjects.includes(addon.project);
+    if (runs ? !addon.on(plan) : !volumes) return [];
+    const place = `the Docker volumes of the Compose project "${addon.project}"${runs || addon.keepsDir ? ` and the folder ${addon.dir}` : ""}`;
+    const commands = [
+      ...(runs ? addonByHand(addon) : []),
+      ...(volumes ? [volumeRm(addon.project)] : []),
+      ...(!runs && addon.keepsDir ? [`\`rm -rf ${addon.dir}\``] : []),
+    ];
+    return [
+      `${upperFirst(addon.label)}${runs ? " keeps running on your server, with" : "'s data stays on your server:"} ${addon.data} (${place}). To remove ${runs ? "it with its data" : "that"} yourself when you no longer need it, run as root on the server: ${commands.join(" and ")}.`,
+    ];
+  });
+}
+
+/**
+ * What is deleted with `deleteData`, for the warning shown before the typed confirmation, and what
+ * isn't ({@link addonsLeft}).
+ */
 function dataLoss(plan: DeployPlan, facts: HostFacts): string {
   // Every component's data: the named volumes (Kafka's, Redpanda's, SQLite's, the kept folder's)
   // and the data folders alike, since the teardown removes the app's whole Compose project and
@@ -643,22 +762,6 @@ function dataLoss(plan: DeployPlan, facts: HostFacts): string {
   ) {
     lost.push("Portainer's data");
   }
-  if (
-    giteaOf(plan) !== undefined &&
-    otherApps(plan, facts).length === 0 &&
-    sharesOf(plan) === undefined
-  ) {
-    lost.push(`self-hosted Gitea's repositories and database (${giteaOf(plan)?.hostname})`);
-  }
-  if (
-    headscaleOf(plan) !== undefined &&
-    otherApps(plan, facts).length === 0 &&
-    sharesOf(plan) === undefined
-  ) {
-    lost.push(
-      `self-hosted Headscale's SQLite database and Noise private key (${headscaleOf(plan)?.hostname})`,
-    );
-  }
   // The services' data on the user's extra servers, each named with its server.
   const extra = extraOwnData(plan);
   lost.push(...extra);
@@ -666,7 +769,13 @@ function dataLoss(plan: DeployPlan, facts: HostFacts): string {
     snapshots === undefined
       ? "OpsCrew takes no snapshot of your own server"
       : "The app's snapshots go with it";
-  return `Removing the app also deletes its data on your ${extra.length === 0 ? "server" : "servers"}: ${listText(lost)}.${offsiteCopiesStay(plan)} ${undone}, so this cannot be undone unless you have your own backup.`;
+  return `Removing the app also deletes its data on your ${extra.length === 0 ? "server" : "servers"}: ${listText(lost)}.${offsiteCopiesStay(plan)} ${undone}, so this cannot be undone unless you have your own backup.${
+    sharesOf(plan) === undefined
+      ? addonsLeft(plan, facts)
+          .map((line) => ` ${line}`)
+          .join("")
+      : ""
+  }`;
 }
 
 /** `docker volume rm` for every volume of the Compose project `project`. */
@@ -752,6 +861,8 @@ function remainingOnOwnServer(input: {
   secretsRemoved: readonly string[];
   /** What data stays on the server and how to remove it (see {@link keptData}). */
   keptData: string | undefined;
+  /** The add-ons' data that stays, or an add-on itself (see {@link addonsLeft}). */
+  addons: readonly string[];
   /** The app's bucket at a provider when it stays (see `bucketKept`). */
   keptBucket: string | undefined;
   undone: boolean;
@@ -820,6 +931,7 @@ function remainingOnOwnServer(input: {
     );
   }
   if (input.keptData !== undefined) items.push(input.keptData);
+  items.push(...input.addons);
   if (input.keptBucket !== undefined) items.push(input.keptBucket);
   if (!input.removedApp) return items;
   items.push(
@@ -1015,6 +1127,11 @@ export async function destroyOwnServer(
     await requireIdleRunners(await runnerRepo(), plan, command);
   }
 
+  // 2a. An add-on no teardown removes stops the run before its first change, which with public SSH
+  // closed comes before the server is inspected below.
+  const addonsStay =
+    removeApp && !unread && vm === undefined && shares === undefined && options.moved !== true;
+
   // 2b. With public SSH closed, it opens again first on the user's servers (each with a host plan
   // of its own, reached over the private network): their networks go with the teardown, and with
   // them the SSH rule on the network's interface.
@@ -1022,6 +1139,13 @@ export async function destroyOwnServer(
     options.planOnly === true
       ? Promise.reject(error)
       : deletePoolOfLostServer(deps, poolRemoval, error);
+  if (addonsStay && plan.network?.publicSsh === false) {
+    const look = async () => {
+      const { remote } = await serverShell(deps, plan, APP_SERVER, services);
+      return hostAdapter(services).inspect(remote);
+    };
+    await requireAddonsOff(deps, plan, await look().catch(lost), command);
+  }
   plan = await reopenPublicSsh(
     deps,
     plan,
@@ -1064,7 +1188,10 @@ export async function destroyOwnServer(
           repository: runnerRepo,
         };
   const facts = inspected?.facts;
-  if (facts !== undefined) requireOwnApp(plan, deps.paths.projectId, facts);
+  if (facts !== undefined) {
+    requireOwnApp(plan, deps.paths.projectId, facts);
+    if (addonsStay) await requireAddonsOff(deps, plan, facts, command);
+  }
   // What a host plan leaves on the server, and why (a step that keeps it), said once each.
   const noted = new Set<string>();
   const noteKept = (hostPlan: HostPlan | undefined) => {
@@ -1206,6 +1333,8 @@ export async function destroyOwnServer(
     facts === undefined
       ? undefined
       : keptData(facts, name, others.length === 0 && shares === undefined, hasMail(plan, facts));
+  // A second app's server is its first app's, and so are its add-ons.
+  const addons = facts === undefined || shares !== undefined ? [] : addonsLeft(plan, facts);
   const hasData = facts !== undefined && (hasAppData(facts, name) || hasMail(plan, facts));
   if (vm === undefined && deleteData && kept !== undefined) {
     // Never a `--delete-data` that silently keeps the data (Constitution IX).
@@ -1818,6 +1947,7 @@ export async function destroyOwnServer(
     secretsRemoved,
     // Read before the teardown, which deletes it only with `deleteData` and only when it ran.
     keptData: deletesData && hostPlans.teardown !== undefined ? undefined : kept,
+    addons,
     keptBucket: removeApp && !deleteData ? bucketKept(plan) : undefined,
     undone,
     removedApp: removeApp,
