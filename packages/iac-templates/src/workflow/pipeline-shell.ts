@@ -27,6 +27,7 @@ import { runtimeDir } from "../runtime-dir";
 import { tunnelMode } from "../tunnel";
 import { agentConnectionLines, agentUploadLines, agentVariables, withRunId } from "./agent";
 import { composeTakeOver } from "./crypt-unlock";
+import { storedDeployValues } from "./deploy-values";
 import { COMMIT_LABEL, pipelineDeployedLines, sayNotDeployed, saysDeployed } from "./deployed-line";
 import {
   decryptEncryptedEnvLines,
@@ -42,9 +43,11 @@ import {
 import { gameReleaseLines } from "./game-release";
 import { PIPELINE_FACTS } from "./git-host-facts";
 import { linuxGsmCheckScript } from "./linuxgsm";
+import { readSecretName, storedValues } from "./secret-store";
 import {
   DEPLOY_SECRETS,
   deploySecretName,
+  deploySecretSource,
   hasReleaseDbEnv,
   hasWorkerDbEnv,
   provisionCommand,
@@ -208,30 +211,30 @@ export interface PipelineEnvFile {
  */
 export function pipelineEnvFiles(plan: DeployPlan): PipelineEnvFile[] {
   const files: PipelineEnvFile[] = [
-    { file: "app.env", variable: deploySecretName(plan, DEPLOY_SECRETS.appEnv) },
+    { file: "app.env", variable: readSecretName(plan, DEPLOY_SECRETS.appEnv) },
   ];
   if (hasReleaseDbEnv(plan)) {
     files.push({
       file: RELEASE_DB_ENV.file,
-      variable: deploySecretName(plan, RELEASE_DB_ENV.secret),
+      variable: readSecretName(plan, RELEASE_DB_ENV.secret),
     });
   }
   if (hasWorkerDbEnv(plan)) {
     files.push({
       file: WORKER_DB_ENV.file,
-      variable: deploySecretName(plan, WORKER_DB_ENV.secret),
+      variable: readSecretName(plan, WORKER_DB_ENV.secret),
     });
   }
   for (const service of servicesOn(plan, APP_SERVER)) {
     files.push({
       file: `${service.name}.env`,
-      variable: deploySecretName(plan, serviceEnvSecret(service.name)),
+      variable: readSecretName(plan, serviceEnvSecret(service.name)),
     });
   }
   if (snapshotOffsiteOf(plan) !== undefined && snapshotParts(plan, APP_SERVER).length > 0) {
     files.push({
       file: OFFSITE_ENV_FILE,
-      variable: deploySecretName(plan, OFFSITE_ENV_SECRET),
+      variable: readSecretName(plan, OFFSITE_ENV_SECRET),
     });
   }
   return files;
@@ -330,6 +333,8 @@ export function dockerBuildLines(
   const context = plan.app.buildContext || ".";
   const buildEnvVar = deploySecretName(plan, DEPLOY_SECRETS.buildEnv);
   const buildSecretsVar = deploySecretName(plan, DEPLOY_SECRETS.buildSecrets);
+  // No plan that keeps its deploy secrets on the app's server has a secret build value.
+  const readsSecrets = deploySecretSource(plan, DEPLOY_SECRETS.buildSecrets) === "git-host";
   const lines = [
     "export DOCKER_BUILDKIT=1",
     'BUILD_SECRETS_DIR="$(umask 077 && mktemp -d)"',
@@ -353,24 +358,28 @@ export function dockerBuildLines(
     "    esac",
     '  done < "$BUILD_SECRETS_DIR/_env"',
     "fi",
-    `if [ -n "\${${buildSecretsVar}:-}" ]; then`,
-    `  (umask 077 && (${readVar(buildSecretsVar, files)}) > "$BUILD_SECRETS_DIR/_secrets")`,
-    '  while IFS= read -r line || [ -n "$line" ]; do',
-    '    case "$line" in',
-    '      "" | "#"*) continue ;;',
-    "      *=*)",
-    '        secret_key="${line%%=*}"',
-    '        secret_val="${line#*=}"',
-    '        case "$secret_key" in',
-    '          "" | [0-9]* | *[!A-Za-z0-9_]*) echo "Invalid build secret name: $secret_key" >&2; exit 1 ;;',
-    "        esac",
-    '        (umask 077 && printf \'%s\' "$secret_val" > "$BUILD_SECRETS_DIR/$secret_key")',
-    '        chmod 600 "$BUILD_SECRETS_DIR/$secret_key"',
-    '        set -- "$@" --secret "id=$secret_key,src=$BUILD_SECRETS_DIR/$secret_key"',
-    "        ;;",
-    "    esac",
-    '  done < "$BUILD_SECRETS_DIR/_secrets"',
-    "fi",
+    ...(readsSecrets
+      ? [
+          `if [ -n "\${${buildSecretsVar}:-}" ]; then`,
+          `  (umask 077 && (${readVar(buildSecretsVar, files)}) > "$BUILD_SECRETS_DIR/_secrets")`,
+          '  while IFS= read -r line || [ -n "$line" ]; do',
+          '    case "$line" in',
+          '      "" | "#"*) continue ;;',
+          "      *=*)",
+          '        secret_key="${line%%=*}"',
+          '        secret_val="${line#*=}"',
+          '        case "$secret_key" in',
+          '          "" | [0-9]* | *[!A-Za-z0-9_]*) echo "Invalid build secret name: $secret_key" >&2; exit 1 ;;',
+          "        esac",
+          '        (umask 077 && printf \'%s\' "$secret_val" > "$BUILD_SECRETS_DIR/$secret_key")',
+          '        chmod 600 "$BUILD_SECRETS_DIR/$secret_key"',
+          '        set -- "$@" --secret "id=$secret_key,src=$BUILD_SECRETS_DIR/$secret_key"',
+          "        ;;",
+          "    esac",
+          '  done < "$BUILD_SECRETS_DIR/_secrets"',
+          "fi",
+        ]
+      : []),
     `docker build --pull -f ${shellQuote(dockerfile)} "$@"${commit === undefined ? "" : ` --label "${COMMIT_LABEL}=${commit}"`} -t "${imageTag}" ${shellQuote(context)}`,
   ];
   return [lines.join("\n")];
@@ -378,7 +387,7 @@ export function dockerBuildLines(
 
 function releaseDbEnvCheckLines(plan: DeployPlan, read: (name: string) => string): string[] {
   if (!hasReleaseDbEnv(plan)) return [];
-  const variable = deploySecretName(plan, RELEASE_DB_ENV.secret);
+  const variable = readSecretName(plan, RELEASE_DB_ENV.secret);
   return [
     [
       `RELEASE_DB_ENV_CONTENT="$(${read(variable)})"`,
@@ -396,7 +405,7 @@ function originTlsWriteLines(
   on: (cmd: string) => string,
   read: (name: string) => string,
 ): string[] {
-  const originVar = deploySecretName(plan, DEPLOY_SECRETS.originTls);
+  const originVar = readSecretName(plan, DEPLOY_SECRETS.originTls);
   const tlsDir = `${EDGE_DIR}/tls/${plan.app.name}`;
   return [
     [
@@ -419,7 +428,7 @@ function basicAuthWriteLines(
   const proxy = edgeProxy(plan);
   const site = basicAuthSiteFor(plan, proxy);
   if (site === undefined) return [];
-  const authVar = deploySecretName(plan, DEPLOY_SECRETS.basicAuth);
+  const authVar = readSecretName(plan, DEPLOY_SECRETS.basicAuth);
   const tlsDir = `${EDGE_DIR}/tls/${plan.app.name}`;
   const file = BASIC_AUTH_FILE[proxy];
   const missing = `Missing or invalid ${authVar} (expected <username>:<bcrypt-hash>). Run \\\`${provisionCommand(plan)}\\\` again to set it, then deploy again.`;
@@ -557,10 +566,12 @@ export function serverSteps(
   const onSsh = (cmd: string) => `ssh $SSH_OPTS "deploy@$DEPLOY_HOST" '${cmd}'`;
   const onTarget = onServer ? onLocal : onSsh;
 
-  const read = (name: string) => readVar(name, o.files);
+  const stored = storedValues(plan, storedDeployValues(plan, ctx));
+  const takeStored = stored === undefined ? [] : [stored.take];
+  const read = (name: string) => stored?.read(name) ?? readVar(name, o.files);
   const hasEncryptedEnv = plan.environment?.encryptedEnvFile !== undefined;
   const joinedAppEnvVar = "_OPSCREW_JOINED_APP_ENV";
-  const appEnvVar = deploySecretName(plan, DEPLOY_SECRETS.appEnv);
+  const appEnvVar = readSecretName(plan, DEPLOY_SECRETS.appEnv);
   const readImageLabel = (image: string) =>
     onServer
       ? `docker image inspect --format '{{index .Config.Labels "${COMMIT_LABEL}"}}' ${image}`
@@ -686,7 +697,7 @@ export function serverSteps(
       const release = gameReleaseLines(plan, onTarget);
       const native = nativeGameAgentLines(plan, onTarget, read);
       return [
-        ...connect([...before, ...native.take]),
+        ...connect([...takeStored, ...before, ...native.take]),
         ...(onServer ? [] : [HOST_GUARDS, 'safe_word DEPLOY_HOST "$DEPLOY_HOST"']),
         ...(supporting
           ? [
@@ -705,13 +716,14 @@ export function serverSteps(
           ...linuxGsmCheckScript(plan, supporting, { serverAgent: ctx.serverAgent }),
           "OPSCREW_NATIVE",
         ].join("\n"),
+        ...(stored === undefined ? [] : [stored.used]),
       ];
     },
     toServer: ({ before = [], guards, checks, pulled, args, report }) => {
       const isRollback = /\brollback\b/.test(args);
       const targetImage = isRollback ? '"$TARGET_IMAGE"' : '"$APP_IMAGE"';
       return [
-        ...connect(before),
+        ...connect([...takeStored, ...before]),
         `rm -f ${ROLLBACK_TARGET_FILE}`,
         ...agent.check,
         ...serverAgent.check,
@@ -739,6 +751,7 @@ export function serverSteps(
         switchLine(args),
         `OUTCOME="$( ${onTarget(`cat ${targetDir}/${START_OUTCOME} 2> /dev/null || true`)})"`,
         `if [ "$OUTCOME" = finished ]; then printf 'SWITCHED=yes\\n' >> ${report}; fi`,
+        ...(stored === undefined ? [] : [`if [ "$OUTCOME" = finished ]; then ${stored.used}; fi`]),
       ];
     },
     rollback: ({ before = [], guards, when = [], installSsh = [], exitCode }) => [

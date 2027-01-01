@@ -94,7 +94,12 @@ import {
 import type { RetargetOptions } from "./types";
 import { stepBefore } from "./window";
 
-export { LOST_NAME, lostParts, refuseUnsupportedLost } from "./lost-refusals";
+export {
+  LOST_NAME,
+  lostParts,
+  refuseServerSecrets,
+  refuseUnsupportedLost,
+} from "./lost-refusals";
 
 /** Three tries over about a minute before silence counts; a later run asks once. */
 const FULL_TRIES = 3;

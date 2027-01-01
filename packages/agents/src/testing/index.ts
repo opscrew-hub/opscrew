@@ -36,6 +36,7 @@ export * from "./registrars";
 export * from "./registry";
 export * from "./runner-github";
 export * from "./runner-machine";
+export * from "./server-secrets";
 export * from "./serverless";
 export * from "./site-move";
 export * from "./sops";

@@ -3,7 +3,12 @@
 import { resolveProjectPaths, toPosixRelative } from "@opscrew/core";
 import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import { runnerLabel } from "@opscrew/iac-templates";
-import { DEFAULT_CICD_PROVIDER, type DeployPlan, onGitHub } from "@opscrew/plan-schema";
+import {
+  DEFAULT_CICD_PROVIDER,
+  type DeployPlan,
+  onGitHub,
+  secretsOnServer,
+} from "@opscrew/plan-schema";
 import { commandFlags } from "../environments/choice";
 
 /** `<app>-<env>` (`shop-prod`, `shop-staging`): the runner's label without `opscrew-`. */
@@ -90,6 +95,14 @@ const REGISTRY_NAMES: Record<DeployPlan["cicd"]["registry"], string> = {
 /** Where the plan's deploy secrets are stored, in words: `GitHub Actions`, `Bitbucket`. */
 export function secretsPlace(cicd: Pick<DeployPlan["cicd"], "provider">): string {
   return onGitHub(cicd) ? "GitHub Actions" : gitPlatformByCicdProvider(cicd.provider).displayName;
+}
+
+/** Where the plan's deploy secrets are kept, in words: `in GitHub Actions`, `on the app's own server`. */
+export function secretsKept(plan: {
+  readonly cicd: Pick<DeployPlan["cicd"], "provider">;
+  readonly environment?: DeployPlan["environment"];
+}): string {
+  return secretsOnServer(plan) ? "on the app's own server" : `in ${secretsPlace(plan.cicd)}`;
 }
 
 /** The fields of `cicd` that say whose machines a pipeline runs on. */

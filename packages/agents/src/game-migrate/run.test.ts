@@ -60,7 +60,9 @@ import {
   createTestPhaseDeps,
   FakeGitHub,
   FakeImageRegistry,
+  FakeSecretStore,
   ScriptedApprovalHandler,
+  withServerSecrets,
 } from "../testing";
 import {
   createFakeA2sSockets,
@@ -2271,11 +2273,11 @@ describe("091: RCON's password on a move to native", () => {
         },
       },
     });
-  async function setup(faults?: FaultInjection) {
+  async function setup(faults?: FaultInjection, more = (plan: DeployPlan) => plan) {
     const h = await createRunHarness({
       gameId: "armarserver",
       direction: "docker-to-native",
-      both: withRcon,
+      both: (plan) => more(withRcon(plan)),
       ...(faults === undefined ? {} : { faults }),
     });
     // As a provision before the move left them.
@@ -2383,6 +2385,64 @@ describe("091: RCON's password on a move to native", () => {
       proposals: atProposal.length,
       audited: h.deps.audit.entries.filter((entry) => entry.kind === "secret-set").length,
     }).toEqual(before);
+  });
+
+  it("writes it on the app's own server where the plan keeps the deploy secrets there (122)", async () => {
+    const store = new FakeSecretStore({ OPSCREW_APP_ENV: "" }, FAKE_REMOTE);
+    const { h, api, options, generated } = await setup(undefined, withServerSecrets);
+    await store.reach(h.deps);
+    const atProposal: (string | undefined)[] = [];
+    const onServer = (): RunGameMigrationOptions => {
+      const all = options();
+      const propose = all.services?.proposeDeployFiles;
+      return {
+        ...all,
+        services: {
+          ...all.services,
+          remote: store.remote,
+          secretsHost: store.services.host,
+          proposeDeployFiles: async (input) => {
+            atProposal.push(store.secrets?.[SECRET]);
+            if (propose === undefined) throw new Error("The harness proposes no files.");
+            return propose(input);
+          },
+        },
+      };
+    };
+    const result = await runGameMigration(h.deps, onServer());
+    expect(result.outcome).toBe("cut-over");
+    const password = (await generated()).env?.RCON_PASSWORD as string;
+    expect(password).toMatch(/^[A-Za-z0-9]{32}$/);
+    // Before the pull request, beside what was there, and none of it at the Git host.
+    expect(atProposal).toEqual([password]);
+    expect(store.secrets).toEqual({ OPSCREW_APP_ENV: "", [SECRET]: password });
+    expect(api.secrets.size).toBe(0);
+    // Its plan is approved before the game stops, with the move's own.
+    const [write] = store.applied;
+    expect(store.applied).toHaveLength(1);
+    const asked = h.approvalRequests.find(({ details }) => details.includes(`new: ${SECRET}`));
+    expect(asked?.planHash).toBe(hostPlanHash(write?.plan as HostPlan));
+    expect(JSON.stringify([h.approvalRequests, h.deps.audit.entries, write?.plan])).not.toContain(
+      password,
+    );
+    expect(h.deps.reporter.text()).not.toContain(password);
+  });
+
+  it("stops no game when the write on the app's own server is refused (122)", async () => {
+    const store = new FakeSecretStore({ OPSCREW_APP_ENV: "" }, FAKE_REMOTE);
+    const { h, options } = await setup(undefined, withServerSecrets);
+    await store.reach(h.deps);
+    h.setApproveDecision((request) => !request.details.includes(`new: ${SECRET}`));
+    const all = options();
+    await expect(
+      runGameMigration(h.deps, {
+        ...all,
+        services: { ...all.services, remote: store.remote, secretsHost: store.services.host },
+      }),
+    ).rejects.toMatchObject({ code: "APPROVAL_REFUSED" });
+    expect(store.applied).toEqual([]);
+    expect(h.server.appliedPlans).toEqual([]);
+    expect(h.server.sourceRunning).toBe(true);
   });
 
   it("changes nothing on the server without GitHub's access, or with a password the agent can't take", async () => {

@@ -717,6 +717,50 @@ describe("opscrew env add", () => {
       expect(
         (await readArtifact("plan", planFile(ctxClear.cwd, "prod"))).environment?.encryptedEnvFile,
       ).toBeUndefined();
+
+      // With the deploy secrets on the server, it is the server that holds the rest (122).
+      const onServer = projectContext(project);
+      const both = ["--secrets", "server", "--encrypted-env-file", ".env.production"];
+      expect(
+        await run(onServer, "env", "set", "prod", "--runner", "server", ...both),
+        onServer.errors,
+      ).toBe(0);
+      expect(onServer.output).toContain("Its server still holds");
+      expect(onServer.output).not.toContain("Git host still holds");
+    });
+  });
+
+  describe("secrets on the app's server (122, FR-12201)", () => {
+    it("sets --secrets server with the server's runner, and says what it stops and what not", async () => {
+      project = await withEnvironments({ prod: testPlan() });
+      const alone = projectContext(project);
+      expect(await run(alone, "env", "set", "prod", "--secrets", "server")).toBe(2);
+      expect(alone.errors).toContain("--runner server --secrets server");
+
+      const ctx = projectContext(project);
+      const code = await run(
+        ctx,
+        "env",
+        "set",
+        "prod",
+        "--runner",
+        "server",
+        "--secrets",
+        "server",
+      );
+      expect(code, ctx.errors).toBe(0);
+      expect(ctx.output).toContain("stay on its own server");
+      expect(ctx.output).toContain("It stops anyone from reading");
+      expect(ctx.output).toContain("It doesn't stop whoever can change");
+      expect(ctx.output).toContain("It doesn't undo");
+      const plan = await readArtifact("plan", planFile(ctx.cwd, "prod"));
+      expect(plan.environment?.secrets).toBe("server");
+    });
+
+    it("offers no other place yet", async () => {
+      project = await withEnvironments({ prod: testPlan() });
+      const ctx = projectContext(project);
+      expect(await run(ctx, "env", "set", "prod", "--secrets", "none")).not.toBe(0);
     });
   });
 });

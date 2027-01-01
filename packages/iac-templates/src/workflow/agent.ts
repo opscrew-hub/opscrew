@@ -2,7 +2,8 @@
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { AGENT_PROXY_SERVICE, AGENT_SERVICE } from "../runtime/agent";
 import { agentSecretOf, agentVariablesOf, connectionLines } from "./agent-hosts";
-import { ACTIVE_WORKERS_DIR, printfFormat, scaledWorkers, secret } from "./shared";
+import type { DeployValue } from "./secret-store";
+import { ACTIVE_WORKERS_DIR, printfFormat, scaledWorkers } from "./shared";
 
 /**
  * The deploy secret of OpsCrew's agent's token (ADR 0036, 5), before `deploySecretName`:
@@ -127,15 +128,13 @@ export const RUN_ID_FROM_PROGRESS = `${RUN_ID_VARIABLE}="$(tail -n 1 ${PROGRESS_
 export const AGENT_LEFT_OUT_UP = `docker compose up -d ${OTHER_SERVICES}`;
 
 /**
- * The upload step's `env:` lines for the agent: the dashboard's URL from the repository variable
- * and the environment's token from its deploy secret, each under its own name.
+ * What the upload step reads for the agent: the dashboard's URL, a repository variable at the Git host,
+ * and the environment's token, its deploy secret, each under its own name.
  */
-export function agentUploadEnv(plan: DeployPlan): string[] {
-  return [
-    `    ${AGENT_URL_VARIABLE}: \${{ vars.${AGENT_URL_VARIABLE} }}`,
-    `    ${AGENT_TOKEN_SECRET}: ${secret(plan, AGENT_TOKEN_SECRET)}`,
-  ];
-}
+export const AGENT_VALUES: readonly DeployValue[] = [
+  { name: AGENT_URL_VARIABLE, variable: true, optional: true },
+  { name: AGENT_TOKEN_SECRET, optional: true },
+];
 
 /**
  * The upload step's lines for the agent, `on` the app's machine (a command there, without single
@@ -151,7 +150,7 @@ export function agentUploadEnv(plan: DeployPlan): string[] {
  *   deploy user, whom the controller runs as too.
  *
  * `read` is the shell, inside double quotes, that gives each value: by default the step's own, as
- * GitHub's `env:` names them ({@link agentUploadEnv}).
+ * GitHub's `env:` names them ({@link AGENT_VALUES}).
  */
 export function agentUploadLines(
   dir: string,

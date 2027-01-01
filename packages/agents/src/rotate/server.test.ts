@@ -43,11 +43,14 @@ import {
 } from "../snapshot/__fixtures__/world";
 import {
   createTestPhaseDeps,
+  FakeSecretStore,
   ScriptedApprovalHandler,
+  ScriptedRunner,
   SERVER_IPV4,
   type TestPhaseDeps,
   testKeyMaker,
   testKeyPair,
+  withServerSecrets,
 } from "../testing";
 import { poolRecordFor } from "../testing/created-servers";
 import { withCreatedCopies } from "../testing/on-demand";
@@ -330,7 +333,10 @@ interface World {
   old: Generated;
   /** The user's own value in the app's settings. */
   dotenv: string;
-  run: (names: readonly string[], o?: { undo?: boolean }) => ReturnType<typeof rotateServices>;
+  run: (
+    names: readonly string[],
+    o?: Partial<RotateServicesOptions>,
+  ) => ReturnType<typeof rotateServices>;
 }
 
 /** The start command the catalog gives `service`, as Docker holds it once the deploy started it. */
@@ -546,6 +552,94 @@ describe("rotateServices on one server", () => {
     expect(after.env).toEqual(w.old.env);
     expect(result.copy.changed).toBe(false);
     expectNoValue(w, [w.old.dbPassword as string, fresh.dbPassword]);
+  });
+
+  describe("with the deploy secrets on the app's own server (122)", () => {
+    async function onServer(answer?: Parameters<typeof world>[1]) {
+      const w = await world(
+        withServerSecrets(stagingPlan([{ kind: "postgres", name: "db" }])),
+        answer,
+      );
+      const dbEnv = serviceEnvFiles(w.plan, {
+        values: { app: {}, build: {}, services: { db: { password: w.old.dbPassword as string } } },
+      }).db as string;
+      const appEnv = w.servers.app.appEnv as string;
+      const store = new FakeSecretStore(
+        { OPSCREW_APP_ENV: appEnv, OPSCREW_SERVICE_DB_ENV: dbEnv },
+        w.servers.app.remote(SERVER_IPV4),
+      );
+      await store.reach(w.deps);
+      store.onApply = () => w.log.push("store");
+      const run = (o: { undo?: boolean } = {}) =>
+        w.run(["db"], { remote: store.remote, host: store.services.host, ...o });
+      return { w, store, run, appEnv, dbEnv };
+    }
+
+    it("writes the new values there before rotate.sh, and none at the Git host", async () => {
+      const { w, store, run } = await onServer();
+      await run();
+      const fresh = (await generated(w)).dbPassword as string;
+      expect(fresh).not.toBe(w.old.dbPassword);
+      expect(w.log).toEqual(["github pause", "store", "app rotate", "github resume"]);
+      expect(w.github.secrets.size).toBe(0);
+      expect(store.secrets?.OPSCREW_APP_ENV).toBe(
+        await appEnvWith(w.plan, { ...w.old, dbPassword: fresh }, w.dotenv),
+      );
+      expect(store.secrets?.OPSCREW_SERVICE_DB_ENV).toContain(fresh);
+      expectNoValue(w, [w.old.dbPassword as string, fresh]);
+      expect(JSON.stringify(store.applied.map(({ plan }) => plan))).not.toContain(fresh);
+    });
+
+    it("puts the old values back there with --undo after the server failed", async () => {
+      const { w, store, run, appEnv, dbEnv } = await onServer();
+      w.servers.app.fail.set("rotate", { exitCode: 1, stderr: "the database didn't answer" });
+      await failure(run());
+      expect(store.secrets?.OPSCREW_APP_ENV).not.toBe(appEnv);
+      await run({ undo: true });
+      expect(store.secrets).toEqual({ OPSCREW_APP_ENV: appEnv, OPSCREW_SERVICE_DB_ENV: dbEnv });
+      expect(w.github.secrets.size).toBe(0);
+      expect(w.github.variable).toBeUndefined();
+    });
+
+    it("changes nothing while the deploy branch reads GitHub's copies, whatever the old mark says", async () => {
+      const { w, store, run } = await onServer();
+      const { workflowPath } = w.plan.cicd;
+      await writeFile(
+        w.deps.paths.files.deploySecrets,
+        JSON.stringify({ repo: "acme/shop", names: ["OPSCREW_STAGING_APP_ENV"] }),
+      );
+      const branch = { pipeline: "secrets.OPSCREW_STAGING_APP_ENV" };
+      const git = new ScriptedRunner((_command, args) => {
+        const stdout = args.includes("rev-parse")
+          ? "c".repeat(40)
+          : args.at(-1)?.endsWith(`:${workflowPath}`)
+            ? branch.pipeline
+            : "";
+        return ok(args.includes("get-url") ? "https://github.com/acme/shop.git\n" : stdout);
+      });
+      w.deps.runner = git;
+      expect(store.used).toBe(store.version);
+      const error = await failure(run());
+      expect(error.message).toContain("still reads the Git host's");
+      expect(w.log).toEqual([]);
+      expect(store.applied).toEqual([]);
+      expect((await generated(w)).dbPassword).toBe(w.old.dbPassword);
+
+      branch.pipeline = "cd .deploy-secrets";
+      await run();
+      expect(w.log).toContain("app rotate");
+      expect((await generated(w)).dbPassword).not.toBe(w.old.dbPassword);
+    });
+
+    it("changes nothing when its write is refused", async () => {
+      const { w, store, run } = await onServer(
+        (request) => !request.title.includes("deploy secrets on its own server"),
+      );
+      expect((await failure(run())).code).toBe("APPROVAL_REFUSED");
+      expect(w.log).toEqual([]);
+      expect(store.applied).toEqual([]);
+      expect((await generated(w)).dbPassword).toBe(w.old.dbPassword);
+    });
   });
 
   it("keeps the earlier generation of each rotation and makes new values every time", async () => {

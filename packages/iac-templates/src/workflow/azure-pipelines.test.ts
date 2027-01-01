@@ -24,8 +24,12 @@ import {
   REGISTRY_USER_SECRET,
   renderAzurePipeline,
 } from "./azure-pipelines";
-import { FORGE_REGISTRY_TOKEN_SECRET } from "./forgejo-gitea";
-import { deploySecretName, deploySecretNamesFor, renderWorkflow } from "./index";
+import {
+  deploySecretName,
+  deploySecretNamesFor,
+  FORGE_REGISTRY_TOKEN_SECRET,
+  renderWorkflow,
+} from "./index";
 
 const SH_BIN = findExecutable("sh");
 

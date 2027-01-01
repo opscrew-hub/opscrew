@@ -1,4 +1,4 @@
-import { OpsCrewError } from "@opscrew/core";
+import { isForbidden, OpsCrewError } from "@opscrew/core";
 import { fakeFetch as coreFakeFetch, type FakeReply, fakeSecret } from "@opscrew/core/testing";
 import sodium from "libsodium-wrappers";
 import { describe, expect, it } from "vitest";
@@ -636,7 +636,30 @@ describe("environment secrets", () => {
       ),
     );
     expect(error.code).toBe("CREDENTIALS_INVALID");
+    expect(isForbidden(error)).toBe(true);
     expect(error.hint).toContain("Environments: Read");
+
+    // GitHub's 403 for too many requests says nothing about the token's permissions.
+    const limited = fakeFetch({
+      [`GET ${SECRETS}/OPSCREW_AGENT_TOKEN`]: {
+        status: 403,
+        body: { message: "API rate limit exceeded" },
+        headers: {
+          "x-ratelimit-remaining": "0",
+          "x-accepted-github-permissions": "environments=read",
+        },
+      },
+    });
+    const later = await failure(
+      client(limited.fetch).environmentSecretExists(
+        "acme",
+        "shop",
+        "staging",
+        "OPSCREW_AGENT_TOKEN",
+      ),
+    );
+    expect(later.code).toBe("PROVIDER_ERROR");
+    expect(isForbidden(later)).toBe(false);
 
     const odd = fakeFetch({ [`GET ${SECRETS}/OPSCREW_AGENT_TOKEN`]: { body: { nope: 1 } } });
     await failure(

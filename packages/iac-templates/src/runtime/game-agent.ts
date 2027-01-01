@@ -44,6 +44,7 @@ import {
   normalizeGameRelativePath,
   onGitHub,
   onOneServer,
+  secretsOnServer,
 } from "@opscrew/plan-schema";
 import {
   GAME_AGENT_PROXY_SOCKET,
@@ -1102,6 +1103,9 @@ export function gameAgentBoundsHash(plan: DeployPlan): string | undefined {
 function nativeAgentPlaces(plan: DeployPlan): string {
   const { provider } = plan.cicd;
   if (linuxGsmOf(plan) === undefined || onGitHub(plan.cicd)) return "";
+  if (secretsOnServer(plan)) {
+    return " Each deploy takes the dashboard's address and the agent's token from the app's deploy secrets on its own server; until they are there the agent waits.";
+  }
   const stored = PIPELINE_FACTS[provider].valuesPlace(gameAgentVariables(plan));
   return ` Each deploy takes the dashboard's address and the agent's token from ${stored}. You store them there; until then the agent waits.`;
 }

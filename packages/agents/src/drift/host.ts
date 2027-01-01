@@ -183,6 +183,7 @@ export const AREA_TITLES: Readonly<Record<HostStepId, string>> = {
   linuxgsm:
     "Bare-metal LinuxGSM game server (its user, /srv/gamesrv, linuxgsm.sh and systemd unit)",
   "steam-login": "The game user's Steam login",
+  "deploy-secrets": "The app's deploy secrets on its server",
   "mailcow-install": "mailcow (its folder, release and containers)",
   "mailcow-admin": "mailcow's admin password and mail domain",
   "mailcow-open": "mailcow's ports",
@@ -1030,6 +1031,7 @@ function stepDetails(
     case "previews":
     case "canary-rollout":
     case "steam-login":
+    case "deploy-secrets":
       return [];
     case "game-agent":
       return [

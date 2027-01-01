@@ -32,6 +32,7 @@ import {
   type RunVerifyOptions,
   registryDsLookup,
   registryNsLookup,
+  type ServerSecretsServices,
   type ServerSnapshotServices,
   type SiteRotationOptions,
   type SshKeyGitHub,
@@ -113,7 +114,7 @@ export interface CliServices {
    * Engine, cloud provider, Cloudflare, GitHub, SSH and wait fakes for `provision` and `dns`; its
    * `own` also for `design` (an own server's inspection) and `drift`.
    */
-  provision?: ProvisionServices;
+  provision?: ProvisionServices & Pick<ServerSecretsServices, "host">;
   /** Remote shell, port probe and scanners for `secure`. */
   secure?: Omit<RunSecureOptions, "planJson">;
   /** DNS, TLS, TCP and Cloudflare-range fakes for `verify` (HTTP comes from `fetch`). */

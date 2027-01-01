@@ -100,6 +100,7 @@ import {
   readServerResources,
   resourceLines,
 } from "./resources";
+import { deploySecretsStatusLines } from "./server-secrets";
 import { readLinks, readPublishedPorts, serverShell, unpublishedOnNetwork } from "./servers";
 import { siteStatusReport } from "./site";
 import { type SnapshotStatus, snapshotStatusReport } from "./snapshots";
@@ -633,6 +634,13 @@ async function serverStatusReport(
     options.services?.provider?.servers,
   );
   const crypt = serverless ? { lines: [] } : await cryptStatusReport(deps, plan, options);
+  const deploySecrets = serverless
+    ? []
+    : await deploySecretsStatusLines(
+        deps,
+        plan,
+        options.services?.remote === undefined ? undefined : { remote: options.services.remote },
+      );
   const tuning = await tuningStatusLines(
     deps,
     plan,
@@ -650,6 +658,7 @@ async function serverStatusReport(
       report.lines,
       termination.lines,
       crypt.lines,
+      deploySecrets,
       tuning,
       gameMigration.lines,
       deploys.lines,

@@ -1194,7 +1194,7 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       "schema declared": "fd4d756ec99151ab0c6a80b173a5d75838999b3d539c693d0aefd241dc3705b5",
       "schema architecture": "1bb6131eac5776f8e38829b7fc6312569aef702fe20bb94641701b6192073d3d",
       "schema requirements": "09e6e326aaa604422b02f4a6caec9c95859a800c5224b90cc09c0273bace58e5",
-      "schema plan": "5961a4b98b1bb48a371e93fce158fb9b7bb8f03f3db05a515829dba3646f2edd",
+      "schema plan": "f5aef20d8b2ace1cb577fb282f69e9de821d8bb33767be10d6e37909b8798154",
       "schema credentials": "af61145a075699203195868646dcc112147808ea51c9d8c436b9b357fd34962c",
     };
 

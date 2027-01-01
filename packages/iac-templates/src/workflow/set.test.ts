@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import {
   CICD_HOSTS,
+  CICD_PROVIDERS,
   type CicdProvider,
   type DeployPlan,
   DeployPlanSchema,
@@ -159,6 +160,42 @@ describe("deployShortfalls", () => {
     expect(deployShortfalls(moved, text, { originTls: true, additions: false })).toEqual([]);
     // And something in a pipeline that does nothing.
     expect(deployShortfalls(moved, "", { originTls: true, additions: false })).not.toEqual([]);
+  });
+
+  describe("with the deploy secrets on the app's own server (122)", () => {
+    const withRunner = CICD_PROVIDERS.filter((host) => CICD_HOSTS[host].serverRunner);
+    const environments = [undefined, "staging"];
+    const originTls = { hostnames: ["shop.example.com"] };
+    const now = { originTls: true, additions: false };
+    const there = (host: CicdProvider, name: string | undefined, secrets?: "server") => {
+      const plan = onHost(serverPlan(), host);
+      return edited(plan, {
+        app: { ...plan.app, name: name === undefined ? plan.app.name : `${plan.app.name}-${name}` },
+        security: { ...plan.security, basicAuth: { username: "team" } },
+        environment: {
+          ...(name === undefined ? {} : { name }),
+          deploySource: { from: "main" },
+          runner: "server",
+          ...(secrets === undefined ? {} : { secrets }),
+        },
+      });
+    };
+
+    it("has the four Git hosts with a runner on a server", () => {
+      expect(withRunner).toHaveLength(4);
+    });
+
+    it.each(withRunner.flatMap((host) => environments.map((name) => [host, name] as const)))(
+      "finds none in a new pipeline, and that an old one never reads them: %s, %s",
+      (host, name) => {
+        const [plan, before] = [there(host, name, "server"), there(host, name)];
+        expect(deployShortfalls(plan, textOf(plan, { originTls }), now)).toEqual([]);
+        expect(deployShortfalls(before, textOf(before, { originTls }), now)).toEqual([]);
+        expect(deployShortfalls(plan, `${textOf(before, { originTls })}\n# mine\n`, now)).toContain(
+          "doesn't read the deploy secrets on the app's own server (environment.secrets: server)",
+        );
+      },
+    );
   });
 
   it("finds none with copies of the app on other servers and what scales them", () => {

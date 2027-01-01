@@ -43,7 +43,8 @@ start its workflows.
 With `runner: server`, the deploy job runs on the server it deploys to. GitHub never connects to
 the server: the runner connects out to GitHub over HTTPS and asks for jobs, and no inbound port is
 opened for it. The deploy secrets then hold no server address, SSH key or host key: they never
-leave your computer for GitHub.
+leave your computer for GitHub. You can keep the app's other secrets off GitHub too:
+[Deploy secrets that stay on your server](server-secrets.md).
 
 **OpsCrew's own management still uses SSH.** `provision`, `drift`, `status`, `secure` and `destroy`
 connect to the server over SSH from your computer, so the server keeps accepting SSH.

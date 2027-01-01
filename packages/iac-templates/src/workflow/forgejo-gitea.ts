@@ -5,14 +5,8 @@ import { CICD_HOSTS, type DeployPlan, isCloudTarget } from "@opscrew/plan-schema
 import type { RuntimeContext } from "../runtime";
 import type { RenderedFile } from "../types";
 import { PIPELINE_FACTS } from "./git-host-facts";
-import { deploySecretName } from "./shared";
+import { deploySecretName, FORGE_REGISTRY_TOKEN_SECRET } from "./shared";
 import { templateOf } from "./template";
-
-/**
- * Optional Actions secret carrying a `write:package` / `read:package` token for private Forgejo or
- * Gitea container registries when the automatic `GITHUB_TOKEN` cannot access packages.
- */
-export const FORGE_REGISTRY_TOKEN_SECRET = "OPSCREW_REGISTRY_TOKEN";
 
 /** Whether the plan's workflow runs on Forgejo or Gitea: on an instance it names itself. */
 export function onForge(plan: Pick<DeployPlan, "cicd">): boolean {

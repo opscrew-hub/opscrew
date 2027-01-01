@@ -117,7 +117,7 @@ export interface DataEncryptionCheckInput {
   cicdProvider?: string | undefined;
   /** Environment settings (used to check that a GitHub environment is configured for secrets). */
   environment?:
-    | { name?: string | undefined; secrets?: "environment" | "prefixed" | undefined }
+    | { name?: string | undefined; secrets?: "environment" | "prefixed" | "server" | undefined }
     | undefined;
   /** Optional multi-app key (used with `environment` when resolving the GitHub environment). */
   appKey?: string | undefined;

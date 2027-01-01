@@ -9,7 +9,6 @@ import { shellQuote } from "../runtime/services";
 import type { RenderedFile } from "../types";
 import { accessCheckLines, outsideAccessCheck, wgetAnswer } from "./access-check";
 import { REGISTRY_USER_SECRET } from "./azure-pipelines";
-import { FORGE_REGISTRY_TOKEN_SECRET } from "./forgejo-gitea";
 import { gitlabEnvironmentName } from "./gitlab";
 import { imageScanLines, scanFromArchive } from "./image-scan";
 import { DEPLOY_JOB_MINUTES, deployJobMinutes } from "./job-limit";
@@ -28,6 +27,7 @@ import {
   deploySecretName,
   environmentName,
   environmentTag,
+  FORGE_REGISTRY_TOKEN_SECRET,
   healthPath,
   homeDnsOnly,
 } from "./shared";
