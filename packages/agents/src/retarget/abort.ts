@@ -1,6 +1,6 @@
 import { rm } from "node:fs/promises";
 import type { ComputeCatalog } from "@opscrew/contracts";
-import { OpsCrewError } from "@opscrew/core";
+import { OpsCrewError, orText } from "@opscrew/core";
 import { appDir, edgeProxy, runtimeDir, usesOriginMtls } from "@opscrew/iac-templates";
 import {
   type CloudDeployTarget,
@@ -34,7 +34,7 @@ import { reasonOf } from "../shared/errors";
 import { runPhase } from "../shared/phase-status";
 import { forgetNewSide, newSideOnRecord } from "./both-lost";
 import { movingBucketKeys, removeNewBucket, renameBucketBack, writeStorageFiles } from "./bucket";
-import { openCommand, planBeforeMove } from "./closed";
+import { openCommand, planBeforeMove, unrecordedStops } from "./closed";
 import { byItsData } from "./copied";
 import { dnssrvMove, pointDnssrvBack } from "./dnssrv";
 import { edgeApiStep, edgeMove, edgeOriginAt, recordEdgeOrigin } from "./edge";
@@ -541,8 +541,9 @@ async function abort(
   await restoreOldConnection(deps.paths, { from: from.provider, to: to.provider });
   const cost = await oldCost(session);
   const removedAt = deps.clock.now().toISOString();
+  const moved = session.plan;
   const restored: DeployPlan = {
-    ...planBeforeMove(session.plan),
+    ...planBeforeMove(moved),
     // The old side's items run on from their start; the new side's, removed, end now (031 US4).
     // Without the old side's price the plan keeps the new side's lines, no longer billed.
     cost:
@@ -586,6 +587,12 @@ async function abort(
     );
   } else if (held !== undefined) deps.reporter.warn(`The move is aborted. ${held.said}`);
   else await reportAborted(session, oldAddress);
+  const unknownStops = unrecordedStops(moved);
+  if (unknownStops.length > 0) {
+    deps.reporter.warn(
+      `An earlier version of OpsCrew started this move and did not record which services your scheduled snapshots stop for their copy. If they stopped ${orText(unknownStops)} before the move, name that again in snapshots.schedule.stop of opscrew/plan.yaml, then run \`opscrew provision${await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app)}\`.`,
+    );
+  }
   // Deploy files the move merged for the new side go back to the old side's.
   const files = filesMoved ? await restoreDeployFiles(session, restored) : undefined;
   return {

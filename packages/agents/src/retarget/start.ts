@@ -50,7 +50,10 @@ import {
   keptReleaseTimeout,
   ROLLING_NOTE,
   releaseTimeoutNote,
+  scheduleStopsNote,
   snapshotSettings,
+  snapshotStopNote,
+  withScheduleStops,
 } from "../design/strategy";
 import { forgetHostKeys } from "../destroy/deletion";
 import { followsBranch, workflowBranch } from "../environments/branches";
@@ -581,6 +584,13 @@ function buildChanges(plan: DeployPlan, next: NewSide): string[] {
   }
   const release = releaseTimeoutNote(plan.deploy, { target: next.target, cicd: plan.cicd });
   if (release !== undefined) changes.push(release);
+  const there = { target: next.target, services: plan.services };
+  for (const stops of [
+    snapshotStopNote(there, plan.deploy),
+    scheduleStopsNote(there, plan.snapshots?.schedule),
+  ]) {
+    if (stops !== undefined) changes.push(stops);
+  }
   const { dropped } = tuningAfterMove(plan, next.target);
   if (dropped.length > 0) {
     changes.push(
@@ -636,7 +646,7 @@ async function cloudSide(
         plan.app.single !== undefined,
       ),
       drainSeconds: plan.deploy.drainSeconds,
-      ...snapshotSettings(plan.deploy),
+      ...snapshotSettings({ target: chosen.target, services: plan.services }, plan.deploy),
       ...keptHealthTimeout(chosen.target, plan.deploy),
       ...keptReleaseTimeout({ target: chosen.target, cicd: plan.cicd }, plan.deploy),
     },
@@ -928,7 +938,8 @@ async function portainerSide(
     answers.web.mode === "caddy" && managedDns(plan)
       ? { ...answers.web, records: true }
       : answers.web;
-  const { releaseTimeoutMinutes: _, ...withoutReleaseTimeout } = plan.deploy;
+  const { releaseTimeoutMinutes: _, snapshotStop: _stop, ...deploy } = plan.deploy;
+  const there = { target: { provider: "portainer" as const }, services: plan.services };
   return {
     target: {
       provider: "portainer",
@@ -945,7 +956,8 @@ async function portainerSide(
     ),
     build: await builderFor(deps, facts, plan, answers.arch),
     deploy: {
-      ...withoutReleaseTimeout,
+      ...deploy,
+      ...snapshotSettings(there, plan.deploy),
       ...keptReleaseTimeout({ target: { provider: "portainer" }, cicd: plan.cicd }, plan.deploy),
     },
     address,
@@ -1490,6 +1502,7 @@ export async function startMove(
         ...(network !== undefined ? { member: network.member } : {}),
         ...runningOf(plan),
         ...(plan.tuning === undefined ? {} : { tuning: plan.tuning }),
+        scheduleStop: plan.snapshots?.schedule?.stop ?? [],
       },
       step: "started",
       empty: lost?.data.empty ?? [],
@@ -1499,6 +1512,7 @@ export async function startMove(
     // The move's plan, recorded only once the summary is confirmed.
     const { tuning: _tuning, ...untuned } = plan;
     const { kept: tuningKept } = tuningAfterMove(plan, next.target);
+    const schedule = plan.snapshots?.schedule;
     const moving: DeployPlan = {
       ...untuned,
       ...(tuningKept === undefined ? {} : { tuning: tuningKept }),
@@ -1507,6 +1521,18 @@ export async function startMove(
       cost: carryRecords(next.cost, plan.cost),
       app: { ...plan.app, build: next.build },
       deploy: next.deploy,
+      ...(schedule === undefined
+        ? {}
+        : {
+            snapshots: {
+              ...plan.snapshots,
+              schedule: withScheduleStops(
+                { target: next.target, services: plan.services },
+                schedule,
+                schedule.stop,
+              ),
+            },
+          }),
       ...(moves !== undefined ? { storage: { ...plan.storage, objectStorage: moves.next } } : {}),
       ...(network !== undefined ? { network: network.network } : {}),
       ...(lost === undefined || plan.scaling === undefined

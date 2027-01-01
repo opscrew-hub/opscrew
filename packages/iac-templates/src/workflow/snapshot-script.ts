@@ -427,7 +427,8 @@ function takeCommand(plan: DeployPlan, server: string): string[] {
  * `snapshot_cmd_restore <id> [--only <service>] [--no-wait <service>]...` (024 plan.md 3. and 6.): refuses before any change
  * without the one-time approval for exactly this restore ({@link RESTORE_APPROVAL_FILE}, read and
  * removed at once, as the rollback's), while a credential rotation holds the app
- * ({@link ROTATION_STOP}), or when the snapshot is not complete. On the app's server
+ * ({@link ROTATION_STOP}), when the snapshot is not complete, or when the disk has no room to copy the
+ * current data, counted without what an earlier copy left. On the app's server
  * the app's requests wait and its web, workers and cron stop ({@link holdRequests},
  * {@link stopApp}); after `hold` ({@link RESTORE_HELD}) they stay held, and the app is not started again
  * by the restore either way. Then the parts it restores are copied as they are now (a `manual`
@@ -445,6 +446,8 @@ function restoreCommand(plan: DeployPlan, server: string): string[] {
   const start = app ? [`    if [ -z "$_held" ]; then ${startApp(plan)}; fi`] : [];
   // None for an app without a web process, workers and cron; a shell refuses an empty block.
   const before = [...recordRunning(plan), ...holdRequests(plan, [])];
+  /** Too little disk for the copy before the restore, said before the app is held or stopped. */
+  const noRoom = `${said("The disk that holds %s has too little free space to copy the current data before the restore, so nothing was changed. Free some space and run opscrew restore again.")} ${folder} >&2`;
   const note = `The output of the copies and restores stays on the server in %s/${SNAPSHOT_LOG} (it can quote data, so it is not printed here).`;
   return [
     "snapshot_cmd_restore() {",
@@ -497,6 +500,7 @@ function restoreCommand(plan: DeployPlan, server: string): string[] {
     `    ${said("The snapshot %s holds no copy of %s, so nothing was changed.")} "$_id" "$_only" >&2`,
     "    return 1",
     "  fi",
+    `  if [ -n "$_parts" ] && ! { snapshot_leftovers && snapshot_room; }; then ${noRoom}; return 1; fi`,
     ...(app
       ? [
           ...aloneLines(plan, server, "$_parts", "return 1").map((line) => `  ${line}`),
@@ -521,7 +525,7 @@ function restoreCommand(plan: DeployPlan, server: string): string[] {
     '  if [ "$_rc" -ne 0 ]; then',
     ...start,
     '    if [ "$_rc" -eq 2 ]; then',
-    `      ${said("The disk that holds %s has too little free space to copy the current data before the restore, so nothing was changed. Free some space and run opscrew restore again.")} ${folder} >&2`,
+    `      ${noRoom}`,
     "    else",
     `      ${said(`OpsCrew could not copy the current data before the restore, so nothing was changed. ${note}`)} ${folder} >&2`,
     "    fi",

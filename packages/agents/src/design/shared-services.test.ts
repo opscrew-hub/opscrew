@@ -43,12 +43,14 @@ function redisFacts(envVars: string[] = []): ProjectFacts {
  * dev (built on each push to main) has only Postgres, and no cron job or SQLite; staging is
  * promoted from dev and its plan still has the cache. The code here is `facts`. GHCR labels dev's
  * image `opscrew-dev`, and staging's `opscrew-staging` is `stagingImage`; `ports` are the ones the
- * user set in prod's and dev's plans. Gives staging's design and what it said.
+ * user set in prod's and dev's plans, and `has` what staging's plan has besides. Gives staging's
+ * design and what it said.
  */
 async function designStaging(input: {
   facts: ProjectFacts;
   stagingImage: string;
   ports?: { prod: number; dev: number };
+  has?: Pick<DeployPlan, "services" | "deploy" | "snapshots">;
 }) {
   const world = await promoteWorld({
     ...(input.ports === undefined
@@ -59,6 +61,7 @@ async function designStaging(input: {
         ...plan,
         environment: { ...plan.environment, deploySource: { from: "promote", source: "dev" } },
         services: WITH_CACHE,
+        ...input.has,
       }),
   });
   const { paths } = world.deps;
@@ -155,5 +158,40 @@ describe("a promoted environment's kept edits (T1616)", () => {
       "Kept app.port 4000 from opscrew/environments/dev/plan.yaml; analyze found 3000. To use it, set app.port to 3000 in opscrew/environments/dev/plan.yaml.",
     );
     expect(said).not.toContain("9000");
+  });
+});
+
+describe("the services a snapshot stops follow the written plan (#785)", () => {
+  it("staging loses one dev dropped from both lists, which its design says", async () => {
+    const stream = {
+      name: "stream",
+      kind: "kafka",
+      version: "4.1",
+      enabled: true,
+      reason: "the app uses it",
+      licence: "Apache-2.0",
+      memoryMb: 1024,
+    } as PlanService;
+    const has = {
+      services: [...DB_ONLY, stream],
+      deploy: { strategy: "rolling", drainSeconds: 30, snapshotStop: ["stream"] },
+      snapshots: { schedule: { every: "daily", keep: 7, stop: ["stream"] } },
+    } as const;
+    const facts = redisFacts();
+    const input = { facts, has: has as unknown as Pick<DeployPlan, "services" | "deploy"> };
+    const kept = await designStaging({ ...input, stagingImage: digestOf("older") });
+    expect(names(kept.plan)).toEqual(["db", "stream"]);
+    expect(kept.plan.deploy.snapshotStop).toEqual(["stream"]);
+    expect(kept.plan.snapshots).toEqual(has.snapshots);
+
+    const { plan, said } = await designStaging({ ...input, stagingImage: DEV_IMAGE });
+    expect(names(plan)).toEqual(["db"]);
+    expect(plan.deploy.snapshotStop).toEqual([]);
+    expect(plan.snapshots).toEqual({ schedule: { every: "daily", keep: 7, stop: [] } });
+    for (const setting of ["deploy.snapshotStop", "snapshots.schedule.stop"]) {
+      expect(said).toContain(
+        `Took stream (the plan has no such service now) out of ${setting}, which is [] now`,
+      );
+    }
   });
 });

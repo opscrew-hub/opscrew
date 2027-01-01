@@ -29,6 +29,7 @@ import {
   COMPOSE_PROLOGUE,
   FAKE_DF,
   FAKE_FLOCK,
+  FULL_MKDIR,
   fakeBin,
   runSh,
   runShLost,
@@ -117,7 +118,8 @@ const RCLONE_FAILED =
  * $WORK/data/<part>; a service runs while $WORK/running/<service> exists, and its container is
  * `c-<service>` (none when NO_CONTAINER names it). `compose stop` stops the named services (with
  * exit code 137 for those UNCLEAN names), `compose start` and `up` start them (`up` fails for
- * START_FAIL). One-offs play the copies and restores:
+ * START_FAIL, and with START_NEEDS_ROOM while the service's unfinished copy is on the disk). With
+ * FILL_DISK, the copy of that part fills the disk. One-offs play the copies and restores:
  * - `compose run … -v <folder>:/snapshot … <service> -c <script>`: a dump or `--rdb` copies the
  *   data to `<folder>/<file>` (failing for DUMP_FAIL, with DUMP_CODE), a restore copies the file back, Dragonfly's
  *   `SAVE RDB` keeps the data as `<service>.saved`, its `DFLY LOAD` loads `<service>.placed`;
@@ -178,7 +180,7 @@ const FAKE_DOCKER = [
   ...COMPOSE_PROLOGUE,
   'd="$WORK/data"',
   'mkdir -p "$d" "$WORK/running"',
-  'dump_fail() { case " ${DUMP_FAIL:-} " in *" $1 "*) echo "copy failed at $SECRET_ROW" >&2; exit "${DUMP_CODE:-1}" ;; esac; }',
+  'dump_fail() { if [ "${FILL_DISK:-}" = "$1" ]; then touch "$WORK/disk-full"; fi; case " ${DUMP_FAIL:-} " in *" $1 "*) echo "copy failed at $SECRET_ROW" >&2; exit "${DUMP_CODE:-1}" ;; esac; }',
   'restore_fail() { if [ -n "${RESTORE_FAIL:-}" ] && grep -qE "$RESTORE_FAIL" "$1"; then echo partial > "$2"; echo "restore failed at $SECRET_ROW" >&2; exit 1; fi; }',
   'from_stdin() { cat > "$1.in"; restore_fail "$1.in" "$1"; mv "$1.in" "$1"; }',
   'case "$1 $2" in',
@@ -204,6 +206,7 @@ const FAKE_DOCKER = [
   '  "compose start") for s in "$@"; do case "$s" in compose | start) ;; *) touch "$WORK/running/$s" ;; esac; done ;;',
   '  "compose up")',
   '    case " ${START_FAIL:-} " in *" $last "*) exit 1 ;; esac',
+  '    if [ -n "${START_NEEDS_ROOM:-}" ] && ls .snapshots/*/"$last".tar > /dev/null 2>&1; then exit 1; fi',
   '    touch "$WORK/running/$last" ;;',
   '  "inspect --format")',
   '    s="${last#c-}"',
@@ -579,6 +582,58 @@ describe.skipIf(!shWorks())("snapshot.sh", { timeout: 300_000 }, () => {
       expect(snapshots()).toEqual([]);
     });
 
+    describe("when the disk is full after a stop-only service's copy (#786)", () => {
+      const plan = withSnapshots(BASE, {
+        snapshotStop: ["kafka"],
+        snapshots: { schedule: { every: "6h", keep: 2, stop: ["kafka"] } },
+      });
+      const slot = String(Date.UTC(2026, 10, 6, 18) / 1000);
+      const takes: [kind: string, args: string[]][] = [
+        ["by hand", ["take", "manual", "--stop", "kafka"]],
+        ["before a release", ["take", "release"]],
+        ["on the schedule", ["take", "scheduled"]],
+      ];
+      const copies: [copy: string, env: Record<string, string>][] = [
+        ["failed", { FILL_DISK: "kafka", DUMP_FAIL: "kafka" }],
+        ["complete", { FILL_DISK: "kafka" }],
+      ];
+      /** What the command said: a scheduled one only in its log. */
+      const said = (result: ReturnType<typeof snap>) =>
+        `${result.output}${read(at(".snapshots/scheduled.log")) ?? ""}`;
+
+      it.each(
+        takes.flatMap(([kind, args]) => copies.map(([copy, env]) => ({ kind, args, copy, env }))),
+      )(
+        "fails, and names the service, when it does not start again: $kind, its copy $copy",
+        ({ args, env }) => {
+          server(plan);
+          const result = snap(args, { ...env, START_FAIL: "kafka", FAKE_NOW: slot }, plan);
+          expect(result.status, result.output).toBe(1);
+          expect(said(result)).toContain("kafka did not start again after its copy.");
+          expect(said(result)).not.toContain("Free some space");
+          expect(running("kafka")).toBe(false);
+          expect(snapshots()).toEqual([]);
+        },
+      );
+
+      it.each(copies)("starts it with its %s copy off the disk, which is too full", (_, env) => {
+        server(plan);
+        const result = snap(["take", "release"], { ...env, START_NEEDS_ROOM: "1" }, plan);
+        expect(result.status, result.output).toBe(2);
+        expect(result.stderr).toContain("so OpsCrew took no snapshot. Free some space");
+        expect(running("kafka")).toBe(true);
+        expect(snapshots()).toEqual([]);
+      });
+
+      it("names it when it does not start after a hangup either", () => {
+        server(plan);
+        const result = snap(["take", "release"], { HANGUP: "kafka", START_FAIL: "kafka" }, plan);
+        expect(result.status).not.toBe(0);
+        expect(result.stderr).toContain("kafka did not start again after its copy.");
+        expect(existsSync(at(`.snapshots/${A}`))).toBe(false);
+      });
+    });
+
     it("records a local build's image ID as the version, and none without one", () => {
       const local = "e".repeat(64);
       server();
@@ -690,6 +745,19 @@ describe.skipIf(!shWorks())("snapshot.sh", { timeout: 300_000 }, () => {
         `The disk that holds ${appDir()} has less than 1 GiB or 10% free, so OpsCrew took no snapshot.`,
       );
       expect(snapshots()).toEqual([]);
+    });
+
+    it("refuses with exit 2 on a disk nothing can be written to (#786)", () => {
+      server();
+      fakeBin(work, { mkdir: FULL_MKDIR });
+      // The first time the disk fills at the first write; the second it is full before.
+      for (let i = 0; i < 2; i++) {
+        const result = snap(["take", "manual"]);
+        expect(result.status, result.output).toBe(2);
+        expect(result.stdout).toBe("");
+        expect(result.stderr).toContain("so OpsCrew took no snapshot. Free some space");
+        expect(existsSync(at(".snapshots"))).toBe(false);
+      }
     });
 
     it("takes a release snapshot under the running digest with deploy.snapshotStop's services, keeping deploy.keepSnapshots", () => {
@@ -877,6 +945,31 @@ describe.skipIf(!shWorks())("snapshot.sh", { timeout: 300_000 }, () => {
       expect(without.status).toBe(1);
       expect(without.stderr).toContain(`The snapshot ${other.stdout} holds no copy of kafka`);
       expect(callAt("compose stop app")).toBe(-1);
+    });
+
+    it("refuses on a full disk before the app is held or stopped (#786)", () => {
+      const id = taken();
+      const before = snapshots();
+      approve(id);
+      const result = snap(["restore", id], { DISK_TOTAL_KB: "5000000", DISK_FREE_KB: "900000" });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain(
+        `The disk that holds ${appDir()} has too little free space to copy the current data before the restore, so nothing was changed. Free some space and run opscrew restore again.`,
+      );
+      expect(calls().filter((call) => !call.startsWith("flock"))).toEqual([]);
+      expect(snapshots()).toEqual(before);
+      for (const part of PARTS) expect(data(part)).toBe(`${part} rows of now`);
+    });
+
+    it("counts the room without what an earlier copy left, which it removes (#786)", () => {
+      const id = taken();
+      approve(id);
+      const left = at(".snapshots/20200101T000000Z.taking");
+      write(`${left}/db.dump`, "half");
+      const result = snap(["restore", id], { FULL_WHILE: left });
+      expect(result.status, result.output).toBe(0);
+      for (const part of PARTS) expect(data(part)).toBe(`${part} rows of before`);
+      expect(existsSync(left)).toBe(false);
     });
 
     it("starts a service --no-wait names without waiting for its health check, and waits for the others", () => {
@@ -1919,6 +2012,9 @@ describe.skipIf(!shWorks())("snapshot.sh", { timeout: 300_000 }, () => {
       for (let i = 0; i < 2; i++) {
         const result = runSh(lines(scheduled), [], env());
         expect(result.status, result.output).toBe(0);
+        // The next deploy writes nothing, so a full disk, which takes no crontab, can't stop it (#786).
+        expect(calls()).toEqual(i === 0 ? ["crontab -"] : []);
+        rmSync(`${work}/docker.log`, { force: true });
       }
       expect(read(`${work}/crontab`)).toBe(`15 3 * * * /home/deploy/own-job\n${line()}\n`);
       const off = runSh(lines(BASE), [], env());
@@ -1943,8 +2039,9 @@ describe.skipIf(!shWorks())("snapshot.sh", { timeout: 300_000 }, () => {
       deploy(shop);
       deploy(admin);
       expect(read(`${work}/crontab`)).toBe(`${lineOf("shop")}\n${lineOf("shop-admin")}\n`);
-      deploy(shop);
-      expect(read(`${work}/crontab`)).toBe(`${lineOf("shop-admin")}\n${lineOf("shop")}\n`);
+      const weekly = { snapshots: { schedule: { every: "weekly" as const } } };
+      deploy(withSnapshots(withServices([{ kind: "postgres", name: "db" }]), weekly));
+      expect(read(`${work}/crontab`)).toBe(`${lineOf("shop")}\n${lineOf("shop-admin")}\n`);
       // Off for shop: only its own line goes, and then shop's deploy writes nothing.
       const off = withServices([{ kind: "postgres", name: "db" }]);
       deploy(off);

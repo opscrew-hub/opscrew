@@ -3869,6 +3869,19 @@ function approvalCheck(plan: DeployPlan, others: boolean, othersAt: number): str
   ];
 }
 
+/** A rollback that can't write its own record on `where`, before it changes anything there. */
+function cannotRecord(where: string): string {
+  return `::error::OpsCrew could not write to the disk of ${where}, which may be full, so the rollback changed nothing there. Free some space and run opscrew rollback again.`;
+}
+
+/**
+ * True in a script when it has parts to save (the word `parts`) and the disk has no room for them,
+ * counted without what an earlier copy left there, which goes.
+ */
+function noRoomToSave(parts: string): string {
+  return `[ -n "${parts}" ] && ! { snapshot_leftovers && snapshot_room; }`;
+}
+
 /** Where the dumps' and restores' output is, in a printf format whose `%s` is the app's folder. */
 function snapshotLogNote(plan: DeployPlan): string {
   return `The output of the dumps and restores ${serverLogNote(plan, SNAPSHOT_LOG)}`;
@@ -3878,14 +3891,14 @@ function snapshotLogNote(plan: DeployPlan): string {
  * The rollback's database step (plan.md 12.4, FR-1927), in `MODE` `rollback` with an approval
  * (`$database` `snapshot` or `migrations`), before the switch; only with {@link
  * databaseRollback}. It refuses before any change when `.env` names no other version by digest,
- * or when the snapshot to restore is not complete on the server. Then, with {@link
- * DATABASE_CHANGED} written first (`changed=0`):
+ * when the snapshot to restore is not complete on the server, or when the disk has no room for step
+ * 3's copy ({@link noRoomToSave}). Then, with {@link DATABASE_CHANGED} written first (`changed=0`):
  * 1. kamal-proxy holds the app's requests ({@link holdRequests}, with the EXIT trap);
  * 2. the web, the workers and cron stop;
  * 3. the data the step changes on the app's server (the parts the snapshot holds, or for the down
  *    migrations the databases and SQLite) is copied under the running version, as at a deploy,
- *    whether or not snapshots are on (`$saved`; none without such a part); a failed copy, or too
- *    little free disk for one, changes nothing: the running version starts again and the script
+ *    whether or not snapshots are on (`$saved`; none without such a part); a failed copy, or one
+ *    that leaves the disk too full, changes nothing: the running version starts again and the script
  *    exits 1;
  * 4. the marker says `changed=1`, and the snapshot is restored (`snapshot_restore`), or the down
  *    migrations run ({@link migrationDown}) in a subshell.
@@ -3934,7 +3947,8 @@ function databaseStep(plan: DeployPlan, others: boolean, o: ScriptOptions): stri
   ];
   /** The parts the down migrations change: the databases and SQLite. */
   const migrated = migratedParts(plan, APP_SERVER).map((part) => part.name);
-  const save =
+  // What is saved first. Without room for it, nothing stops (#786).
+  const room =
     parts.length > 0
       ? [
           '  parts=""',
@@ -3944,6 +3958,15 @@ function databaseStep(plan: DeployPlan, others: boolean, o: ScriptOptions): stri
             ? []
             : [`    migrations) parts=${shellQuote(migrated.join(" "))} ;;`]),
           "  esac",
+          `  if ${noRoomToSave("$parts")}; then`,
+          `    echo ${shellQuote("::error::The server has too little free disk to save the current database before changing it, so the rollback changed nothing there. Free some space and run opscrew rollback again.")}`,
+          "    exit 1",
+          "  fi",
+        ]
+      : [];
+  const save =
+    parts.length > 0
+      ? [
           '  if [ -n "$parts" ]; then',
           "    snap=0",
           '    snapshot_take "$running" release "$running" $parts || snap=$?',
@@ -4025,6 +4048,7 @@ function databaseStep(plan: DeployPlan, others: boolean, o: ScriptOptions): stri
             '$(if [ "$database" = snapshot ]; then snapshot_parts "$target"; else echo "$SNAPSHOT_PARTS"; fi)',
             'echo "::error::The reason is above."; exit 1',
           ).map((line) => `  ${line}`),
+          ...room,
         ]),
     ...(stopsProcessesFirst(plan)
       ? goesOnFromHere(
@@ -4036,7 +4060,12 @@ function databaseStep(plan: DeployPlan, others: boolean, o: ScriptOptions): stri
     ).map((line) => `  ${line}`),
     '  saved=""',
     "  before=\"$(sed -n 's/^APP_IMAGE=//p' .env)\"",
-    mark(0),
+    // A full disk takes no marker: the app still runs then, and nothing changed (#786).
+    `${mark(0)} || {`,
+    `    rm -f ${DATABASE_CHANGED}`,
+    `    echo ${shellQuote(cannotRecord("the server"))}`,
+    "    exit 1",
+    "  }",
     ...holdRequests(plan, exitCommands(plan, o)).map((line) => `  ${line}`),
     `  ${stopApp(plan)}`,
     ...save,
@@ -4838,7 +4867,8 @@ export function serverCommands(
  *   ({@link ROLLBACK_APPROVAL_FILE}) and prints its choice, `snapshot` (the target's snapshot there
  *   must be complete) or `migrations`, or `keep` without one (one for another version is removed
  *   with a note); an expired one, a choice it can't carry out, or one keeping a service that is not
- *   one of the app's queues ({@link keptCheck}), exits 1. It leaves the queues a snapshot's
+ *   one of the app's queues ({@link keptCheck}), exits 1, as does a disk without room for the copy
+ *   `change` makes ({@link noRoomToSave}): the app is not stopped yet. It leaves the queues a snapshot's
  *   approval keeps for `change` ({@link ROLLBACK_KEPT_FILE});
  * - `change <choice> <target> <running>` (the app held and stopped): writes the marker, copies the
  *   parts the choice changes under the running version, as the app's server does (the target
@@ -4874,6 +4904,14 @@ export function serverRollbackCommands(plan: DeployPlan, server: string): string
     `      echo ${shellQuote(`::error::The rollback's script on ${where} needs ${args}, so nothing was changed there.`)} >&2`,
     "      exit 1",
     "    fi",
+  ];
+  /** `$parts`: what the choice (the word `choice`) changes here. */
+  const changedParts = (choice: string) => [
+    `    case "${choice}" in`,
+    `      snapshot) parts="$(snapshot_parts "$target")"${keeps ? `; ${KEPT_OUT}` : ""} ;;`,
+    `      migrations) parts=${shellQuote(migrated.join(" "))} ;;`,
+    "      *) exit 1 ;;",
+    "    esac",
   ];
   /** `$2`, `$3`… as `target` and `running`, both images by digest of other versions. */
   const versions = ['    target="${2##*@sha256:}"', '    running="${3##*@sha256:}"'];
@@ -4928,12 +4966,18 @@ export function serverRollbackCommands(plan: DeployPlan, server: string): string
         `      echo ${shellQuote(`::error::The snapshot this rollback was approved to restore is no longer complete on ${where} (in ${snapshots}), so the rollback changed nothing. Run opscrew rollback again to choose again.`)} >&2`,
         "      exit 1",
         "    fi",
+        // `change` saves the data once the app is stopped: without room for it, nothing stops (#786).
+        ...changedParts("$choice"),
+        `    if ${noRoomToSave("$parts")}; then`,
+        `      echo ${shellQuote(`::error::The disk of ${where} has too little free space to save its data before changing it, so the rollback changed nothing. Free some space and run opscrew rollback again.`)} >&2`,
+        "      exit 1",
+        "    fi",
         // `change` runs after `check` removed the approval: it reads the queues kept there.
         ...(keeps
           ? [
               `    rm -f ${ROLLBACK_KEPT_FILE}`,
               '    if [ "$choice" = snapshot ] && [ -n "$kept" ]; then',
-              `      (umask 077; printf '%s %s\\n' "$target" "$kept" > ${ROLLBACK_KEPT_FILE})`,
+              `      (umask 077; printf '%s %s\\n' "$target" "$kept" > ${ROLLBACK_KEPT_FILE}) || { echo ${shellQuote(cannotRecord(where))} >&2; exit 1; }`,
               "    fi",
             ]
           : []),
@@ -4956,11 +5000,8 @@ export function serverRollbackCommands(plan: DeployPlan, server: string): string
               ]),
             ]
           : []),
-        '    case "$2" in',
-        `      snapshot) snapshot_complete "$target" || exit 1; parts="$(snapshot_parts "$target")"${keeps ? `; ${KEPT_OUT}` : ""} ;;`,
-        `      migrations) parts=${shellQuote(migrated.join(" "))} ;;`,
-        "      *) exit 1 ;;",
-        "    esac",
+        '    if [ "$2" = snapshot ] && ! snapshot_complete "$target"; then exit 1; fi',
+        ...changedParts("$2"),
         ...(keeps
           ? [
               '    if [ -z "$parts" ]; then',
@@ -4969,8 +5010,8 @@ export function serverRollbackCommands(plan: DeployPlan, server: string): string
               "    fi",
             ]
           : []),
-        '    mark 0 "$2"',
-        '    if ! snapshot_take "$running" release "$running" $parts; then',
+        // A full disk takes no marker either (#786).
+        '    if ! mark 0 "$2" || ! snapshot_take "$running" release "$running" $parts; then',
         `      rm -f ${marker}`,
         `      ${said(`::error::OpsCrew could not save the data on ${where} before changing it (a copy failed, or the disk is too full), so the rollback changed nothing there. ${log}`)} ${place} >&2`,
         "      exit 1",

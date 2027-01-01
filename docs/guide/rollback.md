@@ -207,9 +207,15 @@ the moment just before the release:
   deploy. Set `deploy.keepSnapshots` (1 to 10) in `opscrew/plan.yaml` to keep more or fewer.
 - **Disk space:** each snapshot takes about as much space as the database's data, so the server
   keeps up to three copies of each database by default. When the app's disk has less than 1 GiB or
-  10% free, before or after a dump, the deploy goes ahead without a snapshot and its log has a
-  warning; that version then has no snapshot to restore. A deploy also takes longer by the time the
-  dump takes.
+  10% free, before or after a dump, or a dump fills it, the deploy goes ahead without a snapshot and
+  its log has a warning; that version then has no snapshot to restore. A snapshot by hand, a restore
+  and a rollback that changes the data are refused then, and nothing changes: when the disk is that
+  full already, before the app stops. With data on several servers, the app's own server is read only
+  once the app has stopped: the rollback then puts the data on the others back and starts the app
+  again. What an earlier copy left unfinished there is removed first
+  and doesn't count. A disk with no room
+  at all can still stop a deploy before that, when it sends its files. A deploy also takes longer by
+  the time the dump takes.
 - **Files on a storage server:** each release copies all of them, so they take their size once more on
   the storage volume for each version kept. The copy needs their size plus 1 GiB free, and 10% of the
   volume must stay free after it. Without that, the deploy goes ahead, and a rollback to that version
@@ -221,6 +227,9 @@ the moment just before the release:
   check it), which can use up the time limit of the deploy's job, and the deploy then fails before the new
   version starts. `deploy.snapshots: false` turns the snapshots before each release off; keep
   [scheduled ones](snapshots.md#the-schedule) instead.
+- **A service that stopped for its copy and doesn't start again** always stops the deploy, also
+  when the disk is too full, and the run names it and the command that starts it. The version running
+  keeps serving, without that service until you start it.
 - **A dump or copy that fails** for any other reason, on any of the servers, stops the deploy before
   the release command, and the version running keeps serving. The run's message names the log on the
   server (`.snapshots/snapshot.log` in the app's folder, or in the storage folder on a storage
@@ -241,6 +250,12 @@ too to keep copying it; `snapshotStop: []` keeps every service running at each d
 snapshot then holds no copy of them. `opscrew design` says which services stop for the snapshot.
 A rollback that restores the snapshot puts back every service it holds, ClickHouse and Neo4j
 included, unless you keep the app's queues as they are (below).
+
+Your list stays when you run `opscrew design` again or move the app with `opscrew retarget`. A name
+the new plan can't have (a service that is gone, turned off, or copied while it runs) is left out,
+and OpsCrew says which and why. In a move to your Portainer the whole list is left out. The same
+goes for the services your [schedule](snapshots.md#the-schedule) stops (`snapshots.schedule.stop`).
+`opscrew retarget --abort` brings both lists back.
 
 `deploy.snapshots: false` turns them off on any environment. Preview environments never take
 snapshots. In your Portainer, `deploy.snapshotStop` doesn't apply: only the services copied while
