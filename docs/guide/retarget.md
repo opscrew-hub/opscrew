@@ -1128,7 +1128,7 @@ offers a snapshot first), so back up your data first and restore it on the new t
   neither along. First copy out what you need (Gitea's repositories, Headscale's users and access
   policy), then turn them off with `npx opscrew addon disable gitea` or `headscale`, and move. Your
   own server keeps their data after that; a server OpsCrew created is deleted with it when the move
-  finishes. You can turn them on again on the new server, where they start empty.
+  finishes. On a new server of the app's own you can turn them on again, and they start empty.
 - **Two Portainer environments,** in one Portainer or two (the app has one deploy branch and one
   Portainer token): move the app to a server first, then into the other environment; or remove it
   with `destroy` and set it up there with `provision`.

@@ -10,7 +10,7 @@ import type { ApprovalRequest } from "@opscrew/contracts";
 import { findExecutable, NodeCommandRunner, OpsCrewError } from "@opscrew/core";
 import { gitCryptBlob } from "@opscrew/core/testing";
 import { DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, GiteaSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { readServerAddresses } from "../shared";
 import { withOwnDatabase } from "../snapshot/__fixtures__/own-database";
@@ -136,15 +136,31 @@ describe.skipIf(!git)("an app whose own server is lost with its data", () => {
     expect(w.touched).toEqual([]);
   });
 
-  it.each([false, true])("says that its self-hosted Gitea is gone too (kept data: %s)", (kept) => {
-    const deployed = testPlan({ deployed: true });
-    const plan = {
-      ...deployed,
-      gitea: { enabled: true } as DeployPlan["gitea"],
-      ...(kept ? {} : { services: [] }),
-    };
-    const lines = dataLines(plan, { empty: kept ? ["db"] : [] }, "");
-    expect(lines.join("\n")).toContain("Your self-hosted Gitea was on that server too");
+  it.each([false, true])(
+    "says that its self-hosted Gitea and Headscale are gone too (kept data: %s)",
+    (kept) => {
+      const deployed = testPlan({ deployed: true });
+      const plan = {
+        ...deployed,
+        gitea: { enabled: true } as DeployPlan["gitea"],
+        headscale: { enabled: true } as DeployPlan["headscale"],
+        ...(kept ? {} : { services: [] }),
+      };
+      const lines = dataLines(plan, { empty: kept ? ["db"] : [] }, "");
+      expect(lines.join("\n")).toContain("Your self-hosted Gitea was on that server too");
+      expect(lines.join("\n")).toContain("Your self-hosted Headscale was on that server too");
+    },
+  );
+
+  it("goes on with self-hosted Gitea in the plan: no server is left to turn it off on (#791)", async () => {
+    const gitea = GiteaSchema.parse({
+      enabled: true,
+      version: "27.1.0",
+      hostname: "git.example.com",
+      adminEmail: "admin@example.com",
+    });
+    const w = await lostWorld({ change: (plan) => ({ ...plan, gitea }) });
+    expect(await w.settle()).toMatchObject({ step: "switched", done: true });
   });
 
   it("names the folders no copy holds, whose files are gone for good (#621)", () => {
