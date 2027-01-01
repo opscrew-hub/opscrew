@@ -94,6 +94,33 @@ export function withProcesses(
 const NETWORK_KEY = Buffer.alloc(32, 1).toString("base64");
 
 /**
+ * `shop` with PostgreSQL `db` on the app's server and its private files on the user's own storage
+ * server `files` (076, `sftp-links`), in `/mnt/files`.
+ */
+export function linksPlan(): DeployPlan {
+  return withServices(
+    [{ kind: "postgres", name: "db" }],
+    {
+      servers: [
+        {
+          name: "files",
+          target: { provider: "own", mode: "vps-compose", arch: "amd64" },
+          storage: { kind: "sftp-links", hostname: "files.example.com", dir: "/mnt/files" },
+        },
+      ],
+      network: {
+        range: "10.200.4.0/24",
+        members: [
+          { name: "app", address: "10.200.4.1", port: 51820, publicKey: NETWORK_KEY },
+          { name: "files", address: "10.200.4.2", port: 51820, publicKey: NETWORK_KEY },
+        ],
+      },
+    },
+    { domain: "shop.example.com" },
+  );
+}
+
+/**
  * The shared test plan (Hetzner, `shop.example.com`) split over three servers: Postgres (`db`)
  * and MongoDB (`docs`, a replica set) on the Hetzner server `data`, MySQL (`orders`) on the user's own server
  * `box-2`, and Valkey (`cache`) on the app's server, where the device `laptop` was granted it. The

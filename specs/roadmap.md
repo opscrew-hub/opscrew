@@ -199,10 +199,10 @@ live passes of 074 to 077 are left.
   and git-secret files, encrypted files other than dotenv, and values needed while the image is made.
   [specs/127-encrypted-files-deploys/](127-encrypted-files-deploys/).
 
-**The order from here** (2027-01-01): #763, 122, 124, #774, #776, #779 and #781 (merged), the one
-that 122 left open ([#775](https://github.com/opscrew-hub/opscrew/issues/775) `rotate` on other Git hosts), 127, an older bug
-([#778](https://github.com/opscrew-hub/opscrew/issues/778) a storage server's release snapshot), 123's first
-part, 125, 126, and 123's second part once its words are approved.
+**The order from here** (2027-01-01): #763, 122, 124, #774, #776, #778, #779 and #781 (merged), four
+bugs (#783 to #786), 127, the one that 122 left open
+([#775](https://github.com/opscrew-hub/opscrew/issues/775) `rotate` on other Git hosts), 123's first part,
+125, 126, and 123's second part once its words are approved.
 
 - **Completed release blocker (2026-11-29).** The fix for [#96](https://github.com/opscrew-hub/opscrew/issues/96) landed
   before further feature work. GitHub rejected affected deploy workflows before starting

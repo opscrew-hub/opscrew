@@ -626,13 +626,24 @@ describe("what design says of the volume", () => {
 
   it("says how much of it the files can use beside the scheduled snapshots", () => {
     expect(lines({ schedule: { every: "weekly", keep: 4 } })).toEqual([
-      "Each scheduled snapshot keeps a full copy of the files on server files's volume: with the last 4 kept, the files can use about 10 GB of its 50 GB.",
+      "Each scheduled snapshot keeps a full copy of the files on server files's volume: with the last 4 kept, the files can use about 7 GB of its 50 GB.",
     ]);
     expect(lines({ schedule: {} })[0]).toContain(
-      "with the last 4 kept, the files can use about 10 GB",
+      "with the last 4 kept, the files can use about 7 GB",
     );
-    expect(lines({ schedule: { keep: 1 } })[0]).toContain("about 25 GB of its 50 GB");
+    expect(lines({ schedule: { keep: 1 } })[0]).toContain("about 15 GB of its 50 GB");
     expect(lines(undefined)).toEqual([]);
+  });
+
+  it("counts the copies each release keeps on it too (#778)", () => {
+    const released = (snapshots: DeployPlan["snapshots"]) =>
+      storageServerLines({ snapshots }, server, () => stubOffer(), undefined, 3).slice(1);
+    expect(released(undefined)).toEqual([
+      "Each release keeps a full copy of the files on server files's volume: with the last 3 kept, the files can use about 9 GB of its 50 GB.",
+    ]);
+    expect(released({ schedule: {} })).toEqual([
+      "Each release and each scheduled snapshot keep a full copy of the files on server files's volume: with the last 3 and 4 kept, the files can use about 5 GB of its 50 GB.",
+    ]);
   });
 
   it("sizes and prices the off-site copies where OpsCrew prices their bucket", () => {
