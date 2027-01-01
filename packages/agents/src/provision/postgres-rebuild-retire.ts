@@ -7,7 +7,7 @@
  * - Refuses before any approval or deletion if the database has no recorded generation, if any
  *   local or server rebuild checkpoint or `postgres-rebuild` deploy pause is still open, or if the
  *   new generation is not verified live (running container mounting the exact generation folder on
- *   the pinned pgvector image and passing `pg_isready`).
+ *   a pgvector image that this or an earlier release pinned, and passing `pg_isready`).
  * - Read-only scan measures every retained folder/archive and its exact byte size while excluding
  *   the live generation folder, any path mounted by a running container, and the source fence
  *   marker file.
@@ -43,7 +43,7 @@ import { typedApprovalRefused } from "../snapshot/restore-checks";
 import { setupGitHub } from "./credentials";
 import { bytesText } from "./postgres-rebuild";
 import { hostCheckpoint } from "./postgres-rebuild-checkpoint";
-import { PG17_DATA_DIR } from "./postgres-rebuild-host";
+import { PG17_DATA_DIR, pgvectorImage } from "./postgres-rebuild-host";
 import { pendingPostgresRelease } from "./postgres-rebuild-stage";
 import type { ProvisionServices } from "./types";
 
@@ -336,7 +336,7 @@ export function verifyLiveGeneration(scan: RetireScan, service: string, liveFold
       `The new generation of ${service} is not verified live (${scan.containers} running containers found instead of 1). OpsCrew deletes nothing until the new generation is verified live. Nothing was changed.`,
     );
   }
-  if (scan.image !== IMAGES.pgvector.ref) {
+  if (scan.image === undefined || pgvectorImage(scan.image) === undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `${service} is not running OpsCrew's pinned pgvector image (${IMAGES.pgvector.ref}). OpsCrew deletes nothing until the new generation is verified live. Nothing was changed.`,
@@ -395,6 +395,8 @@ export function buildRetirePlan(input: {
   generation: string;
   liveFolder: string;
   container: string;
+  /** The image the live container runs, as {@link verifyLiveGeneration} accepted it. */
+  image: string;
   artifacts: readonly RetainedArtifact[];
   isPrivate: boolean;
 }): RetirePlan {
@@ -402,7 +404,7 @@ export function buildRetirePlan(input: {
   const totalBytes = artifacts.reduce((sum, item) => sum + item.sizeBytes, 0);
   const lines = [
     `Retire retained PostgreSQL rebuild artifacts for ${input.service} of ${input.plan.app.name} (generation ${input.generation}).`,
-    `Verified live database: container ${input.container.slice(0, 12)} running ${IMAGES.pgvector.ref}, mounting ${input.liveFolder} at ${PG17_DATA_DIR} (pg_isready passed).`,
+    `Verified live database: container ${input.container.slice(0, 12)} running ${input.image}, mounting ${input.liveFolder} at ${PG17_DATA_DIR} (pg_isready passed).`,
     "Retained folders and archives to remove permanently:",
     ...artifacts.map(
       (item) =>
@@ -456,9 +458,11 @@ export function retireRemoveScript(input: {
   service: string;
   generation: string;
   container: string;
+  /** The approved plan's: the script stops when the container runs another one. */
+  image: string;
   artifacts: readonly RetainedArtifact[];
 }): string {
-  const { plan, service, generation, container, artifacts } = input;
+  const { plan, service, generation, container, image, artifacts } = input;
   if (
     !AppNameSchema.safeParse(plan.app.name).success ||
     !NAME.test(service) ||
@@ -502,7 +506,7 @@ export function retireRemoveScript(input: {
     "flock -n 7 || { echo 'Another deployment or snapshot owns the application lock.' >&2; exit 1; }",
     `ids="$(docker ps --no-trunc -q --filter label=com.docker.compose.project=${plan.app.name} --filter label=com.docker.compose.service=${service})" || exit 1`,
     `[ "$ids" = ${shellQuote(container)} ] || { echo 'The live PostgreSQL container changed after approval.' >&2; exit 1; }`,
-    `[ "$(docker inspect -f '{{.Config.Image}}' ${shellQuote(container)})" = ${shellQuote(IMAGES.pgvector.ref)} ] || exit 1`,
+    `[ "$(docker inspect -f '{{.Config.Image}}' ${shellQuote(container)})" = ${shellQuote(image)} ] || exit 1`,
     `[ "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "${PG17_DATA_DIR}"}}{{.Type}}:{{.Source}}{{end}}{{end}}' ${shellQuote(container)})" = ${shellQuote(`bind:${liveFolder}`)} ] || exit 1`,
     `docker exec ${shellQuote(container)} pg_isready -q -h 127.0.0.1 -U app -d app || exit 1`,
     `[ -d ${shellQuote(scanRoot)} ] && [ ! -L ${shellQuote(scanRoot)} ] && [ "$(readlink -f ${shellQuote(scanRoot)})" = ${shellQuote(scanRoot)} ] || exit 1`,
@@ -641,8 +645,8 @@ export async function retirePostgresSource(
     };
   }
 
-  const container = scan.container;
-  if (container === undefined) {
+  const { container, image } = scan;
+  if (container === undefined || image === undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `The new generation of ${service.name} is not verified live. Nothing was changed.`,
@@ -655,6 +659,7 @@ export async function retirePostgresSource(
     generation,
     liveFolder,
     container,
+    image,
     artifacts: scan.artifacts,
     isPrivate,
   });
@@ -688,8 +693,8 @@ export async function retirePostgresSource(
     deps.redactor.redact(text),
   );
   verifyLiveGeneration(freshScan, service.name, liveFolder);
-  const freshContainer = freshScan.container;
-  if (freshContainer === undefined) {
+  const { container: freshContainer, image: freshImage } = freshScan;
+  if (freshContainer === undefined || freshImage === undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `The new generation of ${service.name} is not verified live. Nothing was changed.`,
@@ -702,6 +707,7 @@ export async function retirePostgresSource(
     generation,
     liveFolder,
     container: freshContainer,
+    image: freshImage,
     artifacts: freshScan.artifacts,
     isPrivate,
   });
@@ -721,6 +727,7 @@ export async function retirePostgresSource(
       service: service.name,
       generation,
       container: retirePlan.container,
+      image,
       artifacts: retirePlan.artifacts,
     })}\n`,
     timeoutMs: REMOVE_MS,

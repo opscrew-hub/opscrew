@@ -16,12 +16,16 @@ import {
   contentDigest,
   type DashboardBlock,
   joinDashboardBlock,
+  type KeptServiceImage,
   keepNewerPins,
+  type MovedServiceImage,
   PIPELINES,
   type PipelineSet,
   parseMarker,
   pipelineSets,
   type RenderedFile,
+  serviceImageChanges,
+  serviceImagesOf,
   splitDashboardBlock,
   stampMarker,
   TEMPLATE_REVISIONS,
@@ -401,7 +405,9 @@ interface Replacement {
  *   untouched (a copy from before the marker, such as an earlier AWS deploy workflow): they join
  *   the shared approval as recognized copies.
  * - `wording.needed` is a pipeline this run can't leave as it is, and why (`doesn't …`).
- * `wording.note` is in the details of each approval: what the user should know of these files.
+ * `wording.note` is in the details of each approval: what the user should know of these files. A
+ * database or another service whose image a file changes is there too ({@link movedImageLines}), and
+ * one kept on an image OpsCrew doesn't know is named ({@link keptImageText}).
  * `wording.command` is the command that asks again for what was kept (by default `opscrew provision`).
  * Once anything is written, the plan records OpsCrew's version ({@link recordGeneratedBy}).
  * @throws OpsCrewError `PHASE_PRECONDITION`, nothing written, when a kept pipeline can't run with
@@ -436,6 +442,26 @@ export async function approveAndWriteRenderedFiles(
   const leftovers = await leftoverScripts(root, sets);
   const changes = commitChanges(deps.approvals);
   for (const { path } of files) changes.kept.delete(path);
+  const moved: (MovedServiceImage & { path: string })[] = [];
+  for (const { path, content } of [...diff.changed, ...diff.unchanged]) {
+    if (!/\.ya?ml$/.test(path)) continue;
+    const images = serviceImageChanges(
+      serviceImagesOf((await readTextIfExists(join(root, path))) ?? ""),
+      serviceImagesOf(content),
+    );
+    moved.push(...images.moved.map((image) => ({ ...image, path })));
+    for (const image of images.kept) {
+      deps.reporter.info(keptImageText(image, `in ${path}`, `write ${image.ours} there instead`));
+    }
+  }
+  /** The approval's lines on the images that move in those of `paths`, after an empty line. */
+  const imageLines = (paths: readonly string[]): string[] => {
+    const lines = movedImageLines(
+      moved.filter(({ path }) => paths.includes(path)),
+      "at the next deploy",
+    );
+    return lines.length === 0 ? [] : ["", ...lines];
+  };
   if (diff.created.length + diff.changed.length + leftovers.length === 0) return [];
 
   const command =
@@ -466,6 +492,7 @@ export async function approveAndWriteRenderedFiles(
           : [`Works only together with: ${together.join(", ")}. Keep it, and these stay too.`]),
         `In a script: \`${command} ${confirmPaths([file.path])}\`.`,
         ...(wording.note === undefined ? [] : [wording.note]),
+        ...imageLines([file.path]),
         "",
         patch,
       ].join("\n"),
@@ -524,6 +551,7 @@ export async function approveAndWriteRenderedFiles(
         ...recognized.map((f) => `  changed  ${f.path}${keptPipelines(f)}`),
         ...removed.map((path) => `  removed  ${path} (no pipeline runs it any more)`),
         ...(wording.note === undefined ? [] : ["", wording.note]),
+        ...imageLines(recognized.map(({ path }) => path)),
       ].join("\n"),
       artifacts,
     });
@@ -556,6 +584,58 @@ export async function approveAndWriteRenderedFiles(
     deps.reporter.success(`Wrote ${describeDiff({ created, changed, unchanged: [] }, removed)}.`);
   }
   return written;
+}
+
+/** The guide's section on what a new image does, with the notes of the versions that need some. */
+const NEW_IMAGE_GUIDE = "https://docs.opscrew.dev/supply-chain/#when-an-image-changes";
+
+/** pgvector's own notes for a new version, by the extension's name. */
+const EXTENSION_NOTES: Readonly<Record<string, string>> = {
+  pgvector: "https://github.com/pgvector/pgvector#upgrading",
+};
+
+/** A service whose image moves, and where: the Compose file, or none for a stack OpsCrew sends. */
+export type MovedImage = MovedServiceImage & { path?: string };
+
+/**
+ * What an approval (`plain`) or a pull request (`markdown`) says of the services whose image moves:
+ * each with its versions, that it restarts once, when (`at the next deploy`), and where its notes are.
+ * Empty when none moves.
+ */
+export function movedImageLines(
+  moved: readonly MovedImage[],
+  when: string,
+  as: "plain" | "markdown" = "plain",
+): string[] {
+  if (moved.length === 0) return [];
+  const markdown = as === "markdown";
+  const code = (text: string) => (markdown ? `\`${text}\`` : text);
+  const notes = [...new Set(moved.flatMap(({ extension }) => extension ?? []))].flatMap((name) =>
+    EXTENSION_NOTES[name] === undefined ? [] : [{ name, url: EXTENSION_NOTES[name] }],
+  );
+  const one = moved.length === 1;
+  return [
+    `${markdown ? "**" : ""}${one ? "A service gets" : "These services get"} a new image and ${one ? "restarts" : "restart"} once, ${when}.${markdown ? "**" : ""} The app can't reach ${one ? "it" : "them"} until ${one ? "it is" : "they are"} up again. ${one ? "Its" : "Their"} data stays where it is:`,
+    ...(markdown ? [""] : []),
+    ...moved.map(
+      ({ service, title, from, to, path }) =>
+        `${markdown ? "-" : " "} ${title} ${code(service)}${path === undefined ? "" : ` (${code(path)})`}: ${from === to ? `a newer build of ${to}` : `${from} to ${to}`}`,
+    ),
+    ...(markdown ? [""] : []),
+    `What to know before: ${[NEW_IMAGE_GUIDE, ...notes.map(({ name, url }) => `${url} (${name})`)].join(" and ")}`,
+  ];
+}
+
+/**
+ * That a service stays on an image OpsCrew doesn't know, `where`, why, and how to take it further by
+ * hand: `change` (`write … there instead`).
+ */
+export function keptImageText(
+  { service, title, image, version }: KeptServiceImage,
+  where: string,
+  change: string,
+): string {
+  return `Kept the image of ${title} ${service} ${where}: ${image} doesn't name its full version, and OpsCrew doesn't know this build, so it may be newer than the ${version} OpsCrew pins. ${image.includes("@") ? "" : "Its tag can also name another build at any deploy. "}When you know it is older, ${change}. ${NEW_IMAGE_GUIDE}`;
 }
 
 /** A changed file OpsCrew doesn't replace without its own approval, and why. */

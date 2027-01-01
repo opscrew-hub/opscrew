@@ -35,6 +35,8 @@ import {
   renderWranglerConfig,
   runnerLabel,
   runtimeDir,
+  serviceImageChanges,
+  serviceImagesOf,
 } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
@@ -76,7 +78,7 @@ import {
   SOPS_CONFIG_PATH,
 } from "../secrets";
 import { appBranchNames, numberedBranches } from "../shared/app-branches";
-import { consumeApprovedArtifacts } from "../shared/files";
+import { consumeApprovedArtifacts, type MovedImage, movedImageLines } from "../shared/files";
 import { commitPaths, requireRunnablePipelines } from "../shared/pipeline-commit";
 import { onlyRecordsDiffer } from "../shared/provisioned-plan";
 import { planStopsText } from "../snapshot/folders";
@@ -1360,6 +1362,29 @@ async function changesOf(
 }
 
 /**
+ * The services whose image the Compose files and stack templates of `changes` move between the
+ * commits `from` and HEAD.
+ */
+async function movedImages(
+  deps: Pick<PhaseDeps, "paths" | "runner">,
+  changes: readonly PathChange[],
+  from: string,
+): Promise<MovedImage[]> {
+  /** The images in the file at `rev`; none for a file that commit doesn't have. */
+  const imagesAt = async (rev: string, path: string) => {
+    const shown = await deps.runner.run("git", ["-C", deps.paths.root, "show", `${rev}:./${path}`]);
+    return shown.exitCode === 0 ? serviceImagesOf(shown.stdout) : {};
+  };
+  const moved: MovedImage[] = [];
+  for (const { path, added } of changes) {
+    if (added || !/^opscrew\/.*\.ya?ml$/.test(path)) continue;
+    const images = serviceImageChanges(await imagesAt(from, path), await imagesAt("HEAD", path));
+    moved.push(...images.moved.map((image) => ({ ...image, path })));
+  }
+  return moved;
+}
+
+/**
  * True when, of `paths`, only the plan file `planPath` differs from HEAD (staged, unstaged or
  * untracked files count), and only in its records ({@link onlyRecordsDiffer}).
  */
@@ -1510,6 +1535,8 @@ function deploymentUpdate(
     checks?: ReviewChecks;
     agentNote?: string;
     appNote?: string | undefined;
+    /** The services whose image the changes move. */
+    moved: readonly MovedImage[];
   },
 ): Proposal {
   const app = plan.app.name;
@@ -1531,11 +1558,13 @@ function deploymentUpdate(
     homeMode(plan) && changes.some(({ path }) => path === OUTSIDE_CHECK_WORKFLOW_PATH)
       ? [...homeRouterLines(plan, options.flag), ""]
       : [];
+  const moved = movedImageLines(options.moved, "at the deploy after the merge", "markdown");
   const body = [
     `This pull request updates the deployment of **${app}** that OpsCrew generated from \`${file}\`:`,
     "",
     ...groups.flatMap((group) => group.lines(byGroup.get(group) ?? [])),
     "",
+    ...(moved.length === 0 ? [] : [...moved, ""]),
     ...router,
     ...(options.agentNote !== undefined ? [options.agentNote, ""] : []),
     ...appNoteLines(options.appNote),
@@ -1713,7 +1742,7 @@ export async function publishDeploySetup(
     files: recovery,
     paths,
     what: "the deployment files",
-    describe: (changes) =>
+    describe: (changes, moved) =>
       changes.some((change) => change.added && change.path === workflow)
         ? firstSetup(changes)
         : deploymentUpdate(plan, deps.version, changes, {
@@ -1723,6 +1752,7 @@ export async function publishDeploySetup(
             checks,
             ...(input.agentNote !== undefined ? { agentNote: input.agentNote } : {}),
             appNote: input.appNote,
+            moved,
           }),
     push: input.push,
     phase,
@@ -1785,7 +1815,8 @@ export async function hasUnpublishedFiles(
  * pull request it says how to get back to the user's branch. `what` names the files in the
  * messages. The commit message, title and body are fixed, or come from `describe`: given this
  * commit's changed files for the commit message, and the pull request's (what the branch changes
- * since it left the base branch as this clone last fetched it) for its title and body. With
+ * since it left the base branch as this clone last fetched it, and the services whose image that
+ * moves) for its title and body. With
  * `describe`, an open pull request gets the new title and body after its own approval; when git
  * cannot tell what the branch changes, an open one keeps its text and a new one describes this
  * commit.
@@ -1802,7 +1833,10 @@ export async function commitAndPropose(
     what: string;
     push: boolean;
     phase?: PublishPhase;
-  } & (Proposal | { describe: (changes: readonly PathChange[]) => Proposal }),
+  } & (
+    | Proposal
+    | { describe: (changes: readonly PathChange[], moved: readonly MovedImage[]) => Proposal }
+  ),
 ): Promise<PublishResult> {
   const { git, github, plan, chosen } = input;
   const paths = await commitPaths(deps, git, input.paths);
@@ -1812,8 +1846,8 @@ export async function commitAndPropose(
   /** This commit's staged changes, for the commit message (and when the branch's diff fails). */
   let committed: PathChange[] = [];
   /** The text for `changes`: fixed, or from `describe`. */
-  const textFor = (changes: readonly PathChange[]): Proposal =>
-    "describe" in input ? input.describe(changes) : input;
+  const textFor = (changes: readonly PathChange[], moved: readonly MovedImage[] = []): Proposal =>
+    "describe" in input ? input.describe(changes, moved) : input;
   /**
    * The text for what the branch changes since it left the base branch (as this clone last
    * fetched it from GitHub, else this clone's own); `undefined`, with a warning, when git cannot
@@ -1823,9 +1857,11 @@ export async function commitAndPropose(
     if (!("describe" in input)) return input;
     const from = (await lastFetchedTip(git, base)) ?? base;
     let changes: PathChange[];
+    let left: string;
     try {
       // Every file of the branch, OpsCrew's earlier runs' too, not only this run's paths.
       changes = await changesOf(deps, [`${from}...HEAD`]);
+      left = (await gitOutput(deps, ["merge-base", from, "HEAD"])).trim();
     } catch (error) {
       deps.reporter.warn(
         deps.redactor.redact(
@@ -1834,7 +1870,7 @@ export async function commitAndPropose(
       );
       return undefined;
     }
-    return input.describe(changes);
+    return textFor(changes, await movedImages(deps, changes, left));
   };
   const phase = input.phase !== undefined ? { phase: auditPhase(input.phase) } : {};
   const current = await git.currentBranch();
@@ -1997,7 +2033,8 @@ export async function commitAndPropose(
     return result;
   }
   // When git cannot tell what the branch changes, the text says what this commit changes.
-  const { title, body } = (await branchText()) ?? textFor(committed);
+  const { title, body } =
+    (await branchText()) ?? textFor(committed, await movedImages(deps, committed, "HEAD^"));
   const pr = await deps.approvals.request({
     kind: "pull-request",
     title: `Open the ${noun} "${title}" into ${base}`,

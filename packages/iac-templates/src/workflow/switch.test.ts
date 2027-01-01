@@ -26,6 +26,7 @@ import {
   rollbackCommands,
   STOPPED_MARKER,
   switchCommands,
+  wakeStoppedLines,
   writeEnvKeepingExisting,
 } from "./switch";
 
@@ -747,9 +748,9 @@ describe("the app's server start with a PostgreSQL standby there (057, T5711)", 
     expect(script.slice(at, at + rule.length)).toEqual(rule);
     expect(script[at - 2]?.trim()).toBe("docker compose pull");
     expect(script[at - 1]).toBe("fi");
-    expect(script.slice(at + rule.length).find((line) => line.includes("up -d"))).toMatch(
-      /^docker compose up -d --no-deps --wait /,
-    );
+    expect(
+      script.slice(at + rule.length).find((line) => line.startsWith("docker compose up")),
+    ).toMatch(/^docker compose up -d --no-deps --wait /);
     // Only the rule names the standby: the services' up, the port repair and the setup don't.
     const others = withoutPromotion([
       ...script.slice(0, at),
@@ -991,6 +992,7 @@ describe.skipIf(!shWorks())(
         "    fi ;;",
         '  "compose start")',
         "    shift 2",
+        '    if [ -n "${START_FAIL:-}" ]; then echo "is unhealthy" >&2; exit 1; fi',
         '    for _a in "$@"; do',
         '      case "$_a" in -*) continue ;; esac',
         '      case " ${EXISTING_SERVICES:-db} " in *" $_a "*) ;; *) echo "no such service container: $_a" >&2; exit 1 ;; esac',
@@ -1157,6 +1159,40 @@ describe.skipIf(!shWorks())(
       expect(releaseIdx).toBeGreaterThan(startIdx);
       // Cache-mode Valkey is not a data service and is not named in `compose start --wait`.
       expect(docker[startIdx]).not.toContain("cache");
+    });
+
+    it("keeps .stopped when a data service can't start, until the deploy has started it (#773)", () => {
+      const plan = dbAndCachePlan();
+      upload(plan, "shop.localhost");
+      const marker = `${appsDir()}/shop/${STOPPED_MARKER}`;
+      write(marker, '{"version":1,"stoppedAt":"2026-12-12T10:00:00Z"}\n');
+      const script = switchCommands(plan, [], localFiles("shop.localhost"));
+      const upFails = script.map((line) =>
+        line.startsWith("docker compose up -d --no-deps --wait") ? "exit 1" : line,
+      );
+      expect(upFails).not.toEqual(script);
+      expect(run(upFails, { START_FAIL: "1" }).status).toBe(1);
+      expect(existsSync(marker)).toBe(true);
+
+      const repaired = run(script, { START_FAIL: "1" });
+      expect(repaired.status, repaired.output).toBe(0);
+      expect(existsSync(marker)).toBe(false);
+    });
+
+    it("fails with .stopped in place when a caller needs the data services (#773)", () => {
+      const plan = dbAndCachePlan();
+      upload(plan, "shop.localhost");
+      const marker = `${appsDir()}/shop/${STOPPED_MARKER}`;
+      write(marker, '{"version":1,"stoppedAt":"2026-12-12T10:00:00Z"}\n');
+      const lines = [
+        "set -eu",
+        'cd "$OPSCREW_APPS_DIR/shop"',
+        ...wakeStoppedLines(plan, undefined, { required: true }),
+      ];
+      expect(run(lines, { START_FAIL: "1" }).status).toBe(1);
+      expect(existsSync(marker)).toBe(true);
+      expect(run(lines).status).toBe(0);
+      expect(existsSync(marker)).toBe(false);
     });
 
     it("skips a newly added data service with no container yet instead of failing compose start", () => {

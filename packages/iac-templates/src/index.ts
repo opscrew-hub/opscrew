@@ -37,7 +37,7 @@ export {
   sqlDatabases,
   workerVariables,
 } from "./catalog";
-export { EARLIER_POSTGRES_PINS } from "./catalog/earlier-pins";
+export { EARLIER_PGVECTOR_PINS, EARLIER_POSTGRES_PINS } from "./catalog/earlier-pins";
 export { POOLER_MEMORY_MB, POOLER_PORT } from "./catalog/pooler";
 export * from "./catalog/postgres-extensions";
 export * from "./catalog/postgres-logins";
@@ -123,7 +123,16 @@ export * from "./php/server";
 export * from "./php/sizer";
 export * from "./php/swoole";
 export * from "./pins";
-export { keepNewerPins } from "./pins-carry";
+export {
+  type KeptServiceImage,
+  keepNewerPins,
+  keptServiceImage,
+  type MovedServiceImage,
+  type ServiceImageChanges,
+  serviceImageChanges,
+  serviceImagesOf,
+  withServiceImages,
+} from "./pins-carry";
 export * from "./portainer-host";
 export * from "./portainer-target";
 export {

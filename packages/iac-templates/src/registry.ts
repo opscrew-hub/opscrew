@@ -79,6 +79,27 @@ export async function registryRequest(
   return response;
 }
 
+/** The configuration of the Linux image `digest` of `repo`: of its index's amd64 one, or its own. */
+export async function imageConfig(
+  fetch: FetchLike,
+  repo: string,
+  digest: string,
+): Promise<Record<string, unknown>> {
+  const get = async (path: string) => (await registryRequest(fetch, repo, path)).json();
+  const top = (await get(`manifests/${digest}`)) as {
+    manifests?: { digest: string; platform?: { os?: string; architecture?: string } }[];
+    config?: { digest: string };
+  };
+  const one = top.manifests?.find(
+    ({ platform }) => platform?.os === "linux" && platform.architecture === "amd64",
+  );
+  const { config } =
+    one === undefined ? top : ((await get(`manifests/${one.digest}`)) as typeof top);
+  if (config === undefined)
+    throw new Error(`The registry has no Linux image of ${repo}@${digest}.`);
+  return (await get(`blobs/${config.digest}`)) as Record<string, unknown>;
+}
+
 /** The digest (`sha256:<hex>`) of `repo:tag`: its multi-arch index, else its one manifest. */
 export async function imageDigest(fetch: FetchLike, repo: string, tag: string): Promise<string> {
   const response = await registryRequest(fetch, repo, `manifests/${tag}`, { method: "HEAD" });

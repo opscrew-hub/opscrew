@@ -11,6 +11,7 @@ import { clearDeployPause, deployPauseOf, waitForDeploys } from "../shared/deplo
 import type { PostgresRebuild, RebuildInput } from "./postgres-rebuild";
 import { checkpointDigest, saveCheckpoint } from "./postgres-rebuild-checkpoint";
 import { cutoverScript } from "./postgres-rebuild-cutover";
+import { releaseImage } from "./postgres-rebuild-host";
 import { generationRecord } from "./postgres-rebuild-layout";
 import { type PendingPostgresRelease, postgresRepository } from "./postgres-rebuild-stage";
 import { postgresWindow } from "./postgres-rebuild-window";
@@ -100,8 +101,9 @@ export async function activatePostgres(
     },
     facts: pending.source,
   };
+  const image = releaseImage(target, service.name);
   const freshWindow = () =>
-    postgresWindow(remote, input, pending, release.ref, pending.previousWindow);
+    postgresWindow(remote, input, pending, { commit: release.ref, image }, pending.previousWindow);
   const window = pending.window ?? (await freshWindow());
   const moved = window.release !== release.ref;
   const compatible =

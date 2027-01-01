@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Usage: node packages/iac-templates/scripts/outdated-pins.mjs [--all]
+// Usage: node packages/iac-templates/scripts/outdated-pins.mjs [--all] [--databases]
 //
 // Lists every pinned image, tool, GitHub Action and package that has something newer, for the
 // refresh before each release (docs/releasing.md). It changes nothing. It reads the pins of
@@ -9,7 +9,10 @@
 //   patch    a newer patch release of the pinned line
 //   newer    a newer minor or major release: someone decides, nothing takes it by itself
 //   failed   the check got no answer; look by hand
-// --all also lists the pins that are current. Every request is anonymous, except GitHub's API with
+// --all also lists the pins that are current. --databases checks only the images of the catalog's
+// services (databases, caches, queues and search), and exits with 1 when a patch of one is out: the
+// weekly run of .github/workflows/database-pins.yml. For those whose tag names a line only
+// (`rabbitmq:4.3`), a new digest with a newer version inside is a `patch` too. Every request is anonymous, except GitHub's API with
 // GITHUB_TOKEN when it is set (GitHub allows 60 anonymous requests an hour, fewer than this makes).
 // It says on stderr how far it is, gives up on a request after 30 seconds, and exits with 1 when a
 // check failed. src/addons/earlier-pins.ts is left out: those stay as they were installed.
@@ -17,6 +20,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { LINE_PINS } from "../src/catalog/earlier-pins.ts";
 import {
   ACTIONS,
   GITHUB_RUNNER_RELEASE,
@@ -34,8 +38,9 @@ import {
   TOOL_RELEASES,
   TOOLS,
 } from "../src/pins.ts";
-import { imageDigest, registryRequest } from "../src/registry.ts";
+import { imageConfig, imageDigest, registryRequest } from "../src/registry.ts";
 import { newerVersions, pinsInSource, withTimeout } from "./outdated-pins-lib.ts";
+import { SERVICE_PINS, versionInside } from "./service-pins-lib.ts";
 
 const packages = fileURLToPath(new URL("../../", import.meta.url));
 const ask = withTimeout(fetch, 30_000);
@@ -109,7 +114,8 @@ function shared(key, read) {
 }
 
 const checks = [];
-const check = (name, current, read) => checks.push({ name, current, read });
+const check = (name, current, read, service = false) =>
+  checks.push({ name, current, read, service });
 /** A pin that is a version only: `versions()` answers with the published ones. */
 const version = (name, current, versions) =>
   check(name, current, async () => newerVersions(current, await versions()));
@@ -129,12 +135,24 @@ const names = new Map([
   ...Object.entries(IMAGES).map(([key, { ref }]) => [ref, `IMAGES.${key}`]),
   ...Object.entries(ACTIONS).map(([key, pin]) => [pin, `ACTIONS.${key}`]),
 ]);
+/** The service images, by reference: their key in `IMAGES`. */
+const services = new Map(Object.keys(SERVICE_PINS).map((key) => [IMAGES[key].ref, key]));
+
+/** The version inside the new image `digest` of a tag that names a line only, when it is newer. */
+async function patchInside(key, ref, repo, tag, digest) {
+  const now = LINE_PINS.find((pin) => pin.ref === ref)?.version;
+  if (now === undefined) return undefined;
+  const next = versionInside(key, tag, await imageConfig(ask, repo, digest));
+  return newerVersions(now, [next], 0).patch && `${tag} with ${next} inside (now ${now})`;
+}
+
 for (const pin of pinsInSource(files)) {
   const { kind, repo, tag, pinned } = pin;
   const elsewhere = pin.files.filter((path) => path !== "iac-templates/src/pins.ts");
   const ref = kind === "image" ? `${repo}:${tag}@sha256:${pinned}` : `${repo}@${pinned} # ${tag}`;
   const name = [names.get(ref), ...elsewhere].filter(Boolean).join(", ");
-  check(name, `${repo}:${tag}`, async () => {
+  const service = services.get(ref);
+  const read = async () => {
     const [now, versions] =
       kind === "image"
         ? await Promise.all([
@@ -146,8 +164,11 @@ for (const pin of pinsInSource(files)) {
             shared(`releases ${repo}`, () => githubReleases(repo)),
           ]);
     const refresh = now.replace("sha256:", "") === pinned ? undefined : now;
-    return { ...newerVersions(tag, versions), refresh };
-  });
+    const found = newerVersions(tag, versions, SERVICE_PINS[service]?.line);
+    if (service && refresh) found.patch ??= await patchInside(service, ref, repo, tag, refresh);
+    return { ...found, refresh };
+  };
+  check(name, `${repo}:${tag}`, read, service !== undefined);
 }
 
 /** A tool pinned by version whose GitHub tag is `tag(version)`. */
@@ -209,11 +230,14 @@ for (const [name, current] of Object.entries({ ...npm, "@m-lab/ndt7": TOOLS.mlab
 }
 
 const showAll = process.argv.includes("--all");
+const databases = process.argv.includes("--databases");
+const chosen = databases ? checks.filter((each) => each.service) : checks;
 const lines = [];
 let failed = 0;
 let outdated = 0;
+let patches = 0;
 let done = 0;
-const queue = checks.map((entry, index) => ({ ...entry, index }));
+const queue = chosen.map((entry, index) => ({ ...entry, index }));
 async function work() {
   for (let entry = queue.shift(); entry; entry = queue.shift()) {
     const { name, current, index, read } = entry;
@@ -226,18 +250,22 @@ async function work() {
         newest && `  newer    ${newest}`,
       ].filter(Boolean);
       if (found.length > 0) outdated++;
+      if (patch) patches++;
     } catch (error) {
       failed++;
       found = [`  failed   ${error instanceof Error ? error.message : error}`];
     }
     done++;
-    if (done % 20 === 0 || done === checks.length) {
-      console.error(`${done} of ${checks.length} pins checked`);
+    if (done % 20 === 0 || done === chosen.length) {
+      console.error(`${done} of ${chosen.length} pins checked`);
     }
     if (found.length > 0 || showAll) lines[index] = [`${name}: ${current}`, ...found].join("\n");
   }
 }
 await Promise.all(Array.from({ length: 8 }, work));
 for (const line of lines) if (line) console.log(line);
-console.log(`\n${checks.length} pins checked: ${outdated} have something newer, ${failed} failed.`);
-if (failed > 0) process.exitCode = 1;
+console.log(`\n${chosen.length} pins checked: ${outdated} have something newer, ${failed} failed.`);
+if (databases && patches > 0) {
+  console.error('Take each patch above: docs/releasing.md, "Refresh the pins".');
+}
+if (failed > 0 || (databases && patches > 0)) process.exitCode = 1;

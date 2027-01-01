@@ -58,12 +58,15 @@ updates:
       - dependency-name: mariadb
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: mongo
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: mysql
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: nats
         update-types:
           - version-update:semver-major
@@ -163,12 +166,15 @@ updates:
       - dependency-name: mariadb
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: mongo
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: mysql
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: nats
         update-types:
           - version-update:semver-major
@@ -265,12 +271,15 @@ updates:
       - dependency-name: mariadb
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: mongo
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: mysql
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: nats
         update-types:
           - version-update:semver-major
@@ -338,12 +347,15 @@ updates:
       - dependency-name: mariadb
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: mongo
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: mysql
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: nats
         update-types:
           - version-update:semver-major
@@ -440,12 +452,15 @@ updates:
       - dependency-name: mariadb
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: mongo
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: mysql
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: nats
         update-types:
           - version-update:semver-major
@@ -513,12 +528,15 @@ updates:
       - dependency-name: mariadb
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: mongo
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: mysql
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: nats
         update-types:
           - version-update:semver-major
@@ -618,12 +636,15 @@ updates:
       - dependency-name: mariadb
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: mongo
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: mysql
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: nats
         update-types:
           - version-update:semver-major
@@ -734,12 +755,15 @@ updates:
       - dependency-name: mariadb
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: mongo
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: mysql
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: nats
         update-types:
           - version-update:semver-major
@@ -836,12 +860,15 @@ updates:
       - dependency-name: mariadb
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: mongo
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: mysql
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: nats
         update-types:
           - version-update:semver-major
@@ -909,12 +936,15 @@ updates:
       - dependency-name: mariadb
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: mongo
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: mysql
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: nats
         update-types:
           - version-update:semver-major
@@ -1011,12 +1041,15 @@ updates:
       - dependency-name: mariadb
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: mongo
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: mysql
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: nats
         update-types:
           - version-update:semver-major
@@ -1084,12 +1117,15 @@ updates:
       - dependency-name: mariadb
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: mongo
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: mysql
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: nats
         update-types:
           - version-update:semver-major
@@ -1200,12 +1236,15 @@ updates:
       - dependency-name: mariadb
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: mongo
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: mysql
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: nats
         update-types:
           - version-update:semver-major
@@ -1302,12 +1341,15 @@ updates:
       - dependency-name: mariadb
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: mongo
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: mysql
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: nats
         update-types:
           - version-update:semver-major
@@ -1375,12 +1417,15 @@ updates:
       - dependency-name: mariadb
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: mongo
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: mysql
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: nats
         update-types:
           - version-update:semver-major
@@ -1469,12 +1514,15 @@ updates:
       - dependency-name: mariadb
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: mongo
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: mysql
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: nats
         update-types:
           - version-update:semver-major
@@ -1571,12 +1619,15 @@ updates:
       - dependency-name: mariadb
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: mongo
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: mysql
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: nats
         update-types:
           - version-update:semver-major
@@ -1644,12 +1695,15 @@ updates:
       - dependency-name: mariadb
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: mongo
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: mysql
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: nats
         update-types:
           - version-update:semver-major
@@ -1746,12 +1800,15 @@ updates:
       - dependency-name: mariadb
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: mongo
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: mysql
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: nats
         update-types:
           - version-update:semver-major
@@ -1827,12 +1884,15 @@ updates:
       - dependency-name: mariadb
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: mongo
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: mysql
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: nats
         update-types:
           - version-update:semver-major
@@ -1906,12 +1966,15 @@ updates:
       - dependency-name: mariadb
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: mongo
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: mysql
         update-types:
           - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: nats
         update-types:
           - version-update:semver-major

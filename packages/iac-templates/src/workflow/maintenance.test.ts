@@ -434,7 +434,10 @@ describe.skipIf(process.platform === "win32")("one step of opscrew maintenance (
     server.run(closing(plan));
     writeFileSync(join(server.app, ".stopped"), "{}\n");
     expect(server.run(opening(plan)).status).toBe(80);
-    const wake = { lines: wakeStoppedLines(plan), wakes: true as const };
+    const wake = {
+      lines: wakeStoppedLines(plan, undefined, { required: true }),
+      wakes: true as const,
+    };
     expect(server.run([wake, ...opening(plan)]).status).toBe(0);
     server.expectOpen();
     expect(existsSync(join(server.app, ".stopped"))).toBe(false);

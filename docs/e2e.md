@@ -5241,6 +5241,28 @@ The steps:
 
 Cleanup: `opscrew destroy` removes every server; list the provider's servers afterwards to prove it.
 
+## A database's patch through provision
+
+Feature 124's pass (T12408), by hand. **What it needs:** two small throwaway servers at one provider
+for about an hour (a few cents), and a throwaway GitHub repository with GitHub Actions.
+
+1. **The older version.** In `examples/nextjs-postgres`, set up the app with a standby on a second
+   server as in steps 1 to 3 of [PostgreSQL standby](#postgresql-standby), every command with
+   `npx opscrew@0.2.17`. On both servers `docker inspect` shows `db` on `postgres:17-alpine`. Write a
+   few hundred rows into a table and note their count.
+2. **The pull request.** Run `provision` with the new release. Its approval and its pull request name
+   `db` with both versions (17.11 and this release's) and say that it restarts once. Before the merge
+   nothing changes on the servers.
+3. **The restart.** Start a loop on the app's server that asks the database once a second and prints
+   the time of each failure. Merge. The deploy's log says that it took a snapshot before the release and
+   names `db`; the standby's `db` restarts first (compare `docker inspect -f '{{.State.StartedAt}}'`).
+4. **After it.** `select version()` shows the new version on both servers, the table's count is the
+   same, `opscrew status` shows the standby streaming, and `opscrew snapshot list` has the snapshot.
+   Record the seconds without the database in [the coverage page](e2e-coverage.md#live-results).
+5. **Again.** Run `provision` once more: no file changes and nothing restarts.
+
+Cleanup: `opscrew destroy` removes both servers; list the provider's servers afterwards to prove it.
+
 ## Price tables
 
 Before each release, check that the dated price tables OpsCrew falls back to without a token still

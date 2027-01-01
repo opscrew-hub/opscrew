@@ -12,12 +12,19 @@ import {
   resolveProjectPaths,
 } from "@opscrew/core";
 import { fakePpk, fakeSecret, tempDir } from "@opscrew/core/testing";
+import { EARLIER_POSTGRES_PINS, IMAGES } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { selfHostedServices } from "../design/sizing";
 import { providerProfile } from "../providers";
-import { ScriptedRunner, unsupportedKexRunner } from "../testing";
 import {
+  createTestPhaseDeps,
+  ScriptedApprovalHandler,
+  ScriptedRunner,
+  unsupportedKexRunner,
+} from "../testing";
+import {
+  approveAndWriteRenderedFiles,
   assembleAppEnv,
   checkResult,
   describeDiff,
@@ -769,5 +776,86 @@ describe("rendered files", () => {
       { version: "0.2.14" },
     );
     expect(again.unchanged.map((f) => f.content)).toEqual([uses(commit("e"), "v7.1.0")]);
+  });
+});
+
+describe("a service's new image in the approval (124)", () => {
+  const earlier = EARLIER_POSTGRES_PINS[0] as string;
+  const ours = IMAGES.postgres.ref;
+  const unknown = `postgres:17-alpine@sha256:${"b".repeat(64)}`;
+  const PRIMARY = "opscrew/runtime/compose.yaml";
+  const STANDBY = "opscrew/runtime/data-2/compose.yaml";
+  const compose = (image: string, note = "") =>
+    `${note}services:\n  db:\n    image: ${image}\n    restart: unless-stopped\n`;
+
+  /** Writes `after` over `before`, both by path, with everything approved. */
+  async function provision(before: Record<string, string>, after: Record<string, string>) {
+    const root = await temp();
+    const approvalHandler = new ScriptedApprovalHandler();
+    const deps = await createTestPhaseDeps({ root, approvalHandler });
+    const files = (texts: Record<string, string>) =>
+      Object.entries(texts).map(([path, content]) => ({ path, content, kind: "runtime" as const }));
+    await writeRenderedFiles(root, files(before), { version: deps.version });
+    await approveAndWriteRenderedFiles(deps, root, files(after));
+    return { requests: approvalHandler.requests, reported: deps.reporter.text() };
+  }
+
+  it("names each service that restarts, its versions, when, and where the notes are", async () => {
+    const { requests, reported } = await provision(
+      { [PRIMARY]: compose(earlier), [STANDBY]: compose(earlier) },
+      { [PRIMARY]: compose(ours), [STANDBY]: compose(ours) },
+    );
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.details).toContain(
+      [
+        "",
+        "These services get a new image and restart once, at the next deploy. The app can't reach them until they are up again. Their data stays where it is:",
+        `  PostgreSQL db (${PRIMARY}): 17.11 to 17.12`,
+        `  PostgreSQL db (${STANDBY}): 17.11 to 17.12`,
+        "What to know before: https://docs.opscrew.dev/supply-chain/#when-an-image-changes",
+      ].join("\n"),
+    );
+    expect(reported).not.toContain("Kept the image");
+  });
+
+  it("links pgvector's own notes when its version changes", async () => {
+    const before = `pgvector/pgvector:0.8.7-pg17-trixie@sha256:${"b".repeat(64)}`;
+    const { requests } = await provision(
+      { [PRIMARY]: compose(before) },
+      { [PRIMARY]: compose(IMAGES.pgvector.ref) },
+    );
+    expect(requests[0]?.details).toContain(
+      "A service gets a new image and restarts once, at the next deploy. The app can't reach it until it is up again. Its data stays where it is:",
+    );
+    expect(requests[0]?.details).toContain(
+      "#when-an-image-changes and https://github.com/pgvector/pgvector#upgrading (pgvector)",
+    );
+  });
+
+  it.each([
+    [unknown, ""],
+    ["postgres:17-alpine", "Its tag can also name another build at any deploy. "],
+  ])(
+    "names a database it keeps on an unknown image, also when no file changes (%s)",
+    async (image, moves) => {
+      const { requests, reported } = await provision(
+        { [PRIMARY]: compose(image) },
+        { [PRIMARY]: compose(ours) },
+      );
+      expect(requests).toEqual([]);
+      expect(reported).toContain(
+        `Kept the image of PostgreSQL db in ${PRIMARY}: ${image} doesn't name its full version, and OpsCrew doesn't know this build, so it may be newer than the 17.12 OpsCrew pins. ${moves}When you know it is older, write ${ours} there instead.`,
+      );
+    },
+  );
+
+  it("says nothing of images when a file changes and no image does", async () => {
+    const { requests, reported } = await provision(
+      { [PRIMARY]: compose(ours) },
+      { [PRIMARY]: compose(ours, "# A new comment.\n") },
+    );
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.details).not.toMatch(/image|restart/);
+    expect(reported).not.toContain("Kept the image");
   });
 });

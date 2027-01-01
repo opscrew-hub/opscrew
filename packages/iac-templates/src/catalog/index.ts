@@ -98,9 +98,12 @@ export function hostSysctl(plan: DeployPlan, server = APP_SERVER): Record<string
  */
 export function imageName(spec: ServiceSpec): string {
   const ref = IMAGES[spec.image].ref;
-  const name = ref.slice(0, ref.lastIndexOf(":", ref.indexOf("@")));
-  // A first part with a dot or a port is a registry's host.
-  return name.replace(/^[^/]*[.:][^/]*\//, "");
+  return withoutRegistry(ref.slice(0, ref.lastIndexOf(":", ref.indexOf("@"))));
+}
+
+/** An image without its registry's host: a first part with a dot or a port. */
+export function withoutRegistry(image: string): string {
+  return image.replace(/^[^/]*[.:][^/]*\//, "");
 }
 
 /** The version in the tag of the image OpsCrew pins: `8.4` for `mysql:8.4@…`, `26.2.5` for `v26.2.5`. */

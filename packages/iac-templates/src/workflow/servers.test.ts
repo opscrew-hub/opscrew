@@ -1055,6 +1055,121 @@ describe("the storage volume's check before the rollback and the running record 
       ).toBe(false);
     });
 
+    describe("an extra server whose database moves to another image", () => {
+      const withVector = DeployPlanSchema.parse({
+        ...splitPlan(),
+        services: splitPlan().services.map((service) =>
+          service.kind === "postgres"
+            ? { ...service, options: { ...service.options, extensions: ["vector"] } }
+            : service,
+        ),
+      });
+      /** Its script's status, output, and docker calls and snapshots in order. */
+      const update = (
+        env: Record<string, string>,
+        { mode = "deploy", plan = splitPlan(), running = IMAGE } = {},
+      ) => {
+        fakeBin(work, {
+          docker: [
+            "#!/bin/sh",
+            'echo "docker $*" >> "$WORK/docker.log"',
+            'for last in "$@"; do :; done',
+            'case "$1 $2 $3" in',
+            '  "compose ps "*) echo "$4" ;;',
+            '  "inspect -f {{.Config.Image}}") echo db@pinned ;;',
+            '  "inspect -f "*) if [ -f "$WORK/up" ]; then echo "running healthy"; else case " ${HALTED:-} ${BROKEN:-} " in *" $4 "*) echo "exited " ;; *) case " ${UNWELL:-} " in *" $4 "*) echo "restarting " ;; *) echo "running healthy" ;; esac ;; esac; fi ;;',
+            '  "compose config --images") echo dependency; if [ "$4" = "${MOVED:-}" ]; then echo db@newer; else echo db@pinned; fi ;;',
+            '  "compose port db") echo 10.200.4.2:5432 ;;',
+            '  "compose port docs") echo 10.200.4.2:27017 ;;',
+            '  "compose up -d") case " $* " in *" --no-recreate "*) case " ${BROKEN:-} " in *" $last "*) exit 1 ;; esac ;; *) touch "$WORK/up" ;; esac ;;',
+            "esac",
+          ].join("\n"),
+        });
+        for (const name of ["docker.log", "up"]) rmSync(`${work}/${name}`, { force: true });
+        write(
+          `${work}/srv/apps/shop/snapshot.sh`,
+          'snapshot_cmd_take() { echo "snapshot take $*" >> "$WORK/docker.log"; return "${TAKE:-0}"; }\n',
+        );
+        const res = runSh(serverCommands(plan, "data", []), [IMAGE, mode, running], {
+          WORK: work,
+          OPSCREW_APPS_DIR: `${work}/srv/apps`,
+          OPSCREW_EDGE_DIR: `${work}/srv/edge`,
+          ...env,
+        });
+        const log = readFileSync(`${work}/docker.log`, "utf8").split("\n");
+        return {
+          ...res,
+          log,
+          up: log.indexOf("docker compose up -d --wait --remove-orphans"),
+          taken: log.flatMap((line, i) => (line.startsWith("snapshot take release") ? [i] : [])),
+        };
+      };
+
+      it("copies its data for the same version only then (#766)", () => {
+        for (const [env, mode, count] of [
+          [{}, "deploy", 0],
+          [{ MOVED: "docs" }, "deploy", 1],
+          [{ MOVED: "docs" }, "rollback", 0],
+        ] as const) {
+          const result = update(env, { mode });
+          expect(result.status, result.output).toBe(0);
+          expect(result.taken).toHaveLength(count);
+          for (const i of result.taken) expect(i).toBeLessThan(result.up);
+          if (count > 0) expect(result.output).toContain("use opscrew restore with its id");
+        }
+      });
+
+      it("starts a stopped one and copies it (#773)", () => {
+        const { status, output, log, taken, up } = update({ MOVED: "docs", HALTED: "docs" });
+        expect(status, output).toBe(0);
+        const start = log.indexOf("docker compose up -d --no-deps --no-recreate --wait docs");
+        expect(start).toBeGreaterThan(-1);
+        expect(taken).toHaveLength(1);
+        expect(start).toBeLessThan(taken[0] ?? -1);
+        expect(taken[0]).toBeLessThan(up);
+        expect(log[taken[0] ?? -1]).not.toContain("--skip docs");
+      });
+
+      it.each(["UNWELL", "BROKEN"])(
+        "leaves out one that isn't healthy, and copies all after (%s, #773)",
+        (state) => {
+          for (const running of [IMAGE, `ghcr.io/acme/shop@sha256:${"9".repeat(64)}`]) {
+            const { status, output, log, taken, up } = update(
+              { MOVED: "docs", [state]: "docs" },
+              { running },
+            );
+            expect(status, output).toBe(0);
+            expect(output).toContain("::warning::docs on the server data isn't healthy");
+            expect(taken).toHaveLength(2);
+            const [early = -1, late = -1] = taken;
+            expect(early).toBeLessThan(up);
+            expect(log[early]).toContain("--skip docs");
+            expect(late).toBeGreaterThan(up);
+            expect(log[late]).not.toContain("--skip docs");
+          }
+        },
+      );
+
+      it("never moves pgvector without its copy when the disk is low (#773)", () => {
+        const low = { TAKE: "2", MOVED: "db" };
+        const other = update(low);
+        expect(other.status, other.output).toBe(0);
+        expect(other.output).toContain("::warning::The disk that holds");
+        const vector = update(low, { plan: withVector });
+        expect(vector.status).toBe(1);
+        expect(vector.output).toContain(
+          "::error::OpsCrew could not take a snapshot on the server data before upgrading pgvector, because the disk that holds",
+        );
+        expect(vector.output).toContain("less than 1 GiB or 10% free");
+        expect(vector.up).toBe(-1);
+        // Another service's move leaves pgvector where it is.
+        expect(update({ ...low, MOVED: "docs" }, { plan: withVector }).status).toBe(0);
+        // No copy of a broken one can succeed.
+        const broken = update({ MOVED: "db", UNWELL: "db" }, { plan: withVector });
+        expect(broken.status, broken.output).toBe(0);
+      });
+    });
+
     it("gives the start script no empty word before the restored servers (#611)", () => {
       const plan = DeployPlanSchema.parse({
         ...splitPlan(),

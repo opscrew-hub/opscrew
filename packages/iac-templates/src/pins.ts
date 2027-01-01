@@ -62,8 +62,11 @@ export const IMAGES = {
   caddyBuilder: {
     ref: "caddy:2.11.9-builder-alpine@sha256:9b3b78b3c3217d80a9c3b1ed0bef225f88a08b13b6ab49d2acb9c25236ce2d8b",
   },
+  // PostgreSQL, MySQL, MariaDB, MongoDB and Valkey are pinned by full version (124), so a pin in a
+  // repository can be compared with ours. Before one of them, or another service's image, moves to
+  // another digest, the one before it goes on the list in catalog/earlier-pins.ts.
   postgres: {
-    ref: "postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325",
+    ref: "postgres:17.12-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325",
   },
   /** Official pgvector image for PostgreSQL 17 (Debian Trixie, multi-arch amd64 + arm64). */
   pgvector: {
@@ -74,7 +77,7 @@ export const IMAGES = {
     ref: "postgis/postgis:17-3.7-alpine@sha256:5e7de529a138ed368638dc22552de7e7de948789dee397ddf54587f64e4dedf0",
   },
   valkey: {
-    ref: "valkey/valkey:8-alpine@sha256:082126f460d612af52b7266ca1b20e870a2f03487c680fabd1d6c053f6d2d6b1",
+    ref: "valkey/valkey:8.1.13-alpine@sha256:082126f460d612af52b7266ca1b20e870a2f03487c680fabd1d6c053f6d2d6b1",
   },
   /**
    * The switch between app copies on a server (rolling deploys). The generated entrypoint
@@ -161,13 +164,16 @@ export const IMAGES = {
   },
   // The 013 services (2026-10-19): each image's LTS or stable line, never a rolling tag such as
   // `latest` (research.md R2, R3, R4 and R8).
-  /** MySQL 8.4 LTS (Docker's `latest` is an Innovation release). */
+  /**
+   * MySQL 8.4 LTS (Docker's `latest` is an Innovation release). `8.4.13` alone has named two images, so
+   * the tag has the fourth number.
+   */
   mysql: {
-    ref: "mysql:8.4@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea",
+    ref: "mysql:8.4.13.1@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea",
   },
   /** MariaDB's current LTS line, the one its `lts` tag points to. */
   mariadb: {
-    ref: "mariadb:12.3@sha256:b34e1f2b9d369e43e98f3345357ad009bbbe05ccba97c83f1ee616b6f614d021",
+    ref: "mariadb:12.3.4@sha256:b34e1f2b9d369e43e98f3345357ad009bbbe05ccba97c83f1ee616b6f614d021",
   },
   /**
    * 8.0.40. MongoDB refuses to start on Linux 6.19.0 to 7.0.13 (SERVER-121912). Ubuntu numbers its
@@ -176,7 +182,7 @@ export const IMAGES = {
    * (`requireMongoKernel`).
    */
   mongodb: {
-    ref: "mongo:8.0@sha256:409c6c0c62512e19f2b24460e17d5114ed147d555ef4b782d72c902cb816c81c",
+    ref: "mongo:8.0.40@sha256:409c6c0c62512e19f2b24460e17d5114ed147d555ef4b782d72c902cb816c81c",
   },
   /** Without the management plugin. */
   rabbitmq: {
