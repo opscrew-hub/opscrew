@@ -107,7 +107,7 @@ one before, except T12213, which needs only T12209. Run Vitest with `--maxWorker
   - **Verify:** `pnpm --filter @opscrew/agents exec vitest run --maxWorkers=2 src/cloudflare-move src/provision/server-secrets-writers.test.ts`
     and `pnpm turbo run typecheck --filter=@opscrew/agents`.
   - **Effort:** high.
-- [ ] T12214 The guide
+- [x] T12214 The guide
   - **Owns:** `docs/guide/server-secrets.md`, `docs/guide/retarget.md`, `docs/guide/cloudflare-move.md`, `docs/guide/runners.md`,
     `docs/e2e-coverage.md`.
   - **Depends:** T12210 to T12213.
