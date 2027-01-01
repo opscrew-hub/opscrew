@@ -958,7 +958,15 @@ describe("rotateSshKey: the deploy key off GitHub", () => {
   const SECRET = "OPSCREW_SSH_PRIVATE_KEY";
 
   async function azure(answer?: ScriptedApprovalHandler) {
-    const w = await split("cloud", answer, undefined, { cicd: AZURE_CICD });
+    // Azure DevOps's pipeline deploys to the app's server only.
+    const plan = DeployPlanSchema.parse({ ...testPlan({ deployed: true }), cicd: AZURE_CICD });
+    const w = await world(plan, answer === undefined ? {} : { answer });
+    await updateServerAddresses(w.deps.paths, () => ({
+      schemaVersion: 1,
+      deployment: { ipv4: APP },
+    }));
+    const old = await ensureDeployKey(w.deps.paths, w.deps.redactor);
+    await w.servers.add(APP, [old.publicKeyOpenSsh]);
     const host = new FakePipelines();
     const run = (which: SshKeyName = "deploy-key") =>
       rotateSshKey(w.deps, w.plan, which, {
@@ -967,14 +975,12 @@ describe("rotateSshKey: the deploy key off GitHub", () => {
         sleep: async () => {},
       });
     const handler = w.deps.approvalHandler as ScriptedApprovalHandler;
-    return { ...w, host, run, handler };
+    return { ...w, old, host, run, handler };
   }
 
-  /** Both servers still open with the old key. */
+  /** The server still opens with the old key. */
   async function oldKeyWorks(w: Awaited<ReturnType<typeof azure>>) {
-    for (const host of [APP, DATA]) {
-      expect(await w.servers.keys(host)).toContain(w.old.publicKeyOpenSsh);
-    }
+    expect(await w.servers.keys(APP)).toContain(w.old.publicKeyOpenSsh);
   }
 
   it("adds the new key, replaces the pipeline's, proves it with a deploy, then removes the old one", async () => {
@@ -982,17 +988,13 @@ describe("rotateSshKey: the deploy key off GitHub", () => {
     const old = w.old.publicKeyOpenSsh;
     const atDeploy: string[][] = [];
     w.host.onTrigger = async () => {
-      atDeploy.push(await w.servers.keys(APP), await w.servers.keys(DATA));
+      atDeploy.push(await w.servers.keys(APP));
     };
     const result = await w.run();
     const fresh = await deployKeyNow(w);
     expect(fresh).not.toBe(old);
-    expect(atDeploy).toEqual([
-      [old, fresh],
-      [old, fresh],
-    ]);
+    expect(atDeploy).toEqual([[old, fresh]]);
     expect(await w.servers.keys(APP)).toEqual([fresh]);
-    expect(await w.servers.keys(DATA)).toEqual([fresh]);
     const privateKey = await readFile(w.deps.paths.files.deployKey, "utf8");
     expect(w.host.secrets.get(SECRET)).toBe(privateKey);
     // Who may use the key is limited before it is stored, and the deploy comes last.
