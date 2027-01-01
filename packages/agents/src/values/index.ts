@@ -843,7 +843,7 @@ export async function changeAppValues(
     {
       names: [...setNames, ...names.unset],
       environment,
-      next: `Then start ${workflowFile} on ${branch} at GitHub (Actions, "Run workflow") to deploy with them, or wait for the next deploy.`,
+      next: `Start ${workflowFile} on ${branch} at GitHub (Actions, "Run workflow") to deploy with them, or wait for the next deploy.`,
     },
     start,
   );
@@ -1088,7 +1088,7 @@ export async function changePlatformAppValues(
     {
       names: [...setNames, ...names.unset],
       environment,
-      next: `Then start ${plan.cicd.workflowPath} on ${branch} at ${setup.platform.displayName} to deploy with them, or wait for the next deploy.`,
+      next: `Start ${plan.cicd.workflowPath} on ${branch} at ${setup.platform.displayName} to deploy with them, or wait for the next deploy.`,
     },
     () =>
       setup.client.triggerPipeline(setup.remote, {
@@ -1125,7 +1125,7 @@ export {
   valuesNextStepNote,
   willMergeTriggerDeploy,
 } from "./redeploy";
-export { afterValuesStored, COPY_AFTER_VALUES } from "./stored";
+export { afterValuesStored, retryAfterValues } from "./stored";
 
 /** One line of `opscrew values list`: name, secret flag, source, optional set state and plain value. */
 export interface AppValueRow {

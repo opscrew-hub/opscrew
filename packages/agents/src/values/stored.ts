@@ -22,6 +22,12 @@ export async function afterValuesStored<T>(
   }
 }
 
-/** The next step when the recovery copy or the pull request failed: the same command again. */
-export const COPY_AFTER_VALUES =
-  "Then run the same command again: it brings the recovery copy and the pull request up to date.";
+/**
+ * The next step when the recovery copy or the pull request failed. The same command again brings
+ * both up to date, but leaves out a plan it changed the first time: `opscrew provision` takes that.
+ */
+export function retryAfterValues(planChanged: boolean, flags: string): string {
+  return planChanged
+    ? `Once that is fixed, run \`opscrew provision${flags}\`: it opens the pull request with opscrew/plan.yaml and the recovery copy.`
+    : "Once that is fixed, run the same command again: it stores nothing twice and brings the recovery copy and the pull request up to date.";
+}

@@ -4,7 +4,7 @@ import {
   afterValuesStored,
   agentValueRows,
   appValueRows,
-  COPY_AFTER_VALUES,
+  retryAfterValues,
   changeAppValues,
   changePlatformAppValues,
   changesAgentValues,
@@ -391,7 +391,7 @@ export function registerValuesTools(
             changed.unchanged === true
               ? await publish()
               : await afterValuesStored(
-                  { names: names, environment: name, next: COPY_AFTER_VALUES },
+                  { names, environment: name, next: retryAfterValues(changed.planChanged, checked.flags) },
                   publish,
                 );
           const noun = setup.platform.texts.changeRequestNoun;
@@ -481,7 +481,7 @@ export function registerValuesTools(
           changed.unchanged === true
             ? await publish()
             : await afterValuesStored(
-                { names: names, environment: name, next: COPY_AFTER_VALUES },
+                { names, environment: name, next: retryAfterValues(changed.planChanged, checked.flags) },
                 publish,
               );
         const note =

@@ -3,7 +3,7 @@ import {
   afterValuesStored,
   agentValueRows,
   appValueRows,
-  COPY_AFTER_VALUES,
+  retryAfterValues,
   changeAgentValues,
   changeAppValues,
   changePlatformAppValues,
@@ -408,7 +408,7 @@ async function change(
       changed.unchanged === true
         ? await publish()
         : await afterValuesStored(
-            { names: [...setNames, ...unsetNames], environment: name, next: COPY_AFTER_VALUES },
+            { names: [...setNames, ...unsetNames], environment: name, next: retryAfterValues(changed.planChanged, checked.flags) },
             publish,
           );
     const noun = setup.platform.texts.changeRequestNoun;
@@ -482,7 +482,7 @@ async function change(
     changed.unchanged === true
       ? await publish()
       : await afterValuesStored(
-          { names: [...setNames, ...unsetNames], environment: name, next: COPY_AFTER_VALUES },
+          { names: [...setNames, ...unsetNames], environment: name, next: retryAfterValues(changed.planChanged, checked.flags) },
           publish,
         );
   const note = valuesNextStepNote({

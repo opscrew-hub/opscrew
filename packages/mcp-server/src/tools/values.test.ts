@@ -735,7 +735,7 @@ describe.skipIf(!findExecutable("git"))("app values MCP tools (#175)", () => {
     expect(failed.isError).toBe(true);
     expect(textOf(failed)).toContain("The change to FEATURE_FLAG in prod is stored already");
     expect(textOf(failed)).toContain("GitHub didn't open the pull request.");
-    expect(textOf(failed)).toContain("Wait a minute. Then run the same command again");
+    expect(textOf(failed)).toContain("Wait a minute. Once that is fixed, run the same command again");
     expect(h.github.secrets.get("OPSCREW_APP_ENV")).toContain("FEATURE_FLAG=on");
 
     h.github.createPullRequest = open;
