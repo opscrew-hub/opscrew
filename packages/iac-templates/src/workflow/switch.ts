@@ -217,6 +217,7 @@ import {
   SNAPSHOT_LOG,
   SNAPSHOT_SCRIPT,
   SNAPSHOTS_DIR,
+  snapshotAboutPath,
   snapshotOlderPath,
   snapshotParts,
   snapshotRunning,
@@ -4596,6 +4597,8 @@ function serverLogWords(server: string): string {
  * isn't healthy is left out ({@link fitServices}), and the lines `after` the services' start then take
  * the whole snapshot. A storage server's files (076) are no Compose service, so they are never left
  * out; the disk and the log its messages name are its storage folder's ({@link storageFolder}).
+ * With too little disk, and in `MODE` `rollback`, an earlier copy of the running version here is
+ * marked ({@link snapshotOlderPath}), so no rollback mixes it with the other servers' newer ones.
  */
 function serverSnapshotStep(
   plan: DeployPlan,
@@ -4614,11 +4617,23 @@ function serverSnapshotStep(
   const log = serverLogWords(server);
   const vectorFailed = `::error::OpsCrew could not take a snapshot on ${where} before upgrading pgvector, because the disk that holds %s has less than 1 GiB or 10%% free. The database image was not changed and the previous version keeps serving. Free some space and run the deploy again.`;
   const taken = `OpsCrew took a snapshot of the data on ${where} before this release`;
-  const files = parts.some((part) => part.kind === "storage-files");
   // The files' copy is measured before it is made.
-  const afterCopy = files ? ", or would have after this copy" : "";
+  const afterCopy = parts.some((part) => part.kind === "storage-files")
+    ? ", or would have after this copy"
+    : "";
   const outgoing = '"${running##*@sha256:}"';
-  const older = snapshotOlderPath(outgoing, storageSnapshotsDir(plan, server));
+  const about = snapshotAboutPath(outgoing, storageSnapshotsDir(plan, server));
+  const olderFile = snapshotOlderPath(outgoing, storageSnapshotsDir(plan, server));
+  // Marks an earlier copy of the running version here. Without room for even an empty file, its
+  // `about.json` is renamed instead, so a full disk never stops the deploy and the copy's data stays.
+  const older = `if [ -f ${about} ]; then (: > ${olderFile}) 2> /dev/null || mv -f ${about} ${olderFile}; fi`;
+  // A rollback takes a new copy only where it changes data: an earlier one elsewhere is of another
+  // moment than those. Where it does, the new copy replaces this one and its mark.
+  const leaving = [
+    `if [ "$MODE" = rollback ] && [ -n "$running" ] && ${another}; then`,
+    `  ${older}`,
+    "fi",
+  ];
   const take = [
     "snap=0",
     // In this shell, which holds the start lock: `snapshot.sh` as a script would wait for it.
@@ -4634,9 +4649,8 @@ function serverSnapshotStep(
       : ['_again=""', ...vectorStays(plan, server, vectorFailed, folder)].map(
           (line) => `    ${line}`,
         )),
-    // The app's server still takes its part: an earlier one here is none of this deploy's. An empty
-    // file fits on a full disk, and a failure stops the deploy (`set -e`).
-    ...(files ? [`    if [ -d "$(dirname ${older})" ]; then : > ${older}; fi`] : []),
+    // The other servers still take their part: an earlier one here is none of this deploy's.
+    `    ${older}`,
     `    printf ${printfFormat(`::warning::The disk that holds %s on ${where} has less than 1 GiB or 10%% free${afterCopy}, so OpsCrew takes no snapshot of the data there this time, and a rollback can't restore it to this moment. Free some space, or keep fewer snapshots (deploy.keepSnapshots in ${planFilePath(plan)}).`)} ${folder} ;;`,
     "  *)",
     `    printf ${printfFormat(`::error::The snapshot of the data on ${where} before this release failed, so the new version was not started and the previous version keeps serving. ${log} Fix its cause and push again, or set deploy.snapshots: false in ${planFilePath(plan)} to deploy without snapshots.`)} ${folder}`,
@@ -4655,6 +4669,7 @@ function serverSnapshotStep(
   const inside = (lines: readonly string[]) => lines.map((line) => `  ${line}`);
   if (find.length === 0) {
     const before = [
+      ...leaving,
       `if ${modeCond} && [ -n "$running" ] && ${another}; then`,
       ...inside([...withoutContainer, ...take]),
       "fi",
@@ -4663,6 +4678,7 @@ function serverSnapshotStep(
   }
   return {
     before: [
+      ...leaving,
       '_moved=""; _again=""',
       `if ${modeCond} && [ -n "$running" ]; then`,
       ...inside(find),

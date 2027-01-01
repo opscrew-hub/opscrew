@@ -101,10 +101,10 @@ export function snapshotAboutPath(id: string, dir: string = SNAPSHOTS_DIR): stri
 }
 
 /**
- * The file that says that the snapshot `<id>` in `dir` is of an earlier deploy than the last one
- * that replaced its version (#778): the disk of that storage server was too full for a newer copy,
- * which would have replaced the folder and this file with it. It can still be restored by hand, and
- * a rollback never takes it for a part of the last deploy's snapshot.
+ * The file that says that the snapshot `<id>` in `dir` on an extra server isn't from when its version
+ * last stopped running (#778): the disk was too full for a newer copy, or a rollback left that version
+ * without one there. A newer copy replaces the folder, this file included. The snapshot can still be
+ * restored by hand, and a rollback never takes it for a part of the last release's.
  */
 export function snapshotOlderPath(id: string, dir: string): string {
   return `${dir}/${id}/older`;
@@ -1675,7 +1675,8 @@ function partCase(
  *   `.snapshots/<id>.taking` (by hand) or `<id>.partial`, the disk checked before and after each,
  *   writes `taken` and then `about.json` (a part with nothing to copy skipped), and renames it
  *   `.snapshots/<id>`, replacing an earlier one; returns 1 when a copy failed and 2 when the disk
- *   was too full, with no partial left;
+ *   was too full, with no partial left (on a storage server also when nothing can be written there
+ *   for want of room, and never when no part is to be copied);
  *   A volume with `snapshot: "stopped"` is copied after the others ({@link stoppedFunctions});
  * - `snapshot_complete <id>`: whether `.snapshots/<id>` has `about.json` and each file it names;
  * - `snapshot_parts <id>`: the parts whose file `.snapshots/<id>` holds;
@@ -1754,7 +1755,8 @@ function functionPieces(
 ): Record<string, string[]> {
   const parts = snapshotParts(plan, server);
   if (parts.length === 0) return {};
-  const isStorage = storageFolder(plan, server) !== undefined;
+  const storageRoot = storageFolder(plan, server)?.root;
+  const isStorage = storageRoot !== undefined;
   // A part's copy may leave a `.meta` file with more to say about it in `about.json`.
   const hasMeta = isStorage || plan.mailServer !== undefined;
   const dir = storageSnapshotsDir(plan, server);
@@ -1780,6 +1782,8 @@ function functionPieces(
   const emptied = project === undefined ? parts.find((part) => part.kind === "sqlite") : undefined;
   const wasEmpty = (part: string, id: string) =>
     `[ -n "\${SNAPSHOT_PUT_BACK:-}" ] && [ "${part}" = ${emptied?.name} ] && [ -f ${dir}/"${id}"/${SQLITE_EMPTY} ]`;
+  // On a storage volume with no room at all even a folder can't be made: too full, not failed (#778).
+  const cannotWrite = isStorage ? "{ snapshot_room || return 2; return 1; }" : "return 1";
   const box = `docker run --rm -i --network none --volumes-from "$_box:$1" ${IMAGES.busybox.ref} sh -c "$3" 2>> ${log}`;
   return {
     parts: [
@@ -1801,7 +1805,7 @@ function functionPieces(
       ]),
     ),
     snapshot_room: shellFunction("snapshot_room", [
-      `  if df -Pk ${isStorage ? dir : "."} | awk 'NR == 2 { exit !($4 >= 1048576 && $4 * 10 >= $2) }'; then return 0; fi`,
+      `  if df -Pk ${storageRoot ?? "."} | awk 'NR == 2 { exit !($4 >= 1048576 && $4 * 10 >= $2) }'; then return 0; fi`,
       `  rm -rf ${temp}`,
       "  return 1",
     ]),
@@ -1955,8 +1959,10 @@ function functionPieces(
       '  _take_folder="$_take_id.partial"',
       '  if [ "$_take_kind" = manual ]; then _take_folder="$_take_id.taking"; fi',
       `  _take_in=${dir}/"$_take_folder"`,
-      `  (umask 077 && mkdir -p ${dir} && rm -rf ${temp} && mkdir "$_take_in" && : > ${log}) || return 1`,
-      "  snapshot_room || return 2",
+      `  (umask 077 && mkdir -p ${dir} && rm -rf ${temp} && mkdir "$_take_in" && : > ${log}) || ${cannotWrite}`,
+      // A storage server whose only part is left out (Garage, unless it is named) adds nothing, so
+      // its full volume keeps no other server's part from a rollback.
+      isStorage ? '  [ "$#" -eq 0 ] || snapshot_room || return 2' : "  snapshot_room || return 2",
       '  _take_done=""',
       ...(stopped.length > 0 ? ['  _take_stopped=""'] : []),
       '  for _take_part in "$@"; do',
@@ -2005,7 +2011,7 @@ function functionPieces(
           ]
         : []),
       '  _taken="$(date -u +%Y-%m-%dT%H:%M:%SZ)"',
-      '  (umask 077 && echo "$_taken" > "$_take_in"/taken && snapshot_about "$_take_id" "$_take_kind" "$_taken" "$_take_version" "$_take_in" $_take_done > "$_take_in"/about.json) || return 1',
+      `  (umask 077 && echo "$_taken" > "$_take_in"/taken && snapshot_about "$_take_id" "$_take_kind" "$_taken" "$_take_version" "$_take_in" $_take_done > "$_take_in"/about.json) || ${cannotWrite}`,
       ...(hasMeta ? ['  rm -f "$_take_in"/*.meta'] : []),
       `  rm -rf ${dir}/"$_take_id" && mv "$_take_in" ${dir}/"$_take_id"`,
     ]),

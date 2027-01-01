@@ -594,7 +594,7 @@ export async function databaseStep(
   const abouts = new Map<string, About>();
   const missing: string[] = [];
   const unreached: string[] = [];
-  /** Whether a server says its part is older than the last deploy's (#778). */
+  /** Whether an extra server says its part isn't from when the target last stopped (#778). */
   let older = false;
   const folders = new Map<string, AppFolder>();
   if (snapshots && targetHex !== undefined && about !== undefined) {
@@ -609,8 +609,7 @@ export async function databaseStep(
       const dir = storageSnapshotsDir(plan, server);
       const path = snapshotAboutPath(targetHex, dir);
       const marker = snapshotOlderPath(targetHex, dir);
-      const stored = plan.servers?.find(({ name }) => name === server)?.storage !== undefined;
-      const read = await extra?.read(stored ? [path, marker] : [path]);
+      const read = await extra?.read([path, marker]);
       if (extra === undefined || read === undefined) {
         unreached.push(server);
         continue;
@@ -644,9 +643,9 @@ export async function databaseStep(
     if (abouts.size > 0 && options.database === undefined) deps.reporter.warn(why.snapshot);
   } else if (older || takenApart(plan, abouts)) {
     const times = [...abouts].map(
-      ([server, { taken: at }]) => `${serverWords(server)} at ${formatUtc(at)}`,
+      ([server, { taken: at }]) => `on ${serverWords(server)} at ${formatUtc(at)}`,
     );
-    why.snapshot = `The snapshots of ${input.words} are of different deploys (on ${listText(times)}): a later deploy could not copy the data on every server, as when a disk is too full. Together they are no state the app was ever in, so the rollback can't restore them.${stillRestored(run, abouts, targetHex as string)}`;
+    why.snapshot = `The snapshots of ${input.words} are not all from when it last stopped running (${listText(times)}): since then, a deploy found too little room for a copy on a server, or a rollback copied the data on some servers only. Together they may be no state the app was ever in, so the rollback can't restore them.${stillRestored(run, abouts, targetHex as string)}`;
     if (options.database === undefined) deps.reporter.warn(why.snapshot);
   } else {
     const { rotated, ahead } = await rotatedLogins(deps, abouts.values(), run.flags);
@@ -914,15 +913,26 @@ function takenApart(plan: DeployPlan, abouts: ReadonlyMap<string, About>): boole
 
 /**
  * How to restore what only some servers hold of the version `hex` (`abouts`), part by part, as the
- * rollback restores all or nothing: nothing to say when none holds any.
+ * rollback restores all or nothing: nothing to say when none holds any. A name that parts on two
+ * servers share (a storage server `files` beside the app's kept folder) gets no command, as
+ * `--only` would put back both.
  */
 function stillRestored(run: RollbackRun, abouts: ReadonlyMap<string, About>, hex: string): string {
-  const parts = [...abouts.values()].flatMap((about) =>
-    about.services.filter((entry) => "file" in entry).map((entry) => entry.name),
+  const planned = [APP_SERVER, ...otherServers(run.plan)].flatMap((server) =>
+    snapshotParts(run.plan, server).map((part) => part.name),
   );
-  if (parts.length === 0) return "";
-  const commands = parts.map((name) => `\`opscrew restore ${hex}${run.flags} --only ${name}\``);
-  return ` What ${listText([...abouts.keys()].map(serverWords))} ${abouts.size === 1 ? "keeps" : "keep"} can still be restored: roll back with --database keep, then run ${orText(commands)}.`;
+  const held = [...abouts].flatMap(([server, about]) =>
+    about.services
+      .filter(
+        ({ name, ...entry }) =>
+          "file" in entry && planned.filter((each) => each === name).length === 1,
+      )
+      .map(({ name }) => ({ server, name })),
+  );
+  if (held.length === 0) return "";
+  const servers = [...new Set(held.map(({ server }) => server))];
+  const commands = held.map(({ name }) => `\`opscrew restore ${hex}${run.flags} --only ${name}\``);
+  return ` What ${listText(servers.map(serverWords))} ${servers.length === 1 ? "keeps" : "keep"} can still be restored: roll back with --database keep, then run ${orText(commands)}.`;
 }
 
 /**
