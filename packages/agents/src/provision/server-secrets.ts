@@ -313,7 +313,9 @@ async function approveWrite(
     look,
     given: Object.keys(values),
     keep:
-      remove === "others" ? (write.keep ?? []) : look.names.filter((name) => !remove.includes(name)),
+      remove === "others"
+        ? (write.keep ?? [])
+        : look.names.filter((name) => !remove.includes(name)),
     runAs: privilege === undefined ? "login" : "root",
   } as const;
   const planned = (version: string) => planDeploySecrets(app, { ...change, version });

@@ -45,7 +45,7 @@ export const GAME_AGENT_URL_VARIABLE = "OPSCREW_GAME_AGENT_URL";
 export const GAME_AGENT_CONNECTION_VARIABLE = "OPSCREW_GAME_AGENT_CONNECTION";
 
 /** The form of a game agent's token (`grep -E`, bash `=~`). */
-const GAME_AGENT_TOKEN_PATTERN = "^opscrew_game_agent_[a-zA-Z0-9_-]{43,128}$";
+export const GAME_AGENT_TOKEN_PATTERN = "^opscrew_game_agent_[a-zA-Z0-9_-]{43,128}$";
 /**
  * `GAME_CONSOLE_TOKEN_FORM` for an sh step, which runs in Alpine too: musl's regular expressions
  * refuse a repeat above 255, so its upper limits, before and after the point, are lengths instead.

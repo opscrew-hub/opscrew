@@ -23,13 +23,14 @@ import {
   type RenderContext,
   runtimeDir,
 } from "@opscrew/iac-templates";
-import { type DeployPlan, gameServerAgentOf } from "@opscrew/plan-schema";
+import { type DeployPlan, gameServerAgentOf, secretsOnServer } from "@opscrew/plan-schema";
 import { type AppEnvironmentPlan, environmentText, othersOf, selfOf } from "../apps/names";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { hasDeployment } from "../shared";
 import { trackedFiles } from "../shared/github";
 import { readWorkflowScripts } from "../shared/workflow-scripts";
+import { agentConnectionHere, SERVER_AGENT } from "./agent-values";
 import { composeHasAgent, platformScope } from "./shared-secrets";
 
 /** The memory OpsCrew's agent and its proxy take on the app's server, in MB (FR-4020). */
@@ -194,6 +195,8 @@ async function gameAgentsToken(
     if (
       played === undefined ||
       !hasDeployment(played) ||
+      // Its token is on its own server.
+      secretsOnServer(played) ||
       gameServerAgentOf(played) === undefined ||
       deploySecretName(played, gameAgentSecret(played)) !==
         deploySecretName(plan, agentSecret(plan))
@@ -237,7 +240,7 @@ export async function requireOwnGameAgentToken(
   plan: DeployPlan,
   source: TokenSource,
 ): Promise<void> {
-  if (gameServerAgentOf(plan) === undefined) return;
+  if (gameServerAgentOf(plan) === undefined || secretsOnServer(plan)) return;
   const { root } = deps.paths;
   const self = { ...selfOf(deps), plan };
   const name = deploySecretName(plan, gameAgentSecret(plan));
@@ -246,6 +249,7 @@ export async function requireOwnGameAgentToken(
     if (
       live === undefined ||
       !hasDeployment(live) ||
+      secretsOnServer(live) ||
       deploySecretName(live, agentSecret(live)) !== name ||
       !(await composeHasAgent(root, live))
     ) {
@@ -345,6 +349,7 @@ export async function serverAgentOf(
   });
   const offline = (more: Pick<ServerAgentState, "warning"> = {}) =>
     committed ? Promise.resolve({ serverAgent: "on" as const, committed, ...more }) : off(more);
+  if (secretsOnServer(plan)) return agentOnServer(deps, plan, committed, off, source);
   if (source === undefined) return offline();
   const oneVariable = PIPELINES[plan.cicd.provider].pinsServerAddress;
   let token: boolean;
@@ -425,6 +430,49 @@ export async function serverAgentOf(
 }
 
 /**
+ * {@link serverAgentOf} where the deploy reads the address and the token on the app's own server
+ * (`environment.secrets: server`): by what this computer keeps of them. With neither known here the
+ * committed files decide, since the server may have both from another computer.
+ */
+async function agentOnServer(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
+  committed: boolean,
+  off: (
+    more: Pick<ServerAgentState, "reason" | "token" | "misplaced">,
+  ) => Promise<ServerAgentState>,
+  source: AgentSource | undefined,
+): Promise<ServerAgentState> {
+  const here = await agentConnectionHere(deps, SERVER_AGENT);
+  if (here === "whole") return { serverAgent: "on", token: true, committed };
+  const { root, environment, app } = deps.paths;
+  const set = (name: string) => `\`opscrew values set${flags} ${name}\``;
+  const flags = await commandFlags(root, environment, app);
+  if (typeof here === "object") {
+    return off({
+      token: true,
+      reason: `OpsCrew's agent needs both the dashboard's address and its token, and this computer doesn't have ${here.missing}, so OpsCrew installs no agent. Run ${set(here.missing)}, then run \`opscrew provision${flags}\` again.`,
+    });
+  }
+  if (here === "unknown" && committed) return { serverAgent: "on", committed };
+  const atHost =
+    here === "unknown" && source !== undefined
+      ? await agentTokenPlaces(source, plan).then(
+          (places) => places.length > 0,
+          () => false,
+        )
+      : false;
+  return off({
+    token: false,
+    ...(atHost ? { misplaced: true } : {}),
+    reason:
+      atHost && source !== undefined
+        ? `${hostName(source)} has the dashboard's token for OpsCrew's agent, but this environment's deploy reads it on the app's own server (environment.secrets: server), so OpsCrew installs no agent. Run ${set(SERVER_AGENT.url)} and ${set(SERVER_AGENT.token)} with the values the dashboard shows, then run \`opscrew provision${flags}\` again.`
+        : "This environment has no address and token for OpsCrew's agent, so OpsCrew installs no agent for the dashboard.",
+  });
+}
+
+/**
  * {@link serverAgentOf}'s `serverAgent` for a render that only compares or previews
  * (`opscrew_render`, drift): on the app's server only, the Git host asked through what `source`
  * resolves (undefined: no access).
@@ -476,7 +524,8 @@ export function reportServerAgent(
  * The deploy-setup pull request's paragraph when this run adds the agent (on, and the committed
  * Compose file has none) or removes it (`removed`, and the committed Compose file has it): what it
  * does, what it can't, its 96 MB and the guide. Undefined otherwise. `stored`, on another host than
- * GitHub, names the variables its deploy reads the address and the token from (`agentVariables`).
+ * GitHub or with the deploy secrets on the app's server, names what its deploy reads the address and the
+ * token from (`agentVariables`).
  */
 export function agentPullRequestParagraph(
   agent: ServerAgentState,

@@ -12,6 +12,7 @@ import {
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { recordStoredValues } from "../values/record";
+import { readAgentValues, type StoredAgentValues } from "./agent-values";
 import {
   approveServerSecrets,
   type ServerSecretsResult,
@@ -20,19 +21,22 @@ import {
 
 /**
  * The set the plan's deploy reads on the server: each of `secrets` it names, an empty value for one
- * without any, and apart from them the names of optional ones this computer has no value of, which stay
- * as the server has them.
+ * without any, and apart from them the names of optional ones this computer knows nothing of, which stay
+ * as the server has them. `agents` are the dashboard's agents' connections.
  */
 export function serverSecretValues(
   plan: DeployPlan,
   ctx: RuntimeContext,
   secrets: Readonly<Record<string, string>>,
+  agents: StoredAgentValues = {},
 ): { values: Record<string, string>; keep: string[] } {
   const values: Record<string, string> = {};
   const keep: string[] = [];
   for (const { name, optional } of storedDeployValues(plan, ctx)) {
-    const value = secrets[name];
-    if (value !== undefined) values[name] = value;
+    const value = secrets[name] ?? agents[name];
+    if (value !== undefined && value !== null) values[name] = value;
+    // One the user removed isn't kept.
+    else if (value === null) continue;
     else if (optional === true) keep.push(name);
     else values[name] = "";
   }
@@ -62,7 +66,7 @@ export async function provisionServerSecrets(
   const { ctx, secrets, variableNames, atHost, ...write } = input;
   const { first } = await approveServerSecrets(deps, plan, {
     ...write,
-    ...serverSecretValues(plan, ctx, secrets),
+    ...serverSecretValues(plan, ctx, secrets, await readAgentValues(deps)),
     remove: "others",
     intro: [
       `The app environment contains: ${variableNames.length > 0 ? variableNames.join(", ") : "no variables"}.`,

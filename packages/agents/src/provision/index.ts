@@ -19,6 +19,12 @@ export {
   requireOwnServerKey,
 } from "../shared/own-server";
 export {
+  agentValueRows,
+  changeAgentValues,
+  changesAgentValues,
+  checkAgentValueChange,
+} from "./agent-values";
+export {
   type PoolCredentialOptions,
   type PoolTokenReprobeResult,
   reprobeAutoscalePoolToken,

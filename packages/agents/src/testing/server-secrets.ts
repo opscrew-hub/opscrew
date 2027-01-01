@@ -63,7 +63,11 @@ export class FakeSecretStore {
           if (this.otherwise !== undefined) return this.otherwise.run(command, options);
           throw new Error(`The store doesn't answer: ${command.slice(0, 80)}`);
         }
-        return { exitCode: 0, stdout: `${this.#look(options.input ?? "").join("\n")}\n`, stderr: "" };
+        return {
+          exitCode: 0,
+          stdout: `${this.#look(options.input ?? "").join("\n")}\n`,
+          stderr: "",
+        };
       },
     }) as unknown as RemoteExec;
 

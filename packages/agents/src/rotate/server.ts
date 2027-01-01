@@ -1503,8 +1503,7 @@ async function runRotation(
       plan,
       options,
       { command: again, hash },
-      () =>
-        rotateOnServers(rotation, newSecrets, options.github),
+      () => rotateOnServers(rotation, newSecrets, options.github),
     );
   }
   await completePendingRotation(deps, plan, values);

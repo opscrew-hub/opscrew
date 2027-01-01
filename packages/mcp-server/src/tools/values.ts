@@ -1,9 +1,11 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import {
   type AppValueRow,
+  agentValueRows,
   appValueRows,
   changeAppValues,
   changePlatformAppValues,
+  changesAgentValues,
   checkValueChange,
   chooseDeployBranch,
   cloudValuesNote,
@@ -131,7 +133,10 @@ export function registerValuesTools(
         const plan = await readArtifact("plan", phase.paths.files.plan);
         const record = await readAppValues(phase);
         const listRedactor = makeRecordRedactor(recordedSecretValues(plan, record));
-        const steam = await steamLoginRows(phase, plan);
+        const steam = [
+          ...(await steamLoginRows(phase, plan)),
+          ...(await agentValueRows(phase, plan)),
+        ];
         const encryptedEnv = await readEncryptedEnvNames(phase, plan).catch(() => undefined);
         const rows = [...appValueRows(plan, record, encryptedEnv), ...steam].map((row) =>
           !row.secret && row.value !== undefined
@@ -248,6 +253,16 @@ export function registerValuesTools(
             throw new OpsCrewError(
               "INVALID_INPUT",
               `${key} is part of the game's Steam login, a secret, so it cannot be set through MCP chat tools. Nothing was changed.`,
+              {
+                hint: `Run \`npx opscrew values set${flag} ${key}\` in your own terminal so the secret never enters chat.`,
+              },
+            );
+          }
+          if (changesAgentValues(plan, { set: [key], unset: [] })) {
+            phase.redactor.addLiteral(val, "agent-value");
+            throw new OpsCrewError(
+              "INVALID_INPUT",
+              `${key} connects an agent to the dashboard, so it cannot be set through MCP chat tools. Nothing was changed.`,
               {
                 hint: `Run \`npx opscrew values set${flag} ${key}\` in your own terminal so the secret never enters chat.`,
               },

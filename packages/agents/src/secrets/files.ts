@@ -14,6 +14,7 @@ import {
   toPosixRelative,
 } from "@opscrew/core";
 import { publicServiceVariableNames, readOptionalArtifact } from "@opscrew/plan-schema";
+import { AGENT_VALUES_FILE } from "../shared/agent-values-file";
 import { previousEntries, registerNamedValues } from "../shared/app-secrets";
 import { SECRET_DATES_FILE } from "../shared/secret-dates";
 
@@ -56,6 +57,8 @@ const HOME_FILES = [
   "mailcow_secrets.json",
   // The Steam login of a native game whose files need one (#636).
   "steam_login.json",
+  // The dashboard's agents' addresses and tokens, with the deploy secrets on the app's server (122).
+  AGENT_VALUES_FILE,
   "grafana_cloud_token",
   // The uptime Worker's report key (feature 046), which the entry's secret and the servers hold.
   "uptime_report_key",
@@ -226,12 +229,16 @@ const MAILCOW_SECRETS = "home/mailcow_secrets.json";
 /** The copy's path of the game's Steam login, registered value by value with the redactor. */
 const STEAM_LOGIN = "home/steam_login.json";
 
+/** The copy's path of the dashboard's agents' connections, registered value by value as well. */
+const AGENT_VALUES = `home/${AGENT_VALUES_FILE}`;
+
 /**
  * Registers every value inside `files`' generated values with the redactor, each by itself, and
  * each entry of an app's previous-value variable on its own too (`previousEntries`), under the
  * label provision gives them (`app-env`); and the app's recorded values (`registerNamedValues`,
  * which leaves `publicNames` readable: the plan's non-secret mapped service variables); and
- * self-hosted Gitea's and a mail server's secrets and a game's Steam login when present.
+ * self-hosted Gitea's and a mail server's secrets, a game's Steam login and the dashboard's agents'
+ * connections when present.
  */
 export function registerGeneratedValues(
   redactor: Redactor,
@@ -259,6 +266,9 @@ export function registerGeneratedValues(
   }
   for (const [, value] of generatedLeaves(files[STEAM_LOGIN])) {
     redactor.addLiteral(value, "steam-login");
+  }
+  for (const [, value] of generatedLeaves(files[AGENT_VALUES])) {
+    redactor.addLiteral(value, "agent-value");
   }
   const dataKey = files["home/OPSCREW_DATA_KEY"]?.trim();
   if (dataKey !== undefined && dataKey !== "") {

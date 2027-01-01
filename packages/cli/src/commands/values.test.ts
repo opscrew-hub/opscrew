@@ -2,7 +2,13 @@
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setRecoveryFolder } from "@opscrew/agents";
-import { FAKE_SOPS, FakeGitHub, FakeSops, testPlan } from "@opscrew/agents/testing";
+import {
+  FAKE_SOPS,
+  FakeGitHub,
+  FakeSops,
+  testPlan,
+  withServerSecrets,
+} from "@opscrew/agents/testing";
 import type {
   ApprovalDecision,
   ApprovalHandler,
@@ -463,6 +469,28 @@ describe.skipIf(!GIT)("opscrew values", () => {
     expect(listed.ctx.output).toMatch(/DB_FOREIGN_KEYS\s+no\s+user\s+yes\s+true/);
     expect(listed.ctx.output).not.toContain(appKeysMarker);
     expect(listed.ctx.output).not.toContain(previousKeysMarker);
+  });
+
+  it("takes the token of the dashboard's agent where the deploy secrets are on the server (122)", async () => {
+    const token = fakeSecret("github-token", "cli-agent");
+    project = await deployProject(withServerSecrets(testPlan({ deployed: true })));
+    // Never as an argument.
+    const argument = context(project);
+    expect(await run(argument.ctx, "values", "set", `OPSCREW_AGENT_TOKEN=${token}`)).toBe(2);
+    expect(argument.ctx.errors).not.toContain(token);
+    const prompts = new ScriptedPrompts([token]);
+    const c = context(project, { prompts });
+    expect(await run(c.ctx, "values", "set", "OPSCREW_AGENT_TOKEN"), c.ctx.errors).toBe(0);
+    expect(prompts.calls[0]?.kind).toBe("password");
+    expect(c.ctx.output).toContain("run `opscrew values set OPSCREW_AGENT_URL`");
+    const url = context(project, { stdin: "wss://app.example.com/agent\n" });
+    expect(await run(url.ctx, "values", "set", "OPSCREW_AGENT_URL"), url.ctx.errors).toBe(0);
+    expect(c.github.secrets.size + url.github.secrets.size).toBe(0);
+    expect(await everything(project, c)).not.toContain(token);
+    const listed = context(project);
+    expect(await run(listed.ctx, "values", "list"), listed.ctx.errors).toBe(0);
+    expect(listed.ctx.output).toMatch(/^OPSCREW_AGENT_TOKEN +yes +user +yes +—$/m);
+    expect(listed.ctx.output).not.toContain(token);
   });
 
   it("keeps a native game's Steam login on this computer, not on GitHub (#636)", async () => {

@@ -12,8 +12,12 @@ const SOURCES = ["agents/src", "cli/src", "mcp-server/src"];
 function callers(pattern: RegExp): Record<string, number> {
   const found: Record<string, number> = {};
   for (const dir of SOURCES) {
-    for (const entry of readdirSync(join(PACKAGES, dir), { recursive: true, withFileTypes: true })) {
-      if (!entry.isFile() || !entry.name.endsWith(".ts") || entry.name.endsWith(".test.ts")) continue;
+    for (const entry of readdirSync(join(PACKAGES, dir), {
+      recursive: true,
+      withFileTypes: true,
+    })) {
+      if (!entry.isFile() || !entry.name.endsWith(".ts") || entry.name.endsWith(".test.ts"))
+        continue;
       const file = join(entry.parentPath, entry.name);
       const path = relative(PACKAGES, file).replaceAll("\\", "/");
       if (path.includes("/testing/") || path.includes("/__fixtures__/")) continue;
@@ -27,7 +31,9 @@ function callers(pattern: RegExp): Record<string, number> {
 describe("who writes a secret at a Git host (122, D4)", () => {
   it("is the seam, and those whose secret is never an app's deploy secret on its server", () => {
     expect(
-      callers(/\.(?:setActionsSecret|setEnvironmentSecret|setSecret)\(|\b(?:sealed|sealedSecrets)\.seal\(/g),
+      callers(
+        /\.(?:setActionsSecret|setEnvironmentSecret|setSecret)\(|\b(?:sealed|sealedSecrets)\.seal\(/g,
+      ),
     ).toEqual({
       // The seam: `setSecretAt` and both `set…DeploySecrets`, which refuse a secret of the server's.
       // The platform file also has the recovery key, refused before any change (`requireKeyOffGitHost`),

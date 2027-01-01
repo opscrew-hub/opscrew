@@ -1,10 +1,14 @@
 import { readFile } from "node:fs/promises";
 import {
+  agentValueRows,
   appValueRows,
+  changeAgentValues,
   changeAppValues,
   changePlatformAppValues,
   changeSteamLogin,
+  changesAgentValues,
   changesSteamLogin,
+  checkAgentValueChange,
   checkSteamLoginChange,
   checkValueChange,
   chooseDeployBranch,
@@ -16,8 +20,8 @@ import {
   encryptedValuesStop,
   formatPlainAppValue,
   inspectOpenPullRequests,
-  type PublishResult,
   type ProvisionServices,
+  type PublishResult,
   parseDotenv,
   platformRepository,
   publishDeploySetup,
@@ -289,6 +293,28 @@ async function change(
   }
   const unsetNames = command === "unset" ? names : [];
   const services = servicesOf(ctx).provision ?? {};
+  // The dashboard's agents' connections (122): on this computer and the app's server, in no plan.
+  if (changesAgentValues(plan, login)) {
+    checkAgentValueChange(plan, {
+      ...login,
+      plain: flags.plain,
+      redeploy: flags.redeploy,
+      redeployNow: flags.redeployNow,
+    });
+    const [only] = setNames;
+    const set =
+      fromFile ??
+      (only === undefined ? {} : { [only]: await inputValueOf(ctx, only, flags, name, again) });
+    await runApprovalPlanOnly(ctx, flags.planOnly, () =>
+      changeAgentValues(deps, plan, {
+        set,
+        unset: unsetNames,
+        planOnly: flags.planOnly === true,
+        services: storeServices(services),
+      }),
+    );
+    return;
+  }
   // Every check that needs no value runs before one is asked for or read.
   const checked = await checkValueChange(
     deps,
@@ -468,7 +494,7 @@ async function list(ctx: CliContext, flags: AppEnvFlags): Promise<void> {
   for (const secret of recordedSecretValues(plan, record)) {
     listRedactor.addLiteral(secret, "app-env");
   }
-  const steam = await steamLoginRows(deps, plan);
+  const steam = [...(await steamLoginRows(deps, plan)), ...(await agentValueRows(deps, plan))];
   const encryptedEnv = await readEncryptedEnvNames(deps, plan).catch(() => undefined);
   const rows = [...appValueRows(plan, record, encryptedEnv), ...steam].sort((a, b) =>
     a.name.localeCompare(b.name),

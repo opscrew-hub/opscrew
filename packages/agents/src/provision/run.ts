@@ -28,6 +28,7 @@ import {
   checkEnvironmentKey,
   checkGameServerAgent,
   DEPLOY_SECRETS,
+  gameAgentSecret,
   hasPreviewGate,
   homeMode,
   KAMAL_PROXY_MEMORY_MB,
@@ -328,12 +329,14 @@ import { provisionedPublicAdminPagesOf, requireSafeAdminPageTransition } from ".
 import { adoptApproved, adoptedTarget, adoptionNotes, requireAdoptableServer } from "./adopted";
 import {
   agentPullRequestParagraph,
+  agentTokenPlaces,
   removeAgentFiles,
   reportServerAgent,
   requireOwnGameAgentToken,
   serverAgentOf,
 } from "./agent";
 import { warnUnavailableServerAgent } from "./agent-source";
+import { GAME_AGENT, requireAgentValues, SERVER_AGENT } from "./agent-values";
 import { applyAutoscaleController, hadAutoscaleController } from "./autoscale";
 import {
   cancelApprovalNotes,
@@ -399,10 +402,10 @@ import { applyCloudGameAgent, committedHasGameAgent } from "./game-agent";
 import {
   checkOwnRunner,
   prepareFirstRecoveryKey,
-  requireKeyOffGitHost,
   publishPlatformDeployment,
   registryLoginSecrets,
   removeGitHubWorkflow,
+  requireKeyOffGitHost,
   setPlatformDeploySecrets,
   setupGitPlatform,
 } from "./git-platform";
@@ -1372,6 +1375,15 @@ async function provisionFlow(
   const agent = await serverAgentOf(deps, plan, agentSource);
   reportServerAgent(deps, agent);
   if (agentSource !== undefined) await requireOwnGameAgentToken(deps, plan, agentSource);
+  await requireAgentValues(deps, plan, SERVER_AGENT, async () => agent.committed);
+  await requireAgentValues(
+    deps,
+    plan,
+    GAME_AGENT,
+    async () =>
+      agentSource !== undefined &&
+      (await agentTokenPlaces(agentSource, plan, gameAgentSecret(plan))).length > 0,
+  );
   // A deploy secret another app keeps a value of its own in stops here where the names say it
   // (#642), also a run without secrets; once a server is there, only what the values show does.
   const secretHost = gitPlatform?.remote.fullPath ?? (github as GitHubSetup);
@@ -3904,36 +3916,36 @@ async function provisionFlow(
         ? ({ restOnServer: true, about: REST_ON_SERVER } as const)
         : ({} as const);
       const atHost = async () => {
-      if (gitPlatform !== undefined) {
-        // Where the host and known_hosts are pinned directly into the pipeline file, a run-time
-        // variable can never redirect deploys; omit OPSCREW_HOST/OPSCREW_KNOWN_HOSTS.
-        const platformSecrets = pinsServerAddress(plan)
-          ? Object.fromEntries(
-              Object.entries({ ...secretValues, ...registryLogin }).filter(
-                ([k]) => k !== DEPLOY_SECRETS.host && k !== DEPLOY_SECRETS.knownHosts,
-              ),
-            )
-          : { ...secretValues, ...registryLogin };
-        await setPlatformDeploySecrets(deps, gitPlatform, plan, {
-          secrets: platformSecrets,
-          variableNames: environment.names,
-          environment: platformEnvironmentName(plan),
-          branch: plan.cicd.branch,
-          protected: true,
-          phase,
-          ...rest,
-        });
-      } else {
-        await setDeploySecrets(
-          deps,
-          github as GitHubSetup,
-          plan,
-          secretValues,
-          environment.names,
-          phase,
-          rest,
-        );
-      }
+        if (gitPlatform !== undefined) {
+          // Where the host and known_hosts are pinned directly into the pipeline file, a run-time
+          // variable can never redirect deploys; omit OPSCREW_HOST/OPSCREW_KNOWN_HOSTS.
+          const platformSecrets = pinsServerAddress(plan)
+            ? Object.fromEntries(
+                Object.entries({ ...secretValues, ...registryLogin }).filter(
+                  ([k]) => k !== DEPLOY_SECRETS.host && k !== DEPLOY_SECRETS.knownHosts,
+                ),
+              )
+            : { ...secretValues, ...registryLogin };
+          await setPlatformDeploySecrets(deps, gitPlatform, plan, {
+            secrets: platformSecrets,
+            variableNames: environment.names,
+            environment: platformEnvironmentName(plan),
+            branch: plan.cicd.branch,
+            protected: true,
+            phase,
+            ...rest,
+          });
+        } else {
+          await setDeploySecrets(
+            deps,
+            github as GitHubSetup,
+            plan,
+            secretValues,
+            environment.names,
+            phase,
+            rest,
+          );
+        }
       };
       if (!onServer) return atHost();
       await provisionServerSecrets(deps, plan, {
@@ -4069,6 +4081,9 @@ async function provisionFlow(
     // Without OpsCrew's agent, its committed script and proxy settings go.
     ...(await removeAgentFiles(deps, plan, agent)),
   ];
+  const connectionNames = secretsOnServer(plan)
+    ? [SERVER_AGENT.url, SERVER_AGENT.token]
+    : undefined;
   const published =
     gitPlatform !== undefined
       ? await publishPlatformDeployment(deps, {
@@ -4082,7 +4097,7 @@ async function provisionFlow(
           ...(recovery !== undefined ? { recovery } : {}),
           ...(recoveryCopy !== undefined ? { recoveryCopy } : {}),
           ...(firstKey?.store !== undefined ? { firstKey: firstKey.store } : {}),
-          agentNote: agentPullRequestParagraph(agent, agentVariables(plan)),
+          agentNote: agentPullRequestParagraph(agent, connectionNames ?? agentVariables(plan)),
         })
       : await publishDeployment(deps, {
           git,
@@ -4096,7 +4111,7 @@ async function provisionFlow(
           dependabot,
           ...(recovery !== undefined ? { recovery } : {}),
           ...(recoveryCopy !== undefined ? { recoveryCopy } : {}),
-          agentNote: agentPullRequestParagraph(agent),
+          agentNote: agentPullRequestParagraph(agent, connectionNames),
         });
   plan = published.plan;
   // No first deploy for a preview environment: its previews come from pull requests.
