@@ -49,7 +49,7 @@ const KEY = `ssh-ed25519 ${Buffer.concat([
   Buffer.from([0, 0, 0, 32]),
   randomBytes(32),
 ]).toString("base64")}`;
-const base = withBuild(testPlan(), "generated-dockerfile", { language: "node", version: "22" });
+const base = withBuild(testPlan(), "own-dockerfile", { language: "node", version: "22" });
 const plan: DeployPlan = DeployPlanSchema.parse({
   ...base,
   services: [],

@@ -115,6 +115,7 @@ export GIT_SSH_COMMAND="ssh -F none -i $approved/read_key -o IdentitiesOnly=yes 
 
 # limited KB SECONDS COMMAND...: with a limit on the size of a file, on the memory and on the time.
 limited() (
+  trap '' XFSZ # So Git itself says that a file grew too large.
   ulimit -f "$(($1 * 2))" && ulimit -v 2097152 || exit 1
   _seconds=$2
   shift 2
@@ -213,7 +214,7 @@ while read -r number tag _; do
   fetched=0
   fetch look 16384 120 --filter=tree:0 || fetched=$?
   if [ "$fetched" -ne 0 ]; then
-    if grep -Eq "fsck error|signal 25|File too large" "$work/said"; then
+    if grep -Eq "fsck error|File too large" "$work/said"; then
       refuse "could not be read alone: Git refuses it as broken, or the Git host sent more than 16 MB with it. On your own Forgejo or Gitea, partial clones must be allowed."
     else
       result=$(unreadable)
