@@ -69,7 +69,6 @@ async function provisioned() {
       paths?: string[];
       recoveryCopy?: RecoveryCopy;
       secretsStored?: boolean;
-      appNote?: string;
       agentNote?: string;
     } = {},
   ) =>
@@ -85,7 +84,6 @@ async function provisioned() {
         : {}),
       ...(options.recoveryCopy !== undefined ? { recoveryCopy: options.recoveryCopy } : {}),
       ...(options.secretsStored !== undefined ? { secretsStored: options.secretsStored } : {}),
-      ...(options.appNote !== undefined ? { appNote: options.appNote } : {}),
       ...(options.agentNote !== undefined ? { agentNote: options.agentNote } : {}),
     });
   /** Writes the deploy workflow (`content`), which the first setup adds. */
@@ -501,7 +499,6 @@ describe.skipIf(!findExecutable("git"))("another command on the first setup's br
     await p.firstSetup({
       keyOut: join(p.keys, "age-key.txt"),
       secretsStored: false,
-      appNote: "the app needs a `/health` page.",
     });
     const [first] = p.github.pulls;
     p.github.openPulls.set(DEPLOY_SETUP_BRANCH, { ...OPEN, ...first });
@@ -526,7 +523,6 @@ describe.skipIf(!findExecutable("git"))("another command on the first setup's br
       "moves the encrypted recovery copy of this app's secrets to a new age key. The backup key is dropped.",
     );
     expect(body).toContain("Older commits of opscrew/secrets.sops.json can still be opened");
-    expect(body).toContain("**Before merging:** the app needs a `/health` page.");
     expect(body).toContain(
       "**Before merging, run `opscrew provision` in a terminal in the project directory.**",
     );
