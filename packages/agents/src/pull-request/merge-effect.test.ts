@@ -51,7 +51,7 @@ describe("mergeEffect", () => {
 
   it("says that a promoted environment deploys by a promotion", async () => {
     const plan = on(
-      { deploySource: { from: "promote", source: "staging" } },
+      { deploySource: { from: "promote", source: "staging" }, runner: "github" },
       ".github/workflows/opscrew-deploy.yml",
     );
     expect(await effect(plan, ["opscrew/plan.yaml"])).toBe(
@@ -62,7 +62,7 @@ describe("mergeEffect", () => {
   it("names another environment that the same merge deploys", async () => {
     const plan = testPlan();
     const staging = on(
-      { name: "staging", deploySource: { from: "main" } },
+      { name: "staging", deploySource: { from: "main" }, runner: "github" },
       ".github/workflows/opscrew-deploy-staging.yml",
     );
     const facts: PlanFacts = {
