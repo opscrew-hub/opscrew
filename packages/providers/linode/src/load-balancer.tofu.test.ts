@@ -91,6 +91,7 @@ interface PlannedResource {
   provider_name: string;
   schema_version: number;
   values: Record<string, unknown>;
+  sensitive_values: Record<string, unknown>;
 }
 interface PlannedModule {
   address?: string;
@@ -129,6 +130,23 @@ function answered({ type, address, values }: PlannedResource): Record<string, un
   return type === "linode_nodebalancer" ? { ipv4: "203.0.113.20", ipv6: "2001:db8::20" } : {};
 }
 
+/**
+ * The paths of the secret values, as OpenTofu records them in the state; without them it plans an
+ * update that changes nothing.
+ */
+function secretPaths(marks: unknown, path: unknown[] = []): unknown[][] {
+  if (marks === true) return [path];
+  if (Array.isArray(marks)) {
+    return marks.flatMap((one, value) =>
+      secretPaths(one, [...path, { type: "index", value: { value, type: "number" } }]),
+    );
+  }
+  if (typeof marks !== "object" || marks === null) return [];
+  return Object.entries(marks).flatMap(([value, one]) =>
+    secretPaths(one, [...path, { type: "get_attr", value }]),
+  );
+}
+
 /** The state after `planned`, with an id for what the provider would have created. */
 function stateAfter(planned: Planned, ids: Map<string, string>) {
   const resources: unknown[] = [];
@@ -152,12 +170,7 @@ function stateAfter(planned: Planned, ids: Map<string, string>) {
               ...answered(one),
               id: one.values.id ?? id,
             },
-            // OpenTofu records what the provider's schema marks secret, and without the marks it
-            // plans an update that changes nothing.
-            sensitive_attributes:
-              one.type === "linode_instance"
-                ? ["root_pass", "stackscript_data"].map((value) => [{ type: "get_attr", value }])
-                : [],
+            sensitive_attributes: secretPaths(one.sensitive_values),
           },
         ],
       });
