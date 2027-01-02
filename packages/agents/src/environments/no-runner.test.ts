@@ -135,7 +135,10 @@ describe("setEnvironment --runner none (123)", () => {
     const plan = testPlan({ domain: "shop.example.com" });
     const loadBalancer = { stage: "rollback", id: "42" } as const;
     for (const edit of [
-      { scaling: { loadBalancer: { kind: "provider" } } },
+      {
+        scaling: { loadBalancer: { kind: "provider" } },
+        security: { ...plan.security, httpAllowedFrom: "any" },
+      },
       { deployment: { ...plan.deployment, loadBalancer } },
     ]) {
       const deps = await withPlan(DeployPlanSchema.parse({ ...plan, ...edit }));

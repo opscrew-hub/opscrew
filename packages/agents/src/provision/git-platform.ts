@@ -1238,8 +1238,11 @@ export async function publishPlatformDeployment(
     };
   }
   if (current !== branch) {
-    if (await git.branchExists(branch)) await git.checkout(branch);
-    else await git.createBranch(branch);
+    if (!(await git.branchExists(branch))) await git.createBranch(branch);
+    // One that was merged starts from here: its old commit lacks what changed since, such as an edit of
+    // a file this run deletes, and Git then refuses to switch.
+    else if (await git.isAncestor(`refs/heads/${branch}`, "HEAD")) await git.restartBranch(branch);
+    else await git.checkout(branch);
   }
   const result: PublishResult = { branch, base, published: true, pushed: false };
   if (staged)
