@@ -1033,7 +1033,10 @@ describe.skipIf(!findExecutable("git"))(
         lbPlan({ kind: "provider", provider: "linode", httpAllowedFrom: "edge" }),
       );
       await writeFakeState(ctx.deps.paths);
-      Object.assign(ctx.engine, { stateResources: async () => stateOf(ctx.plan) });
+      Object.assign(ctx.engine, {
+        stateResources: async () => stateOf(ctx.plan),
+        output: async () => ctx.engine.outputs,
+      });
       const power: string[] = [];
       const up = new Set<string>();
       const server = (name: string) => ({ id: name, name, status: "running" }) as AppServer;
@@ -1128,6 +1131,7 @@ describe.skipIf(!findExecutable("git"))(
       const plan = ctx.engine.plan.bind(ctx.engine);
       Object.assign(ctx.engine, {
         stateResources: async () => stateOf(ctx.plan),
+        output: async () => ctx.engine.outputs,
         plan: async (...args: Parameters<typeof plan>) => {
           const summary = await plan(...args);
           const { mainTf = "", tfvars = "{}" } = ctx.snapshots.at(-1) ?? {};
@@ -1402,6 +1406,9 @@ async function balancedApp(
         .map(({ params }) => String(params.address)),
     );
   const planned = new Map<string, string>();
+  const module = cloudProvider(plan.target.provider as CloudProvider).terraform.loadBalancerModule;
+  /** How many servers get a filter of their own; none where the provider's firewall does it. */
+  const filters = module?.privateNetwork === undefined ? 0 : 1 + (plan.servers ?? []).length;
   const ctx = await setupLbProvision(plan, {
     approveImpl: approve,
     detectPublicIpv4: async () => "203.0.113.42",
@@ -1409,15 +1416,14 @@ async function balancedApp(
       const { deployment } = await readArtifact("plan", ctx.deps.paths.files.plan);
       const addresses = Object.values(deployment.loadBalancer?.serverPrivateIps ?? {});
       const allHealthy =
-        addresses.length > 0 &&
-        addresses.every((ip) => filtered().has(ip)) &&
-        deployed.includes(":18090:80") &&
+        (filters === 0 || (addresses.length > 0 && addresses.every((ip) => filtered().has(ip)))) &&
+        deployed.includes("18090:80") &&
         there.size > (plan.servers ?? []).length;
       return {
         id,
         status: "running",
         allHealthy,
-        targets: addresses.map((ip) => ({
+        targets: (addresses.length > 0 ? addresses : ["101", "102"]).map((ip) => ({
           targetId: ip,
           healthy: allHealthy,
           status: allHealthy ? "healthy" : "unhealthy",
@@ -1425,7 +1431,7 @@ async function balancedApp(
       };
     },
     probeImpl: async () => {
-      if (!/certificate_id\s+=\s+"|certificate\s+=\s+(?:"|data\.|var\.)|lb_certificate/.test(applied)) {
+      if (!/certificate(?:_id|_name)?\s+=\s+(?:"[^"]+"|var\.)/.test(applied)) {
         throw new OpsCrewError("PHASE_PRECONDITION", "the balancer has no certificate");
       }
     },
@@ -1434,6 +1440,7 @@ async function balancedApp(
   const { engine } = ctx;
   Object.assign(engine, { stateResources: async () => stateOf(plan) });
   const outputs = engine.outputs;
+  engine.output = async () => outputs;
   const planOnce = ctx.engine.plan.bind(ctx.engine);
   ctx.engine.plan = async (...args) => {
     const summary = await planOnce(...args);
@@ -1522,7 +1529,10 @@ async function balancedApp(
     }
     return result;
   };
-  return { ...ctx, run, recorded, lock, unlock, there, macs, main: () => applied, filtered };
+  return {
+    ...{ ...ctx, run, recorded, lock, unlock, there, macs, filtered, filters },
+    main: () => applied,
+  };
 }
 
 /** One approval, told apart from the same one in another run or stage. */
@@ -1571,7 +1581,7 @@ describe.skipIf(!findExecutable("git"))("a load balancer's runs that stop on the
     );
     await untilActive(app);
     expect([...refused].some((key) => key.includes("(prepare)"))).toBe(true);
-    expect(app.filtered().size).toBe(2);
+    expect(app.filtered().size).toBe(app.filters);
     expect(app.main()).toMatch(/module\.load_balancer\.load_balancer_ipv4/);
     expect(app.uploadedCerts.length).toBeLessThanOrEqual(1);
   });
@@ -1587,7 +1597,7 @@ describe.skipIf(!findExecutable("git"))("a load balancer's runs that stop on the
       },
     );
     await untilActive(app, () => ({ approveHashes: [...hashes] }));
-    expect(app.filtered().size).toBe(2);
+    expect(app.filtered().size).toBe(app.filters);
     expect(app.main()).toMatch(/module\.load_balancer\.load_balancer_ipv4/);
     expect(app.uploadedCerts.length).toBeLessThanOrEqual(1);
   });
@@ -1602,6 +1612,12 @@ describe.skipIf(!findExecutable("git"))("a load balancer's runs that stop on the
       failed.add(step);
       throw new OpsCrewError("APPROVAL_REFUSED", `stopped at ${step}`);
     };
+    // Then everything worked but the commit, so its files never reach the deploy.
+    const commitFails = async () => {
+      if (failed.has("the commit")) return;
+      failed.add("the commit");
+      await app.lock();
+    };
     const upload = app.services.loadBalancers?.uploadCertificate;
     if (app.services.loadBalancers !== undefined && upload !== undefined) {
       app.services.loadBalancers.uploadCertificate = async (input) => {
@@ -1612,7 +1628,9 @@ describe.skipIf(!findExecutable("git"))("a load balancer's runs that stop on the
     const apply = app.engine.apply.bind(app.engine);
     app.engine.apply = async (...args) => {
       once("the apply");
-      return apply(...args);
+      const result = await apply(...args);
+      if (app.filters === 0 && app.main().includes('module "load_balancer"')) await commitFails();
+      return result;
     };
     const host = app.serverHost.apply.bind(app.serverHost);
     app.serverHost.apply = async (remote, plan, options) => {
@@ -1623,15 +1641,12 @@ describe.skipIf(!findExecutable("git"))("a load balancer's runs that stop on the
       );
       if (own !== undefined) once(`${own.id} ${String(own.params.address)}`);
       const result = await host(remote, plan, options);
-      // Then everything worked but the commit, so its files never reach the deploy.
-      if (app.filtered().size === 2 && !failed.has("the commit")) {
-        failed.add("the commit");
-        await app.lock();
-      }
+      if (app.filters > 0 && app.filtered().size === app.filters) await commitFails();
       return result;
     };
     await untilActive(app);
-    expect(app.filtered().size).toBe(2);
+    expect(failed).toContain("the commit");
+    expect(app.filtered().size).toBe(app.filters);
   });
 
   it("prepares again when the files of a prepared balancer couldn't be published", async () => {
@@ -1670,6 +1685,14 @@ describe.skipIf(!findExecutable("git"))("a load balancer's runs that stop on the
         ...plan,
         app: { ...plan.app, servers: ["web2"] },
         servers: (plan.servers ?? []).filter(({ name }) => name !== "web3"),
+        ...(plan.network === undefined
+          ? {}
+          : {
+              network: {
+                ...plan.network,
+                members: plan.network.members.filter(({ name }) => name !== "web3"),
+              },
+            }),
       });
     };
     await drop();
@@ -1764,10 +1787,15 @@ describe.skipIf(!findExecutable("git"))("a load balancer's runs that stop on the
         return false;
       },
     );
+    // The fake server never says that a filter is gone already, so a run may ask for one twice.
     const removed = () =>
-      app.serverHost.applies.filter(({ plan: { steps } }) =>
-        steps.some(({ id, params }) => id === "network-filter" && params.remove === true),
-      ).length;
+      new Set(
+        app.serverHost.applies.flatMap(({ plan: { steps } }) =>
+          steps
+            .filter(({ id, params }) => id === "network-filter" && params.remove === true)
+            .map(({ params }) => params.address),
+        ),
+      ).size;
     let runs = 0;
     for (; runs < 30 && (await app.recorded()) !== undefined; runs += 1) {
       app.setNow(new Date(Date.UTC(2026, 11, 3, 12 + runs)));

@@ -405,8 +405,12 @@ export function joinRun(deps: PhaseDeps, input: JoinRunInput): JoinRun {
           return false;
         }
       };
+      // A server that this run makes isn't there yet, so nobody waits for it.
+      const made = new Set(turn.joins.filter((name) => name !== turn.server));
       const silent: string[] = [];
-      for (const name of webServers(plan)) if (!(await ready(name))) silent.push(name);
+      for (const name of webServers(plan)) {
+        if (!made.has(name) && !(await ready(name))) silent.push(name);
+      }
       const stopped = silent.length > 0 ? await scaledInCopies(deps, plan, services) : [];
       scaledIn = stopped.includes(turn.server);
       wasReady = turn.resumed === true || !silent.includes(turn.server);
