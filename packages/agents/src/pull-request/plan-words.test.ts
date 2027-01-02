@@ -223,6 +223,25 @@ describe("settings", () => {
     expect(words({ app: { port: 1 } }, { app: { port: 2 } }).records).toBe(false);
   });
 
+  it("names a load balancer's settings, and nothing of what OpsCrew recorded about it", () => {
+    const plan = (size: string, seconds: number, last: number) => ({
+      scaling: {
+        loadBalancer: { kind: "provider", size, healthCheckIntervalSeconds: seconds },
+      },
+      deployment: {
+        loadBalancer: { stage: "active", serverPrivateIps: { app: `10.0.0.${last}` } },
+        privateNetwork: { provider: "scaleway", servers: { app: `10.0.0.${last}` } },
+      },
+    });
+    const changed = words(plan("LB-S", 15, 2), plan("LB-GP-M", 30, 3));
+    expect(changed.settings).toEqual([
+      "**Load balancer's size:** `LB-S` → `LB-GP-M`",
+      "**Time between the load balancer's checks:** 15 seconds → 30 seconds",
+    ]);
+    expect(changed.records).toBe(true);
+    expect(JSON.stringify(changed)).not.toContain("10.0.0.");
+  });
+
   it("says what a list gained and lost, and shows a command whole", () => {
     expect(
       settings(
