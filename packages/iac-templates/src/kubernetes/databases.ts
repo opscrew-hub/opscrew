@@ -23,6 +23,7 @@ import {
   serviceSpec,
 } from "../catalog";
 import { loginsLoadLeft } from "../catalog/postgres-logins";
+import { scramVerifier } from "../catalog/scram";
 import { shellQuote } from "../runtime/services";
 import { environmentName } from "../workflow/shared";
 import type { ServiceInitStep } from "../workflow/switch";
@@ -65,9 +66,12 @@ interface KubernetesDatabase {
   /**
    * What the Job of `opscrew rotate` runs (sh in this image): the passwords of `variables` changed in
    * the database at `host`, from `FROM_<variable>` to `TO_<variable>` of its environment. All of them
-   * or none, and nothing when the new ones already work.
+   * or none, and nothing when the new ones already work. The Pods' network isn't encrypted, so what
+   * it sends is `SET_<variable>`, the {@link stored} form, and never a password as it is.
    */
   passwords: (host: string, variables: readonly string[]) => string;
+  /** What the database keeps of a password and takes in its place, made on the user's computer. */
+  stored: (password: string) => string;
   /** Prints, with the login of {@link DATABASES} set, how many KiB the app's data at `host` takes. */
   size: (host: string) => string;
   /** How a restore swaps its data. */
@@ -151,6 +155,7 @@ export const KUBERNETES_DATABASES: Readonly<Record<KubernetesDatabaseKind, Kuber
     stopGraceSeconds: 120,
     onlyOn: (service) => (postgresImageVariant(service) === "postgis" ? "amd64" : undefined),
     passwords: networkPasswords,
+    stored: scramVerifier,
     size: (host) => psqlEach(host, ["SELECT pg_database_size('app') / 1024"], " -At"),
     restore: POSTGRES_SWAP,
   },

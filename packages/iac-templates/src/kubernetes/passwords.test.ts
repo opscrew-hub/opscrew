@@ -7,7 +7,8 @@ import { DeployPlanSchema, type PlanService } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { asKubernetesRuns, testPlan, testServices } from "../__fixtures__/plans";
 import { serviceSecrets } from "../catalog";
-import { k8sDatabaseName, k8sPasswordsSecret, renderPasswordsJob } from "./index";
+import { scramVerifier } from "../catalog/scram";
+import { databasesIn, k8sDatabaseName, k8sPasswordsSecret, renderPasswordsJob } from "./index";
 
 const base = testPlan({ postgres: false, domain: "shop.example.com" });
 const plan = DeployPlanSchema.parse({
@@ -57,9 +58,11 @@ describe("the Job that changes a database's passwords", () => {
     for (const { valueFrom } of container.env) {
       expect(valueFrom.secretKeyRef.name).toBe(secret.name);
     }
+    const sent = Object.values(to).map((value) => scramVerifier(value));
     expect(Object.values(secret.values).sort()).toEqual(
-      [...Object.values(from), ...Object.values(to)].sort(),
+      [...Object.values(from), ...Object.values(to), ...sent].sort(),
     );
+    expect(databasesIn(Object.keys(secret.values))).toEqual([service.name]);
     for (const value of Object.values(secret.values)) {
       expect(JSON.stringify(job)).not.toContain(value);
     }
@@ -71,7 +74,9 @@ describe("the Job that changes a database's passwords", () => {
     expect(container.image).toBe(image);
     const script = asKubernetesRuns(container.command.at(-1) ?? "");
     expect(script).toContain(`-h ${k8sDatabaseName(plan, service)} `);
-    expect(script.match(/ALTER ROLE/g)).toHaveLength(container.env.length / 2);
+    expect(script.match(/ALTER ROLE/g)).toHaveLength(container.env.length / 3);
+    // No password as it is: the network between the Pods isn't encrypted.
+    expect(script.match(/getenv password \w+/g)?.every((line) => / SET_/.test(line))).toBe(true);
     expect(script.match(/^BEGIN;$/gm)).toHaveLength(1);
     expect(script).toContain("DO $$ BEGIN");
   });
