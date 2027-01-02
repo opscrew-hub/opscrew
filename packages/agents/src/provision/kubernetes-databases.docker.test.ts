@@ -116,9 +116,9 @@ describe.skipIf(SKIP !== undefined)("a database in a real cluster", () => {
   const rows = () => asApp("select string_agg(id::text, ',' order by id) from orders");
   const ready = () =>
     until("the database", () =>
-      cluster
-        .kubectl(["get", "pod", POD, "-n", NAMESPACE, "--no-headers"])
-        .includes("2/2     Running"),
+      /^\S+\s+2\/2\s+Running/.test(
+        cluster.kubectl(["get", "pod", POD, "-n", NAMESPACE, "--no-headers"]),
+      ),
     );
   const claim = () =>
     cluster.json<{ metadata: { uid: string } }>(["get", "pvc", DATABASE, "-n", NAMESPACE]);
