@@ -449,7 +449,11 @@ export function register(program: Command, ctx: CliContext): void {
       }
       // The agent's reporter has said what runs now, what waits for a reviewer, and how to resume.
       const status = result.kind === "rolled-back" ? result.status : result.deployed?.status;
-      if (result.kind === "rolled-back" && result.signedRelease !== undefined && status === "waiting") {
+      if (
+        result.kind === "rolled-back" &&
+        result.signedRelease !== undefined &&
+        status === "waiting"
+      ) {
         printNextSteps(ctx, [`run \`opscrew status${flag}\` to see how the server took it.`]);
       }
       if (status === "deployed") {

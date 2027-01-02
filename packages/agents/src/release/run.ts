@@ -48,9 +48,9 @@ import {
   startAndFollow,
 } from "./follow";
 import { checkRenderedFiles } from "./rendered";
-import { keepBuildValues } from "./signed/values";
 import { type ReleaseFacts, type ReleaseServer, releaseFacts } from "./server";
 import { harmless, shortCommit } from "./show";
+import { keepBuildValues } from "./signed/values";
 
 /** How many paths a warning names. */
 const SHOWN_PATHS = 10;

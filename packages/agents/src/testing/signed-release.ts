@@ -51,7 +51,9 @@ export function signedPlan(keys: readonly Pick<Key, "name" | "publicKey">[]): De
       signedReleases: {
         id: DEPLOYMENT,
         repository: "ssh://git@github.com/acme/shop.git",
-        knownHosts: [`github.com ssh-ed25519 ${Buffer.from("the Git host's key").toString("base64")}`],
+        knownHosts: [
+          `github.com ssh-ed25519 ${Buffer.from("the Git host's key").toString("base64")}`,
+        ],
       },
     },
   });

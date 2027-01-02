@@ -7,13 +7,13 @@ import type { RemoteExec } from "@opscrew/contracts";
 import { signedReleaseUnit } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
+import { shortCommit } from "../release/show";
 import {
   readSignedRecord,
   type SignedRecord,
   type SignedRefusal,
   type SignedTry,
 } from "../release/signed/record";
-import { shortCommit } from "../release/show";
 
 /** The signed releases, as `opscrew_status`'s data has them. */
 export interface SignedState {
@@ -63,8 +63,7 @@ export function signedReport(
   const last = tries.at(-1);
   const refused = refusals.filter(({ at }) => last === undefined || at >= last.at).reverse();
   const busy = last?.outcome === "started";
-  const late =
-    !busy && (looked === undefined || Date.parse(now) - Date.parse(looked.at) > LATE_MS);
+  const late = !busy && (looked === undefined || Date.parse(now) - Date.parse(looked.at) > LATE_MS);
   const timer = `\`systemctl status ${signedReleaseUnit(plan.app.name, "timer")}\``;
   const more = refused.length - SHOWN;
   return {

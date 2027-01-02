@@ -189,14 +189,14 @@ export function register(program: Command, ctx: CliContext): void {
               ...approval,
             })
           : releaseApp(deps, {
-            ...(commit === undefined ? {} : { commit }),
-            build: {
-              ...(place === undefined ? {} : { place }),
-              ...(memoryMb === undefined ? {} : { memoryMb }),
-            },
-            ...(flags.withoutHistory === true ? { withoutHistory: true } : {}),
-            ...approval,
-          }),
+              ...(commit === undefined ? {} : { commit }),
+              build: {
+                ...(place === undefined ? {} : { place }),
+                ...(memoryMb === undefined ? {} : { memoryMb }),
+              },
+              ...(flags.withoutHistory === true ? { withoutHistory: true } : {}),
+              ...approval,
+            }),
     );
     if (result === undefined) return;
     if (result.changed) ctx.report?.addChange(result.summary);

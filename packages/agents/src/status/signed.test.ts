@@ -1,6 +1,7 @@
 // Feature 123, T12312: what `status` shows of the releases a server picks up by itself (FR-12312).
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+
 import { rm } from "node:fs/promises";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { parseSignedRecord, signedRecordScript } from "../release/signed/record";
 import { signedAt, signedWorld, signingKeys } from "../testing";
 import { deployStateReport } from "./deploys";

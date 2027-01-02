@@ -117,9 +117,10 @@ const TAGS_LOOKED_AT = 20;
  * Connects when this computer can, and looks at what runs there; the reason when it can't.
  * @throws OpsCrewError for a server that isn't set up for this, or whose clock is wrong.
  */
-async function reach(
-  { envSet, ...place }: ReleasedEnvironment,
-): Promise<{ reached: Reached } | { why: string }> {
+async function reach({
+  envSet,
+  ...place
+}: ReleasedEnvironment): Promise<{ reached: Reached } | { why: string }> {
   const { deps, plan, flags } = place;
   let reached: { run: Run; facts: ReleaseFacts; record: SignedRecord | undefined };
   try {
@@ -188,7 +189,9 @@ function waitingTag(
     const last = tryOf(record, number);
     if (number === tried) return last?.outcome === "started" && last.commit === commit;
     if (number < tried || expires.getTime() - now.getTime() <= LEAST_VALID_MS) return false;
-    if (record.refusals.some((one) => one.number === number && Date.parse(one.at) >= made.getTime()))
+    if (
+      record.refusals.some((one) => one.number === number && Date.parse(one.at) >= made.getTime())
+    )
       return false;
     return facts.started === undefined || Date.parse(facts.started.at) <= made.getTime();
   });
@@ -270,7 +273,8 @@ const MOST_UNREAD = 12;
 const howToLook = (plan: DeployPlan, flags: string) =>
   `\`opscrew status${flags}\` shows it where a computer reaches the server. On the server itself, ${signedReleaseState(plan.app.name)}/looked has its last look at the Git host, and the files releases and refusals beside it have how each release went.`;
 
-const ended = (message: string, hint: string) => new OpsCrewError("COMMAND_FAILED", message, { hint });
+const ended = (message: string, hint: string) =>
+  new OpsCrewError("COMMAND_FAILED", message, { hint });
 
 /**
  * Follows `tag` from its push to its end, by its number and its commit.
@@ -357,15 +361,24 @@ async function followTag(
         if (ours !== undefined) await noteSeen(run, ours);
         await audit(`signed release ${tried.outcome}`, "approved", `release ${number}`);
         if (tried.outcome === "released") return facts;
-        const last = lines === undefined || lines.length === 0 ? "" : `\nIts last lines:\n${lines.slice(-LAST_LINES).join("\n")}`;
+        const last =
+          lines === undefined || lines.length === 0
+            ? ""
+            : `\nIts last lines:\n${lines.slice(-LAST_LINES).join("\n")}`;
         throw ended(
-          `Release ${number} ${tried.outcome === "failed" ? "failed" : "was interrupted"}. ${tried.text ?? ""} ${stillRuns(facts)}${last}`.replace(/ {2,}/g, " "),
+          `Release ${number} ${tried.outcome === "failed" ? "failed" : "was interrupted"}. ${tried.text ?? ""} ${stillRuns(facts)}${last}`.replace(
+            / {2,}/g,
+            " ",
+          ),
           again,
         );
       }
     }
     if (looks >= LOOKS_TO_END) {
-      throw ended(`Release ${number} goes on for longer than a release may.`, howToLook(plan, flags));
+      throw ended(
+        `Release ${number} goes on for longer than a release may.`,
+        howToLook(plan, flags),
+      );
     }
     await words.sleep(LOOK_EVERY_MS);
   }
@@ -464,12 +477,7 @@ export async function signRelease(
     const { here, there } = await releaseTags(deps, plan, flags);
     const signed = await signedHere(deps, plan, here);
     if (options.planOnly !== true) {
-      const waiting = waitingTag(
-        signed,
-        { commit, action, now: deps.clock.now() },
-        there,
-        reached,
-      );
+      const waiting = waitingTag(signed, { commit, action, now: deps.clock.now() }, there, reached);
       if (waiting !== undefined) {
         deps.reporter.info(
           `Release ${waiting.number} of ${shortCommit(commit)} is signed already, with the key ${waiting.key}, so nothing new is signed.`,
@@ -506,9 +514,7 @@ export async function signRelease(
       reached === undefined
         ? { public: {}, secret: {} }
         : await buildInputs(deps, committed, "server");
-    const publicValues = committed.app.env.filter(
-      (value) => isBuildValue(value) && !value.secret,
-    );
+    const publicValues = committed.app.env.filter((value) => isBuildValue(value) && !value.secret);
     if (reached === undefined && publicValues.length > 0) {
       warnings.push(
         `The build gets ${listText(publicValues.map(({ name }) => name))} as the server had ${publicValues.length === 1 ? "it" : "them"} last: this computer can't send a changed value there.`,

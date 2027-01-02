@@ -122,7 +122,10 @@ export async function releasedDeploys(
       ...(signed === undefined ? {} : { signed }),
     };
     if (facts.image === "") {
-      return { lines: ["  Running: nothing was released yet.", ...last, ...signedLines, deploys], ...data };
+      return {
+        lines: ["  Running: nothing was released yet.", ...last, ...signedLines, deploys],
+        ...data,
+      };
     }
     const id = list.running ?? "";
     const running: ReleasedVersion = list.versions.find((version) => version.id === id) ?? {

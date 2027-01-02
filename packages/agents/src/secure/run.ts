@@ -60,6 +60,7 @@ import { sharesOf } from "../provision/own";
 import { findSavedPlan } from "../provision/plan-apply";
 import { readCloudflareRecord } from "../provision/shared-cloudflare";
 import type { OwnServerServices, PortainerServices } from "../provision/types";
+import { signedReleasesChecks } from "../release/signed/check";
 import { type RunnerGitHubApi, runnerChecks } from "../runners";
 import { appServerShell, hidesServerAddress, serverAddress, withoutServerAddress } from "../shared";
 import { isCloudHost, managedCloudName } from "../shared/managed-cloud";
@@ -73,7 +74,6 @@ import {
   readRenewalFailure,
 } from "../status/certificates";
 import { appDeployed } from "../status/run";
-import { signedReleasesChecks } from "../release/signed/check";
 import { pipelineGoneCheck } from "../status/server-secrets";
 import { verifyHosts } from "../verify/checks";
 import { githubContext } from "../verify/run";

@@ -116,7 +116,9 @@ describe("opscrew release --sign (123)", { timeout: 120_000 }, () => {
     const audit = w.audit();
     expect(audit).toContainEqual(
       expect.stringMatching(
-        new RegExp(`^approved sign release: .*commit ${second}; tag \\S+/1; id ${tag?.id}; key laptop; expires 2026-10-12T12:00`),
+        new RegExp(
+          `^approved sign release: .*commit ${second}; tag \\S+/1; id ${tag?.id}; key laptop; expires 2026-10-12T12:00`,
+        ),
       ),
     );
     expect(audit).toContainEqual(expect.stringMatching(/^approved signed release released/));
@@ -158,7 +160,9 @@ describe("opscrew release --sign (123)", { timeout: 120_000 }, () => {
     expect(error.message).toContain("The server refused release 1. It expired at");
     expect(error.message).not.toContain("another one of the same name");
     expect(error.hint).toContain("`opscrew release --sign`: it takes the next number");
-    expect(w.audit()).toContainEqual(expect.stringMatching(/^deny signed release refused: .*release 1; It expired/));
+    expect(w.audit()).toContainEqual(
+      expect.stringMatching(/^deny signed release refused: .*release 1; It expired/),
+    );
   });
 
   it("tells a tag that the host put in the place of the signed one", async () => {

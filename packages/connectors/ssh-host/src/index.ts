@@ -1021,9 +1021,9 @@ export {
   SIGNED_RELEASES_PROGRAM,
   SIGNED_RELEASES_STATE,
   type SignedReleasesLook,
+  type SignedReleaseTexts,
   signedReleasesDifferences,
   signedReleasesFindings,
-  type SignedReleaseTexts,
 } from "./signed-releases";
 export {
   type DesiredStartScript,

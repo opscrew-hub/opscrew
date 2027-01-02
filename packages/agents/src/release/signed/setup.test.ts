@@ -22,8 +22,8 @@ import { ensureDeployKey } from "../../shared";
 import { createTestPhaseDeps, ScriptedApprovalHandler } from "../../testing";
 import { releasedPlan, releaseProject } from "../../testing/release";
 import { FakeSignedServer, readKey } from "./__fixtures__/server";
-import { changeSigningKeys } from "./keys";
 import { checkSignedReleases, signedReleasesChecks, signedReleasesDrift } from "./check";
+import { changeSigningKeys } from "./keys";
 import {
   endSignedReleasesFirst,
   signedReleasesFollow,
