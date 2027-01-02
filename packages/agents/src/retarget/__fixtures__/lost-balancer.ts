@@ -17,7 +17,7 @@ import {
 } from "@opscrew/connector-ssh-host";
 import type { LoadBalancerHealth, ResourceChange } from "@opscrew/contracts";
 import { APP_COPY_HEALTH_GATE_PORT, APP_COPY_PROXY_PORT } from "@opscrew/iac-templates";
-import { type CloudProvider, type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import { type CloudProvider, type DeployPlan, ScalingSchema } from "@opscrew/plan-schema";
 import { DOMAIN, NEW_SERVERS } from "../../testing";
 import { cloudFacts } from "../network.fakes";
 import { type CopiesWorldOptions, copiesWorld } from "./lost-copies";
@@ -144,7 +144,7 @@ export async function balancedWorld(options: BalancedWorldOptions = {}) {
         ...plan,
         dns: { ...plan.dns, proxied: true },
         security: { ...plan.security, httpAllowedFrom: "edge" },
-        scaling: DeployPlanSchema.shape.scaling.parse({
+        scaling: ScalingSchema.parse({
           loadBalancer: {
             kind: without === "kind" || stage === "rollback" ? "edge" : "provider",
             policy: "round_robin",
