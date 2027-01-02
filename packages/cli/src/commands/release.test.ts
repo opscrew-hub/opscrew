@@ -89,12 +89,26 @@ describe("opscrew release on the command line (123)", () => {
       [["--build-memory", "2GB"], "whole number of megabytes"],
       [["--build", "computer", "--build-memory", "1024"], "--build-memory limits a build"],
       [["--again", "--build", "server"], "--again starts the version that runs"],
+      [["--again", "--sign"], "--again starts the version that runs"],
+      [["--sign", "--build", "server"], "With --sign the server builds the image by itself"],
+      [["--sign", "--build-memory", "1024"], "With --sign the server builds the image by itself"],
       [["--plan-only", "--approve", "a".repeat(64)], "either --plan-only or --approve"],
     ] as const) {
       const { code, errors } = await w.release(...args);
       expect(code, errors).toBe(2);
       expect(errors).toContain(says);
     }
+    expect(w.fakes.scripts).toEqual([]);
+  });
+});
+
+describe("opscrew release --sign on the command line (123)", () => {
+  it("says how to set the signed releases up where there are none", async () => {
+    const w = await project();
+    const { code, errors } = await w.release("--sign");
+    expect(code).not.toBe(0);
+    expect(errors).toContain("doesn't release what you sign yet");
+    expect(errors).toContain("opscrew release keys --add <name>");
     expect(w.fakes.scripts).toEqual([]);
   });
 });

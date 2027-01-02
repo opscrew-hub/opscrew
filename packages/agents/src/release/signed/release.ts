@@ -185,7 +185,8 @@ function waitingTag(
       return atHost === undefined && expires.getTime() - now.getTime() > LEAST_VALID_MS;
     }
     const { record, facts } = reached;
-    if (number === tried) return tryOf(record, number)?.outcome === "started";
+    const last = tryOf(record, number);
+    if (number === tried) return last?.outcome === "started" && last.commit === commit;
     if (number < tried || expires.getTime() - now.getTime() <= LEAST_VALID_MS) return false;
     if (record.refusals.some((one) => one.number === number && Date.parse(one.at) >= made.getTime()))
       return false;

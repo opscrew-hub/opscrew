@@ -23,6 +23,7 @@ import { createTestPhaseDeps, ScriptedApprovalHandler } from "../../testing";
 import { releasedPlan, releaseProject } from "../../testing/release";
 import { FakeSignedServer, readKey } from "./__fixtures__/server";
 import { changeSigningKeys } from "./keys";
+import { checkSignedReleases, signedReleasesChecks, signedReleasesDrift } from "./check";
 import {
   endSignedReleasesFirst,
   signedReleasesFollow,
@@ -492,4 +493,89 @@ describe("ending signed releases (123)", () => {
     const without = releasedPlan();
     expect(await withSignedReleasesRemoved(without, teardown, w.server.remote)).toBe(teardown);
   }, 60_000);
+});
+
+describe("drift and secure on signed releases (123)", () => {
+  it("find nothing on a server that is as it was approved", async () => {
+    const w = await world();
+    const { plan } = await ensureSignedReleases(w.deps, w.plan, w.input);
+    expect(await checkSignedReleases(w.deps, plan, w.services)).toEqual({
+      changed: [],
+      ways: [],
+      left: false,
+    });
+    const checks = await signedReleasesChecks(w.deps, plan, w.services);
+    expect(checks.map(({ id, status }) => `${id} ${status}`)).toEqual([
+      "signed-releases-program pass",
+      "signed-releases-way pass",
+    ]);
+  });
+
+  it("notice a changed program, key list, timer, repository or number", async () => {
+    const w = await world();
+    const { plan } = await ensureSignedReleases(w.deps, w.plan, w.input);
+    const { installed } = w.server;
+    if (installed === undefined) throw new Error("nothing installed");
+    for (const [name, words] of [
+      ["program", "the program"],
+      ["timer", "its timer"],
+      ["allowedSigners", "the keys that may sign"],
+      ["knownHosts", "the Git host's SSH keys"],
+      ["settings", "its settings"],
+    ] as const) {
+      w.server.installed = { ...installed, [name]: `${installed[name]}# changed\n` };
+      const [difference, ...others] = await signedReleasesDrift(w.deps, plan, w.services, []);
+      expect(others, name).toEqual([]);
+      expect(difference).toMatchObject({ area: "signed-releases", restoredByProvision: true });
+      expect(difference?.detail, name).toContain(`Not as you approved it: ${words}.`);
+      const [program] = await signedReleasesChecks(w.deps, plan, w.services);
+      expect(program, name).toMatchObject({ status: "fail", severity: "high" });
+    }
+    w.server.installed = installed;
+    w.server.number = undefined;
+    const [number] = await signedReleasesDrift(w.deps, plan, w.services, []);
+    expect(number?.detail).toContain("the number of the last release, which is missing");
+  });
+
+  it("notice a way onto the server that needs no signature", async () => {
+    const w = await world();
+    const { plan } = await ensureSignedReleases(w.deps, w.plan, w.input);
+    w.server.runners.push("/srv/runner");
+    w.server.otherKeys.push(keyFingerprint(w.other.publicKey));
+    const differences = await signedReleasesDrift(w.deps, plan, w.services, []);
+    expect(differences.map(({ detail }) => detail)).toEqual([
+      expect.stringContaining("The server has a runner"),
+      expect.stringContaining("also opens with a key that OpsCrew didn't put there"),
+    ]);
+    const [, way] = await signedReleasesChecks(w.deps, plan, w.services);
+    expect(way).toMatchObject({ status: "fail" });
+    // The old pipeline's key is known by the server's own note.
+    w.server.pipelineKey = keyFingerprint(w.other.publicKey);
+    const [, old] = await signedReleasesDrift(w.deps, plan, w.services, []);
+    expect(old?.detail).toContain("The deploy key that the Git host had still opens");
+  });
+
+  it("say what the plan ended and the server still has, and a server that can't be read", async () => {
+    const w = await world();
+    const { plan } = await ensureSignedReleases(w.deps, w.plan, w.input);
+    const { signedReleases: _, ...environment } = plan.environment ?? {};
+    const ended = { ...plan, environment } as DeployPlan;
+    const [left] = await signedReleasesDrift(w.deps, ended, w.services, []);
+    expect(left?.detail).toContain("still releases what the old keys sign");
+    const never = { ...ended, deployment: { ...plan.deployment, signedReleases: undefined } };
+    expect(await checkSignedReleases(w.deps, never, w.services)).toBeUndefined();
+    expect(await signedReleasesChecks(w.deps, never, w.services)).toEqual([]);
+
+    const remote = {
+      run: async () => {
+        throw new OpsCrewError("COMMAND_FAILED", "The server did not answer.");
+      },
+    };
+    const off = { ...w.services, remote: () => remote as never };
+    const notes: string[] = [];
+    expect(await signedReleasesDrift(w.deps, plan, off, notes)).toEqual([]);
+    expect(notes).toEqual([expect.stringContaining("could not check the signed releases")]);
+    const checks = await signedReleasesChecks(w.deps, plan, off);
+    expect(checks.map(({ status }) => status)).toEqual(["skip", "skip"]);
+  });
 });
