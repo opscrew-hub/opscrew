@@ -2073,7 +2073,9 @@ function encryptionSaid(plan: DeployPlan, prefix: string, end: string): string {
 
 /** What a rotation's hold says, its `%s` the plan's hash. */
 function rotationHolds(plan: DeployPlan): string {
-  return `a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with ${opscrew(plan, "rotate")}, or put the old values back with ${opscrew(plan, "rotate --undo")}, then try again.`;
+  // The hold doesn't say which credential, as the plan's hash is all the server needs.
+  const command = opscrew(plan, "rotate <name>");
+  return `a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with ${command}, its command, or put the old values back with ${command} --undo, then try again.`;
 }
 
 /** The printf of a rotation's hold, after `prefix`; `variable` holds {@link heldProbe}'s line. */
@@ -2362,7 +2364,9 @@ export function canaryRollbackCommands(plan: DeployPlan): string[] {
  * How a script or the job's first step on the app's server begins to say why it stops, before any
  * change, while the app is held ({@link heldSaid}).
  */
-export const HELD_STOP = "::error::OpsCrew changed nothing on the server: ";
+export const HELD_STOP_TEXT = "OpsCrew changed nothing on the server: ";
+/** {@link HELD_STOP_TEXT} as an error in GitHub's, Forgejo's and Gitea's log. */
+export const HELD_STOP = `::error::${HELD_STOP_TEXT}`;
 
 /** How the rollback step begins to say that the rollback script found the app held. */
 export const HELD_ROLLBACK = "::error::This run stopped before changing anything: ";

@@ -6,6 +6,7 @@
  */
 import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import { type CicdProvider, type DeployPlan, ghcrImageFor } from "@opscrew/plan-schema";
+import type { TemplateId } from "../markers";
 import type { RuntimeContext } from "../runtime";
 import type { RenderedFile } from "../types";
 import { azureImageBase, renderAzurePipeline } from "./azure-pipelines";
@@ -52,6 +53,13 @@ export interface DeployJobFacts {
   since?: string;
 }
 
+/** The first pipeline that looks at the app's hold before it writes anything to the server. */
+export interface HoldCheckFacts {
+  template: TemplateId;
+  /** What the file's marker says from then on (`../markers`). */
+  revision: number;
+}
+
 /** The pipeline OpsCrew writes for one Git host. */
 export interface GitHostPipeline extends GitHostFacts {
   /** The deploy pipeline and every repository script it runs. */
@@ -75,6 +83,12 @@ export interface GitHostPipeline extends GitHostFacts {
   forgeRunRecord?: ForgeRunRecord;
   /** The deploy job; absent where a run that skipped a job is no success. */
   deployJob?: DeployJobFacts;
+  /**
+   * Since when a deploy stops at the app's hold (`HOLD_FILE`) before it writes the app's new settings
+   * to the server; an earlier pipeline leaves them there for the version that runs (#775). Absent
+   * where every pipeline with a marker stops first.
+   */
+  checksHoldSince?: HoldCheckFacts;
 }
 
 /** `<owner>/<repo>`, with a placeholder for what isn't known. */
@@ -110,6 +124,7 @@ export const PIPELINES: Readonly<Record<CicdProvider, GitHostPipeline>> = {
   "gitlab-ci": {
     ...PIPELINE_FACTS["gitlab-ci"],
     deployJob: { name: (plan) => gitlabJobId(plan, "deploy") },
+    checksHoldSince: { template: "gitlab-deploy", revision: 29 },
     render: (plan, ctx) => [renderGitLabPipeline(plan, ctx)],
     image: (plan, repository) => {
       // A self-managed instance's registry, as the platform's `containerImage` names it.
@@ -151,6 +166,7 @@ export const PIPELINES: Readonly<Record<CicdProvider, GitHostPipeline>> = {
   },
   "azure-pipelines": {
     ...PIPELINE_FACTS["azure-pipelines"],
+    checksHoldSince: { template: "azure-pipelines-deploy", revision: 30 },
     render: (plan, ctx) => [renderAzurePipeline(plan, ctx)],
     image: (plan, repository) =>
       plan.cicd.registryHost
@@ -160,6 +176,7 @@ export const PIPELINES: Readonly<Record<CicdProvider, GitHostPipeline>> = {
   },
   "bitbucket-pipelines": {
     ...PIPELINE_FACTS["bitbucket-pipelines"],
+    checksHoldSince: { template: "bitbucket-deploy", revision: 29 },
     deployJob: { name: bitbucketDeployStep },
     render: (plan, ctx) => [renderBitbucketPipeline(plan, ctx)],
     image: (plan, repository) => {

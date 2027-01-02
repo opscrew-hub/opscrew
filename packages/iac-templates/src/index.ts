@@ -354,6 +354,7 @@ export {
 export {
   type GitHostPipeline,
   type GitHubRenderers,
+  type HoldCheckFacts,
   type ImageRepository,
   PIPELINES,
 } from "./workflow/git-hosts";

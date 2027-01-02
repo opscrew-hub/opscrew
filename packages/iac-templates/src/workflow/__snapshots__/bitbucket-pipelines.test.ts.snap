@@ -170,6 +170,14 @@ pipelines:
                   - RUNNING_IMAGE="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cat /srv/apps/shop/.env 2> /dev/null || true' | sed -n 's/^APP_IMAGE=//p')"
                   - printf 'PREVIOUS_IMAGE=%s\\n' "$RUNNING_IMAGE" > deploy.env
                   - |-
+                    _hold="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'if [ -f /srv/apps/shop/.snapshots/.held ]; then echo held $(cat /srv/apps/shop/.snapshots/.held); fi' )"
+                    case "$_hold" in
+                      held*)
+                        { case "$_hold" in "held rotation "*) printf 'OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${_hold#held rotation }" ;; *) printf 'OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac; } >&2
+                        case "$_hold" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac
+                        exit 1 ;;
+                    esac
+                  - |-
                     _paused="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'if [ -f /srv/apps/shop/.controllers/paused ]; then echo paused; dd if=/srv/apps/shop/.controllers/paused bs=4096 count=1 2> /dev/null || true; fi' )"
                     case "$_paused" in
                       paused*)
@@ -331,7 +339,7 @@ pipelines:
                       exec 7> .start.lock
                       flock 7
                     fi
-                    if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; case "$held" in "held rotation "*) printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" ;; *) printf '::error::OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
+                    if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; case "$held" in "held rotation "*) printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${held#held rotation }" ;; *) printf '::error::OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
                     _pn_default_routes() { awk '$1 == "00000000000000000000000000000000" && $2 == "00" && $NF != "lo" { print $9 ":" $NF }' "$@"; }
                     _pn_passing_addresses() { awk '$4 == "00" && $1 ~ /^[23]/ && $5 !~ /^[89a-f]/ && $6 != "lo" { print $6 }' "$@"; }
                     _pn_ipv6_here() {
@@ -1230,7 +1238,7 @@ pipelines:
                     outcome=""
                     outcome="$(ssh $SSH_OPTS "deploy@$DEPLOY_HOST" sh -s -- "$IMAGE" < "$ROLLBACK_SCRIPT_TMP")" || true
                     case "\${MODE:-deploy}:$outcome" in
-                      *:held*) case "$outcome" in "held rotation "*) printf '::error::This run stopped before changing anything: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${outcome#held rotation }" ;; *) printf '::error::This run stopped before changing anything: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac ;;
+                      *:held*) case "$outcome" in "held rotation "*) printf '::error::This run stopped before changing anything: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${outcome#held rotation }" ;; *) printf '::error::This run stopped before changing anything: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac ;;
                       rollback:restored)
                         echo "The rollback failed: the earlier version did not pass its checks, so OpsCrew put back the version that ran before the rollback." >&2 ;;
                       rollback:unchanged)
@@ -1320,6 +1328,14 @@ pipelines:
                 echo "The server already runs $OPSCREW_ROLLBACK_TO, so this rollback would change nothing. Choose an earlier version." >&2
                 exit 1
               fi
+            - |-
+              _hold="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'if [ -f /srv/apps/shop/.snapshots/.held ]; then echo held $(cat /srv/apps/shop/.snapshots/.held); fi' )"
+              case "$_hold" in
+                held*)
+                  { case "$_hold" in "held rotation "*) printf 'OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${_hold#held rotation }" ;; *) printf 'OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac; } >&2
+                  case "$_hold" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac
+                  exit 1 ;;
+              esac
             - cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/shop/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true; rm -f /srv/apps/shop/.docker/config.json" || true; remove_ssh_dir; }
             - printf '%s\\n' "$BITBUCKET_PACKAGES_TOKEN" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "umask 077 && mkdir -p /srv/apps/shop/.docker && chmod 700 /srv/apps/shop/.docker && DOCKER_CONFIG=/srv/apps/shop/.docker docker login '$REGISTRY_HOST' -u '$BITBUCKET_PACKAGES_USERNAME' --password-stdin"
             - trap cleanup_logout EXIT
@@ -1436,7 +1452,7 @@ pipelines:
                 exec 7> .start.lock
                 flock 7
               fi
-              if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; case "$held" in "held rotation "*) printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" ;; *) printf '::error::OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
+              if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; case "$held" in "held rotation "*) printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${held#held rotation }" ;; *) printf '::error::OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
               _pn_default_routes() { awk '$1 == "00000000000000000000000000000000" && $2 == "00" && $NF != "lo" { print $9 ":" $NF }' "$@"; }
               _pn_passing_addresses() { awk '$4 == "00" && $1 ~ /^[23]/ && $5 !~ /^[89a-f]/ && $6 != "lo" { print $6 }' "$@"; }
               _pn_ipv6_here() {
@@ -2335,7 +2351,7 @@ pipelines:
               outcome=""
               outcome="$(ssh $SSH_OPTS "deploy@$DEPLOY_HOST" sh -s -- "$IMAGE" < "$ROLLBACK_SCRIPT_TMP")" || true
               case "\${MODE:-deploy}:$outcome" in
-                *:held*) case "$outcome" in "held rotation "*) printf '::error::This run stopped before changing anything: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${outcome#held rotation }" ;; *) printf '::error::This run stopped before changing anything: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac ;;
+                *:held*) case "$outcome" in "held rotation "*) printf '::error::This run stopped before changing anything: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${outcome#held rotation }" ;; *) printf '::error::This run stopped before changing anything: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac ;;
                 rollback:restored)
                   echo "The rollback failed: the earlier version did not pass its checks, so OpsCrew put back the version that ran before the rollback." >&2 ;;
                 rollback:unchanged)
@@ -2524,6 +2540,14 @@ pipelines:
                   - RUNNING_IMAGE="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cat /srv/apps/shop/.env 2> /dev/null || true' | sed -n 's/^APP_IMAGE=//p')"
                   - printf 'PREVIOUS_IMAGE=%s\\n' "$RUNNING_IMAGE" > deploy.env
                   - |-
+                    _hold="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'if [ -f /srv/apps/shop/.snapshots/.held ]; then echo held $(cat /srv/apps/shop/.snapshots/.held); fi' )"
+                    case "$_hold" in
+                      held*)
+                        { case "$_hold" in "held rotation "*) printf 'OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${_hold#held rotation }" ;; *) printf 'OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac; } >&2
+                        case "$_hold" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac
+                        exit 1 ;;
+                    esac
+                  - |-
                     _paused="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'if [ -f /srv/apps/shop/.controllers/paused ]; then echo paused; dd if=/srv/apps/shop/.controllers/paused bs=4096 count=1 2> /dev/null || true; fi' )"
                     case "$_paused" in
                       paused*)
@@ -2685,7 +2709,7 @@ pipelines:
                       exec 7> .start.lock
                       flock 7
                     fi
-                    if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; case "$held" in "held rotation "*) printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" ;; *) printf '::error::OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
+                    if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; case "$held" in "held rotation "*) printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${held#held rotation }" ;; *) printf '::error::OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
                     _pn_default_routes() { awk '$1 == "00000000000000000000000000000000" && $2 == "00" && $NF != "lo" { print $9 ":" $NF }' "$@"; }
                     _pn_passing_addresses() { awk '$4 == "00" && $1 ~ /^[23]/ && $5 !~ /^[89a-f]/ && $6 != "lo" { print $6 }' "$@"; }
                     _pn_ipv6_here() {
@@ -3584,7 +3608,7 @@ pipelines:
                     outcome=""
                     outcome="$(ssh $SSH_OPTS "deploy@$DEPLOY_HOST" sh -s -- "$IMAGE" < "$ROLLBACK_SCRIPT_TMP")" || true
                     case "\${MODE:-deploy}:$outcome" in
-                      *:held*) case "$outcome" in "held rotation "*) printf '::error::This run stopped before changing anything: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${outcome#held rotation }" ;; *) printf '::error::This run stopped before changing anything: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac ;;
+                      *:held*) case "$outcome" in "held rotation "*) printf '::error::This run stopped before changing anything: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${outcome#held rotation }" ;; *) printf '::error::This run stopped before changing anything: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac ;;
                       rollback:restored)
                         echo "The rollback failed: the earlier version did not pass its checks, so OpsCrew put back the version that ran before the rollback." >&2 ;;
                       rollback:unchanged)
@@ -3674,6 +3698,14 @@ pipelines:
                 echo "The server already runs $OPSCREW_ROLLBACK_TO, so this rollback would change nothing. Choose an earlier version." >&2
                 exit 1
               fi
+            - |-
+              _hold="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'if [ -f /srv/apps/shop/.snapshots/.held ]; then echo held $(cat /srv/apps/shop/.snapshots/.held); fi' )"
+              case "$_hold" in
+                held*)
+                  { case "$_hold" in "held rotation "*) printf 'OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${_hold#held rotation }" ;; *) printf 'OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac; } >&2
+                  case "$_hold" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac
+                  exit 1 ;;
+              esac
             - cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/shop/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true; rm -f /srv/apps/shop/.docker/config.json" || true; remove_ssh_dir; }
             - printf '%s\\n' "$OPSCREW_REGISTRY_TOKEN" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "umask 077 && mkdir -p /srv/apps/shop/.docker && chmod 700 /srv/apps/shop/.docker && DOCKER_CONFIG=/srv/apps/shop/.docker docker login '$REGISTRY_HOST' -u '$OPSCREW_REGISTRY_USER' --password-stdin"
             - trap cleanup_logout EXIT
@@ -3790,7 +3822,7 @@ pipelines:
                 exec 7> .start.lock
                 flock 7
               fi
-              if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; case "$held" in "held rotation "*) printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" ;; *) printf '::error::OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
+              if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; case "$held" in "held rotation "*) printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${held#held rotation }" ;; *) printf '::error::OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
               _pn_default_routes() { awk '$1 == "00000000000000000000000000000000" && $2 == "00" && $NF != "lo" { print $9 ":" $NF }' "$@"; }
               _pn_passing_addresses() { awk '$4 == "00" && $1 ~ /^[23]/ && $5 !~ /^[89a-f]/ && $6 != "lo" { print $6 }' "$@"; }
               _pn_ipv6_here() {
@@ -4689,7 +4721,7 @@ pipelines:
               outcome=""
               outcome="$(ssh $SSH_OPTS "deploy@$DEPLOY_HOST" sh -s -- "$IMAGE" < "$ROLLBACK_SCRIPT_TMP")" || true
               case "\${MODE:-deploy}:$outcome" in
-                *:held*) case "$outcome" in "held rotation "*) printf '::error::This run stopped before changing anything: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${outcome#held rotation }" ;; *) printf '::error::This run stopped before changing anything: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac ;;
+                *:held*) case "$outcome" in "held rotation "*) printf '::error::This run stopped before changing anything: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${outcome#held rotation }" ;; *) printf '::error::This run stopped before changing anything: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac ;;
                 rollback:restored)
                   echo "The rollback failed: the earlier version did not pass its checks, so OpsCrew put back the version that ran before the rollback." >&2 ;;
                 rollback:unchanged)
@@ -4878,6 +4910,14 @@ pipelines:
                   - RUNNING_IMAGE="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cat /srv/apps/shop/.env 2> /dev/null || true' | sed -n 's/^APP_IMAGE=//p')"
                   - printf 'PREVIOUS_IMAGE=%s\\n' "$RUNNING_IMAGE" > deploy.env
                   - |-
+                    _hold="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'if [ -f /srv/apps/shop/.snapshots/.held ]; then echo held $(cat /srv/apps/shop/.snapshots/.held); fi' )"
+                    case "$_hold" in
+                      held*)
+                        { case "$_hold" in "held rotation "*) printf 'OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${_hold#held rotation }" ;; *) printf 'OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac; } >&2
+                        case "$_hold" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac
+                        exit 1 ;;
+                    esac
+                  - |-
                     _paused="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'if [ -f /srv/apps/shop/.controllers/paused ]; then echo paused; dd if=/srv/apps/shop/.controllers/paused bs=4096 count=1 2> /dev/null || true; fi' )"
                     case "$_paused" in
                       paused*)
@@ -5039,7 +5079,7 @@ pipelines:
                       exec 7> .start.lock
                       flock 7
                     fi
-                    if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; case "$held" in "held rotation "*) printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" ;; *) printf '::error::OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
+                    if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; case "$held" in "held rotation "*) printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${held#held rotation }" ;; *) printf '::error::OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
                     _pn_default_routes() { awk '$1 == "00000000000000000000000000000000" && $2 == "00" && $NF != "lo" { print $9 ":" $NF }' "$@"; }
                     _pn_passing_addresses() { awk '$4 == "00" && $1 ~ /^[23]/ && $5 !~ /^[89a-f]/ && $6 != "lo" { print $6 }' "$@"; }
                     _pn_ipv6_here() {
@@ -5938,7 +5978,7 @@ pipelines:
                     outcome=""
                     outcome="$(ssh $SSH_OPTS "deploy@$DEPLOY_HOST" sh -s -- "$IMAGE" < "$ROLLBACK_SCRIPT_TMP")" || true
                     case "\${MODE:-deploy}:$outcome" in
-                      *:held*) case "$outcome" in "held rotation "*) printf '::error::This run stopped before changing anything: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${outcome#held rotation }" ;; *) printf '::error::This run stopped before changing anything: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac ;;
+                      *:held*) case "$outcome" in "held rotation "*) printf '::error::This run stopped before changing anything: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${outcome#held rotation }" ;; *) printf '::error::This run stopped before changing anything: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac ;;
                       rollback:restored)
                         echo "The rollback failed: the earlier version did not pass its checks, so OpsCrew put back the version that ran before the rollback." >&2 ;;
                       rollback:unchanged)
@@ -6028,6 +6068,14 @@ pipelines:
                 echo "The server already runs $OPSCREW_ROLLBACK_TO, so this rollback would change nothing. Choose an earlier version." >&2
                 exit 1
               fi
+            - |-
+              _hold="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'if [ -f /srv/apps/shop/.snapshots/.held ]; then echo held $(cat /srv/apps/shop/.snapshots/.held); fi' )"
+              case "$_hold" in
+                held*)
+                  { case "$_hold" in "held rotation "*) printf 'OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${_hold#held rotation }" ;; *) printf 'OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac; } >&2
+                  case "$_hold" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac
+                  exit 1 ;;
+              esac
             - cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/shop/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true; rm -f /srv/apps/shop/.docker/config.json" || true; remove_ssh_dir; }
             - printf '%s\\n' "$OPSCREW_REGISTRY_TOKEN" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "umask 077 && mkdir -p /srv/apps/shop/.docker && chmod 700 /srv/apps/shop/.docker && DOCKER_CONFIG=/srv/apps/shop/.docker docker login '$REGISTRY_HOST' -u '$OPSCREW_REGISTRY_USER' --password-stdin"
             - trap cleanup_logout EXIT
@@ -6144,7 +6192,7 @@ pipelines:
                 exec 7> .start.lock
                 flock 7
               fi
-              if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; case "$held" in "held rotation "*) printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${held#held rotation }" ;; *) printf '::error::OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
+              if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; case "$held" in "held rotation "*) printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${held#held rotation }" ;; *) printf '::error::OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
               _pn_default_routes() { awk '$1 == "00000000000000000000000000000000" && $2 == "00" && $NF != "lo" { print $9 ":" $NF }' "$@"; }
               _pn_passing_addresses() { awk '$4 == "00" && $1 ~ /^[23]/ && $5 !~ /^[89a-f]/ && $6 != "lo" { print $6 }' "$@"; }
               _pn_ipv6_here() {
@@ -7043,7 +7091,7 @@ pipelines:
               outcome=""
               outcome="$(ssh $SSH_OPTS "deploy@$DEPLOY_HOST" sh -s -- "$IMAGE" < "$ROLLBACK_SCRIPT_TMP")" || true
               case "\${MODE:-deploy}:$outcome" in
-                *:held*) case "$outcome" in "held rotation "*) printf '::error::This run stopped before changing anything: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${outcome#held rotation }" ;; *) printf '::error::This run stopped before changing anything: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac ;;
+                *:held*) case "$outcome" in "held rotation "*) printf '::error::This run stopped before changing anything: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${outcome#held rotation }" ;; *) printf '::error::This run stopped before changing anything: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac ;;
                 rollback:restored)
                   echo "The rollback failed: the earlier version did not pass its checks, so OpsCrew put back the version that ran before the rollback." >&2 ;;
                 rollback:unchanged)
