@@ -8,8 +8,9 @@
  * - the pipeline deploys version 1, and leaves its own files in the app's folder;
  * - the move notes the pipeline's key and the commit that runs, and the server gets its repository;
  * - version 2 is released beside those files, and version 1 comes back by a rollback;
- * - version 3 is released, and the pipeline is back: its deploy of a version that doesn't start puts
- *   the user's own version back, whose image no registry has, and its next one works;
+ * - version 3 is released, and the pipeline is back: its deploy of a version that doesn't start leaves
+ *   the user's own version running, one whose job is cut off after the switch puts that version back,
+ *   whose image no registry has, and its next one works;
  * - off the pipeline once more, nothing of the first period counts as what runs, and version 6 is
  *   released.
  * The database keeps its rows through it all. With release snapshots and without, and on both of
@@ -176,7 +177,7 @@ describe.skipIf(reason !== undefined)("an app that leaves its pipeline and retur
 
       // The pipeline: its build job's image in the registry alone, then its deploy job.
       const job = deployJob(piped);
-      const pipeline = (name: string, healthy = true) => {
+      const pipeline = (name: string, { healthy = true, cutOff = false } = {}) => {
         const tag = `${REPOSITORY}:${name}`;
         build(name, tag, healthy);
         root(`docker push -q ${tag}`);
@@ -196,7 +197,10 @@ describe.skipIf(reason !== undefined)("an app that leaves its pipeline and retur
         const deploy = asDeploy(job.script, options);
         const after = asDeploy(job.after, {
           ...options,
-          env: { ...options.env, CI_JOB_STATUS: deploy.status === 0 ? "success" : "failed" },
+          env: {
+            ...options.env,
+            CI_JOB_STATUS: deploy.status === 0 && !cutOff ? "success" : "failed",
+          },
         });
         return { ref, deploy, after };
       };
@@ -283,7 +287,6 @@ describe.skipIf(reason !== undefined)("an app that leaves its pipeline and retur
       );
       expect(versions).toMatch(new RegExp(`^version=${v1} \\d+ before ${before} `, "m"));
       expect(snapshotsThere().includes(hex(first.ref)), snapshotsThere()).toBe(snapshots);
-      root("docker image prune -f");
       const back = run("rollbackv1", {
         commit: second.head,
         image: { id: v1 },
@@ -294,12 +297,17 @@ describe.skipIf(reason !== undefined)("an app that leaves its pipeline and retur
       const third = release("v3");
       serves(local(third.id), "v3");
 
-      // 4. A pipeline again. Its first deploy fails, and the version no registry has is back.
+      // 4. A pipeline again. Its first deploy's version doesn't start, so the running one stays.
       provision(piped);
       const kept = snapshotsThere();
-      const broken = pipeline("v4", false);
+      const broken = pipeline("v4", { healthy: false });
       expect(broken.deploy.status, broken.deploy.output).not.toBe(0);
-      expect(broken.after.output).toContain(
+      expect(broken.after.output).toContain("the server still runs the version it had.");
+      serves(local(third.id), "v3");
+      // The next one's job ends after the switch: the version no registry has comes back.
+      const cut = pipeline("v4b", { cutOff: true });
+      expect(cut.deploy.status, cut.deploy.output).toBe(0);
+      expect(cut.after.output).toContain(
         "The deploy failed; OpsCrew restored the previous version.",
       );
       serves(local(third.id), "v3");
