@@ -337,20 +337,24 @@ describe("058 controller policy schemas (plan-schema)", () => {
       }),
     ).toEqual([]);
 
-    // FR-11201: provider load balancer + kept-server autoscaling -> zero issues
-    expect(
-      controllerInstallIssues(
-        {
-          ...validPlan,
-          scaling: { loadBalancer: { kind: "provider" } },
-        } as unknown as typeof validPlan,
-        {
-          ...CLEAN_ISOLATION,
-          autoscale: validAutoscale,
-          fullPoolMonthlyCost: { amount: 30, currency: "EUR" },
-        },
-      ),
-    ).toEqual([]);
+    // FR-11201: provider load balancer + kept-server autoscaling -> zero issues, with canary
+    // rollouts too (126, FR-12607)
+    for (const canary of [{}, { canary: { enabled: true } }]) {
+      expect(
+        controllerInstallIssues(
+          {
+            ...validPlan,
+            scaling: { loadBalancer: { kind: "provider" }, ...canary },
+          } as unknown as typeof validPlan,
+          {
+            ...CLEAN_ISOLATION,
+            autoscale: validAutoscale,
+            crashLoop: validCrashLoop,
+            fullPoolMonthlyCost: { amount: 30, currency: "EUR" },
+          },
+        ),
+      ).toEqual([]);
+    }
 
     // Missing isolation facts & alert path fail closed even when plan.observability.check.enabled is true
     const uninspected = controllerInstallIssues(validPlan, {
@@ -517,19 +521,6 @@ describe("058 controller policy schemas (plan-schema)", () => {
           fullPoolMonthlyCost: { amount: 40, currency: "EUR" },
         },
         match: /maxCopies \(2\) must equal 1 \+ statelessCopies\.length \(3\).*self-start/i,
-      },
-      {
-        name: "provider load balancer kind with canary enabled",
-        plan: {
-          ...validPlan,
-          scaling: { loadBalancer: { kind: "provider" }, canary: { enabled: true } },
-        } as unknown as typeof validPlan,
-        facts: {
-          ...CLEAN_ISOLATION,
-          autoscale: validAutoscale,
-          fullPoolMonthlyCost: { amount: 30, currency: "EUR" },
-        },
-        match: /canary.*provider load balancer/i,
       },
       {
         name: "cloudflare load balancer kind on plan.scaling.loadBalancer",

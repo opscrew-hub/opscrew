@@ -1109,11 +1109,6 @@ export function controllerInstallIssues(
               `Behind a provider load balancer, maxCopies (${policy.maxCopies}) must equal 1 + statelessCopies.length (${1 + policy.statelessCopies.length}): each kept copy's 10-minute fail-open self-start timer acts independently when server "app" is unreachable, so a lower maxCopies could be exceeded.`,
             );
           }
-          if (plan.scaling?.canary?.enabled === true) {
-            issues.push(
-              "Canary releases are refused behind a provider load balancer: the balancer forwards directly to each server's app-proxy and skips the front server's reverse proxy that assigns the sticky kamal-rollout cookie.",
-            );
-          }
         } else {
           issues.push(
             `Autoscaling only supports the edge or provider load balancer (not ${lbKind}), because ${lbKind} load balancer members are managed in OpenTofu state.`,
