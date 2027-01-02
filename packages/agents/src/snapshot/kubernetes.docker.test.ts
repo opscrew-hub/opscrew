@@ -140,16 +140,25 @@ describe.skipIf(SKIP !== undefined)("the snapshots of a database in a real clust
   );
 
   it.each([
-    ["the dump is bigger than its limit", "8", undefined, "the dump of db doesn't fit"],
+    ["the dump is bigger than its limit", "8", undefined, "", "the dump of db doesn't fit"],
     [
       "it would leave the node's disk too little room",
       undefined,
       { medium: "Memory", sizeLimit: "512Mi" },
+      "",
       "1 GiB and 10% of the disk must stay free",
+    ],
+    [
+      "the disk fills halfway",
+      undefined,
+      { medium: "Memory", sizeLimit: "256Ki" },
+      // Plenty free when it is asked first, and none once the dump is there.
+      `df() { if [ -f /snapshot/db.dump ]; then command df "$@"; else echo "disk 99999999 0 99999999 0% /"; fi; }\n`,
+      "filled up during the dump of db. Free some space there",
     ],
   ])(
     "stops a release before it when %s, with the reason",
-    async (_when, room, emptyDir, reason) => {
+    async (when, room, emptyDir, first, reason) => {
       const before = app.objects();
       const job = structuredClone(
         renderSnapshotJob(app.plan, "release"),
@@ -157,7 +166,11 @@ describe.skipIf(SKIP !== undefined)("the snapshots of a database in a real clust
         spec: {
           template: {
             spec: {
-              initContainers: { env?: { name: string; value?: string }[] }[];
+              initContainers: {
+                name: string;
+                command: string[];
+                env?: { name: string; value?: string }[];
+              }[];
               volumes: { name: string; emptyDir?: object }[];
             };
           };
@@ -167,6 +180,9 @@ describe.skipIf(SKIP !== undefined)("the snapshots of a database in a real clust
       for (const limit of initContainers.flatMap(({ env = [] }) => env)) {
         if (limit.name === "ROOM_KB" && room !== undefined) limit.value = room;
       }
+      for (const { name, command } of initContainers) {
+        if (name === "dump-db") command[2] = `${first}${command[2]}`;
+      }
       for (const volume of volumes) {
         if (volume.name === "snapshot" && emptyDir !== undefined) volume.emptyDir = emptyDir;
       }
@@ -174,7 +190,7 @@ describe.skipIf(SKIP !== undefined)("the snapshots of a database in a real clust
       const release = snapshotBeforeClusterRelease(client, {
         namespace: NAMESPACE,
         job,
-        image: APP.replace(/[0-9a-f]{64}$/, (room ?? "9").repeat(64)),
+        image: APP.replace(/[0-9a-f]{64}$/, String(when.length % 10).repeat(64)),
         previous: APP,
         again: "deploy again",
         say: () => undefined,

@@ -189,7 +189,7 @@ describe.skipIf(!findExecutable("git"))("rotating a database's password in the c
     expect(request?.details).toContain("The app's pods are replaced one after another");
     const shown = [
       request?.details,
-      await readFile(k8sPlanFile(deps.paths, result.planHash), "utf8"),
+      await readFile(k8sPlanFile(deps.paths, result.planHash ?? ""), "utf8"),
       JSON.stringify(deps.audit.entries),
     ].join("\n");
     for (const value of app.seen.flatMap((one) => Object.values(one))) {

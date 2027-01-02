@@ -247,10 +247,11 @@ describe("opscrew status of a cluster's snapshots", () => {
     const made = await world();
     for (const name of Object.keys(OFFSITE_ENV)) delete made.deps.env[name];
     const [first, second] = await lines(made);
-    expect(first).toBe(
-      "Snapshots: none in the last day; whether there are older ones isn't known here.",
-    );
+    expect(first).toBe("Snapshots: this computer knows of none.");
     expect(second).toMatch(/^This computer can't look at the snapshots in .*shop-backups.*: ./);
+    // `status` asks for no key, and makes none.
+    for (const name of Object.keys(OFFSITE_ENV)) expect(second).toContain(name);
+    expect(second).not.toMatch(/paste|create/i);
     made.cluster.put(ended(made.plan, "one", "Complete", "2026-11-06T19:01:00Z"));
     made.cluster.put(pod("one"));
     const known = await lines(made);
@@ -263,15 +264,29 @@ describe("opscrew status of a cluster's snapshots", () => {
       cluster: {
         podLogs: {
           "two-pod": { current: "OpsCrew: the dump of db doesn't fit: it got to 5 MiB." },
+          "three-pod": {
+            current: "pg_dump: error\nOpsCrew: the dump of db failed; the reason is above.",
+          },
         },
       },
     });
+    const log = (job: string) =>
+      `\`kubectl -n shop-prod logs job/${job} --all-containers\` shows its log.`;
     made.cluster.put(ended(made.plan, "one", "Complete", "2026-11-06T19:01:00Z"));
     made.cluster.put(pod("one"));
     made.cluster.put(ended(made.plan, "two", "Failed", "2026-11-07T19:01:00Z"));
     made.cluster.put(pod("two"));
     expect((await lines(made)).at(-1)).toBe(
-      "Warning: a snapshot failed at 2026-11-07 19:01 UTC (Job two): the dump of db doesn't fit: it got to 5 MiB.",
+      `Warning: a snapshot failed at 2026-11-07 19:01 UTC (Job two): the dump of db doesn't fit: it got to 5 MiB. ${log("two")}`,
+    );
+    made.cluster.put(ended(made.plan, "three", "Failed", "2026-11-08T19:01:00Z"));
+    made.cluster.put(pod("three"));
+    expect((await lines(made)).at(-1)).toMatch(/\(Job three\): the dump of db failed\. `kubectl/);
+    made.cluster.put(ended(made.plan, "four", "Failed", "2026-11-09T19:01:00Z"));
+    const evicted = { reason: "Evicted", message: "The node was low on resource: storage" };
+    made.cluster.put({ ...(pod("four") as object), status: evicted } as never);
+    expect((await lines(made)).at(-1)).toBe(
+      `Warning: a snapshot failed at 2026-11-09 19:01 UTC (Job four): Evicted: The node was low on resource: storage. ${log("four")}`,
     );
   });
 });

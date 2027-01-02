@@ -39,6 +39,7 @@ import {
   kubernetesTarget,
   podSecurityContext,
   selectorLabels,
+  shellCommand,
   waitForDatabases,
 } from "./workloads";
 
@@ -187,7 +188,7 @@ const databaseContainer = (
 ) => ({
   name: `${name}-${sanitizeK8sName(service.name)}`,
   image: serviceImageRef(service),
-  command: ["sh", "-c", script],
+  command: shellCommand(script),
   ...(o.env === undefined ? {} : { env: o.env }),
   envFrom: [{ secretRef: { name: k8sDatabaseName(plan, service) } }],
   resources: containerResources(DUMP_MEMORY_MB),
@@ -212,7 +213,7 @@ export function fetchContainer(
   return {
     name: "fetch",
     image: IMAGES.rclone.ref,
-    command: ["sh", "-c", fetchScript(plan, copies.offsite, files, folder)],
+    command: shellCommand(fetchScript(plan, copies.offsite, files, folder)),
     env: offsiteEnvironment(copies.offsite, secret),
     resources: containerResources(OFFSITE_MEMORY_MB),
     securityContext: jobSecurity(HELPER_USER),

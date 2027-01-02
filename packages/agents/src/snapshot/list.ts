@@ -10,6 +10,7 @@ import { MAILCOW_SETTINGS_PART } from "@opscrew/iac-templates";
 import { APP_SERVER, snapshotOffsiteOf } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
+import { OFFSITE_KEY_VARS, OFFSITE_SFTP_KEY_VAR } from "../provision/storage";
 import { sizeText } from "../retarget/texts";
 import { shortDigest } from "../rollback/versions";
 import { serverWords } from "../shared/server-address";
@@ -256,6 +257,13 @@ export async function newestClusterCopy(run: SnapshotRun): Promise<NewestCopy> {
     return { newest: clusterEntries(bucket, copies).sort(newestFirst).at(0) };
   } catch (error) {
     if (!isUserFacingError(error)) throw error;
+    if (error instanceof OpsCrewError && error.code === "CREDENTIALS_MISSING") {
+      const names =
+        snapshotOffsiteOf(run.plan)?.provider === "sftp"
+          ? OFFSITE_SFTP_KEY_VAR
+          : Object.values(OFFSITE_KEY_VARS).join(" and ");
+      return { unread: `it has no key for them. Set ${names} in the environment to see them.` };
+    }
     return { unread: errorText(error) };
   }
 }

@@ -165,6 +165,10 @@ describe("the snapshots of a database in the cluster", () => {
       size,
     );
     expect(dump.indexOf("pg_dump")).toBeGreaterThan(dump.indexOf("must stay free beside it"));
+    // It may fill later too.
+    expect(dump.indexOf("filled up during the dump of db. Free some space")).toBeGreaterThan(
+      dump.indexOf("pg_dump"),
+    );
   });
 
   it("stay a day when they end, and a schedule's until three later ones have", () => {

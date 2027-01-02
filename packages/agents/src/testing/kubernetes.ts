@@ -245,8 +245,6 @@ export class FakeK8sCluster {
   answer: ((request: K8sTransportRequest) => K8sTransportResponse | undefined) | undefined;
   /** How many versions of a Secret were written. */
   private versions = 0;
-  /** How many volumes it made, for their uids. */
-  private made = 0;
   readonly logRequests: Array<{
     pod: string;
     query?: Record<string, string | number | boolean | undefined>;

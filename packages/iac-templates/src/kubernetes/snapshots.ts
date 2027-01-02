@@ -52,6 +52,7 @@ import {
   kubernetesTarget,
   podSecurityContext,
   selectorLabels,
+  shellCommand,
   waitForDatabases,
 } from "./workloads";
 
@@ -145,6 +146,9 @@ function dumpScript(plan: DeployPlan, { service, part }: DatabaseCopy): string {
     'size=$(wc -c < "$t" 2> /dev/null || echo 0)',
     'if [ "$size" -ge $((ROOM_KB * 1024)) ]; then',
     `  echo "OpsCrew: the dump of ${name} doesn't fit: it got to $((ROOM_KB / 1024)) MiB, the size of the database's volume. Give ${name} a bigger volume (target.databaseVolumes.${name}.sizeGb in the plan) and run opscrew provision." >&2`,
+    // 64 MiB or less: what else writes there, the live database too, took the room meanwhile.
+    `elif [ "$(df -Pk ${FOLDER} | awk 'END { print $4 }')" -le 65536 ]; then`,
+    `  echo "OpsCrew: the disk of the cluster's node filled up during the dump of ${name}. Free some space there, or give the node a bigger disk." >&2`,
     "else",
     `  echo "OpsCrew: the dump of ${name} failed; the reason is above." >&2`,
     "fi",
@@ -270,7 +274,7 @@ function jobSpec(
           ...databases.map((copy, i) => ({
             name: `dump-${sanitizeK8sName(copy.service.name)}`,
             image: databaseImageOf(copy.service, images),
-            command: ["sh", "-c", dumpScript(plan, copy)],
+            command: shellCommand(dumpScript(plan, copy)),
             env: [{ name: "ROOM_KB", value: String(copy.sizeGb * 1024 * 1024) }],
             envFrom: [{ secretRef: { name: k8sDatabaseName(plan, copy.service) } }],
             resources: containerResources(DUMP_MEMORY_MB),
@@ -282,7 +286,7 @@ function jobSpec(
           {
             name: "upload",
             image: IMAGES.rclone.ref,
-            command: ["sh", "-c", uploadScript(plan, copies, kind, keepOld, images)],
+            command: shellCommand(uploadScript(plan, copies, kind, keepOld, images)),
             env: [
               { name: VERSION, value: "" },
               ...offsiteEnvironment(offsite, secret),

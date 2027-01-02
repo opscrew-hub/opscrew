@@ -73,5 +73,7 @@ describe("the Job that changes a database's passwords", () => {
     expect(script).toContain(`-h ${k8sDatabaseName(plan, service)} `);
     expect(script.match(/ALTER ROLE/g)).toHaveLength(container.env.length / 2);
     expect(script.match(/^BEGIN;$/gm)).toHaveLength(1);
+    // Kubernetes writes each `$$` of a command as one `$`, which would end the SQL's quotes.
+    expect(script.match(/\$+/g)?.filter((run) => run.length > 1)).toEqual(["$$$$", "$$$$"]);
   });
 });

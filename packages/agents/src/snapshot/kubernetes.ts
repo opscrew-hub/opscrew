@@ -308,16 +308,18 @@ export async function clusterSnapshotStatus(
       ? `Last snapshot: ${snapshotListLines([last])[0]}.`
       : copy.unread === undefined
         ? `Snapshots: none yet; \`opscrew snapshot${flags}\` takes one.`
-        : "Snapshots: none in the last day; whether there are older ones isn't known here.",
+        : "Snapshots: this computer knows of none.",
     ...(copy.unread === undefined
       ? []
       : [`This computer can't look at the snapshots ${placeText(plan)}: ${copy.unread}`]),
   ];
   if (failed !== undefined) {
     const log = await fetchJobPodLogs(client, namespace, failed.name);
-    const why = warningsInLog(log).at(-1);
+    // Kubernetes' own reason counts first: what it stopped may have said nothing.
+    const evicted = log.split(/\r?\n/).filter((line) => line.startsWith("Evicted: "));
+    const why = (evicted.at(-1) ?? warningsInLog(log).at(-1))?.replace("; the reason is above", "");
     lines.push(
-      `Warning: a snapshot failed at ${formatUtc(new Date(failed.at).toISOString())} (Job ${failed.name})${why === undefined ? `. \`kubectl -n ${namespace} logs job/${failed.name} --all-containers\` shows its log.` : `: ${why}`}`,
+      `Warning: a snapshot failed at ${formatUtc(new Date(failed.at).toISOString())} (Job ${failed.name})${why === undefined ? "." : `: ${why.replace(/[^.]$/, "$&.")}`} \`kubectl -n ${namespace} logs job/${failed.name} --all-containers\` shows its log.`,
     );
   }
   return {

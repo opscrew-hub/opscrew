@@ -20,6 +20,7 @@ import {
   kubernetesTarget,
   podSecurityContext,
   selectorLabels,
+  shellCommand,
   waitForDatabases,
 } from "./workloads";
 
@@ -97,7 +98,7 @@ export function renderPasswordsJob(
             return {
               name: `passwords-${sanitizeK8sName(service.name)}`,
               image: databaseImageOf(service, images),
-              command: ["sh", "-c", passwords(k8sDatabaseName(plan, service), variables)],
+              command: shellCommand(passwords(k8sDatabaseName(plan, service), variables)),
               env: variables.flatMap((variable) =>
                 (["FROM", "TO"] as const).map((side) => ({
                   name: `${side}_${variable}`,
