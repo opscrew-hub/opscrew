@@ -64,6 +64,7 @@ function appPlan(database: { sizeGb?: number; extensions?: string[] } | "none" =
   const { port: _port, healthPath: _path, ...app } = base.app;
   return DeployPlanSchema.parse({
     ...base,
+    deploy: { ...base.deploy, strategy: "recreate" },
     app: {
       ...app,
       memoryMb: 256,
