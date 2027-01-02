@@ -324,10 +324,10 @@ export function runLines(plan: DeployPlan, run: RunWords, steps: RunSteps): stri
     `run=${home(plan)}/run`,
     'files="$run/files"',
     "set +e",
-    '_start="$(date +%s)"',
     // What a run that was cut off left.
     ...removeBuildLines(plan),
     ...runsBeforeLines(plan),
+    '_start="$(date +%s)"',
     "(",
     ...body,
     ")",

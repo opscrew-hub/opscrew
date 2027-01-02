@@ -99,8 +99,8 @@ case "$mode" in
   slow) sleep 4; exec git-shell -c "$SSH_ORIGINAL_COMMAND" ;;
   # An old host, which names all its refs whatever it is asked for.
   old) unset GIT_PROTOCOL; exec git-shell -c "$SSH_ORIGINAL_COMMAND" ;;
-  # One commit more than it is asked for.
-  deeper) perl -e 'while (sysread STDIN, my $b, 65536) { $b =~ s/deepen 1/deepen 2/; syswrite STDOUT, $b }' | git-shell -c "$SSH_ORIGINAL_COMMAND" ;;
+  # Two commits more than it is asked for.
+  deeper) perl -e 'while (sysread STDIN, my $b, 65536) { $b =~ s/deepen 1/deepen 3/; syswrite STDOUT, $b }' | git-shell -c "$SSH_ORIGINAL_COMMAND" ;;
   # What Git and SSH would say here themselves.
   "says "*) echo "\${mode#says }" >&2; exit 1 ;;
   "error "*) perl -e '$_ = "ERR gone\\n$ARGV[0]\\n"; printf "%04x%s", length($_) + 4, $_' "\${mode#error }"; exit 1 ;;
@@ -921,7 +921,7 @@ describe.skipIf(reason !== undefined).each(SERVERS)("signed releases on %s (123)
     timeout: 60_000,
   }, () => {
     w.modes("normal", "normal", "deeper");
-    w.works(1);
+    w.works(1, "m1");
     w.root(asDeploy(`git --git-dir=${REPO} gc -q --prune=now 2>&1`));
     w.root(asDeploy(`git --git-dir=${REPO} fsck --strict 2>&1`));
     w.works(2, "v1");

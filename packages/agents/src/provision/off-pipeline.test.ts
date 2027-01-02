@@ -22,6 +22,7 @@ import { FakeSignedServer } from "../release/signed/__fixtures__/server";
 import { bareKey } from "../rotate/keys-files";
 import { FakeCloudRunnerHost } from "../runners/__fixtures__/cloud-host";
 import { RunnerHost } from "../runners/__fixtures__/own-host";
+import type { HostAdapterApi } from "../shared/host-plan";
 import { pipelineDrift, pipelineGoneCheck, protectionStatusLines } from "../status/server-secrets";
 import {
   createProject,
@@ -571,21 +572,22 @@ describe.skipIf(!findExecutable("git") || !findExecutable("ssh-keygen"))(
       await writeArtifact("plan", w.deps.paths.files.plan, {
         ...plan,
         environment: {
-          deploySource: { from: "main" },
           ...plan.environment,
+          deploySource: { from: "main" },
+          runner: "none",
           signedReleases: { keys },
         },
       });
       const signed = new FakeSignedServer(() => w.deps.clock.now());
       // Who can get on the server is what the steps before it left there.
       const look = () => {
-        signed.runners = w.runner.facts.runners.map(({ name }) => `the runner ${name}`);
+        signed.runners = w.runner.facts.runners.map(({ app }) => `the runner of ${app}`);
         const [first = "", ...others] = (w.server.keys ?? []).map((key) => keyFingerprint(key));
         signed.deployKey = first;
         signed.otherKeys = others;
       };
       const { host, remote } = w.services as unknown as {
-        host: NonNullable<ProvisionServices["host"]>;
+        host: HostAdapterApi;
         remote: AppServer["remote"];
       };
       Object.assign(w.deps, { terminal: real });

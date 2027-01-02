@@ -272,7 +272,7 @@ describe.skipIf(!POSIX)("the server's shell", () => {
           [
             `run=${folder}; _code=${code}`,
             'docker() { echo "$@" > "$run/removed"; }',
-            "git() { :; }; _ran=",
+            "git() { :; }; _ran= _start=1",
             ": > $run/removed",
             lines.replaceAll("/srv/apps/shop", folder),
             'cat "$run/removed"',

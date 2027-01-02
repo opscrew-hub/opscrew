@@ -391,7 +391,7 @@ describe.skipIf(!RUN)("signed releases on a server with systemd (123)", () => {
           throw new Error("The signed releases need no inspection.");
         },
         apply: async (_remote, plan, options) => {
-          const [{ params } = { params: {} }] = plan.steps;
+          const params: Record<string, unknown> = plan.steps[0]?.params ?? {};
           for (; ; cut += 3) {
             const applied = await applyHostPlan(remote, plan, options).catch(() => undefined);
             if (applied !== undefined) return applied;
