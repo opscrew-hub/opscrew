@@ -83,6 +83,7 @@ import {
   WORKER_DB_ENV,
 } from "../workflow/shared";
 import { agentFiles, agentServices, checkServerAgent } from "./agent";
+import { CANARY_FRONT_SERVICE, canaryFrontService, usesCanaryFront } from "./canary-front";
 import { renderCompanions } from "./companions";
 import {
   appCapAdd,
@@ -111,7 +112,6 @@ import {
   gameConsoleOf,
   renderGameAgentFiles,
 } from "./game-agent";
-import { CANARY_FRONT_SERVICE, canaryFrontService, usesCanaryFront } from "./canary-front";
 import {
   APP_COPY_HEALTH_GATE_CONTAINER_PORT,
   APP_COPY_HEALTH_GATE_PORT,
@@ -134,6 +134,12 @@ import {
 } from "./network";
 import { publicPortNetwork } from "./public-network";
 
+export {
+  CANARY_FRONT_MEMORY_MB,
+  CANARY_FRONT_SERVICE,
+  mayHaveCanaryFront,
+  usesCanaryFront,
+} from "./canary-front";
 export { cloudProcesses } from "./cloud-processes";
 export {
   APP_URL_VARIABLE,
@@ -176,12 +182,6 @@ export {
   drillDataRoot,
   postgresDataFolder,
 } from "./data-root";
-export {
-  CANARY_FRONT_MEMORY_MB,
-  CANARY_FRONT_SERVICE,
-  mayHaveCanaryFront,
-  usesCanaryFront,
-} from "./canary-front";
 export {
   APP_COPY_HEALTH_GATE_CONTAINER_PORT,
   APP_COPY_HEALTH_GATE_PORT,

@@ -1,5 +1,5 @@
-import { SERVER_MODULE_FILES } from "../generated/modules";
 import { APP_COPY_PROXY_PORT } from "../edge";
+import { SERVER_MODULE_FILES } from "../generated/modules";
 import { APP_COPY_HEALTH_GATE_PORT } from "../runtime/health-gate";
 import { templatefile } from "./cloud-init";
 

@@ -44,8 +44,8 @@ import {
 } from "@opscrew/core";
 import {
   APP_KAMAL_PROXY_SERVICE,
-  CANARY_FRONT_SERVICE,
   addressUpdaterName,
+  CANARY_FRONT_SERVICE,
   DEPLOY_SECRETS,
   EDGE_DIR,
   EDGE_PROJECT,

@@ -47,10 +47,10 @@ import {
   APP_COPY_PROXY_PORT,
   allocateLoadBalancerPrivateIps,
   balancerCheck,
-  mayHaveCanaryFront,
   type LoadBalancerStage,
   loadBalancerCertificateName,
   loadBalancerFacts,
+  mayHaveCanaryFront,
   siteHosts,
   usesManagedLoadBalancer,
 } from "@opscrew/iac-templates";

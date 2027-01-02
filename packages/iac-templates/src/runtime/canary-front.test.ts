@@ -45,85 +45,88 @@ const scripts = (plan: DeployPlan) => [
   copyServerSwitchCommands(plan, "web2").join("\n"),
 ];
 
-describe.each(LB_PROVIDERS.map(({ id }) => id))("a canary behind %s's load balancer (126)", (id) => {
-  const active = (o: Parameters<typeof providerPlan>[1] = {}) =>
-    providerPlan(id, { stage: "active", ...o });
+describe.each(LB_PROVIDERS.map(({ id }) => id))(
+  "a canary behind %s's load balancer (126)",
+  (id) => {
+    const active = (o: Parameters<typeof providerPlan>[1] = {}) =>
+      providerPlan(id, { stage: "active", ...o });
 
-  it("gives the balancer's port to a proxy that sets the cookie, on every web server", () => {
-    const plan = active(CANARY);
-    const before = servers(active());
-    for (const [at, [server, services]] of servers(plan).entries()) {
-      const bind = loadBalancerPrivateBind(plan, server);
-      const port = `${bind?.bindAddress}:${APP_COPY_PROXY_PORT}:80`;
-      expect(before[at]?.[1]?.[APP_KAMAL_PROXY_SERVICE]?.ports).toContain(port);
-      expect(services[APP_KAMAL_PROXY_SERVICE]?.ports ?? []).not.toContain(port);
-      const front = services[CANARY_FRONT_SERVICE];
-      expect(front).toMatchObject({ image: IMAGES.caddy.ref, ports: [port] });
-      expect(front?.labels?.[CANARY_FRONT_LABEL]).toMatch(/^[0-9a-f]{64}$/);
-      expect(front?.command?.at(-1)).toContain(canaryFrontCaddyfile());
-    }
-  });
-
-  it("takes each server out of the load before it changes what answers there, and back after", () => {
-    const traffic = balancerCheck(active()) === "traffic";
-    for (const script of scripts(active(CANARY))) {
-      const leave = script.indexOf("--target 127.0.0.1:1");
-      const stop = script.indexOf('docker stop "$id"', leave);
-      const proxy = script.indexOf(
-        `docker compose up -d --no-deps ${APP_KAMAL_PROXY_SERVICE}`,
-        leave,
-      );
-      const front = script.indexOf(`docker compose up -d --no-deps ${CANARY_FRONT_SERVICE}`);
-      const back = script.indexOf("until front_serves");
-      expect([leave, stop, proxy, front, back].every((at) => at > 0)).toBe(true);
-      expect([leave, stop, proxy, front, back]).toEqual(
-        [leave, stop, proxy, front, back].toSorted((a, b) => a - b),
-      );
-      expect(script).toContain(
-        traffic
-          ? "deploy opscrew-balancer-check --target 127.0.0.1:1"
-          : "deploy opscrew-leaving --target 127.0.0.1:1 --path-prefix /api/health ",
-      );
-    }
-    expect(copyServerPrepullCommands(active(CANARY), "web2").at(-1)).toContain(
-      CANARY_FRONT_SERVICE,
-    );
-  });
-
-  it("renders nothing new for a plan that never had it", () => {
-    for (const plan of [active(), providerPlan(id)]) {
-      for (const [, services] of servers(plan)) {
-        expect(Object.keys(services)).not.toContain(CANARY_FRONT_SERVICE);
+    it("gives the balancer's port to a proxy that sets the cookie, on every web server", () => {
+      const plan = active(CANARY);
+      const before = servers(active());
+      for (const [at, [server, services]] of servers(plan).entries()) {
+        const bind = loadBalancerPrivateBind(plan, server);
+        const port = `${bind?.bindAddress}:${APP_COPY_PROXY_PORT}:80`;
+        expect(before[at]?.[1]?.[APP_KAMAL_PROXY_SERVICE]?.ports).toContain(port);
+        expect(services[APP_KAMAL_PROXY_SERVICE]?.ports ?? []).not.toContain(port);
+        const front = services[CANARY_FRONT_SERVICE];
+        expect(front).toMatchObject({ image: IMAGES.caddy.ref, ports: [port] });
+        expect(front?.labels?.[CANARY_FRONT_LABEL]).toMatch(/^[0-9a-f]{64}$/);
+        expect(front?.command?.at(-1)).toContain(canaryFrontCaddyfile());
       }
-      expect(scripts(plan).join("\n")).not.toMatch(/canary-front|front_serves|opscrew-leaving/);
-    }
-  });
+    });
 
-  it("takes it away again once canaries are off, also when the balancer goes", () => {
-    const off = active({ canaryFront: true });
-    expect(servers(off)).toEqual(servers(active()));
-    const gone: DeployPlan = {
-      ...off,
-      scaling: { loadBalancer: { kind: "edge", policy: "round_robin" } },
-    };
-    for (const script of [...scripts(off), ...scripts(gone)]) {
-      expect(script).toContain(`service=${CANARY_FRONT_SERVICE}`);
-      expect(script.indexOf('docker rm "$id"')).toBeLessThan(
-        script.indexOf(`docker compose up -d --no-deps ${APP_KAMAL_PROXY_SERVICE}`),
+    it("takes each server out of the load before it changes what answers there, and back after", () => {
+      const traffic = balancerCheck(active()) === "traffic";
+      for (const script of scripts(active(CANARY))) {
+        const leave = script.indexOf("--target 127.0.0.1:1");
+        const stop = script.indexOf('docker stop "$id"', leave);
+        const proxy = script.indexOf(
+          `docker compose up -d --no-deps ${APP_KAMAL_PROXY_SERVICE}`,
+          leave,
+        );
+        const front = script.indexOf(`docker compose up -d --no-deps ${CANARY_FRONT_SERVICE}`);
+        const back = script.indexOf("until front_serves");
+        expect([leave, stop, proxy, front, back].every((at) => at > 0)).toBe(true);
+        expect([leave, stop, proxy, front, back]).toEqual(
+          [leave, stop, proxy, front, back].toSorted((a, b) => a - b),
+        );
+        expect(script).toContain(
+          traffic
+            ? "deploy opscrew-balancer-check --target 127.0.0.1:1"
+            : "deploy opscrew-leaving --target 127.0.0.1:1 --path-prefix /api/health ",
+        );
+      }
+      expect(copyServerPrepullCommands(active(CANARY), "web2").at(-1)).toContain(
+        CANARY_FRONT_SERVICE,
       );
-    }
-    // Nobody asks an address that goes with the balancer.
-    expect(scripts(gone).join("\n")).not.toContain("front_serves");
-  });
+    });
 
-  it("starts no canary before the cookie's proxy runs", () => {
-    for (const script of scripts(active(CANARY))) {
-      const check = script.indexOf(`docker compose ps -q ${CANARY_FRONT_SERVICE}`);
-      expect(check).toBeGreaterThan(0);
-      expect(check).toBeLessThan(script.indexOf("--profile canary up -d"));
-    }
-  });
-});
+    it("renders nothing new for a plan that never had it", () => {
+      for (const plan of [active(), providerPlan(id)]) {
+        for (const [, services] of servers(plan)) {
+          expect(Object.keys(services)).not.toContain(CANARY_FRONT_SERVICE);
+        }
+        expect(scripts(plan).join("\n")).not.toMatch(/canary-front|front_serves|opscrew-leaving/);
+      }
+    });
+
+    it("takes it away again once canaries are off, also when the balancer goes", () => {
+      const off = active({ canaryFront: true });
+      expect(servers(off)).toEqual(servers(active()));
+      const gone: DeployPlan = {
+        ...off,
+        scaling: { loadBalancer: { kind: "edge", policy: "round_robin" } },
+      };
+      for (const script of [...scripts(off), ...scripts(gone)]) {
+        expect(script).toContain(`service=${CANARY_FRONT_SERVICE}`);
+        expect(script.indexOf('docker rm "$id"')).toBeLessThan(
+          script.indexOf(`docker compose up -d --no-deps ${APP_KAMAL_PROXY_SERVICE}`),
+        );
+      }
+      // Nobody asks an address that goes with the balancer.
+      expect(scripts(gone).join("\n")).not.toContain("front_serves");
+    });
+
+    it("starts no canary before the cookie's proxy runs", () => {
+      for (const script of scripts(active(CANARY))) {
+        const check = script.indexOf(`docker compose ps -q ${CANARY_FRONT_SERVICE}`);
+        expect(check).toBeGreaterThan(0);
+        expect(check).toBeLessThan(script.indexOf("--profile canary up -d"));
+      }
+    });
+  },
+);
 
 describe("the canary's proxy behind a load balancer (126)", () => {
   it("sets the cookie with the front server's own words", () => {
