@@ -165,7 +165,7 @@ describe("the private network behind a managed load balancer (126)", () => {
     expect(main).toContain(
       'module "private_network" {\n  source = "../modules/made-up-private-network"',
     );
-    expect(main).toContain('servers = ["server","server_web2"]');
+    expect(main).toContain('servers  = ["server","server_web2"]');
     expect(main.match(/private_ip += "10\.126\.1\.1[01]"/g)).toHaveLength(2);
     expect(outputs).toContain('"web2" = module.server_web2.private_mac');
   });
@@ -217,7 +217,7 @@ describe("the private network behind a managed load balancer (126)", () => {
     });
     const { main } = root(moved);
     const network = main.slice(main.indexOf('module "private_network"')).split("\n}")[0] ?? "";
-    expect(network).toContain('servers = ["server_web2"]');
+    expect(network).toContain('servers  = ["server_web2"]');
     expect(network).toMatch(/location += var\.web2_location$/m);
   });
 
@@ -266,7 +266,7 @@ describe("joining where it restarts a running server (FR-12605)", () => {
   it("puts only the joining server in the network, and makes no balancer", () => {
     const { main, modules } = root(plan({ deployment: DEPLOYED }), "join", ["web2"]);
     expect(modules).toEqual(new Set(["made-up-private-network"]));
-    expect(main).toContain('servers = ["server_web2"]');
+    expect(main).toContain('servers  = ["server_web2"]');
     expect(main.match(/private_ip += "10\.126\.1\.11"/g)).toHaveLength(1);
     expect(main).not.toContain("balancer_id");
   });
