@@ -3,14 +3,16 @@ import {
   type DeployPlan,
   isKubernetesTarget,
   type KubernetesTarget,
+  kubernetesDatabases,
   webProcessOf,
 } from "@opscrew/plan-schema";
+import { serviceSpec } from "../catalog";
 import { IMAGES } from "../pins";
 import { composeEnvironmentMap, shellQuote } from "../runtime";
 import { imageStart, plainWords, sqliteVolumeOwner } from "../runtime/components";
 import { artefactsFolder } from "../runtime-dir";
 import { environmentName } from "../workflow/shared";
-import { k8sWorkloadName, sanitizeK8sName } from "./names";
+import { k8sDatabaseName, k8sWorkloadName, sanitizeK8sName } from "./names";
 
 export { k8sWorkloadName, sanitizeK8sName };
 
@@ -235,6 +237,40 @@ export function imageUser(
   return opts.runAsUser === undefined ? {} : { runAsUser: opts.runAsUser };
 }
 
+/** How often a pod looks for a database before the app starts anyway. */
+const DATABASE_LOOKS = 30;
+
+/**
+ * What a pod of the app runs first when the plan has a database in the namespace: a wait until it
+ * can reach it. A cluster may apply a network policy to a new pod only after the pod started, so a
+ * release command or a scheduled job that connects at once would be refused. After
+ * {@link DATABASE_LOOKS} tries the app starts anyway, and says itself what is wrong.
+ */
+export function waitForDatabases(plan: DeployPlan): { initContainers?: Record<string, unknown>[] } {
+  const databases = kubernetesDatabases(plan);
+  if (databases.length === 0) return {};
+  return {
+    initContainers: databases.map((service) => {
+      const address = `${k8sDatabaseName(plan, service)} ${serviceSpec(service.kind).port}`;
+      return {
+        name: `wait-${sanitizeK8sName(service.name)}`,
+        image: IMAGES.curl.ref,
+        command: [
+          "/bin/sh",
+          "-c",
+          `trap 'exit 0' TERM; n=0; while [ "$n" -lt ${DATABASE_LOOKS} ] && ! nc -z -w 2 ${address}; do n=$((n + 1)); sleep 1; done`,
+        ],
+        resources: containerResources(32),
+        securityContext: {
+          ...containerSecurityContext(),
+          ...HELPER_USER,
+          readOnlyRootFilesystem: true,
+        },
+      };
+    }),
+  };
+}
+
 /** Where a Buildpacks image has its launcher, which puts the runtime on the PATH. */
 const LAUNCHER = "/cnb/lifecycle/launcher";
 
@@ -409,6 +445,7 @@ export function renderWebDeployment(plan: DeployPlan, opts: WorkloadRenderOption
         securityContext: podSecurityContext(imageUser(plan, opts)),
         terminationGracePeriodSeconds: plan.deploy.drainSeconds,
         ...imagePullSecretsBlock(opts.imagePullSecrets),
+        ...waitForDatabases(plan),
         containers: [container],
       },
     },
@@ -525,6 +562,7 @@ export function renderWorkerDeployments(
             securityContext: podSecurityContext(imageUser(plan, opts)),
             terminationGracePeriodSeconds: worker.stopGraceSeconds,
             ...imagePullSecretsBlock(opts.imagePullSecrets),
+            ...waitForDatabases(plan),
             containers: [
               {
                 name: sanitizeK8sName(worker.name),
@@ -621,6 +659,7 @@ export function renderCronJobs(plan: DeployPlan, opts: WorkloadRenderOptions): K
                 restartPolicy: "Never",
                 securityContext: podSecurityContext(isRoute ? HELPER_USER : imageUser(plan, opts)),
                 ...(isRoute ? {} : imagePullSecretsBlock(opts.imagePullSecrets)),
+                ...(isRoute ? {} : waitForDatabases(plan)),
                 containers: [container],
               },
             },

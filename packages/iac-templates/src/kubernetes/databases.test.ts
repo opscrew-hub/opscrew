@@ -261,6 +261,33 @@ describe("a database in the app's namespace", () => {
     expect(secretNames).toEqual(expect.arrayContaining(["shop-db-db", "shop-release-env"]));
   });
 
+  it("has each of the app's pods wait until the cluster lets it reach the database", () => {
+    const base = clusterPlan();
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      processes: {
+        workers: [
+          { name: "mail", command: "node mail.js", source: "user", count: 1, single: false },
+        ].map((worker) => ({ ...worker, stopGraceSeconds: 30, memoryMb: 256, enabled: true })),
+        cron: [
+          { name: "clean", schedule: "0 3 * * *", command: "node clean.js", enabled: true },
+          { name: "ping", schedule: "*/5 * * * *", route: "/tick", enabled: true },
+        ],
+      },
+    });
+    const { manifests, releaseJob } = renderKubernetesManifests(plan, { image: IMAGE });
+    const waiting = [...manifests, ...(releaseJob === undefined ? [] : [releaseJob])]
+      .filter((object) => JSON.stringify(object).includes("nc -z -w 2 shop-db-db 5432"))
+      .map(({ metadata }) => metadata.name);
+    // The job that only asks the web for a route needs no database.
+    expect(waiting.sort()).toEqual([
+      "shop-cron-clean",
+      "shop-release",
+      "shop-web",
+      "shop-worker-mail",
+    ]);
+  });
+
   it("names each database's objects after the app, and never two apps' alike", () => {
     const named = (name: string) =>
       k8sDatabaseName(clusterPlan({ name }), { name: "a-rather-long-name-x" });
@@ -292,5 +319,6 @@ describe("a database in the app's namespace", () => {
     expect(text).not.toContain("database");
     expect(text).not.toContain("release-env");
     expect(text).not.toContain("matchExpressions");
+    expect(text).not.toContain("initContainers");
   });
 });

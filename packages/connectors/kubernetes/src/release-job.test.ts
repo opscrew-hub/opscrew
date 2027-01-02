@@ -644,6 +644,19 @@ describe("runReleaseJob & applyK8s release Job gating (SC-11104)", () => {
     ]);
   });
 
+  it("doesn't take the wait for a database before the command for its start", async () => {
+    const { run, clock } = clusterWithPods(() => [
+      {
+        ...waiting("ImagePullBackOff"),
+        initContainerStatuses: [{ restartCount: 0, state: { terminated: { exitCode: 0 } } }],
+      },
+    ]);
+    await expect(run()).rejects.toMatchObject({
+      reason: "its command never started: ImagePullBackOff",
+    });
+    expect(clock.now()).toBe(5 * minute);
+  });
+
   it("never removes a Job whose command started, or may have just now", async () => {
     const running = { phase: "Running", containerStatuses: [{ state: { running: {} } }] };
     const restarted = {

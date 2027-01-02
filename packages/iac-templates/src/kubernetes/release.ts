@@ -17,6 +17,7 @@ import {
   sanitizeK8sName,
   selectorLabels,
   type WorkloadRenderOptions,
+  waitForDatabases,
   workloadImage,
 } from "./workloads";
 
@@ -87,6 +88,7 @@ export function renderReleaseJob(
           restartPolicy: "Never",
           securityContext: podSecurityContext(imageUser(plan, opts)),
           ...imagePullSecretsBlock(opts.imagePullSecrets),
+          ...waitForDatabases(plan),
           containers: [
             {
               name: "release",

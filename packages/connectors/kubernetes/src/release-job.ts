@@ -162,7 +162,10 @@ interface ContainerStatus {
   lastState?: { running?: object; terminated?: object };
 }
 
-/** Whether a container of `job`'s own pods ever started; if none did, what holds one back. */
+/**
+ * Whether the release command's container ever started in `job`'s own pods; if not, what holds it
+ * back. One that runs before it (the wait for a database) doesn't count as started.
+ */
 async function podStart(
   client: K8sClient,
   namespace: string,
@@ -176,9 +179,8 @@ async function podStart(
   ).filter(({ metadata }) => metadata.ownerReferences?.some((owner) => owner.uid === uid));
   let held: { reason: string; message: string } | undefined;
   for (const { status = {} } of pods) {
-    const containers = [status.initContainerStatuses, status.containerStatuses].flatMap(
-      (list) => (Array.isArray(list) ? list : []) as ContainerStatus[],
-    );
+    const statuses = (list: unknown) => (Array.isArray(list) ? list : []) as ContainerStatus[];
+    const containers = statuses(status.containerStatuses);
     if (
       (status.phase !== undefined && status.phase !== "Pending") ||
       containers.some(
@@ -191,7 +193,7 @@ async function podStart(
     ) {
       return { started: true };
     }
-    for (const { state } of containers) {
+    for (const { state } of [...statuses(status.initContainerStatuses), ...containers]) {
       const { reason = "", message = "" } = state?.waiting ?? {};
       if (Object.hasOwn(CANT_START, reason)) held ??= { reason, message };
     }
