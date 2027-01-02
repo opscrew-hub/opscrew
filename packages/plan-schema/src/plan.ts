@@ -183,8 +183,8 @@ export const ScalingSchema = z.strictObject({
       /** Optional provider-specific load balancer size/tier (for example `lb11` on Hetzner or `2` on DigitalOcean). */
       size: z
         .string()
-        .regex(/^[a-z0-9][a-z0-9-]{0,31}$/, {
-          message: "must be a lower-case size or tier name such as lb11 or 2",
+        .regex(/^[a-zA-Z0-9][a-zA-Z0-9-]{0,31}$/, {
+          message: "must be a size or tier name such as lb11, 2 or LB-S",
         })
         .optional(),
       /** Optional health-check probe interval in seconds (5–300). */

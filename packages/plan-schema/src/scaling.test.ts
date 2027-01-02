@@ -385,10 +385,10 @@ describe("feature 033: scaling across servers (plan-schema)", () => {
       ).toBe(true);
     }
 
-    // 2. Providers without a working managed LB module ("contabo", "ovhcloud") are refused naming hetzner and digitalocean.
+    // 2. Providers without a working managed LB module ("contabo", "kamatera") are refused naming those that have one.
     for (const [provider, location, serverType] of [
       ["contabo", "EU", "V45"],
-      ["ovhcloud", "GRA11", "d2-4"],
+      ["kamatera", "EU-FR", "A-2-4"],
     ] as const) {
       const unsupported = DeployPlanSchema.safeParse({
         ...withCopy,
