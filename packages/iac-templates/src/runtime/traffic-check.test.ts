@@ -124,6 +124,7 @@ describe("a load balancer's check on its visitors' port (126, D2)", () => {
         // On the container's own address: nothing but its kamal-proxy reaches it.
         expect(proxy?.entrypoint?.[2]).toContain("LocalAddr => '\\''127.0.0.1'\\''");
         expect(proxy?.entrypoint?.[2]).toContain("Host: shop.example.com");
+        expect(proxy?.entrypoint?.[2]).toContain("X-Forwarded-Proto: https");
         expect(content).not.toContain(String(APP_COPY_HEALTH_GATE_PORT));
       }
     }

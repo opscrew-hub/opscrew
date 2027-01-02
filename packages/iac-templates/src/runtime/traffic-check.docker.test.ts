@@ -78,7 +78,10 @@ async function until(label: string, done: () => Promise<boolean>, ms = 60_000): 
   throw new Error(`${label} timed out (${String(last)})`);
 }
 
-/** Answers its name, and its health by a file in it; counts what it was asked. */
+/**
+ * Answers its name, and its health by a file in it; counts what it was asked. With `HTTPS_ONLY` it
+ * sends whoever came over plain HTTP to HTTPS, its health check too.
+ */
 const APP = [
   'const http = require("node:http");',
   'const fs = require("node:fs");',
@@ -87,6 +90,7 @@ const APP = [
   "http.createServer((req, res) => {",
   '  if (req.url === "/asked") { res.end(JSON.stringify(asked)); return; }',
   "  asked.push(req.url);",
+  '  if (process.env.HTTPS_ONLY && req.headers["x-forwarded-proto"] !== "https") { res.writeHead(301, { location: "https://shop.example.com" + req.url }); res.end(); return; }',
   '  if (req.url === "/api/health") { res.writeHead(fs.existsSync("/tmp/ill") ? 500 : 200); res.end("healthy"); return; }',
   "  setTimeout(() => res.end(process.env.NAME), 20);",
   "}).listen(3000);",
@@ -111,10 +115,10 @@ describe.skipIf(SKIP !== undefined)("the check on the visitors' port, in a conta
     const proxy = kamalProxyWithGateBase(
       trafficCheckPerlScript({ healthPath: "/api/health", host: DOMAIN }),
     );
-    const app = (name: string) => ({
+    const app = (name: string, environment: Record<string, string> = {}) => ({
       image: IMAGES.nodeAlpine.ref,
       command: ["node", "-e", APP.replaceAll("$", () => "$$")],
-      environment: { NAME: name },
+      environment: { NAME: name, ...environment },
       mem_limit: "64m",
     });
     await writeFile(
@@ -133,6 +137,7 @@ describe.skipIf(SKIP !== undefined)("the check on the visitors' port, in a conta
             },
             app: app("shop"),
             admin: app("admin"),
+            strict: app("strict", { HTTPS_ONLY: "1" }),
           },
           volumes: { config: {} },
         },
@@ -238,6 +243,27 @@ describe.skipIf(SKIP !== undefined)("the check on the visitors' port, in a conta
       kamalProxy(`remove ${BALANCER_CHECK_DEPLOY.split(" ")[1]}`);
       expect((await get(again, BALANCER_CHECK_PATH, { Host: DOMAIN })).body).toBe("shop");
       kamalProxy(BALANCER_CHECK_DEPLOY);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "counts an app healthy that sends plain HTTP to HTTPS",
+    async () => {
+      const port = portOf();
+      const strict = (path: string, headers: http.OutgoingHttpHeaders = {}) =>
+        get(port, path, { Host: DOMAIN, ...headers });
+      kamalProxy("deploy shop --target strict:3000 --health-check-path /asked --forward-headers");
+      try {
+        expect((await strict("/api/health")).status).toBe(301);
+        expect((await strict("/api/health", { "X-Forwarded-Proto": "https" })).status).toBe(200);
+        expect(await get(port, BALANCER_CHECK_PATH, { Host: "10.20.0.11" })).toEqual({
+          status: 200,
+          body: "ok\n",
+        });
+      } finally {
+        kamalProxy("deploy shop --target app:3000 --health-check-path /api/health");
+      }
     },
     TIMEOUT,
   );

@@ -144,7 +144,8 @@ const PERL_WRITE = [
  * the same 503 for everything else: a closed gate, an app that isn't healthy or isn't there yet, and
  * any other request. Visitors share the port, so a request that came through a proxy (kamal-proxy
  * adds the sender's address to those already in `X-Forwarded-For`) gets the 503 before the gate or
- * the app is asked: it learns nothing and keeps the app from no work.
+ * the app is asked: it learns nothing and keeps the app from no work. The app is asked as for a
+ * visitor of the balancer, over HTTPS: one that sends plain HTTP there would never count as healthy.
  */
 export function trafficCheckPerlScript(options: {
   healthPath: string;
@@ -168,7 +169,7 @@ export function trafficCheckPerlScript(options: {
     ...PERL_WRITE,
     "sub healthy {",
     `  my $up = IO::Socket::INET->new(PeerAddr => '127.0.0.1', PeerPort => ${options.upstreamPort ?? 80}, Proto => 'tcp', Timeout => 3) or return 0;`,
-    `  w($up, "GET ${healthPath} HTTP/1.1\\r\\nHost: ${options.host}\\r\\nConnection: close\\r\\n\\r\\n");`,
+    `  w($up, "GET ${healthPath} HTTP/1.1\\r\\nHost: ${options.host}\\r\\nX-Forwarded-Proto: https\\r\\nConnection: close\\r\\n\\r\\n");`,
     "  my $head = '';",
     "  while (length($head) < 12) {",
     "    my $n = sysread($up, my $chunk, 4096);",
