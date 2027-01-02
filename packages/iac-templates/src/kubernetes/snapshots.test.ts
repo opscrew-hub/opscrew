@@ -1,7 +1,7 @@
 /*
  * The snapshots of the databases in the app's namespace (feature 125, T12503): the CronJob, the Job
- * by hand and the one before a release. How they run is `kubernetes-snapshots.docker.test.ts` in
- * `@opscrew/agents`.
+ * by hand and the one before a release. How they run is `snapshot/kubernetes.docker.test.ts`
+ * in `@opscrew/agents`.
  */
 import { type DeployPlan, DeployPlanSchema, type Snapshots } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -147,6 +147,25 @@ describe("the snapshots of a database in the cluster", () => {
     expect(puts).toEqual(["db.dump.age", "about.json.age"]);
   });
 
+  it("leave the disk of the node room, which the live database may be on", () => {
+    const dump = scriptOf(jobOf(clusterPlan({ offsite: R2 })).template.spec.initContainers[1]);
+    const size = dump.indexOf("SELECT pg_database_size('\\''app'\\'') / 1024");
+    expect(size).toBeGreaterThan(0);
+    expect(dump.indexOf("keep = $2 / 10; if (keep < 1048576) keep = 1048576")).toBeGreaterThan(
+      size,
+    );
+    expect(dump.indexOf("pg_dump")).toBeGreaterThan(dump.indexOf("must stay free beside it"));
+  });
+
+  it("stay a day when they end, and a schedule's until three later ones have", () => {
+    const plan = clusterPlan({ offsite: R2, every: "daily", release: true });
+    expect(jobOf(plan).ttlSecondsAfterFinished).toBe(86_400);
+    expect(jobOf(plan, "release").ttlSecondsAfterFinished).toBe(86_400);
+    const cron = cronOf(plan);
+    expect(cron.jobTemplate.spec).not.toHaveProperty("ttlSecondsAfterFinished");
+    expect(cron.failedJobsHistoryLimit).toBe(3);
+  });
+
   it("have a deadline, a lifetime, a wait and the part the database lets in", () => {
     for (const spec of [
       jobOf(clusterPlan({ offsite: R2 })),
@@ -154,7 +173,6 @@ describe("the snapshots of a database in the cluster", () => {
       cronOf(clusterPlan({ offsite: R2, every: "daily" })).jobTemplate.spec,
     ]) {
       expect(spec.activeDeadlineSeconds).toBeGreaterThan(0);
-      expect(spec.ttlSecondsAfterFinished).toBe(86_400);
       expect(spec.template.spec.initContainers[0]?.name).toBe("wait-db");
       expect(spec.template.metadata.labels["app.kubernetes.io/component"]).toBe("snapshot");
     }

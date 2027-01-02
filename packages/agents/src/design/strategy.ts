@@ -241,9 +241,10 @@ export function keptHealthTimeout(
  */
 export function keptReleaseTimeout(
   plan: Parameters<typeof mostReleaseMinutes>[0],
-  { releaseTimeoutMinutes }: DeployPlan["deploy"],
+  deploy: DeployPlan["deploy"],
 ): Pick<DeployPlan["deploy"], "releaseTimeoutMinutes"> {
-  const most = mostReleaseMinutes(plan)?.minutes;
+  const { releaseTimeoutMinutes } = deploy;
+  const most = mostReleaseMinutes({ deploy, ...plan })?.minutes;
   return most === undefined || releaseTimeoutMinutes === undefined
     ? {}
     : { releaseTimeoutMinutes: Math.min(releaseTimeoutMinutes, most) };
@@ -259,7 +260,7 @@ export function releaseTimeoutNote(
 ): string | undefined {
   const minutes = before.releaseTimeoutMinutes;
   if (minutes === undefined) return undefined;
-  const most = mostReleaseMinutes(next);
+  const most = mostReleaseMinutes({ deploy: before, ...next });
   if (most === undefined) {
     const { provider } = next.target;
     const leftOut = `deploy.releaseTimeoutMinutes (${minutes}) is left out: it can't be set on`;

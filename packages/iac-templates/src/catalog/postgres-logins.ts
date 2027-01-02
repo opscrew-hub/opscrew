@@ -653,6 +653,18 @@ const OPENED = [
   `ALTER DATABASE ${DATABASE} CONNECTION LIMIT :limit;`,
 ];
 
+/**
+ * What a load that was cut off ({@link loginsLoad}) left besides the database it loaded, which is
+ * gone by now: {@link LOADER}, and the owner login's membership. Running it again changes nothing.
+ */
+export function loginsLoadLeft(host: string): string {
+  return [
+    ...OPEN_TO_ALL.map((database) => `${psql(database, host)} -c ${shellQuote(DISOWN_LOADER)}`),
+    piped(transaction(LEFT_MEMBERSHIP), "postgres", host),
+    `${psql("postgres", host)} -c "SET client_min_messages = warning" -c "DROP ROLE IF EXISTS ${LOADER}"`,
+  ].join(" && ");
+}
+
 /** The rights that name only `PUBLIC` and the two logins, which every server with them can give. */
 const OWN_RIGHTS = `^(GRANT|REVOKE) [A-Z, ]+ ON DATABASE ${DATABASE} (TO|FROM) (PUBLIC|${OWNER}|${RUNTIME})( WITH GRANT OPTION)?;$`;
 

@@ -65,6 +65,18 @@ export const snapshotJobWords = (again: string, goOn?: string): JobWords => ({
     `Another snapshot of the app's databases is being taken in namespace "${namespace}" (Job "${other}"), so this one did not start. Nothing was changed.`,
 });
 
+/** The words for a Job of a restore, which `again` takes another time. */
+export const restoreJobWords = (again: string): JobWords => ({
+  title: "Restore Job",
+  runs: "the restore",
+  again,
+  fix: `Fix what its log says, then ${again}.`,
+  halfway: `To try it once more, ${again}.`,
+  unchanged: "The data from before the restore is still there.",
+  beside: (namespace, other) =>
+    `Another restore of the app's databases runs in namespace "${namespace}" (Job "${other}"), so this one did not start. Nothing was changed.`,
+});
+
 /** Why a container can't start, as its pod names it, and what to do. */
 const CANT_START: Readonly<Record<string, (words: JobWords) => string>> = {
   ErrImagePull: imageHint,
@@ -85,6 +97,13 @@ export interface ReleaseJobWaitOptions {
   readonly now?: () => number;
   readonly sleep?: (ms: number) => Promise<void>;
   readonly logTailLines?: number;
+  /** Called with the Job once the cluster has it, such as to make the Secret its pod waits for. */
+  readonly created?: (job: K8sResource) => Promise<void>;
+  /**
+   * Waits for another one of the app that runs, which is refused without it: within the Job's own
+   * deadline, and the Job gets what is left of that. Called once with the other's name.
+   */
+  readonly waitForOther?: (other: string) => void;
 }
 
 /** Successful outcome of {@link runReleaseJob} and {@link runSnapshotJob}. */
@@ -322,6 +341,22 @@ export async function assertNoOtherRelease(
   manifest: K8sResource,
   words: JobWords = RELEASE_WORDS,
 ): Promise<void> {
+  const other = await otherRelease(client, namespace, manifest, words);
+  if (other !== undefined) throw besideOther(namespace, other, words);
+}
+
+const besideOther = (namespace: string, other: K8sResource, words: JobWords) =>
+  new OpsCrewError("PHASE_PRECONDITION", words.beside(namespace, other.metadata.name), {
+    hint: waitHint(namespace, other, words),
+  });
+
+/** The Job that {@link assertNoOtherRelease} refuses to go on beside. */
+async function otherRelease(
+  client: K8sClient,
+  namespace: string,
+  manifest: K8sResource,
+  words: JobWords,
+): Promise<K8sResource | undefined> {
   const labels = [...OWNER_LABELS, OPSCREW_COMPONENT_LABEL].flatMap((label) => {
     const value = manifest.metadata.labels?.[label];
     return value === undefined ? [] : [`${label}=${value}`];
@@ -336,13 +371,7 @@ export async function assertNoOtherRelease(
   const jobs = await client.listResources(namespace, "batch/v1", "Job", {
     labelSelector: labels.join(","),
   });
-  const other = jobs.find(
-    (job) => job.metadata.name !== manifest.metadata.name && isJobActive(job),
-  );
-  if (other === undefined) return;
-  throw new OpsCrewError("PHASE_PRECONDITION", words.beside(namespace, other.metadata.name), {
-    hint: waitHint(namespace, other, words),
-  });
+  return jobs.find((job) => job.metadata.name !== manifest.metadata.name && isJobActive(job));
 }
 
 /** How long a finished `Job` of the same name may take to go before the deploy stops. */
@@ -432,8 +461,8 @@ export function runReleaseJob(
 }
 
 /**
- * {@link runReleaseJob} for a `Job` that takes a snapshot: refused while another one of the app runs,
- * also a schedule's. Returns the end of its log, where it says what it took.
+ * {@link runReleaseJob} for a `Job` that takes a snapshot or works on a restore: refused while another
+ * one of the app runs, also a schedule's. Returns the end of its log, where it says what it did.
  */
 export async function runSnapshotJob(
   client: K8sClient,
@@ -475,9 +504,26 @@ async function runJob(
     ...jobManifest,
     metadata: { ...jobManifest.metadata, namespace },
   };
-  await assertNoOtherRelease(client, namespace, namespacedManifest, words);
   const timing = { now, sleep, intervalMs };
+  const waitMs = options.waitForOther === undefined ? 0 : (deadline ?? 0);
+  let other = await otherRelease(client, namespace, namespacedManifest, words);
+  if (other !== undefined && waitMs > 0) options.waitForOther?.(other.metadata.name);
+  while (other !== undefined) {
+    if (now() - startedAt >= waitMs) throw besideOther(namespace, other, words);
+    await sleep(intervalMs);
+    try {
+      other = await otherRelease(client, namespace, namespacedManifest, words);
+    } catch (error) {
+      if (!isPassing(error)) throw error;
+    }
+    const left = Math.ceil((startedAt + waitMs - now()) / 1000);
+    namespacedManifest.spec = {
+      ...(namespacedManifest.spec as Record<string, unknown>),
+      activeDeadlineSeconds: Math.max(1, left),
+    };
+  }
   const made = await createReleaseJob(client, namespace, namespacedManifest, timing, words);
+  await options.created?.(made);
 
   let awaySince: number | undefined;
   let started = false;

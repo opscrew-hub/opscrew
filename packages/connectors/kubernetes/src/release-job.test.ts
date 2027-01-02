@@ -749,7 +749,7 @@ describe("runSnapshotJob (feature 125)", () => {
       runSnapshotJob(createK8sClient(listing(transport, jobs)), "shop-prod", job, words, {
         intervalMs: 1,
       });
-    return { run, made, job };
+    return { run, made, job, transport };
   }
 
   it("returns what the Job's log says it took", async () => {
@@ -774,6 +774,52 @@ describe("runSnapshotJob (feature 125)", () => {
     await expect(evicted.run()).rejects.toMatchObject({
       hint: expect.stringContaining("Evicted: low on disk"),
     });
+  });
+
+  it("waits for a schedule's before a release, within its own minutes, when asked to", async () => {
+    const first = cluster("Complete", {}, {});
+    const other = { ...structuredClone(first.job), status: { active: 1 } as object };
+    other.metadata.name = "shop-snapshot-29012345";
+    const attempt = async (endsAt: number) => {
+      const { made, job, transport } = cluster("Complete", {}, {});
+      job.spec = { ...(job.spec as object), activeDeadlineSeconds: 3600 };
+      let now = 0;
+      const told: string[] = [];
+      const jobs = [{ ...other }];
+      const run = runSnapshotJob(
+        createK8sClient(listing(transport, jobs)),
+        "shop-prod",
+        job,
+        words,
+        {
+          intervalMs: 60_000,
+          now: () => now,
+          sleep: async (ms) => {
+            now += ms;
+            if (now >= endsAt && jobs[0] !== undefined) {
+              jobs[0].status = { conditions: [{ type: "Complete", status: "True" }] };
+            }
+          },
+          waitForOther: (name) => told.push(name),
+        },
+      );
+      const error = await run.then(
+        () => undefined,
+        (caught: unknown) => caught,
+      );
+      expect(told).toEqual(["shop-snapshot-29012345"]);
+      return { error, made, now };
+    };
+    const waited = await attempt(20 * 60_000);
+    expect(waited.error).toBeUndefined();
+    // Twenty of its sixty minutes are gone.
+    expect(waited.made[0]?.spec).toMatchObject({ activeDeadlineSeconds: 2400 });
+    const late = await attempt(2 * 3_600_000);
+    expect(late.error).toMatchObject({
+      message: expect.stringContaining('(Job "shop-snapshot-29012345"), so this one did not start'),
+    });
+    expect(late.now).toBe(3_600_000);
+    expect(late.made).toEqual([]);
   });
 
   it("doesn't start beside another snapshot of the app, a schedule's too", async () => {

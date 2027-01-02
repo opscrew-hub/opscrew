@@ -5,9 +5,11 @@
  * cluster, and the key that opens one is never there.
  */
 import {
+  DATABASE_KINDS,
   type DeployPlan,
   kubernetesDatabases,
   type PlanService,
+  releaseSnapshotMinutes,
   type SnapshotOffsite,
   snapshotOffsiteOf,
   snapshotScheduleOf,
@@ -29,7 +31,13 @@ import {
 } from "../offsite";
 import { IMAGES } from "../pins";
 import { shellQuote } from "../runtime/services";
-import { onlineCopy, type SnapshotPart, scheduleHours, snapshotParts } from "../workflow/snapshots";
+import {
+  DATABASES,
+  onlineCopy,
+  type SnapshotPart,
+  scheduleHours,
+  snapshotParts,
+} from "../workflow/snapshots";
 import { kubernetesDatabaseFacts } from "./databases";
 import { k8sDatabaseName, k8sWorkloadName, sanitizeK8sName } from "./names";
 import {
@@ -55,9 +63,6 @@ const VERSION = "OPSCREW_SNAPSHOT_VERSION";
 
 /** How long a snapshot may take at most. One on a schedule also ends before the next is due. */
 export const MOST_HOURS = 6;
-
-/** How long the one before a release may take: the release waits for it. */
-export const RELEASE_SNAPSHOT_MINUTES = 60;
 
 /** A dump's memory limit: the database's own client writes as it reads. */
 export const DUMP_MEMORY_MB = 256;
@@ -102,25 +107,41 @@ export function releaseTakesKubernetesSnapshot(plan: DeployPlan): boolean {
   return plan.deploy.snapshots === true && copiesOf(plan) !== undefined;
 }
 
-/** What a dump's container runs. A full disk and a dump that is too big each have their words. */
+/**
+ * Stops unless the node's disk has `$need` KiB for `what` in `folder`, and as much left beside it as a
+ * server's snapshots leave: the live database may be on that disk too.
+ */
+export const roomFor = (folder: string, what: string): string =>
+  `df -Pk ${folder} | awk -v need="$need" 'END { keep = $2 / 10; if (keep < 1048576) keep = 1048576; exit !($4 - need >= keep) }' || { echo "OpsCrew: ${what} needs up to $(((need + 1023) / 1024)) MiB on the disk of the cluster's node, where 1 GiB and 10% of the disk must stay free beside it. Free some space there, or give the node a bigger disk." >&2; exit 1; }`;
+
+/** The login of `service`'s image, from its Secret's variables. */
+export function loginOf({ kind }: PlanService): string {
+  const database = DATABASE_KINDS.find((one) => one === kind);
+  if (database === undefined) throw new Error(`OpsCrew runs no ${kind} in a cluster.`);
+  return DATABASES[database].login;
+}
+
+/** What a dump's container runs. A dump there is no room for, and one too big, each have their words. */
 function dumpScript(plan: DeployPlan, { service, part }: DatabaseCopy): string {
-  const copy = onlineCopy(part, '"$t"', k8sDatabaseName(plan, service));
+  const host = k8sDatabaseName(plan, service);
+  const copy = onlineCopy(part, '"$t"', host);
   if (copy === undefined) throw new Error(`${service.name} can't be copied while it runs.`);
   const { name } = service;
+  const { size } = kubernetesDatabaseFacts(service);
   return [
     "umask 027",
     `cd ${FOLDER} || exit 1`,
     // The snapshot's id is when its first dump began.
     "[ -f id ] || date -u +%Y%m%dT%H%M%SZ > id",
     `t=${FOLDER}/${part.file}`,
+    `${loginOf(service)} || exit 1`,
+    `need="$(${size(host)})" || { echo "OpsCrew: ${name} could not say how large it is; the reason is above." >&2; exit 1; }`,
+    roomFor(FOLDER, `the dump of ${name}`),
     // In blocks of 512 bytes. What writes past it ends at once.
     `(ulimit -f $((ROOM_KB * 2)) && ${copy}) && exit 0`,
     'size=$(wc -c < "$t" 2> /dev/null || echo 0)',
-    `set -- $(df -Pk ${FOLDER} | tail -n 1)`,
     'if [ "$size" -ge $((ROOM_KB * 1024)) ]; then',
     `  echo "OpsCrew: the dump of ${name} doesn't fit: it got to $((ROOM_KB / 1024)) MiB, the size of the database's volume. Give ${name} a bigger volume (target.databaseVolumes.${name}.sizeGb in the plan) and run opscrew provision." >&2`,
-    'elif [ "${4:-10240}" -lt 10240 ]; then',
-    `  echo "OpsCrew: the disk of the cluster's node is full, so the dump of ${name} didn't fit. Free some space there." >&2`,
     "else",
     `  echo "OpsCrew: the dump of ${name} failed; the reason is above." >&2`,
     "fi",
@@ -227,7 +248,8 @@ function jobSpec(
     // Nobody looks at a scheduled one while it runs; the others say at once what is wrong.
     backoffLimit: kind === "scheduled" ? 2 : 0,
     activeDeadlineSeconds: deadlineSeconds,
-    ttlSecondsAfterFinished: 86400,
+    // A schedule keeps its last three that failed, whose reason `status` gives.
+    ...(kind === "scheduled" ? {} : { ttlSecondsAfterFinished: 86400 }),
     template: {
       metadata: {
         labels: { ...commonLabels(plan, "snapshot"), ...selectorLabels(plan, "snapshot") },
@@ -296,7 +318,7 @@ export function renderSnapshotJob(
   kind: Exclude<KubernetesSnapshotKind, "scheduled">,
   o: { keepOld?: boolean } = {},
 ): K8sObject | undefined {
-  const minutes = kind === "release" ? RELEASE_SNAPSHOT_MINUTES : MOST_HOURS * 60;
+  const minutes = kind === "release" ? releaseSnapshotMinutes(plan) : MOST_HOURS * 60;
   const spec = jobSpec(plan, kind, minutes * 60, o.keepOld);
   if (spec === undefined) return undefined;
   return {
