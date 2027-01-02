@@ -19,7 +19,7 @@ import {
 } from "@opscrew/agents";
 import type { ApprovalHandler, ComputeCatalog } from "@opscrew/contracts";
 import { formatMoney, isUserFacingError, OpsCrewError } from "@opscrew/core";
-import { readArtifact } from "@opscrew/plan-schema";
+import { readArtifact, releasedByUser } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { ResolvedMcpDeps } from "../deps";
 import { bareAnswerNames } from "./answers";
@@ -71,7 +71,7 @@ export function registerEnvironmentTools(
         const environments = await listEnvironments((await call.phaseDeps({ app: appKey })).paths);
         const lines = environments.map(
           (env) =>
-            `- ${env.name}: runs on ${env.target}, ${env.from === "main" ? builtOnPush(env.branch ?? "main", env.ownSwarm === true) : `promoted from ${env.from}`}, deploy job on ${deployJobPlace(env.runner, env.runnerHost, env.cicd)}, ${env.deployed ? "deployed" : "not deployed"}`,
+            `- ${env.name}: runs on ${env.target}, ${env.from === "main" ? builtOnPush(env.branch ?? "main", env.ownSwarm === true, env.runner === "none") : `promoted from ${env.from}`}, deploy job on ${deployJobPlace(env.runner, env.runnerHost, env.cicd)}, ${env.deployed ? "deployed" : "not deployed"}`,
         );
         return {
           text:
@@ -204,7 +204,7 @@ export function registerEnvironmentTools(
         });
         const environment = plan.environment;
         const source = environment?.deploySource ?? { from: "main" as const };
-        const built = builtOnPush(plan.cicd.branch, isOwnSwarmPlan(plan));
+        const built = builtOnPush(plan.cicd.branch, isOwnSwarmPlan(plan), releasedByUser(plan));
         if (runner !== undefined) {
           lines.push(
             `The ${name} environment's deploy job runs on ${deployJobPlace(environment?.runner ?? "github", environment?.runnerHost?.name, plan.cicd)}${environment?.build === "runner" ? ", which also builds its image" : `; ${pipelineBuilds(plan.cicd)}`}.`,

@@ -27,6 +27,7 @@ import {
   DeployProviderSchema,
   type EncryptedFileMount,
   readArtifact,
+  releasedByUser,
   requireWebProcess,
   secretsOnServer,
 } from "@opscrew/plan-schema";
@@ -245,7 +246,9 @@ export function environmentTable(environments: readonly EnvironmentSummary[]): s
         ? `promoted from ${env.from}`
         : env.ownSwarm
           ? `built on each push to ${env.branch}, live with \`opscrew provision\``
-          : `each push to ${env.branch}`,
+          : env.runner === "none"
+            ? `from ${env.branch}, with \`opscrew release\``
+            : `each push to ${env.branch}`,
       deployJobPlace(env.runner, env.runnerHost, env.cicd),
       env.deployed ? "yes" : "no",
     ]),
@@ -284,7 +287,7 @@ function settingLine(
       ? `The ${name} environment follows ${plan.cicd.branch} once it is built from main again (\`opscrew env set ${name}${flag} --from main\`); until then only \`opscrew promote${flag} --to ${name}\` deploys it.`
       : `The ${name} environment is deployed only by \`opscrew promote${flag} --to ${name}\`, with the image ${source.source} runs.`;
   }
-  return `The ${name} environment is ${builtOnPush(plan.cicd.branch, isOwnSwarmPlan(plan))}.`;
+  return `The ${name} environment is ${builtOnPush(plan.cicd.branch, isOwnSwarmPlan(plan), releasedByUser(plan))}.`;
 }
 
 /** Warning printed whenever HTTP Basic Auth or Cloudflare Access is turned on. */

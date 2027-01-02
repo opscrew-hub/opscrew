@@ -94,6 +94,7 @@ import {
 } from "../runners";
 import { namedEnvironmentFlag } from "../runners/words";
 import { committedText, lastHostSetup, passwordLoginChoice, readDeployPublicKey } from "../shared";
+import { deployAgainText } from "../shared/deploy-words";
 import { connectAndInspectOwnServer, type OwnServerSession } from "../shared/own-server";
 import { encryptedValues } from "../shared/values-file";
 import { servesWeb } from "../shares/first-app";
@@ -735,8 +736,8 @@ export function expectedRuntimeFiles(
   };
 }
 
-const REDEPLOY =
-  "Re-run the latest run of the deploy workflow in GitHub Actions (or push a commit): it copies OpsCrew's version to the server.";
+const redeploy = (plan: DeployPlan): string =>
+  `${deployAgainText(plan)}: it copies OpsCrew's version to the server.`;
 
 /** Why each of the app's fixed runtime files matters, said when it is missing. */
 const RUNTIME_FILE_ROLE: Readonly<Record<string, string>> = {
@@ -786,18 +787,18 @@ export function runtimeFileDetails(
     if (file.kind === "absent") {
       if (expected.neverWritten?.has(file.name)) continue;
       const role = runtimeFileRole(file.name, expected);
-      if (deployed && role !== "") out.push(`${path} (${role}) is missing. ${REDEPLOY}`);
+      if (deployed && role !== "") out.push(`${path} (${role}) is missing. ${redeploy(plan)}`);
       continue;
     }
     if (file.kind !== "file") {
       out.push(
-        `${path} is no longer a regular file (it is a symbolic link or something else), so OpsCrew does not look into it. Remove it on the server, then ${lowerFirst(REDEPLOY)}`,
+        `${path} is no longer a regular file (it is a symbolic link or something else), so OpsCrew does not look into it. Remove it on the server, then ${lowerFirst(redeploy(plan))}`,
       );
       continue;
     }
     if (wanted !== undefined && file.sha256 !== wanted) {
       out.push(
-        `${path} differs from what OpsCrew renders from opscrew/plan.yaml now: it was edited on the server, or the deploy workflow has not copied the current version yet. ${REDEPLOY}`,
+        `${path} differs from what OpsCrew renders from opscrew/plan.yaml now: it was edited on the server, or the deploy workflow has not copied the current version yet. ${redeploy(plan)}`,
       );
     }
     if (secret && file.name !== ".env") {
@@ -1082,8 +1083,8 @@ function stepDetails(
   }
 }
 
-const STARTS_COMPONENTS =
-  "Re-run the latest run of the deploy workflow in GitHub Actions (or push a commit): it starts every component.";
+const startsComponents = (plan: DeployPlan): string =>
+  `${deployAgainText(plan)}: it starts every component.`;
 
 /**
  * How the app's containers `containers` (its Compose project's) differ from the plan's components
@@ -1136,7 +1137,7 @@ export function containerDifferences(
       if (gameMigrating && gameServices.has(service)) continue;
       out.push({
         ...ofComponents,
-        detail: `${upperFirst(what)} (${service}) is in opscrew/plan.yaml but has no container on the server. ${STARTS_COMPONENTS}`,
+        detail: `${upperFirst(what)} (${service}) is in opscrew/plan.yaml but has no container on the server. ${startsComponents(plan)}`,
       });
     }
   }
@@ -1175,7 +1176,7 @@ export function containerDifferences(
   if (status.onEdgeNetwork !== undefined && status.onEdgeNetwork.length > 0) {
     out.push({
       ...ofContainers,
-      detail: `${listText(status.onEdgeNetwork)} ${status.onEdgeNetwork.length === 1 ? "is" : "are"} still attached to the shared edge network (${EDGE_PROJECT}) instead of only the app's internal network. ${REDEPLOY}`,
+      detail: `${listText(status.onEdgeNetwork)} ${status.onEdgeNetwork.length === 1 ? "is" : "are"} still attached to the shared edge network (${EDGE_PROJECT}) instead of only the app's internal network. ${redeploy(plan)}`,
     });
   }
   const proxyStopped = stopped.some(
@@ -1184,7 +1185,7 @@ export function containerDifferences(
   if (status.missingAppProxy === true && !proxyStopped) {
     out.push({
       ...ofContainers,
-      detail: `The app's proxy (${APP_KAMAL_PROXY_SERVICE}) is not running on the server. ${REDEPLOY}`,
+      detail: `The app's proxy (${APP_KAMAL_PROXY_SERVICE}) is not running on the server. ${redeploy(plan)}`,
     });
   }
   return out;

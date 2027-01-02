@@ -30,6 +30,7 @@ import {
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import type { SecretPlace } from "../provision/secrets";
+import type { CoveringApproval } from "../provision/server-secrets";
 import { APPROVAL_SECONDS, requestApproval } from "../shared/approvals";
 import { serverWords } from "../shared/server-address";
 import { extraServers, hasExtraServers } from "../shared/servers";
@@ -273,7 +274,23 @@ export interface RotationPlan {
   host: HostWords;
   /** That OpsCrew can't see whether a deploy runs, if so. */
   unseen?: readonly string[];
+  /**
+   * The plan that writes the secrets on the app's server, when this approval covers it too (where the
+   * user releases the app, feature 123): its hash and what it shows.
+   */
+  store?: { hash: string; details: string };
 }
+
+/** The hash of an approval for the rotation or undo `hash` that covers the write of `store` too. */
+export function approvalHash(hash: string, store: RotationPlan["store"]): string {
+  return store === undefined
+    ? hash
+    : sha256Hex(canonicalJson({ rotation: hash, store: store.hash }));
+}
+
+/** What an approval that covers the write of the secrets shows of it. */
+const storeLines = (store: RotationPlan["store"]): string[] =>
+  store === undefined || store.details === "" ? [] : ["", store.details, ""];
 
 /**
  * The SHA-256 a rotation's approval is bound to: the environment and app, the services, each
@@ -418,8 +435,17 @@ const onServer = (secrets: readonly SecretPlace[]): boolean =>
   secrets.some((place) => place.on === "server");
 
 /** The step that replaces the secrets. */
-const replacedText = (input: RotationPlan): string =>
-  `${secretsText(input)} ${input.secrets.length === 1 ? "is" : "are"} replaced with the new values, ${onServer(input.secrets) ? "by a plan of its own that you approve next, before anything changes" : input.host.upload}.`;
+const replacedText = (input: RotationPlan): string => {
+  const how =
+    input.store !== undefined
+      ? input.store.details === ""
+        ? "which the server has already"
+        : "by the plan below, under this same approval"
+      : onServer(input.secrets)
+        ? "by a plan of its own that you approve next, before anything changes"
+        : input.host.upload;
+  return `${secretsText(input)} ${input.secrets.length === 1 ? "is" : "are"} replaced with the new values, ${how}.`;
+};
 
 /** What becomes of the copies on the servers `created` on demand, which only the app's server reaches. */
 function createdText(created: readonly string[]): string {
@@ -437,6 +463,7 @@ function switchText(plan: DeployPlan): string {
  * Asks the rotation's approval, bound to `hash` (its {@link rotationHash}; `remote-exec`, as 024's
  * restore; `--approve <hash>` in a script), listing each credential and what it costs, then each
  * step in order.
+ * With `input.store` it covers the write of the secrets too, which gets what this returns.
  * @throws PlanRefusedError when it is not given.
  */
 export async function approveRotation(
@@ -445,7 +472,8 @@ export async function approveRotation(
   input: RotationPlan,
   hash: string,
   again: string,
-): Promise<void> {
+): Promise<CoveringApproval> {
+  const approvedAs = approvalHash(hash, input.store);
   const { environment } = deps.paths;
   const names = listText(input.values.names);
   const extras = input.runs.filter((run) => run.server !== APP_SERVER);
@@ -512,12 +540,15 @@ export async function approveRotation(
           `OpsCrew leaves a one-time approval of each run in the app's folder on its server, valid for ${APPROVAL_SECONDS / 60} minutes. The old values stay on this computer until the rotation is done: if a step fails, \`${again}\` goes on from where it stopped, and \`${again} --undo\` puts the old values back until they are dropped.`,
         ]),
     ...(app === undefined ? [] : [...input.host.notes, ...(input.unseen ?? [])]),
-    `Rotation hash: ${hash}`,
+    ...storeLines(input.store),
+    `Rotation hash: ${approvedAs}`,
   ];
-  await requestApproval(deps, {
+  const approval = await requestApproval(deps, {
+    // The write of the secrets is a plan of the server, and asks for an approval of that kind.
+    ...(input.store === undefined ? {} : { kind: "host-apply" as const }),
     title: `Rotate the credentials of ${names} in ${environment}`,
     details: lines.join("\n"),
-    hash,
+    hash: approvedAs,
     guard: consequence?.guard,
     refused: {
       plan: `rotation of ${names}`,
@@ -525,6 +556,7 @@ export async function approveRotation(
       again,
     },
   });
+  return { approval, approvedAs };
 }
 
 /**
@@ -538,8 +570,8 @@ export async function approveUndo(
   input: RotationPlan,
   hash: string,
   again: string,
-): Promise<string> {
-  const undo = undoHash(hash);
+): Promise<CoveringApproval> {
+  const undo = approvalHash(undoHash(hash), input.store);
   const { environment } = deps.paths;
   const names = listText(input.values.names);
   const back = `${secretsText(input)} get the old values back.`;
@@ -555,12 +587,14 @@ export async function approveUndo(
           ),
           "Deploys resume, and the new values are forgotten on this computer.",
         ].map((line, i) => `${i + 1}. ${line}`);
-  await requestApproval(deps, {
+  const approval = await requestApproval(deps, {
+    ...(input.store === undefined ? {} : { kind: "host-apply" as const }),
     title: `Put the old values of ${names} back in ${environment}`,
     details: [
       `The rotation ${hash} of ${names} in ${environment} stopped before it finished; its old values come back, and the new ones are dropped.`,
       ...steps,
       ...(input.runs.length === 0 ? [] : [...input.host.notes, ...(input.unseen ?? [])]),
+      ...storeLines(input.store),
       `Undo hash: ${undo}`,
     ].join("\n"),
     hash: undo,
@@ -570,5 +604,5 @@ export async function approveUndo(
       again: `${again} --undo`,
     },
   });
-  return undo;
+  return { approval, approvedAs: undo };
 }

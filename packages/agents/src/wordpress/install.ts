@@ -25,7 +25,13 @@ import {
 import type { RemoteExec } from "@opscrew/contracts";
 import { canonicalJson, errorText, OpsCrewError, parseHold, sha256Hex } from "@opscrew/core";
 import { phpWordPressImage, phpWordPressSiteUrlPath } from "@opscrew/iac-templates";
-import { APP_SERVER, type DeployPlan, onOneServer, readArtifact } from "@opscrew/plan-schema";
+import {
+  APP_SERVER,
+  type DeployPlan,
+  onOneServer,
+  readArtifact,
+  releasedByUser,
+} from "@opscrew/plan-schema";
 import { phpRuntimeSignals } from "../analyze/php";
 import type { PhaseDeps } from "../context";
 import { phpFrameworkOf } from "../design/php-runtime";
@@ -231,7 +237,7 @@ async function runningApp(run: SnapshotRun, docker: RemoteExec): Promise<AppCont
       "PHASE_PRECONDITION",
       `The app isn't running on its server, so WordPress's installer has nowhere to run. ${NOTHING_CHANGED}`,
       {
-        hint: `Deploy it (push a commit, or \`opscrew provision${flags}\`) or start it (\`opscrew start${flags}\`), then try again.`,
+        hint: `Deploy it (${releasedByUser(plan) ? `\`opscrew release${flags}\`` : `push a commit, or \`opscrew provision${flags}\``}) or start it (\`opscrew start${flags}\`), then try again.`,
       },
     );
   }

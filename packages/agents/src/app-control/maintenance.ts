@@ -274,7 +274,7 @@ export async function maintainApp(
       : {
           opens: (why) =>
             warnings.push(
-              `OpsCrew couldn't ask GitHub whether a deploy runs (${why}). Let one that runs end first: ${openedDuringDeploy}`,
+              `OpsCrew couldn't see whether a deploy runs (${why}). Let one that runs end first: ${openedDuringDeploy}`,
             ),
         },
   );

@@ -69,6 +69,7 @@ import {
   tokenExpiries,
   USER_TOKEN_NAMES,
   type UserTokenName,
+  usesGitHost,
 } from "@opscrew/agents";
 import type { ApprovalDecision, ApprovalHandler, ApprovalRequest, Clock } from "@opscrew/contracts";
 import {
@@ -79,7 +80,6 @@ import {
   OpsCrewError,
   toPosixRelative,
   upperFirst,
-  writeFileAtomic,
 } from "@opscrew/core";
 import {
   type DeployPlan,
@@ -87,12 +87,14 @@ import {
   onGitHub,
   onOneServer,
   readArtifact,
+  releasedByUser,
 } from "@opscrew/plan-schema";
 import type { Command } from "commander";
 import { checkConfirmName, FlagConfirmation, hashListed } from "../approval";
 import type { CliContext } from "../context";
 import { type CliServices, createPhaseDeps, promptsOf, servicesOf } from "../deps";
 import { quietReporter } from "../reporter";
+import { keepInCheckout, sayCopy } from "../ui/checkout";
 import { collect, refusePlanOnlyWithApprove, runApprovalPlanOnly } from "../ui/deploy";
 import { type AppEnvFlags, addEnvOption, chooseEnvironment, givenFlags } from "../ui/environment";
 import { printNextSteps } from "../ui/output";
@@ -419,7 +421,8 @@ const rotationOf = (request: Request) => ({
 
 /**
  * The repository of `plan`, with the deploy branch chosen before anything changes (a branch check
- * stops there); none for an app on this computer that GitHub does not deploy. Refuses what OpsCrew
+ * stops there); none for an app on this computer that GitHub does not deploy, nor for one that the
+ * user releases. Refuses what OpsCrew
  * doesn't rotate at the repository's Git host.
  */
 async function repositoryOf(
@@ -432,6 +435,8 @@ async function repositoryOf(
   if (plan.target.provider === "localhost" && plan.environment?.runner !== "local")
     return undefined;
   requireRotationOnGitHub(plan, rotationOf(request), flag);
+  // Released by the user (feature 123): its rotations need no Git host, so none has to answer.
+  if (releasedByUser(plan) && !usesGitHost(plan, rotationOf(request))) return undefined;
   const git = await requireGitRepo(deps);
   const provision = servicesOf(ctx).provision ?? {};
   if (!onGitHub(plan.cicd)) {
@@ -459,28 +464,21 @@ async function publish(
   repository: Repository | undefined,
   copy: RefreshRecoveryResult | undefined,
 ): Promise<void> {
-  if (copy?.warning !== undefined) deps.reporter.warn(deps.redactor.redact(copy.warning));
-  if (copy?.changed === true && copy.folderCopy !== undefined) {
-    deps.reporter.info(`Wrote the encrypted recovery copy to ${copy.folderCopy}.`);
-  }
-  const files = copy?.changed === true ? copy.repositoryFiles : [];
   const { root } = deps.paths;
   const record = credentialsRecordFile(deps.paths);
   if (repository === undefined) {
-    for (const file of files) {
-      await writeFileAtomic(join(root, file.path), file.content, { mode: file.mode ?? 0o644 });
-    }
-    const changed = [
-      ...((await exists(record)) ? [toPosixRelative(root, record)] : []),
-      ...files.map((file) => file.path),
-    ];
-    if (changed.length > 0) {
-      printNextSteps(ctx, [
-        `commit ${listText(changed)}, so the other computers you work from know of the rotation.`,
-      ]);
-    }
+    const kept = (await exists(record)) ? [toPosixRelative(root, record)] : [];
+    await keepInCheckout(
+      ctx,
+      deps,
+      copy,
+      kept,
+      "so the other computers you work from know of the rotation",
+    );
     return;
   }
+  sayCopy(deps, copy);
+  const files = copy?.changed === true ? copy.repositoryFiles : [];
   if (repository.platform !== undefined) {
     const { git, platform, branch, names } = repository;
     const published = await publishPlatformRotation(deps, {
@@ -891,8 +889,11 @@ async function rotate(
     return repository.github;
   };
   /** The Git host of a rotation on servers, or of one a deploy there proves. */
-  const host = (): RotationRepository =>
-    repository?.platform === undefined ? { github: github() } : { platform: repository.platform };
+  const host = (): RotationRepository => {
+    if (repository?.platform !== undefined) return { platform: repository.platform };
+    // Without one, the rotation goes by the app's server alone.
+    return releasedByUser(plan) ? {} : { github: github() };
+  };
   /** The client of a rotation that starts a run and follows it. */
   const following = async () => servicesOf(ctx).rotate?.github ?? (await followingApi(deps));
   /**
@@ -941,9 +942,11 @@ async function rotate(
       copy = (
         await rotateSshKey(deps, plan, request.which, {
           // The proof dispatches a deploy (or a check run) and follows it.
-          ...(repository?.platform === undefined
-            ? { github: { ...github(), api: await following() } }
-            : { platform: repository.platform }),
+          ...(repository?.platform !== undefined
+            ? { platform: repository.platform }
+            : repository === undefined && releasedByUser(plan)
+              ? {}
+              : { github: { ...github(), api: await following() } }),
           provision,
           ...remote,
           ...(provision.sleep === undefined ? {} : { sleep: provision.sleep }),

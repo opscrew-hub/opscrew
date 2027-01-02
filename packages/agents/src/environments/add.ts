@@ -813,7 +813,7 @@ export async function addEnvironment(
   if (ask === undefined && proposal !== undefined) {
     const how =
       deploySource.from === "main"
-        ? `is ${builtOnPush(wanted ?? prodPlan.cicd.branch, isOwnSwarmPlan(prodPlan))}`
+        ? `is ${builtOnPush(wanted ?? prodPlan.cicd.branch, isOwnSwarmPlan(prodPlan), text(answers, "runner") === "none")}`
         : `is promoted from ${deploySource.source}`;
     const instead =
       deploySource.from === "main" && wanted !== proposal.branch

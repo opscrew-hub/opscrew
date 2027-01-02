@@ -54,6 +54,7 @@ import {
   monitoringServerName,
   type PlanService,
   readOptionalDeployedPlan,
+  releasedByUser,
 } from "@opscrew/plan-schema";
 import { readGrafanaToken } from "../addons/secrets";
 import { appPaths } from "../apps/list";
@@ -282,7 +283,7 @@ export async function monitoringRotationHostPlans(
         "PHASE_PRECONDITION",
         `The app does not run on ${listText(waiting.map((s) => serverWords(s.name)))} yet, so OpsCrew can't change its monitoring login to Postgres there. Nothing was changed.`,
         {
-          hint: `Let a deploy start the app there (push to ${plan.cicd.branch}), then run \`${input.command}\` again.`,
+          hint: `Let a deploy start the app there (${releasedByUser(plan) ? "`opscrew release`" : `push to ${plan.cicd.branch}`}), then run \`${input.command}\` again.`,
         },
       );
     }

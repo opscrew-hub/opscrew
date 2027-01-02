@@ -49,6 +49,7 @@ import {
   activeEdgeProvider,
   type DeployPlan,
   hasCloudFront,
+  releasedByUser,
   secretsOnServer,
 } from "@opscrew/plan-schema";
 import { loadAwsPlugin, resolveAwsConnector } from "../aws/loader";
@@ -296,7 +297,7 @@ export async function rotateEdgeOriginToken(
   const nextFile = nextEdgeOriginTokenFile(deps);
   const staged = await readStaged(nextFile);
   const app =
-    github === undefined && platform === undefined
+    github === undefined && platform === undefined && !releasedByUser(plan)
       ? undefined
       : await moveShell(deps, plan, shell, APP_SERVER);
   if (app !== undefined) await requireAppFolder(deps, app, plan, command);
@@ -399,7 +400,7 @@ export async function rotateEdgeOriginToken(
           ? "Resuming unfinished edge-origin-token rotation with the recorded token pair."
           : "Zero-downtime rotation: server accepts both tokens -> edge switches -> server narrows to the new token.",
         edgePlan.summary,
-        ...(app === undefined ? [] : [heldDeploysText(options)]),
+        ...(app === undefined ? [] : [heldDeploysText(plan, options)]),
         ...(unseen === undefined ? [] : [unseen]),
         ...(host === undefined || secretsOnServer(plan)
           ? []

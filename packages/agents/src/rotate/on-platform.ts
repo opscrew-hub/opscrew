@@ -5,6 +5,7 @@ import {
   onGitHub,
   onOneServer,
   type RegistryLogin,
+  releasedByUser,
 } from "@opscrew/plan-schema";
 import { usesUptimeWorker } from "../check/settings";
 
@@ -15,10 +16,13 @@ export function rotatesOnPlatform(plan: Pick<DeployPlan, "cicd">): boolean {
 
 /**
  * The login of a registry the pipeline keeps in its secrets, which {@link rotatesOnPlatform} proves:
- * a user and a token, or a token the user may leave out, for the run's own; undefined for none.
+ * a user and a token, or a token the user may leave out, for the run's own; undefined for none, and
+ * where no pipeline deploys the app.
  */
-export function registryLoginOf(plan: Pick<DeployPlan, "cicd">): RegistryLogin | undefined {
-  return rotatesOnPlatform(plan)
+export function registryLoginOf(
+  plan: Pick<DeployPlan, "cicd" | "environment">,
+): RegistryLogin | undefined {
+  return !releasedByUser(plan) && rotatesOnPlatform(plan)
     ? CICD_HOSTS[plan.cicd.provider].registryLogin(plan.cicd.registry)
     : undefined;
 }
@@ -52,6 +56,13 @@ export interface RotationOf {
 }
 
 /**
+ * Whether the rotation of `what` in an environment that the user releases still goes through the Git
+ * host: the scheduled check's key alone, which GitHub's own check workflow uses.
+ */
+export const usesGitHost = (plan: Pick<DeployPlan, "cicd">, { kind, name }: RotationOf): boolean =>
+  kind === "key" && name === "check-key" && onGitHub(plan.cicd);
+
+/**
  * Whether OpsCrew rotates `what` for `plan`'s repository. On GitHub, always. On another host (#775):
  * services, the app's secrets and a device's login at a service on servers, where the app's hold
  * keeps the deploys away, as it does for the token of the tunnel's login and the edge's; the deploy
@@ -59,11 +70,23 @@ export interface RotationOf {
  * preview key where the host's pipeline runs previews, whose server proves it (`requireKey` refuses
  * an environment without); the token of ntfy where the Cloudflare uptime Worker holds it; and everything that needs nothing of the
  * Git host. The rest exists only for a repository on GitHub (`requireRotationOnGitHub`).
+ *
+ * Where the user releases the app (feature 123), what only a pipeline uses doesn't exist, and
+ * everything else rotates without the Git host; only the scheduled check, a workflow of its own,
+ * still keeps its key there.
  */
 export function rotatesAtHost(
-  plan: Pick<DeployPlan, "cicd" | "target" | "observability">,
+  plan: Pick<DeployPlan, "cicd" | "target" | "observability" | "environment">,
   { kind, name = "" }: RotationOf,
 ): boolean {
+  if (releasedByUser(plan)) {
+    if (kind === "key") return name === "deploy-key" || usesGitHost(plan, { kind, name });
+    if (kind === "token") {
+      if (name === "ntfy") return onGitHub(plan.cicd) || usesUptimeWorker(plan);
+      return name !== "registry-token" && (onGitHub(plan.cicd) || !GITHUB_TOKENS.has(name));
+    }
+    return kind === "services" || kind === "grant" || HELD.has(kind) || WITHOUT_HOST.has(kind);
+  }
   if (onGitHub(plan.cicd)) return true;
   if (kind === "services" || kind === "grant") return onOneServer(plan.target.provider);
   if (kind === "key") {

@@ -41,6 +41,7 @@ import {
   APP_SERVER,
   backupsBucketOf,
   type DeployPlan,
+  releasedByUser,
   servicesOn,
   snapshotOffsiteOf,
 } from "@opscrew/plan-schema";
@@ -138,6 +139,7 @@ import {
   DRIFT_THEN_DESTROY,
   deploymentFiles,
   deploySecretsLeft,
+  deploysAfterDestroy,
   type GitHubTarget,
   nothingDeployed,
   onGitHub,
@@ -913,12 +915,12 @@ function remainingOnOwnServer(input: {
                       ]),
                 ]
               : [
-                  containerImagesLeft(github, plan),
+                  ...(releasedByUser(plan) ? [] : [containerImagesLeft(github, plan)]),
                   ...zeroTrustLeft(plan),
                   ...(files === undefined
                     ? []
                     : [
-                        `The deployment files in the repository (${files.folder}/ and ${plan.cicd.workflowPath}). Pushes still build an image, but the deploy step fails until \`${files.provision}\` creates a new ${vm.noun} from these files.`,
+                        `The deployment files in the repository (${files.folder}/${releasedByUser(plan) ? "" : ` and ${plan.cicd.workflowPath}`}). ${deploysAfterDestroy(plan)} until \`${files.provision}\` creates a new ${vm.noun} from these files.`,
                       ]),
                 ]),
             `The ${vm.noun}'s address and login in .opscrew/server.json are cleared with it, and the project's SSH deploy key on this computer stays: \`opscrew interview\` asks about a new ${vm.noun} again.`,
@@ -963,12 +965,12 @@ function remainingOnOwnServer(input: {
               ]),
         ]
       : [
-          containerImagesLeft(github, plan),
+          ...(releasedByUser(plan) ? [] : [containerImagesLeft(github, plan)]),
           ...zeroTrustLeft(plan),
           ...(files === undefined
             ? []
             : [
-                `The deployment files in the repository (${files.folder}/ and ${plan.cicd.workflowPath}). Pushes still build an image, but the deploy step fails until \`${files.provision}\` prepares your server again from these files.`,
+                `The deployment files in the repository (${files.folder}/${releasedByUser(plan) ? "" : ` and ${plan.cicd.workflowPath}`}). ${deploysAfterDestroy(plan)} until \`${files.provision}\` prepares your server again from these files.`,
               ]),
         ]),
     "How OpsCrew reaches your server (.opscrew/server.json) with its confirmed host key, and the project's SSH deploy key on this computer, kept so a new deployment can reuse them.",

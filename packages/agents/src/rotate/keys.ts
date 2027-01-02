@@ -21,7 +21,7 @@ import {
   hasPreviewGate,
   usesTunnel,
 } from "@opscrew/iac-templates";
-import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
+import { APP_SERVER, type DeployPlan, releasedByUser } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { followsBranch, workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
@@ -256,7 +256,7 @@ interface KeyPlan {
   holders: readonly KeyHolder[];
   /** Absent when GitHub holds no copy ({@link onlyHere}). */
   secret: SecretPlace | undefined;
-  /** `owner/repo`. */
+  /** `owner/repo`, or the app's name where no Git host has a part. */
   repository: string;
   /** What else is approved where the Git host isn't GitHub. */
   host: PlatformHost | undefined;
@@ -305,7 +305,9 @@ function proofText(plan: DeployPlan, which: SshKeyName, branch: string): string 
   switch (which) {
     case "deploy-key":
       if (onlyHere(plan, which)) {
-        return "This computer logs in to the server over SSH with the new key: the deploy runs on the server itself, so no deploy uses it.";
+        return releasedByUser(plan)
+          ? "This computer logs in to the server over SSH with the new key, as each release does."
+          : "This computer logs in to the server over SSH with the new key: the deploy runs on the server itself, so no deploy uses it.";
       }
       return `A deploy ${followsBranch(plan) ? `of ${branch}` : `on ${branch} of the version it runs now`} is started and followed to its end: it reaches every server with the new key.`;
     case "check-key":
@@ -354,7 +356,9 @@ async function approve(
           `A new Ed25519 key made on this computer (${newKey}) replaces the ${name} (${oldKey}) of ${deps.paths.environment}.`,
           `1. Its public half is added beside the old one, which keeps working: ${serversText(holders)}.`,
           secret === undefined
-            ? `2. ${at} holds no copy of it: the deploy runs on the server itself.`
+            ? releasedByUser(plan)
+              ? "2. No Git host has a copy of it: you release from your own computer."
+              : `2. ${at} holds no copy of it: the deploy runs on the server itself.`
             : `2. ${secretText(secret, repository, host)} is replaced with its private half${host === undefined ? ", encrypted on this computer before upload and never shown" : ", sent over HTTPS and never shown"}.`,
           ...(secret === undefined ? [] : (host?.notes ?? []).map((note) => `   ${note}`)),
           `3. ${proofText(plan, which, branch)}`,
@@ -371,7 +375,9 @@ async function approve(
     hash,
     refused: {
       plan: `rotation of the ${name}`,
-      unchanged: `Nothing on the servers or in ${at} was changed.`,
+      unchanged: releasedByUser(plan)
+        ? "Nothing on the server was changed."
+        : `Nothing on the servers or in ${at} was changed.`,
       again,
     },
   });
@@ -568,15 +574,20 @@ export async function rotateSshKey(
     );
   }
   const name = NAMES[which];
+  // Where no pipeline deploys the app, no Git host ever had a part in its deploy key (feature 123).
+  const ownKey = releasedByUser(plan) && onlyHere(plan, which);
   // Off GitHub only these two have a proof.
   if (which !== "deploy-key" && which !== "preview-key") onlyGitHub(services);
   const host =
     services.platform === undefined
       ? undefined
       : await platformHost(deps, plan, services.platform, services.sleep);
-  const repository =
-    host?.repository ?? `${onlyGitHub(services).owner}/${onlyGitHub(services).repo}`;
-  const branch = host?.branch ?? workflowBranch(plan, onlyGitHub(services).defaultBranch);
+  const repository = ownKey
+    ? plan.app.name
+    : (host?.repository ?? `${onlyGitHub(services).owner}/${onlyGitHub(services).repo}`);
+  const branch = ownKey
+    ? plan.cicd.branch
+    : (host?.branch ?? workflowBranch(plan, onlyGitHub(services).defaultBranch));
   // Where GitHub holds the key's private half.
   const secret = onlyHere(plan, which)
     ? undefined

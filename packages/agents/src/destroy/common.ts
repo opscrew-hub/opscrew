@@ -30,6 +30,7 @@ import {
   ghcrImageFor,
   onGitHub as isOnGitHub,
   isServerlessTarget,
+  releasedByUser,
   secretsOnServer,
 } from "@opscrew/plan-schema";
 import { appPaths } from "../apps/list";
@@ -1123,6 +1124,12 @@ export function containerImagesLeft(
   }
   return `The app's container images in GitHub's container registry (${image}). Delete them in the package settings on GitHub if you no longer need them.`;
 }
+
+/** What a deploy does once the server is gone, before "until `opscrew provision` …". */
+export const deploysAfterDestroy = (plan: Pick<DeployPlan, "environment">): string =>
+  releasedByUser(plan)
+    ? "`opscrew release` has no server to release to"
+    : "Pushes still build an image, but the deploy step fails";
 
 /** What "What remains" names of the app's deployment files and the command that uses them. */
 export interface DeploymentFiles {

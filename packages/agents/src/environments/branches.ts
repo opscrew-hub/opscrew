@@ -66,9 +66,11 @@ const BRANCH_NAME = /^[A-Za-z0-9._/-]+$/;
 
 /**
  * How an environment built from `branch` gets a new version, after "is": a push builds and deploys
- * it, but on the user's own Docker Swarm it only builds it, since GitHub has no login there.
+ * it, but on the user's own Docker Swarm it only builds it, since GitHub has no login there, and
+ * where the user releases the app (`released`) it does neither.
  */
-export function builtOnPush(branch: string, ownSwarm: boolean): string {
+export function builtOnPush(branch: string, ownSwarm: boolean, released = false): string {
+  if (released) return `released from ${branch} by you, with \`opscrew release\``;
   return ownSwarm
     ? `built on each push to ${branch}, and goes live when you run \`opscrew provision\``
     : `built and deployed on each push to ${branch}`;

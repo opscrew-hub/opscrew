@@ -8,7 +8,7 @@ import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import { errorText, isUserFacingError, OpsCrewError } from "@opscrew/core";
 import { appDir } from "@opscrew/iac-templates";
-import { type DeployPlan, isServerlessProvider } from "@opscrew/plan-schema";
+import { type DeployPlan, isServerlessProvider, releasedByUser } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
 import { followsBranch } from "../environments/branches";
@@ -232,9 +232,10 @@ function versionWords(image: string, view: VersionView | undefined): string {
 /**
  * True when its workflow deploys the environment on its own: every target but this computer
  * without the local runner, the user's own Docker Swarm (where only `opscrew provision` deploys),
- * and no mail server, which has no workflow.
+ * and no mail server, which has no workflow, nor an app that the user releases (feature 123).
  */
 export function deploysOnTheirOwn(plan: DeployPlan): boolean {
+  if (releasedByUser(plan)) return false;
   if (plan.mailServer !== undefined) return false;
   if (plan.target.provider === "own" && plan.target.swarm === true) return false;
   return plan.target.provider !== "localhost" || plan.environment?.runner === "local";
