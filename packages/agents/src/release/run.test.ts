@@ -5,6 +5,8 @@ import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import {
   additionsPath,
+  type GitHubRenderers,
+  PIPELINES,
   releaseCleanScript,
   releaseScriptPath,
   VALUES_END,
@@ -17,7 +19,7 @@ import { AGENT_VALUES_FILE } from "../shared/agent-values-file";
 import { generatedValuesFile } from "../shared/app-secrets";
 import { releasedPlan, releaseWorld, type ScriptedApprovalHandler, testPlan } from "../testing";
 import { isReleaseRequest } from "./approval";
-import { type ReleaseOptions, releaseApp } from "./run";
+import { oldPipeline, type ReleaseOptions, releaseApp } from "./run";
 
 const made: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -187,6 +189,10 @@ describe("opscrew release (123)", () => {
     await writeArtifact("plan", w.deps.paths.files.plan, { ...plan, environment: undefined });
     const pipeline = await failure(w.deps);
     expect(pipeline.hint).toContain("opscrew env set prod --runner none --secrets server");
+    // With further apps in the repository, `env set` needs to know which one.
+    await mkdir(join(w.folder.root, "opscrew", "apps", "blog"), { recursive: true });
+    const which = await failure(w.deps);
+    expect(which.hint).toContain("opscrew env set prod --app . --runner none --secrets server");
   });
 
   it("stops for a changed opscrew/ that isn't committed, unless only OpsCrew's notes changed", async () => {
@@ -402,6 +408,42 @@ describe("opscrew release (123)", () => {
     expect(w.requests[1]?.confirmPhrase).toBe("shop");
   });
 
+  it("looks for this environment's own deploy job where a file holds other pipelines too", async () => {
+    const base = testPlan();
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      cicd: {
+        ...base.cicd,
+        provider: "gitlab-ci",
+        registry: "gitlab-registry",
+        workflowPath: ".gitlab-ci.yml",
+      },
+    });
+    const old = (text: string) => {
+      const entry = { path: ".gitlab-ci.yml", mode: "100644", sha: "a".repeat(40) };
+      return oldPipeline(
+        plan,
+        { files: async () => [entry], texts: async () => new Map([[entry.path, text]]) },
+        "HEAD",
+      );
+    };
+    const job = PIPELINES["gitlab-ci"].deployJob?.name(plan);
+    const staging = "include:\n  - local: .gitlab/opscrew-deploy-staging.yml\n";
+    expect(await old(`${staging}${job}:\n  script: [sh opscrew/runtime/deploy.sh]\n`)).toBe(
+      ".gitlab-ci.yml",
+    );
+    expect(await old(staging)).toBeUndefined();
+    expect(await old(`${staging}${job}:\n  script: [make pages]\n`)).toBeUndefined();
+    expect(await old(`${staging}broken: [\n`)).toBe(".gitlab-ci.yml");
+    const context = {
+      opscrewVersion: "0.0.0",
+      github: { owner: "acme", repo: "shop" },
+      deploySshPublicKey: "ssh-ed25519 AAAA deploy",
+    };
+    const [rendered] = PIPELINES["gitlab-ci"].render(plan, context, {} as GitHubRenderers);
+    expect(await old(rendered?.content ?? "")).toBe(".gitlab-ci.yml");
+  });
+
   it("warns of the old pipeline, and of files that only their own store has", async () => {
     const plan = releasedPlan();
     const w = await world({
@@ -456,6 +498,10 @@ describe("opscrew release (123)", () => {
     );
     expect(shared.message).toContain("Nothing was changed");
     expect(shared.hint).toContain("opscrew env set prod --runner server");
+    const further = join(w.folder.root, "opscrew", "apps");
+    await mkdir(join(further, "blog"), { recursive: true });
+    expect((await failure(w.deps)).hint).toContain("opscrew env set prod --app . --runner server");
+    await rm(further, { recursive: true });
     expect(w.fakes.started).toEqual([]);
     delete w.fakes.facts.folder;
     expect((await failure(w.deps)).hint).toContain("opscrew provision");

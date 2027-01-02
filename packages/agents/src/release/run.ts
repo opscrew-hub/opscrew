@@ -10,6 +10,7 @@ import { randomBytes } from "node:crypto";
 import type { RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError, readTextIfExists, toPosixRelative } from "@opscrew/core";
 import {
+  PIPELINES,
   RELEASE_BUSY_CODE,
   RELEASE_REF,
   type ReleaseRun,
@@ -22,7 +23,9 @@ import {
   VALUES_END,
 } from "@opscrew/iac-templates";
 import { type DeployPlan, parseArtifact, readArtifact, releasedByUser } from "@opscrew/plan-schema";
+import { parse } from "yaml";
 import { hashListed } from "../app-control/plan";
+import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { NOTHING_CHANGED } from "../promote/shared";
@@ -341,16 +344,44 @@ async function settleLastRun(
   return undefined;
 }
 
-/** The pipeline's file that deployed the environment before, when `commit` still has it. */
-async function oldPipeline(
-  { cicd }: DeployPlan,
-  commits: Commits,
+/** The jobs and steps called `name` in a parsed pipeline: by their key, or by their `name`. */
+function jobsNamed(node: unknown, name: string): unknown[] {
+  if (typeof node !== "object" || node === null) return [];
+  const own = (node as { name?: unknown }).name === name ? [node] : [];
+  return [
+    ...own,
+    ...Object.entries(node).flatMap(([key, value]) =>
+      key === name ? [value] : jobsNamed(value, name),
+    ),
+  ];
+}
+
+/**
+ * The pipeline's file that deployed the environment before, when `commit` still has it. Where the Git
+ * host's pipeline has a deploy job of a known name, only this environment's own job counts: the same
+ * file can hold or include another environment's, and the user's own.
+ */
+export async function oldPipeline(
+  plan: DeployPlan,
+  commits: Pick<Commits, "files" | "texts">,
   commit: string,
 ): Promise<string | undefined> {
-  const entries = (await commits.files(commit)).filter(({ path }) => path === cicd.workflowPath);
-  // Some Git hosts have one file for everything, which may be the user's own.
-  const text = (await commits.texts(entries)).get(cicd.workflowPath);
-  return text !== undefined && /opscrew/i.test(text) ? cicd.workflowPath : undefined;
+  const { workflowPath, provider } = plan.cicd;
+  const entries = (await commits.files(commit)).filter(({ path }) => path === workflowPath);
+  const text = (await commits.texts(entries)).get(workflowPath);
+  const ours = (part: string) => /opscrew/i.test(part);
+  if (text === undefined || !ours(text)) return undefined;
+  const job = PIPELINES[provider].deployJob?.name(plan);
+  if (job === undefined) return workflowPath;
+  let pipeline: unknown;
+  try {
+    pipeline = parse(text, { logLevel: "error" });
+  } catch {
+    // Nobody can say which jobs such a file has: better one warning too many.
+    return workflowPath;
+  }
+  const found = jobsNamed(pipeline, job);
+  return found.some((part) => ours(JSON.stringify(part) ?? "")) ? workflowPath : undefined;
 }
 
 /** `paths` for a warning, the rest of a long list counted. */
@@ -451,10 +482,11 @@ export async function releaseApp(
   const plan = await readArtifact("plan", deps.paths.files.plan);
   const { environment } = deps.paths;
   const flags = await commandFlags(deps.paths.root, environment, deps.paths.app);
+  const envSet = `opscrew env set ${environment}${await appFlag(deps.paths.root, deps.paths.app)}`;
   if (!releasedByUser(plan)) {
     throw refuse(
       `A pipeline deploys ${environment}, so there is nothing to release from this computer.`,
-      `Push to ${plan.cicd.branch} to deploy. To release from your own computer instead, run \`opscrew env set ${environment} --runner none --secrets server\`.`,
+      `Push to ${plan.cicd.branch} to deploy. To release from your own computer instead, run \`${envSet} --runner none --secrets server\`.`,
     );
   }
   requireNoRetarget({ plan }, "release");
@@ -474,7 +506,7 @@ export async function releaseApp(
     const server = await releaseServer(deps, plan);
     const run: Run = { deps, plan, environment, flags, server };
     let facts = await releaseFacts(server, plan);
-    requireReleaseServer(facts, plan, flags);
+    requireReleaseServer(facts, plan, flags, envSet);
     if (options.planOnly !== true) {
       const settled = await settleLastRun(run, facts, commit);
       if (settled !== undefined) return settled;

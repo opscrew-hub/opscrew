@@ -142,7 +142,13 @@ export async function releaseFacts(server: ReleaseServer, plan: DeployPlan): Pro
 const PACKAGES = { git: "git", flock: "util-linux", setsid: "util-linux" } as const;
 
 /** @throws OpsCrewError for a server that isn't set up for a release, with what to do there. */
-export function requireReleaseServer(facts: ReleaseFacts, plan: DeployPlan, flags: string): void {
+export function requireReleaseServer(
+  facts: ReleaseFacts,
+  plan: DeployPlan,
+  flags: string,
+  /** `opscrew env set` for this environment, with the app's flag when it needs one. */
+  envSet: string,
+): void {
   if (!facts.folder) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
@@ -156,7 +162,7 @@ export function requireReleaseServer(facts: ReleaseFacts, plan: DeployPlan, flag
       "PHASE_PRECONDITION",
       `${notAlone(facts.others.map((name) => harmless(name, 100)))} ${NOTHING_CHANGED}`,
       {
-        hint: `Give one of them a server of its own, or let a pipeline deploy this one: \`opscrew env set ${plan.environment?.name ?? "prod"} --runner server\`.`,
+        hint: `Give one of them a server of its own, or let a pipeline deploy this one: \`${envSet} --runner server\`.`,
       },
     );
   }
