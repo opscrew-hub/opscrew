@@ -613,6 +613,7 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
     };
     const live = await client.getResource(input.namespace, ref);
     if (live !== undefined && !isOwnResource(live, input)) notOwn.push(ref);
+    seen[ref.name] = secretVersion(live);
   }
 
   /** The volumes the plan makes new. */

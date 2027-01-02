@@ -1,6 +1,6 @@
 /**
  * A database OpsCrew runs in the app's namespace (feature 125): what keeps its volume safe, and the
- * wait for its StatefulSet. Nothing here deletes or replaces a volume.
+ * wait for its StatefulSet. Nothing here replaces a volume, and only {@link deleteVolume} deletes one.
  */
 import { durationText, listText, OpsCrewError, realSleep } from "@opscrew/core";
 import type { K8sWaitOptions } from "./apply";

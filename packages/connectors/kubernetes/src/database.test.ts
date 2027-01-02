@@ -5,7 +5,12 @@ import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import { parseAllDocuments } from "yaml";
 import { applyK8s } from "./apply";
-import { OPSCREW_DATABASE_COMPONENT, OPSCREW_DATABASE_LABEL, waitForStatefulSet } from "./database";
+import {
+  deleteVolume,
+  OPSCREW_DATABASE_COMPONENT,
+  OPSCREW_DATABASE_LABEL,
+  waitForStatefulSet,
+} from "./database";
 import { K8sPlanSchema } from "./hash";
 import { ownerLabels } from "./ownership";
 import { type PlanK8sInput, planK8s } from "./plan";
@@ -74,10 +79,13 @@ function namespaceWith(
     denied = () => false,
     refuse,
     inUse = () => false,
+    created = () => undefined,
   }: {
     denied?: (right: { verb: string; resource: string }) => boolean;
     refuse?: (applied: K8sResource) => { status: number; message: string } | undefined;
     inUse?: (deleted: K8sResource) => boolean;
+    /** Told of each object made, such as to change another one meanwhile. */
+    created?: (made: K8sResource) => void;
   } = {},
 ) {
   const objects = new Map(live.map((item) => [`${item.kind}/${item.metadata.name}`, item]));
@@ -90,7 +98,7 @@ function namespaceWith(
   const transport: K8sTransport = {
     clusterServer: "https://k8s.example.com:6443",
     clusterCaSha256: "a".repeat(64),
-    async request({ method, path, query, body }) {
+    async request({ method, path, query, body, headers }) {
       if (path.endsWith("/selfsubjectaccessreviews")) {
         const { namespace, verb, resource } = JSON.parse(body ?? "{}").spec.resourceAttributes;
         const extra = resource === "rolebindings" || resource === "serviceaccounts";
@@ -102,6 +110,21 @@ function namespaceWith(
       if (route === undefined || plural === undefined) return answer(404, { reason: "NotFound" });
       const verb = method === "GET" ? (name === undefined ? "list" : "get") : method.toLowerCase();
       if (denied({ verb, resource: plural })) return answer(403, { reason: "Forbidden" });
+      if (method === "POST") {
+        const made = JSON.parse(body ?? "{}") as K8sResource;
+        const key = `${route.kind}/${made.metadata.name}`;
+        if (objects.has(key)) return answer(409, { reason: "AlreadyExists" });
+        const status = { conditions: [{ type: "Complete", status: "True" }] };
+        const kept = {
+          ...made,
+          metadata: { ...made.metadata, uid: `uid-${made.metadata.name}` },
+          ...(route.kind === "Job" && { status }),
+        };
+        changes.push(`create ${key}`);
+        objects.set(key, kept);
+        created(kept);
+        return answer(201, kept);
+      }
       if (name === undefined) {
         const wanted = String(query?.labelSelector ?? "")
           .split(",")
@@ -120,6 +143,12 @@ function namespaceWith(
         const refused = refuse?.(applied);
         if (refused !== undefined) return answer(refused.status, { message: refused.message });
         const before = objects.get(key);
+        if (headers?.["Content-Type"]?.startsWith("application/merge-patch") && before) {
+          const metadata = { ...before.metadata, ...applied.metadata };
+          objects.set(key, { ...before, metadata });
+          changes.push(`mark ${key}`);
+          return answer(200, objects.get(key));
+        }
         const merged = {
           ...before,
           ...applied,
@@ -520,6 +549,13 @@ describe("destroy with the data", () => {
     expect([...objects.keys()]).toEqual(["PersistentVolumeClaim/blog-db-db"]);
   });
 
+  it("leaves one that took its place in the same moment", async () => {
+    const { client, objects, changes } = namespaceWith([withUid("volume-2")]);
+    await expect(deleteVolume(client, NAMESPACE, { name: DB, uid: "volume-1" })).rejects.toThrow();
+    expect(changes).toEqual([]);
+    expect(objects.size).toBe(1);
+  });
+
   it("says when the volume waits for a Pod that doesn't go", async () => {
     const { client, changes } = namespaceWith(everything(), {
       inUse: ({ kind }) => kind === "PersistentVolumeClaim",
@@ -564,6 +600,8 @@ describe("applyK8s with a database", () => {
       `apply PersistentVolumeClaim/${DB}`,
       `apply Service/${DB}`,
       `apply StatefulSet/${DB}`,
+      // That it was ready, and with what image.
+      `mark PersistentVolumeClaim/${DB}`,
       "apply Deployment/shop-web",
     ]);
   });
@@ -600,6 +638,119 @@ describe("applyK8s with a database", () => {
     expect(second.diffs.find(({ ref }) => ref.kind === "StatefulSet")?.change).toBe("update");
     await second.apply();
     expect(objects.get(`StatefulSet/${DB}`)).toMatchObject(pod("new"));
+  });
+});
+
+describe("applyK8s with new passwords of a database", () => {
+  const PASSWORDS = "shop-passwords";
+  const of = (component: string) => ({
+    ...ownerLabels(OWNER),
+    [OPSCREW_COMPONENT_LABEL]: component,
+  });
+  const job = (component = "passwords", name = PASSWORDS): K8sResource => ({
+    apiVersion: "batch/v1",
+    kind: "Job",
+    metadata: { name, namespace: NAMESPACE, labels: of(component) },
+    spec: { activeDeadlineSeconds: 600 },
+  });
+  const stored = (version: string): K8sResource => ({
+    ...secret,
+    metadata: { ...secret.metadata, resourceVersion: version },
+  });
+  const changing = async (namespace: ReturnType<typeof namespaceWith>) => {
+    const values = { POSTGRES_PASSWORD: password() };
+    const both = { "db.TO_POSTGRES_PASSWORD": password() };
+    const planned = await planK8s(
+      namespace.client,
+      input({
+        action: "rotate",
+        manifests: [web()],
+        secrets: [{ name: DB, labels, values }],
+        passwords: {
+          job: job(),
+          secret: { name: PASSWORDS, labels: of("passwords"), values: both },
+        },
+      }),
+    );
+    return () =>
+      applyK8s(namespace.client, planned.plan, {
+        approvedHash: planned.hash,
+        valueKey: VALUE_KEY,
+        secrets: { [DB]: values, [PASSWORDS]: both },
+        seen: planned.seen,
+      });
+  };
+
+  it("makes the Job before its Secret, and deletes both once the namespace has the new ones", async () => {
+    const namespace = namespaceWith([stored("1"), web()]);
+    await (await changing(namespace))();
+    expect(namespace.changes).toEqual([
+      `create Job/${PASSWORDS}`,
+      `create Secret/${PASSWORDS}`,
+      `apply Secret/${DB}`,
+      `delete Secret/${PASSWORDS}`,
+      `delete Job/${PASSWORDS}`,
+      "apply Deployment/shop-web",
+    ]);
+  });
+
+  it("writes no Secret that changed while the Job ran, and keeps the Job's own", async () => {
+    const namespace = namespaceWith([stored("1"), web()], {
+      created: ({ kind }) => {
+        if (kind === "Secret") namespace.objects.set(`Secret/${DB}`, stored("2"));
+      },
+    });
+    const error = await refusal((await changing(namespace))());
+    expect(error.message).toContain(`Secret "${DB}"`);
+    expect(error.message).toContain("The database has its new passwords, and no Secret was");
+    expect(namespace.changes).toEqual([`create Job/${PASSWORDS}`, `create Secret/${PASSWORDS}`]);
+  });
+
+  it("sends the version it saw, so a Secret that changes in that moment isn't written over", async () => {
+    let sent: string | undefined;
+    const namespace = namespaceWith([stored("1"), web()], {
+      refuse: ({ kind, metadata }) => {
+        if (kind !== "Secret") return undefined;
+        sent = metadata.resourceVersion;
+        return { status: 409, message: "the object has been modified" };
+      },
+    });
+    const error = await refusal((await changing(namespace))());
+    expect(sent).toBe("1");
+    expect(error.message).toContain("It was not written.");
+  });
+
+  it("changes nothing when another rotation left its Secret after the plan", async () => {
+    const namespace = namespaceWith([stored("1"), web()]);
+    const apply = await changing(namespace);
+    const theirs = { ...secret, metadata: { ...job().metadata, resourceVersion: "9" } };
+    namespace.objects.set(`Secret/${PASSWORDS}`, theirs);
+    expect((await refusal(apply())).message).toContain("Nothing was changed.");
+    expect(namespace.changes).toEqual([]);
+  });
+
+  it.each(["passwords", "release", "snapshot", "restore"])(
+    "doesn't start beside a Job of the app's %s that runs",
+    async (component) => {
+      const namespace = namespaceWith([stored("1"), web()]);
+      const apply = await changing(namespace);
+      const other = { ...job(component, "shop-other"), status: { active: 1 } };
+      namespace.objects.set("Job/shop-other", other);
+      const error = await refusal(apply());
+      expect(error.message).toContain('The Job "shop-other" of the app works with the database');
+      expect(namespace.changes).toEqual([]);
+    },
+  );
+
+  it("never prunes what an unfinished one left, unless the data goes too", async () => {
+    const left = { ...secret, metadata: job().metadata };
+    const { client } = namespaceWith([left, job(), web()]);
+    const pruned = async (more: Partial<PlanK8sInput>) =>
+      names((await planK8s(client, input({ manifests: [], secrets: [], ...more }))).plan.prune);
+    expect(await pruned({})).toEqual(["Deployment/shop-web"]);
+    expect(await pruned({ action: "destroy" })).toEqual(["Deployment/shop-web"]);
+    const all = await pruned({ action: "destroy", deleteData: true });
+    expect(all).toEqual(expect.arrayContaining([`Secret/${PASSWORDS}`, `Job/${PASSWORDS}`]));
   });
 });
 
