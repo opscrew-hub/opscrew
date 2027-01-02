@@ -1932,6 +1932,7 @@ function appRecordStep(
     second,
     publicPorts: desired.publicPorts,
     mailServer: desired.mailServer,
+    releasedByUser: desired.releasedByUser,
     loopbackPorts: desired.linuxGsmPorts?.filter((port) => !desired.publicPorts?.includes(port)),
     web: webOf(desired),
   });
@@ -1953,6 +1954,7 @@ function appRecordStep(
       : { previousDeployKey: second.previousDeployKey }),
     ...(record.publicPorts === undefined ? {} : { publicPorts: record.publicPorts.join(" ") }),
     ...(record.mailServer === undefined ? {} : { mailServer: record.mailServer }),
+    ...(record.releasedByUser === undefined ? {} : { releasedByUser: record.releasedByUser }),
     ...(record.loopbackPorts === undefined
       ? {}
       : { loopbackPorts: record.loopbackPorts.join(" ") }),
@@ -2817,10 +2819,12 @@ export function planHost(
       ? undefined
       : autoscaleStep(ctx.facts.autoscale, d.app, d.autoscale, d.planCopies),
     ...(d.runner === undefined
-      ? [
-          runnerSopsStep(f, d.app, d.sops, "root"),
-          ownRunnerStep(ctx, d.app, d.runner, d.repositoryUrl),
-        ]
+      ? d.keepsRunner === true
+        ? []
+        : [
+            runnerSopsStep(f, d.app, d.sops, "root"),
+            ownRunnerStep(ctx, d.app, d.runner, d.repositoryUrl),
+          ]
       : [
           ownRunnerStep(ctx, d.app, d.runner, d.repositoryUrl),
           runnerSopsStep(f, d.app, d.sops, "root"),
@@ -6077,6 +6081,8 @@ export function planRunner(
     drills?: DesiredDrills;
     drillsStorageRoot?: string;
     drillImage: string;
+    /** As `DesiredHost.keepsRunner`: no step for the runner the app has there. */
+    keepsRunner?: boolean;
   },
 ): HostPlan {
   const f = RunnerFactsSchema.safeParse(facts);
@@ -6113,7 +6119,11 @@ export function planRunner(
       input.drillsStorageRoot,
     ),
     // When removing both runner and sops, remove sops first so it can emit the removed recipient before rm -rf.
-    ...(runner?.data === undefined ? [sopsStep, runnerInstall] : [runnerInstall, sopsStep]),
+    ...(runner?.data !== undefined
+      ? [runnerInstall, sopsStep]
+      : input.keepsRunner === true
+        ? []
+        : [sopsStep, runnerInstall]),
   ].filter((item): item is HostStep => item !== undefined);
   const plan: HostPlan = {
     schemaVersion: HOST_PLAN_SCHEMA_VERSION,

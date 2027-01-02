@@ -56,6 +56,7 @@ import {
   MONGODB_REFUSED_KERNELS_TEXT,
   mongodbRefusesKernel,
   type OwnDeployTarget,
+  releasedByUser,
   servicesOn,
 } from "@opscrew/plan-schema";
 import { ordersInLocation } from "@opscrew/providers";
@@ -226,6 +227,8 @@ export interface OwnServerRun {
    * absent, a runner the app has on the server is removed.
    */
   runner?: AnyRunner;
+  /** The app's runner stays as it is, though the plan has none ({@link prepareOwnServer}). */
+  keepsRunner?: true;
   /** What that runner opens the encrypted file with ({@link runnerKey}). */
   runnerKey?: RunnerKey;
   /** The project's repository, for the runner's tokens and registrations (read when needed). */
@@ -418,7 +421,7 @@ export async function desiredHost(
   deps: Pick<PhaseDeps, "paths" | "runner" | "env" | "redactor" | "clock">,
   run: Pick<
     OwnServerRun,
-    "session" | "facts" | "target" | "webSources" | "runner" | "runnerKey"
+    "session" | "facts" | "target" | "webSources" | "runner" | "runnerKey" | "keepsRunner"
   > & {
     first?: Pick<FirstAppView, "plan">;
     /** The first app's description in place of `first`, for a read-only comparison without it. */
@@ -522,6 +525,8 @@ export async function desiredHost(
     ...(Object.keys(sysctl).length > 0 ? { sysctl } : {}),
     ...(tuning !== undefined ? { tuning } : {}),
     ...(run.runner !== undefined ? { runner: run.runner } : {}),
+    ...(run.keepsRunner === true ? { keepsRunner: true as const } : {}),
+    ...(releasedByUser(plan) ? { releasedByUser: true as const } : {}),
     ...(run.runnerKey !== undefined ? { sops: run.runnerKey.desired } : {}),
     ...(filtered && run.webSources !== undefined ? { webFilter: run.webSources } : {}),
     ...(homeMode(plan) && run.home !== undefined ? homeHost(plan, run.home) : {}),
@@ -850,6 +855,11 @@ export async function prepareOwnServer(
      * nor its key (a move, whose marker has to be there first).
      */
     runnerLater?: boolean;
+    /**
+     * The plan has no pipeline any more (`runner: none`, feature 123) while the app's runner is still
+     * there: it goes in a host plan of its own, once the app can be released without it.
+     */
+    keepsRunner?: boolean;
     /** The connection and inspection made earlier in this run ({@link connectForProvision}). */
     inspected?: OwnServerInspection;
     /**
@@ -956,6 +966,7 @@ export async function prepareOwnServer(
         ...(own.homeDir !== undefined ? { homeDir: own.homeDir } : {}),
       }),
     ...(step !== undefined ? { runner: step } : {}),
+    ...(input.keepsRunner === true ? { keepsRunner: true as const } : {}),
     ...(fileKey !== undefined ? { runnerKey: fileKey } : {}),
     repository: repo,
     ...(first !== undefined ? { first } : {}),
@@ -1746,7 +1757,7 @@ export async function applyOwnHostPlan(
       : `Set up "${app}" on ${where} (${plural(outcome.steps.length, "change")} applied).`,
   );
   if (switchesToWebFilter(run.facts, plan, input.plan.app.name, outcome.steps)) {
-    deps.reporter.warn(SWITCH_TO_FILTER_NOTE);
+    deps.reporter.warn(switchToFilterNote(releasedByUser(input.plan)));
   }
   return outcome;
 }
@@ -1769,8 +1780,8 @@ async function recordJoined(
 }
 
 /** Said after a running app switched to the web filter mode (published on IPv4 only). */
-export const SWITCH_TO_FILTER_NOTE =
-  "Your site stops answering on the server's IPv6 address only after the next deploy re-creates Caddy (until then the running Caddy still listens on IPv6 ports 80 and 443, around the web filter): merge the deploy pull request, or re-run the deploy workflow now.";
+export const switchToFilterNote = (released: boolean): string =>
+  `Your site stops answering on the server's IPv6 address only after the next deploy re-creates Caddy (until then the running Caddy still listens on IPv6 ports 80 and 443, around the web filter): ${released ? "merge the pull request, then run `opscrew release`" : "merge the deploy pull request, or re-run the deploy workflow now"}.`;
 
 /**
  * True when this apply installed the web filter for the first time on a server where the app

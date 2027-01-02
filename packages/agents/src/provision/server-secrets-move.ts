@@ -24,6 +24,7 @@ import {
   type DeployPlan,
   gameServerAgentOf,
   onGitHub,
+  releasedByUser,
   secretsOnServer,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
@@ -53,6 +54,7 @@ import {
   branchReadsStore,
   lookAtServerSecrets,
   movingBack,
+  namesAtHost,
   removeServerSecrets,
   type ServerSecretsWrite,
 } from "./server-secrets";
@@ -87,7 +89,7 @@ export interface HostCopies {
 /**
  * The secrets of a plan with `environment.secrets: server` that the Git host still has, by name alone:
  * those its deploy read there before, those this computer's record names and the dashboard's agents'
- * tokens. Nothing for any other plan.
+ * tokens. Where no pipeline deploys the app, what a build read there too. Nothing for any other plan.
  * @throws OpsCrewError when the host doesn't say.
  */
 export async function secretsLeftAtHost(
@@ -99,7 +101,7 @@ export async function secretsLeftAtHost(
   const before = await atGitHost(deps, plan);
   const record = await readSecretsRecord(deps);
   const named = (names: readonly string[]) => names.map((name) => deploySecretName(plan, name));
-  const stay = new Set(named(deploySecretNamesFor(plan)));
+  const stay = new Set(namesAtHost(plan));
   const names = [
     ...new Set([
       ...named(deploySecretNamesFor(deployedOverSsh(before))),
@@ -150,7 +152,10 @@ type MoveInput = Pick<ServerSecretsWrite, "command" | "phase" | "services">;
 /**
  * Ends a move to the app's server: once a deploy has read the store, deletes what the Git host still
  * has of those secrets, after an approval that lists their names, and says which values to replace
- * (D9). Until then, and when the user refuses, they stay. Nothing for any other plan.
+ * (D9). Until then, and when the user refuses, they stay. Nothing for any other plan. Where no pipeline
+ * deploys the app (`runner: none`), a release reads the server's alone, so they go without that wait.
+ * @throws OpsCrewError `APPROVAL_REFUSED` there when the user refuses, and `PHASE_PRECONDITION` when
+ * the host doesn't show all of them: the move stops, since the pipeline could still deploy.
  */
 export async function removeHostCopies(
   deps: PhaseDeps,
@@ -160,7 +165,15 @@ export async function removeHostCopies(
 ): Promise<void> {
   if (!secretsOnServer(plan)) return;
   const name = hostName(host);
+  const released = releasedByUser(plan);
   const { places, unread } = await secretsLeftAtHost(deps, plan, host);
+  if (unread !== undefined && released) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `OpsCrew can't look into the GitHub environment ${unread} with this token, so it doesn't know whether deploy secrets are left there.`,
+      { hint: 'Give the token "Environments: Read and write" for this repository.' },
+    );
+  }
   if (unread !== undefined) {
     deps.reporter.warn(
       `OpsCrew can't look into the GitHub environment ${unread} with this token, so it doesn't know whether deploy secrets are left there. Delete them there yourself once a deploy has worked.`,
@@ -169,9 +182,11 @@ export async function removeHostCopies(
   if (places.length === 0) return;
   const later = `run \`opscrew provision${await flagsOf(deps)}\` again: it then deletes them there`;
   const left = `${name} still has ${places.length === 1 ? "a deploy secret" : `${places.length} deploy secrets`} that the plan keeps on the app's own server`;
-  const { look } = await lookAtServerSecrets(deps, plan, input.services);
-  const read =
-    look.used === undefined ? false : await branchReadsStore(deps, plan, host.defaultBranch);
+  const readsStore = async () => {
+    const { look } = await lookAtServerSecrets(deps, plan, input.services);
+    return look.used === undefined ? false : branchReadsStore(deps, plan, host.defaultBranch);
+  };
+  const read = released || (await readsStore());
   if (read === undefined) {
     deps.reporter.warn(
       `${left}. OpsCrew couldn't read the deploy branch to see that its pipeline no longer needs them, so they stay. Check that \`git fetch\` works here, then ${later}.`,
@@ -210,12 +225,21 @@ export async function removeHostCopies(
     kind: "github-secrets",
     title: `Delete ${gone.length} deploy ${gone.length === 1 ? "secret" : "secrets"} from ${name} for ${repository}`,
     details: [
-      "The last deploy that worked read the deploy secrets on the app's own server, and the deploy branch's pipeline reads them nowhere else.",
+      released
+        ? "You release the app yourself now, and a release reads the deploy secrets on the app's own server. Only its old pipeline reads these."
+        : "The last deploy that worked read the deploy secrets on the app's own server, and the deploy branch's pipeline reads them nowhere else.",
       `Deleted from ${name} (names only):`,
       ...gone.map((place) => `  ${placeText(place)}`),
-      `Running a pipeline run from before the move at ${name} again no longer works: it looks for them there.`,
+      released
+        ? "The old pipeline no longer works without them."
+        : `Running a pipeline run from before the move at ${name} again no longer works: it looks for them there.`,
     ].join("\n"),
   });
+  if (!approval.approved && released) {
+    throw new OpsCrewError("APPROVAL_REFUSED", `The deploy secrets stay at ${name}.`, {
+      hint: "Approve their deletion to go on.",
+    });
+  }
   if (!approval.approved) {
     deps.reporter.warn(
       `${name} keeps them, so whoever reads its secrets there still has the app's. To delete them, ${later.replace(": it then deletes them there", "")}.`,
@@ -272,13 +296,15 @@ async function valuesToReplace(
       // `app` rotates each of them.
       if (name.startsWith("app:")) return false;
       if (IN_APP_ENV.has(kind) || STORAGE.has(name)) return values;
-      if (name === "deploy-key") return had(DEPLOY_SECRETS.sshKey);
+      // The move off a pipeline replaces the deploy key itself, right after this.
+      if (name === "deploy-key") return had(DEPLOY_SECRETS.sshKey) && !releasedByUser(plan);
       if (name === "access-token") return had(TUNNEL_DEPLOY_SECRETS.serviceTokenSecret);
       return name === "edge-origin-token" && had(DEPLOY_SECRETS.edgeOriginToken);
     })
     .map(({ name }) => name);
   // Elsewhere `opscrew rotate` stops, and `opscrew values set` takes a new value of any of the app's own.
-  const github = onGitHub(plan.cicd);
+  // Nor does a released app's rotation ask the Git host.
+  const github = onGitHub(plan.cicd) || releasedByUser(plan);
   const own = [
     ...(values
       ? plan.app.env

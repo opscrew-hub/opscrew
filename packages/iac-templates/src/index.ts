@@ -192,21 +192,22 @@ export {
 } from "./release/build";
 export { LOCAL_MARK, localImageBase, RELEASE_HOME } from "./release/local-image";
 export {
+  noteDeployedScript,
   RELEASE_ATTRIBUTES,
   RELEASE_REF,
   type ReleaseRun,
+  RUNNING_REF,
+  type RunKind,
+  releaseBusyScript,
   releaseCleanScript,
+  releasedFileScript,
   releaseFactsScript,
   releaseFollowScript,
   releaseRepository,
   releaseRepositoryScript,
-  releaseBusyScript,
   releaseSeenScript,
   releaseStartScript,
   releaseVersionsScript,
-  releasedFileScript,
-  RUNNING_REF,
-  type RunKind,
   VALUES_END,
 } from "./release/run";
 export * from "./release-task";

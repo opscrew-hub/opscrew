@@ -109,10 +109,11 @@ function providerTokens(plan: DeployPlan): string[] {
  * Checks at the Git host what would undo `environment.secrets: server`, before anything is changed;
  * nothing for any other plan. A stored recovery key is refused: it opens the committed recovery
  * copy, which holds the same values. A provider's token stored for runs of OpsCrew is warned of by its
- * name. Both are looked for in the repository and in the deploy's own environment there; an
- * organisation's or a group's secrets, and another environment's, aren't seen.
- * @throws OpsCrewError `PHASE_PRECONDITION` with a stored recovery key; the host's own error when it
- * can't say whether the repository has one.
+ * name, and refused too where no pipeline deploys the app (FR-12302). Both are looked for in the
+ * repository and in the deploy's own environment there; an organisation's or a group's secrets, and
+ * another environment's, aren't seen.
+ * @throws OpsCrewError `PHASE_PRECONDITION` with a stored recovery key, or such a token; the host's own
+ * error when it can't say whether the repository has one.
  */
 export async function requireServerSecrets(
   deps: Pick<PhaseDeps, "reporter">,
@@ -161,6 +162,16 @@ export async function requireServerSecrets(
   for (const name of providerTokens(plan)) {
     const place = await placeOf(name);
     if (place !== undefined) stored.push(`${name}${place}`);
+  }
+  if (releasedByUser(plan) && stored.length > 0) {
+    const them = stored.length === 1 ? "it" : "them";
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${repository} on ${host} has ${listText(stored)}. Whoever takes over ${host} can change the app's server with ${them}, which environment.runner "none" is there to prevent. Nothing was changed.`,
+      {
+        hint: `Keep ${them} on your own computer, delete ${them} on ${host}, then run the command again.`,
+      },
+    );
   }
   if (unread) {
     deps.reporter.warn(
@@ -509,12 +520,18 @@ function newerStore(command: string): OpsCrewError {
   );
 }
 
+/** The secrets a deploy of `plan` reads at the Git host: none where no pipeline deploys the app. */
+export function namesAtHost(plan: DeployPlan): string[] {
+  if (releasedByUser(plan)) return [];
+  return deploySecretNamesFor(plan).map((name) => deploySecretName(plan, name));
+}
+
 /** The names the record of this computer says the Git host has though `plan` keeps them on the server. */
 export async function recordedHostCopies(
   deps: Pick<PhaseDeps, "paths">,
   plan: DeployPlan,
 ): Promise<string[] | undefined> {
-  const stay = new Set(deploySecretNamesFor(plan).map((name) => deploySecretName(plan, name)));
+  const stay = new Set(namesAtHost(plan));
   return (await readSecretsRecord(deps))?.names.filter((name) => !stay.has(name));
 }
 
@@ -533,6 +550,14 @@ async function branchReads(
   const pipeline = await readWorkflowScripts(plan, read);
   if (pipeline === undefined) return "none";
   return pipeline.includes(DEPLOY_SECRETS_STORE) ? "store" : "host";
+}
+
+/** Whether the deploy branch, as the Git host has it, has the plan's pipeline; `undefined` unread. */
+export async function branchHasPipeline(
+  ...of: Parameters<typeof branchReads>
+): Promise<boolean | undefined> {
+  const reads = await branchReads(...of);
+  return reads === undefined ? undefined : reads !== "none";
 }
 
 /**
@@ -566,7 +591,9 @@ async function requireMovedOver(
     new OpsCrewError("PHASE_PRECONDITION", `${why} Nothing was changed.`, {
       hint: `${hint}, then run the command again.`,
     });
-  if (look.used === undefined && !noneRecorded) {
+  // A release reads the server's set alone: only a pipeline that is still there can bring one back.
+  const released = releasedByUser(plan);
+  if (!released && look.used === undefined && !noneRecorded) {
     throw refusal(
       "No deploy has read the deploy secrets on the app's own server yet, so the next one may still use the Git host's copies, with the old value.",
       "Merge OpsCrew's pull request and let the deploy pass",
@@ -575,6 +602,7 @@ async function requireMovedOver(
   // The plan schema refuses a promoted environment, so its pipeline is on its own branch.
   const reads = await branchReads(deps, plan, plan.cicd.branch);
   if (reads === "store" || (noneRecorded && reads !== "host")) return;
+  if (released && reads === "none") return;
   if (reads === undefined) {
     throw refusal(
       "OpsCrew couldn't read the deploy branch to see that its pipeline reads the deploy secrets on the app's own server, and not the Git host's copies, with the old value.",

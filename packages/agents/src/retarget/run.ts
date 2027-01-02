@@ -14,6 +14,7 @@ import { refuseBesideBenchmark } from "../benchmark/refusal";
 import type { PhaseDeps } from "../context";
 import { refuseEncryptedMove } from "../crypt";
 import { commandFlags } from "../environments/choice";
+import { requirePipeline } from "../environments/no-runner";
 import {
   hasGameMigration,
   requireNoGameMigration,
@@ -300,6 +301,7 @@ export async function runRetarget(
 ): Promise<RetargetResult> {
   const deps = await withMoveHostKeys(given, options.hostKey);
   const plan = await readArtifact("plan", deps.paths.files.plan);
+  requirePipeline(plan, deps.paths.environment, "move the app to another server");
   if (options.confirmOff !== undefined && plan.retarget === undefined) {
     requireConfirmOff(options.confirmOff, options.serverLost !== undefined);
   }

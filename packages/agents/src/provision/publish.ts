@@ -32,6 +32,7 @@ import {
   previewRecipeDir,
   previewWorkflowPath,
   type RenderedFile,
+  releaseScriptPath,
   renderWranglerConfig,
   runnerLabel,
   runtimeDir,
@@ -47,6 +48,7 @@ import {
   isServerlessProvider,
   type ManagedCloudProvider,
   onGitHub,
+  releasedByUser,
 } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import {
@@ -197,6 +199,14 @@ function nextStepLines(
   where: string,
   flag: string,
 ): string[] {
+  if (releasedByUser(plan)) {
+    return [
+      secretsStored === false
+        ? `${ready}, but OpsCrew has no record of storing the deploy secrets ${secretsKept(plan)}. **Run \`opscrew provision${flag}\` in a terminal in the project directory**, which stores them.`
+        : `${ready} and the deploy secrets are stored ${secretsKept(plan)}.`,
+      `**Merging this pull request deploys nothing: you release the app yourself.** Once it is merged, update your checkout of \`${plan.cicd.branch}\`, look at what changed and run \`opscrew release${flag}\` to deploy it to ${where}. After that, run \`opscrew verify${flag}\`.`,
+    ];
+  }
   return secretsStored === false
     ? [
         `${ready}, but OpsCrew has no record of storing the deploy secrets ${secretsKept(plan)}, so a deploy would fail.`,
@@ -223,6 +233,8 @@ interface DeploySetupBodyOptions {
   agentNote?: string;
   /** What the app still needs in its own code before its first deploy, on a managed cloud. */
   appNote?: string | undefined;
+  /** The files this run changes: an old pipeline among them goes (`runner: none`). */
+  files?: readonly string[];
 }
 
 /**
@@ -248,6 +260,9 @@ function deployWorkflowLine(
   plan: DeployPlan,
   arrives: { promoted: boolean; text: string },
 ): string {
+  if (releasedByUser(plan)) {
+    return `- \`${releaseScriptPath(plan)}\`: what \`opscrew release\` runs on the server, which starts a version and rolls back when its health check fails. No pipeline deploys the app.`;
+  }
   const path = `\`${plan.cicd.workflowPath}\``;
   if (arrives.promoted) {
     return `- ${path}: deploys ${arrives.text}, rolling back when the health check fails.`;
@@ -256,6 +271,10 @@ function deployWorkflowLine(
   const { rollsBack } = PIPELINES[plan.cicd.provider];
   return `- ${path}: builds the image, pushes it to ${registry} and deploys it on ${arrives.text}, ${rollsBack}.`;
 }
+
+/** The line on the old pipeline of an app its user releases now. */
+const removedPipelineLine = (plan: DeployPlan, flag: string): string =>
+  `- \`${plan.cicd.workflowPath}\`: removed, so a push no longer starts a deploy. From now on you deploy the app with \`opscrew release${flag}\` (environment.runner "none").`;
 
 /**
  * Pull request body for the generated deployment files. `secretsStored` (default true) says
@@ -324,6 +343,9 @@ export function deploySetupPullRequestBody(
       ? `- \`${runtime}/\`: Docker Compose and Caddy configuration for the server, and the Cloudflare Tunnel connector (\`cloudflared/compose.yaml\`; its token is only on the server).`
       : `- \`${runtime}/\`: Docker Compose and Caddy configuration for the server.`,
     deployWorkflowLine(plan, arrives),
+    ...(releasedByUser(plan) && options.files?.includes(plan.cicd.workflowPath)
+      ? [removedPipelineLine(plan, flag)]
+      : []),
     ...(home && onGitHub(plan.cicd) ? [outsideCheckLine(flag)] : []),
     pinsServerAddress(plan)
       ? `- \`${file}\`: the deployment plan. The server's address${home ? " on your home network" : ""} and its SSH host key are in \`${plan.cicd.workflowPath}\`, so everyone who can read the repository sees them.`
@@ -1427,6 +1449,10 @@ const ownWorkflows = (plan: DeployPlan): string[] => [
   CHECK_WORKFLOW_PATH,
 ];
 
+/** Those OpsCrew writes: no deploy workflow for an app its user releases, whose old one only goes. */
+const writtenWorkflows = (plan: DeployPlan): string[] =>
+  ownWorkflows(plan).filter((path) => !releasedByUser(plan) || path !== plan.cicd.workflowPath);
+
 /**
  * True when `path` is one of the repository files written for the encrypted recovery copy
  * (`copy`, `opscrew/.sops.yaml`, or `.gitattributes`). Reused by {@link changeGroups} and
@@ -1470,6 +1496,12 @@ function changeGroups(plan: DeployPlan, copy: string, flag: string): ChangeGroup
           ? outsideCheckLine(flag)
           : `- \`${OUTSIDE_CHECK_WORKFLOW_PATH}\`: removed, since no app of this repository is at home any more.`,
       ],
+    },
+    {
+      // An app its user releases has none, so this is the old one going.
+      has: (path) => releasedByUser(plan) && path === plan.cicd.workflowPath,
+      phrase: named("no deploy pipeline any more"),
+      lines: () => [removedPipelineLine(plan, flag)],
     },
     {
       // The scheduled check matched above.
@@ -1552,13 +1584,17 @@ function deploymentUpdate(
   const phrase =
     groups.length === 1 && only !== undefined ? only.phrase(byGroup.get(only) ?? []) : undefined;
   const subject = phrase !== undefined ? `${phrase} for ${app}` : `update the deployment of ${app}`;
-  const workflowChanged = changes.some(({ path }) => ownWorkflows(plan).includes(path));
+  const workflowChanged = changes.some(({ path }) => writtenWorkflows(plan).includes(path));
   // A server at home whose outside check arrives now: the router's settings come before the merge.
   const router =
     homeMode(plan) && changes.some(({ path }) => path === OUTSIDE_CHECK_WORKFLOW_PATH)
       ? [...homeRouterLines(plan, options.flag), ""]
       : [];
-  const moved = movedImageLines(options.moved, "at the deploy after the merge", "markdown");
+  const moved = movedImageLines(
+    options.moved,
+    releasedByUser(plan) ? "at your next release after the merge" : "at the deploy after the merge",
+    "markdown",
+  );
   const body = [
     `This pull request updates the deployment of **${app}** that OpsCrew generated from \`${file}\`:`,
     "",
@@ -1581,6 +1617,12 @@ function deploymentUpdate(
             `Merging it deploys nothing by itself: a new version goes live with \`opscrew provision${options.flag}\`, once the workflow has built its image.`,
           ]
         : [
+            ...(releasedByUser(plan)
+              ? [
+                  `Merging it deploys nothing by itself: once it is merged, update your checkout of \`${plan.cicd.branch}\` and run \`opscrew release${options.flag}\`.`,
+                  "",
+                ]
+              : []),
             options.secretsStored
               ? `Nothing else is needed before merging: the deploy secrets are stored ${secretsKept(plan)}.`
               : `OpsCrew has no record of storing the deploy secrets ${secretsKept(plan)}, so a deploy would fail. **Before merging, run \`opscrew provision${options.flag}\` in a terminal in the project directory.**`,
@@ -1711,11 +1753,17 @@ export async function publishDeploySetup(
   // plan file may be on the base branch already, as `opscrew adapt` commits it.
   const workflow =
     plan.environment?.previews !== undefined ? previewWorkflowPath(plan) : plan.cicd.workflowPath;
+  /** Nothing of a pipeline came before: an app its user releases from the start has its script alone. */
+  const first = (changes: readonly PathChange[]) =>
+    releasedByUser(plan)
+      ? changes.some(({ added, path }) => added && path === releaseScriptPath(plan)) &&
+        !changes.some(({ path }) => path === workflow)
+      : changes.some((change) => change.added && change.path === workflow);
   // The review lists' checks, over the files as this run wrote them (the recovery copy is encrypted).
   const written = paths.filter((path) => !recovery.some((file) => file.path === path));
   const workflowCheck = await checkWorkflowFiles(
     deps.paths.root,
-    ownWorkflows(plan).filter((path) => written.includes(path)),
+    writtenWorkflows(plan).filter((path) => written.includes(path)),
   );
   const checks: ReviewChecks = {
     secrets: await scanSecrets(deps, deps.paths.root, written),
@@ -1743,7 +1791,7 @@ export async function publishDeploySetup(
     paths,
     what: "the deployment files",
     describe: (changes, moved) =>
-      changes.some((change) => change.added && change.path === workflow)
+      first(changes)
         ? firstSetup(changes)
         : deploymentUpdate(plan, deps.version, changes, {
             copy,

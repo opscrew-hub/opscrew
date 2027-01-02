@@ -149,7 +149,7 @@ export async function removeGitHubWorkflow(
     (await deps.runner.run("git", ["-C", deps.paths.root, "show", `:${path}`])).stdout;
   if (!OPSCREW_WORKFLOW.test(content)) return [];
   await rm(file, { force: true });
-  const scripts = await removeScripts(deps, content);
+  const scripts = await removePipelineScripts(deps, content);
   const { displayName, texts } = gitPlatformByCicdProvider(plan.cicd.provider);
   deps.reporter.info(
     `The repository is on ${displayName} now, so the ${texts.changeRequestNoun} removes ${path}${scripts.length === 0 ? "" : " and the scripts it ran"}. The old repository on GitHub keeps its workflow and deploy secrets, and can still deploy from there: delete the secrets in its Settings > Secrets and variables > Actions (and Settings > Environments), or turn Actions off in Settings > Actions.`,
@@ -159,16 +159,18 @@ export async function removeGitHubWorkflow(
 
 /**
  * Deletes the repository scripts the removed `workflow` ran, with the Git attributes beside them,
- * and answers their paths: those Git tracks that nobody edited.
+ * and answers their paths: those Git tracks that nobody edited, without `kept`, which the plan needs.
  */
-async function removeScripts(
+export async function removePipelineScripts(
   deps: Pick<PhaseDeps, "paths" | "runner">,
   workflow: string,
+  kept: readonly string[] = [],
 ): Promise<string[]> {
   const run = pipelineScripts(workflow);
   const attributes = run.map((path) => `${posix.dirname(path)}/.gitattributes`);
   const removed: string[] = [];
   for (const path of await trackedFiles(deps, [...new Set([...run, ...attributes])])) {
+    if (kept.includes(path)) continue;
     const file = join(deps.paths.root, path);
     const text = await readTextIfExists(file);
     if (text !== undefined && parseMarker(text)?.digest !== contentDigest(text)) continue;
@@ -1295,6 +1297,7 @@ export async function publishPlatformDeployment(
   const title = `Add OpsCrew deployment setup for ${plan.app.name}`;
   const body = deploySetupPullRequestBody(plan, deps.version, {
     secretsStored: input.secretsStored,
+    files: input.files,
     ...(input.agentNote !== undefined ? { agentNote: input.agentNote } : {}),
   });
   const cr = await publishPlatformChangeRequest(deps, setup, {

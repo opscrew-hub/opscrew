@@ -51,7 +51,8 @@ const META: Record<AppControlVerb, { summary: string; description: string[] }> =
       "",
       "Stops and starts the last deployed containers with their existing image and values.",
       "Restarting applies no change to Compose files, images or environment values: run a deploy",
-      "(`opscrew values set --redeploy`, `opscrew provision`, or push a commit) for that.",
+      "(`opscrew values set --redeploy`, `opscrew provision`, or push a commit; where you release",
+      "the app yourself, `opscrew release`) for that.",
     ],
   },
 };

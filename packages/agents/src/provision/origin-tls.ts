@@ -6,6 +6,7 @@
  * self-signed client certificate) and kept with the generated values; Cloudflare's side goes
  * through the shared Cloudflare plan; the server gets the files with the deploy.
  */
+
 import { createPrivateKey } from "node:crypto";
 import { posix } from "node:path";
 import {
@@ -42,11 +43,16 @@ import {
   tunnelMode,
   usesOriginMtls,
 } from "@opscrew/iac-templates";
-import { cloudflareAccessAdminPortsOf, type DeployPlan } from "@opscrew/plan-schema";
+import {
+  cloudflareAccessAdminPortsOf,
+  type DeployPlan,
+  releasedByUser,
+} from "@opscrew/plan-schema";
 import { CERTIFICATE_WARN_DAYS, daysLeft } from "@opscrew/secops";
 import { parse } from "yaml";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
+import { commandFlags } from "../environments/choice";
 import { planFile } from "../runners/words";
 import {
   appServerShell,
@@ -920,10 +926,18 @@ export function serverNeedsCertificate(
  */
 export async function deployRenewedCertificate(
   deps: Pick<PhaseDeps, "audit" | "paths" | "reporter" | "redactor">,
-  github: Pick<GitHubSetup, "api" | "owner" | "repo">,
+  /** Absent for an app its user releases, whose Git host starts no deploy. */
+  github: Pick<GitHubSetup, "api" | "owner" | "repo"> | undefined,
   plan: Pick<DeployPlan, "cicd" | "environment">,
   phase: PhaseName,
 ): Promise<void> {
+  if (releasedByUser(plan) || github === undefined) {
+    const { root, environment, app } = deps.paths;
+    deps.reporter.info(
+      `The app's server has the renewed origin certificate among its deploy secrets, and still serves the previous one. Run \`opscrew release --again${await commandFlags(root, environment, app)}\` to start the running version again with the new one.`,
+    );
+    return;
+  }
   const deploySource = plan.environment?.deploySource;
   if (deploySource?.from === "promote") {
     const { environment } = deps.paths;

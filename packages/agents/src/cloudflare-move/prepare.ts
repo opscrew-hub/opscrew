@@ -16,6 +16,7 @@ import { readUptimeRecord } from "../check/uptime";
 import type { PhaseDeps } from "../context";
 import { lookupPublishedDs } from "../domain/connect-dns";
 import { commandFlags } from "../environments/choice";
+import { requirePipeline } from "../environments/no-runner";
 import { requireNoCopiesElsewhere, requireNoRemovedServers } from "../move/copies";
 import { refuseMailServer } from "../shared/mail-server";
 import { firstCopies, measureBuckets, moveBuckets } from "./buckets";
@@ -76,6 +77,11 @@ export async function prepareMove(
   const session = await openMoveSession(deps, { ...options, command: MOVE_COMMAND });
   requirePreparing(session);
   for (const { plan } of session.environments) {
+    requirePipeline(
+      plan,
+      plan.environment?.name ?? "prod",
+      "move the app's zone to another Cloudflare account",
+    );
     refuseMailServer(
       plan,
       MOVE_COMMAND,

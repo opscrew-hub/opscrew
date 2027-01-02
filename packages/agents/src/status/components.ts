@@ -18,6 +18,7 @@ import {
   poolerName,
   postgresPooler,
   publicAdminPortsOf,
+  releasedByUser,
   replicasOn,
   webProcessOf,
 } from "@opscrew/plan-schema";
@@ -324,6 +325,9 @@ export function componentStatusLines(
   below: ReadonlyMap<string, readonly string[]> = new Map(),
 ): string[] {
   const on = onServer(plan, server);
+  const again = releasedByUser(plan)
+    ? "run `opscrew release --again`"
+    : "re-run the deploy workflow";
   const game =
     server === APP_SERVER && linuxGsmOf(plan) !== undefined
       ? [
@@ -357,13 +361,11 @@ export function componentStatusLines(
     ),
     ...(status.onEdgeNetwork !== undefined && status.onEdgeNetwork.length > 0
       ? [
-          `  Isolation: ${listText(status.onEdgeNetwork)} ${status.onEdgeNetwork.length === 1 ? "is" : "are"} still on the shared edge network (${EDGE_PROJECT}); re-run the deploy workflow to isolate the app behind its own proxy`,
+          `  Isolation: ${listText(status.onEdgeNetwork)} ${status.onEdgeNetwork.length === 1 ? "is" : "are"} still on the shared edge network (${EDGE_PROJECT}); ${again} to isolate the app behind its own proxy`,
         ]
       : []),
     ...(status.missingAppProxy === true
-      ? [
-          `  Proxy (${APP_KAMAL_PROXY_SERVICE}): not running; re-run the deploy workflow to start the app's proxy`,
-        ]
+      ? [`  Proxy (${APP_KAMAL_PROXY_SERVICE}): not running; ${again} to start the app's proxy`]
       : []),
   ];
 }

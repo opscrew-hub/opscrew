@@ -6,6 +6,7 @@ import { AppNameSchema, type DeployPlan, onGitHub } from "@opscrew/plan-schema";
 import { parse } from "yaml";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
+import { requirePipeline } from "../environments/no-runner";
 import { readStrict } from "../rotate/values-pending";
 import { planFile } from "../runners/words";
 import { workflowDigestAt } from "../shared";
@@ -74,6 +75,11 @@ export async function postgresRepository(
   plan: DeployPlan,
   at?: string,
 ) {
+  requirePipeline(
+    plan,
+    deps.paths.environment,
+    "rebuild the app's PostgreSQL for another image or version",
+  );
   if (!onGitHub(plan.cicd))
     throw stop("PostgreSQL cutover currently requires a generated GitHub Actions deployment.");
   const git = await requireGitRepo(deps);

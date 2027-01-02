@@ -148,7 +148,10 @@ const keyed = (stdout: string) =>
   });
 
 /** Reads {@link ReleaseFacts}. */
-export async function releaseFacts(server: ReleaseServer, plan: DeployPlan): Promise<ReleaseFacts> {
+export async function releaseFacts(
+  server: Pick<ReleaseServer, "shell">,
+  plan: DeployPlan,
+): Promise<ReleaseFacts> {
   const result = await server.shell.run(releaseFactsScript(plan), { timeoutMs: 120_000 });
   if (result.exitCode !== 0) throw unread("what the app's server runs", result.stderr);
   const { runId, runCommit, runWhat, runImage, runBusy, runResult, runSeen, ...facts } =

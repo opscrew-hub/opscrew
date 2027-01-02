@@ -144,6 +144,8 @@ export async function cloudRunnerPlan(
   repository: () => Promise<RunnerPlace | RunnerRepository>,
   /** Takes, and where needed asks for, the key of the encrypted file ({@link runnerKey}). */
   asks = false,
+  /** Leaves the app's runner as it is ({@link applyCloudRunner}'s `keepsRunner`). */
+  keepsRunner = false,
 ): Promise<
   | {
       plan: HostPlan;
@@ -180,6 +182,7 @@ export async function cloudRunnerPlan(
       ...(runner !== undefined ? { runner } : {}),
       ...(key !== undefined ? { sops: key.desired } : {}),
       ...(drills !== undefined ? { drills } : {}),
+      ...(keepsRunner ? { keepsRunner } : {}),
     }),
   };
 }
@@ -228,13 +231,25 @@ export async function applyCloudRunner(
     later?: LaterPlan[];
     /** The repository {@link checkCloudRunner} read; otherwise read when a removal needs it. */
     repository?: RunnerRepository | undefined;
+    /**
+     * The plan has no pipeline any more (`runner: none`, feature 123) while the app's runner is still
+     * there: it goes in a later step, once the app can be released without it.
+     */
+    keepsRunner?: boolean;
   },
 ): Promise<HostPlanOutcome | undefined> {
   const { plan, services, command } = input;
   const installs = plan.environment?.runner === "server";
   const drills = plan.snapshots?.drills?.schedule !== undefined;
   const repo = lazyRepository(deps, services, input.repository);
-  const planned = await cloudRunnerPlan(deps, plan, services, repo, true);
+  const planned = await cloudRunnerPlan(
+    deps,
+    plan,
+    services,
+    repo,
+    true,
+    input.keepsRunner === true,
+  );
   if (planned === undefined) {
     // Without the server's address there is no runner or drill of this computer's to remove either.
     if (!installs && !drills) return undefined;
@@ -328,7 +343,7 @@ export async function applyCloudRunner(
     deps.reporter.success(
       installs
         ? "The server's runner is installed; the deploy job runs on the server now."
-        : "The server's runner is removed; the deploy job no longer runs on the server.",
+        : "The server's runner is removed; no deploy job runs on the server any more.",
     );
   }
   reportRunnerSopsOutcome(deps, outcome, plan);

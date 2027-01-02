@@ -59,6 +59,26 @@ export function releaseRepository(plan: DeployPlan): string {
   return `${home(plan)}/repo.git`;
 }
 
+/**
+ * In the app's folder, the image the last pipeline started and the commit it was built from, which the
+ * image itself doesn't say: `<image> <commit>`. It counts only while that image is the running one.
+ */
+const DEPLOYED = `${RELEASE_HOME}/deployed`;
+
+/** Notes that the running `image` was built from `commit`, for the first release's list of changes. */
+export function noteDeployedScript(plan: DeployPlan, image: string, commit: string): string {
+  if (!/^[0-9a-f]{40,64}$/.test(commit)) throw new Error("not a commit");
+  const file = `${appDir(plan)}/${DEPLOYED}`;
+  return [
+    "set -eu",
+    "umask 077",
+    `mkdir -p ${home(plan)}`,
+    `printf '%s %s\\n' ${shellQuote(image)} ${commit} > ${file}.new`,
+    `mv -f ${file}.new ${file}`,
+    "",
+  ].join("\n");
+}
+
 /** Prints `key=value` lines on what the server has, runs and last released ({@link ReleaseFacts}). */
 export function releaseFactsScript(plan: DeployPlan): string {
   const run = `${home(plan)}/run`;
@@ -82,7 +102,11 @@ export function releaseFactsScript(plan: DeployPlan): string {
     `echo "disk=$(for dir in /var/lib/docker /var/lib/containerd ${appDir(plan)}; do if [ -d "$dir" ]; then df -Pm "$dir" 2> /dev/null | awk 'NR == 2 { print $4 }'; fi; done | sort -n | head -n 1)"`,
     `image="$(sed -n 's/^APP_IMAGE=//p' ${appDir(plan)}/.env 2> /dev/null | head -n 1)"`,
     'echo "image=$image"',
-    `if [ -n "$image" ]; then echo "running=$(docker image inspect --format '{{index .Config.Labels "${COMMIT_LABEL}"}}' "$image" 2> /dev/null || true)"; fi`,
+    'if [ -n "$image" ]; then',
+    `  running="$(docker image inspect --format '{{index .Config.Labels "${COMMIT_LABEL}"}}' "$image" 2> /dev/null || true)"`,
+    `  if [ -z "$running" ] && read -r noted commit 2> /dev/null < ${appDir(plan)}/${DEPLOYED} && [ "$noted" = "$image" ]; then running="$commit"; fi`,
+    '  echo "running=$running"',
+    "fi",
     `if [ -d ${run} ]; then`,
     `  echo "runId=${first("id")}"`,
     `  echo "runCommit=${first("commit")}"`,

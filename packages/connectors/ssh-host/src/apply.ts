@@ -1104,6 +1104,7 @@ const ClaimSchema = z
     homeIpv4: z.boolean().optional(),
     publicPorts: spaceList.optional(),
     mailServer: z.literal(true).optional(),
+    releasedByUser: z.literal(true).optional(),
     loopbackPorts: spaceList.optional(),
     web: z.literal(false).optional(),
   })

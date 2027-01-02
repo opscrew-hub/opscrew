@@ -42,6 +42,7 @@ import {
   isCloudProvider,
   onGitHub,
   postgresReplica,
+  releasedByUser,
 } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import { defaultTcpConnect, formatUtc } from "@opscrew/secops";
@@ -49,6 +50,7 @@ import { closeAgain } from "../app-control/maintenance";
 import { readMaintenancePage } from "../app-control/maintenance-page";
 import type { PhaseDeps } from "../context";
 import { destroyTexts } from "../destroy/texts";
+import { requirePipeline } from "../environments/no-runner";
 import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate";
 import { requireNoOtherPause, withDeploysPausedUntilDone } from "../move/deploys";
 import { refusedBeforeChange } from "../previews/host";
@@ -830,8 +832,14 @@ export async function restoreServerSnapshot(
     });
   }
   const keys = await restoredKeys(run, found.entry);
-  // Elsewhere than on GitHub OpsCrew never pauses the deploys, so there is no pause to respect.
+  // Elsewhere than on GitHub OpsCrew never pauses the deploys, so there is no pause to respect; nor
+  // where the user releases the app, whose server's own lock was looked at above.
   const repository = async () => {
+    requirePipeline(
+      run.plan,
+      environment,
+      `restore the whole server to ${id}, from before a credential on it was rotated,`,
+    );
     if (!onGitHub(run.plan.cicd)) {
       const { displayName } = gitPlatformByCicdProvider(run.plan.cicd.provider);
       throw new OpsCrewError(
@@ -888,7 +896,8 @@ export async function restoreServerSnapshot(
   if (relogin !== undefined) {
     await requireNoOtherPause(deps, relogin.github, run.plan, { own: hash, again, flags });
   }
-  const github = onGitHub(run.plan.cicd) ? await repository() : undefined;
+  const github =
+    onGitHub(run.plan.cicd) && !releasedByUser(run.plan) ? await repository() : undefined;
   const unread = new Set<string>();
   const requireAlone = async (last = false) => {
     await requireNoDeployAtWork(run, [APP_SERVER, extra?.name ?? APP_SERVER], again, { last });

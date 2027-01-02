@@ -104,6 +104,8 @@ export type SshKeyServices = SshKeyReach &
   (
     | { github: SshKeyGitHub; platform?: undefined }
     | { platform: GitPlatformSetup; github?: undefined }
+    // An app its user releases: no Git host has a part in its deploy key (feature 123).
+    | { github?: undefined; platform?: undefined }
   );
 
 /** What a key's rotation reaches besides the repository. */

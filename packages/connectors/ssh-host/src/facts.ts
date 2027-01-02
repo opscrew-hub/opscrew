@@ -67,6 +67,11 @@ export const AppRecordSchema = z.object({
   /** The app is a mail server, which needs the server to itself (feature 103). */
   mailServer: z.literal(true).optional(),
   /**
+   * The app's user releases it and no pipeline deploys it (feature 123), so it needs the server to
+   * itself: another app's pipeline has the same login there and could change what it runs.
+   */
+  releasedByUser: z.literal(true).optional(),
+  /**
    * A native game's LinuxGSM ports that aren't public (`<port>/<tcp|udp>`, such as its RCON port on
    * the loopback address), so no other game takes one while this game is stopped (feature 094);
    * absent when none.

@@ -19,6 +19,7 @@ import {
   isServerlessProvider,
   linuxGsmOf,
   readArtifact,
+  releasedByUser,
   webProcessOf,
 } from "@opscrew/plan-schema";
 import { defaultTcpConnect, type TcpConnect } from "@opscrew/secops";
@@ -101,6 +102,7 @@ import {
 } from "./portainer";
 import { verifyPreviews } from "./previews";
 import { appProcessCheck, appRunsLine, companionProcessChecks } from "./process";
+import { checkLastRelease } from "./release-check";
 import { verifySite } from "./serverless";
 import { serverChecks } from "./servers";
 import { checkWorkflowMatches } from "./workflow";
@@ -303,6 +305,15 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
     };
   };
 
+  const lastRelease = releasedByUser(plan)
+    ? () =>
+        checkLastRelease(
+          () => deployShell(deps, plan, options.remote ? { remote: options.remote } : {}),
+          plan,
+          flag,
+        )
+    : undefined;
+
   let url: string | undefined;
   let route: string[] = [];
   let checked: CheckResult[];
@@ -344,7 +355,11 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
         decision: "allow",
       });
     }
-    const deploy = await checkDeployRun({ plan, deployRuns });
+    const deploy = await checkDeployRun({
+      plan,
+      deployRuns,
+      ...(lastRelease === undefined ? {} : { lastRelease }),
+    });
     checked = [...skippedSiteChecks(), processCheck, deploy.check];
     latestDeployAt = deploy.latestDeployAt;
   } else {
@@ -417,6 +432,7 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
           await deployShell(deps, plan, options.remote ? { remote: options.remote } : {}),
         ),
       deployRuns,
+      ...(lastRelease === undefined ? {} : { lastRelease }),
     });
     latestDeployAt = outcome.latestDeployAt;
     closed = outcome.closed;

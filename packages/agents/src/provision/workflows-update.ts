@@ -13,6 +13,7 @@ import {
   isManagedCloudTarget,
   onGitHub,
   readArtifact,
+  releasedByUser,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
@@ -69,6 +70,9 @@ function unsupported(plan: DeployPlan): string | undefined {
             ? "on a hosting account"
             : `on ${serverlessName(target.provider)}`;
     return `\`opscrew workflows update\` writes the pipeline files of an app on a server or in your Kubernetes cluster; this app runs ${where}.`;
+  }
+  if (releasedByUser(plan)) {
+    return 'No pipeline deploys this app (environment.runner "none"): you release it with `opscrew release`, so it has no pipeline files to write. If its old pipeline is still in the repository, `opscrew provision` removes it.';
   }
   const ci = plan.cicd.provider;
   if (!CICD_HOSTS[ci].filtersPaths) {

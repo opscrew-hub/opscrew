@@ -56,3 +56,22 @@ export function requirePipelineSource(
     { hint: `Deploy ${environment} from a branch of its own (--from main --branch <branch>).` },
   );
 }
+
+/**
+ * Stops what only an environment with a deploy pipeline can do yet, by name and before anything
+ * changes: `what` completes "OpsCrew can't … an app that you release yourself yet".
+ */
+export function requirePipeline(
+  plan: Pick<DeployPlan, "environment">,
+  environment: string,
+  what: string,
+): void {
+  if (!releasedByUser(plan)) return;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `OpsCrew can't ${what} yet where you release the app yourself (environment.runner "none" of ${environment}): a deploy pipeline does part of it. Nothing was changed.`,
+    {
+      hint: `Give ${environment} its pipeline back first (\`opscrew env set ${environment} --runner server\`, then \`opscrew provision\`), and take it away again once this is done.`,
+    },
+  );
+}

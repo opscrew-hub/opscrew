@@ -3,6 +3,7 @@ import {
   type DeployPlan,
   EnvironmentSchema,
   readArtifact,
+  releasedByUser,
   resolveEnvironmentPaths,
 } from "@opscrew/plan-schema";
 import { refuseOnCloud } from "../shared/managed-cloud";
@@ -87,6 +88,8 @@ export async function withDeploySource(
   }
   if (canonicalJson(before) === canonicalJson(deploySource)) return plan;
   // Built from main again, it follows the branch its plan kept: no other environment's.
-  if (deploySource.from === "main") await requireBranchFree(own, plan.cicd.branch);
+  if (deploySource.from === "main") {
+    await requireBranchFree(own, plan.cicd.branch, releasedByUser(plan));
+  }
   return { ...plan, environment: EnvironmentSchema.parse({ ...plan.environment, deploySource }) };
 }

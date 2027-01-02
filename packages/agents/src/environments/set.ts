@@ -15,7 +15,7 @@ import { promotesNothing } from "../shared/git-platform";
 import { gitClient } from "../shared/github";
 import { refuseMailServer } from "../shared/mail-server";
 import { refuseOnCloud } from "../shared/managed-cloud";
-import { requireBranch } from "./branches";
+import { followsBranch, requireBranch, requireBranchFree } from "./branches";
 import { refuseClusterPromotion } from "./cluster-promotion";
 import { requireNoDependents } from "./no-runner";
 import { type RunnerAnswer, withRunner } from "./runner";
@@ -122,6 +122,10 @@ export async function setEnvironment(
   if (settings.runner !== undefined) {
     plan = await withRunner(paths, plan, settings.runner, settings.secrets);
     await requireNoDependents(paths, plan, "Nothing was changed.");
+    // With a pipeline again, each push to its branch deploys it: no other environment's then.
+    if (releasedByUser(before) && !releasedByUser(plan) && followsBranch(plan)) {
+      await requireBranchFree(paths, plan.cicd.branch);
+    }
   }
   const added = settings.encryptedFiles?.add ?? [];
   if (typeof settings.encryptedEnvFile === "string" || added.length > 0) {

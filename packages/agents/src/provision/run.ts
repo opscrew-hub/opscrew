@@ -68,6 +68,7 @@ import {
   onGitHub,
   type ProjectFacts,
   readArtifact,
+  releasedByUser,
   rendersServerFirewall,
   secretsOnServer,
   snapshotOffsiteOf,
@@ -189,6 +190,7 @@ import { provisionOwnSwarmPreviews } from "../previews/swarm";
 import { readPendingPromotion, readPromotion } from "../promote/record";
 import { planProvider, providerProfile, vpsConnector } from "../providers";
 import { promotionRecorded } from "../replica/stay-paused";
+import { ownHostPlans } from "../rotate/keys";
 import { readPendingStorageRotation } from "../rotate/storage";
 import { readStrict } from "../rotate/values-pending";
 import {
@@ -452,6 +454,16 @@ import { MANAGED_PLAN_SUFFIXES } from "./managed-plan";
 import { managedCacheConnected } from "./managed-values";
 import { monitoringHostPlans } from "./monitoring";
 import { markMeshNodesFiltered } from "./network";
+import {
+  checkOffPipeline,
+  forgetHeldKey,
+  offPipelineFollows,
+  protectionText,
+  removePipelineFile,
+  removeReleaseScript,
+  stillReachable,
+  takePipelineAway,
+} from "./off-pipeline";
 import { requireOfferedRuntime, warnDroppedRuntime } from "./offered-runtime";
 import { checkOffsiteWriteOnServers } from "./offsite-check";
 import { askApp, leftOnServer, type OnServer } from "./on-server";
@@ -573,6 +585,7 @@ import { movingBack, requireServerSecrets } from "./server-secrets";
 import { endMoveBack, removeHostCopies, requireAgentsAtHost } from "./server-secrets-move";
 import {
   provisionServerSecrets,
+  RELEASED_SECRETS_FOLLOW,
   REST_ON_SERVER,
   SERVER_SECRETS_FOLLOW,
 } from "./server-secrets-provision";
@@ -1320,7 +1333,9 @@ async function provisionFlow(
   // The user's registry login (Azure Pipelines needs it, Forgejo and Gitea may take a token), read
   // before any change; `--plan-only`, which changes nothing, only warns when it is missing.
   const refusable = onlyPlans(options);
-  const registryLogin = registryLoginSecrets(deps, plan, { planOnly: refusable });
+  // Without a pipeline the image is built and kept on the app's server: no registry is signed in to.
+  const released = releasedByUser(plan);
+  const registryLogin = released ? {} : registryLoginSecrets(deps, plan, { planOnly: refusable });
   const gitPlatform = onGitHub(plan.cicd)
     ? undefined
     : await setupGitPlatform(deps, plan, {
@@ -1329,7 +1344,7 @@ async function provisionFlow(
       });
   if (gitPlatform !== undefined) {
     await requireDashboardPart(root, plan);
-    await checkOwnRunner(deps, gitPlatform, plan);
+    if (!released) await checkOwnRunner(deps, gitPlatform, plan);
   }
   const github: GitHubSetup | undefined =
     gitPlatform === undefined ? await setupGitHub(deps, git, services) : undefined;
@@ -1419,6 +1434,7 @@ async function provisionFlow(
       : plan.move !== undefined
         ? await deployPauseOf(github, plan)
         : await readableDeployPause(github, plan);
+  await checkOffPipeline(deps, plan, { pause: paused, services });
   const pinned = paused?.reason === "rollback" ? paused : undefined;
   if (pinned !== undefined && plan.move !== undefined) {
     const resume = `opscrew rollback${await commandFlags(deps.paths.root, plan.environment?.name ?? "prod", plan.app.key)} --resume`;
@@ -1705,7 +1721,7 @@ async function provisionFlow(
           push: options.push !== false,
         })
       : undefined;
-  if (deployBranch !== undefined && !replaces) {
+  if (deployBranch !== undefined && !replaces && !released) {
     await requireRunnableBranch(deps, plan, {
       command: `opscrew provision${flags}`,
       git,
@@ -1845,6 +1861,7 @@ async function provisionFlow(
       phase,
       command,
       placesServices: phase === "provision",
+      keepsRunner: released,
       ...(early !== undefined ? { inspected: early } : {}),
       ...(cloudflare !== undefined ? { cloudflare } : {}),
     });
@@ -2800,7 +2817,16 @@ async function provisionFlow(
       later.push({ why: firstKey.waits, noPlan: "the run that applies this plan asks for it" });
     }
     if (secretsOnServer(plan) && options.secrets !== false) {
-      follows(deps, later, SERVER_SECRETS_FOLLOW);
+      follows(deps, later, released ? RELEASED_SECRETS_FOLLOW : SERVER_SECRETS_FOLLOW);
+      const taken = appUnmade
+        ? undefined
+        : await offPipelineFollows(deps, plan, {
+            host: gitPlatform ?? (github as GitHubSetup),
+            services,
+            phase,
+            command,
+          });
+      if (taken !== undefined) follows(deps, later, taken);
     }
     /** The host plan of the app's server, when it has one. */
     let appHost: HostPlanOutcome | undefined;
@@ -2950,6 +2976,7 @@ async function provisionFlow(
         planOnly: true,
         later,
         repository: runnerRepository,
+        keepsRunner: released,
       });
       hostPlanHash = appHost?.hash;
       const controller = { plan, services, phase, command, planOnly: true, later };
@@ -3028,14 +3055,16 @@ async function provisionFlow(
     });
     // The environment's runner on the runner machines it leaves and on its own: their host plans,
     // shown and saved.
-    const machines = await provisionRunnerMachines(deps, {
-      plan,
-      services,
-      phase,
-      command,
-      planOnly: true,
-      repository: machineRepository,
-    });
+    const machines = released
+      ? []
+      : await provisionRunnerMachines(deps, {
+          plan,
+          services,
+          phase,
+          command,
+          planOnly: true,
+          repository: machineRepository,
+        });
     const poolRecorded = (await readPoolRecord(deps.paths)) !== undefined;
     const poolUnread: NotChecked[] = [];
     const poolApproval =
@@ -3244,6 +3273,7 @@ async function provisionFlow(
         phase,
         command,
         placesServices: phase === "provision",
+        keepsRunner: released,
         inspected: handed,
         ...(cloudflare !== undefined ? { cloudflare } : {}),
       });
@@ -3519,6 +3549,7 @@ async function provisionFlow(
       phase,
       command,
       repository: runnerRepository,
+      keepsRunner: released,
     });
     if (host?.approval) {
       approvals.push(approvalEntry(host.approval));
@@ -3587,19 +3618,24 @@ async function provisionFlow(
   // 7c. The environment's runner: removed from each runner machine it left, then installed on its
   // own (`runner: host`), each machine's host plan approved by its hash; the server is ready for
   // the deploy job's SSH from there now.
-  const machines = await provisionRunnerMachines(deps, {
-    plan,
-    services,
-    phase,
-    command,
-    repository: machineRepository,
-  });
-  const machineApprovals = machines.flatMap((m) => (m.approval ? [m.approval] : []));
-  if (machineApprovals.length > 0) {
-    for (const approval of machineApprovals) approvals.push(approvalEntry(approval));
-    plan = record(machines.some((m) => m.applied) || host?.applied === true);
-    await writePlanIfChanged(deps, persisted(plan));
-  }
+  // Where the plan has no runner any more, they go only once the app can be released without them.
+  let machines: HostPlanOutcome[] = [];
+  const runnerMachines = async () => {
+    machines = await provisionRunnerMachines(deps, {
+      plan,
+      services,
+      phase,
+      command,
+      repository: machineRepository,
+    });
+    const machineApprovals = machines.flatMap((m) => (m.approval ? [m.approval] : []));
+    if (machineApprovals.length > 0) {
+      for (const approval of machineApprovals) approvals.push(approvalEntry(approval));
+      plan = record(machines.some((m) => m.applied) || host?.applied === true);
+      await writePlanIfChanged(deps, persisted(plan));
+    }
+  };
+  if (!released) await runnerMachines();
 
   // 7c-2. Servers on demand that the plan doesn't have any more (feature 100): deleted while `app`
   // still reaches them over the private network, and before anything is installed in their place.
@@ -3945,6 +3981,8 @@ async function provisionFlow(
         ? ({ restOnServer: true, about: REST_ON_SERVER } as const)
         : ({} as const);
       const atHost = async () => {
+        // No pipeline builds or deploys the app, so nothing of it is read there.
+        if (released) return;
         if (gitPlatform !== undefined) {
           // Where the host and known_hosts are pinned directly into the pipeline file, a run-time
           // variable can never redirect deploys; omit OPSCREW_HOST/OPSCREW_KNOWN_HOSTS.
@@ -3990,7 +4028,7 @@ async function provisionFlow(
         atHost,
         ...move,
       });
-      await removeHostCopies(deps, plan, host, move);
+      if (!released) await removeHostCopies(deps, plan, host, move);
     },
     where: { host: secretsTarget.host, owner: repoCoords.owner, repo: repoCoords.repo },
     noun: "server",
@@ -4033,6 +4071,34 @@ async function provisionFlow(
     plan = record(checkHost.applied || host?.applied === true);
     await writePlanIfChanged(deps, persisted(plan));
   }
+
+  // 9c. The old pipeline of an environment its user releases now (feature 123): its runner, the Git
+  // host's secrets and the deploy key it had, once the server can take a release. The file goes below.
+  const offPipeline = { host: gitPlatform ?? (github as GitHubSetup), services, phase, command };
+  if (released && secretsStored && options.secrets !== false) {
+    recoveryCopy =
+      (await takePipelineAway(deps, plan, {
+        ...offPipeline,
+        removeRunners: async (there) => {
+          if (there && ownServer) {
+            await ownHostPlans(deps, plan, command, {
+              provision: services,
+              engine: async () => engine,
+            })({ server: APP_SERVER, deployKey: deployKey.publicKeyOpenSsh });
+          } else if (there) {
+            const removed = await applyCloudRunner(deps, {
+              plan,
+              services,
+              phase,
+              command,
+              repository: runnerRepository,
+            });
+            if (removed?.approval) approvals.push(approvalEntry(removed.approval));
+          }
+          await runnerMachines();
+        },
+      })) ?? recoveryCopy;
+  } else if (!released) await forgetHeldKey(deps);
 
   // Where each service runs, once verify saw a deploy succeed and no move is under way.
   plan = withPlacement(plan);
@@ -4110,6 +4176,13 @@ async function provisionFlow(
     ...check.removed,
     // Moved off GitHub: the workflow GitHub would still run in a copy of the repository there goes.
     ...(await removeGitHubWorkflow(deps, plan)),
+    // The pipeline of an app its user releases now, and the release script of one with a pipeline again.
+    ...(await removePipelineFile(
+      deps,
+      plan,
+      files.map((f) => f.path),
+    )),
+    ...(await removeReleaseScript(deps, plan)),
     // Out of home with the repository's last app there: the outside check's workflow goes.
     ...(await removeUnusedOutsideCheck(deps, plan)),
     // Without OpsCrew's agent, its committed script and proxy settings go.
@@ -4196,7 +4269,12 @@ async function provisionFlow(
     renewed ||
     (!followsBranch(plan) &&
       serverNeedsCertificate(await readCloudflareRecord(deps.paths), served?.served));
-  if (certificateWaits && secretsStored && ctx.originTls !== undefined && github !== undefined) {
+  if (
+    certificateWaits &&
+    secretsStored &&
+    ctx.originTls !== undefined &&
+    (github !== undefined || released)
+  ) {
     // No deploy starts while a service moves: its window decides when the app's server changes.
     if (plan.move !== undefined && plan.move.step !== "switched") {
       deps.reporter.info(
@@ -4232,6 +4310,12 @@ async function provisionFlow(
   if (lbStage !== undefined && lbManaged) {
     const nextStep = loadBalancerNextStepNote(lbStage, command, lbHealthGate);
     if (nextStep !== undefined) deps.reporter.info(nextStep);
+  }
+  if (released) {
+    const left = await stillReachable(deps, plan, offPipeline);
+    const text = await protectionText(deps, plan, left);
+    if (left.length === 0) deps.reporter.success(text);
+    else deps.reporter.warn(text);
   }
   return {
     ...(applied.planHash ? { planHash: applied.planHash } : {}),

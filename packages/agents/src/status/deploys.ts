@@ -260,7 +260,11 @@ function pauseLines(
 ): string[] {
   const branch = plan.cicd.branch;
   if (pause === undefined) {
-    return [`  Deploys: on${pushesDeploy(plan) ? ` (each push to ${branch} deploys)` : ""}`];
+    return [
+      releasedByUser(plan)
+        ? `  Deploys: yours, with \`opscrew release${flag}\``
+        : `  Deploys: on${pushesDeploy(plan) ? ` (each push to ${branch} deploys)` : ""}`,
+    ];
   }
   const since = formatUtc(pause.since);
   if (pause.reason === "postgres-rebuild")

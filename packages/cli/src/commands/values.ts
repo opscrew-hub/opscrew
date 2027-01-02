@@ -619,16 +619,13 @@ function addChangeOptions(command: Command): Command {
     )
     .option(
       "--redeploy",
-      "Start the environment's deploy workflow afterwards (or wait for the pull or merge request when needed)",
+      "Start the environment's deploy workflow afterwards (or wait for the pull or merge request when needed); where you release the app yourself, start the running version again with the new values",
     )
     .option(
       "--redeploy-now",
       "Start the environment's deploy workflow on its current branch right away, even when a pull or merge request is needed or open",
     )
-    .option(
-      "--yes",
-      "In a script: store them in GitHub and propose the plan's change without asking",
-    )
+    .option("--yes", "In a script: store them and propose the plan's change without asking")
     .option(
       "--approve <hash>",
       "In a script, for deploy secrets kept on the app's own server: apply the plan an earlier run showed, by its hash",
