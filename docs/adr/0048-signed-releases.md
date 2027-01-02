@@ -21,7 +21,7 @@ that the host never had does (research R1, R2, R5).
 - **Trusted:** the keys in the approved plan, and root on the server.
 - **Not trusted:** everything the Git host sends, its SSH server included.
 - **Trusted after the check, and no more than the signer:** the commit that a signed tag names. Its scripts and Dockerfile run with
-  the rights of `deploy`, which is root in practice (ADR 0022). Before the check, nothing of it is even fetched.
+  the rights of `deploy`, which is root in practice (ADR 0022). Before the check, none of its files are even fetched.
 
 ### D2. A tag for each release
 
@@ -60,7 +60,7 @@ no value of the user's in it. What it goes by:
 | No listening port | a timer starts it; it only connects out |
 | A tag signed by a key in the plan | `git verify-tag` with that list alone, `gpg.minTrustLevel=fully`; the programs for GPG and X.509 are `false` |
 | It names the commit | the tag's own text, line by line; the host's refs are never asked again |
-| This deployment | the random id, made with the plan |
+| This deployment | the random id, made anew by each plan that installs it, so no tag of an earlier period counts |
 | A number higher than every one tried | the number file, written and flushed to the disk before the attempt; a missing or broken file stops everything |
 | Not expired | the server's clock, which must also be past the moment the tag was made |
 | Checked before anything of the commit runs | the order in D3 |
@@ -93,6 +93,8 @@ Those that give a server a key for one repository that only reads, added through
 ## Consequences
 
 - A release needs one command and a signature. A push no longer deploys.
+- A clock that is behind the tag's own date holds the release back. One that is behind, but past that date, can't be told from a
+  right one: an expired tag then counts once more, if its number was never tried.
 - A tag is tried once. When the fetch of its commit fails, or the server goes off in the middle, the user signs again.
 - A rollback by a signed tag takes the deployment files of the commit it names, as the signature says; wave 1's takes those that
   run now. Both use the kept image when it is there.
