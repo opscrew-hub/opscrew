@@ -7,6 +7,9 @@
  *   that is in no layer, history or log, and a scan;
  * - a second one, built by this computer's Docker and sent over, with this computer's secret;
  * - a build that needs more memory than its limit: only the build ends;
+ * - a Dockerfile that is a link out of the commit, and another app on the server: both refused;
+ * - a run that is killed in its build, as by a restart: its builder, secrets and files go;
+ * - the same commit released twice, which leaves the version from before it on the server;
  * - a connection cut while the image is sent: nothing of it stays, and the next try works;
  * - a connection cut in the middle of a release: it goes on alone, and the same command follows it to
  *   its end; one that fails without anybody watching is reported as failed.
@@ -16,10 +19,10 @@
  */
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { appendFile, writeFile } from "node:fs/promises";
+import { appendFile, rm, symlink, writeFile } from "node:fs/promises";
 import { NodeStreamRunner, OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { buildTag, IMAGES, LOCAL_MARK, localImageBase } from "@opscrew/iac-templates";
+import { buildRepository, IMAGES, LOCAL_MARK, localImageBase } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { afterAll, describe, expect, it } from "vitest";
 import { ensureDeployKey } from "../shared";
@@ -107,6 +110,8 @@ function dockerfile(o: { healthy?: boolean; wait?: number; build?: string } = {}
   return [
     `FROM ${IMAGES.busybox.ref}`,
     "ARG VITE_API_URL",
+    // A build that prints its secret.
+    'RUN --mount=type=secret,id=NPM_TOKEN echo "The token is $(cat /run/secrets/NPM_TOKEN)."',
     'RUN --mount=type=secret,id=NPM_TOKEN sha256sum < /run/secrets/NPM_TOKEN > /token && echo "$VITE_API_URL" > /api',
     // Something to send that doesn't compress.
     "RUN dd if=/dev/urandom of=/blob bs=1M count=24",
@@ -158,7 +163,12 @@ describe.skipIf(!RUN)("opscrew release over SSH (123)", () => {
       const tokens = { server: fakeSecret("gitlab-token"), computer: fakeSecret("github-token") };
       const w = await releaseProject(plan, {
         address,
-        files: { Dockerfile: dockerfile(), version: "v1\n" },
+        files: {
+          Dockerfile: dockerfile(),
+          version: "v1\n",
+          // The server's Git would write the script with Windows' line ends.
+          ".gitattributes": "*.sh text eol=crlf\n",
+        },
         env: {
           DOCKER_CONFIG: process.env.DOCKER_CONFIG,
           VITE_API_URL: "https://api.example.com",
@@ -202,7 +212,7 @@ describe.skipIf(!RUN)("opscrew release over SSH (123)", () => {
         expect(root("docker volume ls -q")).not.toContain("buildkit");
         expect(root("docker image ls --format '{{.Repository}}'")).not.toContain("opscrew-build");
         expect(app("ls .release/run").split("\n").sort()).toEqual(
-          expect.arrayContaining(["commit", "id", "log", "result"]),
+          expect.arrayContaining(["commit", "id", "log"]),
         );
         expect(app("ls .release/run")).not.toMatch(/files|build|values|scan/);
         for (const token of Object.values(tokens)) {
@@ -241,6 +251,7 @@ describe.skipIf(!RUN)("opscrew release over SSH (123)", () => {
       expect(root(`docker run --rm --entrypoint cat ${v1} /api`)).toBe("https://api.example.com");
       noSecretIn(v1);
       expect(said()).toMatch(/Trivy|CRITICAL|vulnerabilit/i);
+      expect(said()).toContain("The token is ***.");
       clean();
       // The app's own settings don't reach its build, nor the build's the app.
       expect(app("docker compose exec -T app env")).not.toContain("NPM_TOKEN");
@@ -255,7 +266,7 @@ describe.skipIf(!RUN)("opscrew release over SSH (123)", () => {
       expect(tokenIn(v2)).toBe(sum(tokens.computer));
       noSecretIn(v2);
       clean();
-      expect(hasImage(buildTag(plan))).toBe(false);
+      expect(docker(["image", "ls", "-q", buildRepository(plan)])).toBe("");
 
       // 3. A build over its limit ends alone. From here on without the scan, which takes long.
       await writeArtifact("plan", deps.paths.files.plan, {
@@ -276,6 +287,30 @@ describe.skipIf(!RUN)("opscrew release over SSH (123)", () => {
       await folder.commit("Broken", { Dockerfile: dockerfile({ build: "exit 3" }) });
       const broken = await failure(release({ build: { place: "server", memoryMb: 512 } }));
       expect(broken.message, said()).toContain("The image could not be built.");
+      clean();
+
+      // A Dockerfile that leads out of the commit would show the build another file of the server.
+      await rm(`${folder.root}/Dockerfile`);
+      await symlink("/etc/passwd", `${folder.root}/Dockerfile`);
+      await folder.commit("A link");
+      const link = await failure(release({ build: { place: "server", memoryMb: 1024 } }));
+      expect(link.message, said()).toContain("is a link out of the commit");
+      clean();
+      await rm(`${folder.root}/Dockerfile`);
+
+      // Another app that came to the server since the plan was made.
+      root("mkdir /srv/apps/blog && : > /srv/apps/blog/.env");
+      expect((await failure(release({ commit: second }))).message).toContain('also runs "blog"');
+      root("rm /srv/apps/blog/.env && rmdir /srv/apps/blog");
+
+      // A run that ends in its build without a word, as by a restart.
+      await folder.commit("Slow", { Dockerfile: dockerfile({ build: "echo waiting; sleep 300" }) });
+      const killed = failure(release({ build: { place: "server", memoryMb: 1024 } }));
+      await until(() => /^.*#\d+ [\d.]+ waiting$/m.test(said()));
+      expect(root("docker ps --format '{{.Names}}'")).toContain("buildkit");
+      root(`pkill -KILL -s "$(pgrep -o -f '^sh ${APP}/[.]release/run/release$')"`);
+      expect((await killed).message, said()).toContain("was cut off on the server");
+      serves("v2", second);
       clean();
 
       // 4. The connection goes while the image is sent.
@@ -304,6 +339,11 @@ describe.skipIf(!RUN)("opscrew release over SSH (123)", () => {
       await release({ build: { place: "computer" } });
       serves("v3", third);
       expect(said()).toContain("The image was not scanned");
+      // The same commit again: version 2 stays there to go back to.
+      await release({ build: { place: "server", memoryMb: 1024 } });
+      expect(serves("v3", third)).not.toBe(v2);
+      root(`docker image inspect ${v2}`);
+      clean();
 
       // 5. The connection goes in the middle of a release, which ends well without it.
       const fourth = await folder.commit("Version 4", {
@@ -349,8 +389,9 @@ describe.skipIf(!RUN)("opscrew release over SSH (123)", () => {
       serves("v3", third);
 
       const trail = deps.audit.entries.map(({ action }) => action);
-      expect(trail.filter((action) => action === "release finished")).toHaveLength(5);
-      expect(trail.filter((action) => action === "release failed")).toHaveLength(3);
+      expect(trail.filter((action) => action === "release finished")).toHaveLength(6);
+      expect(trail.filter((action) => action === "release failed")).toHaveLength(4);
+      expect(trail.filter((action) => action === "release cut off")).toHaveLength(1);
       for (const token of [...Object.values(tokens), session]) {
         expect(JSON.stringify(deps.audit.entries)).not.toContain(token);
         expect(said()).not.toContain(token);

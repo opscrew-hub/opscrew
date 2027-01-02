@@ -402,7 +402,11 @@ async function firstTokenPlace(
 
 /** The Compose project of the committed `compose.yaml` runs the dashboard's agent. */
 export async function composeHasAgent(root: string, plan: DeployPlan): Promise<boolean> {
-  const text = await readTextIfExists(join(root, runtimeDir(plan), "compose.yaml"));
+  return composeTextHasAgent(await readTextIfExists(join(root, runtimeDir(plan), "compose.yaml")));
+}
+
+/** {@link composeHasAgent} for a Compose file whose text is `text`. */
+export function composeTextHasAgent(text: string | undefined): boolean {
   if (text === undefined) return false;
   try {
     const compose = parse(text) as { services?: Record<string, unknown> } | null;

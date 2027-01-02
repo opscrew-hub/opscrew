@@ -49,6 +49,8 @@ import { harmless, shortCommit } from "./show";
 const FOLLOW_MS = 12 * 60 * 60_000;
 /** How many of a failed run's last lines are shown again. */
 const LAST_LINES = 30;
+/** How many paths a warning names. */
+const SHOWN_PATHS = 10;
 
 export interface ReleaseOptions {
   /** A commit, a branch or a tag of this computer's repository; default the one checked out. */
@@ -280,9 +282,22 @@ async function conclude(run: Run, id: string, lines: readonly string[]): Promise
   );
 }
 
+/** @throws OpsCrewError when the run of `commit` ended well, but the server runs another version. */
+function requireStarted(run: Run, facts: ReleaseFacts, commit: string): void {
+  if (facts.running === commit) return;
+  throw new OpsCrewError(
+    "COMMAND_FAILED",
+    `The run on the server ended, but ${shortCommit(commit)} isn't what runs there. ${stillRuns(facts)}`,
+    {
+      hint: `The lines above say why the new version was not started, or another release came after it. \`opscrew release${run.flags}\` shows what would change now.`,
+    },
+  );
+}
+
 /**
  * Looks at the last run on the server before anything new: one that goes on is followed to its end, and
- * one that ended unseen is reported. Returns the result when that was the release of `commit`.
+ * one that ended unseen is reported. Returns the result when that was the release of `commit`, which
+ * still runs.
  */
 async function settleLastRun(
   run: Run,
@@ -311,13 +326,38 @@ async function settleLastRun(
       : `Reading how the release of ${name} ended`,
   );
   const lines = await follow(run, last.id, running);
-  await conclude(run, last.id, lines);
+  const now = await conclude(run, last.id, lines);
   await noteSeen(run, last);
+  if (now.running !== last.commit) {
+    deps.reporter.info(
+      `The release of ${name} ended, but the server runs another version now. ${stillRuns(now)} This release goes on.`,
+    );
+    return undefined;
+  }
   const summary = `${name} was released to ${run.environment}.`;
   deps.reporter.success(summary);
   if (same) return { changed: running, commit: last.commit, summary };
   deps.reporter.info("That was another commit, so this release goes on with yours.");
   return undefined;
+}
+
+/** The pipeline's file that deployed the environment before, when `commit` still has it. */
+async function oldPipeline(
+  { cicd }: DeployPlan,
+  commits: Commits,
+  commit: string,
+): Promise<string | undefined> {
+  const entries = (await commits.files(commit)).filter(({ path }) => path === cicd.workflowPath);
+  // Some Git hosts have one file for everything, which may be the user's own.
+  const text = (await commits.texts(entries)).get(cicd.workflowPath);
+  return text !== undefined && /opscrew/i.test(text) ? cicd.workflowPath : undefined;
+}
+
+/** `paths` for a warning, the rest of a long list counted. */
+function named(paths: readonly string[]): string {
+  const more = paths.length - SHOWN_PATHS;
+  const shown = paths.slice(0, SHOWN_PATHS).map((path) => harmless(path));
+  return `${shown.join(", ")}${more > 0 ? ` and ${more} more` : ""}`;
 }
 
 /** What the user might not expect of this release. */
@@ -333,6 +373,23 @@ async function warningsOf(
   const onBranch = await commits.onBranch(commit, branch);
   if (onBranch === false) {
     warnings.push(`The commit isn't in ${branch}, the branch this environment releases from.`);
+  }
+  const pipeline = await oldPipeline(committed, commits, commit);
+  if (pipeline !== undefined) {
+    warnings.push(
+      `The commit still has the pipeline that deployed before (${harmless(pipeline)}). Until that file and its runner are gone, a push can deploy too, and whoever takes over the Git host can still change what runs on the server.`,
+    );
+  }
+  const missing = await commits.missing(commit);
+  if (missing.submodules.length > 0) {
+    warnings.push(
+      `The image gets empty folders for the commit's Git submodules, whose files are in other repositories: ${named(missing.submodules)}. If the app needs them, commit their files instead.`,
+    );
+  }
+  if (missing.lfs.length > 0) {
+    warnings.push(
+      `The image gets Git LFS's short text in place of these files, whose content is only in LFS: ${named(missing.lfs)}. If the app needs them, commit them without LFS.`,
+    );
   }
   const by = plan.deployment.provisionedBy;
   if (by !== undefined && by !== deps.version) {
@@ -437,6 +494,8 @@ export async function releaseApp(
       running,
       ...(facts.run === undefined ? {} : { lastRun: facts.run.id }),
       build,
+      values: inputs.public,
+      hostKeys: server.hostKeys,
       rendered,
       warnings: await warningsOf(run, committed, commits, commit),
     };
@@ -445,7 +504,7 @@ export async function releaseApp(
     if ((options.approved?.length ?? 0) > 0 && !hashListed(options.approved ?? [], planHash)) {
       throw new OpsCrewError(
         "PLAN_HASH_MISMATCH",
-        `What this release would do changed since that plan was made: the commit, the running version, the deployment files or where the image is built. ${NOTHING_CHANGED}`,
+        `What this release would do changed since that plan was made: the commit, the running version, the deployment files, where the image is built, its public build values or the server's host key. ${NOTHING_CHANGED}`,
         { hint: `Run \`${command} --plan-only\` to make a new plan.` },
       );
     }
@@ -508,8 +567,9 @@ export async function releaseApp(
     );
     deps.reporter.step(`Releasing ${shortCommit(commit)} on the server`);
     const lines = await follow(run, id, true);
-    await conclude(run, id, lines);
+    const ended = await conclude(run, id, lines);
     await noteSeen(run, { id });
+    requireStarted(run, ended, commit);
     const summary = `${shortCommit(commit)} was released to ${environment}.`;
     deps.reporter.success(summary);
     return { changed: true, commit, summary };

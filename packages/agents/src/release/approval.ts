@@ -1,7 +1,8 @@
 /**
  * What `opscrew release` asks its user to approve (feature 123, FR-12303), and the hash that binds the
- * answer: the app and environment, the commit and the one it replaces, the script that runs on the
- * server, what was shown as different about the deployment files, and where the image is built.
+ * answer: the app and environment, the server by its host key, the commit and the one it replaces, the
+ * script that runs on the server, what was shown as different about the deployment files, where the
+ * image is built and the public values it is built with.
  */
 import type { ApprovalRequest } from "@opscrew/contracts";
 import { canonicalJson, isPlanHash, sha256Hex } from "@opscrew/core";
@@ -9,7 +10,7 @@ import type { DeployPlan } from "@opscrew/plan-schema";
 import { SUPPORTED_LOCKFILES } from "@opscrew/secops";
 import type { BuildPlace } from "./build/place";
 import type { CommitLine, FileChange } from "./commit";
-import type { RenderedCheck } from "./rendered";
+import type { FileDiff, RenderedCheck } from "./rendered";
 import { harmless, shortCommit } from "./show";
 
 /** Lines shown of a list whose rest Git shows; what decides about the server is never cut. */
@@ -42,6 +43,10 @@ export interface ReleaseFactsShown {
   /** The id of the last release that ran there, so an approval works once. */
   lastRun?: string;
   build: BuildPlace;
+  /** The public values the build puts in the image. Of a secret one nothing is shown or bound. */
+  values: Readonly<Record<string, string>>;
+  /** The fingerprints of the server's pinned host key. */
+  hostKeys: readonly string[];
   rendered: RenderedCheck;
   /** Said before the rest: what the user might not expect. */
   warnings: string[];
@@ -87,7 +92,10 @@ export function releaseHash(facts: ReleaseFactsShown): string {
       running: "commit" in running ? [running.kind, running.commit] : [running.kind],
       script: rendered.scriptSha256,
       build: build.place === "server" ? ["server", build.memoryMb] : ["computer"],
+      values: sha256Hex(canonicalJson(facts.values)),
+      server: [...facts.hostKeys].sort(),
       differing: sha256Hex(canonicalJson(rendered.differing)),
+      uncompared: sha256Hex(canonicalJson(rendered.uncompared?.files ?? [])),
       pins: rendered.ownPins,
     }),
   );
@@ -165,7 +173,7 @@ const RELEASE_TAIL =
 /**
  * True for a release's approval: a hash-bound `remote-exec` request titled `Release …` that ends with
  * its own hash. `--approve <hash>` grants it; one that needs the app's name typed (deployment files
- * that OpsCrew didn't write) also takes `--confirm <name>`.
+ * that OpsCrew didn't write or couldn't compare) also takes `--confirm <name>`.
  */
 export function isReleaseRequest(request: ApprovalRequest): boolean {
   return (
@@ -180,17 +188,28 @@ export function isReleaseRequest(request: ApprovalRequest): boolean {
 /** The request `opscrew release` shows. */
 export function releaseRequest(facts: ReleaseFactsShown, planHash: string): ApprovalRequest {
   const { plan, environment, line, build, rendered, warnings } = facts;
-  const { differing, ownPins } = rendered;
+  const { differing, uncompared, ownPins } = rendered;
   const where =
     build.place === "server"
       ? `on the server, with at most ${build.memoryMb} MB of memory`
       : "on this computer, and sent to the server over SSH";
+  const values = Object.keys(facts.values).sort();
+  const shownDiff = ({ diff }: FileDiff) => [
+    "",
+    ...diff.split("\n").map((text) => harmless(text, Number.POSITIVE_INFINITY)),
+  ];
   const details = [
     `Commit:      ${line.commit}`,
     `             ${harmless(line.subject)}`,
     `             ${harmless(line.author, 100)}, ${line.date}`,
     `Built:       ${where} (${build.why})`,
     ...("slow" in build && build.slow !== undefined ? [`             ${build.slow}`] : []),
+    ...(values.length === 0
+      ? []
+      : [
+          `Values:      ${values.map((name) => harmless(name, 100)).join(", ")} (public build values: they are in the image, and this approval is for the ones set now)`,
+        ]),
+    `Server:      ${facts.hostKeys.length === 0 ? "no host key is pinned for it" : `host key ${facts.hostKeys.join(", ")}`}`,
     `Script:      SHA-256 ${rendered.scriptSha256}`,
     ...warnings.map((warning) => `Note: ${warning}`),
     "",
@@ -205,13 +224,18 @@ export function releaseRequest(facts: ReleaseFactsShown, planHash: string): Appr
           "",
           "WARNING: these deployment files of the commit are NOT what this OpsCrew writes for its plan. They run on your server. If you or an older OpsCrew didn't make these changes, somebody else did: don't release.",
           "Lines with - are OpsCrew's, lines with + are the commit's:",
-          ...differing.flatMap(({ diff }) => [
-            "",
-            ...diff.split("\n").map((text) => harmless(text, Number.POSITIVE_INFINITY)),
-          ]),
+          ...differing.flatMap(shownDiff),
+        ]),
+    ...(uncompared === undefined
+      ? []
+      : [
+          "",
+          `NOT COMPARED: these deployment files name the public addresses of ${uncompared.whose}, which this computer could not read (${uncompared.why}). So OpsCrew can't say whether they are what it writes. Release again once it can read them, or check the lines yourself: besides addresses, nothing should differ.`,
+          "Lines with - are OpsCrew's without those addresses, lines with + are the commit's:",
+          ...uncompared.files.flatMap(shownDiff),
         ]),
     "",
-    "This approval works once: for this commit, built there, over what the server runs now.",
+    "This approval works once: for this commit, built there with these values, on this server, over what it runs now.",
     `Plan hash: ${planHash}`,
   ];
   return {
@@ -219,6 +243,7 @@ export function releaseRequest(facts: ReleaseFactsShown, planHash: string): Appr
     title: `${RELEASE_TITLE}${shortCommit(line.commit)} of ${plan.app.name} to ${environment}`,
     details: details.join("\n"),
     planHash,
-    ...(differing.length === 0 ? {} : { confirmPhrase: plan.app.name }),
+    // Also when nothing could be said about a file: then nobody compared it.
+    ...(differing.length === 0 && uncompared === undefined ? {} : { confirmPhrase: plan.app.name }),
   };
 }

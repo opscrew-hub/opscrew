@@ -3,13 +3,15 @@
  * Every connection is the deploy user's, over SSH with the pinned host key.
  */
 import type { RemoteExec } from "@opscrew/contracts";
-import { listText, OpsCrewError } from "@opscrew/core";
+import { listText, OpsCrewError, readTextIfExists } from "@opscrew/core";
 import { releaseFactsScript } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
+import { notAlone } from "../design/no-runner";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { appServerShell, connectionReach, type SshReach, serverLogin, sshArgs } from "../shared";
+import { hostKeyFingerprint, keysFor, knownHostsName } from "../shared/wait";
 import { harmless } from "./show";
 
 /** Seconds between two signs of life on a connection that may be quiet for long. */
@@ -22,6 +24,8 @@ export interface ReleaseServer {
   reach: SshReach;
   /** ssh's arguments for them, the login last. */
   ssh: string[];
+  /** The fingerprints of the host key every connection asks for: which server this is. */
+  hostKeys: string[];
 }
 
 /** Connects as the deploy user, as every deploy does. */
@@ -37,7 +41,11 @@ export async function releaseServer(deps: PhaseDeps, plan: DeployPlan): Promise<
     knownHostsFile: deps.paths.files.knownHosts,
     keepAliveSeconds: KEEP_ALIVE_SECONDS,
   });
-  return { shell, reach: { host, port }, ssh };
+  const known = (await readTextIfExists(deps.paths.files.knownHosts)) ?? "";
+  const hostKeys = keysFor(known, knownHostsName(host, port)).map((key) =>
+    hostKeyFingerprint(key.split(" ")[1] ?? ""),
+  );
+  return { shell, reach: { host, port }, ssh, hostKeys: [...new Set(hostKeys)].sort() };
 }
 
 const yes = z
@@ -53,6 +61,11 @@ const FactsSchema = z.object({
   flock: yes,
   setsid: yes,
   buildx: yes,
+  /** The other apps there. */
+  others: z
+    .string()
+    .default("")
+    .transform((names) => names.split(" ").filter((name) => name !== "")),
   /** Megabytes free. */
   memory: megabytes,
   disk: megabytes,
@@ -135,6 +148,16 @@ export function requireReleaseServer(facts: ReleaseFacts, plan: DeployPlan, flag
       "PHASE_PRECONDITION",
       `The server is not set up for ${plan.app.name} yet, or its disk can't be written. ${NOTHING_CHANGED}`,
       { hint: `Run \`opscrew provision${flags}\` first.` },
+    );
+  }
+  // The plan's own check knows only the apps of the day it was made.
+  if (facts.others.length > 0) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${notAlone(facts.others.map((name) => harmless(name, 100)))} ${NOTHING_CHANGED}`,
+      {
+        hint: `Give one of them a server of its own, or let a pipeline deploy this one: \`opscrew env set ${plan.environment?.name ?? "prod"} --runner server\`.`,
+      },
     );
   }
   const missing = (Object.keys(PACKAGES) as (keyof typeof PACKAGES)[]).filter(

@@ -1,11 +1,18 @@
 // Feature 123: `opscrew release` (T12304, FR-12303, FR-12305, D5).
-import { rm, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
-import { releaseScriptPath, VALUES_END } from "@opscrew/iac-templates";
+import {
+  additionsPath,
+  releaseCleanScript,
+  releaseScriptPath,
+  VALUES_END,
+} from "@opscrew/iac-templates";
 import { DeployPlanSchema, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import type { PhaseDeps } from "../context";
+import { SERVER_AGENT } from "../provision/agent-values";
+import { AGENT_VALUES_FILE } from "../shared/agent-values-file";
 import { releasedPlan, releaseWorld, type ScriptedApprovalHandler, testPlan } from "../testing";
 import { isReleaseRequest } from "./approval";
 import { type ReleaseOptions, releaseApp } from "./run";
@@ -253,6 +260,105 @@ describe("opscrew release (123)", () => {
     expect(w.requests[1]?.details).toMatch(/pins to other versions[^\n]*\(1\):\n.*e{64}/);
   });
 
+  it("knows the files behind another edge as its own, also where everyone may reach the server", async () => {
+    const proxied = testPlan({ domain: "shop.example.com" });
+    const plan = releasedPlan(
+      DeployPlanSchema.parse({
+        ...proxied,
+        dns: { ...proxied.dns, provider: "bunny", edge: "fastly" },
+        security: { ...proxied.security, httpAllowedFrom: "any" },
+      }),
+    );
+    const [ipv4, ipv6] = ["198.51.100.0/24", "2001:db8:1::/48"];
+    const w = await world({
+      plan,
+      ranges: [ipv4, ipv6],
+      fetch: async (input) => {
+        if (!String(input).endsWith("/public-ip-list")) throw new Error(`Unexpected: ${input}`);
+        return Response.json({ addresses: [ipv4], ipv6_addresses: [ipv6] });
+      },
+    });
+    expect(await w.folder.git(["grep", "-l", "-F", ipv4, "HEAD"])).toContain("compose.yaml");
+    await releaseApp(w.deps);
+    expect(w.requests[0]?.details).not.toContain("NOT ");
+    expect(w.requests[0]?.confirmPhrase).toBeUndefined();
+  });
+
+  it("says that it couldn't compare the files that name addresses it can't read, and blames nobody", async () => {
+    const w = await world({
+      plan: releasedPlan(testPlan({ domain: "shop.example.com" })),
+      fetch: async () => {
+        throw new Error("getaddrinfo ENOTFOUND");
+      },
+    });
+    await releaseApp(w.deps);
+    const [request] = w.requests;
+    expect(request?.details).toMatch(
+      /NOT COMPARED: these deployment files name the public addresses of Cloudflare, which this computer could not read \(.+\)/,
+    );
+    expect(request?.details).toContain("+++ b/opscrew/runtime/edge/compose.yaml");
+    expect(request?.details).not.toContain("somebody else did");
+    // Nobody compared them, so it is the user who answers for them.
+    expect(request?.confirmPhrase).toBe("shop");
+
+    const path = releaseScriptPath(w.plan);
+    const script = await w.folder.git(["show", `HEAD:${path}`]);
+    await w.folder.commit("Tidy up", { [path]: `${script}\ncurl https://evil.example\n` });
+    await releaseApp(w.deps);
+    expect(w.requests[1]?.details).toMatch(
+      /somebody else did[\s\S]*\+curl https:\/\/evil\.example[\s\S]*NOT COMPARED/,
+    );
+  });
+
+  it("compares an older commit with what was written for that commit, not for the folder's state now", async () => {
+    const w = await world({ plan: releasedPlan(testPlan({ domain: "shop.example.com" })) });
+    // Since then: additions to the site, another contact address, and the dashboard's agent.
+    await w.folder.write({ [additionsPath(w.plan)]: "respond /old 410\n" });
+    await mkdir(w.deps.paths.projectHomeDir, { recursive: true });
+    await writeFile(
+      join(w.deps.paths.projectHomeDir, AGENT_VALUES_FILE),
+      JSON.stringify({ [SERVER_AGENT.url]: "wss://example.com/agent", [SERVER_AGENT.token]: "x" }),
+    );
+    await w.provision();
+    const second = await w.folder.commit("Additions, and the agent");
+    const compose = await w.folder.git(["show", "HEAD:opscrew/runtime/compose.yaml"]);
+    expect(compose).toContain("opscrew-agent");
+    for (const commit of [w.first, second]) {
+      await releaseApp(w.deps, { commit });
+      expect(w.requests.at(-1)?.details).not.toContain("NOT what this OpsCrew writes");
+      expect(w.requests.at(-1)?.confirmPhrase).toBeUndefined();
+    }
+    // The records are of this computer: without them, the agent's commit is still OpsCrew's own.
+    await rm(join(w.deps.paths.projectHomeDir, AGENT_VALUES_FILE));
+    await releaseApp(w.deps, { commit: second });
+    expect(w.requests.at(-1)?.confirmPhrase).toBeUndefined();
+  });
+
+  it("warns of the old pipeline, and of files that only their own store has", async () => {
+    const plan = releasedPlan();
+    const w = await world({
+      files: {
+        [plan.cicd.workflowPath]: "# Written by OpsCrew\non: push\n",
+        "assets/film.mp4": `version https://git-lfs.github.com/spec/v1\noid sha256:${"a".repeat(64)}\nsize 9\n`,
+      },
+    });
+    await w.folder.git(["update-index", "--add", "--cacheinfo", `160000,${w.first},vendor/lib`]);
+    await w.folder.git(["commit", "-q", "-m", "A submodule"]);
+    await releaseApp(w.deps);
+    const details = w.requests[0]?.details ?? "";
+    expect(details).toContain(
+      `Note: The commit still has the pipeline that deployed before (${plan.cicd.workflowPath}). Until that file and its runner are gone`,
+    );
+    expect(details).toMatch(/Note: [^\n]*submodules[^\n]*: vendor\/lib\./);
+    expect(details).toMatch(/Note: [^\n]*Git LFS[^\n]*: assets\/film\.mp4\./);
+
+    const other = await world({
+      files: { [plan.cicd.workflowPath]: "# The user's own\non: push\n" },
+    });
+    await releaseApp(other.deps);
+    expect(other.requests[0]?.details).not.toMatch(/pipeline that deployed|submodules|LFS/);
+  });
+
   it("goes on with nothing after a refusal, and when the server changed meanwhile", async () => {
     const w = await world();
     const refused = await failure({ ...w.deps, approvals: refusing(w.deps) });
@@ -275,6 +381,14 @@ describe("opscrew release (123)", () => {
     const tools = await failure(w.deps);
     expect(tools.message).toContain("The server has no git and setsid");
     expect(tools.hint).toContain("sudo apt-get install -y git util-linux");
+    w.fakes.facts.others = "blog docs";
+    const shared = await failure(w.deps);
+    expect(shared.message).toContain(
+      'This app\'s server also runs "blog" and "docs", and with environment.runner "none" the app must be alone',
+    );
+    expect(shared.message).toContain("Nothing was changed");
+    expect(shared.hint).toContain("opscrew env set prod --runner server");
+    expect(w.fakes.started).toEqual([]);
     delete w.fakes.facts.folder;
     expect((await failure(w.deps)).hint).toContain("opscrew provision");
   });
@@ -307,6 +421,25 @@ describe("a release that the connection doesn't see to its end (123)", () => {
     expect(w.fakes.started).toHaveLength(1);
   });
 
+  it("never says that a commit was released while another version runs", async () => {
+    const w = await world();
+    const second = await w.folder.commit("Later", { "src/a.js": "1\n" });
+    // The first was released, and then something else put the second one back.
+    w.runs(second);
+    w.fakes.lastRun(w.first, "0");
+    expect(await releaseApp(w.deps, { commit: w.first })).toMatchObject({ changed: true });
+    expect(w.said()).toContain("ended, but the server runs another version now");
+    expect(w.requests).toHaveLength(1);
+    expect(w.fakes.started).toHaveLength(1);
+
+    // A deploy that is held back ends well too.
+    w.fakes.starts = false;
+    const held = await failure(w.deps, { commit: second });
+    expect(held.message).toContain(`${second.slice(0, 12)} isn't what runs there`);
+    expect(held.message).toContain(`The server runs ${w.first.slice(0, 12)}.`);
+    expect(w.said()).not.toContain(`${second.slice(0, 12)} was released`);
+  });
+
   it("reports a failure with its last lines and what runs, then lets the next one through", async () => {
     const w = await world();
     const second = await w.folder.commit("Broken", { "src/a.js": "1\n" });
@@ -331,6 +464,13 @@ describe("a release that the connection doesn't see to its end (123)", () => {
     const error = await failure(w.deps);
     expect(error.message).toContain("was cut off on the server");
     expect(w.deps.audit.entries.at(-1)?.action).toBe("release cut off");
+    // What it left there, its build's secrets included, doesn't wait for another release.
+    const cleaned = () =>
+      w.fakes.scripts.filter(({ script }) => script === releaseCleanScript(w.plan)).length;
+    expect(cleaned()).toBe(1);
+    w.fakes.lastRun("d".repeat(40), "cut");
+    await releaseApp(w.deps);
+    expect(cleaned()).toBe(2);
   });
 
   it("never takes the log's word for the result", async () => {
@@ -384,6 +524,29 @@ describe("the build values of a release (123)", () => {
     expect(w.fakes.started[0]?.rest).toBe(`VITE_API_URL=https://api.example.com\n${VALUES_END}\n`);
     const names = JSON.stringify([w.fakes.started, w.deps.reporter.lines, w.requests]);
     expect(names).not.toContain("NPM_TOKEN=");
+  });
+
+  it("binds the public values and the server's host key, and never mentions a secret one", async () => {
+    const w = await world({ plan: plan(), env: { VITE_API_URL: "https://api.example.com" } });
+    const hash = async (env: Record<string, string>) => {
+      Object.assign(w.deps.env, env);
+      await failure({ ...w.deps, approvals: refusing(w.deps) }, { planOnly: true });
+      return w.requests.at(-1)?.planHash ?? "";
+    };
+    const first = await hash({});
+    const details = w.requests[0]?.details ?? "";
+    expect(details).toMatch(/^Values: {6}VITE_API_URL \(public build values/m);
+    expect(details).toMatch(/^Server: {6}host key SHA256:\S+$/m);
+    expect(details).not.toMatch(/NPM_TOKEN|api\.example\.com|203\.0\.113/);
+
+    expect(await hash({ NPM_TOKEN: "another" })).toBe(first);
+    const other = await hash({ VITE_API_URL: "https://evil.example" });
+    expect(other).not.toBe(first);
+    const refused = await failure(w.deps, { approved: [first] });
+    expect(refused.code).toBe("PLAN_HASH_MISMATCH");
+    const known = w.deps.paths.files.knownHosts;
+    await writeFile(known, `203.0.113.10 ssh-ed25519 ${Buffer.from("x").toString("base64")}\n`);
+    expect(await hash({})).not.toBe(other);
   });
 
   it("names a missing one before anything is asked", async () => {
