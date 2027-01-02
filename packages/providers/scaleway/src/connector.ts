@@ -2,6 +2,7 @@ import type {
   ComputeCatalog,
   CredentialCheck,
   CredentialRequirement,
+  LoadBalancerApi,
   ProviderConnectorDeps,
   ServerSnapshotApi,
   VpsConnector,
@@ -15,6 +16,7 @@ import {
   SCALEWAY_KEYS_URL,
   ScalewayClient,
 } from "./client";
+import { scalewayLoadBalancerApi } from "./load-balancers";
 import { scalewayServerApi } from "./servers";
 
 export const SCALEWAY_CREDENTIALS: CredentialRequirement = {
@@ -29,6 +31,7 @@ export interface ScalewayConnector extends VpsConnector {
   readonly id: "scaleway";
   readonly configured: boolean;
   readonly servers: ServerSnapshotApi | undefined;
+  readonly loadBalancers: LoadBalancerApi | undefined;
   catalog(): ComputeCatalog;
   staticCatalog(): ComputeCatalog;
 }
@@ -53,6 +56,7 @@ export function scalewayConnector(deps: ProviderConnectorDeps): ScalewayConnecto
     catalog: () => (credentials === undefined ? staticCatalog : liveCatalog),
     staticCatalog: () => staticCatalog,
     servers: credentials === undefined ? undefined : scalewayServerApi(client),
+    loadBalancers: credentials === undefined ? undefined : scalewayLoadBalancerApi(client),
 
     async verifyCredentials(): Promise<CredentialCheck> {
       if (!credentials) {
