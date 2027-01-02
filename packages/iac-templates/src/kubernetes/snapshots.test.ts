@@ -5,7 +5,7 @@
  */
 import { type DeployPlan, DeployPlanSchema, type Snapshots } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { testPlan, testServices } from "../__fixtures__/plans";
+import { asKubernetesRuns, testPlan, testServices } from "../__fixtures__/plans";
 import { IMAGES } from "../pins";
 import { renderKubernetesGitLabPipeline, renderKubernetesWorkflow } from "../workflow/kubernetes";
 import {
@@ -128,7 +128,8 @@ const cronOf = (plan: DeployPlan) => {
   if (cron === undefined) throw new Error("no CronJob");
   return cron.spec as unknown as Record<string, unknown> & { jobTemplate: { spec: JobSpec } };
 };
-const scriptOf = (container: Container | undefined) => container?.command[2] ?? "";
+const scriptOf = (container: Container | undefined) =>
+  asKubernetesRuns(container?.command[2] ?? "");
 
 describe("the snapshots of a database in the cluster", () => {
   it("run the dump in the database's own image, then encrypt and upload it", () => {

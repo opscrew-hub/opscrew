@@ -217,6 +217,14 @@ export class AppInK3s {
     }
   }
 
+  /** One statement in the database's own pod, also while the app is stopped. */
+  inDatabase(sql: string): string {
+    return this.cluster.kubectl([
+      ...["exec", "-n", NAMESPACE, POD, "-c", "database", "--"],
+      ...["psql", "-U", "app", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-Atqc", sql],
+    ]);
+  }
+
   /** One statement as the app runs it. */
   asApp(sql: string): string {
     return this.cluster.kubectl([

@@ -45,7 +45,7 @@ describe.skipIf(SKIP !== undefined)("a restore of a database in a real cluster",
         .items.map(({ kind, metadata }) => `${kind} ${metadata.name}`),
     ),
     ...app
-      .asApp(
+      .inDatabase(
         "select datname from pg_database where datname not in ('app', 'postgres') and not datistemplate",
       )
       .split("\n")
@@ -108,6 +108,7 @@ describe.skipIf(SKIP !== undefined)("a restore of a database in a real cluster",
   it(
     "puts the data from before back when the copy doesn't load",
     async () => {
+      await runsWith("20000");
       const whole = await app.opened(`${id}/db.dump.age`);
       const half = whole.subarray(0, Math.floor(whole.length / 2));
       const broken = "20260101T000000Z";
