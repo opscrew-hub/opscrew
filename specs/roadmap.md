@@ -196,9 +196,9 @@ live passes of 074 to 077 are left.
   [#768](https://github.com/opscrew-hub/opscrew/issues/768)), by research: which other providers'
   balancers keep 112's promise that no server holds a key that can change the balancer. Then canary
   releases behind a balancer, and replacing a lost main server behind it.
-  [specs/126-more-load-balancers/](126-more-load-balancers/). By the research: Vultr, Scaleway, OVHcloud
+  [specs/126-more-load-balancers/](126-more-load-balancers/). By the research: Scaleway, OVHcloud
   Public Cloud, Akamai (Linode) and UpCloud. **Later:** deploys while the main server is gone and not
-  replaced; IONOS and OVHcloud VPS, once their open questions are answered.
+  replaced; Vultr, IONOS and OVHcloud VPS, once their open questions are answered.
 - **`127` More kinds of encrypted repository files in deploys** (116's open part; placed 2027-01-01;
   [#769](https://github.com/opscrew-hub/opscrew/issues/769)): deploys that decrypt dotenvx, git-crypt
   and git-secret files, encrypted files other than dotenv, and values needed while the image is made.
