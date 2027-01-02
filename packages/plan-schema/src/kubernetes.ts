@@ -3,6 +3,27 @@
  * 111) and its cross-field plan validation rules (`FR-11101`).
  */
 import { z } from "zod";
+import {
+  ComponentNameSchema,
+  type PlanService,
+  postgresLogins,
+  postgresPooler,
+  postgresReplica,
+} from "./components";
+
+/**
+ * The databases OpsCrew runs in the app's namespace (feature 125). Each has a row in iac-templates'
+ * table of facts, which is keyed by this list, and passed the container tests there.
+ */
+export const KUBERNETES_DATABASE_KINDS = ["postgres"] as const satisfies PlanService["kind"][];
+export type KubernetesDatabaseKind = (typeof KUBERNETES_DATABASE_KINDS)[number];
+
+/** True for a database OpsCrew can run in the app's namespace. */
+export const isKubernetesDatabaseKind = (kind: string): kind is KubernetesDatabaseKind =>
+  KUBERNETES_DATABASE_KINDS.some((supported) => supported === kind);
+
+/** The longest name of a database in a cluster, whose objects are named after the app and it. */
+export const KUBERNETES_DATABASE_NAME_MAX = 20;
 
 /** Supported Kubernetes cluster distributions / managed services. */
 export const KUBERNETES_CLUSTER_KINDS = ["eks", "gke", "aks", "doks", "k3s", "other"] as const;
@@ -96,6 +117,18 @@ export const KubernetesHpaSchema = z
   });
 export type KubernetesHpa = z.output<typeof KubernetesHpaSchema>;
 
+/** The volume of a database OpsCrew runs in the app's namespace (feature 125). */
+export const KubernetesDatabaseVolumeSchema = z.strictObject({
+  /** Its size in GiB. It can grow later where the storage class allows it, and never shrinks. */
+  sizeGb: z
+    .int({ error: "must be a whole number of GiB from 1 to 16384" })
+    .min(1, { error: "must be at least 1 GiB" })
+    .max(16_384, { error: "must be at most 16384 GiB" }),
+  /** The cluster's storage class; absent: the cluster's default. It can't change later. */
+  storageClassName: KubernetesSubdomainSchema.optional(),
+});
+export type KubernetesDatabaseVolume = z.output<typeof KubernetesDatabaseVolumeSchema>;
+
 /**
  * Deploy target for a single namespace in an existing Kubernetes cluster the user already runs
  * (ADR 0046, Feature 111). OpsCrew never creates, upgrades, or sizes cluster nodes.
@@ -127,6 +160,8 @@ export const KubernetesTargetSchema = z.strictObject({
   tunnel: z.literal("cloudflare").optional(),
   /** Native Kubernetes `HorizontalPodAutoscaler` (`autoscaling/v2`) bounds. */
   hpa: KubernetesHpaSchema.optional(),
+  /** The volume of each database in `services`, by the service's name (feature 125). */
+  databaseVolumes: z.record(ComponentNameSchema, KubernetesDatabaseVolumeSchema).optional(),
 });
 export type KubernetesTarget = z.output<typeof KubernetesTargetSchema>;
 
@@ -144,16 +179,25 @@ export interface KubernetesPlanFields {
   };
   readonly deploy: {
     readonly snapshots?: boolean | undefined;
+    readonly keepSnapshots?: number | undefined;
+    readonly snapshotStop?: readonly string[] | undefined;
   };
-  readonly services: readonly {
-    readonly name?: string | undefined;
-    readonly kind: string;
-    readonly enabled: boolean;
-  }[];
+  readonly services: readonly PlanService[];
   readonly dataEncryption?: unknown;
   readonly servers?: readonly unknown[] | undefined;
   readonly network?: unknown;
-  readonly snapshots?: unknown;
+  readonly snapshots?:
+    | {
+        readonly schedule?:
+          | {
+              readonly keep?: number | undefined;
+              readonly stop?: readonly string[] | undefined;
+            }
+          | undefined;
+        readonly offsite?: unknown;
+        readonly drills?: { readonly schedule?: unknown } | undefined;
+      }
+    | undefined;
   readonly scaling?:
     | {
         readonly pool?: unknown;
@@ -176,8 +220,118 @@ export interface KubernetesPlanFields {
 }
 
 /**
+ * The enabled services OpsCrew runs as databases in the app's namespace (feature 125), in the plan's
+ * order; none on any other target.
+ */
+export function kubernetesDatabases(plan: {
+  readonly target: { readonly provider: string };
+  readonly services: readonly PlanService[];
+}): PlanService[] {
+  if (plan.target.provider !== "kubernetes") return [];
+  return plan.services.filter(
+    (service) => service.enabled && isKubernetesDatabaseKind(service.kind),
+  );
+}
+
+type Refuse = (path: (string | number)[], message: string) => void;
+
+/** What a database in the cluster can't have, and its volume (feature 125). */
+function checkKubernetesDatabases(
+  target: KubernetesTarget,
+  plan: KubernetesPlanFields,
+  issue: Refuse,
+): void {
+  for (const [index, service] of plan.services.entries()) {
+    if (!service.enabled) continue;
+    const at = ["services", index];
+    if (!isKubernetesDatabaseKind(service.kind)) {
+      issue(
+        at,
+        `is refused on a Kubernetes target: inside Kubernetes, OpsCrew runs self-hosted databases of kind ${KUBERNETES_DATABASE_KINDS.join(", ")} only, not ${service.kind}; keep it external (on a managed cloud service or an OpsCrew server), list it in externalServices, and remove it from services`,
+      );
+      continue;
+    }
+    if (service.name.length > KUBERNETES_DATABASE_NAME_MAX) {
+      issue(
+        [...at, "name"],
+        `is too long for a database in a cluster, whose objects are named after the app and it; use at most ${KUBERNETES_DATABASE_NAME_MAX} characters`,
+      );
+    }
+    if (postgresPooler(service)) {
+      issue(
+        [...at, "options", "pooler"],
+        "is refused on a Kubernetes target: OpsCrew runs no PgBouncer in a cluster; remove pooler, poolSize and maxClients, and limit the connections in the app's own pool",
+      );
+    }
+    if (postgresReplica(service) !== undefined) {
+      issue(
+        [...at, "replica"],
+        "is refused on a Kubernetes target: a database there is one copy, with no standby and no failover; remove replica, or keep the database outside the cluster if the app can't be down",
+      );
+    }
+    if (service.kind === "postgres" && !postgresLogins(service)) {
+      issue(
+        [...at, "options", "logins"],
+        'must be "separate" on a Kubernetes target, so the app never logs in as the owner of its tables; add logins: separate',
+      );
+    }
+    if (target.databaseVolumes?.[service.name] === undefined) {
+      issue(
+        ["target", "databaseVolumes", service.name],
+        `is missing: the database "${service.name}" needs a volume in the cluster; set its size, for example sizeGb: 10, and a storageClassName if it isn't to be the cluster's default`,
+      );
+    }
+  }
+  for (const name of Object.keys(target.databaseVolumes ?? {})) {
+    if (plan.services.some((service) => service.name === name)) continue;
+    issue(
+      ["target", "databaseVolumes", name],
+      `names no service of the plan ("${name}"); remove it. A volume that is already in the cluster stays there`,
+    );
+  }
+}
+
+/**
+ * The snapshot settings of a cluster with a database of OpsCrew's (feature 125). A cluster keeps no
+ * copy of its own, so the settings about copies beside the data mean nothing there.
+ */
+function checkKubernetesSnapshots(plan: KubernetesPlanFields, issue: Refuse): void {
+  const { deploy, snapshots } = plan;
+  const counted =
+    "no snapshot stays in the cluster, so none is counted there: snapshots.offsite.days says how long copies stay";
+  const stopped = "every database OpsCrew runs in a cluster is copied while it runs";
+  const settings: [path: string[], value: unknown, why: string][] = [
+    [["deploy", "keepSnapshots"], deploy.keepSnapshots, counted],
+    [["snapshots", "schedule", "keep"], snapshots?.schedule?.keep, counted],
+    [["deploy", "snapshotStop"], deploy.snapshotStop, stopped],
+    [["snapshots", "schedule", "stop"], snapshots?.schedule?.stop, stopped],
+    [
+      ["snapshots", "drills", "schedule"],
+      snapshots?.drills?.schedule,
+      "OpsCrew runs no restore drill on a schedule in a cluster; run one by hand with `opscrew snapshot drill`",
+    ],
+  ];
+  for (const [path, value, why] of settings) {
+    if (value === undefined) continue;
+    issue(path, `is refused on a Kubernetes target: ${why}; remove ${path.join(".")}`);
+  }
+  if (snapshots?.offsite !== undefined) return;
+  const taken: [path: string[], on: boolean][] = [
+    [["snapshots", "schedule"], snapshots?.schedule !== undefined],
+    [["deploy", "snapshots"], deploy.snapshots === true],
+  ];
+  for (const [path, on] of taken) {
+    if (!on) continue;
+    issue(
+      path,
+      `needs snapshots.offsite on a Kubernetes target: no snapshot stays in the cluster, so it must have somewhere to go; turn the copies on with \`opscrew snapshot offsite on\`, or remove ${path.join(".")}`,
+    );
+  }
+}
+
+/**
  * Cross-field plan validation rules for a Kubernetes target (`FR-11101`, ADR 0046):
- * - Refuses in-cluster self-hosted databases (`plan.services`).
+ * - Refuses every service OpsCrew can't run in the namespace, and asks a volume of each it can.
  * - Refuses VPS/host-only fields.
  * - Enforces HPA resource derivability and mutual exclusion with fixed `app.replicas`.
  * - Requires Cloudflare DNS + domain when `target.tunnel: "cloudflare"` is set.
@@ -190,21 +344,14 @@ export function checkKubernetesTarget(
   const issue = (path: (string | number)[], message: string) =>
     ctx.addIssue({ code: "custom", path, message });
 
-  // 1. Refuse in-cluster self-hosted databases / backing services.
-  for (const [index, service] of plan.services.entries()) {
-    if (!service.enabled) continue;
-    issue(
-      ["services", index],
-      `is refused on a Kubernetes target: OpsCrew does not run self-hosted databases or backing services (${service.kind}) inside Kubernetes in this step; keep the database external (on a managed cloud database or an OpsCrew server), list it in externalServices, and remove it from services`,
-    );
-  }
+  // 1. Databases in the namespace (feature 125), and no other service.
+  checkKubernetesDatabases(target, plan, issue);
 
   // 2. Refuse VPS / host-only top-level fields.
   const hostOnlyFields: readonly [key: keyof KubernetesPlanFields, label: string, why: string][] = [
     ["dataEncryption", "dataEncryption", "LUKS2 disk encryption is for Linux server targets only"],
     ["servers", "servers", "extra VPS servers cannot be attached to a Kubernetes target"],
     ["network", "network", "host WireGuard/mesh networks are for server targets only"],
-    ["snapshots", "snapshots", "server snapshot schedules are for server targets only"],
     ["tuning", "tuning", "kernel and host service tuning is for server targets only"],
     ["adminPorts", "adminPorts", "host firewall admin ports are for server targets only"],
     ["gameServer", "gameServer", "game server targets are supported only on Linux servers"],
@@ -229,12 +376,16 @@ export function checkKubernetesTarget(
     }
   }
 
-  // 3. Refuse deploy.snapshots (host/VPS pre-release database snapshot).
-  if (plan.deploy.snapshots !== undefined) {
-    issue(
-      ["deploy", "snapshots"],
-      "is refused on a Kubernetes target: pre-release database snapshots are for server targets with local databases; remove deploy.snapshots",
-    );
+  // 3. Snapshots: only of a database in the namespace, and only to a place outside the cluster.
+  if (plan.services.some(({ enabled, kind }) => enabled && isKubernetesDatabaseKind(kind))) {
+    checkKubernetesSnapshots(plan, issue);
+  } else {
+    const nothing =
+      "is refused on a Kubernetes target without a database of OpsCrew's in the cluster: there is nothing to copy";
+    if (plan.snapshots !== undefined) issue(["snapshots"], `${nothing}; remove snapshots`);
+    if (plan.deploy.snapshots !== undefined) {
+      issue(["deploy", "snapshots"], `${nothing}; remove deploy.snapshots`);
+    }
   }
 
   // 4. Refuse non-HPA scaling fields (VPS/edge load balancer, 058 autoscaler, canary, pool).
