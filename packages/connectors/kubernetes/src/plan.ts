@@ -6,6 +6,7 @@ import {
   keptDatabaseResources,
   listVolumes,
   needsDatabaseRights,
+  newVolumeWarning,
   OPSCREW_DATABASE_LABEL,
   volumeGrowthError,
   volumeProblem,
@@ -54,6 +55,9 @@ export const PRUNABLE_RESOURCE_KINDS: readonly {
   { apiVersion: "policy/v1", kind: "PodDisruptionBudget" },
   { apiVersion: "networking.k8s.io/v1", kind: "NetworkPolicy" },
 ] as const;
+
+/** The actions whose manifests are only what they change: what they leave out stays as it is. */
+const ADDS_ONLY: ReadonlySet<K8sPlanAction> = new Set(["rotate", "rollback"]);
 
 /** Input secret definition supplied in memory to {@link planK8s}. */
 export interface K8sPlanSecretInput {
@@ -572,8 +576,8 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
     if (live !== undefined && !isOwnResource(live, input)) notOwn.push(ref);
   }
 
-  /** The databases whose volume the plan makes new. */
-  const newVolumes: string[] = [];
+  /** The volumes the plan makes new. */
+  const newVolumes: K8sResource[] = [];
   for (const rendered of sortedInput) {
     let manifest = rendered;
     if (manifest.metadata.namespace !== input.namespace) {
@@ -605,7 +609,7 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
     }
     if (isVolumeClaim(manifest)) {
       if (live === undefined) {
-        newVolumes.push(manifest.metadata.labels?.[OPSCREW_DATABASE_LABEL] ?? "");
+        newVolumes.push(manifest);
       } else {
         const problem = volumeProblem(live, manifest, (text) => client.redact(text));
         if (problem !== undefined) {
@@ -774,11 +778,23 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
       },
     },
   );
-  const volumes = await listVolumes(client, input.namespace, ownerSelector(input));
+  const volumes = await listVolumes(client, input.namespace);
   const isDesired = (item: K8sResource) =>
     desiredKeys.has(`${item.apiVersion}|${item.kind}|${item.metadata.name}`);
-  const kept = keptDatabaseResources(volumes, liveOwned, isDesired);
-  for (const database of newVolumes) {
+  // A rotation or a rollback has only a part of the app in its manifests, and deletes nothing.
+  const kept = ADDS_ONLY.has(input.action)
+    ? []
+    : keptDatabaseResources(
+        volumes.filter((volume) => isOwnResource(volume, input)),
+        liveOwned,
+        isDesired,
+      );
+  const others = volumes.filter((volume) => !isDesired(volume));
+  if (newVolumes.length > 0 && others.length > 0) {
+    warnings.push(newVolumeWarning(input.namespace, newVolumes, others));
+  }
+  for (const { metadata } of newVolumes) {
+    const database = metadata.labels?.[OPSCREW_DATABASE_LABEL] ?? "";
     const secret = liveOwned.find(
       (item) =>
         item.kind === "Secret" &&
@@ -797,7 +813,7 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
   }
 
   const prune: K8sResourceRef[] =
-    input.action === "rollback" || input.action === "rotate"
+    ADDS_ONLY.has(input.action)
       ? []
       : sortResourceRefs(
           liveOwned
@@ -842,6 +858,9 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
     manifests: sortManifests(boundManifests),
     secrets: planSecrets,
     prune,
+    ...(newVolumes.length > 0 && {
+      newVolumes: newVolumes.map(({ metadata }) => metadata.name).sort(),
+    }),
   });
 
   const hash = k8sPlanHash(plan);

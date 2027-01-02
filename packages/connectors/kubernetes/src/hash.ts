@@ -188,6 +188,8 @@ export const K8sPlanSchema = z
     manifests: z.array(K8sManifestSchema),
     secrets: z.array(K8sPlanSecretSchema),
     prune: z.array(K8sResourceRefSchema),
+    /** The volumes of `manifests` the namespace didn't have: only these may be made, empty. */
+    newVolumes: z.array(z.string().min(1)).min(1).optional(),
   })
   .superRefine((plan, ctx) => {
     if (plan.releaseJob !== undefined) {

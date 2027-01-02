@@ -233,9 +233,15 @@ describe("the rights for a database", () => {
 });
 
 describe("a database's volume", () => {
-  it.each(["apply", "destroy", "rotate", "rollback"] as const)(
-    "is never in the prune list of %s, and is named as kept",
-    async (action) => {
+  it.each([
+    ["apply", true],
+    ["destroy", true],
+    // Their manifests are only what they change, so the database they leave out isn't a leftover.
+    ["rotate", false],
+    ["rollback", false],
+  ] as const)(
+    "is never in the prune list of %s (named as kept: %s)",
+    async (action, named) => {
       const { client } = namespaceWith([claim(), statefulSet(), service, secret, web()]);
       const planned = await planK8s(
         client,
@@ -243,7 +249,9 @@ describe("a database's volume", () => {
       );
       expect(names(planned.plan.prune)).not.toContain(`PersistentVolumeClaim/${DB}`);
       expect(names(planned.plan.prune)).not.toContain(`Secret/${DB}`);
-      expect(names(planned.kept)).toEqual([`PersistentVolumeClaim/${DB}`, `Secret/${DB}`]);
+      expect(names(planned.kept)).toEqual(
+        named ? [`PersistentVolumeClaim/${DB}`, `Secret/${DB}`] : [],
+      );
     },
   );
 
@@ -292,6 +300,55 @@ describe("a database's volume", () => {
     const renamed = await planK8s(client, input({ app: "store", manifests: [], secrets: [] }));
     expect(renamed.plan.prune).toEqual([]);
     expect(renamed.kept).toEqual([]);
+  });
+
+  it("starts empty beside an older one only after the plan said so", async () => {
+    const { client } = namespaceWith([claim()]);
+    const other = (name: string): K8sResource => ({
+      ...claim(),
+      metadata: { ...claim().metadata, name },
+    });
+    const { warnings } = await planK8s(
+      client,
+      input({ manifests: [other("shop-main-db")], secrets: [] }),
+    );
+    expect(warnings).toEqual([
+      expect.stringContaining(`starts empty. Namespace "${NAMESPACE}" has another database volume`),
+    ]);
+    expect(warnings[0]).toContain(`${DB} (the app shop, environment prod)`);
+    // The same for the volume of an app or an environment that was renamed.
+    const store = (item: K8sResource): K8sResource => ({
+      ...item,
+      metadata: {
+        ...item.metadata,
+        name: item.metadata.name.replace("shop", "store"),
+        labels: { ...labels, ...ownerLabels({ app: "store", environment: "prod" }) },
+      },
+    });
+    const renamed = await planK8s(
+      client,
+      input({ app: "store", manifests: [store(claim())], secrets: [] }),
+    );
+    expect(renamed.warnings[0]).toContain(`${DB} (the app shop, environment prod)`);
+    expect(renamed.kept).toEqual([]);
+  });
+
+  it("isn't made anew, empty, when it goes between the plan and the change", async () => {
+    const { client, objects, changes } = namespaceWith([claim()]);
+    const secrets = [{ name: DB, labels, values: { POSTGRES_PASSWORD: password() } }];
+    const { plan, hash } = await planK8s(client, input({ secrets }));
+    expect(plan.newVolumes).toBeUndefined();
+    objects.delete(`PersistentVolumeClaim/${DB}`);
+    const error = await refusal(
+      applyK8s(client, plan, {
+        approvedHash: hash,
+        valueKey: VALUE_KEY,
+        secrets: { [DB]: secrets[0]?.values ?? {} },
+      }),
+    );
+    expect(error.message).toContain("is gone now");
+    expect(error.message).toContain("Nothing was changed");
+    expect(changes).toEqual([]);
   });
 
   it("keeps the class the cluster gave it when the plan names none", async () => {
@@ -381,11 +438,42 @@ describe("applyK8s with a database", () => {
     });
     expect(changes).toEqual([
       `apply Secret/${DB}`,
-      `apply StatefulSet/${DB}`,
       `apply PersistentVolumeClaim/${DB}`,
       `apply Service/${DB}`,
+      `apply StatefulSet/${DB}`,
       "apply Deployment/shop-web",
     ]);
+  });
+
+  it("changes the setup before the Pod that reads it, also over a run that was cut", async () => {
+    const steps = (data: string) => object("v1", "ConfigMap", DB, { data: { "setup.sh": data } });
+    const pod = (hash: string) =>
+      object("apps/v1", "StatefulSet", DB, { spec: { template: { metadata: { hash } } } });
+    let cut = true;
+    const { client, objects, changes } = namespaceWith([claim(), steps("old"), pod("old")], {
+      refuse: ({ kind }) =>
+        cut && kind === "StatefulSet"
+          ? { status: 500, message: "the connection was cut" }
+          : undefined,
+    });
+    const again = async () => {
+      cut = false;
+      const planned = await planK8s(
+        client,
+        input({ manifests: [claim(), pod("new"), steps("new")], secrets: [] }),
+      );
+      return { ...planned, apply: () => applyK8s(client, planned.plan, { approvedHash: planned.hash }) };
+    };
+    const first = await again();
+    cut = true;
+    await refusal(first.apply());
+    expect(changes).toContain(`apply ConfigMap/${DB}`);
+    expect(objects.get(`StatefulSet/${DB}`)).toMatchObject(pod("old"));
+
+    const second = await again();
+    expect(second.diffs.find(({ ref }) => ref.kind === "StatefulSet")?.change).toBe("update");
+    await second.apply();
+    expect(objects.get(`StatefulSet/${DB}`)).toMatchObject(pod("new"));
   });
 });
 

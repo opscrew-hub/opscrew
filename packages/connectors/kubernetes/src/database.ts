@@ -2,14 +2,18 @@
  * A database OpsCrew runs in the app's namespace (feature 125): what keeps its volume safe, and the
  * wait for its StatefulSet. Nothing here deletes or replaces a volume.
  */
-import { durationText, OpsCrewError, realSleep } from "@opscrew/core";
+import { durationText, listText, OpsCrewError, realSleep } from "@opscrew/core";
 import type { K8sWaitOptions } from "./apply";
 import {
   K8sApiError,
   type K8sClient,
   type K8sResource,
   type K8sResourceRef,
+  OPSCREW_APP_LABEL,
   OPSCREW_COMPONENT_LABEL,
+  OPSCREW_ENV_LABEL,
+  OPSCREW_MANAGED_BY_LABEL,
+  OPSCREW_MANAGED_BY_VALUE,
 } from "./types";
 
 /** The `opscrew.dev/component` of everything that belongs to a database in the cluster. */
@@ -132,12 +136,12 @@ export function volumeGrowthError(
   );
 }
 
-/** The app's volumes in the namespace; none where OpsCrew's login may not list them. */
-export async function listVolumes(
-  client: K8sClient,
-  namespace: string,
-  labelSelector: string,
-): Promise<K8sResource[]> {
+/**
+ * The volumes of OpsCrew's databases in the namespace, other apps' too; none where OpsCrew's login
+ * may not list them.
+ */
+export async function listVolumes(client: K8sClient, namespace: string): Promise<K8sResource[]> {
+  const labelSelector = `${OPSCREW_MANAGED_BY_LABEL}=${OPSCREW_MANAGED_BY_VALUE},${OPSCREW_COMPONENT_LABEL}=${OPSCREW_DATABASE_COMPONENT}`;
   try {
     const { apiVersion, kind } = K8S_VOLUME_CLAIM;
     return await client.listResources(namespace, apiVersion, kind, { labelSelector });
@@ -272,6 +276,20 @@ export async function waitForStatefulSet(
     }
     await sleep(options.intervalMs ?? DEFAULT_INTERVAL_MS);
   }
+}
+
+/** Whose data may be in `others` when the databases of `made` start empty: a name was changed. */
+export function newVolumeWarning(
+  namespace: string,
+  made: readonly K8sResource[],
+  others: readonly K8sResource[],
+): string {
+  const database = ({ metadata }: K8sResource) =>
+    `"${metadata.labels?.[OPSCREW_DATABASE_LABEL] ?? metadata.name}"`;
+  const owner = ({ metadata: { name, labels } }: K8sResource) =>
+    `${name} (the app ${labels?.[OPSCREW_APP_LABEL]}, environment ${labels?.[OPSCREW_ENV_LABEL]})`;
+  const one = others.length === 1;
+  return `The database ${listText(made.map(database))} starts empty. Namespace "${namespace}" has ${one ? "another database volume" : "other database volumes"} of OpsCrew's: ${listText(others.map(owner))}. If you renamed the app, its environment or the database, the data is in ${one ? "that one" : "one of those"} and doesn't come along: don't approve this, and take the old name back in plan.yaml.`;
 }
 
 /** What stays in the namespace though the plan has no place for it: volumes and their passwords. */

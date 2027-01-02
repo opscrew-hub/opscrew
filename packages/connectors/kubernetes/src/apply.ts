@@ -257,7 +257,8 @@ function verifyAndRegisterSecrets(
  * 5. Re-verifies namespace RBAC (refusing over-privileged credentials) and GitOps absence, that
  *    every resource it writes is this app's own, and that no other release `Job` of it runs.
  * 6. Upserts managed `Secret`s in memory over TLS.
- * 7. Applies the objects of the app's databases and waits until each is ready, then runs
+ * 7. Applies the objects of the app's databases, StatefulSets last, and waits until each is ready,
+ *    then runs
  *    `releaseJob` to completion (stopping with redacted logs on failure BEFORE touching workloads).
  * 8. Applies `plan.manifests[]` via SSA (`fieldManager=opscrew`, `force=false`), failing closed
  *    on 409 if another manager changed ownership since plan time. A `rollback` takes
@@ -337,6 +338,15 @@ export async function applyK8s(
     const { apiVersion, kind, metadata } = volume;
     const ref = { apiVersion, kind, name: metadata.name };
     const live = await client.getResource(valid.namespace, ref);
+    if (live === undefined && valid.newVolumes?.includes(metadata.name) !== true) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `The volume "${metadata.name}" was in namespace "${valid.namespace}" when this was planned, and is gone now: someone deleted it. OpsCrew would have made a new, empty one in its place. Nothing was changed.`,
+        {
+          hint: `Find out who deleted it and whether its disk is still there (\`kubectl get pv\`) before you run the command again: the new plan then starts the database empty.`,
+        },
+      );
+    }
     const problem =
       live === undefined ? undefined : volumeProblem(live, volume, (text) => client.redact(text));
     if (problem !== undefined) {
@@ -445,8 +455,14 @@ export async function applyK8s(
   // 7. The databases first, as the release command needs them, then the release Job to completion
   // BEFORE touching any Deployment or CronJob.
   const databases = valid.manifests.filter(isDatabaseResource);
-  for (const manifest of databases) await applyPlanned(manifest);
-  for (const { metadata } of databases.filter(isStatefulSet)) {
+  const sets = databases.filter(isStatefulSet);
+  // A StatefulSet last: its Pod reads the setup's ConfigMap once, when it starts, so a run that
+  // stops before this one still restarts it the next time.
+  for (const manifest of databases.filter((one) => !isStatefulSet(one))) {
+    await applyPlanned(manifest);
+  }
+  for (const manifest of sets) await applyPlanned(manifest);
+  for (const { metadata } of sets) {
     await waitForStatefulSet(client, valid.namespace, metadata.name, options.wait);
   }
   let releaseJobCompleted: string | undefined;
