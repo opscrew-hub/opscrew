@@ -7679,6 +7679,10 @@
             "healthGate": {
               "type": "string",
               "enum": ["prepare", "active"]
+            },
+            "unfinished": {
+              "type": "boolean",
+              "const": true
             }
           },
           "required": ["stage"],

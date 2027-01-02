@@ -1,15 +1,17 @@
 // Feature 058 Wave A: two-run managed cloud load balancer cutover in `runProvision`
 // (`to-managed`: Run 1 prepare -> deploy -> Run 2 health/HTTPS gate -> active;
 //  `to-edge`: Run 1 rollback -> deploy + DNS TTL -> Run 2 edge destroy + cert delete).
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { FakeZone } from "@opscrew/connector-cloudflare/testing";
 import { type AppRecord, HostFactsSchema, LB_PRIVATE_INTERFACE } from "@opscrew/connector-ssh-host";
-import type {
-  AppServer,
-  LoadBalancerApi,
-  LoadBalancerHealth,
-  ServerSnapshotApi,
+import {
+  type ApprovalRequest,
+  type AppServer,
+  CLOUD_PROVIDER_DECLARATIONS,
+  type LoadBalancerApi,
+  type LoadBalancerHealth,
+  type ServerSnapshotApi,
 } from "@opscrew/contracts";
 import {
   findExecutable,
@@ -27,6 +29,7 @@ import {
 } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
+import { recordTeardown } from "../destroy/common";
 import { generatedValuesFile, recordGeneratedEntries } from "../shared/app-secrets";
 import {
   createProject,
@@ -44,6 +47,7 @@ import {
   SERVER_IPV6,
   secondAppRecord,
   testPlan,
+  writeFakeState,
 } from "../testing";
 import { firstAppLook } from "../testing/other-apps";
 import type { LoadBalancerHttpsProbeInput } from "./load-balancer";
@@ -69,7 +73,11 @@ function lbPlan(options: {
     rollbackAt?: string;
     size?: string;
     policy?: "round_robin" | "least_conn" | "ip_hash";
+    healthGate?: "prepare" | "active";
+    unfinished?: true;
   };
+  /** A second copy beside web2. */
+  web3?: boolean;
 }) {
   const provider = options.provider ?? "hetzner";
   const { samples } = cloudProvider(provider);
@@ -106,10 +114,9 @@ function lbPlan(options: {
       ...base.security,
       httpAllowedFrom: defaultHttpAllowed,
     },
-    app: { ...base.app, servers: ["web2"] },
-    servers: [
-      {
-        name: "web2",
+    app: { ...base.app, servers: options.web3 === true ? ["web2", "web3"] : ["web2"] },
+    servers: (options.web3 === true ? ["web2", "web3"] : ["web2"]).map((name) => ({
+        name,
         target: other
           ? sampleTarget
           : provider === "digitalocean"
@@ -127,8 +134,7 @@ function lbPlan(options: {
                 serverType: "cx23",
                 backups: false,
               },
-      },
-    ],
+      })),
     scaling: {
       loadBalancer:
         options.kind === "provider"
@@ -148,6 +154,9 @@ function lbPlan(options: {
       members: [
         { name: APP_SERVER, address: "10.200.4.1", port: 51820, publicKey: WG_KEY(1) },
         { name: "web2", address: "10.200.4.2", port: 51820, publicKey: WG_KEY(2) },
+        ...(options.web3 === true
+          ? [{ name: "web3", address: "10.200.4.3", port: 51820, publicKey: WG_KEY(5) }]
+          : []),
       ],
     },
   });
@@ -260,7 +269,7 @@ async function setupLbProvision(
     now?: Date;
     minRollbackWaitMs?: number;
     otherAppRecords?: readonly AppRecord[];
-    approveImpl?: (req: { details: string; title?: string }) => boolean;
+    approveImpl?: (req: ApprovalRequest) => boolean;
   } = {},
 ) {
   const project = await createProject(plan);
@@ -303,7 +312,7 @@ async function setupLbProvision(
     runner: projectRunner(),
     approvalHandler: handler,
   });
-  await recordGeneratedEntries(deps, "network", { app: WG_KEY(3), web2: WG_KEY(4) });
+  await recordGeneratedEntries(deps, "network", { app: WG_KEY(3), web2: WG_KEY(4), web3: WG_KEY(6) });
   const look = await firstAppLook(deps.paths, options.otherAppRecords ?? []);
   const serverHost = new FakeHostServer(HostFactsSchema.parse(freshFacts()));
   const services: ProvisionServices = {
@@ -759,7 +768,7 @@ describe.skipIf(!findExecutable("git"))(
       await writeFile(
         generatedValuesFile(planOnly.deps),
         `${JSON.stringify({
-          network: { app: WG_KEY(3), web2: WG_KEY(4) },
+          network: { app: WG_KEY(3), web2: WG_KEY(4), web3: WG_KEY(6) },
           originTls: { ORIGIN_TLS_CERT: cert, ORIGIN_TLS_KEY: key.privateKey },
         })}\n`,
       );
@@ -964,6 +973,7 @@ describe.skipIf(!findExecutable("git"))(
       const ctx = await setupLbProvision(
         lbPlan({ kind: "provider", provider: "linode", httpAllowedFrom: "edge" }),
       );
+      await writeFakeState(ctx.deps.paths);
       const power: string[] = [];
       const up = new Set<string>();
       const server = (name: string) => ({ id: name, name, status: "running" }) as AppServer;
@@ -1156,7 +1166,7 @@ describe.skipIf(!findExecutable("git"))(
       await writeFile(
         generatedValuesFile(ctx.deps),
         `${JSON.stringify({
-          network: { app: WG_KEY(3), web2: WG_KEY(4) },
+          network: { app: WG_KEY(3), web2: WG_KEY(4), web3: WG_KEY(6) },
           originTls: { ORIGIN_TLS_CERT: cert, ORIGIN_TLS_KEY: key.privateKey },
         })}\n`,
       );
@@ -1173,3 +1183,416 @@ describe.skipIf(!findExecutable("git"))(
     });
   },
 );
+
+/** Every provider with a managed load balancer, from the declarations. */
+const BALANCER_PROVIDERS = CLOUD_PROVIDER_DECLARATIONS.flatMap(({ id, loadBalancer }) =>
+  loadBalancer === undefined ? [] : [id],
+);
+
+/**
+ * An app behind a provider's balancer that behaves as the real one: a server answers the health
+ * check only once its own plans are applied and the deploy has the published Compose, and HTTPS
+ * works only once an applied plan has the certificate. `stops` says which approvals this run gets.
+ */
+async function balancedApp(
+  plan: ReturnType<typeof lbPlan>,
+  approve: (request: ApprovalRequest) => boolean = () => true,
+) {
+  let applied = "";
+  let deployed = "";
+  const there = new Set(["shop", ...(plan.servers ?? []).map(({ name }) => `shop-${name}`)]);
+  const up = new Set<string>();
+  const ADDRESSES: Record<string, string> = {
+    shop: "192.168.140.7",
+    "shop-web2": "192.168.141.8",
+    "shop-web3": "192.168.142.9",
+  };
+  const macs: Record<string, string> = {
+    app: "fa:16:3e:00:00:01",
+    web2: "fa:16:3e:00:00:02",
+    web3: "fa:16:3e:00:00:03",
+  };
+  const filtered = () =>
+    new Set(
+      ctx.serverHost.applies
+        .flatMap(({ plan: { steps } }) => steps)
+        .filter(
+          ({ id, params }) => id === "network-filter" && params.interface === LB_PRIVATE_INTERFACE,
+        )
+        .map(({ params }) => String(params.address)),
+    );
+  const planned = new Map<string, string>();
+  const ctx = await setupLbProvision(plan, {
+    approveImpl: approve,
+    detectPublicIpv4: async () => "203.0.113.42",
+    healthImpl: async (id) => {
+      const { deployment } = await readArtifact("plan", ctx.deps.paths.files.plan);
+      const addresses = Object.values(deployment.loadBalancer?.serverPrivateIps ?? {});
+      const allHealthy =
+        addresses.length > 0 &&
+        addresses.every((ip) => filtered().has(ip)) &&
+        deployed.includes(":18090:80") &&
+        there.size > (plan.servers ?? []).length;
+      return {
+        id,
+        status: "running",
+        allHealthy,
+        targets: addresses.map((ip) => ({
+          targetId: ip,
+          healthy: allHealthy,
+          status: allHealthy ? "healthy" : "unhealthy",
+        })),
+      };
+    },
+    probeImpl: async () => {
+      if (!/certificate_id\s+=\s+"|certificate\s+=\s+(?:"|data\.|var\.)|lb_certificate/.test(applied)) {
+        throw new OpsCrewError("PHASE_PRECONDITION", "the balancer has no certificate");
+      }
+    },
+  });
+  await writeFakeState(ctx.deps.paths);
+  const outputs = ctx.engine.outputs;
+  const planOnce = ctx.engine.plan.bind(ctx.engine);
+  ctx.engine.plan = async (...args) => {
+    const summary = await planOnce(...args);
+    planned.set(summary.planHash, ctx.snapshots.at(-1)?.mainTf ?? "");
+    return summary;
+  };
+  const apply = ctx.engine.apply.bind(ctx.engine);
+  ctx.engine.apply = async (dir, file, approval, options) => {
+    const result = await apply(dir, file, approval, options);
+    if (result.ok) {
+      applied = planned.get(approval.approvedPlanHash) ?? "";
+      const extras = ["web2", "web3"].filter((name) => applied.includes(`"server_${name}"`));
+      Object.assign(outputs, {
+        private_interfaces: macs,
+        private_addresses: { app: "192.168.140.7", web2: "192.168.141.8", web3: "192.168.142.9" },
+        extra_servers: Object.fromEntries(
+          extras.map((name, index) => [
+            name,
+            {
+              ipv4: `198.51.100.2${index}`,
+              ipv6: `2001:db8:2${index}::1`,
+              id: `10${index + 2}`,
+              name: `shop-${name}`,
+            },
+          ]),
+        ),
+      });
+      there.clear();
+      for (const name of ["shop", ...extras.map((extra) => `shop-${extra}`)]) there.add(name);
+    }
+    return result;
+  };
+  ctx.services.provider = {
+    configured: true,
+    verify: async () => ({ ok: true, message: "ok" }),
+    servers: {
+      findAppServers: async (_app: string, names: readonly string[] = []) =>
+        names
+          .filter((name) => there.has(name))
+          .map((name) => ({ id: name, name, status: "running" }) as AppServer),
+      powerOff: async () => undefined,
+      powerOn: async (id: string) => void up.add(ADDRESSES[id] ?? ""),
+    } as unknown as ServerSnapshotApi,
+  };
+  ctx.services.remote = (host) => {
+    const remote = readyRemote(host);
+    return {
+      ...remote,
+      run: async (command, options) =>
+        command === "ip -4 -o addr show"
+          ? {
+              exitCode: 0,
+              stdout: [...up].map((ip) => `2: eth0    inet ${ip}/17 scope global eth0`).join("\n"),
+              stderr: "",
+            }
+          : remote.run(command, options),
+    };
+  };
+  const recorded = async () =>
+    (await readArtifact("plan", ctx.deps.paths.files.plan)).deployment.loadBalancer;
+  /** One run; what it published is deployed. */
+  const run = async (options: Partial<Parameters<typeof runProvision>[1]> = {}) => {
+    const result = await runProvision(ctx.deps, {
+      services: ctx.services,
+      push: false,
+      secrets: false,
+      ...options,
+    });
+    const commit = await ctx.git(
+      ctx.root,
+      ...["log", "--all", "-1", "--format=%H", "--", "opscrew/runtime/compose.yaml"],
+    );
+    if (commit !== "") {
+      deployed = await ctx.git(ctx.root, "show", `${commit}:opscrew/runtime/compose.yaml`);
+      expect(await ctx.git(ctx.root, "show", `${commit}:opscrew/plan.yaml`)).not.toContain(
+        "unfinished",
+      );
+    }
+    return result;
+  };
+  return { ...ctx, run, recorded, there, macs, main: () => applied, filtered };
+}
+
+/** One approval, told apart from the same one in another run or stage. */
+function approvalKey({ kind, title, details, planHash }: ApprovalRequest): string {
+  const stage = /cutover run \d of \d \(\w+\)/.exec(details)?.[0] ?? "";
+  return [kind, title, stage, kind === "host-apply" ? (planHash ?? "") : ""].join("|");
+}
+
+/** Runs until the traffic is at the balancer; a run may only stop at a refused approval. */
+async function untilActive(
+  app: Awaited<ReturnType<typeof balancedApp>>,
+  options: () => Partial<Parameters<typeof runProvision>[1]> = () => ({}),
+): Promise<string[]> {
+  const stopped: string[] = [];
+  for (let runs = 0; runs < 40; runs += 1) {
+    const error = await app.run(options()).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    if (error !== undefined) {
+      if (!(error instanceof OpsCrewError) || error.code !== "APPROVAL_REFUSED") throw error;
+      stopped.push(error.message);
+      continue;
+    }
+    const recorded = await app.recorded();
+    if (recorded?.stage === "active") {
+      expect(recorded.unfinished).toBeUndefined();
+      return stopped;
+    }
+  }
+  throw new Error(`still not active: ${stopped.join("; ")}`);
+}
+
+describe.skipIf(!findExecutable("git"))("a load balancer's runs that stop on the way (126)", () => {
+  it.each(BALANCER_PROVIDERS)("refuses every step at %s once and still gets there", async (id) => {
+    const refused = new Set<string>();
+    const app = await balancedApp(
+      lbPlan({ kind: "provider", provider: id, httpAllowedFrom: id === "hetzner" ? "any" : "edge" }),
+      (request) => {
+        const key = approvalKey(request);
+        if (refused.has(key)) return true;
+        refused.add(key);
+        return false;
+      },
+    );
+    await untilActive(app);
+    expect([...refused].some((key) => key.includes("(prepare)"))).toBe(true);
+    expect(app.filtered().size).toBe(2);
+    expect(app.main()).toMatch(/module\.load_balancer\.load_balancer_ipv4/);
+    expect(app.uploadedCerts.length).toBeLessThanOrEqual(1);
+  });
+
+  it.each(BALANCER_PROVIDERS)("gets there at %s with only --approve <hash>", async (id) => {
+    const hashes: string[] = [];
+    const app = await balancedApp(
+      lbPlan({ kind: "provider", provider: id, httpAllowedFrom: id === "hetzner" ? "any" : "edge" }),
+      ({ planHash }) => {
+        if (planHash === undefined || hashes.includes(planHash)) return true;
+        hashes.push(planHash);
+        return false;
+      },
+    );
+    await untilActive(app, () => ({ approveHashes: [...hashes] }));
+    expect(app.filtered().size).toBe(2);
+    expect(app.main()).toMatch(/module\.load_balancer\.load_balancer_ipv4/);
+    expect(app.uploadedCerts.length).toBeLessThanOrEqual(1);
+  });
+
+  it.each(BALANCER_PROVIDERS)("fails at every step at %s once and still gets there", async (id) => {
+    const app = await balancedApp(
+      lbPlan({ kind: "provider", provider: id, httpAllowedFrom: id === "hetzner" ? "any" : "edge" }),
+    );
+    const failed = new Set<string>();
+    const once = (step: string) => {
+      if (failed.has(step)) return;
+      failed.add(step);
+      throw new OpsCrewError("APPROVAL_REFUSED", `stopped at ${step}`);
+    };
+    const upload = app.services.loadBalancers?.uploadCertificate;
+    if (app.services.loadBalancers !== undefined && upload !== undefined) {
+      app.services.loadBalancers.uploadCertificate = async (input) => {
+        once("the upload");
+        return upload(input);
+      };
+    }
+    const apply = app.engine.apply.bind(app.engine);
+    app.engine.apply = async (...args) => {
+      once("the apply");
+      return apply(...args);
+    };
+    const host = app.serverHost.apply.bind(app.serverHost);
+    app.serverHost.apply = async (remote, plan, options) => {
+      const own = plan.steps.find(
+        ({ id: step, params }) =>
+          step === "private-interface" ||
+          (step === "network-filter" && params.interface === LB_PRIVATE_INTERFACE),
+      );
+      if (own !== undefined) once(`${own.id} ${String(own.params.address)}`);
+      return host(remote, plan, options);
+    };
+    // The commit of the first finished run fails too: its files never reach the deploy.
+    await writeFile(join(app.root, ".git", "index.lock"), "");
+    const locked = await app
+      .run()
+      .catch((error: unknown) => error)
+      .finally(() => rm(join(app.root, ".git", "index.lock"), { force: true }));
+    expect(locked).toBeInstanceOf(Error);
+    await untilActive(app);
+    expect(app.filtered().size).toBe(2);
+  });
+
+  it("prepares again when the files of a prepared balancer couldn't be published", async () => {
+    const app = await balancedApp(lbPlan({ kind: "provider" }));
+    const hook = join(app.root, ".git", "hooks", "pre-commit");
+    await mkdir(join(app.root, ".git", "hooks"), { recursive: true });
+    await writeFile(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    await expect(app.run()).rejects.toThrow();
+    await rm(hook);
+    expect(await app.recorded()).toMatchObject({ stage: "prepare", unfinished: true });
+    await app.run();
+    expect(app.healthCalls).toEqual([]);
+    expect(await app.recorded()).toMatchObject({ stage: "prepare" });
+    expect((await app.recorded())?.unfinished).toBeUndefined();
+    await app.run();
+    expect((await app.recorded())?.stage).toBe("active");
+  });
+
+  it.each(BALANCER_PROVIDERS)("goes on at %s without a copy that left the plan", async (id) => {
+    const app = await balancedApp(
+      lbPlan({
+        kind: "provider",
+        provider: id,
+        httpAllowedFrom: id === "hetzner" ? "any" : "edge",
+        web3: true,
+      }),
+    );
+    while ((await app.recorded())?.stage !== "prepare") await app.run();
+    const drop = async () => {
+      const plan = await readArtifact("plan", app.deps.paths.files.plan);
+      await writeArtifact("plan", app.deps.paths.files.plan, {
+        ...plan,
+        app: { ...plan.app, servers: ["web2"] },
+        servers: (plan.servers ?? []).filter(({ name }) => name !== "web3"),
+      });
+    };
+    await drop();
+    await untilActive(app);
+    const { deployment } = await readArtifact("plan", app.deps.paths.files.plan);
+    expect(Object.keys(deployment.loadBalancer?.serverPrivateIps ?? {}).sort()).toEqual([
+      "app",
+      "web2",
+    ]);
+    expect(Object.keys(deployment.privateNetwork?.servers ?? { app: "", web2: "" })).not.toContain(
+      "web3",
+    );
+  });
+
+  it.each(BALANCER_PROVIDERS)("makes a lost copy again at %s, before and after", async (id) => {
+    const app = await balancedApp(
+      lbPlan({ kind: "provider", provider: id, httpAllowedFrom: id === "hetzner" ? "any" : "edge" }),
+    );
+    while ((await app.recorded())?.stage !== "prepare") await app.run();
+    app.there.delete("shop-web2");
+    await untilActive(app);
+    expect(app.there.has("shop-web2")).toBe(true);
+    // Live, a lost copy stops nothing either, and the traffic stays where it is.
+    app.there.delete("shop-web2");
+    await app.run();
+    expect((await app.recorded())?.stage).toBe("active");
+    expect(app.main()).toMatch(/module\.load_balancer\.load_balancer_ipv4/);
+  });
+
+  it.each(["hetzner", "digitalocean"] as const)(
+    "keeps the records 0.2.18 wrote at %s as they were",
+    async (id) => {
+      const deploymentLb = {
+        id: "8801",
+        certificateId: "cert-99",
+        certificateName: "shop-lb-origin",
+        ...(id === "hetzner"
+          ? { serverPrivateIps: { app: "10.10.1.10", web2: "10.10.1.11" }, size: "lb11" }
+          : { size: "1" }),
+        policy: "least_conn" as const,
+      };
+      const httpAllowedFrom = id === "hetzner" ? "any" : "edge";
+      for (const stage of ["prepare", "active"] as const) {
+        const ctx = await setupLbProvision(
+          lbPlan({
+            kind: "provider",
+            provider: id,
+            httpAllowedFrom,
+            deploymentLb: { ...deploymentLb, stage },
+          }),
+        );
+        await runProvision(ctx.deps, { services: ctx.services, push: false, secrets: false });
+        const { deployment } = await readArtifact("plan", ctx.deps.paths.files.plan);
+        expect(deployment.loadBalancer?.stage).toBe("active");
+        expect(deployment.loadBalancer?.unfinished).toBeUndefined();
+        expect(ctx.snapshots.at(-1)?.mainTf).toMatch(
+          /ipv4\s+=\s+module\.load_balancer\.load_balancer_ipv4/,
+        );
+      }
+    },
+  );
+
+  it("names the server whose private interface can't be told, not another one", async () => {
+    const app = await balancedApp(
+      lbPlan({ kind: "provider", provider: "ovhcloud", httpAllowedFrom: "edge" }),
+    );
+    app.macs.web2 = "unknown";
+    await expect(app.run()).rejects.toMatchObject({ message: expect.stringContaining("web2") });
+    app.macs.web2 = "fa:16:3e:00:00:02";
+    await untilActive(app);
+  });
+
+  it("goes on with a removal that stopped at a server's filter, and skips a lost server", async () => {
+    const refused = new Set<string>();
+    const app = await balancedApp(
+      lbPlan({
+        kind: "edge",
+        deploymentLb: {
+          id: "8801",
+          stage: "active",
+          certificateId: "cert-99",
+          certificateName: "shop-lb-origin",
+          serverPrivateIps: { app: "10.10.1.10", web2: "10.10.1.11" },
+          size: "lb11",
+          policy: "least_conn",
+        },
+      }),
+      (request) => {
+        const key = approvalKey(request);
+        if (refused.has(key)) return true;
+        refused.add(key);
+        return false;
+      },
+    );
+    const removed = () =>
+      app.serverHost.applies.filter(({ plan: { steps } }) =>
+        steps.some(({ id, params }) => id === "network-filter" && params.remove === true),
+      ).length;
+    let runs = 0;
+    for (; runs < 30 && (await app.recorded()) !== undefined; runs += 1) {
+      app.setNow(new Date(Date.UTC(2026, 11, 3, 12 + runs)));
+      await app.run().catch((error: unknown) => {
+        if (!(error instanceof OpsCrewError) || error.code !== "APPROVAL_REFUSED") throw error;
+      });
+    }
+    expect(await app.recorded()).toBeUndefined();
+    expect(removed()).toBe(2);
+    expect(app.deletedCerts).toEqual(["cert-99"]);
+  });
+
+  it("starts at the beginning after destroy, with a certificate of its own (126)", async () => {
+    const app = await balancedApp(lbPlan({ kind: "provider" }));
+    await untilActive(app);
+    const plan = await readArtifact("plan", app.deps.paths.files.plan);
+    await recordTeardown(app.deps, plan, [], { summary: "gone", forgetAddress: true });
+    await app.run();
+    expect(await app.recorded()).toMatchObject({ stage: "prepare", certificateId: "cert-99" });
+    expect(app.uploadedCerts).toHaveLength(2);
+  });
+});

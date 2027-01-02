@@ -479,10 +479,7 @@ export function joinRun(deps: PhaseDeps, input: JoinRunInput): JoinRun {
 }
 
 /** The `private_interfaces` output: each joined server's MAC address there. */
-const InterfacesSchema = z.record(
-  z.string(),
-  z.string().regex(/^[0-9a-f]{2}(?::[0-9a-f]{2}){5}$/i),
-);
+const MacAddressSchema = z.string().regex(/^[0-9a-f]{2}(?::[0-9a-f]{2}){5}$/i);
 
 /** True where the provider leaves the private interface to the server. */
 export function setsUpInterface(plan: DeployPlan): boolean {
@@ -506,10 +503,11 @@ export async function applyPrivateInterfaces(
 ): Promise<HostPlanOutcome[]> {
   if (!setsUpInterface(plan)) return [];
   const prefix = privateNetworkModule(plan.target.provider)?.range.split("/")[1];
-  const macs = InterfacesSchema.safeParse(outputs[PRIVATE_INTERFACES_OUTPUT]);
+  const read = z.record(z.string(), z.unknown()).safeParse(outputs[PRIVATE_INTERFACES_OUTPUT]);
+  const macs = read.success ? read.data : {};
   const outcomes: HostPlanOutcome[] = [];
   for (const [name, privateIp] of Object.entries(servers)) {
-    const mac = macs.success ? macs.data[name] : undefined;
+    const mac = MacAddressSchema.safeParse(macs[name]).data;
     if (mac === undefined || prefix === undefined) {
       throw new OpsCrewError(
         "PHASE_PRECONDITION",

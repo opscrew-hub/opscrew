@@ -24,6 +24,7 @@ import { type EdgeOriginStepInput, edgeOriginStep } from "./edge-origin-step";
 import { type DataEncryptionStepInput, dataEncryptionStep } from "./encryption-step";
 import {
   applyLoadBalancerPrivateFilters,
+  hasPrivateFilters,
   type LoadBalancerHealthGateStage,
   type LoadBalancerStage,
 } from "./load-balancer";
@@ -185,14 +186,14 @@ export async function planAfterInfrastructure(
         ),
       ),
     );
-  } else if (managed && stage === "edge" && previous?.id !== undefined) {
+  } else if (managed && stage === "edge" && hasPrivateFilters(previous)) {
     add(
       await step("The host plans for the load balancer's private network", () =>
         applyLoadBalancerPrivateFilters(
           deps,
           plan,
           "remove",
-          previous.serverPrivateIps ?? {},
+          previous?.serverPrivateIps ?? {},
           filters,
         ),
       ),
