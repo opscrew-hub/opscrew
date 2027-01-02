@@ -2332,6 +2332,8 @@ describe.skipIf(!findExecutable("git"))("the recovery copy on GitLab, Forgejo an
     await writeLocal(deps, provisionedFiles());
     const fakeGit = {
       currentBranch: async () => "main",
+      branchExists: async () => false,
+      isAncestor: async () => false,
       add: async () => undefined,
       hasStagedChanges: async () => false,
     } as unknown as Parameters<typeof publishPlatformDeployment>[1]["git"];
@@ -2421,6 +2423,7 @@ describe.skipIf(!findExecutable("git"))("the recovery copy on Azure DevOps and B
     await writeLocal(deps, provisionedFiles());
     const git = {
       currentBranch: async () => "main",
+      branchExists: async () => false,
       add: async (paths: readonly string[]) => {
         added.push(...paths);
       },
@@ -2903,11 +2906,31 @@ describe.skipIf(!findExecutable("git"))("a commit an earlier run left unpushed o
       runner: projectRunner(),
       approvalHandler: new ScriptedApprovalHandler((r) => r.kind !== "git-push" || push),
     });
+    let openMr:
+      | { number: number; url: string; title: string; head: string; base: string }
+      | undefined;
+    const setup = platformSetup("gitlab", [], {
+      findOpenChangeRequest: async (_r: unknown, head: string) =>
+        openMr?.head === head ? openMr : undefined,
+      createChangeRequest: async (
+        _r: unknown,
+        input: { title: string; head: string; base: string },
+      ) => {
+        openMr = {
+          number: 7,
+          url: "https://gitlab.com/acme/shop/-/merge_requests/7",
+          title: input.title,
+          head: input.head,
+          base: input.base,
+        };
+        return openMr;
+      },
+    });
     const publish = async () =>
       (
         await publishPlatformDeployment(deps, {
           git: gitClient(deps),
-          setup: platformSetup("gitlab", []),
+          setup,
           plan: platformPlan("gitlab"),
           files: [],
           push: true,
@@ -2922,9 +2945,10 @@ describe.skipIf(!findExecutable("git"))("a commit an earlier run left unpushed o
     expect(pushed).toMatchObject({ published: true, pushed: true, prUrl: expect.any(String) });
     expect(pushed.commit).toBeUndefined();
     expect(await project.git(project.bare, "rev-parse", DEPLOY_SETUP_BRANCH)).toBe(head);
-    expect(await publish()).toMatchObject({ published: false, pushed: false });
+    expect(await publish()).toMatchObject({ published: false, pushed: false, prUrl: openMr?.url });
 
     // Merged and its branch deleted; then the base goes on with another version of the plan.
+    openMr = undefined;
     await project.git(project.root, "checkout", "-b", "newer");
     const plan = join(project.root, "opscrew/plan.yaml");
     await writeFile(plan, `${await readFile(plan, "utf8")}# newer\n`);
@@ -2932,7 +2956,10 @@ describe.skipIf(!findExecutable("git"))("a commit an earlier run left unpushed o
     await project.git(project.root, "push", project.bare, "newer:main");
     await project.git(project.root, "push", project.bare, "--delete", DEPLOY_SETUP_BRANCH);
     await project.git(project.root, "checkout", DEPLOY_SETUP_BRANCH);
-    expect(await publish()).toMatchObject({ published: false, pushed: false });
+    await expect(publish()).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      hint: expect.stringContaining("git checkout main && git pull"),
+    });
   });
 });
 
@@ -3169,6 +3196,9 @@ describe("git-platform agents integration (Bitbucket Cloud, 062)", () => {
         project.bare,
       ]);
       const storedSecrets: Record<string, string> = {};
+      let openPr:
+        | { number: number; url: string; title: string; head: string; base: string }
+        | undefined;
       const client = {
         getRepo: async () => ({
           fullPath: "acme/shop",
@@ -3183,24 +3213,31 @@ describe("git-platform agents integration (Bitbucket Cloud, 062)", () => {
           storedSecrets[name] = value;
         },
         deleteSecret: async () => {},
-        findOpenChangeRequest: async () => undefined,
+        findOpenChangeRequest: async (_r: unknown, head: string) =>
+          openPr?.head === head ? openPr : undefined,
         createChangeRequest: async (
           _r: unknown,
           input: { title: string; head: string; base: string },
-        ) => ({
-          number: 21,
-          url: "https://bitbucket.org/acme/shop/pull-requests/21",
-          title: input.title,
-          head: input.head,
-          base: input.base,
-        }),
-        updateChangeRequest: async (_r: unknown, number: number, input: { title: string }) => ({
-          number,
-          url: `https://bitbucket.org/acme/shop/pull-requests/${number}`,
-          title: input.title,
-          head: DEPLOY_SETUP_BRANCH,
-          base: "main",
-        }),
+        ) => {
+          openPr = {
+            number: 21,
+            url: "https://bitbucket.org/acme/shop/pull-requests/21",
+            title: input.title,
+            head: input.head,
+            base: input.base,
+          };
+          return openPr;
+        },
+        updateChangeRequest: async (_r: unknown, number: number, input: { title: string }) => {
+          openPr = {
+            number,
+            url: `https://bitbucket.org/acme/shop/pull-requests/${number}`,
+            title: input.title,
+            head: openPr?.head ?? DEPLOY_SETUP_BRANCH,
+            base: openPr?.base ?? "main",
+          };
+          return openPr;
+        },
       } as unknown as GitPlatformClient;
 
       const engine = new FakeEngine();
@@ -3441,6 +3478,256 @@ describe.skipIf(!findExecutable("git"))(
       expect(published.pushed).toBe(true);
       expect(published.changed).toEqual(["opscrew/plan.yaml"]);
       expect(published.prUrl).toBeDefined();
+    });
+  },
+);
+
+describe.skipIf(!findExecutable("git"))(
+  "publishPlatformDeployment with a leftover local setup branch (#806)",
+  () => {
+    /**
+     * Sets up a GitLab repo whose `main` is pushed to `bare` with `.gitlab-ci.yml` and
+     * `opscrew/plan.yaml` committed.
+     */
+    async function gitlabRepo() {
+      const plan = platformPlan("gitlab");
+      const project = await createProject(plan);
+      await writeFile(join(project.root, ".gitlab-ci.yml"), "stages: [deploy]\n# v1\n");
+      await project.git(project.root, "add", ".gitlab-ci.yml", "opscrew/plan.yaml");
+      await project.git(project.root, "commit", "-m", "add pipeline");
+      await project.git(project.root, "push", "-u", "origin", "main");
+      const deps = await createTestPhaseDeps({
+        root: project.root,
+        env: { ...process.env, OPSCREW_HOME: join(project.root, ".home-opscrew") },
+        runner: projectRunner(),
+        approvalHandler: new ScriptedApprovalHandler(() => true),
+      });
+      return { plan, project, deps };
+    }
+
+    it("starts a new branch from main when the leftover local setup branch was merged and main changed a managed file", async () => {
+      const { plan, project, deps } = await gitlabRepo();
+      // 1. First provision on opscrew/deploy-setup, merged into main, local branch kept.
+      await project.git(project.root, "checkout", "-b", DEPLOY_SETUP_BRANCH);
+      await writeFile(join(project.root, ".gitlab-ci.yml"), "stages: [deploy]\n# first\n");
+      await project.git(project.root, "commit", "-am", "first setup");
+      await project.git(project.root, "push", "-u", "origin", DEPLOY_SETUP_BRANCH);
+      const mergedBranchTip = await project.git(project.root, "rev-parse", DEPLOY_SETUP_BRANCH);
+      await project.git(project.root, "checkout", "main");
+      await project.git(project.root, "merge", "--no-ff", "-m", "merge setup", DEPLOY_SETUP_BRANCH);
+      await project.git(project.root, "push", "origin", "main");
+      await project.git(project.root, "push", "origin", "--delete", DEPLOY_SETUP_BRANCH);
+
+      // 2. Change the file OpsCrew writes on main and push it.
+      await writeFile(join(project.root, ".gitlab-ci.yml"), "stages: [deploy]\n# edited on main\n");
+      await project.git(project.root, "commit", "-am", "edit pipeline on main");
+      await project.git(project.root, "push", "origin", "main");
+      const mainTip = await project.git(project.root, "rev-parse", "main");
+
+      // 3. Provision writes a new change to that file on main while local opscrew/deploy-setup still exists.
+      await writeFile(join(project.root, ".gitlab-ci.yml"), "stages: [deploy]\n# second\n");
+      const created: Array<{ head: string; base: string }> = [];
+      const setup = platformSetup("gitlab", [], {
+        createChangeRequest: async (
+          _r: unknown,
+          input: { title: string; head: string; base: string },
+        ) => {
+          created.push({ head: input.head, base: input.base });
+          return {
+            number: 12,
+            url: "https://gitlab.com/acme/shop/-/merge_requests/12",
+            title: input.title,
+            head: input.head,
+            base: input.base,
+          };
+        },
+      });
+      const { published } = await publishPlatformDeployment(deps, {
+        git: gitClient(deps),
+        setup,
+        plan,
+        files: [".gitlab-ci.yml"],
+        push: true,
+        secretsStored: true,
+        phase: "provision",
+      });
+
+      expect(published).toMatchObject({
+        branch: `${DEPLOY_SETUP_BRANCH}-2`,
+        base: "main",
+        published: true,
+        pushed: true,
+        prUrl: "https://gitlab.com/acme/shop/-/merge_requests/12",
+      });
+      expect(created).toEqual([{ head: `${DEPLOY_SETUP_BRANCH}-2`, base: "main" }]);
+      expect(await project.git(project.root, "rev-parse", `${DEPLOY_SETUP_BRANCH}-2^`)).toBe(
+        mainTip,
+      );
+      expect(await project.git(project.root, "rev-parse", DEPLOY_SETUP_BRANCH)).toBe(
+        mergedBranchTip,
+      );
+    });
+
+    it("starts from current main when the leftover local setup branch is behind main, and stops if checked out on it", async () => {
+      const { plan, project, deps } = await gitlabRepo();
+      // Leftover local branch at older main.
+      await project.git(project.root, "branch", DEPLOY_SETUP_BRANCH);
+      const behindTip = await project.git(project.root, "rev-parse", DEPLOY_SETUP_BRANCH);
+
+      // Advance main with a conflicting edit to .gitlab-ci.yml.
+      await writeFile(join(project.root, ".gitlab-ci.yml"), "stages: [deploy]\n# newer main\n");
+      await project.git(project.root, "commit", "-am", "advance main");
+      await project.git(project.root, "push", "origin", "main");
+      const mainTip = await project.git(project.root, "rev-parse", "main");
+
+      // Uncommitted provision write on main succeeds on a fresh branch from main.
+      await writeFile(join(project.root, ".gitlab-ci.yml"), "stages: [deploy]\n# provision v2\n");
+      const { published } = await publishPlatformDeployment(deps, {
+        git: gitClient(deps),
+        setup: platformSetup("gitlab", []),
+        plan,
+        files: [".gitlab-ci.yml"],
+        push: true,
+        secretsStored: true,
+        phase: "provision",
+      });
+      expect(published).toMatchObject({
+        branch: `${DEPLOY_SETUP_BRANCH}-2`,
+        pushed: true,
+        prUrl: expect.any(String),
+      });
+      expect(await project.git(project.root, "rev-parse", `${DEPLOY_SETUP_BRANCH}-2^`)).toBe(
+        mainTip,
+      );
+      expect(await project.git(project.root, "rev-parse", DEPLOY_SETUP_BRANCH)).toBe(behindTip);
+
+      // Checked out directly on the behind branch: refuses with a plain-English precondition error.
+      await project.git(project.root, "checkout", DEPLOY_SETUP_BRANCH);
+      await expect(
+        publishPlatformDeployment(deps, {
+          git: gitClient(deps),
+          setup: platformSetup("gitlab", []),
+          plan,
+          files: [".gitlab-ci.yml"],
+          push: true,
+          secretsStored: true,
+          phase: "provision",
+        }),
+      ).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        hint: expect.stringContaining("git checkout main && git pull"),
+      });
+    });
+
+    it("preserves an unpushed commit on a leftover local setup branch without losing it", async () => {
+      const { plan, project, deps } = await gitlabRepo();
+      // Leftover local branch with an unpushed commit.
+      await project.git(project.root, "checkout", "-b", DEPLOY_SETUP_BRANCH);
+      await writeFile(join(project.root, "unpushed-work.txt"), "do not lose me\n");
+      await project.git(project.root, "add", "unpushed-work.txt");
+      await project.git(project.root, "commit", "-m", "unpushed local work");
+      const unpushedSha = await project.git(project.root, "rev-parse", DEPLOY_SETUP_BRANCH);
+
+      // Back on main, advance main and write uncommitted change to .gitlab-ci.yml.
+      await project.git(project.root, "checkout", "main");
+      await writeFile(join(project.root, ".gitlab-ci.yml"), "stages: [deploy]\n# main moved\n");
+      await project.git(project.root, "commit", "-am", "main moved");
+      await project.git(project.root, "push", "origin", "main");
+      const mainTip = await project.git(project.root, "rev-parse", "main");
+
+      await writeFile(join(project.root, ".gitlab-ci.yml"), "stages: [deploy]\n# fresh setup\n");
+      const { published } = await publishPlatformDeployment(deps, {
+        git: gitClient(deps),
+        setup: platformSetup("gitlab", []),
+        plan,
+        files: [".gitlab-ci.yml"],
+        push: true,
+        secretsStored: true,
+        phase: "provision",
+      });
+
+      expect(published).toMatchObject({
+        branch: `${DEPLOY_SETUP_BRANCH}-2`,
+        pushed: true,
+        prUrl: expect.any(String),
+      });
+      expect(await project.git(project.root, "rev-parse", `${DEPLOY_SETUP_BRANCH}-2^`)).toBe(
+        mainTip,
+      );
+      // The unpushed commit on opscrew/deploy-setup MUST still be intact.
+      expect(await project.git(project.root, "rev-parse", DEPLOY_SETUP_BRANCH)).toBe(unpushedSha);
+      expect(
+        await project.git(project.root, "show", `${DEPLOY_SETUP_BRANCH}:unpushed-work.txt`),
+      ).toBe("do not lose me");
+    });
+
+    it("handles a leftover local setup branch with an open merge request: stops from main, updates when on that branch", async () => {
+      const { plan, project, deps } = await gitlabRepo();
+      // Open MR on opscrew/deploy-setup.
+      await project.git(project.root, "checkout", "-b", DEPLOY_SETUP_BRANCH);
+      await writeFile(join(project.root, ".gitlab-ci.yml"), "stages: [deploy]\n# open mr\n");
+      await project.git(project.root, "commit", "-am", "open mr setup");
+      await project.git(project.root, "push", "-u", "origin", DEPLOY_SETUP_BRANCH);
+
+      const openMr = {
+        number: 19,
+        url: "https://gitlab.com/acme/shop/-/merge_requests/19",
+        title: "Add OpsCrew deployment setup for shop",
+        head: DEPLOY_SETUP_BRANCH,
+        base: "main",
+      };
+      const updated: number[] = [];
+      const setup = platformSetup("gitlab", [], {
+        findOpenChangeRequest: async (_r: unknown, head: string) =>
+          head === DEPLOY_SETUP_BRANCH ? openMr : undefined,
+        updateChangeRequest: async (_r: unknown, number: number, input: { title: string }) => {
+          updated.push(number);
+          return { ...openMr, title: input.title };
+        },
+      });
+
+      // 1. From main with uncommitted changes: refuses cleanly with guidance instead of a git checkout error.
+      await project.git(project.root, "checkout", "main");
+      await writeFile(join(project.root, ".gitlab-ci.yml"), "stages: [deploy]\n# from main\n");
+      await expect(
+        publishPlatformDeployment(deps, {
+          git: gitClient(deps),
+          setup,
+          plan,
+          files: [".gitlab-ci.yml"],
+          push: true,
+          secretsStored: true,
+          phase: "provision",
+        }),
+      ).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining(openMr.url),
+        hint: expect.stringContaining(`git checkout ${DEPLOY_SETUP_BRANCH}`),
+      });
+
+      // 2. Switched to opscrew/deploy-setup: commits, pushes, and updates the open MR.
+      await project.git(project.root, "checkout", "--", ".gitlab-ci.yml");
+      await project.git(project.root, "checkout", DEPLOY_SETUP_BRANCH);
+      await writeFile(join(project.root, ".gitlab-ci.yml"), "stages: [deploy]\n# updated mr\n");
+      const { published } = await publishPlatformDeployment(deps, {
+        git: gitClient(deps),
+        setup,
+        plan,
+        files: [".gitlab-ci.yml"],
+        push: true,
+        secretsStored: true,
+        phase: "provision",
+      });
+
+      expect(published).toMatchObject({
+        branch: DEPLOY_SETUP_BRANCH,
+        pushed: true,
+        prUrl: openMr.url,
+      });
+      expect(updated).toEqual([19]);
+      expect(
+        await project.git(project.bare, "show", `${DEPLOY_SETUP_BRANCH}:.gitlab-ci.yml`),
+      ).toContain("# updated mr");
     });
   },
 );

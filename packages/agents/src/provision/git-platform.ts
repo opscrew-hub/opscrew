@@ -80,10 +80,12 @@ import {
   platformSecretsScope,
 } from "./platform-environment";
 import {
+  chooseDeployBranch,
   DEPLOY_SETUP_BRANCH,
   type DeployBranch,
   deploySetupPullRequestBody,
   hasUnpublishedFiles,
+  localDeployBranch,
   type PublishResult,
   type PullRequestGitHub,
   type RecoveryCopy,
@@ -1195,9 +1197,17 @@ export async function publishPlatformDeployment(
   },
 ): Promise<{ plan: DeployPlan; published: PublishResult }> {
   const { git, setup, plan } = input;
-  await writePlanIfChanged(deps, plan);
   const base = workflowBranch(plan, setup.defaultBranch);
-  const branch = input.branch?.branch ?? setupBranch(plan);
+  const repo = platformRepository(setup);
+  const chosen =
+    input.branch ??
+    (input.push
+      ? await chooseDeployBranch(deps, git, repo, plan, input.phase)
+      : {
+          branch: await localDeployBranch(git, base, plan.app.key, input.phase, repo.words),
+        });
+  await writePlanIfChanged(deps, plan);
+  const branch = chosen.branch;
   const current = await git.currentBranch();
   const recoveryFiles =
     input.recoveryCopy?.files ?? (await platformRecoveryCopyFiles(deps, input, input.recovery));
@@ -1223,7 +1233,7 @@ export async function publishPlatformDeployment(
     !(await isMerged(git, base)) &&
     (await hasUnpublishedFiles(deps, git, { branch, base, paths: earlier }));
   if (!staged && !unpushed) {
-    const open = input.branch?.branch === current ? input.branch.pullRequest?.url : undefined;
+    const open = chosen.branch === current ? chosen.pullRequest?.url : undefined;
     return {
       plan,
       published: {

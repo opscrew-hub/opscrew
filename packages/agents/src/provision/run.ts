@@ -406,6 +406,7 @@ import { dataEncryptionStep, refuseDataVolumeDeletion } from "./encryption-step"
 import { applyCloudGameAgent, committedHasGameAgent } from "./game-agent";
 import {
   checkOwnRunner,
+  platformRepository,
   prepareFirstRecoveryKey,
   publishPlatformDeployment,
   registryLoginSecrets,
@@ -1740,7 +1741,16 @@ async function provisionFlow(
           commits,
           push: options.push !== false,
         })
-      : undefined;
+      : gitPlatform !== undefined
+        ? await deployBranchFor(deps, {
+            git,
+            github: platformRepository(gitPlatform),
+            plan,
+            phase,
+            commits,
+            push: options.push !== false,
+          })
+        : undefined;
   if (deployBranch !== undefined && !replaces) {
     await requireRunnableBranch(deps, plan, {
       command: `opscrew provision${flags}`,
@@ -4315,6 +4325,7 @@ async function provisionFlow(
             push: options.push !== false,
             secretsStored,
             phase,
+            ...(deployBranch !== undefined ? { branch: deployBranch } : {}),
             ...(recovery !== undefined ? { recovery } : {}),
             ...(recoveryCopy !== undefined ? { recoveryCopy } : {}),
             ...(firstKey?.store !== undefined ? { firstKey: firstKey.store } : {}),

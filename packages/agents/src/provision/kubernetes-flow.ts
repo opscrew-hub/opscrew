@@ -35,6 +35,7 @@ import { deploySetupDependabot } from "./dependabot";
 import {
   checkOwnRunner,
   type GitPlatformSetup,
+  platformRepository,
   prepareFirstRecoveryKey,
   publishPlatformDeployment,
   removeGitHubWorkflow,
@@ -166,17 +167,14 @@ export async function provisionKubernetesApp(
     }));
   }
   const push = options.push !== false;
-  const branch =
-    github === undefined
-      ? undefined
-      : await deployBranchFor(deps, {
-          git,
-          github,
-          plan,
-          phase: "provision",
-          commits: !planOnly,
-          push,
-        });
+  const branch = await deployBranchFor(deps, {
+    git,
+    github: github ?? platformRepository(platform),
+    plan,
+    phase: "provision",
+    commits: !planOnly,
+    push,
+  });
   const firstKey =
     platform === undefined
       ? undefined
@@ -562,6 +560,7 @@ async function publishPipeline(
       : await publishPlatformDeployment(deps, {
           ...publishing,
           setup: platform,
+          ...(input.branch !== undefined ? { branch: input.branch } : {}),
           ...(input.firstKey !== undefined ? { firstKey: input.firstKey } : {}),
         });
   const pushPaths = await workflowPushPaths(deps.paths.root, plan.cicd.workflowPath);

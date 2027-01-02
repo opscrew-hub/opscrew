@@ -41,6 +41,7 @@ import type { CloudflareSetup, GitHubSetup } from "./credentials";
 import type { DependabotStep } from "./dependabot";
 import type { PlanAndApplyResult } from "./plan-apply";
 import {
+  type BranchGitHub,
   chooseDeployBranch,
   type DeployBranch,
   localDeployBranch,
@@ -78,7 +79,7 @@ export async function deployBranchFor(
   deps: PhaseDeps,
   input: {
     git: GitClient;
-    github: GitHubSetup;
+    github: BranchGitHub;
     plan: DeployPlan;
     phase: ProvisionPhase;
     commits: boolean;
@@ -95,6 +96,7 @@ export async function deployBranchFor(
           workflowBranch(plan, input.github.defaultBranch),
           plan.app.key,
           phase,
+          input.github.words,
         ),
       };
 }
