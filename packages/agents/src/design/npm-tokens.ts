@@ -6,7 +6,7 @@
 import type { Dirent } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { listText, readTextIfExists } from "@opscrew/core";
+import { listText, nestedCheckouts, readTextIfExists } from "@opscrew/core";
 import { blankNpmTokens, detectStack, takesNpmTokenOut } from "@opscrew/iac-templates";
 import type { AppBuild, ProjectFacts } from "@opscrew/plan-schema";
 import {
@@ -25,14 +25,19 @@ const LEFT_OUT = new Set([".git", "node_modules"]);
  * The npm, Yarn and Bun settings files that hold a package registry's token in their text, in
  * `folder` (default the repository's root) or below it: the part an image copies. It looks in
  * every folder, those that `.gitignore` matches or that are named like a build's output too: a
- * file in one that git tracks is copied with the rest.
+ * file in one that git tracks is copied with the rest. A checkout of its own (`nestedCheckouts`) is
+ * the exception: the repository an image is built from doesn't have it.
  */
 export async function npmTokenFiles(root: string, folder = "."): Promise<string[]> {
   const found: string[] = [];
+  const isNested = nestedCheckouts(join(root, ...folder.split("/")));
   const walk = async (dir: string): Promise<void> => {
     const entries = await readdir(join(root, ...dir.split("/")), { withFileTypes: true }).catch(
       (): Dirent[] => [],
     );
+    if (dir !== folder && entries.some((entry) => entry.name === ".git")) {
+      if (isNested(folder === "." ? dir : dir.slice(folder.length + 1))) return;
+    }
     for (const entry of entries) {
       const path = dir === "." ? entry.name : `${dir}/${entry.name}`;
       if (entry.isDirectory()) {

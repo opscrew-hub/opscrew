@@ -47,7 +47,7 @@ export function createGitleaksScanner(options: ExternalScannerOptions = {}): Ext
         const report = parseJsonOutput("gitleaks", result.stdout) ?? [];
         if (!Array.isArray(report)) throw new Error("gitleaks printed an unexpected report.");
 
-        const scanned = new Set(context.files);
+        const scanned = new Set([...context.files, ...(context.toolFiles ?? [])]);
         const read = new Map<string, (line: number) => boolean>();
         const isCiphertext = async (file: string, line: number) => {
           let holds = read.get(file);

@@ -21,6 +21,7 @@ import type {
 } from "@opscrew/contracts";
 import { sanitizeAgentEnv } from "./env";
 import { findExecutable } from "./exec";
+import { nestedCheckouts, TOOL_FOLDERS } from "./foreign-folders";
 import { plantedRepository, withGitSafety } from "./git-safety";
 import { redactOutput } from "./key-lines";
 import { placeholderProblem } from "./placeholders";
@@ -742,15 +743,24 @@ function globToRegExp(pattern: string): RegExp {
   return new RegExp(re, "i");
 }
 
+/**
+ * The files below `dir`, without the folders that aren't the app's (`foreign-folders.ts`) unless
+ * `dir` is one of them or in one.
+ */
 async function walkFiles(
   rootReal: string,
   dir: string,
   out: string[],
   limit: number,
   deniedPaths: ReadonlySet<string>,
+  base = dir,
+  isNested = nestedCheckouts(base),
 ): Promise<void> {
   if (out.length >= limit) return;
   const entries = await readdir(dir, { withFileTypes: true });
+  if (dir !== base && entries.some((entry) => entry.name === ".git")) {
+    if (isNested(path.relative(base, dir).split(path.sep).join("/"))) return;
+  }
   entries.sort((a, b) => a.name.localeCompare(b.name));
   for (const entry of entries) {
     if (out.length >= limit) return;
@@ -760,8 +770,8 @@ async function walkFiles(
     const rel = path.relative(rootReal, full).split(path.sep).join("/");
     if (isSecretPath(rel)) continue;
     if (entry.isDirectory()) {
-      if (SKIP_DIRS.has(entry.name)) continue;
-      await walkFiles(rootReal, full, out, limit, deniedPaths);
+      if (SKIP_DIRS.has(entry.name) || TOOL_FOLDERS.has(entry.name)) continue;
+      await walkFiles(rootReal, full, out, limit, deniedPaths, base, isNested);
     } else if (entry.isFile()) {
       out.push(rel);
     }

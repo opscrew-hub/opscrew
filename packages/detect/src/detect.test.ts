@@ -1252,3 +1252,24 @@ describe("a static site's port", () => {
     expect((await detectProject(await site({}))).port).toBeUndefined();
   });
 });
+
+it("takes nothing from another worktree or an editor's folder (#804)", async () => {
+  const root = await tree({
+    ".git/HEAD": "ref: refs/heads/main\n",
+    ".git/refs/heads/main": "",
+    "package.json": '{"name":"shop","scripts":{"start":"node index.js"}}',
+    "index.js": "console.log(process.env.API_URL);\n",
+    ".env.example": "API_URL=\n",
+    ".claude/worktrees/other/.git": "gitdir: /gone/.git/worktrees/other\n",
+    ".claude/worktrees/other/.env.example": "ONLY_IN_WORKTREE=\n",
+    ".claude/worktrees/other/Dockerfile": "FROM node:24\n",
+    "copy/.git": "gitdir: /gone/.git/worktrees/copy\n",
+    "copy/package.json": '{"name":"copy","dependencies":{"express":"^5.0.0"}}',
+    "copy/index.js": "console.log(process.env.ONLY_IN_COPY);\n",
+    ".vscode/task.js": "console.log(process.env.ONLY_IN_EDITOR);\n",
+  });
+  const facts = await detectProject(root);
+  expect(facts.envVars.map((variable) => variable.name)).toEqual(["API_URL"]);
+  expect(facts.docker.dockerfile).toBeUndefined();
+  expect(facts.frameworks).toEqual([]);
+});

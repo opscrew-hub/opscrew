@@ -70,6 +70,32 @@ describe("deriveCodeChanges", () => {
     );
   });
 
+  it("plans no change to files that aren't the app's (#804)", async () => {
+    const root = await project({
+      ".git/HEAD": "ref: refs/heads/main\n",
+      ".git/refs/heads/main": "",
+      "src/server.js": "app.listen(4001);\n",
+      "copy/.git": "gitdir: /gone/.git/worktrees/copy\n",
+      "copy/server.js": "app.listen(4001);\n",
+      ".cursor/server.js": "app.listen(4001);\n",
+    });
+    const facts = makeFacts();
+    const signals = await collectCodeChangeSignals(root, facts);
+    expect(signals.hardcodedPortFiles).toEqual(["src/server.js"]);
+    // A report written before the scan left the copy out, and a secret in an agent's settings.
+    const scan = {
+      findings: [
+        finding("secrets/url-credentials", "copy/server.js"),
+        finding("gitleaks/generic-api-key", ".claude/settings.local.json"),
+        finding("secrets/url-credentials", "src/server.js"),
+      ],
+    };
+    const changes = deriveCodeChanges(facts, "generated-dockerfile", scan, signals);
+    expect(changes.filter((c) => c.kind === "secret-removal").map((c) => c.path)).toEqual([
+      "src/server.js",
+    ]);
+  });
+
   it("turns gitleaks findings into secret-removal changes, except in .env files", () => {
     const scan = {
       findings: [

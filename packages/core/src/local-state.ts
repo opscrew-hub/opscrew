@@ -6,7 +6,7 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { OpsCrewError } from "./errors";
-import { checkoutOptions, checkoutTop, gitSync } from "./git-safety";
+import { checkoutOptions, checkoutTop, gitOutput } from "./git-safety";
 import { type ProjectPaths, projectHomeFolderId } from "./paths";
 import { shownPath } from "./text";
 import { sha256Hex } from "./values";
@@ -15,7 +15,6 @@ import { sha256Hex } from "./values";
 export type LocalStatePaths = Pick<ProjectPaths, "root" | "homeDir" | "projectHomeDir">;
 
 const STATE_DIR = ".opscrew";
-const GIT_TIMEOUT_MS = 30_000;
 
 /** Files that say nothing OpsCrew acts on: a scan in someone else's folder writes them too. */
 const PLAIN_FILES: ReadonlySet<string> = new Set([
@@ -32,26 +31,6 @@ const PLAIN_FILES: ReadonlySet<string> = new Set([
  */
 const CONNECTING_FILES = ["server.json", "recovery.json"];
 const CLUSTER_RECORD = /^kubernetes\.(?:.+\.)?json$/iu;
-
-/** Variables that point Git at another repository or index, or change how it reads a path. */
-const MISLEADING =
-  /^GIT_(?:DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|NAMESPACE|PREFIX|OBJECT_DIRECTORY|(?:LITERAL|GLOB|NOGLOB|ICASE)_PATHSPECS)$/i;
-
-/** What `git <args>` prints in `dir`; `undefined` when it fails. */
-function gitOutput(dir: string, ...args: readonly string[]): string | undefined {
-  const env = Object.fromEntries(
-    Object.entries(process.env).filter(([name]) => !MISLEADING.test(name)),
-  );
-  try {
-    return gitSync(["-C", dir, ...args], {
-      env,
-      timeout: GIT_TIMEOUT_MS,
-      maxBuffer: 256 * 1024 * 1024,
-    });
-  } catch {
-    return undefined;
-  }
-}
 
 /** What the file system knows `file` by, whatever name leads to it; `undefined` when it can't say. */
 function identity(file: string): string | undefined {

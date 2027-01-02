@@ -57,6 +57,18 @@ describe("npmTokenFiles", () => {
     expect(await npmTokenFiles(root, "packages")).toEqual(["packages/build/.npmrc"]);
     expect(await npmTokenFiles(root, "gone")).toEqual([]);
   });
+
+  it("leaves out another worktree, which no image gets (#804)", async () => {
+    const root = await repo({
+      ".git/HEAD": "ref: refs/heads/main\n",
+      ".git/refs/heads/main": "",
+      "web/.npmrc": NPMRC,
+      "web/copy/.git": "gitdir: /gone/.git/worktrees/copy\n",
+      "web/copy/.npmrc": NPMRC,
+    });
+    expect(await npmTokenFiles(root)).toEqual(["web/.npmrc"]);
+    expect(await npmTokenFiles(root, "web")).toEqual(["web/.npmrc"]);
+  });
 });
 
 const NODE = makeFacts({

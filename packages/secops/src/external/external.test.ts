@@ -95,6 +95,17 @@ describe("gitleaks", () => {
     expect(findings[0]?.id).toMatch(/^[0-9a-f]{16}$/);
   });
 
+  it("reports the files of an agent's folder that the secret scan reads, and no others there", async () => {
+    const leak = (file: string) => ({ RuleID: "github-pat", File: `${ROOT}/${file}`, StartLine: 1 });
+    const settings = ".claude/settings.local.json";
+    const found = [leak(settings), leak(".claude/worktrees/other/src/config.ts")];
+    const { runner } = scriptedRunner([ok(JSON.stringify(found))]);
+    const findings = await createGitleaksScanner({ which: installed }).scan(
+      context(runner, { toolFiles: [settings], gitTracked: new Set([settings]) }),
+    );
+    expect(findings.map((f) => [f.file, f.severity])).toEqual([[settings, "critical"]]);
+  });
+
   it("falls back to `gitleaks detect --no-git` on versions without the dir command", async () => {
     const { runner, calls } = scriptedRunner([
       { exitCode: 1, stdout: "", stderr: 'Error: unknown command "dir" for "gitleaks"' },
@@ -134,6 +145,16 @@ describe("gitleaks", () => {
 });
 
 describe("osv-scanner", () => {
+  it("drops what it finds in folders that aren't the app's", async () => {
+    const { runner } = scriptedRunner([
+      { exitCode: 1, stdout: report("osv-scanner.json"), stderr: "" },
+    ]);
+    const findings = await createOsvScannerCli({ which: installed }).scan(
+      context(runner, { foreignFolders: [".claude", "api"] }),
+    );
+    expect(findings.map((f) => f.file)).toEqual(["package-lock.json", "package-lock.json"]);
+  });
+
   it("runs `osv-scanner scan source -r` and maps groups to one finding each", async () => {
     const { runner, calls } = scriptedRunner([
       { exitCode: 1, stdout: report("osv-scanner.json"), stderr: "Scanning…" },

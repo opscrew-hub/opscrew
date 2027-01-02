@@ -15,6 +15,7 @@ import {
   realpathSync,
 } from "node:fs";
 import path from "node:path";
+import { nestedCheckouts } from "../foreign-folders";
 import { gitSync } from "../git-safety";
 
 /** What a project's `.gitattributes` files and git-secret's list say about its files. */
@@ -205,19 +206,25 @@ function exists(file: string): boolean {
   }
 }
 
-/** Every file below `folder`, apart from Git's own and installed packages. */
-function walk(folder: string, prefix: string, found: string[]): void {
+/** Every file below `folder`, apart from Git's own, installed packages and what `skip` says. */
+function walk(
+  folder: string,
+  prefix: string,
+  found: string[],
+  skip: (prefix: string) => boolean,
+): void {
   let entries: ReturnType<typeof entriesOf>;
   try {
     entries = entriesOf(folder);
   } catch {
     return;
   }
+  if (entries.some((entry) => entry.name === ".git") && skip(prefix)) return;
   for (const entry of entries) {
     if (entry.name === ".git" || entry.name === "node_modules") continue;
     if (entry.isFile()) found.push(`${prefix}${entry.name}`);
     else if (entry.isDirectory()) {
-      walk(path.join(folder, entry.name), `${prefix}${entry.name}/`, found);
+      walk(path.join(folder, entry.name), `${prefix}${entry.name}/`, found, skip);
     }
   }
 }
@@ -247,8 +254,12 @@ function realFolder(root: string): string {
   }
 }
 
-/** Reads which files of the project in `root` git-crypt or git-secret opens on this computer. */
-export function readOpenedFiles(root: string): OpenedFiles {
+/**
+ * Reads which files of the project in `root` git-crypt or git-secret opens on this computer. Those
+ * of a checkout of its own below it ({@link nestedCheckouts}) are only among them with
+ * `nested: true`, for what must not read one wherever it is.
+ */
+export function readOpenedFiles(root: string, options: { nested?: boolean } = {}): OpenedFiles {
   const project = realFolder(root);
   let top = project;
   while (!exists(path.join(top, ".git")) && path.dirname(top) !== top) top = path.dirname(top);
@@ -257,7 +268,13 @@ export function readOpenedFiles(root: string): OpenedFiles {
   const prefix = inside === "" ? "" : `${inside}/`;
 
   const files: string[] = [];
-  walk(project, prefix, files);
+  const isNested = options.nested === true ? () => false : nestedCheckouts(project);
+  walk(
+    project,
+    prefix,
+    files,
+    (folder) => folder !== prefix && isNested(folder.slice(prefix.length, -1)),
+  );
   files.sort();
   // The folders above the project's count too, then its own, each before those inside it.
   const above = prefix.split("/").slice(0, -1);

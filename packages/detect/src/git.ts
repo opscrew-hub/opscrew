@@ -1,5 +1,6 @@
 import { readFile, stat } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
+import { parseGitConfigValue } from "@opscrew/core";
 import type { ProjectFacts } from "@opscrew/plan-schema";
 
 /** A parsed git remote URL with any credentials removed. */
@@ -68,26 +69,6 @@ export function parseGitRemote(url: string): GitRemote {
   return { remoteUrl, host: host.toLowerCase(), ...ownerAndRepo(path) };
 }
 
-/** Parses a git config value: quotes, backslash escapes and trailing `#`/`;` comments. */
-function parseConfigValue(text: string): string {
-  let value = "";
-  let quoted = false;
-  for (let i = 0; i < text.length; i++) {
-    const char = text[i] as string;
-    if (char === "\\" && i + 1 < text.length) {
-      const next = text[++i] as string;
-      value += next === "n" ? "\n" : next === "t" ? "\t" : next;
-    } else if (char === '"') {
-      quoted = !quoted;
-    } else if (!quoted && (char === "#" || char === ";")) {
-      break;
-    } else {
-      value += char;
-    }
-  }
-  return value.trim();
-}
-
 /** Returns `remote name → url` in file order (first `url` per remote wins). */
 export function parseGitConfigRemotes(text: string): Map<string, string> {
   const remotes = new Map<string, string>();
@@ -104,7 +85,7 @@ export function parseGitConfigRemotes(text: string): Map<string, string> {
     if (remote === undefined) continue;
     const entry = /^([A-Za-z][A-Za-z0-9-]*)\s*(?:=(.*))?$/.exec(line);
     if (entry && (entry[1] ?? "").toLowerCase() === "url" && !remotes.has(remote)) {
-      const value = parseConfigValue(entry[2] ?? "");
+      const value = parseGitConfigValue(entry[2] ?? "");
       if (value) remotes.set(remote, value);
     }
   }

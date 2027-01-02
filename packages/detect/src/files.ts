@@ -1,5 +1,6 @@
 import type { Dirent } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
+import { nestedCheckouts, TOOL_FOLDERS } from "@opscrew/core";
 import ignore from "ignore";
 import { joinRel, sortStrings, toFsPath } from "./paths";
 
@@ -25,14 +26,21 @@ export const SKIPPED_DIRECTORIES: ReadonlySet<string> = new Set([
   "vendor",
 ]);
 
+/** Files larger than this many bytes aren't listed, unless asked. */
+export const MAX_FILE_BYTES = 1_000_000;
+
 /** Options for {@link listProjectFiles}. */
 export interface ListProjectFilesOptions {
   /** Stop after this many files and report `truncated: true` (default 20,000). */
   maxFiles?: number;
-  /** Skip files larger than this many bytes (default 1,000,000). */
+  /** Skip files larger than this many bytes (default {@link MAX_FILE_BYTES}). */
   maxFileBytes?: number;
   /** Extra gitignore-style patterns, relative to the root. */
   extraIgnores?: readonly string[];
+  /** The files Git tracks, from the root, when the caller knows them already. */
+  tracked?: ReadonlySet<string>;
+  /** List the files of editors' and coding agents' folders too, apart, in `toolFiles`. */
+  toolFiles?: boolean;
 }
 
 /** Result of {@link listProjectFiles}. */
@@ -43,6 +51,13 @@ export interface ProjectFileList {
   truncated: boolean;
   /** The listed files' total size, in bytes. */
   bytes: number;
+  /**
+   * The folders left out because they aren't the app's, sorted: checkouts of their own
+   * (`nestedCheckouts`), and those of editors and coding agents (`TOOL_FOLDERS`).
+   */
+  foreignFolders: string[];
+  /** With `toolFiles`: the sorted files of editors' and coding agents' folders, never in `files`. */
+  toolFiles?: string[];
 }
 
 type Ignore = ReturnType<typeof ignore>;
@@ -76,15 +91,21 @@ function isIgnored(matchers: readonly Matcher[], rel: string, isDirectory: boole
 /**
  * Lists the project's files as sorted, repo-relative POSIX paths. Skips
  * {@link SKIPPED_DIRECTORIES}, anything matched by `.gitignore` files at any level (or by
- * `extraIgnores`), symbolic links, and files larger than `maxFileBytes`. Stops at `maxFiles`.
+ * `extraIgnores`), symbolic links, files larger than `maxFileBytes`, and the folders that aren't
+ * the app's (`foreignFolders`). Stops at `maxFiles`.
  */
 export async function listProjectFiles(
   root: string,
   options: ListProjectFilesOptions = {},
 ): Promise<ProjectFileList> {
   const maxFiles = options.maxFiles ?? 20_000;
-  const maxFileBytes = options.maxFileBytes ?? 1_000_000;
+  const maxFileBytes = options.maxFileBytes ?? MAX_FILE_BYTES;
   const files: string[] = [];
+  const toolFiles: string[] = [];
+  const foreignFolders: string[] = [];
+  const isNested = nestedCheckouts(root, options.tracked);
+  /** Editors' and agents' folders, walked last: the app's own files come first at `maxFiles`. */
+  const toolFolders: { dir: string; matchers: readonly Matcher[] }[] = [];
   let truncated = false;
   let bytes = 0;
 
@@ -93,11 +114,19 @@ export async function listProjectFiles(
     rootMatchers.push(createMatcher(".", options.extraIgnores));
   }
 
-  async function walk(dir: string, inherited: readonly Matcher[]): Promise<void> {
+  async function walk(
+    dir: string,
+    inherited: readonly Matcher[],
+    found: string[],
+  ): Promise<void> {
     let entries: Dirent[];
     try {
       entries = await readdir(toFsPath(root, dir), { withFileTypes: true });
     } catch {
+      return;
+    }
+    if (dir !== "." && entries.some((entry) => entry.name === ".git") && isNested(dir)) {
+      foreignFolders.push(dir);
       return;
     }
     const matchers = [...inherited];
@@ -118,7 +147,11 @@ export async function listProjectFiles(
       if (!entry || name.includes("\\")) continue;
       const rel = joinRel(dir, name);
       if (entry.isDirectory()) {
-        if (!SKIPPED_DIRECTORIES.has(name) && !isIgnored(matchers, rel, true)) {
+        if (SKIPPED_DIRECTORIES.has(name) || isIgnored(matchers, rel, true)) continue;
+        if (found === files && TOOL_FOLDERS.has(name)) {
+          foreignFolders.push(rel);
+          toolFolders.push({ dir: rel, matchers });
+        } else {
           subdirectories.push(rel);
         }
       } else if (entry.isFile() && !isIgnored(matchers, rel, false)) {
@@ -137,19 +170,31 @@ export async function listProjectFiles(
     for (const [index, rel] of candidates.entries()) {
       const size = sizes[index] ?? -1;
       if (size < 0 || size > maxFileBytes) continue;
-      if (files.length >= maxFiles) {
+      if (files.length + toolFiles.length >= maxFiles) {
         truncated = true;
         return;
       }
-      files.push(rel);
-      bytes += size;
+      found.push(rel);
+      if (found === files) bytes += size;
     }
     for (const subdirectory of subdirectories) {
-      await walk(subdirectory, matchers);
+      await walk(subdirectory, matchers, found);
       if (truncated) return;
     }
   }
 
-  await walk(".", rootMatchers);
-  return { files: sortStrings(files), truncated, bytes };
+  await walk(".", rootMatchers, files);
+  if (options.toolFiles === true) {
+    for (const { dir, matchers } of toolFolders) {
+      if (truncated) break;
+      await walk(dir, matchers, toolFiles);
+    }
+  }
+  return {
+    files: sortStrings(files),
+    truncated,
+    bytes,
+    foreignFolders: sortStrings(foreignFolders),
+    ...(options.toolFiles === true ? { toolFiles: sortStrings(toolFiles) } : {}),
+  };
 }
