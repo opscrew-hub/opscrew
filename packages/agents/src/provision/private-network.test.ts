@@ -35,10 +35,7 @@ const app = vi.hoisted(() => ({
 
 vi.mock("../scaling/copies", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../scaling/copies")>()),
-  planScalesCopies: () => app.scaledIn.size > 0,
-  readAutoscalerLog: async () => ({ entries: [] }),
-  copyIntent: (_plan: unknown, _log: unknown, _process: string, server: string) =>
-    app.scaledIn.has(server) ? "stopped" : "run",
+  scaledInCopies: async () => [...app.scaledIn],
 }));
 
 vi.mock("../retarget/server-ops", async (importOriginal) => ({
@@ -149,6 +146,7 @@ function plan(
     id?: string;
     joining?: string;
     destroyed?: boolean;
+    off?: boolean;
   } = {},
 ): DeployPlan {
   const base = testPlan({ domain: "shop.example.com", deployed: true });
@@ -165,7 +163,7 @@ function plan(
     target: { ...target, edge: "caddy" },
     app: { ...base.app, servers: ["web2", "web3"] },
     servers: ["web2", "web3"].map((name) => ({ name, target })),
-    scaling: { loadBalancer: { kind: "provider" } },
+    scaling: { loadBalancer: { kind: edit.off === true ? "edge" : "provider" } },
     deployment: {
       ...base.deployment,
       ...(edit.joined === undefined
@@ -237,6 +235,29 @@ describe("a turn after a run that stopped, or after destroy", () => {
   it("is the server's whose restart didn't finish, before any other", async () => {
     const turn = await joinTurn(plan({ joined: {}, joining: "web3" }), state("web2", "web3"));
     expect(turn).toMatchObject({ server: "web3", after: ["web2", "app"], resumed: true });
+  });
+
+  it("is that server's alone once the balancer is turned off", async () => {
+    const off = plan({ joined: { web2: "10.126.1.11" }, joining: "web3", off: true });
+    const turn = (await joinTurn(off, state("web2", "web3"))) as JoinTurn;
+    expect(turn).toMatchObject({
+      server: "web3",
+      after: [],
+      joins: ["web3"],
+      resumed: true,
+      last: true,
+    });
+    expect(joinApprovalNote(off, turn)).toContain("The load balancer is turned off");
+    expect(joinNextStepNote(turn, "opscrew provision")).not.toContain("create the load balancer");
+    expect(withJoined(off, "join", {}, turn.joins).deployment.privateNetwork).toEqual({
+      provider: "kamatera",
+      servers: { web2: "10.126.1.11", web3: "10.126.1.12" },
+    });
+    // Nobody else joins without a balancer, and a server that is gone is nobody's turn.
+    expect(await joinTurn(plan({ joined: {}, off: true }), state("web2", "web3"))).toBeUndefined();
+    expect(
+      await joinTurn(plan({ joined: {}, joining: "web3", off: true }), state("web2")),
+    ).toBeUndefined();
   });
 
   it("ends with the record of the server that joined", async () => {
@@ -442,7 +463,8 @@ describe("joinRun", () => {
     await join.restart(true, {});
     await join.healthy();
     expect(app.waited).toEqual([]);
-    expect(recorded).toEqual([]);
+    // A run killed during the restart leaves its turn on record here too.
+    expect(recorded).toEqual([""]);
     // While the copies that run don't answer, it isn't restarted either.
     app.down.add("web3");
     await expect(join.check()).rejects.toMatchObject({

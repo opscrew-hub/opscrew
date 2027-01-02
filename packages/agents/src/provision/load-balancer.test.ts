@@ -30,7 +30,7 @@ import {
   writeArtifact,
 } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { recordTeardown } from "../destroy/common";
 import { generatedValuesFile, recordGeneratedEntries } from "../shared/app-secrets";
 import {
@@ -52,10 +52,17 @@ import {
   writeFakeState,
 } from "../testing";
 import { firstAppLook } from "../testing/other-apps";
-import type { LoadBalancerHttpsProbeInput } from "./load-balancer";
+import { type LoadBalancerHttpsProbeInput, replacedRuleNotes } from "./load-balancer";
 import { runProvision } from "./run";
 import { recordExtraServers } from "./servers";
 import type { ProvisionServices } from "./types";
+
+/** The copies the autoscaler keeps stopped. */
+const scaledIn = vi.hoisted(() => new Set<string>());
+vi.mock("../scaling/copies", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../scaling/copies")>()),
+  scaledInCopies: async () => [...scaledIn],
+}));
 
 const STRIPE = fakeSecret("stripe-live-key");
 const HCLOUD = fakeSecret("hcloud-token");
@@ -1769,6 +1776,119 @@ describe.skipIf(!findExecutable("git"))("a load balancer's runs that stop on the
     await app.run();
     expect((await app.recorded())?.stage).toBe("active");
     expect(app.main()).toMatch(/module\.load_balancer\.load_balancer_ipv4/);
+  });
+
+  const RESTARTING = CLOUD_PROVIDER_DECLARATIONS.flatMap(({ id, loadBalancer }) =>
+    (loadBalancer?.join.restart ?? "none") === "none" ? [] : [id],
+  );
+
+  it.each(RESTARTING)("brings a server back at %s that a killed run left off", async (id) => {
+    const app = await balancedApp(
+      lbPlan({ kind: "provider", provider: id, httpAllowedFrom: "edge" }),
+    );
+    const power: string[] = [];
+    const servers = app.services.provider?.servers;
+    if (servers === undefined) throw new Error("no servers");
+    const on = servers.powerOn.bind(servers);
+    // As when the run is killed between the two: nothing starts the server again.
+    servers.powerOn = async () => {
+      throw new Error("killed");
+    };
+    await expect(app.run()).rejects.toMatchObject({
+      message: expect.stringContaining("could not start it again"),
+    });
+    const read = () => readArtifact("plan", app.deps.paths.files.plan);
+    const stopped = await read();
+    expect(stopped.deployment.privateNetwork).toMatchObject({ servers: {}, joining: "web2" });
+
+    // The balancer is turned off before the next run.
+    await writeArtifact("plan", app.deps.paths.files.plan, {
+      ...stopped,
+      scaling: { ...stopped.scaling, loadBalancer: { kind: "edge" } },
+    });
+    servers.powerOn = async (server) => {
+      power.push(server);
+      await on(server);
+    };
+    await app.run();
+    expect(power[0]).toBe("shop-web2");
+    const { privateNetwork, loadBalancer } = (await read()).deployment;
+    expect(privateNetwork?.joining).toBeUndefined();
+    expect(Object.keys(privateNetwork?.servers ?? {})).toEqual(["web2"]);
+    expect(loadBalancer).toBeUndefined();
+    expect(app.main()).not.toContain('module "load_balancer"');
+    // That was all: the main server stays out of the network and doesn't restart.
+    const after = power.length;
+    await app.run();
+    expect(power).toHaveLength(after);
+    expect(Object.keys((await read()).deployment.privateNetwork?.servers ?? {})).toEqual(["web2"]);
+  });
+
+  it.each([
+    ["its server's id", "102"],
+    ["its private address", "10.10.1.11"],
+    ["its private address and port", "10.10.1.11:18090"],
+    ["its name", "web2"],
+  ])("moves the traffic without a copy that the autoscaler keeps stopped, by %s", async (_, named) => {
+    const health = (app: string) => async (id: string) => ({
+      id,
+      status: "running",
+      allHealthy: false,
+      targets: [
+        { targetId: "101", healthy: app === "healthy", status: app },
+        { targetId: named, healthy: false, status: "unhealthy" },
+      ],
+    });
+    const prepared = lbPlan({
+      kind: "provider",
+      deploymentLb: {
+        id: "8801",
+        stage: "prepare",
+        certificateId: "cert-99",
+        certificateName: "shop-lb-origin",
+        serverPrivateIps: { app: "10.10.1.10", web2: "10.10.1.11" },
+      },
+    });
+    const go = async (app: string) => {
+      const ctx = await setupLbProvision(prepared, { healthImpl: health(app) });
+      ctx.services.provider = {
+        configured: true,
+        verify: async () => ({ ok: true, message: "ok" }),
+        servers: {
+          findAppServers: async (_app: string, names: readonly string[] = []) =>
+            names.map((name) => ({ id: name === "shop" ? "101" : "102", name }) as AppServer),
+        } as unknown as ServerSnapshotApi,
+      };
+      await runProvision(ctx.deps, { services: ctx.services, push: false, secrets: false });
+      return (await readArtifact("plan", ctx.deps.paths.files.plan)).deployment.loadBalancer?.stage;
+    };
+    await expect(go("healthy")).rejects.toMatchObject({
+      message: expect.stringContaining(`${named} (unhealthy)`),
+    });
+    scaledIn.add("web2");
+    try {
+      expect(await go("healthy")).toBe("active");
+      // The servers that do run still have to answer.
+      await expect(go("unhealthy")).rejects.toMatchObject({
+        message: expect.stringContaining("(101 (unhealthy))"),
+      });
+    } finally {
+      scaledIn.clear();
+    }
+  });
+
+  it("says why a plan that only replaces the balancer's own rule asks for the name", () => {
+    const rule = {
+      address: "module.load_balancer.upcloud_loadbalancer_frontend_rule.allowed",
+      type: "upcloud_loadbalancer_frontend_rule",
+      action: "replace" as const,
+    };
+    const update = { ...rule, address: "module.server.x.this", type: "x", action: "update" as const };
+    expect(replacedRuleNotes([rule, update]).join()).toContain("asks for the app's name");
+    expect(replacedRuleNotes([update])).toEqual([]);
+    const server = { ...update, action: "delete" as const };
+    expect(replacedRuleNotes([rule, server])).toEqual([]);
+    expect(replacedRuleNotes([{ ...rule, action: "delete" }])).toEqual([]);
   });
 
   /** Both stages of a record as 0.2.18 wrote it, without any mark of a finished run. */

@@ -6,7 +6,7 @@
 import type { RemoteExec } from "@opscrew/contracts";
 import { isUserFacingError, OpsCrewError } from "@opscrew/core";
 import { appDir } from "@opscrew/iac-templates";
-import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
+import { APP_SERVER, type DeployPlan, webServers } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import type { ProvisionServices } from "../provision/types";
 import { shortDigest } from "../rollback/versions";
@@ -276,4 +276,21 @@ export function releaseLines(releases: ReadonlyMap<string, string | undefined>):
           `OpsCrew could not read which release server ${unread.join(", ")} has, so it can't compare it with server ${APP_SERVER}'s.`,
         ]),
   ];
+}
+
+/** The copies of the app that the autoscaler keeps stopped on purpose; none when it can't be read. */
+export async function scaledInCopies(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  services: ProvisionServices,
+): Promise<string[]> {
+  if (!planScalesCopies(plan)) return [];
+  try {
+    const { docker } = await serverShell(deps, plan, APP_SERVER, services);
+    const log = await readAutoscalerLog(deps, plan, docker);
+    return webServers(plan).filter((name) => copyIntent(plan, log, "app", name) === "stopped");
+  } catch (error) {
+    if (!isUserFacingError(error)) throw error;
+    return [];
+  }
 }

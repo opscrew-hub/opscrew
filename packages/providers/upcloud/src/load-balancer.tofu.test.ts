@@ -192,7 +192,11 @@ function answered({ type, address, values }: PlannedResource): Record<string, un
 interface State {
   resources: {
     type: string;
-    instances: { schema_version: number; attributes: Record<string, unknown> }[];
+    instances: {
+      schema_version: number;
+      attributes: Record<string, unknown>;
+      sensitive_attributes: unknown[][];
+    }[];
   }[];
 }
 
