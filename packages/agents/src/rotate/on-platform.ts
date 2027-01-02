@@ -1,17 +1,25 @@
 import { PIPELINES } from "@opscrew/iac-templates";
-import { CICD_HOSTS, type DeployPlan, onGitHub, onOneServer } from "@opscrew/plan-schema";
+import {
+  CICD_HOSTS,
+  type DeployPlan,
+  onGitHub,
+  onOneServer,
+  type RegistryLogin,
+} from "@opscrew/plan-schema";
 
 /** Whether a deploy followed on `plan`'s Git host proves a rotated deploy key or registry login. */
 export function rotatesOnPlatform(plan: Pick<DeployPlan, "cicd">): boolean {
   return PIPELINES[plan.cicd.provider].provesRotations === true;
 }
 
-/** Whether the pipeline has the user's own login of a registry, which {@link rotatesOnPlatform} proves. */
-export function storesRegistryLogin(plan: Pick<DeployPlan, "cicd">): boolean {
-  return (
-    rotatesOnPlatform(plan) &&
-    CICD_HOSTS[plan.cicd.provider].registryLogin(plan.cicd.registry) === "user-and-token"
-  );
+/**
+ * The login of a registry the pipeline keeps in its secrets, which {@link rotatesOnPlatform} proves:
+ * a user and a token, or a token the user may leave out, for the run's own; undefined for none.
+ */
+export function registryLoginOf(plan: Pick<DeployPlan, "cicd">): RegistryLogin | undefined {
+  return rotatesOnPlatform(plan)
+    ? CICD_HOSTS[plan.cicd.provider].registryLogin(plan.cicd.registry)
+    : undefined;
 }
 
 /** Single rotations that change only servers, a provider or this computer, never the Git host. */
@@ -50,7 +58,9 @@ export function rotatesAtHost(
   if (kind === "services" || kind === "grant") return onOneServer(plan.target.provider);
   if (kind === "key") return name === "deploy-key" && rotatesOnPlatform(plan);
   if (kind === "token") {
-    return name === "registry-token" ? storesRegistryLogin(plan) : !GITHUB_TOKENS.has(name);
+    return name === "registry-token"
+      ? registryLoginOf(plan) !== undefined
+      : !GITHUB_TOKENS.has(name);
   }
   return WITHOUT_HOST.has(kind);
 }

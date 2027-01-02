@@ -1004,6 +1004,52 @@ describe("rotateServices at a Git host without a pause of its own (#775)", () =>
     ]);
   });
 
+  it.each(["GitHub", "Forgejo"] as const)(
+    "changes nothing on %s when a deploy changed the app's settings during the approval",
+    async (at) => {
+      let deploy = () => {};
+      const answer = () => {
+        deploy();
+        return true;
+      };
+      const there =
+        at === "GitHub"
+          ? await world(stagingPlan([{ kind: "postgres", name: "db" }]), answer).then((w) => ({
+              w,
+              run: () => w.run(["db"]),
+              stored: () => w.github.secrets.get("/OPSCREW_STAGING_APP_ENV"),
+            }))
+          : await hosted(HOSTS[1], { answer }).then(({ w, run, stored }) => ({
+              w,
+              run: () => run(),
+              stored: () => stored("APP_ENV"),
+            }));
+      const { w, run, stored } = there;
+      const newer = `${w.servers.app.appEnv}FEATURE=on\n`;
+      deploy = () => {
+        w.servers.app.appEnv = newer;
+      };
+      const error = await failure(run());
+      expect(error.message).toContain("A deploy changed the app's settings on the app's server");
+      expect(error.message).toContain("This run changed nothing.");
+      expect(error.hint).toContain("Run `opscrew rotate db` again");
+      expect(stored()).toBeUndefined();
+      expect(w.servers.app.runs).toEqual([]);
+      expect(w.servers.app.appEnv).toBe(newer);
+      // Deploys go on, and the next run is a new plan, with the checks of one.
+      expect(w.log).toEqual(
+        at === "GitHub" ? ["github pause", "github resume"] : ["app hold", "app release"],
+      );
+      expect((await pending(w))?.step).toBe("planned");
+      expectNoValue(w, [w.old.dbPassword as string, ...(await pendingValues(w))], error);
+
+      await run();
+      expect(stored()).toContain("FEATURE=on");
+      expect(stored()).toContain((await generated(w)).dbPassword);
+      expect(w.servers.app.appEnv).toBe(stored());
+    },
+  );
+
   it("gives up its hold when a deploy doesn't end, and is only planned again", async () => {
     const { w, host, run } = await hosted();
     let held = false;

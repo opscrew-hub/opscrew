@@ -25,6 +25,7 @@ import { appSetUp, requireKnownValues, requireNewestValues } from "../provision/
 import { deploySecretPlace, setSecretAt } from "../provision/secrets";
 import type { ProvisionServices } from "../provision/types";
 import { HeldByOtherError, type Holder, releaseHold, takeHold } from "../shared/app-hold";
+import { deployPauseOf } from "../shared/deploy-pause";
 import { deployWaitMs } from "../shared/deploy-run";
 import { continued, reasonOf } from "../shared/errors";
 import { hostDeploy } from "../shared/host-deploy";
@@ -46,6 +47,11 @@ export interface HeldRun {
   servers: readonly MoveShell[];
   /** OpsCrew can't see the host's deploys: its approval said so. */
   unseen: boolean;
+  /**
+   * Called once no deploy can change the servers any more, before the first change: throws when one
+   * changed what the rotation's plan was made from since it was read.
+   */
+  requireCurrent(): Promise<void>;
   /** Called when it stopped before any change and every hold this run took is gone again. */
   onUnchanged(): Promise<void>;
 }
@@ -129,15 +135,29 @@ export async function servicesHost(
         fromServer: true,
       }),
     settled: async () => {},
-    whileHeld: (run, window) =>
-      withDeploysPausedUntilDone(
-        deps,
-        github,
-        plan,
-        waits,
-        { command: commandOf(run), hash: run.hash },
-        window,
-      ),
+    whileHeld: async (run, window) => {
+      let stale = false;
+      const ready = () =>
+        run.requireCurrent().catch((error: unknown) => {
+          stale = true;
+          throw error;
+        });
+      try {
+        await withDeploysPausedUntilDone(
+          deps,
+          github,
+          plan,
+          waits,
+          { command: commandOf(run), hash: run.hash, ready },
+          window,
+        );
+      } catch (error) {
+        // Its own pause is gone again, so it may be planned anew; one that stayed is its alone.
+        const paused = () => deployPauseOf(github, plan).catch(() => "unknown");
+        if (stale && (await paused()) === undefined) await run.onUnchanged();
+        throw error;
+      }
+    },
   };
 }
 
@@ -222,6 +242,7 @@ async function heldHost(
         // One that started just before the hold may not be listed yet.
         await sleep(LOOK_MS);
         await idle(run, unchanged);
+        await run.requireCurrent();
       });
       await window();
     },

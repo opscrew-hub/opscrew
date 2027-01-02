@@ -1058,6 +1058,70 @@ describe("rotateSshKey: the deploy key off GitHub", () => {
     await oldKeyWorks(failed);
   });
 
+  /** The hosts whose good runs skip a job, so that the deploy job's own result counts (#775). */
+  const BY_JOB = [
+    ["Forgejo", "forgejo", ".forgejo/workflows/opscrew-deploy.yml"],
+    ["Gitea", "gitea", ".gitea/workflows/opscrew-deploy.yml"],
+    ["Bitbucket", "bitbucket", "bitbucket-pipelines.yml"],
+  ] as const;
+  const byJob = ([, id, workflowPath]: (typeof BY_JOB)[number], answer?: ScriptedApprovalHandler) =>
+    azure(answer, new FakePipelines(id), {
+      branch: "main",
+      workflowPath,
+      deployTags: { enabled: false },
+      ...(id === "bitbucket"
+        ? {
+            provider: "bitbucket-pipelines",
+            registry: "docker-hub",
+            registryHost: "docker.io/acme",
+          }
+        : { provider: `${id}-actions`, registry: `${id}-registry` }),
+    });
+
+  it.each(BY_JOB)("takes the deploy job's own result on %s (#775)", async (...row) => {
+    const [name, , workflowPath] = row;
+    const w = await byJob(row);
+    const [deploy] = w.host.jobs.filter((job) => job.name.startsWith("Deploy"));
+    for (const [jobs, said] of [
+      [[{ name: deploy?.name ?? "", status: "skipped" }], "without running its job"],
+      [[{ name: "Build the image", status: "success" }], "without running its job"],
+      [[{ name: deploy?.name ?? "", status: "failed" }], "did not succeed (failed)"],
+      [[{ name: deploy?.name ?? "", status: "running" }], "didn't end within"],
+    ] as const) {
+      w.host.jobs = [...jobs];
+      const error = await failure(w.run());
+      expect(error.message).toContain(said);
+      expect(error.message).toContain("The old key still works beside the new one");
+      await oldKeyWorks(w);
+    }
+
+    w.host.calls.length = 0;
+    w.host.jobs = [
+      { name: "Another job", status: "skipped" },
+      { name: deploy?.name ?? "", status: "success" },
+    ];
+    await w.run();
+    expect(w.host.calls.at(-1)).toBe(`run ${workflowPath} main`);
+    expect(await w.servers.keys(APP)).toEqual([await deployKeyNow(w)]);
+    expect(w.handler.requests[0]?.details).toContain(`${name}'s secret ${SECRET}`);
+  });
+
+  it.each([
+    [BY_JOB[0], "15.0.4+gitea-1.22.0", "16.0.0"],
+    [BY_JOB[1], "1.25.5", "1.26.0"],
+    [BY_JOB[1], "development", "1.26.0"],
+  ] as const)("stops before any change on %s %s (#775)", async (row, version, since) => {
+    const w = await byJob(row);
+    w.host.version = version;
+    const error = await failure(w.run());
+    expect(error.message).toContain(`runs ${row[0]} ${version}, which can't say`);
+    expect(error.message).toContain("Nothing was changed.");
+    expect(error.hint).toContain(`to ${since} or newer`);
+    expect(w.handler.requests).toEqual([]);
+    expect(w.host.calls).toEqual([]);
+    expect(await w.servers.keys(APP)).toEqual([w.old.publicKeyOpenSsh]);
+  });
+
   it.each([
     ["fails", ["running", "failed"], "did not succeed (failed)"],
     ["is cancelled", ["cancelled"], "did not succeed (cancelled)"],

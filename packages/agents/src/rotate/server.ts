@@ -88,7 +88,7 @@ import { serverShell } from "../status/servers";
 import { recordAppEnvText } from "../values/record";
 import { passwordKey } from "../vpn/grants";
 import { appSecretNames, appSuccessNote, isAppName, newAppValues, withAppEnv } from "./app-values";
-import { rotatesAtHost, rotatesOnPlatform, storesRegistryLogin } from "./on-platform";
+import { registryLoginOf, rotatesAtHost, rotatesOnPlatform } from "./on-platform";
 import { rotateOwnSwarmServices } from "./own-swarm";
 import {
   approveRotation,
@@ -153,7 +153,7 @@ export function requireRotationOnGitHub(
       ? ["the app's services", "its own secrets (app)"]
       : []),
     ...(rotatesOnPlatform(plan) ? ["deploy-key"] : []),
-    ...(storesRegistryLogin(plan) ? ["registry-token"] : []),
+    ...(registryLoginOf(plan) === undefined ? [] : ["registry-token"]),
     "your own tokens",
     "what needs nothing of the repository (such as recovery-key)",
   ];
@@ -1372,10 +1372,16 @@ async function runRotation(
   if (options.undo !== true && !begun && readsAppEnv(plan)) {
     await requireReadyServers(deps, plan, runs, hosts, { again, flags });
   }
-  const appEnv =
-    runs.length === 0
-      ? undefined
-      : await readAppEnv(deps, hosts.get(APP_SERVER) as RotateHost, plan, again, flags);
+  // What each read gave: a deploy may change it until the deploys are kept away.
+  const settings: { server: string; read: () => Promise<string>; text: string }[] = [];
+  const readSettings = async (server: string, ...files: [string?, (readonly string[])?]) => {
+    const read = () =>
+      readAppEnv(deps, hosts.get(server) as RotateHost, plan, again, flags, ...files);
+    const text = await read();
+    settings.push({ server, read, text });
+    return text;
+  };
+  const appEnv = runs.length === 0 ? undefined : await readSettings(APP_SERVER);
   const copyAppEnvs = new Map<string, string>();
   const encryptedServerNames = new Set<string>();
   if (runs.length > 0) {
@@ -1393,7 +1399,7 @@ async function runRotation(
     for (const server of appCopyServers(plan)) {
       const host = hosts.get(server);
       if (host !== undefined) {
-        const copyAppEnv = await readAppEnv(deps, host, plan, again, flags);
+        const copyAppEnv = await readSettings(server);
         copyAppEnvs.set(server, copyAppEnv);
         await addNames(host, copyAppEnv);
       }
@@ -1417,15 +1423,7 @@ async function runRotation(
   const createdAppEnv =
     runs.length === 0 || poolServers(plan).length === 0
       ? undefined
-      : await readAppEnv(
-          deps,
-          hosts.get(APP_SERVER) as RotateHost,
-          plan,
-          again,
-          flags,
-          CREATED_APP_ENV,
-          begun ? CREATED_APP_ENV_BEGUN : [],
-        );
+      : await readSettings(APP_SERVER, CREATED_APP_ENV, begun ? CREATED_APP_ENV_BEGUN : []);
   const appFilesWith = async (side: "old" | "new") => ({
     ...(await envFilesWith(deps, plan, values, appEnv, side)),
     ...(createdAppEnv === undefined
@@ -1483,6 +1481,18 @@ async function runRotation(
       undo: options.undo === true,
       servers: [...hosts.values()].map(({ shell }) => shell),
       unseen: look.unseenDeploy !== undefined,
+      requireCurrent: async () => {
+        for (const { server, read, text } of settings) {
+          if ((await read()) === text) continue;
+          throw new OpsCrewError(
+            "PHASE_PRECONDITION",
+            `A deploy changed the app's settings on ${serverWords(server)} after OpsCrew read them for this plan, so going on would put the older ones back. This run changed nothing.`,
+            {
+              hint: `Run \`${again}${options.undo === true ? " --undo" : ""}\` again: it makes its plan from the new settings.`,
+            },
+          );
+        }
+      },
       // Nothing changed, so this rotation is again one that was only planned.
       onUnchanged: async () => {
         if (from === "planned") await keepPendingRotation(deps, pending);

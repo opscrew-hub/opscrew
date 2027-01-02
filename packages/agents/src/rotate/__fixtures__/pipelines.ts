@@ -1,4 +1,9 @@
-import type { FetchLike, GitPlatformClient, GitPlatformPipelineRun } from "@opscrew/contracts";
+import type {
+  FetchLike,
+  GitPlatformClient,
+  GitPlatformPipelineJob,
+  GitPlatformPipelineRun,
+} from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import { gitPlatform } from "@opscrew/git-platforms";
 import type { DeployPlan } from "@opscrew/plan-schema";
@@ -24,7 +29,15 @@ export class FakePipelines {
     /** Every change, in order. */
     readonly calls: string[] = [],
   ) {
+    // A run of these two that skipped a job is no success.
+    if (id === "azure-devops" || id === "gitlab") {
+      Object.assign(this, { listPipelineJobs: undefined, hostVersion: undefined });
+    }
     if (id === "azure-devops") return;
+    if (id === "bitbucket") {
+      this.jobs = [{ name: "Deploy (opscrew-production)", status: "success" }];
+      Object.assign(this, { hostVersion: undefined });
+    }
     // Only Azure DevOps has these two; Forgejo and Gitea keep no secret by environment.
     Object.assign(this, {
       restrictPipelineVariables: undefined,
@@ -40,6 +53,14 @@ export class FakePipelines {
   listed: Status[] = ["success"];
   /** What each read of the started run says, the last one again and again; an error is thrown. */
   reads: (Status | Error)[] = ["queued", "running", "success"];
+  /** The jobs of the run it started, where the host lists them; a good run skips some. */
+  jobs: GitPlatformPipelineJob[] = [
+    { name: "Build the image", status: "success" },
+    { name: "Check where the image was built", status: "skipped" },
+    { name: "Deploy to the server", status: "success" },
+  ];
+  /** The instance's version. */
+  version = "16.0.1+gitea-1.22.0";
   /** The secrets whose next store fails, a name for each failure. */
   failing: string[] = [];
   /** Runs when the deploy starts: what the servers hold then. */
@@ -115,6 +136,15 @@ export class FakePipelines {
     this.calls.push(`run ${input.workflowFile} ${input.ref}`);
     await this.onTrigger();
     return this.named ? this.run("queued") : undefined;
+  }
+  async whoAmI() {
+    return "dana";
+  }
+  async hostVersion() {
+    return this.version;
+  }
+  async listPipelineJobs() {
+    return this.jobs;
   }
   async getPipelineRun() {
     const read = this.reads.length > 1 ? this.reads.shift() : this.reads[0];

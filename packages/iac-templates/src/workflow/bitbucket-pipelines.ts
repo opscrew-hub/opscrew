@@ -139,6 +139,13 @@ export function bitbucketEnvironmentName(plan: DeployPlan): string {
   );
 }
 
+/** The name of the step that deploys `plan`'s app (a game's: that checks it). */
+export function bitbucketDeployStep(plan: DeployPlan): string {
+  return linuxGsmOf(plan) === undefined
+    ? `Deploy (${bitbucketEnvironmentName(plan)})`
+    : "Check LinuxGSM";
+}
+
 /**
  * Every label a runner of the user's needs to get `plan`'s steps: Bitbucket's own for a Linux Docker
  * runner of the server's CPU type, then the user's (`cicd.runnerLabels`). Without `linux`
@@ -397,7 +404,7 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
 
   const jobMinutes = deployJobMinutes(plan) ?? DEPLOY_JOB_MINUTES;
   const deployStep: Record<string, unknown> = {
-    name: `Deploy (${envName})`,
+    name: bitbucketDeployStep(plan),
     // Bitbucket ends a step after 120 minutes unless it says otherwise.
     ...(jobMinutes > DEPLOY_JOB_MINUTES ? { "max-time": jobMinutes } : {}),
     ...onOwnRunner(),
@@ -464,7 +471,7 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
         [branch]: [
           {
             step: {
-              name: "Check LinuxGSM",
+              name: bitbucketDeployStep(plan),
               deployment: envName,
               ...onOwnRunner(),
               script: [

@@ -194,8 +194,9 @@ answer from Gitea, let a running deploy end before you reboot or restore one of 
 - **`opscrew retarget`:** it stops before anything happens. OpsCrew moves an app to another server
   only for a repository on GitHub.
 - **`opscrew rotate <name>`** works for the app's services, its own secrets and most other names, and
-  keeps deploys away with a hold on the servers. `deploy-key` and a few others stop
-  before anything happens. See
+  keeps deploys away with a hold on the servers. `deploy-key` and `registry-token` are proven by a
+  deploy OpsCrew starts and follows, and need Gitea 1.26 or newer. A few names stop before anything
+  happens. See
   [what differs from GitHub](credential-rotation.md#a-repository-on-gitlab-forgejo-gitea-azure-devops-or-bitbucket).
 - **The [scheduled check](alerts.md) in Actions:** it isn't added to your repository, and design,
   provision and status say so. With the app's DNS on Cloudflare,

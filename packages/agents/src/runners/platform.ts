@@ -15,6 +15,7 @@ import {
   type GitPlatformTarget,
   gitPlatformConnectorFor,
 } from "../shared";
+import { versionBefore } from "../shared/host-version";
 import { planFile, runnerSuffix } from "./words";
 
 /** The project's repository on a Git platform other than GitHub, and the client that reaches it. */
@@ -66,19 +67,6 @@ function pinOf(platform: PlatformPlace["platform"]): PlatformRunnerPin {
   );
 }
 
-/** The numbers a version starts with (`15.0.4+gitea-1.22.0`, `1.26.2`); undefined for any other. */
-function versionOf(text: string): number[] | undefined {
-  return /^v?(\d+)\.(\d+)\.(\d+)/.exec(text.trim())?.slice(1).map(Number);
-}
-
-/** True when `version` is not a version, or one before `minimum`. */
-function before(version: string, minimum: string): boolean {
-  const [has, needs] = [versionOf(version), versionOf(minimum)];
-  if (has === undefined || needs === undefined) return true;
-  const at = needs.findIndex((part, i) => part !== has[i]);
-  return at !== -1 && (has[at] ?? 0) < (needs[at] ?? 0);
-}
-
 /**
  * Stops while the repository is not private: whoever can read it could propose a change whose jobs
  * run on the runner. GitLab's "internal" is open to every account of the instance.
@@ -111,7 +99,7 @@ export async function checkPlatformRepository(
   await requirePrivate(repository);
   if (pin.minimumHost !== undefined) {
     const version = await client.hostVersion?.(remote);
-    if (version === undefined || before(version, pin.minimumHost)) {
+    if (version === undefined || versionBefore(version, pin.minimumHost)) {
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
         `${remote.host} runs ${platform.displayName} ${version ?? "of an unknown version"}, and OpsCrew's runner needs ${pin.minimumHost} or newer. Nothing was changed.`,

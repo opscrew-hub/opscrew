@@ -1180,7 +1180,7 @@ export function register(program: Command, ctx: CliContext): void {
         "  opscrew rotate grant:laptop/cache       a new password for laptop's login to cache",
         "  opscrew rotate recovery-key --key-out <path>   a new age key for the recovery copy",
         "  opscrew rotate hetzner                  after you set a new HCLOUD_TOKEN",
-        "  opscrew rotate registry-token           Azure DevOps: after you set a new OPSCREW_REGISTRY_USER and OPSCREW_REGISTRY_TOKEN",
+        "  opscrew rotate registry-token           outside GitHub and GitLab: after you set a new OPSCREW_REGISTRY_TOKEN (and OPSCREW_REGISTRY_USER)",
         "  opscrew rotate controller-token         servers on demand: after you set a new OPSCREW_CONTROLLER_HCLOUD_TOKEN",
         "  opscrew rotate dns-updater              a server at home: after you set a new OPSCREW_DNS_UPDATER_TOKEN",
         "  opscrew rotate dnssrv-acme              an edge in front of OpsCrew Managed DNS: after you set a new OPSCREW_DNSSRV_ACME_TOKEN",

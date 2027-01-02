@@ -66,8 +66,9 @@ export interface GitHostFacts {
   runId: string;
   /**
    * Whether OpsCrew rotates the deploy key and the registry login there, off GitHub: the host's
-   * client replaces a stored secret without a moment in which a deploy finds none, and calls a run
-   * a success only when all of its jobs ran (059, D21 and D22).
+   * client replaces a stored secret without a moment in which a deploy finds none, and a run tells
+   * whether it deployed: the client calls it a success only when all of its jobs ran (059, D21 and
+   * D22), or the pipeline says which job's result counts (`GitHostPipeline.deployJob`, #775).
    */
   provesRotations?: true;
   /** What a deploy that fails does there, in words. */
@@ -131,6 +132,7 @@ const forgeFacts = (platform: string): GitHostFacts => ({
   ...PLAIN,
   secretsByEnvironment: false,
   namesInstance: true,
+  provesRotations: true,
   valuesPlace: actionsPlace,
   storeValue: setValue,
   manualDeployHint: (plan, branch) =>
@@ -199,6 +201,7 @@ export const PIPELINE_FACTS: Readonly<Record<CicdProvider, GitHostFacts>> = {
     unlocksData: false,
     pinsServerAddress: true,
     singleFile: true,
+    provesRotations: true,
     runId: "BITBUCKET_BUILD_NUMBER",
     rollsBack: "rolling back to the previous version when the deploy or health check fails",
     valuesPlace: ([variable]) =>

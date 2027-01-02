@@ -2,7 +2,8 @@
  * What a rotation proven by a deploy does at a Git host that isn't GitHub (059, D21-D24): looks for
  * a deploy that runs, stores the new secrets where the deploy pipeline reads them, then starts that
  * pipeline and follows its run to the end. Only where the host's facts say that a finished run
- * tells whether it deployed (`GitHostFacts.provesRotations`).
+ * tells whether it deployed (`GitHostFacts.provesRotations`): by itself, or by the result of its
+ * deploy job (`GitHostPipeline.deployJob`).
  */
 import { listText, OpsCrewError, realSleep } from "@opscrew/core";
 import { gitPlatformWording } from "@opscrew/git-platforms";
@@ -14,6 +15,7 @@ import { platformEnvironmentName } from "../provision/platform-environment";
 import { DeployRunError, deployWaitMs } from "../shared/deploy-run";
 import { codeOf, hintOf, reasonOf } from "../shared/errors";
 import { hostDeploy } from "../shared/host-deploy";
+import { versionBefore } from "../shared/host-version";
 
 /** The time between two reads of a run. */
 const READ_MS = 10_000;
@@ -51,6 +53,11 @@ export interface PlatformHost {
    * host doesn't say. `unchanged` says what was left alone.
    */
   requireNoDeploy(again: string, unchanged: string): Promise<void>;
+  /**
+   * Refuses where the host's version can't say how the deploy job of a started run ended, so that
+   * nothing is changed that no deploy could prove.
+   */
+  requireProof(again: string): Promise<void>;
   /** Limits who may use the pipeline's secrets, as provision does, before any is stored. */
   limit(): Promise<void>;
   /** Stores one secret, audited by its name. */
@@ -100,6 +107,21 @@ export async function platformHost(
         { hint: `Let it end, then run \`${again}\` again.` },
       );
     },
+    requireProof: async (again) => {
+      const { deployJob } = PIPELINES[plan.cicd.provider];
+      if (deployJob === undefined) return;
+      const { since } = deployJob;
+      const version = since === undefined ? undefined : await client.hostVersion?.(remote);
+      const old = since !== undefined && (version === undefined || versionBefore(version, since));
+      if (client.listPipelineJobs !== undefined && !old) return;
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `${remote.host} runs ${name} ${version ?? "of an unknown version"}, which can't say how the deploy job of a run ended, so no deploy could prove the new credential. Nothing was changed.`,
+        {
+          hint: `Update ${name} on ${remote.host}${since === undefined ? "" : ` to ${since} or newer`}, then run \`${again}\` again.`,
+        },
+      );
+    },
     limit: async () => {
       await client.restrictPipelineVariables?.(remote);
       if (pipeline !== undefined) await client.ensurePipeline?.(remote, pipeline);
@@ -133,7 +155,8 @@ async function proveByDeploy(
 ): Promise<void> {
   const { displayName } = platform;
   const { branch, workflowPath } = plan.cicd;
-  const { environmentInput } = PIPELINES[plan.cicd.provider];
+  const { deployJob, environmentInput } = PIPELINES[plan.cicd.provider];
+  const job = deployJob?.name(plan);
   const target = deps.paths.environment;
   const { again, waits } = proof;
   const found = `Look for the run on ${displayName}; once none runs, run \`${again}\` again.`;
@@ -179,11 +202,18 @@ async function proveByDeploy(
   const limit = deployWaitMs(plan);
   let misses = 0;
   let missed = "";
+  /** How the run ended: where its deploy job counts, that job too (one it doesn't have never ran). */
+  const read = async () => {
+    const { status } = await client.getPipelineRun(remote, id);
+    if (job === undefined || status !== "success") return status;
+    const jobs = (await client.listPipelineJobs?.(remote, id)) ?? [];
+    return jobs.find(({ name }) => name === job)?.status ?? "skipped";
+  };
   for (let waited = 0; waited <= limit; waited += READ_MS) {
     await sleep(READ_MS);
-    let status: Awaited<ReturnType<typeof client.getPipelineRun>>["status"] = "unknown";
+    let status: Awaited<ReturnType<typeof read>> = "unknown";
     try {
-      ({ status } = await client.getPipelineRun(remote, id));
+      status = await read();
       missed = "it is in a state OpsCrew doesn't know";
     } catch (error) {
       missed = reasonOf(error);
@@ -216,7 +246,7 @@ async function proveByDeploy(
       { kind: "failed", conclusion: status, runUrl: url, runId: id },
       "COMMAND_FAILED",
       skipped
-        ? `${target}'s deploy run ended without running all of its jobs (${url}), so nothing shows that it deployed, and ${waits}.`
+        ? `${target}'s deploy run ended without running ${job === undefined ? "all of its jobs" : `its job "${job}"`} (${url}), so nothing shows that it deployed, and ${waits}.`
         : `${target}'s deploy run did not succeed (${status}): ${url}. So ${waits}.`,
       skipped
         ? `Open the run to see which job was skipped and why, and fix that. Then run \`${again}\` again.`
