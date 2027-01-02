@@ -239,7 +239,10 @@ export async function deploySecretsDrift(
     if (look.state === "none") {
       // A plan that turned it on and wasn't provisioned since has none yet.
       if (kept !== undefined) {
-        return difference("The set this computer wrote is gone, so the next deploy stops.", true);
+        return difference(
+          `The set this computer wrote is gone, so the next ${releasedByUser(plan) ? "release" : "deploy"} stops.`,
+          true,
+        );
       }
       return look.left === true ? difference(LEFT_BESIDE, true) : [];
     }

@@ -1,0 +1,504 @@
+// Feature 123, T12306: the move off a pipeline, and the way back, as `opscrew provision` makes them
+// (FR-12302, D10, SC-12302).
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { FakeZone } from "@opscrew/connector-cloudflare/testing";
+import { hostPlanHash, keyFingerprint } from "@opscrew/connector-ssh-host";
+import type { RemoteExec } from "@opscrew/contracts";
+import { exists, findExecutable, OpsCrewError } from "@opscrew/core";
+import { fakeSecret } from "@opscrew/core/testing";
+import { releaseScriptPath } from "@opscrew/iac-templates";
+import { CICD_HOSTS, type CicdProvider, type DeployPlan, readArtifact } from "@opscrew/plan-schema";
+import { describe, expect, it } from "vitest";
+import { ED25519_FINGERPRINT, ownProject } from "../drift/__fixtures__/own-project";
+import { setEnvironment } from "../environments/set";
+import { bareKey } from "../rotate/keys-files";
+import { FakeCloudRunnerHost } from "../runners/__fixtures__/cloud-host";
+import { RunnerHost } from "../runners/__fixtures__/own-host";
+import {
+  createProject,
+  createTestPhaseDeps,
+  FakeEngine,
+  FakeGitHub,
+  FakeGitPlatform,
+  FakeRunnerGitHub,
+  FakeSecretStore,
+  fakeSharedCloudflare,
+  ownPlan,
+  projectRunner,
+  readyRemote,
+  releasedPlan,
+  ScriptedApprovalHandler,
+  testPlan,
+  versionImage,
+  withServerSecrets,
+} from "../testing";
+import { noOtherApps } from "../testing/other-apps";
+import { stillReachable } from "./off-pipeline";
+import { runProvision } from "./run";
+import type { ProvisionServices } from "./types";
+
+/** The Git hosts whose runner OpsCrew installs on an app's server, each with a repository's address. */
+const HOSTS: Partial<Record<CicdProvider, { registry: string; host: string }>> = {
+  "github-actions": { registry: "ghcr", host: "github.com" },
+  "gitlab-ci": { registry: "gitlab-registry", host: "gitlab.com" },
+  "forgejo-actions": { registry: "forgejo-registry", host: "codeberg.org" },
+  "gitea-actions": { registry: "gitea-registry", host: "gitea.com" },
+};
+const GITHUB: CicdProvider = "github-actions";
+const PROVIDERS = (Object.keys(CICD_HOSTS) as CicdProvider[]).filter(
+  (id) => CICD_HOSTS[id].serverRunner,
+);
+const DEPLOYED = "d".repeat(40);
+
+/** The app's server: its deploy secrets, the image it runs, and the keys its deploy user takes. */
+class AppServer {
+  readonly store = new FakeSecretStore(undefined, {
+    run: (command) => this.#other(command),
+  } as never);
+  /** Each key's `<type> <base64>`; `undefined` before the first login. */
+  keys: string[] | undefined;
+  readonly facts: Record<string, string> = {
+    folder: "yes",
+    git: "yes",
+    flock: "yes",
+    setsid: "yes",
+    buildx: "yes",
+    arch: "amd64",
+    memory: "6000",
+    disk: "40000",
+    image: "",
+    others: "",
+  };
+  /** The commit that was noted beside the image. */
+  noted: string | undefined;
+  #host = "";
+
+  readonly remote = (host: string, keyFile?: string): RemoteExec => {
+    const shell = this.store.remote();
+    return {
+      host,
+      run: async (command, options) => {
+        this.#host = host;
+        if (keyFile !== undefined) {
+          const key = bareKey(await readFile(`${keyFile}.pub`, "utf8"));
+          this.keys ??= [key];
+          if (!this.keys.includes(key)) {
+            return { exitCode: 255, stdout: "", stderr: "Permission denied (publickey)." };
+          }
+        }
+        return shell.run(command, options);
+      },
+    };
+  };
+
+  async #other(command: string) {
+    const ok = (stdout = "") => ({ exitCode: 0, stdout, stderr: "" });
+    if (command.includes("echo folder=yes")) {
+      const running = this.noted === undefined ? {} : { running: this.noted };
+      return ok(
+        Object.entries({ ...this.facts, ...running })
+          .map(([name, value]) => `${name}=${value}\n`)
+          .join(""),
+      );
+    }
+    const noted = /^printf '%s %s\\n' \S+ ([0-9a-f]{40}) > \S+\/deployed\.new$/m.exec(command)?.[1];
+    if (noted !== undefined) {
+      this.noted = noted;
+      return ok();
+    }
+    if (command.includes("authorized_keys")) {
+      const quoted = (name: string) =>
+        bareKey(new RegExp(`^${name}='([^']+)'$`, "m").exec(command)?.[1] ?? "");
+      if (command.includes("\nold=")) this.keys = this.keys?.filter((key) => key !== quoted("old"));
+      else if (!this.keys?.includes(quoted("line"))) this.keys?.push(quoted("line"));
+      return ok();
+    }
+    return readyRemote(this.#host).run(command);
+  }
+}
+
+/** A Git host other than GitHub, with its secrets and its pipeline's runs. */
+class Platform extends FakeGitPlatform {
+  readonly secrets = new Map<string, string>();
+  runs: { id: string; status: string; url: string; sha: string }[] = [];
+  readonly requests: { title: string; body: string }[] = [];
+  override async setSecret(_remote: unknown, name: string, value = "") {
+    this.secrets.set(name, value);
+  }
+  override async secretExists(_remote?: unknown, name = "") {
+    return this.secrets.has(name);
+  }
+  override async deleteSecret(_remote?: unknown, name = "") {
+    this.secrets.delete(name);
+  }
+  async listPipelineRuns() {
+    return this.runs;
+  }
+  override async createChangeRequest(
+    remote: { fullPath: string; host: string },
+    input: { title: string; body: string; head: string; base: string },
+  ) {
+    this.requests.push(input);
+    return super.createChangeRequest(remote, input);
+  }
+}
+
+/** An app on a server OpsCrew created, whose pipeline runs there and reads its secrets there. */
+async function world(provider: CicdProvider = GITHUB) {
+  const of = HOSTS[provider] as { registry: string; host: string };
+  const base = releasedPlan(testPlan({ userSecret: false }));
+  const plan = withServerSecrets({
+    ...base,
+    deployment: testPlan().deployment,
+    cicd: { provider, registry: of.registry, branch: "main" } as DeployPlan["cicd"],
+    environment: undefined,
+  } as DeployPlan);
+  const project = await createProject(plan);
+  if (provider !== GITHUB) {
+    const url = `https://${of.host}/acme/shop.git`;
+    await project.git(project.root, "remote", "set-url", "origin", url);
+    await project.git(project.root, "remote", "set-url", "--push", "origin", project.bare);
+  }
+  /** Refuses an approval by its title. */
+  const refuse: { title?: RegExp } = {};
+  const handler = new ScriptedApprovalHandler(({ title }) => refuse.title?.test(title) !== true);
+  const deps = await createTestPhaseDeps({
+    root: project.root,
+    env: {
+      ...process.env,
+      OPSCREW_HOME: join(project.root, ".home-opscrew"),
+      HCLOUD_TOKEN: fakeSecret("hcloud-token"),
+    },
+    runner: projectRunner(),
+    approvalHandler: handler,
+  });
+  const server = new AppServer();
+  const runner = new FakeCloudRunnerHost();
+  const github = new FakeGitHub();
+  const platform = new Platform();
+  const engine = new FakeEngine();
+  const services = {
+    ...server.store.services,
+    engine: async () => engine,
+    provider: { configured: true, verify: async () => ({ ok: true, message: "ok" }) },
+    ...(provider === GITHUB
+      ? { github, runnerGitHub: new FakeRunnerGitHub() }
+      : { github: null, gitPlatform: platform.client }),
+    tcpConnect: async () => true,
+    remote: server.remote,
+    sleep: async () => undefined,
+    sharedCloudflare: fakeSharedCloudflare(new FakeZone()),
+    otherApps: { inspect: noOtherApps },
+    runnerHost: runner,
+  } as unknown as ProvisionServices;
+  const readPlan = () => readArtifact("plan", deps.paths.files.plan);
+  const said = () => deps.reporter.text();
+  return {
+    ...project,
+    gitIn: (...args: string[]) => project.git(project.root, ...args),
+    provider,
+    deps,
+    handler,
+    refuse,
+    server,
+    runner,
+    github,
+    platform,
+    services,
+    readPlan,
+    said,
+    /** The Git host's secrets, by name. */
+    atHost: () => [...(provider === GITHUB ? github.secrets : platform.secrets).keys()],
+    /** The titles asked for since the last call. */
+    asked: () => handler.requests.splice(0).map(({ title }) => title),
+    provision: (planOnly = false) =>
+      runProvision(deps, { services, ...(planOnly ? { planOnly } : {}) }),
+  };
+}
+type World = Awaited<ReturnType<typeof world>>;
+
+/** The user merges the deploy pull request on the Git host. */
+async function merge(w: World): Promise<void> {
+  // A second pull request has a branch of its own: the first one's is still there.
+  const branch = await w.gitIn("branch", "--show-current");
+  await w.gitIn("checkout", "-q", "main");
+  await w.gitIn("merge", "-q", "--ff-only", branch);
+  await w.gitIn("push", "-q", "origin", "main");
+}
+
+/** A push's pipeline deploys `DEPLOYED`, with the secrets on the server. */
+function pipelineDeploys(w: World): void {
+  w.server.store.used = w.server.store.version;
+  w.server.facts.image = versionImage("1").replace(
+    "localhost/opscrew/shop",
+    "registry.example/shop",
+  );
+  w.github.workflowRuns = [run("completed", "success")] as never;
+  w.platform.runs = [{ id: "7", status: "success", url: "https://example.com/7", sha: DEPLOYED }];
+}
+const run = (status: string, conclusion: string | null) => ({
+  id: 7,
+  status,
+  conclusion,
+  htmlUrl: "https://example.com/runs/7",
+  headSha: DEPLOYED,
+  createdAt: "2027-01-01T10:00:00Z",
+});
+
+/** The app deployed by its pipeline, which its plan then loses. */
+async function leaving(provider?: CicdProvider): Promise<World> {
+  const w = await world(provider);
+  await w.provision();
+  await merge(w);
+  pipelineDeploys(w);
+  // What an app whose secrets were at the Git host once still has there.
+  for (const secrets of [w.github.secrets, w.platform.secrets]) {
+    secrets.set("OPSCREW_SSH_PRIVATE_KEY", "kept");
+  }
+  await setEnvironment(w.deps, { runner: { runner: "none" } });
+  w.asked();
+  return w;
+}
+
+async function failure(promise: Promise<unknown>): Promise<OpsCrewError> {
+  const error = await promise.then(
+    () => undefined,
+    (thrown: unknown) => thrown,
+  );
+  expect(error).toBeInstanceOf(OpsCrewError);
+  return error as OpsCrewError;
+}
+
+const whole = (error: OpsCrewError) => `${error.message} ${error.hint}`;
+const fingerprint = async (w: World) =>
+  keyFingerprint(await readFile(w.deps.paths.files.deployKeyPub, "utf8"));
+const reachable = async (w: World) =>
+  stillReachable(w.deps, await w.readPlan(), {
+    services: w.services,
+    host: (w.provider === GITHUB
+      ? { api: w.github, owner: "acme", repo: "shop", defaultBranch: "main" }
+      : undefined) as never,
+  });
+
+const RUNNER = /runner/i;
+const SECRETS = /^Delete \d+ deploy secrets? from/;
+const KEY = /deploy key/i;
+
+describe.skipIf(!findExecutable("git"))("the move off the pipeline (123, FR-12302)", () => {
+  it.each(PROVIDERS)(
+    "takes the runner, the secrets, the key and the file of %s away, in that order",
+    async (provider) => {
+      const w = await leaving(provider);
+      const { workflowPath } = (await w.readPlan()).cicd;
+      const before = await fingerprint(w);
+      expect(w.runner.facts.runners).toHaveLength(1);
+
+      await w.provision();
+      const asked = w.asked();
+      const order = [RUNNER, SECRETS, KEY].map((title) =>
+        asked.findIndex((one) => title.test(one)),
+      );
+      expect(order).toEqual([...order].sort((a, b) => a - b));
+      expect(order[0]).toBeGreaterThanOrEqual(0);
+      expect(w.runner.facts.runners).toEqual([]);
+      expect(w.atHost()).toEqual([]);
+      // No key the pipeline had or could open opens the server any more.
+      expect(await fingerprint(w)).not.toBe(before);
+      expect(w.server.keys).toHaveLength(1);
+      expect(w.server.noted).toBe(DEPLOYED);
+      expect(w.server.store.secrets?.OPSCREW_APP_ENV).toContain("SESSION_SECRET=");
+      // The file goes with the pull request, and until it is merged every text says so.
+      const removed = await w.gitIn("show", "--name-status", "--format=", "HEAD");
+      expect(removed).toContain(`D\t${workflowPath}`);
+      const request = provider === GITHUB ? w.github.pulls.at(-1) : w.platform.requests.at(-1);
+      expect(request?.body).toContain(workflowPath);
+      expect(w.said()).toContain(`${workflowPath} is still on main, so a push still starts it`);
+
+      await merge(w);
+      await w.provision();
+      expect(w.asked().filter((one) => [RUNNER, SECRETS, KEY].some((t) => t.test(one)))).toEqual(
+        [],
+      );
+      expect(w.said()).toContain("No pipeline deploys prod");
+    },
+    120_000,
+  );
+
+  it.each([
+    { at: "the runner", refused: RUNNER, says: "a push still deploys it too", left: 3 },
+    { at: "the Git host's secrets", refused: SECRETS, says: "still has deploy secrets", left: 2 },
+    { at: "the deploy key", refused: KEY, says: "can still log in to the server with it", left: 1 },
+  ])(
+    "stops at $at, says how the app is deployed, and goes on from there",
+    async ({ refused, says, left }) => {
+      const w = await leaving();
+      w.refuse.title = refused;
+      const stopped = await failure(w.provision());
+      expect(whole(stopped)).toContain("The app can be released with `opscrew release`");
+      expect(whole(stopped)).toContain(says);
+      expect(whole(stopped)).toContain("`opscrew provision` goes on from there.");
+      // The pipeline's file is still there, and so is everything after the step that stopped.
+      expect(await reachable(w)).toHaveLength(left + 1);
+      expect(await exists(join(w.root, (await w.readPlan()).cicd.workflowPath))).toBe(true);
+
+      delete w.refuse.title;
+      w.asked();
+      await w.provision();
+      const asked = w.asked();
+      expect([RUNNER, SECRETS, KEY].filter((t) => asked.some((one) => t.test(one)))).toHaveLength(
+        left,
+      );
+      await merge(w);
+      expect(await reachable(w)).toEqual([]);
+    },
+    120_000,
+  );
+
+  it("takes the runner and the old key off a server the user owns, each by its own host plan", async () => {
+    const own = ownPlan();
+    const plan = withServerSecrets({
+      ...releasedPlan(own),
+      deployment: own.deployment,
+      environment: undefined,
+    } as DeployPlan);
+    const s = await ownProject({ plan });
+    const host = new RunnerHost(s.host.facts);
+    const server = new AppServer();
+    const services = {
+      ...s.services,
+      ...server.store.services,
+      remote: (name: string) => server.remote(name),
+      own: { ...s.services.own, host },
+      runnerGitHub: new FakeRunnerGitHub(),
+      runnerHost: { inspect: async () => host.facts },
+    } as unknown as ProvisionServices;
+    const provision = () => runProvision(s.deps, { services, hostKey: ED25519_FINGERPRINT });
+    await provision();
+    s.engine.changes = [];
+    await s.git(s.root, "checkout", "-q", "main");
+    await s.git(s.root, "merge", "-q", "--ff-only", "opscrew/deploy-setup");
+    await s.git(s.root, "push", "-q", "origin", "main");
+    server.store.used = server.store.version;
+    await setEnvironment(s.deps, { runner: { runner: "none" } });
+    expect(host.facts.runners).toHaveLength(1);
+    const before = keyFingerprint(await readFile(s.deps.paths.files.deployKeyPub, "utf8"));
+    const applied = host.applies.length;
+
+    await provision();
+    expect(host.facts.runners).toEqual([]);
+    expect(keyFingerprint(await readFile(s.deps.paths.files.deployKeyPub, "utf8"))).not.toBe(
+      before,
+    );
+    const changes = host.applies
+      .slice(applied)
+      .map(({ plan: one }) =>
+        one.steps.filter(({ state }) => state === "change").map(({ id }) => id),
+      );
+    const runner = changes.findIndex((ids) => ids.includes("github-runner"));
+    expect(runner).toBeGreaterThanOrEqual(0);
+    expect(changes.findIndex((ids) => ids.includes("deploy-key"))).toBeGreaterThan(runner);
+    // Each of them was approved by its own hash.
+    for (const { plan: one, options } of host.applies.slice(applied)) {
+      expect(options.approvedHash).toBe(hostPlanHash(one));
+    }
+  }, 120_000);
+
+  it("changes nothing for --plan-only, and says what the run that applies takes away", async () => {
+    const w = await leaving();
+    const planned = await w.provision(true);
+    expect(planned.later?.map(({ why }) => why).join("\n")).toContain(
+      "the host plan that removes the app's runner from its server",
+    );
+    expect(w.runner.facts.runners).toHaveLength(1);
+    expect(w.atHost()).toContain("OPSCREW_SSH_PRIVATE_KEY");
+    expect(await reachable(w)).toHaveLength(4);
+  }, 120_000);
+
+  it("takes nothing away while the server can't take a release or a deploy runs", async () => {
+    const w = await leaving();
+    delete w.server.facts.git;
+    expect(whole(await failure(w.provision()))).toContain("a push still deploys the app");
+    expect(w.runner.facts.runners).toHaveLength(1);
+
+    w.server.facts.git = "yes";
+    w.github.workflowRuns = [run("in_progress", null)] as never;
+    const running = await failure(w.provision());
+    expect(whole(running)).toContain("https://example.com/runs/7");
+    expect(whole(running)).toContain("a push still deploys the app");
+    expect(w.runner.facts.runners).toHaveLength(1);
+    expect(w.atHost()).toContain("OPSCREW_SSH_PRIVATE_KEY");
+  }, 120_000);
+
+  it.each([
+    ["another app's files", (w: World) => Object.assign(w.server.facts, { others: "blog" })],
+    [
+      "another app's runner",
+      (w: World) => {
+        const [own] = w.runner.facts.runners;
+        w.runner.facts = {
+          ...w.runner.facts,
+          runners: [own, { ...own, app: "blog" }] as typeof w.runner.facts.runners,
+        };
+      },
+    ],
+  ])(
+    "is refused before any change while the server has %s",
+    async (_what, change) => {
+      const w = await leaving();
+      change(w);
+      const refused = await failure(w.provision());
+      expect(refused.code).toBe("PHASE_PRECONDITION");
+      expect(whole(refused)).toContain("blog");
+      expect(whole(refused)).toContain("Nothing was changed.");
+      expect(w.asked().filter((title) => title !== "")).toEqual([]);
+      expect(w.atHost()).toContain("OPSCREW_SSH_PRIVATE_KEY");
+    },
+    120_000,
+  );
+
+  it("is refused while the pipeline's file has the dashboard's pipelines too", async () => {
+    const w = await leaving();
+    const file = join(w.root, (await w.readPlan()).cicd.workflowPath);
+    const text = await readFile(file, "utf8");
+    await writeFile(file, `${text}    # opscrew-dashboard: end\n`);
+    const refused = await w.provision().then(
+      () => "",
+      (error: OpsCrewError) => whole(error),
+    );
+    expect(refused).toContain("dashboard");
+    expect(w.runner.facts.runners).toHaveLength(1);
+  }, 120_000);
+});
+
+describe.skipIf(!findExecutable("git"))("the way back to a pipeline (123, FR-12302)", () => {
+  it.each(PROVIDERS)(
+    "gives an app its user releases a pipeline of %s again, and takes it away once more",
+    async (provider) => {
+      const w = await leaving(provider);
+      await w.provision();
+      await merge(w);
+      const released = await w.readPlan();
+      const script = join(w.root, releaseScriptPath(released));
+      expect(await exists(script)).toBe(true);
+      const second = await fingerprint(w);
+
+      await setEnvironment(w.deps, { runner: { runner: "server" } });
+      await w.provision();
+      expect(w.runner.facts.runners).toHaveLength(1);
+      expect(await exists(join(w.root, released.cicd.workflowPath))).toBe(true);
+      expect(await exists(script)).toBe(false);
+      expect(await exists(join(w.deps.paths.projectHomeDir, "pipeline_key.json"))).toBe(false);
+      await merge(w);
+      pipelineDeploys(w);
+      // The pipeline's server may have given the key away again, so it is replaced again.
+      await setEnvironment(w.deps, { runner: { runner: "none" } });
+      await w.provision();
+      expect(w.runner.facts.runners).toEqual([]);
+      expect(await fingerprint(w)).not.toBe(second);
+      await merge(w);
+      expect(await exists(script)).toBe(true);
+    },
+    180_000,
+  );
+});

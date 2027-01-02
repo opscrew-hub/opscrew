@@ -12,7 +12,9 @@
  * - the same commit released twice, which leaves the version from before it on the server;
  * - a connection cut while the image is sent: nothing of it stays, and the next try works;
  * - a connection cut in the middle of a release: it goes on alone, and the same command follows it to
- *   its end; one that fails without anybody watching is reported as failed.
+ *   its end; one that fails without anybody watching is reported as failed;
+ * - a rollback to the version before, by its image alone;
+ * - a changed secret, which the running version is started with under the change's own approval.
  *
  * Runs only on Linux with OPSCREW_DOCKER_TESTS=1. It removes its containers with their volumes, and
  * the images it pulled.
@@ -23,10 +25,20 @@ import { appendFile, rm, symlink, writeFile } from "node:fs/promises";
 import { NodeStreamRunner, OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { buildRepository, IMAGES, LOCAL_MARK, localImageBase } from "@opscrew/iac-templates";
-import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  DeployPlanSchema,
+  readArtifact,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import { afterAll, describe, expect, it } from "vitest";
+import { rollback } from "../rollback";
 import { ensureDeployKey } from "../shared";
+import { keepStoreVersion } from "../shared/secret-dates";
 import { releasedPlan, releaseProject, type ScriptedApprovalHandler, testPlan } from "../testing";
+import { checkValueChange } from "../values";
+import { writeAppValues } from "../values/record";
+import { changeReleasedValues } from "../values/released";
 import { type ReleaseOptions, releaseApp } from "./run";
 
 const RUN = process.env.OPSCREW_DOCKER_TESTS === "1" && process.platform === "linux";
@@ -63,12 +75,15 @@ const plan: DeployPlan = (() => {
       ...base.app,
       env: [
         { name: "SESSION_SECRET", secret: true, source: "generated" },
+        { name: "MAIL_KEY", secret: true, source: "user" },
         { name: "VITE_API_URL", secret: false, source: "user" },
         { name: "NPM_TOKEN", secret: true, buildSecret: true, source: "user" },
       ],
     },
   });
 })();
+/** The id of the set of deploy secrets that is there at first. */
+const STORE_VERSION = "abcdefgh12345678";
 const APP = `/srv/apps/${plan.app.name}`;
 
 /** What `opscrew provision` leaves on a server, and an sshd for the deploy user. */
@@ -85,10 +100,11 @@ chmod 600 /home/deploy/.ssh/authorized_keys
 store=${APP}/.deploy-secrets
 mkdir -m 700 "$store-1"
 IFS= read -r session
+IFS= read -r mail
 IFS= read -r token
-printf 'SESSION_SECRET=%s\\n' "$session" > "$store-1/OPSCREW_APP_ENV"
+printf 'MAIL_KEY=%s\\nSESSION_SECRET=%s\\n' "$mail" "$session" > "$store-1/OPSCREW_APP_ENV"
 printf 'NPM_TOKEN=%s\\n' "$token" > "$store-1/OPSCREW_BUILD_SECRETS"
-printf 'id=%s\\nnames=OPSCREW_APP_ENV OPSCREW_BUILD_SECRETS\\n' abcdefgh12345678 > "$store-1/version"
+printf 'id=%s\\nnames=OPSCREW_APP_ENV OPSCREW_BUILD_SECRETS\\n' ${STORE_VERSION} > "$store-1/version"
 chmod 600 "$store-1"/*
 ln -s .deploy-secrets-1 "$store"
 : > "$store.lock"
@@ -179,7 +195,11 @@ describe.skipIf(!RUN)("opscrew release over SSH (123)", () => {
       const { deps, folder } = w;
       const key = await ensureDeployKey(deps.paths, deps.redactor);
       const session = randomBytes(16).toString("hex");
-      root(SETUP, `${key.publicKeyOpenSsh.trim()}\n${session}\n${tokens.server}\n`);
+      const mail = {
+        old: fakeSecret("generic-password"),
+        new: fakeSecret("generic-password", "b"),
+      };
+      root(SETUP, `${key.publicKeyOpenSsh.trim()}\n${session}\n${mail.old}\n${tokens.server}\n`);
       const hostKey = root("cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub");
       await writeFile(deps.paths.files.knownHosts, `${address} ${hostKey}\n`);
 
@@ -396,7 +416,42 @@ describe.skipIf(!RUN)("opscrew release over SSH (123)", () => {
       expect(trail.filter((action) => action === "release finished")).toHaveLength(6);
       expect(trail.filter((action) => action === "release failed")).toHaveLength(4);
       expect(trail.filter((action) => action === "release cut off")).toHaveLength(1);
-      for (const token of [...Object.values(tokens), session]) {
+
+      // 7. Back to version 4, by the image that is still there: nothing is built or fetched.
+      const images = root("docker image ls -aq --no-trunc");
+      const rolled = await rollback(deps, {});
+      expect(rolled, said()).toMatchObject({ kind: "rolled-back", target: { commit: fourth } });
+      expect(serves("v4", fourth)).toBe(v4);
+      expect(root("docker image ls -aq --no-trunc")).toBe(images);
+      expect(requests.at(-1)?.details).toContain("nothing is built");
+      clean();
+
+      // 8. A new value: one approval, and the same version runs with it.
+      const mailKey = () => app("docker compose exec -T app env | sed -n 's/^MAIL_KEY=//p'");
+      expect(mailKey()).toBe(mail.old);
+      await writeAppValues(deps, plan, {
+        app: { MAIL_KEY: mail.old, SESSION_SECRET: session },
+        build: { NPM_TOKEN: tokens.server, VITE_API_URL: "https://api.example.com" },
+      });
+      await keepStoreVersion(deps.paths, {
+        version: STORE_VERSION,
+        updatedAt: new Date().toISOString(),
+      });
+      const before8 = requests.length;
+      const current = await readArtifact("plan", deps.paths.files.plan);
+      const checked = await checkValueChange(deps, current, {
+        set: ["MAIL_KEY"],
+        unset: [],
+        redeploy: true,
+      });
+      await changeReleasedValues(deps, current, checked, { MAIL_KEY: mail.new });
+      expect(requests).toHaveLength(before8 + 1);
+      expect(mailKey(), said()).toBe(mail.new);
+      expect(app("docker compose exec -T app env")).toContain(session);
+      expect(serves("v4", fourth)).toBe(v4);
+      clean();
+
+      for (const token of [...Object.values(tokens), ...Object.values(mail), session]) {
         expect(JSON.stringify(deps.audit.entries)).not.toContain(token);
         expect(said()).not.toContain(token);
       }

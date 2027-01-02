@@ -8,9 +8,11 @@ import {
   createProject,
   FAKE_SOPS,
   FakeGitHub,
+  FakeSecretStore,
   FakeSops,
   forbiddenFetch,
   projectRunner,
+  releasedPlan,
   testPlan,
 } from "@opscrew/agents/testing";
 import type { GitPlatformClient } from "@opscrew/contracts";
@@ -20,6 +22,7 @@ import {
   generateAgeIdentity,
   OpsCrewError,
   prepareProjectHome,
+  Redactor,
   resolveProjectPaths,
 } from "@opscrew/core";
 import { fakeSecret, sopsDotenv, sopsValue } from "@opscrew/core/testing";
@@ -96,6 +99,8 @@ async function connect(
     remoteUrl?: string;
     extraEnv?: Record<string, string>;
     sops?: boolean;
+    /** The app's server, which keeps its deploy secrets. */
+    store?: FakeSecretStore;
   } = {},
 ) {
   const plan = options.plan ?? valuesPlan();
@@ -151,11 +156,14 @@ async function connect(
     clock: { now: () => new Date("2026-12-05T12:00:00.000Z") },
     cwd: project.root,
   });
+  const { store } = options;
+  await store?.reach({ paths, redactor: new Redactor() } as Parameters<typeof store.reach>[0]);
   const github = new FakeGitHub();
   const server = new McpServer({ name: "opscrew", version: "0.2.15" });
   registerValuesTools(server, deps, {
     provisionServices: {
       github,
+      ...(store === undefined ? {} : { remote: store.remote, host: store.services.host }),
       ...(options.gitPlatform !== undefined ? { gitPlatform: options.gitPlatform } : {}),
     },
   });
@@ -938,5 +946,25 @@ describe.skipIf(!findExecutable("git"))("app values MCP tools (#175)", () => {
         runUrl: "https://github.com/acme/shop/actions/runs/42",
       });
     });
+  });
+
+  it("opscrew_values_set stores the value on the server where the user releases the app (123)", async () => {
+    const env = (flag: string) =>
+      `FEATURE_FLAG=${flag}\nSESSION_SECRET=${SESSION}\nSTRIPE_SECRET_KEY=${STRIPE_KEY}\n`;
+    const store = new FakeSecretStore({ OPSCREW_APP_ENV: env("off") });
+    const h = await connect({
+      dialogs: true,
+      store,
+      plan: valuesPlan({ planMutator: (base) => releasedPlan(base) }),
+    });
+    const result = await h.call("opscrew_values_set", { values: { FEATURE_FLAG: "on" } });
+    expect(textOf(result)).toContain("Updated FEATURE_FLAG");
+    expect(textOf(result)).toContain("npx opscrew release --again");
+    expect(textOf(result)).not.toMatch(/push|pull request/i);
+    expect(dataOf(result)).toMatchObject({ updated: ["FEATURE_FLAG"], waitingForPr: false });
+    expect(store.secrets?.OPSCREW_APP_ENV).toContain("FEATURE_FLAG=on");
+    expect([...h.github.secrets.keys()]).toEqual([]);
+    expect(h.github.pulls).toEqual([]);
+    expect(h.elicited).toHaveLength(1);
   });
 });

@@ -9,6 +9,7 @@ import {
   writeArtifact,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { runRetarget } from "../retarget/run";
 import { deployJobPlace } from "../runners/words";
 import {
   createTestPhaseDeps,
@@ -17,6 +18,7 @@ import {
   sharedPreviewTestPlan,
   testPlan,
 } from "../testing";
+import { requirePipeline } from "./no-runner";
 import { setEnvironment } from "./set";
 
 const NONE = { runner: { runner: "none" }, secrets: "server" } as const;
@@ -130,5 +132,19 @@ describe("setEnvironment --runner none (123)", () => {
 
   it("names the user's own computer as the place it deploys from", () => {
     expect(deployJobPlace("none", undefined)).toBe("your own computer, with `opscrew release`");
+  });
+});
+
+describe("what needs a pipeline yet (123, T12305)", () => {
+  it("is refused by name, before anything is asked or changed, with the way to do it", async () => {
+    const deps = await withPlan();
+    await setEnvironment(deps, NONE);
+    const before = await readFile(deps.paths.files.plan, "utf8");
+    const refused = await failure(runRetarget(deps, { to: "own" } as never));
+    expect(refused.message).toContain("OpsCrew can't move the app to another server yet");
+    expect(refused.message).toContain("Nothing was changed.");
+    expect(refused.hint).toContain("opscrew env set prod --runner server");
+    expect(await readFile(deps.paths.files.plan, "utf8")).toBe(before);
+    expect(() => requirePipeline(testPlan(), "prod", "move the app")).not.toThrow();
   });
 });

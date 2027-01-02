@@ -71,6 +71,10 @@ async function keyStillHeld(deps: Here): Promise<boolean> {
   return held !== undefined && key !== undefined && keyFingerprint(key) === held.fingerprint;
 }
 
+/** Whether a run of the move recorded the pipeline's key, which the key it made later differs from. */
+const heldKeyNoted = async (deps: Here): Promise<boolean> =>
+  (await readValidJson(heldKeyFile(deps), HeldKeySchema)) !== undefined;
+
 /** The environment has a pipeline (again), whose host gets the deploy key or can reach it. */
 export async function forgetHeldKey(deps: Here): Promise<void> {
   await rm(heldKeyFile(deps), { force: true });
@@ -78,7 +82,7 @@ export async function forgetHeldKey(deps: Here): Promise<void> {
 
 /** Records the deploy key as the pipeline's, unless an earlier run did: it may be a new one by now. */
 async function noteHeldKey(deps: Here): Promise<void> {
-  if ((await readValidJson(heldKeyFile(deps), HeldKeySchema)) !== undefined) return;
+  if (await heldKeyNoted(deps)) return;
   const key = await readTextIfExists(deps.paths.files.deployKeyPub);
   if (key === undefined) return;
   const held: z.infer<typeof HeldKeySchema> = { fingerprint: keyFingerprint(key) };
@@ -227,7 +231,7 @@ export async function offPipelineFollows(
 /** Whether nothing is left to show that a pipeline had the key, or a record says it was replaced. */
 async function keyReplaced(deps: Here, left: Left): Promise<boolean> {
   const evidence = left.runner || left.copies.places.length > 0 || left.file;
-  return !evidence || (await readValidJson(heldKeyFile(deps), HeldKeySchema)) !== undefined;
+  return !evidence || (await heldKeyNoted(deps));
 }
 
 /**
@@ -469,11 +473,15 @@ export async function stillReachable(
     }
     return found.places.map(placeText);
   });
-  const held = await keyStillHeld(deps);
   const file = await ask(`whether ${workflowPath} is still on ${branch}`, () =>
     branchHasPipeline(deps, plan, host?.defaultBranch ?? branch),
   );
   const names = (runners ?? []).map(({ app }) => `"${app}"`);
+  // Before the move's first step nothing is recorded yet: the pipeline's key is the one in use.
+  const held =
+    (await keyStillHeld(deps)) ||
+    (!(await heldKeyNoted(deps)) &&
+      (names.length > 0 || (places ?? []).length > 0 || file === true));
   return [
     ...(names.length === 0
       ? []

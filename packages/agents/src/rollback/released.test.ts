@@ -157,7 +157,7 @@ describe("opscrew rollback where the user releases the app (123)", () => {
     w.fakes.versions.unshift({ digit: "d", commit: third });
     w.fakes.runs("d", third);
     const error = await w.failure();
-    expect(error.message).toContain("ran with the service redis");
+    expect(error.message).toContain("ran with the service cache");
     expect(w.requests).toEqual([]);
   });
 

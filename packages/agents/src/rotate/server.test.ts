@@ -10,6 +10,7 @@ import {
   DEPLOY_PAUSED_VARIABLE,
   PIPELINES,
   RELEASE_DB_ENV,
+  releaseBusyScript,
   runtimeDir,
   serviceSecrets,
   serviceSpec,
@@ -593,11 +594,11 @@ describe("rotateServices on one server", () => {
   });
 
   describe("with the deploy secrets on the app's own server (122)", () => {
-    async function onServer(answer?: Parameters<typeof world>[1]) {
-      const w = await world(
-        withServerSecrets(stagingPlan([{ kind: "postgres", name: "db" }])),
-        answer,
-      );
+    async function onServer(
+      answer?: Parameters<typeof world>[1],
+      plan = withServerSecrets(stagingPlan([{ kind: "postgres", name: "db" }])),
+    ) {
+      const w = await world(plan, answer);
       const dbEnv = serviceEnvFiles(w.plan, {
         values: { app: {}, build: {}, services: { db: { password: w.old.dbPassword as string } } },
       }).db as string;
@@ -626,6 +627,44 @@ describe("rotateServices on one server", () => {
       expect(store.secrets?.OPSCREW_SERVICE_DB_ENV).toContain(fresh);
       expectNoValue(w, [w.old.dbPassword as string, fresh]);
       expect(JSON.stringify(store.applied.map(({ plan }) => plan))).not.toContain(fresh);
+    });
+
+    it("holds the app and asks no Git host where the user releases it (123)", async () => {
+      const postgres = withServerSecrets(stagingPlan([{ kind: "postgres", name: "db" }]));
+      const released = DeployPlanSchema.parse({
+        ...postgres,
+        environment: { ...postgres.environment, runner: "none" },
+      });
+      const { w, store } = await onServer(undefined, released);
+      // The first looks find a release that still runs.
+      let busy = 2;
+      const remote = (): RemoteExec => {
+        const shell = store.remote();
+        return {
+          ...shell,
+          run: async (command, options) => {
+            if (command !== releaseBusyScript(w.plan)) return shell.run(command, options);
+            w.log.push("look");
+            return ok(`release=${busy-- > 0 ? "c".repeat(40) : "none"}\n`);
+          },
+        };
+      };
+      await rotateServices(w.deps, w.plan, ["db"], {
+        remote,
+        host: store.services.host,
+        sleep: async () => {},
+        now: () => 0,
+      });
+      const fresh = (await generated(w)).dbPassword as string;
+      expect(fresh).not.toBe(w.old.dbPassword);
+      expect(w.log.filter((line) => line !== "look")).toEqual(["app hold", "store", "app rotate"]);
+      expect(w.log.lastIndexOf("look")).toBeGreaterThan(w.log.indexOf("app hold"));
+      expect(store.secrets?.OPSCREW_APP_ENV).toContain(fresh);
+      const [request] = w.handler.requests;
+      expect(w.handler.requests).toHaveLength(1);
+      expect(request?.details).toContain("a release that starts meanwhile stops there");
+      expect(everythingShown(w)).not.toMatch(/GitHub|workflow|push/);
+      expectNoValue(w, [w.old.dbPassword as string, fresh]);
     });
 
     it("puts the old values back there with --undo after the server failed", async () => {

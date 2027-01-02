@@ -142,7 +142,9 @@ export async function changeReleasedValues(
     await store?.write();
     if (planChanged) await writePlanIfChanged(deps, nextPlan);
     deps.reporter.success(storedWords([...names.set].sort(), names.unset, environment));
-    deps.reporter.info(notYet(builds, flags, await runningCommit(deps)));
+    // The value is stored: a server that doesn't answer now takes only the commit's name from the text.
+    const commit = builds.length === 0 ? "" : await runningCommit(deps).catch(() => "");
+    deps.reporter.info(notYet(builds, flags, commit));
     return { plan: nextPlan, planChanged };
   }
 

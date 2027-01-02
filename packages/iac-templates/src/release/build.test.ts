@@ -13,6 +13,7 @@ import { buildPathLines, buildTag, loadImageCommand, NOT_SCANNED, releaseBuild }
 import { renderReleaseScript } from "./index";
 import {
   commitFilesLines,
+  noteDeployedScript,
   type ReleaseRun,
   releaseCleanScript,
   releasedFileScript,
@@ -286,6 +287,29 @@ describe.skipIf(!POSIX)("the server's shell", () => {
     });
   });
 
+  it("knows the commit a pipeline deployed from the note, while that image is the running one", () => {
+    inFolder((folder) => {
+      const shell = (script: string) => {
+        const lines = ["docker() { :; }", "flock() { :; }", script];
+        const result = sh(
+          lines.map((line) => line.replaceAll("/srv/apps/shop", ".")),
+          folder,
+          {},
+        );
+        return result.stdout.split("\n");
+      };
+      const image = "registry.example.com/shop@sha256:x";
+      writeFileSync(join(folder, ".env"), `APP_IMAGE=${image}\n`);
+      expect(shell(releaseFactsScript(plan))).toContain("running=");
+      shell(noteDeployedScript(plan, image, COMMIT));
+      expect(shell(releaseFactsScript(plan))).toContain(`running=${COMMIT}`);
+      // Another deploy since: the note says nothing of its image.
+      writeFileSync(join(folder, ".env"), "APP_IMAGE=registry.example.com/shop@sha256:y\n");
+      expect(shell(releaseFactsScript(plan))).toContain("running=");
+    });
+    expect(() => noteDeployedScript(plan, "image", "HEAD; reboot")).toThrow("not a commit");
+  });
+
   it("notes each version that started, and the commit whose files run, for a rollback", () => {
     inFolder((folder) => {
       const id = (digit: string) => `sha256:${digit.repeat(64)}`;
@@ -449,6 +473,7 @@ describe("a release's run on the server", () => {
   it.skipIf(!shWorks())("is valid shell", () => {
     for (const script of [
       releaseFactsScript(plan),
+      noteDeployedScript(plan, "registry.example.com/shop@sha256:x", COMMIT),
       releaseVersionsScript(plan),
       releasedFileScript(plan, COMMIT, "opscrew/plan.yaml"),
       releaseRepositoryScript(plan, "sha1"),

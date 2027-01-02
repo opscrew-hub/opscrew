@@ -109,8 +109,8 @@ const OUTSIDE_CHECK_WORKFLOW_PATH = `.github/workflows/${OUTSIDE_CHECK_WORKFLOW_
  * True when the pipeline file holds the server's address and SSH host key, so that nobody who starts
  * a run can lead a deploy elsewhere with a variable.
  */
-export function pinsServerAddress(plan: Pick<DeployPlan, "cicd">): boolean {
-  return PIPELINES[plan.cicd.provider].pinsServerAddress;
+export function pinsServerAddress(plan: Pick<DeployPlan, "cicd" | "environment">): boolean {
+  return !releasedByUser(plan) && PIPELINES[plan.cicd.provider].pinsServerAddress;
 }
 
 /** What the approval to write `plan`'s files says when the pipeline file holds the address. */
