@@ -207,12 +207,17 @@ describe.skipIf(SKIP !== undefined)("the check on the visitors' port, in a conta
         await check({ ...visitor, "X-Forwarded-For": "203.0.113.9, 198.51.100.7" }),
         await get(port, `${BALANCER_CHECK_PATH}/up`, { Host: DOMAIN }),
         await get(port, `${BALANCER_CHECK_PATH}?a=1`, { Host: DOMAIN }),
-        await get(port, `${BALANCER_CHECK_PATH}/../../up`, { Host: DOMAIN }),
+        await get(port, `/orders/..${BALANCER_CHECK_PATH}`, { Host: DOMAIN }),
         await get(port, BALANCER_CHECK_PATH, { Host: DOMAIN }, "POST"),
       ]) {
         expect(answer).toEqual(closed);
       }
       expect(await asked()).toEqual(before);
+
+      // A path that leaves it again is the app's, as it is without the check.
+      expect((await get(port, `${BALANCER_CHECK_PATH}/../../up`, { Host: DOMAIN })).body).toBe(
+        "shop",
+      );
 
       // An app that isn't healthy.
       compose("exec", "-T", "app", "touch", "/tmp/ill");
