@@ -9,10 +9,12 @@ import { renderCompose, renderRuntimeFiles } from "../runtime";
 import { runtimeDir } from "../runtime-dir";
 import { renderWorkflowFiles } from "../workflow";
 import { fakeBin, runSh, shWorks, write } from "../workflow/__fixtures__/sh";
-import { RELEASE_BUSY_CODE, releaseScriptPath, renderReleaseScript } from "./index";
+import { PREVIOUS_RELEASE_RECORD, RELEASE_RECORD } from "../workflow/switch";
+import { RELEASE_BUSY_CODE, RELEASE_LOCK, releaseScriptPath, renderReleaseScript } from "./index";
 import {
   LOCAL_IMAGE_FUNCTION,
   localImageBase,
+  RELEASE_HOME,
   versionedImage,
   versionHex,
   versionMark,
@@ -76,6 +78,19 @@ describe("release.sh", () => {
     expect(script).not.toMatch(/\bssh \$SSH_OPTS|deploy@/);
     expect(script).not.toMatch(/image_digest|@sha256:\$/);
     expect(script).toContain("APP_IMAGE_BASE=localhost/opscrew/shop");
+  });
+
+  it("keeps its files under names no pipeline's deploy uses in the app's folder (finding 23)", () => {
+    const names = [RELEASE_HOME, RELEASE_LOCK];
+    expect(names).not.toContain(RELEASE_RECORD);
+    expect(names).not.toContain(PREVIOUS_RELEASE_RECORD);
+    // The record that deploys and releases alike write there, as a file.
+    expect(scriptOf(released(web))).toContain(`mv -f ${RELEASE_RECORD}.new ${RELEASE_RECORD}`);
+    for (const plan of [web, released(web, "server")]) {
+      const files = [...renderWorkflowFiles(plan, ctx), ...renderRuntimeFiles(plan)];
+      const using = files.filter(({ content }) => names.some((name) => content.includes(name)));
+      expect(using.map(({ path }) => path)).toEqual([]);
+    }
   });
 
   it("keeps Compose from asking a registry for the app's image", () => {

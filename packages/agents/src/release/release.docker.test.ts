@@ -232,12 +232,12 @@ describe.skipIf(!RUN)("opscrew release over SSH (123)", () => {
         expect(root("docker ps -a --format '{{.Names}}'")).not.toContain("buildkit");
         expect(root("docker volume ls -q")).not.toContain("buildkit");
         expect(root("docker image ls --format '{{.Repository}}'")).not.toContain("opscrew-build");
-        expect(app("ls .release/run").split("\n").sort()).toEqual(
+        expect(app("ls .opscrew-release/run").split("\n").sort()).toEqual(
           expect.arrayContaining(["commit", "id", "log"]),
         );
-        expect(app("ls .release/run")).not.toMatch(/files|build|values|scan/);
+        expect(app("ls .opscrew-release/run")).not.toMatch(/files|build|values|scan/);
         for (const token of Object.values(tokens)) {
-          expect(app(`grep -rl ${token} .release || true`)).toBe("");
+          expect(app(`grep -rl ${token} .opscrew-release || true`)).toBe("");
         }
       };
       const noSecretIn = (ref: string) => {
@@ -378,7 +378,7 @@ describe.skipIf(!RUN)("opscrew release over SSH (123)", () => {
       cut();
       const gone = await watched;
       expect(gone.message).toContain("The connection to the server was lost");
-      expect(app("ls .release/run")).not.toContain("result");
+      expect(app("ls .opscrew-release/run")).not.toContain("result");
       const followed = await release();
       expect(followed, said()).toMatchObject({ changed: true, commit: fourth });
       // Followed, not started again.
@@ -396,7 +396,7 @@ describe.skipIf(!RUN)("opscrew release over SSH (123)", () => {
       await until(() => said().split("Starting the new version.").length > again);
       cut();
       expect((await unseen).message).toContain("The connection to the server was lost");
-      await until(() => app("ls .release/run").includes("result"));
+      await until(() => app("ls .opscrew-release/run").includes("result"));
       const failed = await failure(release());
       expect(failed.message).toContain(`The release of ${fifth.slice(0, 12)} failed.`);
       expect(failed.message).toContain(`The server runs ${fourth.slice(0, 12)}.`);
@@ -410,7 +410,7 @@ describe.skipIf(!RUN)("opscrew release over SSH (123)", () => {
       const now = serves("v3", third);
       // Version 5 never started, so version 4 is still the one before.
       const idOf = (ref: string) => `sha256:${ref.split(LOCAL_MARK)[1]}`;
-      expect(app("head -n 2 .release/released").split("\n")).toEqual([now, v4].map(idOf));
+      expect(app("head -n 2 .opscrew-release/released").split("\n")).toEqual([now, v4].map(idOf));
       expect(root(`docker image inspect --format there ${v4}`)).toBe("there");
 
       const trail = deps.audit.entries.map(({ action }) => action);

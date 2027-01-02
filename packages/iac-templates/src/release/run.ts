@@ -5,7 +5,7 @@
  * its own there: it writes to a log and leaves its result, so a lost connection neither stops it nor
  * hides how it ended, and a second `opscrew release` follows the same run.
  *
- * In `.release` in the app's folder: `repo.git`, the commits; `lock`, held while a run goes on; and
+ * In `.opscrew-release` in the app's folder: `repo.git`, the commits; `lock`, held while a run goes on; and
  * `run`, the last one: `id`, `what`, `commit`, `log`, `result` (the exit code, once it ended) and `seen`
  * (once somebody was shown how it ended). `released` lists the images whose release succeeded, and
  * `history` every version that started, oldest first ({@link HISTORY}).
