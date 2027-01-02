@@ -18,6 +18,7 @@ import {
 } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
+  BALANCER_CHECK_PATH,
   type DeployPlan,
   requireWebProcess,
   servicesOn,
@@ -32,7 +33,13 @@ import {
   resolveLoadBalancerApi,
 } from "../provision/load-balancer";
 import { applyPrivateInterfaces, withJoined } from "../provision/private-network";
-import { type HostPlanOutcome, pollUntil, readValidJson, serverOfProvider } from "../shared";
+import {
+  extraLostWay,
+  type HostPlanOutcome,
+  pollUntil,
+  readValidJson,
+  serverOfProvider,
+} from "../shared";
 import { reasonOf } from "../shared/errors";
 import { loginShell } from "../shared/servers";
 import { moveProvider } from "../shared/vps-target";
@@ -64,6 +71,13 @@ export interface CopiesRelease {
   behind: string[];
 }
 
+/** What one of the other servers runs, and whether a canary's container is there. */
+interface ServerRelease {
+  digest: string;
+  at: number;
+  canary: boolean;
+}
+
 const ReleaseSchema = z.looseObject({ digest: z.string(), finishedAtMs: z.number() });
 
 /** What one of the other servers runs: its container's image, or else the one it was given last. */
@@ -71,13 +85,14 @@ async function releaseOn(
   remote: RemoteExec,
   plan: DeployPlan,
   redact: (text: string) => string,
-): Promise<{ digest: string; at: number } | undefined> {
+): Promise<ServerRelease | undefined> {
   const { folder } = serverOps(plan, { redact });
-  const filters = [`project=${plan.app.name}`, "service=app"]
-    .map((label) => `--filter label=com.docker.compose.${label}`)
-    .join(" ");
+  const filters = (service: string) =>
+    [`project=${plan.app.name}`, `service=${service}`, "oneoff=False"]
+      .map((label) => `--filter label=com.docker.compose.${label}`)
+      .join(" ");
   const read = await remote.run(
-    `cd ${folder} && printf 'image=%s\\nrunning=%s\\nrelease=%s\\n' "$(sed -n 's/^APP_IMAGE=//p' .env 2> /dev/null)" "$(docker ps --no-trunc ${filters} --format '{{.Image}}' | head -n 1)" "$(cat ${RELEASE_RECORD} 2> /dev/null | tr -d '\\n')"`,
+    `cd ${folder} && printf 'image=%s\\nrunning=%s\\nrelease=%s\\ncanary=%s\\n' "$(sed -n 's/^APP_IMAGE=//p' .env 2> /dev/null)" "$(docker ps --no-trunc ${filters("app")} --format '{{.Image}}' | head -n 1)" "$(cat ${RELEASE_RECORD} 2> /dev/null | tr -d '\\n')" "$(docker ps -aq ${filters("canary")} | head -n 1)"`,
     { timeoutMs: 60_000 },
   );
   if (read.exitCode !== 0) throw new Error(`it exited with code ${read.exitCode}`);
@@ -93,7 +108,11 @@ async function releaseOn(
   } catch {
     // An older deploy wrote none.
   }
-  return { digest, at: record?.digest === digest ? record.finishedAtMs : 0 };
+  return {
+    digest,
+    at: record?.digest === digest ? record.finishedAtMs : 0,
+    canary: field("canary") !== "",
+  };
 }
 
 /**
@@ -111,7 +130,7 @@ export async function copiesRelease(
   if (names.length === 0) return undefined;
   if (session.copiesRelease !== undefined) return session.copiesRelease;
   deps.reporter.step(`Asking ${listText(names)} which version of ${plan.app.name} runs there`);
-  const found: { name: string; digest: string; at: number }[] = [];
+  const found: (ServerRelease & { name: string })[] = [];
   for (const name of names) {
     let release: Awaited<ReturnType<typeof releaseOn>>;
     let why = "it has no version of the app";
@@ -122,17 +141,28 @@ export async function copiesRelease(
       why = deps.redactor.redact(reasonOf(error));
     }
     if (release === undefined) {
-      const { root, environment, app } = deps.paths;
-      const flags = await commandFlags(root, environment, app);
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
         `OpsCrew can't tell which version of ${plan.app.name} runs on ${name} (${why}), and the new server has to start with the one your other servers run. ${unchanged}`,
         {
-          hint: `Check that ${name} runs and that this computer reaches it over SSH, then run the same command again. If ${name} is lost too, take it out of opscrew/plan.yaml and run \`opscrew provision --server-lost ${name}${flags}\` first.`,
+          hint: `Check that ${name} runs and that this computer reaches it over SSH, then run the same command again. ${extraLostWay(name)}`,
         },
       );
     }
     found.push({ name, ...release });
+  }
+  // A deploy would end it, and the new server would start without its part of the visitors.
+  const canaries = found.filter(({ canary }) => canary).map(({ name }) => name);
+  if (canaries.length > 0) {
+    const { root, environment, app } = deps.paths;
+    const flags = await commandFlags(root, environment, app);
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `A canary of ${plan.app.name} runs on ${listText(canaries)}, and OpsCrew can't replace the lost server while two versions share the visitors. ${unchanged}`,
+      {
+        hint: `Run \`opscrew canary abort${flags}\`: your other servers go on with the version they had. It also says that it couldn't reach the lost server, which is right. Then run the same command again.`,
+      },
+    );
   }
   const newest = found.reduce((best, each) => (each.at > best.at ? each : best));
   const on = (digest: boolean) =>
@@ -250,7 +280,11 @@ function checkedAt(plan: DeployPlan): { port: number; path: string; host: string
   if (balancerCheck(plan) === "traffic") {
     return { port: APP_COPY_PROXY_PORT, path: BALANCER_CHECK_PATH, host: undefined };
   }
-  const gate = loadBalancerHealthPortActive(plan);
+  // The port the new server's own files give the check (`balancerRender`).
+  const gate = loadBalancerHealthPortActive(
+    plan,
+    plan.deployment.loadBalancer?.healthGate ?? "prepare",
+  );
   return {
     port: gate ? APP_COPY_HEALTH_GATE_PORT : APP_COPY_PROXY_PORT,
     path: healthPath,
