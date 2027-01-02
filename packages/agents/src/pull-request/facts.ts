@@ -13,10 +13,11 @@ import { type NewValues, readNewValues, valuesPlace } from "./new-values";
 
 type GitDeps = Pick<PhaseDeps, "paths" | "runner">;
 
-/** A path a commit or pull request changes; `added` when the file is new there. */
+/** A path a commit or pull request changes; `added` when the file is new there, or `removed`. */
 export interface PathChange {
   path: string;
   added: boolean;
+  removed?: true;
 }
 
 /** A plan as one side has it: read, not there, or there and unreadable for this OpsCrew. */
@@ -60,7 +61,7 @@ export async function gitOutput(deps: GitDeps, args: readonly string[]): Promise
 
 /**
  * The files (of `paths`, by default all) that `git diff <range>` names, each with whether it was
- * added.
+ * added or removed.
  */
 export async function changesOf(
   deps: GitDeps,
@@ -81,7 +82,11 @@ export async function changesOf(
     .filter((line) => line.length > 0)
     .map((line) => {
       const [status, path] = line.split("\t");
-      return { path: path ?? "", added: status === "A" };
+      return {
+        path: path ?? "",
+        added: status === "A",
+        ...(status === "D" ? { removed: true as const } : {}),
+      };
     });
 }
 

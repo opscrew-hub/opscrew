@@ -22,7 +22,6 @@ import {
   k8sManifestDir,
   kubernetesCloudflare,
   kubernetesTarget,
-  OUTSIDE_CHECK_WORKFLOW_FILE,
   PIPELINES,
   type PreviewGatePlan,
   pagesVerificationRootDir,
@@ -36,8 +35,6 @@ import {
   renderWranglerConfig,
   runnerLabel,
   runtimeDir,
-  serviceImageChanges,
-  serviceImagesOf,
 } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
@@ -83,7 +80,6 @@ import {
   keyHandoverNote,
   type RefreshRecoveryOptions,
   refreshRecoveryCopy,
-  SOPS_CONFIG_PATH,
 } from "../secrets";
 import { appBranchNames, numberedBranches } from "../shared/app-branches";
 import { consumeApprovedArtifacts } from "../shared/files";
@@ -1371,7 +1367,8 @@ export async function provisionProposal(
   }
   // A server at home whose outside check arrives now: the router's settings come before the merge.
   const router =
-    homeMode(plan) && changes.some(({ path }) => path === OUTSIDE_CHECK_WORKFLOW_PATH)
+    homeMode(plan) &&
+    changes.some(({ path, added }) => added && path === OUTSIDE_CHECK_WORKFLOW_PATH)
       ? [...homeRouterLines(plan, flag), ""]
       : [];
   const provision = `**Before merging, run \`opscrew provision${flag}\` in a terminal in the project directory`;

@@ -232,7 +232,10 @@ describe.skipIf(!findExecutable("git"))("runDns", () => {
 
     await runDns(deps, { domain: "shop.example.com", services });
     expect(handler.requests.map((r) => r.kind)).not.toContain("github-secrets");
-    expect(github.pulls[1]?.body).toContain("the deploy secrets are stored in GitHub Actions");
+    const text = github.pulls[1]?.body ?? "";
+    expect(text).not.toContain("no record of storing the deploy secrets");
+    expect(text).toContain("- **DNS provider:** `none` → `cloudflare`");
+    expect(text).toContain("Merging this deploys the app.");
     expect(deps.reporter.text()).toContain(
       "until the pull request with the app's new Caddy site file",
     );

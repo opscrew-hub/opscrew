@@ -341,7 +341,7 @@ describe.skipIf(!findExecutable("git"))("publishDeploySetup's pull request text"
     const pull = p.github.pulls[0];
     expect(pull?.title).toBe("OpsCrew: update the deployment of shop");
     expect(pull?.body).toContain(
-      "- **Files OpsCrew writes:** the deploy pipeline, the infrastructure code, the files the app runs with and the runbook and reports change, while no setting of the plan does\n\nMerging this deploys the app.\n",
+      "- **Files OpsCrew writes:** the deploy pipeline, the infrastructure code, the files the app runs with and the runbook and reports change; no setting changes\n\nMerging this deploys the app.\n",
     );
     expect(pull?.body).not.toContain("`opscrew/infra/prod/main.tf`");
     // The test workflow uses no action: nothing to pin, no owner to trust.
@@ -432,7 +432,7 @@ describe.skipIf(!findExecutable("git"))("publishDeploySetup and the plan's recor
     await writeFile(join(p.root, "opscrew", "RUNBOOK.md"), "# Runbook\n");
     await p.publish({ paths: ["opscrew/plan.yaml", "opscrew/RUNBOOK.md"] });
     expect((await p.committed()).sort()).toEqual(["opscrew/RUNBOOK.md", "opscrew/plan.yaml"]);
-    expect(p.github.pulls[0]?.body).toContain("- `opscrew/plan.yaml`: the deployment plan");
+    expect(p.github.pulls[0]?.body).toContain("- **OpsCrew's records:** brought up to date\n");
   });
 
   it("still pushes an earlier commit whose push was refused", async () => {
@@ -495,7 +495,7 @@ describe.skipIf(!findExecutable("git"))("publishDeploySetup and the recovery cop
     const push = p.handler.requests.find((r) => r.kind === "git-push");
     for (const file of COPY_FILES) expect(push?.details).toContain(`  ${file}`);
     expect(p.github.pulls[0]?.body).toContain(
-      "- `opscrew/secrets.sops.json`: an encrypted copy of what OpsCrew keeps on your computer for this app",
+      "- **Deployment plan:** `opscrew/plan.yaml` is new\n- **Recovery copy:** added\n",
     );
     expect(p.deps.reporter.text()).toContain(`OpsCrew wrote your new age key to ${keyOut}.`);
 

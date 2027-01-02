@@ -282,9 +282,12 @@ describe.skipIf(!findExecutable("git"))("updateWorkflows on a server with GitHub
     expect(workflow).toContain('"!docs/**"');
     const [, pull] = project.github.pulls;
     expect(pull?.head).toBe("opscrew/deploy-setup-2");
-    expect(pull?.body).toContain("Merging it deploys the same code once");
+    expect(pull?.body).toContain("- **Files whose change starts no deploy:** added `docs/**`");
+    expect(pull?.body).toContain("Merging this deploys the same code once");
     expect(pull?.body).toContain("`[skip ci]` in the merge commit's message");
-    expect(pull?.body).toContain(`\`${workflowPath(provisioned)}\``);
+    expect(pull?.body).toContain(
+      "- **Files OpsCrew writes:** the deploy pipeline changes to match",
+    );
     // The plan with its new list goes in the same commit.
     const committed = execFileSync(
       "git",

@@ -6,7 +6,7 @@
 import { serviceSpec } from "@opscrew/iac-templates";
 import { type DeployPlan, SelfHostedServiceKindSchema } from "@opscrew/plan-schema";
 import { type MovedImage, movedImageLines } from "../shared/files";
-import type { BranchFacts, PlanFacts } from "./facts";
+import type { BranchFacts, PathChange, PlanFacts } from "./facts";
 import { FILE_PHRASES, type FileKind, fileKind } from "./files";
 import { capped, code } from "./markdown";
 import { comparePlans } from "./plan-changes";
@@ -118,20 +118,14 @@ function generatedLine(
   const why =
     settings === "changed"
       ? newer === undefined
-        ? "to match"
-        : `to match, and as ${newer} writes them`
-      : newer === undefined
-        ? settings === "same"
-          ? "while no setting of the plan does"
-          : ""
-        : `because ${newer} writes them now${settings === "same" ? "; no setting changes" : ""}`;
+        ? " to match"
+        : ` to match, and as ${newer} writes them`
+      : `${newer === undefined ? "" : ` because ${newer} writes them now`}${settings === "same" ? "; no setting changes" : ""}`;
   const applied = kinds.has("manifests")
     ? ". Only `opscrew provision` applies the manifests, never the merge"
     : "";
   const verb = names.length === 1 && !/s$/.test(names[0] as string) ? "changes" : "change";
-  return [
-    `**Files OpsCrew writes:** ${and(names)} ${verb}${why === "" ? "" : ` ${why}`}${applied}`,
-  ];
+  return [`**Files OpsCrew writes:** ${and(names)} ${verb}${why}${applied}`];
 }
 
 /** The line on the recovery copy, which nobody can look into. */
@@ -159,6 +153,18 @@ function copyLine(
   return [
     `**Recovery copy:** ${what}${o.newKey ? ". Until the merge its old key opens it, then only the new one does" : ""}${o.unnamed ? ". It may hold new values that its commits don't name" : ""}`,
   ];
+}
+
+/** The line on a home's outside check when its workflow comes or goes; one that stays is a file. */
+function outsideCheckLine(check: PathChange | undefined): string[] {
+  if (check?.removed) {
+    return ["**Outside check:** removed, since no app of this repository is at home any more"];
+  }
+  return check?.added
+    ? [
+        "**Outside check:** added. `opscrew verify` starts it: from GitHub's network, outside your home, it requests the site on ports 80 and 443 and logs only each try's status code. It has no permissions or secrets, changes nothing and never gets your home's address",
+      ]
+    : [];
 }
 
 interface Changes {
@@ -192,12 +198,12 @@ function changeLines(input: DescribeInput, room: Room): Changes {
     settings.push(...words.settings.map(where));
     records ||= words.records;
   }
-  const at = (environment: string) => (environment === place ? "" : ` (${code(environment)})`);
+  const at = (environment: string) => (environment === place ? "" : ` in ${code(environment)}`);
   const names = (list: readonly string[]) => capped(list.map(code), room.names);
   for (const [environment, all] of facts.newValues.named) {
     // A variable the plan adds is named above.
     const known = all.filter((name) => !addedAt.get(environment)?.includes(name));
-    if (known.length > 0) lines.push(`**New values for${at(environment)}:** ${names(known)}`);
+    if (known.length > 0) lines.push(`**New values${at(environment)} for:** ${names(known)}`);
   }
   for (const [environment, all] of facts.rotated) {
     lines.push(`**Rotated${at(environment)}:** ${names(all)}`);
@@ -206,6 +212,10 @@ function changeLines(input: DescribeInput, room: Room): Changes {
   const kindOf = (path: string) => fileKind(plan, copy, path);
   const kinds = new Set(facts.changes.map(({ path }) => kindOf(path)));
   const matches = lines.length + settings.length > 0;
+  const outside = outsideCheckLine(
+    facts.changes.find(({ path }) => kindOf(path) === "outside-check"),
+  );
+  if (outside.length > 0) kinds.delete("outside-check");
   const own = [
     ...whys,
     ...copyLine(facts.changes, kindOf, {
@@ -213,6 +223,7 @@ function changeLines(input: DescribeInput, room: Room): Changes {
       unnamed: facts.newValues.unnamed,
       newKey: facts.rotated.get(place)?.includes("recovery-key") === true,
     }),
+    ...outside,
     ...generatedLine(kinds, facts, unknown ? "unknown" : matches ? "changed" : "same"),
     ...(!matches && (records || kinds.has("records"))
       ? ["**OpsCrew's records:** brought up to date"]

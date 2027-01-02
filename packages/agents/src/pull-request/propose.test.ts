@@ -96,7 +96,7 @@ describe("proposeChangeRequest", () => {
   });
 
   it("takes the longest form that fits beside the user's own words", async () => {
-    const proposed = { title: "T", body: long("a", 400), shorter: [long("b", 100), "- c"] };
+    const proposed = { title: "T", body: long("a", 900), shorter: [long("b", 100), "- c"] };
     const text: GitPlatformChangeRequestText = { maxLength: 4000, comments: "html", folds: false };
     const roomy = await world({ text });
     await proposeChangeRequest(roomy.deps, roomy.place, proposed);

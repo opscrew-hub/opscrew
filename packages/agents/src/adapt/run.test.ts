@@ -233,7 +233,10 @@ describe.skipIf(GIT === undefined)("runAdapt (real git repository)", () => {
       base: "main",
       title: PULL_REQUEST_TITLE,
     });
-    expect(pr?.body.trimEnd().endsWith(PULL_REQUEST_FOOTER)).toBe(true);
+    // OpsCrew's part, so the user can write above and below it.
+    expect(pr?.body.trimEnd().endsWith(`${PULL_REQUEST_FOOTER}\n\n<!-- opscrew:end -->`)).toBe(
+      true,
+    );
     expect(pr?.body).toContain("app/api/health/route.ts");
     expect(pr?.body).toContain("in `next.config.mjs` (applied by OpsCrew)");
     expect(pr?.body).toContain("in `app/api/health/route.ts` (applied by OpsCrew)");
@@ -250,12 +253,7 @@ describe.skipIf(GIT === undefined)("runAdapt (real git repository)", () => {
     // Audit and phase state.
     const actions = repo.deps.audit.entries.map((e) => `${e.kind}:${e.action}`);
     expect(actions).toEqual(
-      expect.arrayContaining([
-        "git:create branch",
-        "git:commit",
-        "git:push",
-        "provider-call:create pull request",
-      ]),
+      expect.arrayContaining(["git:create branch", "git:commit", "git:push", "git:pull-request"]),
     );
     expect((await repo.deps.state.read()).phases.adapt?.status).toBe("ok");
     // The secret in .env stays out of the commit and every message.

@@ -21,7 +21,7 @@ type Shown = "planned" | "named" | "stops" | "applying" | "shared" | "elsewhere"
 
 /** The approvals each file asks for, by how `--plan-only` shows them. */
 const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
-  "adapt/run.ts": { elsewhere: 3 },
+  "adapt/run.ts": { elsewhere: 2 },
   "addons/run.ts": { elsewhere: 1 },
   "app-control/cloud.ts": { elsewhere: 1 },
   "app-control/maintenance.ts": { elsewhere: 1 },
@@ -106,7 +106,7 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "provision/edge-origin-token.ts": { planned: 1 },
   "provision/fastly-origin-mtls.ts": { planned: 1 },
   "provision/game-agent.ts": { planned: 1 },
-  "provision/git-platform.ts": { applying: 4 },
+  "provision/git-platform.ts": { applying: 3 },
   // This computer's values may be older than the app's: a plan stops, a terminal's run asks.
   "provision/known-values.ts": { stops: 1 },
   "provision/kubernetes.ts": { planned: 1 },
@@ -136,7 +136,7 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "provision/postgres-rebuild-stage.ts": { planned: 1 },
   // Publishing a promotion during a Cloudflare move: its hash is in the result (`promotion`).
   "provision/promotion.ts": { planned: 1 },
-  "provision/publish.ts": { applying: 3 },
+  "provision/publish.ts": { applying: 1 },
   "provision/replica.ts": { named: 2 },
   "provision/secrets-consent.ts": { applying: 1 },
   "provision/secrets.ts": { applying: 3 },
@@ -147,6 +147,8 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "provision/stale-root.ts": { applying: 1 },
   "provision/storage.ts": { planned: 1 },
   "publish/run.ts": { elsewhere: 1 },
+  // Every pull request of OpsCrew's is opened and updated here (#799).
+  "pull-request/propose.ts": { shared: 2 },
   "reboot/run.ts": { elsewhere: 1 },
   "replica/left-over.ts": { elsewhere: 1 },
   "replica/promote.ts": { elsewhere: 2 },

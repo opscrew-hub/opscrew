@@ -82,7 +82,7 @@ describe("describeChanges", () => {
     });
     const [text] = describeChanges(input(changed));
     expect(text).toContain("- **New values for:** `STRIPE_SECRET_KEY`\n");
-    expect(text).toContain("- **New values for (`staging`):** `STRIPE_SECRET_KEY`\n");
+    expect(text).toContain("- **New values in `staging` for:** `STRIPE_SECRET_KEY`\n");
     expect(title(changed)).toBe("new values for 2 environment variables of shop");
   });
 
@@ -181,6 +181,43 @@ describe("describeChanges", () => {
     const [flat, shorter] = describeChanges(input(changed, { folds: false }));
     expect(flat).not.toContain("<details>");
     expect(shorter).toContain("- 8 more settings change in the plan");
+  });
+
+  it("reads in order when several kinds of things change", () => {
+    const { env } = withVariables("APP_OAUTH_CLIENT_ID").app;
+    const is: DeployPlan = {
+      ...plan,
+      app: {
+        ...plan.app,
+        memoryMb: 1024,
+        env: env.filter(({ name }) => name !== "SESSION_SECRET"),
+      },
+      services: [...plan.services, { kind: "valkey", name: "cache", version: "8", memoryMb: 256 }],
+      security: { ...plan.security, sshAllowedCidrs: ["198.51.100.7/32"] },
+      deploy: { ...plan.deploy, drainSeconds: 60 },
+    } as DeployPlan;
+    const changed = facts({
+      is: read(is),
+      paths: [PLAN, COPY, plan.cicd.workflowPath, "opscrew/infra/prod/main.tf"],
+      newValues: { named: new Map([["prod", ["STRIPE_SECRET_KEY"]]]), unnamed: false },
+      version: { was: "0.2.17", is: "0.2.18" },
+    });
+    const [text] = describeChanges(input(changed));
+    expect(text).not.toContain("198.51.100.7");
+    expect(text).toMatchInlineSnapshot(`
+      "**What changes**
+      - **Environment variables added:** \`APP_OAUTH_CLIENT_ID\` (secret)
+      - **Environment variables removed:** \`SESSION_SECRET\`
+      - **New values for:** \`STRIPE_SECRET_KEY\`
+      - **Service added:** Valkey \`8\` (\`cache\`), memory 256 MB
+      - **SSH access:** limited to 1 address range (before: open to every address)
+      - **App memory:** 512 MB → 1 GB
+      - **Time an old copy gets to finish requests:** 30 seconds → 60 seconds
+      - **Recovery copy:** updated to match
+      - **Files OpsCrew writes:** the deploy pipeline and the infrastructure code change to match, and as OpsCrew \`0.2.18\` (before: \`0.2.17\`) writes them
+
+      Merging this deploys the app."
+    `);
   });
 
   it("masks what looks like a secret, wherever it comes from", () => {
