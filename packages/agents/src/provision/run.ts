@@ -2758,6 +2758,7 @@ async function provisionFlow(
             persisted({ ...plan, approvals: [...plan.approvals, ...approvals] }),
           );
         }
+        await joinStep?.afterApply();
       },
       // A server the plan cancels stays billed until its term ends: no cost change is claimed.
       withoutCostDelta: (saved) => cancelledByPlan(plan, saved).length > 0,

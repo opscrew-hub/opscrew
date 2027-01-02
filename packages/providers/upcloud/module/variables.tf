@@ -123,6 +123,27 @@ variable "public_ports" {
   }
 }
 
+variable "private_interface" {
+  description = "The server's interface in the app's private network behind a load balancer: the network's UUID and zone and the server's address; null for none."
+  type = object({
+    network_id = string
+    location   = string
+    ip         = string
+  })
+  default = null
+}
+
+variable "load_balancer_cidr" {
+  description = "Network of the app's load balancer, which reaches app-proxy and its health gate (TCP 18090 and 18091) through the server's own firewall; null without a load balancer."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.load_balancer_cidr == null ? true : can(cidrhost(var.load_balancer_cidr, 0))
+    error_message = "load_balancer_cidr must be an address range such as 10.126.1.0/24, or null for none."
+  }
+}
+
 variable "volume_ids" {
   description = "Additional UpCloud storage UUIDs attached to this server via storage_devices."
   type        = list(string)

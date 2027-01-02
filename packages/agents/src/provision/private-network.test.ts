@@ -360,7 +360,18 @@ describe("joinRun", () => {
     await join.start();
     await join.start();
     expect(calls).toEqual(["off id-shop-web2", "on id-shop-web2"]);
+  });
+
+  it("has the server back before the run goes on after an apply that worked", async () => {
+    const { join, calls } = await run();
+    await join.check();
+    await join.afterApply();
+    expect(calls).toEqual([]);
+    await join.beforeApply();
+    await join.afterApply();
+    await join.start();
     await join.restart(true, {});
+    expect(calls).toEqual(["off id-shop-web2", "on id-shop-web2"]);
     await join.healthy();
     expect(app.waited).toEqual(["web2"]);
   });
@@ -404,7 +415,7 @@ describe("joinRun", () => {
     app.scaledIn.add("web2");
     await join.check();
     await join.beforeApply();
-    await join.start();
+    await join.afterApply();
     await join.restart(true, {});
     await join.healthy();
     expect(app.waited).toEqual([]);

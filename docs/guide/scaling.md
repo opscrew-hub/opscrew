@@ -242,8 +242,14 @@ price line in `plan.cost` before you approve any plan):
   - **OVHcloud:** `SMALL` €9.97/mo, `MEDIUM` €18.97/mo, `LARGE` €43.97/mo, `XL` €153.97/mo, each
     with the gateway and the floating IP its public address needs (€3.97 of it; from OVHcloud's
     public catalogue for Ireland, read 2027-01-02, excl. VAT).
+  - **Akamai Cloud (Linode):** a NodeBalancer, $10/mo (from
+    https://www.akamai.com/cloud/pricing/nodebalancers, read 2027-01-02, excl. tax).
+  - **UpCloud:** `production-small` (2 nodes) €33.47/mo, `production-medium` (5 nodes) €78.47/mo,
+    each with its floating IP address (€3.47 of it; from https://upcloud.com/pricing/, as of
+    2027-01-02, excl. VAT).
 
-  [Scaleway and OVHcloud](#scaleway-and-ovhcloud) below says what differs there.
+  What differs there: [Scaleway and OVHcloud](#scaleway-and-ovhcloud),
+  [Akamai Cloud (Linode) and UpCloud](#akamai-cloud-linode-and-upcloud).
 - **Refused clearly elsewhere:** All web copies must be on the same provider, `dns.provider` must
   be `cloudflare` with `dns.domain` set and `dns.proxied: true` (so Cloudflare terminates public
   TLS and OpsCrew uploads a Cloudflare Origin CA certificate to the load balancer), the server must
@@ -260,8 +266,9 @@ price line in `plan.cost` before you approve any plan):
     `TF_VAR_lb_probe_cidrs` (disclosed in the prepare approval note and never committed to git;
     override with `OPSCREW_LB_PROBE_IPV4`) so Run 2's direct HTTPS origin probe succeeds, and Run 2
     (`active`) drops that `/32` automatically when DNS cuts over.
-  - **Scaleway and OVHcloud (filtered to Cloudflare IPv4):** the same, with the load balancer's own
-    list of allowed addresses.
+  - **Scaleway, OVHcloud, Akamai Cloud (Linode) and UpCloud (filtered to Cloudflare):** the same,
+    with the load balancer's own list of allowed addresses (on Linode a Cloud Firewall in front of
+    it, which takes Cloudflare's IPv6 ranges too).
   - **Hetzner Cloud (no public LB source filtering — requires `security.httpAllowedFrom: any`):**
     Hetzner Cloud load balancers cannot filter public inbound source IP addresses (Hetzner Cloud
     Firewalls attach only to servers, not load balancers). That means **Hetzner's load balancer
@@ -411,6 +418,56 @@ scaling:
   and OpenTofu knows only its id.
 - **Not yet proved on a live account:** OpsCrew's tests run the real OpenTofu providers and recorded
   answers, never these two providers' own load balancers.
+
+### Akamai Cloud (Linode) and UpCloud
+
+- **Joining the private network restarts each web server.** A load balancer there reaches your
+  servers only over a private network, and a running server gets its place in it only with a restart
+  (Linode) or a shutdown and start (UpCloud). So the first runs of `opscrew provision` do just that:
+  **one server a run**, each approved by its own plan, and the next only when this one is healthy
+  again. The copies come first. The `app` server comes last, and its approval says that your site is
+  down while it restarts. A server that a later `opscrew provision` makes joins from the start.
+- **If a run stops halfway,** run the same command again: it first brings back the server it had shut
+  down.
+- **Only one port.** These load balancers can't check another port than the one they send visitors
+  to. So OpsCrew's check is a path on port `18090` that OpsCrew answers itself, not your app:
+  `200` while the copy is in, `503` while it is out and before your app's first release. It says
+  nothing else, and an outside visitor can't switch it.
+- **Back to `kind: edge`:** the load balancer goes and the servers stay in the network, so nothing
+  restarts.
+
+**Akamai Cloud (Linode):**
+
+- **OpenTofu only.** A NodeBalancer takes the certificate's private key only as part of its
+  configuration, so the key is in the infrastructure's state. OpsCrew allows that only with OpenTofu,
+  which encrypts the state, and refuses with Terraform. The key is in no log, plan or message, and on
+  no server.
+- **The private address stays.** Each web server gets a private IPv4 address
+  (`192.168.128.0/17`), which Linode doesn't take back. Linode's customers in a region share that
+  network, so the Linode's Cloud Firewall and the `DOCKER-USER` filter let only NodeBalancers'
+  addresses (`192.168.255.0/24`) reach port `18090`.
+- **Servers with "Linode interfaces" are refused** before anything changes: they can't have such an
+  address. OpsCrew makes its Linodes with the kind that can.
+- **The token** needs **NodeBalancers: Read/Write** as well.
+
+**UpCloud:**
+
+- **OpsCrew shuts the server down gently itself** and waits until it is off. Left to UpCloud's
+  Terraform provider, a server that takes longer than two minutes would be switched off hard.
+- **OpsCrew sets up the new interface,** as on OVHcloud: one network file on each web server, in a
+  plan you approve by its hash, which undoes itself when the server doesn't answer within two
+  minutes.
+- **The server's own firewall** (UpCloud has no usable cloud firewall) lets the load balancer's
+  network reach port `18090`, and nobody else.
+- **Anyone else gets an error.** Visitors who don't come through Cloudflare reach UpCloud's load
+  balancer, never your servers.
+- **The balancing method is UpCloud's own:** it has no setting for it, so `least_conn` has no effect
+  there.
+- **The sub-account** of the token needs load balancers and networks as well. The floating IP address
+  is deleted with the load balancer.
+
+**Not yet proved on a live account:** OpsCrew's tests run the real OpenTofu providers and the real
+`kamal-proxy`, never these two providers' own load balancers.
 
 ## Canary and percentage rollouts (`opscrew canary`)
 

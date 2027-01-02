@@ -1,4 +1,6 @@
 import { SERVER_MODULE_FILES } from "../generated/modules";
+import { APP_COPY_PROXY_PORT } from "../edge";
+import { APP_COPY_HEALTH_GATE_PORT } from "../runtime/health-gate";
 import { templatefile } from "./cloud-init";
 
 /**
@@ -33,6 +35,8 @@ export interface ServerFirewallRules {
   meshSshPort?: number | undefined;
   /** Plan-declared public ports (`app.publicPorts`), open to everyone on both input and Docker DNAT forward. */
   publicPorts?: readonly ServerFirewallPublicPort[] | undefined;
+  /** The network a provider's load balancer asks the app's copies from (126); none without one. */
+  balancerSource?: string | undefined;
 }
 
 /**
@@ -46,6 +50,7 @@ export function renderServerFirewall(rules: ServerFirewallRules): string {
     wireguard_port: rules.wireguardPort === undefined ? "" : String(rules.wireguardPort),
     mesh_ssh_port: rules.meshSshPort === undefined ? "" : String(rules.meshSshPort),
     public_ports: (rules.publicPorts ?? []).map((p) => `${p.port}/${p.protocol}`).join(" "),
+    balancer_cidr: rules.balancerSource ?? "",
   });
 }
 
@@ -66,6 +71,9 @@ const DNAT_WEB = [
     `ct direction original ct status dnat meta l4proto ${proto} ct original proto-dst ${port}`,
 );
 
+/** The ports of a load balancer's traffic and of its own health check on each web server. */
+const DNAT_BALANCER = `ct direction original ct status dnat meta l4proto tcp ct original proto-dst { ${APP_COPY_PROXY_PORT}, ${APP_COPY_HEALTH_GATE_PORT} }`;
+
 /**
  * The table the step writes for `rules`, one statement per line without its indentation, as
  * `nft list table` prints it once loaded when each network is given as nft prints it (`/32` and
@@ -77,6 +85,7 @@ export function serverFirewallTable({
   wireguardPort,
   meshSshPort,
   publicPorts = [],
+  balancerSource,
 }: ServerFirewallRules): string[] {
   const inside = [
     'iifname "docker0" accept',
@@ -106,6 +115,7 @@ export function serverFirewallTable({
     ...inside,
     ...(meshSshPort === undefined ? [] : ['iifname "tailscale0" accept']),
     ...webSources.flatMap((network) => DNAT_WEB.map((dnat) => `${dnat} ${source(network)} accept`)),
+    ...(balancerSource === undefined ? [] : [`${DNAT_BALANCER} ${source(balancerSource)} accept`]),
     ...publicPorts.map(
       ({ port, protocol }) =>
         `ct direction original ct status dnat meta l4proto ${protocol} ct original proto-dst ${port} accept`,

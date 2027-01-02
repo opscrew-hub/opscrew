@@ -29,6 +29,7 @@ locals {
     wireguard_port = var.wireguard_port == null ? "" : tostring(var.wireguard_port)
     mesh_ssh_port  = var.mesh_ssh_port == null ? "" : tostring(var.mesh_ssh_port)
     public_ports   = join(" ", [for p in var.public_ports : "${p.port}/${p.protocol}"])
+    balancer_cidr  = var.load_balancer_cidr == null ? "" : var.load_balancer_cidr
   })
 
   # The first boot every cloud-init provider gets. The scheduled check's key goes in as a second
@@ -76,6 +77,20 @@ resource "upcloud_server" "this" {
   network_interface {
     index = 2
     type  = "utility"
+  }
+
+  # The app's private network behind a load balancer. UpCloud gives a server one more interface only
+  # while it is stopped, so OpsCrew shuts the server down itself first: this provider would force a
+  # running one off after two minutes.
+  dynamic "network_interface" {
+    for_each = var.private_interface[*]
+    content {
+      index             = 3
+      type              = "private"
+      ip_address_family = "IPv4"
+      ip_address        = network_interface.value.ip
+      network           = network_interface.value.network_id
+    }
   }
 
   # The deploy key, which UpCloud places at creation for its default user: UpCloud keeps no key
@@ -136,6 +151,10 @@ resource "upcloud_server" "this" {
   }
 
   lifecycle {
+    precondition {
+      condition     = try(var.private_interface.location == var.location, true)
+      error_message = "The server ${var.name} is in ${var.location}, and the app's private network is in one UpCloud zone only. Keep every web server behind the load balancer there."
+    }
     # A changed user data, login or template would make UpCloud build the server and its disk
     # again; OpsCrew never does that silently. A server taken over with an import block has no user
     # data, login or template name in the state, which then stays as it is.

@@ -24,3 +24,8 @@ output "ssh_key_id" {
   description = "Public half of the deploy key, for the app's other servers on UpCloud."
   value       = var.ssh_public_key
 }
+
+output "private_mac" {
+  description = "MAC address of the server's interface in the app's private network, or null without one."
+  value       = one([for nic in upcloud_server.this.network_interface : nic.mac_address if nic.type == "private"])
+}

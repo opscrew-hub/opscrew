@@ -451,6 +451,37 @@ takes (Cloudflare has 15 IPv4 ranges), what the standby machine's check reports 
 - [T-3] https://github.com/scaleway/docs-content (`permission-sets.mdx`)
 - [T-4] https://github.com/scaleway/scaleway-sdk-go (`api/lb/v1/lb_sdk.go`)
 
+### R23. What building Linode and UpCloud added (T12603)
+
+Read on 2027-01-02. "Planned" means: seen in a plan of the pinned Terraform provider against a local stand-in.
+
+- **Linode, how often it checks.** A check may take 5 seconds (D3) and has to be over before the next one, so the shortest
+  interval is 6 seconds.
+- **Linode, where its requests come from.** `192.168.255.0/24`, in the region's private network `192.168.128.0/17`. That the
+  checks come from there too is inferred, not documented. Linode's customers in a region share the network, so the servers'
+  firewalls name that range only.
+- **Linode, the key.** `ssl_key` is an attribute of the port's configuration [J-14], so it is in the state (FR-12612).
+- **Linode, new servers** are made with `interface_generation = "legacy_config"` and Network Helper on, or they couldn't join.
+- **UpCloud, the stop.** The provider stops a server only when it isn't stopped yet [J-11]. OpsCrew stops it softly first and
+  waits, so its forced stop after two minutes is never reached. Adding the interface updates the server in place (planned).
+- **UpCloud, the address.** The nodes have addresses of their own, which aren't promised to stay. A floating IP address can be
+  attached to the service, at most one a node, in the same zone [UC-1]; the Terraform provider does it with `ip_addresses`.
+  Its release policy is `keep`, or UpCloud would delete it with the balancer and the provider's own delete would fail.
+- **UpCloud, who may come in.** There is no allow list, only rules of a frontend, and the provider replaces a rule to change
+  it. So the frontend's default is a backend without a server, and one rule sends the allowed networks on: with no rule the
+  balancer is closed, not open. A rule takes at most 40 networks [UC-1].
+- **UpCloud, no setting** for how long a check may take, and none for the balancing method [UC-1].
+- **UpCloud, its checks by name.** The metrics give each member's `check_status` but no address [UC-1], so a member is named
+  after its server.
+- **UpCloud, prices.** The price API names no balancer [UC-1], and the price page answers only a browser. A search engine's
+  excerpts of it on 2027-01-02 say Production S 30 and M 75 EUR, and 3.47 EUR for a floating IPv4 address (two older product
+  pages say 3.15). **To be read by hand before the release.**
+- The Linode and UpCloud path on the traffic port was tried on the pinned kamal-proxy image, v0.10.5.
+
+**Not shown by any document, so for a live test:** whether NodeBalancers take a PKCS#8 P-256 key, whether the two balancers add
+`X-Forwarded-For` to their own checks, what UpCloud's DHCP does on a server whose interface has a fixed address, and what
+UpCloud's balancer answers for a backend without a server (taken to be a 503).
+
 ### Sources of part 4
 
 - [J-1] https://github.com/scaleway/docs-content/blob/main/pages/vpc/faq.mdx

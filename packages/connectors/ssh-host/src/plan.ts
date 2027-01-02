@@ -4912,6 +4912,7 @@ export function planServerFirewall(
     ...(p.publicPorts !== undefined && p.publicPorts.length > 0
       ? [`public ports: ${some(p.publicPorts)}`]
       : []),
+    ...(p.balancerSource !== undefined ? [`the load balancer: ${p.balancerSource}`] : []),
   ].join("; ");
   const title = `Update the server's own firewall (${SERVER_FIREWALL_RULES})`;
   const reason = `Rewrites ${SERVER_FIREWALL_RULES} (${summary}), reloads ${SERVER_FIREWALL_SERVICE} (replacing only ${SERVER_FIREWALL_TABLE}), and records the applied networks in ${SERVER_FIREWALL_NETWORKS_FILE}. Runs under the automatic undo: when new SSH logins fail, the server puts the previous rules and networks record back on its own.`;

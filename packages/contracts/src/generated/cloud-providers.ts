@@ -294,6 +294,20 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (Omit<
       commands: ["upctl"],
       configDirs: ["upctl.yaml"],
     },
+    loadBalancer: {
+      defaultSize: "production-small",
+      sizes: ["production-small", "production-medium"],
+      priceKey: "upcloud-lb",
+      currency: "EUR",
+      minHealthIntervalSeconds: 5,
+      sourceFiltering: true,
+      checkPort: "traffic",
+      join: {
+        restart: "stop",
+        interface: "host-plan",
+      },
+      certificate: "api",
+    },
     volume: {
       minGb: 1,
       maxGb: 4096,

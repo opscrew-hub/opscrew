@@ -342,7 +342,7 @@ describe("feature 112 (T11202): health-check gate inside app-proxy", () => {
       const retriesIn = (tf: string) =>
         [
           ...tf.matchAll(
-            /\b(?:\w*retries(?:_down)?|unhealthy_threshold|check_attempts)\s*=\s*(\d+)/g,
+            /\b(?:\w*retries(?:_down)?|unhealthy_threshold|check_attempts|health_check_fall)\s*=\s*(\d+)/g,
           ),
         ].map(([, count]) => Number(count));
       const generatedMain = entry.def.terraform.loadBalancerModule?.files["main.tf"] ?? "";
