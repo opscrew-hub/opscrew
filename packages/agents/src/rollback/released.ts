@@ -58,7 +58,10 @@ const gone = (version: ReleasedVersion) =>
   `The server no longer has the image of ${versionWords(version)}: it keeps the running version's and the one before it, and \`docker image prune -a\` removes the latter too.`;
 
 /** The version before the running one, by when each was released. */
-const previousOf = ({ versions, running }: ReleasedVersions): ReleasedVersion | undefined => {
+export const previousOf = ({
+  versions,
+  running,
+}: ReleasedVersions): ReleasedVersion | undefined => {
   const at = versions.findIndex(({ id }) => id === running);
   return at < 0 ? undefined : versions[at + 1];
 };

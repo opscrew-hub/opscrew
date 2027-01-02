@@ -1,5 +1,13 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
@@ -306,6 +314,21 @@ describe.skipIf(!POSIX)("the server's shell", () => {
       // Another deploy since: the note says nothing of its image.
       writeFileSync(join(folder, ".env"), "APP_IMAGE=registry.example.com/shop@sha256:y\n");
       expect(shell(releaseFactsScript(plan))).toContain("running=");
+      expect(shell(releaseFactsScript(plan))).toContain("started=");
+
+      // After releases: how the running version was started, and when the last run ended.
+      const id = (digit: string) => `sha256:${digit.repeat(64)}`;
+      writeFileSync(
+        join(folder, ".release/history"),
+        `1800000000 release ${id("1")} ${COMMIT}\n1800000100 rollback ${id("2")} -\n`,
+      );
+      mkdirSync(join(folder, ".release/run"), { recursive: true });
+      writeFileSync(join(folder, ".release/run/id"), "0123456789abcdef\n");
+      writeFileSync(join(folder, ".release/run/result"), "1\n");
+      utimesSync(join(folder, ".release/run/result"), 1_800_000_200, 1_800_000_200);
+      const facts = shell(releaseFactsScript(plan));
+      expect(facts).toContain(`started=1800000100 rollback ${id("2")}`);
+      expect(facts).toContain("runAt=1800000200");
     });
     expect(() => noteDeployedScript(plan, "image", "HEAD; reboot")).toThrow("not a commit");
   });

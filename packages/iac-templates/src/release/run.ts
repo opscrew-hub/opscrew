@@ -107,6 +107,8 @@ export function releaseFactsScript(plan: DeployPlan): string {
     `  if [ -z "$running" ] && read -r noted commit 2> /dev/null < ${appDir(plan)}/${DEPLOYED} && [ "$noted" = "$image" ]; then running="$commit"; fi`,
     '  echo "running=$running"',
     "fi",
+    // When the version that runs was started, why, and its id.
+    `echo "started=$(tail -n 1 ${appDir(plan)}/${HISTORY} 2> /dev/null | cut -d ' ' -f 1-3)"`,
     `if [ -d ${run} ]; then`,
     `  echo "runId=${first("id")}"`,
     `  echo "runCommit=${first("commit")}"`,
@@ -116,6 +118,8 @@ export function releaseFactsScript(plan: DeployPlan): string {
     `  busy=; if [ -e ${home(plan)}/lock ] && ! flock -n ${home(plan)}/lock true; then busy=yes; fi`,
     `  echo "runResult=${first("result")}"`,
     `  echo "runBusy=$busy"`,
+    // When it ended, or while it has no result, when it began.
+    `  echo "runAt=$(stat -c %Y ${run}/result 2> /dev/null || stat -c %Y ${run}/id 2> /dev/null || true)"`,
     `  if [ -e ${run}/seen ]; then echo runSeen=yes; fi`,
     "fi",
     "",

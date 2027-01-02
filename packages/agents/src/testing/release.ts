@@ -336,10 +336,13 @@ export class ReleaseFakes implements CommandRunner, StreamRunner {
       if (this.facts.runResult === "" && this.facts.runBusy === "yes") {
         this.facts.runBusy = "";
         if (this.outcome !== "cut") this.facts.runResult = this.outcome;
+        this.facts.runAt = "1800000100";
         if (this.outcome === "0" && this.starts) {
           this.facts.running = this.#running ?? this.facts.runCommit ?? "";
           this.facts.image =
             this.#image || this.facts.runImage || "localhost/opscrew/shop:sha256-new";
+          const id = /:sha256-(.+)$/.exec(this.facts.image)?.[1];
+          this.facts.started = `1800000100 ${this.facts.runWhat} sha256:${id}`;
         }
       }
     } else if (script.endsWith("/run/seen; fi")) this.facts.runSeen = "yes";

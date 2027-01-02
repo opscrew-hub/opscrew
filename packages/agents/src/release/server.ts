@@ -60,6 +60,12 @@ const yes = z
 const megabytes = z.coerce.number().int().nonnegative().catch(0);
 const commit = z.union([z.literal(""), z.string().regex(/^[0-9a-f]{40,64}$/)]).catch("");
 
+/** Seconds since 1970, as ISO 8601. */
+const time = z
+  .string()
+  .regex(/^\d{1,12}$/)
+  .transform((seconds) => new Date(Number(seconds) * 1000).toISOString());
+
 const FactsSchema = z.object({
   folder: yes,
   git: yes,
@@ -78,6 +84,16 @@ const FactsSchema = z.object({
   image: z.string().default(""),
   /** The commit its label says; empty when it has none. */
   running: commit.default(""),
+  /** The last start that succeeded, as the server's history has it; absent before the first release. */
+  started: z
+    .string()
+    .regex(/^\d{1,12} (release|rollback|again) sha256:[0-9a-f]{64}$/)
+    .transform((line) => {
+      const [at = "", what, id = ""] = line.split(" ");
+      return { at: time.parse(at), what: what as RunKind, id };
+    })
+    .optional()
+    .catch(undefined),
   /** The last run there ({@link ReleaseFacts.run}). */
   runId: z
     .string()
@@ -98,6 +114,7 @@ const FactsSchema = z.object({
     .optional()
     .catch(undefined),
   runSeen: yes,
+  runAt: time.optional().catch(undefined),
 });
 
 /** How a run on the server stands: `cut` when it stopped without leaving a result. */
@@ -114,13 +131,15 @@ export interface LastRun {
   state: RunState;
   /** Somebody was shown how it ended. */
   seen: boolean;
+  /** When it ended, or began while it has no result (ISO 8601). */
+  at?: string;
 }
 
 /** What the server has and runs. */
 export interface ReleaseFacts
   extends Omit<
     z.infer<typeof FactsSchema>,
-    "runId" | "runCommit" | "runWhat" | "runImage" | "runBusy" | "runResult" | "runSeen"
+    "runId" | "runCommit" | "runWhat" | "runImage" | "runBusy" | "runResult" | "runSeen" | "runAt"
   > {
   run?: LastRun;
 }
@@ -154,7 +173,7 @@ export async function releaseFacts(
 ): Promise<ReleaseFacts> {
   const result = await server.shell.run(releaseFactsScript(plan), { timeoutMs: 120_000 });
   if (result.exitCode !== 0) throw unread("what the app's server runs", result.stderr);
-  const { runId, runCommit, runWhat, runImage, runBusy, runResult, runSeen, ...facts } =
+  const { runId, runCommit, runWhat, runImage, runBusy, runResult, runSeen, runAt, ...facts } =
     FactsSchema.parse(Object.fromEntries(keyed(result.stdout)));
   if (runId === undefined) return facts;
   return {
@@ -166,6 +185,7 @@ export async function releaseFacts(
       ...(runImage === undefined ? {} : { image: runImage }),
       state: runState({ runBusy, runResult }),
       seen: runSeen,
+      ...(runAt === undefined ? {} : { at: runAt }),
     },
   };
 }
@@ -204,7 +224,7 @@ const VERSION_LINE =
 
 /** Reads {@link ReleasedVersions}. A line that isn't one of the script's own is left out. */
 export async function releasedVersions(
-  server: ReleaseServer,
+  server: Pick<ReleaseServer, "shell">,
   plan: DeployPlan,
 ): Promise<ReleasedVersions> {
   const result = await server.shell.run(releaseVersionsScript(plan), { timeoutMs: 120_000 });
