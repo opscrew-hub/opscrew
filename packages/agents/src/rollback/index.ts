@@ -24,6 +24,7 @@ import { nothingToResume, rollbackReleased } from "./released";
 import { resumeDeploys } from "./resume";
 import { requireRollbackable, rollbackRun } from "./run";
 import { rollbackServer } from "./server";
+import { requireSignable, rollbackSigned } from "./signed";
 import { rollbackSite } from "./site";
 import type { LeftOutVersion, VersionsGitHubApi, VersionView } from "./types";
 
@@ -58,9 +59,10 @@ export async function rollback(deps: PhaseDeps, options: RollbackOptions): Promi
   const run = await rollbackRun(deps, options);
   await requireNoUnmigratedRuntimeSwitch(deps, run.plan, run.command, { flags: run.flags });
   const released = releasedByUser(run.plan);
+  if (options.sign === true) requireSignable(run, released);
   if (options.resume === true) return released ? nothingToResume(run) : resumeDeploys(run);
   requireRollbackable(run);
-  if (released) return rollbackReleased(run);
+  if (released) return options.sign === true ? rollbackSigned(run) : rollbackReleased(run);
   const provider = run.plan.target.provider;
   if (isServerlessProvider(provider)) return rollbackSite(run);
   if (provider === "localhost") return rollbackLocal(run);
@@ -113,6 +115,13 @@ export interface RollbackOptions {
    * Everywhere else the approvals alone keep it from changing anything.
    */
   planOnly?: boolean;
+  /**
+   * `--sign`: sign a tag for it, which the app's server picks up by itself
+   * (`environment.signedReleases`), instead of starting it over SSH.
+   */
+  sign?: boolean;
+  /** `--without-history`, with `sign`: also without the list of what goes away. */
+  withoutHistory?: boolean;
   /** `--resume`: ends the pause a rollback set. */
   resume?: boolean;
   /** `--deploy`, with `resume`: also deploys the branch's latest commit now. */
@@ -159,7 +168,7 @@ export type RollbackResult =
       kind: "rolled-back";
       /**
        * `deployed`: the version runs, and is recorded. `waiting`: the run waits in GitHub for a
-       * required reviewer; the next `opscrew rollback` records it.
+       * required reviewer; the next `opscrew rollback` records it. A signed one waits for its server.
        */
       status: "deployed" | "waiting";
       target: VersionView;
@@ -174,6 +183,8 @@ export type RollbackResult =
        * computer's earlier image, or a release a hosting account keeps.
        */
       how: "image" | "worker" | "pages" | "local" | "release";
+      /** The number of the signed release that the server takes it from (`--sign`). */
+      signedRelease?: number;
       /** What it did with the database (a server's or this computer's rollback). */
       database?: DatabaseRecord;
     }

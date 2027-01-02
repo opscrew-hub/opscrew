@@ -19,6 +19,7 @@ import {
   type RenderedFile,
   type RuntimeContext,
   releaseScriptPath,
+  signedRunPath,
   renderCompose,
   renderEdgeSite,
   renderRuntimeFiles,
@@ -278,13 +279,17 @@ export async function checkRenderedFiles(
   commits: Commits,
   commit: string,
   flags: string,
+  /** The server starts the release by itself, from a signed tag, with a script of its own. */
+  signed = false,
 ): Promise<RenderedCheck> {
   const path = releaseScriptPath(plan);
-  const script = (await commitTexts(commits, commit, [path])).get(path);
-  if (script === undefined) {
+  const ran = signed ? signedRunPath(plan) : path;
+  const scripts = await commitTexts(commits, commit, [path, ran]);
+  const [script, runs] = [scripts.get(path), scripts.get(ran)];
+  if (script === undefined || runs === undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `The commit has no ${path}, which releases the app on the server. ${NOTHING_CHANGED}`,
+      `The commit has no ${script === undefined ? path : ran}, which releases the app on the server. ${NOTHING_CHANGED}`,
       { hint: `Run \`opscrew provision${flags}\`, merge the files it writes, then release.` },
     );
   }
@@ -328,7 +333,7 @@ export async function checkRenderedFiles(
       known: knownDiff(file, copies.get(file.path), render, ranges, deps.version),
     }));
   return {
-    scriptSha256: sha256Hex(script),
+    scriptSha256: sha256Hex(runs),
     ownPins,
     proxy: read.proxy,
     provision: `opscrew provision${flags}`,

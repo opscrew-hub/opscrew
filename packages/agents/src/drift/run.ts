@@ -31,6 +31,7 @@ import { stateHoldsNothing } from "../shared/infra-state";
 import { editedPipelineFiles, pipelineProblem } from "../shared/pipeline-set";
 import { leftPoolLine, unreadPoolLine } from "../shared/pool-record";
 import { appDeployed } from "../status/run";
+import { signedReleasesDrift } from "../release/signed/check";
 import { deploySecretsDrift, pipelineDrift } from "../status/server-secrets";
 import { storageVolumeDrift } from "../storage-server/status";
 import { tuningDrift } from "../tuning";
@@ -349,6 +350,7 @@ async function driftOf(
   );
   // What is left of its old pipeline, when its user releases it (feature 123).
   storeDiffs.push(...(await pipelineDrift(deps, plan, services, notes)));
+  storeDiffs.push(...(await signedReleasesDrift(deps, plan, services, notes)));
   if (storeDiffs.length > 0) {
     host = { ...host, differences: [...(host?.differences ?? []), ...storeDiffs] };
   }

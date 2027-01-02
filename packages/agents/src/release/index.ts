@@ -7,3 +7,8 @@ export {
   type SigningKeysChange,
   type SigningKeysResult,
 } from "./signed";
+export {
+  releaseSigned,
+  type SignedReleaseOptions,
+  type SignedReleaseResult,
+} from "./signed/release";

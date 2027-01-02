@@ -1,7 +1,7 @@
 /**
  * Where the app's server reads the repository (feature 123, FR-12316): its address over SSH, as the Git
  * host's API says it, and the host's SSH key, which the plan pins. Only an installation asks the host; a
- * change of the keys goes by what the server has.
+ * change of the keys goes by what was approved then.
  */
 
 import type {
@@ -96,10 +96,10 @@ export interface PinnedHost {
   lines: string[];
   fingerprints: string[];
   /**
-   * Why OpsCrew takes them: the server has them already, this computer's own `known_hosts` has them, or
+   * Why OpsCrew takes them: they were approved before, this computer's own `known_hosts` has them, or
    * they are the ones the host shows now, which nobody has compared yet.
    */
-  from: "server" | "computer" | "scan";
+  from: "approved" | "computer" | "scan";
 }
 
 /** The keys this user's own `known_hosts` has for `name`, by `ssh-keygen -F`, hashed names too. */
@@ -115,8 +115,8 @@ async function knownKeys(deps: Pick<PhaseDeps, "runner" | "env">, name: string):
 }
 
 /**
- * The SSH keys to pin for the Git host at `address`: those that the host shows now and the server
- * (`pinned`, its `known_hosts`) or this computer knows already. A host nobody knows yet is pinned by its
+ * The SSH keys to pin for the Git host at `address`: those that the host shows now and that were approved
+ * before (`pinned`, `known_hosts` lines) or this computer knows already. A host nobody knows yet is pinned by its
  * first key, and the plan says to compare it.
  * @throws OpsCrewError `PHASE_PRECONDITION` when it shows others than this computer knows.
  */
@@ -150,9 +150,9 @@ export async function pinnedHost(
     fingerprints: keys.map((key) => hostKeyFingerprint(key.split(" ")[1] ?? "")),
     from,
   });
-  const onServer = keysFor(pinned ?? "", name);
+  const approved = keysFor(pinned ?? "", name);
   // One of them is enough for the server to know the host; the others may be kinds it no longer shows.
-  if (onServer.some((key) => shown.includes(key))) return take(onServer, "server");
+  if (approved.some((key) => shown.includes(key))) return take(approved, "approved");
   const known = await knownKeys(deps, name);
   if (known.length === 0) return take(shown.slice(0, 1), "scan");
   const confirmed = shown.filter((key) => known.includes(key));

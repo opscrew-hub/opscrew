@@ -20,6 +20,7 @@ const SIGN_MS = 180_000;
 
 /** The tag's message, which is no release's. */
 const MESSAGE = "OpsCrew's test of this computer's signing key. It releases nothing.";
+const TEST = "a test tag";
 
 /** What a test signature showed. */
 export interface TestSignature {
@@ -40,7 +41,9 @@ export const terminalOf = (deps: Pick<PhaseDeps, "terminal">): CommandRunner =>
   deps.terminal ?? new NodeCommandRunner({ terminal: true });
 
 /** Git's environment variables for these settings, which win over every file's. */
-function settingsEnv(settings: readonly (readonly [string, string])[]): Record<string, string> {
+export function settingsEnv(
+  settings: readonly (readonly [string, string])[],
+): Record<string, string> {
   return Object.fromEntries([
     ["GIT_CONFIG_COUNT", String(settings.length)],
     ...settings.flatMap(([key, value], at) => [
@@ -77,8 +80,8 @@ async function signingSettings(deps: KeyDeps): Promise<[string, string][]> {
 const last = (settings: readonly (readonly [string, string])[], name: string) =>
   settings.filter(([key]) => key === name).at(-1)?.[1];
 
-/** Why Git made no signature, in its own last words. */
-function notSigned(result: CommandResult): OpsCrewError {
+/** Why Git made no signature of `what`, in its own last words. */
+function notSigned(result: CommandResult, what: string): OpsCrewError {
   if (result.timedOut === true) {
     return new OpsCrewError(
       "PHASE_PRECONDITION",
@@ -93,7 +96,7 @@ function notSigned(result: CommandResult): OpsCrewError {
   const why = said.find((line) => line.startsWith("error:")) ?? said.at(-1) ?? "it gave no reason";
   return new OpsCrewError(
     "PHASE_PRECONDITION",
-    `Git on this computer couldn't sign a test tag: ${harmless(why.replace(/^(error|fatal): /, ""))}. ${UNCHANGED}`,
+    `Git on this computer couldn't sign ${what}: ${harmless(why.replace(/^(error|fatal): /, ""))}. ${UNCHANGED}`,
     {
       hint: `Make \`git tag -s\` work here first. \`git config --get user.signingkey\` names the key.\n${MAKE_A_KEY}`,
     },
@@ -101,7 +104,7 @@ function notSigned(result: CommandResult): OpsCrewError {
 }
 
 /** The public key in an SSH signature (OpenSSH's PROTOCOL.sshsig): after the magic and the version. */
-function keyInSignature(tag: string): string | undefined {
+export function keyInSignature(tag: string): string | undefined {
   const armored = /-----BEGIN SSH SIGNATURE-----([\s\S]+?)-----END SSH SIGNATURE-----/.exec(
     tag,
   )?.[1];
@@ -118,6 +121,87 @@ function keyInSignature(tag: string): string | undefined {
   return `${key.subarray(4, 4 + length).toString("latin1")} ${key.toString("base64")}`;
 }
 
+/** Runs Git for these functions, in the repository the tag is in. */
+export type RunGit = (
+  args: string[],
+  options?: {
+    runner?: CommandRunner;
+    env?: Record<string, string>;
+    input?: string;
+    timeoutMs?: number;
+  },
+) => Promise<CommandResult>;
+
+/**
+ * The settings Git here signs with.
+ * @throws OpsCrewError `PHASE_PRECONDITION` when it doesn't sign with an SSH key, with how to make one.
+ */
+export async function requireSshSigning(deps: KeyDeps): Promise<[string, string][]> {
+  const settings = await signingSettings(deps);
+  const format = last(settings, "gpg.format") ?? "openpgp";
+  if (format === "ssh") return settings;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `Git on this computer doesn't sign with an SSH key (its gpg.format is ${harmless(format, 40)}), and the app's server checks only those. ${UNCHANGED}`,
+    { hint: MAKE_A_KEY },
+  );
+}
+
+/** Has Git sign the tag `name` of `commit`. @throws OpsCrewError when there is no signature. */
+export async function signTagOf(
+  deps: KeyDeps,
+  git: RunGit,
+  tag: { name: string; message: string; commit: string; what: string },
+): Promise<void> {
+  deps.reporter.step(
+    `Signing ${tag.what} with the key Git signs with here. Touch your security key if it blinks, or type the key's passphrase if you are asked`,
+  );
+  const signed = await git(["tag", "-s", "-m", tag.message, tag.name, tag.commit], {
+    runner: terminalOf(deps),
+    timeoutMs: SIGN_MS,
+  }).catch((error: unknown) => ({ exitCode: 1, stdout: "", stderr: errorText(error) }));
+  if (signed.exitCode !== 0) throw notSigned(signed, tag.what);
+}
+
+/**
+ * Checks the signature of `tag` as the program on the server does: with the list of `keys`, and no setting
+ * of this computer's or the project's. Returns the name of the key, or what Git said without one.
+ */
+export async function signerOf(
+  git: RunGit,
+  tag: string,
+  keys: readonly SigningKey[],
+): Promise<{ name: string } | { said: string }> {
+  const folder = await mkdtemp(join(tmpdir(), "opscrew-signers-"));
+  try {
+    const [list, none] = [join(folder, "allowed_signers"), join(folder, "no-settings")];
+    await writeFile(list, allowedSigners(keys));
+    await writeFile(none, "");
+    const checked = await git(["verify-tag", tag], {
+      env: {
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: none,
+        LC_ALL: "C",
+        ...settingsEnv([
+          ["gpg.ssh.allowedSignersFile", list],
+          ["gpg.minTrustLevel", "fully"],
+          ["gpg.ssh.program", "ssh-keygen"],
+          ["gpg.program", "false"],
+          ["gpg.openpgp.program", "false"],
+          ["gpg.x509.program", "false"],
+        ]),
+      },
+    });
+    const name = /^Good "git" signature for ([a-z0-9-]+) with /m.exec(
+      `${checked.stdout}\n${checked.stderr}`,
+    )?.[1];
+    if (checked.exitCode === 0 && name !== undefined) return { name };
+    return { said: harmless(checked.stderr.trim().split("\n").at(-1) ?? "") };
+  } finally {
+    await rm(folder, { recursive: true, force: true, maxRetries: 5 });
+  }
+}
+
 /**
  * Signs a tag that is no release with the key Git uses here, and checks it as the app's server does, with
  * the list of `keys` and the same settings.
@@ -127,29 +211,13 @@ export async function testSignature(
   deps: KeyDeps,
   keys: readonly SigningKey[],
 ): Promise<TestSignature> {
-  const settings = await signingSettings(deps);
-  const format = last(settings, "gpg.format") ?? "openpgp";
-  if (format !== "ssh") {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `Git on this computer doesn't sign with an SSH key (its gpg.format is ${harmless(format, 40)}), and the app's server checks only those. ${UNCHANGED}`,
-      { hint: MAKE_A_KEY },
-    );
-  }
+  const settings = await requireSshSigning(deps);
   const folder = await mkdtemp(join(tmpdir(), "opscrew-signature-"));
   try {
     const repository = `--git-dir=${join(folder, "repo")}`;
-    const git = async (
-      args: string[],
-      options: {
-        runner?: CommandRunner;
-        env?: Record<string, string>;
-        input?: string;
-        timeoutMs?: number;
-      } = {},
-    ) => {
+    const git: RunGit = async (args, options = {}) => {
       const { runner = deps.runner, env, input, timeoutMs = 60_000 } = options;
-      return runner.run("git", args, {
+      return runner.run("git", args[0] === "init" ? args : [repository, ...args], {
         // A key's path may be relative to the project, as it is when Git signs a release there.
         cwd: deps.paths.root,
         env: { ...deps.env, ...(env ?? settingsEnv(settings)) },
@@ -159,21 +227,14 @@ export async function testSignature(
     };
     const made = async (args: string[], input?: string) => {
       const result = await git(args, input === undefined ? {} : { input });
-      if (result.exitCode !== 0) throw notSigned(result);
+      if (result.exitCode !== 0) throw notSigned(result, TEST);
       return result.stdout.trim();
     };
     await made(["init", "--quiet", "--bare", "--template=", join(folder, "repo")]);
-    const tree = await made([repository, "hash-object", "-t", "tree", "-w", "--stdin"], "");
-    const commit = await made([repository, "commit-tree", "-m", "test", tree]);
-    deps.reporter.step(
-      "Making a test signature with the key Git signs with here. Touch your security key if it blinks, or type the key's passphrase if you are asked",
-    );
-    const signed = await git([repository, "tag", "-s", "-m", MESSAGE, "opscrew-test", commit], {
-      runner: terminalOf(deps),
-      timeoutMs: SIGN_MS,
-    }).catch((error: unknown) => ({ exitCode: 1, stdout: "", stderr: errorText(error) }));
-    if (signed.exitCode !== 0) throw notSigned(signed);
-    const publicKey = keyInSignature(await made([repository, "cat-file", "tag", "opscrew-test"]));
+    const tree = await made(["hash-object", "-t", "tree", "-w", "--stdin"], "");
+    const commit = await made(["commit-tree", "-m", "test", tree]);
+    await signTagOf(deps, git, { name: "opscrew-test", message: MESSAGE, commit, what: TEST });
+    const publicKey = keyInSignature(await made(["cat-file", "tag", "opscrew-test"]));
     if (publicKey === undefined) {
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
@@ -184,33 +245,15 @@ export async function testSignature(
     const found = { publicKey, fingerprint: keyFingerprint(publicKey) };
     if (!keys.some((key) => signingKeyBody(key.publicKey) === publicKey)) return found;
 
-    const [list, none] = [join(folder, "allowed_signers"), join(folder, "no-settings")];
-    await writeFile(list, allowedSigners(keys));
-    await writeFile(none, "");
-    const checked = await git([repository, "verify-tag", "opscrew-test"], {
-      env: {
-        // As the program on the server has it: no setting of this computer's counts.
-        GIT_CONFIG_NOSYSTEM: "1",
-        GIT_CONFIG_GLOBAL: none,
-        LC_ALL: "C",
-        ...settingsEnv([
-          ["gpg.ssh.allowedSignersFile", list],
-          ["gpg.minTrustLevel", "fully"],
-          ["gpg.ssh.program", "ssh-keygen"],
-        ]),
-      },
-    });
-    const name = /^Good "git" signature for ([a-z0-9-]+) with /m.exec(
-      `${checked.stdout}\n${checked.stderr}`,
-    )?.[1];
-    if (checked.exitCode !== 0 || name === undefined) {
+    const signer = await signerOf(git, "opscrew-test", keys);
+    if (!("name" in signer)) {
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
-        `The test signature didn't pass the check that the app's server makes: ${harmless(checked.stderr.trim().split("\n").at(-1) ?? "")}. ${UNCHANGED}`,
+        `The test signature didn't pass the check that the app's server makes: ${signer.said}. ${UNCHANGED}`,
         { hint: "The check needs Git 2.34 and OpenSSH 8.2 or newer on this computer too." },
       );
     }
-    return { ...found, name };
+    return { ...found, name: signer.name };
   } finally {
     await rm(folder, { recursive: true, force: true, maxRetries: 5 });
   }

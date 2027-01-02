@@ -175,7 +175,7 @@ export async function changeSigningKeys(
   const outcome: SignedReleasesOutcome =
     keys.length === 0
       ? await endSignedReleases(deps, next, input)
-      : await ensureSignedReleases(deps, next, { ...input, host: "server" });
+      : await ensureSignedReleases(deps, next, { ...input, host: "approved" });
   if (planOnly) {
     return { changed: false, summary: "Nothing was changed.", nextSteps: [] };
   }

@@ -42,12 +42,14 @@ import {
   newRunId,
   onServer,
   type Run,
+  type RunPlace,
   refuse,
   requireStarted,
   settleLastRun,
   startAndFollow,
 } from "./follow";
 import { checkRenderedFiles } from "./rendered";
+import { keepBuildValues } from "./signed/values";
 import { type ReleaseFacts, type ReleaseServer, releaseFacts } from "./server";
 import { harmless, shortCommit } from "./show";
 
@@ -76,7 +78,11 @@ export interface ReleaseResult {
 }
 
 /** The plan that `commit` has for this environment. */
-async function committedPlan(run: Run, commits: Commits, commit: string): Promise<DeployPlan> {
+export async function committedPlan(
+  run: RunPlace,
+  commits: Commits,
+  commit: string,
+): Promise<DeployPlan> {
   const { deps, plan, flags } = run;
   const path = toPosixRelative(deps.paths.root, deps.paths.files.plan);
   const entry = (await commits.files(commit)).find(
@@ -110,7 +116,11 @@ async function committedPlan(run: Run, commits: Commits, commit: string): Promis
 }
 
 /** Stops when `opscrew/` has changes that the commit checked out doesn't have. */
-async function requireCommitted(run: Run, commits: Commits, commit: string): Promise<void> {
+export async function requireCommitted(
+  run: Pick<RunPlace, "deps">,
+  commits: Commits,
+  commit: string,
+): Promise<void> {
   const { deps } = run;
   const git = await requireGitRepo(deps);
   const folder = `${toPosixRelative(deps.paths.root, deps.paths.artefactsDir)}/`;
@@ -138,8 +148,16 @@ async function requireCommitted(run: Run, commits: Commits, commit: string): Pro
   );
 }
 
+/** What changes from `running`, a commit that is here, to `commit`. */
+export const comparedWith = async (commits: Commits, running: string, commit: string) => ({
+  commit: running,
+  added: await commits.between(running, commit),
+  removed: await commits.between(commit, running),
+  changes: await commits.changes(running, commit),
+});
+
 /** What runs now, with what changes from it to `commit`. */
-async function runningNow(
+export async function runningNow(
   facts: ReleaseFacts,
   commits: Commits,
   commit: string,
@@ -155,13 +173,7 @@ async function runningNow(
       "Get it with `git fetch --all`, then release again. If it is gone for good, `--without-history` releases without that list.",
     );
   }
-  return {
-    kind: "known",
-    commit: running,
-    added: await commits.between(running, commit),
-    removed: await commits.between(commit, running),
-    changes: await commits.changes(running, commit),
-  };
+  return { kind: "known", ...(await comparedWith(commits, running, commit)) };
 }
 
 /** The jobs and steps called `name` in a parsed pipeline: by their key, or by their `name`. */
@@ -212,8 +224,8 @@ function named(paths: readonly string[]): string {
 }
 
 /** What the user might not expect of this release. */
-async function warningsOf(
-  run: Run,
+export async function warningsOf(
+  run: RunPlace,
   committed: DeployPlan,
   commits: Commits,
   commit: string,
@@ -258,12 +270,24 @@ async function warningsOf(
 }
 
 /** The lines a run reads its build's public values from. */
-const valueLines = (inputs: BuildInputs) =>
+export const valueLines = (inputs: Pick<BuildInputs, "public">) =>
   Object.entries(inputs.public).map(([name, value]) => `${name}=${value}`);
 
 /** `deploy@<host>` in the form of a URL, where an IPv6 address stands in brackets. */
 function repositoryUrl({ host }: ReleaseServer["reach"], plan: DeployPlan): string {
   return `ssh://deploy@${host.includes(":") ? `[${host}]` : host}${releaseRepository(plan)}`;
+}
+
+/** The commit that `named` is, or the one checked out. @throws OpsCrewError when there is none here. */
+export async function namedCommit(commits: Commits, named: string | undefined): Promise<string> {
+  const commit = await commits.resolve(named ?? "HEAD");
+  if (commit !== undefined) return commit;
+  throw named === undefined
+    ? refuse("The repository has no commit yet.", "Commit the app's files, then release.")
+    : refuse(
+        `${harmless(named)} is no commit, branch or tag on this computer.`,
+        "If it is at your Git host, get it with `git fetch`; `git log` lists the commits you have.",
+      );
 }
 
 /** Releases a commit to the environment `deps` belong to. */
@@ -277,18 +301,7 @@ export async function releaseApp(
   const released = await releasedEnvironment(deps, "release");
   const { plan, environment, flags } = released;
   return withCommits(deps, async (commits) => {
-    const named = options.commit ?? "HEAD";
-    const commit = await commits.resolve(named);
-    if (commit === undefined) {
-      throw refuse(
-        options.commit === undefined
-          ? "The repository has no commit yet."
-          : `${harmless(named)} is no commit, branch or tag on this computer.`,
-        options.commit === undefined
-          ? "Commit the app's files, then release."
-          : "If it is at your Git host, get it with `git fetch`; `git log` lists the commits you have.",
-      );
-    }
+    const commit = await namedCommit(commits, options.commit);
     const opened = await openRun(released);
     const { run } = opened;
     const { server } = run;
@@ -398,6 +411,7 @@ export async function releaseApp(
       );
     }
     await afterChange(change, approval, planHash, async () => {
+      await keepBuildValues(run, plan, inputs);
       const ended = await startAndFollow(run, {
         id,
         start: { commit, scriptSha256: rendered.scriptSha256, image },

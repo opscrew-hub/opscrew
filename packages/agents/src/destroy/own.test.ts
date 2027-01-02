@@ -374,7 +374,11 @@ describe.skipIf(!findExecutable("git"))("runDestroy on a server the user owns", 
     const s = await deployed();
     const file = s.deps.paths.files.plan;
     const plan = await readArtifact("plan", file);
-    const signedReleases = { id: "abcdefgh12345678" };
+    const signedReleases = {
+      id: "abcdefgh12345678",
+      repository: "ssh://git@github.com/acme/shop.git",
+      knownHosts: ["github.com ssh-ed25519 AAAA"],
+    };
     const recorded = { ...plan, deployment: { ...plan.deployment, signedReleases } };
     await writeArtifact("plan", file, recorded);
     const server = new FakeSignedServer(() => s.deps.clock.now());

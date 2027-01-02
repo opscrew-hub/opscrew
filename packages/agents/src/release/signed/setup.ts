@@ -56,6 +56,7 @@ import {
   repositoryHost,
 } from "./repository";
 import { needsTouch, type TestSignature, testSignature } from "./signing-key";
+import { buildValuesText } from "./values";
 
 /** What reaches the server and the Git host: tests give fakes. */
 export type SignedReleasesServices = Pick<ProvisionServices, "gitPlatform" | "remote" | "sleep"> &
@@ -171,35 +172,33 @@ interface Repository {
   from: PinnedHost["from"];
 }
 
-/** What the server has of the repository, which a change of the keys keeps: the host may be off. */
-function repositoryOnServer({ texts }: SignedReleasesLook): Repository | undefined {
-  const url = /^repository=(.+)$/m.exec(texts.settings ?? "")?.[1];
-  const knownHosts = (texts.knownHosts ?? "").split("\n").filter((line) => line !== "");
-  if (url === undefined || knownHosts.length === 0) return undefined;
+/** The repository as it was last approved, which a change of the keys keeps: the host may be off. */
+function approvedRepository({ deployment }: DeployPlan): Repository | undefined {
+  if (deployment.signedReleases === undefined) return undefined;
+  const { repository: url, knownHosts } = deployment.signedReleases;
   return {
     url,
     knownHosts,
     fingerprints: knownHosts.map((line) => hostKeyFingerprint(line.split(" ")[2] ?? "")),
-    from: "server",
+    from: "approved",
   };
 }
 
 async function repositoryAtHost(
   deps: PhaseDeps,
   host: RepositoryHost,
-  look: SignedReleasesLook,
+  approved: Repository | undefined,
 ): Promise<Repository> {
   const address = await repositoryAddress(host);
-  const { lines, fingerprints, from } = await pinnedHost(deps, address, look.texts.knownHosts);
+  const { lines, fingerprints, from } = await pinnedHost(
+    deps,
+    address,
+    approved?.knownHosts.join("\n"),
+  );
   return { url: address.url, knownHosts: lines, fingerprints, from };
 }
 
 // ---- The plan --------------------------------------------------------------------------------------
-
-const buildValuesText = async (deps: PhaseDeps, plan: DeployPlan): Promise<string> =>
-  Object.entries((await buildInputs(deps, plan, "server")).public)
-    .map(([name, value]) => `${name}=${value}\n`)
-    .join("");
 
 /** What the approval says of the test signature (FR-12314). */
 function testedText(
@@ -270,15 +269,15 @@ async function deployKeyFingerprint(deps: Pick<PhaseDeps, "paths">): Promise<str
 /**
  * Sets up the signed releases of `plan`, or brings the server in line with it; nothing for a plan without
  * the setting. Asks for one approval, of the host plan, which also names the key that OpsCrew then adds at
- * the Git host. With `host: "server"` the repository and the Git host's key stay as the server has them,
- * and the Git host isn't asked anything.
+ * the Git host. With `host: "approved"` the repository and the Git host's key stay as they were last
+ * approved, and the Git host isn't asked anything.
  * @throws OpsCrewError `PHASE_PRECONDITION` while the server shows a way around the signatures, without a
- * test signature that passes, or with `host: "server"` where nothing is set up; `APPROVAL_REFUSED`.
+ * test signature that passes, or with `host: "approved"` where nothing is set up; `APPROVAL_REFUSED`.
  */
 export async function ensureSignedReleases(
   deps: PhaseDeps,
   plan: DeployPlan,
-  input: SignedReleasesInput & { host: "ask" | "server" },
+  input: SignedReleasesInput & { host: "ask" | "approved" },
 ): Promise<SignedReleasesOutcome> {
   const signed = plan.environment?.signedReleases;
   if (signed === undefined) return { plan };
@@ -299,8 +298,8 @@ export async function ensureSignedReleases(
   const server = await signedReleasesServer(deps, plan, input.services);
   const { look } = server;
   const fresh = needsNewDeployment(look);
-  const there = repositoryOnServer(look);
-  if (host === undefined && (fresh || there === undefined)) {
+  const approved = approvedRepository(plan);
+  if (host === undefined && (fresh || approved === undefined)) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `The signed releases aren't set up on ${app}'s server yet, or what is there is broken. Nothing was changed.`,
@@ -308,7 +307,7 @@ export async function ensureSignedReleases(
     );
   }
   const repository =
-    host === undefined ? (there as Repository) : await repositoryAtHost(deps, host, look);
+    host === undefined ? (approved as Repository) : await repositoryAtHost(deps, host, approved);
 
   const installed = look.texts.allowedSigners ?? "";
   const added = signed.keys.filter(
@@ -336,7 +335,7 @@ export async function ensureSignedReleases(
         allowedSigners: files.allowed_signers,
         knownHosts: files.known_hosts,
         settings: files.settings,
-        buildValues: await buildValuesText(deps, plan),
+        buildValues: buildValuesText(await buildInputs(deps, plan, "server")),
       },
       deployment: id,
       keys: signed.keys.map(({ name, publicKey }) => ({
@@ -353,7 +352,10 @@ export async function ensureSignedReleases(
   );
   const recorded: DeployPlan = {
     ...plan,
-    deployment: { ...plan.deployment, signedReleases: { id } },
+    deployment: {
+      ...plan.deployment,
+      signedReleases: { id, repository: repository.url, knownHosts: repository.knownHosts },
+    },
   };
   const words = {
     title: fresh

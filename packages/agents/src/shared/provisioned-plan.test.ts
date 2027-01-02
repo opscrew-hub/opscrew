@@ -49,7 +49,11 @@ describe("whom the last apply opened the web ports to (108)", () => {
       provisionedPlanSha256(site, "0.2.18"),
     );
     // Feature 123: the id that the server's own run records.
-    const signedReleases = { id: "abcdefgh12345678" };
+    const signedReleases = {
+      id: "abcdefgh12345678",
+      repository: "ssh://git@github.com/acme/shop.git",
+      knownHosts: ["github.com ssh-ed25519 AAAA"],
+    };
     const signed: DeployPlan = { ...site, deployment: { ...site.deployment, signedReleases } };
     expect(provisionedPlanSha256(signed, "0.2.19")).toBe(provisionedPlanSha256(site, "0.2.19"));
   });

@@ -20,6 +20,7 @@ import { shortCommit } from "../release/show";
 import { previousOf } from "../rollback/released";
 import type { VersionView } from "../rollback/types";
 import { deployShell } from "./certificates";
+import { type SignedState, signedStatus } from "./signed";
 
 /** The last run of a release on the server, as `opscrew_status`'s data has it. */
 export type LastRelease = Pick<LastRun, "what" | "state"> & { commit?: string; at?: string };
@@ -30,6 +31,8 @@ export interface ReleasedReport {
   running?: VersionView;
   previous?: VersionView;
   lastRelease?: LastRelease;
+  /** The releases that the server picks up by itself. */
+  signed?: SignedState;
 }
 
 const HOW = {
@@ -76,7 +79,8 @@ export async function releasedDeploys(
   flag: string,
   services: Pick<ProvisionServices, "remote"> = {},
 ): Promise<ReleasedReport> {
-  const deploys = `  Deploys: yours, with \`opscrew release${flag}\``;
+  const signs = plan.environment?.signedReleases !== undefined;
+  const deploys = `  Deploys: yours, with \`opscrew release${flag}\`${signs ? `, or signed with \`opscrew release --sign${flag}\`` : ""}`;
   try {
     const shell = await deployShell(deps, plan, services);
     if (shell === undefined) {
@@ -88,6 +92,7 @@ export async function releasedDeploys(
     deps.reporter.step("Reading the releases on the server (read-only)");
     const facts = await releaseFacts({ shell }, plan);
     const list = await releasedVersions({ shell }, plan);
+    const { lines: signedLines, signed } = await signedStatus(shell, plan, flag);
     await deps.audit.append({
       kind: "remote-exec",
       actor: "opscrew",
@@ -106,9 +111,12 @@ export async function releasedDeploys(
             ...(run.commit === "" ? {} : { commit: run.commit }),
             ...(run.at === undefined ? {} : { at: run.at }),
           };
-    const data = lastRelease === undefined ? {} : { lastRelease };
+    const data = {
+      ...(lastRelease === undefined ? {} : { lastRelease }),
+      ...(signed === undefined ? {} : { signed }),
+    };
     if (facts.image === "") {
-      return { lines: ["  Running: nothing was released yet.", ...last, deploys], ...data };
+      return { lines: ["  Running: nothing was released yet.", ...last, ...signedLines, deploys], ...data };
     }
     const id = list.running ?? "";
     const running: ReleasedVersion = list.versions.find((version) => version.id === id) ?? {
@@ -125,6 +133,7 @@ export async function releasedDeploys(
           ? "  Before it: none kept"
           : `  Before it: ${versionWords(previous)}${previous.builtAt === undefined ? ", whose image is gone, so a rollback can't start it" : ""}`,
         ...last,
+        ...signedLines,
         deploys,
       ],
       running: viewOf(running),

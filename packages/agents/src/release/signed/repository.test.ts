@@ -99,7 +99,7 @@ describe("the Git host's key (123)", () => {
     const pinned = `git.example.com ${ed}\ngit.example.com ${rsa}\n`;
     expect(await pin([rsa], [other], pinned)).toMatchObject({
       lines: [`git.example.com ${ed}`, `git.example.com ${rsa}`],
-      from: "server",
+      from: "approved",
     });
     // A host with a new key is looked at like any other.
     expect(await pin([other], [other], pinned)).toMatchObject({ from: "computer" });

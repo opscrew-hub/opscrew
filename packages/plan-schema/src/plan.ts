@@ -3797,11 +3797,18 @@ const DeployPlanFieldsSchema = z.strictObject({
        */
       publicAdminPages: z.array(ProvisionedPublicAdminPageSchema).optional(),
       /**
-       * The signed releases on the app's server (feature 123), by the random id of their deployment,
-       * which each release's tag must name. Written when `opscrew provision` sets them up, and removed
-       * once nothing of them is left. Excluded from `provisionedPlanSha256`.
+       * The signed releases on the app's server (feature 123): the random id of their deployment, which
+       * each release's tag must name, the repository's SSH address and the Git host's SSH keys, all as
+       * the user approved them. Written when `opscrew provision` sets them up, and removed once nothing
+       * of them is left. Excluded from `provisionedPlanSha256`.
        */
-      signedReleases: z.strictObject({ id: z.string().regex(/^[a-z0-9]{16,64}$/) }).optional(),
+      signedReleases: z
+        .strictObject({
+          id: z.string().regex(/^[a-z0-9]{16,64}$/),
+          repository: z.string().startsWith("ssh://"),
+          knownHosts: z.array(z.string().regex(/^\S+ \S+ \S+$/)).min(1),
+        })
+        .optional(),
       lastApplyAt: IsoDateTimeSchema.optional(),
       /**
        * Whom the last successful apply opened ports 80 and 443 of the server OpsCrew created to:

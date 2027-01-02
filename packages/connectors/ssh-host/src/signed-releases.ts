@@ -370,8 +370,10 @@ export interface DesiredSignedReleases {
 }
 
 /** Why the server isn't ready for signed releases, for a first installation. */
-function findingsOf(desired: DesiredSignedReleases, look: SignedReleasesLook): HostFinding[] {
-  const { app, deployKey, oldKeys } = desired;
+export function signedReleasesFindings(
+  { app, deployKey, oldKeys }: Pick<DesiredSignedReleases, "app" | "deployKey" | "oldKeys">,
+  look: SignedReleasesLook,
+): HostFinding[] {
   const findings: HostFinding[] = [];
   const add = (code: string, message: string, hint: string) =>
     findings.push({ code, message, hint });
@@ -481,6 +483,29 @@ const TEXT_WORDS: Record<TextName, string> = {
   buildValues: "the public build values",
 };
 
+/**
+ * What of the signed releases on the server isn't as these texts say, each as a few words: a change of
+ * the files, the timer, the units or the read key. Empty when all is in place, and a text that is left
+ * out isn't compared.
+ */
+export function signedReleasesDifferences(
+  texts: Partial<SignedReleaseTexts>,
+  look: SignedReleasesLook,
+): string[] {
+  const different = TEXT_NAMES.filter((name) => {
+    const text = texts[name];
+    if (text === undefined || look.sums[name] === sha256Hex(text)) return false;
+    // A build without public values needs no file.
+    return text !== "" || look.sums[name] !== undefined;
+  });
+  return [
+    ...different.map((name) => TEXT_WORDS[name]),
+    ...(look.timer ? [] : ["the timer, which doesn't run"]),
+    ...(look.unitsChanged ? ["settings that somebody added to its units"] : []),
+    ...(look.readKey === undefined ? ["the key that reads the repository, which is missing"] : []),
+  ];
+}
+
 const ParamsSchema = z.strictObject({
   app: AppNameSchema,
   deployment: z.string().regex(DEPLOYMENT_RE),
@@ -520,18 +545,9 @@ export function planSignedReleases(
   const { app, texts, deployment, keys, repository, hostKeys } = desired;
   const fresh = needsNewDeployment(look);
   const sums = sumsOf(texts);
-  const different = TEXT_NAMES.filter((name) =>
-    name === "buildValues" && texts.buildValues === ""
-      ? (look.sums.buildValues ?? sums.buildValues) !== sums.buildValues
-      : look.sums[name] !== sums[name],
-  );
-  const inPlace =
-    !fresh &&
-    different.length === 0 &&
-    look.timer &&
-    !look.unitsChanged &&
-    look.readKey !== undefined;
-  const findings = findingsOf(desired, look);
+  const different = signedReleasesDifferences(texts, look);
+  const inPlace = !fresh && different.length === 0;
+  const findings = signedReleasesFindings(desired, look);
   const named = keys.map(({ name, fingerprint }) => `${name} ${fingerprint}`);
   const installed = installedSigners(look);
   const [added, removed] = [
@@ -544,12 +560,7 @@ export function planSignedReleases(
       ? look.installed
         ? `What is there can't go on safely${look.number === "broken" ? " (the number of its last release is gone)" : ""}, so it is set up anew: a release signed before this no longer counts.`
         : `A program of root's, ${SIGNED_RELEASES_PROGRAM}, looks each minute for a release tag and releases it when one of these keys signed it.`
-      : `Changed on the server: ${listText([
-          ...different.map((name) => TEXT_WORDS[name]),
-          ...(look.timer ? [] : ["the timer, which doesn't run"]),
-          ...(look.unitsChanged ? ["settings that somebody added to its units"] : []),
-          ...(look.readKey === undefined ? ["the key that reads the repository, made anew"] : []),
-        ])}. The versions that run stay.`,
+      : `Changed on the server: ${listText(different)}. The versions that run stay.`,
     ...(fresh || added.length === 0 ? [] : [`From now on ${listText(added)} can release too.`]),
     ...(fresh || removed.length === 0
       ? []

@@ -5,7 +5,7 @@
  * image is built and the public values it is built with.
  */
 import type { ApprovalRequest } from "@opscrew/contracts";
-import { canonicalJson, isPlanHash, sha256Hex } from "@opscrew/core";
+import { canonicalJson, isPlanHash, listText, sha256Hex } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { SUPPORTED_LOCKFILES } from "@opscrew/secops";
 import type { BuildPlace } from "./build/place";
@@ -24,9 +24,13 @@ export type Running =
   | { kind: "unnamed" }
   /** A commit that isn't on this computer, released over anyway (`--without-history`). */
   | { kind: "unknown"; commit: string }
+  /** The server wasn't reached, and this computer knows of no signed release (`--without-history`). */
+  | { kind: "unread" }
   | {
       kind: "known";
       commit: string;
+      /** The server wasn't reached: the commit is the one of this signed release, the last one here. */
+      assumed?: number;
       /** The commits that come, newest first. */
       added: CommitLine[];
       /** The commits that go, when the release goes back or to another branch. */
@@ -50,6 +54,23 @@ export interface ReleaseFactsShown {
   rendered: RenderedCheck;
   /** Said before the rest: what the user might not expect. */
   warnings: string[];
+  /** The release is a tag the user signs, and the server starts it by itself (`--sign`). */
+  signed?: SignedShown;
+}
+
+/** What the user is about to sign. */
+export interface SignedShown {
+  number: number;
+  tag: string;
+  action: "deploy" | "rollback";
+  /** The random id of the server's deployment. */
+  deployment: string;
+  /** How many hours the server may take it. */
+  hours: number;
+  /** The keys that count there, `laptop SHA256:…` each. */
+  keys: readonly string[];
+  /** The repository at the Git host that the tag is pushed to. */
+  repository: string;
 }
 
 /** Lockfiles that `opscrew scan` has no reader for, but a build installs from. */
@@ -89,7 +110,11 @@ export function releaseHash(facts: ReleaseFactsShown): string {
       environment,
       commit: line.commit,
       lastRun: facts.lastRun ?? null,
-      running: "commit" in running ? [running.kind, running.commit] : [running.kind],
+      running: [
+        running.kind,
+        ...("commit" in running ? [running.commit] : []),
+        ...("assumed" in running ? [`signed ${running.assumed}`] : []),
+      ],
       script: rendered.scriptSha256,
       build: build.place === "server" ? ["server", build.memoryMb] : ["computer"],
       values: sha256Hex(canonicalJson(facts.values)),
@@ -98,6 +123,7 @@ export function releaseHash(facts: ReleaseFactsShown): string {
       known: sha256Hex(canonicalJson(rendered.known)),
       uncompared: sha256Hex(canonicalJson(rendered.uncompared?.files ?? [])),
       pins: rendered.ownPins,
+      ...(facts.signed === undefined ? {} : { signed: { ...facts.signed } }),
     }),
   );
 }
@@ -136,15 +162,21 @@ function runningLines(facts: ReleaseFactsShown): string[] {
       return [
         `Running now: ${shortCommit(running.commit)}, which isn't on this computer. You chose to release without the list of what changed since.`,
       ];
+    case "unread":
+      return [
+        "Running now: not known, since this computer didn't reach the server and has no signed release. You chose to release without the list of what changed since.",
+      ];
     case "known": {
-      const { commit, added, removed, changes } = running;
+      const { commit, added, removed, changes, assumed } = running;
       const range = `${shortCommit(commit)} ${shortCommit(line.commit)}`;
       const important = changes.filter(({ path }) => decides(path, plan));
       const rest = changes.filter(({ path }) => !decides(path, plan));
       return [
-        commit === line.commit
-          ? "Running now: this same commit. It is built and started again."
-          : `Running now: ${shortCommit(commit)}`,
+        assumed !== undefined
+          ? `Running now: not read, since this computer didn't reach the server. The list is from ${shortCommit(commit)} on, the commit of signed release ${assumed}, the last one this computer has.`
+          : commit === line.commit
+            ? "Running now: this same commit. It is built and started again."
+            : `Running now: ${shortCommit(commit)}`,
         ...list(
           "Commits that come with this release",
           added.map(commitRow),
@@ -186,6 +218,23 @@ export function isReleaseRequest(request: ApprovalRequest): boolean {
   );
 }
 
+/** What the signature is for, and where the tag goes. */
+function signedLines({ signed }: ReleaseFactsShown): string[] {
+  if (signed === undefined) return [];
+  const { number, tag, hours, keys, repository } = signed;
+  return [
+    `Signed as:   release ${number} of this deployment, the tag ${tag}. Git on this computer signs it with your key once you approve.`,
+    `             The server takes it only from ${listText(keys)}.`,
+    `Good for:    ${hours} hours after you sign it, once`,
+    `Pushed to:   ${harmless(repository)}, with the commits it doesn't have yet. Who can read the repository can read them.`,
+    ...(signed.action === "rollback"
+      ? [
+          "Rollback:    the server starts the image it still has of this commit, or builds it again. The release command doesn't run, and the database stays as it is.",
+        ]
+      : []),
+  ];
+}
+
 /** What the files that differ only in the proxy's addresses or its certificate's check mean. */
 function knownLines({ known, proxy, provision }: RenderedCheck): string[] {
   if (known.length === 0) return [];
@@ -224,7 +273,7 @@ function knownLines({ known, proxy, provision }: RenderedCheck): string[] {
 
 /** The request `opscrew release` shows. */
 export function releaseRequest(facts: ReleaseFactsShown, planHash: string): ApprovalRequest {
-  const { plan, environment, line, build, rendered, warnings } = facts;
+  const { plan, environment, line, build, rendered, warnings, signed } = facts;
   const { differing, known, uncompared, ownPins } = rendered;
   const where =
     build.place === "server"
@@ -239,6 +288,7 @@ export function releaseRequest(facts: ReleaseFactsShown, planHash: string): Appr
     `Commit:      ${line.commit}`,
     `             ${harmless(line.subject)}`,
     `             ${harmless(line.author, 100)}, ${line.date}`,
+    ...signedLines(facts),
     `Built:       ${where} (${build.why})`,
     ...("slow" in build && build.slow !== undefined ? [`             ${build.slow}`] : []),
     ...(values.length === 0
@@ -274,12 +324,14 @@ export function releaseRequest(facts: ReleaseFactsShown, planHash: string): Appr
           ...uncompared.files.flatMap(shownDiff),
         ]),
     "",
-    "This approval works once: for this commit, built there with these values, on this server, over what it runs now.",
+    signed === undefined
+      ? "This approval works once: for this commit, built there with these values, on this server, over what it runs now."
+      : `This approval works once: for this commit, signed as release ${signed.number}.`,
     `Plan hash: ${planHash}`,
   ];
   return {
     kind: "remote-exec",
-    title: `${RELEASE_TITLE}${shortCommit(line.commit)} of ${plan.app.name} to ${environment}`,
+    title: `${RELEASE_TITLE}${shortCommit(line.commit)} of ${plan.app.name} to ${environment}${signed === undefined ? "" : `${signed.action === "rollback" ? " again, as a rollback" : ""}, signed as number ${signed.number}`}`,
     details: details.join("\n"),
     planHash,
     // Also when nothing could be said about a file: then nobody compared it.

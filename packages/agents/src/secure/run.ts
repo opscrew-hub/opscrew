@@ -73,6 +73,7 @@ import {
   readRenewalFailure,
 } from "../status/certificates";
 import { appDeployed } from "../status/run";
+import { signedReleasesChecks } from "../release/signed/check";
 import { pipelineGoneCheck } from "../status/server-secrets";
 import { verifyHosts } from "../verify/checks";
 import { githubContext } from "../verify/run";
@@ -742,6 +743,18 @@ async function secure(deps: PhaseDeps, options: RunSecureOptions): Promise<Secur
         ...(options.serverRemote !== undefined ? { remote: options.serverRemote } : {}),
         readNetworkFilter: options.readNetworkFilter ?? readNetworkFilter,
       })),
+    ];
+  }
+
+  if (sshHost !== undefined && hostChecksSkipped === undefined && !away) {
+    const on = remote;
+    hostChecks = [
+      ...hostChecks,
+      ...(await signedReleasesChecks(
+        deps,
+        plan,
+        on === undefined ? undefined : { remote: () => on },
+      )),
     ];
   }
 

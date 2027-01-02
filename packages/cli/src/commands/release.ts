@@ -1,4 +1,4 @@
-import { changeSigningKeys, releaseApp, startAgain } from "@opscrew/agents";
+import { changeSigningKeys, releaseApp, releaseSigned, startAgain } from "@opscrew/agents";
 import { OpsCrewError } from "@opscrew/core";
 import { readArtifact } from "@opscrew/plan-schema";
 import type { Command } from "commander";
@@ -13,6 +13,8 @@ import { checkApproveFlags } from "./provision";
 interface ReleaseFlags extends AppEnvFlags {
   /** `--again`: start the running version once more with the values its server has now. */
   again?: boolean;
+  /** `--sign`: sign a tag for the release, which the app's server picks up by itself. */
+  sign?: boolean;
   /** `--build server|computer`: where the image is built. */
   build?: string;
   /** `--build-memory <MB>`: the limit of a build on the server. */
@@ -74,6 +76,11 @@ export function register(program: Command, ctx: CliContext): void {
         "this computer when the server has too little memory free), starts it there and follows it.",
         "A lost connection doesn't stop a release: run the command again to follow it.",
         "",
+        "With --sign (environment.signedReleases) it shows the same, then Git on this computer signs a",
+        "tag for the release with your key and pushes it. The app's server finds it within a minute,",
+        "checks it and releases the commit, so this computer needs no way to the server. When it has",
+        "one, it follows the release.",
+        "",
         "With --again it builds nothing: it starts the version that runs once more, with the values",
         "its server has now, as after a changed value.",
       ].join("\n"),
@@ -82,6 +89,10 @@ export function register(program: Command, ctx: CliContext): void {
     .option(
       "--again",
       "Build nothing: start the running version again with the values its server has now",
+    )
+    .option(
+      "--sign",
+      "Sign a tag for the release with your key and push it: the app's server releases it by itself",
     )
     .option("--build <place>", "Where to build the image: server or computer (default: by memory)")
     .option("--build-memory <MB>", "The most memory a build on the server may use (default: 2048)")
@@ -110,6 +121,7 @@ export function register(program: Command, ctx: CliContext): void {
     if (
       again &&
       (commit !== undefined ||
+        flags.sign === true ||
         flags.withoutHistory === true ||
         place !== undefined ||
         memoryMb !== undefined)
@@ -118,6 +130,15 @@ export function register(program: Command, ctx: CliContext): void {
         "INVALID_INPUT",
         "--again starts the version that runs, without a build: it takes no commit and no option of a release.",
         { hint: "Leave --again out to release a commit." },
+      );
+    }
+    if (flags.sign === true && (place !== undefined || memoryMb !== undefined)) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        "With --sign the server builds the image by itself, within the limits it was set up with: --build and --build-memory don't go with it.",
+        {
+          hint: "Change environment.signedReleases.buildMemoryMb in opscrew/plan.yaml, then run `opscrew provision`. Or release over SSH, without --sign.",
+        },
       );
     }
     const { app, name, flag } = await chooseEnvironment(ctx, flags, "release");
@@ -161,7 +182,13 @@ export function register(program: Command, ctx: CliContext): void {
     const result = await runApprovalPlanOnly(ctx, flags.planOnly, () =>
       again
         ? startAgain(deps, approval)
-        : releaseApp(deps, {
+        : flags.sign === true
+          ? releaseSigned(deps, {
+              ...(commit === undefined ? {} : { commit }),
+              ...(flags.withoutHistory === true ? { withoutHistory: true } : {}),
+              ...approval,
+            })
+          : releaseApp(deps, {
             ...(commit === undefined ? {} : { commit }),
             build: {
               ...(place === undefined ? {} : { place }),

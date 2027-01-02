@@ -27,6 +27,10 @@ interface RollbackFlags extends AppEnvFlags {
   to?: string;
   list?: boolean;
   resume?: boolean;
+  /** `--sign`: sign a tag for the rollback, which the app's server picks up by itself. */
+  sign?: boolean;
+  /** `--without-history`, with `--sign`: without the list of what goes away. */
+  withoutHistory?: boolean;
   /** `--deploy`, with `--resume`: deploy the branch's latest commit now. */
   deploy?: boolean;
   /** `--yes`, with `--resume`: approve the resume when it changes only the GitHub setting. */
@@ -87,6 +91,7 @@ function checkFlags(
   }
   const others =
     flags.to !== undefined ||
+    flags.sign === true ||
     flags.resume === true ||
     flags.deploy === true ||
     flags.yes === true ||
@@ -101,6 +106,11 @@ function checkFlags(
       "--list stands alone: it only shows the versions there are, and changes nothing.",
       { hint: `Run \`${command} --list\`, then \`${command} --to <one of them>\`.` },
     );
+  }
+  if (flags.withoutHistory === true && flags.sign !== true) {
+    throw new OpsCrewError("INVALID_INPUT", "--without-history goes only with --sign.", {
+      hint: `Run \`${command}\` without it: the server says what it runs.`,
+    });
   }
   if (flags.yes === true && flags.resume !== true) {
     throw new OpsCrewError(
@@ -121,6 +131,7 @@ function checkFlags(
   if (
     flags.resume === true &&
     (flags.to !== undefined ||
+      flags.sign === true ||
       flags.allowOldSecrets !== undefined ||
       database !== undefined ||
       flags.confirm !== undefined ||
@@ -128,7 +139,7 @@ function checkFlags(
   ) {
     throw new OpsCrewError(
       "INVALID_INPUT",
-      "--resume takes no --to, --allow-old-secrets, --database, --confirm or --keep-queues: it ends the pause a rollback set, and a script gives --approve <hash>.",
+      "--resume takes no --to, --sign, --allow-old-secrets, --database, --confirm or --keep-queues: it ends the pause a rollback set, and a script gives --approve <hash>.",
       {
         hint: `Run \`${command} --resume\` (add --deploy to deploy the branch's latest commit now).`,
       },
@@ -293,6 +304,9 @@ export function register(program: Command, ctx: CliContext): void {
         "does. When the snapshot holds the app's queues, it asks whether to restore them too (jobs",
         "queued since are lost) or keep them as they are (--keep-queues). Settings and secrets stay;",
         "the release command never runs.",
+        "",
+        "With --sign (environment.signedReleases) Git on this computer signs a tag for it with your key",
+        "and pushes it, and the app's server goes back by itself. The database stays as it is.",
       ].join("\n"),
     )
     .option(
@@ -302,6 +316,14 @@ export function register(program: Command, ctx: CliContext): void {
     .option(
       "--list",
       "Show the versions there are, newest first, and whether deploys are paused (read-only)",
+    )
+    .option(
+      "--sign",
+      "Where the app's server releases what you sign: sign a tag for the rollback and push it, instead of starting it over SSH",
+    )
+    .option(
+      "--without-history",
+      "With --sign: roll back although the running version isn't known here, without the list of changes",
     )
     .option("--resume", "Turn the environment's automatic deploys back on after a rollback")
     .option("--deploy", "With --resume: also deploy the branch's latest commit now")
@@ -366,8 +388,10 @@ export function register(program: Command, ctx: CliContext): void {
         // A database choice that changes data: the name typed, or `--confirm` with `--approve`.
         wrapApprovals: (base, clock) =>
           new FlagConfirmation(base, {
-            kinds: ["promote", "k8s-apply"],
-            what: "a rollback that changes the database",
+            // A signed one's is a release's: the name approves deployment files OpsCrew didn't write.
+            kinds: flags.sign === true ? ["remote-exec"] : ["promote", "k8s-apply"],
+            what: flags.sign === true ? "the rollback" : "a rollback that changes the database",
+            ...(flags.sign === true ? { showInScript: true } : {}),
             names: confirm === undefined ? [] : [confirm],
             hashes,
             interactive: ctx.isInteractive,
@@ -383,6 +407,8 @@ export function register(program: Command, ctx: CliContext): void {
           ...(flags.to === undefined ? {} : { to: flags.to.trim() }),
           ...(flags.list === true ? { list: true } : {}),
           ...(flags.planOnly === true ? { planOnly: true } : {}),
+          ...(flags.sign === true ? { sign: true } : {}),
+          ...(flags.withoutHistory === true ? { withoutHistory: true } : {}),
           ...(flags.resume === true ? { resume: true } : {}),
           ...(flags.deploy === true ? { deploy: true } : {}),
           ...(approve === undefined ? {} : { approveHash: approve }),
@@ -423,6 +449,9 @@ export function register(program: Command, ctx: CliContext): void {
       }
       // The agent's reporter has said what runs now, what waits for a reviewer, and how to resume.
       const status = result.kind === "rolled-back" ? result.status : result.deployed?.status;
+      if (result.kind === "rolled-back" && result.signedRelease !== undefined && status === "waiting") {
+        printNextSteps(ctx, [`run \`opscrew status${flag}\` to see how the server took it.`]);
+      }
       if (status === "deployed") {
         printNextSteps(ctx, [`run \`opscrew verify${flag}\` to check the live site.`]);
       }

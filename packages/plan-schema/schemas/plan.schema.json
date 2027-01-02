@@ -7619,9 +7619,22 @@
             "id": {
               "type": "string",
               "pattern": "^[a-z0-9]{16,64}$"
+            },
+            "repository": {
+              "type": "string",
+              "format": "starts_with",
+              "pattern": "^ssh:\\/\\/.*"
+            },
+            "knownHosts": {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^\\S+ \\S+ \\S+$"
+              }
             }
           },
-          "required": ["id"],
+          "required": ["id", "repository", "knownHosts"],
           "additionalProperties": false
         },
         "lastApplyAt": {

@@ -129,3 +129,19 @@ export function releaseTagMessage({ deployment, number, action, expires }: Signe
   const until = `${expires.toISOString().slice(0, 19)}Z`;
   return `opscrew-release deployment=${deployment} number=${number} action=${action} expires=${until}`;
 }
+
+const TAG_MESSAGE =
+  /^opscrew-release deployment=([a-z0-9]+) number=(\d{1,9}) action=(deploy|rollback) expires=(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)$/;
+
+/** The release that `message` is {@link releaseTagMessage}'s line for; `undefined` for any other text. */
+export function parseReleaseTagMessage(message: string): SignedRelease | undefined {
+  const [, deployment, number, action, expires] = TAG_MESSAGE.exec(message) ?? [];
+  const until = new Date(expires ?? Number.NaN);
+  if (deployment === undefined || Number.isNaN(until.getTime())) return undefined;
+  return {
+    deployment,
+    number: Number(number),
+    action: action as SignedRelease["action"],
+    expires: until,
+  };
+}

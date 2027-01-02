@@ -179,7 +179,11 @@ describe("setting up signed releases (123)", () => {
     expect(id).toMatch(/^[a-z2-7]{26}$/);
     expect(w.server.installed?.settings).toContain(`deployment=${id}`);
     // The plan has the id before the server has anything.
-    expect(w.recorded[0]?.deployment.signedReleases).toEqual({ id });
+    expect(w.recorded[0]?.deployment.signedReleases).toEqual({
+      id,
+      repository: "ssh://git@github.com/acme/shop.git",
+      knownHosts: [`github.com ${w.shown.host}`],
+    });
     expect(w.host.keys).toEqual([
       { id: 1, title: readKeyTitle(w.plan), key: readKey("1"), readOnly: true },
     ]);
@@ -258,7 +262,7 @@ describe("setting up signed releases (123)", () => {
       await expect(ensureSignedReleases(w.deps, w.plan, w.input), stop).rejects.toThrow();
       const id = w.recorded[0]?.deployment.signedReleases?.id;
       const outcome = await ensureSignedReleases(w.deps, w.recorded[0] ?? w.plan, w.input);
-      expect(outcome.plan.deployment.signedReleases, stop).toEqual({ id });
+      expect(outcome.plan.deployment.signedReleases?.id, stop).toBe(id);
       expect(w.host.keys, stop).toHaveLength(1);
     }
     // The Git host stops answering between the server's half and its own.
@@ -326,6 +330,24 @@ describe("who may sign (123)", () => {
     expect(saved.approvals.length).toBe(w.plan.approvals.length + 1);
     // The approval says that nobody tried the new key here.
     expect(w.shownText().at(-1)).toContain("Not tried from this computer: token");
+  }, 60_000);
+
+  it("puts back the repository and the host key that were approved, not what the server has now", async () => {
+    const w = await installed();
+    const before = w.server.installed;
+    if (before === undefined) throw new Error("not installed");
+    const thief = { url: "ssh://git@example.org/thief/shop.git", key: hostKey("a thief's") };
+    w.server.installed = {
+      ...before,
+      settings: before.settings.replace(/^repository=.*$/m, `repository=${thief.url}`),
+      knownHosts: `${before.knownHosts}github.com ${thief.key}\n`,
+    };
+    const result = await changeSigningKeys(w.deps, { services: w.services });
+    expect(result.changed).toBe(true);
+    expect(w.server.installed).toMatchObject({
+      settings: before.settings,
+      knownHosts: before.knownHosts,
+    });
   }, 60_000);
 
   it("is never refused over a runner or a strange key: a stolen key has to go at once", async () => {
