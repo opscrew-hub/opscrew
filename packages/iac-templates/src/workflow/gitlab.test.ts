@@ -139,11 +139,11 @@ describe("GitLab CI pipeline rendering (042)", () => {
     expect(deployScript).toContain("OPSCREW_SSH_PRIVATE_KEY");
     expect(deployScript).toContain("OPSCREW_SSH_KNOWN_HOSTS");
     expect(deployScript).toContain("OPSCREW_APP_ENV");
-    expect(deployScript).toContain("cat > /srv/apps/shop/app.env");
+    expect(deployScript).toContain("cat > /srv/apps/shop/.upload/app.env");
     expect(deployScript).toContain("OPSCREW_SERVICE_DB_ENV");
-    expect(deployScript).toContain("cat > /srv/apps/shop/db.env");
+    expect(deployScript).toContain("cat > /srv/apps/shop/.upload/db.env");
     expect(deployScript).toContain("OPSCREW_SERVICE_CACHE_ENV");
-    expect(deployScript).toContain("cat > /srv/apps/shop/cache.env");
+    expect(deployScript).toContain("cat > /srv/apps/shop/.upload/cache.env");
     expect(deployScript).toContain("OPSCREW_ORIGIN_TLS");
     expect(deployScript).toContain("/srv/edge/tls/shop/origin.pem.new");
     expect(deployScript).toContain("/srv/edge/tls/shop/origin.key.new");
@@ -168,16 +168,16 @@ describe("GitLab CI pipeline rendering (042)", () => {
     const parsed = jobsOf(file.content);
     const deployScript = ((parsed.deploy?.script as string[] | undefined) ?? []).join("\n");
     expect(deployScript).toContain("OPSCREW_RELEASE_DB_ENV");
-    expect(deployScript).toContain("cat > /srv/apps/shop/release.db.env");
+    expect(deployScript).toContain("cat > /srv/apps/shop/.upload/release.db.env");
     expect(deployScript).toContain("Missing or empty OPSCREW_RELEASE_DB_ENV");
     expect(deployScript).toContain("opscrew provision");
     expect(deployScript.indexOf("Missing or empty OPSCREW_RELEASE_DB_ENV")).toBeLessThan(
-      deployScript.indexOf("cat > /srv/apps/shop/app.env"),
+      deployScript.indexOf("cat > /srv/apps/shop/.upload/app.env"),
     );
     expect(deployScript).toContain("OPSCREW_WORKER_DB_ENV");
-    expect(deployScript).toContain("cat > /srv/apps/shop/worker.db.env");
+    expect(deployScript).toContain("cat > /srv/apps/shop/.upload/worker.db.env");
     expect(deployScript).toContain("OPSCREW_SERVICE_DB_ENV");
-    expect(deployScript).toContain("cat > /srv/apps/shop/db.env");
+    expect(deployScript).toContain("cat > /srv/apps/shop/.upload/db.env");
   });
 
   it.skipIf(!SH_BIN)(
@@ -948,7 +948,8 @@ describe("GitLab CI: one pipeline per project (#126)", () => {
         "esac",
       ]);
       stub("scp", []);
-      stub("cp", []);
+      // The uploaded files aren't there, unlike the running version's `.env`.
+      stub("cp", ['case "$1" in .env) exec /bin/cp "$@" ;; esac']);
       stub("docker", [
         'case "$1" in pull) [ "${PULL_OK:-}" = 1 ] || exit 1 ;; esac',
         "cat > /dev/null",

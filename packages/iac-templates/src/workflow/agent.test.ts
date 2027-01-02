@@ -390,7 +390,10 @@ describe.skipIf(!shWorks())("the agent's lines on the server", { timeout: 180_00
     const script = [
       // As over SSH, the runner's environment stays on the runner: the run's id comes on stdin.
       'fake_ssh() { printf "%s\\n" "$*" >> "$WORK/ssh-args.log"; env -u GITHUB_RUN_ID -u OPSCREW_RUN_ID sh -c "$1"; }',
+      "set -e",
+      `mkdir -p ${dir}/.upload`,
       ...asRun(agentUploadLines(dir, ssh, plan)),
+      `mv -f ${dir}/.upload/agent.env ${dir}/agent.env`,
     ];
     return runSh(script, [], {
       WORK: work,

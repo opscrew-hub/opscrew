@@ -29,7 +29,7 @@ import { shellQuote } from "../runtime/services";
 import { agentSecretOf, agentVariablesOf, connectionLines, connectionParts } from "./agent-hosts";
 import { PIPELINE_FACTS } from "./git-host-facts";
 import { type DeployValue, deployValueEnv, readSecretName, storeReadLines } from "./secret-store";
-import { MOVE_HELD_TEST, printfFormat, provisionCommand } from "./shared";
+import { MOVE_HELD_TEST, printfFormat, provisionCommand, uploadDir } from "./shared";
 
 /** Per-environment bearer token secret for the game-server action agent (ADR 0043 D2). */
 export const GAME_AGENT_TOKEN_SECRET = "OPSCREW_GAME_AGENT_TOKEN";
@@ -386,7 +386,7 @@ export function gameAgentPrivateMkdir(agent: GameServerAgent, prefix = ""): stri
 
 /**
  * Upload step lines run as the `deploy` user on the app's server before `docker compose up`:
- * - writes `game-agent.env` via stdin with `umask 077` (never in command args or logs);
+ * - writes `game-agent.env` in the upload's folder via stdin with `umask 077` (never in command args or logs);
  * - records `OPSCREW_DEPLOY_UID` / `OPSCREW_DEPLOY_GID` in `.env` (idempotently, preserving other keys);
  * - pre-creates `game-data/<dataDir>`, `game-data/<dataDir>/<worldDir>` (when set), isolated
  *   sibling `game-backups/<backupLimits.dir>` (when set), `game-control/<dataDir>` (with
@@ -417,7 +417,7 @@ export function gameAgentUploadLines(
       : `if ${MOVE_HELD_TEST}; then mkdir -p ${gameAgentFolders(agent, { includeWorldDir: false }).join(" ")}; else mkdir -p ${allFolders}; fi${privateMkdir}`;
   const prepare = `${mkdir} && touch ${GAME_AGENT_AUDIT_LOG_FILE} && chmod 0640 ${GAME_AGENT_AUDIT_LOG_FILE}`;
   return [
-    `    printf '${GAME_AGENT_URL_VARIABLE}=%s\\n${GAME_AGENT_TOKEN_SECRET}=%s\\n' "${read.url}" "${read.token}" | ${on(`umask 077 && cat > ${dir}/${GAME_AGENT_ENV_FILE}`)}`,
+    `    printf '${GAME_AGENT_URL_VARIABLE}=%s\\n${GAME_AGENT_TOKEN_SECRET}=%s\\n' "${read.url}" "${read.token}" | ${on(`umask 077 && cat > ${uploadDir(dir)}/${GAME_AGENT_ENV_FILE}`)}`,
     `    ${on(`cd ${dir} && ${ids} && ${prepare}`)}`,
   ];
 }

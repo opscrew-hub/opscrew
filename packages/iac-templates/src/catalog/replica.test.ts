@@ -368,7 +368,7 @@ describe("the replication login", () => {
     for (const server of ["data", "standby"]) {
       const step = steps.find((s) => s.name === `Update the services on the server ${server}`);
       expect(step?.env?.OPSCREW_SERVICE_DB_ENV).toBe("${{ secrets.OPSCREW_SERVICE_DB_ENV }}");
-      expect(step?.run).toContain("/srv/apps/shop/db.env");
+      expect(step?.run).toContain("/srv/apps/shop/.upload/db.env");
     }
   });
 

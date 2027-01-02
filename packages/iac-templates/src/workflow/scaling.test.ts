@@ -502,20 +502,29 @@ describe.skipIf(!shWorks())(
       const values = `${BEFORE}\r\nLAST=no-newline-at-the-end`;
       writeFileSync(appFile("app.env"), values);
       writeFileSync(appFile("mask.re"), "(hello-from-before)");
-      const failed = runStep(plan, "Update the services on the server web-2", {
-        [copyServerEnvSecrets("web-2").appEnv]: NOW,
-        RUNNING,
-        MODE: "deploy",
-        SSH_FAIL_ON: "cat > /srv/apps/shop/mask.re",
-      });
+      const update = (failOn: string) =>
+        runStep(plan, "Update the services on the server web-2", {
+          [copyServerEnvSecrets("web-2").appEnv]: NOW,
+          RUNNING,
+          MODE: "deploy",
+          SSH_FAIL_ON: failOn,
+        });
+      // While its files are on their way, nothing the copy uses changes (#789).
+      const stopped = update("cat > /srv/apps/shop/.upload/mask.re");
+      expect(stopped.status).not.toBe(0);
+      expect(stopped.output).toContain("The version that runs there keeps its files as they were.");
+      expect(bytes("app.env")).toBe(values);
+      expect(bytes("mask.re")).toBe("(hello-from-before)");
+      expect(bytes("app.env.previous")).toBeUndefined();
+      // Then they are in place, and its services' script fails.
+      const failed = update("sh -s -- ghcr.io");
       expect(failed.status).not.toBe(0);
       expect(bytes("app.env.previous"), failed.output).toBe(values);
       expect(read("app.env")).toBe(NOW);
       const back = rollBack(plan, { VALUES_WEB_2: "failure" });
       expect(back.status).toBe(1);
       expect(bytes("app.env")).toBe(values);
-      // Its write of mask.re failed: the masking file stays as it was.
-      expect(bytes("mask.re")).toBe("(hello-from-before)");
+      expect(bytes("mask.re")).toBe("(hello-from-the-new-run|hello-from-before)");
       expect(existsSync(appFile(".values.before"))).toBe(false);
     });
 
@@ -830,7 +839,7 @@ describe.skipIf(!shWorks())(
       }
     });
 
-    it("keeps the kept copy when a copy in the put-back fails, and puts it back on the next try", () => {
+    it("keeps the kept copy when putting app.env back fails, and puts it back on the next try", () => {
       const plan = twoCopies();
       const steps = prepullBoth(plan);
       fakeBin(work, {
@@ -840,8 +849,19 @@ describe.skipIf(!shWorks())(
           'case "$*" in *"${CP_FAIL:-cp never fails}"*) echo "cp: cannot write" >&2; exit 1 ;; esac',
           'command -p cp "$@"',
         ].join("\n"),
+        // With PUT_FAIL, app.env's text goes neither into the file nor in its place.
+        ...Object.fromEntries(
+          ["dd", "mv"].map((name) => [
+            name,
+            [
+              "#!/bin/sh",
+              `case "$*" in *.values.before/app.env*) if [ -n "\${PUT_FAIL:-}" ]; then echo "${name}: cannot write" >&2; exit 1; fi ;; esac`,
+              `command -p ${name} "$@"`,
+            ].join("\n"),
+          ]),
+        ),
       });
-      const failed = rollBack(steps, { ...BOTH, CP_FAIL: ".values.before/app.env app.env" });
+      const failed = rollBack(steps, { ...BOTH, PUT_FAIL: "1" });
       expect(failed.status).toBe(1);
       expect(failed.output).toContain(
         "::error::The deploy stopped before the new version started, and OpsCrew could not put back the values the app runs with (app.env and mask.re) on every server where this run wrote them. Run the deploy again.",

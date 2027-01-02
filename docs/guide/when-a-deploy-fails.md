@@ -58,6 +58,30 @@ say to re-run the workflow instead: open the run and choose **Re-run failed jobs
 
 The image scan only reports. A scan that can't run doesn't stop the deploy.
 
+## The server's disk is full
+
+The image builds, but the server has no room left for the new version's files.
+
+**What you see.** The step that uploads the runtime files (or the one of an extra server or a copy of
+the app) fails with:
+
+```text
+The disk of the app's server is full, so OpsCrew could not put the new version's files there. The
+version that runs there keeps its files as they were. Free some space on it (docker system df shows
+what Docker uses; opscrew snapshot delete removes snapshots you no longer need) or give it a larger
+disk, then run the deploy again.
+```
+
+**The state of the app.** That server still has the running version's files, whole: its Compose file, its
+settings and its `.env` files. A deploy first sends everything to `.upload` in the app's folder, and
+puts it in place only once all of it is there. So a restart of the server starts the version that
+ran. A connection lost in the middle of the upload changes nothing either. With several servers, each
+gets its files in turn, so one before it may already have the new ones; the next deploy brings the
+others to them.
+
+**What to do.** Free some space, then re-run the failed jobs. You don't have to remove `.upload`: the
+next deploy does.
+
 ## The new version fails its health check
 
 The image builds, but the new version crashes on start, or `/api/health` answers with an error.

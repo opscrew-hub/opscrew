@@ -256,11 +256,8 @@ describe("the workflow", () => {
     expect(all).toContain('if [[ "$COPY_OUTCOME_WEB_2" != skipped ]]; then');
   });
 
-  it("renders a canary with more copies than its rollback script has room for inline", () => {
-    for (const web of [
-      ["web-2", "web-3"],
-      ["web-2", "web-3", "web-4"],
-    ]) {
+  it("gives a canary's rollback script each copy's outcome in the step's environment", () => {
+    for (const web of [["web-2"], ["web-2", "web-3"], ["web-2", "web-3", "web-4"]]) {
       const all = text(plan({ scaled: false, canary: true, web }));
       for (const server of web) {
         const id = server.replace("-", "_");
@@ -269,16 +266,6 @@ describe("the workflow", () => {
         expect(all).toContain(`if [[ "$${name}" != skipped ]]; then`);
       }
     }
-  });
-
-  it("keeps the outcome in a canary's rollback script while that has room", () => {
-    const all = text({
-      ...plan({ scaled: false, canary: true }),
-      processes: { workers: [], cron: [] },
-    });
-    expect(all).not.toContain("COPY_OUTCOME_");
-    // biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression, not a template
-    expect(all).toContain('if [[ "${{ steps.copy_web_2.outcome }}" != skipped ]]; then');
   });
 
   it("has none of it without scaled workers", () => {

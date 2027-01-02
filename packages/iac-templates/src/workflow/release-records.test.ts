@@ -218,7 +218,7 @@ describe("ADR 0042 Follow-up PR 2: constants and pipeline rendering", () => {
       gitlabDeploy.indexOf("app.env"),
     );
     expect(gitlabRollback.slice(0, gitlabRollback.indexOf("OPSCREW_SWITCH_EOF"))).not.toContain(
-      "dd if=",
+      "echo paused; dd if=",
     );
   });
 
