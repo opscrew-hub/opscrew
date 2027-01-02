@@ -18,6 +18,7 @@ import { localPlan } from "../localhost/__fixtures__/computer";
 import { appFolder } from "../localhost/services";
 import type { GitHubApi } from "../provision/types";
 import { updateServerAddresses } from "../shared";
+import { FakeHold } from "../shared/__fixtures__/app-hold";
 import { assembleAppEnv, dotenvLine, type GeneratedValues } from "../shared/app-env";
 import { generatedValuesFile } from "../shared/app-secrets";
 import { DATA_IPV4, everythingShown, gitRemote, stagingPlan } from "../snapshot/__fixtures__/world";
@@ -57,6 +58,9 @@ class FakeServer {
   private approval: string | undefined;
   private previous: string | undefined;
 
+  /** The app's hold there, which `rotate.sh` ends with its last step. */
+  readonly hold = new FakeHold((step) => this.log.push(`app ${step}`));
+
   constructor(private readonly log: string[]) {}
 
   remote = (host: string): RemoteExec => ({
@@ -69,6 +73,8 @@ class FakeServer {
     if (match?.[1] === undefined) throw new Error(`unexpected command: ${wrapped}`);
     const command = unquote(match[1]);
     this.commands.push(command);
+    const held = command === "sh -s" ? this.hold.answer(command, input) : undefined;
+    if (held !== undefined) return held;
     // Its read-only look at what a rotation needs: all is there.
     if (command.startsWith("# OpsCrew: what a rotation needs here")) return ok();
     if (command.includes(".encrypted-env-names")) return { exitCode: 44, stdout: "", stderr: "" };
@@ -100,6 +106,7 @@ class FakeServer {
         stderr: "The app's switch failed: it did not get healthy.",
       };
     }
+    this.hold.line = undefined;
     if (action === "undo") {
       if (this.previous !== undefined) this.appEnv = this.previous;
       return ok();
@@ -274,6 +281,7 @@ describe("rotateServices with the app's own secrets", () => {
     expect(w.server.inputs[0]?.replace(/\n$/, "").split("\n")).toHaveLength(1);
     expect(w.log).toEqual([
       "github pause",
+      "app hold",
       "github secret OPSCREW_STAGING_APP_ENV",
       "app rotate",
       "github resume",

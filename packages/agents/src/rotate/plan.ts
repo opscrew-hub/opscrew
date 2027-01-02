@@ -548,12 +548,11 @@ export async function approveUndo(
       ? ["No server runs them: the new values are forgotten on this computer."]
       : [
           input.host.holds,
-          ...(input.host.undoesSecretsFirst ? [back] : []),
+          back,
           ...input.runs.map(
             (run) =>
               `On ${serverWords(run.server)} (rotate.sh --undo): the old env files back, ${run.server === APP_SERVER && linuxGsmOf(plan) === undefined ? "each service's change undone and the app switched back to the old values" : "each service's change undone"}, where the rotation began there.`,
           ),
-          ...(input.host.undoesSecretsFirst ? [] : [back]),
           "Deploys resume, and the new values are forgotten on this computer.",
         ].map((line, i) => `${i + 1}. ${line}`);
   await requestApproval(deps, {

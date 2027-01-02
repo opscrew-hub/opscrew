@@ -887,10 +887,10 @@ async function rotateOnServers(
 }
 
 /**
- * The undo of the unfinished rotation, with the app's deploys kept away: on multi-copy plans, copy
- * servers first in reverse order, then the app's server, then backing extra servers; otherwise the
- * app's server first, then each extra server, then the deploy secrets with the old values, or before the
- * servers where their undo ends what keeps the deploys away (`ServicesHost.undoesSecretsFirst`).
+ * The undo of the unfinished rotation, with the app's deploys kept away: the deploy secrets with the
+ * old values first, as each server's undo ends its hold and a deploy may run there again. Then on
+ * multi-copy plans the copy servers in reverse order, the app's server and the backing extra
+ * servers; otherwise the app's server and each extra server.
  */
 async function undoOnServers(
   rotation: Rotation,
@@ -907,19 +907,15 @@ async function undoOnServers(
         ...runs.filter((run) => !copies.includes(run.server)),
       ]
     : runs;
-  const secretsBack = async () => {
+  try {
     deps.reporter.step(`Putting the old values back in the deploy secrets ${placeOf(rotation)}`);
     await replaceSecrets(rotation, secrets);
     await rotation.host.settled(rotation.held);
-  };
-  try {
-    if (rotation.host.undoesSecretsFirst) await secretsBack();
     for (const run of ordered) {
       deps.reporter.step(`Putting the old values back on ${serverWords(run.server)}`);
       await runScript(rotation, run, "undo");
     }
     await bringCreatedCopies(deps, plan, hostOf(rotation, APP_SERVER).run);
-    if (!rotation.host.undoesSecretsFirst) await secretsBack();
   } catch (error) {
     throw continued(error, {
       said: `The old and the new values stay on this computer until the rotation is done or undone, and ${rotation.host.stays} until \`${again} --undo\` or \`${again}\` finishes.`,
@@ -1479,6 +1475,7 @@ async function runRotation(
       again,
       flags,
       undo: options.undo === true,
+      switched: from === "switched",
       servers: [...hosts.values()].map(({ shell }) => shell),
       unseen: look.unseenDeploy !== undefined,
       requireCurrent: async () => {

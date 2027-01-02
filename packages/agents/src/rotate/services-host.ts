@@ -1,12 +1,14 @@
 /**
  * The Git host of a rotation on servers (`./server`): where its deploy secrets are, and what keeps
- * every deploy away while the services and the app have different values.
- * - On GitHub the repository variable `OPSCREW_DEPLOY_PAUSED` makes the workflow skip its deploy.
- * - On any other host (#775) it is the app's hold on each server the rotation changes (ADR 0042,
- *   "one hold"), saying `rotation <hash>`: the one `rotate.sh` takes, goes on under and ends there.
- *   Taken before the first secret changes, it stops every deploy, whichever version of OpsCrew
- *   wrote its script. A deploy reads its secrets when it starts, so OpsCrew waits for those that run
- *   before it changes a secret, and again after: none that read the old ones outlives the hold.
+ * every deploy away while the services and the app have different values: the app's hold on each
+ * server the rotation changes (ADR 0042, "one hold"), saying `rotation <hash>`: the one `rotate.sh`
+ * takes, goes on under and ends there. Taken before the first secret changes, it stops every deploy
+ * before that writes anything there (`./pipeline-hold`). A deploy reads its secrets when it starts,
+ * so OpsCrew waits for those that run before it changes a secret, and again after: none that read
+ * the old ones outlives the hold.
+ *
+ * On GitHub the repository variable `OPSCREW_DEPLOY_PAUSED` makes the workflow skip its deploy
+ * besides; only the deploy of an image someone names by hand doesn't look at it.
  */
 import { durationText, HOLD_FILE, listText, OpsCrewError, realSleep } from "@opscrew/core";
 import {
@@ -16,6 +18,7 @@ import {
   ROTATE_STATE,
 } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan, secretsOnServer } from "@opscrew/plan-schema";
+import { ServerBusyError } from "../benchmark/refusal";
 import type { PhaseDeps } from "../context";
 import { requireNoOtherPause, withDeploysPausedUntilDone } from "../move/deploys";
 import type { MoveShell } from "../move/shells";
@@ -25,12 +28,13 @@ import { appSetUp, requireKnownValues, requireNewestValues } from "../provision/
 import { deploySecretPlace, setSecretAt } from "../provision/secrets";
 import type { ProvisionServices } from "../provision/types";
 import { HeldByOtherError, type Holder, releaseHold, takeHold } from "../shared/app-hold";
-import { deployPauseOf } from "../shared/deploy-pause";
+import { deployPauseOf, waitForDeploys } from "../shared/deploy-pause";
 import { deployWaitMs } from "../shared/deploy-run";
 import { continued, reasonOf } from "../shared/errors";
 import { hostDeploy } from "../shared/host-deploy";
 import { serverWords } from "../shared/server-address";
 import { pollUntil } from "../shared/wait";
+import { requirePipelineStopsAtHold } from "./pipeline-hold";
 import { platformHost, platformSecretsText } from "./platform-host";
 
 /** The time between two looks at the host's deploys. */
@@ -43,6 +47,8 @@ export interface HeldRun {
   again: string;
   flags: string;
   undo: boolean;
+  /** The app's server finished: it runs on the new values, and the rotation only goes forward. */
+  switched: boolean;
   /** The servers it changes, the app's own first. */
   servers: readonly MoveShell[];
   /** OpsCrew can't see the host's deploys: its approval said so. */
@@ -68,11 +74,6 @@ export interface HostWords {
   upload: string;
   /** What storing them changes besides, for the approval. */
   notes: readonly string[];
-  /**
-   * An undo puts the old secrets back before the servers, whose own undo ends the hold: after it the
-   * next deploy may run. On GitHub the pause outlives both.
-   */
-  undoesSecretsFirst: boolean;
 }
 
 /** What a rotation on servers needs of the repository's Git host. */
@@ -101,15 +102,17 @@ export interface RotationRepository {
 
 type Waits = Pick<ProvisionServices, "sleep" | "now">;
 
+/** What the hold does, in the approval. */
+const HELD_WORDS = `The app is held on each server this changes (${HOLD_FILE} in its folder), so a deploy that starts meanwhile stops there and says why. Each server's hold ends with its last step.`;
+
 /** GitHub, in the approval. */
 export const GITHUB_WORDS: HostWords = {
   name: "GitHub",
-  holds: `Deploys are paused in GitHub (the repository variable ${DEPLOY_PAUSED_VARIABLE}) until the end, once no deploy runs.`,
+  holds: `Deploys are paused in GitHub (the repository variable ${DEPLOY_PAUSED_VARIABLE}) until the end, once no deploy runs. ${HELD_WORDS}`,
   secretsText: (names, environment) =>
     `GitHub's secret${names.length === 1 ? "" : "s"} ${listText(names)}${environment === undefined ? "" : ` (in the GitHub environment ${environment})`}`,
   upload: "encrypted on this computer before upload",
   notes: [],
-  undoesSecretsFirst: false,
 };
 
 /** The Git host of `plan`'s rotation. */
@@ -121,6 +124,12 @@ export async function servicesHost(
 ): Promise<ServicesHost> {
   if (platform !== undefined) return heldHost(deps, plan, platform, waits);
   if (github === undefined) throw new Error("A rotation on servers needs the repository's host.");
+  /** Waits until no deploy runs; `outcome` says what is true when one still does. */
+  const idle = (run: HeldRun, outcome: string) =>
+    waitForDeploys(deps, github, plan, waits, {
+      outcome,
+      hint: `Let it end (https://github.com/${github.owner}/${github.repo}/actions), then run \`${commandOf(run)}\` again.`,
+    });
   return {
     ...GITHUB_WORDS,
     stays: `the app's deploys stay paused (${DEPLOY_PAUSED_VARIABLE})`,
@@ -134,14 +143,25 @@ export async function servicesHost(
       setSecretAt(deps, github, deploySecretPlace(plan, name), value, undefined, {
         fromServer: true,
       }),
-    settled: async () => {},
+    settled: (run) => idle(run, "no server was changed: it may have read the secrets from before."),
     whileHeld: async (run, window) => {
-      let stale = false;
+      let unchanged = false;
       const ready = () =>
-        run.requireCurrent().catch((error: unknown) => {
-          stale = true;
-          throw error;
-        });
+        holdServers(
+          deps,
+          plan,
+          {
+            ...run,
+            onUnchanged: async () => {
+              unchanged = true;
+            },
+          },
+          async () => {
+            // One with a named image may have started before the hold, whatever the pause says.
+            await idle(run, "nothing was changed on the servers.");
+            await run.requireCurrent();
+          },
+        );
       try {
         await withDeploysPausedUntilDone(
           deps,
@@ -154,7 +174,7 @@ export async function servicesHost(
       } catch (error) {
         // Its own pause is gone again, so it may be planned anew; one that stayed is its alone.
         const paused = () => deployPauseOf(github, plan).catch(() => "unknown");
-        if (stale && (await paused()) === undefined) await run.onUnchanged();
+        if (unchanged && (await paused()) === undefined) await run.onUnchanged();
         throw error;
       }
     },
@@ -163,7 +183,7 @@ export async function servicesHost(
 
 const commandOf = (run: HeldRun): string => `${run.again}${run.undo ? " --undo" : ""}`;
 
-/** A host without a pause of its own: the app's hold on its servers keeps the deploys away. */
+/** A host without a pause of its own: only the app's hold on its servers keeps the deploys away. */
 async function heldHost(
   deps: PhaseDeps,
   plan: DeployPlan,
@@ -204,13 +224,15 @@ async function heldHost(
 
   return {
     name,
-    holds: `Once no deploy runs, the app is held on each server this changes (${HOLD_FILE} in its folder), so a deploy that starts meanwhile stops there and says why. Each server's hold ends with its last step.`,
+    holds: `OpsCrew waits until no deploy runs. ${HELD_WORDS}`,
     stays: `deploys stop at the app's hold on its servers (${HOLD_FILE})`,
     secretsText: (names) => platformSecretsText(host, names),
     upload: "sent over HTTPS",
     notes: secretsOnServer(plan) ? [] : host.notes,
-    undoesSecretsFirst: true,
-    requireFree: async () => {},
+    requireFree: async (own, again, flags) => {
+      if (own === undefined)
+        await requirePipelineStopsAtHold(deps, plan, { host: name, again, flags });
+    },
     requireNewest: async (again, names) => {
       if (secretsOnServer(plan)) return;
       await requireKnownValues(deps, plan, {
@@ -275,7 +297,8 @@ async function holdServers(
         flags,
         ...(refuseNew === undefined ? {} : { refuseNew }),
       }).catch((error: unknown) => {
-        if (error instanceof HeldByOtherError) mine.pop();
+        // Nothing was taken there.
+        if (error instanceof HeldByOtherError || error instanceof ServerBusyError) mine.pop();
         throw error;
       });
       if (taken === "ours") {
@@ -317,10 +340,12 @@ async function holdServers(
 
 /** What stops a new hold on `server`: the rotation is past the point where `run` may begin there. */
 function refusalOf(
-  { hash, again, undo }: HeldRun,
+  { hash, again, undo, switched }: HeldRun,
   server: string,
 ): { test: string; message: string; hint: string } | undefined {
   const where = serverWords(server);
+  // Every deploy since then had the new secrets, and going on is the only way left.
+  if (switched) return undefined;
   if (!undo) {
     return {
       test: `grep -qs '^${hash} ' ${ROTATE_STATE}`,
