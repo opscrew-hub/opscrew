@@ -178,6 +178,10 @@ export const TARGET_WORDS: Readonly<Record<RotationTarget, string>> = {
   kubernetes: "in your cluster",
 };
 
+/** What a finished rotation says of the old values: a database ends no session that is open. */
+export const OLD_VALUES_ENDED =
+  "the old ones no longer work for a new login. A session someone opened with them before goes on until it ends.";
+
 /** True when `a` and `b` name the same credentials, in any order. */
 export function sameNames(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && [...a].sort().join(" ") === [...b].sort().join(" ");

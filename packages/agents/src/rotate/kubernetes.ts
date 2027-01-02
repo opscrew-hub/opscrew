@@ -376,6 +376,7 @@ export async function rotateKubernetesSecrets(
   const details = deps.redactor.redact(
     [
       describeK8sPlan(planResult, plan),
+      `Afterwards ${recoveryCopyText(plan)}`,
       "Managed Secrets are updated in memory over TLS and Deployments roll out with zero downtime via the updated opscrew.dev/secret-hash annotation.",
     ].join("\n"),
   );
