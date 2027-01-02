@@ -69,4 +69,5 @@ a key that can change the balancer.
 - **SC-12604:** a lost main server is replaced in the test while a client keeps calling the app, and none of its
   requests fails because of the replacement.
 - **SC-12605:** plans without these combinations, and existing ones on Hetzner and DigitalOcean, render
-  byte-identical files and host plans.
+  byte-identical files and host plans. Two things differ: the deploy script of a copy behind an existing
+  balancer finds its proxy among two addresses, and a server that autoscales asks to approve a new controller program.
