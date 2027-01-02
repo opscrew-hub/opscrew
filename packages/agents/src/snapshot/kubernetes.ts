@@ -4,6 +4,7 @@
  * in the cluster, so `snapshot list` and `snapshot delete` work on that place alone.
  */
 import {
+  assertNotHeld,
   fetchJobPodLogs,
   type JobWords,
   type K8sClient,
@@ -128,8 +129,15 @@ export async function snapshotBeforeClusterRelease(
   return [`Took the snapshot ${about.id} before the release.`, ...warnings].join(" ");
 }
 
-/** Stops before a snapshot that this plan, or the namespace as it is, can't take. */
-async function requireReady(run: SnapshotRun, client: K8sClient): Promise<void> {
+/**
+ * Stops before what needs the copies' place and the databases in the namespace, which this plan, or the
+ * namespace as it is, doesn't have. `nothing` didn't happen, and `again` is the command.
+ */
+export async function requireReady(
+  run: SnapshotRun,
+  client: K8sClient,
+  { nothing, again }: { nothing: string; again: string },
+): Promise<void> {
   const { plan, flags } = run;
   const { namespace } = kubernetesTarget(plan);
   const offsite = snapshotOffsiteOf(plan);
@@ -137,9 +145,9 @@ async function requireReady(run: SnapshotRun, client: K8sClient): Promise<void> 
   if (offsite === undefined || secret === undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `No snapshot stays in the cluster, and the plan doesn't say where the copies go. ${NOTHING_TAKEN}`,
+      `No snapshot stays in the cluster, and the plan doesn't say where the copies go. ${nothing}`,
       {
-        hint: `Turn them on with \`opscrew snapshot offsite on${flags}\`, run \`opscrew provision${flags}\`, then \`opscrew snapshot${flags}\` again.`,
+        hint: `Turn them on with \`opscrew snapshot offsite on${flags}\`, run \`opscrew provision${flags}\`, then \`${again}\` again.`,
       },
     );
   }
@@ -156,12 +164,37 @@ async function requireReady(run: SnapshotRun, client: K8sClient): Promise<void> 
     if (live !== undefined && keys.every((key) => key in data)) continue;
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `The namespace "${namespace}" isn't set up for the plan's snapshots yet: what the Secret ${name} must hold isn't there. ${NOTHING_TAKEN}`,
+      `The namespace "${namespace}" isn't set up for the plan's snapshots yet: what the Secret ${name} must hold isn't there. ${nothing}`,
       {
-        hint: `Run \`opscrew provision${flags}\` first, then \`opscrew snapshot${flags}\` again.`,
+        hint: `Run \`opscrew provision${flags}\` first, then \`${again}\` again.`,
       },
     );
   }
+}
+
+/**
+ * Takes a snapshot of the databases in the cluster and returns its record. With `keepOld` none of the
+ * older copies is deleted after it.
+ */
+export async function snapshotNow(
+  run: SnapshotRun,
+  client: K8sClient,
+  o: { keepOld?: boolean; again?: string; wait: K8sWaitOptions | undefined },
+): Promise<About> {
+  const { deps, plan, flags } = run;
+  const job = renderSnapshotJob(plan, "manual", { keepOld: o.keepOld === true }) as K8sResource;
+  const { about, warnings } = await runSnapshot(
+    client,
+    kubernetesTarget(plan).namespace,
+    snapshotJobFor(job, {
+      run: snapshotIdAt(deps.clock.now()),
+      image: deployedImage(await liveAppDeployment(client, plan)),
+    }),
+    snapshotJobWords(`run \`${o.again ?? `opscrew snapshot${flags}`}\` again`),
+    o.wait,
+  );
+  for (const warning of warnings) deps.reporter.warn(deps.redactor.redact(warning));
+  return about;
 }
 
 /**
@@ -176,22 +209,15 @@ export async function takeInCluster(
 ): Promise<TakenSnapshot> {
   const { deps, plan, flags, services } = run;
   const { client } = await resolveK8sClient(deps, plan, services.kubernetes);
-  await requireReady(run, client);
-  const job = renderSnapshotJob(plan, "manual") as K8sResource;
-  const { namespace } = kubernetesTarget(plan);
+  const again = `opscrew snapshot${flags}`;
+  await requireReady(run, client, { nothing: NOTHING_TAKEN, again });
+  await assertNotHeld(client, kubernetesTarget(plan).namespace, {
+    app: plan.app.name,
+    environment: run.environment,
+  });
   await show();
   deps.reporter.step("Taking the snapshot in your cluster");
-  const { about, warnings } = await runSnapshot(
-    client,
-    namespace,
-    snapshotJobFor(job, {
-      run: snapshotIdAt(deps.clock.now()),
-      image: deployedImage(await liveAppDeployment(client, plan)),
-    }),
-    snapshotJobWords(`run \`opscrew snapshot${flags}\` again`),
-    services.kubernetes?.wait,
-  );
-  for (const warning of warnings) deps.reporter.warn(deps.redactor.redact(warning));
+  const about = await snapshotNow(run, client, { wait: services.kubernetes?.wait });
   await deps.audit.append({
     kind: "provider-call",
     actor: "opscrew",

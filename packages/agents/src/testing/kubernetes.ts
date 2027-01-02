@@ -252,6 +252,8 @@ export class FakeK8sCluster {
     query?: Record<string, string | number | boolean | undefined>;
   }> = [];
 
+  /** How many objects were created, which each one's uid counts. */
+  private made = 0;
   private readonly overPrivileged: boolean;
   private readonly missingRbacVerbs: ReadonlySet<string>;
   private readonly deniedResources: ReadonlySet<string>;
@@ -438,6 +440,8 @@ export class FakeK8sCluster {
 
         if (req.method === "POST") {
           const body = JSON.parse(req.body ?? "{}") as K8sResource;
+          this.made += 1;
+          body.metadata.uid = `made-${this.made}`;
           if (body.kind === "Job") {
             const withStatus: K8sResource = {
               ...structuredClone(body),

@@ -122,10 +122,14 @@ const POSTGRES_SWAP: DatabaseSwap = {
   back: (host) =>
     `there="$(${psqlEach(host, [`SELECT count(*) FROM pg_database WHERE datname = '${POSTGRES_ASIDE}'`], " -At")})" && { [ "$there" = 0 ] || ${psqlEach(host, ["DROP DATABASE IF EXISTS app WITH (FORCE)", `ALTER DATABASE ${POSTGRES_ASIDE} RENAME TO app`])}; } && ${loginsLoadLeft(host)}`,
   done: (host) =>
-    psqlEach(host, [
-      "SET client_min_messages = warning",
-      `DROP DATABASE IF EXISTS ${POSTGRES_ASIDE} WITH (FORCE)`,
-    ]),
+    // Only with the app's own there: a swap cut between its two steps has all of the data aside.
+    `there="$(${psqlEach(host, ["SELECT count(*) FROM pg_database WHERE datname = 'app'"], " -At")})" && [ "$there" = 1 ] && ${psqlEach(
+      host,
+      [
+        "SET client_min_messages = warning",
+        `DROP DATABASE IF EXISTS ${POSTGRES_ASIDE} WITH (FORCE)`,
+      ],
+    )}`,
 };
 
 /** The databases OpsCrew runs in a cluster, each proven there by a container test. */

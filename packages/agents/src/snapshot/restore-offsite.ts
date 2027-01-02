@@ -318,11 +318,15 @@ export function partPath(id: string, server: string, file: string): string {
  * The object `path` as it streams out of the bucket, still encrypted: the stream fails when rclone
  * fails, its words redacted, and destroyed before rclone ended, it kills rclone.
  */
-export function bucketRead(run: SnapshotRun, bucket: OffsiteBucket, path: string): Readable {
+export function bucketRead(
+  run: SnapshotRun,
+  bucket: OffsiteBucket,
+  path: string,
+  flags: readonly string[] = [],
+): Readable {
   const streams = run.deps.streams ?? new NodeStreamRunner();
-  const child = streams.open(bucket.command, [...bucket.prefix, "cat", `${bucket.root}/${path}`], {
-    env: bucket.env,
-  });
+  const args = [...bucket.prefix, "cat", ...flags, `${bucket.root}/${path}`];
+  const child = streams.open(bucket.command, args, { env: bucket.env });
   child.stream.end();
   let ended = false;
   const out = new Transform({
@@ -344,6 +348,21 @@ export function bucketRead(run: SnapshotRun, bucket: OffsiteBucket, path: string
   });
   child.stream.on("error", (error: Error) => out.destroy(error));
   return child.stream.pipe(out);
+}
+
+/** The most of a file its header may take: each of its recipients adds some hundred bytes. */
+const HEADER_BYTES = 65_536;
+
+/** The start of the object `path`, still encrypted, with its whole header. */
+export async function bucketStart(
+  run: SnapshotRun,
+  bucket: OffsiteBucket,
+  path: string,
+): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  const start = bucketRead(run, bucket, path, ["--count", String(HEADER_BYTES)]);
+  for await (const chunk of start) chunks.push(chunk as Buffer);
+  return Buffer.concat(chunks);
 }
 
 /**
