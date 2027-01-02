@@ -1485,6 +1485,8 @@ async function balancedApp(
   const { engine } = ctx;
   Object.assign(engine, { stateResources: async () => stateOf(plan) });
   const outputs = engine.outputs;
+  // Nobody has a private address before the infrastructure gives one.
+  delete outputs.private_addresses;
   engine.output = async () => outputs;
   const planOnce = ctx.engine.plan.bind(ctx.engine);
   ctx.engine.plan = async (...args) => {
@@ -1502,9 +1504,16 @@ async function balancedApp(
     if (result.ok) {
       applied = planned.get(approval.approvedPlanHash) ?? "";
       const extras = ["web2", "web3"].filter((name) => applied.includes(`"server_${name}"`));
+      const addresses = { app: "192.168.140.7", web2: "192.168.141.8", web3: "192.168.142.9" };
+      const asked =
+        /output "private_addresses" \{[^]*?\n\}/.exec(
+          await readFile(join(dir, "outputs.tf"), "utf8"),
+        )?.[0] ?? "";
       Object.assign(outputs, {
         private_interfaces: macs,
-        private_addresses: { app: "192.168.140.7", web2: "192.168.141.8", web3: "192.168.142.9" },
+        private_addresses: Object.fromEntries(
+          Object.entries(addresses).filter(([name]) => asked.includes(`"${name}"`)),
+        ),
         ...extraOutputs({
           servers: (plan.servers ?? []).filter(({ name }) => extras.includes(name)),
         }),
@@ -1853,6 +1862,12 @@ describe.skipIf(!findExecutable("git"))("a load balancer's runs that stop on the
       });
       const go = async (app: string) => {
         const ctx = await setupLbProvision(prepared, { healthImpl: health(app) });
+        await writeFakeState(ctx.deps.paths);
+        await recordExtraServers(ctx.deps, prepared, extraOutputs(prepared));
+        Object.assign(ctx.engine, {
+          stateResources: async () => stateOf(prepared),
+          output: async () => ctx.engine.outputs,
+        });
         ctx.services.provider = {
           configured: true,
           verify: async () => ({ ok: true, message: "ok" }),
