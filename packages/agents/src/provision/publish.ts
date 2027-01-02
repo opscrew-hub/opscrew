@@ -61,7 +61,11 @@ import { homeForwards } from "../home/forwards";
 import { hostingPullRequestBody } from "../hosting/provision-pr";
 import { planProvider, providerProfile } from "../providers";
 import { type BranchFacts, branchFacts, gitOutput, stagedFacts } from "../pull-request/facts";
-import { OUTSIDE_CHECK_WORKFLOW_PATH, ownWorkflows } from "../pull-request/files";
+import {
+  isAnyRecoveryCopy,
+  OUTSIDE_CHECK_WORKFLOW_PATH,
+  ownWorkflows,
+} from "../pull-request/files";
 import { mergeEffect, previewsNext } from "../pull-request/merge-effect";
 import { forgetNewValues, newValuesLine, valuesPlace } from "../pull-request/new-values";
 import { pausedMerge, placeOfPlan, samePlan } from "../pull-request/paused";
@@ -106,6 +110,7 @@ import {
 import { createdTarget } from "./created";
 import { type GitHubSetup, portainerCloudflare } from "./credentials";
 import { type DependabotStep, dependabotPullRequestLines } from "./dependabot";
+import { deploySecretsRecorded } from "./secrets";
 
 /**
  * Branch holding the generated deployment files of the repository's first app, then `-2`, `-3`,
@@ -1341,6 +1346,8 @@ export interface BranchTextOptions {
   own?: CommandWords;
   /** What merging does, where the command knows better than the deploy pipeline. */
   merge?: readonly string[];
+  /** True when the command removed the app: nothing of it is left to prepare before the merge. */
+  gone?: boolean;
   /** Whether an environment's deploys are paused. */
   paused: PauseLookup;
 }
@@ -1366,8 +1373,36 @@ const isFirstSetup = (plan: DeployPlan, { changes }: Pick<BranchFacts, "changes"
   return changes.some(({ path, added }) => added && path === workflow);
 };
 
-/** Without a record of them, the deploy secrets count as not stored: the safe half to say. */
-const NO_NOTES: ProvisionNotes = { secretsStored: false };
+/**
+ * What is known without a provision's notes on the branch (another computer, a rebase, a later pull
+ * request): only whether this computer's record has the deploy secrets. Without one they count as
+ * not stored, the safe half to say.
+ */
+const notesFromRecord = async (
+  paths: PhaseDeps["paths"],
+  plan: DeployPlan,
+): Promise<ProvisionNotes> => ({ secretsStored: await deploySecretsRecorded({ paths }, plan) });
+
+/** The review lists' checks of `files` as they are now; a recovery copy is encrypted, so never of one. */
+async function reviewChecks(
+  deps: Pick<PhaseDeps, "fetch" | "paths" | "runner">,
+  plan: DeployPlan,
+  files: readonly string[],
+): Promise<ReviewChecks> {
+  const { root } = deps.paths;
+  const workflow = await checkWorkflowFiles(
+    root,
+    ownWorkflows(plan).filter((path) => files.includes(path)),
+  );
+  return {
+    secrets: await scanSecrets(
+      deps,
+      root,
+      files.filter((path) => !isAnyRecoveryCopy(path)),
+    ),
+    ...(workflow === undefined ? {} : { workflow }),
+  };
+}
 
 /**
  * What the first setups of other environments on the same branch need before the merge. Their own
@@ -1383,10 +1418,10 @@ async function otherSetups(
     if (is.state !== "read" || samePlan(is.plan, plan) || !isFirstSetup(is.plan, facts)) continue;
     const { app, environment } = is.plan;
     const { flag } = await planWhere(deps.paths.root, is.plan);
+    const paths = appPaths(deps.paths, app.key, environment?.name);
     const notes =
-      (await readProvisionNotes(appPaths(deps.paths, app.key, environment?.name), (commit) =>
-        facts.commits.includes(commit),
-      )) ?? NO_NOTES;
+      (await readProvisionNotes(paths, (commit) => facts.commits.includes(commit))) ??
+      (await notesFromRecord(paths, is.plan));
     const needs = [
       ...(homeMode(is.plan) ? [...homeRouterLines(is.plan, flag), ""] : []),
       ...appNoteLines(notes.appNote),
@@ -1409,7 +1444,7 @@ async function otherSetups(
  * before merging, also when another command pushes to its branch, and with that command's own words.
  */
 export async function branchProposal(
-  deps: Pick<PhaseDeps, "paths" | "redactor" | "version">,
+  deps: Pick<PhaseDeps, "fetch" | "paths" | "redactor" | "runner" | "version">,
   plan: DeployPlan,
   facts: BranchFacts,
   options: BranchTextOptions,
@@ -1417,14 +1452,23 @@ export async function branchProposal(
   const { flag, own } = options;
   const copy = copyPath(deps.paths);
   const { changes } = facts;
-  const notes =
+  const kept =
     options.notes ??
     (await readProvisionNotes(deps.paths, (commit) => facts.commits.includes(commit)));
+  const notes = kept ?? (await notesFromRecord(deps.paths, plan));
+  /** This run's own checks; another command than provision checks what the branch changes now. */
+  const checked = async (): Promise<ReviewChecks | undefined> =>
+    options.notes !== undefined
+      ? options.notes.checks
+      : reviewChecks(
+          deps,
+          plan,
+          changes.map(({ path }) => path),
+        );
   const others = await otherSetups(deps, plan, facts);
   // The plan file may be on the base branch already, as `opscrew adapt` commits it. Another command
   // alone on its branch sets nothing up: it writes a deployed environment's missing workflow again.
   if (isFirstSetup(plan, facts) && !(own !== undefined && facts.onlyThisRun)) {
-    const known = notes ?? NO_NOTES;
     const newKey = facts.rotated.get(valuesPlace(deps.paths))?.includes("recovery-key") === true;
     const intro = [...(own?.intro ?? []), ...(newKey ? [oldCommitsNote(copy)] : [])];
     const held =
@@ -1434,7 +1478,8 @@ export async function branchProposal(
       );
     const setup = deploySetupPullRequestBody(plan, deps.version, {
       flag,
-      ...known,
+      ...notes,
+      checks: await checked(),
       ...(changes.some((change) => change.path === copy) ? { recoveryCopy: copy } : {}),
     });
     const write = (body: string) =>
@@ -1444,7 +1489,7 @@ export async function branchProposal(
           .join("\n"),
       );
     return {
-      title: known.setupTitle ?? `OpsCrew: deployment infrastructure for ${plan.app.name}`,
+      title: notes.setupTitle ?? `OpsCrew: deployment infrastructure for ${plan.app.name}`,
       body: write(setup),
       shorter: shorterSetupBodies(setup).map(write),
       app: plan.app.name,
@@ -1468,9 +1513,11 @@ export async function branchProposal(
     before: [
       ...others,
       ...router,
-      ...(notes === undefined
+      ...appNoteLines(notes.appNote),
+      // Your Swarm's image may read no value, and then no record says so.
+      ...(options.gone === true || (kept === undefined && isOwnSwarmPlan(plan))
         ? []
-        : [...appNoteLines(notes.appNote), ...secretsNeeded(plan, flag, notes)]),
+        : secretsNeeded(plan, flag, notes)),
     ],
     merge: options.merge ?? [
       await mergeEffect(deps, {
@@ -1483,12 +1530,12 @@ export async function branchProposal(
       ...appStopLines(plan),
     ],
     after:
-      notes === undefined
+      kept === undefined
         ? []
         : [
-            ...(notes.agentNote !== undefined ? [notes.agentNote] : []),
+            ...(kept.agentNote !== undefined ? [kept.agentNote] : []),
             ...(workflowChanged
-              ? reviewListLines(workflowItems(notes.checks?.workflow), "label")
+              ? reviewListLines(workflowItems((await checked())?.workflow), "label")
               : []),
           ],
   });
@@ -1625,14 +1672,7 @@ export async function publishDeploySetup(
   const secretsStored = input.secretsStored !== false;
   // The review lists' checks, over the files as this run wrote them (the recovery copy is encrypted).
   const written = paths.filter((path) => !recovery.some((file) => file.path === path));
-  const workflowCheck = await checkWorkflowFiles(
-    deps.paths.root,
-    ownWorkflows(plan).filter((path) => written.includes(path)),
-  );
-  const checks: ReviewChecks = {
-    secrets: await scanSecrets(deps, deps.paths.root, written),
-    ...(workflowCheck === undefined ? {} : { workflow: workflowCheck }),
-  };
+  const checks = await reviewChecks(deps, plan, written);
   const notes = await withEarlierNotes(
     deps,
     git,

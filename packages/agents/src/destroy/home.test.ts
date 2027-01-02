@@ -274,6 +274,7 @@ describe.skipIf(!findExecutable("git"))("opscrew destroy for an app at home", ()
     const [pull] = s.github.pulls;
     expect(pull).toMatchObject({ base: "main", title: "OpsCrew: remove the outside check" });
     expect(pull?.body).toContain(`removes \`${OUTSIDE_CHECK_PATH}\``);
+    expect(pull?.body).not.toContain("Before merging");
     expect(await s.git(s.root, "ls-tree", "-r", "--name-only", pull?.head ?? "")).not.toContain(
       OUTSIDE_CHECK_PATH,
     );

@@ -9,6 +9,7 @@ import {
   OpsCrewError,
   shortAgeRecipient,
 } from "@opscrew/core";
+import { fakeSecret } from "@opscrew/core/testing";
 import { EARLIER_POSTGRES_PINS, IMAGES } from "@opscrew/iac-templates";
 import { DeployPlanSchema, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -494,17 +495,32 @@ describe.skipIf(!findExecutable("git"))("publishDeploySetup and the plan's recor
 
 describe.skipIf(!findExecutable("git"))("another command on the first setup's branch", () => {
   /** An open first setup with a recovery copy, whose key `rotate` then replaces. */
-  async function rotated(options: { forget?: boolean } = {}) {
+  async function rotated(
+    options: {
+      forget?: boolean;
+      recorded?: boolean;
+      merged?: boolean;
+      before?: (p: Provisioned) => Promise<void>;
+    } = {},
+  ) {
     const p = await provisioned();
     await p.firstSetup({
       keyOut: join(p.keys, "age-key.txt"),
       secretsStored: false,
     });
     const [first] = p.github.pulls;
-    p.github.openPulls.set(DEPLOY_SETUP_BRANCH, { ...OPEN, ...first });
+    if (options.merged === true) await p.merge();
+    else p.github.openPulls.set(DEPLOY_SETUP_BRANCH, { ...OPEN, ...first });
     if (options.forget === true) {
       await rm(join(p.deps.paths.projectHomeDir, "pull_request_notes.json"));
     }
+    if (options.recorded === true) {
+      await writeFile(
+        p.deps.paths.files.deploySecrets,
+        JSON.stringify({ host: "203.0.113.10", repo: "acme/shop", names: ["OPSCREW_HOST"] }),
+      );
+    }
+    await options.before?.(p);
     await publishRotatedKey(p.deps, {
       git: gitClient(p.deps),
       repository: { api: p.github, owner: "acme", repo: "shop", defaultBranch: "main" },
@@ -512,7 +528,7 @@ describe.skipIf(!findExecutable("git"))("another command on the first setup's br
       keyOut: join(p.keys, "new.txt"),
       backup: null,
     });
-    return { first, update: p.github.pullUpdates.at(-1) };
+    return { first, update: p.github.pullUpdates.at(-1), opened: p.github.pulls[0] };
   }
 
   it("adds its own words above the setup's, which stay whole", async () => {
@@ -538,6 +554,38 @@ describe.skipIf(!findExecutable("git"))("another command on the first setup's br
     expect(update?.body).toContain(
       "**Before merging, run `opscrew provision` in a terminal in the project directory.**",
     );
+  });
+
+  it("takes this computer's record of the deploy secrets where the notes are gone", async () => {
+    const needed = "OpsCrew has no record of storing the deploy secrets";
+    const open = await rotated({ forget: true, recorded: true });
+    expect(open.update?.body).toContain("and the deploy secrets are stored in GitHub Actions");
+    expect(open.update?.body).not.toContain(needed);
+
+    // So does a later pull request, whose branch has no provision's notes.
+    const unknown = await rotated({ merged: true });
+    expect(unknown.opened?.title).toBe("Rotate the recovery copy's key");
+    expect(unknown.opened?.body).toContain(needed);
+    expect(unknown.opened?.body).toContain("**Before merging, run `opscrew provision` in a");
+    const known = await rotated({ merged: true, recorded: true });
+    expect(known.opened?.title).toBe("Rotate the recovery copy's key");
+    expect(known.opened?.body).not.toContain("Before merging");
+  });
+
+  it("checks the files the branch changes now, never repeating an earlier run's answer", async () => {
+    const secret = fakeSecret("stripe-live-key", "publish");
+    const { first, update } = await rotated({
+      before: async (p) => {
+        await writeFile(join(p.root, "pay.js"), `const key = "${secret}";\n`);
+        await p.git(p.root, "add", "pay.js");
+        await p.git(p.root, "commit", "-q", "-m", "user's own");
+      },
+    });
+    const clean = "OpsCrew's secret rules found no secret value";
+    expect(first?.body).toContain(clean);
+    expect(update?.body).not.toContain(clean);
+    expect(update?.body).toMatch(/- \[ \] OpsCrew's secret rules flagged `[^`]+` in `pay\.js`/);
+    expect(update?.body).not.toContain(secret);
   });
 
   it("keeps what an earlier run said of OpsCrew's agent", async () => {

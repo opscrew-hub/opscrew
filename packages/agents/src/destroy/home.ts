@@ -151,6 +151,7 @@ export async function proposeOutsideCheckRemoval(
           flag: (await planWhere(deps.paths.root, plan)).flag,
           own,
           paused,
+          gone: true,
           // The app is gone: alone, this deploys nothing, and with a deployment it can't.
           merge: facts.onlyThisRun
             ? []
