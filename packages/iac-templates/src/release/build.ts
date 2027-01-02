@@ -104,9 +104,12 @@ export function serverBuildLines(plan: DeployPlan, commit: string, memoryMb: num
   const hasSecrets = releaseBuildValues(plan).length > 0 && secrets !== undefined;
   const need = memoryMb + BUILD_RESERVE_MB;
   const failed = [
+    // The kernel ends the build's process, or the builder itself, which then starts again and counts
+    // from nothing: Docker's events tell of both.
     `_memory="$(docker exec ${container} cat /sys/fs/cgroup/memory.events 2> /dev/null || true)"`,
-    'case "$_memory" in',
-    `  *"oom_kill "[1-9]*) stop "The build needs more than its ${memoryMb} MB of memory, and the limit kept the app safe from it. Release again with a higher --build-memory, or with --build computer." ;;`,
+    `_ended="$(docker events --since "$_began" --until "$(($(date +%s) + 2))" --filter container=${container} --filter event=oom --filter event=die --format '{{.Action}}={{index .Actor.Attributes "exitCode"}}' 2> /dev/null || true)"`,
+    'case "$_memory $_ended" in',
+    `  *"oom_kill "[1-9]* | *"oom="* | *"die=137"*) stop "The build needs more than its ${memoryMb} MB of memory, and the limit kept the app safe from it. Release again with a higher --build-memory, or with --build computer." ;;`,
     "esac",
     'stop "The image could not be built. The lines above say why."',
   ];
@@ -133,6 +136,7 @@ export function serverBuildLines(plan: DeployPlan, commit: string, memoryMb: num
     ),
     removeBuilderLine(plan),
     `echo "Building on the server, with at most ${memoryMb} MB of memory."`,
+    '_began="$(date +%s)"',
     `docker buildx create --name ${builder} --driver docker-container --driver-opt image=${IMAGES.buildkit.ref} --driver-opt memory=${memoryMb}m --driver-opt memory-swap=${memoryMb}m --driver-opt cpu-shares=512 > /dev/null`,
     `if ! docker buildx build --builder ${builder} --platform ${platform} --pull --load --provenance=false --progress=plain -f "$_dockerfile" "$@" --label ${label} --tag ${tag} "$_context"; then`,
     ...failed.map((line) => `  ${line}`),

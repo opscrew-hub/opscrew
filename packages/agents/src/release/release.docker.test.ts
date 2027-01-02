@@ -96,7 +96,7 @@ printf 'PasswordAuthentication no\\nSetEnv PATH=%s\\n' "$PATH" > /etc/ssh/sshd_c
 `;
 
 /** The app: it answers with its version, after `wait` seconds, and shows what its build got. */
-function dockerfile(o: { healthy?: boolean; wait?: number; hungry?: boolean } = {}): string {
+function dockerfile(o: { healthy?: boolean; wait?: number; build?: string } = {}): string {
   const start = [
     "#!/bin/sh",
     `sleep ${o.wait ?? 0}`,
@@ -110,7 +110,7 @@ function dockerfile(o: { healthy?: boolean; wait?: number; hungry?: boolean } = 
     'RUN --mount=type=secret,id=NPM_TOKEN sha256sum < /run/secrets/NPM_TOKEN > /token && echo "$VITE_API_URL" > /api',
     // Something to send that doesn't compress.
     "RUN dd if=/dev/urandom of=/blob bs=1M count=24",
-    ...(o.hungry === true ? ["RUN head -c 1500m /dev/zero | tail > /dev/null"] : []),
+    ...(o.build === undefined ? [] : [`RUN ${o.build}`]),
     "COPY version /version",
     `RUN echo ${Buffer.from(`${start}\n`).toString("base64")} | base64 -d > /start.sh && chmod 755 /start.sh`,
     'ENTRYPOINT ["/bin/sh", "-c"]',
@@ -263,7 +263,7 @@ describe.skipIf(!RUN)("opscrew release over SSH (123)", () => {
         security: { ...plan.security, imageScan: false },
       });
       await folder.commit("Too much", {
-        Dockerfile: dockerfile({ hungry: true }),
+        Dockerfile: dockerfile({ build: "head -c 1500m /dev/zero | tail > /dev/null" }),
         version: "v3\n",
       });
       const hungry = await failure(release({ build: { place: "server", memoryMb: 512 } }));
@@ -271,6 +271,11 @@ describe.skipIf(!RUN)("opscrew release over SSH (123)", () => {
       expect(hungry.message).toContain("--build-memory");
       expect(hungry.message).toContain(`The server runs ${second.slice(0, 12)}.`);
       serves("v2", second);
+      clean();
+      // One that fails for another reason isn't taken for it.
+      await folder.commit("Broken", { Dockerfile: dockerfile({ build: "exit 3" }) });
+      const broken = await failure(release({ build: { place: "server", memoryMb: 512 } }));
+      expect(broken.message, said()).toContain("The image could not be built.");
       clean();
 
       // 4. The connection goes while the image is sent.
@@ -345,7 +350,7 @@ describe.skipIf(!RUN)("opscrew release over SSH (123)", () => {
 
       const trail = deps.audit.entries.map(({ action }) => action);
       expect(trail.filter((action) => action === "release finished")).toHaveLength(5);
-      expect(trail.filter((action) => action === "release failed")).toHaveLength(2);
+      expect(trail.filter((action) => action === "release failed")).toHaveLength(3);
       for (const token of [...Object.values(tokens), session]) {
         expect(JSON.stringify(deps.audit.entries)).not.toContain(token);
         expect(said()).not.toContain(token);
