@@ -67,9 +67,16 @@ describe("proposeChangeRequest", () => {
   });
 
   it("sends nothing when the user says no", async () => {
-    for (const open of [undefined, { number: 7, url: URL, title: "OpsCrew: the runtime for shop", body: "" }]) {
+    for (const open of [
+      undefined,
+      { number: 7, url: URL, title: "OpsCrew: the runtime for shop", body: "" },
+    ]) {
       const w = await world({ approve: false, ...(open ? { open } : {}) });
-      const outcome = await proposeChangeRequest(w.deps, w.place, { app: "shop", title: "T", body: "B" });
+      const outcome = await proposeChangeRequest(w.deps, w.place, {
+        app: "shop",
+        title: "T",
+        body: "B",
+      });
       expect(outcome).toMatchObject({ created: false, approved: false });
       expect(w.sent).toEqual([]);
     }
@@ -77,17 +84,29 @@ describe("proposeChangeRequest", () => {
 
   it("asks and sends nothing when title and text already say it", async () => {
     const first = await world();
-    await proposeChangeRequest(first.deps, first.place, { app: "shop", title: "OpsCrew: update the deployment of shop", body: "B" });
+    await proposeChangeRequest(first.deps, first.place, {
+      app: "shop",
+      title: "OpsCrew: update the deployment of shop",
+      body: "B",
+    });
     const body = (first.sent[0]?.body ?? "").replaceAll("\n", "\r\n");
-    const w = await world({ open: { number: 7, url: URL, title: "OpsCrew: update the deployment of shop", body } });
-    const outcome = await proposeChangeRequest(w.deps, w.place, { app: "shop", title: "OpsCrew: update the deployment of shop", body: "B" });
+    const w = await world({
+      open: { number: 7, url: URL, title: "OpsCrew: update the deployment of shop", body },
+    });
+    const outcome = await proposeChangeRequest(w.deps, w.place, {
+      app: "shop",
+      title: "OpsCrew: update the deployment of shop",
+      body: "B",
+    });
     expect(outcome.request?.url).toBe(URL);
     expect(w.handler.requests).toEqual([]);
     expect(w.sent).toEqual([]);
   });
 
   it("never writes over a text the host didn't give whole, and names the pull request", async () => {
-    const w = await world({ open: { number: 7, url: URL, title: "OpsCrew: update the deployment of shop" } });
+    const w = await world({
+      open: { number: 7, url: URL, title: "OpsCrew: update the deployment of shop" },
+    });
     await proposeChangeRequest(w.deps, w.place, { app: "shop", title: "OpsCrew: b", body: "B" });
     expect(w.sent).toEqual([]);
     expect(w.handler.requests).toEqual([]);
@@ -103,7 +122,12 @@ describe("proposeChangeRequest", () => {
   });
 
   it("takes the longest form that fits beside the user's own words", async () => {
-    const proposed = { app: "shop", title: "T", body: long("a", 900), shorter: [long("b", 100), "- c"] };
+    const proposed = {
+      app: "shop",
+      title: "T",
+      body: long("a", 900),
+      shorter: [long("b", 100), "- c"],
+    };
     const text: GitPlatformChangeRequestText = { maxLength: 4000, comments: "html", folds: false };
     const roomy = await world({ text });
     await proposeChangeRequest(roomy.deps, roomy.place, proposed);
@@ -163,7 +187,11 @@ describe("proposeChangeRequest", () => {
 
   it("keeps an open one's text when nobody can tell what changes, and describes the commit in a new one", async () => {
     const w = await world({ open: { number: 7, url: URL, body: "old" } });
-    await proposeChangeRequest(w.deps, w.place, undefined, async () => ({ app: "shop", title: "T", body: "B" }));
+    await proposeChangeRequest(w.deps, w.place, undefined, async () => ({
+      app: "shop",
+      title: "T",
+      body: "B",
+    }));
     expect(w.sent).toEqual([]);
     const fresh = await world();
     await proposeChangeRequest(fresh.deps, fresh.place, undefined, async () => ({

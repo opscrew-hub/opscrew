@@ -116,7 +116,10 @@ describe("withOwnPart", () => {
     };
     for (const edited of [
       changed("from `opscrew/plan.yaml`:", "from `opscrew/plan.yaml`: (ask Ada before you merge)"),
-      changed("rebuilds them on another computer.", "rebuilds them on another computer. Bo has the key."),
+      changed(
+        "rebuilds them on another computer.",
+        "rebuilds them on another computer. Bo has the key.",
+      ),
       changed("stored in GitHub Actions.", "stored in GitHub Actions and Bo checked them."),
       changed("records of the deployment.", "records of the deployment. Read the cost first!"),
       changed("pinned to a commit SHA.", "pinned to a commit SHA, says Ada."),

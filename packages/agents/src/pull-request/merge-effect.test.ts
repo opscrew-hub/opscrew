@@ -166,7 +166,9 @@ describe("mergeEffect", () => {
           ],
           { paused: ROLLBACK },
         ),
-      ).toMatch(/^The deploys of `prod` are paused after a rollback, .* It does deploy `staging`\.$/);
+      ).toMatch(
+        /^The deploys of `prod` are paused after a rollback, .* It does deploy `staging`\.$/,
+      );
     });
 
     it("for a rotation begun on another computer, says where it ends", async () => {

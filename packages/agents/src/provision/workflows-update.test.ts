@@ -254,7 +254,13 @@ describe.skipIf(!findExecutable("git"))("updateWorkflows on a server with GitHub
     const services = throwingServices(
       only(
         project.github,
-        ["getRepo", "findOpenPullRequest", "createPullRequest", "updatePullRequest", "getRepoVariable"],
+        [
+          "getRepo",
+          "findOpenPullRequest",
+          "createPullRequest",
+          "updatePullRequest",
+          "getRepoVariable",
+        ],
         "GitHub",
       ),
     );
@@ -525,7 +531,11 @@ describe.skipIf(!findExecutable("git"))("updateWorkflows on a preview environmen
 
     const result = await updateWorkflows(deps, {
       services: throwingServices(
-        only(github, ["getRepo", "findOpenPullRequest", "createPullRequest", "getRepoVariable"], "GitHub"),
+        only(
+          github,
+          ["getRepo", "findOpenPullRequest", "createPullRequest", "getRepoVariable"],
+          "GitHub",
+        ),
       ),
     });
     expect(result.written).toEqual([".github/workflows/opscrew-preview.yml"]);

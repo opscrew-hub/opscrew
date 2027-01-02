@@ -5,19 +5,19 @@ import type { CommandRunner } from "@opscrew/contracts";
 import {
   agePostQuantumAvailable,
   findExecutable,
-  OpsCrewError,
   generateAgeIdentity,
+  OpsCrewError,
   shortAgeRecipient,
 } from "@opscrew/core";
 import { EARLIER_POSTGRES_PINS, IMAGES } from "@opscrew/iac-templates";
 import { DeployPlanSchema, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { appPaths } from "../apps/list";
+import { noteNewValues } from "../pull-request/new-values";
+import { publishRotatedKey } from "../rotate/addons";
 import { FAKE_SOPS, FakeSops } from "../secrets/__fixtures__/fake-sops";
 import { provisionedFiles, VALUES, writeLocal } from "../secrets/__fixtures__/world";
 import { gitClient } from "../shared";
-import { noteNewValues } from "../pull-request/new-values";
-import { publishRotatedKey } from "../rotate/addons";
-import { appPaths } from "../apps/list";
 import {
   createProject,
   createTestPhaseDeps,
