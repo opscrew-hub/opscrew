@@ -257,11 +257,12 @@ describe("the step's scripts (123)", () => {
   it("refuse parameters that aren't a plan's", () => {
     const plan = planSignedReleases(desired, empty);
     const step = only(plan);
-    for (const params of [
+    const wrong: (typeof step)["params"][] = [
       { ...step.params, app: "../etc" },
       { ...step.params, deployment: "x; y" },
       { app: "shop", remove: false },
-    ]) {
+    ];
+    for (const params of wrong) {
       expect(() => stepScripts(plan, { ...step, params })).toThrow(/signed-releases/);
     }
   });
