@@ -43,7 +43,7 @@ no value of the user's in it. What it goes by:
 |---|---|---|
 | `/etc/opscrew/releases/<app>/` | the keys, the repository, its host key, the read key, the deployment's id, the build's limits, the last number tried | root alone (0700) |
 | `/var/lib/opscrew/releases/<app>/` | the record of releases and refusals, and its scratch folder | root writes, others read the record only |
-| `/srv/apps/<app>/.release/` | the commits and runs of every release, wave 1's too | `deploy` |
+| `/srv/apps/<app>/.opscrew-release/` | the commits and runs of every release, wave 1's too | `deploy` |
 
 - **Root fetches and checks. `deploy` builds and releases.** Root opens no file in a folder that `deploy` can write, and hands over only
   the objects of the signed commit, on standard input.

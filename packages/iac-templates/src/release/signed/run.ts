@@ -92,7 +92,7 @@ export function renderSignedRunScript(plan: DeployPlan): RenderedFile {
     ": > run/log",
     "cat > run/release << 'OPSCREW_RELEASE'",
     readArgs,
-    "WHAT=release STARTING='" + STARTS.release + "'",
+    `WHAT=release STARTING='${STARTS.release}'`,
     `if [ "$ACTION" = rollback ]; then WHAT=rollback STARTING='${STARTS.rollback}'; fi`,
     ...runLines(
       plan,

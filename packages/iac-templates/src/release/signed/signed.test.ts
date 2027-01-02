@@ -1,9 +1,10 @@
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: shell syntax, not JavaScript templates.
 import { randomBytes } from "node:crypto";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { testContext, testPlan } from "../../__fixtures__/plans";
-import { withBuild } from "../../workflow/__fixtures__/plans";
 import { renderWorkflowFiles } from "../../workflow";
+import { withBuild } from "../../workflow/__fixtures__/plans";
 import {
   releaseTagMessage,
   releaseTagName,
@@ -152,7 +153,6 @@ describe("release-signed.sh (123)", () => {
     const script = renderSignedRunScript(signed({ buildMemoryMb: 3072 })).content;
     expect(script).toBe(renderSignedRunScript(signed()).content);
     expect(script).not.toContain("3072");
-    // biome-ignore lint/suspicious/noTemplateCurlyInString: shell syntax.
     expect(script).toContain("memory=${BUILD_MEMORY}m");
     expect(script).toContain('timeout -k 30 "$((${BUILD_MINUTES} * 60))" docker buildx build');
   });
