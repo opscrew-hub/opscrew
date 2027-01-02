@@ -18,7 +18,11 @@ server, or below your app's own domain, see [Fewer servers or one domain](#fewer
 They can also run on a Docker Swarm of yours: [over SSH](docker-swarm.md#pull-request-previews-on-your-own-swarm)
 or [in your Portainer](docker-swarm.md#pull-request-previews-on-a-swarm-in-your-portainer).
 
-Previews work for a repository on GitHub or [GitLab](gitlab.md).
+Previews work for a repository on GitHub or [GitLab](gitlab.md). This page says "pull request" and
+"GitHub Actions" for both; on GitLab they are merge requests and GitLab CI, and
+[Merge request previews](gitlab.md#merge-request-previews) says what differs: no comment holds the
+address, a draft gets a preview too, and the images stay in GitLab's registry. Previews on a Docker
+Swarm of yours work only from GitHub.
 
 Previews are an [environment](environments.md), named `preview` by default, so they have their own
 files, secrets, plans and approvals, and prod's plan, state, site and secrets stay exactly as they

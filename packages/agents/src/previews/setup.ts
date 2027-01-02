@@ -1,7 +1,7 @@
 /**
  * Provisioning a preview environment (ADR 0026, plan.md "7."): the env templates the recipe holds
  * and the preview values from `.env.<env>`, kept apart; the recipe's host plan, which is the
- * standing approval GitHub Actions acts under; and the secrets the preview workflow reads.
+ * standing approval the Git host's pipeline acts under; and the secrets the preview workflow reads.
  */
 import { join } from "node:path";
 import {
@@ -36,6 +36,7 @@ import {
   IMAGES,
   onSwarm,
   type PreviewEnvTemplates,
+  previewHostFacts,
   previewRecipeDir,
   previewTemplatePlan,
   type RenderedFile,
@@ -44,6 +45,7 @@ import {
 } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
+  CICD_HOSTS,
   type DeployPlan,
   type Previews,
   readOptionalArtifact,
@@ -359,9 +361,9 @@ export interface PreviewsHostInput {
   recipe: readonly RenderedFile[];
   env: PreviewEnvironment;
   key: KeyPair;
-  /** `<owner>/<repo>`. */
+  /** `<owner>/<repo>`, or a GitLab project's path. */
   repository: string;
-  /** The image previews may run, `ghcr.io/<owner>/<repo>[/<app key>]`. */
+  /** The image previews may run, as the Git host's pipeline pushes it. */
   imageName: string;
   /**
    * GitHub enforces branch rules on the repository's environments (`placeDeploySecrets`);
@@ -475,6 +477,8 @@ export async function applyPreviewsHostPlan(
 ): Promise<HostPlanOutcome & { tls?: HostPlanOutcome }> {
   const previews = plan.environment?.previews as Previews;
   const { server, repository } = input;
+  const host = previewHostFacts(plan);
+  const { pipeline } = CICD_HOSTS[plan.cicd.provider];
   const dnssrv = plan.dns.provider === "dnssrv";
   const dir = previewRecipeDir(plan);
   const files = Object.fromEntries(
@@ -530,7 +534,7 @@ export async function applyPreviewsHostPlan(
       ...planOnly,
       intro: [
         `DNS-only wildcard previews on OpsCrew Managed DNS (*.${previews.domain}): the server's IP is visible in DNS and web ports 80/443 stay open to everyone (no Cloudflare proxy/WAF).`,
-        `Create OPSCREW_DNSSRV_ACME_TOKEN scoped strictly to _acme-challenge.${previews.domain} and never reuse production's ACME token (OpsCrew checks the dnssrv_acme_ prefix but cannot verify the token's server-side scope). It is stored strictly in root-owned 0600 ${DNSSRV_ACME_ENV_FILE}, never placed in GitHub Actions, and never readable by deploy, opscrew-preview, or preview containers.`,
+        `Create OPSCREW_DNSSRV_ACME_TOKEN scoped strictly to _acme-challenge.${previews.domain} and never reuse production's ACME token (OpsCrew checks the dnssrv_acme_ prefix but cannot verify the token's server-side scope). It is stored strictly in root-owned 0600 ${DNSSRV_ACME_ENV_FILE}, never placed in ${pipeline}, and never readable by deploy, opscrew-preview, or preview containers.`,
       ],
       secrets: async () => ({ dnssrvAcmeToken: acmeToken }),
       applying: `Configuring wildcard Let's Encrypt TLS (*.${previews.domain}) on ${words}`,
@@ -570,7 +574,7 @@ export async function applyPreviewsHostPlan(
     remote: server.remote,
     apply: server.apply,
     verifyLogin: server.verifyLogin,
-    title: `Let GitHub Actions run previews of ${repository}'s pull requests on ${words}, within the recipe's bounds`,
+    title: `Let ${pipeline} run previews of ${repository}'s ${host.request}s on ${words}, within the recipe's bounds`,
     server: words,
     planOf: words,
     upToDate: `The previews' recipe on ${words} is as approved; nothing on it changes.`,
@@ -581,11 +585,11 @@ export async function applyPreviewsHostPlan(
     intro: [
       // The approval repeats the warning the user opted in after (FR-2229).
       ...(shared === undefined ? [] : [sharedServerWarning(shared.environment)]),
-      "The standing approval: GitHub Actions will create, update and delete previews of same-repository pull requests within these bounds without asking again; each preview's data is deleted when it ends.",
-      `Its bounds, which ${previewCommand(plan.app.name)} enforces on the server whatever a pull request's workflow asks:`,
+      `The standing approval: ${pipeline} will create, update and delete previews of same-repository ${host.request}s within these bounds without asking again; each preview's data is deleted when it ends.`,
+      `Its bounds, which ${previewCommand(plan.app.name)} enforces on the server whatever a ${host.request}'s workflow asks:`,
       ...bounds(plan, previews, input, valuesFile(deps)),
-      `Only runs of pull requests from branches of ${repository} get the preview key: forks' and Dependabot's runs get no secrets. Changing a bound or a value is a new plan to approve.`,
-      ...readableSecretLines(repository, input),
+      `Only runs of ${host.request}s from branches of ${repository} get the preview key: ${host.without.runs} get no secrets. Changing a bound or a value is a new plan to approve.`,
+      ...(host.readable === undefined ? readableSecretLines(repository, input) : [host.readable]),
     ],
     secrets: async () => ({
       previewValues: input.env.values,

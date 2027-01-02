@@ -350,6 +350,7 @@ export {
   GHCR_READ_TOKEN_VAR,
   type GitHostFacts,
   PIPELINE_FACTS,
+  type PreviewHostFacts,
   PULL_TOKEN_VAR,
   PULL_USER_VAR,
 } from "./workflow/git-host-facts";

@@ -1,9 +1,10 @@
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: some of these strings are shell syntax, not JavaScript templates.
 /**
  * The facts of {@link PIPELINES} (`./git-hosts`) that the pipelines' own parts read: a file of its
  * own, since the table with the renderers imports those parts.
  */
 import { posix } from "node:path";
-import type { CicdProvider, DeployPlan } from "@opscrew/plan-schema";
+import { type CicdProvider, type DeployPlan, previewWorkflowPathFor } from "@opscrew/plan-schema";
 import { opscrew, provisionCommand } from "./shared";
 
 /** The token on the user's computer a cluster or Portainer pulls the app's image from GHCR with. */
@@ -21,6 +22,49 @@ export interface ClusterPullFacts {
   login: "classic-token" | "deploy-token";
   /** Where the user makes it and what to set, after a message saying that it is missing or wrong. */
   hint: string;
+}
+
+/**
+ * How a preview server logs in to the registry with the token a preview's job sends it (POSIX sh):
+ * `user` and `registry` are shell words that read the recipe's approved `$IMAGE_NAME`, never what
+ * the job sends, and `set` the line that sets what they need.
+ */
+export interface PreviewRegistryLogin {
+  set: string;
+  registry: string;
+  user: string;
+}
+
+/** A preview environment's recipe and pipeline on a Git host where OpsCrew offers previews (ADR 0026). */
+export interface PreviewHostFacts {
+  /**
+   * The image names a recipe may allow: the host's registry, then the repository's path in lower
+   * case and a further app's key. No other form of a name matches: no tag, digest, `..` or line
+   * break.
+   */
+  imageName: RegExp;
+  /** The repositories' names there. */
+  repository: RegExp;
+  /** What an image and a repository that don't match are not, after "is not". */
+  notIts: { image: string; repository: string };
+  login: PreviewRegistryLogin;
+  /** The file with the previews' jobs. */
+  workflowPath(plan: Pick<DeployPlan, "app" | "cicd">): string;
+  /** What each of them runs for, e.g. `pull request`. */
+  request: string;
+  /** Which of them get a preview, when they change the app (`CICD_HOSTS`' `filtersPaths`). */
+  from: string;
+  /** Whose get none, and whose runs therefore have no secrets there. */
+  without: { requests: string; runs: string };
+  /**
+   * What the approval says of who can read the previews' secrets, where the host's rules don't
+   * change it; absent on GitHub, whose branch rules are read.
+   */
+  readable?: string;
+  /** Where the preview's address is found, after the address. */
+  address: string;
+  /** The tags of the previews' images, as a pattern, and what becomes of the images. */
+  images: { tags: string; cleanup: string };
 }
 
 /** What the pipeline OpsCrew writes for one Git host is like, besides its renderer. */
@@ -88,6 +132,8 @@ export interface GitHostFacts {
    * agent in the deploy's own environment only: such a variable is there, yet not used.
    */
   everyEnvironment?: string;
+  /** What previews are like there; absent where OpsCrew offers none. */
+  previews?: PreviewHostFacts;
   /** Where the user stores an agent's `names`: the address and the token, or the one variable. */
   valuesPlace(names: readonly string[]): string;
   /** The command that stores the app's value `name`, and what follows it in the sentence. */
@@ -139,6 +185,19 @@ const forgeFacts = (platform: string): GitHostFacts => ({
     `run ${posix.basename(plan.cicd.workflowPath)} by hand on ${branch} in ${platform} Actions (Run workflow)`,
 });
 
+/**
+ * A name in an image's path, as Docker's registries take it
+ * (https://github.com/distribution/reference/blob/main/regexp.go): no special character at its ends,
+ * nor two in a row but `__` and dashes. GitLab's own rule for paths is narrower: no two in a row
+ * (https://docs.gitlab.com/user/reserved_names/).
+ */
+const IMAGE_PART = "[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*";
+/** The same in a project's path, which may have capitals. */
+const PATH_PART = IMAGE_PART.replaceAll("a-z", "A-Za-z");
+/** A registry's host: with a dot or a port, or Docker would read it as a name on Docker Hub. */
+const REGISTRY_LABEL = "[a-z0-9](?:[a-z0-9-]*[a-z0-9])?";
+const REGISTRY_HOST = `${REGISTRY_LABEL}(?:(?:\\.${REGISTRY_LABEL})+(?::[0-9]{1,5})?|:[0-9]{1,5})`;
+
 const githubManualCommand: NonNullable<GitHostFacts["manualDeployCommand"]> = (plan, branch) =>
   `gh workflow run ${posix.basename(plan.cicd.workflowPath)} --ref ${branch}`;
 
@@ -156,6 +215,28 @@ export const PIPELINE_FACTS: Readonly<Record<CicdProvider, GitHostFacts>> = {
     manualDeployCommand: githubManualCommand,
     manualDeployHint: (plan, branch) =>
       `run \`${githubManualCommand(plan, branch)}\` or click Run workflow on ${branch} in GitHub Actions`,
+    previews: {
+      imageName: /^ghcr\.io(?:\/[a-z0-9][a-z0-9._-]*){2,3}$/,
+      repository: /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/,
+      notIts: { image: "a GHCR image's", repository: "a GitHub repository's name" },
+      login: {
+        set: 'owner="${IMAGE_NAME#ghcr.io/}"',
+        registry: "ghcr.io",
+        user: '"${owner%%/*}"',
+      },
+      workflowPath: (plan) => previewWorkflowPathFor(plan.app.key),
+      request: "pull request",
+      from: "pull request from a branch of this repository",
+      without: {
+        requests: "pull requests from forks and Dependabot",
+        runs: "forks' and Dependabot's runs",
+      },
+      address: "with a comment holding it",
+      images: {
+        tags: "pr-*",
+        cleanup: "the deploy workflows' image cleanup deletes them within 31 days",
+      },
+    },
   },
   "gitlab-ci": {
     ...PLAIN,
@@ -179,6 +260,36 @@ export const PIPELINE_FACTS: Readonly<Record<CicdProvider, GitHostFacts>> = {
     storeValue: setValue,
     manualDeployHint: (_plan, branch) =>
       `run a pipeline on ${branch} in GitLab CI/CD (Run pipeline)`,
+    previews: {
+      // A project is in a group, with up to 20 subgroups between them
+      // (https://docs.gitlab.com/user/group/subgroups/); a further app's key is one name more.
+      imageName: new RegExp(`^${REGISTRY_HOST}(?:/${IMAGE_PART}){2,23}$`),
+      repository: new RegExp(`^${PATH_PART}(?:/${PATH_PART}){1,21}$`),
+      notIts: {
+        image: "one in a GitLab container registry",
+        repository: "a GitLab project's path",
+      },
+      // The job's own token, which the registry takes with this user name while the job runs
+      // (https://docs.gitlab.com/user/packages/container_registry/authenticate_with_container_registry/).
+      login: {
+        set: 'registry="${IMAGE_NAME%%/*}"',
+        registry: '"$registry"',
+        user: "gitlab-ci-token",
+      },
+      workflowPath: (plan) => plan.cicd.workflowPath,
+      request: "merge request",
+      from: "merge request from a branch of this project",
+      without: { requests: "merge requests from forks", runs: "forks' pipelines" },
+      // https://docs.gitlab.com/ci/environments/#limit-the-environment-scope-of-a-cicd-variable
+      readable:
+        "GitLab gives a job the variables of the environment it names, so whoever may push a branch to the project can read the previews' variables: the server's address, the preview key and the build values.",
+      address: "which its preview_up job prints and keeps in opscrew-preview.json",
+      images: {
+        tags: "mr-*",
+        cleanup:
+          "OpsCrew deletes none of them; a cleanup policy of the project's container registry can",
+      },
+    },
   },
   "forgejo-actions": forgeFacts("Forgejo"),
   "gitea-actions": forgeFacts("Gitea"),

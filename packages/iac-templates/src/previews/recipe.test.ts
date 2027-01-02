@@ -5,6 +5,7 @@ import { parse } from "yaml";
 import { CF_RANGES, testCloudflare, testContext, testPlan } from "../__fixtures__/plans";
 import { renderDeployment } from "../render";
 import { runtimeDir } from "../runtime-dir";
+import { PIPELINE_FACTS, type PreviewRegistryLogin } from "../workflow/git-host-facts";
 import {
   APP_ZONE_BASE,
   BASE,
@@ -25,6 +26,9 @@ import {
   renderPreviewRecipe,
 } from "./index";
 import { previewScript } from "./script";
+
+/** How the preview server logs in to GitHub's registry. */
+const LOGIN = PIPELINE_FACTS["github-actions"].previews?.login as PreviewRegistryLogin;
 
 const DIR = "opscrew/environments/preview/previews";
 
@@ -97,7 +101,7 @@ describe("renderPreviewRecipe", () => {
     expect(files.filter((file) => file.mode !== undefined)).toEqual([
       expect.objectContaining({ path: `${DIR}/bin/opscrew-preview`, mode: 0o755 }),
     ]);
-    expect(files.at(-1)?.content).toBe(previewScript());
+    expect(files.at(-1)?.content).toBe(previewScript(LOGIN));
   });
 
   it("holds every bound in settings.env, each value checked before it is written", () => {
@@ -117,7 +121,7 @@ describe("renderPreviewRecipe", () => {
     );
     // The script reads each of them.
     for (const name of ["APP", "CAP", "LIFETIME_DAYS", "IMAGE_NAME", "BASE", "SEED"]) {
-      expect(previewScript()).toMatch(new RegExp(`\\$\\(?\\(?${name}\\b`));
+      expect(previewScript(LOGIN)).toMatch(new RegExp(`\\$\\(?\\(?${name}\\b`));
     }
     const plan = previewPlan();
     const env = envFor(previewTemplatePlan(plan));

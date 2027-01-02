@@ -24,6 +24,7 @@ import {
   deploySecretName,
   deploySecretNamesFor,
   githubEnvironment,
+  previewHostFacts,
 } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
@@ -136,6 +137,15 @@ export interface GitHubTarget {
   left?: readonly SecretPlace[];
   /** For a repository on another platform: what the teardown leaves there. */
   elsewhere?: PlatformLeft;
+}
+
+/** The repository whose previews a server runs, which the plan to remove them names, when known. */
+export function previewsRepository(github: GitHubTarget): { repository?: string } {
+  const repository =
+    github.owner !== undefined && github.repo !== undefined
+      ? `${github.owner}/${github.repo}`
+      : github.elsewhere?.repository;
+  return repository === undefined ? {} : { repository };
 }
 
 /** The deploy secrets (names only) and images of a repository that isn't on GitHub. */
@@ -1108,21 +1118,26 @@ export function deploySecretsLeft(
  * 9. "What remains": the app's container images in GitHub's container registry, a further app's
  * package `<repo>/<key>` (`ghcrImageFor`). A preview environment's are its previews' (`pr-*`),
  * which every deploy workflow's image cleanup deletes once they are 31 days old. For a repository on
- * another platform, the image its pipeline builds, in that registry.
+ * another platform, the image its pipeline builds, in that registry, whose previews' images
+ * (`mr-*` on GitLab) nothing deletes.
  */
 export function containerImagesLeft(
   github: GitHubTarget,
-  plan: Pick<DeployPlan, "app" | "environment">,
+  plan: Pick<DeployPlan, "app" | "environment" | "cicd">,
 ): string {
+  const previews = plan.environment?.previews === undefined ? undefined : previewHostFacts(plan);
   if (github.elsewhere !== undefined) {
+    if (previews !== undefined) {
+      return `The previews' images (${github.elsewhere.image}:${previews.images.tags}): ${previews.images.cleanup}.`;
+    }
     return `The app's container images in their registry (${github.elsewhere.image}). Delete them there if you no longer need them.`;
   }
   const image = ghcrImageFor(
     github.owner && github.repo ? `${github.owner}/${github.repo}` : "<owner>/<repo>",
     plan.app.key,
   );
-  if (plan.environment?.previews !== undefined) {
-    return `The images of the previews that were still running (${image}:pr-*): the deploy workflows' image cleanup deletes them within 31 days.`;
+  if (previews !== undefined) {
+    return `The images of the previews that were still running (${image}:${previews.images.tags}): ${previews.images.cleanup}.`;
   }
   return `The app's container images in GitHub's container registry (${image}). Delete them in the package settings on GitHub if you no longer need them.`;
 }

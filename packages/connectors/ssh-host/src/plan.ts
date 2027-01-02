@@ -269,6 +269,7 @@ import {
   type HostPlan,
   type HostStep,
   type HostStepId,
+  PreviewRepositorySchema,
   ProjectIdSchema,
   PublicKeyLineSchema,
   RepositoryNameSchema,
@@ -5486,10 +5487,10 @@ export function planAddon<K extends AddonPlanKind>(
   const repository =
     kind === "check-key" || kind === "unlock-key" || kind === "previews"
       ? parseInput(
-          RepositoryNameSchema,
+          kind === "previews" ? PreviewRepositorySchema : RepositoryNameSchema,
           options.repository,
           "The project's repository is not valid",
-          "Check that the project's origin remote is its GitHub repository, then try again.",
+          `Check that the project's origin remote is its ${kind === "previews" ? "repository on GitHub or GitLab" : "GitHub repository"}, then try again.`,
         )
       : "";
   requireAppName(app);

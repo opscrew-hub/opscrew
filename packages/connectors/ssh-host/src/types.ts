@@ -273,6 +273,24 @@ export const RepositoryNameSchema = z
     message: "must be a GitHub repository as <owner>/<repo>",
   });
 
+/** A name in a project's path on GitLab: no special characters at its ends or of two kinds in a row. */
+const PATH_NAME = "[A-Za-z0-9]+(?:(?:[._]|__|-+)[A-Za-z0-9]+)*";
+
+/**
+ * The repository whose change requests get previews (the preview key's comment names it): as
+ * {@link RepositoryNameSchema}, or a project in groups and up to 20 subgroups, each name as GitLab
+ * allows it (https://docs.gitlab.com/user/reserved_names/) and its registry can hold it.
+ */
+export const PreviewRepositorySchema = z
+  .string()
+  .max(1024)
+  .refine(
+    (path) =>
+      RepositoryNameSchema.safeParse(path).success ||
+      new RegExp(`^${PATH_NAME}(?:/${PATH_NAME}){1,21}$`).test(path),
+    { message: "must be the repository's path: <owner>/<repo>, or <group>/<subgroup>/<project>" },
+  );
+
 /**
  * The two URLs name one repository: owner and repository names ignore case on every platform, and
  * so does an escape's hex.

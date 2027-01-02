@@ -26,6 +26,7 @@ import {
   nothingDeployed,
   onGitHub,
   previewCloudflareRemoval,
+  previewsRepository,
   recordTeardown,
   removeDeploySecrets,
   requireInfraCode,
@@ -144,9 +145,7 @@ export async function destroySharedPreviews(
     app: name,
     runAs: server.plan.target.provider === "own" ? "root" : "login",
     facts: reached.facts,
-    ...(github.owner !== undefined && github.repo !== undefined
-      ? { repository: `${github.owner}/${github.repo}` }
-      : {}),
+    ...previewsRepository(github),
     disable: {},
   });
   const tlsRemoval = dnssrv ? planDnssrvAcmeTls({ app: name, remove: true }) : undefined;

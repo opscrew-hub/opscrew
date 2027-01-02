@@ -143,6 +143,7 @@ import {
   onGitHub,
   pauseCheckForTeardown,
   previewCloudflareRemoval,
+  previewsRepository,
   type RemovalServerWords,
   recordTeardown,
   removeDeploySecrets,
@@ -1323,9 +1324,7 @@ export async function destroyOwnServer(
           app: name,
           runAs: "root",
           facts,
-          ...(github.owner !== undefined && github.repo !== undefined
-            ? { repository: `${github.owner}/${github.repo}` }
-            : {}),
+          ...previewsRepository(github),
           disable: {},
         })
       : undefined;

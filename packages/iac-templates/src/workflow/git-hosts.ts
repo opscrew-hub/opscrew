@@ -8,7 +8,7 @@ import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import { type CicdProvider, type DeployPlan, ghcrImageFor } from "@opscrew/plan-schema";
 import type { TemplateId } from "../markers";
 import type { RuntimeContext } from "../runtime";
-import type { RenderedFile } from "../types";
+import type { RenderContext, RenderedFile } from "../types";
 import { azureImageBase, renderAzurePipeline } from "./azure-pipelines";
 import {
   bitbucketDeployStep,
@@ -93,6 +93,11 @@ export interface GitHostPipeline extends GitHostFacts {
   forgeRunRecord?: ForgeRunRecord;
   /** The deploy job; absent where a run that skipped a job is no success. */
   deployJob?: DeployJobFacts;
+  /**
+   * The file with a preview environment's jobs; absent without previews there, and on GitHub, whose
+   * workflow is `renderPreviewWorkflow`'s own.
+   */
+  renderPreviews?(plan: DeployPlan, ctx: RenderContext): RenderedFile;
   /** The jobs that use a preview environment's key, by their names; absent without previews there. */
   previewJobs?(plan: DeployPlan): readonly string[];
   /**
@@ -139,6 +144,7 @@ export const PIPELINES: Readonly<Record<CicdProvider, GitHostPipeline>> = {
     previewJobs: (plan) => ["preview_up", "preview_down"].map((id) => gitlabJobId(plan, id)),
     checksHoldSince: { template: "gitlab-deploy", revision: 29 },
     render: (plan, ctx) => [renderGitLabPipeline(plan, ctx)],
+    renderPreviews: (plan, ctx) => renderGitLabPipeline(plan, ctx),
     image: (plan, repository) => {
       // A self-managed instance's registry, as the platform's `containerImage` names it.
       const instance = normalizeHost(plan.cicd.host, defaultHost(plan)).replace(/:\d+$/, "");

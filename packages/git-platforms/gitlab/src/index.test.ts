@@ -236,6 +236,32 @@ describe("GitLabClient REST API v4", () => {
     expect(runs.map(({ status }) => status)).toEqual(["running", "cancelled"]);
   });
 
+  it("says where the project's images are, when GitLab does (#800)", async () => {
+    const info = (more: Record<string, unknown>) =>
+      new GitLabClient({
+        token,
+        fetch: fakeFetch(
+          {
+            "GET /projects/": {
+              body: {
+                id: 42,
+                path_with_namespace: "acme/sub/shop",
+                web_url: "https://gitlab.com/x",
+                ...more,
+              },
+            },
+          },
+          { base: "https://gitlab.com/api/v4" },
+        ).fetch,
+      }).getRepo(remote);
+    expect(
+      await info({ container_registry_image_prefix: "gitlab.example.com:5050/acme/sub/shop" }),
+    ).toMatchObject({ containerImage: "gitlab.example.com:5050/acme/sub/shop" });
+    for (const none of [{}, { container_registry_image_prefix: null }]) {
+      expect(await info(none)).not.toHaveProperty("containerImage");
+    }
+  });
+
   it("sends nothing to a host other than its own", async () => {
     const none = fakeFetch({});
     await expect(

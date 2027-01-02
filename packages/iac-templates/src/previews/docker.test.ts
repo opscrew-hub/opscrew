@@ -1,9 +1,15 @@
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { generateP256, selfSignedClientCertificate } from "@opscrew/core";
+import {
+  formatHtpasswdLine,
+  generateP256,
+  hashBasicAuthPassword,
+  selfSignedClientCertificate,
+} from "@opscrew/core";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { IMAGES } from "../pins";
+import { gitlabPlan, JOB_TOKEN, type Project, runJob, serverOf } from "./__fixtures__/gitlab";
 import { BASE, previewPlan } from "./__fixtures__/plans";
 import { commit, PreviewServer, shWorks } from "./__fixtures__/server";
 
@@ -14,6 +20,8 @@ import { commit, PreviewServer, shWorks } from "./__fixtures__/server";
  * ports here), and nothing of the preview left afterwards. A second app has a PostgreSQL of the
  * preview's own, which its release command, its seed and the app itself use. Only
  * the registry login is faked (the image is public) and flock is a shim (Git for Windows has none).
+ * A merge request's preview on GitLab (#800) runs the jobs of the pipeline OpsCrew renders with a
+ * registry here that takes only the job's token, as GitLab's does.
  * Runs only with OPSCREW_DOCKER_TESTS=1, and never beside an OpsCrew edge this Docker already runs.
  */
 
@@ -55,10 +63,18 @@ const ENV = { MSYS2_ARG_CONV_EXCL: `/etc/caddy;${HEALTH_PATH}` };
 
 /**
  * The preview server of `plan` with the real edge, whose previews run the pinned image `ref`, with
- * `command` instead of the image's own when given.
+ * `command` instead of the image's own when given; or with `project`, the image its jobs push.
  */
-function previewHost(plan: DeployPlan, ref: string, command?: readonly string[]) {
-  const s = new PreviewServer(plan, { real: true });
+function previewHost(
+  plan: DeployPlan,
+  ref: string,
+  command?: readonly string[],
+  project?: Project,
+) {
+  const s =
+    project === undefined
+      ? new PreviewServer(plan, { real: true })
+      : serverOf(project, { real: true });
   const edge = ["compose", "-p", "opscrew-edge", "-f", `${s.work}/srv/edge/compose.yaml`];
   /** The pinned images this test pulled, which it removes. */
   const pulled = [ref, IMAGES.caddy.ref, IMAGES.kamalProxy.ref, IMAGES.curl.ref].filter(
@@ -70,9 +86,11 @@ function previewHost(plan: DeployPlan, ref: string, command?: readonly string[])
     expect(changed, file).not.toBe(text);
     s.write(`${s.recipe}/${file}`, changed);
   };
-  edit("settings.env", (text) =>
-    text.replace(/^IMAGE_NAME=.*$/m, `IMAGE_NAME=${byDigest(ref)[0]}`),
-  );
+  if (project === undefined) {
+    edit("settings.env", (text) =>
+      text.replace(/^IMAGE_NAME=.*$/m, `IMAGE_NAME=${byDigest(ref)[0]}`),
+    );
+  }
   if (command !== undefined) {
     const line = `    command: ${JSON.stringify(command).replaceAll("$", () => "$$")}\n`;
     edit("template/compose.yaml", (text) => text.replace(/^ {2}app:\n/m, (app) => `${app}${line}`));
@@ -283,6 +301,105 @@ describe.skipIf(reason !== undefined)(
       expect(left(name, "container")).toBe("");
       expect(left(name, "network")).toBe("");
       expect(left(name, "volume")).toBe("");
+    }, 600_000);
+  },
+);
+
+/** A registry that asks for a login, as GitLab's container registry does. */
+const REGISTRY =
+  "registry:3@sha256:b16f50434f3fc0f545c4b340b166b0d80f229c027859729bff1407396d006586";
+
+describe.skipIf(reason !== undefined)(
+  "a merge request's preview from a registry with a login, on a real Docker (OPSCREW_DOCKER_TESTS=1)",
+  () => {
+    let host: ReturnType<typeof previewHost> | undefined;
+    let registry = "";
+    /** What this test adds to Docker's images, which it removes. */
+    const images: string[] = [];
+
+    afterAll(() => {
+      host?.remove();
+      if (registry !== "") docker("rm", "-f", "-v", registry);
+      for (const image of images) docker("image", "rm", "-f", image);
+    }, 300_000);
+
+    it("starts with the job's own token, never without it, and goes", () => {
+      const entry = formatHtpasswdLine("gitlab-ci-token", hashBasicAuthPassword(JOB_TOKEN)).trim();
+      // Pulled by itself first: `run` says so beside the container's id, which is read below.
+      if (docker("image", "inspect", REGISTRY).status !== 0) images.push(REGISTRY);
+      const pulled = docker("pull", "-q", REGISTRY);
+      expect(pulled.status, pulled.out).toBe(0);
+      const started = docker(
+        ...["run", "-d", "-p", "127.0.0.1::5000", "-e", `LOGIN=${entry}`],
+        ...["-e", "REGISTRY_AUTH=htpasswd", "-e", "REGISTRY_AUTH_HTPASSWD_REALM=test"],
+        ...["-e", "REGISTRY_AUTH_HTPASSWD_PATH=/tmp/htpasswd", "--entrypoint", "sh", REGISTRY],
+        ...[
+          "-c",
+          `printf '%s\\n' "$LOGIN" > /tmp/htpasswd; exec registry serve /etc/distribution/config.yml`,
+        ],
+      );
+      expect(started.status, started.out).toBe(0);
+      registry = started.out.split("\n").at(-1) ?? "";
+      // Docker talks to a registry on this machine without TLS.
+      const address = docker("port", registry, "5000/tcp").out.split("\n")[0] ?? "";
+      expect(address).toMatch(/^127\.0\.0\.1:\d+$/);
+      const base = gitlabPlan({
+        postgres: false,
+        release: "true",
+        seed: null,
+        registryHost: address,
+      });
+      const plan = DeployPlanSchema.parse({
+        ...base,
+        app: { ...base.app, port: 8080, healthPath: HEALTH_PATH },
+        security: { ...base.security, imageScan: false },
+      });
+      const project: Project = {
+        path: "Acme/web/shop",
+        host: "gitlab.example.com",
+        registry: address,
+        plan,
+      };
+      const image = `${address}/acme/web/shop`;
+      images.push(`${image}:mr-42`);
+      host = previewHost(plan, IMAGES.nginx.ref, undefined, project);
+      const { s, left } = host;
+      s.write(`${s.work}/job/Dockerfile`, `FROM ${IMAGES.nginx.ref}\n`);
+      const env = { ...ENV, REAL_LOGIN: "1" };
+      const upLog = () => s.read(`${s.preview(42)}/up.log`);
+
+      const up = runJob(s, project, "preview_up", { real: true, env });
+      expect(up.status, `${up.stdout}\n${up.stderr}\n${upLog()}`).toBe(0);
+      expect(upLog()).toContain("Login Succeeded");
+      const { random, digest } = s.previewFields(42);
+      images.push(`${image}@${digest}`);
+      expect(up.log).toContain(`up 42 ${image}@${digest} `);
+      expect(JSON.parse(s.read(`${up.job}/opscrew-preview.json`) ?? "")).toMatchObject({
+        url: `https://pr-42-${random}.${BASE}`,
+        state: "running",
+        mr: 42,
+      });
+      const name = "shop-preview-pr-42";
+      expect(
+        docker(
+          ...[...host.edge, "exec", "-T", "caddy", "wget", "-qO-", "--header"],
+          `Host: pr-42-${random}.${BASE}`,
+          `http://${name}-kamal-proxy/`,
+        ).out,
+      ).toContain("Welcome to nginx");
+
+      // The registry takes no other token: the server's login is what the pull works with.
+      expect(
+        s.run({ key: `up 43 ${image}@${digest} ${commit("c")}`, stdin: "another-token", env }),
+      ).toMatchObject({ status: 4, stdout: "opscrew-preview: failed pull\n" });
+      expect(s.run({ key: "down 43", env }).status).toBe(0);
+
+      const down = runJob(s, project, "preview_down", { real: true, env });
+      expect(down.status, `${down.stdout}\n${down.stderr}`).toBe(0);
+      for (const kind of ["container", "network", "volume"] as const) {
+        expect(left(name, kind)).toBe("");
+      }
+      expect(s.run({ key: "list", env }).stdout).toBe("opscrew-preview: listed 0/3\n");
     }, 600_000);
   },
 );

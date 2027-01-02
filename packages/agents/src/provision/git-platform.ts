@@ -7,6 +7,7 @@ import type {
   GitPlatformDefinition,
   GitPlatformEnvironmentCapability,
   GitPlatformRemote,
+  GitPlatformRepoInfo,
   GitPlatformSetSecretResult,
   PhaseName,
 } from "@opscrew/contracts";
@@ -59,6 +60,7 @@ import {
 import { RECOVERY_KEY_SECRET } from "../apps/secret-names";
 import type { PhaseDeps } from "../context";
 import { workflowBranch } from "../environments/branches";
+import { planFile } from "../runners/words";
 import { type RefreshRecoveryOptions, refreshRecoveryCopy } from "../secrets/copy";
 import { copyPath } from "../secrets/files";
 import {
@@ -151,8 +153,13 @@ export async function removeGitHubWorkflow(
   await rm(file, { force: true });
   const scripts = await removeScripts(deps, content);
   const { displayName, texts } = gitPlatformByCicdProvider(plan.cicd.provider);
+  // OpsCrew 0.2.18 and older wrote it for previews on GitLab too (#800).
+  const [why, old] =
+    plan.environment?.previews === undefined
+      ? [`The repository is on ${displayName} now`, "The"]
+      : [`Only GitHub runs ${path}`, "If the repository was on GitHub before, the"];
   deps.reporter.info(
-    `The repository is on ${displayName} now, so the ${texts.changeRequestNoun} removes ${path}${scripts.length === 0 ? "" : " and the scripts it ran"}. The old repository on GitHub keeps its workflow and deploy secrets, and can still deploy from there: delete the secrets in its Settings > Secrets and variables > Actions (and Settings > Environments), or turn Actions off in Settings > Actions.`,
+    `${why}, so the ${texts.changeRequestNoun} removes ${path}${scripts.length === 0 ? "" : " and the scripts it ran"}. ${old} old repository on GitHub keeps its workflow and deploy secrets, and can still deploy from there: delete the secrets in its Settings > Secrets and variables > Actions (and Settings > Environments), or turn Actions off in Settings > Actions.`,
   );
   return [path, ...scripts];
 }
@@ -231,6 +238,8 @@ export async function setupGitPlatform(
     );
   }
   const repo = await client.getRepo(remote);
+  const containerImage = platform.containerImage(remote, plan.app.key, plan.cicd.registryHost);
+  requireKnownRegistry(plan, { platform, repo, remote });
   await client.environmentCapability(remote);
   if (client.ensurePipeline !== undefined) {
     try {
@@ -249,8 +258,35 @@ export async function setupGitPlatform(
     remote,
     client,
     defaultBranch: repo.defaultBranch,
-    containerImage: platform.containerImage(remote, plan.app.key, plan.cicd.registryHost),
+    containerImage,
   };
+}
+
+/**
+ * Stops (`PHASE_PRECONDITION`, before any change) for a preview environment whose images the
+ * platform keeps under another name than the plan gives: the server takes only the image its
+ * approved recipe names, so it would refuse every preview. Without `cicd.registryHost` a
+ * self-managed instance's registry is only a guess, and many have a port instead.
+ */
+function requireKnownRegistry(
+  plan: DeployPlan,
+  {
+    platform,
+    repo,
+    remote,
+  }: { platform: GitPlatformDefinition; repo: GitPlatformRepoInfo; remote: GitPlatformRemote },
+): void {
+  const { registryHost } = plan.cicd;
+  const known = repo.containerImage?.toLowerCase();
+  if (plan.environment?.previews === undefined || registryHost !== undefined) return;
+  if (known === undefined || known === platform.containerImage(remote)) return;
+  const file = planFile(plan);
+  const host = known.split("/")[0] ?? known;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${platform.displayName} keeps this project's images as ${known}, and ${file} would have the preview server accept ${platform.containerImage(remote)}, so no preview could start. Nothing was changed.`,
+    { hint: `Set cicd.registryHost to ${host} in ${file}, then run the command again.` },
+  );
 }
 
 /**

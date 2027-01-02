@@ -1,11 +1,13 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are bash and GitHub Actions syntax, not JavaScript templates.
 import { OpsCrewError } from "@opscrew/core";
+import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import { type DeployPlan, type Previews, previewWorkflowPathFor } from "@opscrew/plan-schema";
 import { ACTIONS } from "../pins";
 import type { RenderContext, RenderedFile } from "../types";
 import { ACCESS_LOGIN_FUNCTION, checksAccess, curlAnswer, OPEN_ANSWER } from "./access-check";
 import { buildJob, buildReads } from "./build";
-import { onForge } from "./forgejo-gitea";
+import { PIPELINE_FACTS } from "./git-host-facts";
+import { PIPELINES } from "./git-hosts";
 import { checkSshPort, sshKeySetup, sshOptsLine } from "./index";
 import { pushPaths } from "./paths";
 import { previewImagesScript } from "./preview-images";
@@ -65,11 +67,13 @@ export function previewArtifactName(appKey?: string): string {
 }
 
 /**
- * The preview workflow of the plan's app: `.github/workflows/opscrew-preview.yml`, or a further
- * app's `opscrew-preview-<key>.yml`.
+ * The file with the previews' jobs of the plan's app, as its Git host has it: on GitHub
+ * `.github/workflows/opscrew-preview.yml`, or a further app's `opscrew-preview-<key>.yml` (the name
+ * too where there are no previews), on GitLab the environment's pipeline (`cicd.workflowPath`).
  */
-export function previewWorkflowPath(plan: Pick<DeployPlan, "app">): string {
-  return previewWorkflowPathFor(plan.app.key);
+export function previewWorkflowPath(plan: Pick<DeployPlan, "app" | "cicd">): string {
+  const { previews } = PIPELINE_FACTS[plan.cicd.provider];
+  return previews?.workflowPath(plan) ?? previewWorkflowPathFor(plan.app.key);
 }
 
 /** Escapes `text` for bash's double quotes, leaving `$name` references to expand. */
@@ -580,8 +584,10 @@ function skippedJob(): string[] {
 }
 
 /**
- * `.github/workflows/opscrew-preview[-<app key>].yml` ({@link previewWorkflowPath}) for a preview
- * environment's plan (`environment.previews`, ADR 0026), as plan.md "4." gives it:
+ * The file with the previews' jobs ({@link previewWorkflowPath}) for a preview environment's plan
+ * (`environment.previews`, ADR 0026): on another Git host than GitHub, its own pipeline
+ * (`PIPELINES`' `renderPreviews`); on GitHub `.github/workflows/opscrew-preview[-<app key>].yml`, as
+ * plan.md "4." gives it:
  * - `pull_request` (opened, synchronize, reopened, ready_for_review, closed) with the app's path
  *   filter ({@link pushPaths}, over what the build reads and this file), never
  *   `pull_request_target`; top-level `contents: read`; one concurrency group per pull request
@@ -594,19 +600,22 @@ function skippedJob(): string[] {
  *   runner for an arm64 server).
  * - The comment's text comes only from the server's answer's state and detail, through a fixed
  *   table; never container output or a value.
- * @throws OpsCrewError `INTERNAL` for a plan without previews, `INVALID_INPUT` for one on Forgejo or
- * Gitea, which have no such workflow; Error for an invalid `ctx.sshPort`.
+ * @throws OpsCrewError `INTERNAL` for a plan without previews, `INVALID_INPUT` for one on a Git host
+ * where OpsCrew offers none; Error for an invalid `ctx.sshPort`.
  */
 export function renderPreviewWorkflow(plan: DeployPlan, ctx: RenderContext): RenderedFile {
   const previews = previewsOf(plan);
-  if (onForge(plan)) {
+  const { provider } = plan.cicd;
+  if (PIPELINE_FACTS[provider].previews === undefined) {
     throw new OpsCrewError(
       "INVALID_INPUT",
-      "OpsCrew's previews work only for a repository on GitHub or GitLab, not on Forgejo or Gitea yet.",
+      `OpsCrew's previews work only for a repository on GitHub or GitLab, not on ${gitPlatformByCicdProvider(provider).displayName} yet.`,
       { hint: "Remove environment.previews from the environment's plan." },
     );
   }
   checkSshPort(ctx.sshPort);
+  const own = PIPELINES[provider].renderPreviews;
+  if (own !== undefined) return own(plan, ctx);
   const path = previewWorkflowPath(plan);
   const key = plan.app.key;
   const paths = pushPaths(

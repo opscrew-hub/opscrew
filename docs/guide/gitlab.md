@@ -110,11 +110,8 @@ changes nothing.
 
 A preview environment's variables are scoped to its merge requests' environments instead,
 `review/<env>/mr-*` (`review/<app>/<env>/mr-*` for a further app), and aren't protected, because a
-merge request's pipeline runs on an unprotected branch. **If you set up merge-request previews with
-OpsCrew 0.2.18 or older, run `npx opscrew provision --env <env>` once for that environment.** Until
-then its variables are scoped to `<env>`, where no preview's job can read them, so no preview starts.
-This provision stores them in the right scope and then removes the old copies, once you approve the
-list it shows.
+merge request's pipeline runs on an unprotected branch. If you set up previews with OpsCrew 0.2.18
+or older, see [Previews set up with an older OpsCrew](#previews-set-up-with-an-older-opscrew).
 
 `opscrew provision` also sets the project's **Settings > CI/CD > Variables > Minimum role to use
 pipeline variables** to **No one allowed** (listed in the same approval). A pipeline variable
@@ -128,6 +125,52 @@ build with a message that names it.
 
 `.gitlab/opscrew-cloud.yml` holds the jobs of OpsCrew's dashboard: in a pipeline it starts with
 the `cloud_job` input, every OpsCrew deploy job skips.
+
+### Merge request previews
+
+Each merge request from a branch of the project gets a [preview](previews.md): GitLab has no path
+filter here, so also one that changes only documents, and a draft too. Merge requests from forks get
+none. The previews' two jobs are in a file of their own, `.gitlab/opscrew-deploy-<env>.yml`, which the
+root `.gitlab-ci.yml` includes:
+
+- **`preview_up`** builds the image on each push, pushes it to the project's container registry with
+  the tag `mr-<number>`, and asks the preview server to start it. It prints the address, which is also
+  in the merge request's `opscrew-preview.json` artifact.
+- **`preview_down`** removes the preview with its data. GitLab starts it when the merge request is
+  closed or merged, and when nobody has pushed for the previews' lifetime. You can also start it by
+  hand.
+
+The preview server takes images of this one project only, by digest. It pulls with the job's own
+token, which GitLab revokes when the job ends, and keeps no login.
+
+**A self-managed GitLab whose container registry has another address** than `registry.<your GitLab>`
+(a port such as `gitlab.example.com:5050`, or a name of its own) needs that address in the preview
+environment's plan. `opscrew provision` stops before any change and names it when GitLab says so:
+
+```yaml
+# opscrew/environments/preview/plan.yaml
+cicd:
+  registryHost: gitlab.example.com:5050
+```
+
+**The images stay.** OpsCrew deletes none of the `mr-*` images from the registry. To have GitLab do
+it, add a [cleanup policy](https://docs.gitlab.com/user/packages/container_registry/reduce_container_registry_storage/)
+for tags matching `mr-.*`.
+
+#### Previews set up with an older OpsCrew
+
+With OpsCrew 0.2.18 or older no preview starts on GitLab. Its provision wrote GitHub's workflow file
+instead of the previews' jobs, the preview server accepted images of GitHub's registry only, and the
+variables were scoped where no preview's job could read them. To repair it:
+
+1. If prod's `.gitlab-ci.yml` comes from 0.2.18 or older, run `npx opscrew provision --env prod` and
+   merge the merge request it opens.
+2. Run `npx opscrew provision --env <env>` for the preview environment. You approve its recipe again,
+   because the image it allows changes, and the list of variables it moves.
+3. Merge the merge request it opens: it adds `.gitlab/opscrew-deploy-<env>.yml` and removes
+   `.github/workflows/opscrew-preview.yml`.
+
+Merge requests already open get their preview at their next push, once they contain that merge.
 
 ### The dashboard's agent
 

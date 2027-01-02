@@ -203,6 +203,58 @@ describe('planAddon("previews")', () => {
     expect(() => previewsPlan({ off: true })).toThrow(/inspected facts/);
   });
 
+  it("takes a project in GitLab's groups and subgroups, and no path that could be another thing (#800)", () => {
+    const planned = (repository: string) =>
+      planAddon("previews", {
+        app: APP,
+        runAs: "login",
+        repository,
+        enable: { files: RECIPE, publicKey: ed25519PublicKey(), valueNames: [] },
+      });
+    for (const path of [
+      "acme/shop",
+      "acme/.github",
+      "acme/web/shop",
+      "Acme_Inc/web.team/Shop-App",
+      `acme/${Array.from({ length: 20 }, (_, i) => `g${i}`).join("/")}/shop`,
+    ]) {
+      const plan = planned(path);
+      expect(onlyStep(plan).params.repository, path).toBe(path);
+      // The step's own scripts take it too.
+      expect(stepScripts(plan, onlyStep(plan)).apply).toContain(
+        `opscrew-preview:${path.replaceAll(".", "\\.")}:${APP}`,
+      );
+    }
+    for (const path of [
+      "shop",
+      "/acme/shop",
+      "acme/shop/",
+      "acme//shop",
+      "acme/../shop",
+      "acme/web/../shop",
+      "acme/web/.shop",
+      "acme/web/shop-",
+      "acme/we b/shop",
+      "acme/web/shop\nssh-ed25519 AAAA",
+      "acme/web/shop\n",
+      'acme/web/"shop',
+      "acme/web/$(id)",
+      "acme/web/shop:other",
+      `acme/${Array.from({ length: 22 }, (_, i) => `g${i}`).join("/")}/shop`,
+    ]) {
+      expect(() => planned(path), JSON.stringify(path)).toThrow(/repository is not valid/);
+    }
+    // The check's key is GitHub's alone.
+    expect(() =>
+      planAddon("check-key", {
+        app: APP,
+        runAs: "login",
+        repository: "acme/web/shop",
+        enable: { publicKey: ed25519PublicKey() },
+      }),
+    ).toThrow(/repository is not valid/);
+  });
+
   it("is refused on a server whose facts show another app", async () => {
     const fake = new FakeHost();
     await provision(fake);

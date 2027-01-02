@@ -2288,6 +2288,14 @@ async function provisionFlow(
   // The scheduled check's files, rendered from every app's and environment's plan; off GitHub, those
   // a repository that moved from there still has go.
   const check = await deploySetupCheck(deps, plan, github);
+  /** The image the previews may run, as the Git host's pipeline pushes it. */
+  const previewImage = () =>
+    gitPlatform?.containerImage ??
+    cicdPlatform.containerImage(
+      { host: cicdPlatform.defaultHost, fullPath: repository },
+      plan.app.key,
+      plan.cicd.registryHost,
+    );
   const rendered = [
     ...deploymentFiles(
       plan,
@@ -2295,7 +2303,11 @@ async function provisionFlow(
       site.values,
       previewEnv === undefined
         ? undefined
-        : { templates: previewEnv.templates, host: sharedRun?.server.plan },
+        : {
+            templates: previewEnv.templates,
+            imageName: previewImage(),
+            host: sharedRun?.server.plan,
+          },
     ),
     ...(dependabot?.action === "write" ? [dependabot.file] : []),
     ...check.files,
@@ -2860,13 +2872,7 @@ async function provisionFlow(
           env: previewEnv,
           key: previewKey,
           repository,
-          imageName:
-            gitPlatform?.containerImage ??
-            cicdPlatform.containerImage(
-              { host: cicdPlatform.defaultHost, fullPath: repository },
-              plan.app.key,
-              plan.cicd.registryHost,
-            ),
+          imageName: previewImage(),
           branchRules: placed.branchRules,
           readable: placed.readable ?? [],
           command: again,
