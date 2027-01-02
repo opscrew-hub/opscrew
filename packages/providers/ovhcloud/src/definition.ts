@@ -58,12 +58,12 @@ const LB_MACHINES_RANGE = "10.126.1.128/25";
 /** The load balancer's own network, with the gateway its public address needs; no server is in it. */
 const LB_GATEWAY_RANGE = "10.126.2.0/24";
 
-/** The server's name: the app's, or `<app>-<name>` for an extra server. */
 /** A list of strings the way `tofu fmt` writes it. */
 function hclList(values: readonly string[]): string {
   return `[${values.map((value) => JSON.stringify(value)).join(", ")}]`;
 }
 
+/** The server's name: the app's, or `<app>-<name>` for an extra server. */
 function nameArgument({ extra }: ModuleCall): readonly [string, string] {
   return ["name", extra === undefined ? "var.app_name" : `"\${var.app_name}-${extra}"`];
 }
@@ -303,10 +303,10 @@ export const definition: BuiltInCloudProviderDefinition = {
         name: "ovhcloud-private-network",
         files: PRIVATE_NETWORK_MODULE_FILES,
         range: LB_SERVERS_RANGE,
-        arguments: () => [
+        arguments: ({ location }) => [
           ["app_name", "var.app_name"],
           ["project_id", `var.${PROJECT_VARIABLE}`],
-          ["location", "var.location"],
+          ["location", location],
           ["range", JSON.stringify(LB_SERVERS_RANGE)],
           ["load_balancer_range", JSON.stringify(LB_MACHINES_RANGE)],
         ],

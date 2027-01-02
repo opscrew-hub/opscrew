@@ -796,12 +796,15 @@ function cloudRoot(plan: DeployPlan, ctx: RenderContext): RootFiles {
   const shape = rootShape(plan, ctx);
   const pieces = tunnelPieces(plan, ctx);
   const lbRoot = managedLoadBalancerRoot(plan, ctx);
-  const privateNetwork = privateNetworkRoot(plan, ctx, (name, provider) =>
-    name === APP_SERVER
-      ? shape.servers.find(({ target }) => target.provider === provider)?.slot
-      : shape.extras.find((extra) => extra.name === name && extra.target.provider === provider)
-          ?.module,
-  );
+  const privateNetwork = privateNetworkRoot(plan, ctx, (name, provider) => {
+    const at = ({ target }: { target: { provider: string } }) => target.provider === provider;
+    if (name === APP_SERVER) {
+      const server = shape.servers.find(at);
+      return server && { module: server.slot, location: `var.${server.prefix}location` };
+    }
+    const extra = shape.extras.find((one) => one.name === name && at(one));
+    return extra && { module: extra.module, location: `var.${extra.prefix}location` };
+  });
   const storage = storageServerRoot(plan, shape.extras);
   const appServer = shape.servers.find((s) => s.slot !== "server_previous");
   const cryptVol = appCryptVolume(plan, appServer);

@@ -6,7 +6,11 @@
  * vendored HCL modules strictly from `@opscrew/providers` (`CLOUD_PROVIDER_DECLARATIONS` /
  * `cloudProvider(id)`). Zero provider IDs are branched on here.
  */
-import { CLOUD_PROVIDER_DECLARATIONS, type Currency } from "@opscrew/contracts";
+import {
+  CLOUD_PROVIDER_DECLARATIONS,
+  type Currency,
+  type ProviderLoadBalancerModuleSpec,
+} from "@opscrew/contracts";
 import { OpsCrewError, orText } from "@opscrew/core";
 import {
   APP_SERVER,
@@ -81,7 +85,7 @@ export function effectiveLoadBalancerStage(
     return existingServersToJoin(plan).length > 0 ? "join" : "prepare";
   }
   if (recorded?.id !== undefined) {
-    return recorded.stage === "rollback" ? "edge" : "rollback";
+    return recorded.stage === "rollback" && recorded.unfinished !== true ? "edge" : "rollback";
   }
   return "edge";
 }

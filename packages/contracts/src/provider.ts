@@ -571,6 +571,11 @@ export interface ProviderLoadBalancerCall {
 export interface ProviderPrivateNetworkCall {
   /** The servers in the network: their name in the plan, Terraform module name and address. */
   servers: readonly { name: string; module: string; privateIp: string }[];
+  /**
+   * The HCL expression of the location of a server in the network. It isn't always the app's: after
+   * a move to another provider only the copies left there are in it.
+   */
+  location: string;
 }
 
 /** The servers' private network behind a managed load balancer, a module of its own (126). */

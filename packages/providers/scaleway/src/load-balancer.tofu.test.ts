@@ -54,7 +54,7 @@ function root(options: { joined: boolean; balancer: boolean }): string {
       ]),
     ),
     ...(options.joined
-      ? [block("private_network", network?.name ?? "", network?.arguments({ servers }) ?? [])]
+      ? [block("private_network", network?.name ?? "", network?.arguments({ servers, location: "var.location" }) ?? [])]
       : []),
     ...(options.balancer
       ? [
