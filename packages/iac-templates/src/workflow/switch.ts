@@ -444,6 +444,8 @@ export function keepValues(dir: string, plan?: Pick<DeployPlan, "environment">):
  * only at a `|` no backslash escapes.
  */
 const MASK_UNION_AWK = [
+  // The room `reserve` took at the end (`uploads.ts`), when a machine died before it was used.
+  String.raw`{ sub(/\(\?:\|*\)$/, "") }`,
   'function add(v) { if (v != "" && !(v in seen)) { seen[v] = 1; items[++n] = v } }',
   String.raw`$0 != "[^\\s\\S]" { s = $0; if (substr(s, 1, 1) == "(") s = substr(s, 2, length(s) - 2); v = "";`,
   String.raw`for (i = 1; i <= length(s); i++) { c = substr(s, i, 1); if (c == "\\") { v = v c substr(s, i + 1, 1); i++ } else if (c == "|") { add(v); v = "" } else v = v c }; add(v) }`,
