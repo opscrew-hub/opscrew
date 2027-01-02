@@ -56,6 +56,11 @@ export interface GitPlatformRepoInfo {
   private: boolean;
   visibility?: "public" | "private" | "internal";
   webUrl: string;
+  /**
+   * The name of the repository's images in the platform's own registry, without an app's key, a tag
+   * or a digest; absent when the platform doesn't say it.
+   */
+  containerImage?: string;
 }
 
 /** A pull request (GitHub) or merge request (GitLab). */

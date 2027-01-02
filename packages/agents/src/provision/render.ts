@@ -29,7 +29,6 @@ import {
 import {
   type DeployPlan,
   gameServerAgentOf,
-  ghcrImageFor,
   isCloudTarget,
   isKubernetesTarget,
   isServerlessProvider,
@@ -72,7 +71,11 @@ import {
   serverlessName,
 } from "../shared";
 import { firstBootPackages } from "../shared/encrypted-files";
-import { requireGitPlatformRemote, requirePlanRemote } from "../shared/git-platform";
+import {
+  appImageName,
+  requireGitPlatformRemote,
+  requirePlanRemote,
+} from "../shared/git-platform";
 import { githubClientFromToken } from "../shared/github";
 import { readOwnServerRecord, requireOwnServerRecord } from "../shared/own-server";
 import { siteForProbeRule } from "../shared/wordpress-site";
@@ -380,7 +383,8 @@ async function ownServerSshPorts(
  *
  * A preview environment (ADR 0026), rendered with its env templates `previews.templates` (without
  * values), has no app of its own and no deploy workflow: its root (the server and the wildcard
- * record), the preview workflow and the recipe (`renderPreviewRecipe`). On another environment's
+ * record), the preview workflow and the recipe (`renderPreviewRecipe`), which allows only the image
+ * `previews.imageName`, as the Git host's pipeline pushes it. On another environment's
  * server, the recipe's edge files are those of that environment's plan, `previews.host`, with the
  * same Cloudflare ranges its deploys trust.
  */
@@ -388,7 +392,7 @@ export function deploymentFiles(
   plan: DeployPlan,
   ctx: RuntimeContext,
   values: OriginTlsValues = {},
-  previews?: { templates: PreviewEnvTemplates; host?: DeployPlan | undefined },
+  previews?: { templates: PreviewEnvTemplates; imageName: string; host?: DeployPlan | undefined },
 ): RenderedFile[] {
   if (previews !== undefined) {
     const repository = `${ctx.github.owner}/${ctx.github.repo}`;
@@ -398,7 +402,7 @@ export function deploymentFiles(
       renderPreviewWorkflow(plan, ctx),
       ...renderPreviewRecipe(plan, {
         repository,
-        imageName: ghcrImageFor(repository, plan.app.key),
+        imageName: previews.imageName,
         env: previews.templates,
         ...(host === undefined
           ? {}
@@ -722,6 +726,7 @@ export async function previewDeploymentFiles(
       ? undefined
       : {
           templates: (await previewEnvironment(deps, plan)).templates,
+          imageName: await appImageName(deps, plan),
           host: shared?.plan,
         },
   );

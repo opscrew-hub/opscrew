@@ -25,6 +25,7 @@ const ProjectSchema = z.looseObject({
   visibility: z.enum(["public", "internal", "private"]).optional(),
   web_url: z.string(),
   empty_repo: z.boolean().optional(),
+  container_registry_image_prefix: z.string().nullable().optional(),
 });
 const NamespaceSchema = z.looseObject({ id: z.number() });
 const MergeRequestSchema = z.looseObject({
@@ -115,7 +116,7 @@ function toPipelineRun(p: z.infer<typeof PipelineSchema>): GitPlatformPipelineRu
 
 function toRepoInfo(project: z.infer<typeof ProjectSchema>): GitPlatformRepoInfo {
   // Without one nothing says the project is private, so it doesn't count as such.
-  const { visibility } = project;
+  const { visibility, container_registry_image_prefix: containerImage } = project;
   return {
     id: project.id,
     fullPath: project.path_with_namespace,
@@ -123,6 +124,7 @@ function toRepoInfo(project: z.infer<typeof ProjectSchema>): GitPlatformRepoInfo
     private: visibility !== undefined && visibility !== "public",
     ...(visibility === undefined ? {} : { visibility }),
     webUrl: project.web_url,
+    ...(containerImage ? { containerImage } : {}),
   };
 }
 
