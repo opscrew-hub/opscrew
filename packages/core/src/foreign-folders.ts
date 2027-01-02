@@ -68,8 +68,11 @@ export function parseGitConfigValue(text: string): string {
   return value.trim();
 }
 
-/** The largest `.git` or `.gitmodules` file that is read; a real one is far smaller. */
-const MAX_BYTES = 1024 * 1024;
+/**
+ * The largest `.git` or `.gitmodules` file that is read; a real one is far smaller. A plain number:
+ * a sum would stay in the controllers' generated programs, which don't use it.
+ */
+const MAX_BYTES = 1_000_000;
 
 /** The text of an ordinary file of a usual size; undefined for anything else. */
 function readSmall(file: string): string | undefined {

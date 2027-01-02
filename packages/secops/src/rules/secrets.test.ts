@@ -555,7 +555,8 @@ describe("secrets/npm-registry-token", () => {
         await mkdir(path.join(dir, folder), { recursive: true });
         await writeFile(path.join(dir, folder, ".npmrc"), line);
       }
-      // Two repositories inside this one, which commit theirs: one it records as a submodule.
+      // Two repositories inside this one: a submodule, which commits its own, and one that is no
+      // part of it.
       for (const folder of ["module", "nested"]) {
         await gitIn(
           dir,
@@ -565,7 +566,11 @@ describe("secrets/npm-registry-token", () => {
           ["commit", "-q", "-m", "a"],
         );
       }
-      await gitIn(dir, dir, ["init", "-q"], ["add", "web/.npmrc", "module"]);
+      await writeFile(
+        path.join(dir, ".gitmodules"),
+        '[submodule "module"]\n\tpath = module\n\turl = ../module\n',
+      );
+      await gitIn(dir, dir, ["init", "-q"], ["add", "web/.npmrc", "module", ".gitmodules"]);
       const context = await contextFor(dir, isolatedGit(dir));
       const findings = await scanWith(createSecretsScanner(), context);
       const own = find(findings, "secrets/npm-registry-token", ".npmrc");
@@ -581,9 +586,9 @@ describe("secrets/npm-registry-token", () => {
       const tracked = find(findings, "secrets/npm-registry-token", "web/.npmrc");
       expect(tracked.description).toContain(anyone);
       expect(tracked.remediation).toMatch(/^Revoke the token at the registry and make a new one\./);
-      for (const file of ["module/.npmrc", "nested/.npmrc"]) {
-        expect(find(findings, "secrets/npm-registry-token", file).description).toContain(anyone);
-      }
+      const submodule = find(findings, "secrets/npm-registry-token", "module/.npmrc");
+      expect(submodule.description).toContain(anyone);
+      expect(findings.filter((finding) => finding.file?.startsWith("nested/"))).toEqual([]);
       // Without git to ask, when it can't say, and in Git's history, it may be in every copy.
       for (const runner of [undefined, gitRunner(["web/.npmrc"])]) {
         const unknown = await scanWith(createSecretsScanner(), await contextFor(dir, runner));
