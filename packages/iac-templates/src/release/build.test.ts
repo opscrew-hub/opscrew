@@ -15,11 +15,13 @@ import {
   commitFilesLines,
   type ReleaseRun,
   releaseCleanScript,
+  releasedFileScript,
   releaseFactsScript,
   releaseFollowScript,
   releaseRepositoryScript,
   releaseSeenScript,
   releaseStartScript,
+  releaseVersionsScript,
   VALUES_END,
 } from "./run";
 
@@ -261,6 +263,7 @@ describe.skipIf(!POSIX)("the server's shell", () => {
           [
             `run=${folder}; _code=${code}`,
             'docker() { echo "$@" > "$run/removed"; }',
+            "git() { :; }; _ran=",
             ": > $run/removed",
             lines.replaceAll("/srv/apps/shop", folder),
             'cat "$run/removed"',
@@ -280,6 +283,88 @@ describe.skipIf(!POSIX)("the server's shell", () => {
       expect(ended("2", 1)).toBe("");
       expect(ended("3", 1)).toBe(`image rm ${named("3")}\n`);
       expect(released()).toBe(list);
+    });
+  });
+
+  it("notes each version that started, and the commit whose files run, for a rollback", () => {
+    inFolder((folder) => {
+      const id = (digit: string) => `sha256:${digit.repeat(64)}`;
+      const git = (...args: string[]) => {
+        const who = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
+        const result = spawnSync("git", [...who, ...args], { cwd: folder, encoding: "utf8" });
+        expect(result.stderr).toBe("");
+        return result.stdout.trim();
+      };
+      const commit = (script: string, subject: string) => {
+        mkdirSync(join(folder, "opscrew/runtime"), { recursive: true });
+        writeFileSync(join(folder, "opscrew/runtime/release.sh"), script);
+        git("add", "opscrew");
+        git("commit", "-q", "-m", subject);
+        return git("rev-parse", "HEAD");
+      };
+      git("init", "-q");
+      git("config", "core.autocrlf", "false");
+      const old = commit("echo old\n", "A pipeline's");
+      const one = commit("echo one\n", "One | and a half");
+      const two = commit("echo two\n", "Two");
+      mkdirSync(join(folder, ".release"));
+      git("clone", "-q", "--bare", ".", ".release/repo.git");
+      /** What the server's Docker says: each image's commit, and that one of them is gone. */
+      const docker = [
+        "docker() {",
+        '  case "$*" in',
+        `    *Created*" ${id("1")}") return 1 ;;`,
+        "    *Created*) echo 2027-01-02T03:04:05Z ;;",
+        `    *registry*) echo "${id("1")} ${old}" ;;`,
+        '    *) _last="${*##*sha256-}"; echo "sha256:$_last" ;;',
+        "  esac",
+        "}",
+      ];
+      const shell = (lines: string[]) => {
+        const result = sh(
+          ["run=.", ...docker, ...lines].map((line) => line.replaceAll("/srv/apps/shop", ".")),
+          folder,
+          {},
+        );
+        expect(result.stderr).toBe("");
+        return result.stdout;
+      };
+      const starts = (release: ReleaseRun, digit: string) => {
+        const script = releaseStartScript(plan, release);
+        const before = script.slice(script.indexOf("_ran="), script.indexOf("\n(\n"));
+        const after = script.slice(
+          script.indexOf('if [ -s "$run/image" ]; then'),
+          script.indexOf("cd / && rm -rf"),
+        );
+        const image = `localhost/opscrew/shop:sha256-${digit.repeat(64)}`;
+        shell([before, `echo ${image} > "$run/image"`, "_code=0", after]);
+        writeFileSync(join(folder, ".env"), `APP_IMAGE=${image}\n`);
+      };
+      const versions = () =>
+        shell([releaseVersionsScript(plan)])
+          .split("\n")
+          .slice(0, -1);
+
+      writeFileSync(join(folder, ".env"), "APP_IMAGE=registry.example.com/shop@sha256:x\n");
+      // Nothing was released yet, so nothing says whose files run.
+      expect(versions()).toEqual([`running=${id("1")} ${old}`]);
+      starts({ ...run({ id: id("2") }), commit: one }, "2");
+      starts({ ...run({ id: id("3") }), commit: two }, "3");
+      const back: ReleaseRun["start"] = { what: "rollback", commit: one };
+      starts({ ...run({ id: id("2") }), commit: two, start: back }, "2");
+      const sum = spawnSync("sha256sum", { input: "echo two\n", encoding: "utf8" }).stdout;
+      // The version gone back to keeps its place, so the next one back is the one before it.
+      expect(versions().map((line) => line.replace(/ \d{10} /, " "))).toEqual([
+        `files=${two}`,
+        `script=${sum.slice(0, 64)}`,
+        `running=${id("2")}`,
+        `version=${id("3")} release ${two} 2027-01-02T03:04:05Z Two`,
+        `version=${id("2")} release ${one} 2027-01-02T03:04:05Z One | and a half`,
+        `version=${id("1")} before ${old} - A pipeline's`,
+      ]);
+      expect(shell([releasedFileScript(plan, one, "opscrew/runtime/release.sh")])).toBe(
+        "echo one\n",
+      );
     });
   });
 });
@@ -333,6 +418,26 @@ describe("a release's run on the server", () => {
     expect(script.indexOf(VALUES_END)).toBeLessThan(script.indexOf("setsid sh"));
   });
 
+  it("starts an image of an earlier release without a build, as a rollback or again", () => {
+    const earlier = {
+      ...run({ id }),
+      start: { what: "rollback", commit: "a".repeat(40) },
+    } as const;
+    const script = releaseStartScript(plan, earlier);
+    expect(script).toContain('release.sh\' rollback "$IMAGE_ID"');
+    expect(script).toContain("The server no longer has that version'\\''s image, so nothing");
+    // The deployment files that run now, not the earlier version's.
+    expect(script).toContain(`git read-tree ${COMMIT} && `);
+    expect(script).toContain(`'%s\\n' ${"a".repeat(40)} > /srv/apps/shop/.release/run/commit`);
+    expect(script).toContain("'%s\\n' rollback > /srv/apps/shop/.release/run/what");
+    expect(releaseStartScript(plan, { ...run({ id }), start: { what: "again" } })).toContain(
+      'release.sh\' deploy "$IMAGE_ID"',
+    );
+    expect(() =>
+      releaseStartScript(plan, { ...run({ memoryMb: 512 }), start: { what: "again" } }),
+    ).toThrow("builds nothing");
+  });
+
   it("takes no value that could end a word in its scripts", () => {
     for (const bad of [{ id: "a; reboot" }, { commit: "HEAD" }, { scriptSha256: "x" }]) {
       expect(() => releaseStartScript(plan, { ...run({ id }), ...bad })).toThrow("unexpected form");
@@ -344,9 +449,12 @@ describe("a release's run on the server", () => {
   it.skipIf(!shWorks())("is valid shell", () => {
     for (const script of [
       releaseFactsScript(plan),
+      releaseVersionsScript(plan),
+      releasedFileScript(plan, COMMIT, "opscrew/plan.yaml"),
       releaseRepositoryScript(plan, "sha1"),
       releaseStartScript(withSecret, run({ memoryMb: 2048 })),
       releaseStartScript(plan, run({ id })),
+      releaseStartScript(plan, { ...run({ id }), start: { what: "again", commit: COMMIT } }),
       releaseFollowScript(plan, "abcdefgh", 12),
       releaseSeenScript(plan, "abcdefgh"),
       releaseCleanScript(plan),

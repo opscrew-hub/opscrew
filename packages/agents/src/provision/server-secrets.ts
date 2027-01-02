@@ -17,7 +17,7 @@ import {
   probePrivilege,
   readDeploySecrets,
 } from "@opscrew/connector-ssh-host";
-import type { PhaseName, RemoteExec } from "@opscrew/contracts";
+import type { ApprovalRecord, PhaseName, RemoteExec } from "@opscrew/contracts";
 import { isForbidden, listText, OpsCrewError, writeFileAtomic } from "@opscrew/core";
 import { EDGE_PROVIDERS } from "@opscrew/edge-providers";
 import { deploySecretName, deploySecretNamesFor, githubEnvironment } from "@opscrew/iac-templates";
@@ -223,7 +223,18 @@ export interface ServerSecretsWrite {
   command: string;
   phase: PhaseName;
   planOnly?: boolean | undefined;
+  /**
+   * Another approval covers the write: nothing is asked here. It binds {@link ApprovedStoreWrite.hash}
+   * and shows {@link ApprovedStoreWrite.details}, and {@link ApprovedStoreWrite.write} gets it.
+   */
+  covered?: true | undefined;
   services?: ServerSecretsServices | undefined;
+}
+
+/** The approval that covers a write, and the hash it is bound to. */
+export interface CoveringApproval {
+  approval: ApprovalRecord;
+  approvedAs: string;
 }
 
 export interface ServerSecretsResult extends HostPlanOutcome {
@@ -238,8 +249,10 @@ export interface ApprovedStoreWrite {
   changes: boolean;
   /** The version id the store has once it is written. */
   version: string;
-  /** With `planOnly`, nothing is written. */
-  write(): Promise<ServerSecretsResult>;
+  /** With `covered`: what the covering approval shows; empty when nothing changes. */
+  details: string;
+  /** With `planOnly`, nothing is written. With `covered`, only under the approval that covers it. */
+  write(covering?: CoveringApproval): Promise<ServerSecretsResult>;
 }
 
 /** The ids of changes that aren't applied yet, and a store the user said may be replaced. */
@@ -361,7 +374,9 @@ export async function approveServerSecrets(
   }
   const { afterwards } = write;
   if (afterwards === undefined) {
-    return { first: { ...first, write: () => first.write().then(done(deps, write)) } };
+    return {
+      first: { ...first, write: (covering) => first.write(covering).then(done(deps, write)) },
+    };
   }
   const names = Object.keys(afterwards);
   const second = await approveWrite(
@@ -376,7 +391,10 @@ export async function approveServerSecrets(
     },
     { ...write, values: afterwards, remove: [] },
   );
-  return { first, second: { ...second, write: () => second.write().then(done(deps, write)) } };
+  return {
+    first,
+    second: { ...second, write: (covering) => second.write(covering).then(done(deps, write)) },
+  };
 }
 
 /** The pending ids go once the command's last write is made. */
@@ -439,6 +457,7 @@ async function approveWrite(
     command,
     phase: write.phase,
     ...(planOnly === true ? { planOnly: true } : {}),
+    ...(write.covered === true ? { covered: true } : {}),
     secrets: async () => ({
       deploySecrets: Object.fromEntries(
         deploySecretsToSend(hostPlan).map((name) => [name, values[name] ?? ""]),
@@ -452,11 +471,18 @@ async function approveWrite(
     hash: approved.hash,
     changes,
     version,
+    details: approved.details ?? "",
     names: [
       ...new Set([...change.given, ...kept.filter((name) => change.keep.includes(name))]),
     ].sort(),
-    write: async () => {
-      const outcome = await applyApprovedHostPlan(deps, step, approved);
+    write: async (covering) => {
+      if (write.covered === true && changes && covering === undefined) {
+        throw new Error("A covered write of the deploy secrets needs the approval that covers it.");
+      }
+      const outcome = await applyApprovedHostPlan(deps, step, {
+        ...approved,
+        ...(write.covered === true && changes ? covering : {}),
+      });
       if (changes && planOnly !== true) {
         // By the server's clock, so no two computers' clocks are compared.
         const now = await readDeploySecrets(remote, app, {}, privilege).catch(() => undefined);

@@ -200,8 +200,13 @@ export {
   releaseFollowScript,
   releaseRepository,
   releaseRepositoryScript,
+  releaseBusyScript,
   releaseSeenScript,
   releaseStartScript,
+  releaseVersionsScript,
+  releasedFileScript,
+  RUNNING_REF,
+  type RunKind,
   VALUES_END,
 } from "./release/run";
 export * from "./release-task";

@@ -67,7 +67,14 @@ export { updateWorkflows, type WorkflowsUpdateResult } from "./provision/workflo
 export * from "./publish";
 // `opscrew reboot` (issue #200).
 export * from "./reboot";
-export { isReleaseRequest, type ReleaseOptions, type ReleaseResult, releaseApp } from "./release";
+export {
+  type AgainOptions,
+  isReleaseRequest,
+  type ReleaseOptions,
+  type ReleaseResult,
+  releaseApp,
+  startAgain,
+} from "./release";
 // `opscrew db promote` and `opscrew db replica rebuild` (057).
 export * from "./replica";
 export * from "./retarget";
@@ -158,7 +165,7 @@ export {
   rotateNetwork,
 } from "./rotate/network";
 export { type GrantRotation, type GrantRotationOptions, rotateGrant } from "./rotate/network-grant";
-export { rotatesAtHost } from "./rotate/on-platform";
+export { rotatesAtHost, usesGitHost } from "./rotate/on-platform";
 export { type PortainerRotationServices, rotatePortainerServices } from "./rotate/portainer";
 export type { DockerRotation, DockerUndo } from "./rotate/portainer-localhost";
 export { rotatePreviewToken } from "./rotate/previews";
@@ -287,6 +294,7 @@ export {
   valuesNextStepNote,
   willMergeTriggerDeploy,
 } from "./values";
+export { changeReleasedValues, type ReleasedValuesOptions } from "./values/released";
 export * from "./verify";
 export * from "./vpn";
 export * from "./wordpress";

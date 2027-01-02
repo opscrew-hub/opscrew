@@ -474,8 +474,22 @@ export async function checkOldPlan(
     if (unreadable) return { unchecked: true, added: [] };
     throw error;
   }
-  const environment = paths.environment;
   const short = target.commit.slice(0, 7);
+  return { unchecked: false, added: addedToPlan(old, plan, paths.environment, short, command) };
+}
+
+/**
+ * The workers, cron jobs and variables `plan` has and `old`, of the earlier version `short`, hadn't, as
+ * lines for the approval.
+ * @throws OpsCrewError `PHASE_PRECONDITION` naming the services only `old` has.
+ */
+export function addedToPlan(
+  old: DeployPlan,
+  plan: DeployPlan,
+  environment: string,
+  short: string,
+  command: string,
+): string[] {
   const gone = addedSince(enabledNames(old.services), enabledNames(plan.services));
   if (gone.length > 0) {
     const one = gone.length === 1;
@@ -512,5 +526,5 @@ export async function checkOldPlan(
       `Variables added since ${short}, which the earlier image gets too: ${listText(variables)}.`,
     );
   }
-  return { unchecked: false, added: lines };
+  return lines;
 }

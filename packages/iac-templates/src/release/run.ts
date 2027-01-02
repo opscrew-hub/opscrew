@@ -6,8 +6,9 @@
  * hides how it ended, and a second `opscrew release` follows the same run.
  *
  * In `.release` in the app's folder: `repo.git`, the commits; `lock`, held while a run goes on; and
- * `run`, the last one: `id`, `commit`, `log`, `result` (the exit code, once it ended) and `seen` (once
- * somebody was shown how it ended). `released` lists the images whose release succeeded.
+ * `run`, the last one: `id`, `what`, `commit`, `log`, `result` (the exit code, once it ended) and `seen`
+ * (once somebody was shown how it ended). `released` lists the images whose release succeeded, and
+ * `history` every version that started, oldest first ({@link HISTORY}).
  */
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { APPS_DIR, appDir } from "../edge";
@@ -19,6 +20,24 @@ import { LOCAL_MARK, localImageBase, RELEASE_HOME, RELEASED_IMAGES } from "./loc
 
 /** The ref the released commit is pushed to. */
 export const RELEASE_REF = "refs/opscrew/release";
+
+/**
+ * The ref of the commit whose deployment files the app runs with. A rollback and a start with changed
+ * values take their files from it, so neither needs the commit on the user's computer.
+ */
+export const RUNNING_REF = "refs/opscrew/running";
+
+/**
+ * In the app's folder, a line for each start that succeeded: its time, what it was ({@link RunKind}, or
+ * `before` for the version from before the first release), the image's id, and its commit or `-`.
+ */
+export const HISTORY = `${RELEASE_HOME}/history`;
+
+/** How many lines of it stay. */
+const HISTORY_LINES = 200;
+
+/** What a run does: releases a commit, goes back to an earlier image, or starts the running one again. */
+export type RunKind = "release" | "rollback" | "again";
 
 /** The last line of the values a run reads: without it they didn't arrive in full. */
 export const VALUES_END = "# end of the build's values";
@@ -67,12 +86,55 @@ export function releaseFactsScript(plan: DeployPlan): string {
     `if [ -d ${run} ]; then`,
     `  echo "runId=${first("id")}"`,
     `  echo "runCommit=${first("commit")}"`,
+    `  echo "runWhat=${first("what")}"`,
+    `  echo "runImage=${first("image")}"`,
     // Before the result, so a run that ends in between never looks cut off.
     `  busy=; if [ -e ${home(plan)}/lock ] && ! flock -n ${home(plan)}/lock true; then busy=yes; fi`,
     `  echo "runResult=${first("result")}"`,
     `  echo "runBusy=$busy"`,
     `  if [ -e ${run}/seen ]; then echo runSeen=yes; fi`,
     "fi",
+    "",
+  ].join("\n");
+}
+
+/**
+ * Prints what a rollback or another start can go by: `files`, the commit whose deployment files run, and
+ * `script`, the SHA-256 of its release script, both absent before the first release; `running`, the
+ * running image's id; then a line `version=<id> <time> <kind> <commit or -> <built, or - when the image
+ * is gone> <the commit's first line>` for each version, the newest start first, each once by its newest
+ * release.
+ */
+export function releaseVersionsScript(plan: DeployPlan): string {
+  const git = `git --git-dir=${releaseRepository(plan)}`;
+  const script = `${RUNNING_REF}:${releaseScriptPath(plan)}`;
+  return [
+    "set -u",
+    "export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_NO_REPLACE_OBJECTS=1",
+    `if ${git} cat-file -e ${shellQuote(script)} 2> /dev/null; then`,
+    `  echo "files=$(${git} rev-parse --verify --quiet ${RUNNING_REF})"`,
+    `  echo "script=$(${git} show ${shellQuote(script)} | sha256sum | cut -d ' ' -f 1)"`,
+    "fi",
+    `image="$(sed -n 's/^APP_IMAGE=//p' ${appDir(plan)}/.env 2> /dev/null | head -n 1)"`,
+    `if [ -n "$image" ]; then echo "running=$(docker image inspect --format '{{.Id}}' "$image" 2> /dev/null || true)"; fi`,
+    // By its newest release: a version that was only gone back to keeps its place.
+    `awk 'NF >= 4 { kept = ($2 == "release" || $2 == "before") ? NR : 0; if (kept || !($3 in at)) { at[$3] = NR; line[$3] = $0 } } END { for (id in at) print at[id], line[id] }' ${appDir(plan)}/${HISTORY} 2> /dev/null | sort -rn | cut -d ' ' -f 2- | while read -r time kind id commit _; do`,
+    '  case "$id" in sha256:*) ;; *) continue ;; esac',
+    `  built="$(docker image inspect --format '{{.Created}}' "$id" 2> /dev/null || true)"`,
+    "  subject=",
+    `  if [ "$commit" != - ]; then subject="$(${git} log -1 --format=%s "$commit" -- 2> /dev/null | head -n 1)"; fi`,
+    `  printf 'version=%s %s %s %s %s %s\n' "$id" "$time" "$kind" "$commit" "\${built:--}" "$subject"`,
+    "done",
+    "",
+  ].join("\n");
+}
+
+/** Prints the file `path` as the server's copy of `commit` has it; fails when it has no such file. */
+export function releasedFileScript(plan: DeployPlan, commit: string, path: string): string {
+  checkWords({ commit });
+  return [
+    "export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_NO_REPLACE_OBJECTS=1",
+    `git --git-dir=${releaseRepository(plan)} show ${shellQuote(`${commit}:${path}`)}`,
     "",
   ].join("\n");
 }
@@ -99,7 +161,13 @@ export function releaseRepositoryScript(plan: DeployPlan, objectFormat: "sha1" |
 export interface ReleaseRun {
   /** Names this run, so a follower never takes another one for it. */
   id: string;
+  /** The commit whose deployment files it starts the version with. */
   commit: string;
+  /**
+   * Starts an image of an earlier release again, without a build: what for, and the commit it was built
+   * from, when its label says so. Its `image` is then an id.
+   */
+  start?: { what: Exclude<RunKind, "release">; commit?: string };
   /** The SHA-256 of the approved `release.sh`. */
   scriptSha256: string;
   /** Built on the server within that much memory, or already sent there by the computer. */
@@ -127,11 +195,40 @@ export function commitFilesLines(repository: string, commit: string): string[] {
   ];
 }
 
+/** Notes in `$_ran` the version that runs before the run starts another: its id and its commit or `-`. */
+function runsBeforeLines(plan: DeployPlan): string[] {
+  return [
+    `_ran="$(sed -n 's/^APP_IMAGE=//p' ${appDir(plan)}/.env 2> /dev/null | head -n 1)"`,
+    `if [ -n "$_ran" ]; then _ran="$(docker image inspect --format '{{.Id}} {{index .Config.Labels "${COMMIT_LABEL}"}}' "$_ran" 2> /dev/null || true)"; fi`,
+    'case "$_ran" in sha256:*" "?*) ;; sha256:*) _ran="${_ran%% *} -" ;; *) _ran= ;; esac',
+  ];
+}
+
+/** After a run that succeeded: the commit whose files run, and the version in {@link HISTORY}. */
+function historyLines(plan: DeployPlan, run: ReleaseRun): string[] {
+  const history = `${appDir(plan)}/${HISTORY}`;
+  const commit = run.start === undefined ? run.commit : (run.start.commit ?? "-");
+  const what: RunKind = run.start?.what ?? "release";
+  return [
+    `git --git-dir=${releaseRepository(plan)} update-ref ${RUNNING_REF} ${run.commit} || echo "The server could not note which commit's files run. Release again before you roll back."`,
+    '_now="$(date +%s)"',
+    "(",
+    "  umask 077",
+    "  {",
+    `    cat ${history} 2> /dev/null`,
+    // The version a pipeline deployed has no line yet, and is one to go back to.
+    `    if [ -n "$_ran" ] && ! grep -qsF " \${_ran%% *} " ${history}; then echo "$_now before $_ran"; fi`,
+    `    echo "$_now ${what} $_id ${commit}"`,
+    `  } | tail -n ${HISTORY_LINES} > ${history}.new && mv -f ${history}.new ${history}`,
+    ")",
+  ];
+}
+
 /**
  * After a run: notes the image `$run/image` names as released, for the cleanup of later releases, or
  * removes it when the run failed, unless the app runs it or an earlier release of it succeeded.
  */
-function imageLines(plan: DeployPlan): string[] {
+function imageLines(plan: DeployPlan, run: ReleaseRun): string[] {
   const envs = ["/.env", "/.env.previous"].map((file) => `${appDir(plan)}${file}`).join(" ");
   const released = `${appDir(plan)}/${RELEASED_IMAGES}`;
   return [
@@ -140,12 +237,19 @@ function imageLines(plan: DeployPlan): string[] {
     `  _id="sha256:\${_image##*${LOCAL_MARK}}"`,
     '  if [ "$_code" -eq 0 ]; then',
     `    (umask 077 && { echo "$_id"; grep -vxF "$_id" ${released} 2> /dev/null; } | head -n 100 > ${released}.new && mv -f ${released}.new ${released})`,
+    ...historyLines(plan, run).map((line) => `    ${line}`),
     `  elif ! grep -qsxF "APP_IMAGE=$_image" ${envs} && ! grep -qsxF "$_id" ${released}; then`,
     '    docker image rm "$_image" > /dev/null 2>&1 || true',
     "  fi",
     "fi",
   ];
 }
+
+const STARTS: Readonly<Record<RunKind, string>> = {
+  release: "Starting the new version.",
+  rollback: "Starting the earlier version.",
+  again: "Starting the running version again.",
+};
 
 /** What the run does in its own process, with its output in its log. */
 function runLines(plan: DeployPlan, run: ReleaseRun): string[] {
@@ -162,13 +266,13 @@ function runLines(plan: DeployPlan, run: ReleaseRun): string[] {
     ...("id" in run.image
       ? [
           `IMAGE_ID=${run.image.id}`,
-          `if [ "$(docker image inspect --format '{{.Id}}' "$IMAGE_ID" 2> /dev/null || true)" != "$IMAGE_ID" ]; then stop "The server doesn't have the image you built, so nothing changed."; fi`,
+          `if [ "$(docker image inspect --format '{{.Id}}' "$IMAGE_ID" 2> /dev/null || true)" != "$IMAGE_ID" ]; then stop ${shellQuote(run.start === undefined ? "The server doesn't have the image you built, so nothing changed." : "The server no longer has that version's image, so nothing changed.")}; fi`,
           `docker tag "$IMAGE_ID" "${localImageBase(plan)}${LOCAL_MARK}\${IMAGE_ID#sha256:}"`,
         ]
       : serverBuildLines(plan, run, run.image.memoryMb)),
     `printf '%s\\n' "${localImageBase(plan)}${LOCAL_MARK}\${IMAGE_ID#sha256:}" > "$run/image"`,
-    'echo "Starting the new version."',
-    `sh ${shellQuote(script)} deploy "$IMAGE_ID"`,
+    `echo "${STARTS[run.start?.what ?? "release"]}"`,
+    `sh ${shellQuote(script)} ${run.start?.what === "rollback" ? "rollback" : "deploy"} "$IMAGE_ID"`,
   ];
   return [
     // The login that started it may end at any time.
@@ -180,11 +284,12 @@ function runLines(plan: DeployPlan, run: ReleaseRun): string[] {
     "set +e",
     // What a run that was cut off left.
     ...removeBuildLines(plan),
+    ...runsBeforeLines(plan),
     "(",
     ...body,
     ")",
     "_code=$?",
-    ...imageLines(plan),
+    ...imageLines(plan, run),
     ...("id" in run.image ? [] : removeBuildLines(plan)),
     `cd / && rm -rf ${PASSING.map((name) => `"$run/${name}"`).join(" ")}`,
     `(umask 077 && printf '%s\\n' "$_code" > "$run/result.new" && mv -f "$run/result.new" "$run/result")`,
@@ -198,6 +303,9 @@ function runLines(plan: DeployPlan, run: ReleaseRun): string[] {
  */
 export function releaseStartScript(plan: DeployPlan, run: ReleaseRun): string {
   checkWords({ id: run.id, commit: run.commit, sha256: run.scriptSha256 });
+  if (run.start?.commit !== undefined) checkWords({ commit: run.start.commit });
+  if (run.start !== undefined && !("id" in run.image))
+    throw new Error("Another start builds nothing.");
   if ("id" in run.image) checkWords({ sha256: run.image.id.replace(/^sha256:/, "") });
   const dir = home(plan);
   return [
@@ -210,7 +318,8 @@ export function releaseStartScript(plan: DeployPlan, run: ReleaseRun): string {
     `mkdir ${dir}/run`,
     `cat > ${dir}/run/values`,
     `if [ "$(tail -n 1 ${dir}/run/values)" != ${shellQuote(VALUES_END)} ]; then rm -rf ${dir}/run; echo "The connection was lost before the release began, so nothing changed." >&2; exit 1; fi`,
-    `printf '%s\\n' ${run.commit} > ${dir}/run/commit`,
+    `printf '%s\\n' ${run.start?.what ?? "release"} > ${dir}/run/what`,
+    `printf '%s\\n' ${run.start === undefined ? run.commit : (run.start.commit ?? "-")} > ${dir}/run/commit`,
     `printf '%s\\n' ${run.id} > ${dir}/run/id`,
     `: > ${dir}/run/log`,
     `cat > ${dir}/run/release << 'OPSCREW_RELEASE'`,
@@ -245,6 +354,22 @@ export function releaseFollowScript(plan: DeployPlan, id: string, from = 0): str
     '  if [ -n "$ended" ]; then exit 0; fi',
     "  sleep 1",
     "done",
+    "",
+  ].join("\n");
+}
+
+/**
+ * Prints `release=none`, or `release=<its commit, or - when it has none>` while a run of `opscrew release`
+ * or `opscrew rollback` is at work there. Works as the deploy user and as root.
+ */
+export function releaseBusyScript(plan: DeployPlan): string {
+  const dir = home(plan);
+  return [
+    "set -u",
+    `if [ -e ${dir}/lock ] && ! flock -n ${dir}/lock true; then`,
+    `  commit="$(head -n 1 ${dir}/run/commit 2> /dev/null || true)"`,
+    '  echo "release=${commit:--}"',
+    "else echo release=none; fi",
     "",
   ].join("\n");
 }

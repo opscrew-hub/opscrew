@@ -169,7 +169,7 @@ const RELEASE_TITLE = "Release ";
 
 /** The end of a release's text: what it is good for, and its own hash. */
 const RELEASE_TAIL =
-  /\nThis approval works once: for this commit, [^\n]*\nPlan hash: ([0-9a-f]{64})$/;
+  /\nThis approval works once: for this (?:commit|start)[^\n]*\nPlan hash: ([0-9a-f]{64})$/;
 
 /**
  * True for a release's approval: a hash-bound `remote-exec` request titled `Release …` that ends with

@@ -1,4 +1,4 @@
-import { releaseApp } from "@opscrew/agents";
+import { releaseApp, startAgain } from "@opscrew/agents";
 import { OpsCrewError } from "@opscrew/core";
 import { readArtifact } from "@opscrew/plan-schema";
 import type { Command } from "commander";
@@ -11,6 +11,8 @@ import { printNextSteps } from "../ui/output";
 import { checkApproveFlags } from "./provision";
 
 interface ReleaseFlags extends AppEnvFlags {
+  /** `--again`: start the running version once more with the values its server has now. */
+  again?: boolean;
   /** `--build server|computer`: where the image is built. */
   build?: string;
   /** `--build-memory <MB>`: the limit of a build on the server. */
@@ -54,9 +56,16 @@ export function register(program: Command, ctx: CliContext): void {
         "repository on this computer. After your approval it builds the image on the server (or on",
         "this computer when the server has too little memory free), starts it there and follows it.",
         "A lost connection doesn't stop a release: run the command again to follow it.",
+        "",
+        "With --again it builds nothing: it starts the version that runs once more, with the values",
+        "its server has now, as after a changed value.",
       ].join("\n"),
     )
     .argument("[commit]", "The commit, branch or tag to release (default: the one checked out)")
+    .option(
+      "--again",
+      "Build nothing: start the running version again with the values its server has now",
+    )
     .option("--build <place>", "Where to build the image: server or computer (default: by memory)")
     .option("--build-memory <MB>", "The most memory a build on the server may use (default: 2048)")
     .option(
@@ -80,6 +89,20 @@ export function register(program: Command, ctx: CliContext): void {
     refusePlanOnlyWithApprove(flags.planOnly, hashes, cmd);
     const place = buildPlace(flags.build?.trim());
     const memoryMb = buildMemory(flags.buildMemory);
+    const again = flags.again === true;
+    if (
+      again &&
+      (commit !== undefined ||
+        flags.withoutHistory === true ||
+        place !== undefined ||
+        memoryMb !== undefined)
+    ) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        "--again starts the version that runs, without a build: it takes no commit and no option of a release.",
+        { hint: "Leave --again out to release a commit." },
+      );
+    }
     const { app, name, flag } = await chooseEnvironment(ctx, flags, "release");
     const confirm = flags.confirm?.trim();
 
@@ -114,17 +137,22 @@ export function register(program: Command, ctx: CliContext): void {
       );
     }
 
+    const approval = {
+      ...(flags.planOnly === true ? { planOnly: true } : {}),
+      ...(hashes.length > 0 ? { approved: hashes } : {}),
+    };
     const result = await runApprovalPlanOnly(ctx, flags.planOnly, () =>
-      releaseApp(deps, {
-        ...(commit === undefined ? {} : { commit }),
-        build: {
-          ...(place === undefined ? {} : { place }),
-          ...(memoryMb === undefined ? {} : { memoryMb }),
-        },
-        ...(flags.withoutHistory === true ? { withoutHistory: true } : {}),
-        ...(flags.planOnly === true ? { planOnly: true } : {}),
-        ...(hashes.length > 0 ? { approved: hashes } : {}),
-      }),
+      again
+        ? startAgain(deps, approval)
+        : releaseApp(deps, {
+            ...(commit === undefined ? {} : { commit }),
+            build: {
+              ...(place === undefined ? {} : { place }),
+              ...(memoryMb === undefined ? {} : { memoryMb }),
+            },
+            ...(flags.withoutHistory === true ? { withoutHistory: true } : {}),
+            ...approval,
+          }),
     );
     if (result === undefined) return;
     if (result.changed) ctx.report?.addChange(result.summary);

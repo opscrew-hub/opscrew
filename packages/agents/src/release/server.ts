@@ -4,7 +4,12 @@
  */
 import type { RemoteExec } from "@opscrew/contracts";
 import { listText, OpsCrewError, readTextIfExists } from "@opscrew/core";
-import { releaseFactsScript } from "@opscrew/iac-templates";
+import {
+  type RunKind,
+  releasedFileScript,
+  releaseFactsScript,
+  releaseVersionsScript,
+} from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
@@ -80,6 +85,12 @@ const FactsSchema = z.object({
     .optional()
     .catch(undefined),
   runCommit: commit.default(""),
+  runWhat: z.enum(["release", "rollback", "again"]).catch("release"),
+  runImage: z
+    .string()
+    .regex(/^\S+:sha256-[0-9a-f]{64}$/)
+    .optional()
+    .catch(undefined),
   runBusy: yes.catch(false),
   runResult: z
     .string()
@@ -95,7 +106,11 @@ export type RunState = "running" | "done" | "failed" | "cut";
 /** The last release that ran on the server. */
 export interface LastRun {
   id: string;
+  what: RunKind;
+  /** The commit of the version it started; empty for one that doesn't say its commit. */
   commit: string;
+  /** The image it started, as the app's folder names it; absent when it didn't get that far. */
+  image?: string;
   state: RunState;
   /** Somebody was shown how it ended. */
   seen: boolean;
@@ -105,7 +120,7 @@ export interface LastRun {
 export interface ReleaseFacts
   extends Omit<
     z.infer<typeof FactsSchema>,
-    "runId" | "runCommit" | "runBusy" | "runResult" | "runSeen"
+    "runId" | "runCommit" | "runWhat" | "runImage" | "runBusy" | "runResult" | "runSeen"
   > {
   run?: LastRun;
 }
@@ -115,27 +130,124 @@ function runState(facts: { runBusy: boolean; runResult?: string | undefined }): 
   return facts.runBusy ? "running" : "cut";
 }
 
-/** Reads {@link ReleaseFacts}. */
-export async function releaseFacts(server: ReleaseServer, plan: DeployPlan): Promise<ReleaseFacts> {
-  const result = await server.shell.run(releaseFactsScript(plan), { timeoutMs: 120_000 });
-  if (result.exitCode !== 0) {
-    const reason = harmless(result.stderr.trim().split("\n").at(-1) ?? "");
-    throw new OpsCrewError(
-      "COMMAND_FAILED",
-      `OpsCrew could not read what the app's server runs${reason === "" ? "" : `: ${reason}`}.`,
-      { hint: "Check that the server answers (`opscrew status`), then try again." },
-    );
-  }
-  const entries = result.stdout.split("\n").flatMap((line) => {
+/** The error for a read of `what` that the server didn't answer. */
+function unread(what: string, stderr: string): OpsCrewError {
+  const reason = harmless(stderr.trim().split("\n").at(-1) ?? "");
+  return new OpsCrewError(
+    "COMMAND_FAILED",
+    `OpsCrew could not read ${what}${reason === "" ? "" : `: ${reason}`}.`,
+    { hint: "Check that the server answers (`opscrew status`), then try again." },
+  );
+}
+
+/** The `key=value` lines of `stdout`. */
+const keyed = (stdout: string) =>
+  stdout.split("\n").flatMap((line) => {
     const at = line.indexOf("=");
     return at > 0 ? [[line.slice(0, at), line.slice(at + 1).trim()] as const] : [];
   });
-  const { runId, runCommit, runBusy, runResult, runSeen, ...facts } = FactsSchema.parse(
-    Object.fromEntries(entries),
-  );
+
+/** Reads {@link ReleaseFacts}. */
+export async function releaseFacts(server: ReleaseServer, plan: DeployPlan): Promise<ReleaseFacts> {
+  const result = await server.shell.run(releaseFactsScript(plan), { timeoutMs: 120_000 });
+  if (result.exitCode !== 0) throw unread("what the app's server runs", result.stderr);
+  const { runId, runCommit, runWhat, runImage, runBusy, runResult, runSeen, ...facts } =
+    FactsSchema.parse(Object.fromEntries(keyed(result.stdout)));
   if (runId === undefined) return facts;
-  const state = runState({ runBusy, runResult });
-  return { ...facts, run: { id: runId, commit: runCommit, state, seen: runSeen } };
+  return {
+    ...facts,
+    run: {
+      id: runId,
+      what: runWhat,
+      commit: runCommit,
+      ...(runImage === undefined ? {} : { image: runImage }),
+      state: runState({ runBusy, runResult }),
+      seen: runSeen,
+    },
+  };
+}
+
+/** A version the server has started, or once had. */
+export interface ReleasedVersion {
+  /** The image's id, `sha256:…`. */
+  id: string;
+  /** Its commit; absent when its label names none. */
+  commit?: string;
+  /** The first line of the commit's message, when the server has the commit. */
+  subject?: string;
+  /** When it was last started (ISO 8601). */
+  startedAt: string;
+  /** When its image was built (ISO 8601); absent once the server no longer has the image. */
+  builtAt?: string;
+  /** A pipeline deployed it, before the first release. */
+  before: boolean;
+}
+
+/** What a start without a build goes by: the files that run, and the versions there are. */
+export interface ReleasedVersions {
+  /**
+   * The commit whose deployment files the app runs with, and the SHA-256 of its release script; absent
+   * before the first release.
+   */
+  files?: { commit: string; scriptSha256: string };
+  /** The running image's id. */
+  running?: string;
+  /** The newest release first, those whose image is gone too. */
+  versions: ReleasedVersion[];
+}
+
+const VERSION_LINE =
+  /^(sha256:[0-9a-f]{64}) (\d{1,12}) (\w+) (-|[0-9a-f]{40,64}) (-|\d{4}-\d\d-\d\dT\S+)(?: (.*))?$/;
+
+/** Reads {@link ReleasedVersions}. A line that isn't one of the script's own is left out. */
+export async function releasedVersions(
+  server: ReleaseServer,
+  plan: DeployPlan,
+): Promise<ReleasedVersions> {
+  const result = await server.shell.run(releaseVersionsScript(plan), { timeoutMs: 120_000 });
+  if (result.exitCode !== 0) throw unread("which versions the app's server has", result.stderr);
+  const lines = keyed(result.stdout);
+  const one = (name: string, form: RegExp) => {
+    const value = lines.find(([key]) => key === name)?.[1];
+    return value !== undefined && form.test(value) ? value : undefined;
+  };
+  const files = one("files", /^[0-9a-f]{40,64}$/);
+  const scriptSha256 = one("script", /^[0-9a-f]{64}$/);
+  const running = one("running", /^sha256:[0-9a-f]{64}$/);
+  return {
+    ...(files === undefined || scriptSha256 === undefined
+      ? {}
+      : { files: { commit: files, scriptSha256 } }),
+    ...(running === undefined ? {} : { running }),
+    versions: lines.flatMap(([key, value]) => {
+      const found = key === "version" ? VERSION_LINE.exec(value) : null;
+      if (found === null) return [];
+      const [, id = "", time, kind, named = "-", built = "-", subject = ""] = found;
+      return [
+        {
+          id,
+          ...(named === "-" ? {} : { commit: named }),
+          ...(subject === "" ? {} : { subject: harmless(subject, 120) }),
+          startedAt: new Date(Number(time) * 1000).toISOString(),
+          ...(built === "-" ? {} : { builtAt: built }),
+          before: kind === "before",
+        },
+      ];
+    }),
+  };
+}
+
+/** The file `path` of `commit`, as the server's own copy has it; `undefined` when it has none. */
+export async function releasedFile(
+  server: ReleaseServer,
+  plan: DeployPlan,
+  commit: string,
+  path: string,
+): Promise<string | undefined> {
+  const result = await server.shell.run(releasedFileScript(plan, commit, path), {
+    timeoutMs: 120_000,
+  });
+  return result.exitCode === 0 ? result.stdout : undefined;
 }
 
 /** What each tool a release needs on the server is in, for Debian and Ubuntu. */

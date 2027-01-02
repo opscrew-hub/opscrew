@@ -29,6 +29,8 @@ export async function buildInputs(
   deps: Pick<PhaseDeps, "paths" | "env" | "redactor">,
   plan: DeployPlan,
   place: "server" | "computer",
+  /** Values about to change, which the build gets as they will be. */
+  changed: Readonly<Record<string, string | undefined>> = {},
 ): Promise<BuildInputs> {
   const wanted = plan.app.env.filter(
     (value) => isBuildValue(value) && (place === "computer" || !value.secret),
@@ -44,7 +46,8 @@ export async function buildInputs(
   const given = text === undefined ? new Map<string, string>() : parseDotenv(text);
   const missing: string[] = [];
   for (const { name, secret, optional } of wanted) {
-    const value = recorded[name] ?? given.get(name) ?? deps.env[name];
+    const value =
+      name in changed ? changed[name] : (recorded[name] ?? given.get(name) ?? deps.env[name]);
     if (value === undefined || value === "") {
       if (optional !== true) missing.push(name);
       continue;

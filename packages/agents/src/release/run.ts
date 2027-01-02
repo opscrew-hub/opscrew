@@ -6,52 +6,50 @@
  * On the server the release is a process of its own, which a lost connection doesn't stop. Each
  * `opscrew release` first looks at how the last one stands, and follows or reports it.
  */
-import { randomBytes } from "node:crypto";
-import type { RemoteExec } from "@opscrew/contracts";
-import { OpsCrewError, readTextIfExists, toPosixRelative } from "@opscrew/core";
+import { listText, OpsCrewError, readTextIfExists, toPosixRelative } from "@opscrew/core";
 import {
   PIPELINES,
-  RELEASE_BUSY_CODE,
   RELEASE_REF,
   type ReleaseRun,
-  releaseCleanScript,
-  releaseFollowScript,
   releaseRepository,
   releaseRepositoryScript,
-  releaseSeenScript,
-  releaseStartScript,
-  VALUES_END,
 } from "@opscrew/iac-templates";
-import { type DeployPlan, parseArtifact, readArtifact, releasedByUser } from "@opscrew/plan-schema";
+import { type DeployPlan, parseArtifact, releasedByUser } from "@opscrew/plan-schema";
 import { parse } from "yaml";
 import { hashListed } from "../app-control/plan";
-import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
-import { commandFlags } from "../environments/choice";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { requireGitRepo } from "../shared";
 import { asLastProvisioned, onlyRecordsDiffer } from "../shared/provisioned-plan";
-import { requireNoRetarget } from "../snapshot/run";
 import { type ReleaseFactsShown, type Running, releaseHash, releaseRequest } from "./approval";
 import { buildOnComputer } from "./build/computer";
 import { type BuildChoice, checkBuildChoice, chooseBuildPlace } from "./build/place";
 import { sendImage } from "./build/send";
 import { type BuildInputs, buildInputs } from "./build/values";
-import { type Commits, withCommits } from "./commit";
-import { checkRenderedFiles } from "./rendered";
 import {
-  type LastRun,
-  type ReleaseFacts,
-  type ReleaseServer,
-  releaseFacts,
-  releaseServer,
-  requireReleaseServer,
-} from "./server";
+  afterChange,
+  type CoveredChange,
+  coveredHash,
+  coveredRequest,
+  requireApproval,
+} from "./change";
+import { type Commits, withCommits } from "./commit";
+import { openRun, releasedEnvironment } from "./environment";
+import {
+  auditOf,
+  doneText,
+  newRunId,
+  onServer,
+  type Run,
+  refuse,
+  requireStarted,
+  settleLastRun,
+  startAndFollow,
+} from "./follow";
+import { checkRenderedFiles } from "./rendered";
+import { type ReleaseFacts, type ReleaseServer, releaseFacts } from "./server";
 import { harmless, shortCommit } from "./show";
 
-const FOLLOW_MS = 12 * 60 * 60_000;
-/** How many of a failed run's last lines are shown again. */
-const LAST_LINES = 30;
 /** How many paths a warning names. */
 const SHOWN_PATHS = 10;
 
@@ -65,6 +63,8 @@ export interface ReleaseOptions {
   planOnly?: boolean;
   /** `--approve <hash>` of a script. */
   approved?: readonly string[];
+  /** A change of the values the same approval covers, made just before the start. */
+  change?: CoveredChange;
 }
 
 export interface ReleaseResult {
@@ -73,25 +73,6 @@ export interface ReleaseResult {
   commit: string;
   summary: string;
 }
-
-/** One `opscrew release`, once it knows its environment. */
-interface Run {
-  deps: PhaseDeps;
-  plan: DeployPlan;
-  environment: string;
-  /** What the commands in hints add. */
-  flags: string;
-  server: ReleaseServer;
-}
-
-const refuse = (message: string, hint: string) =>
-  new OpsCrewError("PHASE_PRECONDITION", `${message} ${NOTHING_CHANGED}`, { hint });
-
-/** The last line ssh or the server said, harmless. */
-const reasonOf = (stderr: string): string => {
-  const line = harmless(stderr.trim().split("\n").at(-1) ?? "");
-  return line === "" ? "" : `: ${line.replace(/\.$/, "")}`;
-};
 
 /** The plan that `commit` has for this environment. */
 async function committedPlan(run: Run, commits: Commits, commit: string): Promise<DeployPlan> {
@@ -180,168 +161,6 @@ async function runningNow(
     removed: await commits.between(commit, running),
     changes: await commits.changes(running, commit),
   };
-}
-
-/** Prints the run `id` until it ends, and returns its lines. */
-async function follow(run: Run, id: string, print: boolean): Promise<string[]> {
-  const { deps, plan, server } = run;
-  const lines: string[] = [];
-  const show = (line: string) => {
-    lines.push(harmless(line));
-    if (lines.length > 10 * LAST_LINES) lines.splice(0, lines.length - LAST_LINES);
-    if (print) deps.reporter.info(harmless(line));
-  };
-  const result = await server.shell.run(releaseFollowScript(plan, id), {
-    timeoutMs: FOLLOW_MS,
-    onLine: (stream, line) => {
-      if (stream === "stdout") show(line);
-    },
-  });
-  if (result.exitCode !== 0) throw lost(run, reasonOf(deps.redactor.redact(result.stderr)));
-  return lines;
-}
-
-/** The error for a connection that ended while the server goes on. */
-const lost = (run: Run, reason: string) =>
-  new OpsCrewError(
-    "COMMAND_FAILED",
-    `The connection to the server was lost${reason}. The release goes on there without it.`,
-    {
-      hint: `Run \`opscrew release${run.flags}\` again: it follows the same release, or says how it ended.`,
-    },
-  );
-
-/** Notes that the user was shown how `last` ended. */
-async function noteSeen({ server, plan }: Run, last: Pick<LastRun, "id">): Promise<void> {
-  // A note that can't be written only shows the same result once more.
-  await server.shell.run(releaseSeenScript(plan, last.id)).catch(() => undefined);
-}
-
-const auditOf =
-  (run: Run, commit: string) =>
-  (action: string, decision: "ask" | "deny" | "approved", detail: string) =>
-    run.deps.audit.append({
-      kind: "remote-exec",
-      actor: "opscrew",
-      action,
-      target: run.plan.app.name,
-      decision,
-      detail: `env ${run.environment}; commit ${commit}; ${detail}`,
-    });
-
-/** Removes what a run that was cut off left on the server; the next run does it as well. */
-async function cleanUp({ server, plan }: Run): Promise<void> {
-  await server.shell.run(releaseCleanScript(plan), { timeoutMs: 120_000 }).catch(() => undefined);
-}
-
-/** What the server runs after a release that didn't go through, from what it says itself. */
-function stillRuns(facts: ReleaseFacts): string {
-  if (facts.image === "") return "Nothing runs there yet.";
-  return facts.running === ""
-    ? "The version from before keeps running."
-    : `The server runs ${shortCommit(facts.running)}.`;
-}
-
-/**
- * Says how the run `id` ended, from what the server left and never from its log.
- * @throws OpsCrewError when it failed, was cut off or still runs.
- */
-async function conclude(run: Run, id: string, lines: readonly string[]): Promise<ReleaseFacts> {
-  const facts = await releaseFacts(run.server, run.plan);
-  const last = facts.run;
-  if (last?.id !== id) {
-    throw new OpsCrewError(
-      "COMMAND_FAILED",
-      `Another release started on the server meanwhile, so how this one ended isn't known. ${stillRuns(facts)}`,
-      { hint: `\`opscrew release${run.flags}\` follows the one that runs.` },
-    );
-  }
-  const audit = auditOf(run, last.commit);
-  if (last.state === "running") throw lost(run, "");
-  if (last.state === "done") {
-    await audit("release finished", "approved", `run ${id}`);
-    return facts;
-  }
-  await audit(
-    last.state === "failed" ? "release failed" : "release cut off",
-    "approved",
-    `run ${id}`,
-  );
-  await noteSeen(run, last);
-  if (last.state === "cut") {
-    await cleanUp(run);
-    throw new OpsCrewError(
-      "COMMAND_FAILED",
-      `The release of ${shortCommit(last.commit)} was cut off on the server, as by a restart. ${stillRuns(facts)}`,
-      {
-        hint: `Check the app with \`opscrew status${run.flags}\`, then run \`opscrew release${run.flags}\` again.`,
-      },
-    );
-  }
-  throw new OpsCrewError(
-    "COMMAND_FAILED",
-    `The release of ${shortCommit(last.commit)} failed. ${stillRuns(facts)}${lines.length === 0 ? "" : `\nIts last lines:\n${lines.slice(-LAST_LINES).join("\n")}`}`,
-    { hint: "Fix what the lines above name, then release again." },
-  );
-}
-
-/** @throws OpsCrewError when the run of `commit` ended well, but the server runs another version. */
-function requireStarted(run: Run, facts: ReleaseFacts, commit: string): void {
-  if (facts.running === commit) return;
-  throw new OpsCrewError(
-    "COMMAND_FAILED",
-    `The run on the server ended, but ${shortCommit(commit)} isn't what runs there. ${stillRuns(facts)}`,
-    {
-      hint: `The lines above say why the new version was not started, or another release came after it. \`opscrew release${run.flags}\` shows what would change now.`,
-    },
-  );
-}
-
-/**
- * Looks at the last run on the server before anything new: one that goes on is followed to its end, and
- * one that ended unseen is reported. Returns the result when that was the release of `commit`, which
- * still runs.
- */
-async function settleLastRun(
-  run: Run,
-  facts: ReleaseFacts,
-  commit: string | undefined,
-): Promise<ReleaseResult | undefined> {
-  const { deps } = run;
-  const last = facts.run;
-  if (last === undefined) return undefined;
-  const running = last.state === "running";
-  if (!running && last.seen) return undefined;
-  const same = last.commit === commit;
-  const name = shortCommit(last.commit);
-  if (!running && !same) {
-    const how = { done: "succeeded", failed: "failed", cut: "was cut off" }[last.state as "done"];
-    deps.reporter.info(
-      `The release of ${name} before this one ${how}; nobody had been shown that yet.`,
-    );
-    if (last.state === "cut") await cleanUp(run);
-    await noteSeen(run, last);
-    return undefined;
-  }
-  deps.reporter.step(
-    running
-      ? `A release of ${name} is running on the server. Following it`
-      : `Reading how the release of ${name} ended`,
-  );
-  const lines = await follow(run, last.id, running);
-  const now = await conclude(run, last.id, lines);
-  await noteSeen(run, last);
-  if (now.running !== last.commit) {
-    deps.reporter.info(
-      `The release of ${name} ended, but the server runs another version now. ${stillRuns(now)} This release goes on.`,
-    );
-    return undefined;
-  }
-  const summary = `${name} was released to ${run.environment}.`;
-  deps.reporter.success(summary);
-  if (same) return { changed: running, commit: last.commit, summary };
-  deps.reporter.info("That was another commit, so this release goes on with yours.");
-  return undefined;
 }
 
 /** The jobs and steps called `name` in a parsed pipeline: by their key, or by their `name`. */
@@ -439,33 +258,7 @@ async function warningsOf(
 
 /** The lines a run reads its build's public values from. */
 const valueLines = (inputs: BuildInputs) =>
-  [
-    ...Object.entries(inputs.public).map(([name, value]) => `${name}=${value}`),
-    VALUES_END,
-    "",
-  ].join("\n");
-
-/** Runs `script` on the server. @throws OpsCrewError with `what` when it fails. */
-async function onServer(
-  { deps }: Run,
-  shell: RemoteExec,
-  script: string,
-  what: string,
-  input?: string,
-): Promise<void> {
-  const result = await shell.run(script, {
-    timeoutMs: 120_000,
-    ...(input === undefined ? {} : { input }),
-  });
-  if (result.exitCode === 0) return;
-  const reason = reasonOf(deps.redactor.redact(result.stderr));
-  if (result.exitCode === RELEASE_BUSY_CODE) {
-    throw refuse("Another release is running on the server.", "Run the command again: it follows.");
-  }
-  throw new OpsCrewError("COMMAND_FAILED", `${what}${reason}.`, {
-    hint: "Check that the server answers (`opscrew status`), then release again.",
-  });
-}
+  Object.entries(inputs.public).map(([name, value]) => `${name}=${value}`);
 
 /** `deploy@<host>` in the form of a URL, where an IPv6 address stands in brackets. */
 function repositoryUrl({ host }: ReleaseServer["reach"], plan: DeployPlan): string {
@@ -479,17 +272,9 @@ export async function releaseApp(
 ): Promise<ReleaseResult> {
   const choice = options.build ?? {};
   checkBuildChoice(choice);
-  const plan = await readArtifact("plan", deps.paths.files.plan);
-  const { environment } = deps.paths;
-  const flags = await commandFlags(deps.paths.root, environment, deps.paths.app);
-  const envSet = `opscrew env set ${environment}${await appFlag(deps.paths.root, deps.paths.app)}`;
-  if (!releasedByUser(plan)) {
-    throw refuse(
-      `A pipeline deploys ${environment}, so there is nothing to release from this computer.`,
-      `Push to ${plan.cicd.branch} to deploy. To release from your own computer instead, run \`${envSet} --runner none --secrets server\`.`,
-    );
-  }
-  requireNoRetarget({ plan }, "release");
+  const { change } = options;
+  const released = await releasedEnvironment(deps, "release");
+  const { plan, environment, flags } = released;
   return withCommits(deps, async (commits) => {
     const named = options.commit ?? "HEAD";
     const commit = await commits.resolve(named);
@@ -503,22 +288,39 @@ export async function releaseApp(
           : "If it is at your Git host, get it with `git fetch`; `git log` lists the commits you have.",
       );
     }
-    const server = await releaseServer(deps, plan);
-    const run: Run = { deps, plan, environment, flags, server };
-    let facts = await releaseFacts(server, plan);
-    requireReleaseServer(facts, plan, flags, envSet);
+    const opened = await openRun(released);
+    const { run } = opened;
+    const { server } = run;
+    let { facts } = opened;
     if (options.planOnly !== true) {
-      const settled = await settleLastRun(run, facts, commit);
-      if (settled !== undefined) return settled;
+      const settled = await settleLastRun(
+        run,
+        facts,
+        // With a change besides, no earlier run did the same.
+        (last) => change === undefined && last.what === "release" && last.commit === commit,
+      );
+      if (settled !== undefined) {
+        return { changed: settled.changed, commit, summary: doneText(run, settled.last) };
+      }
       facts = await releaseFacts(server, plan);
     }
 
     const committed = await committedPlan(run, commits, commit);
     if (commit === (await commits.resolve("HEAD"))) await requireCommitted(run, commits, commit);
+    const unknown = Object.entries(change?.build ?? {}).filter(
+      ([name, value]) =>
+        value !== undefined && !committed.app.env.some((variable) => variable.name === name),
+    );
+    if (unknown.length > 0) {
+      throw refuse(
+        `${listText(unknown.map(([name]) => name))} isn't in the plan of ${shortCommit(commit)}, the version that runs, so a build of it would not have the new value.`,
+        `Leave the redeploy out, commit opscrew/plan.yaml, then run \`opscrew release${flags}\`.`,
+      );
+    }
     const running = await runningNow(facts, commits, commit, options.withoutHistory === true);
     const rendered = await checkRenderedFiles(deps, committed, commits, commit, flags);
     const build = await chooseBuildPlace(deps, committed, facts, choice);
-    const inputs = await buildInputs(deps, committed, build.place);
+    const inputs = await buildInputs(deps, committed, build.place, change?.build);
     const shown: ReleaseFactsShown = {
       plan: committed,
       environment,
@@ -531,12 +333,14 @@ export async function releaseApp(
       rendered,
       warnings: await warningsOf(run, committed, commits, commit),
     };
-    const planHash = releaseHash(shown);
-    const command = `opscrew release${options.commit === undefined ? "" : ` ${shortCommit(commit)}`}${flags}`;
+    const planHash = coveredHash(releaseHash(shown), change);
+    const command =
+      change?.command ??
+      `opscrew release${options.commit === undefined ? "" : ` ${shortCommit(commit)}`}${flags}`;
     if ((options.approved?.length ?? 0) > 0 && !hashListed(options.approved ?? [], planHash)) {
       throw new OpsCrewError(
         "PLAN_HASH_MISMATCH",
-        `What this release would do changed since that plan was made: the commit, the running version, the deployment files, where the image is built, its public build values or the server's host key. ${NOTHING_CHANGED}`,
+        `What this release would do changed since that plan was made: the commit, the running version, the deployment files, where the image is built, its public build values${change === undefined ? "" : ", the change itself"} or the server's host key. ${NOTHING_CHANGED}`,
         { hint: `Run \`${command} --plan-only\` to make a new plan.` },
       );
     }
@@ -545,21 +349,26 @@ export async function releaseApp(
     const bound = `script ${rendered.scriptSha256}; build ${build.place}; plan ${planHash}`;
     await audit("plan release", "ask", bound);
     const request = releaseRequest(shown, planHash);
-    const approval = await deps.approvals.request(request);
-    if (!approval.approved) {
-      await audit("release refused", "deny", bound);
-      const confirm = request.confirmPhrase === undefined ? "" : ` --confirm ${plan.app.name}`;
-      throw new OpsCrewError(
-        "APPROVAL_REFUSED",
-        `${shortCommit(commit)} was not released${approval.reason === undefined ? "" : `: ${approval.reason}`}. ${NOTHING_CHANGED}`,
-        {
-          hint: `Run \`${command}\` again and approve it, or pass --approve ${planHash}${confirm} in a script (it works once).`,
-        },
+    if (change !== undefined && request.confirmPhrase !== undefined) {
+      throw refuse(
+        "The deployment files of the running version are not what this OpsCrew writes, and only a release of its own shows them for your approval.",
+        `Leave the redeploy out: the value is then stored, and \`opscrew release ${shortCommit(commit)}${flags}\` shows the files and builds with it.`,
       );
     }
-    await deps.approvals.assertApprovedRemoteExec(planHash);
+    const approval = await requireApproval(
+      deps,
+      { ...coveredRequest(request, change), planHash },
+      {
+        plan: change === undefined ? `release of ${shortCommit(commit)}` : "change",
+        unchanged: NOTHING_CHANGED,
+        command,
+      },
+    ).catch(async (error: unknown) => {
+      await audit("release refused", "deny", bound);
+      throw error;
+    });
 
-    const id = randomBytes(8).toString("hex");
+    const id = newRunId();
     let image: ReleaseRun["image"];
     if (build.place === "server") image = { memoryMb: build.memoryMb };
     else {
@@ -589,20 +398,17 @@ export async function releaseApp(
         `Run \`${command}\` again to see what changes now.`,
       );
     }
-    await audit("start release", "approved", `${bound}; run ${id}`);
-    await onServer(
-      run,
-      shell,
-      releaseStartScript(committed, { id, commit, scriptSha256: rendered.scriptSha256, image }),
-      "The release could not be started on the server",
-      valueLines(inputs),
-    );
-    deps.reporter.step(`Releasing ${shortCommit(commit)} on the server`);
-    const lines = await follow(run, id, true);
-    const ended = await conclude(run, id, lines);
-    await noteSeen(run, { id });
-    requireStarted(run, ended, commit);
-    const summary = `${shortCommit(commit)} was released to ${environment}.`;
+    await afterChange(change, approval, planHash, async () => {
+      const ended = await startAndFollow(run, {
+        id,
+        start: { commit, scriptSha256: rendered.scriptSha256, image },
+        plan: committed,
+        bound,
+        values: valueLines(inputs),
+      });
+      requireStarted(run, ended, { commit });
+    });
+    const summary = doneText(run, { what: "release", commit });
     deps.reporter.success(summary);
     return { changed: true, commit, summary };
   });

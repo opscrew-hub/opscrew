@@ -6,7 +6,7 @@
 import type { GitHubClient } from "@opscrew/connector-github";
 import type { CrashLoopFacts } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
-import { isServerlessProvider } from "@opscrew/plan-schema";
+import { isServerlessProvider, releasedByUser } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate";
 import { rollbackHosting } from "../hosting/rollback";
@@ -20,6 +20,7 @@ import { rollbackKubernetes } from "./kubernetes";
 import { rollbackLocal } from "./local";
 import type { QueueQuestion } from "./queues";
 import type { DatabaseChoice, DatabaseRecord } from "./record";
+import { nothingToResume, rollbackReleased } from "./released";
 import { resumeDeploys } from "./resume";
 import { requireRollbackable, rollbackRun } from "./run";
 import { rollbackServer } from "./server";
@@ -46,8 +47,9 @@ export type {
  * the pause a rollback set ({@link resumeDeploys}); otherwise, once its plan shows it can roll
  * back ({@link requireRollbackable}), lists its versions (`list`) or goes back to one, by its
  * target: a site on Cloudflare's hosting or GitHub Pages ({@link rollbackSite}), this computer
- * ({@link rollbackLocal}), a hosting account ({@link rollbackHosting}), or a server or the user's
- * Portainer ({@link rollbackServer}).
+ * ({@link rollbackLocal}), a hosting account ({@link rollbackHosting}), a server whose releases are
+ * the user's own ({@link rollbackReleased}), or a server or the user's Portainer
+ * ({@link rollbackServer}).
  * @throws OpsCrewError `PHASE_PRECONDITION` for each refusal, `PLAN_NOT_APPROVED` when
  * `approveHash` names another rollback, `APPROVAL_REFUSED` when the user does not approve, and
  * `COMMAND_FAILED` when the deploy run does not succeed.
@@ -55,8 +57,10 @@ export type {
 export async function rollback(deps: PhaseDeps, options: RollbackOptions): Promise<RollbackResult> {
   const run = await rollbackRun(deps, options);
   await requireNoUnmigratedRuntimeSwitch(deps, run.plan, run.command, { flags: run.flags });
-  if (options.resume === true) return resumeDeploys(run);
+  const released = releasedByUser(run.plan);
+  if (options.resume === true) return released ? nothingToResume(run) : resumeDeploys(run);
   requireRollbackable(run);
+  if (released) return rollbackReleased(run);
   const provider = run.plan.target.provider;
   if (isServerlessProvider(provider)) return rollbackSite(run);
   if (provider === "localhost") return rollbackLocal(run);
@@ -104,6 +108,11 @@ export interface RollbackOptions {
   to?: string;
   /** `--list`: the versions there are, and the pause; read-only. */
   list?: boolean;
+  /**
+   * `--plan-only`: where the user releases the app, neither follow nor note another run on its server.
+   * Everywhere else the approvals alone keep it from changing anything.
+   */
+  planOnly?: boolean;
   /** `--resume`: ends the pause a rollback set. */
   resume?: boolean;
   /** `--deploy`, with `resume`: also deploys the branch's latest commit now. */

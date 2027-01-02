@@ -16,7 +16,7 @@ import type {
   StreamRunner,
 } from "@opscrew/contracts";
 import { NodeCommandRunner, OpsCrewError } from "@opscrew/core";
-import { releaseFactsScript } from "@opscrew/iac-templates";
+import { type RunKind, releaseFactsScript, releaseVersionsScript } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { deploymentFiles, recordedRenderContext } from "../provision/render";
 import { testFolder } from "../publish/__fixtures__/repo";
@@ -40,6 +40,7 @@ export function releasedPlan(plan: DeployPlan = testPlan()): DeployPlan {
       },
     },
     environment: { deploySource: { from: "main" }, runner: "none", secrets: "server" },
+    deployment: { ...plan.deployment, lastApplyAt: "2027-01-01T10:00:00.000Z" },
   });
 }
 
@@ -168,6 +169,20 @@ export function savedImage(config: string, manifest: string, extra = "layer"): B
   ]);
 }
 
+/** A version the fake server has started; `gone` once its image is. */
+export interface FakeVersion {
+  /** One hexadecimal digit, which the image's id repeats. */
+  digit: string;
+  commit?: string;
+  subject?: string;
+  gone?: boolean;
+  kind?: RunKind | "before";
+}
+
+export const versionId = (digit: string): string => `sha256:${digit.repeat(64)}`;
+export const versionImage = (digit: string): string =>
+  `localhost/opscrew/shop:sha256-${digit.repeat(64)}`;
+
 /** The app's server, and this computer's Docker: what each has, and everything asked of them. */
 export class ReleaseFakes implements CommandRunner, StreamRunner {
   /** `releaseFactsScript`'s lines. */
@@ -211,9 +226,16 @@ export class ReleaseFakes implements CommandRunner, StreamRunner {
   buildLog: string[] = [];
   /** Runs while the image is built on this computer. */
   onBuild: (args: string[]) => Promise<void> = async () => {};
+  /** The versions the server knows, the newest release first. */
+  versions: FakeVersion[] = [];
+  /** The commit whose deployment files run, and the SHA-256 of its release script. */
+  files: { commit: string; script: string } | undefined;
+  /** The repository the server has a copy of. */
+  root: string | undefined;
   readonly #real = new NodeCommandRunner();
   readonly #plan: DeployPlan;
   #running: string | undefined;
+  #image: string | undefined;
 
   constructor(plan: DeployPlan) {
     this.#plan = plan;
@@ -250,7 +272,12 @@ export class ReleaseFakes implements CommandRunner, StreamRunner {
     return this.#real.run(command, args, options);
   }
 
-  #ssh(args: readonly string[], options: CommandOptions): CommandResult {
+  /** The running version's digit, and its commit: as after a release of it. */
+  runs(digit: string, commit: string): void {
+    Object.assign(this.facts, { image: versionImage(digit), running: commit });
+  }
+
+  async #ssh(args: readonly string[], options: CommandOptions): Promise<CommandResult> {
     const sent = remoteScript(args, options.input);
     this.scripts.push(sent);
     const { script } = sent;
@@ -262,17 +289,44 @@ export class ReleaseFakes implements CommandRunner, StreamRunner {
           .join(""),
       );
     }
+    if (script === releaseVersionsScript(this.#plan)) {
+      const running = /sha256-([0-9a-f]{64})$/.exec(this.facts.image ?? "")?.[1];
+      return ok(
+        [
+          ...(this.files === undefined
+            ? []
+            : [`files=${this.files.commit}`, `script=${this.files.script}`]),
+          ...(running === undefined ? [] : [`running=sha256:${running}`]),
+          ...this.versions.map(
+            ({ digit, commit = "-", subject = "", gone, kind = "release" }, at) =>
+              `version=${versionId(digit)} ${1_800_000_000 - at * 60} ${kind} ${commit} ${gone === true ? "-" : "2027-01-02T03:04:05Z"} ${subject}`,
+          ),
+          "",
+        ].join("\n"),
+      );
+    }
+    const shown = /^git --git-dir=\S+ show '([0-9a-f]+:[^']+)'$/m.exec(script)?.[1];
+    if (shown !== undefined) {
+      if (this.root === undefined) return { exitCode: 128, stdout: "", stderr: "no repository" };
+      return this.#real.run("git", ["show", shown], { cwd: this.root });
+    }
     if (script.includes("<< 'OPSCREW_RELEASE'")) {
       const word = (file: string) =>
         new RegExp(`printf '%s\\\\n' (\\S+) > \\S+/run/${file}$`, "m").exec(script)?.[1] ?? "";
       Object.assign(this.facts, {
         runId: word("id"),
-        runCommit: word("commit"),
+        runWhat: word("what"),
+        runImage: "",
+        runCommit: word("commit") === "-" ? "" : word("commit"),
         runBusy: "yes",
         runResult: "",
       });
       delete this.facts.runSeen;
-      this.#running = word("commit");
+      this.#running = this.facts.runCommit;
+      const existing = /^IMAGE_ID=sha256:([0-9a-f]{64})$/m.exec(script)?.[1];
+      this.#image =
+        existing === undefined ? undefined : `localhost/opscrew/shop:sha256-${existing}`;
+      if (this.#image !== undefined) this.facts.runImage = this.#image;
     } else if (script.includes("tail -c")) {
       for (const line of this.log) options.onLine?.(line, "stdout");
       if (this.drops > 0) {
@@ -284,7 +338,8 @@ export class ReleaseFakes implements CommandRunner, StreamRunner {
         if (this.outcome !== "cut") this.facts.runResult = this.outcome;
         if (this.outcome === "0" && this.starts) {
           this.facts.running = this.#running ?? this.facts.runCommit ?? "";
-          this.facts.image = "localhost/opscrew/shop:sha256-new";
+          this.facts.image =
+            this.#image || this.facts.runImage || "localhost/opscrew/shop:sha256-new";
         }
       }
     } else if (script.endsWith("/run/seen; fi")) this.facts.runSeen = "yes";
@@ -354,6 +409,7 @@ export async function releaseWorld(
   const plan = o.plan ?? releasedPlan();
   const fakes = new ReleaseFakes(plan);
   const project = await releaseProject(plan, { ...o, runner: fakes });
+  fakes.root = project.folder.root;
   return { ...project, plan, fakes, deps: { ...project.deps, streams: fakes } };
 }
 
