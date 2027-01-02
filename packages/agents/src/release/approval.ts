@@ -95,6 +95,7 @@ export function releaseHash(facts: ReleaseFactsShown): string {
       values: sha256Hex(canonicalJson(facts.values)),
       server: [...facts.hostKeys].sort(),
       differing: sha256Hex(canonicalJson(rendered.differing)),
+      known: sha256Hex(canonicalJson(rendered.known)),
       uncompared: sha256Hex(canonicalJson(rendered.uncompared?.files ?? [])),
       pins: rendered.ownPins,
     }),
@@ -185,10 +186,46 @@ export function isReleaseRequest(request: ApprovalRequest): boolean {
   );
 }
 
+/** What the files that differ only in the proxy's addresses or its certificate's check mean. */
+function knownLines({ known, proxy, provision }: RenderedCheck): string[] {
+  if (known.length === 0) return [];
+  const from = proxy === "" ? "the proxy in front of the app" : proxy;
+  const unchecked = known.filter((file) => file.noClientCheck).map(({ path }) => harmless(path));
+  const moved = known.flatMap(({ path, addresses }) =>
+    addresses === undefined ? [] : [{ path, ...addresses }],
+  );
+  const row = (what: string, addresses: readonly string[]) =>
+    addresses.length === 0 ? [] : [`    ${what}: ${addresses.join(", ")}`];
+  return [
+    ...(unchecked.length === 0
+      ? []
+      : [
+          "",
+          `WARNING: this release TURNS THE CLIENT-CERTIFICATE CHECK OFF. These files of the commit don't have it: ${unchecked.join(", ")}. The server then no longer checks that a request comes through ${from}. \`${provision}\` writes the files with the check.`,
+        ]),
+    ...(moved.length === 0
+      ? []
+      : [
+          "",
+          `WARNING: these files of the commit don't name the addresses on ${from}'s list now. The server trusts the addresses in them as ${from}'s. The list may have changed since the commit, or somebody may have added an address of their own: check that each one is ${from}'s before you release. \`${provision}\` writes the list of now.`,
+          ...moved.flatMap(({ path, added, removed }) => [
+            `  ${harmless(path)}`,
+            ...row(`In the commit, NOT on ${from}'s list now`, added),
+            ...row(`On ${from}'s list now, not in the commit`, removed),
+            ...(added.length + removed.length === 0
+              ? ["    The same addresses, in another order"]
+              : []),
+          ]),
+        ]),
+    "",
+    "Lines with - are OpsCrew's, lines with + are the commit's:",
+  ];
+}
+
 /** The request `opscrew release` shows. */
 export function releaseRequest(facts: ReleaseFactsShown, planHash: string): ApprovalRequest {
   const { plan, environment, line, build, rendered, warnings } = facts;
-  const { differing, uncompared, ownPins } = rendered;
+  const { differing, known, uncompared, ownPins } = rendered;
   const where =
     build.place === "server"
       ? `on the server, with at most ${build.memoryMb} MB of memory`
@@ -226,11 +263,13 @@ export function releaseRequest(facts: ReleaseFactsShown, planHash: string): Appr
           "Lines with - are OpsCrew's, lines with + are the commit's:",
           ...differing.flatMap(shownDiff),
         ]),
+    ...knownLines(rendered),
+    ...known.flatMap(shownDiff),
     ...(uncompared === undefined
       ? []
       : [
           "",
-          `NOT COMPARED: these deployment files name the public addresses of ${uncompared.whose}, which this computer could not read (${uncompared.why}). So OpsCrew can't say whether they are what it writes. Release again once it can read them, or check the lines yourself: besides addresses, nothing should differ.`,
+          `NOT COMPARED: these deployment files name the public addresses of ${rendered.proxy}, which this computer could not read (${uncompared.why}). So OpsCrew can't say whether they are what it writes. Release again once it can read them, or check the lines yourself: besides addresses, nothing should differ.`,
           "Lines with - are OpsCrew's without those addresses, lines with + are the commit's:",
           ...uncompared.files.flatMap(shownDiff),
         ]),
@@ -244,6 +283,8 @@ export function releaseRequest(facts: ReleaseFactsShown, planHash: string): Appr
     details: details.join("\n"),
     planHash,
     // Also when nothing could be said about a file: then nobody compared it.
-    ...(differing.length === 0 && uncompared === undefined ? {} : { confirmPhrase: plan.app.name }),
+    ...(differing.length === 0 && known.length === 0 && uncompared === undefined
+      ? {}
+      : { confirmPhrase: plan.app.name }),
   };
 }

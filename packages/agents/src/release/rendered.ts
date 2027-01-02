@@ -6,6 +6,7 @@
  * never the working folder, which may be of another time.
  */
 import { mkdir, writeFile } from "node:fs/promises";
+import { isIP } from "node:net";
 import { dirname, join } from "node:path";
 import { CloudflareClient } from "@opscrew/connector-cloudflare";
 import { errorMessage, OpsCrewError, sha256Hex, toPosixRelative } from "@opscrew/core";
@@ -43,17 +44,31 @@ export interface FileDiff {
   diff: string;
 }
 
+/** A file that is OpsCrew's own but for what is named here; it is never called harmless. */
+export interface KnownDiff extends FileDiff {
+  /** It leaves out the check of the client certificate that the server makes now. */
+  noClientCheck: boolean;
+  /** Its addresses of the proxy, against the proxy's list now. */
+  addresses?: { added: string[]; removed: string[] };
+}
+
 /** What {@link checkRenderedFiles} found. */
 export interface RenderedCheck {
   /** The SHA-256 of the commit's `release.sh`, which the server checks before it runs it. */
   scriptSha256: string;
   /** The files that aren't what this OpsCrew writes, each with the lines that differ. */
   differing: FileDiff[];
+  /** The files that differ only in the proxy's addresses or in the check of its certificate. */
+  known: KnownDiff[];
+  /** The proxy in front of the app, as the texts about these files name it. */
+  proxy: string;
+  /** The command that writes the files anew. */
+  provision: string;
   /**
-   * The files that name the public addresses of the proxy in front of the app (`whose`), when those
-   * can't be read: nothing can be said about them, for the reason `why`.
+   * The files that name the public addresses of the proxy, when those can't be read: nothing can be
+   * said about them, for the reason `why`.
    */
-  uncompared?: { files: FileDiff[]; whose: string; why: string };
+  uncompared?: { files: FileDiff[]; why: string };
   /** The commit's image pins that are kept although this OpsCrew has others, as `path: line`. */
   ownPins: string[];
 }
@@ -166,23 +181,70 @@ async function committedContext(
 async function proxyRanges(
   deps: PhaseDeps,
   plan: DeployPlan,
-): Promise<{ ranges: readonly string[] } | { whose: string; why: string }> {
+): Promise<{ proxy: string } & ({ ranges: readonly string[] } | { why: string })> {
   const edge = activeEdgeProvider(plan);
-  let whose = edge === undefined ? "" : edgeProvider(edge).displayName;
+  let proxy = edge === undefined ? "" : edgeProvider(edge).displayName;
   try {
     const own =
       edge === undefined
         ? undefined
         : await edgeAddressRanges(edge, { fetch: deps.fetch, redactor: deps.redactor });
-    if (own !== undefined) return { ranges: own };
-    whose = "Cloudflare";
+    if (own !== undefined) return { proxy, ranges: own };
+    proxy = "Cloudflare";
     const client = new CloudflareClient({ fetch: deps.fetch, version: deps.version });
     const { ipv4, ipv6 } = await client.getIpRanges();
-    return { ranges: [...ipv4, ...ipv6] };
+    return { proxy, ranges: [...ipv4, ...ipv6] };
   } catch (error) {
     const why = harmless(deps.redactor.redact(errorMessage(error)), 300).replace(/[.\s]+$/, "");
-    return { whose, why };
+    return { proxy, why };
   }
+}
+
+/** The addresses and ranges `text` names, each once, in its order. */
+function addressesIn(text: string): string[] {
+  const words = text.split(/[^0-9A-Fa-f.:/]+/).filter((word) => {
+    const [address = "", bits, more] = word.split("/");
+    return more === undefined && /^\d{1,3}$/.test(bits ?? "0") && isIP(address) !== 0;
+  });
+  return [...new Set(words)];
+}
+
+/** One way to write the deployment files: with the client certificate's check or without, and for these addresses. */
+type Render = (clientCheck: boolean, ranges: readonly string[] | undefined) => RenderedFile[];
+
+/**
+ * What `file` differs in, when it is exactly what OpsCrew writes without the check of the client
+ * certificate, with other addresses of the proxy, or both; `undefined` for any other difference. Its
+ * addresses are taken from the file itself, so what is found here is shown and never trusted.
+ */
+function knownDiff(
+  file: FileDiff,
+  copy: string | undefined,
+  render: Render,
+  ranges: readonly string[] | undefined,
+  version: string,
+): KnownDiff | undefined {
+  if (copy === undefined) return undefined;
+  const text = (clientCheck: boolean, from: readonly string[] | undefined) =>
+    render(clientCheck, from).find(({ path }) => path === file.path);
+  const same = (rendered: RenderedFile | undefined) =>
+    rendered !== undefined && sameRenderedCopy(copy, prepareRenderedFile(rendered, copy, version));
+  if (same(text(false, ranges))) return { ...file, noClientCheck: true };
+  if (ranges === undefined) return undefined;
+  for (const clientCheck of [true, false]) {
+    const always = new Set(addressesIn(text(clientCheck, undefined)?.content ?? ""));
+    const named = addressesIn(copy).filter((address) => !always.has(address));
+    if (!same(text(clientCheck, named))) continue;
+    return {
+      ...file,
+      noClientCheck: !clientCheck,
+      addresses: {
+        added: named.filter((address) => !ranges.includes(address)),
+        removed: ranges.filter((address) => !named.includes(address)),
+      },
+    };
+  }
+  return undefined;
 }
 
 /** Compares `files` with the commit's copies, whose newer pins stay as in every other render. */
@@ -228,32 +290,50 @@ export async function checkRenderedFiles(
   }
   const context = await committedContext(deps, plan, commits, commit, script);
   // The context names no proxy's addresses: only what needs them asks for them.
-  const files = renderedFiles(plan, context);
+  const render: Render = (clientCheck, ranges) => {
+    const { originTls, ...rest } = context;
+    return renderedFiles(plan, {
+      ...rest,
+      ...(clientCheck && originTls !== undefined ? { originTls } : {}),
+      // These files name an edge provider's addresses and Cloudflare's the same way.
+      ...(ranges === undefined ? {} : { cloudflareRanges: ranges }),
+    });
+  };
+  const files = render(true, undefined);
   const copies = await commitTexts(
     commits,
     commit,
     files.map((file) => file.path),
   );
-  const check = { scriptSha256: sha256Hex(script) };
   const first = compare(files, copies, deps.version);
-  // These files name an edge provider's addresses and Cloudflare's the same way.
-  const withRanges = (ranges: readonly string[]) =>
-    renderedFiles(plan, { ...context, cloudflareRanges: ranges });
   const plain = new Map(files.map((file) => [file.path, file.content]));
   const naming = new Set(
-    withRanges(SOME_RANGES)
+    render(true, SOME_RANGES)
       .filter((file) => plain.get(file.path) !== file.content)
       .map((file) => file.path),
   );
-  if (!first.differing.some((file) => naming.has(file.path))) return { ...check, ...first };
-  const read = await proxyRanges(deps, plan);
-  if ("ranges" in read) {
-    return { ...check, ...compare(withRanges(read.ranges), copies, deps.version) };
-  }
+  const edge = activeEdgeProvider(plan);
+  const read = first.differing.some((file) => naming.has(file.path))
+    ? await proxyRanges(deps, plan)
+    : { proxy: edge === undefined ? "" : edgeProvider(edge).displayName };
+  const ranges = "ranges" in read ? read.ranges : undefined;
+  const { differing, ownPins } =
+    ranges === undefined ? first : compare(render(true, ranges), copies, deps.version);
+  const why = "why" in read ? read.why : undefined;
+  const unread = (file: FileDiff) => why !== undefined && naming.has(file.path);
+  const found = differing
+    .filter((file) => !unread(file))
+    .map((file) => ({
+      file,
+      known: knownDiff(file, copies.get(file.path), render, ranges, deps.version),
+    }));
   return {
-    ...check,
-    ownPins: first.ownPins,
-    differing: first.differing.filter((file) => !naming.has(file.path)),
-    uncompared: { ...read, files: first.differing.filter((file) => naming.has(file.path)) },
+    scriptSha256: sha256Hex(script),
+    ownPins,
+    proxy: read.proxy,
+    provision: `opscrew provision${flags}`,
+    differing: found.flatMap(({ file, known }) => (known === undefined ? [file] : [])),
+    known: found.flatMap(({ known }) => known ?? []),
+    ...(why === undefined ? {} : { uncompared: { files: differing.filter(unread), why } }),
   };
 }

@@ -2,6 +2,7 @@
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
+import { fakeSecret } from "@opscrew/core/testing";
 import {
   additionsPath,
   releaseCleanScript,
@@ -13,6 +14,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { PhaseDeps } from "../context";
 import { SERVER_AGENT } from "../provision/agent-values";
 import { AGENT_VALUES_FILE } from "../shared/agent-values-file";
+import { generatedValuesFile } from "../shared/app-secrets";
 import { releasedPlan, releaseWorld, type ScriptedApprovalHandler, testPlan } from "../testing";
 import { isReleaseRequest } from "./approval";
 import { type ReleaseOptions, releaseApp } from "./run";
@@ -332,6 +334,72 @@ describe("opscrew release (123)", () => {
     await rm(join(w.deps.paths.projectHomeDir, AGENT_VALUES_FILE));
     await releaseApp(w.deps, { commit: second });
     expect(w.requests.at(-1)?.confirmPhrase).toBeUndefined();
+  });
+
+  const LISTED = ["198.51.100.0/24", "2001:db8:1::/48"] as const;
+  /** An app behind Fastly, whose list of addresses is {@link LISTED} now. */
+  const behindFastly = (ranges: readonly string[]) => {
+    const proxied = testPlan({ domain: "shop.example.com" });
+    const plan = releasedPlan(
+      DeployPlanSchema.parse({
+        ...proxied,
+        dns: { ...proxied.dns, provider: "bunny", edge: "fastly" },
+        security: { ...proxied.security, httpAllowedFrom: "edge" },
+      }),
+    );
+    const fetch = async () =>
+      Response.json({ addresses: [LISTED[0]], ipv6_addresses: [LISTED[1]] });
+    return { plan, ranges, fetch };
+  };
+
+  it("says that a commit from before the client certificate turns its check off, and blames nobody", async () => {
+    const w = await world(behindFastly(LISTED));
+    const originTls = {
+      ORIGIN_TLS_CERT: "the certificate\n",
+      ORIGIN_TLS_KEY: fakeSecret("private-key-pem", "origin"),
+      ORIGIN_TLS_CA_CERT: "the authority\n",
+      ORIGIN_PULL_CERT: "the edge's certificate\n",
+      ORIGIN_PULL_KEY: fakeSecret("private-key-pem", "pull"),
+    };
+    await mkdir(w.deps.paths.projectHomeDir, { recursive: true });
+    await writeFile(generatedValuesFile(w.deps), JSON.stringify({ originTls }));
+    await w.provision();
+    const second = await w.folder.commit("The client certificate");
+    await releaseApp(w.deps, { commit: second });
+    expect(w.requests[0]?.confirmPhrase).toBeUndefined();
+
+    await releaseApp(w.deps, { commit: w.first });
+    const details = w.requests[1]?.details ?? "";
+    expect(details).toMatch(
+      /TURNS THE CLIENT-CERTIFICATE CHECK OFF\.[^\n]*comes through Fastly\.[^\n]*`opscrew provision`/,
+    );
+    expect(details).not.toContain("somebody else did");
+    expect(details).not.toContain("NOT on Fastly's list");
+    expect(details).toMatch(/^-.*client_auth/m);
+    expect(w.requests[1]?.confirmPhrase).toBe("shop");
+  });
+
+  it("shows each address of a commit that isn't on the proxy's list now, and never explains it away", async () => {
+    // One the list had before, or somebody's own: nobody here can tell, so both read the same.
+    const w = await world(behindFastly([LISTED[0], "192.0.2.66"]));
+    await releaseApp(w.deps);
+    const details = w.requests[0]?.details ?? "";
+    expect(details).toContain("    In the commit, NOT on Fastly's list now: 192.0.2.66\n");
+    expect(details).toContain(`    On Fastly's list now, not in the commit: ${LISTED[1]}\n`);
+    expect(details).toMatch(
+      /somebody may have added an address of their own: check that each one is Fastly's[^\n]*`opscrew provision`/,
+    );
+    expect(details).toMatch(/^\+.*192\.0\.2\.66/m);
+    expect(details).not.toContain("somebody else did");
+    expect(w.requests[0]?.confirmPhrase).toBe("shop");
+
+    // With anything else changed in such a file, it is not what OpsCrew writes.
+    const path = "opscrew/runtime/edge/sites/shop.caddy";
+    const text = await w.folder.git(["show", `HEAD:${path}`]);
+    await w.folder.commit("Tidy up", { [path]: `${text}\n# and more\n` });
+    await releaseApp(w.deps);
+    expect(w.requests[1]?.details).toMatch(/somebody else did[\s\S]*\+# and more/);
+    expect(w.requests[1]?.confirmPhrase).toBe("shop");
   });
 
   it("warns of the old pipeline, and of files that only their own store has", async () => {
