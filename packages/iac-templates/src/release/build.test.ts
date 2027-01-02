@@ -475,7 +475,9 @@ describe("a release's run on the server", () => {
     expect(script).toContain("The server no longer has that version'\\''s image, so nothing");
     // The deployment files that run now, not the earlier version's.
     expect(script).toContain(`git read-tree ${COMMIT} && `);
-    expect(script).toContain(`'%s\\n' ${"a".repeat(40)} > /srv/apps/shop/.opscrew-release/run/commit`);
+    expect(script).toContain(
+      `'%s\\n' ${"a".repeat(40)} > /srv/apps/shop/.opscrew-release/run/commit`,
+    );
     expect(script).toContain("'%s\\n' rollback > /srv/apps/shop/.opscrew-release/run/what");
     expect(releaseStartScript(plan, { ...run({ id }), start: { what: "again" } })).toContain(
       'release.sh\' deploy "$IMAGE_ID"',
