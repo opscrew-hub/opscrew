@@ -20,6 +20,7 @@ import { docker } from "../__fixtures__/docker";
 import { loadBalancerPrivateBind } from "../load-balancer";
 import { IMAGES } from "../pins";
 import { fakeBin } from "../workflow/__fixtures__/sh";
+import { balancerCountSeconds, canaryFrontLines } from "../workflow/canary-front";
 import { canaryRollbackCommands, copyServerSwitchCommands } from "../workflow/switch";
 import { balancerCheck, LB_HEALTH_CHECK_RETRIES } from "./health-gate";
 import { renderServerCompose } from "./index";
@@ -48,6 +49,8 @@ const APP = [
   'process.on("SIGTERM", () => server.close(() => process.exit(0)));',
   "const server = http.createServer((req, res) => {",
   '  if (req.url === "/api/health") return res.end("healthy");',
+  // Never ends: the visitor leaves before.
+  '  if (req.url.startsWith("/slow")) return res.write("a".repeat(100000));',
   '  res.setHeader("content-type", "application/json");',
   '  res.setHeader("set-cookie", "own=1");',
   "  res.end(JSON.stringify({ release: process.env.RELEASE, headers: req.headers }));",
@@ -179,6 +182,36 @@ class Server {
     const named = this.plan(plan);
     const done = await this.#run(named, canaryRollbackCommands(named), [run]);
     expect(done.output).toContain("cleaned");
+  }
+
+  /** The server leaves as a deploy makes it, which is then gone: only the way back goes on. */
+  async leaves(plan: DeployPlan) {
+    const named = this.plan(plan);
+    const lines = canaryFrontLines(named, "web2").before.map((line) => line.trim());
+    const from = (text: string) => {
+      const found = lines.find((line) => line.includes(text));
+      if (found === undefined) throw new Error(`no line with ${text}`);
+      return found;
+    };
+    const done = await this.#run(
+      named,
+      [
+        `cd ${this.dir}`,
+        // Long enough for the balancer to count, and no two minutes more.
+        from("exec -d").replace(/sleep \d+;/, `sleep ${balancerCountSeconds(named) + 5};`),
+        from("--target 127.0.0.1:1").replace(/^if ! (.*); then$/, "$1"),
+      ],
+      [],
+    );
+    expect(done.status, done.output).toBe(0);
+  }
+
+  log(service: string): string {
+    const filter = `label=com.docker.compose.project=${this.app}`;
+    const label = `label=com.docker.compose.service=${service}`;
+    const id = docker(["ps", "-q", "--filter", filter, "--filter", label]).trim();
+    const { stdout, stderr } = spawnSync("docker", ["logs", id], { encoding: "utf8" });
+    return `${stdout}${stderr}`;
   }
 
   containers(): string[] {
@@ -421,6 +454,32 @@ describe.skipIf(SKIP !== undefined)("a canary behind a load balancer, in contain
         expect(first.headers["set-cookie"]).toHaveLength(2);
         expect(rolloutCookie(first)).toBeDefined();
         expect(rolloutCookie(await balancer.send("/who", rolloutCookie(first)))).toBeUndefined();
+
+        // A visitor who leaves before the answer's end: no log has the address, with its token.
+        const token = randomBytes(12).toString("hex");
+        for (const server of servers) {
+          await new Promise<void>((resolve, reject) => {
+            const req = http.get(
+              { host: server.address, port: 18090, path: `/slow?token=${token}`, agent: false },
+              (res) => {
+                res.once("data", () => {
+                  res.destroy();
+                  resolve();
+                });
+              },
+            );
+            req.on("error", reject);
+          });
+        }
+        await pause(2000);
+        for (const server of servers) expect(server.log("canary-front")).not.toContain(token);
+
+        // A deploy that died while its server was out: that server's own proxy brings it back.
+        const [out] = servers as [Server];
+        await out.leaves(on);
+        await balancer.settled(1);
+        await balancer.settled(2);
+        expect(visitors.lost).toEqual([]);
 
         // A canary at 20% on both servers.
         for (const server of servers) {

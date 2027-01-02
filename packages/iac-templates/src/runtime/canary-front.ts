@@ -61,9 +61,10 @@ export function canaryFrontCaddyfile(): string {
     "\tadmin off",
     "\tauto_https off",
     "\tpersist_config off",
-    // An error's line would hold the address asked for, with its query.
+    // An error's line, or that of a visitor who left before the answer's end, would hold the address
+    // asked for, with its query.
     "\tlog {",
-    "\t\texclude http.log",
+    "\t\texclude http.log http.handlers.reverse_proxy",
     "\t}",
     "}",
     "",

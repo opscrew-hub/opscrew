@@ -153,10 +153,25 @@ export function canaryFrontLines(
     "  done",
     "fi",
   ];
+  // Docker starts it without its port when the private network wasn't up yet, as after a restart of
+  // the server: the balancer then leaves the server out, and nothing else would say so.
+  const portGone = `[ "$(docker compose port ${CANARY_FRONT_SERVICE} 80 2> /dev/null)" != ${address}:${APP_COPY_PROXY_PORT} ]`;
+  const portRepair =
+    bind === undefined
+      ? []
+      : [
+          `if [ "$_front_failed" = 0 ] && ${portGone}; then`,
+          `  echo ${shellQuote(`::warning::${CANARY_FRONT_SERVICE} on the server ${server} was running without its port on the private network (Docker starts it so when the network was not up yet), so the load balancer sent nothing there. OpsCrew made it again.`)}`,
+          `  docker compose up -d --force-recreate --no-deps ${CANARY_FRONT_SERVICE} || _front_failed=1`,
+          `  if ${portGone}; then _front_failed=1; fi`,
+          '  if [ "$_front_left" = 0 ]; then _front_left=repaired; fi',
+          "fi",
+        ];
   const after = [
     "_front_failed=0",
     'if [ -n "$_front_want" ]; then',
     `  docker compose up -d --no-deps ${CANARY_FRONT_SERVICE} || _front_failed=1`,
+    ...portRepair.map((line) => `  ${line}`),
     "fi",
     // Also where an earlier deploy stopped in between.
     ...(own && bind !== undefined
@@ -165,15 +180,19 @@ export function canaryFrontLines(
     ...(bind === undefined
       ? []
       : [
-          'if [ "$_front_left" = 1 ] && [ "$_front_failed" = 0 ]; then',
+          'if [ "$_front_left" != 0 ] && [ "$_front_failed" = 0 ]; then',
           "  _front_tries=0",
           "  until front_serves; do",
           "    _front_tries=$((_front_tries + 1))",
-          `    if [ "$_front_tries" -ge ${BACK_TRIES} ]; then _front_failed=1; break; fi`,
+          `    if [ "$_front_tries" -ge ${BACK_TRIES} ]; then`,
+          // A copy the autoscaler keeps stopped answers nothing with its port back either.
+          '      if [ "$_front_left" = 1 ]; then _front_failed=1; else _front_left=0; fi',
+          "      break",
+          "    fi",
           "    sleep 2",
           "  done",
           // The next server leaves only once the balancer sends here again.
-          `  if [ "$_front_failed" = 0 ]; then sleep ${counted}; fi`,
+          `  if [ "$_front_failed" = 0 ] && [ "$_front_left" != 0 ]; then sleep ${counted}; fi`,
           "fi",
         ]),
     'if [ "$_front_failed" = 1 ]; then',
