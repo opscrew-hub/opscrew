@@ -113,6 +113,7 @@ import { checkMailServer, MailServerSchema } from "./mail-server";
 import { MigrationsSchema } from "./migrations";
 import { isOutsideMember, monitoringOf } from "./monitoring";
 import { AppNameSchema, EnvironmentNameSchema } from "./names";
+import { noRunnerRefusals, releasedByUser } from "./no-runner";
 import { PHP_BUILD_FIELDS, phpBuildIssues } from "./php-runtime";
 import {
   checkPlacement,
@@ -1085,10 +1086,11 @@ export const EnvironmentSchema = z.strictObject({
     .default(() => ({ from: "main" as const })),
   /**
    * Where the deploy job runs: `github` (GitHub's machines), `server` (a runner OpsCrew installs on
-   * the server), `local` (a runner on the user's computer, for the localhost target) or `host` (a
-   * runner on a runner machine of the project, `runnerHost`, which deploys over SSH).
+   * the server), `local` (a runner on the user's computer, for the localhost target), `host` (a
+   * runner on a runner machine of the project, `runnerHost`, which deploys over SSH) or `none` (no
+   * pipeline deploys: the user releases from their own computer, feature 123).
    */
-  runner: z.enum(["github", "server", "local", "host"]).default("github"),
+  runner: z.enum(["github", "server", "local", "host", "none"]).default("github"),
   /**
    * The runner machine of `runner: host`, by name (its address and SSH login stay in the project's
    * home folder), and its CPU architecture from inspection.
@@ -2385,7 +2387,11 @@ function checkEnvironment(
     });
   }
   if (environment.build === "runner") checkRunnerBuild(environment, plan, ctx);
-  if (secretsOnServer(plan)) {
+  if (releasedByUser(plan)) {
+    for (const message of noRunnerRefusals(plan)) {
+      ctx.addIssue({ code: "custom", path: ["environment", "runner"], message });
+    }
+  } else if (secretsOnServer(plan)) {
     for (const message of serverSecretsRefusals(plan)) {
       ctx.addIssue({ code: "custom", path: ["environment", "secrets"], message });
     }
@@ -2418,6 +2424,7 @@ function checkRunnerBuild(
 ): void {
   const { runner, runnerHost } = environment;
   const path = ["environment", "build"];
+  if (releasedByUser(plan)) return; // refused with every other build place in checkReleasedByUser
   if (runner === "github" || runner === "server") {
     ctx.addIssue({
       code: "custom",
@@ -4374,7 +4381,9 @@ function checkCicd(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
       message: `is supported only for cloud server and own-server targets (not "${plan.target.provider}")`,
     });
   }
-  if (host.sshOnly && plan.target.provider !== "kubernetes") {
+  if (releasedByUser(plan)) {
+    checkReleasedByUser(plan, ctx);
+  } else if (host.sshOnly && plan.target.provider !== "kubernetes") {
     checkSshPipeline(plan, ctx);
   }
   if (skips && !host.filtersPaths) {
@@ -4461,6 +4470,42 @@ function checkSshPipeline(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
 }
 
 /**
+ * What a plan whose user releases it (`environment.runner: none`, feature 123) can't ask for because
+ * only a pipeline does it: a build place, a tag per deploy, signed images, and the origin header of
+ * an edge that isn't Cloudflare.
+ */
+function checkReleasedByUser(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
+  const issue = (path: string[], message: string) =>
+    ctx.addIssue({ code: "custom", path, message });
+  const { refuses } = CICD_HOSTS[plan.cicd.provider];
+  if (plan.environment?.build !== undefined) {
+    issue(
+      ["environment", "build"],
+      'is where a pipeline builds the image, and with environment.runner "none" your own computer builds it; remove environment.build',
+    );
+  }
+  if (plan.cicd.deployTags.enabled && !refuses.includes("deployTags")) {
+    issue(
+      ["cicd", "deployTags", "enabled"],
+      'must be false with environment.runner "none": a pipeline\'s job tags each deploy, and no pipeline deploys here; set cicd.deployTags.enabled to false',
+    );
+  }
+  if (plan.supplyChain.sign && !refuses.includes("sign")) {
+    issue(
+      ["supplyChain", "sign"],
+      'must be false with environment.runner "none": images are signed with the identity GitHub gives a workflow, and no workflow builds them here; set supplyChain.sign to false',
+    );
+  }
+  const edge = activeEdgeProvider(plan);
+  if (edge !== undefined && EDGES[edge].sharedHeader && plan.security.httpAllowedFrom === "edge") {
+    issue(
+      ["security", "httpAllowedFrom"],
+      `can't be "edge" with ${edge} and environment.runner "none" yet: ${edge} reaches the server with OpsCrew's origin header, which a release doesn't put on the server; use Cloudflare's proxy (dns.provider "cloudflare"), or set security.httpAllowedFrom to "any" (the server then also answers requests that don't come through ${edge})`,
+    );
+  }
+}
+
+/**
  * Bitbucket Pipelines rules (spec 062): supports native Bitbucket Packages (`crg.apkg.io`, GA on
  * Standard/Premium org-linked workspaces) or external registries (`ghcr`, `docker-hub`, `acr`) with
  * `cicd.registryHost` in that registry's shape.
@@ -4525,7 +4570,11 @@ function checkBitbucketPipelines(plan: DeployPlanFields, ctx: z.RefinementCtx): 
       'can\'t be used with cicd.provider "bitbucket-pipelines" yet: pull-request previews are not built for Bitbucket Pipelines in v1; remove environment.previews',
     );
   }
-  if (plan.environment !== undefined && plan.environment.runner !== "github") {
+  if (
+    plan.environment !== undefined &&
+    plan.environment.runner !== "github" &&
+    !releasedByUser(plan)
+  ) {
     issue(
       ["environment", "runner"],
       'must be "github" (the pipeline\'s own machines) with cicd.provider "bitbucket-pipelines": OpsCrew installs no Bitbucket runner; set environment.runner to "github", or remove it. To deploy from a runner you already have, name its labels in cicd.runnerLabels',
@@ -4569,7 +4618,11 @@ function checkAzurePipelines(plan: DeployPlanFields, ctx: z.RefinementCtx): void
       `can't be used with cicd.provider "azure-pipelines" yet: Azure Repos pipelines can't start on a pull request from the pipeline file (a branch policy would be needed), so previews come in a later release; remove environment.previews`,
     );
   }
-  if (plan.environment !== undefined && plan.environment.runner !== "github") {
+  if (
+    plan.environment !== undefined &&
+    plan.environment.runner !== "github" &&
+    !releasedByUser(plan)
+  ) {
     issue(
       ["environment", "runner"],
       `must be "github" (the platform's hosted machines) with cicd.provider "azure-pipelines": Azure DevOps has no short-lived agent registration token, so OpsCrew would have to put a PAT on the server; v1 deploys from Microsoft-hosted agents over SSH; set environment.runner to "github", or remove it`,
