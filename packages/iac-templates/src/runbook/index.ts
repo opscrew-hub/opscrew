@@ -7,6 +7,7 @@ import {
   type DeployPlan,
   ghcrImageFor,
   linuxGsmOf,
+  releasedByUser,
   secretsOnServer,
   serviceOf,
   servicesOn,
@@ -16,10 +17,11 @@ import { cloudProvider } from "@opscrew/providers";
 import { appDir } from "../edge";
 import { sharesWebFromCloudflare, usesCloudflare } from "../predicates";
 import { cloudTarget } from "../providers";
+import { releaseScriptPath } from "../release";
 import { siteHosts } from "../runtime";
 import { artefactsFolder } from "../runtime-dir";
 import type { RenderedFile } from "../types";
-import { runbookFilePath } from "../workflow/shared";
+import { appFlag, runbookFilePath } from "../workflow/shared";
 import { orderPageBackupsText, orderPageProviders } from "./backups";
 import {
   componentsSection,
@@ -127,7 +129,8 @@ export function renderRunbook(plan: DeployPlan, ctx: RunbookContext): RenderedFi
   const statusIp = opscrew(plan, "status --ip", environments);
   const provision = opscrew(plan, "provision", environments);
   const ssh = `ssh -i ${keyPath} deploy@${ip ?? `$(${statusIp})`}`;
-  const inPipeline = cicdHost(plan.cicd.provider)?.addressInWorkflow === true;
+  const inPipeline =
+    cicdHost(plan.cicd.provider)?.addressInWorkflow === true && !releasedByUser(plan);
   const addresses = hidden
     ? `${inPipeline ? "hidden from visitors by" : "kept private behind"} Cloudflare: \`${status}\` shows them`
     : `${ip ?? PENDING} / ${ipv6 ?? PENDING}`;
@@ -321,6 +324,17 @@ function moving(plan: DeployPlan, environments: readonly string[] | undefined): 
   const away = servicesOnExtraServers(plan).find((r) => r.service.name === db?.name);
   const copy = db !== undefined && away === undefined ? ", copies the database" : "";
   const retarget = (options: string) => `\`${opscrew(plan, `retarget${options}`, environments)}\``;
+  if (releasedByUser(plan)) {
+    return [
+      "## Moving to another provider",
+      "",
+      ...wrap(
+        `${retarget("")} needs a deploy pipeline. Give the app one back first (\`opscrew env set ${plan.environment?.name ?? "prod"}${appFlag(plan)} --runner server\`, then ` +
+          `\`${opscrew(plan, "provision", environments)}\`), and take it away again after the move.`,
+      ),
+      "",
+    ];
+  }
   return [
     "## Moving to another provider",
     "",
@@ -549,15 +563,20 @@ function teardown(
       : text.whatRemains(
           ghcrImageFor(repo, plan.app.key),
           artefactsFolder(plan, "prod"),
-          plan.cicd.workflowPath,
+          releasedByUser(plan) ? releaseScriptPath(plan) : plan.cicd.workflowPath,
           backups,
         )),
+    ...(releasedByUser(plan)
+      ? [
+          "- **The registry** has only images of a pipeline from before: your own releases were on the server alone.",
+        ]
+      : []),
     ...(plan.storage?.objectStorage === undefined
       ? []
       : [
           `- **The bucket \`${plan.storage.objectStorage.bucket}\`** stays with the app's files, and is billed, unless you add \`--delete-data\`.`,
         ]),
-    `- **What is removed besides the infrastructure:** the ${deploySecretsNamed(plan)}, so the workflow can no longer deploy,`,
+    `- **What is removed besides the infrastructure:** the ${deploySecretsNamed(plan)}${releasedByUser(plan) ? "" : ", so the workflow can no longer deploy"},`,
     `  and ${text.hostKey} on this machine. \`${runbookFolders(plan, undefined).artefacts}/plan.yaml\` records that the deployment was destroyed.`,
     "",
     ...deployAgain(plan, environments),

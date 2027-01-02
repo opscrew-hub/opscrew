@@ -265,7 +265,7 @@ describe.skipIf(!POSIX)("the server's shell", () => {
     inFolder((folder) => {
       const named = (digit: string) => `localhost/opscrew/shop:sha256-${digit.repeat(64)}`;
       writeFileSync(join(folder, ".env"), `APP_IMAGE=${named("2")}\n`);
-      mkdirSync(join(folder, ".release"));
+      mkdirSync(join(folder, ".opscrew-release"));
       const ended = (digit: string, code: number) => {
         writeFileSync(join(folder, "image"), `${named(digit)}\n`);
         const result = sh(
@@ -284,7 +284,7 @@ describe.skipIf(!POSIX)("the server's shell", () => {
         return result.stdout;
       };
       for (const digit of ["1", "2", "1"]) expect(ended(digit, 0)).toBe("");
-      const released = () => readFileSync(join(folder, ".release/released"), "utf8");
+      const released = () => readFileSync(join(folder, ".opscrew-release/released"), "utf8");
       const list = ["1", "2"].map((digit) => `sha256:${digit.repeat(64)}\n`).join("");
       expect(released()).toBe(list);
       // It ran once, so a later release may go back to it.
@@ -319,13 +319,13 @@ describe.skipIf(!POSIX)("the server's shell", () => {
       // After releases: how the running version was started, and when the last run ended.
       const id = (digit: string) => `sha256:${digit.repeat(64)}`;
       writeFileSync(
-        join(folder, ".release/history"),
+        join(folder, ".opscrew-release/history"),
         `1800000000 release ${id("1")} ${COMMIT}\n1800000100 rollback ${id("2")} -\n`,
       );
-      mkdirSync(join(folder, ".release/run"), { recursive: true });
-      writeFileSync(join(folder, ".release/run/id"), "0123456789abcdef\n");
-      writeFileSync(join(folder, ".release/run/result"), "1\n");
-      utimesSync(join(folder, ".release/run/result"), 1_800_000_200, 1_800_000_200);
+      mkdirSync(join(folder, ".opscrew-release/run"), { recursive: true });
+      writeFileSync(join(folder, ".opscrew-release/run/id"), "0123456789abcdef\n");
+      writeFileSync(join(folder, ".opscrew-release/run/result"), "1\n");
+      utimesSync(join(folder, ".opscrew-release/run/result"), 1_800_000_200, 1_800_000_200);
       const facts = shell(releaseFactsScript(plan));
       expect(facts).toContain(`started=1800000100 rollback ${id("2")}`);
       expect(facts).toContain("runAt=1800000200");
@@ -354,8 +354,8 @@ describe.skipIf(!POSIX)("the server's shell", () => {
       const old = commit("echo old\n", "A pipeline's");
       const one = commit("echo one\n", "One | and a half");
       const two = commit("echo two\n", "Two");
-      mkdirSync(join(folder, ".release"));
-      git("clone", "-q", "--bare", ".", ".release/repo.git");
+      mkdirSync(join(folder, ".opscrew-release"));
+      git("clone", "-q", "--bare", ".", ".opscrew-release/repo.git");
       /** What the server's Docker says: each image's commit, and that one of them is gone. */
       const docker = [
         "docker() {",
@@ -436,7 +436,7 @@ describe("a release's run on the server", () => {
     expect(clean).toContain(builder);
     expect(clean).toContain("docker volume rm buildx_buildkit_opscrew-release-shop0_state");
     for (const name of ["files", "build", "values", "scan"]) {
-      expect(clean).toContain(`/srv/apps/shop/.release/run/${name}`);
+      expect(clean).toContain(`/srv/apps/shop/.opscrew-release/run/${name}`);
     }
     expect(clean).not.toContain("run/result");
   });
@@ -475,8 +475,8 @@ describe("a release's run on the server", () => {
     expect(script).toContain("The server no longer has that version'\\''s image, so nothing");
     // The deployment files that run now, not the earlier version's.
     expect(script).toContain(`git read-tree ${COMMIT} && `);
-    expect(script).toContain(`'%s\\n' ${"a".repeat(40)} > /srv/apps/shop/.release/run/commit`);
-    expect(script).toContain("'%s\\n' rollback > /srv/apps/shop/.release/run/what");
+    expect(script).toContain(`'%s\\n' ${"a".repeat(40)} > /srv/apps/shop/.opscrew-release/run/commit`);
+    expect(script).toContain("'%s\\n' rollback > /srv/apps/shop/.opscrew-release/run/what");
     expect(releaseStartScript(plan, { ...run({ id }), start: { what: "again" } })).toContain(
       'release.sh\' deploy "$IMAGE_ID"',
     );

@@ -53,8 +53,8 @@ function runPrune(opts: {
       writeFileSync(join(work, ".env.previous"), `APP_IMAGE=${opts.envPrevious}\n`);
     }
     if (opts.released !== undefined) {
-      mkdirSync(join(work, ".release"));
-      writeFileSync(join(work, ".release", "released"), `${opts.released.join("\n")}\n`);
+      mkdirSync(join(work, ".opscrew-release"));
+      writeFileSync(join(work, ".opscrew-release", "released"), `${opts.released.join("\n")}\n`);
     }
     for (const [name, files] of Object.entries(opts.siblings ?? {})) {
       const sibling = join(apps, name);

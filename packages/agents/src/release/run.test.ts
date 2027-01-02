@@ -79,7 +79,7 @@ describe("opscrew release (123)", () => {
     // The commit goes to the server's own repository, past every setting of the user's Git.
     const [push] = w.fakes.pushes;
     expect(push?.args.slice(-2)).toEqual([
-      "ssh://deploy@203.0.113.10/srv/apps/shop/.release/repo.git",
+      "ssh://deploy@203.0.113.10/srv/apps/shop/.opscrew-release/repo.git",
       `${second}:refs/opscrew/release`,
     ]);
     expect(push?.env.GIT_SSH_COMMAND).toMatch(/^'ssh' .*'StrictHostKeyChecking=yes'/);

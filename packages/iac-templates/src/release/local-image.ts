@@ -19,8 +19,11 @@ export function localImageBase(plan: Pick<DeployPlan, "app">): string {
 /** Between {@link localImageBase} and the 64 hex digits of the image's id. */
 export const LOCAL_MARK = ":sha256-";
 
-/** In the app's folder on the server: what releases keep there. */
-export const RELEASE_HOME = ".release";
+/**
+ * In the app's folder on the server: what releases keep there. Not `.release`, the file in which every
+ * deploy and release notes what it started (`RELEASE_RECORD`).
+ */
+export const RELEASE_HOME = ".opscrew-release";
 
 /** Beside it there, the ids of the images whose release succeeded, the last one first. */
 export const RELEASED_IMAGES = `${RELEASE_HOME}/released`;

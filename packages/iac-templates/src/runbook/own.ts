@@ -7,6 +7,7 @@ import {
   linuxGsmOf,
   type OwnDeployTarget,
   onGitHub,
+  releasedByUser,
   serviceOf,
   webProcessOf,
 } from "@opscrew/plan-schema";
@@ -121,7 +122,8 @@ export function renderOwnRunbook(
       `\`${opscrew(plan, "destroy", environments)}\` deletes the server \`${server.name}\`, which OpsCrew created; "Tear it down" says when it takes a snapshot first.`,
   );
 
-  const inPipeline = cicdHost(plan.cicd.provider)?.addressInWorkflow === true;
+  const inPipeline =
+    cicdHost(plan.cicd.provider)?.addressInWorkflow === true && !releasedByUser(plan);
   const addresses = tunnel
     ? "none needed: the server is reached through a Cloudflare Tunnel"
     : inPipeline
@@ -163,12 +165,12 @@ export function renderOwnRunbook(
     "",
     ...deploySections(plan, ctx, {
       build:
-        target.arch === "arm64"
+        target.arch === "arm64" && !releasedByUser(plan)
           ? ["   Your server is arm64, so the image is built on GitHub's arm64 runner."]
           : [],
       // The server's own runner deploys without SSH, so without the tunnel's SSH hostname.
       start:
-        sshHost === undefined || selfHosted(plan)
+        sshHost === undefined || selfHosted(plan) || releasedByUser(plan)
           ? []
           : [
               `   Your server has no open port for this: the workflow installs a pinned \`cloudflared\` and connects to \`${sshHost}\``,
@@ -344,8 +346,10 @@ export function renderOwnRunbook(
     "  `/etc/opscrew/host.json`. It is a separate plan that you approve on its own.",
     native
       ? `- **What remains.** Check the host plan for the game service and \`/srv/gamesrv/${name}\` before approving any removal. You keep your server and`
-      : `- **What remains:** your server, the container images in GitHub Container Registry (\`${ghcrImageFor(repo, plan.app.key)}\`), and`,
-    `  the files in this repository (\`${artefactsFolder(plan, "prod")}/\` and \`${plan.cicd.workflowPath}\`).`,
+      : releasedByUser(plan)
+        ? "- **What remains:** your server, images of a pipeline from before in its registry, and"
+        : `- **What remains:** your server, the container images in GitHub Container Registry (\`${ghcrImageFor(repo, plan.app.key)}\`), and`,
+    `  the files in this repository (\`${artefactsFolder(plan, "prod")}/\`${releasedByUser(plan) ? "" : ` and \`${plan.cicd.workflowPath}\``}).`,
     "",
     ...deployAgain(plan, environments),
   );

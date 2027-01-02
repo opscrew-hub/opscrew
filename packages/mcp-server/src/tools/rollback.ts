@@ -82,7 +82,7 @@ export function registerRollbackTool(server: McpServer, deps: ResolvedMcpDeps): 
     {
       title: "Roll back an environment",
       description:
-        "Put an environment back on its previous deployment (or `to`) with no build, after the user approves in a dialog showing that release and the database's treatment. Its deploys then pause until `npx opscrew rollback --resume`. to and allowOldSecrets: only when the user gives them.",
+        "Put an environment back on its previous deployment (or `to`) with no build, after the user approves in a dialog showing that release and the database's treatment. Its pipeline's deploys then pause until `npx opscrew rollback --resume`. to and allowOldSecrets: only when the user gives them.",
       inputSchema: z.object({
         ...projectDirInput,
         ...appInput,
