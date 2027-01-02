@@ -559,6 +559,7 @@ import {
   joinTurn,
   withAssigned,
   withJoined,
+  withJoining,
 } from "./private-network";
 import { promotionNotRecorded, publishPromotionDuringMove } from "./promotion";
 import {
@@ -2087,8 +2088,19 @@ async function provisionFlow(
   const joinStep =
     joining === undefined
       ? undefined
-      : joinRun(deps, { plan, turn: joining, services, command, phase });
+      : joinRun(deps, {
+          plan,
+          turn: joining,
+          record: async () => {
+            plan = withJoining(plan, joining);
+            await writePlanIfChanged(deps, persisted(plan));
+          },
+          services,
+          command,
+          phase,
+        });
   await joinStep?.check();
+  if (options.planOnly !== true) await joinStep?.resume();
   const lbStage = joining === undefined ? lbCutover : "join";
   if (
     joining === undefined &&
