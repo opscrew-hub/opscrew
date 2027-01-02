@@ -121,7 +121,7 @@ describe("provision with a database in the namespace", () => {
     expect(details).toContain("on one node's own disk");
     expect(details).toContain("kubectl get storageclass");
     expect(details).toContain("Whoever takes the pipeline over can delete the data");
-    expect(details).toContain("turn on versioning in that bucket");
+    expect(details).not.toContain("versioning");
     expect(details).not.toContain("This restarts the database");
   });
 
@@ -205,8 +205,9 @@ describe("the snapshot before provision releases another image", () => {
         offsite: { provider: "s3", endpoint: "https://s3.example.com", bucket: "theirs" },
       },
     });
+    const approvals = new ScriptedApprovalHandler(() => true);
     const deps = await createTestPhaseDeps({
-      approvalHandler: new ScriptedApprovalHandler(() => true),
+      approvalHandler: approvals,
     });
     await writeArtifact("plan", deps.paths.files.plan, plan);
     const cluster = new FakeK8sCluster({
@@ -237,14 +238,17 @@ describe("the snapshot before provision releases another image", () => {
     // The first image has no data before it.
     const jobs = () => [...cluster.objects.values()].filter(({ kind }) => kind === "Job");
     expect(jobs()).toEqual([]);
-    return { deps, cluster, jobs, next: () => provision(TEST_K8S_IMAGE, values()) };
+    return { deps, cluster, jobs, approvals, next: () => provision(TEST_K8S_IMAGE, values()) };
   }
   const web = (cluster: FakeK8sCluster) =>
     JSON.stringify(cluster.get("apps/v1", "Deployment", "shop-web")?.spec);
 
   it("is taken of the running version", async () => {
-    const { deps, cluster, jobs, next } = await released("Complete");
+    const { deps, cluster, jobs, next, approvals } = await released("Complete");
     await next();
+    const { details } = approvals.requests.at(-1) ?? {};
+    expect(details).toContain("OpsCrew takes a snapshot of the databases before this release");
+    expect(details).toContain("the key of their place is in the namespace: turn on versioning");
     expect(jobs()).toHaveLength(1);
     expect(deps.reporter.text()).toContain(`Took the snapshot ${about.id} before the release`);
     expect(web(cluster)).toContain(TEST_K8S_IMAGE);
@@ -258,13 +262,15 @@ describe("the snapshot before provision releases another image", () => {
     expect(web(cluster)).toContain(TEST_K8S_IMAGE_PREV);
   });
 
-  it("is left out, and says so, when this run brings what it needs", async () => {
-    const { deps, jobs, next } = await released("Complete", () => ({
+  it("is left out, and the approval says so, when this run brings what it needs", async () => {
+    const { approvals, jobs, next } = await released("Complete", () => ({
       ...offsite,
       OPSCREW_OFFSITE_RECIPIENT: "age1other",
     }));
     await next();
     expect(jobs()).toEqual([]);
-    expect(deps.reporter.text()).toContain("No snapshot is taken before this release");
+    expect(approvals.requests.at(-1)?.details).toContain(
+      "No snapshot is taken before this release",
+    );
   });
 });

@@ -38,7 +38,7 @@ import {
   PINNED_IMAGE_DIGEST_RE,
   PIPELINES,
 } from "@opscrew/iac-templates";
-import { type DeployPlan, kubernetesDatabases } from "@opscrew/plan-schema";
+import { type DeployPlan, kubernetesDatabases, snapshotOffsiteOf } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { kubernetesDatabaseLines } from "../design/kubernetes";
@@ -448,9 +448,10 @@ function databaseNotes(planResult: PlanK8sResult, plan: DeployPlan): string[] {
     }
   }
   if (databases.length > 0 && planResult.plan.action === "apply") {
+    const offsite = snapshotOffsiteOf(plan);
     notes.push(
       ...kubernetesDatabaseLines(kubernetesTarget(plan), databases, plan.snapshots),
-      `The deploy pipeline's login can change the database and delete its volume, as OpsCrew's own can. Whoever takes the pipeline over can delete the data, and the copies too if their bucket's key is in the namespace: turn on versioning in that bucket.`,
+      `The deploy pipeline's login can change the database and delete its volume, as OpsCrew's own can. Whoever takes the pipeline over can delete the data${offsite === undefined ? "" : `, and its copies too, since the key of their place is in the namespace${offsite.provider === "s3" ? ": turn on versioning in your bucket" : ""}`}.`,
     );
   }
   if (kept.length > 0) {
