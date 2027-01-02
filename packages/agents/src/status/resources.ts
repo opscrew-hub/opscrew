@@ -15,6 +15,7 @@ import {
   portainerStackName,
   portainerTarget,
   shellQuote,
+  localImageBase,
 } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
@@ -22,6 +23,7 @@ import {
   isServerlessProvider,
   onGitHub,
   readOptionalArtifact,
+  releasedByUser,
 } from "@opscrew/plan-schema";
 import { DISK_HIGH_PERCENT, DISK_WARN_PERCENT } from "@opscrew/secops";
 import { z } from "zod";
@@ -577,17 +579,35 @@ function diskPercent(disk: NonNullable<NonNullable<ResourceReading["server"]>["d
 
 /**
  * Container image repository built by `plan`'s CI/CD pipeline (for plain-English disk cleanup
- * hints): `opscrew-local/<app>` for local-build localhost plans, or the exact repository name
- * the pipeline of the plan's Git host pushes to (`PIPELINES`).
+ * hints): `opscrew-local/<app>` for local-build localhost plans, the name its images have on the
+ * server when its user releases it, or the exact repository name the pipeline of the plan's Git host pushes to (`PIPELINES`).
  */
 export function appImageRepository(
-  plan: Pick<DeployPlan, "app" | "target" | "cicd">,
+  plan: Pick<DeployPlan, "app" | "target" | "cicd" | "environment">,
   git?: { owner?: string; repo?: string },
 ): string {
+  if (releasedByUser(plan)) return localImageBase(plan);
   if (plan.target.provider === "localhost" && plan.target.image === "local-build") {
     return `opscrew-local/${plan.app.name}`;
   }
   return PIPELINES[plan.cicd.provider].image(plan, git);
+}
+
+/**
+ * What a disk cleanup hint says after "pass older ones to `docker rmi`". No registry has the images
+ * of an environment its user releases, so a deleted one can't be pulled again: its hint names the
+ * one to keep and never the command that deletes them all.
+ */
+export function imageCleanupNote(
+  plan: Pick<DeployPlan, "environment">,
+  others: string,
+): { keep: string; rest: string } {
+  return releasedByUser(plan)
+    ? {
+        keep: " (keep the version before the running one: a rollback needs it, and no registry has it)",
+        rest: "",
+      }
+    : { keep: "", rest: others };
 }
 
 /**
@@ -598,7 +618,7 @@ export async function originImageRepository(
   deps: Pick<PhaseDeps, "paths" | "runner" | "env" | "redactor">,
   plan: DeployPlan,
 ): Promise<string | undefined> {
-  if (onGitHub(plan.cicd) || plan.target.provider === "localhost") {
+  if (onGitHub(plan.cicd) || plan.target.provider === "localhost" || releasedByUser(plan)) {
     return undefined;
   }
   const origin = await detectProjectGitPlatform(deps).catch(() => undefined);
@@ -646,11 +666,15 @@ export function resourceFlags(
     const percent = diskPercent(disk);
     if (percent >= DISK_WARN_PERCENT) {
       const repo = imageRepo ?? appImageRepository(plan);
+      const { keep, rest } = imageCleanupNote(
+        plan,
+        " You can also run `docker image prune -a`, which removes every unused image on the server (including other apps' unused images and this app's rollback image).",
+      );
       flags.push({
         figure: named === undefined ? "the server's disk" : `server ${named}'s disk`,
         severity: percent >= DISK_HIGH_PERCENT ? "high" : "warning",
         meaning: `${named === undefined ? "The server's" : `Server ${named}'s`} disk is ${percent}% full (${bytesText(disk.freeBytes)} free). When it is full, the database and the app can no longer write, and deploys fail.`,
-        fix: `Each deploy now removes this app's older images. To free more space from old images or logs, list this app's images with \`docker images ${repo}\` as the deploy user and pass older ones to \`docker rmi\`. You can also run \`docker image prune -a\`, which removes every unused image on the server (including other apps' unused images and this app's rollback image). Or give the server a bigger disk.`,
+        fix: `Each deploy now removes this app's older images. To free more space from old images or logs, list this app's images with \`docker images ${repo}\` as the deploy user and pass older ones to \`docker rmi\`${keep}.${rest} Or give the server a bigger disk.`,
       });
     }
   }

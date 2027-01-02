@@ -856,7 +856,7 @@ export async function addEnvironment(
     await requireMachineFits(paths, runner, { provider: requirements.provider, arch: "amd64" });
   }
   const branch =
-    wanted === undefined ? undefined : await requireBranch(paths, gitClient(deps), wanted);
+    wanted === undefined ? undefined : await requireBranch(paths, gitClient(deps), wanted, runner.runner === "none");
   const cloudflareDomain =
     requirements.dnsProvider === "cloudflare" && requirements.domain !== undefined;
   const domain = requirements.domain === undefined ? {} : { domain: requirements.domain };

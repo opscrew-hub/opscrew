@@ -24,7 +24,7 @@ import {
   monitoringLimits,
   serverEdgeMemoryMb,
 } from "../../shared/memory";
-import { appImageRepository } from "../../status/resources";
+import { appImageRepository, imageCleanupNote } from "../../status/resources";
 import {
   type Basis,
   type PlanChange,
@@ -372,6 +372,7 @@ function limitRules(plan: DeployPlan, server: SizedServer): Limits {
  * load, holding a filling disk too; without a larger type to move to, what would fit, unpriced.
  */
 function largerRule(
+  plan: DeployPlan,
   flags: string,
   server: SizedServer,
   { roomless, withRaisesGb, roomlessGb }: Limits,
@@ -408,7 +409,7 @@ function largerRule(
             ]),
         ...(load === undefined ? [] : [load.reason]),
         ...roomless,
-        ...(filling === undefined ? [] : diskReasons(filling.reasons, repo)),
+        ...(filling === undefined ? [] : diskReasons(filling.reasons, plan, repo)),
       ];
       const urgency = roomless.length > 0 || filling?.urgency === "now" ? "now" : "soon";
       return typeChange(priced, offer, { id, category: "size", urgency, reasons });
@@ -453,11 +454,11 @@ function serverRules(readings: Readings, server: SizedServer): Proposal[] {
   const limits = limitRules(readings.plan, server);
   const filling = diskFilling(name, figures);
   const repo = appImageRepository(readings.plan, readings.facts?.git);
-  const larger = largerRule(readings.flags, server, limits, filling, repo);
+  const larger = largerRule(readings.plan, readings.flags, server, limits, filling, repo);
   const proposals = [...limits.proposals, ...(larger === undefined ? [] : [larger])];
   // Unless a larger type holds the disk too: only a type change has a price.
   if (filling !== undefined && larger?.price === undefined) {
-    proposals.push(diskRule(name, figures, filling, priced, repo));
+    proposals.push(diskRule(name, figures, filling, priced, readings.plan, repo));
   }
   if (proposals.length === 0 && priced !== undefined && figures.history !== undefined) {
     const smaller = smallerRule(readings, priced, figures.history);
@@ -472,11 +473,15 @@ function diskNeedGb(figures: ServerReadings): number {
 }
 
 /** `diskFilling`'s reasons, and cleaning up as the way that changes nothing. */
-function diskReasons(reasons: readonly Reason[], repo: string): Reason[] {
+function diskReasons(reasons: readonly Reason[], plan: DeployPlan, repo: string): Reason[] {
+  const { keep, rest } = imageCleanupNote(
+    plan,
+    ". Running `docker image prune -a` deletes every unused image on the server, including other apps' unused images and this app's rollback image",
+  );
   return [
     ...reasons,
     {
-      text: `Each deploy now removes this app's older images. To free more space from old images or logs on the server as the deploy user, list \`docker images ${repo}\` and pass older ones to \`docker rmi\`. Running \`docker image prune -a\` deletes every unused image on the server, including other apps' unused images and this app's rollback image`,
+      text: `Each deploy now removes this app's older images. To free more space from old images or logs on the server as the deploy user, list \`docker images ${repo}\` and pass older ones to \`docker rmi\`${keep}${rest}`,
       basis: PLAN,
     },
   ];
@@ -493,10 +498,11 @@ function diskRule(
   figures: ServerReadings,
   filling: NonNullable<ReturnType<typeof diskFilling>>,
   priced: PricedServer | undefined,
+  plan: DeployPlan,
   repo: string,
 ): Proposal {
   const { urgency } = filling;
-  const reasons = diskReasons(filling.reasons, repo);
+  const reasons = diskReasons(filling.reasons, plan, repo);
   const id = `size.${name}.disk`;
   if (priced !== undefined) {
     const current = priced.prices.offer;
@@ -510,6 +516,10 @@ function diskRule(
       return typeChange(priced, offer, { id, category: "size", urgency, reasons });
     }
   }
+  const { keep, rest } = imageCleanupNote(
+    plan,
+    ", or run `docker image prune -a` (which also removes other apps' unused images and this app's rollback image)",
+  );
   return {
     id,
     category: "size",
@@ -519,7 +529,7 @@ function diskRule(
     reasons,
     apply: {
       kind: "manual",
-      text: `Each deploy now removes this app's older images. On server ${name}, as the deploy user, list \`docker images ${repo}\` and pass older ones to \`docker rmi\`, or run \`docker image prune -a\` (which also removes other apps' unused images and this app's rollback image)`,
+      text: `Each deploy now removes this app's older images. On server ${name}, as the deploy user, list \`docker images ${repo}\` and pass older ones to \`docker rmi\`${keep}${rest}`,
     },
   };
 }

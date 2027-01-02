@@ -152,8 +152,9 @@ export async function requireBranchFree(paths: ProjectPaths, branch: string): Pr
 
 /**
  * `--branch <name>` for the environment `paths` belong to: a branch the repository has on GitHub,
- * which no other environment of the app follows ({@link requireBranchFree}). Returns the branch,
- * trimmed.
+ * which no other environment of the app follows ({@link requireBranchFree}). No pipeline deploys an
+ * environment its user releases (`releasedByUser`), so the branch need only be on this computer.
+ * Returns the branch, trimmed.
  * @throws OpsCrewError `INVALID_INPUT` naming the branch, and the other environment when it
  * already follows it; `COMMAND_FAILED` when git cannot reach the remote.
  */
@@ -161,6 +162,7 @@ export async function requireBranch(
   paths: ProjectPaths,
   git: GitClient,
   requested: string,
+  releasedByUser = false,
 ): Promise<string> {
   const branch = requested.trim();
   const name = paths.environment;
@@ -172,6 +174,14 @@ export async function requireBranch(
     );
   }
   await requireBranchFree(paths, branch);
+  if (releasedByUser) {
+    if (await git.branchExists(branch)) return branch;
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `This computer's repository has no branch ${branch}, and \`opscrew release\` deploys the ${name} environment from here.`,
+      { hint: `Create it first (\`git switch ${branch}\` also takes it from the Git host), or name one it has.` },
+    );
+  }
   if ((await git.remoteBranchSha(branch)) === undefined) {
     throw new OpsCrewError(
       "INVALID_INPUT",

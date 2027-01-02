@@ -5,6 +5,7 @@ import {
   DeployPlanSchema,
   type EncryptedFileMount,
   readArtifact,
+  releasedByUser,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
@@ -80,7 +81,7 @@ export async function setEnvironment(
   );
   let plan = before;
   if (settings.branch !== undefined) {
-    const branch = await requireBranch(paths, gitClient(deps), settings.branch);
+    const branch = await requireBranch(paths, gitClient(deps), settings.branch, releasedByUser(before));
     plan = { ...plan, cicd: { ...plan.cicd, branch } };
   }
   if (settings.from !== undefined && settings.from !== "main") {
