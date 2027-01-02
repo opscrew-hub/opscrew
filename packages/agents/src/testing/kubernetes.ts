@@ -180,6 +180,8 @@ export interface FakeK8sClusterOptions {
   metricsStatus?: number;
   liveObjects?: K8sResource[];
   podLogs?: Record<string, { current?: string; previous?: string; streamChunks?: string[] }>;
+  /** Logs by `<pod>/<container>`; a container that isn't here has none, as one that hasn't started. */
+  containerLogs?: Record<string, string>;
   releaseJobOutcome?: "Complete" | "Failed";
   releaseJobLogs?: string;
   /** What the Ingress controller reports on every Ingress (default: no address yet). */
@@ -250,6 +252,7 @@ export class FakeK8sCluster {
     string,
     { current?: string; previous?: string; streamChunks?: string[] }
   >;
+  private readonly containerLogs: Record<string, string> | undefined;
   private readonly releaseJobOutcome: "Complete" | "Failed";
   private readonly releaseJobLogs: string;
   private readonly ingressAddress: FakeK8sClusterOptions["ingressAddress"];
@@ -263,6 +266,7 @@ export class FakeK8sCluster {
     this.deniedResources = new Set(options.deniedResources ?? []);
     this.metricsStatus = options.metricsStatus ?? 200;
     this.podLogs = options.podLogs ?? {};
+    this.containerLogs = options.containerLogs;
     this.releaseJobOutcome = options.releaseJobOutcome ?? "Complete";
     this.releaseJobLogs = options.releaseJobLogs ?? "migration ok\n";
     this.ingressAddress = options.ingressAddress;
@@ -381,6 +385,12 @@ export class FakeK8sCluster {
         if (logMatch !== null && req.method === "GET") {
           const podName = decodeURIComponent(logMatch[1] as string);
           this.logRequests.push({ pod: podName, query: req.query });
+          if (this.containerLogs !== undefined) {
+            const body = this.containerLogs[`${podName}/${req.query?.container}`];
+            if (body !== undefined) return { status: 200, headers: {}, body };
+            const message = `container "${req.query?.container}" in pod "${podName}" has no log yet`;
+            return { status: 400, headers: {}, body: JSON.stringify({ message }) };
+          }
           const entry = this.podLogs[podName];
           const text =
             req.query?.previous === true
