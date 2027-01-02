@@ -43,7 +43,11 @@ governs every specification, plan, task and line of code in this repository.
   app's latest snapshot into a throwaway copy with no outside network, checks it and removes it
   (ADR 0034). The same holds for a program installed in the user's Portainer through a stack plan
   approved by its hash, and on a shared hosting account through a hosting plan approved by its
-  hash. The plan MUST name every bound, the program keeps to them, and each change it makes is
+  hash. The same holds for a scheduled restore drill in a namespace of a Kubernetes cluster the
+  user already runs, installed through a manifest plan approved by its hash. It holds no permission
+  in the cluster and no key that opens the copies outside it, it MUST prove that its copy can reach
+  no network before it opens the data, and it MUST NOT run where the cluster doesn't enforce that.
+  The plan MUST name every bound, the program keeps to them, and each change it makes is
   recorded on the target and shown by `opscrew status`. Its credential is on the target, so
   anything with root there can exceed those bounds, including the server's own deploy runner,
   which runs the repository's code in the docker group; on a hosting account the program runs as
@@ -137,6 +141,21 @@ governs every specification, plan, task and line of code in this repository.
   locked until one of these unlocks or the owner's own unlock opens it, and that whoever controls
   the repository's workflows or that environment's CI secrets, or has root on the running server,
   can read the data.
+- A project owner MAY approve a signed-release program for one app and environment by the hash of
+  the host plan that installs it. The program runs on the app's server with no listening port and
+  MAY, without asking again, build and deploy a commit of that app's repository only when a tag
+  signed by one of the keys in that plan names the commit, this deployment and a number higher than
+  every one tried before, and has not expired. It MUST check all of this on the server before
+  anything from the commit runs, MUST keep the running version when a check or the deploy fails, and
+  MUST record each release and each refusal with its reason. The installing plan MUST name the keys,
+  the repository, the program's hash and the build's limits; changing any of them is a new plan and
+  a new approval. The program's access to the Git host MUST be read-only and limited to that
+  repository, and no private signing key may be on the server or at the Git host. The approval MUST
+  be refused while a deploy runner, or a login the Git host holds that can do more than read, is on
+  that server. Servers, firewalls, DNS, deleting data and restores stay outside it, except what the
+  app's own release command does to its data. The plan, design summary and guide MUST state plainly
+  that whoever holds a listed key can run any code on that server, and that anyone with root there
+  can bypass the check.
 - Purchases (for example registering a domain) cost money and cannot be undone: they need an
   approval of their own kind with the price shown and a typed confirmation of the item, are never
   granted by a blanket flag, and in non-interactive mode need the exact item and a price bound.
@@ -263,6 +282,8 @@ human sees and approves every change.
 - CI/CD: GitHub Actions with OIDC federation for hyperscalers; per-repository deploy keys for VPS
   targets; on a hosting account with a panel, no credential for the account in CI, only a release
   key that signs the releases the account's agent fetches with a read-only deploy key (ADR 0030);
+  with signed releases, no credential for the server at the Git host beyond the optional read-only
+  check, and a read-only deploy key on the server;
   third-party actions avoided or pinned by commit SHA.
 
 ## Development Workflow and Quality Gates
@@ -297,4 +318,4 @@ human sees and approves every change.
 - Every plan includes a Constitution Check; violations are either fixed or justified in the plan's
   Complexity Tracking table. Every reviewer pass checks constitution compliance.
 
-**Version**: 1.19.0 | **Ratified**: 2026-10-11 | **Last Amended**: 2026-12-30
+**Version**: 1.20.0 | **Ratified**: 2026-10-11 | **Last Amended**: 2027-01-02
