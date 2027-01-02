@@ -50,9 +50,9 @@ Swarm it only holds the app's deploys there. A
 repository on another Git host: see
 [below](#a-repository-on-gitlab-forgejo-gitea-azure-devops-or-bitbucket).
 
-On servers, a deploy can still change the app's settings while the plan waits for your approval. OpsCrew
-reads them again once no deploy can run. If they changed, it stops before it changes anything: run
-the command again, and it makes a new plan from them.
+On servers and in your Portainer, a deploy can still change the app's settings or its stack while the
+plan waits for your approval. OpsCrew reads them again once no deploy can run. If they changed, it
+stops before it changes anything: run the command again, and it makes a new plan from them.
 
 While something else pauses the deploys in GitHub (a rollback, a database's promotion, a move or
 another rotation), these rotations are refused before anything is made or changed, and the message
@@ -103,8 +103,9 @@ rotate.
 | `app:<NAME>` of a bare-metal LinuxGSM game's [RCON password](game-server-agent.md#the-rcon-password) | Every host. It starts the pipeline and doesn't wait for its end, so check that it passes. |
 | `network`, `device:<name>`, `tunnel-token`, `state-passphrase`, `portainer`, `monitoring`, `beszel`, `controller-token`, `recovery-key`, and your own tokens that OpsCrew keeps no copy of at the Git host | Every host. |
 
-A deploy proves a new key or token only when its deploy job ran and passed. On Forgejo, Gitea and
-Bitbucket OpsCrew reads that job's own result, since a run that skipped it can still count as passed.
+A deploy proves a new key or token only when its deploy job ran and passed. On GitLab, Forgejo, Gitea
+and Bitbucket OpsCrew reads that job's own result, since a run that skipped it can still count as
+passed.
 An older Forgejo or Gitea can't say it, so there both names stop before anything changes, with the
 version you need.
 
