@@ -153,8 +153,13 @@ export async function removeGitHubWorkflow(
   await rm(file, { force: true });
   const scripts = await removeScripts(deps, content);
   const { displayName, texts } = gitPlatformByCicdProvider(plan.cicd.provider);
+  // OpsCrew 0.2.18 and older wrote it for previews on GitLab too (#800).
+  const [why, old] =
+    plan.environment?.previews === undefined
+      ? [`The repository is on ${displayName} now`, "The"]
+      : [`Only GitHub runs ${path}`, "If the repository was on GitHub before, the"];
   deps.reporter.info(
-    `The repository is on ${displayName} now, so the ${texts.changeRequestNoun} removes ${path}${scripts.length === 0 ? "" : " and the scripts it ran"}. The old repository on GitHub keeps its workflow and deploy secrets, and can still deploy from there: delete the secrets in its Settings > Secrets and variables > Actions (and Settings > Environments), or turn Actions off in Settings > Actions.`,
+    `${why}, so the ${texts.changeRequestNoun} removes ${path}${scripts.length === 0 ? "" : " and the scripts it ran"}. ${old} old repository on GitHub keeps its workflow and deploy secrets, and can still deploy from there: delete the secrets in its Settings > Secrets and variables > Actions (and Settings > Environments), or turn Actions off in Settings > Actions.`,
   );
   return [path, ...scripts];
 }

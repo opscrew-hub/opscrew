@@ -244,7 +244,7 @@ describe("the preview pipeline of a project on GitLab (#800)", () => {
       // GitLab starts it when the merge request ends: until then it holds up neither the pipeline
       // nor the merge, and it can run after a preview that failed to start.
       expect(down?.needs).toEqual([]);
-      expect((down?.rules as unknown[]).at(-1)).toEqual({
+      expect([down?.rules].flat().at(-1)).toEqual({
         if: "$CI_MERGE_REQUEST_IID && $CI_MERGE_REQUEST_SOURCE_PROJECT_ID == $CI_PROJECT_ID",
         when: "manual",
         allow_failure: true,
