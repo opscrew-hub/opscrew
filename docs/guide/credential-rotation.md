@@ -45,7 +45,8 @@ to commit them.
 
 While a deploy, a move or a snapshot runs, a rotation is refused, and they refuse a rotation in
 turn. On servers and in your Portainer, a rotation of services pauses the app's deploys in GitHub
-until it ends; on this computer and on your own Docker Swarm it holds the app's deploys there. A
+until it ends, and on servers it holds the app there too; on this computer and on your own Docker
+Swarm it only holds the app's deploys there. A
 repository on another Git host: see
 [below](#a-repository-on-gitlab-forgejo-gitea-azure-devops-or-bitbucket).
 
@@ -78,8 +79,8 @@ keeps them away on the servers:
 1. It waits for a deploy that runs to end. When one is running as you start, it stops before the
    approval instead.
 2. It holds the app on each server the rotation changes, then looks for a running deploy once more.
-   A deploy that starts from now on fails at that hold and says why. Nothing is changed by it: run
-   it again when the rotation is done.
+   A deploy or rollback that starts from now on fails at that hold before it writes anything to the
+   server, and says why. Run it again when the rotation is done.
 3. It replaces the deploy secrets, waits for any deploy that may have read the old ones, then
    changes the servers. Each server's hold ends with its last step.
 
@@ -87,6 +88,11 @@ When a run stops halfway, the hold stays. `npx opscrew rotate <name>`, with the 
 and the same with `--undo` goes back; either one ends the hold. Every other command that meets the
 hold names them. When your token can't see the host's runs, the plan says so before you approve: then
 make sure yourself that no deploy runs.
+
+On GitLab, Azure DevOps and Bitbucket, a pipeline that OpsCrew 0.2.18 or older wrote meets the hold
+only after it has written the app's settings. The rotation reads the pipeline on the deploy branch and
+stops before any change when it is that old: run `npx opscrew provision`, merge its pull request, then
+rotate.
 
 **Names that need more of the Git host:**
 
