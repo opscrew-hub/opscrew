@@ -79,6 +79,10 @@ ran. A connection lost in the middle of the upload changes nothing either. With 
 gets its files in turn, so one before it may already have the new ones; the next deploy brings the
 others to them.
 
+The shared edge's files (its Compose file, each app's site and the certificates) are written the same
+way: the **Start the new version** step first checks that there is room for them, and says that the
+disk is full when there isn't. The sites of every app on the server stay as they were.
+
 **What to do.** Free some space, then re-run the failed jobs. You don't have to remove `.upload`: the
 next deploy does.
 

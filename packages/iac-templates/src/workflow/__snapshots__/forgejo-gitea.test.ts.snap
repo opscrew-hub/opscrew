@@ -1779,6 +1779,30 @@ jobs:
           mkdir -p "$EDGE_DIR"/sites "$EDGE_DIR"/tls
           (
             flock 9
+            put() {
+              if cp "$1" "$2.new" && { [ -z "\${3:-}" ] || "$3" "$2.new"; } && mv -f "$2.new" "$2"; then return 0; fi
+              rm -f "$2.new" "$2.new.upstreams"
+              return 1
+            }
+            rm -rf "$EDGE_DIR"/.room-shop
+            if ! (umask 077 && mkdir -p "$EDGE_DIR"/.room-shop/new "$EDGE_DIR"/.room-shop/kept && cp -R edge "$EDGE_DIR"/.room-shop/new/ && cp -R edge "$EDGE_DIR"/.room-shop/kept/); then
+              rm -rf "$EDGE_DIR"/.room-shop
+              if [ "\${_switch_mode:-}" = rolling ]; then
+                if [ -n "\${old:-}" ]; then
+                  _old_first="$(printf '%s' "$old" | awk '{print $1}')"
+                  _old_name="$(docker inspect --format '{{.Name}}' "$_old_first" 2> /dev/null || true)"
+                  if [ -n "$_old_name" ]; then
+                    docker compose exec -T app-proxy kamal-proxy deploy shop --target "\${_old_name#/}:3000" --host shop.example.com --health-check-path '/api/health' --deploy-timeout 60s --drain-timeout 30s --target-timeout 300s < /dev/null > /dev/null 2>&1 || true
+                  fi
+                else
+                  docker compose exec -T app-proxy kamal-proxy remove shop < /dev/null > /dev/null 2>&1 || true
+                fi
+                if [ -n "\${new:-}" ]; then docker rm -f "$new" > /dev/null 2>&1 || true; fi
+              fi
+              echo 'The server'\\''s disk is full, so its shared edge and this app'\\''s site stay as they were. Free some space on it (docker system df shows what Docker uses) or give it a larger disk, then run the deploy again.'
+              exit 1
+            fi
+            rm -rf "$EDGE_DIR"/.room-shop
             docker network inspect opscrew-edge > /dev/null 2>&1 || docker network create opscrew-edge > /dev/null
             public_network opscrew-edge-public opscrew-edge
             uploaded="$(sed -n 's/^x-opscrew-edge-version: //p' edge/compose.yaml)"
@@ -1814,12 +1838,12 @@ jobs:
             if [ -n "$proxy" ] && [ "$proxy" != caddy ]; then
               echo '::notice::OpsCrew switches this server'\\''s proxy from nginx to Caddy (target.edge in opscrew/plan.yaml). kamal-proxy and the apps keep running; the sites stop for a few seconds while Caddy starts, and hostnames not proxied by Cloudflare have no HTTPS for under a minute while Caddy gets their certificates.'
               cp "$EDGE_DIR"/compose.yaml .edge.previous
-              cp "$_edge_file" "$EDGE_DIR"/compose.yaml
+              put "$_edge_file" "$EDGE_DIR"/compose.yaml
             elif [ "$uploaded" -gt "\${current:-0}" ]; then
-              cp "$_edge_file" "$EDGE_DIR"/compose.yaml
+              put "$_edge_file" "$EDGE_DIR"/compose.yaml
               echo "OpsCrew's shared edge on this server is now version $uploaded."
             elif [ "$uploaded" -eq "\${current:-0}" ] && ! cmp -s "$_edge_file" "$EDGE_DIR"/compose.yaml; then
-              cp "$_edge_file" "$EDGE_DIR"/compose.yaml
+              put "$_edge_file" "$EDGE_DIR"/compose.yaml
               echo "OpsCrew's shared edge on this server now has this app's settings (its ports, and the Cloudflare addresses it trusts)."
             elif [ "$uploaded" -lt "\${current:-0}" ]; then
               echo "The server's shared edge (version $current) is newer than this app's ($uploaded), so it stays."
@@ -1831,7 +1855,7 @@ jobs:
             rm -f .site.previous .additions.previous
             if [ -f "$EDGE_DIR"/sites/shop.caddy ]; then cp "$EDGE_DIR"/sites/shop.caddy .site.previous; fi
             if [ -f "$EDGE_DIR"/sites/shop.additions ]; then cp "$EDGE_DIR"/sites/shop.additions .additions.previous; fi
-            cp edge/sites/shop.caddy "$EDGE_DIR"/sites/shop.caddy
+            put edge/sites/shop.caddy "$EDGE_DIR"/sites/shop.caddy
             rm -f "$EDGE_DIR"/sites/shop.additions
             if ! edge up -d --wait --remove-orphans || ! edge exec -T caddy curl -sS --fail-with-body -H Content-Type:text/caddyfile --data-binary @/etc/caddy/Caddyfile http://127.0.0.1:2019/load < /dev/null; then
               if [ "\${_switch_mode:-}" = rolling ]; then
@@ -1846,13 +1870,13 @@ jobs:
                 fi
                 if [ -n "\${new:-}" ]; then docker rm -f "$new" > /dev/null 2>&1 || true; fi
               fi
-              if [ -f .site.previous ]; then cp .site.previous "$EDGE_DIR"/sites/shop.caddy; else rm -f "$EDGE_DIR"/sites/shop.caddy; fi
-              if [ -f .additions.previous ]; then cp .additions.previous "$EDGE_DIR"/sites/shop.additions; else rm -f "$EDGE_DIR"/sites/shop.additions; fi
+              if [ -f .site.previous ]; then mv -f .site.previous "$EDGE_DIR"/sites/shop.caddy; else rm -f "$EDGE_DIR"/sites/shop.caddy; fi
+              if [ -f .additions.previous ]; then mv -f .additions.previous "$EDGE_DIR"/sites/shop.additions; else rm -f "$EDGE_DIR"/sites/shop.additions; fi
               for f in origin.pem origin.key pull.pem; do
                 if [ -f "$EDGE_DIR"/tls/shop/$f.previous ]; then mv -f "$EDGE_DIR"/tls/shop/$f.previous "$EDGE_DIR"/tls/shop/$f; else rm -f "$EDGE_DIR"/tls/shop/$f; fi
               done
               if [ -f .edge.previous ]; then
-                cp .edge.previous "$EDGE_DIR"/compose.yaml
+                mv -f .edge.previous "$EDGE_DIR"/compose.yaml
                 edge up -d --wait --remove-orphans || true
                 echo '::error::The switch to Caddy did not work, so the server keeps nginx as its proxy.'
               fi
@@ -4238,6 +4262,30 @@ jobs:
           mkdir -p "$EDGE_DIR"/sites "$EDGE_DIR"/tls
           (
             flock 9
+            put() {
+              if cp "$1" "$2.new" && { [ -z "\${3:-}" ] || "$3" "$2.new"; } && mv -f "$2.new" "$2"; then return 0; fi
+              rm -f "$2.new" "$2.new.upstreams"
+              return 1
+            }
+            rm -rf "$EDGE_DIR"/.room-shop
+            if ! (umask 077 && mkdir -p "$EDGE_DIR"/.room-shop/new "$EDGE_DIR"/.room-shop/kept && cp -R edge "$EDGE_DIR"/.room-shop/new/ && cp -R edge "$EDGE_DIR"/.room-shop/kept/); then
+              rm -rf "$EDGE_DIR"/.room-shop
+              if [ "\${_switch_mode:-}" = rolling ]; then
+                if [ -n "\${old:-}" ]; then
+                  _old_first="$(printf '%s' "$old" | awk '{print $1}')"
+                  _old_name="$(docker inspect --format '{{.Name}}' "$_old_first" 2> /dev/null || true)"
+                  if [ -n "$_old_name" ]; then
+                    docker compose exec -T app-proxy kamal-proxy deploy shop --target "\${_old_name#/}:3000" --host shop.example.com --health-check-path '/api/health' --deploy-timeout 60s --drain-timeout 30s --target-timeout 300s < /dev/null > /dev/null 2>&1 || true
+                  fi
+                else
+                  docker compose exec -T app-proxy kamal-proxy remove shop < /dev/null > /dev/null 2>&1 || true
+                fi
+                if [ -n "\${new:-}" ]; then docker rm -f "$new" > /dev/null 2>&1 || true; fi
+              fi
+              echo 'The server'\\''s disk is full, so its shared edge and this app'\\''s site stay as they were. Free some space on it (docker system df shows what Docker uses) or give it a larger disk, then run the deploy again.'
+              exit 1
+            fi
+            rm -rf "$EDGE_DIR"/.room-shop
             docker network inspect opscrew-edge > /dev/null 2>&1 || docker network create opscrew-edge > /dev/null
             public_network opscrew-edge-public opscrew-edge
             uploaded="$(sed -n 's/^x-opscrew-edge-version: //p' edge/compose.yaml)"
@@ -4273,12 +4321,12 @@ jobs:
             if [ -n "$proxy" ] && [ "$proxy" != caddy ]; then
               echo '::notice::OpsCrew switches this server'\\''s proxy from nginx to Caddy (target.edge in opscrew/plan.yaml). kamal-proxy and the apps keep running; the sites stop for a few seconds while Caddy starts, and hostnames not proxied by Cloudflare have no HTTPS for under a minute while Caddy gets their certificates.'
               cp "$EDGE_DIR"/compose.yaml .edge.previous
-              cp "$_edge_file" "$EDGE_DIR"/compose.yaml
+              put "$_edge_file" "$EDGE_DIR"/compose.yaml
             elif [ "$uploaded" -gt "\${current:-0}" ]; then
-              cp "$_edge_file" "$EDGE_DIR"/compose.yaml
+              put "$_edge_file" "$EDGE_DIR"/compose.yaml
               echo "OpsCrew's shared edge on this server is now version $uploaded."
             elif [ "$uploaded" -eq "\${current:-0}" ] && ! cmp -s "$_edge_file" "$EDGE_DIR"/compose.yaml; then
-              cp "$_edge_file" "$EDGE_DIR"/compose.yaml
+              put "$_edge_file" "$EDGE_DIR"/compose.yaml
               echo "OpsCrew's shared edge on this server now has this app's settings (its ports, and the Cloudflare addresses it trusts)."
             elif [ "$uploaded" -lt "\${current:-0}" ]; then
               echo "The server's shared edge (version $current) is newer than this app's ($uploaded), so it stays."
@@ -4290,7 +4338,7 @@ jobs:
             rm -f .site.previous .additions.previous
             if [ -f "$EDGE_DIR"/sites/shop.caddy ]; then cp "$EDGE_DIR"/sites/shop.caddy .site.previous; fi
             if [ -f "$EDGE_DIR"/sites/shop.additions ]; then cp "$EDGE_DIR"/sites/shop.additions .additions.previous; fi
-            cp edge/sites/shop.caddy "$EDGE_DIR"/sites/shop.caddy
+            put edge/sites/shop.caddy "$EDGE_DIR"/sites/shop.caddy
             rm -f "$EDGE_DIR"/sites/shop.additions
             if ! edge up -d --wait --remove-orphans || ! edge exec -T caddy curl -sS --fail-with-body -H Content-Type:text/caddyfile --data-binary @/etc/caddy/Caddyfile http://127.0.0.1:2019/load < /dev/null; then
               if [ "\${_switch_mode:-}" = rolling ]; then
@@ -4305,13 +4353,13 @@ jobs:
                 fi
                 if [ -n "\${new:-}" ]; then docker rm -f "$new" > /dev/null 2>&1 || true; fi
               fi
-              if [ -f .site.previous ]; then cp .site.previous "$EDGE_DIR"/sites/shop.caddy; else rm -f "$EDGE_DIR"/sites/shop.caddy; fi
-              if [ -f .additions.previous ]; then cp .additions.previous "$EDGE_DIR"/sites/shop.additions; else rm -f "$EDGE_DIR"/sites/shop.additions; fi
+              if [ -f .site.previous ]; then mv -f .site.previous "$EDGE_DIR"/sites/shop.caddy; else rm -f "$EDGE_DIR"/sites/shop.caddy; fi
+              if [ -f .additions.previous ]; then mv -f .additions.previous "$EDGE_DIR"/sites/shop.additions; else rm -f "$EDGE_DIR"/sites/shop.additions; fi
               for f in origin.pem origin.key pull.pem; do
                 if [ -f "$EDGE_DIR"/tls/shop/$f.previous ]; then mv -f "$EDGE_DIR"/tls/shop/$f.previous "$EDGE_DIR"/tls/shop/$f; else rm -f "$EDGE_DIR"/tls/shop/$f; fi
               done
               if [ -f .edge.previous ]; then
-                cp .edge.previous "$EDGE_DIR"/compose.yaml
+                mv -f .edge.previous "$EDGE_DIR"/compose.yaml
                 edge up -d --wait --remove-orphans || true
                 echo '::error::The switch to Caddy did not work, so the server keeps nginx as its proxy.'
               fi

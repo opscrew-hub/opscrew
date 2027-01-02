@@ -1,5 +1,5 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: bash in expected workflow lines, not JavaScript templates.
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NodeCommandRunner } from "@opscrew/core";
@@ -173,6 +173,38 @@ describe("the masking script outside the deploy (a service's move, T1811)", () =
       const run = await new NodeCommandRunner().run("bash", ["-s"], { input: script });
       expect(run.exitCode, run.stderr).toBe(0);
       expect(await readFile(join(dir, "mask.re"), "utf8")).toBe(await maskFor(appEnv));
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("takes the room for the new text first, so a full disk leaves mask.re whole", async () => {
+    const dir = (await mkdtemp(join(tmpdir(), "opscrew-mask-"))).replace(/\\/g, "/");
+    const earlier = "(an-earlier-value)";
+    const run = (before = "") =>
+      new NodeCommandRunner().run("bash", ["-s"], {
+        input: `${before}\n${maskFileScript(grafana()).replaceAll("/srv/apps/shop", dir)}`,
+      });
+    try {
+      await writeFile(join(dir, "app.env"), `LONG=${"a-long-value-".repeat(20)}\n`);
+      await writeFile(join(dir, "mask.re"), earlier);
+      const { ino } = await stat(join(dir, "mask.re"));
+      // `head` fills what makes the file longer: here it finds no room.
+      const full = await run("head() { return 1; }");
+      expect(full.exitCode).not.toBe(0);
+      expect(await readFile(join(dir, "mask.re"), "utf8")).toBe(earlier);
+      // No room for the new text beside it either.
+      await mkdir(join(dir, ".mask.new"));
+      expect((await run()).exitCode).not.toBe(0);
+      expect(await readFile(join(dir, "mask.re"), "utf8")).toBe(earlier);
+      await rm(join(dir, ".mask.new"), { recursive: true });
+
+      const fits = await run();
+      expect(fits.exitCode, fits.stderr).toBe(0);
+      expect(await readFile(join(dir, "mask.re"), "utf8")).toContain("(a-long-value-a-long");
+      // Alloy reads the file it mounted.
+      expect((await stat(join(dir, "mask.re"))).ino).toBe(ino);
+      expect((await readdir(dir)).sort()).toEqual(["app.env", "mask.re"]);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

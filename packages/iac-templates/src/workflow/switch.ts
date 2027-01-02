@@ -163,7 +163,7 @@ import {
   RETIRE_ENCRYPTED_ENV_NAMES,
 } from "./encrypted-env";
 import { forgetFilesCommands, hiddenByFilesCheck } from "./encrypted-files";
-import { maskFileScript } from "./env-files";
+import { maskFileScript, NEW_MASK } from "./env-files";
 import { gameAgentRemoval, gameAgentRestart } from "./game-agent";
 import { TARGET_TIMEOUT_SECONDS } from "./kamal-proxy";
 import {
@@ -500,9 +500,6 @@ export function valuesBackCommands(plan: DeployPlan): string[] {
     `rm -rf ${kept}`,
   ];
 }
-
-/** In the app's folder: the masking file a rollback writes, before its text goes into `mask.re`. */
-const NEW_MASK = ".mask.new";
 
 /**
  * The rollback's first lines about the app's values on `server`: `values` is set when this run's
@@ -3285,6 +3282,46 @@ function edgePublicNetwork(plan: DeployPlan): string[] {
   ];
 }
 
+/**
+ * `put <new> <live> [<change>]` (POSIX sh): a copy of `<new>` in the edge's folder in place of the
+ * file `<live>`, whole or not at all (#789): every app on the server is served from these, and a
+ * full disk would leave a file written in place cut short. The copy is made beside it under a name
+ * no proxy includes, changed there by the function `<change>` if one is named, and renamed. Each
+ * proxy mounts the folders `sites` and `tls`, so it sees the renamed file, and only the server's
+ * own `docker compose` reads the other files.
+ */
+const PUT_BESIDE: readonly string[] = [
+  "put() {",
+  '  if cp "$1" "$2.new" && { [ -z "${3:-}" ] || "$3" "$2.new"; } && mv -f "$2.new" "$2"; then return 0; fi',
+  '  rm -f "$2.new" "$2.new.upstreams"',
+  "  return 1",
+  "}",
+];
+
+/**
+ * Before the edge step changes anything: whether the disk has room for its files, once new and once
+ * for the copies it keeps of the earlier ones. The files belong together (a site names its
+ * certificate), so a disk that fills up between two of them would break the edge's next reload.
+ */
+function edgeRoom(
+  plan: DeployPlan,
+  more: readonly string[],
+  restoreRoute: readonly string[],
+): string[] {
+  const room = `${EDGE}/.room-${plan.app.name}`;
+  const files = ["edge", ...more].join(" ");
+  return [
+    `  rm -rf ${room}`,
+    `  if ! (umask 077 && mkdir -p ${room}/new ${room}/kept && cp -R ${files} ${room}/new/ && cp -R ${files} ${room}/kept/); then`,
+    `    rm -rf ${room}`,
+    ...restoreRoute.map((line) => `    ${line}`),
+    `    echo ${shellQuote("The server's disk is full, so its shared edge and this app's site stay as they were. Free some space on it (docker system df shows what Docker uses) or give it a larger disk, then run the deploy again.")}`,
+    "    exit 1",
+    "  fi",
+    `  rm -rf ${room}`,
+  ];
+}
+
 function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
   const hasWebSite = linuxGsmOf(plan) === undefined && webProcessOf(plan) !== undefined;
   const publicPages = publicAdminPortsOf(plan);
@@ -3373,7 +3410,7 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
   const stamp = (key: string, file: string) => `sed -n 's/^${key}: //p' ${file}`;
   /** Puts `previous` back as `file`, or removes `file` when it had none. */
   const restore = (previous: string, file: string) =>
-    `if [ -f ${previous} ]; then cp ${previous} ${file}; else rm -f ${file}; fi`;
+    `if [ -f ${previous} ]; then mv -f ${previous} ${file}; else rm -f ${file}; fi`;
   /**
    * The app's previous route, site, additions and TLS files back, indented by `pad`: restores the
    * route on this app's kamal-proxy to `$old` (if rolling had a previous container) BEFORE putting
@@ -3429,9 +3466,10 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
     ].map((line) => `${pad}${line}`);
   /** After a switch: the server's previous edge file back, which starts its proxy again. */
   const restoreEdge = (pad: string) =>
-    [`cp ${PREVIOUS_EDGE} ${EDGE}/compose.yaml`, "edge up -d --wait --remove-orphans || true"].map(
-      (line) => `${pad}${line}`,
-    );
+    [
+      `mv -f ${PREVIOUS_EDGE} ${EDGE}/compose.yaml`,
+      "edge up -d --wait --remove-orphans || true",
+    ].map((line) => `${pad}${line}`);
   const certbot =
     !local && proxy !== "caddy" && o.certbot !== undefined && o.certbot.hosts.length > 0;
   /** A one-off container of the edge's certbot service. */
@@ -3440,41 +3478,31 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
   const deployUser =
     proxy === "nginx" || (proxy === "openlitespeed" && !local)
       ? [
-          `  printf 'OPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n' "$(id -u)" "$(id -g)" > ${EDGE}/.env`,
+          `  printf 'OPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n' "$(id -u)" "$(id -g)" > ${EDGE}/.env.new`,
+          `  mv -f ${EDGE}/.env.new ${EDGE}/.env`,
         ]
       : [];
-  const filterUpstreams = edgeAutoscaleCopies(plan);
-  const installSiteFiles = (httpOnly: boolean) => {
-    const suffix = httpOnly ? `http.${ext}` : ext;
-    return [
-      ...(hasWebSite || proxy !== "openlitespeed"
-        ? [`    cp edge/sites/${app}.${suffix} ${site}`]
-        : []),
-      ...adminOlsVhosts.map(
-        (vhost) => `    cp edge/sites/${vhost}.${suffix} ${EDGE}/sites/${vhost}.vhconf`,
-      ),
-      ...(filterUpstreams ? [`    filter_active_upstreams ${site}`] : []),
-    ];
-  };
+  const filter = edgeAutoscaleCopies(plan) ? " filter_active_upstreams" : "";
+  /** The app's uploaded site files in place. */
+  const putSites = (suffix: string) => [
+    ...(hasWebSite || proxy !== "openlitespeed"
+      ? [`  put edge/sites/${app}.${suffix} ${site}${filter}`]
+      : []),
+    ...adminOlsVhosts.map(
+      (vhost) => `  put edge/sites/${vhost}.${suffix} ${EDGE}/sites/${vhost}.vhconf`,
+    ),
+  ];
   const installSite = certbot
     ? [
         `  if ${certbotRun(`--entrypoint test certbot -f ${certbotLive(app)}/fullchain.pem`)}; then`,
-        ...installSiteFiles(false),
+        ...putSites(ext).map((line) => `  ${line}`),
         "    first=0",
         "  else",
-        ...installSiteFiles(true),
+        ...putSites(`http.${ext}`).map((line) => `  ${line}`),
         "    first=1",
         "  fi",
       ]
-    : [
-        ...(hasWebSite || proxy !== "openlitespeed"
-          ? [`  cp edge/sites/${app}.${ext} ${site}`]
-          : []),
-        ...adminOlsVhosts.map(
-          (vhost) => `  cp edge/sites/${vhost}.${ext} ${EDGE}/sites/${vhost}.vhconf`,
-        ),
-        ...(filterUpstreams ? [`  filter_active_upstreams ${site}`] : []),
-      ];
+    : putSites(ext);
   let certificate: string[] = [];
   if (certbot && o.certbot !== undefined) {
     const hosts = o.certbot.hosts;
@@ -3508,11 +3536,7 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
       "    exit 1",
       "  fi",
       `  ${certbotRun(`--entrypoint sh certbot -c ${shellQuote(certbotRenewBefore(app))}`)}`,
-      ...(hasWebSite || proxy !== "openlitespeed" ? [`  cp edge/sites/${app}.${ext} ${site}`] : []),
-      ...adminOlsVhosts.map(
-        (vhost) => `  cp edge/sites/${vhost}.${ext} ${EDGE}/sites/${vhost}.vhconf`,
-      ),
-      ...(filterUpstreams ? [`  filter_active_upstreams ${site}`] : []),
+      ...putSites(ext),
       `  if ! ${RELOAD[proxy]}; then`,
       `    if [ -f ${PREVIOUS_EDGE} ]; then`,
       ...restoreFiles("      "),
@@ -3520,11 +3544,11 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
       `      ${sayFrom(plan, (from) => switchFailed(plan, from))}`,
       `    elif [ "$first" -eq 0 ] && [ -f ${PREVIOUS_SITE} ]; then`,
       ...restoreRoute.map((line) => `      ${line}`),
-      `      cp ${PREVIOUS_SITE} ${site}`,
+      `      mv -f ${PREVIOUS_SITE} ${site}`,
       `      ${RELOAD[proxy]} || true`,
       "    else",
       ...restoreRoute.map((line) => `      ${line}`),
-      `      cp edge/sites/${app}.http.${ext} ${site}`,
+      `      put edge/sites/${app}.http.${ext} ${site}`,
       `      ${RELOAD[proxy]} || true`,
       "    fi",
       `    echo ${shellQuote(tlsSiteFailed(plan))}`,
@@ -3537,6 +3561,8 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
     `mkdir -p ${EDGE}/sites ${EDGE}/tls`,
     "(",
     `  ${takeEdgeLock(plan)}`,
+    ...PUT_BESIDE.map((line) => `  ${line}`),
+    ...edgeRoom(plan, o.additions ? [`additions.${proxy}`] : [], restoreRoute),
     `  docker network inspect ${EDGE_PROJECT} > /dev/null 2>&1 || docker network create ${EDGE_PROJECT} > /dev/null`,
     ...(hasPublicNativeAdminPage(plan)
       ? [
@@ -3567,15 +3593,15 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
     `  if [ -n "$proxy" ] && [ "$proxy" != ${proxy} ]; then`,
     `    ${sayFrom(plan, (from) => switchNotice(plan, from))}`,
     `    cp ${EDGE}/compose.yaml ${PREVIOUS_EDGE}`,
-    `    cp ${edgeUpload} ${EDGE}/compose.yaml`,
+    `    put ${edgeUpload} ${EDGE}/compose.yaml`,
     '  elif [ "$uploaded" -gt "${current:-0}" ]; then',
-    `    cp ${edgeUpload} ${EDGE}/compose.yaml`,
+    `    put ${edgeUpload} ${EDGE}/compose.yaml`,
     `    echo "OpsCrew's shared edge on this server is now version $uploaded."`,
     // The same version with other content: how the server's apps are served changed (they all are
     // served the same way, the host plan refuses anything else), or Cloudflare's addresses did, so
     // this app's copy is the one.
     `  elif [ "$uploaded" -eq "\${current:-0}" ] && ! cmp -s ${edgeUpload} ${EDGE}/compose.yaml; then`,
-    `    cp ${edgeUpload} ${EDGE}/compose.yaml`,
+    `    put ${edgeUpload} ${EDGE}/compose.yaml`,
     `    echo "OpsCrew's shared edge on this server now has this app's settings (its ports, and the Cloudflare addresses it trusts)."`,
     '  elif [ "$uploaded" -lt "${current:-0}" ]; then',
     `    echo "The server's shared edge (version $current) is newer than this app's ($uploaded), so it stays."`,
@@ -3585,7 +3611,7 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
       : []),
     ...(caddyDnsModule(plan) !== undefined
       ? [
-          `  if [ -f edge/Dockerfile.caddy ]; then cp edge/Dockerfile.caddy ${EDGE}/Dockerfile.caddy; fi`,
+          `  if [ -f edge/Dockerfile.caddy ]; then put edge/Dockerfile.caddy ${EDGE}/Dockerfile.caddy; fi`,
         ]
       : []),
     // Each file the server has is kept as `<file>.previous` (a stale one goes when it has none),
@@ -3655,11 +3681,11 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
           `    rm -f ${PREVIOUS_SITE}.$f`,
           `    if [ -f ${EDGE}/sites/${app}.$f ]; then cp ${EDGE}/sites/${app}.$f ${PREVIOUS_SITE}.$f; fi`,
           "  done",
-          `  cp ${OPENLITESPEED_SITE_FILES.map((f) => `edge/sites/${app}.${f}`).join(" ")} ${EDGE}/sites/`,
+          `  for f in ${shared}; do put edge/sites/${app}.$f ${EDGE}/sites/${app}.$f; done`,
         ]),
     `  if [ -f ${additions} ]; then cp ${additions} ${PREVIOUS_ADDITIONS}; fi`,
     ...installSite,
-    o.additions ? `  cp additions.${proxy} ${additions}` : `  rm -f ${additions}`,
+    o.additions ? `  put additions.${proxy} ${additions}` : `  rm -f ${additions}`,
     ...(replacesCertificate ? [`  if [ -d ${marker} ]; then ${NEW_CERTIFICATE}=yes; fi`] : []),
     `  if ! edge up -d --wait --remove-orphans || ! ${replacesCertificate ? CADDY_RELOAD_FILES : RELOAD[proxy]}; then`,
     ...restoreFiles("    "),

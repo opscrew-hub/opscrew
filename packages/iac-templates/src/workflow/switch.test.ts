@@ -89,7 +89,7 @@ describe("the scripts' root folders", () => {
     );
     expect(plain).toContain(') 9> "$EDGE_DIR"/.lock');
     expect(nginx).toContain(
-      `  printf 'OPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n' "$(id -u)" "$(id -g)" > "$EDGE_DIR"/.env`,
+      `  printf 'OPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n' "$(id -u)" "$(id -g)" > "$EDGE_DIR"/.env.new`,
     );
     // A message names the folder through the root: the single-quoted text opens around it.
     expect(busy.join("\n")).toContain(

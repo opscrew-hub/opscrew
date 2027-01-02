@@ -49,7 +49,7 @@ const PURGE = `edge exec -T openlitespeed sh -c ${shellQuote(openlitespeedCacheP
 describe("the deploy on the OpenLiteSpeed edge", () => {
   it("writes the deploy user's uid and gid to the edge's .env, which runs certbot as them", () => {
     expect(edgePart(dnsOnly, ctx)).toContain(
-      `  printf 'OPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n' "$(id -u)" "$(id -g)" > "$EDGE_DIR"/.env\n`,
+      `  printf 'OPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n' "$(id -u)" "$(id -g)" > "$EDGE_DIR"/.env.new\n  mv -f "$EDGE_DIR"/.env.new "$EDGE_DIR"/.env\n`,
     );
   });
 
@@ -69,7 +69,7 @@ describe("the deploy on the OpenLiteSpeed edge", () => {
         "    rm -f .site.previous.$f",
         '    if [ -f "$EDGE_DIR"/sites/shop.$f ]; then cp "$EDGE_DIR"/sites/shop.$f .site.previous.$f; fi',
         "  done",
-        '  cp edge/sites/shop.vhost edge/sites/shop.map "$EDGE_DIR"/sites/',
+        '  for f in vhost map; do put edge/sites/shop.$f "$EDGE_DIR"/sites/shop.$f; done',
       ].join("\n"),
     );
     // A site the check refuses goes, all three files, or the server's come back.
@@ -78,9 +78,9 @@ describe("the deploy on the OpenLiteSpeed edge", () => {
     const afterFailed = part.slice(part.indexOf(failedReload));
     expect(afterFailed).toContain(
       [
-        '    if [ -f .site.previous ]; then cp .site.previous "$EDGE_DIR"/sites/shop.vhconf; else rm -f "$EDGE_DIR"/sites/shop.vhconf; fi',
+        '    if [ -f .site.previous ]; then mv -f .site.previous "$EDGE_DIR"/sites/shop.vhconf; else rm -f "$EDGE_DIR"/sites/shop.vhconf; fi',
         "    for f in vhost map; do",
-        '      if [ -f .site.previous.$f ]; then cp .site.previous.$f "$EDGE_DIR"/sites/shop.$f; else rm -f "$EDGE_DIR"/sites/shop.$f; fi',
+        '      if [ -f .site.previous.$f ]; then mv -f .site.previous.$f "$EDGE_DIR"/sites/shop.$f; else rm -f "$EDGE_DIR"/sites/shop.$f; fi',
         "    done",
       ].join("\n"),
     );
@@ -94,10 +94,10 @@ describe("the deploy on the OpenLiteSpeed edge", () => {
     expect(part).toContain(
       [
         "  if edge run --rm --no-deps -T --entrypoint test certbot -f /etc/letsencrypt/live/shop/fullchain.pem < /dev/null; then",
-        '    cp edge/sites/shop.vhconf "$EDGE_DIR"/sites/shop.vhconf',
+        '    put edge/sites/shop.vhconf "$EDGE_DIR"/sites/shop.vhconf',
         "    first=0",
         "  else",
-        '    cp edge/sites/shop.http.vhconf "$EDGE_DIR"/sites/shop.vhconf',
+        '    put edge/sites/shop.http.vhconf "$EDGE_DIR"/sites/shop.vhconf',
         "    first=1",
         "  fi",
       ].join("\n"),
@@ -109,7 +109,7 @@ describe("the deploy on the OpenLiteSpeed edge", () => {
     const after = part.slice(at("certbot certonly"));
     const order = [
       "--entrypoint sh certbot -c",
-      '  cp edge/sites/shop.vhconf "$EDGE_DIR"/sites/shop.vhconf\n',
+      '  put edge/sites/shop.vhconf "$EDGE_DIR"/sites/shop.vhconf\n',
       `  if ! ${RELOAD}; then\n`,
     ].map((text) => after.indexOf(text));
     expect(order.every((n) => n > 0)).toBe(true);
@@ -124,7 +124,7 @@ describe("the deploy on the OpenLiteSpeed edge", () => {
     const part = edgePart(proxied, origin);
     expect(part).not.toContain("certonly");
     expect(part).not.toContain("--entrypoint test");
-    expect(part).toContain('  cp edge/sites/shop.vhconf "$EDGE_DIR"/sites/shop.vhconf\n');
+    expect(part).toContain('  put edge/sites/shop.vhconf "$EDGE_DIR"/sites/shop.vhconf\n');
     expect(edgePart(proxied, ctx)).toContain("certonly");
   });
 
@@ -134,7 +134,7 @@ describe("the deploy on the OpenLiteSpeed edge", () => {
       ' opscrew/runtime/compose.yaml opscrew/runtime/edge opscrew/proxy/additions.openlitespeed "deploy@${HOST}:/srv/apps/shop/.upload/" || upload_failed\n',
     );
     expect(edgePart(dnsOnly, c)).toContain(
-      '  cp additions.openlitespeed "$EDGE_DIR"/sites/shop.additions\n',
+      '  put additions.openlitespeed "$EDGE_DIR"/sites/shop.additions\n',
     );
   });
 

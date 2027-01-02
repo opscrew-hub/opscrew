@@ -5,9 +5,34 @@ exports[`the deploy on the OpenLiteSpeed edge > matches the snapshots of the fir
   "first certificate (DNS-only)": "mkdir -p "$EDGE_DIR"/sites "$EDGE_DIR"/tls
 (
   flock 9
+  put() {
+    if cp "$1" "$2.new" && { [ -z "\${3:-}" ] || "$3" "$2.new"; } && mv -f "$2.new" "$2"; then return 0; fi
+    rm -f "$2.new" "$2.new.upstreams"
+    return 1
+  }
+  rm -rf "$EDGE_DIR"/.room-shop
+  if ! (umask 077 && mkdir -p "$EDGE_DIR"/.room-shop/new "$EDGE_DIR"/.room-shop/kept && cp -R edge additions.openlitespeed "$EDGE_DIR"/.room-shop/new/ && cp -R edge additions.openlitespeed "$EDGE_DIR"/.room-shop/kept/); then
+    rm -rf "$EDGE_DIR"/.room-shop
+    if [ "\${_switch_mode:-}" = rolling ]; then
+      if [ -n "\${old:-}" ]; then
+        _old_first="$(printf '%s' "$old" | awk '{print $1}')"
+        _old_name="$(docker inspect --format '{{.Name}}' "$_old_first" 2> /dev/null || true)"
+        if [ -n "$_old_name" ]; then
+          docker compose exec -T app-proxy kamal-proxy deploy shop --target "\${_old_name#/}:3000" --host shop.example.com --health-check-path '/api/health' --deploy-timeout 60s --drain-timeout 30s --target-timeout 300s < /dev/null > /dev/null 2>&1 || true
+        fi
+      else
+        docker compose exec -T app-proxy kamal-proxy remove shop < /dev/null > /dev/null 2>&1 || true
+      fi
+      if [ -n "\${new:-}" ]; then docker rm -f "$new" > /dev/null 2>&1 || true; fi
+    fi
+    echo 'The server'\\''s disk is full, so its shared edge and this app'\\''s site stay as they were. Free some space on it (docker system df shows what Docker uses) or give it a larger disk, then run the deploy again.'
+    exit 1
+  fi
+  rm -rf "$EDGE_DIR"/.room-shop
   docker network inspect opscrew-edge > /dev/null 2>&1 || docker network create opscrew-edge > /dev/null
   public_network opscrew-edge-public opscrew-edge
-  printf 'OPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n' "$(id -u)" "$(id -g)" > "$EDGE_DIR"/.env
+  printf 'OPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n' "$(id -u)" "$(id -g)" > "$EDGE_DIR"/.env.new
+  mv -f "$EDGE_DIR"/.env.new "$EDGE_DIR"/.env
   uploaded="$(sed -n 's/^x-opscrew-edge-version: //p' edge/compose.yaml)"
   current="$(sed -n 's/^x-opscrew-edge-version: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
   proxy="$(sed -n 's/^x-opscrew-edge-proxy: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
@@ -22,12 +47,12 @@ exports[`the deploy on the OpenLiteSpeed edge > matches the snapshots of the fir
   if [ -n "$proxy" ] && [ "$proxy" != openlitespeed ]; then
     printf '::notice::OpsCrew switches this server'\\''s proxy from %s to OpenLiteSpeed (target.edge in opscrew/plan.yaml). kamal-proxy and the apps keep running; the sites stop for a few seconds while OpenLiteSpeed starts, and hostnames not proxied by Cloudflare have no HTTPS for under a minute while certbot gets their certificates.\\n' "$from"
     cp "$EDGE_DIR"/compose.yaml .edge.previous
-    cp "$_edge_file" "$EDGE_DIR"/compose.yaml
+    put "$_edge_file" "$EDGE_DIR"/compose.yaml
   elif [ "$uploaded" -gt "\${current:-0}" ]; then
-    cp "$_edge_file" "$EDGE_DIR"/compose.yaml
+    put "$_edge_file" "$EDGE_DIR"/compose.yaml
     echo "OpsCrew's shared edge on this server is now version $uploaded."
   elif [ "$uploaded" -eq "\${current:-0}" ] && ! cmp -s "$_edge_file" "$EDGE_DIR"/compose.yaml; then
-    cp "$_edge_file" "$EDGE_DIR"/compose.yaml
+    put "$_edge_file" "$EDGE_DIR"/compose.yaml
     echo "OpsCrew's shared edge on this server now has this app's settings (its ports, and the Cloudflare addresses it trusts)."
   elif [ "$uploaded" -lt "\${current:-0}" ]; then
     echo "The server's shared edge (version $current) is newer than this app's ($uploaded), so it stays."
@@ -43,16 +68,16 @@ exports[`the deploy on the OpenLiteSpeed edge > matches the snapshots of the fir
     rm -f .site.previous.$f
     if [ -f "$EDGE_DIR"/sites/shop.$f ]; then cp "$EDGE_DIR"/sites/shop.$f .site.previous.$f; fi
   done
-  cp edge/sites/shop.vhost edge/sites/shop.map "$EDGE_DIR"/sites/
+  for f in vhost map; do put edge/sites/shop.$f "$EDGE_DIR"/sites/shop.$f; done
   if [ -f "$EDGE_DIR"/sites/shop.additions ]; then cp "$EDGE_DIR"/sites/shop.additions .additions.previous; fi
   if edge run --rm --no-deps -T --entrypoint test certbot -f /etc/letsencrypt/live/shop/fullchain.pem < /dev/null; then
-    cp edge/sites/shop.vhconf "$EDGE_DIR"/sites/shop.vhconf
+    put edge/sites/shop.vhconf "$EDGE_DIR"/sites/shop.vhconf
     first=0
   else
-    cp edge/sites/shop.http.vhconf "$EDGE_DIR"/sites/shop.vhconf
+    put edge/sites/shop.http.vhconf "$EDGE_DIR"/sites/shop.vhconf
     first=1
   fi
-  cp additions.openlitespeed "$EDGE_DIR"/sites/shop.additions
+  put additions.openlitespeed "$EDGE_DIR"/sites/shop.additions
   if ! edge up -d --wait --remove-orphans || ! edge exec -T openlitespeed sh /etc/opscrew/reload.sh < /dev/null; then
     if [ "\${_switch_mode:-}" = rolling ]; then
       if [ -n "\${old:-}" ]; then
@@ -66,16 +91,16 @@ exports[`the deploy on the OpenLiteSpeed edge > matches the snapshots of the fir
       fi
       if [ -n "\${new:-}" ]; then docker rm -f "$new" > /dev/null 2>&1 || true; fi
     fi
-    if [ -f .site.previous ]; then cp .site.previous "$EDGE_DIR"/sites/shop.vhconf; else rm -f "$EDGE_DIR"/sites/shop.vhconf; fi
+    if [ -f .site.previous ]; then mv -f .site.previous "$EDGE_DIR"/sites/shop.vhconf; else rm -f "$EDGE_DIR"/sites/shop.vhconf; fi
     for f in vhost map; do
-      if [ -f .site.previous.$f ]; then cp .site.previous.$f "$EDGE_DIR"/sites/shop.$f; else rm -f "$EDGE_DIR"/sites/shop.$f; fi
+      if [ -f .site.previous.$f ]; then mv -f .site.previous.$f "$EDGE_DIR"/sites/shop.$f; else rm -f "$EDGE_DIR"/sites/shop.$f; fi
     done
-    if [ -f .additions.previous ]; then cp .additions.previous "$EDGE_DIR"/sites/shop.additions; else rm -f "$EDGE_DIR"/sites/shop.additions; fi
+    if [ -f .additions.previous ]; then mv -f .additions.previous "$EDGE_DIR"/sites/shop.additions; else rm -f "$EDGE_DIR"/sites/shop.additions; fi
     for f in origin.pem origin.key pull.pem; do
       if [ -f "$EDGE_DIR"/tls/shop/$f.previous ]; then mv -f "$EDGE_DIR"/tls/shop/$f.previous "$EDGE_DIR"/tls/shop/$f; else rm -f "$EDGE_DIR"/tls/shop/$f; fi
     done
     if [ -f .edge.previous ]; then
-      cp .edge.previous "$EDGE_DIR"/compose.yaml
+      mv -f .edge.previous "$EDGE_DIR"/compose.yaml
       edge up -d --wait --remove-orphans || true
       printf '::error::The switch to OpenLiteSpeed did not work, so the server keeps %s as its proxy.\\n' "$from"
     fi
@@ -109,15 +134,15 @@ exports[`the deploy on the OpenLiteSpeed edge > matches the snapshots of the fir
         fi
         if [ -n "\${new:-}" ]; then docker rm -f "$new" > /dev/null 2>&1 || true; fi
       fi
-      if [ -f .site.previous ]; then cp .site.previous "$EDGE_DIR"/sites/shop.vhconf; else rm -f "$EDGE_DIR"/sites/shop.vhconf; fi
+      if [ -f .site.previous ]; then mv -f .site.previous "$EDGE_DIR"/sites/shop.vhconf; else rm -f "$EDGE_DIR"/sites/shop.vhconf; fi
       for f in vhost map; do
-        if [ -f .site.previous.$f ]; then cp .site.previous.$f "$EDGE_DIR"/sites/shop.$f; else rm -f "$EDGE_DIR"/sites/shop.$f; fi
+        if [ -f .site.previous.$f ]; then mv -f .site.previous.$f "$EDGE_DIR"/sites/shop.$f; else rm -f "$EDGE_DIR"/sites/shop.$f; fi
       done
-      if [ -f .additions.previous ]; then cp .additions.previous "$EDGE_DIR"/sites/shop.additions; else rm -f "$EDGE_DIR"/sites/shop.additions; fi
+      if [ -f .additions.previous ]; then mv -f .additions.previous "$EDGE_DIR"/sites/shop.additions; else rm -f "$EDGE_DIR"/sites/shop.additions; fi
       for f in origin.pem origin.key pull.pem; do
         if [ -f "$EDGE_DIR"/tls/shop/$f.previous ]; then mv -f "$EDGE_DIR"/tls/shop/$f.previous "$EDGE_DIR"/tls/shop/$f; else rm -f "$EDGE_DIR"/tls/shop/$f; fi
       done
-      cp .edge.previous "$EDGE_DIR"/compose.yaml
+      mv -f .edge.previous "$EDGE_DIR"/compose.yaml
       edge up -d --wait --remove-orphans || true
       printf '::error::certbot could not get the certificate for shop.example.com, so the server keeps %s as its proxy, and the new version was not started. certbot'\\''s reason is above. Let'\\''s Encrypt issues at most 5 certificates a week for the same hostnames and allows 5 failed validations an hour for each hostname: when certbot'\\''s reason names a rate limit, wait until it passes, then push again. Otherwise check that the hostnames'\\'' DNS records point to this server and that port 80 reaches it, then push again.\\n' "$from"
     elif [ "$first" -eq 1 ]; then
@@ -152,7 +177,7 @@ exports[`the deploy on the OpenLiteSpeed edge > matches the snapshots of the fir
     exit 1
   fi
   edge run --rm --no-deps -T --entrypoint sh certbot -c 'f=/etc/letsencrypt/renewal/shop.conf; if ! grep -q '\\''^renew_before_expiry'\\'' "$f"; then { echo '\\''renew_before_expiry = 45 days'\\''; cat "$f"; } > "$f.new" && mv "$f.new" "$f"; fi' < /dev/null
-  cp edge/sites/shop.vhconf "$EDGE_DIR"/sites/shop.vhconf
+  put edge/sites/shop.vhconf "$EDGE_DIR"/sites/shop.vhconf
   if ! edge exec -T openlitespeed sh /etc/opscrew/reload.sh < /dev/null; then
     if [ -f .edge.previous ]; then
       if [ "\${_switch_mode:-}" = rolling ]; then
@@ -167,15 +192,15 @@ exports[`the deploy on the OpenLiteSpeed edge > matches the snapshots of the fir
         fi
         if [ -n "\${new:-}" ]; then docker rm -f "$new" > /dev/null 2>&1 || true; fi
       fi
-      if [ -f .site.previous ]; then cp .site.previous "$EDGE_DIR"/sites/shop.vhconf; else rm -f "$EDGE_DIR"/sites/shop.vhconf; fi
+      if [ -f .site.previous ]; then mv -f .site.previous "$EDGE_DIR"/sites/shop.vhconf; else rm -f "$EDGE_DIR"/sites/shop.vhconf; fi
       for f in vhost map; do
-        if [ -f .site.previous.$f ]; then cp .site.previous.$f "$EDGE_DIR"/sites/shop.$f; else rm -f "$EDGE_DIR"/sites/shop.$f; fi
+        if [ -f .site.previous.$f ]; then mv -f .site.previous.$f "$EDGE_DIR"/sites/shop.$f; else rm -f "$EDGE_DIR"/sites/shop.$f; fi
       done
-      if [ -f .additions.previous ]; then cp .additions.previous "$EDGE_DIR"/sites/shop.additions; else rm -f "$EDGE_DIR"/sites/shop.additions; fi
+      if [ -f .additions.previous ]; then mv -f .additions.previous "$EDGE_DIR"/sites/shop.additions; else rm -f "$EDGE_DIR"/sites/shop.additions; fi
       for f in origin.pem origin.key pull.pem; do
         if [ -f "$EDGE_DIR"/tls/shop/$f.previous ]; then mv -f "$EDGE_DIR"/tls/shop/$f.previous "$EDGE_DIR"/tls/shop/$f; else rm -f "$EDGE_DIR"/tls/shop/$f; fi
       done
-      cp .edge.previous "$EDGE_DIR"/compose.yaml
+      mv -f .edge.previous "$EDGE_DIR"/compose.yaml
       edge up -d --wait --remove-orphans || true
       printf '::error::The switch to OpenLiteSpeed did not work, so the server keeps %s as its proxy.\\n' "$from"
     elif [ "$first" -eq 0 ] && [ -f .site.previous ]; then
@@ -191,7 +216,7 @@ exports[`the deploy on the OpenLiteSpeed edge > matches the snapshots of the fir
         fi
         if [ -n "\${new:-}" ]; then docker rm -f "$new" > /dev/null 2>&1 || true; fi
       fi
-      cp .site.previous "$EDGE_DIR"/sites/shop.vhconf
+      mv -f .site.previous "$EDGE_DIR"/sites/shop.vhconf
       edge exec -T openlitespeed sh /etc/opscrew/reload.sh < /dev/null || true
     else
       if [ "\${_switch_mode:-}" = rolling ]; then
@@ -206,7 +231,7 @@ exports[`the deploy on the OpenLiteSpeed edge > matches the snapshots of the fir
         fi
         if [ -n "\${new:-}" ]; then docker rm -f "$new" > /dev/null 2>&1 || true; fi
       fi
-      cp edge/sites/shop.http.vhconf "$EDGE_DIR"/sites/shop.vhconf
+      put edge/sites/shop.http.vhconf "$EDGE_DIR"/sites/shop.vhconf
       edge exec -T openlitespeed sh /etc/opscrew/reload.sh < /dev/null || true
     fi
     echo '::error::OpenLiteSpeed did not accept this app'\\''s site (opscrew/runtime/edge/sites/shop.vhconf) with certbot'\\''s certificate, so the site it had stays (on HTTP only before its first certificate), and the new version was not started. OpenLiteSpeed'\\''s error is above: fix its cause and push again.'
@@ -218,9 +243,34 @@ exports[`the deploy on the OpenLiteSpeed edge > matches the snapshots of the fir
   "origin TLS (proxied)": "mkdir -p "$EDGE_DIR"/sites "$EDGE_DIR"/tls
 (
   flock 9
+  put() {
+    if cp "$1" "$2.new" && { [ -z "\${3:-}" ] || "$3" "$2.new"; } && mv -f "$2.new" "$2"; then return 0; fi
+    rm -f "$2.new" "$2.new.upstreams"
+    return 1
+  }
+  rm -rf "$EDGE_DIR"/.room-shop
+  if ! (umask 077 && mkdir -p "$EDGE_DIR"/.room-shop/new "$EDGE_DIR"/.room-shop/kept && cp -R edge "$EDGE_DIR"/.room-shop/new/ && cp -R edge "$EDGE_DIR"/.room-shop/kept/); then
+    rm -rf "$EDGE_DIR"/.room-shop
+    if [ "\${_switch_mode:-}" = rolling ]; then
+      if [ -n "\${old:-}" ]; then
+        _old_first="$(printf '%s' "$old" | awk '{print $1}')"
+        _old_name="$(docker inspect --format '{{.Name}}' "$_old_first" 2> /dev/null || true)"
+        if [ -n "$_old_name" ]; then
+          docker compose exec -T app-proxy kamal-proxy deploy shop --target "\${_old_name#/}:3000" --host shop.example.com --health-check-path '/api/health' --deploy-timeout 60s --drain-timeout 30s --target-timeout 300s < /dev/null > /dev/null 2>&1 || true
+        fi
+      else
+        docker compose exec -T app-proxy kamal-proxy remove shop < /dev/null > /dev/null 2>&1 || true
+      fi
+      if [ -n "\${new:-}" ]; then docker rm -f "$new" > /dev/null 2>&1 || true; fi
+    fi
+    echo 'The server'\\''s disk is full, so its shared edge and this app'\\''s site stay as they were. Free some space on it (docker system df shows what Docker uses) or give it a larger disk, then run the deploy again.'
+    exit 1
+  fi
+  rm -rf "$EDGE_DIR"/.room-shop
   docker network inspect opscrew-edge > /dev/null 2>&1 || docker network create opscrew-edge > /dev/null
   public_network opscrew-edge-public opscrew-edge
-  printf 'OPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n' "$(id -u)" "$(id -g)" > "$EDGE_DIR"/.env
+  printf 'OPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n' "$(id -u)" "$(id -g)" > "$EDGE_DIR"/.env.new
+  mv -f "$EDGE_DIR"/.env.new "$EDGE_DIR"/.env
   uploaded="$(sed -n 's/^x-opscrew-edge-version: //p' edge/compose.yaml)"
   current="$(sed -n 's/^x-opscrew-edge-version: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
   proxy="$(sed -n 's/^x-opscrew-edge-proxy: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
@@ -235,12 +285,12 @@ exports[`the deploy on the OpenLiteSpeed edge > matches the snapshots of the fir
   if [ -n "$proxy" ] && [ "$proxy" != openlitespeed ]; then
     printf '::notice::OpsCrew switches this server'\\''s proxy from %s to OpenLiteSpeed (target.edge in opscrew/plan.yaml). kamal-proxy and the apps keep running; the sites stop for a few seconds while OpenLiteSpeed starts, and hostnames not proxied by Cloudflare have no HTTPS for under a minute while certbot gets their certificates.\\n' "$from"
     cp "$EDGE_DIR"/compose.yaml .edge.previous
-    cp "$_edge_file" "$EDGE_DIR"/compose.yaml
+    put "$_edge_file" "$EDGE_DIR"/compose.yaml
   elif [ "$uploaded" -gt "\${current:-0}" ]; then
-    cp "$_edge_file" "$EDGE_DIR"/compose.yaml
+    put "$_edge_file" "$EDGE_DIR"/compose.yaml
     echo "OpsCrew's shared edge on this server is now version $uploaded."
   elif [ "$uploaded" -eq "\${current:-0}" ] && ! cmp -s "$_edge_file" "$EDGE_DIR"/compose.yaml; then
-    cp "$_edge_file" "$EDGE_DIR"/compose.yaml
+    put "$_edge_file" "$EDGE_DIR"/compose.yaml
     echo "OpsCrew's shared edge on this server now has this app's settings (its ports, and the Cloudflare addresses it trusts)."
   elif [ "$uploaded" -lt "\${current:-0}" ]; then
     echo "The server's shared edge (version $current) is newer than this app's ($uploaded), so it stays."
@@ -264,9 +314,9 @@ exports[`the deploy on the OpenLiteSpeed edge > matches the snapshots of the fir
     rm -f .site.previous.$f
     if [ -f "$EDGE_DIR"/sites/shop.$f ]; then cp "$EDGE_DIR"/sites/shop.$f .site.previous.$f; fi
   done
-  cp edge/sites/shop.vhost edge/sites/shop.map "$EDGE_DIR"/sites/
+  for f in vhost map; do put edge/sites/shop.$f "$EDGE_DIR"/sites/shop.$f; done
   if [ -f "$EDGE_DIR"/sites/shop.additions ]; then cp "$EDGE_DIR"/sites/shop.additions .additions.previous; fi
-  cp edge/sites/shop.vhconf "$EDGE_DIR"/sites/shop.vhconf
+  put edge/sites/shop.vhconf "$EDGE_DIR"/sites/shop.vhconf
   rm -f "$EDGE_DIR"/sites/shop.additions
   if ! edge up -d --wait --remove-orphans || ! edge exec -T openlitespeed sh /etc/opscrew/reload.sh < /dev/null; then
     if [ "\${_switch_mode:-}" = rolling ]; then
@@ -281,16 +331,16 @@ exports[`the deploy on the OpenLiteSpeed edge > matches the snapshots of the fir
       fi
       if [ -n "\${new:-}" ]; then docker rm -f "$new" > /dev/null 2>&1 || true; fi
     fi
-    if [ -f .site.previous ]; then cp .site.previous "$EDGE_DIR"/sites/shop.vhconf; else rm -f "$EDGE_DIR"/sites/shop.vhconf; fi
+    if [ -f .site.previous ]; then mv -f .site.previous "$EDGE_DIR"/sites/shop.vhconf; else rm -f "$EDGE_DIR"/sites/shop.vhconf; fi
     for f in vhost map; do
-      if [ -f .site.previous.$f ]; then cp .site.previous.$f "$EDGE_DIR"/sites/shop.$f; else rm -f "$EDGE_DIR"/sites/shop.$f; fi
+      if [ -f .site.previous.$f ]; then mv -f .site.previous.$f "$EDGE_DIR"/sites/shop.$f; else rm -f "$EDGE_DIR"/sites/shop.$f; fi
     done
-    if [ -f .additions.previous ]; then cp .additions.previous "$EDGE_DIR"/sites/shop.additions; else rm -f "$EDGE_DIR"/sites/shop.additions; fi
+    if [ -f .additions.previous ]; then mv -f .additions.previous "$EDGE_DIR"/sites/shop.additions; else rm -f "$EDGE_DIR"/sites/shop.additions; fi
     for f in origin.pem origin.key pull.pem; do
       if [ -f "$EDGE_DIR"/tls/shop/$f.previous ]; then mv -f "$EDGE_DIR"/tls/shop/$f.previous "$EDGE_DIR"/tls/shop/$f; else rm -f "$EDGE_DIR"/tls/shop/$f; fi
     done
     if [ -f .edge.previous ]; then
-      cp .edge.previous "$EDGE_DIR"/compose.yaml
+      mv -f .edge.previous "$EDGE_DIR"/compose.yaml
       edge up -d --wait --remove-orphans || true
       printf '::error::The switch to OpenLiteSpeed did not work, so the server keeps %s as its proxy.\\n' "$from"
     fi
