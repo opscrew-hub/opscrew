@@ -387,6 +387,7 @@ describe("git-platform agents integration (GitLab)", () => {
         base: "main",
       }),
       {
+        app: "shop",
         title: "Add deploy",
         body: "Deploy setup",
       },
@@ -419,6 +420,7 @@ describe("git-platform agents integration (GitLab)", () => {
         base: "main",
       }),
       {
+        app: "shop",
         title: "Add deploy",
         body: "Deploy setup",
       },
@@ -3139,6 +3141,7 @@ describe("git-platform agents integration (Bitbucket Cloud, 062)", () => {
         base: "main",
       }),
       {
+        app: "shop",
         title: "Add OpsCrew deploy",
         body: "Bitbucket Pipelines setup",
       },
