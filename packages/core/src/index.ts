@@ -18,6 +18,8 @@ export {
   AGE_IDENTITY_LINE,
   type AgeKeyKind,
   ageDecryptStream,
+  type AgeHeader,
+  ageHeaderFor,
   ageIdentities,
   ageKeyKind,
   agePostQuantumAvailable,

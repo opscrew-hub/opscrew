@@ -614,7 +614,7 @@ describe("Kubernetes CLI commands (T11112)", () => {
         expect(text).toContain("Took the snapshot 20261106T190000Z before the release.");
         expect(cluster.patchCalls.length).toBeGreaterThan(before);
       } else {
-        expect(code).toBe(1);
+        expect(code).toBe(2);
         expect(text).toContain("the dump of db failed");
         expect(text).toContain("set deploy.snapshots to false");
         expect(cluster.patchCalls.length).toBe(before);

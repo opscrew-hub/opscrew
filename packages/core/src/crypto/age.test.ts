@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createCipheriv, createHash, randomBytes } from "node:crypto";
 import { Readable } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import { pipeline } from "node:stream/promises";
@@ -9,6 +9,7 @@ import {
   AGE_IDENTITY_LINE,
   type AgeKeyKind,
   ageDecryptStream,
+  ageHeaderFor,
   ageIdentities,
   ageKeyKind,
   agePostQuantumAvailable,
@@ -742,5 +743,88 @@ describe("age decryption", () => {
     expect(() => ageEncrypt(Buffer.from("x"), [keyOf("legacy").identity])).toThrow(
       /not an age recipient/,
     );
+  });
+});
+
+// The C2SP age test kit's `x25519` vector (C2SP/CCTV age/testdata/x25519, after its comments), which
+// the key of VECTOR opens. Its kit takes the one-time share from the ChaCha20 stream of this key.
+const SEALED = {
+  file: "6167652d656e6372797074696f6e2e6f72672f76310a2d3e20583235353139205445694630797071722b6270766371584e7943564a704c374f757750645677504c374b51456246444f43630a686a6162475877534c5139633353364c7732692b5332547532666977514848736c62424e36423431464c450a2d2d2d2057794a7039462f39464f5a6837674a646865713257494a637748675963384e495668336464776872634e670aeecf62c7ce91b433274e68d4f2f9134cb74c5bfef7beaa52c8f0bc0e992c1e8331fb66",
+  // The header without the 16 bytes of the nonce, the 3 of the text `age` and the tag's 16.
+  header: 168,
+  randomness: "TEST RANDOMNESS TEST RANDOMNESS!",
+};
+const kitRandom = (size: number) =>
+  createCipheriv("chacha20", SEALED.randomness, Buffer.alloc(16)).update(Buffer.alloc(size));
+
+describe("an age file's header for another key", () => {
+  const file = Buffer.from(SEALED.file, "hex");
+  const { identity } = generateAgeIdentity(fromVector, { postQuantum: false });
+  const oneTime = () => keyOf("legacy");
+  const withHeader = (bytes: Buffer, { header, replaces }: { header: string; replaces: number }) =>
+    Buffer.concat([Buffer.from(header), bytes.subarray(replaces)]);
+
+  it("is the age test kit's own, byte for byte, with its key and its random bytes", async () => {
+    const { recipient } = VECTOR;
+    const made = ageHeaderFor(file, identity, recipient, kitRandom);
+    expect(made).toEqual({
+      header: file.subarray(0, SEALED.header).toString("latin1"),
+      replaces: SEALED.header,
+    });
+    expect((await decrypt(file, identity)).toString()).toBe("age");
+  });
+
+  it("opens that file and no other, and only with its own key", async () => {
+    const key = oneTime();
+    const made = ageHeaderFor(file, identity, key.recipient);
+    const again = withHeader(file, made);
+    expect((await decrypt(again, key.identity)).toString()).toBe("age");
+    await expect(decrypt(again, identity)).rejects.toThrow("cannot open the encrypted file");
+    const other = ageEncrypt(Buffer.from("another"), [VECTOR.recipient]);
+    const { replaces } = ageHeaderFor(other, identity, key.recipient);
+    await expect(
+      decrypt(withHeader(other, { ...made, replaces }), key.identity),
+    ).rejects.toThrow("cut short or was changed");
+    // A new one each time.
+    expect(ageHeaderFor(file, identity, key.recipient).header).not.toBe(made.header);
+  });
+
+  it("needs no more than the start of a large file", async () => {
+    const key = oneTime();
+    const plain = randomBytes(3 * 65_536 + 7);
+    const large = ageEncrypt(plain, [keyOf("legacy").recipient, VECTOR.recipient]);
+    const made = ageHeaderFor(large.subarray(0, 4096), `# a comment\n${identity}\n`, key.recipient);
+    expect((await decrypt(withHeader(large, made), key.identity)).equals(plain)).toBe(true);
+  });
+
+  hybrid(`is made from a post-quantum key's file too ${needs}`, async () => {
+    const pq = keyOf("post-quantum");
+    const key = oneTime();
+    const sealed = ageEncrypt(Buffer.from("rows"), [pq.recipient]);
+    const made = ageHeaderFor(sealed, pq.identity, key.recipient);
+    expect((await decrypt(withHeader(sealed, made), key.identity)).toString()).toBe("rows");
+  });
+
+  it("refuses a wrong key, a changed or a cut header, and another kind of recipient", () => {
+    const { recipient } = oneTime();
+    const text = (run: () => unknown) => failure(run).text;
+    expect(failure(() => ageHeaderFor(file, oneTime().identity, recipient)).code).toBe(
+      "SECRETS_KEY_REJECTED",
+    );
+    const changed = Buffer.from(file);
+    // The last character of the MAC that holds six bits.
+    changed[SEALED.header - 3] = (changed[SEALED.header - 3] as number) ^ 1;
+    expect(text(() => ageHeaderFor(changed, identity, recipient))).toContain("was changed");
+    expect(text(() => ageHeaderFor(file.subarray(0, 100), identity, recipient))).toContain(
+      "is cut short",
+    );
+    expect(text(() => ageHeaderFor(Buffer.alloc(70_000, 65), identity, recipient))).toContain(
+      "has no age header",
+    );
+    expect(text(() => ageHeaderFor(Buffer.from("rows\n--- x\n"), identity, recipient))).toContain(
+      "is no age file",
+    );
+    const pq = shaped("age1pq", 1216);
+    expect(text(() => ageHeaderFor(file, identity, pq))).toContain("not an X25519 age recipient");
   });
 });
