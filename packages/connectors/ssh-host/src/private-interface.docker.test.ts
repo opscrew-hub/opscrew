@@ -42,7 +42,7 @@ const ADDRESS = "10.126.1.10/24";
 const BOOT = `set -eu
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq >/dev/null
-apt-get install -y -qq --no-install-recommends systemd systemd-sysv netplan.io iproute2 >/dev/null 2>&1
+apt-get install -y -qq --no-install-recommends systemd systemd-sysv dbus netplan.io iproute2 >/dev/null 2>&1
 mac=$(cat /sys/class/net/eth0/address)
 address=$(ip -4 -o addr show dev eth0 | awk '{ print $4 }')
 gateway=$(ip -4 route show default | awk '{ print $3 }')
