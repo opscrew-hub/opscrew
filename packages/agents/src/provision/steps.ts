@@ -31,7 +31,6 @@ import {
   clearDeployPause,
   type DeployPause,
   pinnedText,
-  readableDeployPause,
   rotationWindowText,
 } from "../shared/deploy-pause";
 import type { CloudflareSetup, GitHubSetup } from "./credentials";
@@ -288,6 +287,8 @@ export async function publishDeployment(
     agentNote?: string | undefined;
     /** What the app still needs in its own code, for the pull request. */
     appNote?: string | undefined;
+    /** What pauses the environment's deploys, when the command read it, for the pull request. */
+    paused?: DeployPause | undefined;
   },
 ): Promise<{ plan: DeployPlan; published: PublishResult }> {
   await writePlanIfChanged(deps, input.plan);
@@ -305,6 +306,7 @@ export async function publishDeployment(
     ...(input.recoveryCopy !== undefined ? { recoveryCopy: input.recoveryCopy } : {}),
     ...(input.agentNote !== undefined ? { agentNote: input.agentNote } : {}),
     appNote: input.appNote,
+    paused: input.paused,
   });
   return { plan: input.plan, published };
 }
@@ -384,17 +386,13 @@ export async function pausedMergeNote(
   return `The deploys of ${checkEnvironmentKey(plan)} are paused since ${pause.since}: ${pinnedText(pause)}. The merged files deploy only after ${deploys}.`;
 }
 
-/**
- * Reports {@link pausedMergeNote} for the environment's pause in GitHub, read without asking the
- * token for a new permission ({@link readableDeployPause}); nothing when no rollback or rotation
- * holds it.
- */
+/** Reports {@link pausedMergeNote}; nothing when no rollback or rotation pauses the deploys. */
 export async function reportPausedMerge(
   deps: Pick<PhaseDeps, "paths" | "reporter" | "redactor">,
   plan: DeployPlan,
-  github: Parameters<typeof readableDeployPause>[0],
+  pause: DeployPause | undefined,
 ): Promise<void> {
-  const note = await pausedMergeNote(deps, plan, await readableDeployPause(github, plan));
+  const note = await pausedMergeNote(deps, plan, pause);
   if (note !== undefined) deps.reporter.info(note);
 }
 

@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { FAKE_ZONE_ID, FakeZone } from "@opscrew/connector-cloudflare/testing";
 import { findExecutable } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
+import { DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
 import { DeployPlanSchema, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { previewProject } from "../previews/__fixtures__/plan";
@@ -239,6 +240,29 @@ describe.skipIf(!findExecutable("git"))("runDns", () => {
     expect(deps.reporter.text()).toContain(
       "until the pull request with the app's new Caddy site file",
     );
+  });
+
+  it("says in the pull request that a rollback pauses the deploys", async () => {
+    const { deps, github, services, git, root, bare } = await setup({ deployed: false });
+    await runProvision(deps, { services });
+    await mergedOnGitHub(git, root, bare);
+    github.variables.set(
+      DEPLOY_PAUSED_VARIABLE,
+      JSON.stringify({
+        "shop/prod": {
+          reason: "rollback",
+          since: "2026-10-11T11:00:00.000Z",
+          image: `sha256:${"ab".repeat(32)}`,
+          commit: "c".repeat(40),
+        },
+      }),
+    );
+    await runDns(deps, { domain: "shop.example.com", services });
+    const text = github.pulls[1]?.body ?? "";
+    expect(text).toContain(
+      "Deploys are paused after a rollback, so merging this doesn't deploy the app until `opscrew rollback --resume --deploy` resumes them.",
+    );
+    expect(text).not.toContain("Merging this deploys the app.");
   });
 
   it("does not warn when the domain and proxying stay the same", async () => {

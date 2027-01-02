@@ -14,7 +14,6 @@ import {
 } from "@opscrew/core";
 import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import {
-  CHECK_WORKFLOW_FILE,
   deploySecretName,
   hasPreviewGate,
   homeMode,
@@ -82,6 +81,7 @@ import {
   refreshRecoveryCopy,
 } from "../secrets";
 import { appBranchNames, numberedBranches } from "../shared/app-branches";
+import type { DeployPause } from "../shared/deploy-pause";
 import { consumeApprovedArtifacts } from "../shared/files";
 import { commitPaths, requireRunnablePipelines } from "../shared/pipeline-commit";
 import { onlyRecordsDiffer } from "../shared/provisioned-plan";
@@ -1326,6 +1326,8 @@ export interface DeploymentTextOptions {
   dependabot?: DependabotStep;
   agentNote?: string;
   appNote?: string | undefined;
+  /** What pauses the environment's deploys, when the command read it. */
+  paused?: DeployPause | undefined;
   /** The first setup's title; by default "OpsCrew: deployment infrastructure for <app>". */
   setupTitle?: string;
 }
@@ -1390,7 +1392,10 @@ export async function provisionProposal(
     facts,
     flag,
     before: [...router, ...appNoteLines(options.appNote), ...needed],
-    merge: [await mergeEffect({ root: deps.paths.root, plan, facts, flag }), ...appStopLines(plan)],
+    merge: [
+      await mergeEffect(deps, { plan, facts, flag, paused: options.paused }),
+      ...appStopLines(plan),
+    ],
     after: [
       ...(agentNote !== undefined ? [agentNote] : []),
       ...(workflowChanged ? reviewListLines(workflowItems(checks?.workflow), "label") : []),
@@ -1437,6 +1442,8 @@ export async function publishDeploySetup(
     agentNote?: string;
     /** What the app still needs in its own code (`DeploySetupBodyOptions.appNote`). */
     appNote?: string | undefined;
+    /** What pauses the environment's deploys, when the command read it. */
+    paused?: DeployPause | undefined;
     /**
      * Skip the unmigrated Docker-to-native runtime-switch guard when `opscrew game migrate`
      * itself publishes a migration or abort-restore pull request (issue #632).
@@ -1533,6 +1540,7 @@ export async function publishDeploySetup(
         ...(input.dependabot !== undefined ? { dependabot: input.dependabot } : {}),
         ...(input.agentNote !== undefined ? { agentNote: input.agentNote } : {}),
         appNote: input.appNote,
+        paused: input.paused,
       }),
     push: input.push,
     phase,

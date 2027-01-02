@@ -61,7 +61,7 @@ export async function deploymentProposal(
     folds: gitPlatformByCicdProvider(plan.cicd.provider).changeRequestText.folds,
     intro: own?.intro ?? [],
     before: input.before ?? [],
-    merge: input.merge ?? [await mergeEffect({ root: deps.paths.root, plan, facts, flag })],
+    merge: input.merge ?? [await mergeEffect(deps, { plan, facts, flag })],
     after: [...(newKey ? [oldCommitsNote(copy), ""] : []), ...(input.after ?? [])],
   });
   const subject = changeSubject({ plan, facts, copy, place });

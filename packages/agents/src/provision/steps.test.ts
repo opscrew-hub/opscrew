@@ -1,4 +1,3 @@
-import { OpsCrewError } from "@opscrew/core";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { splitPlan } from "../network/__fixtures__/plans";
@@ -53,38 +52,17 @@ describe("pausedMergeNote", () => {
 });
 
 describe("reportPausedMerge", () => {
-  const repo = (read: () => Promise<string | undefined>) => ({
-    api: { getRepoVariable: read },
-    owner: "acme",
-    repo: "shop",
-  });
-
-  it("reports the note for the pause GitHub holds", async () => {
+  it("reports the note for the pause", async () => {
     const deps = await createTestPhaseDeps();
-    await reportPausedMerge(
-      deps,
-      testPlan(),
-      repo(async () => JSON.stringify({ "shop/prod": PINNED })),
-    );
+    await reportPausedMerge(deps, testPlan(), PINNED);
     expect(deps.reporter.lines).toEqual([
       { level: "info", message: await pausedMergeNote(deps, testPlan(), PINNED) },
     ]);
   });
 
-  it("reports nothing when no rollback pins it, or the token cannot read the variable", async () => {
+  it("reports nothing without one", async () => {
     const deps = await createTestPhaseDeps();
-    await reportPausedMerge(
-      deps,
-      testPlan(),
-      repo(async () => undefined),
-    );
-    await reportPausedMerge(
-      deps,
-      testPlan(),
-      repo(async () => {
-        throw new OpsCrewError("CREDENTIALS_INVALID", "no Variables: read");
-      }),
-    );
+    await reportPausedMerge(deps, testPlan(), undefined);
     expect(deps.reporter.lines).toEqual([]);
   });
 });

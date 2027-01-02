@@ -4143,6 +4143,7 @@ async function provisionFlow(
           phase,
           branch: deployBranch,
           dependabot,
+          paused,
           ...(recovery !== undefined ? { recovery } : {}),
           ...(recoveryCopy !== undefined ? { recoveryCopy } : {}),
           agentNote: agentPullRequestParagraph(agent, connectionNames),

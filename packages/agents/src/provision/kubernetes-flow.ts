@@ -27,6 +27,7 @@ import type { UptimeStep } from "../check/uptime";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { approvalEntry, type PlanApproval } from "../shared";
+import { readableDeployPause } from "../shared/deploy-pause";
 import { approveAndWriteRenderedFiles, requireDashboardPart } from "../shared/files";
 import { provisionedPlanSha256 } from "../shared/provisioned-plan";
 import { warnUnavailableServerAgent } from "./agent-source";
@@ -556,9 +557,17 @@ async function publishPipeline(
     phase,
     ...(options.recovery !== undefined ? { recovery: options.recovery } : {}),
   };
+  // Read before the pull request, whose text says what its merge does while they are paused.
+  const paused = github === undefined ? undefined : await readableDeployPause(github, plan);
   const { published } =
     github !== undefined
-      ? await publishDeployment(deps, { ...publishing, github, branch: input.branch, dependabot })
+      ? await publishDeployment(deps, {
+          ...publishing,
+          github,
+          branch: input.branch,
+          dependabot,
+          paused,
+        })
       : await publishPlatformDeployment(deps, {
           ...publishing,
           setup: platform,
@@ -579,7 +588,7 @@ async function publishPipeline(
     );
   }
   if (github !== undefined) {
-    await reportPausedMerge(deps, plan, github);
+    await reportPausedMerge(deps, plan, paused);
     await resumeCheck(deps, github, plan, { command, phase });
   }
   return { ...published };

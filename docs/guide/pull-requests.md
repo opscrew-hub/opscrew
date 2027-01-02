@@ -28,7 +28,11 @@ Merging this deploys the app.
   files.
 - **What to do before you merge**, when there is something: secrets to store, your router's settings,
   repository variables to add.
-- **What merging does**: whether it [starts a deploy](when-deploys-run.md).
+- **What merging does**: whether it [starts a deploy](when-deploys-run.md). While a
+  [rollback](rollback.md#deploys-pause-after-a-rollback) or an unfinished
+  [rotation](credential-rotation.md) pauses the deploys, it names the command that ends the pause, when
+  the command that wrote the description knew of it. The description is as of the last push: it doesn't
+  change when the pause ends.
 
 ## Your own words stay
 

@@ -9,6 +9,7 @@ import {
   deployPauseOf,
   namedPauseHash,
   pinnedText,
+  readableDeployPause,
   restoreDeployPause,
   rotationPauseRefusal,
   rotationWindowText,
@@ -156,6 +157,18 @@ describe("the deploy pause", () => {
   it("reads no entry when the variable or the key is not there", async () => {
     expect(await deployPauseOf((await world()).github, testPlan())).toBeUndefined();
     expect(await deployPauseOf((await world(`{${STAGING}}`)).github, testPlan())).toBeUndefined();
+  });
+
+  it("counts as not paused when the token may not read the variable, and only then", async () => {
+    const reads = (error: Error) => ({
+      api: { getRepoVariable: () => Promise.reject(error) },
+      owner: "acme",
+      repo: "shop",
+    });
+    const refused = new OpsCrewError("CREDENTIALS_INVALID", "no Variables: read");
+    expect(await readableDeployPause(reads(refused), testPlan())).toBeUndefined();
+    const silent = new OpsCrewError("PROVIDER_ERROR", "no answer");
+    await expect(readableDeployPause(reads(silent), testPlan())).rejects.toBe(silent);
   });
 
   it.each([

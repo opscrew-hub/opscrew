@@ -41,6 +41,7 @@ import {
   type PlanApproval,
   writePlanIfChanged,
 } from "../../shared";
+import { readableDeployPause } from "../../shared/deploy-pause";
 import type { ServerlessProvisionInput } from "../index";
 import { requireSiteValues, storeSiteSecrets } from "../shared";
 import { requireFreeHostnames, requireOwnWorker, requireWorkersTokens } from "./checks";
@@ -335,6 +336,8 @@ export async function provisionCloudflareWorkers(
   });
 
   // 6. Commit, push and open the deploy-setup pull request.
+  // Read before the pull request, whose text says what its merge does while they are paused.
+  const paused = await readableDeployPause(github, plan);
   const published = await publishDeployment(deps, {
     git,
     github,
@@ -345,12 +348,13 @@ export async function provisionCloudflareWorkers(
     phase: "provision",
     branch,
     dependabot,
+    paused,
     ...(options.recovery !== undefined ? { recovery: options.recovery } : {}),
   });
   const merge = mergeDeploysNote(plan, published.published, storesSecrets);
   if (secretsStored && merge !== undefined) deps.reporter.info(merge);
   // While a rollback pins the environment, what this run merges deploys only once it resumes.
-  await reportPausedMerge(deps, plan, github);
+  await reportPausedMerge(deps, plan, paused);
   // The site is set up again: a pause of its check (a teardown) ends.
   await resumeCheck(deps, github, plan, { command, phase: "provision" });
   return {
