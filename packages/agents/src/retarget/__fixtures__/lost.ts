@@ -144,6 +144,7 @@ export async function lostWorld(options: LostWorldOptions = {}) {
         },
       };
   const copies = options.copies ?? {};
+  const { edge: _edge, ...beside } = placed.target as Record<string, unknown>;
   const copied: PlanWithoutNetwork =
     options.copies === undefined
       ? placed
@@ -154,7 +155,7 @@ export async function lostWorld(options: LostWorldOptions = {}) {
             ...(placed.servers ?? []),
             ...Object.keys(copies).map((name) => ({
               name,
-              target: placed.target as NonNullable<DeployPlan["servers"]>[number]["target"],
+              target: beside as unknown as NonNullable<DeployPlan["servers"]>[number]["target"],
             })),
           ],
         };

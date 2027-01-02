@@ -143,7 +143,7 @@ export async function balancedWorld(options: BalancedWorldOptions = {}) {
       return {
         ...plan,
         dns: { ...plan.dns, proxied: true },
-        security: { ...plan.security, httpAllowedFrom: "edge" },
+        security: { ...plan.security, httpAllowedFrom: "any" },
         scaling: ScalingSchema.parse({
           loadBalancer: {
             kind: without === "kind" || stage === "rollback" ? "edge" : "provider",
