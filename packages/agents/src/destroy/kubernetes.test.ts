@@ -80,6 +80,24 @@ async function deployed(tunnel: boolean) {
   return { ...project, services: { ...services, github: project.github }, events };
 }
 
+/** A restore's hold on the app, whoever took it, as the cluster has it. */
+function hold(cluster: FakeK8sCluster) {
+  cluster.put({
+    apiVersion: "v1",
+    kind: "ConfigMap",
+    metadata: {
+      name: "shop-hold",
+      labels: {
+        "app.kubernetes.io/managed-by": "opscrew",
+        "opscrew.dev/app": "shop",
+        "opscrew.dev/env": "prod",
+        "opscrew.dev/component": "hold",
+      },
+    },
+    data: { held: "restore" },
+  });
+}
+
 describe.skipIf(!findExecutable("git"))("destroy for a Kubernetes cluster", () => {
   it("removes the record first, then the namespace's resources and GitHub's secrets", async () => {
     const { deps, services, handler, events, github, cluster } = await deployed(false);
@@ -136,6 +154,18 @@ describe.skipIf(!findExecutable("git"))("destroy for a Kubernetes cluster", () =
     expect(asked).toHaveLength(1);
     expect(left()).toEqual(before);
     expect(deps.reporter.text()).toContain("Nothing is left to delete.");
+  });
+
+  it("deletes no record once another computer's restore holds the app", async () => {
+    const { deps, services, events, cluster } = await deployed(false);
+    const confirm = async () => {
+      hold(cluster);
+      return true;
+    };
+    await expect(runDestroy(deps, { services, confirm })).rejects.toThrow(
+      /A restore holds shop .* so nothing was deleted\./,
+    );
+    expect(events).toEqual([]);
   });
 
   it("changes nothing when the teardown isn't confirmed", async () => {
@@ -210,6 +240,21 @@ describe("destroy with a database in the namespace", () => {
     expect(remaining.join("\n")).not.toContain(DB);
   });
 
+  it.each([false, true])(
+    "names the data a restore set aside on the volume (--delete-data: %s)",
+    async (deleteData) => {
+      const { destroy, approval, cluster } = await withDatabase();
+      const volume = cluster.get("v1", "PersistentVolumeClaim", DB);
+      if (volume !== undefined) {
+        volume.metadata.annotations = { "opscrew.dev/set-aside": "before_1" };
+      }
+      const { remaining } = await destroy({ deleteData });
+      const named = `The volume "${DB}" may also hold the data from before a restore that didn't end, as "before_1".`;
+      expect(approval()).toContain(named);
+      expect(remaining.join("\n").includes(named)).toBe(!deleteData);
+    },
+  );
+
   it("deletes later what an earlier destroy kept", async () => {
     const { has, destroy } = await withDatabase();
     await destroy();
@@ -219,13 +264,7 @@ describe("destroy with a database in the namespace", () => {
 
   it("asks nothing while a restore holds the app", async () => {
     const { has, destroy, cluster, handler } = await withDatabase();
-    const labels = cluster.get("apps/v1", "StatefulSet", DB)?.metadata.labels;
-    cluster.put({
-      apiVersion: "v1",
-      kind: "ConfigMap",
-      metadata: { name: "shop-hold", labels: { ...labels, "opscrew.dev/component": "hold" } },
-      data: { held: "restore" },
-    });
+    hold(cluster);
     await expect(destroy({ deleteData: true })).rejects.toThrow("A restore holds shop (prod)");
     expect(handler.requests).toEqual([]);
     expect(has("PersistentVolumeClaim")).toBe(true);

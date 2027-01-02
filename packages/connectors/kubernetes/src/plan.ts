@@ -10,6 +10,7 @@ import {
   newVolumeWarning,
   OPSCREW_DATABASE_COMPONENT,
   OPSCREW_DATABASE_LABEL,
+  setAsideOn,
   volumeGrowthError,
   volumeProblem,
   withLiveClass,
@@ -140,6 +141,8 @@ export interface PlanK8sResult {
   readonly hasDestroy: boolean;
   /** Volumes of the app's databases, and their Secrets, that the plan has no place for: they stay. */
   readonly kept: readonly K8sResourceRef[];
+  /** The app's volumes that may hold data a restore set aside, with that data's name. */
+  readonly setAside: ReturnType<typeof setAsideOn>;
   readonly metricsAvailable?: boolean;
   /** The version of each of the plan's Secrets in the namespace, for {@link ApplyK8sOptions.seen}. */
   readonly seen: SeenSecrets;
@@ -943,6 +946,7 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
     preservedCiImages,
     hasDestroy: plan.prune.length > 0 || plan.action === "destroy",
     kept,
+    setAside: setAsideOn(ownVolumes),
     seen,
     ...(metricsAvailable !== undefined && { metricsAvailable }),
   };

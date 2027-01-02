@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   assertNotHeld,
   endK8sHold,
+  markSetAside,
   readK8sHold,
   runningWorkloads,
   startWorkloads,
@@ -26,6 +27,7 @@ const PLURALS: Record<string, string> = {
   deployments: "Deployment",
   cronjobs: "CronJob",
   pods: "Pod",
+  persistentvolumeclaims: "PersistentVolumeClaim",
 };
 const object = (kind: string, name: string, component: string, rest: object = {}) =>
   ({
@@ -125,6 +127,22 @@ describe("the hold on an app in a cluster", () => {
     expect(objects.size).toBe(1);
     await endK8sHold(client, NAMESPACE, taken);
     expect(await readK8sHold(client, NAMESPACE, OWNER)).toBeUndefined();
+  });
+
+  it("marks a volume that may hold data set aside, and takes only that mark away", async () => {
+    const claim = object("PersistentVolumeClaim", "shop-db-db", "database", {
+      metadata: { annotations: { "example.com/owner": "team" } },
+    });
+    const { client, objects } = namespace([claim]);
+    const annotations = () =>
+      objects.get("PersistentVolumeClaim shop-db-db")?.metadata.annotations ?? {};
+    await markSetAside(client, NAMESPACE, "shop-db-db", "before_1");
+    expect(annotations()).toEqual({
+      "example.com/owner": "team",
+      "opscrew.dev/set-aside": "before_1",
+    });
+    await markSetAside(client, NAMESPACE, "shop-db-db", undefined);
+    expect(annotations()).toEqual({ "example.com/owner": "team" });
   });
 });
 

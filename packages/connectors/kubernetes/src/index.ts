@@ -28,6 +28,7 @@ export {
   K8S_VOLUME_CLAIM,
   OPSCREW_DATABASE_COMPONENT,
   OPSCREW_DATABASE_LABEL,
+  OPSCREW_SET_ASIDE_ANNOTATION,
   waitForStatefulSet,
 } from "./database";
 export { databaseImage, type ObservedDatabase } from "./database-status";
@@ -68,6 +69,7 @@ export {
   endK8sHold,
   type HeldWorkload,
   type K8sHold,
+  markSetAside,
   OPSCREW_HOLD_COMPONENT,
   OPSCREW_HOLD_FIELD_MANAGER,
   readK8sHold,

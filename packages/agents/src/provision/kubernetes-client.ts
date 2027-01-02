@@ -427,6 +427,13 @@ const claimSize = (claim: K8sResource | undefined) =>
 export const keptText = (kept: PlanK8sResult["kept"]): string =>
   `${listText(kept.map(({ kind, name }) => `${kind}/${name}`))}. The volume has the database's data and the Secret its passwords.`;
 
+/** That a volume may also hold the data a restore set aside; empty when none does. */
+export const setAsideText = (setAside: PlanK8sResult["setAside"]): string[] =>
+  setAside.map(
+    ({ volume, data }) =>
+      `The volume "${volume}" may also hold the data from before a restore that didn't end, as "${data}".`,
+  );
+
 /**
  * What a plan does to the images of the databases in the namespace: each one that moves with both
  * versions, and each one that stays on an image OpsCrew doesn't know (124's rules).
@@ -502,6 +509,7 @@ function databaseNotes(planResult: PlanK8sResult, plan: DeployPlan): string[] {
   if (kept.length > 0) {
     notes.push(
       `Stays${planResult.plan.action === "destroy" ? "" : ", though the plan has no place for it"}: ${keptText(kept)}`,
+      ...setAsideText(planResult.setAside),
     );
   }
   return notes;
