@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ApprovalRequest, FetchLike, RemoteExec } from "@opscrew/contracts";
@@ -39,6 +39,8 @@ import { nextEdgeOriginTokenFile, rotateEdgeOriginToken } from "./edge-origin-to
 import { credentialsRecordFile, readCredentialsRecord } from "./record";
 
 const tempDirs: string[] = [];
+/** The hold says which run took it. */
+const HELD = /^rotation edge-origin-token:[0-9a-f]{16}$/;
 const API_KEY = fakeSecret("generic-password", "bunny-rotate-key");
 
 afterEach(async () => {
@@ -414,7 +416,7 @@ describe("third-party edge setup and zero-downtime edge-origin-token rotation (0
       // The host refuses the first secret: the server and the edge still have the old token alone.
       host.failing = ["OPSCREW_EDGE_ORIGIN_TOKEN"];
       await expect(run()).rejects.toThrow("The app stays held");
-      expect(hold.line).toBe("rotation edge-origin-token");
+      expect(hold.line).toMatch(HELD);
       expect(await readEdgeOriginToken(deps)).toEqual(both);
       expect(bunny.getCurrentToken()).toBe(oldToken);
       // The edge refuses: the server takes both.
@@ -426,7 +428,7 @@ describe("third-party edge setup and zero-downtime edge-origin-token rotation (0
       await expect(run()).rejects.toThrow("The app stays held");
       expect(bunny.getCurrentToken()).toBe(nextToken);
       expect(await readEdgeOriginToken(deps)).toEqual(both);
-      expect(hold.line).toBe("rotation edge-origin-token");
+      expect(hold.line).toMatch(HELD);
       await run();
       expect(hold.line).toBeUndefined();
       expect(host.secrets.get("OPSCREW_EDGE_ORIGIN_TOKEN")).toBe(nextToken);
@@ -448,12 +450,97 @@ describe("third-party edge setup and zero-downtime edge-origin-token rotation (0
       }
       // Not one request of a visitor is refused meanwhile: the server still takes the edge's token.
       expect(bunny.events).toEqual(before);
-      expect(hold.line).toBe("rotation edge-origin-token");
+      expect(hold.line).toMatch(HELD);
       expect(await readEdgeOriginToken(other)).toEqual({ current: oldToken });
       await run();
       expect(hold.line).toBeUndefined();
       expect(await readEdgeOriginToken(deps)).toEqual({ current: nextToken });
     });
+
+    /** A run that wrote its mark and was stopped before it had the hold. */
+    const stoppedBeforeTheHold = async ({
+      hold,
+      clock,
+      run,
+    }: Pick<Awaited<ReturnType<typeof onHost>>, "hold" | "clock" | "run">) => {
+      const stopped = new Promise<void>((resolve) => {
+        clock.sleep = () => {
+          resolve();
+          return new Promise(() => {});
+        };
+      });
+      void run();
+      await stopped;
+      hold.line = undefined;
+      clock.sleep = async () => {};
+    };
+
+    it("never takes another computer's hold for the one its own stopped run was about to take", async () => {
+      const world = await onHost("forgejo");
+      const { deps, bunny, hold, refuseLast, run, runOn } = world;
+      await stoppedBeforeTheHold(world);
+      const other = await makeDeps(true);
+      await writeEdgeOriginToken(other, { current: oldToken });
+      refuseLast();
+      await expect(runOn(other, 0x33)).rejects.toThrow("The app stays held");
+      const [others, line] = ["33".repeat(32), hold.line];
+      expect(bunny.getCurrentToken()).toBe(others);
+      const before = [...bunny.events];
+      await expect(run()).rejects.toThrow("began on another computer");
+      expect(bunny.events).toEqual(before);
+      expect(hold.line).toBe(line);
+      expect(await readEdgeOriginToken(deps)).toEqual({ current: oldToken });
+      await runOn(other, 0x33);
+      expect(hold.line).toBeUndefined();
+      expect(bunny.getCurrentToken()).toBe(others);
+    });
+
+    it("goes on with its own token after a run that was stopped before it had the hold", async () => {
+      const world = await onHost("gitea");
+      await stoppedBeforeTheHold(world);
+      await world.run();
+      expect(world.hold.line).toBeUndefined();
+      expect(await readEdgeOriginToken(world.deps)).toEqual({ current: nextToken });
+    });
+
+    it("is refused when another computer began while this one waited for its approval", async () => {
+      const { deps, bunny, host, hold, run } = await onHost("forgejo");
+      const others = `rotation edge-origin-token:${"b".repeat(16)}`;
+      // Looked at once before the approval: what this run sees of a hold then is out of date.
+      const list = host.listPipelineRuns.bind(host);
+      host.listPipelineRuns = async () => {
+        hold.line = others;
+        return list();
+      };
+      await expect(run()).rejects.toThrow("began on another computer");
+      expect(bunny.events).toEqual([]);
+      expect(hold.line).toBe(others);
+      expect(await readEdgeOriginToken(deps)).toEqual({ current: oldToken });
+    });
+
+    it.each(["both tokens", "its mark"] as const)(
+      "never takes over a hold that doesn't say whose it is, and names the way out (it keeps %s)",
+      async (kept) => {
+        const { deps, bunny, hold, run } = await onHost("forgejo");
+        const both = { current: nextToken, previous: oldToken };
+        if (kept === "both tokens") await writeEdgeOriginToken(deps, both);
+        else await writeFile(nextEdgeOriginTokenFile(deps), `${nextToken}\nbegun\n`);
+        hold.line = "rotation edge-origin-token";
+        await expect(run()).rejects.toMatchObject({
+          message: expect.stringContaining("doesn't say which computer began it"),
+          hint: expect.stringContaining(
+            "delete .snapshots/.held in the app's folder on its server",
+          ),
+        });
+        expect(bunny.events).toEqual([]);
+        expect(hold.line).toBe("rotation edge-origin-token");
+        // The way out it names.
+        hold.line = undefined;
+        await run();
+        expect(bunny.getCurrentToken()).toBe(nextToken);
+        expect(await readEdgeOriginToken(deps)).toEqual({ current: nextToken });
+      },
+    );
 
     it("is refused before anything is asked where another computer has rotated it since", async () => {
       const { deps, bunny, run } = await onHost("forgejo");
@@ -477,7 +564,7 @@ describe("third-party edge setup and zero-downtime edge-origin-token rotation (0
       });
       void run();
       await killed;
-      expect(hold.line).toBe("rotation edge-origin-token");
+      expect(hold.line).toMatch(HELD);
       expect(await readEdgeOriginToken(deps)).toEqual({ current: oldToken });
       clock.sleep = async () => {};
       await run();
@@ -495,7 +582,7 @@ describe("third-party edge setup and zero-downtime edge-origin-token rotation (0
         return list();
       };
       await expect(run()).rejects.toThrow("It may have read the old secrets. The app stays held");
-      expect(hold.line).toBe("rotation edge-origin-token");
+      expect(hold.line).toMatch(HELD);
       // The secrets have changed: what is left is the wait and the hold.
       expect(await readEdgeOriginToken(deps)).toEqual({ current: nextToken });
       bunny.events.length = 0;
@@ -516,9 +603,15 @@ describe("third-party edge setup and zero-downtime edge-origin-token rotation (0
       const refused = "does not use a shared-header edge provider";
       await expect(runOn(deps, 0x22, without)).rejects.toThrow(refused);
       expect(bunny.events).toEqual([]);
-      hold.line = "rotation edge-origin-token";
-      await expect(runOn(deps, 0x22, without)).rejects.toThrow("OpsCrew ended that");
-      expect(bunny.events).toEqual(["app release"]);
+      for (const line of [
+        "rotation edge-origin-token",
+        `rotation edge-origin-token:${"a".repeat(16)}`,
+      ]) {
+        hold.line = line;
+        await expect(runOn(deps, 0x22, without), line).rejects.toThrow("OpsCrew ended that");
+        expect(hold.line, line).toBeUndefined();
+      }
+      expect(bunny.events).toEqual(["app release", "app release"]);
       expect(hold.line).toBeUndefined();
       // Another operation's stays.
       hold.line = "rotation access-token";
@@ -582,7 +675,7 @@ describe("third-party edge setup and zero-downtime edge-origin-token rotation (0
         },
       } as unknown as GitHubApi;
       const edge = fakeRemote(events, []);
-      const runOn = (computer: PhaseDeps, on: DeployPlan = plan) =>
+      const runOn = (computer: PhaseDeps, on: DeployPlan = plan, byte = 0x22) =>
         rotateEdgeOriginToken(computer, on, {
           resourceId: "55",
           fetch: bunny.fetch,
@@ -596,7 +689,7 @@ describe("third-party edge setup and zero-downtime edge-origin-token rotation (0
             state.now += ms;
           },
           now: () => state.now,
-          randomBytes: () => Buffer.alloc(32, 0x22),
+          randomBytes: () => Buffer.alloc(32, byte),
         });
       const run = () => runOn(deps);
       return { deps, plan, bunny, events, hold, values, state, runs, run, runOn };
@@ -657,7 +750,7 @@ describe("third-party edge setup and zero-downtime edge-origin-token rotation (0
         if (bunny.getCurrentToken() === oldToken) return false;
         ends ??= state.now + 60_000;
         if (state.now >= ends) return false;
-        expect(hold.line).toBe("rotation edge-origin-token");
+        expect(hold.line).toMatch(HELD);
         return true;
       };
       await run();
@@ -670,7 +763,7 @@ describe("third-party edge setup and zero-downtime edge-origin-token rotation (0
       await expect(run()).rejects.toThrow(
         "The app's deploys stay paused (OPSCREW_DEPLOY_PAUSED) until `opscrew rotate edge-origin-token` finishes. So does the app's hold",
       );
-      expect(hold.line).toBe("rotation edge-origin-token");
+      expect(hold.line).toMatch(HELD);
       const paused = JSON.parse(state.variable ?? "{}") as Record<string, { hash: string }>;
       const hash = namedPauseHash("edge-origin-token", "prod", plan.app.name);
       expect(Object.values(paused)).toEqual([
@@ -698,6 +791,33 @@ describe("third-party edge setup and zero-downtime edge-origin-token rotation (0
       const without = { ...plan, security: { ...plan.security, httpAllowedFrom: "any" as const } };
       await expect(runOn(other, without)).rejects.toThrow("OpsCrew ended that");
       expect(events).toEqual(["resume"]);
+      expect(state.variable).toBeUndefined();
+    });
+
+    it("never takes another computer's pause for its own stopped run's, without a hold either", async () => {
+      const { deps, plan, bunny, events, hold, state, run, runOn } = await onGitHub();
+      // This computer's run was stopped before it paused anything.
+      const mark = `${nextToken}\nbegun ${"2".repeat(16)}\n`;
+      await writeFile(nextEdgeOriginTokenFile(deps), mark);
+      // Another one changed everything and ended its hold, but not the pause.
+      const other = await makeDeps(true);
+      await writeEdgeOriginToken(other, { current: oldToken });
+      let paused: string | undefined;
+      hold.refusesNew = () => {
+        paused = state.variable;
+        return false;
+      };
+      await runOn(other, plan, 0x33);
+      state.variable = paused;
+      expect(JSON.stringify(paused)).toContain("3".repeat(16));
+      events.length = 0;
+      await expect(run()).rejects.toThrow("began on another computer");
+      expect(events).toEqual([]);
+      expect(bunny.getCurrentToken()).toBe("33".repeat(32));
+      // The same pause with this computer's run in it is its own.
+      state.variable = paused?.replaceAll("3".repeat(16), "2".repeat(16));
+      await run();
+      expect(bunny.getCurrentToken()).toBe(nextToken);
       expect(state.variable).toBeUndefined();
     });
 

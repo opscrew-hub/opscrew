@@ -18,6 +18,8 @@ import {
   HOLD_FILE,
   holdLine,
   holdTest,
+  type NamedRotation,
+  namedHoldOf,
   OpsCrewError,
   parseHold,
   replaceNames,
@@ -225,12 +227,42 @@ export async function heldSince(
   plan: DeployPlan,
   holder: Holder,
 ): Promise<string | undefined> {
+  const line = await readHold(shell, plan, ours(holder), holder.again);
+  const mine = lineOf(holder, "");
+  return line.startsWith(mine) ? line.slice(mine.length) : undefined;
+}
+
+/**
+ * The hold of the rotation `name` on `shell`'s server, whichever run took it: that run's id where the
+ * hold says one (read-only); `undefined` without such a hold, or without the app's folder there.
+ * @throws OpsCrewError as {@link heldSince} does.
+ */
+export async function heldByNamed(
+  shell: MoveShell,
+  plan: DeployPlan,
+  name: NamedRotation,
+  again: string,
+): Promise<{ run?: string } | undefined> {
+  const line = shellQuote(holdLine("rotation", name));
+  const hold = parseHold(await readHold(shell, plan, `${line} | ${line}:*`, again));
+  const found = hold.by === "rotation" ? namedHoldOf(hold.id) : undefined;
+  if (found?.name !== name) return undefined;
+  return found.run === undefined ? {} : { run: found.run };
+}
+
+/** The first line of the hold on `shell`'s server when it matches the sh `case` `pattern`, else "". */
+async function readHold(
+  shell: MoveShell,
+  plan: DeployPlan,
+  pattern: string,
+  again: string,
+): Promise<string> {
   const read = await shell.remote.run("sh -s", {
     input: [
       "# opscrew: read the app's hold",
       `cd ${appDir(plan)} 2> /dev/null || { [ ! -d ${appDir(plan)} ]; exit; }`,
       `if ${holdTest()}; then`,
-      `  case "$(head -n 1 ${HOLD_FILE})" in ${ours(holder)}) head -n 1 ${HOLD_FILE} ;; esac`,
+      `  case "$(head -n 1 ${HOLD_FILE})" in ${pattern}) head -n 1 ${HOLD_FILE} ;; esac`,
       "fi",
       "",
     ].join("\n"),
@@ -240,12 +272,10 @@ export async function heldSince(
     throw new OpsCrewError(
       "COMMAND_FAILED",
       `Could not read on ${serverWords(shell.name)} whether something holds the app`,
-      { hint: `Check that the server answers, then run \`${holder.again}\` again.` },
+      { hint: `Check that the server answers, then run \`${again}\` again.` },
     );
   }
-  const line = read.stdout.trim();
-  const mine = lineOf(holder, "");
-  return line.startsWith(mine) ? line.slice(mine.length) : undefined;
+  return read.stdout.trim();
 }
 
 /**

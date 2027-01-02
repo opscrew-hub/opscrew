@@ -129,7 +129,8 @@ const HEX_64 = /^[0-9a-f]{64}$/;
 /**
  * Staged next token beside `generated_values.json` (0600) so non-interactive `--approve <hash>`
  * reruns get the same plan hash without mutating `generated_values.json` before approval. A second
- * line, {@link BEGUN}, says that this computer's run took the app's hold for it.
+ * line, {@link BEGUN} and the run's id, says that this computer's run began to take the app's hold
+ * for it. The hold says that id too, so another computer's is never taken for this one's.
  */
 export function nextEdgeOriginTokenFile(deps: Pick<PhaseDeps, "paths">): string {
   return `${generatedValuesFile(deps)}.edge-origin-token.next`;
@@ -137,10 +138,15 @@ export function nextEdgeOriginTokenFile(deps: Pick<PhaseDeps, "paths">): string 
 
 const BEGUN = "begun";
 
-/** The staged token, and whether this computer's run took the app's hold for it. */
-async function readStaged(file: string): Promise<{ token?: string; begun: boolean }> {
-  const [token = "", mark] = ((await readTextIfExists(file)) ?? "").trim().split(/\r?\n/);
-  return HEX_64.test(token) ? { token, begun: mark === BEGUN } : { begun: false };
+/** The line of a run that began, with its id. One without an id says nothing of whose hold it is. */
+const BEGUN_LINE = new RegExp(`^${BEGUN} ([0-9a-f]{16})$`);
+
+/** The staged token, and this computer's run that began to take the app's hold for it. */
+async function readStaged(file: string): Promise<{ token?: string; run?: string }> {
+  const [token = "", mark = ""] = ((await readTextIfExists(file)) ?? "").trim().split(/\r?\n/);
+  if (!HEX_64.test(token)) return {};
+  const run = BEGUN_LINE.exec(mark)?.[1];
+  return { token, ...(run === undefined ? {} : { run }) };
 }
 
 const RELOAD_COMMAND: Record<EdgeProxy, string> = {
@@ -294,8 +300,20 @@ export async function rotateEdgeOriginToken(
       ? undefined
       : await moveShell(deps, plan, shell, APP_SERVER);
   if (app !== undefined) await requireAppFolder(deps, app, plan, command);
-  const left = app === undefined ? undefined : await leftHold(deps, plan, options, named, app);
-  if (left !== undefined && existing.previous === undefined && !staged.begun) {
+  /** What an earlier run left: only this computer's own is gone on with, by the run's id in it. */
+  const ownLeft = async (): Promise<boolean> => {
+    const left = app === undefined ? undefined : await leftHold(deps, plan, options, named, app);
+    if (left === undefined) return false;
+    if (left.runs.includes(undefined)) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `An earlier run of this rotation has not finished, and what it left doesn't say which computer began it: ${displayName} may already send a token only that computer has. Nothing was changed.`,
+        {
+          hint: `On the computer that began it, ${left.byHand}, then run \`${command}\`: it goes on with the tokens it keeps. Only if that computer is lost, do both here; the app may refuse requests until it has finished.`,
+        },
+      );
+    }
+    if (left.runs.every((run) => run === staged.run)) return true;
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `An earlier run of this rotation began on another computer and has not finished: ${displayName} may already send a token only that computer has. Nothing was changed.`,
@@ -303,30 +321,31 @@ export async function rotateEdgeOriginToken(
         hint: `Run \`${command}\` there to finish it, then \`opscrew secrets restore\` here. Only if that computer is lost: ${left.byHand}, then run \`${command}\` here; the app may refuse requests until it has finished.`,
       },
     );
-  }
+  };
+  const goesOn = await ownLeft();
+  const random = options.randomBytes ?? nodeRandomBytes;
+  const id = staged.run ?? Buffer.from(random(8)).toString("hex").slice(0, 16);
   // Every value has changed and only the wait for the deploys, or the hold's end, is left.
-  const finishing =
-    left !== undefined &&
-    existing.previous === undefined &&
-    staged.begun &&
-    staged.token === existing.current;
+  const finishing = goesOn && existing.previous === undefined && staged.token === existing.current;
 
   // B4: If an earlier rotation stopped after recording `previous`, resume with that exact pair so
   // the token the edge may still be sending is never dropped. Otherwise stage `next` in a separate
   // 0600 file before approval (without touching `generated_values.json`) so a non-interactive
   // `--approve <hash>` rerun computes the exact same plan hash.
   const resuming = existing.previous !== undefined;
-  const stage = async (token: string, begun: boolean) => {
+  const stage = async (token: string, run?: string) => {
     await mkdir(dirname(nextFile), { recursive: true, mode: 0o700 });
-    await writeFileAtomic(nextFile, `${token}\n${begun ? `${BEGUN}\n` : ""}`, { mode: 0o600 });
+    await writeFileAtomic(nextFile, `${token}\n${run === undefined ? "" : `${BEGUN} ${run}\n`}`, {
+      mode: 0o600,
+    });
   };
   let next: string;
   if (resuming || finishing) {
     next = existing.current;
   } else {
     const kept = staged.token === existing.current ? undefined : staged.token;
-    next = kept ?? generateEdgeOriginToken(options.randomBytes ?? nodeRandomBytes);
-    if (kept !== next) await stage(next, false);
+    next = kept ?? generateEdgeOriginToken(random);
+    if (kept !== next) await stage(next);
   }
   const previous = existing.previous ?? existing.current;
   deps.redactor.addLiteral(next, "edge-origin-token");
@@ -520,12 +539,16 @@ export async function rotateEdgeOriginToken(
       options,
       {
         ...run,
+        id,
         app,
         unseen: unseen !== undefined,
         // Until the pair is kept, this alone says that the hold is this computer's.
-        ...(staged.begun
-          ? {}
-          : { begins: () => stage(next, true), onUnchanged: () => stage(next, false) }),
+        begins: async () => {
+          // Another computer may have begun while this run waited for its approval.
+          await ownLeft();
+          await stage(next, id);
+        },
+        onUnchanged: () => stage(next),
       },
       async () => {
         if (!secretsOnServer(plan) && !finishing) await host?.limit();

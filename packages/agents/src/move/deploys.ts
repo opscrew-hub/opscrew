@@ -98,6 +98,8 @@ export async function withDeploysPausedUntilDone<T>(
   rotation: {
     command: string;
     hash: string;
+    /** The run, where its pause says which one it is. */
+    run?: string;
     restore?: { server: string };
     ready?: () => Promise<void>;
   },
@@ -107,6 +109,7 @@ export async function withDeploysPausedUntilDone<T>(
     reason: "rotation",
     since: deps.clock.now().toISOString(),
     hash: rotation.hash,
+    ...(rotation.run === undefined ? {} : { run: rotation.run }),
     ...(rotation.restore === undefined ? {} : { restore: rotation.restore }),
   });
   try {

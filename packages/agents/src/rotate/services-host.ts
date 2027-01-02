@@ -16,6 +16,7 @@ import {
   HOLD_FILE,
   listText,
   type NamedRotation,
+  namedHoldId,
   OpsCrewError,
   realSleep,
 } from "@opscrew/core";
@@ -41,7 +42,7 @@ import type { ProvisionServices } from "../provision/types";
 import {
   HeldByOtherError,
   type Holder,
-  heldSince,
+  heldByNamed,
   releaseHold,
   takeHold,
 } from "../shared/app-hold";
@@ -361,6 +362,8 @@ export function heldDeploysText({ platform }: RotationRepository, app = true): s
 
 /** What an earlier run of a rotation with a name left behind: the app's hold, GitHub's pause or both. */
 export interface LeftHold {
+  /** The run that left each of them; `undefined` for one that doesn't say. */
+  runs: (string | undefined)[];
   /** How to end them by hand, in the middle of a sentence. */
   byHand: string;
   end(): Promise<void>;
@@ -374,21 +377,26 @@ export async function leftHold(
   { name, again }: Pick<NamedRun, "name" | "again">,
   app: MoveShell | undefined,
 ): Promise<LeftHold | undefined> {
-  const holder: Holder = { by: "rotation", what: name, again };
-  const held = app !== undefined && (await heldSince(app, plan, holder)) !== undefined;
+  const hold = app === undefined ? undefined : await heldByNamed(app, plan, name, again);
   const pause = github === undefined ? undefined : await deployPauseOf(github, plan);
   const paused =
     pause?.reason === "rotation" &&
-    pause.hash === namedPauseHash(name, deps.paths.environment, plan.app.name);
-  if (!held && !paused) return undefined;
+    pause.hash === namedPauseHash(name, deps.paths.environment, plan.app.name)
+      ? pause
+      : undefined;
+  if (hold === undefined && paused === undefined) return undefined;
   const key = checkEnvironmentKey(plan);
   return {
+    runs: [...(hold === undefined ? [] : [hold.run]), ...(paused ? [paused.run] : [])],
     byHand: listText([
-      ...(held ? [`delete ${HOLD_FILE} in the app's folder on its server`] : []),
+      ...(hold !== undefined ? [`delete ${HOLD_FILE} in the app's folder on its server`] : []),
       ...(paused ? [`remove ${key} from the repository variable ${DEPLOY_PAUSED_VARIABLE}`] : []),
     ]),
     end: async () => {
-      if (held) await releaseHold(deps, app, plan, holder);
+      if (app !== undefined && hold !== undefined) {
+        const what = namedHoldId(name, hold.run);
+        await releaseHold(deps, app, plan, { by: "rotation", what, again });
+      }
       if (paused && github !== undefined) await resumeDeploys(deps, github, plan, "rotation");
     },
   };
@@ -433,6 +441,8 @@ export async function leftHoldEnded(...args: Parameters<typeof endLeftHold>): Pr
 export interface NamedRun {
   /** The credential, which its hold says ({@link NAMED_ROTATIONS}). */
   name: NamedRotation;
+  /** This run's id, where only the computer that began may go on: its hold and its pause say it. */
+  id?: string;
   /** `opscrew rotate <name> [flags]`. */
   again: string;
   flags: string;
@@ -440,7 +450,7 @@ export interface NamedRun {
   app: MoveShell | undefined;
   /** OpsCrew can't see the host's deploys: its approval said so. */
   unseen: boolean;
-  /** Called right before the first pause or hold. */
+  /** Called right before the first pause or hold; what it throws stops the run there. */
   begins?(): Promise<void>;
   /** Called when it stopped before `window`, and everything this run took is gone again. */
   onUnchanged?(): Promise<void>;
@@ -459,12 +469,13 @@ export async function withDeploysHeld(
   input: NamedRun,
   window: () => Promise<void>,
 ): Promise<void> {
-  const { name, again, flags, app, unseen } = input;
+  const { name, id, again, flags, app, unseen } = input;
+  const what = namedHoldId(name, id);
   const { github, platform } = at;
   const begins = async () => input.begins?.();
   const onUnchanged = async () => input.onUnchanged?.();
   const run: HeldRun = {
-    hash: name,
+    hash: what,
     again,
     flags,
     undo: false,
@@ -478,8 +489,7 @@ export async function withDeploysHeld(
     onUnchanged,
   };
   const release = async () => {
-    if (app !== undefined)
-      await releaseHold(deps, app, plan, { by: "rotation", what: name, again });
+    if (app !== undefined) await releaseHold(deps, app, plan, { by: "rotation", what, again });
   };
   /** `window`, then `settled`, a wait for the deploys that may have read the old secrets. */
   const held = async (kept: string, settled: () => Promise<void>) => {
@@ -532,6 +542,7 @@ export async function withDeploysHeld(
       {
         command: again,
         hash: namedPauseHash(name, deps.paths.environment, plan.app.name),
+        ...(id === undefined ? {} : { run: id }),
         ...(app === undefined ? {} : { ready }),
       },
       () => {

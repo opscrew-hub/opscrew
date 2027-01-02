@@ -436,6 +436,21 @@ export const NAMED_ROTATIONS = ["access-token", "edge-origin-token"] as const;
 export type NamedRotation = (typeof NAMED_ROTATIONS)[number];
 
 /**
+ * The id of a named rotation's hold: its name, and with `run` the run that took it, so that only the
+ * computer that knows that run goes on under it.
+ */
+export function namedHoldId(name: NamedRotation, run?: string): string {
+  return run === undefined ? name : `${name}:${run}`;
+}
+
+/** The named rotation whose hold has this `id` ({@link namedHoldId}), and its run where it says one. */
+export function namedHoldOf(id: string): { name: NamedRotation; run?: string } | undefined {
+  const name = NAMED_ROTATIONS.find((one) => id === one || id.startsWith(`${one}:`));
+  if (name === undefined) return undefined;
+  return id === name ? { name } : { name, run: id.slice(name.length + 1) };
+}
+
+/**
  * Where each is finished, after a verb: nothing where any computer can go on, and the one that
  * began where only it may know the value in use.
  */
@@ -444,7 +459,7 @@ export const FINISH_NAMED_ROTATION: Readonly<Record<NamedRotation, string>> = {
   "edge-origin-token": " on the computer that began it",
 };
 
-/** What {@link HOLD_FILE} says while `by` with this id holds the app (a rotation: its plan's hash, or its name in {@link NAMED_ROTATIONS}). */
+/** What {@link HOLD_FILE} says while `by` with this id holds the app (a rotation: its plan's hash, or {@link namedHoldId}). */
 export function holdLine(by: "rotation" | "move" | "promotion" | "encryption", id: string): string {
   if (!HOLD_ID.test(id)) throw new Error("A hold's id has only letters, digits and . _ : -");
   return `${by} ${id}`;
@@ -478,7 +493,7 @@ export function describeHold(
       };
     }
     case "rotation": {
-      const named = NAMED_ROTATIONS.find((name) => name === hold.id);
+      const named = namedHoldOf(hold.id)?.name;
       if (named !== undefined) {
         return {
           who: "A credential rotation",

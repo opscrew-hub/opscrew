@@ -52,6 +52,8 @@ export type DeployPause =
       since: string;
       /** The hash of the rotation's plan, which this computer's unfinished rotation names too. */
       hash: string;
+      /** The run that paused, where only the computer that knows it may go on (`namedHoldId`). */
+      run?: string;
       /** Set when a whole-server restore paused (`opscrew restore --server <server>` ends it). */
       restore?: { server: string };
     }
@@ -79,6 +81,7 @@ export const DeployPauseSchema: z.ZodType<DeployPause> = z.discriminatedUnion("r
     reason: z.literal("rotation"),
     since: z.string(),
     hash: z.string().regex(/^[0-9a-f]{64}$/),
+    run: z.string().optional(),
     restore: z.object({ server: z.string() }).optional(),
   }),
   z.object({
@@ -172,11 +175,12 @@ function stored(entry: DeployPause): DeployPause {
   if (entry.reason === "postgres-rebuild")
     return { reason: entry.reason, since: entry.since, hash: entry.hash };
   if (entry.reason === "rotation") {
-    const { since, hash, restore } = entry;
+    const { since, hash, run, restore } = entry;
     return {
       reason: "rotation",
       since,
       hash,
+      ...(run !== undefined ? { run } : {}),
       ...(restore !== undefined ? { restore: { server: restore.server } } : {}),
     };
   }
