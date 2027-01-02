@@ -49,8 +49,8 @@ import {
   PlanRefusedError,
 } from "../shared";
 import {
-  accessTokenPauseHash,
   type DeployPause,
+  namedPauseOf,
   rotationPauseRefusal,
 } from "../shared/deploy-pause";
 import { requireSamePoolId } from "../shared/pool-id";
@@ -212,10 +212,10 @@ async function begunHere(deps: Pick<PhaseDeps, "paths" | "redactor">) {
     : pending;
 }
 
-/** The pause of a rotation that changes the app's settings; the Access token's doesn't. */
+/** The pause of a rotation that changes the app's settings; one with a name of its own (`NAMED_ROTATIONS`) doesn't. */
 function pausedByRotation(deps: Pick<PhaseDeps, "paths">, { plan, paused }: PoolRemovalInput) {
   return paused?.reason === "rotation" &&
-    paused.hash !== accessTokenPauseHash(deps.paths.environment, plan.app.name)
+    namedPauseOf(paused.hash, deps.paths.environment, plan.app.name) === undefined
     ? paused
     : undefined;
 }

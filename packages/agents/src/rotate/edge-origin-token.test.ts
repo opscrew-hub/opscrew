@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ApprovalRequest, FetchLike, RemoteExec } from "@opscrew/contracts";
 import { fakeSecret } from "@opscrew/core/testing";
-import { OPENLITESPEED_COMMAND } from "@opscrew/iac-templates";
+import { checkEnvironmentKey, OPENLITESPEED_COMMAND } from "@opscrew/iac-templates";
 import { DeployPlanSchema, workflowPathFor } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import type { PhaseDeps } from "../context";
@@ -15,8 +15,10 @@ import {
   syncEdgeOriginHeader,
   writeEdgeOriginToken,
 } from "../provision/edge-origin-token";
+import type { GitHubApi } from "../provision/types";
 import { ensureStatePassphrase, recordServerAddress } from "../shared";
 import { FakeHold } from "../shared/__fixtures__/app-hold";
+import { namedPauseHash } from "../shared/deploy-pause";
 import { ensureDeployKey } from "../shared/ssh-keys";
 import {
   createTestPhaseDeps,
@@ -400,6 +402,146 @@ describe("third-party edge setup and zero-downtime edge-origin-token rotation (0
       hold.line = `rotation ${"a".repeat(64)}`;
       await expect(run()).rejects.toThrow("A credential rotation holds the app");
       expect(bunny.events).toEqual([]);
+      expect(await readEdgeOriginToken(deps)).toEqual({ current: oldToken });
+    });
+  });
+
+  describe("on GitHub (#775)", () => {
+    const [oldToken, nextToken] = ["11".repeat(32), "22".repeat(32)] as [string, string];
+    const SECRET = "OPSCREW_EDGE_ORIGIN_TOKEN";
+
+    async function onGitHub(given: { failUpsertOnce?: boolean } = {}) {
+      const plan = bunnyPlan("bunny");
+      const deps = await makeDeps(true);
+      await writeEdgeOriginToken(deps, { current: oldToken });
+      const bunny = fakeBunnyApi({ initialToken: oldToken, ...given });
+      const { events } = bunny;
+      const hold = new FakeHold((step) => events.push(`app ${step}`));
+      const values: string[] = [];
+      const state = { variable: undefined as string | undefined, now: 0 };
+      const runs = { running: () => false };
+      const api = {
+        getRepoVariable: async () => state.variable,
+        setRepoVariable: async (_owner: string, _repo: string, _name: string, value: string) => {
+          state.variable = value;
+          events.push("pause");
+        },
+        deleteRepoVariable: async () => {
+          state.variable = undefined;
+          events.push("resume");
+        },
+        listWorkflowRuns: async () => (runs.running() ? [{ status: "in_progress" }] : []),
+        setActionsSecret: async (_owner: string, _repo: string, name: string, value: string) => {
+          values.push(value);
+          events.push(`secret ${name}`);
+        },
+      } as unknown as GitHubApi;
+      const edge = fakeRemote(events, []);
+      const run = () =>
+        rotateEdgeOriginToken(deps, plan, {
+          resourceId: "55",
+          fetch: bunny.fetch,
+          github: { api, owner: "acme", repo: "shop" },
+          remote: (address) => ({
+            host: address,
+            run: async (command, options) =>
+              hold.answer(command, options?.input) ?? edge(address).run(command, options),
+          }),
+          sleep: async (ms) => {
+            state.now += ms;
+          },
+          now: () => state.now,
+          randomBytes: () => Buffer.alloc(32, 0x22),
+        });
+      return { deps, plan, bunny, events, hold, values, state, runs, run };
+    }
+    const CHANGES = [
+      `secret ${SECRET}`,
+      "server:dual-accept",
+      "edge:set:222222",
+      "server:narrow",
+      `secret ${SECRET}`,
+    ];
+
+    it("pauses the deploys and holds the app from the first change to the last", async () => {
+      const { deps, events, hold, values, state, run } = await onGitHub();
+      await run();
+      expect(events).toEqual(["pause", "app hold", ...CHANGES, "app release", "resume"]);
+      expect(values).toEqual([`${nextToken}\n${oldToken}`, nextToken]);
+      expect(hold.line).toBeUndefined();
+      expect(state.variable).toBeUndefined();
+      expect(await readEdgeOriginToken(deps)).toEqual({ current: nextToken });
+    });
+
+    it.each(["before the pause", "between the pause and the hold"] as const)(
+      "waits for a deploy that started %s, which may write the old token back",
+      async (when) => {
+        const { deps, bunny, events, hold, state, runs, run } = await onGitHub();
+        const before = when === "before the pause";
+        let ends = Number.POSITIVE_INFINITY;
+        runs.running = () => state.now < ends && (before || hold.line !== undefined);
+        // It doesn't end: nothing changes, and nothing stays paused or held.
+        await expect(run()).rejects.toThrow("still runs after");
+        expect(events).toEqual(
+          before ? ["pause", "resume"] : ["pause", "app hold", "app release", "resume"],
+        );
+        expect(await readEdgeOriginToken(deps)).toEqual({ current: oldToken });
+        expect(bunny.getCurrentToken()).toBe(oldToken);
+        // It ends: every change comes after it.
+        events.length = 0;
+        ends = state.now + 120_000;
+        const look = runs.running;
+        runs.running = () => {
+          const running = look();
+          if (running) expect(events).not.toContain(`secret ${SECRET}`);
+          return running;
+        };
+        await run();
+        expect(state.now).toBeGreaterThanOrEqual(ends);
+        expect(events).toEqual(["pause", "app hold", ...CHANGES, "app release", "resume"]);
+        expect(bunny.getCurrentToken()).toBe(nextToken);
+      },
+    );
+
+    it("keeps the hold until a deploy that started under it with the old token has ended", async () => {
+      const { bunny, events, hold, state, runs, run } = await onGitHub();
+      // Started by hand with an image, so the pause doesn't stop it; it reads the secret, then the hold.
+      let ends: number | undefined;
+      runs.running = () => {
+        if (bunny.getCurrentToken() === oldToken) return false;
+        ends ??= state.now + 60_000;
+        if (state.now >= ends) return false;
+        expect(hold.line).toBe("rotation edge-origin-token");
+        return true;
+      };
+      await run();
+      expect(ends).toBeDefined();
+      expect(events.slice(-2)).toEqual(["app release", "resume"]);
+    });
+
+    it("stays paused and held when the edge refuses, and goes on with the same pair", async () => {
+      const { deps, plan, hold, state, run } = await onGitHub({ failUpsertOnce: true });
+      await expect(run()).rejects.toThrow(
+        "The app's deploys stay paused (OPSCREW_DEPLOY_PAUSED) until `opscrew rotate edge-origin-token` finishes. So does the app's hold",
+      );
+      expect(hold.line).toBe("rotation edge-origin-token");
+      const paused = JSON.parse(state.variable ?? "{}") as Record<string, { hash: string }>;
+      const hash = namedPauseHash("edge-origin-token", "prod", plan.app.name);
+      expect(Object.values(paused)).toEqual([expect.objectContaining({ reason: "rotation", hash })]);
+      expect(await readEdgeOriginToken(deps)).toEqual({ current: nextToken, previous: oldToken });
+      await run();
+      expect(hold.line).toBeUndefined();
+      expect(state.variable).toBeUndefined();
+      expect(await readEdgeOriginToken(deps)).toEqual({ current: nextToken });
+    });
+
+    it("asks nothing and changes nothing while a move pauses the deploys", async () => {
+      const { deps, plan, events, state, run } = await onGitHub();
+      state.variable = JSON.stringify({
+        [checkEnvironmentKey(plan)]: { reason: "move", since: "2026-11-08T09:00:00Z" },
+      });
+      await expect(run()).rejects.toThrow("are paused for a move since");
+      expect(events).toEqual([]);
       expect(await readEdgeOriginToken(deps)).toEqual({ current: oldToken });
     });
   });

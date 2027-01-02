@@ -325,8 +325,10 @@ class FakeGitHub {
     this.variable = undefined;
     this.log.push("github resume");
   }
+  /** The deploys that run. */
+  running: () => boolean = () => false;
   async listWorkflowRuns() {
-    return [];
+    return this.running() ? [{ status: "in_progress" }] : [];
   }
   async setActionsSecret(_owner: string, _repo: string, name: string, value: string) {
     this.put("", name, value);
@@ -356,6 +358,8 @@ interface World {
   handler: ScriptedApprovalHandler;
   engine: CryptEngine;
   github: FakeGitHub;
+  /** The app's hold on its server. */
+  hold: FakeHold;
   log: string[];
   /** The state passphrase before the rotation. */
   passphrase: string;
@@ -381,8 +385,18 @@ async function world(
   await writeFile(deps.paths.files.statePassphrase, `${passphrase}\n`);
   await mkdir(dirname(tfstateFile(deps.paths)), { recursive: true });
   await writeFile(tfstateFile(deps.paths), lockedState("opscrew", passphrase));
+  if (plan.target.provider === "own") {
+    await recordOwnServer(deps.paths, {
+      host: "203.0.113.10",
+      user: "ubuntu",
+      port: 22,
+      keyPath: "/tmp/test-key",
+      agent: false,
+    });
+  }
   const log: string[] = [];
-  return { deps, plan, handler, engine, github: new FakeGitHub(log), log, passphrase };
+  const hold = new FakeHold((step) => log.push(`app ${step}`));
+  return { deps, plan, handler, engine, github: new FakeGitHub(log), hold, log, passphrase };
 }
 
 const services = (w: World) => ({
@@ -390,6 +404,11 @@ const services = (w: World) => ({
   services: { engine: async () => w.engine },
   sleep: async () => {},
   now: () => 0,
+  remote: (at: string): RemoteExec => ({
+    host: at,
+    run: async (command, options) =>
+      w.hold.answer(command, options?.input) ?? { exitCode: 1, stdout: "", stderr: command },
+  }),
 });
 
 async function failure(promise: Promise<unknown>): Promise<OpsCrewError> {
@@ -910,10 +929,14 @@ describe("rotateAccessToken", () => {
     expect(engine.applied).toEqual([{ approvedPlanHash: result.hash, allowDestroy: true }]);
     expect(w.log).toEqual([
       "github pause",
+      "app hold",
       "github secret OPSCREW_TUNNEL_SERVICE_TOKEN_ID",
       "github secret OPSCREW_TUNNEL_SERVICE_TOKEN_SECRET",
+      "app release",
       "github resume",
     ]);
+    expect(request?.details).toContain("the repository variable OPSCREW_DEPLOY_PAUSED");
+    expect(request?.details).toContain("also held on its server (.snapshots/.held in its folder)");
     expect(w.github.secrets.get("/OPSCREW_TUNNEL_SERVICE_TOKEN_ID")).toBe(
       outputs.deploy_service_token_client_id,
     );
@@ -943,6 +966,11 @@ describe("rotateAccessToken", () => {
     // Portainer's address reached the engine only as the sensitive variable, never any output.
     expect(engine.envs[0]?.TF_VAR_portainer_origin).toBe(PORTAINER_URL);
     expectNoValue(w, [PORTAINER_HOST]);
+    // Its deploy is a webhook's: no server has a hold.
+    expect(w.log.at(0)).toBe("github pause");
+    expect(w.log.at(-1)).toBe("github resume");
+    expect(w.log.join()).not.toContain("app hold");
+    expect(w.handler.requests[0]?.details).not.toContain("held on its server");
     expect(w.github.secrets.get("/OPSCREW_PORTAINER_ACCESS_CLIENT_ID")).toBe(
       outputs.deploy_service_token_client_id,
     );
@@ -1004,13 +1032,56 @@ describe("rotateAccessToken", () => {
     w.github.failSecret = "OPSCREW_TUNNEL_SERVICE_TOKEN_SECRET";
     const error = await failure(rotateAccessToken(w.deps, w.plan, services(w)));
     expect(error.message).toContain(
-      "GitHub answered 502. The app's deploys stay paused (OPSCREW_DEPLOY_PAUSED) until `opscrew rotate access-token` finishes.",
+      "GitHub answered 502. The app's deploys stay paused (OPSCREW_DEPLOY_PAUSED) until `opscrew rotate access-token` finishes. So does the app's hold on its server (.snapshots/.held in its folder).",
     );
     expect(w.github.variable).toBeDefined();
+    expect(w.hold.line).toBe("rotation access-token");
     expect(w.log).not.toContain("github resume");
     await rotateAccessToken(w.deps, w.plan, services(w));
     expect(w.github.variable).toBeUndefined();
+    expect(w.hold.line).toBeUndefined();
     expect(engine.applied).toHaveLength(2);
+  });
+
+  it.each([
+    ["runs when it begins", (_w: World) => true, ["github pause", "github resume"]],
+    [
+      "starts between the pause and the hold",
+      (w: World) => w.hold.line !== undefined,
+      ["github pause", "app hold", "app release", "github resume"],
+    ],
+  ] as const)("waits for a deploy on GitHub that %s before it changes anything", async (_what, runs, log) => {
+    const engine = new CryptEngine({
+      changes: [change(ACCESS, "replace", "cloudflare_zero_trust_access_service_token")],
+      outputs: accessOutputs(),
+    });
+    const w = await world(ownPlan({ access: "tunnel", deployed: true }), engine);
+    let now = 0;
+    let ends = Number.POSITIVE_INFINITY;
+    w.github.running = () => {
+      if (now >= ends) return false;
+      if (runs(w)) expect(engine.applied).toEqual([]);
+      return runs(w);
+    };
+    const clocked = {
+      ...services(w),
+      sleep: async (ms: number) => {
+        now += ms;
+      },
+      now: () => now,
+    };
+    // One that doesn't end: nothing changes, and nothing stays paused or held.
+    const error = await failure(rotateAccessToken(w.deps, w.plan, clocked));
+    expect(error.message).toContain("still runs after");
+    expect(w.log).toEqual(log);
+    expect(engine.applied).toEqual([]);
+    expect(w.github.secrets.size).toBe(0);
+    // One that ends.
+    ends = now + 120_000;
+    await rotateAccessToken(w.deps, w.plan, clocked);
+    expect(now).toBeGreaterThanOrEqual(ends);
+    expect(engine.applied).toHaveLength(1);
+    expect(w.github.variable).toBeUndefined();
   });
 
   /** `shop` on the user's server behind a tunnel, deployed from another Git host. */
@@ -1040,29 +1111,10 @@ describe("rotateAccessToken", () => {
     engine: CryptEngine,
   ) {
     const w = await world(plan, engine);
-    await recordOwnServer(w.deps.paths, {
-      host: "203.0.113.10",
-      user: "ubuntu",
-      port: 22,
-      keyPath: "/tmp/test-key",
-      agent: false,
-    });
     const host = new FakePipelines(id, w.log);
-    const hold = new FakeHold((step) => w.log.push(`app ${step}`));
-    const remote = (at: string): RemoteExec => ({
-      host: at,
-      run: async (command, options) =>
-        hold.answer(command, options?.input) ?? { exitCode: 1, stdout: "", stderr: command },
-    });
-    const run = () =>
-      rotateAccessToken(w.deps, w.plan, {
-        platform: host.setup(),
-        services: { engine: async () => engine },
-        sleep: async () => {},
-        now: () => 0,
-        remote,
-      });
-    return { w, host, hold, run };
+    const { github: _, ...rest } = services(w);
+    const run = () => rotateAccessToken(w.deps, w.plan, { ...rest, platform: host.setup() });
+    return { w, host, hold: w.hold, run };
   }
 
   it.each([

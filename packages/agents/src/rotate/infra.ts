@@ -44,7 +44,6 @@ import {
 } from "@opscrew/iac-engine";
 import {
   backupsRootDir,
-  DEPLOY_PAUSED_VARIABLE,
   deploySecretName,
   deploySecretNamesFor,
   hasPreviewGate,
@@ -70,7 +69,6 @@ import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
-import { requireNoOtherPause, withDeploysPausedUntilDone } from "../move/deploys";
 import { moveShell } from "../move/shells";
 import { VPS_PROVIDERS } from "../providers";
 import { cloudflareTokenMissing, type GitHubSetup } from "../provision/credentials";
@@ -98,7 +96,6 @@ import type { ProvisionServices, SavedPlan } from "../provision/types";
 import { discardSaved, isDnsRecordCountMove } from "../retarget/plans";
 import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy";
 import { PlanRefusedError, requestApproval } from "../shared/approvals";
-import { accessTokenPauseHash } from "../shared/deploy-pause";
 import {
   type EngineFactory,
   hasState,
@@ -130,7 +127,7 @@ import {
 import { platformHost, platformSecretsText } from "./platform-host";
 import { previewGateConnectors } from "./previews";
 import { assertValuesCurrent, credentialsRecordFile, recordRotation } from "./record";
-import { HELD_DEPLOYS, lookAtDeploys, withDeploysHeld } from "./services-host";
+import { heldDeploysText, lookAtDeploys, withDeploysHeld } from "./services-host";
 
 /** The engine a rotation plans with. */
 export interface RotationEngineOptions {
@@ -547,7 +544,7 @@ export interface AccessTokenServices extends RotationEngineOptions {
   /** The repository: what keeps its deploys away, its runs, and the token's secrets. */
   github?: Pick<GitHubSetup, "api" | "owner" | "repo">;
   platform?: GitPlatformSetup;
-  /** Tests: the shell on the app's server, which another Git host's deploys are held on. */
+  /** Tests: the shell on the app's server, where the app is held meanwhile. */
   remote?: ProvisionServices["remote"];
   /** Tests: the wait for a running deploy. */
   sleep?: ProvisionServices["sleep"];
@@ -598,8 +595,6 @@ interface AccessDeploys {
   /** The approval's sentences: what happens to the deploys meanwhile, and after the apply. */
   meanwhile: string;
   after: string;
-  /** What is true when the step after the approval fails, when it isn't said elsewhere. */
-  said: string | undefined;
   /** `Giving … the new Access token`. */
   step: string | undefined;
   store(unprefixed: string, value: string): Promise<void>;
@@ -623,35 +618,41 @@ function accessDeploys(
   return accessOnGitHub(deps, plan, services, github, command);
 }
 
-/** On GitHub: the deploys paused by the repository's variable. */
+/** On GitHub: the deploys paused by the repository's variable, and the app held on its server. */
 async function accessOnGitHub(
   deps: PhaseDeps,
   plan: DeployPlan,
   services: AccessTokenServices,
   github: NonNullable<AccessTokenServices["github"]>,
-  { again, flags }: { again: string; flags: string },
+  command: { again: string; flags: string },
 ): Promise<AccessDeploys> {
-  const key = accessTokenPauseHash(deps.paths.environment, plan.app.name);
-  await requireNoOtherPause(deps, github, plan, { own: key, again, flags });
+  const run = { name: "access-token", ...command } as const;
+  await lookAtDeploys(deps, plan, { github }, run);
+  // A Portainer's deploy is its webhook's: no server of the app's has a hold to look at.
+  const app =
+    plan.target.provider === "portainer" ? undefined : await accessServer(deps, plan, services);
   return {
-    meanwhile: `${OLD_TOKEN_STOPS} paused in GitHub (the repository variable OPSCREW_DEPLOY_PAUSED) from before the apply until the deploy's GitHub secrets hold the new token. The app keeps answering.`,
+    meanwhile: `${OLD_TOKEN_STOPS} kept away meanwhile. ${heldDeploysText({ github }, app !== undefined)} The app keeps answering.`,
     after:
       "Then the deploy's GitHub secrets get the new token (encrypted on this computer before upload), the deploys resume",
-    said: `The app's deploys stay paused (${DEPLOY_PAUSED_VARIABLE}) until \`${again}\` finishes.`,
     step: "Giving the deploy's GitHub secrets the new Access token",
     store: (unprefixed, value) =>
       setSecretAt(deps, github, deploySecretPlace(plan, unprefixed), value),
-    window: (run) =>
-      withDeploysPausedUntilDone(
+    window: (apply) =>
+      withDeploysHeld(
         deps,
-        github,
         plan,
+        { github },
         services,
-        { command: again, hash: key },
-        run,
-      ).then(() => undefined),
+        { ...run, app, unseen: false },
+        apply,
+      ),
   };
 }
+
+/** The app's server, whose hold a deploy looks at. */
+const accessServer = (deps: PhaseDeps, plan: DeployPlan, { remote }: AccessTokenServices) =>
+  moveShell(deps, plan, remote === undefined ? {} : { remote }, APP_SERVER);
 
 /** On another Git host: the deploys stopped by the app's hold on its server, where they use it. */
 async function accessOnPlatform(
@@ -659,7 +660,7 @@ async function accessOnPlatform(
   plan: DeployPlan,
   services: AccessTokenServices,
   setup: GitPlatformSetup,
-  { again, flags }: { again: string; flags: string },
+  command: { again: string; flags: string },
 ): Promise<AccessDeploys> {
   const names = Object.values(accessSecretNames(plan));
   const read = deploySecretNamesFor(plan);
@@ -668,43 +669,38 @@ async function accessOnPlatform(
     return {
       meanwhile: `The old token stops working as soon as the new one is made. No deploy uses it: they run on the server itself. The app keeps answering.`,
       after: "Then",
-      said: undefined,
-      step: undefined,
+        step: undefined,
       store: async () => {},
       window: (run) => run(),
     };
   }
   const host = await platformHost(deps, plan, setup, services.sleep);
-  const unseen = await lookAtDeploys(deps, plan, setup, { again, flags });
-  const app = await moveShell(
-    deps,
-    plan,
-    services.remote === undefined ? {} : { remote: services.remote },
-    APP_SERVER,
-  );
+  const at = { platform: setup };
+  const named = { name: "access-token", ...command } as const;
+  const unseen = await lookAtDeploys(deps, plan, at, named);
+  const app = await accessServer(deps, plan, services);
   const secrets = platformSecretsText(
     host,
     names.map((name) => deploySecretName(plan, name)),
   );
   return {
     meanwhile: [
-      `${OLD_TOKEN_STOPS} kept away meanwhile. ${HELD_DEPLOYS} The app keeps answering.`,
+      `${OLD_TOKEN_STOPS} kept away meanwhile. ${heldDeploysText(at)} The app keeps answering.`,
       ...(unseen === undefined ? [] : [unseen]),
     ].join("\n"),
     after: [
       ...host.notes,
       `Then ${secrets} get the new token (sent over HTTPS), the deploys go on`,
     ].join("\n"),
-    said: undefined,
     step: `Giving ${secrets} the new Access token`,
     store: (unprefixed, value) => host.store(deploySecretName(plan, unprefixed), value),
     window: (run) =>
       withDeploysHeld(
         deps,
         plan,
-        setup,
+        at,
         services,
-        { name: "access-token", again, flags, app, unseen: unseen !== undefined },
+        { ...named, app, unseen: unseen !== undefined },
         async () => {
           await host.limit();
           await run();
@@ -719,9 +715,7 @@ async function accessOnPlatform(
  * the token's resource ({@link accessTokenAddress}; with the Access policy that names it, nothing
  * else) shown with its policies and approved by its hash with the app's name typed (in a script,
  * an earlier run's saved plan that `services.approveHashes` names); then, with the
- * app's deploys paused (at another Git host than GitHub: stopped by the app's hold on its server;
- * either stays when a step fails, and the run that finishes ends it), the apply
- * and the deploy secrets that hold the token. Then the rotation is recorded and the recovery copy,
+ * app's deploys kept away (`withDeploysHeld`, until a run finishes), the apply and the deploy secrets that hold the token. Then the rotation is recorded and the recovery copy,
  * which holds the state, refreshed.
  * @throws OpsCrewError `INVALID_INPUT` when the environment has no such token, `PHASE_PRECONDITION`
  * for the refusals, `APPROVAL_REFUSED`, and the failed step's error.
@@ -772,26 +766,17 @@ export async function rotateAccessToken(
     again,
   });
   await deploys.window(async () => {
-    try {
-      const outputs = await applyRotationPlan(deps, setup, saved, {
-        what: "rotate access-token",
-        label: "access-token",
-        again,
-      });
-      const secrets = accessSecrets(deps, plan, outputs, again);
-      // A deploy that runs on the server itself doesn't come through Access (122).
-      if (deploys.step === undefined || secretsOnServer(plan)) return;
-      deps.reporter.step(deploys.step);
-      for (const [unprefixed, value] of Object.entries(secrets)) {
-        await deploys.store(unprefixed, value);
-      }
-    } catch (error) {
-      if (deploys.said === undefined) throw error;
-      throw continued(error, {
-        said: deploys.said,
-        fallback: "Fix what it names. ",
-        next: `Running \`${again}\` again replaces the token once more and resumes the deploys.`,
-      });
+    const outputs = await applyRotationPlan(deps, setup, saved, {
+      what: "rotate access-token",
+      label: "access-token",
+      again,
+    });
+    const secrets = accessSecrets(deps, plan, outputs, again);
+    // A deploy that runs on the server itself doesn't come through Access (122).
+    if (deploys.step === undefined || secretsOnServer(plan)) return;
+    deps.reporter.step(deploys.step);
+    for (const [unprefixed, value] of Object.entries(secrets)) {
+      await deploys.store(unprefixed, value);
     }
   });
   await recordRotation(deps, ["access-token"]);

@@ -654,9 +654,17 @@ describe("replaceToken", () => {
 
     async function onWorker(
       provider: DeployPlan["cicd"]["provider"],
-      o: { env?: Record<string, string> } = {},
+      o: {
+        env?: Record<string, string>;
+        /** Another environment than prod, whose plan alone names the webhook. */
+        environment?: string;
+        /** What the user types when asked for the webhook's address. */
+        answer?: () => string | undefined;
+      } = {},
     ) {
-      const base = uptimePlan("cloudflare");
+      const { environment } = o;
+      const base = uptimePlan("cloudflare", environment === undefined ? {} : { environment });
+      const check = { enabled: true, runner: "cloudflare" } as const;
       const plan = DeployPlanSchema.parse({
         ...base,
         ...(provider === "github-actions"
@@ -670,9 +678,22 @@ describe("replaceToken", () => {
               },
               supplyChain: { ...base.supplyChain, sign: false },
             }),
-        observability: { check: { enabled: true, runner: "cloudflare", webhook: "ntfy" } },
+        observability: {
+          check: environment === undefined ? { ...check, webhook: "ntfy" } : check,
+        },
       });
-      const deps = await setup(plan, { GITHUB_TOKEN: GITHUB });
+      const prod = async () => {
+        const first = {
+          ...testPlan({ deployed: true, domain: "shop.example.com" }),
+          observability: { check: { ...check, webhook: "ntfy" as const } },
+        };
+        return (await setup(first, {})).paths.root;
+      };
+      const deps = await setup(
+        plan,
+        { GITHUB_TOKEN: GITHUB },
+        environment === undefined ? {} : { root: await prod(), environment },
+      );
       await recordServerAddress(deps.paths, { ipv4: "203.0.113.10" });
       await ensureDeployKey(deps.paths, deps.redactor);
       if (provider !== "github-actions") {
@@ -692,17 +713,31 @@ describe("replaceToken", () => {
       );
       Object.assign(deps.env, { OPSCREW_CHECK_NTFY_TOKEN: NTFY, ...o.env });
       const github = new FakeGitHub();
+      const asked: { kind: string; prompt: string }[] = [];
+      const { answer } = o;
+      deps.interactive = answer !== undefined;
       const rotate = () =>
         replaceToken(deps, plan, "ntfy", {
           init: INIT,
           github,
-          server: { sharedCloudflare: client, ...reportServices(server) },
+          server: {
+            sharedCloudflare: client,
+            ...reportServices(server),
+            ...(answer === undefined
+              ? {}
+              : {
+                  askCheckWebhook: async (question) => {
+                    asked.push(question);
+                    return answer();
+                  },
+                }),
+          },
         });
       const held = () => {
         const [secret] = [...(uptime.scripts.get(WORKER)?.secrets.values() ?? [])];
         return JSON.parse(secret ?? "{}") as Record<string, string>;
       };
-      return { deps, github, rotate, held, old };
+      return { deps, plan, github, rotate, held, old, asked };
     }
 
     it.each(["gitlab-ci", "github-actions"] as const)(
@@ -732,6 +767,48 @@ describe("replaceToken", () => {
       expect(error.message).toContain("OPSCREW_CHECK_WEBHOOK is not set. Nothing was changed.");
       expect(held().token).toBe(old);
       expect(await tokenSeenAt(deps, "ntfy", NTFY)).toBeUndefined();
+    });
+
+    it("asks for the webhook's address in the terminal, and changes nothing when it isn't given", async () => {
+      let typed: string | undefined;
+      const { deps, rotate, held, old, asked } = await onWorker("gitlab-ci", {
+        answer: () => typed,
+      });
+      const before = held();
+      const error = await failure(rotate());
+      expect(error.code).toBe("CREDENTIALS_MISSING");
+      expect(error.message).toContain("Nothing was changed.");
+      expect(held()).toEqual(before);
+      expect(before.token).toBe(old);
+      expect(await tokenSeenAt(deps, "ntfy", NTFY)).toBeUndefined();
+
+      typed = ` ${WEBHOOK_URL} `;
+      const result = await rotate();
+      expect(asked).toHaveLength(2);
+      expect(asked[0]).toMatchObject({
+        kind: "ntfy",
+        prompt: expect.stringContaining("Address of the ntfy webhook"),
+      });
+      expect(held()).toEqual({ ...before, url: WEBHOOK_URL, token: NTFY });
+      expect(await tokenSeenAt(deps, "ntfy", NTFY)).toBeDefined();
+      expectNoValue(deps, result);
+      expect(deps.reporter.text()).not.toContain(WEBHOOK_URL);
+      expect(JSON.stringify(deps.audit.entries)).not.toContain(WEBHOOK_URL);
+    });
+
+    it("rotates it for another environment, whose webhook only prod's plan names", async () => {
+      const { deps, plan, rotate, held, old } = await onWorker("gitlab-ci", {
+        environment: "staging",
+        env: { OPSCREW_CHECK_WEBHOOK: WEBHOOK_URL },
+      });
+      expect(plan.observability?.check?.webhook).toBeUndefined();
+      expect((await tokenExpiries(deps, plan)).map(({ name }) => name)).toContain("ntfy");
+      const before = held();
+      expect(before.token).toBe(old);
+      const result = await rotate();
+      expect(result.copies).toEqual([{ kind: "uptime-worker" }]);
+      expect(held()).toEqual({ ...before, token: NTFY });
+      expectNoValue(deps, result);
     });
   });
 

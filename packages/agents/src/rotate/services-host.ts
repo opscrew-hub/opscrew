@@ -37,7 +37,7 @@ import { appSetUp, requireKnownValues, requireNewestValues } from "../provision/
 import { deploySecretPlace, setSecretAt } from "../provision/secrets";
 import type { ProvisionServices } from "../provision/types";
 import { HeldByOtherError, type Holder, releaseHold, takeHold } from "../shared/app-hold";
-import { deployPauseOf, waitForDeploys } from "../shared/deploy-pause";
+import { deployPauseOf, namedPauseHash, waitForDeploys } from "../shared/deploy-pause";
 import { deployWaitMs } from "../shared/deploy-run";
 import { continued, reasonOf } from "../shared/errors";
 import { hostDeploy } from "../shared/host-deploy";
@@ -137,12 +137,8 @@ export async function servicesHost(
 ): Promise<ServicesHost> {
   if (platform !== undefined) return heldHost(deps, plan, platform, waits);
   if (github === undefined) throw new Error("A rotation on servers needs the repository's host.");
-  /** Waits until no deploy runs; `outcome` says what is true when one still does. */
   const idle = (run: HeldRun, outcome: string) =>
-    waitForDeploys(deps, github, plan, waits, {
-      outcome,
-      hint: `Let it end (https://github.com/${github.owner}/${github.repo}/actions), then run \`${commandOf(run)}\` again.`,
-    });
+    waitForGitHub(deps, plan, github, waits, run, outcome);
   return {
     ...GITHUB_WORDS,
     stays: `the app's deploys stay paused (${DEPLOY_PAUSED_VARIABLE})`,
@@ -200,6 +196,21 @@ const endsWith = ({ again, forwardOnly }: HeldRun): string =>
   forwardOnly === true ? `\`${again}\`` : `\`${again}\` or \`${again} --undo\``;
 
 const commandOf = (run: HeldRun): string => `${run.again}${run.undo ? " --undo" : ""}`;
+
+/** Waits until no deploy of `plan` runs on GitHub; `outcome` says what is true when one still does. */
+function waitForGitHub(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  github: NonNullable<RotationRepository["github"]>,
+  waits: Waits,
+  run: HeldRun,
+  outcome: string,
+): Promise<void> {
+  return waitForDeploys(deps, github, plan, waits, {
+    outcome,
+    hint: `Let it end (https://github.com/${github.owner}/${github.repo}/actions), then run \`${commandOf(run)}\` again.`,
+  });
+}
 
 /**
  * Waits until no deploy of `plan` is queued or runs at its Git host, which isn't GitHub; `stopped`
@@ -304,50 +315,70 @@ async function heldHost(
 }
 
 /**
- * Before the approval of a rotation under {@link withDeploysHeld}: refuses a pipeline that doesn't
- * stop at the hold, and answers why OpsCrew can't see the host's deploys, for the approval.
+ * Before the approval of a rotation under {@link withDeploysHeld}: refuses while something else
+ * pauses the deploys (GitHub), or a pipeline that doesn't stop at the hold (any other host), and
+ * answers why OpsCrew can't see the host's deploys, for the approval.
  */
 export async function lookAtDeploys(
   deps: PhaseDeps,
   plan: DeployPlan,
-  setup: GitPlatformSetup,
-  { again, flags }: Pick<NamedRun, "again" | "flags">,
+  { github, platform }: RotationRepository,
+  { name, again, flags }: Pick<NamedRun, "name" | "again" | "flags">,
 ): Promise<string | undefined> {
-  const host = setup.platform.displayName;
-  await requirePipelineStopsAtHold(deps, plan, { host, again, flags });
-  return (await hostDeploy(deps, plan, setup)).unseen;
+  if (platform !== undefined) {
+    const host = platform.platform.displayName;
+    await requirePipelineStopsAtHold(deps, plan, { host, again, flags });
+    return (await hostDeploy(deps, plan, platform)).unseen;
+  }
+  if (github !== undefined) {
+    const own = namedPauseHash(name, deps.paths.environment, plan.app.name);
+    await requireNoOtherPause(deps, github, plan, { own, again, flags });
+  }
+  return undefined;
 }
 
-/** What {@link withDeploysHeld} does with the deploys, for the approval. */
-export const HELD_DEPLOYS = `OpsCrew waits until no deploy runs, then holds the app on its server (${HOLD_FILE} in its folder) until the end: a deploy that starts meanwhile stops there, changes nothing and says why.`;
+/**
+ * What {@link withDeploysHeld} does with the deploys, for the approval; `app`: it holds the app on
+ * its server (a Portainer, whose deploy is a webhook, has none).
+ */
+export function heldDeploysText({ platform }: RotationRepository, app = true): string {
+  if (platform !== undefined) {
+    return `OpsCrew waits until no deploy runs, then holds the app on its server (${HOLD_FILE} in its folder) until the end: a deploy that starts meanwhile stops there, changes nothing and says why.`;
+  }
+  const paused = `Deploys are paused in GitHub (the repository variable ${DEPLOY_PAUSED_VARIABLE}) until the end, and nothing changes before no deploy runs.`;
+  return app
+    ? `${paused} The app is also held on its server (${HOLD_FILE} in its folder), so a deploy started by hand with an image stops there and says why.`
+    : paused;
+}
 
-/** A rotation of what the deploys read at a Git host that isn't GitHub, and no server's values. */
+/** A rotation of what the deploys read at the Git host, and no server's values. */
 export interface NamedRun {
   /** The credential, which its hold says ({@link NAMED_ROTATIONS}). */
   name: NamedRotation;
   /** `opscrew rotate <name> [flags]`. */
   again: string;
   flags: string;
-  /** The app's server, whose hold a deploy looks at before anything else. */
-  app: MoveShell;
+  /** The app's server, whose hold a deploy looks at first; on GitHub none for a Portainer. */
+  app: MoveShell | undefined;
   /** OpsCrew can't see the host's deploys: its approval said so. */
   unseen: boolean;
 }
 
 /**
- * Runs `window` with the deploys of `plan` kept away by the app's hold on its server. None runs when
- * it begins, and none that read the old secrets is left when the hold ends. When `window`
- * fails the hold stays, and the same command goes on under it.
+ * Runs `window` with the deploys of `plan` kept away by the app's hold on its server, and on GitHub
+ * by the repository's variable besides. None runs when it begins, and none that read the old
+ * secrets is left when it ends. When `window` fails both stay, and the same command goes on.
  */
 export async function withDeploysHeld(
   deps: PhaseDeps,
   plan: DeployPlan,
-  setup: GitPlatformSetup,
+  at: RotationRepository,
   waits: Waits,
   input: NamedRun,
   window: () => Promise<void>,
 ): Promise<void> {
   const { name, again, flags, app, unseen } = input;
+  const { github, platform } = at;
   const run: HeldRun = {
     hash: name,
     again,
@@ -357,28 +388,60 @@ export async function withDeploysHeld(
     began: false,
     // Nothing on the server tells how far it got: the same command always goes on.
     switched: true,
-    servers: [app],
+    servers: app === undefined ? [] : [app],
     unseen,
     requireCurrent: async () => {},
     onUnchanged: async () => {},
   };
-  const sleep = waits.sleep ?? realSleep;
-  const idle = (stopped: string) => waitForHostDeploys(deps, plan, setup, waits, run, stopped);
-  await idle("Nothing was changed.");
-  await holdServers(deps, plan, run, async () => {
-    // One that started just before the hold may not be listed yet.
-    await sleep(LOOK_MS);
+  const release = async () => {
+    if (app !== undefined)
+      await releaseHold(deps, app, plan, { by: "rotation", what: name, again });
+  };
+  /** `window`, then `settled`, a wait for the deploys that may have read the old secrets. */
+  const held = async (kept: string, settled: () => Promise<void>) => {
+    try {
+      await window();
+    } catch (error) {
+      throw continued(error, { said: kept, fallback: "", next: `Then run \`${again}\` again.` });
+    }
+    await settled();
+    await release();
+  };
+
+  if (platform !== undefined) {
+    const sleep = waits.sleep ?? realSleep;
+    const idle = (stopped: string) => waitForHostDeploys(deps, plan, platform, waits, run, stopped);
+    // One that started just before may not be listed yet.
+    const idleAfterLook = async (stopped: string) => {
+      await sleep(LOOK_MS);
+      await idle(stopped);
+    };
     await idle("Nothing was changed.");
-  });
-  const kept = `The app stays held (${HOLD_FILE} in its folder), so deploys stop there until ${endsWith(run)} finishes.`;
-  try {
-    await window();
-  } catch (error) {
-    throw continued(error, { said: kept, fallback: "", next: `Then run \`${again}\` again.` });
+    await holdServers(deps, plan, run, () => idleAfterLook("Nothing was changed."));
+    const kept = `The app stays held (${HOLD_FILE} in its folder), so deploys stop there until \`${again}\` finishes.`;
+    return held(kept, () => idleAfterLook(`It may have read the old secrets. ${kept}`));
   }
-  await sleep(LOOK_MS);
-  await idle(`It may have read the old secrets. ${kept}`);
-  await releaseHold(deps, app, plan, { by: "rotation", what: name, again });
+
+  if (github === undefined) throw new Error("This rotation needs the repository's host.");
+  const idle = (outcome: string) => waitForGitHub(deps, plan, github, waits, run, outcome);
+  const kept = `The app's deploys stay paused (${DEPLOY_PAUSED_VARIABLE}) until \`${again}\` finishes.${app === undefined ? "" : ` So does the app's hold on its server (${HOLD_FILE} in its folder).`}`;
+  await withDeploysPausedUntilDone(
+    deps,
+    github,
+    plan,
+    waits,
+    {
+      command: again,
+      hash: namedPauseHash(name, deps.paths.environment, plan.app.name),
+      ...(app === undefined
+        ? {}
+        : {
+            // One with a named image may have started before the hold, whatever the pause says.
+            ready: () => holdServers(deps, plan, run, () => idle("nothing was changed.")),
+          }),
+    },
+    () => held(kept, () => idle(`it may have read the old secrets. ${kept}`)),
+  );
 }
 
 /**

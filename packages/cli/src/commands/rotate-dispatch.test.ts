@@ -9,6 +9,7 @@ import {
   FakeEngine,
   FakeGitHub,
   FakeGitPlatform,
+  FakeHold,
   FakeSops,
   firstAppLook,
   freshFacts,
@@ -16,6 +17,7 @@ import {
   sitePlan,
   testKeyMaker,
   testPlan,
+  writeFakeState,
 } from "@opscrew/agents/testing";
 import {
   type ApplyOptions,
@@ -28,6 +30,7 @@ import type {
   ApprovalHandler,
   ApprovalRequest,
   CommandRunner,
+  FetchLike,
   RemoteExec,
 } from "@opscrew/contracts";
 import { type ProjectPaths, Redactor, resolveProjectPaths } from "@opscrew/core";
@@ -468,6 +471,88 @@ describe.skipIf(GIT === undefined)("opscrew rotate's dispatch", () => {
     expect(host.calls).toEqual([]);
     expect(host.changes).toEqual([expect.stringContaining("rotated state-passphrase of shop")]);
     expect(github.dispatches).toEqual([]);
+  });
+
+  it("edge-origin-token rotates on Forgejo to its end, with the app held meanwhile (#775)", async () => {
+    const base = testPlan({ deployed: true, userSecret: false, domain: "shop.example.com" });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      dns: { ...base.dns, provider: "bunny", zone: "example.com", proxied: true },
+      security: { ...base.security, httpAllowedFrom: "edge", wafCustomRules: true },
+      supplyChain: { ...base.supplyChain, sign: false },
+      cicd: {
+        provider: "forgejo-actions",
+        branch: "main",
+        workflowPath: ".forgejo/workflows/opscrew-deploy.yml",
+        deployTags: { enabled: false },
+      },
+    });
+    const { p, paths } = await setup(plan, "https://codeberg.org/acme/shop.git");
+    p.env.BUNNYNET_API_KEY = fakeSecret("generic-password", "cli-dispatch-bunny");
+    const file = path.join(paths.projectHomeDir, "generated_values.json");
+    const old = "11".repeat(32);
+    await writeFile(file, `${JSON.stringify({ edgeOriginToken: { current: old } })}\n`);
+    await writeFakeState(paths);
+
+    const host = new AzurePipelines();
+    const { calls } = host;
+    const hold = new FakeHold((step) => calls.push(`app ${step}`));
+    const remote = (address: string): RemoteExec => ({
+      host: address,
+      run: async (command, options) => {
+        const answer = hold.answer(command, options?.input);
+        if (answer !== undefined) return answer;
+        calls.push(options?.input?.includes(old) ? "server takes both" : "server takes the new one");
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+    });
+    let sent = old;
+    const edgeFetch: FetchLike = async (url, init) => {
+      if (init?.method === "POST") {
+        sent = (JSON.parse(String(init.body)) as { ActionParameter2: string }).ActionParameter2;
+        calls.push("edge sends the new one");
+        return new Response(null, { status: 201 });
+      }
+      if (!String(url).includes("/pullzone/")) return new Response("not found", { status: 404 });
+      const rule = {
+        Guid: "guid-1",
+        ActionType: 6,
+        ActionParameter1: "X-OpsCrew-Origin-Token",
+        ActionParameter2: sent,
+        Description: "OpsCrew origin verification header",
+        Enabled: true,
+        Triggers: [{ Type: 0, PatternMatches: ["*"], Parameter1: "" }],
+      };
+      return Response.json({ Id: 55, Name: "opscrew-shop", EdgeRules: [rule] });
+    };
+    const engine = new FakeEngine({ outputs: { bunny_pullzone_id: 55 } });
+    engine.output = async () => engine.outputs;
+    const { ctx, github } = context(p, {
+      services: {
+        provision: {
+          gitPlatform: host.client,
+          remote,
+          edgeFetch,
+          sleep: async () => {},
+          engine: async () => engine,
+        },
+      },
+    });
+    expect(await run(ctx, "rotate", "edge-origin-token"), ctx.errors).toBe(0);
+    expect(calls).toEqual([
+      "app hold",
+      "secret OPSCREW_EDGE_ORIGIN_TOKEN",
+      "server takes both",
+      "edge sends the new one",
+      "server takes the new one",
+      "secret OPSCREW_EDGE_ORIGIN_TOKEN",
+      "app release",
+    ]);
+    expect(JSON.parse(await readFile(file, "utf8")).edgeOriginToken).toEqual({ current: sent });
+    expect(sent).not.toBe(old);
+    expect(ctx.output + ctx.errors).not.toContain(sent);
+    expect(host.changes).toEqual([expect.stringContaining("rotated edge-origin-token of shop")]);
+    expect(github.secrets.size).toBe(0);
   });
 
   it("registry-token on Azure DevOps stores the login set here and proposes its record (#763)", async () => {

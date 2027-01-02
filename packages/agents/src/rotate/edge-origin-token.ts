@@ -19,9 +19,9 @@
  *       `OPSCREW_EDGE_ORIGIN_TOKEN` to `next`, persist `{ current: next }` locally (dropping
  *       `previous`), record the rotation date, and refresh the encrypted recovery copy.
  *
- * At a Git host that isn't GitHub its secret changes the same way, with the app held on its server
- * from the first change to the last (#775): a deploy writes the snippet anew from the secret it
- * read, so one that read the old token must not end after the edge sends the new one.
+ * No deploy runs from the first change to the last (#775, `./services-host`): it writes the snippet
+ * anew from the secret it read, so one that read the old token must not end after the edge sends
+ * the new one.
  */
 import { randomBytes as nodeRandomBytes } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
@@ -83,7 +83,7 @@ import { serverShell } from "../status/servers";
 import type { RotationEngineOptions } from "./infra";
 import { platformHost, platformSecretsText } from "./platform-host";
 import { recordRotation } from "./record";
-import { HELD_DEPLOYS, lookAtDeploys, withDeploysHeld } from "./services-host";
+import { heldDeploysText, lookAtDeploys, withDeploysHeld } from "./services-host";
 
 export interface EdgeOriginTokenRotationOptions extends Partial<RotationEngineOptions> {
   /** Edge provider resource id (if omitted, read from Terraform outputs via `resourceIdOutput`). */
@@ -286,16 +286,17 @@ export async function rotateEdgeOriginToken(
   deps.redactor.addLiteral(next, "edge-origin-token");
   deps.redactor.addLiteral(previous, "edge-origin-token");
 
-  const { platform } = options;
+  const { github, platform } = options;
   const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   const host =
     platform === undefined ? undefined : await platformHost(deps, plan, platform, options.sleep);
-  const unseen =
-    platform === undefined
-      ? undefined
-      : await lookAtDeploys(deps, plan, platform, { again: command, flags });
+  const run = { name: "edge-origin-token", again: command, flags } as const;
+  const unseen = await lookAtDeploys(deps, plan, options, run);
   const shell = options.remote === undefined ? {} : { remote: options.remote };
-  const app = platform === undefined ? undefined : await moveShell(deps, plan, shell, APP_SERVER);
+  const app =
+    github === undefined && platform === undefined
+      ? undefined
+      : await moveShell(deps, plan, shell, APP_SERVER);
 
   // Plan and approve BEFORE mutating any local file, server file, GitHub secret, or edge rule.
   const planOriginHeader = connector?.planOriginHeader;
@@ -337,17 +338,13 @@ export async function rotateEdgeOriginToken(
         ? "Resuming unfinished edge-origin-token rotation with the recorded token pair."
         : "Zero-downtime rotation: server accepts both tokens -> edge switches -> server narrows to the new token.",
       edgePlan.summary,
-      ...(host === undefined
+      ...(app === undefined ? [] : [heldDeploysText(options)]),
+      ...(unseen === undefined ? [] : [unseen]),
+      ...(host === undefined || secretsOnServer(plan)
         ? []
         : [
-            HELD_DEPLOYS,
-            ...(unseen === undefined ? [] : [unseen]),
-            ...(secretsOnServer(plan)
-              ? []
-              : [
-                  `${platformSecretsText(host, [deploySecretName(plan, DEPLOY_SECRETS.edgeOriginToken)])} gets both tokens, and at the end the new one alone (sent over HTTPS).`,
-                  ...host.notes,
-                ]),
+            `${platformSecretsText(host, [deploySecretName(plan, DEPLOY_SECRETS.edgeOriginToken)])} gets both tokens, and at the end the new one alone (sent over HTTPS).`,
+            ...host.notes,
           ]),
       `Plan hash: ${edgePlan.hash}`,
     ].join("\n"),
@@ -361,7 +358,7 @@ export async function rotateEdgeOriginToken(
   await deps.approvals.assertApprovedPlan(edgePlan.hash);
 
   const secretPlace =
-    options.github === undefined && host === undefined && !secretsOnServer(plan)
+    github === undefined && host === undefined && !secretsOnServer(plan)
       ? undefined
       : deploySecretPlace(plan, DEPLOY_SECRETS.edgeOriginToken);
 
@@ -387,8 +384,8 @@ export async function rotateEdgeOriginToken(
     if (secretPlace === undefined || secretPlace.on === "server") return;
     if (host !== undefined) {
       await host.store(deploySecretName(plan, DEPLOY_SECRETS.edgeOriginToken), value);
-    } else if (options.github !== undefined) {
-      await setSecretAt(deps, options.github, secretPlace, value);
+    } else if (github !== undefined) {
+      await setSecretAt(deps, github, secretPlace, value);
     }
   };
 
@@ -470,16 +467,16 @@ export async function rotateEdgeOriginToken(
     else await storeAtHost(nextOnly);
     await writeEdgeOriginToken(deps, { current: next });
   };
-  if (platform === undefined || app === undefined || host === undefined) await change();
+  if (app === undefined) await change();
   else {
     await withDeploysHeld(
       deps,
       plan,
-      platform,
       options,
-      { name: "edge-origin-token", again: command, flags, app, unseen: unseen !== undefined },
+      options,
+      { ...run, app, unseen: unseen !== undefined },
       async () => {
-        if (!secretsOnServer(plan)) await host.limit();
+        if (!secretsOnServer(plan)) await host?.limit();
         await change();
       },
     );

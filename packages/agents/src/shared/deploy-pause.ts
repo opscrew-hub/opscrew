@@ -13,6 +13,8 @@ import type { GitHubClient } from "@opscrew/connector-github";
 import {
   canonicalJson,
   durationText,
+  NAMED_ROTATIONS,
+  type NamedRotation,
   OpsCrewError,
   realSleep,
   sha256Hex,
@@ -224,8 +226,8 @@ async function writePause(
  * services of the environment's unfinished rotation on this computer (`deps.paths`; `flags` its
  * commands' flags) when it is the one that paused (`hash`, the pause's) and has begun; otherwise
  * as a rotation begun on another computer. A whole-server restore's pause (`restore`, the entry's)
- * is the restore's window, which `opscrew restore --server <server>` ends; the Cloudflare Access
- * token's rotation (`plan`'s app) ends with its own command, on any computer, and has no `--undo`.
+ * is the restore's window, which `opscrew restore --server <server>` ends; a rotation with a name
+ * (`NAMED_ROTATIONS`, of `plan`'s app) ends with its own command and has no `--undo`.
  * @throws OpsCrewError `ARTIFACT_INVALID` when that rotation's file is damaged.
  */
 export async function rotationWindowText(
@@ -238,8 +240,9 @@ export async function rotationWindowText(
   if (restore !== undefined) {
     return `a whole-server restore's window: \`opscrew restore --server ${restore.server}${flags}\` ends it`;
   }
-  if (hash === accessTokenPauseHash(deps.paths.environment, plan.app.name)) {
-    return `the Cloudflare Access token's rotation: \`opscrew rotate access-token${flags}\` ends it`;
+  const named = namedPauseOf(hash, deps.paths.environment, plan.app.name);
+  if (named !== undefined) {
+    return `${NAMED_WORDS[named]}: \`opscrew rotate ${named}${flags}\` ends it`;
   }
   const pending = await readPendingRotation(deps);
   if (pending === undefined || pending.hash !== hash || pending.step === "planned") {
@@ -272,7 +275,7 @@ export async function rotationPauseRefusal(
   const finish =
     pause.restore !== undefined
       ? "Let the restore finish"
-      : pause.hash === accessTokenPauseHash(deps.paths.environment, input.plan.app.name)
+      : namedPauseOf(pause.hash, deps.paths.environment, input.plan.app.name) !== undefined
         ? "Finish the rotation"
         : "Finish or undo the rotation";
   return new OpsCrewError(
@@ -456,13 +459,28 @@ function endDuringMove(deps: Pick<PhaseDeps, "paths">, run: string): string {
   return `Nothing ends it during a move to another Cloudflare account, which only goes forward after the switch, so end it by hand: take the cloudflareMove block out of ${file} and keep a copy of it, run ${run}, then put the block back exactly as it was. Until the block is back, run nothing else, above all no other \`opscrew provision\`, which would change the old account, and don't commit ${file}`;
 }
 
+/** The rotations of {@link NAMED_ROTATIONS} in a pause's words. */
+const NAMED_WORDS: Record<NamedRotation, string> = {
+  "access-token": "the Cloudflare Access token's rotation",
+  "edge-origin-token": "the edge origin token's rotation",
+};
+
 /**
- * The hash `opscrew rotate access-token` pauses the deploys of `environment` under (`app` its
- * plan's app name): the same for every run of it, so a run after a failure goes on under its own
- * pause, and anyone who reads the pause can tell it.
+ * The hash `opscrew rotate <name>` pauses the deploys of `environment` under (`app` its plan's app
+ * name): the same for every run of it, so a run after a failure goes on under its own pause, and
+ * anyone who reads the pause can tell it ({@link namedPauseOf}).
  */
-export function accessTokenPauseHash(environment: string, app: string): string {
-  return sha256Hex(canonicalJson({ rotation: "access-token", environment, app }));
+export function namedPauseHash(name: NamedRotation, environment: string, app: string): string {
+  return sha256Hex(canonicalJson({ rotation: name, environment, app }));
+}
+
+/** The rotation whose pause has this `hash`, when it is one of {@link NAMED_ROTATIONS}. */
+export function namedPauseOf(
+  hash: string,
+  environment: string,
+  app: string,
+): NamedRotation | undefined {
+  return NAMED_ROTATIONS.find((name) => namedPauseHash(name, environment, app) === hash);
 }
 
 /**
@@ -496,15 +514,20 @@ async function pausedFor(
           `Finish it with \`opscrew restore --server ${pause.restore.server}${flags}\``,
         ];
       }
-      if (pause.hash === accessTokenPauseHash(environment, plan.app.name)) {
+      const named = namedPauseOf(pause.hash, environment, plan.app.name);
+      if (named === "access-token") {
         // The prepare gave the deploy the new account's token beside the old one (`_NEW`), and the
         // old account's goes with it. Before the switch the move refuses this pause itself.
         return [
-          "the Cloudflare Access token's rotation",
+          NAMED_WORDS[named],
           moving
             ? `The deploy has the new account's Access token already, so nothing is left to rotate: ${byHand} (in GitHub: Settings → Secrets and variables → Actions → Variables; delete the variable when it holds nothing else)`
-            : `Finish it with \`opscrew rotate access-token${flags}\``,
+            : `Finish it with \`opscrew rotate ${named}${flags}\``,
         ];
+      }
+      // Nothing of it is Cloudflare's: it can be finished during that move too.
+      if (named !== undefined) {
+        return [NAMED_WORDS[named], `Finish it with \`opscrew rotate ${named}${flags}\``];
       }
       return [
         "a credential rotation",

@@ -4,7 +4,7 @@ import { DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
 import { describe, expect, it } from "vitest";
 import { createTestPhaseDeps, FakeGitHub, testPlan } from "../testing";
 import {
-  accessTokenPauseHash,
+  namedPauseHash,
   clearDeployPause,
   type DeployPause,
   deployPauseOf,
@@ -233,12 +233,14 @@ describe("a rotation's pause in words", () => {
     });
   });
 
-  it("an Access token's pause names its own command, which has no --undo", async () => {
+  it.each([
+    ["access-token", "the Cloudflare Access token's rotation"],
+    ["edge-origin-token", "the edge origin token's rotation"],
+  ] as const)("the pause of %s names its own command, which has no --undo", async (name, what) => {
     const w = await world();
     const { environment } = w.deps.paths;
-    const hash = accessTokenPauseHash(environment, w.plan.app.name);
-    const window =
-      "the Cloudflare Access token's rotation: `opscrew rotate access-token --env prod` ends it";
+    const hash = namedPauseHash(name, environment, w.plan.app.name);
+    const window = `${what}: \`opscrew rotate ${name} --env prod\` ends it`;
     expect(await rotationWindowText(w.deps, w.plan, " --env prod", hash)).toBe(window);
     const error = await rotationPauseRefusal(w.deps, {
       plan: w.plan,

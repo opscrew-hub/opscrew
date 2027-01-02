@@ -14,7 +14,7 @@ import { ghcrDenied } from "../rollback/__fixtures__/versions";
 import { keepPendingRotation, type PendingRotation } from "../rotate/values-pending";
 import { recordOwnServer, recordServerAddress } from "../shared";
 import { withCrashLoop } from "../shared/__fixtures__/crash-loop-server";
-import { accessTokenPauseHash } from "../shared/deploy-pause";
+import { namedPauseHash } from "../shared/deploy-pause";
 import {
   createTestPhaseDeps,
   FakeGitHub,
@@ -687,7 +687,7 @@ describe("componentStatusReport with the deploys", () => {
   it("an Access token's pause names its command, with no --undo", async () => {
     const { deps, github } = await serverWorld();
     const plan = testPlan({ deployed: true });
-    const hash = accessTokenPauseHash(deps.paths.environment, plan.app.name);
+    const hash = namedPauseHash("access-token", deps.paths.environment, plan.app.name);
     github.variables.set(
       DEPLOY_PAUSED_VARIABLE,
       JSON.stringify({

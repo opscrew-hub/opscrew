@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { canonicalJson, findExecutable, OpsCrewError, sha256Hex } from "@opscrew/core";
 import { DEPLOY_PAUSED_VARIABLE, IMAGES } from "@opscrew/iac-templates";
 import { describe, expect, it } from "vitest";
-import { accessTokenPauseHash } from "../shared/deploy-pause";
+import { namedPauseHash } from "../shared/deploy-pause";
 import {
   bucketWindow,
   emptyBuckets,
@@ -625,7 +625,7 @@ describe.skipIf(!findExecutable("git"))("the move's R2 buckets", () => {
       const entry = {
         reason: "rotation",
         since: "2026-10-11T11:00:00.000Z",
-        hash: accessTokenPauseHash("prod", "shop"),
+        hash: namedPauseHash("access-token", "prod", "shop"),
       };
       w.github.variables.set(DEPLOY_PAUSED_VARIABLE, JSON.stringify({ "shop/prod": entry }));
       const error = await caught(bucketWindow(w.session, w.environment, stepOne(w)));
