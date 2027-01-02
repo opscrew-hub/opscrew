@@ -4,13 +4,14 @@
  * its hold over would start the app in the middle of that and then remove the hold. Read here too,
  * since a server may still have a `snapshot.sh` that doesn't know every holder.
  */
-import { describeHold, HOLD_FILE, holdTest, OpsCrewError, parseHold } from "@opscrew/core";
+import { HOLD_FILE, holdTest, OpsCrewError, parseHold } from "@opscrew/core";
 import { checkEnvironmentKey, DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
 import { APP_SERVER } from "@opscrew/plan-schema";
 import { failureReason } from "../destroy/deletion";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { serverWords } from "../shared";
 import { promoteWindowText, readableDeployPause } from "../shared/deploy-pause";
+import { holdWords } from "../shared/hold-unit";
 import { hostFailure, READ_TIMEOUT_MS, type ScriptHost, serverHost } from "./hosts";
 import type { SnapshotRun } from "./run";
 
@@ -24,9 +25,12 @@ function isOther(text: string | undefined): text is string {
  * a restore's, whose own next run goes on with it.
  * @throws OpsCrewError `PHASE_PRECONDITION` naming who holds the app and the command that ends it.
  */
-export function refuseOtherHold(text: string | undefined, flags: string): void {
+export async function refuseOtherHold(
+  run: Pick<SnapshotRun, "deps" | "flags">,
+  text: string | undefined,
+): Promise<void> {
   if (!isOther(text)) return;
-  const { who, end } = describeHold(parseHold(text), flags);
+  const { who, end } = await holdWords(run.deps, parseHold(text), run.flags);
   throw new OpsCrewError("PHASE_PRECONDITION", `${who} holds the app. ${NOTHING_CHANGED}`, {
     hint: end,
   });
@@ -63,7 +67,7 @@ export async function readHoldFile(
 
 /** {@link refuseOtherHold} on what the app's server (`app`), or this computer, says now. */
 export async function requireNoOtherHold(run: SnapshotRun, app: ScriptHost): Promise<void> {
-  refuseOtherHold(await readHold(run, app), run.flags);
+  await refuseOtherHold(run, await readHold(run, app));
 }
 
 /**
@@ -118,7 +122,7 @@ export async function requireNoOtherChange(
     }
     const hold = text === undefined ? undefined : parseHold(text);
     if (hold?.by === "rotation" && hold.id === o.own) continue;
-    refuseOtherHold(text, flags);
+    await refuseOtherHold(run, text);
   }
 }
 

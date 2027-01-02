@@ -23,14 +23,7 @@ import {
   WordPressOutcomeUnknownError,
 } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
-import {
-  canonicalJson,
-  describeHold,
-  errorText,
-  OpsCrewError,
-  parseHold,
-  sha256Hex,
-} from "@opscrew/core";
+import { canonicalJson, errorText, OpsCrewError, parseHold, sha256Hex } from "@opscrew/core";
 import { phpWordPressImage, phpWordPressSiteUrlPath } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan, onOneServer, readArtifact } from "@opscrew/plan-schema";
 import { phpRuntimeSignals } from "../analyze/php";
@@ -45,6 +38,7 @@ import {
   registerAppSecrets,
 } from "../shared/app-secrets";
 import { readValidJson } from "../shared/files";
+import { holdWords } from "../shared/hold-unit";
 import { randomPassword } from "../shared/ssh-keys";
 import { requireNoDeployAtWork } from "../snapshot/deploy-at-work";
 import {
@@ -225,7 +219,7 @@ async function runningApp(run: SnapshotRun, docker: RemoteExec): Promise<AppCont
     );
   }
   if (facts.held !== undefined) {
-    const { who, end } = describeHold(parseHold(facts.held), flags);
+    const { who, end } = await holdWords(run.deps, parseHold(facts.held), flags);
     throw new OpsCrewError("PHASE_PRECONDITION", `${who} holds the app. ${NOTHING_CHANGED}`, {
       hint: end,
     });

@@ -24,7 +24,6 @@ import {
 import type { ApprovalRequest, RemoteExec, RemoteRunOptions } from "@opscrew/contracts";
 import {
   canonicalJson,
-  describeHold,
   errorText,
   HOLD_STOPS,
   isPlanHash,
@@ -67,6 +66,7 @@ import { NOTHING_CHANGED } from "../promote/shared";
 import { oldSideShell, openableOldPlan } from "../retarget/closed";
 import { requireNoLeftPool } from "../shared";
 import { createdCopiesOf, stopCreatedCopies } from "../shared/created-copies";
+import { holdWords } from "../shared/hold-unit";
 import { refuseMailServer } from "../shared/mail-server";
 import { pollUntil } from "../shared/wait";
 import { otherAppsOnServer } from "../shares/guard";
@@ -311,7 +311,7 @@ export async function maintainApp(
       await requireUnlocked(plan, docker, { what: doing, environment, flags, midMove: true });
     }
     facts.set(name, await readServer(deps, plan, docker, name));
-    requireFree(facts.get(name)?.app, name, flags);
+    await requireFree(deps, facts.get(name)?.app, name, flags);
   };
   for (const { name } of servers) await look(name);
   if (verb === "off") {
@@ -800,7 +800,12 @@ async function readServer(
 }
 
 /** Stops while a deploy's or a controller's lock, or another command's hold, is on the server. */
-function requireFree(facts: AppControlFacts | undefined, name: string, flags: string): void {
+async function requireFree(
+  deps: PhaseDeps,
+  facts: AppControlFacts | undefined,
+  name: string,
+  flags: string,
+): Promise<void> {
   if (facts === undefined) return;
   if (facts.locked) {
     throw new OpsCrewError(
@@ -811,7 +816,7 @@ function requireFree(facts: AppControlFacts | undefined, name: string, flags: st
   }
   const hold = facts.held === undefined ? undefined : parseHold(facts.held);
   if (hold !== undefined && (HOLD_STOPS[hold.by] as readonly string[]).includes("app-control")) {
-    const { who, end } = describeHold(hold, flags);
+    const { who, end } = await holdWords(deps, hold, flags);
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `${who} holds the app on server ${name}. ${NOTHING_CHANGED}`,

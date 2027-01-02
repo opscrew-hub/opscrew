@@ -272,7 +272,7 @@ describe("appProcessCheck", () => {
     const held = (text: string) => ({ exitCode: 0, stdout: `held ${text}\n`, stderr: "" });
     for (const [hold, next] of [
       ["restore", "opscrew restore <id> --env staging"],
-      ["rotation abc", "opscrew rotate --env staging"],
+      ["rotation abc", "opscrew rotate <name> --env staging --undo"],
       ["move abc", "opscrew status --env staging"],
       ["promotion db:1", "opscrew db promote --env staging"],
       ["encryption locked", "opscrew unlock --env staging"],

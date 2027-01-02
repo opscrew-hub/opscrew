@@ -131,7 +131,7 @@ describe("rotationHash", () => {
   it("stays the same for services and device logins, and binds the app's name beside its secrets' values", async () => {
     const deps = await createTestPhaseDeps({ environment: "staging" });
     const p = plan();
-    const input = (values: RotationValues): RotationPlan => ({
+    const input = (values: RotationValues): Omit<RotationPlan, "host"> => ({
       services: [],
       values,
       runs: [],

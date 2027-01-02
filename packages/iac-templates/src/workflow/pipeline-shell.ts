@@ -28,7 +28,13 @@ import { runtimeDir } from "../runtime-dir";
 import { tunnelMode } from "../tunnel";
 import { agentConnectionLines, agentUploadLines, agentVariables, withRunId } from "./agent";
 import { storedDeployValues } from "./deploy-values";
-import { COMMIT_LABEL, pipelineDeployedLines, sayNotDeployed, saysDeployed } from "./deployed-line";
+import {
+  COMMIT_LABEL,
+  pipelineDeployedLines,
+  sayHeld,
+  sayNotDeployed,
+  saysDeployed,
+} from "./deployed-line";
 import {
   decryptEncryptedEnvLines,
   encryptedBuildLines,
@@ -72,6 +78,8 @@ import {
   dockerConfig,
   type EdgeFiles,
   HELD_ROLLBACK,
+  HELD_STOP_TEXT,
+  heldProbe,
   heldSaid,
   KEEP_ENV,
   KEPT_START_SCRIPT,
@@ -664,6 +672,19 @@ export function serverSteps(
     : onServer
       ? `cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; DOCKER_CONFIG=${targetDockerConfig} docker logout "$REGISTRY_HOST" > /dev/null 2>&1 || true; rm -f ${targetDockerConfig}/config.json;${onExit} }`
       : `cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=${targetDockerConfig} docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true; rm -f ${targetDockerConfig}/config.json" || true;${onExit} }`;
+  // The app's hold (a restore, a rotation, a move): a deploy and a rollback stop before they change
+  // anything there, as one that wrote the new settings would leave them for the running version.
+  const heldCheckLines = [
+    [
+      `_hold="$( ${onTarget(heldProbe(plan, targetDir))} )"`,
+      'case "$_hold" in',
+      "  held*)",
+      `    { ${heldSaid(plan, "_hold", HELD_STOP_TEXT)}; } >&2`,
+      ...(saysDeployed(plan) ? [`    ${sayHeld(plan, "_hold")}`] : []),
+      "    exit 1 ;;",
+      "esac",
+    ].join("\n"),
+  ];
   const pauseCheckLines = [
     [
       `_paused="$( ${onTarget(pausedProbe(targetDir))} )"`,
@@ -739,6 +760,7 @@ export function serverSteps(
       return [
         ...connect([...takeStored, ...before, ...native.take]),
         ...(onServer ? [] : [HOST_GUARDS, 'safe_word DEPLOY_HOST "$DEPLOY_HOST"']),
+        ...heldCheckLines,
         ...(supporting
           ? [
               ...serverAgent.check,
@@ -780,6 +802,7 @@ export function serverSteps(
               // The pipeline built the image from the commit it has checked out.
               ...openFiles({ from: "command", command: "git rev-parse HEAD", rollback: false }),
             ]),
+        ...heldCheckLines,
         ...(isRollback ? [] : pauseCheckLines),
         serverLogoutFunc,
         ...(localImage ? [] : [serverLoginLine]),

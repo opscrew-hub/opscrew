@@ -2,62 +2,62 @@
 
 exports[`today's renders stay byte for byte (093 D8) > a Docker app with extra servers 1`] = `
 "secrets: OPSCREW_HOST OPSCREW_SSH_PRIVATE_KEY OPSCREW_SSH_KNOWN_HOSTS OPSCREW_SERVER_DATA_HOST OPSCREW_SERVER_DATA_KNOWN_HOSTS OPSCREW_SERVER_BOX_2_HOST OPSCREW_SERVER_BOX_2_KNOWN_HOSTS OPSCREW_APP_ENV OPSCREW_SERVICE_DB_ENV OPSCREW_SERVICE_DOCS_ENV OPSCREW_SERVICE_ORDERS_ENV OPSCREW_SERVICE_CACHE_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
-.github/workflows/opscrew-deploy.yml sha256:df0ce1817fb2881afcf47c38e2486bbd35425d753606b4beeb965c555d3db2b4
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:450a0edba40a8c6d31e37a1470d1faa46b2b3b64aa2cd58b899e2e1602e2143d
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:4ea6f2f6039bf1a321daa7ce396db39a15e2f667794be2d530c912e44233190d
-opscrew/deploy-steps/deploy-upload.sh sha256:95d4571134d0fc2f994ee73d02dc0a2917550a518e252a6f3f4f323d62f72f37
-opscrew/deploy-steps/deploy-others.sh sha256:d4c00d55b43677ff1e9baceaaf17644e62d0c7ce5b9c4a5bc6489fd049250c69
-opscrew/deploy-steps/deploy-start.sh sha256:c4465f63c88988370f53d5c2cacce404567c15523ba8e3a9d590ca4747f8c3c4
-opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:26d3a057df1cc72720a353171a91d4e2171b0068fc2a28dd14cb5d76df406bdd
+.github/workflows/opscrew-deploy.yml sha256:21e79ee6752cf751a6b5e0bca0d3a0ad55961fa401232974a85219565a38e4f5
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:0837d7ada15717f5028926b010cab23097e3b185ff454d7818885c937f1fab0f
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:aef9ade87c33544cc4534592045752ddbd5d3290b988876bfb96a67c358e019b
+opscrew/deploy-steps/deploy-upload.sh sha256:0c1bd500c19f97ca220717992d29181b47ba70e4ff2463b9e10df6c1a9f55996
+opscrew/deploy-steps/deploy-others.sh sha256:8528b7c348fd04fb25c7756ee1405348a2ea6e80300aae9512cfcc9b75de8e5e
+opscrew/deploy-steps/deploy-start.sh sha256:732933562cc42d0d5a2ec3a25c041493c70b2d550610e734ff195614f5e39090
+opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:3a288baf0d9ac58ad2e143c09723f5645c0eb8f0e36a61131fec05bebf9011dd
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
 `;
 
 exports[`today's renders stay byte for byte (093 D8) > a Docker app with extra servers and public SSH closed 1`] = `
 "secrets: OPSCREW_SSH_PRIVATE_KEY OPSCREW_SERVER_DATA_KNOWN_HOSTS OPSCREW_SERVER_BOX_2_KNOWN_HOSTS OPSCREW_APP_ENV OPSCREW_SERVICE_DB_ENV OPSCREW_SERVICE_DOCS_ENV OPSCREW_SERVICE_ORDERS_ENV OPSCREW_SERVICE_CACHE_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
-.github/workflows/opscrew-deploy.yml sha256:cdf5dbac031e614dfc6d47cf0afb26d5ffd0c3938ac61e999a4e756f5b71c57c
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:450a0edba40a8c6d31e37a1470d1faa46b2b3b64aa2cd58b899e2e1602e2143d
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:4ea6f2f6039bf1a321daa7ce396db39a15e2f667794be2d530c912e44233190d
-opscrew/deploy-steps/deploy-upload.sh sha256:ad40bde891aa4fb5a465547440f340759f81dc15030cf165d9ba954153b15076
-opscrew/deploy-steps/deploy-others.sh sha256:49a54b1079f09294bb6f90ec7f0a965949bc931300cfc75110f53137162b60d6
-opscrew/deploy-steps/deploy-start.sh sha256:0c1ffabfb714bf2f42e72bb704e8555c09fb8b431c2d752d63a3ddc2b6977a84
-opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:9d5f05b949fd57b97eeb629124ffee53aff947500c01d3e4c33c9fb36abe577b
+.github/workflows/opscrew-deploy.yml sha256:cb871c146607709e090d27bda20f481f4af594b98d8b23418564075e8c49e1a3
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:0837d7ada15717f5028926b010cab23097e3b185ff454d7818885c937f1fab0f
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:aef9ade87c33544cc4534592045752ddbd5d3290b988876bfb96a67c358e019b
+opscrew/deploy-steps/deploy-upload.sh sha256:24af78fd6feda24f32c03541afebd431525fc29c085078339f3f47603bc7e711
+opscrew/deploy-steps/deploy-others.sh sha256:e4b5973d768ef8795ab8b85828ca79d883176d3fdf95fe8b4ab884fb6dd92b67
+opscrew/deploy-steps/deploy-start.sh sha256:eb9441ad90f9a925b57cf5e51ccdf6f99568b69965ec24b5320640b35dfb1cad
+opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:a45a1cd0c937a71a2d87b72e04c842972a610b39ece51e9968420475ff69ef92
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
 `;
 
 exports[`today's renders stay byte for byte (093 D8) > a Docker app with extra servers on Forgejo 1`] = `
 "secrets: OPSCREW_HOST OPSCREW_SSH_PRIVATE_KEY OPSCREW_SSH_KNOWN_HOSTS OPSCREW_SERVER_DATA_HOST OPSCREW_SERVER_DATA_KNOWN_HOSTS OPSCREW_SERVER_BOX_2_HOST OPSCREW_SERVER_BOX_2_KNOWN_HOSTS OPSCREW_REGISTRY_TOKEN OPSCREW_APP_ENV OPSCREW_SERVICE_DB_ENV OPSCREW_SERVICE_DOCS_ENV OPSCREW_SERVICE_ORDERS_ENV OPSCREW_SERVICE_CACHE_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
-.forgejo/workflows/opscrew-deploy.yml sha256:66f1b105a77d84e9450db1a2043199095ef5ef47b7306beda65c3e0dc0109e92"
+.forgejo/workflows/opscrew-deploy.yml sha256:f4ae7743c594464f998e5c47feda574da6ad6b8817ac062fc34966e29a805186"
 `;
 
 exports[`today's renders stay byte for byte (093 D8) > a Docker app with extra servers on the server's runner 1`] = `
 "secrets: OPSCREW_SSH_PRIVATE_KEY OPSCREW_SERVER_DATA_HOST OPSCREW_SERVER_DATA_KNOWN_HOSTS OPSCREW_SERVER_BOX_2_HOST OPSCREW_SERVER_BOX_2_KNOWN_HOSTS OPSCREW_APP_ENV OPSCREW_SERVICE_DB_ENV OPSCREW_SERVICE_DOCS_ENV OPSCREW_SERVICE_ORDERS_ENV OPSCREW_SERVICE_CACHE_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
-.github/workflows/opscrew-deploy.yml sha256:7eb7b049c5f55279fac9c6afaa4650d53bee3a0387d9e9eaa7fa247e338c7cd6
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:450a0edba40a8c6d31e37a1470d1faa46b2b3b64aa2cd58b899e2e1602e2143d
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:4ea6f2f6039bf1a321daa7ce396db39a15e2f667794be2d530c912e44233190d
-opscrew/deploy-steps/deploy-upload.sh sha256:ad40bde891aa4fb5a465547440f340759f81dc15030cf165d9ba954153b15076
-opscrew/deploy-steps/deploy-others.sh sha256:49a54b1079f09294bb6f90ec7f0a965949bc931300cfc75110f53137162b60d6
-opscrew/deploy-steps/deploy-start.sh sha256:0c1ffabfb714bf2f42e72bb704e8555c09fb8b431c2d752d63a3ddc2b6977a84
-opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:9d5f05b949fd57b97eeb629124ffee53aff947500c01d3e4c33c9fb36abe577b
+.github/workflows/opscrew-deploy.yml sha256:63f85f088ee7868777bcc446a50d0557f778ff68eb1cfed9e65e5cf2d3ace1cc
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:0837d7ada15717f5028926b010cab23097e3b185ff454d7818885c937f1fab0f
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:aef9ade87c33544cc4534592045752ddbd5d3290b988876bfb96a67c358e019b
+opscrew/deploy-steps/deploy-upload.sh sha256:24af78fd6feda24f32c03541afebd431525fc29c085078339f3f47603bc7e711
+opscrew/deploy-steps/deploy-others.sh sha256:e4b5973d768ef8795ab8b85828ca79d883176d3fdf95fe8b4ab884fb6dd92b67
+opscrew/deploy-steps/deploy-start.sh sha256:eb9441ad90f9a925b57cf5e51ccdf6f99568b69965ec24b5320640b35dfb1cad
+opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:a45a1cd0c937a71a2d87b72e04c842972a610b39ece51e9968420475ff69ef92
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
 `;
 
 exports[`today's renders stay byte for byte (093 D8) > a Docker game server 1`] = `
 "secrets: OPSCREW_HOST OPSCREW_SSH_PRIVATE_KEY OPSCREW_SSH_KNOWN_HOSTS OPSCREW_APP_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
-.github/workflows/opscrew-deploy.yml sha256:460d98f935ddcc8c9a48d2d92fc49556f2c7591310bbb9e147cba21ba1374ffd
-opscrew/deploy-steps/deploy-upload.sh sha256:b3721d7bdb44606d0b4f6af00394490794759c5455c40483c7e1c26e90a8aee8
-opscrew/deploy-steps/deploy-start.sh sha256:0e2823a687e296089063a9df3e3c8096b90a92a4803cb32e76a8e63cf5fde6d1
+.github/workflows/opscrew-deploy.yml sha256:ade31e38979a73f377f41432c289ff2769627889752e669a52a46ddce328d096
+opscrew/deploy-steps/deploy-upload.sh sha256:15a54159d6cfef9c7feb5d89ba15695afa086c08ed8eacfcad1724621f00f3d3
+opscrew/deploy-steps/deploy-start.sh sha256:d256141bb28145d3ca4c755ac6d76d7d082a59a78e8232baafecd75a2d6b980c
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
 `;
 
 exports[`today's renders stay byte for byte (093 D8) > a Docker game server with extra servers 1`] = `
 "secrets: OPSCREW_HOST OPSCREW_SSH_PRIVATE_KEY OPSCREW_SSH_KNOWN_HOSTS OPSCREW_SERVER_DATA_HOST OPSCREW_SERVER_DATA_KNOWN_HOSTS OPSCREW_SERVER_BOX_2_HOST OPSCREW_SERVER_BOX_2_KNOWN_HOSTS OPSCREW_APP_ENV OPSCREW_SERVICE_DB_ENV OPSCREW_SERVICE_DOCS_ENV OPSCREW_SERVICE_ORDERS_ENV OPSCREW_SERVICE_CACHE_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
-.github/workflows/opscrew-deploy.yml sha256:b96b1a3ffddbfb8e74626cf08d0b05f2abe2debd0774ed36a2aeed9ae24f2016
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:450a0edba40a8c6d31e37a1470d1faa46b2b3b64aa2cd58b899e2e1602e2143d
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:4ea6f2f6039bf1a321daa7ce396db39a15e2f667794be2d530c912e44233190d
-opscrew/deploy-steps/deploy-upload.sh sha256:43c581c516b639b0a36d8480fde52701adfcb7b3a052743e025aa086002a78a2
-opscrew/deploy-steps/deploy-others.sh sha256:c603f0fbef40637e15e145d0b8636e450e3df45e6e4050836919875daa3a6b9e
-opscrew/deploy-steps/deploy-start.sh sha256:5e5cf9c40c3c3c541d0268e708ec7b501af29018002d79bb7b542bd5ee5fffda
-opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:06a8c9e845ff1d450ed3043328a56f268db3a6608e2b9af254a393e24eb423e6
+.github/workflows/opscrew-deploy.yml sha256:fcca2445ea28644209a9dd8abbe651416cd0e657918292f57d85ef8af61ab236
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:0837d7ada15717f5028926b010cab23097e3b185ff454d7818885c937f1fab0f
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:aef9ade87c33544cc4534592045752ddbd5d3290b988876bfb96a67c358e019b
+opscrew/deploy-steps/deploy-upload.sh sha256:1e51f16c5392edd74c5e545371df0688e14d371968aa35c13ef182d606137f3d
+opscrew/deploy-steps/deploy-others.sh sha256:300e5d6ec4e0df5bb019a0fbf2480b3be2b64b662f8aaaa8e26fb54587197d24
+opscrew/deploy-steps/deploy-start.sh sha256:59f675cd53f348fb6f72d7fb32fccc035abb14fc573be6ee32b1aa24e0e43697
+opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:21b0fb076f1255b9feac02b820cfbe150d4580cdd3ea6e2b7d01bad111bcc283
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
 `;
 
@@ -294,7 +294,7 @@ dir=/srv/apps/bot
 tls=/srv/edge/tls/bot
 hold="$(if [ -f "$dir"/.snapshots/.held ]; then echo held $(cat "$dir"/.snapshots/.held); fi)"
 if [[ "$hold" == held* ]]; then
-  case "$hold" in "held rotation "*) printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${hold#held rotation }" ;; *) printf '::error::OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac
+  case "$hold" in "held rotation "*) printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${hold#held rotation }" ;; *) printf '::error::OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac
   exit 1
 fi
 if [[ "\${MODE:-deploy}" != rollback ]]; then
@@ -601,7 +601,7 @@ snapshot_new_id() {
 }
 snapshot_rotation_held() {
   _holder="held $(cat .snapshots/.held 2> /dev/null || true)"
-  case "$_holder" in "held rotation "*) printf '%sa credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "$1" "\${_holder#held rotation }" >&2; return 0 ;; esac
+  case "$_holder" in "held rotation "*) printf '%sa credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "$1" "\${_holder#held rotation }" >&2; return 0 ;; esac
   return 1
 }
 snapshot_cmd_take() {
@@ -1414,7 +1414,7 @@ set -euo pipefail
 ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -o Port=2222)
 hold="$(ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'if [ -f /srv/apps/bot/.snapshots/.held ]; then echo held $(cat /srv/apps/bot/.snapshots/.held); fi')"
 if [[ "$hold" == held* ]]; then
-  case "$hold" in "held rotation "*) printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${hold#held rotation }" ;; *) printf '::error::OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac
+  case "$hold" in "held rotation "*) printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${hold#held rotation }" ;; *) printf '::error::OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac
   exit 1
 fi
 if [[ "\${MODE:-deploy}" != rollback ]]; then
@@ -1721,7 +1721,7 @@ snapshot_new_id() {
 }
 snapshot_rotation_held() {
   _holder="held $(cat .snapshots/.held 2> /dev/null || true)"
-  case "$_holder" in "held rotation "*) printf '%sa credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "$1" "\${_holder#held rotation }" >&2; return 0 ;; esac
+  case "$_holder" in "held rotation "*) printf '%sa credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "$1" "\${_holder#held rotation }" >&2; return 0 ;; esac
   return 1
 }
 snapshot_cmd_take() {

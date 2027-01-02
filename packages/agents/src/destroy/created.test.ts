@@ -17,6 +17,7 @@ import { createdPlan } from "../design/created";
 import { splitPlan } from "../network/__fixtures__/plans";
 import { nativeServersPlan } from "../provision/__fixtures__/native-servers";
 import { runProvision } from "../provision/run";
+import { keepPendingRotation } from "../rotate/values-pending";
 import { serverRunnerName } from "../runners";
 import { readCreatedServer, readOwnServer, recordCreatedServer } from "../shared/server-record";
 import {
@@ -43,7 +44,7 @@ import {
   publicOutputs,
   ScriptedApprovalHandler,
 } from "../testing";
-import { createdDataLoss, previewsRemovalIntro } from "./own";
+import { createdDataLoss, deletesItsData, previewsRemovalIntro } from "./own";
 import { runDestroy } from "./run";
 import { confirmsRemovalByEmail, destroyConfirmPrompt } from "./texts";
 import type { DestroyOptions, DestroyPreview, DestroyServices } from "./types";
@@ -346,6 +347,24 @@ describe.skipIf(!findExecutable("git"))("opscrew destroy of an own server OpsCre
       expect(line).toMatch(/module\.server\.|cloudflare_/);
     }
   });
+  it("isn't stopped by an unfinished rotation: the data goes with the server (#775)", async () => {
+    const p = await provisioned();
+    await keepPendingRotation(p.deps, {
+      hash: "ab".repeat(32),
+      step: "started",
+      names: ["db"],
+      services: {},
+    });
+    await destroy(p).run;
+    expect(p.events).toContain("engine destroy");
+  });
+
+  it("is, when a database is on the user's own extra server, where it stays", () => {
+    expect(deletesItsData(createdPlan(ownPlan({ proxied: false }), CREATED))).toBe(true);
+    const split = createdPlan(nativeServersPlan({ host: "own", game: "mcserver" }).plan, CREATED);
+    expect(deletesItsData(split)).toBe(false);
+  });
+
   it("finishes a run stopped after the VM's deletion without reaching the deleted VM", async () => {
     const p = await provisioned((request) => request.kind !== "github-secrets");
     await expect(destroy(p).run).rejects.toMatchObject({ code: "APPROVAL_REFUSED" });

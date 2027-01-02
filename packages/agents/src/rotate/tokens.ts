@@ -144,9 +144,16 @@ function tokenWords(name: UserTokenName): TokenWords {
   };
 }
 
-function userToken(name: UserTokenName): UserToken {
-  const entry = USER_TOKENS.find((t) => t.name === name);
-  return { ...tokenWords(name), vars: entry?.vars ?? [], ...(entry?.all ? { all: true } : {}) };
+/** The token `name` as `plan`'s environment uses it; one it doesn't use as any does. */
+function userToken(name: UserTokenName, plan: DeployPlan): UserToken {
+  const entries = USER_TOKENS.filter((t) => t.name === name);
+  const entry = entries.find((t) => t.uses(plan)) ?? entries[0];
+  return {
+    ...tokenWords(name),
+    ...(entry?.title === undefined ? {} : { title: entry.title }),
+    vars: entry?.vars ?? [],
+    ...(entry?.all ? { all: true } : {}),
+  };
 }
 
 /**
@@ -262,7 +269,7 @@ export async function tokenExpiries(
   return Promise.all(
     tokens.map(async (credential): Promise<TokenExpiry> => {
       const name = credential.name as UserTokenName;
-      const token = userToken(name);
+      const token = userToken(name, plan);
       const set = tokenValue(deps, token);
       const base = {
         name,
@@ -412,7 +419,7 @@ export async function replaceToken(
 ): Promise<ReplacedToken> {
   requireNoCloudflareMove(plan);
   await requireNoUnmigratedRuntimeSwitch(deps, plan, `opscrew rotate ${name}`);
-  const token = userToken(name);
+  const token = userToken(name, plan);
   const { title } = token;
   // A set of credentials (every one of its variables needed) is spoken of in the plural.
   const many = token.all === true;

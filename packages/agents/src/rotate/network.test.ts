@@ -246,7 +246,7 @@ async function world(o: {
             throw new Error("no GitHub call is expected");
           },
         },
-      ) as RotateServicesOptions["github"]["api"],
+      ) as NonNullable<RotateServicesOptions["github"]>["api"],
       owner: "acme",
       repo: "shop",
     },

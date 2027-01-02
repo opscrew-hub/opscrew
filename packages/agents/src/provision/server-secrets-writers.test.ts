@@ -49,8 +49,9 @@ describe("who writes a secret at a Git host (122, D4)", () => {
       // The key of encrypted data, which the plan schema refuses beside `environment.secrets: server`.
       "agents/src/provision/data-encryption.ts": 2,
       "agents/src/rotate/data-key.ts": 1,
-      // Rotations a followed deploy proves, on Azure DevOps alone: the plan schema refuses
-      // `environment.secrets: server` there, which has no runner on the app's server.
+      // Off GitHub: the deploy key and the registry's login, which no deploy on the app's server reads
+      // from a server plan (`onlyHere`; the schema refuses it on Azure DevOps), and the services'
+      // rotation, which refuses a secret of the server's (`rotate/services-host.ts`).
       "agents/src/rotate/platform-host.ts": 1,
       // The recovery key of a run on GitHub, refused like the other platforms'.
       "cli/src/ui/recovery.ts": 1,
@@ -69,7 +70,7 @@ describe("who writes a secret at a Git host (122, D4)", () => {
         "agents/src/provision/secrets.ts",
         "agents/src/rotate/app-site.ts",
         "agents/src/rotate/edge-origin-token.ts",
-        "agents/src/rotate/server.ts",
+        "agents/src/rotate/services-host.ts",
         "agents/src/values/index.ts",
         // Targets, previews, promotions and servers that the plan schema refuses beside it.
         "agents/src/aws/server.ts",

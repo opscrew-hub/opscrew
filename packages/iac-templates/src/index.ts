@@ -362,6 +362,7 @@ export {
 export {
   type GitHostPipeline,
   type GitHubRenderers,
+  type HoldCheckFacts,
   type ImageRepository,
   PIPELINES,
 } from "./workflow/git-hosts";
@@ -412,7 +413,10 @@ export {
   inContainer,
   ROTATE_APPROVAL_FILE,
   ROTATE_DIR,
+  ROTATE_DROPPING,
+  ROTATE_FINISHED,
   ROTATE_LOG,
+  ROTATE_STATE,
   type RotateStep,
   renderRotateCheck,
   renderRotateScript,

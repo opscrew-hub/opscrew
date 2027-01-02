@@ -921,7 +921,7 @@ describe("rotateServices on the user's own Docker Swarm (#631)", () => {
         );
         // It can no longer be undone.
         expect(refused.hint).toBe(
-          "Put the plan back as it was when the rotation began and use the same version of OpsCrew, then run `opscrew rotate db cache` to finish it.",
+          "Put the plan back as it was when the rotation began, then run `opscrew rotate db cache` to finish it.",
         );
         sendByHand(w, before);
       }

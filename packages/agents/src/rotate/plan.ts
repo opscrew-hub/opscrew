@@ -42,6 +42,7 @@ import {
   serviceFingerprints,
 } from "./app-values";
 import { credentialsRecordFile } from "./record";
+import type { HostWords } from "./services-host";
 import { type GrantLogin, replicatorKept } from "./values";
 import type { RotationValues, ValuePair } from "./values-pending";
 
@@ -266,19 +267,23 @@ export interface RotationPlan {
   services: readonly PlanService[];
   values: RotationValues;
   runs: readonly ServerRun[];
-  /** The GitHub secrets replaced. */
+  /** The deploy secrets replaced. */
   secrets: readonly SecretPlace[];
+  /** The repository's Git host; its words are not in the hash. */
+  host: HostWords;
+  /** That OpsCrew can't see whether a deploy runs, if so. */
+  unseen?: readonly string[];
 }
 
 /**
  * The SHA-256 a rotation's approval is bound to: the environment and app, the services, each
- * server's script, the GitHub secrets, the servers created on demand, and a fingerprint of each old
+ * server's script, the deploy secrets, the servers created on demand, and a fingerprint of each old
  * and new value and device login's password (so each rotation has its own hash, never the values themselves).
  */
 export function rotationHash(
   deps: Pick<PhaseDeps, "paths">,
   plan: DeployPlan,
-  input: RotationPlan,
+  input: Omit<RotationPlan, "host" | "unseen">,
 ) {
   const created = createdCopies(plan).map((copy) => copy.server);
   return sha256Hex(
@@ -398,14 +403,14 @@ function credentialLines(plan: DeployPlan, input: RotationPlan): string[] {
   ];
 }
 
-/** `GitHub's secrets A and B (in the GitHub environment E)`, or those on the app's own server. */
-function secretsText(secrets: readonly SecretPlace[]): string {
+/** The secrets by name and where they are: at the Git host, or on the app's own server. */
+function secretsText({ secrets, host }: RotationPlan): string {
+  const names = secrets.map((place) => place.name);
   if (onServer(secrets)) {
-    return `The deploy secret${secrets.length === 1 ? "" : "s"} ${listText(secrets.map((place) => place.name))} on the app's server`;
+    return `The deploy secret${names.length === 1 ? "" : "s"} ${listText(names)} on the app's server`;
   }
   const environment = secrets.find((place) => place.environment !== undefined)?.environment;
-  const names = listText(secrets.map((place) => place.name));
-  return `GitHub's secret${secrets.length === 1 ? "" : "s"} ${names}${environment === undefined ? "" : ` (in the GitHub environment ${environment})`}`;
+  return host.secretsText(names, environment);
 }
 
 /** A rotation's secrets are all in one place: it changes none of those the build reads. */
@@ -413,8 +418,8 @@ const onServer = (secrets: readonly SecretPlace[]): boolean =>
   secrets.some((place) => place.on === "server");
 
 /** The step that replaces the secrets. */
-const replacedText = (secrets: readonly SecretPlace[]): string =>
-  `${secretsText(secrets)} ${secrets.length === 1 ? "is" : "are"} replaced with the new values, ${onServer(secrets) ? "by a plan of its own that you approve next, before anything changes" : "encrypted on this computer before upload"}.`;
+const replacedText = (input: RotationPlan): string =>
+  `${secretsText(input)} ${input.secrets.length === 1 ? "is" : "are"} replaced with the new values, ${onServer(input.secrets) ? "by a plan of its own that you approve next, before anything changes" : input.host.upload}.`;
 
 /** What becomes of the copies on the servers `created` on demand, which only the app's server reaches. */
 function createdText(created: readonly string[]): string {
@@ -461,8 +466,8 @@ export async function approveRotation(
       ? ["No server runs them, so nothing else changes."]
       : multiCopy
         ? [
-            `Deploys are paused in GitHub (the repository variable OPSCREW_DEPLOY_PAUSED) until the end, once no deploy runs.`,
-            replacedText(input.secrets),
+            input.host.holds,
+            replacedText(input),
             ...serviceExtras.map(
               (run) =>
                 `On ${serverWords(run.server)} (rotate.sh begin): deploys held there, and ${servicesOf(run)} ${run.steps.length === 1 ? "gets its" : "get their"} new values and env files.`,
@@ -477,8 +482,8 @@ export async function approveRotation(
             `Deploys resume, ${record} records the rotation, and the recovery copy is refreshed.`,
           ].map((line, i) => `${i + 1}. ${line}`)
         : [
-            `Deploys are paused in GitHub (the repository variable OPSCREW_DEPLOY_PAUSED) until the end, once no deploy runs.`,
-            replacedText(input.secrets),
+            input.host.holds,
+            replacedText(input),
             ...extras.map(
               (run) =>
                 `On ${serverWords(run.server)} (rotate.sh begin): deploys held there, and ${servicesOf(run)} ${run.steps.length === 1 ? "gets its" : "get their"} new values and env files.`,
@@ -506,6 +511,7 @@ export async function approveRotation(
       : [
           `OpsCrew leaves a one-time approval of each run in the app's folder on its server, valid for ${APPROVAL_SECONDS / 60} minutes. The old values stay on this computer until the rotation is done: if a step fails, \`${again}\` goes on from where it stopped, and \`${again} --undo\` puts the old values back until they are dropped.`,
         ]),
+    ...(app === undefined ? [] : [...input.host.notes, ...(input.unseen ?? [])]),
     `Rotation hash: ${hash}`,
   ];
   await requestApproval(deps, {
@@ -515,7 +521,7 @@ export async function approveRotation(
     guard: consequence?.guard,
     refused: {
       plan: `rotation of ${names}`,
-      unchanged: "Nothing on the servers or in GitHub was changed.",
+      unchanged: `Nothing on the servers or in ${input.host.name} was changed.`,
       again,
     },
   });
@@ -523,7 +529,7 @@ export async function approveRotation(
 
 /**
  * Asks the approval of the undo of the rotation `hash` (`remote-exec`, bound to {@link undoHash}):
- * on the app's server first, then each extra server, the old values back, then GitHub's secrets.
+ * on the app's server first, then each extra server, the old values back, and the deploy secrets.
  * @throws PlanRefusedError when it is not given.
  */
 export async function approveUndo(
@@ -536,16 +542,17 @@ export async function approveUndo(
   const undo = undoHash(hash);
   const { environment } = deps.paths;
   const names = listText(input.values.names);
+  const back = `${secretsText(input)} get the old values back.`;
   const steps =
     input.runs.length === 0
       ? ["No server runs them: the new values are forgotten on this computer."]
       : [
-          "Deploys are paused in GitHub (the repository variable OPSCREW_DEPLOY_PAUSED) until the end, once no deploy runs.",
+          input.host.holds,
+          back,
           ...input.runs.map(
             (run) =>
               `On ${serverWords(run.server)} (rotate.sh --undo): the old env files back, ${run.server === APP_SERVER && linuxGsmOf(plan) === undefined ? "each service's change undone and the app switched back to the old values" : "each service's change undone"}, where the rotation began there.`,
           ),
-          `${secretsText(input.secrets)} get the old values back.`,
           "Deploys resume, and the new values are forgotten on this computer.",
         ].map((line, i) => `${i + 1}. ${line}`);
   await requestApproval(deps, {
@@ -553,12 +560,13 @@ export async function approveUndo(
     details: [
       `The rotation ${hash} of ${names} in ${environment} stopped before it finished; its old values come back, and the new ones are dropped.`,
       ...steps,
+      ...(input.runs.length === 0 ? [] : [...input.host.notes, ...(input.unseen ?? [])]),
       `Undo hash: ${undo}`,
     ].join("\n"),
     hash: undo,
     refused: {
       plan: `undo of the rotation of ${names}`,
-      unchanged: "Nothing on the servers or in GitHub was changed.",
+      unchanged: `Nothing on the servers or in ${input.host.name} was changed.`,
       again: `${again} --undo`,
     },
   });

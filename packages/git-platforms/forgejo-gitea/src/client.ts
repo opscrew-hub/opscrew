@@ -3,6 +3,7 @@ import type {
   GitPlatformChangeRequest,
   GitPlatformClient,
   GitPlatformEnvironmentCapability,
+  GitPlatformPipelineJob,
   GitPlatformPipelineRun,
   GitPlatformRemote,
   GitPlatformRepoInfo,
@@ -51,7 +52,7 @@ const RegisteredRunnerSchema = z.object({
 });
 const VersionSchema = z.object({ version: z.string().min(1) });
 /** Both hosts' default largest page. */
-const RUNNER_PAGE = 50;
+const PAGE = 50;
 const RunnerLabelSchema = z.union([z.string(), z.object({ name: z.string() })]);
 const RunnerSchema = z.object({
   id: z.number(),
@@ -84,9 +85,21 @@ const RunItemSchema = z.object({
 const RunsListSchema = z.object({
   workflow_runs: z.array(RunItemSchema).optional(),
 });
+const RunJobSchema = z.object({
+  id: z.number(),
+  name: z.string(),
+  status: z.string().optional(),
+  conclusion: z.string().nullish(),
+});
+const RunJobsSchema = z.union([
+  z.array(RunJobSchema),
+  z.object({ jobs: z.array(RunJobSchema).nullish() }),
+]);
 const DispatchRunSchema = z.object({
   id: z.number().optional(),
   run_id: z.number().optional(),
+  // Gitea's (`RunDetails` in its API).
+  workflow_run_id: z.number().optional(),
   run_number: z.number().optional(),
   html_url: z.string().optional(),
 });
@@ -555,7 +568,7 @@ export class ForgejoGiteaClient implements GitPlatformClient {
     if (status === 204 || !data || typeof data !== "object") return undefined;
     const parsed = DispatchRunSchema.safeParse(data);
     if (!parsed.success) return undefined;
-    const id = parsed.data.id ?? parsed.data.run_id;
+    const id = parsed.data.id ?? parsed.data.run_id ?? parsed.data.workflow_run_id;
     if (id === undefined) return undefined;
     return {
       id,
@@ -624,6 +637,36 @@ export class ForgejoGiteaClient implements GitPlatformClient {
     return this.mapRun(remote, this.parsePayload(RunItemSchema, data, "workflow run"));
   }
 
+  /**
+   * `GET /repos/{owner}/{repo}/actions/runs/{run}/jobs`: in Forgejo since 16.0, which answers with a
+   * list (https://codeberg.org/forgejo/forgejo/src/tag/v16.0.0/templates/swagger/v1_json.tmpl), and
+   * in Gitea since 1.25, in pages
+   * (https://github.com/go-gitea/gitea/blob/v1.25.0/templates/swagger/v1_json.tmpl). Before those,
+   * the host answers 404.
+   */
+  async listPipelineJobs(
+    remote: GitPlatformRemote,
+    runId: number,
+  ): Promise<GitPlatformPipelineJob[]> {
+    this.assertHost(remote);
+    const jobs = new Map<number, z.infer<typeof RunJobSchema>>();
+    // Forgejo has no pages, so its second answer has nothing new.
+    for (let page = 1; ; page += 1) {
+      const { data } = await this.request(
+        "GET",
+        `${repoBase(remote)}/actions/runs/${runId}/jobs?page=${page}&limit=${PAGE}`,
+      );
+      const parsed = this.parsePayload(RunJobsSchema, data, "jobs of a workflow run");
+      const before = jobs.size;
+      for (const job of Array.isArray(parsed) ? parsed : (parsed.jobs ?? [])) jobs.set(job.id, job);
+      if (jobs.size === before) break;
+    }
+    return [...jobs.values()].map(({ name, status, conclusion }) => ({
+      name,
+      status: normalizeRunStatus(status, conclusion ?? undefined),
+    }));
+  }
+
   async retryPipelineRun(remote: GitPlatformRemote, runId: number): Promise<void> {
     this.assertHost(remote);
     await this.request("POST", `${repoBase(remote)}/actions/runs/${runId}/rerun`);
@@ -642,7 +685,7 @@ export class ForgejoGiteaClient implements GitPlatformClient {
     for (let page = 1; ; page += 1) {
       const { data } = await this.request(
         "GET",
-        `${repoBase(remote)}/actions/runners?page=${page}&limit=${RUNNER_PAGE}`,
+        `${repoBase(remote)}/actions/runners?page=${page}&limit=${PAGE}`,
       );
       const parsed = this.parsePayload(RunnersResponseSchema, data, "runners list");
       const before = items.size;

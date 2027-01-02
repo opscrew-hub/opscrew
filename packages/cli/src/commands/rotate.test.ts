@@ -240,7 +240,7 @@ describe("opscrew rotate", () => {
     expect(secrets.output).not.toMatch(/^\s+rotate\b/m);
   });
 
-  it.each([["db"], ["deploy-key"], ["--all"]])(
+  it.each([["check-key"], ["access-token"], ["github"]])(
     "refuses %s for a repository on GitLab before any change, and names what works there",
     async (name) => {
       const base = testPlan({ deployed: true, userSecret: false });

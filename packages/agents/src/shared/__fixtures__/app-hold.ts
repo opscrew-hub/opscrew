@@ -33,13 +33,22 @@ export class FakeHold {
     return `${input}${command}`.includes("app-control.read") ? ok(this.reading()) : undefined;
   }
 
+  /** Whether a script's test refuses a hold (`takeHold`'s `refuseNew`). */
+  refusesNew: (script: string) => boolean = () => false;
+
   private take(script: string): CommandResult {
-    const line = /'((?:promotion|move) [^']+)' > "\$tmp"/.exec(script)?.[1];
+    const line = /'((?:promotion|move|rotation) [^']+)' > "\$tmp"/.exec(script)?.[1];
     if (line === undefined) throw new Error("no line in the hold's script");
-    const ours = this.line?.startsWith(line.slice(0, line.indexOf(":") + 1)) === true;
+    // A rotation's hold says no time: it is the same line whenever it began.
+    const ours = line.startsWith("rotation ")
+      ? this.line === line
+      : this.line?.startsWith(line.slice(0, line.indexOf(":") + 1)) === true;
     if (this.line !== undefined && !ours) {
       return { exitCode: 76, stdout: `held ${this.line}\n`, stderr: "" };
     }
+    // Before the script's `else`, the test also asks about its own hold.
+    const asks = !ours || (script.split("\nelse\n")[0] ?? "").includes("echo refused");
+    if (asks && this.refusesNew(script)) return { exitCode: 76, stdout: "refused\n", stderr: "" };
     this.stopped ??= /'(\{"stoppedAt"[^']+)'/.exec(script)?.[1];
     if (ours) return ok("ours\n");
     this.line = line;

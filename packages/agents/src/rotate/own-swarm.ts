@@ -66,7 +66,6 @@ import { connectOwnServer } from "../shared/own-server";
 import { heldPreviousValues } from "../shared/portainer-stacks";
 import { appFingerprints, serviceFingerprints } from "./app-values";
 import {
-  asItBegan,
   boundHash,
   type DockerRotation,
   type DockerRotationOptions,
@@ -87,7 +86,12 @@ import {
   waitForRound,
 } from "./swarm-switch";
 import { serviceValues, swapAppRecord } from "./values";
-import { type PendingRotation, type RotationValues, rotateCommand } from "./values-pending";
+import {
+  asItBegan,
+  type PendingRotation,
+  type RotationValues,
+  rotateCommand,
+} from "./values-pending";
 
 /** Where it runs, in the plan's and the reporter's words. */
 const WHERE = "on your Docker Swarm";
@@ -165,7 +169,7 @@ export async function rotateOwnSwarmServices(
     return found;
   };
   /** The refusal of an app that doesn't run as this computer's last deploy left it. */
-  const notAsDeployed = (why: string, step: Manager["step"]) =>
+  const notAsDeployed = async (why: string, step: Manager["step"]) =>
     new OpsCrewError(
       "PHASE_PRECONDITION",
       `${why}, so OpsCrew does not ${step === undefined ? "rotate yet" : "go on with the rotation"}. Nothing was changed.`,
@@ -173,7 +177,7 @@ export async function rotateOwnSwarmServices(
         hint:
           step === undefined
             ? `Run \`opscrew provision${flags}\` first, then \`${again}\` again.`
-            : asItBegan(command, step),
+            : await asItBegan(deps, command, step),
       },
     );
   /** The stack's variables of the services' secrets that `values` changes. */
@@ -227,7 +231,7 @@ export async function rotateOwnSwarmServices(
       !ours.includes(files.get(stackFile) ?? "") ||
       configFiles.some(({ path, content }) => files.get(at(path)) !== sha256Hex(content))
     ) {
-      throw notAsDeployed(
+      throw await notAsDeployed(
         "The app's stack files on your Docker Swarm differ from what the plan and this version of OpsCrew write there",
         step,
       );
@@ -357,7 +361,7 @@ export async function rotateOwnSwarmServices(
           pin.unfinished === true ||
           !facts.stacks.some(({ name }) => name === stack)
         ) {
-          throw notAsDeployed(
+          throw await notAsDeployed(
             "The app has no finished deploy to your Docker Swarm from this computer",
             step,
           );
@@ -384,7 +388,7 @@ export async function rotateOwnSwarmServices(
           const pair = values.services[service]?.[secret];
           const has = running.get(variable);
           if (has !== undefined && (has === pair?.old || has === pair?.new)) continue;
-          throw notAsDeployed(
+          throw await notAsDeployed(
             `${service} runs on your Docker Swarm with another ${secret} than this computer keeps`,
             step,
           );
@@ -395,7 +399,7 @@ export async function rotateOwnSwarmServices(
         await requireSteadyStack(watch({}), plan);
         const versions = await swarmServiceVersions(remote, stack);
         if (versions.find(({ name }) => name === `${stack}_app`)?.image !== image) {
-          throw notAsDeployed(
+          throw await notAsDeployed(
             "The app runs another version on your Docker Swarm than the last one deployed from this computer",
             step,
           );

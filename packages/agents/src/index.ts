@@ -157,7 +157,7 @@ export {
   rotateNetwork,
 } from "./rotate/network";
 export { type GrantRotation, type GrantRotationOptions, rotateGrant } from "./rotate/network-grant";
-export { rotatesOnPlatform } from "./rotate/on-platform";
+export { rotatesAtHost } from "./rotate/on-platform";
 export { type PortainerRotationServices, rotatePortainerServices } from "./rotate/portainer";
 export type { DockerRotation, DockerUndo } from "./rotate/portainer-localhost";
 export { rotatePreviewToken } from "./rotate/previews";
@@ -171,6 +171,7 @@ export {
   rotateServices,
   type ServicesRotation,
 } from "./rotate/server";
+export type { RotationRepository } from "./rotate/services-host";
 export {
   dropExpiredLinkKeys,
   nextStorageLinksFile,

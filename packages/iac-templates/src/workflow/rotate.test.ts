@@ -27,6 +27,7 @@ import { agentReload } from "./agent";
 import { CREATED_SET } from "./created";
 import {
   ROTATE_APPROVAL_FILE,
+  ROTATE_DROPPING,
   ROTATE_LOG,
   type RotateAction,
   type RotateStep,
@@ -1308,6 +1309,7 @@ describe.skipIf(!shWorks())("rotate.sh", { timeout: 180_000 }, () => {
       expect(failed.stderr).toContain(
         "then run opscrew rotate again to finish it: it has begun to drop the old values, so it can no longer be undone.",
       );
+      expect(read(at(ROTATE_DROPPING))).toBe(`${HASH}\n`);
       approve("undo");
       const late = run(["--undo", HASH]);
       expect(late.status).toBe(1);
@@ -1657,7 +1659,7 @@ describe.skipIf(!shWorks())("rotate.sh", { timeout: 180_000 }, () => {
         OPSCREW_APPS_DIR: `${work}/srv/apps`,
         OPSCREW_EDGE_DIR: `${work}/srv/edge`,
       });
-    const message = `a credential rotation holds the app (the rotation of the plan ${HASH}), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.`;
+    const message = `a credential rotation holds the app (the rotation of the plan ${HASH}), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.`;
 
     it("which the deploy's start script and the rollback script read, with or without data", () => {
       approve();
@@ -1897,7 +1899,7 @@ describe.skipIf(!shWorks())("rotate.sh", { timeout: 180_000 }, () => {
         const refused = snap(args);
         expect(refused.status, args.join(" ")).toBe(1);
         expect(refused.stderr).toContain(
-          `OpsCrew changed nothing: a credential rotation holds the app (the rotation of the plan ${HASH}), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.`,
+          `OpsCrew changed nothing: a credential rotation holds the app (the rotation of the plan ${HASH}), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.`,
         );
       }
       expect(read(at(".snapshots/.held"))).toBe(`rotation ${HASH}\n`);
