@@ -773,6 +773,29 @@ describe("replaceToken", () => {
       expect(deps.reporter.text()).toContain("OpsCrew no longer uses it.");
     });
 
+    it("refuses the token its own rotation put in place, so nobody is told to delete the only one", async () => {
+      const { deps, rotate, held } = await onWorker("gitlab-ci", {
+        env: { OPSCREW_CHECK_WEBHOOK: WEBHOOK_URL },
+      });
+      await rotate();
+      const requests = (deps.approvalHandler as ScriptedApprovalHandler).requests;
+      const [asked, before] = [requests.length, held()];
+      deps.clock = { now: () => new Date("2027-03-01T10:00:00.000Z") };
+      const error = await failure(rotate());
+      expect(error.code).toBe("INVALID_INPUT");
+      expect(error.message).toContain("OpsCrew already knows, not a new one. Nothing was changed.");
+      expect(requests).toHaveLength(asked);
+      expect(held()).toEqual(before);
+      const keep =
+        "Keep the one in OPSCREW_CHECK_NTFY_TOKEN: the Cloudflare uptime Worker uses it.";
+      expect(deps.reporter.text()).toContain(keep);
+      // A new one still goes in.
+      const next = fakeSecret("generic-password", "rotate-ntfy-next");
+      deps.env.OPSCREW_CHECK_NTFY_TOKEN = next;
+      await rotate();
+      expect(held().token).toBe(next);
+    });
+
     it.each([
       [false, "has the new one too (run `opscrew rotate ntfy --env staging`)."],
       [true, "OpsCrew no longer uses it."],

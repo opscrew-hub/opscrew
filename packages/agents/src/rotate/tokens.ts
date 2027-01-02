@@ -385,6 +385,21 @@ async function knownHere(
 }
 
 /**
+ * True when a rotation of this environment's own already put the token `value` in place: it was
+ * recorded no earlier than this computer first saw the token. One that only `provision` saw isn't.
+ */
+async function placedHere(
+  deps: Pick<PhaseDeps, "paths">,
+  name: UserTokenName,
+  value: string,
+): Promise<boolean> {
+  const seen = await tokenSeenAt(deps, name, value);
+  const { environments } = await readCredentialsRecord(deps);
+  const rotated = environments[deps.paths.environment]?.[name]?.rotatedAt;
+  return seen !== undefined && rotated !== undefined && rotated >= seen;
+}
+
+/**
  * The commands that give the other apps' and environments' Workers the new ntfy token `value`: each
  * keeps a copy of its own. Without those that were rotated since this computer first saw it.
  */
@@ -472,9 +487,10 @@ export async function replaceToken(
     );
   }
   const copies = await tokenCopies(deps, plan, name);
-  // `provision` records every token that is set, but leaves the Worker's copy of it as it is.
+  // `provision` records every token that is set, but leaves the Worker's copy of it as it is, so there
+  // only this environment's own rotation says that the token is in place.
   const inWorker = copies.some((copy) => copy.kind === "uptime-worker");
-  if (!inWorker && (await knownHere(deps, name, set.value))) {
+  if (await (inWorker ? placedHere : knownHere)(deps, name, set.value)) {
     throw new OpsCrewError(
       "INVALID_INPUT",
       `${variable} ${many ? "hold" : "holds"} the ${title} OpsCrew already knows, not ${many ? "new ones" : "a new one"}. Nothing was changed.`,
@@ -610,6 +626,10 @@ export async function replaceToken(
       : token.perEnvironment === true && copies.length > 0
         ? ` once every other environment with a copy of it has the new one too (\`opscrew rotate ${name} --env <name>\`)`
         : `: OpsCrew no longer uses ${it}`;
-  deps.reporter.info(`Delete the old ${title} ${onPage(page)}${when}.`);
+  // The Worker may have had this very token since its first provision, which nothing here can tell.
+  const keep = inWorker
+    ? ` Keep the one in ${variable}: the Cloudflare uptime Worker uses it.`
+    : "";
+  deps.reporter.info(`Delete the old ${title} ${onPage(page)}${when}.${keep}`);
   return { name, copies, deletePage: page };
 }
