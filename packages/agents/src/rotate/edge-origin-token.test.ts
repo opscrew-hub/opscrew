@@ -653,7 +653,9 @@ describe("third-party edge setup and zero-downtime edge-origin-token rotation (0
       expect(hold.line).toBe("rotation edge-origin-token");
       const paused = JSON.parse(state.variable ?? "{}") as Record<string, { hash: string }>;
       const hash = namedPauseHash("edge-origin-token", "prod", plan.app.name);
-      expect(Object.values(paused)).toEqual([expect.objectContaining({ reason: "rotation", hash })]);
+      expect(Object.values(paused)).toEqual([
+        expect.objectContaining({ reason: "rotation", hash }),
+      ]);
       expect(await readEdgeOriginToken(deps)).toEqual({ current: nextToken, previous: oldToken });
       await run();
       expect(hold.line).toBeUndefined();

@@ -608,8 +608,8 @@ export async function replaceToken(
     workers.length > 0
       ? ` once every other Cloudflare uptime Worker that posts with it has the new one too (run ${listText(workers)})`
       : token.perEnvironment === true && copies.length > 0
-      ? ` once every other environment with a copy of it has the new one too (\`opscrew rotate ${name} --env <name>\`)`
-      : `: OpsCrew no longer uses ${it}`;
+        ? ` once every other environment with a copy of it has the new one too (\`opscrew rotate ${name} --env <name>\`)`
+        : `: OpsCrew no longer uses ${it}`;
   deps.reporter.info(`Delete the old ${title} ${onPage(page)}${when}.`);
   return { name, copies, deletePage: page };
 }

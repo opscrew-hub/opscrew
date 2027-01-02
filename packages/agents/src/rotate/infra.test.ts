@@ -1051,39 +1051,42 @@ describe("rotateAccessToken", () => {
       (w: World) => w.hold.line !== undefined,
       ["github pause", "app hold", "app release", "github resume"],
     ],
-  ] as const)("waits for a deploy on GitHub that %s before it changes anything", async (_what, runs, log) => {
-    const engine = new CryptEngine({
-      changes: [change(ACCESS, "replace", "cloudflare_zero_trust_access_service_token")],
-      outputs: accessOutputs(),
-    });
-    const w = await world(ownPlan({ access: "tunnel", deployed: true }), engine);
-    let now = 0;
-    let ends = Number.POSITIVE_INFINITY;
-    w.github.running = () => {
-      if (now >= ends) return false;
-      if (runs(w)) expect(engine.applied).toEqual([]);
-      return runs(w);
-    };
-    const clocked = {
-      ...services(w),
-      sleep: async (ms: number) => {
-        now += ms;
-      },
-      now: () => now,
-    };
-    // One that doesn't end: nothing changes, and nothing stays paused or held.
-    const error = await failure(rotateAccessToken(w.deps, w.plan, clocked));
-    expect(error.message).toContain("still runs after");
-    expect(w.log).toEqual(log);
-    expect(engine.applied).toEqual([]);
-    expect(w.github.secrets.size).toBe(0);
-    // One that ends.
-    ends = now + 120_000;
-    await rotateAccessToken(w.deps, w.plan, clocked);
-    expect(now).toBeGreaterThanOrEqual(ends);
-    expect(engine.applied).toHaveLength(1);
-    expect(w.github.variable).toBeUndefined();
-  });
+  ] as const)(
+    "waits for a deploy on GitHub that %s before it changes anything",
+    async (_what, runs, log) => {
+      const engine = new CryptEngine({
+        changes: [change(ACCESS, "replace", "cloudflare_zero_trust_access_service_token")],
+        outputs: accessOutputs(),
+      });
+      const w = await world(ownPlan({ access: "tunnel", deployed: true }), engine);
+      let now = 0;
+      let ends = Number.POSITIVE_INFINITY;
+      w.github.running = () => {
+        if (now >= ends) return false;
+        if (runs(w)) expect(engine.applied).toEqual([]);
+        return runs(w);
+      };
+      const clocked = {
+        ...services(w),
+        sleep: async (ms: number) => {
+          now += ms;
+        },
+        now: () => now,
+      };
+      // One that doesn't end: nothing changes, and nothing stays paused or held.
+      const error = await failure(rotateAccessToken(w.deps, w.plan, clocked));
+      expect(error.message).toContain("still runs after");
+      expect(w.log).toEqual(log);
+      expect(engine.applied).toEqual([]);
+      expect(w.github.secrets.size).toBe(0);
+      // One that ends.
+      ends = now + 120_000;
+      await rotateAccessToken(w.deps, w.plan, clocked);
+      expect(now).toBeGreaterThanOrEqual(ends);
+      expect(engine.applied).toHaveLength(1);
+      expect(w.github.variable).toBeUndefined();
+    },
+  );
 
   /** `shop` on the user's server behind a tunnel, deployed from another Git host. */
   const tunnelOn = (provider: DeployPlan["cicd"]["provider"], runner: "github" | "server") => {
@@ -1219,10 +1222,7 @@ describe("rotateAccessToken", () => {
 
   it("on GitHub, whose deploys run on the server itself, names no secret and pauses nothing", async () => {
     const { engine } = replaced();
-    const w = await world(
-      withServerSecrets(ownPlan({ access: "tunnel", deployed: true })),
-      engine,
-    );
+    const w = await world(withServerSecrets(ownPlan({ access: "tunnel", deployed: true })), engine);
     await rotateAccessToken(w.deps, w.plan, services(w));
     expect(engine.applied).toHaveLength(1);
     expect(w.log).toEqual([]);

@@ -442,8 +442,7 @@ export async function credentialInventory(
     {
       name: "preview-key",
       file: paths.files.previewKey,
-      changes:
-        `The new key is added to the preview server and to ${gitPlatformByCicdProvider(plan.cicd.provider).displayName}, and the old one removed once the preview server's check with the new one passed.`,
+      changes: `The new key is added to the preview server and to ${gitPlatformByCicdProvider(plan.cicd.provider).displayName}, and the old one removed once the preview server's check with the new one passed.`,
     },
     ...(plan.dataEncryption === undefined
       ? []

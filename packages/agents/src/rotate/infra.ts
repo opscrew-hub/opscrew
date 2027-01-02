@@ -663,14 +663,7 @@ async function accessOnGitHub(
     store: (unprefixed, value) =>
       setSecretAt(deps, github, deploySecretPlace(plan, unprefixed), value),
     window: (apply) =>
-      withDeploysHeld(
-        deps,
-        plan,
-        { github },
-        services,
-        { ...run, app, unseen: false },
-        apply,
-      ),
+      withDeploysHeld(deps, plan, { github }, services, { ...run, app, unseen: false }, apply),
   };
 }
 

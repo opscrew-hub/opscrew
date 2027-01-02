@@ -5,12 +5,7 @@ import { dirname, join } from "node:path";
 import { checkKeyLine, previewKeyLine } from "@opscrew/connector-ssh-host";
 import type { CommandResult, IacEngine, RemoteExec } from "@opscrew/contracts";
 import { exists, OpsCrewError, resolveProjectPaths, tfstateFile } from "@opscrew/core";
-import {
-  CHECK_SECRETS,
-  DEPLOY_SECRETS,
-  deploySecretName,
-  PIPELINES,
-} from "@opscrew/iac-templates";
+import { CHECK_SECRETS, DEPLOY_SECRETS, deploySecretName, PIPELINES } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
   DeployPlanSchema,

@@ -48,11 +48,7 @@ import {
   hasDeployment,
   PlanRefusedError,
 } from "../shared";
-import {
-  type DeployPause,
-  namedPauseOf,
-  rotationPauseRefusal,
-} from "../shared/deploy-pause";
+import { type DeployPause, namedPauseOf, rotationPauseRefusal } from "../shared/deploy-pause";
 import { requireSamePoolId } from "../shared/pool-id";
 import { poolPlace } from "../shared/pool-place";
 import {

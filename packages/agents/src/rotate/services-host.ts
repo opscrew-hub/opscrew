@@ -37,7 +37,13 @@ import type { GitPlatformSetup } from "../provision/git-platform";
 import { appSetUp, requireKnownValues, requireNewestValues } from "../provision/known-values";
 import { deploySecretPlace, setSecretAt } from "../provision/secrets";
 import type { ProvisionServices } from "../provision/types";
-import { HeldByOtherError, type Holder, heldSince, releaseHold, takeHold } from "../shared/app-hold";
+import {
+  HeldByOtherError,
+  type Holder,
+  heldSince,
+  releaseHold,
+  takeHold,
+} from "../shared/app-hold";
 import { deployPauseOf, namedPauseHash, waitForDeploys } from "../shared/deploy-pause";
 import { deployWaitMs } from "../shared/deploy-run";
 import { continued, reasonOf } from "../shared/errors";

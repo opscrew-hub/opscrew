@@ -776,25 +776,28 @@ describe("replaceToken", () => {
     it.each([
       [false, "has the new one too (run `opscrew rotate ntfy --env staging`)."],
       [true, "OpsCrew no longer uses it."],
-    ])("names another environment's Worker that still has the old token (rotated: %s)", async (rotated, last) => {
-      // This environment's check runs in GitHub Actions, and staging's in the Worker.
-      const plan = checkedPlan(testPlan({ deployed: true, domain: "shop.example.com" }));
-      const env = { OPSCREW_CHECK_NTFY_TOKEN: NTFY, GITHUB_TOKEN: GITHUB };
-      const deps = await setup(plan, env);
-      const { root } = deps.paths;
-      const staging = uptimePlan("cloudflare", { environment: "staging" });
-      const other = await setup(staging, {}, { root, environment: "staging" });
-      if (rotated) {
-        await tokenFirstSeen(other, "ntfy", NTFY);
-        await recordRotation({ ...other, clock: deps.clock }, ["ntfy"], { report: false });
-      }
-      const result = await replaceToken(deps, plan, "ntfy", {
-        init: INIT,
-        github: new FakeGitHub(),
-      });
-      expect(result.copies.map(({ kind }) => kind)).toEqual(["github-secret"]);
-      expect(deps.reporter.text()).toContain(last);
-    });
+    ])(
+      "names another environment's Worker that still has the old token (rotated: %s)",
+      async (rotated, last) => {
+        // This environment's check runs in GitHub Actions, and staging's in the Worker.
+        const plan = checkedPlan(testPlan({ deployed: true, domain: "shop.example.com" }));
+        const env = { OPSCREW_CHECK_NTFY_TOKEN: NTFY, GITHUB_TOKEN: GITHUB };
+        const deps = await setup(plan, env);
+        const { root } = deps.paths;
+        const staging = uptimePlan("cloudflare", { environment: "staging" });
+        const other = await setup(staging, {}, { root, environment: "staging" });
+        if (rotated) {
+          await tokenFirstSeen(other, "ntfy", NTFY);
+          await recordRotation({ ...other, clock: deps.clock }, ["ntfy"], { report: false });
+        }
+        const result = await replaceToken(deps, plan, "ntfy", {
+          init: INIT,
+          github: new FakeGitHub(),
+        });
+        expect(result.copies.map(({ kind }) => kind)).toEqual(["github-secret"]);
+        expect(deps.reporter.text()).toContain(last);
+      },
+    );
 
     it("changes nothing without the webhook's address, which Cloudflare never gives back", async () => {
       const { deps, rotate, held, old } = await onWorker("gitlab-ci");

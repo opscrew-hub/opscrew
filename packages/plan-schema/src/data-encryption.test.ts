@@ -156,20 +156,23 @@ describe("DeployPlanSchema dataEncryption rules (081, FR-8101–FR-8104)", () =>
     });
   });
 
-  it.each(CICD_PROVIDERS)("takes it with %s only where the host's facts do (#775)", async (provider) => {
-    const plan = await loadPlanFixture("plan.yaml");
-    const encrypted = {
-      ...plan,
-      cicd: { ...plan.cicd, provider },
-      dataEncryption: { backing: "file", sizeGb: 20 },
-    };
-    const said = planIssues(encrypted).filter((issue) => issue.startsWith("dataEncryption: "));
-    if (onGitHub({ provider })) expect(said).toEqual([]);
-    else {
-      const { platform } = CICD_HOSTS[provider];
-      expectIssue(said, "dataEncryption", `is on ${platform}`, "remove dataEncryption");
-    }
-  });
+  it.each(CICD_PROVIDERS)(
+    "takes it with %s only where the host's facts do (#775)",
+    async (provider) => {
+      const plan = await loadPlanFixture("plan.yaml");
+      const encrypted = {
+        ...plan,
+        cicd: { ...plan.cicd, provider },
+        dataEncryption: { backing: "file", sizeGb: 20 },
+      };
+      const said = planIssues(encrypted).filter((issue) => issue.startsWith("dataEncryption: "));
+      if (onGitHub({ provider })) expect(said).toEqual([]);
+      else {
+        const { platform } = CICD_HOSTS[provider];
+        expectIssue(said, "dataEncryption", `is on ${platform}`, "remove dataEncryption");
+      }
+    },
+  );
 
   describe("refused targets", () => {
     it("refuses a Portainer target", async () => {

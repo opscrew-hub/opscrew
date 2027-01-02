@@ -370,32 +370,32 @@ export async function rotateEdgeOriginToken(
 
   // The run that changed every value had the approval, which says that its hold ends.
   if (!finishing) {
-  await requestApproval(deps, {
-    kind: "iac-apply",
-    title: `Rotate ${headerName} on ${displayName} (${resourceId}) and the server's ${proxy}`,
-    details: [
-      resuming
-        ? "Resuming unfinished edge-origin-token rotation with the recorded token pair."
-        : "Zero-downtime rotation: server accepts both tokens -> edge switches -> server narrows to the new token.",
-      edgePlan.summary,
-      ...(app === undefined ? [] : [heldDeploysText(options)]),
-      ...(unseen === undefined ? [] : [unseen]),
-      ...(host === undefined || secretsOnServer(plan)
-        ? []
-        : [
-            `${platformSecretsText(host, [deploySecretName(plan, DEPLOY_SECRETS.edgeOriginToken)])} gets both tokens, and at the end the new one alone (sent over HTTPS).`,
-            ...host.notes,
-          ]),
-      `Plan hash: ${edgePlan.hash}`,
-    ].join("\n"),
-    hash: edgePlan.hash,
-    refused: {
-      plan: `${displayName} origin-token rotation`,
-      unchanged: `Nothing was changed locally, on your server, ${secretsOnServer(plan) ? "" : `in ${host?.name ?? "GitHub"}, `}or at the edge provider.`,
-      again: command,
-    },
-  });
-  await deps.approvals.assertApprovedPlan(edgePlan.hash);
+    await requestApproval(deps, {
+      kind: "iac-apply",
+      title: `Rotate ${headerName} on ${displayName} (${resourceId}) and the server's ${proxy}`,
+      details: [
+        resuming
+          ? "Resuming unfinished edge-origin-token rotation with the recorded token pair."
+          : "Zero-downtime rotation: server accepts both tokens -> edge switches -> server narrows to the new token.",
+        edgePlan.summary,
+        ...(app === undefined ? [] : [heldDeploysText(options)]),
+        ...(unseen === undefined ? [] : [unseen]),
+        ...(host === undefined || secretsOnServer(plan)
+          ? []
+          : [
+              `${platformSecretsText(host, [deploySecretName(plan, DEPLOY_SECRETS.edgeOriginToken)])} gets both tokens, and at the end the new one alone (sent over HTTPS).`,
+              ...host.notes,
+            ]),
+        `Plan hash: ${edgePlan.hash}`,
+      ].join("\n"),
+      hash: edgePlan.hash,
+      refused: {
+        plan: `${displayName} origin-token rotation`,
+        unchanged: `Nothing was changed locally, on your server, ${secretsOnServer(plan) ? "" : `in ${host?.name ?? "GitHub"}, `}or at the edge provider.`,
+        again: command,
+      },
+    });
+    await deps.approvals.assertApprovedPlan(edgePlan.hash);
   }
 
   const secretPlace =

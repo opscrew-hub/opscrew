@@ -507,7 +507,7 @@ async function pausedFor(
         "a database's promotion",
         `\`opscrew provision${flags}\` ends that pause once the promotion's files are published, also while the app's zone moves to another Cloudflare account. It waits for a move to another server, which ends the pause itself only before its first deploy: undo that move first. When the app's old server is gone for good, so that there is nothing to go back to: once ${branch} holds this computer's opscrew/plan.yaml and deployment files (commit and push them if no pull request of the move did), ${byHand}`,
       ];
-    case "rotation":
+    case "rotation": {
       if (pause.restore !== undefined) {
         // It goes on during a move too.
         return [
@@ -539,6 +539,7 @@ async function pausedFor(
             )
           : `Finish or undo it with \`opscrew rotate${flags}\``,
       ];
+    }
     case "rollback":
       return ["a rollback", `End it with \`opscrew rollback --resume${flags}\``];
     case "postgres-rebuild":

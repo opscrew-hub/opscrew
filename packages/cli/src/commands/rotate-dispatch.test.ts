@@ -502,7 +502,9 @@ describe.skipIf(GIT === undefined)("opscrew rotate's dispatch", () => {
       run: async (command, options) => {
         const answer = hold.answer(command, options?.input);
         if (answer !== undefined) return answer;
-        calls.push(options?.input?.includes(old) ? "server takes both" : "server takes the new one");
+        calls.push(
+          options?.input?.includes(old) ? "server takes both" : "server takes the new one",
+        );
         return { exitCode: 0, stdout: "", stderr: "" };
       },
     });

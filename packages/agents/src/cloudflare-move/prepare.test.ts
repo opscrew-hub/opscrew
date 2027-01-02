@@ -324,7 +324,11 @@ describe.skipIf(!findExecutable("git"))("prepareMove", () => {
         "Finish it with `opscrew restore --server 12345 --env staging`, then run",
       ],
       [
-        { reason: "rotation", since, hash: namedPauseHash("access-token", "staging", "shop-staging") },
+        {
+          reason: "rotation",
+          since,
+          hash: namedPauseHash("access-token", "staging", "shop-staging"),
+        },
         "`opscrew rotate access-token --env staging` ends it",
       ],
     ] as const) {
