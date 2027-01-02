@@ -48,7 +48,7 @@ const nameOf = (version: string) => `opscrew-release-${version}-${RUN}`;
 const pulled: string[] = [];
 const dirs: string[] = [];
 
-const base = withBuild(testPlan(), "railpack", { language: "node", version: "22" });
+const base = withBuild(testPlan(), "generated-dockerfile", { language: "node", version: "22" });
 const plan = DeployPlanSchema.parse({
   ...base,
   app: { ...base.app, build: { ...base.app.build, probe: "wget" } },
