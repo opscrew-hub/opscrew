@@ -17,7 +17,14 @@ import { k8sDatabaseName, k8sWorkloadName, sanitizeK8sName } from "./names";
 export { k8sWorkloadName, sanitizeK8sName };
 
 /** Supported workload/component roles in OpsCrew's Kubernetes manifests. */
-export type K8sComponent = "web" | "worker" | "cron" | "release" | "tunnel" | "database";
+export type K8sComponent =
+  | "web"
+  | "worker"
+  | "cron"
+  | "release"
+  | "tunnel"
+  | "database"
+  | "snapshot";
 
 /** Standard Kubernetes label keys stamped on every OpsCrew-managed resource. */
 export const K8S_LABELS = {

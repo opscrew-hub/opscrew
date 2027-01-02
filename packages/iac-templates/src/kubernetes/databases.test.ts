@@ -1,6 +1,6 @@
 /*
  * A database in the app's namespace (feature 125, T12502): what is rendered for it, and that
- * nothing changes for an app without one. How it runs is `kubernetes-database.docker.test.ts` in
+ * nothing changes for an app without one. How it runs is `kubernetes-databases.docker.test.ts` in
  * `@opscrew/agents`.
  */
 import { fakeSecret } from "@opscrew/core/testing";
@@ -185,6 +185,12 @@ describe("a database in the app's namespace", () => {
     expect(hash(clusterPlan({ extensions: ["pg_trgm"] }))).not.toBe(hash(plan));
   });
 
+  // A changed text restarts every user's database at the next provision: change it only when it must.
+  it("keeps the text of its setup, which restarts the database when it changes", () => {
+    const { metadata } = podOf(clusterPlan());
+    expect(metadata.annotations?.["opscrew.dev/setup-hash"]).toBe("136513059751c628");
+  });
+
   it("has its passwords only in its Secret", () => {
     const plan = clusterPlan();
     const secrets = {
@@ -225,7 +231,7 @@ describe("a database in the app's namespace", () => {
                   {
                     key: K8S_LABELS.component,
                     operator: "In",
-                    values: ["web", "worker", "cron", "release"],
+                    values: ["web", "worker", "cron", "release", "snapshot"],
                   },
                 ],
               },

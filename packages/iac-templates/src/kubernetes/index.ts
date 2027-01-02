@@ -22,6 +22,17 @@ import {
   renderReleaseJob,
 } from "./release";
 import {
+  K8S_SNAPSHOT_RESULT,
+  type KubernetesSnapshotKind,
+  k8sOffsiteSecretName,
+  RELEASE_SNAPSHOT_MINUTES,
+  releaseTakesKubernetesSnapshot,
+  renderSnapshotCronJob,
+  renderSnapshotJob,
+  snapshotCron,
+  snapshotJobFor,
+} from "./snapshots";
+import {
   assertPinnedImageDigest,
   commonLabels,
   containerResources,
@@ -68,15 +79,18 @@ export {
   K8S_LABELS,
   K8S_MANAGED_BY_VALUE,
   K8S_SECRET_HASH_ANNOTATION,
+  K8S_SNAPSHOT_RESULT,
   type K8sComponent,
   type K8sContainerResources,
   type K8sObject,
   type K8sObjectMeta,
   KUBERNETES_DATABASES,
+  type KubernetesSnapshotKind,
   k8sAppSecretName,
   k8sDatabaseName,
   k8sDatabaseSecret,
   k8sManifestDir,
+  k8sOffsiteSecretName,
   k8sRegistrySecretName,
   k8sReleaseJobName,
   k8sReleaseSecretName,
@@ -86,7 +100,9 @@ export {
   NETWORK_POLICY_CNI_WARNING,
   PINNED_IMAGE_DIGEST_RE,
   podSecurityContext,
+  RELEASE_SNAPSHOT_MINUTES,
   type ReleaseJobRenderOptions,
+  releaseTakesKubernetesSnapshot,
   renderCloudflaredDeployment,
   renderCronJobs,
   renderHpa,
@@ -95,11 +111,15 @@ export {
   renderNetworkPolicy,
   renderPodDisruptionBudget,
   renderReleaseJob,
+  renderSnapshotCronJob,
+  renderSnapshotJob,
   renderWebDeployment,
   renderWebService,
   renderWorkerDeployments,
   sanitizeK8sName,
   selectorLabels,
+  snapshotCron,
+  snapshotJobFor,
   type WorkloadRenderOptions,
 };
 
@@ -247,6 +267,8 @@ export interface RenderedKubernetesBundle {
   readonly manifests: readonly K8sObject[];
   /** Optional `batch/v1` release `Job` manifest (when `plan.app.releaseCommand` is set). */
   readonly releaseJob?: K8sObject;
+  /** The snapshot before a release, when the plan asks for it: the Job of {@link snapshotJobFor}. */
+  readonly snapshotJob?: K8sObject;
   /**
    * Committed YAML files under `<artefactsFolder>/k8s/*.yaml` (ZERO plaintext secrets and ZERO
    * `opscrew.dev/secret-hash` annotations).
@@ -440,6 +462,21 @@ export function renderKubernetesManifests(
     files.push(toYamlFile(`${dir}/release-job.yaml`, releaseJob));
   }
 
+  // 8. The databases' snapshots: on a schedule, and before a release.
+  const offsiteSecret = k8sOffsiteSecretName(plan);
+  if (offsiteSecret !== undefined) secretNames.add(offsiteSecret);
+  const scheduled = renderSnapshotCronJob(plan);
+  if (scheduled !== undefined) {
+    rawManifests.push(scheduled);
+    files.push(toYamlFile(`${dir}/snapshot-cronjob.yaml`, scheduled));
+  }
+  const snapshotJob = releaseTakesKubernetesSnapshot(plan)
+    ? renderSnapshotJob(plan, "release")
+    : undefined;
+  if (snapshotJob !== undefined) {
+    files.push(toYamlFile(`${dir}/snapshot-job.yaml`, snapshotJob));
+  }
+
   // Sort manifests and files deterministically; inject secret-hash ONLY into in-memory manifests.
   const sortedManifests = [...rawManifests].sort(compareManifests);
   const manifests =
@@ -452,6 +489,7 @@ export function renderKubernetesManifests(
   return {
     manifests,
     ...(releaseJob !== undefined && { releaseJob }),
+    ...(snapshotJob !== undefined && { snapshotJob }),
     files: sortedFiles,
     warnings,
     secretNames: [...secretNames].sort(),

@@ -76,7 +76,7 @@ export const KUBERNETES_DATABASES: Readonly<Record<KubernetesDatabaseKind, Kuber
 };
 
 /** The app's own pods, which alone reach a database. */
-const APP_COMPONENTS: readonly K8sComponent[] = ["web", "worker", "cron", "release"];
+const APP_COMPONENTS: readonly K8sComponent[] = ["web", "worker", "cron", "release", "snapshot"];
 
 const SETUP_FOLDER = "/opscrew";
 const SETUP_SCRIPT = "setup.sh";
@@ -84,7 +84,8 @@ const SETUP_DONE = "/tmp/opscrew-setup-done";
 /** The setup's memory limit: a shell and one client of the database at a time. */
 const SETUP_MEMORY_MB = 64;
 
-function factsOf(service: PlanService): KubernetesDatabase {
+/** What the cluster needs to know of `service`, a database it can run. */
+export function kubernetesDatabaseFacts(service: PlanService): KubernetesDatabase {
   if (!isKubernetesDatabaseKind(service.kind)) {
     throw new OpsCrewError("INTERNAL", `${service.name} (${service.kind}) can't run in a cluster.`);
   }
@@ -96,7 +97,7 @@ function plainEnvironment(plan: DeployPlan, service: PlanService, data: string) 
   const secret = new Set(secretVariables(plan, service).map(({ variable }) => variable));
   const all = {
     ...serviceSpec(service.kind).environment(renderContext(plan, service, () => "")),
-    ...factsOf(service).environment(data),
+    ...kubernetesDatabaseFacts(service).environment(data),
   };
   return Object.entries(all)
     .filter(([name]) => !secret.has(name))
@@ -169,7 +170,7 @@ function renderDatabase(plan: DeployPlan, service: PlanService): K8sObject[] {
   if (volume === undefined || data === undefined || more.length > 0) {
     throw new OpsCrewError("INTERNAL", `The plan has no volume for ${service.name}.`);
   }
-  const facts = factsOf(service);
+  const facts = kubernetesDatabaseFacts(service);
   const { port } = serviceSpec(service.kind);
   const name = k8sDatabaseName(plan, service);
   const labels = databaseLabels(plan, service);

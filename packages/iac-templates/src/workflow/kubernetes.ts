@@ -21,6 +21,7 @@ import {
   k8sManifestDir,
   k8sWorkloadName,
   kubernetesTarget,
+  releaseTakesKubernetesSnapshot,
   requireKubernetesSupport,
   sanitizeK8sName,
 } from "../kubernetes";
@@ -207,6 +208,22 @@ export function buildKubernetesCiImagePatches(
   });
 }
 
+/**
+ * The Jobs a deploy runs before the new version, as the adapter's flags: the snapshot of the
+ * databases, then the release command. A rollback runs neither.
+ */
+function beforeDeployFlags(plan: DeployPlan): string[] {
+  const dir = k8sManifestDir(plan);
+  return [
+    ...(releaseTakesKubernetesSnapshot(plan)
+      ? [`--snapshot-job ${shellQuote(`${dir}/snapshot-job.yaml`)}`]
+      : []),
+    ...(plan.app.releaseCommand === undefined
+      ? []
+      : [`--release-job ${shellQuote(`${dir}/release-job.yaml`)}`]),
+  ];
+}
+
 /** Formats workload targets as comma-separated `kind/name=container` flags for OpsCrew's adapter. */
 function workloadFlags(plan: DeployPlan): string {
   return kubernetesCiWorkloadTargets(plan)
@@ -261,8 +278,7 @@ export function renderKubernetesWorkflow(
   const target = kubernetesTarget(plan);
   const oidc = isOidcClusterKind(target.clusterKind);
   const dir = k8sManifestDir(plan);
-  const hasRelease = plan.app.releaseCommand !== undefined;
-  const releaseManifest = `${dir}/release-job.yaml`;
+  const before = beforeDeployFlags(plan);
   const workloads = workloadFlags(plan);
   const cliSpec = shellQuote(opscrewCliPackageSpec(ctx.opscrewVersion));
 
@@ -291,12 +307,8 @@ export function renderKubernetesWorkflow(
     "args=(",
     ...deployArgs.map((arg) => `  ${arg}`),
     ")",
-    ...(hasRelease
-      ? [
-          'if [[ "$MODE" != "rollback" ]]; then',
-          `  args+=(--release-job ${shellQuote(releaseManifest)})`,
-          "fi",
-        ]
+    ...(before.length > 0
+      ? ['if [[ "$MODE" != "rollback" ]]; then', `  args+=(${before.join(" ")})`, "fi"]
       : []),
     `out="$(npx --yes ${cliSpec} k8s ci-deploy "\${args[@]}")"`,
     "printf '%s\\n' \"$out\"",
@@ -476,9 +488,7 @@ export function renderKubernetesGitLabPipeline(
   const root = parts.length === 0;
   const jobId = (id: string) => [id, ...parts].join("-");
   const label = `opscrew-${environmentName(plan)}`;
-  const dir = k8sManifestDir(plan);
-  const hasRelease = plan.app.releaseCommand !== undefined;
-  const releaseManifest = `${dir}/release-job.yaml`;
+  const before = beforeDeployFlags(plan);
   const workloads = workloadFlags(plan);
   const auth = gitlabAuthConfig(plan);
   // A project's own limit is an hour by default, as the release command's.
@@ -540,9 +550,8 @@ export function renderKubernetesGitLabPipeline(
 
   const cliSpec = shellQuote(opscrewCliPackageSpec(ctx.opscrewVersion));
   const k8sAdapterCmd = (mode: "deploy" | "rollback", imageVar: string) => {
-    const releaseFlag =
-      mode === "deploy" && hasRelease ? ` --release-job ${shellQuote(releaseManifest)}` : "";
-    return `npx --yes ${cliSpec} k8s ci-deploy --namespace ${shellQuote(target.namespace)} --app ${shellQuote(app)} --env ${shellQuote(environmentName(plan))} --image "${imageVar}" --mode ${mode} --field-manager ${K8S_CI_FIELD_MANAGER} --force-image-only --workloads ${shellQuote(workloads)}${releaseFlag}${loginFlag(target.clusterKind)}`;
+    const jobs = mode === "deploy" ? before.map((flag) => ` ${flag}`).join("") : "";
+    return `npx --yes ${cliSpec} k8s ci-deploy --namespace ${shellQuote(target.namespace)} --app ${shellQuote(app)} --env ${shellQuote(environmentName(plan))} --image "${imageVar}" --mode ${mode} --field-manager ${K8S_CI_FIELD_MANAGER} --force-image-only --workloads ${shellQuote(workloads)}${jobs}${loginFlag(target.clusterKind)}`;
   };
 
   const k8sDeployJob: Record<string, unknown> = {

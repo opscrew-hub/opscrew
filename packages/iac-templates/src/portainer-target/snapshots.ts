@@ -14,12 +14,15 @@ import { DRILL_LIMIT_SECONDS, DRILL_RECORD_PREFIX } from "../drill/record";
 import { DRILL_SLOT_AFTER_HOURS, drillScheduleHours, drillWatchdog } from "../drill/script";
 import { offsiteExpires } from "../infra/storage";
 import {
-  AGE_BINARY,
+  aboutPart,
+  aboutStart,
   ageFunctions,
+  OFFSITE_MEMORY_MB,
   offsiteLogin,
   offsiteRetention,
   offsiteRoot,
   PORTAINER_OFFSITE_VARIABLES,
+  putFunction,
   rcloneSettings,
 } from "../offsite";
 import { IMAGES } from "../pins";
@@ -311,7 +314,7 @@ function finalizerFunctions(all: PortainerSnapshotPart[]): string[] {
   const entries = all.flatMap((part, index) => [
     ...(index > 0 ? ["    printf ,"] : []),
     `    if [ -f "$1"/${part.name}.done ] && [ -f "$1"/${part.file} ]; then`,
-    `      printf '{"name":"${part.name}","kind":"${part.kind}","file":"${part.file}","size":%s${part.service === undefined ? "" : `,"image":"${part.image}"`}}' "$(stat -c %s "$1"/${part.file})"`,
+    `      ${aboutPart({ ...part, image: part.service === undefined ? undefined : part.image }, '"$1"')}`,
     `    elif [ -f "$1"/${part.name}.skipped ]; then`,
     `      printf '{"name":"${part.name}","kind":"${part.kind}","skipped":true}'`,
     "    else",
@@ -326,7 +329,7 @@ function finalizerFunctions(all: PortainerSnapshotPart[]): string[] {
     "finish() {",
     `  img=$(cat ${RUNNING_IMAGE_FILE} 2> /dev/null)`,
     "  {",
-    `    printf '{"id":"%s","kind":"%s","taken":"%s","version":"%s","services":[' "$2" "$3" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "\${img##*@}"`,
+    `    ${aboutStart({ id: '"$2"', kind: '"$3"', version: '"${img##*@}"' })}`,
     ...entries,
     "    printf ']}\\n'",
     '  } > "$1"/.about || return 1',
@@ -369,9 +372,6 @@ const FILES_MEMORY_MB = 32;
 
 /** The finalizers' memory limit: a busybox shell loop. */
 const FINALIZER_MEMORY_MB = 16;
-
-/** The off-server copy's memory limit: age and rclone's multipart upload buffers. */
-const OFFSITE_MEMORY_MB = 256;
 
 /**
  * A container that runs `part`'s `script`, as root, with the part's `mounts` and the snapshots
@@ -837,10 +837,7 @@ function offsite(plan: DeployPlan): Record<string, object> {
   const script = [
     "set -o pipefail",
     ...ageFunctions(arch),
-    "put() {",
-    "  age_ready || return 1",
-    `  ${AGE_BINARY} -r "$${v.recipient}" < "$1" | rclone rcat ${shellQuote(`${root}/`)}"$2"`,
-    "}",
+    ...putFunction(root),
     "umask 077",
     "while :; do",
     ...(prunes ? ["  copied=0"] : []),
