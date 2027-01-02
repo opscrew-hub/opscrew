@@ -45,7 +45,8 @@ to commit them.
 
 While a deploy, a move or a snapshot runs, a rotation is refused, and they refuse a rotation in
 turn. On servers and in your Portainer, a rotation of services pauses the app's deploys in GitHub
-until it ends, and on servers it holds the app there too; on this computer and on your own Docker
+until it ends, and on servers it holds the app there too, as a rotation of `access-token` or
+`edge-origin-token` does; on this computer and on your own Docker
 Swarm it only holds the app's deploys there. A
 repository on another Git host: see
 [below](#a-repository-on-gitlab-forgejo-gitea-azure-devops-or-bitbucket).
@@ -97,10 +98,17 @@ retry runs the old pipeline.
 
 **`access-token` and `edge-origin-token`** change a secret the deploys read, so they hold the app on
 its server the same way, from before the first change until the secrets have the new token alone. They
-only go forward: a run that stopped keeps the hold, and the same command finishes it. An app behind a
+only go forward: a run that stopped keeps the hold, and the same command finishes it. For
+`edge-origin-token` that has to be on the computer that began it, which alone has the new token; on
+another one the command stops before it changes anything and says what to do if that computer is lost.
+An app behind a
 tunnel that GitLab deploys from the server itself keeps no access token at GitLab, so there nothing
 waits. `edge-origin-token` exists only on Forgejo and Gitea, since the other three don't deploy an app
 behind such an edge.
+
+**`preview-key`** rotates on GitLab, which [runs previews](previews.md) too. The preview server's own
+answer over SSH proves the new key, and the old one goes only once no preview's pipeline that may have
+read it is waiting or running.
 
 **`storage-links` and `storage-sftp`** (Forgejo and Gitea, the two that deploy an app with a storage
 server) need a deploy to give the app its new key, so nothing holds the app. OpsCrew stores the new key
@@ -116,6 +124,7 @@ stopped.
 | `storage-links`, `storage-sftp` | Forgejo and Gitea, proven the same way (the same versions). |
 | `registry-token` | The same way, on [Azure DevOps](azure-devops.md#a-new-deploy-key-or-registry-token), Bitbucket (with a registry of your own), and Forgejo and Gitea (the same versions). GitLab's own registry needs no such token. |
 | `app:<NAME>` of a bare-metal LinuxGSM game's [RCON password](game-server-agent.md#the-rcon-password) | Every host. It starts the pipeline and doesn't wait for its end, so check that it passes. |
+| `preview-key` | GitLab. Forgejo, Gitea, Azure DevOps and Bitbucket run no previews. |
 | `ntfy` | Every host, when [the Cloudflare Worker checks the app](alerts.md#in-your-cloudflare-account-instead-of-github-actions). See [below](#your-own-tokens). |
 | `network`, `device:<name>`, `tunnel-token`, `state-passphrase`, `portainer`, `monitoring`, `beszel`, `controller-token`, `recovery-key`, and your own tokens that OpsCrew keeps no copy of at the Git host | Every host. |
 
@@ -129,10 +138,11 @@ the version you need.
 | Name | Why a repository elsewhere has none |
 |---|---|
 | `check-key` | Only the scheduled check in GitHub Actions logs in with it. |
-| `data-key`, `unlock-key` | OpsCrew [encrypts data at rest](encryption-at-rest.md) only with GitHub Actions, whose scheduled run unlocks it after a restart. |
-| `preview-key`, `preview-token` | Preview environments need GitHub. |
+| `data-key`, `unlock-key` | OpsCrew [encrypts data at rest](encryption-at-rest.md) only with GitHub Actions, whose scheduled run unlocks it after a restart. A plan that asks for it elsewhere is refused. |
+| `preview-token` | It belongs to previews on a Docker Swarm in your Portainer, which OpsCrew deploys to only from GitHub. |
 | `cloudflare-deploy` | OpsCrew deploys to Cloudflare's hosting only from GitHub. |
-| `github`, `ghcr` | OpsCrew uses GitHub, and its container registry, only for a repository there. |
+| `github` | OpsCrew uses a GitHub token only for a repository there. |
+| `ghcr` | A Portainer pulls a private image with it, and OpsCrew deploys there only from GitHub. A Bitbucket pipeline that pushes to GitHub's container registry logs in with [`registry-token`](#your-own-tokens). |
 
 Services and app secrets in your Portainer, or of a site without a server, aren't in this list:
 OpsCrew deploys such an app only from GitHub.
@@ -440,7 +450,8 @@ next renewal. With Bunny DNS or Gcore DNS the server has
 it is a repository secret. When the Cloudflare Worker checks the environment, on any Git host, the
 Worker keeps it in one secret with the webhook's address, and Cloudflare never gives a secret back. So
 set `OPSCREW_CHECK_WEBHOOK` to the address too (in a terminal OpsCrew asks for it); you approve the
-Worker's plan by its hash. Each environment the Worker checks has its own copy.
+Worker's plan by its hash. Each environment the Worker checks has its own copy, so after one is replaced
+OpsCrew names the others that may still use the old token: rotate those too before you delete it.
 
 `registry-token` is the login of your container registry on
 [Azure DevOps](azure-devops.md#a-new-deploy-key-or-registry-token) and Bitbucket, which the pipeline

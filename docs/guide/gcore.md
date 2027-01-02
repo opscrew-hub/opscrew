@@ -133,8 +133,8 @@ opscrew rotate edge-origin-token
 
 OpsCrew approves the rotation plan by its SHA-256 hash first (a refusal changes nothing), configures
 the server proxy to accept both tokens, switches Gcore CDN to the new token, and narrows the server
-proxy to the new token only. If interrupted mid-flight, re-running resumes with the recorded token
-pair.
+proxy to the new token only. If interrupted mid-flight, re-running it on the same computer
+resumes with the recorded token pair.
 
 ## Caching and probe blocking
 

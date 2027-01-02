@@ -950,6 +950,8 @@ before they start. The other Git hosts' pipelines have no such pause.
    hold.
 5. **Two credentials no server keeps the values of** (the tunnel's access token and the edge's origin
    token) hold the app on its own server under their name, `rotation access-token` or
-   `rotation edge-origin-token`, on the hosts without the variable. They only go forward: the same
-   command finishes one that stopped, and there is no undo. A storage server's keys take no hold,
+   `rotation edge-origin-token`, on every host; on GitHub beside the variable, as in point 4. They only
+   go forward: the same command finishes one that stopped, and there is no undo. The edge's token is
+   finished on the computer that began it, since only that one has the new token: another would make a
+   third, and the app would refuse what the edge sends. A storage server's keys take no hold,
    since a deploy has to prove them: none may run before its secrets change, nor when the old key goes.
