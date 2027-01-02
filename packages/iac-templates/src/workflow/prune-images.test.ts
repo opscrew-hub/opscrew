@@ -32,6 +32,8 @@ function runPrune(opts: {
   inUseIds?: readonly string[];
   /** Image IDs' commit labels. */
   commits?: Readonly<Record<string, string>>;
+  /** Image IDs whose release succeeded, the last first. */
+  released?: readonly string[];
   plan?: Pick<DeployPlan, "environment">;
   /** Simulate `docker images` exiting non-zero. */
   imagesExitCode?: number;
@@ -49,6 +51,10 @@ function runPrune(opts: {
     }
     if (opts.envPrevious !== undefined) {
       writeFileSync(join(work, ".env.previous"), `APP_IMAGE=${opts.envPrevious}\n`);
+    }
+    if (opts.released !== undefined) {
+      mkdirSync(join(work, ".release"));
+      writeFileSync(join(work, ".release", "released"), `${opts.released.join("\n")}\n`);
     }
     for (const [name, files] of Object.entries(opts.siblings ?? {})) {
       const sibling = join(apps, name);
@@ -235,7 +241,7 @@ describe("post-deploy per-repo old image cleanup (#341)", () => {
   });
 
   it.skipIf(!BASH_AVAILABLE)(
-    "always keeps an image of another commit where the app's user releases it (123)",
+    "keeps the last released image of another commit where the app's user releases it (123)",
     () => {
       const repo = "localhost/opscrew/shop";
       const id = (digit: string) => `sha256:${digit.repeat(64)}`;
@@ -248,6 +254,7 @@ describe("post-deploy per-repo old image cleanup (#341)", () => {
         envPrevious: named("3"),
         images: ["4", "3", "2", "1"].map(row),
         commits: { [id("4")]: "b", [id("3")]: "b", [id("2")]: "a", [id("1")]: "0" },
+        released: [id("3"), id("2"), id("1")],
       };
       const plan = {
         environment: {
@@ -261,12 +268,14 @@ describe("post-deploy per-repo old image cleanup (#341)", () => {
       expect(kept.status, kept.stderr).toBe(0);
       expect(removed(kept.log)).toEqual([`rmi ${id("1")}`]);
       expect(removed(runPrune(input).log)).toEqual([`rmi ${id("1")}`, `rmi ${id("2")}`]);
-      // The version before is another commit already: a newer one that failed needn't stay.
-      const other = runPrune({ ...input, plan, envPrevious: named("2") });
-      expect(removed(other.log)).toEqual([`rmi ${id("1")}`, `rmi ${id("3")}`]);
-      const failed = { ...input.commits, [id("3")]: "c" };
-      const after = runPrune({ ...input, plan, commits: failed, envPrevious: named("2") });
-      expect(removed(after.log)).toEqual([`rmi ${id("1")}`, `rmi ${id("3")}`]);
+      // A newer image that was sent for a release that never started takes nobody's place.
+      const never = runPrune({
+        ...input,
+        plan,
+        images: ["5", "4", "3", "2", "1"].map(row),
+        commits: { ...input.commits, [id("5")]: "c" },
+      });
+      expect(removed(never.log)).toEqual([`rmi ${id("1")}`, `rmi ${id("5")}`]);
     },
   );
 

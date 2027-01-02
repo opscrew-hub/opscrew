@@ -97,7 +97,7 @@ import {
 } from "../php/server";
 import { originCertificateFolder, usesSelfSignedOriginCertificate } from "../predicates";
 import { pythonKamalProxyFlags } from "../python/server";
-import { versionedImage, versionHex } from "../release/local-image";
+import { RELEASED_IMAGES, versionedImage, versionHex } from "../release/local-image";
 import { releaseGone, releaseLimitMinutes, releaseUnfinished } from "../release-task/limit";
 import { rubyKamalProxyFlags } from "../ruby/server";
 import {
@@ -1160,16 +1160,16 @@ function writeReleaseRecord(
  * (`docker images --no-trunc --format '{{.ID}}' <repo> | sort -u`), calls `docker rmi` without
  * `-f` (which also refuses any image tagged in another repository or used by a container), and
  * prints a warning instead of failing the deploy if any removal fails. Where the app's user
- * releases it (123) it always keeps an image of another commit than the running one: no registry
- * has it, and after the same commit was released twice no `.env.previous` names it.
+ * releases it (123) it also keeps the last released image of another commit than the running one: no
+ * registry has it, and after the same commit was released twice no `.env.previous` names it.
  */
 export function pruneAppImagesCommands(plan?: Pick<DeployPlan, "environment">): string[] {
   const label = (image: string) =>
     `"$(docker image inspect --format '{{index .Config.Labels "${COMMIT_LABEL}"}}' ${image} 2> /dev/null || true)"`;
   const keepOtherCommit = [
     `  _cur_commit=${label('"$APP_IMAGE"')}`,
-    "  # The version before, when it is one; else the newest, which Docker lists first.",
-    "  for _img_id in $_keep_ids $(docker images --no-trunc --format '{{.ID}}' \"$_img_repo\" 2> /dev/null || true); do",
+    "  # Never one that failed or never started: the list has the images that were released, the last first.",
+    `  for _img_id in $(cat ${RELEASED_IMAGES} 2> /dev/null || true); do`,
     `    _img_commit=${label('"$_img_id"')}`,
     '    if [ -n "$_img_commit" ] && [ "$_img_commit" != "$_cur_commit" ]; then _keep_ids="${_keep_ids}${_img_id} "; break; fi',
     "  done",

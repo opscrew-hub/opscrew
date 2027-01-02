@@ -190,10 +190,9 @@ export {
   type ReleaseBuild,
   releaseBuild,
 } from "./release/build";
-export { LOCAL_MARK, localImageBase } from "./release/local-image";
+export { LOCAL_MARK, localImageBase, RELEASE_HOME } from "./release/local-image";
 export {
   RELEASE_ATTRIBUTES,
-  RELEASE_HOME,
   RELEASE_REF,
   type ReleaseRun,
   releaseCleanScript,

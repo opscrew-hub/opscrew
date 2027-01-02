@@ -244,6 +244,42 @@ describe.skipIf(!POSIX)("the server's shell", () => {
       expect(shown.stdout).toBe("1 *** ***.\n2 \\n %s ***xxxxx\n  3 abc aXb c\n4 end\n");
     });
   });
+
+  it("notes the image of a release that succeeded, and removes a failed one that never did", () => {
+    const script = releaseStartScript(plan, run({ id: `sha256:${"e".repeat(64)}` }));
+    const from = script.indexOf('if [ -s "$run/image" ]; then');
+    const lines = script.slice(from, script.indexOf("cd / && rm -rf"));
+    inFolder((folder) => {
+      const named = (digit: string) => `localhost/opscrew/shop:sha256-${digit.repeat(64)}`;
+      writeFileSync(join(folder, ".env"), `APP_IMAGE=${named("2")}\n`);
+      mkdirSync(join(folder, ".release"));
+      const ended = (digit: string, code: number) => {
+        writeFileSync(join(folder, "image"), `${named(digit)}\n`);
+        const result = sh(
+          [
+            `run=${folder}; _code=${code}`,
+            'docker() { echo "$@" > "$run/removed"; }',
+            ": > $run/removed",
+            lines.replaceAll("/srv/apps/shop", folder),
+            'cat "$run/removed"',
+          ],
+          folder,
+          {},
+        );
+        expect(result.stderr).toBe("");
+        return result.stdout;
+      };
+      for (const digit of ["1", "2", "1"]) expect(ended(digit, 0)).toBe("");
+      const released = () => readFileSync(join(folder, ".release/released"), "utf8");
+      const list = ["1", "2"].map((digit) => `sha256:${digit.repeat(64)}\n`).join("");
+      expect(released()).toBe(list);
+      // It ran once, so a later release may go back to it.
+      expect(ended("1", 1)).toBe("");
+      expect(ended("2", 1)).toBe("");
+      expect(ended("3", 1)).toBe(`image rm ${named("3")}\n`);
+      expect(released()).toBe(list);
+    });
+  });
 });
 
 describe("a release's run on the server", () => {
@@ -273,10 +309,10 @@ describe("a release's run on the server", () => {
 
   it("removes the image of a release that failed, unless the app runs it", () => {
     for (const script of [start, releaseStartScript(plan, run({ id }))]) {
-      const removal = script.indexOf('docker image rm "$_failed"');
+      const removal = script.indexOf('docker image rm "$_image"');
       expect(removal).toBeGreaterThan(script.indexOf("_code=$?"));
       expect(script).toContain(
-        'grep -qsxF "APP_IMAGE=$_failed" /srv/apps/shop/.env /srv/apps/shop/.env.previous',
+        'grep -qsxF "APP_IMAGE=$_image" /srv/apps/shop/.env /srv/apps/shop/.env.previous',
       );
     }
   });

@@ -7,7 +7,7 @@
  *
  * In `.release` in the app's folder: `repo.git`, the commits; `lock`, held while a run goes on; and
  * `run`, the last one: `id`, `commit`, `log`, `result` (the exit code, once it ended) and `seen` (once
- * somebody was shown how it ended).
+ * somebody was shown how it ended). `released` lists the images whose release succeeded.
  */
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { APPS_DIR, appDir } from "../edge";
@@ -15,10 +15,7 @@ import { shellQuote } from "../runtime/services";
 import { COMMIT_LABEL } from "../workflow/deployed-line";
 import { removeBuildLines, serverBuildLines } from "./build";
 import { RELEASE_BUSY_CODE, releaseScriptPath } from "./index";
-import { LOCAL_MARK, localImageBase } from "./local-image";
-
-/** In the app's folder on the server: what releases keep there. */
-export const RELEASE_HOME = ".release";
+import { LOCAL_MARK, localImageBase, RELEASE_HOME, RELEASED_IMAGES } from "./local-image";
 
 /** The ref the released commit is pushed to. */
 export const RELEASE_REF = "refs/opscrew/release";
@@ -130,13 +127,22 @@ export function commitFilesLines(repository: string, commit: string): string[] {
   ];
 }
 
-/** Removes the image `$run/image` names after a failure, unless the app runs it or ran it before. */
-function failedImageLines(plan: DeployPlan): string[] {
+/**
+ * After a run: notes the image `$run/image` names as released, for the cleanup of later releases, or
+ * removes it when the run failed, unless the app runs it or an earlier release of it succeeded.
+ */
+function imageLines(plan: DeployPlan): string[] {
   const envs = ["/.env", "/.env.previous"].map((file) => `${appDir(plan)}${file}`).join(" ");
+  const released = `${appDir(plan)}/${RELEASED_IMAGES}`;
   return [
-    'if [ "$_code" -ne 0 ] && [ -s "$run/image" ]; then',
-    '  _failed="$(cat "$run/image")"',
-    `  if ! grep -qsxF "APP_IMAGE=$_failed" ${envs}; then docker image rm "$_failed" > /dev/null 2>&1 || true; fi`,
+    'if [ -s "$run/image" ]; then',
+    '  _image="$(cat "$run/image")"',
+    `  _id="sha256:\${_image##*${LOCAL_MARK}}"`,
+    '  if [ "$_code" -eq 0 ]; then',
+    `    (umask 077 && { echo "$_id"; grep -vxF "$_id" ${released} 2> /dev/null; } | head -n 100 > ${released}.new && mv -f ${released}.new ${released})`,
+    `  elif ! grep -qsxF "APP_IMAGE=$_image" ${envs} && ! grep -qsxF "$_id" ${released}; then`,
+    '    docker image rm "$_image" > /dev/null 2>&1 || true',
+    "  fi",
     "fi",
   ];
 }
@@ -178,7 +184,7 @@ function runLines(plan: DeployPlan, run: ReleaseRun): string[] {
     ...body,
     ")",
     "_code=$?",
-    ...failedImageLines(plan),
+    ...imageLines(plan),
     ...("id" in run.image ? [] : removeBuildLines(plan)),
     `cd / && rm -rf ${PASSING.map((name) => `"$run/${name}"`).join(" ")}`,
     `(umask 077 && printf '%s\\n' "$_code" > "$run/result.new" && mv -f "$run/result.new" "$run/result")`,

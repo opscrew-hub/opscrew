@@ -380,13 +380,17 @@ describe.skipIf(!RUN)("opscrew release over SSH (123)", () => {
       expect(failed.message).toContain(`The release of ${fifth.slice(0, 12)} failed.`);
       expect(failed.message).toContain(`The server runs ${fourth.slice(0, 12)}.`);
       expect(failed.message).toContain("did not pass its health check");
-      serves("v4", fourth);
+      const v4 = serves("v4", fourth);
       expect(requests).toHaveLength(asked + 2);
       // Shown once: the next one is a new release, which goes back to version 3 by its commit.
       const back = await release({ commit: third, build: { place: "server", memoryMb: 1024 } });
       expect(back.changed).toBe(true);
       expect(requests.at(-1)?.details).toMatch(/GO AWAY with this release \(1\):\n.*Version 4/);
-      serves("v3", third);
+      const now = serves("v3", third);
+      // Version 5 never started, so version 4 is still the one before.
+      const idOf = (ref: string) => `sha256:${ref.split(LOCAL_MARK)[1]}`;
+      expect(app("head -n 2 .release/released").split("\n")).toEqual([now, v4].map(idOf));
+      expect(root(`docker image inspect --format there ${v4}`)).toBe("there");
 
       const trail = deps.audit.entries.map(({ action }) => action);
       expect(trail.filter((action) => action === "release finished")).toHaveLength(6);
