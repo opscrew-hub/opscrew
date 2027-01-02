@@ -1,6 +1,7 @@
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { linuxGsmHomeDir, otherActiveApps } from "@opscrew/connector-ssh-host";
+import type { ComputeCatalog } from "@opscrew/contracts";
 import {
   exists,
   formatMoney,
@@ -42,6 +43,7 @@ import { buildOwnServerOption, sharedAccessWarning } from "../design/own";
 import { phpSettingsOf } from "../design/php-runtime";
 import { pythonSettingsOf } from "../design/python-runtime";
 import { rubySettingsOf } from "../design/ruby-runtime";
+import { withLoadBalancerCost } from "../design/scaling";
 import { withoutServerCost } from "../design/servers";
 import { ownServerFreeDiskGb } from "../design/sizing";
 import {
@@ -91,6 +93,7 @@ import { connectAndInspectOwnServer, ownServerFacts } from "../shared/own-server
 import { serverWords } from "../shared/server-address";
 import type { OwnServerConnection } from "../shared/server-record";
 import { extraServers, hasExtraServers } from "../shared/servers";
+import { moveProvider } from "../shared/vps-target";
 import { knownHostsName, type ScannedHostKey, writeKnownHost } from "../shared/wait";
 import { type OwnFirstApp, ownFirstApp, recordOwnFirstApp } from "../shares/own-first-app";
 import { letsIn } from "../shares/web-ports";
@@ -117,6 +120,7 @@ import {
   requireLost,
   requireLostValues,
 } from "./lost";
+import { balancerStage, boundLocation } from "./lost-balancer";
 import { recordedKeys } from "./lost-check";
 import { lostLeftovers } from "./lost-leftovers";
 import { type LostPool, planLostPool, withoutPoolKeys } from "./lost-pool";
@@ -617,10 +621,11 @@ async function cloudSide(
   const catalog =
     services.catalogs?.[to] ?? vpsConnector(to, deps, { now: () => deps.clock.now() }).catalog();
   const edge = edgeProxy(plan);
+  const bound = options.serverLost === undefined ? undefined : boundLocation(plan);
   const designOptions = await buildDesignOptions({
     facts,
     requirements: { ...requirements, provider: to },
-    catalog,
+    catalog: bound === undefined ? catalog : onlyIn(catalog, bound.location),
     now: deps.clock.now(),
     // The new server runs the same proxy, whose memory the sizing counts.
     edge,
@@ -652,6 +657,38 @@ async function cloudSide(
       ...keptReleaseTimeout({ target: chosen.target, cicd: plan.cicd }, plan.deploy),
     },
   };
+}
+
+/** `catalog` with the offers of one location alone. */
+function onlyIn(catalog: ComputeCatalog, location: string): ComputeCatalog {
+  return {
+    provider: catalog.provider,
+    listOffers: async (asked) =>
+      asked === undefined || asked === location ? catalog.listOffers(location) : [],
+    extras: (asked) => catalog.extras(asked),
+  };
+}
+
+/**
+ * The new server has to be where the lost one was when the provider's load balancer, or its private
+ * network, has the app's other servers there (126).
+ */
+function refuseOtherPlace(
+  plan: DeployPlan,
+  to: MoveTargetId,
+  options: Pick<RetargetOptions, "serverLost">,
+  flags: string,
+): void {
+  const bound = boundLocation(plan);
+  if (bound === undefined || options.serverLost === undefined || to === bound.provider) return;
+  const name = providerProfile(moveProvider(plan.target)).displayName;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${plan.app.name} has other servers in its private network at ${name}, behind its load balancer there, and a server somewhere else can't join them. Nothing was changed.`,
+    {
+      hint: `Make the new server at ${name} again: \`${RUN_COMMAND} --to ${bound.provider} --server-lost ${options.serverLost}${flags}\`.`,
+    },
+  );
 }
 
 /** `opscrew/requirements.yaml`, which a cloud provider's options are priced for. */
@@ -1380,6 +1417,7 @@ export async function startMove(
   const { root, environment, app: appKey } = deps.paths;
   const flags = await commandFlags(root, environment, appKey);
   refuseNoServerThere(plan, to, flags, options.serverLost !== undefined);
+  if (options.serverLost !== undefined) refuseOtherPlace(plan, to, options, flags);
   if (to === "own" && answersAtHome(options.ownServer)) throw homeNoMove();
   if (to === "portainer" && options.portainer?.swarm === true) throw swarmNoMove(plan, "new");
   if (to === "portainer" && (plan.network !== undefined || monitoringOf(plan) !== undefined)) {
@@ -1525,7 +1563,12 @@ export async function startMove(
       ...(tuningKept === undefined ? {} : { tuning: tuningKept }),
       target: next.target,
       // The new side's cost, with the plan's one-time fees and ended items.
-      cost: carryRecords(next.cost, plan.cost),
+      cost: carryRecords(
+        isLost && balancerStage(plan) !== undefined
+          ? withLoadBalancerCost({ ...plan, target: next.target }, next.cost)
+          : next.cost,
+        plan.cost,
+      ),
       app: { ...plan.app, build: next.build },
       deploy: next.deploy,
       ...(schedule === undefined
