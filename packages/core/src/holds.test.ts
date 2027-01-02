@@ -16,6 +16,7 @@ import {
   holdReasonCase,
   holdTest,
   moveWaitingTest,
+  NAMED_ROTATIONS,
   NOT_DEPLOYED_REASONS,
   otherHoldTest,
   parseHold,
@@ -273,6 +274,13 @@ describe("who holds the app", () => {
     }
     expect(describeHold(parseHold("encryption 1")).end).toMatch(/^Merge the pull request/);
     expect(describeHold(parseHold("encryption locked")).end).toContain("opscrew unlock");
+    for (const name of NAMED_ROTATIONS) {
+      // It goes forward only: no `--undo`.
+      expect(describeHold(parseHold(holdLine("rotation", name)), " --env staging")).toEqual({
+        who: "A credential rotation",
+        end: `Finish it with \`opscrew rotate ${name} --env staging\`. Then try again.`,
+      });
+    }
     // No command of this version shows it, so none is named.
     expect(describeHold(parseHold("x")).end).toBe(
       "Update OpsCrew, then try again: a newer version says what holds the app and how to end it.",

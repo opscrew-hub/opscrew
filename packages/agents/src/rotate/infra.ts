@@ -45,6 +45,8 @@ import {
 import {
   backupsRootDir,
   DEPLOY_PAUSED_VARIABLE,
+  deploySecretName,
+  deploySecretNamesFor,
   hasPreviewGate,
   PORTAINER_DEPLOY_SECRETS,
   pagesVerificationRootDir,
@@ -56,6 +58,7 @@ import {
   usesTunnel,
 } from "@opscrew/iac-templates";
 import {
+  APP_SERVER,
   backupsBucketOf,
   type DeployPlan,
   isCloudProvider,
@@ -68,8 +71,10 @@ import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
 import { requireNoOtherPause, withDeploysPausedUntilDone } from "../move/deploys";
+import { moveShell } from "../move/shells";
 import { VPS_PROVIDERS } from "../providers";
 import { cloudflareTokenMissing, type GitHubSetup } from "../provision/credentials";
+import type { GitPlatformSetup } from "../provision/git-platform";
 import { requireNoCloudflareMove } from "../provision/guard";
 import {
   describePlan,
@@ -122,8 +127,10 @@ import {
   type TunnelConnectors,
   type TunnelModule,
 } from "./infra-connectors";
+import { platformHost, platformSecretsText } from "./platform-host";
 import { previewGateConnectors } from "./previews";
 import { assertValuesCurrent, credentialsRecordFile, recordRotation } from "./record";
+import { HELD_DEPLOYS, lookAtDeploys, withDeploysHeld } from "./services-host";
 
 /** The engine a rotation plans with. */
 export interface RotationEngineOptions {
@@ -537,8 +544,11 @@ async function applyRotationPlan(
 
 /** What {@link rotateAccessToken} reaches besides the engine. */
 export interface AccessTokenServices extends RotationEngineOptions {
-  /** The repository: its deploy pause and runs, and the token's secrets. */
-  github: Pick<GitHubSetup, "api" | "owner" | "repo">;
+  /** The repository: what keeps its deploys away, its runs, and the token's secrets. */
+  github?: Pick<GitHubSetup, "api" | "owner" | "repo">;
+  platform?: GitPlatformSetup;
+  /** Tests: the shell on the app's server, which another Git host's deploys are held on. */
+  remote?: ProvisionServices["remote"];
   /** Tests: the wait for a running deploy. */
   sleep?: ProvisionServices["sleep"];
   now?: ProvisionServices["now"];
@@ -566,17 +576,141 @@ function accessSecrets(
       { hint: `Run \`${again}\` again; it replaces the token once more.` },
     );
   }
-  const names =
-    plan.target.provider === "portainer"
-      ? {
-          id: PORTAINER_DEPLOY_SECRETS.accessClientId,
-          secret: PORTAINER_DEPLOY_SECRETS.accessClientSecret,
-        }
-      : {
-          id: TUNNEL_DEPLOY_SECRETS.serviceTokenId,
-          secret: TUNNEL_DEPLOY_SECRETS.serviceTokenSecret,
-        };
+  const names = accessSecretNames(plan);
   return { [names.id]: id, [names.secret]: secret };
+}
+
+/** The deploy secrets that hold the Access service token, by their unprefixed names. */
+function accessSecretNames(plan: DeployPlan): { id: string; secret: string } {
+  return plan.target.provider === "portainer"
+    ? {
+        id: PORTAINER_DEPLOY_SECRETS.accessClientId,
+        secret: PORTAINER_DEPLOY_SECRETS.accessClientSecret,
+      }
+    : {
+        id: TUNNEL_DEPLOY_SECRETS.serviceTokenId,
+        secret: TUNNEL_DEPLOY_SECRETS.serviceTokenSecret,
+      };
+}
+
+/** How the Access token's rotation keeps the deploys away and gives them the new one. */
+interface AccessDeploys {
+  /** The approval's sentences: what happens to the deploys meanwhile, and after the apply. */
+  meanwhile: string;
+  after: string;
+  /** What is true when the step after the approval fails, when it isn't said elsewhere. */
+  said: string | undefined;
+  /** `Giving … the new Access token`. */
+  step: string | undefined;
+  store(unprefixed: string, value: string): Promise<void>;
+  /** Runs the apply and the secrets with no deploy beside them. */
+  window(run: () => Promise<void>): Promise<void>;
+}
+
+const OLD_TOKEN_STOPS =
+  "The old token stops working as soon as the new one is made, so the app's deploys are";
+
+/** Refuses while something else keeps the deploys away, and answers how this rotation does. */
+function accessDeploys(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  services: AccessTokenServices,
+  command: { again: string; flags: string },
+): Promise<AccessDeploys> {
+  const { github, platform } = services;
+  if (platform !== undefined) return accessOnPlatform(deps, plan, services, platform, command);
+  if (github === undefined) throw new Error("The Access token's rotation needs the Git host.");
+  return accessOnGitHub(deps, plan, services, github, command);
+}
+
+/** On GitHub: the deploys paused by the repository's variable. */
+async function accessOnGitHub(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  services: AccessTokenServices,
+  github: NonNullable<AccessTokenServices["github"]>,
+  { again, flags }: { again: string; flags: string },
+): Promise<AccessDeploys> {
+  const key = accessTokenPauseHash(deps.paths.environment, plan.app.name);
+  await requireNoOtherPause(deps, github, plan, { own: key, again, flags });
+  return {
+    meanwhile: `${OLD_TOKEN_STOPS} paused in GitHub (the repository variable OPSCREW_DEPLOY_PAUSED) from before the apply until the deploy's GitHub secrets hold the new token. The app keeps answering.`,
+    after:
+      "Then the deploy's GitHub secrets get the new token (encrypted on this computer before upload), the deploys resume",
+    said: `The app's deploys stay paused (${DEPLOY_PAUSED_VARIABLE}) until \`${again}\` finishes.`,
+    step: "Giving the deploy's GitHub secrets the new Access token",
+    store: (unprefixed, value) =>
+      setSecretAt(deps, github, deploySecretPlace(plan, unprefixed), value),
+    window: (run) =>
+      withDeploysPausedUntilDone(
+        deps,
+        github,
+        plan,
+        services,
+        { command: again, hash: key },
+        run,
+      ).then(() => undefined),
+  };
+}
+
+/** On another Git host: the deploys stopped by the app's hold on its server, where they use it. */
+async function accessOnPlatform(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  services: AccessTokenServices,
+  setup: GitPlatformSetup,
+  { again, flags }: { again: string; flags: string },
+): Promise<AccessDeploys> {
+  const names = Object.values(accessSecretNames(plan));
+  const read = deploySecretNamesFor(plan);
+  // A deploy that runs on the server itself doesn't come through Access.
+  if (!names.some((name) => read.includes(name))) {
+    return {
+      meanwhile: `The old token stops working as soon as the new one is made. No deploy uses it: they run on the server itself. The app keeps answering.`,
+      after: "Then",
+      said: undefined,
+      step: undefined,
+      store: async () => {},
+      window: (run) => run(),
+    };
+  }
+  const host = await platformHost(deps, plan, setup, services.sleep);
+  const unseen = await lookAtDeploys(deps, plan, setup, { again, flags });
+  const app = await moveShell(
+    deps,
+    plan,
+    services.remote === undefined ? {} : { remote: services.remote },
+    APP_SERVER,
+  );
+  const secrets = platformSecretsText(
+    host,
+    names.map((name) => deploySecretName(plan, name)),
+  );
+  return {
+    meanwhile: [
+      `${OLD_TOKEN_STOPS} kept away meanwhile. ${HELD_DEPLOYS} The app keeps answering.`,
+      ...(unseen === undefined ? [] : [unseen]),
+    ].join("\n"),
+    after: [
+      ...host.notes,
+      `Then ${secrets} get the new token (sent over HTTPS), the deploys go on`,
+    ].join("\n"),
+    said: undefined,
+    step: `Giving ${secrets} the new Access token`,
+    store: (unprefixed, value) => host.store(deploySecretName(plan, unprefixed), value),
+    window: (run) =>
+      withDeploysHeld(
+        deps,
+        plan,
+        setup,
+        services,
+        { name: "access-token", again, flags, app, unseen: unseen !== undefined },
+        async () => {
+          await host.limit();
+          await run();
+        },
+      ),
+  };
 }
 
 /**
@@ -585,7 +719,8 @@ function accessSecrets(
  * the token's resource ({@link accessTokenAddress}; with the Access policy that names it, nothing
  * else) shown with its policies and approved by its hash with the app's name typed (in a script,
  * an earlier run's saved plan that `services.approveHashes` names); then, with the
- * app's deploys paused (kept paused when a step fails, resumed by the run that finishes), the apply
+ * app's deploys paused (at another Git host than GitHub: stopped by the app's hold on its server;
+ * either stays when a step fails, and the run that finishes ends it), the apply
  * and the deploy secrets that hold the token. Then the rotation is recorded and the recovery copy,
  * which holds the state, refreshed.
  * @throws OpsCrewError `INVALID_INPUT` when the environment has no such token, `PHASE_PRECONDITION`
@@ -610,8 +745,7 @@ export async function rotateAccessToken(
     );
   }
   await assertValuesCurrent(deps);
-  const key = accessTokenPauseHash(environment, plan.app.name);
-  await requireNoOtherPause(deps, services.github, plan, { own: key, again, flags });
+  const deploys = await accessDeploys(deps, plan, services, { again, flags });
   const setup = await rotationEngine(deps, plan, services, again);
   const saved = await planRotation(deps, plan, {
     ...setup,
@@ -629,43 +763,37 @@ export async function rotateAccessToken(
     title: `Replace the Cloudflare Access service token of ${environment}`,
     intro: [
       `A new Cloudflare Access service token replaces the one the deploy of ${environment} reaches ${reaches} through; neither is ever shown.`,
-      "The old token stops working as soon as the new one is made, so the app's deploys are paused in GitHub (the repository variable OPSCREW_DEPLOY_PAUSED) from before the apply until the deploy's GitHub secrets hold the new token. The app keeps answering.",
+      deploys.meanwhile,
     ],
     after: [
-      `Then the deploy's GitHub secrets get the new token (encrypted on this computer before upload), the deploys resume, ${record} records the rotation and the recovery copy, which holds the infrastructure state, is refreshed.`,
+      `${deploys.after}${deploys.after === "Then" ? " " : ", "}${record} records the rotation and the recovery copy, which holds the infrastructure state, is refreshed.`,
     ],
     noun: "infrastructure plan of the rotation of the Cloudflare Access service token",
     again,
   });
-  await withDeploysPausedUntilDone(
-    deps,
-    services.github,
-    plan,
-    services,
-    { command: again, hash: key },
-    async () => {
-      try {
-        const outputs = await applyRotationPlan(deps, setup, saved, {
-          what: "rotate access-token",
-          label: "access-token",
-          again,
-        });
-        deps.reporter.step("Giving the deploy's GitHub secrets the new Access token");
-        const secrets = accessSecrets(deps, plan, outputs, again);
-        for (const [unprefixed, value] of Object.entries(secrets)) {
-          // A deploy that runs on the server itself doesn't come through Access (122).
-          if (secretsOnServer(plan)) continue;
-          await setSecretAt(deps, services.github, deploySecretPlace(plan, unprefixed), value);
-        }
-      } catch (error) {
-        throw continued(error, {
-          said: `The app's deploys stay paused (${DEPLOY_PAUSED_VARIABLE}) until \`${again}\` finishes.`,
-          fallback: "Fix what it names. ",
-          next: `Running \`${again}\` again replaces the token once more and resumes the deploys.`,
-        });
+  await deploys.window(async () => {
+    try {
+      const outputs = await applyRotationPlan(deps, setup, saved, {
+        what: "rotate access-token",
+        label: "access-token",
+        again,
+      });
+      const secrets = accessSecrets(deps, plan, outputs, again);
+      // A deploy that runs on the server itself doesn't come through Access (122).
+      if (deploys.step === undefined || secretsOnServer(plan)) return;
+      deps.reporter.step(deploys.step);
+      for (const [unprefixed, value] of Object.entries(secrets)) {
+        await deploys.store(unprefixed, value);
       }
-    },
-  );
+    } catch (error) {
+      if (deploys.said === undefined) throw error;
+      throw continued(error, {
+        said: deploys.said,
+        fallback: "Fix what it names. ",
+        next: `Running \`${again}\` again replaces the token once more and resumes the deploys.`,
+      });
+    }
+  });
   await recordRotation(deps, ["access-token"]);
   deps.reporter.success(
     `Replaced the Cloudflare Access service token of ${environment}: the old one no longer works.`,

@@ -19,7 +19,8 @@ import {
 } from "@opscrew/iac-templates";
 import { type CloudProvider, type DeployPlan, isCloudProvider } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
-import { usesUptimeWorker } from "../check/settings";
+import { othersCheckInActions } from "../check/provision";
+import { checksInActions, usesUptimeWorker } from "../check/settings";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
@@ -46,6 +47,7 @@ import { credentialInventory, USER_TOKENS, type UserTokenEntry, userTokenValue }
 import { readCredentialsRecord, recordRotation, type UserTokenName } from "./record";
 import { tokenFirstSeen, tokenSeenAt } from "./record-tokens";
 import { replaceRegistryLogin } from "./registry-token";
+import { planUptimeToken } from "./uptime-token";
 
 /** What OpsCrew knows of one of the user's tokens; never its value. */
 export interface TokenExpiry {
@@ -63,14 +65,16 @@ export interface TokenExpiry {
 /**
  * A copy OpsCrew made of a user's token: a GitHub secret, Portainer's registry entry, the preview
  * gate's, or the token file of the address updater on a server at home, or of a certificate's
- * renewal (#599), or the secrets of a pipeline that isn't GitHub's.
+ * renewal (#599), the secrets of a pipeline that isn't GitHub's, or the environment's secret in the
+ * Cloudflare uptime Worker.
  */
 export type TokenCopy =
   | ({ kind: "github-secret" } & SecretPlace)
   | { kind: "portainer-registry" }
   | { kind: "preview-gate" }
   | { kind: "server-file" }
-  | { kind: "platform-secret" };
+  | { kind: "platform-secret" }
+  | { kind: "uptime-worker" };
 
 /** What {@link replaceToken} did. */
 export interface ReplacedToken {
@@ -331,9 +335,15 @@ async function tokenCopies(
       );
       return place === undefined ? [] : [{ kind: "github-secret", ...place }];
     }
-    // One repository secret, which every environment's check run reads.
+    // One repository secret, which every environment's check run reads, and a secret of each
+    // environment the uptime Worker checks.
     case "ntfy":
-      return [{ kind: "github-secret", name: CHECK_SECRETS.ntfyToken }];
+      return [
+        ...(checksInActions(plan) || (await othersCheckInActions(deps.paths, plan))
+          ? [{ kind: "github-secret" as const, name: CHECK_SECRETS.ntfyToken }]
+          : []),
+        ...(usesUptimeWorker(plan) ? [{ kind: "uptime-worker" as const }] : []),
+      ];
     // A public image has no registry entry; this computer logs in for each pull and keeps none.
     case "ghcr":
       if (hasPreviewGate(plan)) return [{ kind: "preview-gate" }];
@@ -382,6 +392,9 @@ function copyText(name: UserTokenName, copy: TokenCopy): string {
   }
   if (copy.kind === "platform-secret") {
     return "  the deploy pipeline's secrets, in a plan with its own hash, then proven by a deploy";
+  }
+  if (copy.kind === "uptime-worker") {
+    return "  the Cloudflare uptime Worker's secret of this environment, written again whole with the webhook's address, by its Cloudflare plan, which shows its own hash";
   }
   if (copy.kind === "server-file") {
     const what =
@@ -487,6 +500,10 @@ export async function replaceToken(
           ...copies.map((copy) => copyText(name, copy)),
         ].join("\n"),
   );
+  // Planned before the first copy changes, so that what stops it leaves them all as they are.
+  const worker = copies.some((copy) => copy.kind === "uptime-worker")
+    ? await planUptimeToken(deps, plan, options.server ?? {}, again)
+    : undefined;
   const secrets = copies.flatMap((copy) => (copy.kind === "github-secret" ? [copy] : []));
   if (secrets.length > 0) {
     const github = await setupGitHub(
@@ -519,6 +536,7 @@ export async function replaceToken(
     });
     for (const place of places) await setSecretAt(deps, github, place, set.value);
   }
+  await worker?.apply();
   if (copies.some((copy) => copy.kind === "platform-secret")) {
     if (options.platform === undefined) throw new Error("the registry login needs its Git host");
     await replaceRegistryLogin(deps, plan, {
@@ -565,7 +583,7 @@ export async function replaceToken(
   );
   // Another environment's copy of the old token stays until that environment's rotation.
   const when =
-    token.perEnvironment === true && copies.length > 0
+    (token.perEnvironment === true || worker !== undefined) && copies.length > 0
       ? ` once every other environment with a copy of it has the new one too (\`opscrew rotate ${name} --env <name>\`)`
       : `: OpsCrew no longer uses ${it}`;
   deps.reporter.info(`Delete the old ${title} ${onPage(page)}${when}.`);

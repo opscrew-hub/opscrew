@@ -4,10 +4,25 @@ import { FAKE_ACCOUNT_ID, FAKE_ZONE_ID, FakeZone } from "@opscrew/connector-clou
 import type { ApprovalRequest, CommandResult, FetchLike } from "@opscrew/contracts";
 import { exists } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  DeployPlanSchema,
+  workflowPathFor,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import {
+  FakeReportServer,
+  fakeUptimeAccount,
+  provisionedUptime,
+  reportServices,
+  uptimePlan,
+  WEBHOOK_URL,
+} from "../check/uptime.fakes";
 import type { InitServices } from "../init";
 import type { RunProvisionOptions } from "../provision/run";
+import { recordServerAddress } from "../shared/server-record";
+import { ensureDeployKey } from "../shared/ssh-keys";
 import {
   createTestPhaseDeps,
   FakeGitHub,
@@ -632,6 +647,103 @@ describe("replaceToken", () => {
     expect(github.secrets.get("OPSCREW_CHECK_NTFY_TOKEN")).toBe(NTFY);
     expect(result.deletePage).toContain("ntfy");
     expectNoValue(deps, result);
+  });
+
+  describe("ntfy's token in the Cloudflare uptime Worker (#775)", () => {
+    const WORKER = "opscrew-uptime";
+
+    async function onWorker(
+      provider: DeployPlan["cicd"]["provider"],
+      o: { env?: Record<string, string> } = {},
+    ) {
+      const base = uptimePlan("cloudflare");
+      const plan = DeployPlanSchema.parse({
+        ...base,
+        ...(provider === "github-actions"
+          ? {}
+          : {
+              cicd: {
+                provider,
+                branch: "main",
+                workflowPath: workflowPathFor(undefined, undefined, provider),
+                deployTags: { enabled: false },
+              },
+              supplyChain: { ...base.supplyChain, sign: false },
+            }),
+        observability: { check: { enabled: true, runner: "cloudflare", webhook: "ntfy" } },
+      });
+      const deps = await setup(plan, { GITHUB_TOKEN: GITHUB });
+      await recordServerAddress(deps.paths, { ipv4: "203.0.113.10" });
+      await ensureDeployKey(deps.paths, deps.redactor);
+      if (provider !== "github-actions") {
+        deps.runner = new ScriptedRunner((_command, args) =>
+          ok(args.includes("remote") ? "git@gitlab.com:acme/shop.git\n" : "true\n"),
+        );
+      }
+      const { uptime, client } = fakeUptimeAccount();
+      const old = fakeSecret("generic-password", "rotate-ntfy-old");
+      const server = new FakeReportServer();
+      await provisionedUptime(
+        { ...deps, env: { ...deps.env, OPSCREW_CHECK_NTFY_TOKEN: old } },
+        plan,
+        client,
+        undefined,
+        server,
+      );
+      Object.assign(deps.env, { OPSCREW_CHECK_NTFY_TOKEN: NTFY, ...o.env });
+      const github = new FakeGitHub();
+      const rotate = () =>
+        replaceToken(deps, plan, "ntfy", {
+          init: INIT,
+          github,
+          server: { sharedCloudflare: client, ...reportServices(server) },
+        });
+      const held = () => {
+        const [secret] = [...(uptime.scripts.get(WORKER)?.secrets.values() ?? [])];
+        return JSON.parse(secret ?? "{}") as Record<string, string>;
+      };
+      return { deps, github, rotate, held, old };
+    }
+
+    it.each(["gitlab-ci", "github-actions"] as const)(
+      "writes the Worker's secret again with the address and the report key, for a repository on %s",
+      async (provider) => {
+        const { deps, github, rotate, held, old } = await onWorker(provider, {
+          env: { OPSCREW_CHECK_WEBHOOK: WEBHOOK_URL },
+        });
+        const before = held();
+        expect(before.token).toBe(old);
+        const result = await rotate();
+        expect(result.copies).toEqual([{ kind: "uptime-worker" }]);
+        expect(held()).toEqual({ ...before, url: WEBHOOK_URL, token: NTFY });
+        // No check runs in GitHub Actions, so no secret there has it.
+        expect(github.secrets.size).toBe(0);
+        const requests = (deps.approvalHandler as ScriptedApprovalHandler).requests;
+        expect(requests.map(({ kind }) => kind)).toEqual(["cloudflare-apply"]);
+        expectNoValue(deps, result);
+        expect(deps.reporter.text()).not.toContain(WEBHOOK_URL);
+      },
+    );
+
+    it("changes nothing without the webhook's address, which Cloudflare never gives back", async () => {
+      const { deps, rotate, held, old } = await onWorker("gitlab-ci");
+      const error = await failure(rotate());
+      expect(error.code).toBe("CREDENTIALS_MISSING");
+      expect(error.message).toContain("OPSCREW_CHECK_WEBHOOK is not set. Nothing was changed.");
+      expect(held().token).toBe(old);
+      expect(await tokenSeenAt(deps, "ntfy", NTFY)).toBeUndefined();
+    });
+  });
+
+  it("lists no GitHub token, and no ntfy token that nothing posts with, for a repository elsewhere", async () => {
+    const plan = checkedPlan(testPlan({ deployed: true }));
+    const deps = await setup(plan, { OPSCREW_CHECK_NTFY_TOKEN: NTFY, GITHUB_TOKEN: GITHUB });
+    const names = async (cicd: DeployPlan["cicd"]) =>
+      (await tokenExpiries(deps, { ...plan, cicd })).map(({ name }) => name);
+    expect(await names(plan.cicd)).toEqual(expect.arrayContaining(["github", "ntfy"]));
+    const gitlab = await names({ ...plan.cicd, provider: "gitlab-ci" });
+    expect(gitlab).not.toContain("github");
+    expect(gitlab).not.toContain("ntfy");
   });
 
   it("replaces Portainer's registry entry through provision's stack plan", async () => {

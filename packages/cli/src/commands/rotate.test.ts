@@ -240,8 +240,8 @@ describe("opscrew rotate", () => {
     expect(secrets.output).not.toMatch(/^\s+rotate\b/m);
   });
 
-  it.each([["check-key"], ["access-token"], ["github"]])(
-    "refuses %s for a repository on GitLab before any change, and names what works there",
+  it.each([["check-key"], ["data-key"], ["github"]])(
+    "refuses %s for a repository on GitLab before any change, and says why it has none",
     async (name) => {
       const base = testPlan({ deployed: true, userSecret: false });
       const p = await setup(
@@ -260,7 +260,9 @@ describe("opscrew rotate", () => {
       const approvals = new ApproveAll();
       const { ctx } = context(p, new FakeSops(), { approvals });
       expect(await run(ctx, "rotate", name)).not.toBe(0);
-      expect(ctx.errors).toContain("this one is on GitLab. Nothing was changed.");
+      expect(ctx.errors).toMatch(
+        /(This|this) (one|repository) is on GitLab\b.* Nothing was changed\./,
+      );
       expect(ctx.errors).toContain("opscrew values set <name>");
       expect(approvals.requests).toEqual([]);
     },

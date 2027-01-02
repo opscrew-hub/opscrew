@@ -428,7 +428,14 @@ export function holdReasonCase(held: string, say: (reason: NotDeployedReason) =>
   return `case "$${held}" in ${own.join("")}*) ${say(unknown)} ;; esac`;
 }
 
-/** What {@link HOLD_FILE} says while `by` with this id holds the app (a rotation: its plan's hash). */
+/**
+ * The rotations that hold the app under their credential's name, not their plan's hash: what they
+ * replace isn't on the server, and they only go forward, with no `--undo` (#775).
+ */
+export const NAMED_ROTATIONS = ["access-token", "edge-origin-token"] as const;
+export type NamedRotation = (typeof NAMED_ROTATIONS)[number];
+
+/** What {@link HOLD_FILE} says while `by` with this id holds the app (a rotation: its plan's hash, or its name in {@link NAMED_ROTATIONS}). */
 export function holdLine(by: "rotation" | "move" | "promotion" | "encryption", id: string): string {
   if (!HOLD_ID.test(id)) throw new Error("A hold's id has only letters, digits and . _ : -");
   return `${by} ${id}`;
@@ -462,6 +469,12 @@ export function describeHold(
       };
     }
     case "rotation":
+      if (NAMED_ROTATIONS.some((name) => name === hold.id)) {
+        return {
+          who: "A credential rotation",
+          end: `Finish it with \`opscrew rotate ${hold.id}${flags}\`. Then try again.`,
+        };
+      }
       return {
         who: "A credential rotation",
         end:

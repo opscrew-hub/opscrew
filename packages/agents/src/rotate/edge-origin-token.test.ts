@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { ApprovalRequest, FetchLike, RemoteExec } from "@opscrew/contracts";
 import { fakeSecret } from "@opscrew/core/testing";
 import { OPENLITESPEED_COMMAND } from "@opscrew/iac-templates";
-import { DeployPlanSchema } from "@opscrew/plan-schema";
+import { DeployPlanSchema, workflowPathFor } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import type { PhaseDeps } from "../context";
 import {
@@ -16,6 +16,7 @@ import {
   writeEdgeOriginToken,
 } from "../provision/edge-origin-token";
 import { ensureStatePassphrase, recordServerAddress } from "../shared";
+import { FakeHold } from "../shared/__fixtures__/app-hold";
 import { ensureDeployKey } from "../shared/ssh-keys";
 import {
   createTestPhaseDeps,
@@ -25,6 +26,7 @@ import {
   withServerSecrets,
   writeFakeState,
 } from "../testing";
+import { FakePipelines } from "./__fixtures__/pipelines";
 import { nextEdgeOriginTokenFile, rotateEdgeOriginToken } from "./edge-origin-token";
 
 const tempDirs: string[] = [];
@@ -294,6 +296,112 @@ describe("third-party edge setup and zero-downtime edge-origin-token rotation (0
     expect(snippets).toEqual([]);
     expect(bunny.getCurrentToken()).toBe(initial.current);
     expect(await readEdgeOriginToken(deps)).toEqual({ current: initial.current });
+  });
+
+  describe("on a Git host that isn't GitHub (#775)", () => {
+    const [oldToken, nextToken] = ["11".repeat(32), "22".repeat(32)] as [string, string];
+
+    async function onHost(id: "forgejo" | "gitea", given: { failUpsertOnce?: boolean } = {}) {
+      const plan = bunnyPlan("bunny");
+      const provider = `${id}-actions` as const;
+      const at = DeployPlanSchema.parse({
+        ...plan,
+        cicd: {
+          provider,
+          branch: "main",
+          workflowPath: workflowPathFor(undefined, undefined, provider),
+          deployTags: { enabled: false },
+        },
+        supplyChain: { ...plan.supplyChain, sign: false },
+      });
+      const deps = await makeDeps(true);
+      await writeEdgeOriginToken(deps, { current: oldToken });
+      const bunny = fakeBunnyApi({ initialToken: oldToken, ...given });
+      const host = new FakePipelines(id, bunny.events);
+      const hold = new FakeHold((step) => bunny.events.push(`app ${step}`));
+      const snippets: string[] = [];
+      const edge = fakeRemote(bunny.events, snippets);
+      const remote = (address: string): RemoteExec => ({
+        host: address,
+        run: async (command, options) =>
+          hold.answer(command, options?.input) ?? edge(address).run(command, options),
+      });
+      const run = () =>
+        rotateEdgeOriginToken(deps, at, {
+          resourceId: "55",
+          fetch: bunny.fetch,
+          platform: host.setup(),
+          remote,
+          sleep: async () => {},
+          now: () => 0,
+          randomBytes: () => Buffer.alloc(32, 0x22),
+        });
+      return { deps, bunny, host, hold, snippets, run };
+    }
+
+    it.each(["forgejo", "gitea"] as const)(
+      "keeps the order on %s with the app held from the first change to the last",
+      async (id) => {
+        const { deps, bunny, host, hold, run } = await onHost(id);
+        const values: string[] = [];
+        const store = host.setSecret.bind(host);
+        host.setSecret = async (remote, name, value, options) => {
+          values.push(value);
+          return store(remote, name, value, options);
+        };
+        await run();
+        expect(bunny.events).toEqual([
+          "app hold",
+          "secret OPSCREW_EDGE_ORIGIN_TOKEN",
+          "server:dual-accept",
+          "edge:set:222222",
+          "server:narrow",
+          "secret OPSCREW_EDGE_ORIGIN_TOKEN",
+          "app release",
+        ]);
+        expect(values).toEqual([`${nextToken}\n${oldToken}`, nextToken]);
+        expect(hold.line).toBeUndefined();
+        expect(await readEdgeOriginToken(deps)).toEqual({ current: nextToken });
+      },
+    );
+
+    it("keeps the hold and both tokens after any stop, and goes on with the same pair", async () => {
+      const { deps, bunny, host, hold, run } = await onHost("forgejo", { failUpsertOnce: true });
+      const both = { current: nextToken, previous: oldToken };
+      // The host refuses the first secret: the server and the edge still have the old token alone.
+      host.failing = ["OPSCREW_EDGE_ORIGIN_TOKEN"];
+      await expect(run()).rejects.toThrow("The app stays held");
+      expect(hold.line).toBe("rotation edge-origin-token");
+      expect(await readEdgeOriginToken(deps)).toEqual(both);
+      expect(bunny.getCurrentToken()).toBe(oldToken);
+      // The edge refuses: the server takes both.
+      await expect(run()).rejects.toThrow("The app stays held");
+      expect(await readEdgeOriginToken(deps)).toEqual(both);
+      expect(host.secrets.get("OPSCREW_EDGE_ORIGIN_TOKEN")).toBe(`${nextToken}\n${oldToken}`);
+      // The host refuses the last secret: the edge sends the new token, which the server takes.
+      const store = host.setSecret.bind(host);
+      host.setSecret = async (remote, name, value, options) => {
+        if (!value.includes("\n")) host.failing = [name];
+        return store(remote, name, value, options);
+      };
+      await expect(run()).rejects.toThrow("The app stays held");
+      expect(bunny.getCurrentToken()).toBe(nextToken);
+      expect(await readEdgeOriginToken(deps)).toEqual(both);
+      expect(hold.line).toBe("rotation edge-origin-token");
+      host.setSecret = store;
+      await run();
+      expect(hold.line).toBeUndefined();
+      expect(host.secrets.get("OPSCREW_EDGE_ORIGIN_TOKEN")).toBe(nextToken);
+      expect(await readEdgeOriginToken(deps)).toEqual({ current: nextToken });
+    });
+
+    it("changes nothing while something else holds the app", async () => {
+      const { deps, bunny, hold, run } = await onHost("gitea");
+      hold.line = `rotation ${"a".repeat(64)}`;
+      await expect(run()).rejects.toThrow("A credential rotation holds the app");
+      expect(bunny.events).toEqual([]);
+      expect(await readEdgeOriginToken(deps)).toEqual({ current: oldToken });
+    });
   });
 
   it("B4: a failed mid-rotation preserves {current, previous} and rerunning resumes with that exact pair", async () => {

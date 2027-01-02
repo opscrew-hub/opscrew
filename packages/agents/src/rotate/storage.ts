@@ -23,11 +23,14 @@ import {
   sha256Hex,
   writeFileAtomic,
 } from "@opscrew/core";
+import { deploySecretName } from "@opscrew/iac-templates";
 import { type DeployPlan, hasRemoteAppCopies } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { workflowBranch } from "../environments/branches";
 import { type RunningReads, runningInputs } from "../promote/running";
+import type { GitPlatformSetup } from "../provision/git-platform";
+import { appSetUp, requireKnownValues } from "../provision/known-values";
 import type { ExtraOwnServerRun, OwnServerRun } from "../provision/own";
 import { copyEnvSecrets, deploySecretPlace, setSecretAt } from "../provision/secrets";
 import { requireMovedBack } from "../provision/server-secrets";
@@ -58,6 +61,7 @@ import { buildStorageHostPlan } from "../storage-server/provision";
 import { linksServer, type StorageValues } from "../storage-server/values";
 import { bucketKeyVariable, readAppValues, recordAppEnvText } from "../values/record";
 import { type DeployReads, requireDeploysGo } from "./deploys";
+import { platformHost } from "./platform-host";
 import { recordRotation } from "./record";
 
 /** Grace window (15.5 minutes = 930 seconds) kept on the old signing key after deploy health. */
@@ -131,34 +135,26 @@ export async function readPendingStorageRotation(
   return undefined;
 }
 
-/**
- * Updates only the given `STORAGE_*` entries in `OPSCREW_APP_ENV` (and in the env secrets of the
- * copies on other servers, preserving any provider bucket key), stores the secrets in GitHub, updates the
- * local app-values record, and dispatches the deploy workflow to health (B1, B2, F1, F2), of the
- * version it runs now for an environment that takes only promotions. Refused, with nothing stored,
- * while the deploys are paused; a run whose deploy job a pause skipped counts as no deploy.
- * Never rotates unrelated app secrets.
- */
-export async function pushStorageEnvAndRedeploy(
+/** How {@link pushStorageEnvAndRedeploy} and {@link pushStorageEnvToPlatform} push a new key. */
+export interface StoragePushOptions {
+  /** The rotation's command, to run again. */
+  command: string;
+  services?: Pick<ProvisionServices, "askStorageKey" | "objectStorage" | "remote">;
+}
+
+/** The secrets with `updates` in them, and the app's values as this computer records them. */
+async function storageSecrets(
   deps: PhaseDeps,
   plan: DeployPlan,
-  github: DispatchRepository & {
-    api: Parameters<typeof setSecretAt>[1]["api"] & RunningReads & DeployReads;
-    environment?: string;
-  },
   updates: Readonly<Record<string, string>>,
-  options: {
-    command: string;
-    detail: string;
-    services?: Pick<ProvisionServices, "askStorageKey" | "objectStorage" | "remote">;
-  },
-): Promise<Date> {
-  await requireDeploysGo(deps, plan, github, options.command);
+  options: StoragePushOptions,
+  host: string,
+): Promise<{ secrets: Record<string, string>; recordedText: string }> {
   const recorded = await readAppValues(deps);
   if (recorded === undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `This computer has no record of the app's values for ${deps.paths.environment}, so OpsCrew cannot update OPSCREW_APP_ENV with the rotated storage key. Nothing in GitHub was changed.`,
+      `This computer has no record of the app's values for ${deps.paths.environment}, so OpsCrew cannot update OPSCREW_APP_ENV with the rotated storage key. Nothing in ${host} was changed.`,
       {
         hint: "Run `opscrew provision` first, or rotate from the computer that provisioned this environment.",
       },
@@ -193,7 +189,7 @@ export async function pushStorageEnvAndRedeploy(
     "OpsCrew stopped before updating the Git host's deploy secrets so decrypted values are not stored there.",
   );
 
-  // Render every copy server's env before touching any GitHub secret so a missing secret fails
+  // Render every copy server's env before touching any secret at the Git host so a missing secret fails
   // atomically before OPSCREW_APP_ENV changes (F2, R3).
   // The created copies' are among them (100): the deploy's last step brings those servers to it.
   const copySecrets = hasRemoteAppCopies(plan)
@@ -214,6 +210,32 @@ export async function pushStorageEnvAndRedeploy(
       "OpsCrew stopped before updating the Git host's deploy secrets so decrypted values are not stored there.",
     );
   }
+  return { secrets: { OPSCREW_APP_ENV: text, ...sanitizedCopySecrets }, recordedText };
+}
+
+/**
+ * Updates only the given `STORAGE_*` entries in `OPSCREW_APP_ENV` (and in the env secrets of the
+ * copies on other servers, preserving any provider bucket key), stores the secrets in GitHub, updates the
+ * local app-values record, and dispatches the deploy workflow to health (B1, B2, F1, F2), of the
+ * version it runs now for an environment that takes only promotions. Refused, with nothing stored,
+ * while the deploys are paused; a run whose deploy job a pause skipped counts as no deploy.
+ * Never rotates unrelated app secrets.
+ */
+export async function pushStorageEnvAndRedeploy(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  github: DispatchRepository & {
+    api: Parameters<typeof setSecretAt>[1]["api"] & RunningReads & DeployReads;
+    environment?: string;
+  },
+  updates: Readonly<Record<string, string>>,
+  options: StoragePushOptions & {
+    /** What the deploy is for. */
+    detail: string;
+  },
+): Promise<Date> {
+  await requireDeploysGo(deps, plan, github, options.command);
+  const { secrets, recordedText } = await storageSecrets(deps, plan, updates, options, "GitHub");
 
   // What the deploy puts live: a promoted environment's needs the version it runs named.
   const inputs = await runningInputs(deps, plan, github, options.services ?? {}, {
@@ -222,7 +244,7 @@ export async function pushStorageEnvAndRedeploy(
   });
 
   // The other values are the recorded ones: no date says more of them than before.
-  for (const [name, value] of Object.entries({ OPSCREW_APP_ENV: text, ...sanitizedCopySecrets })) {
+  for (const [name, value] of Object.entries(secrets)) {
     await setSecretAt(deps, github, deploySecretPlace(plan, name), value, undefined, {
       fromServer: true,
     });
@@ -251,6 +273,61 @@ export async function pushStorageEnvAndRedeploy(
     );
   }
   return deps.clock.now();
+}
+
+/**
+ * Before a storage key's rotation at a Git host that isn't GitHub, and again by a run that goes on
+ * until its deploy is done: its deploys must be able to prove the new key, none may run, and this
+ * computer must know the app's other values, which are stored with the new one.
+ */
+export async function requireStorageProof(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  setup: GitPlatformSetup,
+  again: string,
+): Promise<void> {
+  const host = await platformHost(deps, plan, setup);
+  await host.requireProof(again);
+  await host.requireNoDeploy(again, "Nothing was changed.");
+  await requireKnownValues(deps, plan, {
+    again,
+    host: host.name,
+    there: () => appSetUp(plan, { gitPlatform: setup }),
+  });
+  for (const note of host.notes) deps.reporter.info(note);
+}
+
+/**
+ * {@link pushStorageEnvAndRedeploy} at a Git host that isn't GitHub (#775). The app isn't held: its
+ * hold would stop the very deploy that gives it the new key. So none may run before the secrets
+ * change, nor once the new key works: one that read the old secrets would bring the old key back
+ * just when the storage server stops taking it.
+ */
+export async function pushStorageEnvToPlatform(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  setup: GitPlatformSetup,
+  updates: Readonly<Record<string, string>>,
+  options: StoragePushOptions & { sleep?: ProvisionServices["sleep"] },
+): Promise<Date> {
+  const host = await platformHost(deps, plan, setup, options.sleep);
+  const { command: again } = options;
+  const { secrets, recordedText } = await storageSecrets(deps, plan, updates, options, host.name);
+  const works = "The old storage key still works.";
+  await host.requireNoDeploy(again, `Nothing in ${host.name} was changed. ${works}`);
+  await host.limit();
+  for (const [name, value] of Object.entries(secrets)) {
+    await host.store(deploySecretName(plan, name), value);
+  }
+  await recordAppEnvText(deps, plan, recordedText);
+  await host.prove({
+    again,
+    proves: "the app with the new storage key",
+    waits: "the app may not run on the new storage key yet, and the old one still works",
+  });
+  const healthy = deps.clock.now();
+  await host.requireNoDeploy(again, `The new storage key works. ${works}`);
+  return healthy;
 }
 
 const StagedStorageSftpSchema = z.strictObject({

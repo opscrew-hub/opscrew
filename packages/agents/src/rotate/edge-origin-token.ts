@@ -18,6 +18,10 @@
  *    c. Narrow the server snippet to `[next]` and reload the proxy, update
  *       `OPSCREW_EDGE_ORIGIN_TOKEN` to `next`, persist `{ current: next }` locally (dropping
  *       `previous`), record the rotation date, and refresh the encrypted recovery copy.
+ *
+ * At a Git host that isn't GitHub its secret changes the same way, with the app held on its server
+ * from the first change to the last (#775): a deploy writes the snippet anew from the secret it
+ * read, so one that read the old token must not end after the edge sends the new one.
  */
 import { randomBytes as nodeRandomBytes } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
@@ -29,6 +33,7 @@ import {
   AWS_CLOUDFRONT_ORIGIN_HEADER,
   CADDY_RELOAD,
   DEPLOY_SECRETS,
+  deploySecretName,
   EDGE_DIR,
   EDGE_PROJECT,
   type EdgeProxy,
@@ -49,6 +54,8 @@ import {
 import { loadAwsPlugin, resolveAwsConnector } from "../aws/loader";
 import type { PutCloudFrontKvsKeyFn } from "../aws/server";
 import type { PhaseDeps } from "../context";
+import { commandFlags } from "../environments/choice";
+import { moveShell } from "../move/shells";
 import type { GitHubSetup } from "../provision/credentials";
 import {
   EDGE_ORIGIN_TOKEN_CREDENTIAL,
@@ -58,6 +65,7 @@ import {
   requireThirdPartyEdgeKey,
   writeEdgeOriginToken,
 } from "../provision/edge-origin-token";
+import type { GitPlatformSetup } from "../provision/git-platform";
 import { requireNoMoveInProgress } from "../provision/guard";
 import { deploySecretPlace, setSecretAt } from "../provision/secrets";
 import {
@@ -73,13 +81,20 @@ import { infrastructureOutputs } from "../shared/engine";
 import { requireOwnPlace } from "../shared/managed-place";
 import { serverShell } from "../status/servers";
 import type { RotationEngineOptions } from "./infra";
+import { platformHost, platformSecretsText } from "./platform-host";
 import { recordRotation } from "./record";
+import { HELD_DEPLOYS, lookAtDeploys, withDeploysHeld } from "./services-host";
 
 export interface EdgeOriginTokenRotationOptions extends Partial<RotationEngineOptions> {
   /** Edge provider resource id (if omitted, read from Terraform outputs via `resourceIdOutput`). */
   resourceId?: string;
   /** Repository where `OPSCREW_EDGE_ORIGIN_TOKEN` is stored (optional in local tests). */
   github?: Pick<GitHubSetup, "api" | "owner" | "repo">;
+  /** The same on a Git host that isn't GitHub. */
+  platform?: GitPlatformSetup;
+  /** Tests: the waits for a running deploy there. */
+  sleep?: ProvisionServices["sleep"];
+  now?: ProvisionServices["now"];
   /** Remote shell override for tests (defaults to OpsCrew's typed SSH `serverShell`). */
   remote?: ProvisionServices["remote"];
   /** The host adapter that writes the token on the app's server (122) (default ssh-host's). */
@@ -271,6 +286,17 @@ export async function rotateEdgeOriginToken(
   deps.redactor.addLiteral(next, "edge-origin-token");
   deps.redactor.addLiteral(previous, "edge-origin-token");
 
+  const { platform } = options;
+  const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+  const host =
+    platform === undefined ? undefined : await platformHost(deps, plan, platform, options.sleep);
+  const unseen =
+    platform === undefined
+      ? undefined
+      : await lookAtDeploys(deps, plan, platform, { again: command, flags });
+  const shell = options.remote === undefined ? {} : { remote: options.remote };
+  const app = platform === undefined ? undefined : await moveShell(deps, plan, shell, APP_SERVER);
+
   // Plan and approve BEFORE mutating any local file, server file, GitHub secret, or edge rule.
   const planOriginHeader = connector?.planOriginHeader;
   const applyOriginHeader = connector?.applyOriginHeader;
@@ -311,19 +337,31 @@ export async function rotateEdgeOriginToken(
         ? "Resuming unfinished edge-origin-token rotation with the recorded token pair."
         : "Zero-downtime rotation: server accepts both tokens -> edge switches -> server narrows to the new token.",
       edgePlan.summary,
+      ...(host === undefined
+        ? []
+        : [
+            HELD_DEPLOYS,
+            ...(unseen === undefined ? [] : [unseen]),
+            ...(secretsOnServer(plan)
+              ? []
+              : [
+                  `${platformSecretsText(host, [deploySecretName(plan, DEPLOY_SECRETS.edgeOriginToken)])} gets both tokens, and at the end the new one alone (sent over HTTPS).`,
+                  ...host.notes,
+                ]),
+          ]),
       `Plan hash: ${edgePlan.hash}`,
     ].join("\n"),
     hash: edgePlan.hash,
     refused: {
       plan: `${displayName} origin-token rotation`,
-      unchanged: "Nothing was changed locally, on your server, in GitHub, or at the edge provider.",
+      unchanged: `Nothing was changed locally, on your server, in ${host?.name ?? "GitHub"}, or at the edge provider.`,
       again: command,
     },
   });
   await deps.approvals.assertApprovedPlan(edgePlan.hash);
 
   const secretPlace =
-    options.github === undefined && !secretsOnServer(plan)
+    options.github === undefined && host === undefined && !secretsOnServer(plan)
       ? undefined
       : deploySecretPlace(plan, DEPLOY_SECRETS.edgeOriginToken);
 
@@ -345,86 +383,107 @@ export async function rotateEdgeOriginToken(
         })
       : undefined;
 
-  // Step 1: Persist { current: next, previous } locally, update deploy secret, and enable dual-accept on server.
-  await writeEdgeOriginToken(deps, { current: next, previous });
-  if (store !== undefined) await store.first.write();
-  else if (secretPlace !== undefined && options.github !== undefined) {
-    await setSecretAt(deps, options.github, secretPlace, both);
-  }
-  const dualSnippet = originTokenSnippet(proxy, headerName, [next, previous]);
-  await installSnippetOnServer(deps, plan, {
-    proxy,
-    serverPath,
-    content: dualSnippet,
-    ...(options.remote === undefined ? {} : { remote: options.remote }),
-  });
-
-  // Step 2: Switch the edge provider to `next` using the approved hash.
-  let applied: { applied: boolean };
-  if (isAwsEc2CloudFront) {
-    // Re-bind the KVS mutation arguments to the approved plan hash immediately before writing (Constitution I).
-    const writeHash = sha256Hex(
-      JSON.stringify({
-        provider: "aws-cloudfront-kvs",
-        kvsArn: resourceId,
-        key: "origin_verify",
-        headerName,
-        tokenSha256: sha256Hex(next),
-      }),
-    );
-    if (writeHash !== edgePlan.hash) {
-      throw new OpsCrewError(
-        "APPROVAL_REFUSED",
-        "CloudFront KeyValueStore rotation arguments do not match the approved plan hash.",
-      );
+  const storeAtHost = async (value: string) => {
+    if (secretPlace === undefined || secretPlace.on === "server") return;
+    if (host !== undefined) {
+      await host.store(deploySecretName(plan, DEPLOY_SECRETS.edgeOriginToken), value);
+    } else if (options.github !== undefined) {
+      await setSecretAt(deps, options.github, secretPlace, value);
     }
-    await deps.approvals.assertApprovedPlan(writeHash);
-    let writeKvs = options.putKvsKey;
-    if (writeKvs === undefined) {
-      const plugin = await loadAwsPlugin(deps);
-      const awsConn = resolveAwsConnector(plugin, deps) as {
-        putCloudFrontKvsKey?: PutCloudFrontKvsKeyFn;
-      };
-      if (typeof awsConn.putCloudFrontKvsKey !== "function") {
+  };
+
+  let applied = { applied: false };
+  const change = async () => {
+    // Step 1: Persist { current: next, previous } locally, update deploy secret, and enable dual-accept on server.
+    await writeEdgeOriginToken(deps, { current: next, previous });
+    if (store !== undefined) await store.first.write();
+    else await storeAtHost(both);
+    const dualSnippet = originTokenSnippet(proxy, headerName, [next, previous]);
+    await installSnippetOnServer(deps, plan, {
+      proxy,
+      serverPath,
+      content: dualSnippet,
+      ...(options.remote === undefined ? {} : { remote: options.remote }),
+    });
+
+    // Step 2: Switch the edge provider to `next` using the approved hash.
+    if (isAwsEc2CloudFront) {
+      // Re-bind the KVS mutation arguments to the approved plan hash immediately before writing (Constitution I).
+      const writeHash = sha256Hex(
+        JSON.stringify({
+          provider: "aws-cloudfront-kvs",
+          kvsArn: resourceId,
+          key: "origin_verify",
+          headerName,
+          tokenSha256: sha256Hex(next),
+        }),
+      );
+      if (writeHash !== edgePlan.hash) {
         throw new OpsCrewError(
-          "ARTIFACT_INVALID",
-          "Installed AWS provider plugin does not support writing CloudFront KeyValueStore entries.",
-          { hint: "Update the plugin with `opscrew plugin add aws` and re-run rotation." },
+          "APPROVAL_REFUSED",
+          "CloudFront KeyValueStore rotation arguments do not match the approved plan hash.",
         );
       }
-      writeKvs = awsConn.putCloudFrontKvsKey.bind(awsConn);
+      await deps.approvals.assertApprovedPlan(writeHash);
+      let writeKvs = options.putKvsKey;
+      if (writeKvs === undefined) {
+        const plugin = await loadAwsPlugin(deps);
+        const awsConn = resolveAwsConnector(plugin, deps) as {
+          putCloudFrontKvsKey?: PutCloudFrontKvsKeyFn;
+        };
+        if (typeof awsConn.putCloudFrontKvsKey !== "function") {
+          throw new OpsCrewError(
+            "ARTIFACT_INVALID",
+            "Installed AWS provider plugin does not support writing CloudFront KeyValueStore entries.",
+            { hint: "Update the plugin with `opscrew plugin add aws` and re-run rotation." },
+          );
+        }
+        writeKvs = awsConn.putCloudFrontKvsKey.bind(awsConn);
+      }
+      await writeKvs({ kvsArn: resourceId, key: "origin_verify", value: next });
+      applied = { applied: true };
+    } else if (applyOriginHeader !== undefined) {
+      applied = await applyOriginHeader({
+        apiKey,
+        plan: edgePlan as Parameters<typeof applyOriginHeader>[0]["plan"],
+        token: next,
+        approvedHash: edgePlan.hash,
+        ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+        redactor: deps.redactor,
+      });
+    } else {
+      throw new OpsCrewError(
+        "INTERNAL",
+        `Edge provider "${edgeId ?? "unknown"}" does not define a shared-header rotation connector.`,
+      );
     }
-    await writeKvs({ kvsArn: resourceId, key: "origin_verify", value: next });
-    applied = { applied: true };
-  } else if (applyOriginHeader !== undefined) {
-    applied = await applyOriginHeader({
-      apiKey,
-      plan: edgePlan as Parameters<typeof applyOriginHeader>[0]["plan"],
-      token: next,
-      approvedHash: edgePlan.hash,
-      ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
-      redactor: deps.redactor,
+
+    // Step 3: Narrow the server to accept ONLY [next], update deploy secret, and drop `previous` locally.
+    const narrowSnippet = originTokenSnippet(proxy, headerName, [next]);
+    await installSnippetOnServer(deps, plan, {
+      proxy,
+      serverPath,
+      content: narrowSnippet,
+      ...(options.remote === undefined ? {} : { remote: options.remote }),
     });
-  } else {
-    throw new OpsCrewError(
-      "INTERNAL",
-      `Edge provider "${edgeId ?? "unknown"}" does not define a shared-header rotation connector.`,
+    if (store !== undefined) await store.second?.write();
+    else await storeAtHost(nextOnly);
+    await writeEdgeOriginToken(deps, { current: next });
+  };
+  if (platform === undefined || app === undefined || host === undefined) await change();
+  else {
+    await withDeploysHeld(
+      deps,
+      plan,
+      platform,
+      options,
+      { name: "edge-origin-token", again: command, flags, app, unseen: unseen !== undefined },
+      async () => {
+        if (!secretsOnServer(plan)) await host.limit();
+        await change();
+      },
     );
   }
-
-  // Step 3: Narrow the server to accept ONLY [next], update deploy secret, and drop `previous` locally.
-  const narrowSnippet = originTokenSnippet(proxy, headerName, [next]);
-  await installSnippetOnServer(deps, plan, {
-    proxy,
-    serverPath,
-    content: narrowSnippet,
-    ...(options.remote === undefined ? {} : { remote: options.remote }),
-  });
-  if (store !== undefined) await store.second?.write();
-  else if (secretPlace !== undefined && options.github !== undefined) {
-    await setSecretAt(deps, options.github, secretPlace, nextOnly);
-  }
-  await writeEdgeOriginToken(deps, { current: next });
   await rm(nextFile, { force: true });
   await recordRotation(deps, [EDGE_ORIGIN_TOKEN_CREDENTIAL]);
   const copy = await refreshRecoveryCopy(deps, plan);

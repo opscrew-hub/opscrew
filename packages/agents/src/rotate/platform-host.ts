@@ -24,8 +24,8 @@ const MISSES = 6;
 
 /** A deploy to start and follow. */
 export interface PlatformProof {
-  /** The rotation's hash, for the audit. */
-  hash: string;
+  /** The rotation's hash, for the audit; a storage key's plans are the servers' own. */
+  hash?: string;
   /** The rotation's command, to run again. */
   again: string;
   /** What the deploy proves, after "the proof of". */
@@ -185,7 +185,7 @@ async function proveByDeploy(
     actor: "opscrew",
     action: "trigger pipeline",
     target: remote.fullPath,
-    detail: `${workflowPath} on ${branch}: the proof of ${proof.proves} (rotation ${proof.hash})`,
+    detail: `${workflowPath} on ${branch}: the proof of ${proof.proves}${proof.hash === undefined ? "" : ` (rotation ${proof.hash})`}`,
   });
   if (started === undefined) {
     throw new DeployRunError(

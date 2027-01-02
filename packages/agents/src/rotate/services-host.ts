@@ -10,7 +10,14 @@
  * On GitHub the repository variable `OPSCREW_DEPLOY_PAUSED` makes the workflow skip its deploy
  * besides; only the deploy of an image someone names by hand doesn't look at it.
  */
-import { durationText, HOLD_FILE, listText, OpsCrewError, realSleep } from "@opscrew/core";
+import {
+  durationText,
+  HOLD_FILE,
+  listText,
+  type NamedRotation,
+  OpsCrewError,
+  realSleep,
+} from "@opscrew/core";
 import {
   appDir,
   DEPLOY_PAUSED_VARIABLE,
@@ -64,6 +71,8 @@ export interface HeldRun {
   requireCurrent(): Promise<void>;
   /** Called when it stopped before any change and every hold this run took is gone again. */
   onUnchanged(): Promise<void>;
+  /** It has no `--undo`. */
+  forwardOnly?: true;
 }
 
 /** The Git host in a rotation's approval. */
@@ -186,7 +195,51 @@ export async function servicesHost(
   };
 }
 
+/** The commands that end `run`'s hold: the rotation's, and its undo where it has one. */
+const endsWith = ({ again, forwardOnly }: HeldRun): string =>
+  forwardOnly === true ? `\`${again}\`` : `\`${again}\` or \`${again} --undo\``;
+
 const commandOf = (run: HeldRun): string => `${run.again}${run.undo ? " --undo" : ""}`;
+
+/**
+ * Waits until no deploy of `plan` is queued or runs at its Git host, which isn't GitHub; `stopped`
+ * says what is true when one still does.
+ */
+async function waitForHostDeploys(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  setup: GitPlatformSetup,
+  waits: Waits,
+  run: HeldRun,
+  stopped: string,
+): Promise<void> {
+  const name = setup.platform.displayName;
+  const sleep = waits.sleep ?? realSleep;
+  let last: string | undefined;
+  const done = await pollUntil(
+    async () => {
+      const { running, unseen } = await hostDeploy(deps, plan, setup);
+      if (running === undefined && (unseen === undefined || run.unseen)) return true;
+      if (last === undefined) {
+        deps.reporter.step(`Waiting for the running deploy of ${plan.app.name} to end`);
+      }
+      last = running ?? unseen ?? "";
+      return undefined;
+    },
+    {
+      timeoutMs: deployWaitMs(plan),
+      intervalMs: LOOK_MS,
+      sleep,
+      ...(waits.now === undefined ? {} : { now: waits.now }),
+    },
+  );
+  if (done) return;
+  throw new OpsCrewError(
+    "COMMAND_FAILED",
+    `OpsCrew waited ${durationText(deployWaitMs(plan))} for the deploys of ${plan.app.name} on ${name} to end, and one may still run (${last}). ${stopped}`,
+    { hint: `Let it end, or cancel it there, then run \`${commandOf(run)}\` again.` },
+  );
+}
 
 /** A host without a pause of its own: only the app's hold on its servers keeps the deploys away. */
 async function heldHost(
@@ -198,34 +251,8 @@ async function heldHost(
   const sleep = waits.sleep ?? realSleep;
   const host = await platformHost(deps, plan, setup, sleep);
   const { name } = host;
-
-  /** Waits until no deploy is queued or runs; `stopped` says what is true when one still does. */
-  const idle = async (run: HeldRun, stopped: string) => {
-    let last: string | undefined;
-    const done = await pollUntil(
-      async () => {
-        const { running, unseen } = await hostDeploy(deps, plan, setup);
-        if (running === undefined && (unseen === undefined || run.unseen)) return true;
-        if (last === undefined) {
-          deps.reporter.step(`Waiting for the running deploy of ${plan.app.name} to end`);
-        }
-        last = running ?? unseen ?? "";
-        return undefined;
-      },
-      {
-        timeoutMs: deployWaitMs(plan),
-        intervalMs: LOOK_MS,
-        sleep,
-        ...(waits.now === undefined ? {} : { now: waits.now }),
-      },
-    );
-    if (done) return;
-    throw new OpsCrewError(
-      "COMMAND_FAILED",
-      `OpsCrew waited ${durationText(deployWaitMs(plan))} for the deploys of ${plan.app.name} on ${name} to end, and one may still run (${last}). ${stopped}`,
-      { hint: `Let it end, or cancel it there, then run \`${commandOf(run)}\` again.` },
-    );
-  };
+  const idle = (run: HeldRun, stopped: string) =>
+    waitForHostDeploys(deps, plan, setup, waits, run, stopped);
 
   return {
     name,
@@ -274,6 +301,84 @@ async function heldHost(
       await window();
     },
   };
+}
+
+/**
+ * Before the approval of a rotation under {@link withDeploysHeld}: refuses a pipeline that doesn't
+ * stop at the hold, and answers why OpsCrew can't see the host's deploys, for the approval.
+ */
+export async function lookAtDeploys(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  setup: GitPlatformSetup,
+  { again, flags }: Pick<NamedRun, "again" | "flags">,
+): Promise<string | undefined> {
+  const host = setup.platform.displayName;
+  await requirePipelineStopsAtHold(deps, plan, { host, again, flags });
+  return (await hostDeploy(deps, plan, setup)).unseen;
+}
+
+/** What {@link withDeploysHeld} does with the deploys, for the approval. */
+export const HELD_DEPLOYS = `OpsCrew waits until no deploy runs, then holds the app on its server (${HOLD_FILE} in its folder) until the end: a deploy that starts meanwhile stops there, changes nothing and says why.`;
+
+/** A rotation of what the deploys read at a Git host that isn't GitHub, and no server's values. */
+export interface NamedRun {
+  /** The credential, which its hold says ({@link NAMED_ROTATIONS}). */
+  name: NamedRotation;
+  /** `opscrew rotate <name> [flags]`. */
+  again: string;
+  flags: string;
+  /** The app's server, whose hold a deploy looks at before anything else. */
+  app: MoveShell;
+  /** OpsCrew can't see the host's deploys: its approval said so. */
+  unseen: boolean;
+}
+
+/**
+ * Runs `window` with the deploys of `plan` kept away by the app's hold on its server. None runs when
+ * it begins, and none that read the old secrets is left when the hold ends. When `window`
+ * fails the hold stays, and the same command goes on under it.
+ */
+export async function withDeploysHeld(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  setup: GitPlatformSetup,
+  waits: Waits,
+  input: NamedRun,
+  window: () => Promise<void>,
+): Promise<void> {
+  const { name, again, flags, app, unseen } = input;
+  const run: HeldRun = {
+    hash: name,
+    again,
+    flags,
+    undo: false,
+    forwardOnly: true,
+    began: false,
+    // Nothing on the server tells how far it got: the same command always goes on.
+    switched: true,
+    servers: [app],
+    unseen,
+    requireCurrent: async () => {},
+    onUnchanged: async () => {},
+  };
+  const sleep = waits.sleep ?? realSleep;
+  const idle = (stopped: string) => waitForHostDeploys(deps, plan, setup, waits, run, stopped);
+  await idle("Nothing was changed.");
+  await holdServers(deps, plan, run, async () => {
+    // One that started just before the hold may not be listed yet.
+    await sleep(LOOK_MS);
+    await idle("Nothing was changed.");
+  });
+  const kept = `The app stays held (${HOLD_FILE} in its folder), so deploys stop there until ${endsWith(run)} finishes.`;
+  try {
+    await window();
+  } catch (error) {
+    throw continued(error, { said: kept, fallback: "", next: `Then run \`${again}\` again.` });
+  }
+  await sleep(LOOK_MS);
+  await idle(`It may have read the old secrets. ${kept}`);
+  await releaseHold(deps, app, plan, { by: "rotation", what: name, again });
 }
 
 /**
@@ -340,10 +445,12 @@ async function holdServers(
     throw continued(error, {
       said:
         left.length === 0
-          ? `The hold an earlier run of this rotation left stays, so deploys stop until \`${again}\` or \`${again} --undo\` finishes.`
-          : `OpsCrew could not end its hold of the app on ${listText(left)}. Nothing else was changed, and if the hold is there, deploys stop until \`${again}\` or \`${again} --undo\` finishes.`,
+          ? `The hold an earlier run of this rotation left stays, so deploys stop until ${endsWith(run)} finishes.`
+          : `OpsCrew could not end its hold of the app on ${listText(left)}. Nothing else was changed, and if the hold is there, deploys stop until ${endsWith(run)} finishes.`,
       fallback: "",
-      next: `Then run \`${again}\` to go on, or \`${again} --undo\` to end the rotation with the old values.`,
+      next: run.forwardOnly
+        ? `Then run \`${again}\` to go on.`
+        : `Then run \`${again}\` to go on, or \`${again} --undo\` to end the rotation with the old values.`,
     });
   }
 }

@@ -5,7 +5,12 @@ import type { RemoteExec } from "@opscrew/contracts";
 import { exists, type OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { CREATED_ENV_SECRETS, copyServerEnvSecrets } from "@opscrew/iac-templates";
-import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  DeployPlanSchema,
+  workflowPathFor,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { environmentPaths } from "../environments/paths";
 import { inEnvironment } from "../promote/__fixtures__/world";
@@ -24,12 +29,15 @@ import { DEPLOY_PAUSES, PromotedWorkflow } from "../testing/registry";
 import { SiteGitHub } from "../testing/site-move";
 import { withBucket } from "../testing/storage";
 import { readAppValues, writeAppValues } from "../values/record";
+import { FakePipelines } from "./__fixtures__/pipelines";
 import {
   dropExpiredLinkKeys,
   nextStorageLinksFile,
   nextStorageSftpFile,
   pushStorageEnvAndRedeploy,
+  pushStorageEnvToPlatform,
   readPendingStorageRotation,
+  requireStorageProof,
   rotateStorageLinks,
   rotateStorageSftp,
   STORAGE_LINKS_GRACE_SECONDS,
@@ -698,6 +706,94 @@ describe("rotateStorageLinks (T7613)", () => {
       code: "PHASE_PRECONDITION",
       message: expect.stringContaining("storage-sftp"),
     });
+  });
+});
+
+describe("the new key's deploy on Forgejo and Gitea (#775)", () => {
+  const next = { STORAGE_SIGNING_KEY_ID: "k2", STORAGE_SIGNING_SECRET: "2".repeat(64) };
+  const command = "opscrew rotate storage-links";
+
+  async function onHost(id: "forgejo" | "gitea", provider: DeployPlan["cicd"]["provider"]) {
+    const plan = DeployPlanSchema.parse({
+      ...linksPlan(),
+      cicd: {
+        provider,
+        branch: "main",
+        workflowPath: workflowPathFor(undefined, undefined, provider),
+        deployTags: { enabled: false },
+      },
+      supplyChain: { ...linksPlan().supplyChain, sign: false },
+    });
+    const deps = await createTestPhaseDeps();
+    await ensureStorageValues(deps);
+    await writeAppValues(deps, plan, {
+      app: { SESSION_SECRET: "kept", STORAGE_SIGNING_KEY_ID: "k1" },
+      build: {},
+    });
+    const host = new FakePipelines(id);
+    const push = () =>
+      pushStorageEnvToPlatform(deps, plan, host.setup(), next, { command, sleep: async () => {} });
+    return { deps, plan, host, push };
+  }
+
+  it.each([
+    ["forgejo", "forgejo-actions"],
+    ["gitea", "gitea-actions"],
+  ] as const)("stores the app's values on %s and follows the deploy", async (id, provider) => {
+    const { deps, plan, host, push } = await onHost(id, provider);
+    await push();
+    expect(host.calls).toEqual(["secret OPSCREW_APP_ENV", `run ${plan.cicd.workflowPath} main`]);
+    const pushed = host.secrets.get("OPSCREW_APP_ENV");
+    expect(pushed).toContain("SESSION_SECRET=kept");
+    expect(pushed).toContain("STORAGE_SIGNING_KEY_ID=k2");
+    expect((await readAppValues(deps))?.app).toMatchObject(next);
+    expect(JSON.stringify(deps.audit.entries)).not.toContain("2".repeat(64));
+  });
+
+  it("stores nothing while a deploy runs, which would bring the old key back", async () => {
+    const { host, push } = await onHost("forgejo", "forgejo-actions");
+    host.listed = ["running"];
+    await expect(push()).rejects.toThrow(
+      "Nothing in Forgejo was changed. The old storage key still works.",
+    );
+    expect(host.calls).toEqual([]);
+  });
+
+  it("leaves the old key working when the deploy doesn't prove the new one, or another runs on", async () => {
+    const { deps, host, push } = await onHost("forgejo", "forgejo-actions");
+    const error = async () =>
+      push().then(
+        () => "",
+        (e: unknown) => String(e),
+      );
+    host.reads = ["failure"];
+    expect(await error()).toContain("the old one still works");
+    host.reads = ["success"];
+    host.jobs = [{ name: "Deploy to the server", status: "skipped" }];
+    expect(await error()).toContain("nothing shows that it deployed");
+    // One that started with the old secrets ends after the one that proved the new key.
+    host.jobs = [{ name: "Deploy to the server", status: "success" }];
+    host.onTrigger = async () => {
+      host.listed = ["running"];
+    };
+    expect(await error()).toContain("The new storage key works. The old storage key still works.");
+    host.onTrigger = async () => {};
+    host.listed = ["success"];
+    await push();
+    expect((await readAppValues(deps))?.app).toMatchObject(next);
+  });
+
+  it("refuses before any key is made when no deploy there could prove it, or this computer lacks the values", async () => {
+    const { deps, plan, host } = await onHost("gitea", "gitea-actions");
+    const deployed = { ...plan, deployment: { lastApplyAt: "2026-12-11T00:00:00.000Z" } };
+    const check = () => requireStorageProof(deps, deployed, host.setup(), command);
+    await expect(check()).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+    host.version = "1.20.0";
+    await expect(check()).rejects.toThrow("can't say how the deploy job of a run ended");
+    host.version = "1.99.0";
+    host.listed = ["queued"];
+    await expect(check()).rejects.toThrow("A deploy is queued or runs on Gitea");
+    expect(host.calls).toEqual([]);
   });
 });
 

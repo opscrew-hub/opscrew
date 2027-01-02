@@ -298,8 +298,8 @@ describe.skipIf(GIT === undefined)("opscrew rotate's dispatch", () => {
     expect(all.output).not.toMatch(/opscrew rotate (?!controller-token|recovery-key)/);
 
     const refused = context(p, { services }).ctx;
-    expect(await run(refused, "rotate", "access-token")).not.toBe(0);
-    expect(refused.errors).toContain("this one is on GitLab");
+    expect(await run(refused, "rotate", "data-key")).not.toBe(0);
+    expect(refused.errors).toContain("This one is on GitLab");
   });
 
   /** Azure DevOps, whose deploys pass. */
@@ -371,9 +371,10 @@ describe.skipIf(GIT === undefined)("opscrew rotate's dispatch", () => {
     expect(github.dispatches).toEqual([]);
 
     const refused = context(p, { services }).ctx;
-    expect(await run(refused, "rotate", "access-token")).not.toBe(0);
-    expect(refused.errors).toContain("this one is on Azure DevOps. Nothing was changed.");
-    expect(refused.errors).toContain("the app's services, its own secrets (app), deploy-key");
+    expect(await run(refused, "rotate", "check-key")).not.toBe(0);
+    expect(refused.errors).toContain(
+      "This repository is on Azure DevOps, so it has none. Nothing was changed.",
+    );
   });
 
   /** An app on a server, deployed from GitLab, whose server answers nothing useful. */
@@ -433,6 +434,25 @@ describe.skipIf(GIT === undefined)("opscrew rotate's dispatch", () => {
       if (name !== "grant:laptop/db") expect(hosts.length).toBeGreaterThan(0);
       expect(host.calls).toEqual([]);
       expect(github.secrets.size).toBe(0);
+    },
+  );
+
+  it.each([
+    ["access-token", "Access"],
+    ["edge-origin-token", "edge"],
+    ["storage-links", "storage"],
+    ["storage-sftp", "storage"],
+    ["ntfy", "uptime Worker"],
+  ])(
+    "%s says what this environment lacks, not that its host isn't GitHub (#775)",
+    async (name, lacks) => {
+      const { p, host, services } = await onGitLab();
+      const { ctx } = context(p, { services });
+      expect(await run(ctx, "rotate", name)).not.toBe(0);
+      expect(ctx.errors).not.toContain("only for a repository on GitHub");
+      expect(ctx.errors).toContain(lacks);
+      expect(ctx.errors).toContain("Nothing was changed.");
+      expect(host.calls).toEqual([]);
     },
   );
 
