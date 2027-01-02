@@ -137,7 +137,11 @@ import { checkReleaseTimeout, ReleaseTimeoutMinutesSchema } from "./release-time
 import { RUBY_BUILD_FIELDS, rubyBuildIssues } from "./ruby-runtime";
 import { RunnerLabelsSchema } from "./runner-labels";
 import { secretsOnServer, serverSecretsRefusals } from "./server-secrets";
-import { checkServiceVariablesUnique, serviceVariableEntries } from "./service-variables";
+import {
+  checkServiceVariablesUnique,
+  mappedServiceVariables,
+  withServiceOwnedNames,
+} from "./service-variables";
 import { checkSingleWeb, SingleWebSchema } from "./single-web";
 import { StorageServerSchema } from "./storage-server";
 import {
@@ -3322,7 +3326,8 @@ export const AppVariableSchema = z
     secret: z.boolean(),
     /**
      * `user`: the user provides it; `generated`: a random secret OpsCrew creates;
-     * `derived`: OpsCrew fills it from the deployment (container URLs, the domain).
+     * `derived`: OpsCrew fills it from the deployment (container URLs, the domain). A name a
+     * running service's `variables` maps is read as `derived`.
      */
     source: z.enum(["user", "generated", "derived"]),
     /**
@@ -4817,25 +4822,31 @@ function checkComponents(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
   }
   for (const [i, service] of plan.services.entries()) unique(service.name, ["services", i, "name"]);
   // One variable holds one value: two running services cannot both fill it (neither via `variable` nor `variables`),
-  // and a mapped service variable cannot collide with a non-derived (`user` or `generated`) `app.env` entry.
+  // and neither can a service and OpsCrew or the image's build: a `generated` entry has a value of
+  // its own, and the build has none of a service's. The user's other entry of a mapped name is the
+  // service's (`withServiceOwnedNames`, as the plan is parsed).
   checkServiceVariablesUnique(plan.services, ctx);
-  const ownEnv = new Map(
-    plan.app.env
-      .filter((variable) => variable.source !== "derived")
-      .map((variable) => [variable.name, variable.source]),
-  );
-  for (const [i, service] of plan.services.entries()) {
-    if (!service.enabled) continue;
-    for (const [field, envName] of serviceVariableEntries(service)) {
-      const source = ownEnv.get(envName);
-      if (source !== undefined) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["services", i, "variables", field],
-          message: `"${envName}" on service "${service.name}" collides with app.env entry "${envName}" (source: "${source}"); remove or rename one of them`,
-        });
-      }
-    }
+  const mapped = mappedServiceVariables(plan.services);
+  for (const { name, source, buildArg, buildSecret } of plan.app.env) {
+    const by = mapped.get(name);
+    if (by === undefined || source === "derived") continue;
+    const why =
+      source === "generated"
+        ? `which OpsCrew generates itself (source: "generated")`
+        : buildArg === true || buildSecret === true
+          ? `which the image's build reads (${buildArg === true ? "buildArg" : "buildSecret"}), before the service runs`
+          : undefined;
+    if (why === undefined) continue;
+    ctx.addIssue({
+      code: "custom",
+      path: [
+        "services",
+        plan.services.findIndex((service) => service.name === by.service),
+        "variables",
+        by.field,
+      ],
+      message: `"${name}" on service "${by.service}" collides with app.env entry "${name}", ${why}; give ${by.field} another variable name, or remove that entry`,
+    });
   }
   if (serviceOf(plan, "postgres")) {
     plan.externalServices.forEach((service, i) => {
@@ -5168,17 +5179,19 @@ function withTargetDefaults(target: z.output<typeof DeployTargetSchema>) {
 /**
  * `opscrew/plan.yaml`: the chosen deployment. Parsing fills every documented default, including
  * `security.httpAllowedFrom` (`edge` when `dns.proxied`, else `any`), and `infra.dir` and
- * `cicd.workflowPath` from the app's key and the environment's name. The filled objects keep
- * their fields' order, so a plan's file keeps its bytes.
+ * `cicd.workflowPath` from the app's key and the environment's name, and makes the user's `app.env`
+ * entry of a name a running service's `variables` maps that service's (`derived`). The filled
+ * objects keep their fields' order, so a plan's file keeps its bytes.
  */
 export const DeployPlanSchema = DeployPlanObjectSchema.transform((plan) => {
   const { engine, dir, ...infra } = plan.infra;
   const { provider, workflowPath, registry, ...cicd } = plan.cicd;
   const key = plan.app.key;
   const environment = plan.environment?.name;
+  const planned = { ...plan.app, env: withServiceOwnedNames(plan.app.env, plan.services) };
   const app = (() => {
-    if (plan.app.port === undefined || plan.app.healthPath !== undefined) return plan.app;
-    const { name, key: appKey, port, healthPath: _hp, ...rest } = plan.app;
+    if (planned.port === undefined || planned.healthPath !== undefined) return planned;
+    const { name, key: appKey, port, healthPath: _hp, ...rest } = planned;
     return {
       name,
       ...(appKey === undefined ? {} : { key: appKey }),

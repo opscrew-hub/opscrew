@@ -387,9 +387,12 @@ export {
 } from "./schedule";
 export { secretsOnServer, serverSecretsRefusals } from "./server-secrets";
 export {
+  mappedServiceVariables,
   publicServiceVariableNames,
+  type ServiceVariableField,
   type ServiceVariables,
   ServiceVariablesSchema,
+  serviceVariableEntries,
   serviceVariableNames,
 } from "./service-variables";
 export { type SingleWebRefusal, SingleWebSchema, singleWebRefusal } from "./single-web";
