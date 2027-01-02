@@ -7,6 +7,7 @@ import { listText, OpsCrewError, type ProjectPaths } from "@opscrew/core";
 import { type DeployPlan, releasedByUser } from "@opscrew/plan-schema";
 import { appFlag } from "../apps/choice";
 import { sharedPreviewsOn } from "../previews/host";
+import { moveInProgress, requireNoCloudflareMove } from "../provision/guard";
 import { commandFlags } from "./choice";
 import { promotedFrom } from "./cluster-promotion";
 
@@ -44,6 +45,25 @@ export async function requireNoDependents(
       },
     );
   }
+}
+
+/**
+ * Stops `plan` from losing its pipeline while the app moves to another server or Cloudflare account:
+ * neither move can go on without it ({@link requirePipeline}). Nothing to check on a plan with a runner.
+ * @throws OpsCrewError `PHASE_PRECONDITION` naming the commands that finish or abort the move.
+ */
+export async function requireNoOpenMove(paths: ProjectPaths, plan: DeployPlan): Promise<void> {
+  if (!releasedByUser(plan)) return;
+  requireNoCloudflareMove(plan);
+  const move = moveInProgress(plan);
+  if (move === undefined) return;
+  const flags = await commandFlags(paths.root, paths.environment, paths.app);
+  const ways = move.hint.replace(/`(opscrew retarget[^`]*)`/g, `\`$1${flags}\``);
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${move.message} It needs the deploy pipeline until it is over. Nothing was changed.`,
+    { hint: `${ways} Then run the command again.` },
+  );
 }
 
 /** Stops `environment` taking the releases of `source`, when its user releases `source`. */

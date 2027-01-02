@@ -15,6 +15,7 @@ import {
   createTestPhaseDeps,
   HOST_ENV,
   hostTestPlan,
+  movingPlan,
   sharedPreviewTestPlan,
   testPlan,
 } from "../testing";
@@ -128,6 +129,18 @@ describe("setEnvironment --runner none (123)", () => {
       "The previews of the preview environment run on dev's server",
     );
     expect(refused.hint).toContain("opscrew env remove preview");
+  });
+
+  it("refuses it while the app moves, naming what finishes or aborts the move (finding 37)", async () => {
+    const deps = await withPlan(movingPlan());
+    const before = await readFile(deps.paths.files.plan, "utf8");
+    const refused = await failure(setEnvironment(deps, NONE));
+    expect(refused.code).toBe("PHASE_PRECONDITION");
+    expect(refused.message).toContain("It needs the deploy pipeline until it is over.");
+    expect(refused.message).toMatch(/Nothing was changed\.$/);
+    expect(refused.hint).toContain("`opscrew retarget --finish`");
+    expect(refused.hint).toContain("`opscrew retarget --abort`");
+    expect(await readFile(deps.paths.files.plan, "utf8")).toBe(before);
   });
 
   it("names the user's own computer as the place it deploys from", () => {

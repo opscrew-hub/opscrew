@@ -17,7 +17,7 @@ import { refuseMailServer } from "../shared/mail-server";
 import { refuseOnCloud } from "../shared/managed-cloud";
 import { followsBranch, requireBranch, requireBranchFree } from "./branches";
 import { refuseClusterPromotion } from "./cluster-promotion";
-import { requireNoDependents } from "./no-runner";
+import { requireNoDependents, requireNoOpenMove } from "./no-runner";
 import { type RunnerAnswer, withRunner } from "./runner";
 import { withDeploySource } from "./source";
 
@@ -122,6 +122,7 @@ export async function setEnvironment(
   if (settings.runner !== undefined) {
     plan = await withRunner(paths, plan, settings.runner, settings.secrets);
     await requireNoDependents(paths, plan, "Nothing was changed.");
+    if (!releasedByUser(before)) await requireNoOpenMove(paths, plan);
     // With a pipeline again, each push to its branch deploys it: no other environment's then.
     if (releasedByUser(before) && !releasedByUser(plan) && followsBranch(plan)) {
       await requireBranchFree(paths, plan.cicd.branch);
