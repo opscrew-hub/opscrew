@@ -25,6 +25,7 @@ import {
   serviceEnvSecret,
   WORKER_DB_ENV,
 } from "./shared";
+import { PUT_OVER } from "./uploads";
 
 /** The env files the upload writes next to compose.yaml, each from its deploy secret. */
 export interface EnvFile {
@@ -146,13 +147,18 @@ export function maskFileWrite(
   ];
 }
 
+/** In the app's folder: a new masking file, before its text goes into `mask.re`. */
+export const NEW_MASK = ".mask.new";
+
 /**
  * The deploy's masking script ({@link maskFileWrite}) as a bash script that runs on `server` (the
  * app's by default), from the env files in the app's folder `dir` there (by default its path on
  * the server): {@link appEnvFiles} on the app's server, the env files of the services that run
  * there on an extra one. For a change of the app's settings outside the deploy (a service's move
  * between the app's servers, a credential rotation, a rollback that puts the app's earlier values
- * back). It writes `file` there (`mask.re`). Empty where Alloy masks no log line.
+ * back). It gives `mask.re` there its new text once the disk has the room for it ({@link PUT_OVER}),
+ * so a full disk leaves the earlier one whole and the script fails; with `file`, it only writes that
+ * file. Empty where Alloy masks no log line.
  */
 export function maskFileScript(
   plan: DeployPlan,
@@ -170,12 +176,17 @@ export function maskFileScript(
           ...serviceEnvFiles([...servicesRunningOn(plan, server), ...standbysOn(plan, server)]),
           ...(appCopyServers(plan).includes(server) ? copyServerEnvFiles(plan, server) : []),
         ];
-  const lines = maskFileWrite(plan, server, envFiles, dir, HERE, file);
+  const lines = maskFileWrite(plan, server, envFiles, dir, HERE, file ?? NEW_MASK);
   if (lines.length === 0) return "";
+  const [next, mask] = [`${dir}/${NEW_MASK}`, `${dir}/mask.re`];
   const script = [
     "set -euo pipefail",
+    ...(file === undefined ? [`trap 'rm -f ${next}' EXIT`, ...PUT_OVER] : []),
     ...envFiles.map((env) => `${env.secret}="$(cat ${dir}/${env.file})"`),
     ...lines,
+    ...(file === undefined
+      ? [`if [ -f ${mask} ]; then put_over ${next} ${mask}; else mv -f ${next} ${mask}; fi`]
+      : []),
   ];
   return `${script.join("\n")}\n`;
 }
