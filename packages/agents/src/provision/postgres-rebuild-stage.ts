@@ -75,9 +75,9 @@ export async function postgresRepository(
   plan: DeployPlan,
   at?: string,
 ) {
-  requirePipeline(
+  await requirePipeline(
+    deps.paths,
     plan,
-    deps.paths.environment,
     "rebuild the app's PostgreSQL for another image or version",
   );
   if (!onGitHub(plan.cicd))

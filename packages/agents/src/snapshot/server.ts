@@ -835,9 +835,9 @@ export async function restoreServerSnapshot(
   // Elsewhere than on GitHub OpsCrew never pauses the deploys, so there is no pause to respect; nor
   // where the user releases the app, whose server's own lock was looked at above.
   const repository = async () => {
-    requirePipeline(
+    await requirePipeline(
+      deps.paths,
       run.plan,
-      environment,
       `restore the whole server to ${id}, from before a credential on it was rotated,`,
     );
     if (!onGitHub(run.plan.cicd)) {

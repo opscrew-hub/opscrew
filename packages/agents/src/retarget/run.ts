@@ -301,7 +301,7 @@ export async function runRetarget(
 ): Promise<RetargetResult> {
   const deps = await withMoveHostKeys(given, options.hostKey);
   const plan = await readArtifact("plan", deps.paths.files.plan);
-  requirePipeline(plan, deps.paths.environment, "move the app to another server");
+  await requirePipeline(deps.paths, plan, "move the app to another server");
   if (options.confirmOff !== undefined && plan.retarget === undefined) {
     requireConfirmOff(options.confirmOff, options.serverLost !== undefined);
   }

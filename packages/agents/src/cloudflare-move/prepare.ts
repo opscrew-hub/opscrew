@@ -77,10 +77,11 @@ export async function prepareMove(
   const session = await openMoveSession(deps, { ...options, command: MOVE_COMMAND });
   requirePreparing(session);
   for (const { plan } of session.environments) {
-    requirePipeline(
+    await requirePipeline(
+      deps.paths,
       plan,
-      plan.environment?.name ?? "prod",
       "move the app's zone to another Cloudflare account",
+      plan.environment?.name ?? "prod",
     );
     refuseMailServer(
       plan,
