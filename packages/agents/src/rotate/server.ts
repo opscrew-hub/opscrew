@@ -152,7 +152,7 @@ const ONLY_ON_GITHUB: Readonly<Record<string, (host: string) => string>> = {
   github: (host) =>
     `OpsCrew uses a GitHub token only for a repository on GitHub, and this one is on ${host}.`,
   ghcr: (host) =>
-    `OpsCrew keeps a login to GitHub Container Registry only for a repository on GitHub, and this one is on ${host}.`,
+    `\`ghcr\` is the token a Portainer, or a preview environment in one, pulls a private image with, and OpsCrew deploys there only from GitHub. This repository is on ${host}. If its pipeline pushes to GitHub Container Registry, that login is \`registry-token\`.`,
   "cloudflare-deploy": (host) =>
     `OpsCrew deploys to Cloudflare's hosting only from a repository on GitHub, and this one is on ${host}.`,
   ntfy: (host) =>

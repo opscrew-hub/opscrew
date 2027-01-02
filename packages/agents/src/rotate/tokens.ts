@@ -19,6 +19,7 @@ import {
 } from "@opscrew/iac-templates";
 import { type CloudProvider, type DeployPlan, isCloudProvider } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
+import { otherPlans } from "../check/files";
 import { othersCheckInActions } from "../check/provision";
 import { checksInActions, usesUptimeWorker } from "../check/settings";
 import type { PhaseDeps } from "../context";
@@ -383,6 +384,24 @@ async function knownHere(
   return !(elsewhere && (here === undefined || here < seen));
 }
 
+/**
+ * The commands that give the other apps' and environments' Workers the new ntfy token `value`: each
+ * keeps a copy of its own. Without those that were rotated since this computer first saw it.
+ */
+async function otherWorkers(deps: PhaseDeps, plan: DeployPlan, value: string): Promise<string[]> {
+  const since = await tokenSeenAt(deps, "ntfy", value);
+  const commands: string[] = [];
+  for (const other of await otherPlans(deps.paths, plan)) {
+    if (!usesUptimeWorker(other.plan) || other.plan.deployment.destroyedAt !== undefined) continue;
+    const { root, environment, app } = other.paths;
+    const record = await readCredentialsRecord({ paths: other.paths });
+    const rotated = record.environments[environment]?.ntfy?.rotatedAt;
+    if (since !== undefined && rotated !== undefined && rotated >= since) continue;
+    commands.push(`\`opscrew rotate ntfy${await commandFlags(root, environment, app)}\``);
+  }
+  return commands;
+}
+
 function copyText(name: UserTokenName, copy: TokenCopy): string {
   if (copy.kind === "portainer-registry") {
     return "  Portainer's registry entry for ghcr.io, by provision's stack plan, which shows its own hash";
@@ -452,7 +471,10 @@ export async function replaceToken(
       { hint: setFirst },
     );
   }
-  if (await knownHere(deps, name, set.value)) {
+  const copies = await tokenCopies(deps, plan, name);
+  // `provision` records every token that is set, but leaves the Worker's copy of it as it is.
+  const inWorker = copies.some((copy) => copy.kind === "uptime-worker");
+  if (!inWorker && (await knownHere(deps, name, set.value))) {
     throw new OpsCrewError(
       "INVALID_INPUT",
       `${variable} ${many ? "hold" : "holds"} the ${title} OpsCrew already knows, not ${many ? "new ones" : "a new one"}. Nothing was changed.`,
@@ -491,7 +513,6 @@ export async function replaceToken(
     }
   }
 
-  const copies = await tokenCopies(deps, plan, name);
   deps.reporter.info(
     copies.length === 0
       ? `OpsCrew made no copy of the ${title}: it reads ${it} from ${variable} on this computer.`
@@ -501,7 +522,7 @@ export async function replaceToken(
         ].join("\n"),
   );
   // Planned before the first copy changes, so that what stops it leaves them all as they are.
-  const worker = copies.some((copy) => copy.kind === "uptime-worker")
+  const worker = inWorker
     ? await planUptimeToken(deps, plan, options.server ?? {}, again)
     : undefined;
   const secrets = copies.flatMap((copy) => (copy.kind === "github-secret" ? [copy] : []));
@@ -572,6 +593,7 @@ export async function replaceToken(
   }
 
   // One clock reading for both: another environment knows this token as the one put in place now.
+  const workers = name === "ntfy" ? await otherWorkers(deps, plan, set.value) : [];
   const now = deps.clock.now();
   const at = { ...deps, clock: { now: () => now } };
   await tokenFirstSeen(at, name, set.value);
@@ -583,7 +605,9 @@ export async function replaceToken(
   );
   // Another environment's copy of the old token stays until that environment's rotation.
   const when =
-    (token.perEnvironment === true || worker !== undefined) && copies.length > 0
+    workers.length > 0
+      ? ` once every other Cloudflare uptime Worker that posts with it has the new one too (run ${listText(workers)})`
+      : token.perEnvironment === true && copies.length > 0
       ? ` once every other environment with a copy of it has the new one too (\`opscrew rotate ${name} --env <name>\`)`
       : `: OpsCrew no longer uses ${it}`;
   deps.reporter.info(`Delete the old ${title} ${onPage(page)}${when}.`);

@@ -21,6 +21,7 @@ import {
 } from "../check/uptime.fakes";
 import type { InitServices } from "../init";
 import type { RunProvisionOptions } from "../provision/run";
+import { seeUserTokens } from "../provision/secrets";
 import { recordServerAddress } from "../shared/server-record";
 import { ensureDeployKey } from "../shared/ssh-keys";
 import {
@@ -33,7 +34,7 @@ import {
   testPlan,
 } from "../testing";
 import { sitePlan } from "../testing/serverless";
-import { readCredentialsRecord } from "./record";
+import { readCredentialsRecord, recordRotation } from "./record";
 import { tokenDatesFile, tokenFirstSeen, tokenSeenAt } from "./record-tokens";
 import { type ReplaceTokenOptions, replaceToken, tokenExpiries } from "./tokens";
 
@@ -760,6 +761,41 @@ describe("replaceToken", () => {
       },
     );
 
+    it("replaces the Worker's copy also after provision saw the new token, which left it as it was", async () => {
+      const { deps, plan, rotate, held, old } = await onWorker("gitlab-ci", {
+        env: { OPSCREW_CHECK_WEBHOOK: WEBHOOK_URL },
+      });
+      await seeUserTokens(deps, plan);
+      expect(await tokenSeenAt(deps, "ntfy", NTFY)).toBeDefined();
+      expect(held().token).toBe(old);
+      await rotate();
+      expect(held().token).toBe(NTFY);
+      expect(deps.reporter.text()).toContain("OpsCrew no longer uses it.");
+    });
+
+    it.each([
+      [false, "has the new one too (run `opscrew rotate ntfy --env staging`)."],
+      [true, "OpsCrew no longer uses it."],
+    ])("names another environment's Worker that still has the old token (rotated: %s)", async (rotated, last) => {
+      // This environment's check runs in GitHub Actions, and staging's in the Worker.
+      const plan = checkedPlan(testPlan({ deployed: true, domain: "shop.example.com" }));
+      const env = { OPSCREW_CHECK_NTFY_TOKEN: NTFY, GITHUB_TOKEN: GITHUB };
+      const deps = await setup(plan, env);
+      const { root } = deps.paths;
+      const staging = uptimePlan("cloudflare", { environment: "staging" });
+      const other = await setup(staging, {}, { root, environment: "staging" });
+      if (rotated) {
+        await tokenFirstSeen(other, "ntfy", NTFY);
+        await recordRotation({ ...other, clock: deps.clock }, ["ntfy"], { report: false });
+      }
+      const result = await replaceToken(deps, plan, "ntfy", {
+        init: INIT,
+        github: new FakeGitHub(),
+      });
+      expect(result.copies.map(({ kind }) => kind)).toEqual(["github-secret"]);
+      expect(deps.reporter.text()).toContain(last);
+    });
+
     it("changes nothing without the webhook's address, which Cloudflare never gives back", async () => {
       const { deps, rotate, held, old } = await onWorker("gitlab-ci");
       const error = await failure(rotate());
@@ -808,6 +844,8 @@ describe("replaceToken", () => {
       const result = await rotate();
       expect(result.copies).toEqual([{ kind: "uptime-worker" }]);
       expect(held()).toEqual({ ...before, token: NTFY });
+      // Prod's Worker keeps a copy of its own.
+      expect(deps.reporter.text()).toContain("(run `opscrew rotate ntfy --env prod`)");
       expectNoValue(deps, result);
     });
   });
