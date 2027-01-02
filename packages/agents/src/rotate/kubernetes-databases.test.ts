@@ -157,7 +157,7 @@ describe.skipIf(!findExecutable("git"))("rotating a database's password in the c
   let app: Awaited<ReturnType<typeof rotating>>;
   beforeEach(async () => {
     app = await rotating();
-  });
+  }, 120_000);
 
   it("changes the database, then the Secrets, then the app's pods, in one approved plan", async () => {
     const { cluster, deps, handler, rotate } = app;

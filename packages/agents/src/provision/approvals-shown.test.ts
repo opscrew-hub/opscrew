@@ -181,6 +181,7 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "rotate/infra-connectors.ts": { elsewhere: 1 },
   "rotate/infra.ts": { elsewhere: 2 },
   "rotate/keys.ts": { elsewhere: 1 },
+  "rotate/kubernetes-databases.ts": { elsewhere: 1 },
   "rotate/kubernetes.ts": { elsewhere: 1 },
   "rotate/network.ts": { elsewhere: 1 },
   "rotate/plan.ts": { elsewhere: 2 },
