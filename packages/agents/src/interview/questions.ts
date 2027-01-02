@@ -379,7 +379,7 @@ export function buildQuestions(
       prompt: mail
         ? "How bad would it be to lose the mail?"
         : "How bad would it be to lose the app's data?",
-      help: "Anything other than 'not a problem' turns on automated backups in prod; dev and staging rely on OpsCrew's own snapshots. In a Kubernetes cluster you already run OpsCrew takes neither: the database is hosted elsewhere and backed up there.",
+      help: "Anything other than 'not a problem' turns on automated backups in prod; dev and staging rely on OpsCrew's own snapshots. In a Kubernetes cluster you already run OpsCrew turns on neither: a hosted database is backed up where it is, and one OpsCrew runs there has copies once you say where they go.",
       kind: "single-select",
       options: [
         { value: "none", label: "Not a problem", hint: "the data can be recreated" },

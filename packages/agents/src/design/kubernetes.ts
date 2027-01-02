@@ -12,12 +12,18 @@ import {
   kubernetesTarget,
   NETWORK_POLICY_CNI_WARNING,
   type RenderedFile,
+  serviceSpec,
 } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
   type DesignOption,
   DesignOptionSchema,
+  isKubernetesDatabaseKind,
+  type KubernetesDatabaseVolume,
   type KubernetesTarget,
+  kubernetesDatabases,
+  nodeBoundClass,
+  type PlanService,
   type ProjectFacts,
   type Requirements,
 } from "@opscrew/plan-schema";
@@ -108,9 +114,70 @@ export function kubernetesDnsNote(
     : `\`opscrew provision\` shows the record that points ${domain} at your Ingress controller, for you to add at your DNS provider. ${address}`;
 }
 
-/** OpsCrew backs up nothing in the user's cluster. */
+/** What OpsCrew backs up in the user's cluster: nothing without a database of its own there. */
 export const KUBERNETES_BACKUP_NOTE =
   "OpsCrew takes no backups or snapshots in your cluster: the app keeps nothing on a disk there, and its databases are backed up where they are hosted.";
+
+/** What a database in the cluster is, for the choice between it and one outside (FR-12501). */
+export const KUBERNETES_DATABASE_NATURE =
+  "one copy on a volume of your cluster, down for a short time at every restart and node drain, with no automatic failover";
+
+/** The size of a database's volume when the plan has none yet, in GiB. */
+export const DEFAULT_DATABASE_VOLUME_GB = 10;
+
+/** What the plan says of each database OpsCrew runs in the cluster, and of its volume (FR-12505). */
+export function kubernetesDatabaseLines(
+  target: KubernetesTarget,
+  databases: readonly PlanService[],
+): string[] {
+  if (databases.length === 0) return [];
+  const lines = databases.flatMap((service) => {
+    const volume = target.databaseVolumes?.[service.name];
+    if (volume === undefined) return [];
+    const { storageClassName } = volume;
+    const on =
+      storageClassName === undefined
+        ? "on your cluster's default storage class"
+        : `on the storage class "${storageClassName}"`;
+    const bound = nodeBoundClass(target, volume);
+    return [
+      `OpsCrew runs ${serviceSpec(service.kind).title} (${service.name}) in the namespace "${target.namespace}": ${KUBERNETES_DATABASE_NATURE}. Its volume has ${volume.sizeGb} GiB, ${on}.`,
+      ...(bound === undefined
+        ? []
+        : [
+            `${storageClassName === undefined ? `A ${target.clusterKind} cluster's default class is usually "${bound}", which` : `The class "${bound}"`} keeps the volume of ${service.name} on one node's own disk: the database can't move to another node, and the data is gone when that node is.`,
+          ]),
+    ];
+  });
+  return [
+    ...lines,
+    `OpsCrew deletes no volume, except with \`opscrew destroy --delete-data\`. What the class does with the disk of a deleted volume OpsCrew can't read: \`kubectl get storageclass\` shows it (RECLAIMPOLICY Delete: the disk goes too).`,
+    "Nothing backs the database up until you say where its copies go: turn them on with `opscrew snapshot offsite on`. None stays in the cluster.",
+    `The size and the class are target.databaseVolumes in plan.yaml. Set the class before the first \`opscrew provision\`: it can't change later, and a volume never shrinks.`,
+  ];
+}
+
+/** The target with a volume for each database of `services`: the earlier plan's, else a new one. */
+export function withDatabaseVolumes(
+  target: KubernetesTarget,
+  services: readonly PlanService[],
+  earlier: readonly (DeployPlan | undefined)[],
+): KubernetesTarget {
+  const kept = (name: string): KubernetesDatabaseVolume | undefined => {
+    for (const plan of earlier) {
+      if (plan?.target.provider !== "kubernetes") continue;
+      const volume = plan.target.databaseVolumes?.[name];
+      if (volume !== undefined) return volume;
+    }
+    return undefined;
+  };
+  const volumes = services
+    .filter(({ kind }) => isKubernetesDatabaseKind(kind))
+    .map(({ name }) => [name, kept(name) ?? { sizeGb: DEFAULT_DATABASE_VOLUME_GB }] as const);
+  return volumes.length === 0
+    ? target
+    : { ...target, databaseVolumes: Object.fromEntries(volumes) };
+}
 
 /** The interview's answers about the user's cluster, as design uses them. */
 export interface KubernetesDesignChoice {
@@ -151,21 +218,22 @@ function misfit(reason: string, hint: string): OpsCrewError {
 }
 
 /**
- * The requirements as they apply in the user's cluster, where OpsCrew runs only the app: every
- * service the app uses is one it reaches elsewhere, unless the user answered that OpsCrew runs it.
- * @throws OpsCrewError `PHASE_PRECONDITION` for such an answer.
+ * The requirements as they apply in the user's cluster, where OpsCrew runs the app and the
+ * databases it can run there: every service the app uses is one it reaches elsewhere, unless the
+ * user answered that OpsCrew runs it.
+ * @throws OpsCrewError `PHASE_PRECONDITION` for such an answer about what OpsCrew can't run there.
  */
 export function onKubernetes(facts: ProjectFacts, requirements: Requirements): Requirements {
   const answers = requirements.keepExternalServices;
   const services = selfHostedServices(facts, answers);
   const refused =
-    services.find(({ kind }) => answers[kind] === false)?.kind ??
+    services.find(({ kind }) => answers[kind] === false && !isKubernetesDatabaseKind(kind))?.kind ??
     (facts.objectStorage !== undefined && answers.s3 === false ? "s3" : undefined);
   if (refused !== undefined) {
     throw misfit(
       refused === "s3"
         ? "OpsCrew creates no bucket for an app there"
-        : `OpsCrew runs no ${refused} or other service there`,
+        : `OpsCrew runs no ${refused} there`,
       `Use a hosted one: answer keepExternalServices.${refused}: true in \`opscrew interview\`, then run \`opscrew design\` again. Or choose a server in the interview, where OpsCrew runs it.`,
     );
   }
@@ -173,7 +241,7 @@ export function onKubernetes(facts: ProjectFacts, requirements: Requirements): R
     ...requirements,
     keepExternalServices: {
       ...answers,
-      ...Object.fromEntries(services.map(({ kind }) => [kind, true])),
+      ...Object.fromEntries(services.map(({ kind }) => [kind, answers[kind] ?? true])),
     },
   };
 }
@@ -183,10 +251,17 @@ export function kubernetesServiceLines(
   facts: ProjectFacts,
   answered: Pick<Requirements, "keepExternalServices">,
 ): string[] {
-  const titles = selfHostedServices(facts, answered.keepExternalServices).map(({ title }) => title);
-  if (titles.length === 0) return [];
+  const outside = selfHostedServices(facts, answered.keepExternalServices).filter(
+    ({ kind }) => answered.keepExternalServices[kind] !== false,
+  );
+  if (outside.length === 0) return [];
+  const offered = outside.filter(({ kind }) => isKubernetesDatabaseKind(kind));
   return [
-    `The app uses ${listText(titles)}, which OpsCrew doesn't run in your cluster: use a hosted one, or one you already run, and set its address in the app's production environment before \`opscrew provision\`.`,
+    `The app uses ${listText(outside.map(({ title }) => title))}, which OpsCrew doesn't run in your cluster with this plan: use a hosted one, or one you already run, and set its address in the app's production environment before \`opscrew provision\`.`,
+    ...offered.map(
+      ({ kind, title }) =>
+        `OpsCrew can run ${title} in the namespace instead: ${KUBERNETES_DATABASE_NATURE}. An app that can't be down should keep it outside. To have it inside, answer keepExternalServices.${kind}: false in \`opscrew interview\` and run \`opscrew design\` again.`,
+    ),
   ];
 }
 
@@ -251,12 +326,14 @@ export function requireNoKubernetesData(
       `Store the files in object storage (S3) first. ${elsewhere}`,
     );
   }
-  const service = components.services.find(({ enabled }) => enabled)?.name;
+  const service = components.services.find(
+    ({ enabled, kind }) => enabled && !isKubernetesDatabaseKind(kind),
+  );
   if (service !== undefined || objectStorage !== undefined) {
     throw misfit(
       service === undefined
         ? "OpsCrew creates no bucket for an app there"
-        : `OpsCrew runs no database or other service there, and opscrew/declared.yaml or the plan asks for ${service}`,
+        : `OpsCrew runs no ${service.kind} there, and opscrew/declared.yaml or the plan asks for ${service.name}`,
       "Use a hosted one and remove it from the file, or choose a server in `opscrew interview`.",
     );
   }
@@ -421,6 +498,7 @@ export function renderKubernetesBootstrapFile(
     namespace: target.namespace,
     createNamespace: options.createNamespace ?? true,
     path: kubernetesBootstrapRbacPath(plan),
+    databases: kubernetesDatabases(plan).length > 0,
   });
   return {
     path: kubernetesBootstrapRbacPath(plan),
@@ -442,7 +520,10 @@ export async function writeKubernetesBootstrapRbac(
   const file = renderKubernetesBootstrapFile(plan, options);
   const absPath = join(deps.paths.root, file.path);
   await writeFileAtomic(absPath, file.content, { mode: 0o644 });
-  const disclosures = kubernetesDisclosureLines(target, plan.app.healthCheck !== undefined);
+  const disclosures = [
+    ...kubernetesDisclosureLines(target, plan.app.healthCheck !== undefined),
+    ...kubernetesDatabaseLines(target, kubernetesDatabases(plan)),
+  ];
   for (const line of disclosures) {
     deps.reporter.info(line);
   }
@@ -453,7 +534,9 @@ export interface KubernetesOptionInput {
   facts: ProjectFacts;
   requirements: Requirements;
   target: KubernetesTarget;
-  /** External services kept outside the cluster (databases stay outside Kubernetes). */
+  /** The databases OpsCrew runs in the namespace, with their volumes in `target`. */
+  databases?: readonly PlanService[];
+  /** External services kept outside the cluster. */
   externalServices?: DesignOption["externalServices"];
   /** The app has no web process. */
   noWeb?: boolean;
@@ -465,7 +548,7 @@ export interface KubernetesOptionInput {
  * all disclosure lines in `tradeoffs` and zero cluster price.
  */
 export function buildKubernetesOption(input: KubernetesOptionInput): DesignOption {
-  const { target, requirements, noWeb = false } = input;
+  const { target, requirements, noWeb = false, databases = [] } = input;
   const disclosures = kubernetesDisclosureLines(target, noWeb);
   const cost = noServerCost(
     `Your Kubernetes cluster (${target.clusterKind}, namespace ${target.namespace})`,
@@ -492,7 +575,7 @@ export function buildKubernetesOption(input: KubernetesOptionInput): DesignOptio
       cpuType: "shared",
       architecture: "x86",
     },
-    services: [],
+    services: [...databases],
     externalServices: [...(input.externalServices ?? [])],
     backups: false,
     cost,
@@ -500,8 +583,12 @@ export function buildKubernetesOption(input: KubernetesOptionInput): DesignOptio
     recommended: true,
     tradeoffs: [
       `Requires Kubernetes >= ${KUBERNETES_MIN_VERSION}; OpsCrew never creates, upgrades, or sizes cluster nodes.`,
-      "Databases remain outside the cluster (managed cloud database or an OpsCrew server).",
-      KUBERNETES_BACKUP_NOTE,
+      ...(databases.length === 0
+        ? [
+            "Databases remain outside the cluster (managed cloud database or an OpsCrew server).",
+            KUBERNETES_BACKUP_NOTE,
+          ]
+        : kubernetesDatabaseLines(target, databases)),
       KUBERNETES_IMAGE_NOTE,
       ...(noWeb ? [] : [kubernetesDnsNote(target, requirements)]),
       ...disclosures,

@@ -373,20 +373,35 @@ describe("a Kubernetes cluster you already run", () => {
     expect(deps.reporter.text()).toContain("(kubernetes.*) were ignored");
   });
 
-  it("offers to run no service in the cluster, and refuses an answer that wants one", async () => {
+  it("asks whether a database it can run stays outside, and refuses any other service", async () => {
     const facts = makeFacts({
+      services: [{ kind: "postgres", confidence: "high", evidence: ["dependency:pg"] }],
       hostedServices: [{ kind: "postgres", provider: "Neon", variable: "DATABASE_URL" }],
       objectStorage: { client: "@aws-sdk/client-s3" },
     } as never);
     const defaults = { keepExternalServices: {} };
     expect(buildComponentQuestions(facts, defaults)).not.toEqual([]);
-    expect(
-      buildComponentQuestions(facts, { ...defaults, provider: "kubernetes" } as never),
-    ).toEqual([]);
+    const asked = (keepExternalServices: object) =>
+      buildComponentQuestions(facts, { keepExternalServices, provider: "kubernetes" } as never);
+    expect(asked({})).toEqual([
+      expect.objectContaining({
+        id: "keepExternalServices.postgres",
+        prompt: "Keep the app's PostgreSQL outside the cluster?",
+        help: expect.stringMatching(/one copy, down for a short time .* no automatic failover/),
+        default: true,
+      }),
+    ]);
+    expect(asked({ postgres: false })[0]?.default).toBe(false);
     const deps = await project();
     const error = await refusal(
       runInterview(deps, { answers: { ...BASE, "keepExternalServices.mysql": false } }),
     );
-    expect(error.message).toContain("keepExternalServices.mysql: OpsCrew runs no database");
+    expect(error.message).toContain(
+      "keepExternalServices.mysql: in your Kubernetes cluster OpsCrew runs only PostgreSQL",
+    );
+    const inside = await runInterview(await project(), {
+      answers: { ...BASE, "keepExternalServices.postgres": false },
+    });
+    expect(inside.requirements.keepExternalServices).toMatchObject({ postgres: false });
   });
 });

@@ -4,6 +4,7 @@
  * there: the pipeline, the secrets it reads and the pull request. The pipeline builds every image,
  * the first one too.
  */
+import { join } from "node:path";
 import type { GitClient } from "@opscrew/connector-github";
 import {
   assertNamespaceRbac,
@@ -11,7 +12,7 @@ import {
   assertOwnResources,
   requiredRbacRules,
 } from "@opscrew/connector-kubernetes";
-import { OpsCrewError } from "@opscrew/core";
+import { OpsCrewError, writeFileAtomic } from "@opscrew/core";
 import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import {
   k8sAppSecretName,
@@ -21,10 +22,16 @@ import {
   kubernetesTarget,
   requireKubernetesSupport,
 } from "@opscrew/iac-templates";
-import { type DeployPlan, onGitHub, type Requirements } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  kubernetesDatabases,
+  onGitHub,
+  type Requirements,
+} from "@opscrew/plan-schema";
 import { deploySetupCheck, provisionCheck, resumeCheck } from "../check/provision";
 import type { UptimeStep } from "../check/uptime";
 import type { PhaseDeps } from "../context";
+import { renderKubernetesBootstrapFile } from "../design/kubernetes";
 import { commandFlags } from "../environments/choice";
 import { approvalEntry, type PlanApproval } from "../shared";
 import { approveAndWriteRenderedFiles, requireDashboardPart } from "../shared/files";
@@ -361,11 +368,24 @@ async function checkNamespace(
   { client }: ResolvedK8sClient,
 ): Promise<void> {
   const { namespace, hpa } = kubernetesTarget(plan);
-  await assertNamespaceRbac(
-    client,
-    namespace,
-    requiredRbacRules({ includeMetrics: hpa !== undefined }),
-  );
+  const databases = kubernetesDatabases(plan).length > 0;
+  const bootstrap = renderKubernetesBootstrapFile(plan);
+  try {
+    await assertNamespaceRbac(
+      client,
+      namespace,
+      requiredRbacRules({ includeMetrics: hpa !== undefined, databases }),
+      { bootstrapFile: bootstrap.path },
+    );
+  } catch (error) {
+    // The error names this file, which may be from before the plan had a database.
+    if (databases) {
+      await writeFileAtomic(join(deps.paths.root, bootstrap.path), bootstrap.content, {
+        mode: 0o644,
+      });
+    }
+    throw error;
+  }
   await assertNoGitOps(client, namespace);
   const { bundle } = await renderAppManifests(deps, plan, {
     client,

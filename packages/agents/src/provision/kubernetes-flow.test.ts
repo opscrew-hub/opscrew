@@ -420,6 +420,30 @@ describe.skipIf(!findExecutable("git"))("provision for a Kubernetes cluster", ()
     expect([...cluster.objects.values()]).toEqual(before);
   });
 
+  it("stops before any change when the login has no rights for the plan's database, and names the command", async () => {
+    const project = await kubernetesProject({
+      plan: testKubernetesPlan({ database: { sizeGb: 10 } }),
+      cluster: new FakeK8sCluster({
+        namespace: "shop-prod",
+        deniedResources: ["statefulsets", "persistentvolumeclaims"],
+      }),
+    });
+    const { deps, services, cluster, handler, github } = project;
+    const error = await runProvision(deps, { publicImage: true, services }).then(
+      () => undefined,
+      (cause: unknown) => cause as { message: string; hint?: string },
+    );
+    expect(error?.message).toContain("may not run a database there yet");
+    expect(error?.message).toContain("Nothing was changed");
+    expect(error?.hint).toContain("kubectl apply -f opscrew/k8s/bootstrap-rbac.yaml");
+    expect(cluster.patchCalls).toEqual([]);
+    expect(handler.requests).toEqual([]);
+    expect(github.pulls).toEqual([]);
+    // The file it names has the rights, whatever was there before.
+    const file = await readFile(join(deps.paths.root, "opscrew/k8s/bootstrap-rbac.yaml"), "utf8");
+    expect(file).toContain("persistentvolumeclaims");
+  });
+
   it("points the domain at the Ingress controller, in no committed file, once it has an address", async () => {
     const plan = onCloudflare();
     const make = (ingressAddress?: { ip: string }) =>

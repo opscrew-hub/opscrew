@@ -165,6 +165,21 @@ export const KubernetesTargetSchema = z.strictObject({
 });
 export type KubernetesTarget = z.output<typeof KubernetesTargetSchema>;
 
+/** Storage classes that keep a volume on one node's own disk. */
+const NODE_BOUND_STORAGE_CLASSES: readonly string[] = ["local-path"];
+
+/** The default class of the kinds of cluster whose one is node-bound, unless their owner changed it. */
+const NODE_BOUND_DEFAULTS: Partial<Record<KubernetesClusterKind, string>> = { k3s: "local-path" };
+
+/** The class that ties `volume` to one node, when it is known to; else `undefined`. */
+export function nodeBoundClass(
+  target: Pick<KubernetesTarget, "clusterKind">,
+  volume: KubernetesDatabaseVolume,
+): string | undefined {
+  const name = volume.storageClassName ?? NODE_BOUND_DEFAULTS[target.clusterKind];
+  return name !== undefined && NODE_BOUND_STORAGE_CLASSES.includes(name) ? name : undefined;
+}
+
 /** The subset of a `DeployPlan` inspected by {@link checkKubernetesTarget}. */
 export interface KubernetesPlanFields {
   readonly app: {
