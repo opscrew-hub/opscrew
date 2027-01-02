@@ -37,6 +37,7 @@ import { CONTROLLERS_READ_SNIPPET } from "./controllers";
 import { type LastRelease, releasedDeploys } from "./released";
 import { appServerCommand } from "./resources";
 import type { ComponentStatusOptions } from "./run";
+import type { SignedState } from "./signed";
 
 /** The environment's deploys as `status` read them (`deploys` in `opscrew_status`'s data). */
 export interface DeployState {
@@ -48,6 +49,8 @@ export interface DeployState {
   paused?: DeployPause;
   /** How the last run of `opscrew release` or `opscrew rollback` stands, where the user releases it. */
   lastRelease?: LastRelease;
+  /** The releases that the server picks up by itself, where the plan has them. */
+  signed?: SignedState;
 }
 
 /**

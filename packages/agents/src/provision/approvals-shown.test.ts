@@ -149,6 +149,8 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "publish/run.ts": { elsewhere: 1 },
   "reboot/run.ts": { elsewhere: 1 },
   "release/change.ts": { elsewhere: 1 },
+  // One plan, which depends on what the server shows once the old pipeline is gone.
+  "release/signed/setup.ts": { named: 1 },
   "replica/left-over.ts": { elsewhere: 1 },
   "replica/promote.ts": { elsewhere: 2 },
   "replica/rebuild.ts": { elsewhere: 1 },

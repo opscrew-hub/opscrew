@@ -1,6 +1,7 @@
 // Feature 123: `opscrew release` on the command line (T12304, FR-12303).
 import { ReleaseFakes, releasedPlan, releaseProject } from "@opscrew/agents/testing";
 import { releaseScriptPath } from "@opscrew/iac-templates";
+import { readArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { withServices } from "../deps";
 import { createTestContext } from "../test-context";
@@ -88,6 +89,9 @@ describe("opscrew release on the command line (123)", () => {
       [["--build-memory", "2GB"], "whole number of megabytes"],
       [["--build", "computer", "--build-memory", "1024"], "--build-memory limits a build"],
       [["--again", "--build", "server"], "--again starts the version that runs"],
+      [["--again", "--sign"], "--again starts the version that runs"],
+      [["--sign", "--build", "server"], "With --sign the server builds the image by itself"],
+      [["--sign", "--build-memory", "1024"], "With --sign the server builds the image by itself"],
       [["--plan-only", "--approve", "a".repeat(64)], "either --plan-only or --approve"],
     ] as const) {
       const { code, errors } = await w.release(...args);
@@ -95,5 +99,75 @@ describe("opscrew release on the command line (123)", () => {
       expect(errors).toContain(says);
     }
     expect(w.fakes.scripts).toEqual([]);
+  });
+});
+
+describe("opscrew release --sign on the command line (123)", () => {
+  it("says how to set the signed releases up where there are none", async () => {
+    const w = await project();
+    const { code, errors } = await w.release("--sign");
+    expect(code).not.toBe(0);
+    expect(errors).toContain("doesn't release what you sign yet");
+    expect(errors).toContain("opscrew release keys --add <name>");
+    expect(w.fakes.scripts).toEqual([]);
+  });
+});
+
+describe("opscrew release keys on the command line (123)", () => {
+  /** An Ed25519 public key of no one's. */
+  const publicKey = (seed: string) => {
+    const field = (bytes: Buffer) => {
+      const size = Buffer.alloc(4);
+      size.writeUInt32BE(bytes.length);
+      return Buffer.concat([size, bytes]);
+    };
+    const type = "ssh-ed25519";
+    const body = Buffer.concat([field(Buffer.from(type)), field(Buffer.alloc(32, seed))]);
+    return `${type} ${body.toString("base64")}`;
+  };
+
+  it("adds the first key to the plan, and says that provision sets the rest up", async () => {
+    const w = await project();
+    await w.folder.write({ "laptop.pub": `${publicKey("l")} me@laptop\n` });
+    const keys = async () =>
+      (await readArtifact("plan", w.deps.paths.files.plan)).environment?.signedReleases?.keys;
+
+    const planned = await w.release(
+      "keys",
+      "--add",
+      "laptop",
+      "--key",
+      "laptop.pub",
+      "--plan-only",
+    );
+    expect(planned.code, planned.errors).toBe(0);
+    expect(planned.output).toContain("The plan file would change");
+    expect(await keys()).toBeUndefined();
+
+    const added = await w.release("keys", "--add", "laptop", "--key", "laptop.pub");
+    expect(added.code, added.errors).toBe(0);
+    expect(added.output).toContain("Can release: laptop");
+    expect(added.output).toContain("opscrew provision");
+    expect(await keys()).toMatchObject([{ name: "laptop" }]);
+    expect(w.fakes.scripts).toEqual([]);
+  });
+
+  it("refuses what can't be meant", async () => {
+    const w = await project();
+    for (const [args, says] of [
+      [["--key", "laptop.pub"], "--key needs a name"],
+      [[], "No key can sign a release"],
+      [["--remove", "laptop"], "No key can sign a release"],
+      [["--off", "--add", "laptop"], "--off ends the signed releases"],
+      [["--add", "laptop", "--key", "nowhere.pub"], "There is no file nowhere.pub"],
+      [["--plan-only", "--approve", "a".repeat(64)], "either --plan-only or --approve"],
+    ] as const) {
+      const { code, errors } = await w.release("keys", ...args);
+      expect(code, errors).not.toBe(0);
+      expect(errors).toContain(says);
+    }
+    const nothing = await w.release("keys", "--off");
+    expect(nothing.code, nothing.errors).toBe(0);
+    expect(nothing.output).toContain("No signed releases were on.");
   });
 });

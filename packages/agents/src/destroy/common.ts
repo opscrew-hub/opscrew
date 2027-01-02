@@ -1047,6 +1047,7 @@ export async function recordTeardown(
     publicAdminPages: _publicAdminPages,
     // No firewall is left that opens the web ports to anyone.
     webPortsOpenTo: _web,
+    signedReleases: _signed,
     ...kept
   } = plan.deployment;
   const recorded = approvals.flatMap((record) =>

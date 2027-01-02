@@ -66,7 +66,13 @@ export interface Commits {
   /** Writes the commit's files into `folder`, as a checkout of the Git host has them. */
   writeFiles(commit: string, folder: string): Promise<void>;
   /** Sends `commit` to `ref` of the repository at `url`, with `ssh` as Git's way there. */
-  push(commit: string, url: string, ref: string, ssh: readonly string[]): Promise<void>;
+  push(commit: string, url: string, ref: string, by: PushBy): Promise<void>;
+}
+
+/** How a push gets to the server, and what the server runs to take it. */
+export interface PushBy {
+  ssh: readonly string[];
+  receive: string;
 }
 
 /** A word for the POSIX shell Git runs `GIT_SSH_COMMAND` with, also on Windows. */
@@ -251,11 +257,11 @@ export async function withCommits<T>(
         await git([...as, "read-tree", commit], { workTree: folder });
         await git([...as, "checkout-index", "--all", "--force"], { workTree: folder });
       },
-      push: async (commit, url, ref, ssh) => {
+      push: async (commit, url, ref, { ssh, receive }) => {
         await git(
           [
             ...["push", "--quiet", "--force", "--no-verify", "--no-follow-tags", "--no-signed"],
-            ...["--recurse-submodules=no", url, `${commit}:${ref}`],
+            ...["--recurse-submodules=no", `--receive-pack=${receive}`, url, `${commit}:${ref}`],
           ],
           {
             env: {

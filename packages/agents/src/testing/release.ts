@@ -26,6 +26,7 @@ import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-
 import { deploymentFiles, recordedRenderContext } from "../provision/render";
 import { testFolder } from "../publish/__fixtures__/repo";
 import type { ReleaseOptions } from "../release/run";
+import { signedRecordScript } from "../release/signed/record";
 import { updateServerAddresses, writeRenderedFiles } from "../shared";
 import { CF_V4, CF_V6, SERVER_IPV4, testPlan } from "./deploy";
 import { createTestPhaseDeps } from "./deps";
@@ -231,6 +232,10 @@ export class ReleaseFakes implements CommandRunner, StreamRunner {
   buildLog: string[] = [];
   /** Runs while the image is built on this computer. */
   onBuild: (args: string[]) => Promise<void> = async () => {};
+  /** The server's record of signed releases, in its own lines; `undefined` where none are set up. */
+  signed: { now: string; looked?: string; releases: string[]; refusals: string[] } | undefined;
+  /** Runs before each read of that record: what the server did since. */
+  onLook: () => Promise<void> = async () => {};
   /** The versions the server knows, the newest release first. */
   versions: FakeVersion[] = [];
   /** The commit whose deployment files run, and the SHA-256 of its release script. */
@@ -263,6 +268,8 @@ export class ReleaseFakes implements CommandRunner, StreamRunner {
     });
     if (seen) this.facts.runSeen = "yes";
     else delete this.facts.runSeen;
+    this.#running = undefined;
+    this.#image = undefined;
   }
 
   async run(
@@ -272,7 +279,8 @@ export class ReleaseFakes implements CommandRunner, StreamRunner {
   ): Promise<CommandResult> {
     if (command === "ssh") return this.#ssh(args, options);
     if (command === "docker") return this.#docker([...args], options);
-    if (args.includes("push")) {
+    // A signed release's tag goes where the project's own remote is.
+    if (args.includes("push") && !args.some((arg) => arg.startsWith("refs/tags/"))) {
       this.pushes.push({ args: [...args], env: options.env ?? {} });
       return ok();
     }
@@ -298,6 +306,21 @@ export class ReleaseFakes implements CommandRunner, StreamRunner {
     }
     if (script === serverLoginsScript(this.#plan)) {
       return ok([...this.logins.map((line) => `login=${line}`), "read=yes", ""].join("\n"));
+    }
+    if (script === signedRecordScript(this.#plan.app.name)) {
+      await this.onLook();
+      const { signed } = this;
+      if (signed === undefined) return ok("now=2026-10-11T12:00:00Z\n");
+      return ok(
+        [
+          `now=${signed.now}`,
+          "set=yes",
+          ...signed.releases.map((line) => `try=${line}`),
+          ...signed.refusals.map((line) => `refusal=${line}`),
+          ...(signed.looked === undefined ? [] : [`looked=${signed.looked}`]),
+          "",
+        ].join("\n"),
+      );
     }
     if (script === releaseVersionsScript(this.#plan)) {
       const running = /sha256-([0-9a-f]{64})$/.exec(this.facts.image ?? "")?.[1];

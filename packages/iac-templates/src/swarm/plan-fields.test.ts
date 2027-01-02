@@ -143,6 +143,8 @@ const REFUSED_BY_SCHEMA = [
   // Features 116 and 127: need a self-hosted runner deploy job; refused by schema on Swarms.
   "environment.encryptedEnvFile",
   "environment.encryptedFiles[].**",
+  // Feature 123: it needs `environment.runner: none`, which is for one server with Docker Compose.
+  "environment.signedReleases.**",
 ];
 
 /** The app's image, its Dockerfile and the workflow that builds and checks it, as on any target. */

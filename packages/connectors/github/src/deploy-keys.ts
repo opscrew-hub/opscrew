@@ -13,6 +13,8 @@ export interface DeployKey {
 /** {@link GitHubClient.addDeployKey}'s answer: the key's id, and whether it was there already. */
 export interface AddedDeployKey {
   id: number;
+  /** What GitHub says of it, whatever was asked. */
+  readOnly: boolean;
   state: "added" | "existing";
 }
 

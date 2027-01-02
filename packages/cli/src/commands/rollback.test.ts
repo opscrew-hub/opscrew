@@ -85,7 +85,7 @@ describe("opscrew rollback: the flags, checked before any work", () => {
     [["--list", "--to", "1a2b3c4"], "--list stands alone"],
     [["--list", "--resume"], "--list stands alone"],
     [["--list", "--approve", HASH], "--list stands alone"],
-    [["--resume", "--to", "1a2b3c4"], "--resume takes no --to, --allow-old-secrets"],
+    [["--resume", "--to", "1a2b3c4"], "--resume takes no --to, --sign, --allow-old-secrets"],
     [["--resume", "--approve", "abc"], "--approve expects the 64-character SHA-256 resume hash"],
     [["--resume", "--plan-only", "--approve", HASH], "Use either --plan-only or --approve"],
     [
@@ -100,6 +100,9 @@ describe("opscrew rollback: the flags, checked before any work", () => {
     [["--list", "--database", "keep"], "--list stands alone"],
     [["--list", "--confirm", "shop"], "--list stands alone"],
     [["--list", "--keep-queues"], "--list stands alone"],
+    [["--list", "--sign"], "--list stands alone"],
+    [["--resume", "--sign"], "--resume takes no --to, --sign"],
+    [["--without-history"], "--without-history goes only with --sign"],
     [["--database", "later"], "--database takes snapshot, migrations or keep, not later."],
   ])("refuses %j with exit code 2", async (flags, message) => {
     const ctx = await setup();

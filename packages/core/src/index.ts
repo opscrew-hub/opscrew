@@ -55,6 +55,7 @@ export * from "./pool-provider";
 export * from "./postgres";
 export * from "./ppk";
 export * from "./process";
+export * from "./read-key";
 export * from "./redact";
 export * from "./report";
 export * from "./repository-address";

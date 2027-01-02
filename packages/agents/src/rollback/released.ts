@@ -45,7 +45,7 @@ export function nothingToResume(run: RollbackRun): RollbackResult {
   return { kind: "resumed", wasPaused: false };
 }
 
-const stop = (message: string, hint: string, code: "PHASE_PRECONDITION" | "INVALID_INPUT") =>
+export const stop = (message: string, hint: string, code: "PHASE_PRECONDITION" | "INVALID_INPUT") =>
   new OpsCrewError(code, `${message} ${NOTHING_CHANGED}`, { hint });
 
 /** What to do about a version whose image the server no longer has. */
@@ -67,10 +67,15 @@ export const previousOf = ({
 };
 
 /**
- * The version to go back to: `to`'s, or the one before the running one.
+ * The version to go back to: `to`'s, or the one before the running one. With `anyImage` also one whose
+ * image is gone.
  * @throws OpsCrewError when there is none, or the server no longer has its image.
  */
-function choose(run: RollbackRun, list: ReleasedVersions): ReleasedVersion {
+export function choose(
+  run: RollbackRun,
+  list: ReleasedVersions,
+  { anyImage = false }: { anyImage?: boolean } = {},
+): ReleasedVersion {
   const { options, environment, command, flags } = run;
   const listed = `\`${command} --list\` shows the versions there`;
   const { to } = options;
@@ -124,7 +129,7 @@ function choose(run: RollbackRun, list: ReleasedVersions): ReleasedVersion {
       "PHASE_PRECONDITION",
     );
   }
-  if (target.builtAt === undefined) {
+  if (target.builtAt === undefined && !anyImage) {
     throw stop(
       gone(target),
       `${buildAgain(target, flags)} Or name another version with --to: ${listed}.`,

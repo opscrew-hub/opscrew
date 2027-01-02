@@ -196,18 +196,18 @@ export {
   notePipelineKeyScript,
   serverLoginsScript,
 } from "./release/pipeline-key";
+export { RELEASE_REF, RUNNING_REF } from "./release/repository";
 export {
   noteDeployedScript,
   RELEASE_ATTRIBUTES,
-  RELEASE_REF,
   type ReleaseRun,
-  RUNNING_REF,
   type RunKind,
   releaseBusyScript,
   releaseCleanScript,
   releasedFileScript,
   releaseFactsScript,
   releaseFollowScript,
+  releaseReceiveCommand,
   releaseRepository,
   releaseRepositoryScript,
   releaseSeenScript,
@@ -215,6 +215,7 @@ export {
   releaseVersionsScript,
   VALUES_END,
 } from "./release/run";
+export * from "./release/signed";
 export * from "./release-task";
 export * from "./render";
 export type { RubyBuiltApp } from "./ruby/dockerfile";

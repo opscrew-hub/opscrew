@@ -122,6 +122,8 @@ const REFUSED_BY_SCHEMA = [
   // `checkEnvironmentProtection`: OpsCrew puts no login of its own in front of a cluster's app.
   "security.basicAuth.**",
   "security.cloudflareAccess.**",
+  // Feature 123: it needs `environment.runner: none`, which is for one server with Docker Compose.
+  "environment.signedReleases.**",
 ];
 
 /** The app's image, its Dockerfile and the CI/CD workflow that builds and deploys it. */

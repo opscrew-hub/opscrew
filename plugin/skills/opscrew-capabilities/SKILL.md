@@ -133,6 +133,7 @@ in OpsCrew's guides, not that it is impossible.
 | "Where do my tokens go?" | `npx opscrew credentials set <NAME>`, `npx opscrew credentials list`, `npx opscrew credentials remove <NAME>` | `tokens` |
 | "I have a new computer", "back up OpsCrew's secrets" | `opscrew_secrets_status`, `opscrew_secrets_restore`, `opscrew_secrets_rotate`, `opscrew_secrets_folder`; `npx opscrew secrets status`, `npx opscrew secrets restore`, `npx opscrew secrets folder <path>` | `secrets-recovery` |
 | "Release from my own computer, not through GitHub", "GitHub must not be able to change my server" | `opscrew_env_set` with `runner` `none` and `secrets` `server`, then `npx opscrew provision`; each release is `npx opscrew release` (`--plan-only` to see it first) | `releases-from-your-computer` |
+| "Let the server take only releases I signed", "my signing key was stolen" | `npx opscrew release keys --add <name>`, then `npx opscrew provision`; a stolen key goes with `npx opscrew release keys --remove <name> --add <new name>`, in the user's terminal | `releases-from-your-computer` |
 | "Keep my app's secrets off GitHub" | `npx opscrew env set <env> --runner server --secrets server`, then `npx opscrew provision` | `server-secrets` |
 | "My repository has encrypted files" | the scan and the design read their names only | `encrypted-files` |
 | "Sign the images", "what is in my image?" | the design (`supplyChain`) | `supply-chain` |

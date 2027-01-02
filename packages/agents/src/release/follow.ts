@@ -24,7 +24,7 @@ import { harmless, shortCommit } from "./show";
 
 const FOLLOW_MS = 12 * 60 * 60_000;
 /** How many of a failed run's last lines are shown again. */
-const LAST_LINES = 30;
+export const LAST_LINES = 30;
 
 /** One start on the server, once its command knows the environment. */
 export interface Run {
@@ -35,6 +35,9 @@ export interface Run {
   flags: string;
   server: ReleaseServer;
 }
+
+/** A {@link Run} before, or without, a connection to the server. */
+export type RunPlace = Omit<Run, "server">;
 
 /** A refusal before any change. */
 export const refuse = (message: string, hint: string) =>
@@ -61,7 +64,7 @@ const reasonOf = (stderr: string): string => {
 };
 
 /** Prints the run `id` until it ends, and returns its lines. */
-async function follow(
+export async function follow(
   run: Run,
   { id, what }: Pick<LastRun, "id" | "what">,
   print: boolean,
@@ -86,7 +89,7 @@ async function follow(
 }
 
 /** The error for a connection that ended while the server goes on. */
-const lost = (run: Run, what: RunKind, reason: string) =>
+export const lost = (run: Run, what: RunKind, reason: string) =>
   new OpsCrewError(
     "COMMAND_FAILED",
     `The connection to the server was lost${reason}. The ${what === "again" ? "new start" : what} goes on there without it.`,
@@ -103,7 +106,7 @@ export async function noteSeen({ server, plan }: Run, last: Pick<LastRun, "id">)
 
 /** Writes what happens with `commit` to the audit log. */
 export const auditOf =
-  (run: Run, commit: string) =>
+  (run: RunPlace, commit: string) =>
   (action: string, decision: "ask" | "deny" | "approved", detail: string) =>
     run.deps.audit.append({
       kind: "remote-exec",
@@ -120,7 +123,7 @@ async function cleanUp({ server, plan }: Run): Promise<void> {
 }
 
 /** What the server runs after a release that didn't go through, from what it says itself. */
-function stillRuns(facts: ReleaseFacts): string {
+export function stillRuns(facts: Pick<ReleaseFacts, "image" | "running">): string {
   if (facts.image === "") return "Nothing runs there yet.";
   return facts.running === ""
     ? "The version from before keeps running."

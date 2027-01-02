@@ -3,6 +3,7 @@ import type { GitHubClient } from "@opscrew/connector-github";
 import type {
   GitPlatformChangeRequest,
   GitPlatformClient,
+  GitPlatformDeployKey,
   GitPlatformEnvironmentCapability,
   GitPlatformEnvironmentProbeOptions,
   GitPlatformPipelineRun,
@@ -12,7 +13,7 @@ import type {
   GitPlatformRunnerToken,
   GitPlatformSecretOptions,
 } from "@opscrew/contracts";
-import { OpsCrewError } from "@opscrew/core";
+import { ensureReadKey, OpsCrewError } from "@opscrew/core";
 
 type GitHubWorkflowRun = Awaited<ReturnType<GitHubClient["getWorkflowRun"]>>;
 
@@ -84,6 +85,7 @@ export class GitHubPlatformClient implements GitPlatformClient {
       private: repo.private,
       visibility: repo.private ? "private" : "public",
       webUrl: `https://${remote.host}/${remote.fullPath}`,
+      ...(repo.sshUrl === undefined ? {} : { sshUrl: repo.sshUrl }),
     };
   }
 
@@ -300,5 +302,35 @@ export class GitHubPlatformClient implements GitPlatformClient {
 
   deleteRunner(remote: GitPlatformRemote, id: number): Promise<void> {
     return this.raw.deleteRunner(remote.owner, remote.repo, id);
+  }
+
+  async deployKeys(remote: GitPlatformRemote): Promise<GitPlatformDeployKey[]> {
+    return this.raw.listDeployKeys(remote.owner, remote.repo);
+  }
+
+  async addReadKey(
+    remote: GitPlatformRemote,
+    input: { title: string; publicKey: string },
+  ): Promise<GitPlatformDeployKey> {
+    const { owner, repo } = remote;
+    return ensureReadKey(input.publicKey, {
+      platform: "GitHub",
+      repository: remote.fullPath,
+      list: () => this.deployKeys(remote),
+      add: async () => {
+        const { id, readOnly } = await this.raw.addDeployKey(
+          owner,
+          repo,
+          input.title,
+          input.publicKey,
+        );
+        return { id, title: input.title, key: input.publicKey, readOnly };
+      },
+      remove: (id) => this.removeDeployKey(remote, id),
+    });
+  }
+
+  async removeDeployKey(remote: GitPlatformRemote, id: number): Promise<void> {
+    await this.raw.removeDeployKey(remote.owner, remote.repo, id);
   }
 }

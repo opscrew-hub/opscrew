@@ -1010,6 +1010,22 @@ export {
 } from "./server-firewall";
 export { settleHostPlan } from "./settle";
 export {
+  type DesiredSignedReleases,
+  installedSigners,
+  needsNewDeployment,
+  planSignedReleases,
+  planSignedReleasesRemoval,
+  readSignedReleases,
+  SIGNED_RELEASES_DIR,
+  SIGNED_RELEASES_HOME,
+  SIGNED_RELEASES_PROGRAM,
+  SIGNED_RELEASES_STATE,
+  type SignedReleasesLook,
+  type SignedReleaseTexts,
+  signedReleasesDifferences,
+  signedReleasesFindings,
+} from "./signed-releases";
+export {
   type DesiredStartScript,
   GAME_RELEASE_FILE,
   GAME_RELEASE_WAITING_FILE,

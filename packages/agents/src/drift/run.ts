@@ -24,6 +24,7 @@ import { requireNoMoveInProgress } from "../provision/guard";
 import { ownEngineEnv, ownTarget } from "../provision/own";
 import { previewDeploymentFiles } from "../provision/render";
 import { requireStorageKey } from "../provision/storage";
+import { signedReleasesDrift } from "../release/signed/check";
 import { hasDeployment, stringOutput } from "../shared";
 import { keptPipelineHint } from "../shared/files";
 import { withHostKey } from "../shared/host-keys";
@@ -349,6 +350,7 @@ async function driftOf(
   );
   // What is left of its old pipeline, when its user releases it (feature 123).
   storeDiffs.push(...(await pipelineDrift(deps, plan, services, notes)));
+  storeDiffs.push(...(await signedReleasesDrift(deps, plan, services, notes)));
   if (storeDiffs.length > 0) {
     host = { ...host, differences: [...(host?.differences ?? []), ...storeDiffs] };
   }

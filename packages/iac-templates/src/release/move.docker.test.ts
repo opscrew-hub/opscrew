@@ -38,9 +38,9 @@ import { dockerfile, releaseServer, removeReleaseServers, SERVERS } from "./__fi
 import { releaseScriptPath } from "./index";
 import { LOCAL_MARK, localImageBase } from "./local-image";
 import { notePipelineKeyScript, serverLoginsScript } from "./pipeline-key";
+import { RELEASE_REF } from "./repository";
 import {
   noteDeployedScript,
-  RELEASE_REF,
   type ReleaseRun,
   releaseFactsScript,
   releaseFollowScript,

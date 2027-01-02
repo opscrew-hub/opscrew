@@ -82,6 +82,10 @@ describe("opscrew release (123)", () => {
       "ssh://deploy@203.0.113.10/srv/apps/shop/.opscrew-release/repo.git",
       `${second}:refs/opscrew/release`,
     ]);
+    // No other release is at work on the server meanwhile.
+    expect(push?.args).toContain(
+      "--receive-pack=flock -n /srv/apps/shop/.opscrew-release/lock git-receive-pack",
+    );
     expect(push?.env.GIT_SSH_COMMAND).toMatch(/^'ssh' .*'StrictHostKeyChecking=yes'/);
     expect(push?.env.GIT_SSH_COMMAND).not.toContain("\\");
     expect(push?.env.GIT_ALLOW_PROTOCOL).toBe("ssh");

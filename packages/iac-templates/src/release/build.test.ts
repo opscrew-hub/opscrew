@@ -272,7 +272,7 @@ describe.skipIf(!POSIX)("the server's shell", () => {
           [
             `run=${folder}; _code=${code}`,
             'docker() { echo "$@" > "$run/removed"; }',
-            "git() { :; }; _ran=",
+            "git() { :; }; _ran= _start=1",
             ": > $run/removed",
             lines.replaceAll("/srv/apps/shop", folder),
             'cat "$run/removed"',
@@ -438,7 +438,8 @@ describe.skipIf(!POSIX)("the server's shell", () => {
         writeFileSync(history, kept);
         starts({ ...run({ id: id("6") }), commit: two }, "6");
         const added = readFileSync(history, "utf8").slice(kept.length);
-        expect(added.replace(/^\d{10} /gm, "")).toBe(
+        // When it was noted comes first, when its run started last.
+        expect(added.replace(/^\d{10} | \d{10}$/gm, "")).toBe(
           `before ${id("5")} -\nrelease ${id("6")} ${two}\n`,
         );
       }

@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -183,6 +183,19 @@ describe("NodeCommandRunner", () => {
     );
     expect(opsError.hint).toBeTruthy();
   });
+
+  // Feature 123: a program that asks for a passphrase asks the terminal of its process group.
+  it.skipIf(process.platform !== "linux")(
+    "runs a program in this process's group only with `terminal`",
+    async () => {
+      const group = ["-e", "console.log(require('fs').readFileSync('/proc/self/stat', 'utf8'))"];
+      const groupOf = (stat: string) => stat.slice(stat.lastIndexOf(")") + 2).split(" ")[2];
+      const own = groupOf(await readFile("/proc/self/stat", "utf8"));
+      const [asks, runs] = [new NodeCommandRunner({ terminal: true }), new NodeCommandRunner()];
+      expect(groupOf((await asks.run(process.execPath, group)).stdout)).toBe(own);
+      expect(groupOf((await runs.run(process.execPath, group)).stdout)).not.toBe(own);
+    },
+  );
 });
 
 describe("findExecutable", () => {

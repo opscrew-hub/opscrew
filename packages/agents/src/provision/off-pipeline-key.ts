@@ -41,19 +41,33 @@ const unreadKeys = (hint: string) =>
     { hint },
   );
 
+/** What the server says, by each line's name. @throws OpsCrewError when it doesn't. */
+async function readLogins(
+  plan: DeployPlan,
+  shell: RemoteExec,
+): Promise<(name: "pipeline" | "login") => string[]> {
+  const result = await shell.run(serverLoginsScript(plan), { timeoutMs: 60_000 });
+  const lines = result.stdout.split("\n").map((line) => line.trimEnd());
+  if (result.exitCode !== 0 || !lines.includes("read=yes")) {
+    throw unreadKeys("Check that the server answers (`opscrew status`), then try again.");
+  }
+  return (name) =>
+    lines.flatMap((line) => (line.startsWith(`${name}=`) ? [line.slice(name.length + 1)] : []));
+}
+
+/** The fingerprint of the key the old pipeline had, as noted there; `undefined` without a note. */
+export const notedPipelineKey = async (
+  plan: DeployPlan,
+  shell: RemoteExec,
+): Promise<string | undefined> => (await readLogins(plan, shell))("pipeline")[0];
+
 /** Reads them over the deploy user's `shell`. @throws OpsCrewError when the server doesn't say. */
 export async function pipelineKey(
   deps: Pick<PhaseDeps, "paths">,
   plan: DeployPlan,
   shell: RemoteExec,
 ): Promise<PipelineKey> {
-  const result = await shell.run(serverLoginsScript(plan), { timeoutMs: 60_000 });
-  const lines = result.stdout.split("\n").map((line) => line.trimEnd());
-  if (result.exitCode !== 0 || !lines.includes("read=yes")) {
-    throw unreadKeys("Check that the server answers (`opscrew status`), then try again.");
-  }
-  const values = (name: string) =>
-    lines.flatMap((line) => (line.startsWith(`${name}=`) ? [line.slice(name.length + 1)] : []));
+  const values = await readLogins(plan, shell);
   const [note] = values("pipeline");
   const logins = new Set(values("login").flatMap((line) => opens(line) ?? []));
   const own = await readTextIfExists(deps.paths.files.deployKeyPub);

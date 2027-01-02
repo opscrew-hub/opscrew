@@ -36,6 +36,7 @@ describe("deploy keys", () => {
     const client = new GitHubClient({ token: TOKEN, fetch });
     expect(await client.addDeployKey("acme", "shop", TITLE, PUBLIC_KEY)).toEqual({
       id: 42,
+      readOnly: true,
       state: "added",
     });
     expect(calls[0]?.url).toContain(`${KEYS}?per_page=100`);
@@ -51,6 +52,7 @@ describe("deploy keys", () => {
     const client = new GitHubClient({ token: TOKEN, fetch });
     expect(await client.addDeployKey("acme", "shop", TITLE, PUBLIC_KEY)).toEqual({
       id: 9,
+      readOnly: true,
       state: "existing",
     });
     expect(calls.map((call) => call.method)).toEqual(["GET"]);

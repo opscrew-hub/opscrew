@@ -239,6 +239,8 @@ export interface RepoInfo {
    * only `false` means they are off.
    */
   hasIssues?: boolean;
+  /** Where Git reaches it over SSH, when GitHub says. */
+  sshUrl?: string;
   /** Its name as GitHub writes it now (also after a rename), its numeric ids and its age. */
   identity?: RepoIdentity;
 }
@@ -340,6 +342,7 @@ const RepoSchema = z.looseObject({
   default_branch: z.string(),
   private: z.boolean(),
   has_issues: z.boolean().optional(),
+  ssh_url: z.string().optional(),
   permissions: z.looseObject({ push: z.boolean().optional() }).optional(),
   full_name: z.string().optional(),
   id: z.int().positive().optional(),
@@ -937,6 +940,7 @@ export class GitHubClient {
       private: data.private,
       canPush: data.permissions?.push ?? false,
       ...(data.has_issues === undefined ? {} : { hasIssues: data.has_issues }),
+      ...(data.ssh_url === undefined ? {} : { sshUrl: data.ssh_url }),
       ...(known ? { identity: { fullName, id, ownerId, createdAt } } : {}),
     };
   }
@@ -2085,7 +2089,7 @@ export class GitHubClient {
     const existing = (await this.listDeployKeys(owner, repo)).find(
       (key) => key.title === title && keyBody(key.key) === body && key.readOnly,
     );
-    if (existing) return { id: existing.id, state: "existing" };
+    if (existing) return { id: existing.id, readOnly: true, state: "existing" };
     const what = `add the deploy key ${title} to ${owner}/${repo}`;
     const { status, json } = await this.#request("POST", `/repos/${owner}/${repo}/keys`, what, {
       body: { title, key: publicKey.trim(), read_only: true },
@@ -2101,7 +2105,8 @@ export class GitHubClient {
         )
       );
     }
-    return { id: this.#parse(DeployKeySchema, json, what).id, state: "added" };
+    const added = toDeployKey(this.#parse(DeployKeySchema, json, what));
+    return { id: added.id, readOnly: added.readOnly, state: "added" };
   }
 
   /** Removes the deploy key `id`; one already gone (404) is `absent`. Needs Administration. */

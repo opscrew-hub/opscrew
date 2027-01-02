@@ -96,6 +96,37 @@
           "type": "string",
           "enum": ["environment", "prefixed", "server"]
         },
+        "signedReleases": {
+          "type": "object",
+          "properties": {
+            "keys": {
+              "minItems": 1,
+              "maxItems": 20,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$"
+                  },
+                  "publicKey": {
+                    "type": "string"
+                  }
+                },
+                "required": ["name", "publicKey"],
+                "additionalProperties": false
+              }
+            },
+            "buildMemoryMb": {
+              "type": "integer",
+              "minimum": 512,
+              "maximum": 65536
+            }
+          },
+          "required": ["keys"],
+          "additionalProperties": false
+        },
         "previews": {
           "type": "object",
           "properties": {
@@ -7581,6 +7612,30 @@
             "required": ["name", "hostname", "gate"],
             "additionalProperties": false
           }
+        },
+        "signedReleases": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^[a-z0-9]{16,64}$"
+            },
+            "repository": {
+              "type": "string",
+              "format": "starts_with",
+              "pattern": "^ssh:\\/\\/.*"
+            },
+            "knownHosts": {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^\\S+ \\S+ \\S+$"
+              }
+            }
+          },
+          "required": ["id", "repository", "knownHosts"],
+          "additionalProperties": false
         },
         "lastApplyAt": {
           "type": "string",

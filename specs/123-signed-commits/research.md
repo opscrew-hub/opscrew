@@ -105,10 +105,14 @@ A signed tag is plain Git: `git tag -s` makes it (<https://git-scm.com/docs/git-
   (<https://docs.github.com/en/authentication/connecting-to-github-with-ssh/managing-deploy-keys>). Its SSH host keys are
   published (<https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints>).
 - **GitLab:** read-only project keys, made by a Maintainer or Owner. A key stops when its creator is blocked
-  (<https://docs.gitlab.com/user/project/deploy_keys/>).
-- **Forgejo:** `POST /repos/{owner}/{repo}/keys` with `read_only` (<https://code.forgejo.org/swagger.v1.json>). Gitea should
-  have the same call: **UNVERIFIED**.
-- OpsCrew has the call for GitHub (`connectors/github/src/github.ts:2073`), not yet for GitLab, Forgejo and Gitea.
+  (<https://docs.gitlab.com/user/project/deploy_keys/>). The API: `/projects/:id/deploy_keys` with `can_push`
+  (<https://docs.gitlab.com/api/deploy_keys/>).
+- **Forgejo:** `POST /repos/{owner}/{repo}/keys` with `read_only` (<https://code.forgejo.org/swagger.v1.json>).
+- **Gitea:** the same calls and fields, in 1.22 and 1.25
+  (<https://github.com/go-gitea/gitea/blob/v1.25.0/templates/swagger/v1_json.tmpl>; read on 2027-01-02).
+- **Azure DevOps** has none: an SSH key there is tied to the user's profile
+  (<https://learn.microsoft.com/azure/devops/repos/git/use-ssh-keys-to-authenticate>).
+- All four answer whether the key can write, so OpsCrew checks the answer and not only its own request (`addReadKey`).
 
 The key only reads code the host has anyway. A false host key would bring no unsigned deploy either.
 
@@ -149,3 +153,62 @@ The limits tried were 512 MB, 768 MB, 1 GB, 1.5 GB, 2 GB and 4 GB. Six tiny exam
 - The builder's limit works as Docker says: the build was killed inside it, and the machine went on.
 - The peak tells nothing: it includes the file cache, which grows to the limit.
 - Not measured: arm64, a build with a warm cache, other languages, and how slow the site gets meanwhile.
+
+## R10. What checking a tag on the server rests on
+
+Read on 2027-01-02, for wave 2's program.
+
+- **Which signature counts.** Git takes the last signature in a tag and hands everything before it to the program of that
+  signature's kind: GPG, X.509 or SSH (`parse_signed_buffer` and `get_format_by_sig`,
+  <https://github.com/git/git/blob/v2.47.0/gpg-interface.c>). `gpg.<format>.program` names each
+  (<https://git-scm.com/docs/git-config>), so `false` closes the first two. It can also leave header lines out of what was signed, so the
+  program accepts no header beyond the four of a plain tag.
+- **Whose key.** For SSH, Git runs `ssh-keygen -Y find-principals`, then `-Y verify -n git` with each name found (same file). The names
+  in the list are patterns, and a line can hold options such as `cert-authority`
+  (<https://man.openbsd.org/ssh-keygen.1#ALLOWED_SIGNERS>). So OpsCrew writes the lines itself from a name of letters, digits and
+  hyphens, with `namespaces="git"`.
+- **Trust.** It is `fully` when the key is in the list and `undefined` otherwise, and `gpg.minTrustLevel` sets the least that passes
+  (<https://git-scm.com/docs/git-config>).
+- **Fetching a tag alone.** `--filter=tree:0` leaves out trees and files (<https://git-scm.com/docs/git-rev-list>). The host must allow
+  it. Gitea and Forgejo do unless `DISABLE_PARTIAL_CLONE` is set
+  (<https://github.com/go-gitea/gitea/blob/v1.25.0/custom/conf/app.example.ini>,
+  <https://codeberg.org/forgejo/forgejo/src/tag/v11.0.0/custom/conf/app.example.ini>). GitHub and GitLab document it
+  (<https://github.blog/open-source/git/get-up-to-speed-with-partial-clone-and-shallow-clone/>,
+  <https://docs.gitlab.com/topics/git/clone/>). Git only warns when a host ignores it and sends everything, so the
+  fetch has a limit of size.
+- **One pack for each fetch.** From `fetch.unpackLimit` objects on, Git stores one pack (<https://git-scm.com/docs/git-config>). With
+  1, the limit on a file's size limits the whole fetch.
+- **A server that lacks history.** With `--depth=1`, a commit comes without its parents, and Git notes that in the repository's `shallow`
+  file (<https://git-scm.com/docs/shallow>). A push sends what it takes the server to need, by the refs the server shows
+  (<https://git-scm.com/docs/gitprotocol-pack>), and `receive.hideRefs` keeps a ref from being shown
+  (<https://git-scm.com/docs/git-config>). Without that, the program's container test shows the push refused for "missing necessary
+  objects".
+- **What the host can write into Git's messages.** Git puts `remote: ` before each line that comes over the side band, and ends with
+  `fatal: remote error: ` and the host's text, line breaks included, for an `ERR` line
+  (<https://git-scm.com/docs/gitprotocol-common>, <https://git-scm.com/docs/gitprotocol-pack>). What the host's own shell writes comes
+  through SSH unchanged, so SSH's messages are kept in another file, and only the first `fatal:` line counts.
+- **Cleaning up.** `git gc --prune=<date>` removes what no ref names and is older (<https://git-scm.com/docs/git-gc>). After a push, Git
+  cleans up by itself, in the background unless `gc.autoDetach` is off (<https://git-scm.com/docs/git-config>).
+- **SHA-1.** Git has detected the known collision attack since 2.13
+  (<https://git-scm.com/docs/hash-function-transition>). A new attack would let a host swap a file of a signed commit in a
+  repository with SHA-1 ids. Repositories with SHA-256 ids don't have that question.
+
+## R11. What setting it up rests on
+
+Read on 2027-01-02.
+
+- **The repository's SSH address** comes from the host's API, never built from a name, since a self-hosted one often has another port or
+  host for SSH: `ssh_url` at GitHub (<https://docs.github.com/en/rest/repos/repos>) and in Forgejo's API
+  (<https://code.forgejo.org/swagger.v1.json>; Gitea's has the same field), `ssh_url_to_repo` at GitLab
+  (<https://docs.gitlab.com/api/projects/>).
+- **The key that Git signs with.** With `gpg.format=ssh`, it is the one in `user.signingKey` (a key or a path to one) or the first that
+  `gpg.ssh.defaultKeyCommand` prints (<https://git-scm.com/docs/git-config>). OpsCrew doesn't work that out itself: Git signs a test
+  tag, and the public key is read out of the signature, which has to contain it
+  (<https://github.com/openssh/openssh-portable/blob/master/PROTOCOL.sshsig>).
+- **The project's settings in another repository.** `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>` add settings to
+  one run of Git (same page, "Environment"), so the test tag is made outside the project.
+- **The timer.** When `OnBootSec=` is already over as the timer is started, its unit starts at once
+  (<https://www.freedesktop.org/software/systemd/man/latest/systemd.timer.html>).
+- **Whether the clock is kept right** is `NTPSynchronized`, which shows whether the kernel reports the time as synchronized
+  (<https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.timedate1.html>). It doesn't say how far off the clock
+  is, so the server's time is compared with this computer's too.

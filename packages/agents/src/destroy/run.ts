@@ -45,6 +45,7 @@ import {
   removeCreatedServers,
   settleEmptiedPool,
 } from "../provision/pool-removal";
+import { removeReadKeys } from "../release/signed";
 import { placeWords } from "../retarget/sides";
 import { readPendingRotation, rotationBegan, unfinishedRotation } from "../rotate/values-pending";
 import {
@@ -1183,6 +1184,9 @@ async function destroyDeployment(
     done: "The infrastructure is deleted.",
     reach: "a server",
   });
+  if (plan.deployment.signedReleases !== undefined) {
+    await removeReadKeys(deps, plan, { phase: "provision", services }, { last: true });
+  }
   if ((await forgetHostKeys(deps, [address?.ipv4, address?.ipv6])) > 0) {
     deps.reporter.info(`Removed the ${texts.noun}'s SSH host key from OpsCrew's known_hosts.`);
   }
