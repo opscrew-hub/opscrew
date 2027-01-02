@@ -1,6 +1,7 @@
 // `opscrew provision` for an app in the user's cluster, from the checks to the pull request
 // (feature 111, T11116 and T11117). The cluster, GitHub, Cloudflare and the engine are fakes.
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { findExecutable } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
@@ -10,14 +11,17 @@ import { describe, expect, it } from "vitest";
 import {
   clusterRecordPlanJson,
   clusterTunnelPlanJson,
+  FAKE_SOPS,
   FakeGitPlatform,
   FakeK8sCluster,
+  FakeSops,
   kubernetesProject,
   makeFacts,
   nextPostgresFacts,
   testKubernetesPlan,
 } from "../testing";
 import { runProvision } from "./run";
+import { OFFSITE_KEY_VARS } from "./storage";
 
 type Project = Awaited<ReturnType<typeof kubernetesProject>>;
 
@@ -459,6 +463,154 @@ describe.skipIf(!findExecutable("git"))("provision for a Kubernetes cluster", ()
       runProvision(deps, { publicImage: true, planOnly, services }),
     ).rejects.toMatchObject({ hint: expect.stringMatching(hint) });
     expect(await readFile(file, "utf8")).toBe("the user's own\n");
+  });
+
+  describe("with copies of the database's snapshots", () => {
+    const key = {
+      accessKeyId: fakeSecret("aws-access-key-id", "offsite"),
+      secretAccessKey: fakeSecret("aws-secret-access-key", "offsite"),
+    };
+    const env = {
+      [OFFSITE_KEY_VARS.accessKeyId]: key.accessKeyId,
+      [OFFSITE_KEY_VARS.secretAccessKey]: key.secretAccessKey,
+    };
+    const withCopies = (changes: Partial<DeployPlan> = {}) => {
+      const plan = testKubernetesPlan({ database: { sizeGb: 10 } });
+      return DeployPlanSchema.parse({
+        ...plan,
+        snapshots: {
+          schedule: { every: "daily" },
+          offsite: { provider: "hetzner", bucket: "shop-prod-backups", region: "fsn1" },
+        },
+        deploy: { ...plan.deploy, snapshots: true },
+        ...changes,
+      });
+    };
+    const withSops = (project: Project) => {
+      Object.assign(project.deps, { runner: new FakeSops().runner(project.deps.runner) });
+      project.deps.env.OPSCREW_SOPS_BIN = FAKE_SOPS;
+      return project;
+    };
+    const newKeyFile = async () =>
+      join(await mkdtemp(join(tmpdir(), "opscrew-age-key-")), "age.key");
+    /** Every text of the run that anyone but the cluster sees. */
+    const everything = async (project: Project, branch: string) =>
+      [
+        (await pushedText(project, branch)).text,
+        ...project.handler.requests.map(({ title, details }) => `${title}\n${details}`),
+        project.deps.reporter.text(),
+        JSON.stringify(project.deps.audit.entries),
+      ].join("\n");
+    const offsiteSecret = ({ cluster }: Pick<Project, "cluster">) =>
+      Object.fromEntries(
+        Object.entries(
+          (cluster.get("v1", "Secret", "shop-offsite")?.data ?? {}) as Record<string, string>,
+        ).map(([name, value]) => [name, Buffer.from(value, "base64").toString()]),
+      );
+
+    it("creates the bucket first, then the Secret its key is in, and shows neither", async () => {
+      const project = await kubernetesProject({
+        plan: withCopies(),
+        env,
+        engine: { changes: [], outputs: {} },
+      });
+      const { deps, services, handler, cluster, github } = withSops(project);
+      const keyOut = await newKeyFile();
+      const result = await runProvision(deps, {
+        publicImage: true,
+        services,
+        recovery: { keyOut: async () => keyOut },
+      });
+      expect(result.k8sApplied).toBe(true);
+      const secret = offsiteSecret(project);
+      expect(secret).toMatchObject({
+        OPSCREW_OFFSITE_ACCESS_KEY_ID: key.accessKeyId,
+        OPSCREW_OFFSITE_SECRET_ACCESS_KEY: key.secretAccessKey,
+      });
+      // Only the public half of the key that opens the copies.
+      const identity = (await readFile(keyOut, "utf8")).match(/AGE-SECRET-KEY-\S+/)?.[0] ?? "";
+      expect(identity).not.toBe("");
+      expect(secret.OPSCREW_OFFSITE_RECIPIENT).toMatch(/^age1/);
+      expect(JSON.stringify([...cluster.objects.values()])).not.toContain(identity);
+      expect(JSON.stringify(cluster.get("batch/v1", "CronJob", "shop-snapshot"))).toContain("dump");
+
+      const approval = handler.requests.find(({ kind }) => kind === "k8s-apply");
+      expect(approval?.details).toContain("The Secret shop-offsite holds the login to");
+      expect(approval?.details).toContain("never goes to the cluster");
+      const branch = github.pulls[0]?.head ?? "";
+      const { names } = await pushedText(project, branch);
+      expect(names).toEqual(
+        expect.arrayContaining([
+          "opscrew/infra/backups/main.tf",
+          "opscrew/k8s/snapshot-job.yaml",
+          "opscrew/.sops.yaml",
+        ]),
+      );
+      const all = await everything(project, branch);
+      for (const value of [key.accessKeyId, key.secretAccessKey, identity]) {
+        expect(all).not.toContain(value);
+      }
+    });
+
+    it("says in --plan-only what the cluster's plan waits for, and makes nothing", async () => {
+      const project = await kubernetesProject({
+        plan: withCopies(),
+        env,
+        engine: { changes: [], outputs: {} },
+      });
+      const { deps, services, cluster, engine } = project;
+      const result = await runProvision(deps, { planOnly: true, publicImage: true, services });
+      expect(result.later?.[0]?.why).toContain("the age key the snapshots are encrypted to");
+      expect(cluster.patchCalls).toEqual([]);
+      expect(engine.applied).toEqual([]);
+    });
+
+    it("stops before any change without the bucket's key", async () => {
+      const project = await kubernetesProject({ plan: withCopies() });
+      const { deps, services, cluster, handler } = project;
+      await expect(runProvision(deps, { publicImage: true, services })).rejects.toMatchObject({
+        code: "CREDENTIALS_MISSING",
+      });
+      expect(cluster.patchCalls).toEqual([]);
+      expect(handler.requests).toEqual([]);
+    });
+
+    it("makes the key and the recovery copy on GitLab too", async () => {
+      const cicd = { provider: "gitlab-ci", registry: "gitlab-registry", branch: "main" };
+      const project = await kubernetesProject({
+        plan: withCopies({
+          cicd: cicd as DeployPlan["cicd"],
+          snapshots: {
+            offsite: {
+              provider: "s3",
+              endpoint: "https://s3.example.com",
+              bucket: "theirs",
+              days: 30,
+            },
+          },
+        }),
+        env: {
+          ...env,
+          OPSCREW_REGISTRY_PULL_USER: "gitlab+deploy-token-1",
+          OPSCREW_REGISTRY_PULL_TOKEN: fakeSecret("generic-password", "pull"),
+        },
+      });
+      const { git, root, deps, bare } = withSops(project);
+      await git(root, "remote", "set-url", "origin", "git@gitlab.com:acme/shop.git");
+      await git(root, "remote", "set-url", "--push", "origin", bare);
+      const platform = Object.assign(new FakeGitPlatform(), {
+        restrictPipelineVariables: async () => undefined,
+      });
+      await runProvision(deps, {
+        services: { ...project.services, github: null, gitPlatform: platform.client },
+        recovery: { keyOut: newKeyFile },
+      });
+      expect(offsiteSecret(project)).toMatchObject({
+        OPSCREW_OFFSITE_ENDPOINT: "https://s3.example.com",
+        OPSCREW_OFFSITE_RECIPIENT: expect.stringMatching(/^age1/),
+      });
+      expect(await readFile(join(root, "opscrew/.sops.yaml"), "utf8")).toContain("age1");
+    });
   });
 
   it("points the domain at the Ingress controller, in no committed file, once it has an address", async () => {

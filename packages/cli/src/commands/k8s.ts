@@ -1,6 +1,10 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { readKubernetesHealth, releaseRunIdFromImage } from "@opscrew/agents";
+import {
+  readKubernetesHealth,
+  releaseRunIdFromImage,
+  snapshotBeforeClusterRelease,
+} from "@opscrew/agents";
 import {
   applyCiImageUpdate,
   assertNamespaceRbac,
@@ -45,6 +49,7 @@ interface CiDeployFlags {
   forceImageOnly?: boolean;
   workloads: string;
   releaseJob?: string;
+  snapshotJob?: string;
   login?: K8sCloudLogin;
 }
 
@@ -89,22 +94,21 @@ function parseWorkloads(raw: string): ParsedWorkload[] {
   });
 }
 
-async function loadReleaseJobManifest(
+/** The `Job` in the file `jobPath`, a `title` (`release Job`), for `namespace`. */
+async function readJobManifest(
   cwd: string,
-  releaseJobPath: string,
+  jobPath: string,
   namespace: string,
-  image: string,
+  title: string,
 ): Promise<K8sResource> {
-  const resolved = path.isAbsolute(releaseJobPath)
-    ? releaseJobPath
-    : path.resolve(cwd, releaseJobPath);
+  const resolved = path.isAbsolute(jobPath) ? jobPath : path.resolve(cwd, jobPath);
   let raw: string;
   try {
     raw = await readFile(resolved, "utf8");
   } catch (cause) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `Could not read release Job manifest at ${releaseJobPath}.`,
+      `Could not read ${title} manifest at ${jobPath}.`,
       { cause },
     );
   }
@@ -118,17 +122,24 @@ async function loadReleaseJobManifest(
   ) {
     throw new OpsCrewError(
       "INVALID_INPUT",
-      `Release Job manifest at ${releaseJobPath} must be a valid batch/v1 Job YAML object.`,
+      `${title[0]?.toUpperCase()}${title.slice(1)} manifest at ${jobPath} must be a valid batch/v1 Job YAML object.`,
     );
   }
+  return { ...parsed, metadata: { ...parsed.metadata, namespace } };
+}
 
-  const job = structuredClone(parsed);
+async function loadReleaseJobManifest(
+  cwd: string,
+  releaseJobPath: string,
+  namespace: string,
+  image: string,
+): Promise<K8sResource> {
+  const job = await readJobManifest(cwd, releaseJobPath, namespace, "release Job");
   const runId = releaseRunIdFromImage(image);
   const baseName = job.metadata.name.replace(/-[0-9a-f]{12}$/, "");
   const suffix = `-${runId}`;
   const maxBase = Math.max(1, 63 - suffix.length);
   job.metadata.name = `${baseName.slice(0, maxBase).replace(/-+$/, "")}${suffix}`;
-  job.metadata.namespace = namespace;
 
   // Stamp the exact pinned target image onto every container of the release Job.
   const spec = job.spec as Record<string, unknown> | undefined;
@@ -256,11 +267,13 @@ function registerCheck(k8s: Command, ctx: CliContext): void {
  * 1. Re-verifies single-namespace RBAC, absence of Argo CD / Flux markers and that OpsCrew made
  *    the workloads for this app and environment.
  * 2. Reads the currently deployed image digest for `previous_image=...` output.
- * 3. In `deploy` mode with `--release-job`, runs the release `Job` to completion BEFORE touching
+ * 3. In `deploy` mode with `--snapshot-job`, takes the snapshot of the databases first, unless the
+ *    image stays the same or is the app's first. One that fails stops the deploy.
+ * 4. In `deploy` mode with `--release-job`, runs the release `Job` to completion BEFORE touching
  *    any Deployment or CronJob (skipped in `rollback` mode).
- * 4. Updates ONLY `containers[].image` via SSA (`fieldManager=opscrew-ci&force=true`), never
+ * 5. Updates ONLY `containers[].image` via SSA (`fieldManager=opscrew-ci&force=true`), never
  *    pruning resources and never overwriting `fieldManager=opscrew`-owned fields.
- * 5. On the first deploy, starts the cron jobs OpsCrew created suspended until an image exists.
+ * 6. On the first deploy, starts the cron jobs OpsCrew created suspended until an image exists.
  */
 export function register(program: Command, ctx: CliContext): void {
   const k8s = program
@@ -295,6 +308,10 @@ export function register(program: Command, ctx: CliContext): void {
     .option(
       "--release-job <path>",
       "Path to rendered release-job.yaml (executed in deploy mode only; skipped on rollback)",
+    )
+    .option(
+      "--snapshot-job <path>",
+      "Path to rendered snapshot-job.yaml: the snapshot before the release (deploy mode only; skipped for the first image and an unchanged one)",
     )
     .addOption(loginOption())
     .action(async (flags: CiDeployFlags) => {
@@ -342,7 +359,29 @@ export function register(program: Command, ctx: CliContext): void {
         }
       }
 
-      // 3. In deploy mode, run the release Job to completion before patching workloads.
+      // Each Job may use up most of the login's hour, and the rollouts wait for the new pods. The job
+      // can still log in: GitHub gives a new token, and GitLab's lasts as long as the job may.
+      const relogin = async () => {
+        if (flags.login !== undefined) client = await resolveCiK8sClient(ctx, flags.login);
+      };
+
+      // 3. In deploy mode, the snapshot before anything changes.
+      if (flags.mode === "deploy" && flags.snapshotJob !== undefined) {
+        const taken = await snapshotBeforeClusterRelease(client, {
+          namespace: flags.namespace,
+          job: await readJobManifest(ctx.cwd, flags.snapshotJob, flags.namespace, "snapshot Job"),
+          image,
+          previous: previousImage === "" ? undefined : previousImage,
+          again: "deploy again",
+          wait,
+        });
+        if (taken !== undefined) {
+          ctx.stdout(ctx.redactor.redact(`${taken}\n`));
+          await relogin();
+        }
+      }
+
+      // 4. In deploy mode, run the release Job to completion before patching workloads.
       if (flags.mode === "deploy" && flags.releaseJob !== undefined) {
         const jobManifest = await loadReleaseJobManifest(
           ctx.cwd,
@@ -356,12 +395,10 @@ export function register(program: Command, ctx: CliContext): void {
             `Release Job ${jobResult.jobName} completed in ${jobResult.durationMs}ms.\n`,
           ),
         );
-        // It may have used up most of the login's hour, and the rollouts wait for the new pods. The
-        // job can still log in: GitHub gives a new token, and GitLab's lasts as long as the job may.
-        if (flags.login !== undefined) client = await resolveCiK8sClient(ctx, flags.login);
+        await relogin();
       }
 
-      // 4. Patch ONLY containers[].image for each listed workload via fieldManager=opscrew-ci.
+      // 5. Patch ONLY containers[].image for each listed workload via fieldManager=opscrew-ci.
       for (const workload of workloads) {
         await applyCiImageUpdate(client, {
           namespace: flags.namespace,
@@ -381,7 +418,7 @@ export function register(program: Command, ctx: CliContext): void {
         );
       }
 
-      // 5. After the app's first image, start the cron jobs that call the app.
+      // 6. After the app's first image, start the cron jobs that call the app.
       const started = await startWaitingCronJobs(client, {
         namespace: flags.namespace,
         ...owner,

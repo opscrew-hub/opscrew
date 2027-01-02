@@ -2,7 +2,7 @@
  * `opscrew snapshot [--skip <service>]...` (US1, FR-2401, FR-2402): a data snapshot of every service
  * with data and the app's SQLite volume, filed where the data lives (plan.md 1.): on the app's
  * servers through their `snapshot.sh` (each part on its own server, one id for all, D8), on this
- * computer, or in the user's Portainer through its Docker API. The online kinds are copied while
+ * computer, in the user's Portainer through its Docker API, or from their cluster (`./kubernetes`). The online kinds are copied while
  * they run; each stop-only service stops alone for its copy, after an approval naming it. A folder
  * with `snapshot: "stopped"` stops the app and the companions that mount it, which that approval
  * says (#617).
@@ -31,6 +31,7 @@ import {
   scriptCommand,
   serverHost,
 } from "./hosts";
+import { takeInCluster } from "./kubernetes";
 import { hostListing, mergeListings, type PlaceListing, portainerPlaceListing } from "./list";
 import {
   type PortainerPlace,
@@ -47,6 +48,7 @@ import {
   requireNoDeployOrMove,
   requireNoRetarget,
   type SnapshotRun,
+  type SnapshotTarget,
   snapshotRun,
   snapshotTarget,
   unseenDeployLines,
@@ -91,6 +93,13 @@ function partLine(
     : `${stop}, up to ${STOP_SECONDS} seconds to stop cleanly; its data, ${sizeText(size)}, is copied while it is stopped, and it starts again`;
 }
 
+/** Where the data of a target with one place is, in words. */
+const HERE: Readonly<Record<Exclude<SnapshotTarget, "servers">, string>> = {
+  computer: "on this computer",
+  portainer: "in your Portainer",
+  cluster: "in your cluster",
+};
+
 /**
  * The machines with data of `run`'s target and their parts, with `skip`'s left out; a machine
  * whose every part is skipped takes none, and only those that take one are returned.
@@ -110,7 +119,7 @@ function placesOf(run: SnapshotRun, skip: ReadonlySet<string>): Place[] {
       : [
           {
             server: APP_SERVER,
-            where: target === "portainer" ? "in your Portainer" : "on this computer",
+            where: HERE[target],
             parts: snapshotParts(plan),
           },
         ].filter((place) => place.parts.length > 0);
@@ -118,6 +127,13 @@ function placesOf(run: SnapshotRun, skip: ReadonlySet<string>): Place[] {
     throw new OpsCrewError(
       "INVALID_INPUT",
       `A snapshot of a mail server holds everything: a restore needs all of its parts, so --skip leaves none out. ${NOTHING_TAKEN}`,
+      { hint: `Run \`opscrew snapshot${flags}\` without --skip.` },
+    );
+  }
+  if (target === "cluster" && skip.size > 0) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `A snapshot in a cluster copies every database while it runs, so --skip leaves none out. ${NOTHING_TAKEN}`,
       { hint: `Run \`opscrew snapshot${flags}\` without --skip.` },
     );
   }
@@ -468,7 +484,7 @@ export async function takeSnapshot(
   deps: PhaseDeps,
   options: TakeSnapshotOptions = {},
 ): Promise<TakenSnapshot> {
-  const run = await snapshotRun(deps, options.services);
+  const run = await snapshotRun(deps, options.services, "snapshots");
   await requireNoUnmigratedRuntimeSwitch(deps, run.plan, `opscrew snapshot${run.flags}`, {
     flags: run.flags,
   });
@@ -483,7 +499,9 @@ export async function takeSnapshot(
     ? await takeOnOwnSwarm(run, (places[0] as Place).take, () => approveSummary(run, places, skip))
     : snapshotTarget(run) === "portainer"
       ? await takeInPortainer(run, places[0] as Place, skip)
-      : await takeOnHosts(run, places, skip);
+      : snapshotTarget(run) === "cluster"
+        ? await takeInCluster(run, () => approveSummary(run, places, skip))
+        : await takeOnHosts(run, places, skip);
   deps.reporter.success(`Took the snapshot ${taken.id} of ${run.environment} ${taken.where}.`);
   return taken;
 }

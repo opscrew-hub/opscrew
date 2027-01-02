@@ -93,6 +93,7 @@ export {
   assertOwnResources,
   isOwnResource,
   type K8sResourceOwner,
+  ownerSelector,
 } from "./ownership";
 export {
   buildImageOnlyPatch,

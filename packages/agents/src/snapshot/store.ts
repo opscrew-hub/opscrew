@@ -43,6 +43,7 @@ export const KIND_WORDS: Record<SnapshotKind, string> = {
   manual: "taken by hand",
   release: "taken before a release",
   scheduled: "taken on the schedule",
+  unknown: "whose kind only its encrypted record says",
   server: "of the whole server",
 };
 

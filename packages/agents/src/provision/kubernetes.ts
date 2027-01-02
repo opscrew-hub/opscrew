@@ -1,7 +1,9 @@
 import {
   applyK8s,
+  type K8sClient,
   type K8sPlanSecretInput,
   type K8sResource,
+  type K8sWaitOptions,
   k8sSecretAggregateHash,
   OPSCREW_FIELD_MANAGER,
   planK8s,
@@ -12,7 +14,9 @@ import {
   injectSecretHashAnnotation,
   isPlaceholderImageDigest,
   k8sAppSecretName,
+  k8sDatabaseName,
   k8sDatabaseSecret,
+  k8sOffsiteSecretName,
   k8sReleaseSecretName,
   k8sTunnelSecretName,
   kubernetesTarget,
@@ -25,6 +29,7 @@ import type { PhaseDeps } from "../context";
 import { kubernetesDisclosureLines } from "../design/kubernetes";
 import { approvalEntry, type PlanApproval, PlanRefusedError } from "../shared";
 import { approveAndWriteRenderedFiles } from "../shared/files";
+import { snapshotBeforeClusterRelease } from "../snapshot/kubernetes";
 import {
   deployedImage,
   describeK8sPlan,
@@ -36,6 +41,7 @@ import {
   writeKubernetesRecord,
 } from "./kubernetes-client";
 import { type AppManifests, renderAppManifests } from "./kubernetes-manifests";
+import { offsiteSecretNote } from "./kubernetes-offsite";
 import type { PullSecret } from "./kubernetes-registry";
 import { buildAppEnvironment } from "./secrets";
 import type { ProvisionOptions, ProvisionResult, ProvisionServices } from "./types";
@@ -80,6 +86,8 @@ export async function buildK8sSecrets(
   options: {
     tunnelToken?: string;
     pull?: K8sPlanSecretInput;
+    /** The login of the place the snapshots go to, and the key they are encrypted to. */
+    offsite?: () => Promise<Record<string, string>>;
     /** Only what the app's own pods read: no database's Secret, nor the release's. */
     appOnly?: true;
   } = {},
@@ -142,6 +150,16 @@ export async function buildK8sSecrets(
     planSecrets.push({ name: releaseSecret, type: "Opaque", values });
     secretValues[releaseSecret] = values;
   }
+  const offsiteSecret = k8sOffsiteSecretName(plan);
+  if (offsiteSecret !== undefined) {
+    if (options.offsite === undefined) {
+      throw new OpsCrewError("INTERNAL", `Nothing gives the Secret ${offsiteSecret} its values.`);
+    }
+    // Last: the recovery copy it may make has the values above in it.
+    const values = await options.offsite();
+    planSecrets.push({ name: offsiteSecret, type: "Opaque", values });
+    secretValues[offsiteSecret] = values;
+  }
   if (options.pull !== undefined) {
     planSecrets.push(options.pull);
     secretValues[options.pull.name] = { ...options.pull.values };
@@ -157,6 +175,8 @@ export interface KubernetesInput {
   readonly tunnelToken?: string;
   /** The Secret the pods pull the app's image with; absent, the namespace's stays as it is. */
   readonly pull?: PullSecret;
+  /** What the Secret of the snapshots' place holds, with `snapshots.offsite` in the plan. */
+  readonly offsite?: () => Promise<Record<string, string>>;
   /** The command again for this environment (`opscrew provision --env staging`). */
   readonly command?: string;
 }
@@ -194,6 +214,68 @@ function awaitingDeployments(manifests: readonly K8sResource[]): Set<string> {
         : [],
     ),
   );
+}
+
+/** Whether the Secret `name` in the namespace holds exactly `values` already. */
+async function holdsAlready(
+  client: K8sClient,
+  namespace: string,
+  name: string,
+  values: Readonly<Record<string, string>>,
+): Promise<boolean> {
+  const live = await client.getResource(namespace, { apiVersion: "v1", kind: "Secret", name });
+  const data = (live as { data?: Record<string, string> } | undefined)?.data;
+  return (
+    data !== undefined &&
+    Object.entries(values).every(
+      ([key, value]) => data[key] === Buffer.from(value, "utf8").toString("base64"),
+    )
+  );
+}
+
+/**
+ * With `deploy.snapshots: true`, the snapshot before this run starts another version of the app. One
+ * that fails stops the run with nothing applied.
+ */
+async function releaseSnapshot(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  input: {
+    client: K8sClient;
+    bundle: AppManifests["bundle"];
+    secrets: BuiltK8sSecrets;
+    image: string | undefined;
+    previous: string | undefined;
+    command: string;
+    wait: K8sWaitOptions | undefined;
+  },
+): Promise<void> {
+  const { client, secrets, image, previous } = input;
+  const job = input.bundle.snapshotJob as unknown as K8sResource | undefined;
+  if (job === undefined || image === undefined) return;
+  if (previous === undefined || previous === image) return;
+  const { namespace } = kubernetesTarget(plan);
+  const needs = [
+    ...kubernetesDatabases(plan).map((service) => k8sDatabaseName(plan, service)),
+    k8sOffsiteSecretName(plan) ?? [],
+  ].flat();
+  for (const name of needs) {
+    if (await holdsAlready(client, namespace, name, secrets.secretValues[name] ?? {})) continue;
+    deps.reporter.warn(
+      `No snapshot is taken before this release: what it needs (the Secret ${name}) only comes into the namespace, or changes, with this run.`,
+    );
+    return;
+  }
+  deps.reporter.step("Taking a snapshot before the release");
+  const taken = await snapshotBeforeClusterRelease(client, {
+    namespace,
+    job,
+    image,
+    previous,
+    again: `run \`${input.command}\` again`,
+    wait: input.wait,
+  });
+  if (taken !== undefined) deps.reporter.info(deps.redactor.redact(taken));
 }
 
 /** What the plan says before the app's first image exists. */
@@ -244,7 +326,9 @@ export async function provisionKubernetes(
   const secrets = await buildK8sSecrets(deps, plan, valueKey, services, {
     ...(input.tunnelToken !== undefined && { tunnelToken: input.tunnelToken }),
     ...(input.pull !== undefined && { pull: input.pull.secret }),
+    ...(input.offsite !== undefined && { offsite: input.offsite }),
   });
+  const offsiteSecret = k8sOffsiteSecretName(plan);
 
   // 3. The plan.
   deps.reporter.step(`Planning Kubernetes workloads in namespace "${target.namespace}"`);
@@ -301,6 +385,7 @@ export async function provisionKubernetes(
     [
       describeK8sPlan({ ...planned, warnings }, plan),
       ...(input.pull === undefined ? [] : [input.pull.note]),
+      ...(offsiteSecret === undefined ? [] : [offsiteSecretNote(plan, offsiteSecret)]),
       ...(awaitingFirstImage ? [FIRST_DEPLOY_NOTE] : []),
     ].join("\n"),
   );
@@ -340,6 +425,15 @@ export async function provisionKubernetes(
     });
   }
   await deps.approvals.assertApprovedK8sPlan(planned.hash, { allowDestroy: planned.hasDestroy });
+  await releaseSnapshot(deps, plan, {
+    client,
+    bundle,
+    secrets,
+    image,
+    previous: deployedImage(manifests.live),
+    command,
+    wait: k8sServices?.wait,
+  });
   deps.reporter.step(`Applying Kubernetes manifests to namespace "${target.namespace}"`);
   const applied = await applyK8s(client, planned.plan, {
     approvedHash: planned.hash,

@@ -20,6 +20,7 @@ import {
   isCloudProvider,
   isHostingTarget,
   isServerlessTarget,
+  kubernetesDatabases,
   type Requirements,
   snapshotStopOf,
 } from "@opscrew/plan-schema";
@@ -85,12 +86,15 @@ function ownsData(plan: Pick<DeployPlan, "target">): boolean {
  *   {@link scheduleCopiesNothing}), and when the plan has no copy,
  *   one kept 90 days in the bucket `<app>-<env>-backups` on Cloudflare R2 when the domain is there
  *   (the other providers need a region, which only the user knows here).
+ *
+ * In the user's cluster: {@link withClusterSnapshots}.
  */
 export function withDesignedSnapshots(
   plan: DeployPlan,
   previous: DeployPlan | undefined,
   requirements: Pick<Requirements, "dataCriticality">,
 ): DeployPlan {
+  if (plan.target.provider === "kubernetes") return withClusterSnapshots(plan, previous);
   const { snapshots: _fresh, ...rest } = plan;
   if (previous !== undefined && previous.target.provider === plan.target.provider) {
     const kept = onSwarm(plan) ? withoutOffsite(previous.snapshots) : previous.snapshots;
@@ -107,7 +111,6 @@ export function withDesignedSnapshots(
   // A hosting account's snapshots are dumps the agent on the account takes (ADR 0030 D5).
   const allowed =
     plan.target.provider !== "localhost" &&
-    plan.target.provider !== "kubernetes" &&
     !isServerlessTarget(plan.target) &&
     !isHostingTarget(plan.target) &&
     plan.environment?.previews === undefined;
@@ -148,6 +151,53 @@ export function withDesignedSnapshots(
     ...(offsite === undefined ? {} : { offsite }),
   };
   return Object.keys(snapshots).length === 0 ? rest : { ...rest, snapshots };
+}
+
+/**
+ * `plan` for the user's cluster with the snapshot settings of the previous plan it can have: all of
+ * them from a plan for a cluster, the off-site place from another target's, and the user's
+ * `deploy.snapshots`, which needs that place. None without a database of OpsCrew's there.
+ */
+function withClusterSnapshots(plan: DeployPlan, previous: DeployPlan | undefined): DeployPlan {
+  const { snapshots: _fresh, ...rest } = plan;
+  if (previous === undefined || kubernetesDatabases(plan).length === 0) return rest;
+  const offsite = previous.snapshots?.offsite;
+  const snapshots =
+    previous.target.provider === "kubernetes" ? previous.snapshots : offsite && { offsite };
+  const release = previous.deploy.snapshots;
+  const kept = release === false || (release === true && offsite !== undefined);
+  return {
+    ...rest,
+    ...(snapshots === undefined ? {} : { snapshots }),
+    ...(kept ? { deploy: { ...plan.deploy, snapshots: release } } : {}),
+  };
+}
+
+/** What design says of the previous plan's snapshot settings a plan for a cluster can't have. */
+export function clusterSnapshotNote(
+  plan: DeployPlan,
+  previous: DeployPlan | undefined,
+): string | undefined {
+  if (plan.target.provider !== "kubernetes" || previous === undefined) return undefined;
+  const settings: [name: string, before: boolean, now: boolean][] = (
+    [
+      ["snapshots.schedule", (of) => of.snapshots?.schedule],
+      ["snapshots.offsite", (of) => of.snapshots?.offsite],
+      ["snapshots.drills", (of) => of.snapshots?.drills],
+      ["deploy.snapshots", (of) => of.deploy.snapshots || undefined],
+      ["deploy.keepSnapshots", (of) => of.deploy.keepSnapshots],
+    ] satisfies [string, (of: DeployPlan) => unknown][]
+  ).map(([name, of]) => [name, of(previous) !== undefined, of(plan) !== undefined]);
+  const gone = settings.filter(([, before, now]) => before && !now).map(([name]) => name);
+  if (gone.length === 0) return undefined;
+  const why =
+    kubernetesDatabases(plan).length === 0
+      ? "OpsCrew runs no database in your cluster now, so there is nothing to copy."
+      : "no snapshot stays in a cluster. `opscrew snapshot offsite on` sets where they go, and `opscrew snapshot schedule` when they are taken.";
+  const copies = gone.includes("snapshots.offsite")
+    ? " OpsCrew deletes none of the copies made so far."
+    : "";
+  return `Took ${listText(gone)} out of ${planFile(plan)}: ${why}${copies}`;
 }
 
 /**
@@ -258,7 +308,9 @@ export function snapshotDesignLines(plan: DeployPlan, flags: string): string[] {
   const where =
     onSwarm(plan) && plan.target.provider === "portainer"
       ? "the Portainer Swarm data node (static non-Git stack, no Docker socket or Portainer token)"
-      : onSwarm(plan)
+      : plan.target.provider === "kubernetes"
+        ? "your cluster"
+        : onSwarm(plan)
         ? "the Swarm manager data node (systemd timer)"
         : plan.target.provider === "portainer"
           ? "the Portainer host"

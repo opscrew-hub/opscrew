@@ -22,6 +22,7 @@ import {
   type DeployPlan,
   isHostingTarget,
   snapshotFolders,
+  snapshotOffsiteOf,
   snapshotScheduleOf,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
@@ -33,6 +34,7 @@ import { scheduleCloudSnapshots, snapshotsAtCloud } from "./cloud";
 import { drillCommandText } from "./drill-core";
 import { appStopsText, notCopiedText, stoppedVolumes } from "./folders";
 import { dataServers } from "./hosts";
+import { placeText } from "./kubernetes";
 import { type SnapshotRun, snapshotRun, snapshotTarget } from "./run";
 import {
   provisionLine,
@@ -63,6 +65,10 @@ export function everyText(every: string): string {
 export function scheduleText(plan: Pick<DeployPlan, "snapshots" | "storage" | "target">): string {
   const schedule = snapshotScheduleOf(plan);
   if (schedule === undefined) return "off";
+  const copies = snapshotOffsiteOf(plan);
+  if (plan.target.provider === "kubernetes" && copies !== undefined) {
+    return `${everyText(schedule.every)}, each kept ${copies.days} days`;
+  }
   const { stop } = schedule;
   const folders = snapshotFolders(plan, "stopped").map(({ name }) => name);
   return [
@@ -171,6 +177,7 @@ function folderLines(plan: DeployPlan): string[] {
 /** Where provision puts the schedule, or takes it away from. */
 function where(plan: DeployPlan): string {
   if (plan.target.provider === "portainer") return "the app's stack in your Portainer";
+  if (plan.target.provider === "kubernetes") return "your cluster";
   return isHostingTarget(plan.target)
     ? "the agent's settings on the hosting account"
     : "the server";
@@ -206,7 +213,7 @@ export async function snapshotScheduleOn(
   deps: PhaseDeps,
   options: ScheduleOnOptions = {},
 ): Promise<SnapshotSettingChange> {
-  const run = await snapshotRun(deps);
+  const run = await snapshotRun(deps, {}, "snapshots");
   const { plan } = run;
   if (snapshotsAtCloud(run)) return scheduleCloudSnapshots(run, options);
   requireSettingsPlace(run, "schedule", "take scheduled snapshots");
@@ -233,13 +240,19 @@ export async function snapshotScheduleOn(
     );
   }
   const current = snapshotScheduleOf(plan);
+  const cluster = snapshotTarget(run) === "cluster";
   const stop = options.stop === undefined ? (current?.stop ?? []) : [...new Set(options.stop)];
   const after = withSnapshotSetting(
     plan,
     "schedule",
     {
       every: options.every ?? current?.every ?? "weekly",
-      keep: options.keep ?? current?.keep ?? 4,
+      // A cluster counts none (its copies expire), and the schema says so for one given.
+      ...(cluster
+        ? options.keep === undefined
+          ? {}
+          : { keep: options.keep }
+        : { keep: options.keep ?? current?.keep ?? 4 }),
       ...(stop.length === 0 ? {} : { stop }),
     },
     "take scheduled snapshots",
@@ -252,7 +265,9 @@ export async function snapshotScheduleOn(
       `Scheduled snapshots of ${run.environment}'s data (snapshots.schedule in ${planFile(plan)}): ${scheduleText(plan)} → ${scheduleText(after)}.`,
       ...(left === undefined ? [] : [left]),
       ...folderLines(after),
-      "Each stays on the machine that holds the data, as the snapshots by hand do.",
+      cluster
+        ? `None stays in the cluster: each is ${placeText(after)}, as the snapshots by hand do.`
+        : "Each stays on the machine that holds the data, as the snapshots by hand do.",
       provisionLine(run, `put the schedule on ${where(after)}`),
     ],
     `Scheduled snapshots of ${run.environment}'s data are already ${scheduleText(plan)}.`,
@@ -264,7 +279,7 @@ export async function snapshotScheduleOn(
  * snapshots it took stay until deleted, and the lines say so and to run provision.
  */
 export async function snapshotScheduleOff(deps: PhaseDeps): Promise<SnapshotSettingChange> {
-  const run = await snapshotRun(deps);
+  const run = await snapshotRun(deps, {}, "snapshots");
   const { plan } = run;
   refuseOnCloud(
     plan,
@@ -290,7 +305,7 @@ export async function snapshotScheduleOff(deps: PhaseDeps): Promise<SnapshotSett
             `The scheduled restore drills (snapshots.drills.schedule) go too: each one proves the latest scheduled snapshot. ${byHandLine(run)}`,
           ]
         : []),
-      `The scheduled snapshots already taken stay until you delete them with \`opscrew snapshot delete <id>${run.flags}\`; \`opscrew snapshot list${run.flags}\` lists them.`,
+      `The scheduled snapshots already taken stay until ${snapshotTarget(run) === "cluster" ? "they are too old or " : ""}you delete them with \`opscrew snapshot delete <id>${run.flags}\`; \`opscrew snapshot list${run.flags}\` lists them.`,
       provisionLine(run, `take the schedule off ${where(plan)}`),
     ],
     `Scheduled snapshots of ${run.environment}'s data are already off.`,
@@ -344,7 +359,7 @@ export async function snapshotDrillScheduleOn(
   deps: PhaseDeps,
   options: DrillScheduleOnOptions = {},
 ): Promise<SnapshotSettingChange> {
-  const run = await snapshotRun(deps);
+  const run = await snapshotRun(deps, {}, "snapshots");
   const { plan } = run;
   refuseDrillSchedule(run);
   refuseMailDrill(plan, `opscrew snapshot drill schedule on${run.flags}`, run.flags);
@@ -419,7 +434,7 @@ async function drillScheduleOnAccount(
  * by hand stay, and the lines say so and to run provision.
  */
 export async function snapshotDrillScheduleOff(deps: PhaseDeps): Promise<SnapshotSettingChange> {
-  const run = await snapshotRun(deps);
+  const run = await snapshotRun(deps, {}, "snapshots");
   const { plan } = run;
   refuseDrillSchedule(run);
   const current = plan.snapshots?.drills?.schedule;

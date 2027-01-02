@@ -31,6 +31,7 @@ import {
 } from "./plan-apply";
 import { deploymentRenderContext } from "./render";
 import { provisionEngine } from "./steps";
+import { BACKUPS_PLAN_SUFFIX } from "./storage";
 import type { ProvisionOptions } from "./types";
 
 /** The Ingress controller's public address, when the cluster doesn't say it. */
@@ -186,7 +187,8 @@ async function savedPlan(
   for (const hash of hashes) {
     const saved = await findSavedPlan(deps.paths, hash);
     if (saved === undefined || saved.appliedAt !== undefined) continue;
-    if (!saved.planFile.endsWith(ROTATION_PLAN_SUFFIX)) return hash;
+    const others = [ROTATION_PLAN_SUFFIX, BACKUPS_PLAN_SUFFIX];
+    if (!others.some((suffix) => saved.planFile.endsWith(suffix))) return hash;
   }
   return undefined;
 }

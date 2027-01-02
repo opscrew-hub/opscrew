@@ -107,14 +107,10 @@ export class K8sReleaseJobError extends OpsCrewError {
     next = RELEASE_WORDS.fix,
     { title, unchanged }: Pick<JobWords, "title" | "unchanged"> = RELEASE_WORDS,
   ) {
-    super(
-      "COMMAND_FAILED",
-      `${title} "${jobName}" failed (${reason}). ${unchanged}`,
-      {
-        // The hint is what every command prints, the pipeline's `k8s ci-deploy` among them.
-        hint: `${next} ${redactedLogs === "" ? "The Job left no log." : `The Job's log:\n${redactedLogs}`}`,
-      },
-    );
+    super("COMMAND_FAILED", `${title} "${jobName}" failed (${reason}). ${unchanged}`, {
+      // The hint is what every command prints, the pipeline's `k8s ci-deploy` among them.
+      hint: `${next} ${redactedLogs === "" ? "The Job left no log." : `The Job's log:\n${redactedLogs}`}`,
+    });
     this.name = "K8sReleaseJobError";
     this.jobName = jobName;
     this.reason = reason;
@@ -344,11 +340,9 @@ export async function assertNoOtherRelease(
     (job) => job.metadata.name !== manifest.metadata.name && isJobActive(job),
   );
   if (other === undefined) return;
-  throw new OpsCrewError(
-    "PHASE_PRECONDITION",
-    words.beside(namespace, other.metadata.name),
-    { hint: waitHint(namespace, other, words) },
-  );
+  throw new OpsCrewError("PHASE_PRECONDITION", words.beside(namespace, other.metadata.name), {
+    hint: waitHint(namespace, other, words),
+  });
 }
 
 /** How long a finished `Job` of the same name may take to go before the deploy stops. */
@@ -460,7 +454,10 @@ async function runJob(
   words: JobWords,
 ): Promise<ReleaseJobResult> {
   if (jobManifest.apiVersion !== "batch/v1" || jobManifest.kind !== "Job") {
-    throw new OpsCrewError("INVALID_INPUT", `The ${words.title}'s manifest must be a batch/v1 Job.`);
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `The ${words.title}'s manifest must be a batch/v1 Job.`,
+    );
   }
   const jobName = jobManifest.metadata.name;
   const now = options.now ?? Date.now;

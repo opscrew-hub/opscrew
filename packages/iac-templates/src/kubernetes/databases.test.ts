@@ -306,7 +306,9 @@ describe("a database in the app's namespace", () => {
   it("refuses another version than the one OpsCrew runs, as a server does", () => {
     const base = clusterPlan();
     const plan = { ...base, services: base.services.map((s) => ({ ...s, version: "15" })) };
-    expect(() => renderKubernetesDatabases(plan)).toThrow(/asks for PostgreSQL 15 \(the service db\)/);
+    expect(() => renderKubernetesDatabases(plan)).toThrow(
+      /asks for PostgreSQL 15 \(the service db\)/,
+    );
   });
 
   it("commits a file for each object, with no password and no budget that blocks a drain (D5)", () => {

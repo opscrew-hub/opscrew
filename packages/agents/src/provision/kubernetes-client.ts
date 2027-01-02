@@ -449,7 +449,7 @@ function databaseNotes(planResult: PlanK8sResult, plan: DeployPlan): string[] {
   }
   if (databases.length > 0 && planResult.plan.action === "apply") {
     notes.push(
-      ...kubernetesDatabaseLines(kubernetesTarget(plan), databases),
+      ...kubernetesDatabaseLines(kubernetesTarget(plan), databases, plan.snapshots),
       `The deploy pipeline's login can change the database and delete its volume, as OpsCrew's own can. Whoever takes the pipeline over can delete the data, and the copies too if their bucket's key is in the namespace: turn on versioning in that bucket.`,
     );
   }

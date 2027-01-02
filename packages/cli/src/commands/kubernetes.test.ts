@@ -19,6 +19,7 @@ import {
   K8S_CLI_PACKAGE_SPEC,
   renderKubernetesGitLabPipeline,
   renderKubernetesWorkflow,
+  renderSnapshotJob,
 } from "@opscrew/iac-templates";
 import { DeployPlanSchema, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
@@ -547,6 +548,79 @@ describe("Kubernetes CLI commands (T11112)", () => {
     ]);
     expect(cluster.patchCalls.length).toBeGreaterThan(patched);
   });
+
+  it.each(["Complete", "Failed"] as const)(
+    "takes the snapshot before the release, and stops there when it fails (%s)",
+    async (releaseJobOutcome) => {
+      const about = {
+        id: "20261106T190000Z",
+        kind: "release",
+        taken: "2026-11-06T19:00:00Z",
+        version: TEST_K8S_IMAGE.split("@")[1],
+        services: [{ name: "db", kind: "postgres", file: "db.dump", size: 7 }],
+      };
+      const cluster = new FakeK8sCluster({
+        namespace: "shop-prod",
+        releaseJobOutcome,
+        releaseJobLogs:
+          releaseJobOutcome === "Complete"
+            ? `opscrew-snapshot ${JSON.stringify(about)}\n`
+            : "OpsCrew: the dump of db failed; the reason is above.\n",
+      });
+      const { project: temp, env } = await setupKubernetesProject({ cluster });
+      const provisioned = makeCtx(temp, env, cluster);
+      const plan = DeployPlanSchema.parse({
+        ...testKubernetesPlan({ namespace: "shop-prod", database: { sizeGb: 1 } }),
+        snapshots: { offsite: { provider: "hetzner", bucket: "shop-backups", region: "fsn1" } },
+      });
+      const hash = async () => {
+        const ctx = makeCtx(temp, env, cluster);
+        expect(await run(ctx, "provision", "--plan-only", "--public-image", "--yes")).toBe(0);
+        return ctx.output.match(/--approve ([0-9a-f]{64})/)?.[1] ?? "";
+      };
+      expect(
+        await run(provisioned, "provision", "--approve", await hash(), "--public-image", "--yes"),
+        provisioned.errors,
+      ).toBe(0);
+      await writeFile(
+        path.join(temp.root, "snapshot-job.yaml"),
+        JSON.stringify(renderSnapshotJob(plan, "release")),
+      );
+      const deploy = async (mode: string, image: string) => {
+        const ctx = makeCtx(temp, env, cluster);
+        const code = await run(
+          ctx,
+          ...["k8s", "ci-deploy", "--namespace", "shop-prod", "--app", "shop", "--env", "prod"],
+          ...["--image", image, "--mode", mode, "--force-image-only"],
+          ...["--workloads", "Deployment/shop-web=web", "--snapshot-job", "snapshot-job.yaml"],
+        );
+        return { code, text: `${ctx.output}${ctx.errors}` };
+      };
+      const jobs = () => [...cluster.objects.values()].filter(({ kind }) => kind === "Job");
+      const patched = cluster.patchCalls.length;
+      // Nothing to copy for an image that runs already, nor on a rollback.
+      expect((await deploy("deploy", TEST_K8S_IMAGE)).code).toBe(0);
+      expect((await deploy("rollback", TEST_K8S_IMAGE)).code).toBe(0);
+      expect(jobs()).toEqual([]);
+      const before = cluster.patchCalls.length;
+      expect(before).toBeGreaterThan(patched);
+
+      const { code, text } = await deploy("deploy", TEST_K8S_IMAGE_CI);
+      expect(jobs().map(({ metadata }) => metadata.name)).toEqual([
+        `shop-snapshot-${"3".repeat(12)}`,
+      ]);
+      if (releaseJobOutcome === "Complete") {
+        expect(code, text).toBe(0);
+        expect(text).toContain("Took the snapshot 20261106T190000Z before the release.");
+        expect(cluster.patchCalls.length).toBeGreaterThan(before);
+      } else {
+        expect(code).toBe(1);
+        expect(text).toContain("the dump of db failed");
+        expect(text).toContain("set deploy.snapshots to false");
+        expect(cluster.patchCalls.length).toBe(before);
+      }
+    },
+  );
 
   it("runs no release command and changes no image while a workload isn't the app's own", async () => {
     const { project: temp, env, cluster } = await setupKubernetesProject();

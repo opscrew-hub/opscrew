@@ -18,6 +18,7 @@ import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import {
   k8sAppSecretName,
   k8sDatabaseName,
+  k8sOffsiteSecretName,
   k8sRegistrySecretName,
   k8sReleaseSecretName,
   k8sTunnelSecretName,
@@ -26,6 +27,7 @@ import {
   requireKubernetesSupport,
 } from "@opscrew/iac-templates";
 import {
+  backupsBucketOf,
   type DeployPlan,
   kubernetesDatabases,
   onGitHub,
@@ -45,6 +47,7 @@ import { deploySetupDependabot } from "./dependabot";
 import {
   checkOwnRunner,
   type GitPlatformSetup,
+  platformRecoveryCopyFiles,
   prepareFirstRecoveryKey,
   publishPlatformDeployment,
   removeGitHubWorkflow,
@@ -70,6 +73,7 @@ import {
 } from "./kubernetes-dns";
 import { type WorkflowLogin, workflowLogin } from "./kubernetes-login";
 import { dockerfileUid, renderAppManifests } from "./kubernetes-manifests";
+import { type ClusterOffsite, clusterOffsite } from "./kubernetes-offsite";
 import { pullSecret } from "./kubernetes-registry";
 import { requireClusterValues } from "./kubernetes-values";
 import { follows } from "./plan-steps";
@@ -92,6 +96,7 @@ import {
   reportPausedMerge,
   withLearnedZone,
 } from "./steps";
+import { offsitePreflight, requireR2Cloudflare } from "./storage";
 import type { LaterPlan, ProvisionOptions, ProvisionResult } from "./types";
 
 /** What the deploy secrets' record names instead of a server's address. */
@@ -121,20 +126,22 @@ const coordinates = ({ github, platform }: Repository) =>
  *    Cloudflare's and the cluster's access, the pipeline's own login to the namespace, the login
  *    the pods pull the image with, and that this computer has the app's values.
  * 2. With a Cloudflare Tunnel, the tunnel (`iac-apply`): its connector needs the token.
- * 3. The namespace's resources (`k8s-apply`). Before the app's first image exists its pods wait.
- * 4. With the domain's record at the Ingress controller, that record (`iac-apply`), once the
+ * 3. With copies of the databases' snapshots, the bucket they go to when OpsCrew plans it (`iac-apply`).
+ * 4. The namespace's resources (`k8s-apply`). Before the app's first image exists its pods wait.
+ * 5. With the domain's record at the Ingress controller, that record (`iac-apply`), once the
  *    controller gave the app an address. With another DNS provider, the record to add.
- * 5. The pipeline and the committed manifests, the secrets the pipeline reads (each named in the
+ * 6. The pipeline and the committed manifests, the secrets the pipeline reads (each named in the
  *    approval), the scheduled check's, and the pull request that deploys the app when it is merged.
  *
  * With `--plan-only` it shows and saves each plan it can make, and changes nothing.
  */
 export async function provisionKubernetesApp(
   deps: PhaseDeps,
-  options: ProvisionOptions,
+  given: ProvisionOptions,
   input: KubernetesProvisionInput,
 ): Promise<ProvisionResult> {
   const { git, requirements } = input;
+  let options = given;
   const services = options.services ?? {};
   const planOnly = options.planOnly === true;
   const stores = options.secrets !== false;
@@ -155,13 +162,21 @@ export async function provisionKubernetesApp(
   const repository = await repositoryOf(deps, plan, options, git);
   const { github, platform } = repository;
   const cloudflare =
-    kubernetesCloudflare(plan) === undefined
+    kubernetesCloudflare(plan) === undefined && backupsBucketOf(plan)?.provider !== "r2"
       ? undefined
       : await setupCloudflare(deps, plan, services);
   ({ plan } = withLearnedZone(deps, plan, cloudflare, command));
+  requireR2Cloudflare(plan, cloudflare);
   const resolved = await resolveK8sClient(deps, plan, services.kubernetes);
   await checkNamespace(deps, plan, options, resolved, command);
   await requireAppValues(deps, plan, options, { repository, resolved, command });
+  const asked = await offsitePreflight(deps, plan, services, {
+    command,
+    planOnly,
+    recovery: options.recovery,
+    ...(options.rotateStorageKey === true ? { rotate: true } : {}),
+  });
+  if (asked.recovery !== undefined) options = { ...options, recovery: asked.recovery };
   const login = stores ? await pipelineLogin(deps, plan, options, resolved) : undefined;
   const pull = await pullSecret(deps, plan, {
     client: resolved.client,
@@ -228,15 +243,48 @@ export async function provisionKubernetesApp(
     }
   }
 
-  // 3. The namespace's resources.
+  // 3. The bucket the databases' snapshots go to, and the Secret with its login.
+  const offsite = await clusterOffsite(deps, options, {
+    ...edge,
+    cloudflare,
+    asked,
+    makeCopy:
+      github ??
+      (async () => ({
+        files: await platformRecoveryCopyFiles(
+          deps,
+          {
+            git,
+            setup: platform,
+            plan,
+            push,
+            phase: "provision",
+            ...(firstKey?.store === undefined ? {} : { firstKey: firstKey.store }),
+          },
+          options.recovery,
+        ),
+      })),
+  });
+  const bucketHash =
+    offsite?.backupsPlanHash === undefined ? {} : { backupsPlanHash: offsite.backupsPlanHash };
+  if (planOnly && offsite?.waits !== undefined) {
+    follows(deps, later, {
+      plan: "the plan for your cluster",
+      why: `The plan for your cluster needs ${offsite.waits}: run the command without --plan-only.`,
+    });
+    return { applied: false, outputs: {}, ...planHashOf(dns), ...bucketHash, later };
+  }
+
+  // 4. The namespace's resources.
   const cluster = await provisionKubernetes(deps, plan, options, {
     resolved,
     pull,
     command,
+    ...(offsite !== undefined && { offsite: offsite.values }),
     ...(dns?.tunnelToken !== undefined && { tunnelToken: dns.tunnelToken }),
   });
 
-  // 4. The domain's record, at the address the Ingress controller gave the app.
+  // 5. The domain's record, at the address the Ingress controller gave the app.
   if (cloudflare !== undefined && kubernetesCloudflare(plan) === "record") {
     const found = await ingressAddress(
       deps,
@@ -278,11 +326,12 @@ export async function provisionKubernetesApp(
     return {
       ...cluster.result,
       ...planHashOf(dns),
+      ...bucketHash,
       ...(later.length > 0 && { later }),
     };
   }
 
-  // 5. The pipeline, its secrets and the pull request.
+  // 6. The pipeline, its secrets and the pull request.
   const approvals = [
     ...(dns?.result.approval === undefined ? [] : [approvalEntry(dns.result.approval)]),
     ...(cluster.approval === undefined ? [] : [cluster.approval]),
@@ -291,6 +340,7 @@ export async function provisionKubernetesApp(
   return {
     ...cluster.result,
     ...planHashOf(dns),
+    ...bucketHash,
     applied: cluster.result.applied || dns?.result.applied === true,
     outputs: { ...publicOutputs(dns?.result.outputs ?? {}), ...cluster.result.outputs },
     ...(await publishPipeline(deps, options, {
@@ -305,6 +355,7 @@ export async function provisionKubernetesApp(
       login,
       branch,
       firstKey: firstKey?.store,
+      offsite,
     })),
   };
 }
@@ -400,7 +451,7 @@ async function checkNamespace(
     k8sRegistrySecretName(plan),
     ...(kubernetesTarget(plan).tunnel === undefined ? [] : [k8sTunnelSecretName(plan)]),
     ...kubernetesDatabases(plan).map((service) => k8sDatabaseName(plan, service)),
-    ...[k8sReleaseSecretName(plan) ?? []].flat(),
+    ...[k8sReleaseSecretName(plan) ?? [], k8sOffsiteSecretName(plan) ?? []].flat(),
   ];
   await assertOwnResources(
     client,
@@ -471,7 +522,7 @@ function recorded(
   };
 }
 
-/** Step 5 of {@link provisionKubernetesApp}. */
+/** Step 6 of {@link provisionKubernetesApp}. */
 async function publishPipeline(
   deps: PhaseDeps,
   options: ProvisionOptions,
@@ -485,6 +536,7 @@ async function publishPipeline(
     login: WorkflowLogin | undefined;
     branch: Awaited<ReturnType<typeof deployBranchFor>>;
     firstKey: Awaited<ReturnType<typeof prepareFirstRecoveryKey>>["store"];
+    offsite: ClusterOffsite | undefined;
   },
 ): Promise<Partial<ProvisionResult>> {
   const { plan, git, repository, command, cluster, dns, login } = input;
@@ -567,10 +619,12 @@ async function publishPipeline(
   const paths = [
     ...cluster.manifests.files.map(({ path }) => path),
     ...(dns?.files ?? []).map(({ path }) => path),
+    ...(input.offsite?.files ?? []).map(({ path }) => path),
     ...files.map(({ path }) => path),
     ...check.removed,
     ...(await removeGitHubWorkflow(deps, plan)),
   ];
+  const recoveryCopy = input.offsite?.recoveryCopy();
   const publishing = {
     git,
     plan,
@@ -579,6 +633,7 @@ async function publishPipeline(
     secretsStored,
     phase,
     ...(options.recovery !== undefined ? { recovery: options.recovery } : {}),
+    ...(recoveryCopy !== undefined ? { recoveryCopy } : {}),
   };
   const { published } =
     github !== undefined

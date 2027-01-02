@@ -765,7 +765,9 @@ describe("runSnapshotJob (feature 125)", () => {
       { "dump-db": "the dump doesn't fit\n" },
     );
     await expect(failed.run()).rejects.toMatchObject({
-      message: expect.stringMatching(/^Snapshot Job .* The app and its databases were NOT changed\.$/),
+      message: expect.stringMatching(
+        /^Snapshot Job .* The app and its databases were NOT changed\.$/,
+      ),
       hint: expect.stringContaining("the dump doesn't fit"),
     });
     const evicted = cluster("Failed", { reason: "Evicted", message: "low on disk" }, {});

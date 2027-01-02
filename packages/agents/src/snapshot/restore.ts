@@ -1003,7 +1003,7 @@ export async function restoreSnapshot(
   options: RestoreSnapshotOptions = {},
 ): Promise<RestoredSnapshot> {
   const services = options.services ?? {};
-  const run = await snapshotRun(deps, services);
+  const run = await snapshotRun(deps, services, "restore");
   await requireNoUnmigratedRuntimeSwitch(deps, run.plan, `opscrew restore${run.flags}`, {
     flags: run.flags,
   });
@@ -1054,7 +1054,7 @@ export async function undoRestore(
   deps: PhaseDeps,
   options: Pick<RestoreSnapshotOptions, "services"> = {},
 ): Promise<UndoneRestore> {
-  const run = await snapshotRun(deps, options.services ?? {});
+  const run = await snapshotRun(deps, options.services ?? {}, "restore");
   if (snapshotsAtCloud(run)) return undoAtCloud(run);
   throw new OpsCrewError(
     "PHASE_PRECONDITION",

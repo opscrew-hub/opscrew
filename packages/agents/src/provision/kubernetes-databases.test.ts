@@ -5,13 +5,15 @@
  */
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { type DeployPlan, writeArtifact } from "@opscrew/plan-schema";
+import { fakeSecret } from "@opscrew/core/testing";
+import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import {
   createTestPhaseDeps,
   FakeK8sCluster,
   ScriptedApprovalHandler,
   TEST_K8S_IMAGE,
+  TEST_K8S_IMAGE_PREV,
   testKubernetesPlan,
 } from "../testing";
 import { provisionKubernetes, readKubernetesRecord, writeKubernetesRecord } from "./kubernetes";
@@ -176,5 +178,89 @@ describe("provision with a database in the namespace", () => {
 
     await provision(withDatabase({ sizeGb: 10 }));
     expect(valuesOf(cluster, "shop-db-db")).toEqual(passwords);
+  });
+});
+
+describe("the snapshot before provision releases another image", () => {
+  const offsite = {
+    OPSCREW_OFFSITE_ENDPOINT: "https://s3.example.com",
+    OPSCREW_OFFSITE_ACCESS_KEY_ID: fakeSecret("aws-access-key-id", "release"),
+    OPSCREW_OFFSITE_SECRET_ACCESS_KEY: fakeSecret("aws-secret-access-key", "release"),
+    OPSCREW_OFFSITE_RECIPIENT: "age1test",
+  };
+  const about = {
+    id: "20261106T190000Z",
+    kind: "release",
+    taken: "2026-11-06T19:00:00Z",
+    version: TEST_K8S_IMAGE_PREV.split("@")[1],
+    services: [{ name: "db", kind: "postgres", file: "db.dump", size: 7 }],
+  };
+
+  async function released(outcome: "Complete" | "Failed", values: () => object = () => offsite) {
+    const base = withDatabase({ sizeGb: 1 }, { releaseCommand: undefined });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      deploy: { ...base.deploy, snapshots: true },
+      snapshots: {
+        offsite: { provider: "s3", endpoint: "https://s3.example.com", bucket: "theirs" },
+      },
+    });
+    const deps = await createTestPhaseDeps({
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+    });
+    await writeArtifact("plan", deps.paths.files.plan, plan);
+    const cluster = new FakeK8sCluster({
+      namespace: "shop-prod",
+      releaseJobOutcome: outcome,
+      releaseJobLogs:
+        outcome === "Complete"
+          ? `opscrew-snapshot ${JSON.stringify(about)}\n`
+          : "OpsCrew: the dump of db failed; the reason is above.\n",
+    });
+    const provision = (image: string, given: object) =>
+      provisionKubernetes(deps, plan, {
+        offsite: async () => given as Record<string, string>,
+        services: {
+          kubernetes: {
+            client: cluster.createClient(deps.redactor),
+            image,
+            randomBytes: () => TEST_VALUE_KEY,
+            wait: { intervalMs: 1, timeoutMs: 5_000 },
+          },
+        },
+      });
+    await provision(TEST_K8S_IMAGE_PREV, offsite);
+    // The first image has no data before it.
+    const jobs = () => [...cluster.objects.values()].filter(({ kind }) => kind === "Job");
+    expect(jobs()).toEqual([]);
+    return { deps, cluster, jobs, next: () => provision(TEST_K8S_IMAGE, values()) };
+  }
+  const web = (cluster: FakeK8sCluster) =>
+    JSON.stringify(cluster.get("apps/v1", "Deployment", "shop-web")?.spec);
+
+  it("is taken of the running version", async () => {
+    const { deps, cluster, jobs, next } = await released("Complete");
+    await next();
+    expect(jobs()).toHaveLength(1);
+    expect(deps.reporter.text()).toContain(`Took the snapshot ${about.id} before the release`);
+    expect(web(cluster)).toContain(TEST_K8S_IMAGE);
+  });
+
+  it("stops the run when it fails, with nothing applied", async () => {
+    const { cluster, next } = await released("Failed");
+    await expect(next()).rejects.toMatchObject({
+      hint: expect.stringContaining("the dump of db failed"),
+    });
+    expect(web(cluster)).toContain(TEST_K8S_IMAGE_PREV);
+  });
+
+  it("is left out, and says so, when this run brings what it needs", async () => {
+    const { deps, jobs, next } = await released("Complete", () => ({
+      ...offsite,
+      OPSCREW_OFFSITE_RECIPIENT: "age1other",
+    }));
+    await next();
+    expect(jobs()).toEqual([]);
+    expect(deps.reporter.text()).toContain("No snapshot is taken before this release");
   });
 });

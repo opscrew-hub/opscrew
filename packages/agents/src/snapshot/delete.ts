@@ -55,11 +55,21 @@ function deletionLines(entry: SnapshotEntry, provider: boolean, bucket?: string)
   ];
 }
 
-/** What the approval says of a copy only the off-server `bucket` (`bucket shop-backups`) still holds. */
-function bucketOnlyLines(id: string, bucket: string): string[] {
+/**
+ * What the approval says of a copy only the off-server `bucket` (`bucket shop-backups`) holds: its
+ * server is gone, or the data is in a `cluster`, which keeps none.
+ */
+function bucketOnlyLines(id: string, bucket: string, cluster: boolean): string[] {
   return [
-    `The copy of the snapshot ${id} in the off-server ${bucket}, which no server holds any more.`,
-    `It is deleted for good: \`opscrew restore --from offsite\` can no longer put it back.`,
+    ...(cluster
+      ? [
+          `The snapshot ${id} in the ${bucket}, the only copy of it there is.`,
+          "It is deleted for good: nothing can put its data back then.",
+        ]
+      : [
+          `The copy of the snapshot ${id} in the off-server ${bucket}, which no server holds any more.`,
+          `It is deleted for good: \`opscrew restore --from offsite\` can no longer put it back.`,
+        ]),
     `Typing ${id} approves it.`,
   ];
 }
@@ -156,7 +166,7 @@ export async function deleteSnapshot(
   id: string,
   options: DeleteSnapshotOptions = {},
 ): Promise<DeletedSnapshot> {
-  const run = await snapshotRun(deps, options.services);
+  const run = await snapshotRun(deps, options.services, "snapshots");
   requireNotOwnSwarm(run, "delete");
   requireNoRetarget(run, "delete a snapshot");
   if (snapshotsAtCloud(run)) return deleteCloudSnapshot(run, id);
@@ -191,14 +201,15 @@ export async function deleteSnapshot(
   }
   const offBucket = inBucket && bucket !== undefined ? `${bucket.noun} ${bucket.name}` : undefined;
   // The title is audited: an SFTP machine's address stays out of it.
-  const where = entry?.where ?? `only in the off-server ${bucket?.audit}`;
+  const cluster = target === "cluster";
+  const where = entry?.where ?? `${cluster ? "in the" : "only in the off-server"} ${bucket?.audit}`;
   const approval = await deps.approvals.request({
     kind: "remote-exec",
     title: `Delete the snapshot ${id} of ${environment} ${where}`,
     details: [
       ...unseenDeployLines(run),
       ...(entry === undefined
-        ? bucketOnlyLines(id, offBucket ?? "")
+        ? bucketOnlyLines(id, offBucket ?? "", cluster)
         : deletionLines(entry, provider !== undefined, offBucket)),
     ].join("\n"),
     allowDestroy: true,

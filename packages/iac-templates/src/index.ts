@@ -109,6 +109,7 @@ export {
   offsiteLogin,
   offsitePlace,
   offsiteRoot,
+  offsiteVariables,
   PORTAINER_OFFSITE_VARIABLES,
   RCLONE_PROVIDERS,
   rcloneSettings,

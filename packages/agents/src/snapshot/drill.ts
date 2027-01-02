@@ -793,7 +793,7 @@ export async function drillSnapshot(
 ): Promise<DrillReport> {
   const { services = {}, stop, ...rest } = options;
   const request: DrillRequest = { ...(id === undefined ? {} : { id }), ...rest };
-  const run = await snapshotRun(deps, services);
+  const run = await snapshotRun(deps, services, "drill");
   const { plan, environment } = run;
   await requireNoUnmigratedRuntimeSwitch(deps, plan, `opscrew snapshot drill${run.flags}`, {
     flags: run.flags,

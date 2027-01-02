@@ -2,9 +2,11 @@ import { serviceSpec } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { ownPlan, testPlan } from "../testing";
+import { testKubernetesPlan } from "../testing/kubernetes";
 import { portainerPlan } from "../testing/portainer";
 import { previewTestPlan } from "../testing/previews";
 import {
+  clusterSnapshotNote,
   droppedOffsiteLine,
   scheduleStopNote,
   snapshotDesignLines,
@@ -13,6 +15,51 @@ import {
 
 const important = { dataCriticality: "important" as const };
 const SCHEDULE = { every: "weekly", keep: 4 };
+
+describe("withDesignedSnapshots for the user's cluster", () => {
+  const offsite = { provider: "hetzner" as const, bucket: "shop-prod-backups", region: "fsn1" };
+  const cluster = (database: boolean, settings: Partial<DeployPlan> = {}): DeployPlan => ({
+    ...testKubernetesPlan(database ? { database: { sizeGb: 10 } } : {}),
+    ...settings,
+  });
+  const on = {
+    snapshots: { schedule: { every: "daily" as const }, offsite },
+    deploy: { ...testKubernetesPlan().deploy, snapshots: true },
+  };
+
+  it("keeps the user's settings, and proposes none", () => {
+    expect(withDesignedSnapshots(cluster(true), undefined, important).snapshots).toBeUndefined();
+    const plan = withDesignedSnapshots(cluster(true), cluster(true, on), important);
+    expect(plan).toMatchObject(on);
+    expect(clusterSnapshotNote(plan, cluster(true, on))).toBeUndefined();
+    const lines = snapshotDesignLines(plan, "");
+    expect(lines[0]).toContain("on your cluster");
+    expect(lines[1]).toContain("off your cluster");
+  });
+
+  it("takes all of them out with the database, by name", () => {
+    const plan = withDesignedSnapshots(cluster(false), cluster(true, on), important);
+    expect(plan.snapshots).toBeUndefined();
+    expect(plan.deploy.snapshots).toBeUndefined();
+    const note = clusterSnapshotNote(plan, cluster(true, on));
+    expect(note).toContain("Took snapshots.schedule, snapshots.offsite and deploy.snapshots out");
+    expect(note).toContain("deletes none of the copies");
+  });
+
+  it("keeps only the off-site place of a plan for a server", () => {
+    const before = ownPlan();
+    const server = {
+      ...before,
+      snapshots: { schedule: SCHEDULE, offsite },
+      deploy: { ...before.deploy, keepSnapshots: 5 },
+    };
+    const plan = withDesignedSnapshots(cluster(true), server, important);
+    expect(plan.snapshots).toEqual({ offsite });
+    expect(clusterSnapshotNote(plan, server)).toContain(
+      "Took snapshots.schedule and deploy.keepSnapshots out",
+    );
+  });
+});
 
 describe("withDesignedSnapshots", () => {
   it("proposes the schedule on an own server whose data matters, and no copy without Cloudflare", () => {

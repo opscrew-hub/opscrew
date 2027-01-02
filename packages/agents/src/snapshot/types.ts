@@ -3,6 +3,7 @@ import type { GitHubClient } from "@opscrew/connector-github";
 import type { ServerSnapshotApi } from "@opscrew/contracts";
 import type { CloudProvider } from "@opscrew/plan-schema";
 import type { LocalhostServices } from "../localhost/services";
+import type { KubernetesServices } from "../provision/kubernetes-client";
 import type { PortainerServices, ProvisionServices } from "../provision/types";
 
 /**
@@ -30,6 +31,8 @@ export interface SnapshotServices {
   engine?: ProvisionServices["engine"];
   /** The user's Portainer: its client (default: pinned to the confirmed certificate). */
   portainer?: PortainerServices;
+  /** The user's cluster: its client (default: the kubeconfig's). */
+  kubernetes?: KubernetesServices;
   /**
    * A provider's whole-server snapshots (default: its connector with its token); `undefined` when
    * no token is set.
@@ -39,9 +42,9 @@ export interface SnapshotServices {
 
 /**
  * How a snapshot was taken: by hand, before a release (019's), on the schedule, or a provider's
- * snapshot of the whole server.
+ * snapshot of the whole server. `unknown`: its record is encrypted, and no key was given.
  */
-export type SnapshotKind = "manual" | "release" | "scheduled" | "server";
+export type SnapshotKind = "manual" | "release" | "scheduled" | "server" | "unknown";
 
 /** One service's part of a data snapshot. */
 export interface SnapshotService {
@@ -81,6 +84,8 @@ export interface SnapshotEntry {
   where: string;
   /** True when every part has its off-server copy (`offsite.done`). */
   offsite: boolean;
+  /** True when no machine holds it: `where` is the place the off-server copies go to. */
+  onlyCopy?: true;
   /** A whole-server snapshot's provider and server. */
   server?: { provider: CloudProvider; id: string; name: string };
 }

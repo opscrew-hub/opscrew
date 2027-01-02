@@ -6,8 +6,11 @@ import { errorText, isUserFacingError } from "@opscrew/core";
 import { kubernetesTarget } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { commandFlags } from "../environments/choice";
 import { resolveK8sClient } from "../provision/kubernetes-client";
 import { hasDeployment } from "../shared";
+import { clusterSnapshotStatus } from "../snapshot/kubernetes";
+import { newestClusterCopy } from "../snapshot/list";
 import { clusterPauseReport, type DeployState } from "./deploys";
 import { awaitsFirstImage, kubernetesHealth } from "./kubernetes-health";
 import type { ComponentStatusOptions } from "./run";
@@ -152,6 +155,16 @@ export async function kubernetesStatusReport(
       detail: `namespace=${target.namespace} deployments=${snapshot.deployments.length} pods=${snapshot.pods.length}`,
     });
     const lines = formatKubernetesStatusLines(plan, snapshot).map((l) => deps.redactor.redact(l));
+    const { environment, root, app } = deps.paths;
+    const run = {
+      deps,
+      plan,
+      environment,
+      flags: await commandFlags(root, environment, app),
+      services: {},
+    };
+    const copies = await clusterSnapshotStatus(run, client, () => newestClusterCopy(run));
+    lines.push(...copies.lines);
     if (!hasDeployment(plan) || awaitsFirstImage(snapshot)) return { lines, kubernetes: snapshot };
     const image = snapshot.deployments
       .map(({ containerImages }) => containerImages.web)

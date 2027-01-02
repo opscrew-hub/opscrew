@@ -479,6 +479,7 @@ import {
   sizeFor,
 } from "./sizing";
 import {
+  clusterSnapshotNote,
   droppedOffsiteLine,
   noProviderBackupsText,
   scheduleStopNote,
@@ -3471,9 +3472,11 @@ async function design(
   ].map(say);
   for (const line of componentLines) reporter.info(line);
   const snapshotLines = [
-    ...[droppedOffsiteLine(plan, previous), scheduleStopNote(plan, previous)].filter(
-      (line) => line !== undefined,
-    ),
+    ...[
+      droppedOffsiteLine(plan, previous),
+      clusterSnapshotNote(plan, previous),
+      scheduleStopNote(plan, previous),
+    ].filter((line) => line !== undefined),
     ...snapshotDesignLines(plan, await commandFlags(paths.root, name, paths.app)),
   ].map(say);
   for (const line of snapshotLines) reporter.info(line);

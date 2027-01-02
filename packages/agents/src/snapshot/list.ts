@@ -5,7 +5,7 @@
  * (`offsite.done`), and the copies only the off-server bucket still holds, their server gone (read
  * from this computer). Read-only.
  */
-import { listText, OpsCrewError } from "@opscrew/core";
+import { isUserFacingError, listText, OpsCrewError } from "@opscrew/core";
 import { MAILCOW_SETTINGS_PART } from "@opscrew/iac-templates";
 import { APP_SERVER, snapshotOffsiteOf } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
@@ -76,7 +76,10 @@ export async function portainerPlaceListing(place: PortainerPlace): Promise<Plac
 
 /** The data snapshots' listings of `run`'s target, one per machine that holds data. */
 export async function dataListings(run: SnapshotRun): Promise<PlaceListing[]> {
-  if (snapshotTarget(run) === "portainer") {
+  const target = snapshotTarget(run);
+  // No snapshot stays in a cluster: each is where the copies go.
+  if (target === "cluster") return [];
+  if (target === "portainer") {
     return [await portainerPlaceListing(await portainerPlace(run))];
   }
   const listings: PlaceListing[] = [];
@@ -162,27 +165,65 @@ export interface ListSnapshotsOptions extends SnapshotCommandOptions {
   forgetUnneeded?: boolean;
 }
 
+/** When the snapshot `id` of a cluster was taken, which its id says; undefined for another id. */
+function takenAt(id: string): string | undefined {
+  const parts = /^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z$/.exec(id)?.slice(1);
+  if (parts === undefined) return undefined;
+  const taken = `${parts.slice(0, 3).join("-")}T${parts.slice(3).join(":")}Z`;
+  return Number.isNaN(Date.parse(taken)) ? undefined : taken;
+}
+
+/** A cluster's snapshots by their `ids` in `bucket`, their records unread. */
+const clusterEntries = (bucket: OffsiteBucket, ids: readonly string[]): SnapshotEntry[] =>
+  ids.flatMap((id) => {
+    const taken = takenAt(id);
+    if (taken === undefined) return [];
+    return [
+      {
+        id,
+        kind: "unknown" as const,
+        taken,
+        version: "",
+        services: [],
+        where: `in the ${bucket.noun} ${bucket.name}`,
+        offsite: true,
+        onlyCopy: true as const,
+      },
+    ];
+  });
+
 /**
  * The copies in the bucket (`bucket`) whose snapshot no machine holds any more (`known` are the
  * ids the machines hold): with `identity`, each part's `about.json` decrypted here and merged as
- * the machines' are, `where` the bucket; without it, only their ids, said in a line, since nothing
- * else of them can be read without the key: then `undefined`.
+ * the machines' are, `where` the bucket. Without it nothing but their ids can be read (`unread`): a
+ * line says them, and a cluster's, whose only copies these are, are listed with the time in their id.
  */
 async function bucketEntries(
   run: SnapshotRun,
   bucket: OffsiteBucket,
   known: ReadonlySet<string>,
   identity: string | undefined,
-): Promise<SnapshotEntry[] | undefined> {
+): Promise<{ entries: SnapshotEntry[]; unread?: true }> {
   const copies = [...bucketCopies(await bucketObjects(run, bucket))].filter(
     ([id]) => !known.has(id),
   );
-  if (copies.length === 0) return [];
+  if (copies.length === 0) return { entries: [] };
+  const cluster = snapshotTarget(run) === "cluster";
+  if (identity === undefined && cluster) {
+    run.deps.reporter.info(
+      `The snapshots' records are encrypted: run \`opscrew snapshot list${run.flags} --key-file <path>\` with the recovery copy's age key file to see what each holds.`,
+    );
+    const entries = clusterEntries(
+      bucket,
+      copies.map(([id]) => id),
+    );
+    return { entries, unread: true };
+  }
   if (identity === undefined) {
     run.deps.reporter.warn(
       `The off-server ${bucket.noun} ${bucket.name} also holds ${copies.length === 1 ? "the copy" : "the copies"} ${listText(copies.map(([id]) => id))}, which no server holds any more. Their records are encrypted: run \`opscrew snapshot list${run.flags} --key-file <path>\` with the recovery copy's age key file to list what they hold.`,
     );
-    return undefined;
+    return { entries: [], unread: true };
   }
   const listings: Pick<PlaceListing, "name" | "server" | "listing">[] = [];
   for (const [id, servers] of copies) {
@@ -195,11 +236,31 @@ async function bucketEntries(
       });
     }
   }
-  return mergeListings(listings).map((entry) => ({
-    ...entry,
-    where: `only in the off-server ${bucket.noun} ${bucket.name}`,
-    offsite: true,
-  }));
+  return {
+    entries: mergeListings(listings).map((entry) => ({
+      ...entry,
+      where: `${cluster ? "in the" : "only in the off-server"} ${bucket.noun} ${bucket.name}`,
+      offsite: true,
+      ...(cluster ? { onlyCopy: true as const } : {}),
+    })),
+  };
+}
+
+/**
+ * The newest copy of a cluster's snapshot by its id, for `status`: no key opens it here. Undefined
+ * without one, and when this computer can't read the place.
+ */
+export async function newestClusterCopy(run: SnapshotRun): Promise<SnapshotEntry | undefined> {
+  try {
+    const bucket = await offsiteBucket(run, {}, `opscrew status${run.flags}`);
+    if (bucket === undefined) return undefined;
+    return clusterEntries(bucket, [...bucketCopies(await bucketObjects(run, bucket)).keys()])
+      .sort(newestFirst)
+      .at(0);
+  } catch (error) {
+    if (!isUserFacingError(error)) throw error;
+    return undefined;
+  }
 }
 
 /**
@@ -240,7 +301,7 @@ export async function listSnapshots(
   deps: PhaseDeps,
   options: ListSnapshotsOptions = {},
 ): Promise<SnapshotEntry[]> {
-  const run = await snapshotRun(deps, options.services);
+  const run = await snapshotRun(deps, options.services, "snapshots");
   requireNotOwnSwarm(run, "list");
   hideIdentity(run, options.identity);
   if (snapshotsAtCloud(run)) return listCloudSnapshots(run, options.services);
@@ -259,19 +320,19 @@ export async function listSnapshots(
   );
   const copies =
     bucket === undefined
-      ? []
+      ? { entries: [] }
       : await bucketEntries(run, bucket, new Set(data.map((entry) => entry.id)), options.identity);
   const servers = snapshotTarget(run) === "servers";
   const whole = servers ? (await providerSnapshots(run)).map((found) => found.entry) : [];
   const everyOne =
     listings.every(({ listing }) => listing.unreadable === 0) &&
-    copies !== undefined &&
+    copies.unread === undefined &&
     (bucket !== undefined || snapshotOffsiteOf(run.plan) === undefined) &&
     (!servers || cloudProviders(run).every((provider) => serverApi(run, provider) !== undefined));
   if (options.forgetUnneeded === true && everyOne) {
-    await forgetUnneededGenerations(deps, [...data, ...copies, ...whole]);
+    await forgetUnneededGenerations(deps, [...data, ...copies.entries, ...whole]);
   }
-  return [...data, ...(copies ?? []), ...whole].sort(newestFirst);
+  return [...data, ...copies.entries, ...whole].sort(newestFirst);
 }
 
 /** A kind of snapshot in words. */
@@ -280,6 +341,7 @@ export const KIND_WORDS: Record<SnapshotEntry["kind"], string> = {
   release: "before a release",
   scheduled: "scheduled",
   server: "whole server",
+  unknown: "encrypted",
 };
 
 /** One line per snapshot, newest first, as `opscrew snapshot list` prints them; none says so. */
@@ -293,6 +355,7 @@ export function snapshotListLines(entries: readonly SnapshotEntry[]): string[] {
       formatUtc(entry.taken),
       // A mail server's snapshot holds no version of an app.
       ...(entry.kind === "server" ||
+      entry.kind === "unknown" ||
       (entry.version === "" && copied.some(({ name }) => name === MAILCOW_SETTINGS_PART))
         ? []
         : [entry.version === "" ? "version unknown" : `version ${shortDigest(entry.version)}`]),
@@ -302,7 +365,7 @@ export function snapshotListLines(entries: readonly SnapshotEntry[]): string[] {
         ? []
         : [`left out: ${listText(left.map((service) => `${service.name} (${service.state})`))}`]),
       entry.where,
-      ...(entry.offsite ? ["copied off the server"] : []),
+      ...(entry.offsite && entry.onlyCopy === undefined ? ["copied off the server"] : []),
     ];
     return `${entry.id}: ${details.join(", ")}`;
   });

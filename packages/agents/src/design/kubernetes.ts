@@ -129,8 +129,15 @@ export const DEFAULT_DATABASE_VOLUME_GB = 10;
 export function kubernetesDatabaseLines(
   target: KubernetesTarget,
   databases: readonly PlanService[],
+  snapshots?: DeployPlan["snapshots"],
 ): string[] {
   if (databases.length === 0) return [];
+  const copies =
+    snapshots?.offsite === undefined
+      ? "Nothing backs the database up until you say where its copies go: turn them on with `opscrew snapshot offsite on`. None stays in the cluster."
+      : snapshots.schedule === undefined
+        ? "Nothing backs the database up by itself: `opscrew snapshot` takes one snapshot, and `opscrew snapshot schedule` turns on scheduled ones."
+        : undefined;
   const lines = databases.flatMap((service) => {
     const volume = target.databaseVolumes?.[service.name];
     if (volume === undefined) return [];
@@ -152,7 +159,7 @@ export function kubernetesDatabaseLines(
   return [
     ...lines,
     `OpsCrew deletes no volume, except with \`opscrew destroy --delete-data\`. What the class does with the disk of a deleted volume OpsCrew can't read: \`kubectl get storageclass\` shows it (RECLAIMPOLICY Delete: the disk goes too).`,
-    "Nothing backs the database up until you say where its copies go: turn them on with `opscrew snapshot offsite on`. None stays in the cluster.",
+    ...(copies === undefined ? [] : [copies]),
     `The size and the class are target.databaseVolumes in plan.yaml. Set the class before the first \`opscrew provision\`: it can't change later, and a volume never shrinks.`,
   ];
 }
@@ -522,7 +529,7 @@ export async function writeKubernetesBootstrapRbac(
   await writeFileAtomic(absPath, file.content, { mode: 0o644 });
   const disclosures = [
     ...kubernetesDisclosureLines(target, plan.app.healthCheck !== undefined),
-    ...kubernetesDatabaseLines(target, kubernetesDatabases(plan)),
+    ...kubernetesDatabaseLines(target, kubernetesDatabases(plan), plan.snapshots),
   ];
   for (const line of disclosures) {
     deps.reporter.info(line);
