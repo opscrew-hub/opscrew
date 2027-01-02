@@ -38,8 +38,11 @@ emit_json() {
   else
     r_targets_json=""
   fi
+  # Its proxy may serve others beside the app (admin paths, the path a load balancer asks).
+  other='"targets": ["127.0.0.1:8081"], "rollout": {"enabled": false, "percentage": 0, "targets": []}'
   cat <<JSON
 {
+  "opscrew-balancer-check": {$other},
   "shop": {
     "hosts": ["shop.example.com"],
     "path_prefixes": ["/"],
@@ -54,7 +57,8 @@ emit_json() {
       "targets": [$r_targets_json],
       "read_targets": []
     }
-  }
+  },
+  "shop-admin-stats": {$other}
 }
 JSON
 }

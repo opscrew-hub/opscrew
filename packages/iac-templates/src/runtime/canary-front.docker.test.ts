@@ -36,6 +36,8 @@ if (SKIP !== undefined) console.warn(`Skipping the canary's Docker test: ${SKIP}
 
 const RUN = randomBytes(3).toString("hex");
 const IMAGE = `opscrew-canary-front-${RUN}`;
+/** The same images under a name the deploy doesn't clean up: it removes an app's unused releases. */
+const KEPT = `${IMAGE}-kept`;
 const DOMAIN = "shop.example.com";
 const INTERVAL_SECONDS = 5;
 const VISITOR = "203.0.113.9";
@@ -163,6 +165,7 @@ class Server {
   /** The plan's deploy of `release` there, or with `words` in the script's own names. */
   async deploy(plan: DeployPlan, release: string, words: Record<string, string> = {}) {
     const named = this.plan(plan);
+    docker(["tag", `${KEPT}:${release}`, `${IMAGE}:${release}`]);
     const lines = copyServerSwitchCommands(named, "web2");
     const args = lines.flatMap((line) => {
       const word = /^ {2}(\w+)="\$\{\d+:-(.*)\}"$/.exec(line);
@@ -337,14 +340,16 @@ describe.skipIf(SKIP !== undefined)("a canary behind a load balancer, in contain
           "",
         ].join("\n"),
       );
-      docker(["build", "-q", "-t", `${IMAGE}:${release}`, context]);
+      docker(["build", "-q", "-t", `${KEPT}:${release}`, context]);
     }
     for (const image of [IMAGES.caddy.ref, IMAGES.kamalProxy.ref]) docker(["pull", "-q", image]);
   }, 600_000);
 
   afterAll(() => {
     for (const release of ["v1", "v2"]) {
-      spawnSync("docker", ["image", "rm", "-f", `${IMAGE}:${release}`], { stdio: "ignore" });
+      for (const name of [IMAGE, KEPT]) {
+        spawnSync("docker", ["image", "rm", "-f", `${name}:${release}`], { stdio: "ignore" });
+      }
     }
     if (work !== "") rmSync(work, { recursive: true, force: true });
   }, 300_000);

@@ -2193,6 +2193,26 @@ function appProxyId(plan: DeployPlan, refusal: string): string[] {
 }
 
 /**
+ * Puts the rollout of this app's own service in `$to`, out of kamal-proxy's JSON without spaces in
+ * `$from`; empty without the service. Its proxy may serve others beside it: admin paths, and the
+ * path a load balancer asks (126), whose targets are no canary's. A rollout has no braces within.
+ */
+function ownRollout(plan: DeployPlan, from: string, to: string): string[] {
+  return [
+    `_own_key='"${plan.app.name}":{'`,
+    "_own_end='}'",
+    `_rollout_key='"rollout":'`,
+    `case "$${from}" in`,
+    '  *"$_own_key"*"$_rollout_key"*)',
+    `    ${to}="\${${from}#*"$_own_key"}"`,
+    `    ${to}="\${${to}%%"$_own_end"*}"`,
+    `    ${to}="\${${to}#*"$_rollout_key"}" ;;`,
+    `  *) ${to}='' ;;`,
+    "esac",
+  ];
+}
+
+/**
  * Refuses a deploy or canary start while a canary rollout is active on this app's `app-proxy`
  * (058), so a push never overwrites an in-flight rollout or leaves an orphan canary container
  * behind. Rendered only when `scaling.canary.enabled` is true.
@@ -2219,15 +2239,11 @@ function activeRolloutRefusal(plan: DeployPlan, o: ScriptOptions = {}): string[]
     `      echo ${shellQuote(`::error::OpsCrew received invalid JSON from kamal-proxy on ${APP_KAMAL_PROXY_SERVICE}, so it refused this deploy and changed nothing. Check \`${statusCmd}\` and try again.`)}`,
     "      exit 1 ;;",
     "  esac",
-    `  _rollout_key='"rollout":'`,
-    '  case "$_rollout_compact" in',
-    '    *"$_rollout_key"*)',
-    '      _rollout_part="${_rollout_compact#*"$_rollout_key"}"',
-    '      case "$_rollout_part" in',
-    `        *'"enabled":true'*|*'"targets":["'*)`,
-    `          echo ${shellQuote(`::error::A canary rollout is active for ${plan.app.name}, so OpsCrew refused this deploy and changed nothing. Finish it first with \`${promoteCmd}\` or cancel it with \`${abortCmd}\`, then deploy again.`)}`,
-    "          exit 1 ;;",
-    "      esac ;;",
+    ...ownRollout(plan, "_rollout_compact", "_rollout_part").map((line) => `  ${line}`),
+    '  case "$_rollout_part" in',
+    `    *'"enabled":true'*|*'"targets":["'*)`,
+    `      echo ${shellQuote(`::error::A canary rollout is active for ${plan.app.name}, so OpsCrew refused this deploy and changed nothing. Finish it first with \`${promoteCmd}\` or cancel it with \`${abortCmd}\`, then deploy again.`)}`,
+    "      exit 1 ;;",
     "  esac",
     "fi",
   ];
@@ -2291,10 +2307,13 @@ function canaryCleanup(plan: DeployPlan, image = ""): string[] {
     `  ${kamalProxy(`rollout disable ${app}`)} > /dev/null 2>&1 || true`,
     `  ${kamalProxy(`rollout remove ${app} --drain-timeout ${drainSecondsOf(plan)}s`)} > /dev/null 2>&1 || true`,
     `  _split="$(${kamalProxy("list --json")} 2> /dev/null | tr -d ' \\t\\r\\n')" || _split=''`,
-    '  case "$_split" in',
-    `    *'"rollout":'*'"enabled":true'* | *'"rollout":'*'"targets":["'*)`,
+    ...ownRollout(plan, "_split", "_split_own").map((line) => `  ${line}`),
+    '  case "$_split_own" in',
+    `    *'"enabled":true'* | *'"targets":["'*)`,
     "      _left='the canary container and its share of the visitors'",
     "      return 1 ;;",
+    "  esac",
+    '  case "$_split" in',
     "    '{'*'}') ;;",
     "    *)",
     `      _left=${shellQuote(noAnswer)}`,
