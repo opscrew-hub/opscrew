@@ -105,6 +105,7 @@ interface PlannedResource {
   provider_name: string;
   schema_version: number;
   values: Record<string, unknown>;
+  sensitive_values: Record<string, unknown>;
 }
 interface PlannedModule {
   address?: string;
@@ -162,7 +163,6 @@ function answered({ type, address, values }: PlannedResource): Record<string, un
       boot_order: "disk",
       cpu: 2,
       mem: 4096,
-      host: 1,
       nic_model: "virtio",
       timezone: "UTC",
       video_model: "vga",
@@ -196,9 +196,26 @@ interface State {
   }[];
 }
 
+/**
+ * The paths of the secret values, as OpenTofu records them in the state; without them it plans an
+ * update that changes nothing.
+ */
+function secretPaths(marks: unknown, path: unknown[] = []): unknown[][] {
+  if (marks === true) return [path];
+  if (Array.isArray(marks)) {
+    return marks.flatMap((one, value) =>
+      secretPaths(one, [...path, { type: "index", value: { value, type: "number" } }]),
+    );
+  }
+  if (typeof marks !== "object" || marks === null) return [];
+  return Object.entries(marks).flatMap(([value, one]) =>
+    secretPaths(one, [...path, { type: "get_attr", value }]),
+  );
+}
+
 /** The state after `planned`, with an id for what the provider would have created. */
 function stateAfter(planned: Planned, ids: Map<string, string>): State {
-  const resources: State["resources"] = [];
+  const resources: (State["resources"][number] & Record<string, unknown>)[] = [];
   const visit = ({ address: module, resources: own, child_modules }: PlannedModule) => {
     for (const one of own ?? []) {
       if (one.mode !== "managed") continue;
@@ -219,6 +236,7 @@ function stateAfter(planned: Planned, ids: Map<string, string>): State {
               ...answered(one),
               id: one.values.id ?? id,
             },
+            sensitive_attributes: secretPaths(one.sensitive_values),
           },
         ],
       });

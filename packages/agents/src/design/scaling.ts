@@ -395,7 +395,7 @@ export function withLoadBalancerCost(plan: DeployPlan, cost: CostEstimate): Cost
  *   redirects do not run on the request path), and where a canary rollout's visitors are shared out.
  */
 export function loadBalancerDesignLines(
-  plan: Pick<DeployPlan, "target" | "scaling"> & Partial<Pick<DeployPlan, "services">>,
+  plan: Pick<DeployPlan, "app" | "target" | "scaling"> & Partial<Pick<DeployPlan, "services">>,
 ): string[] {
   if (plan.scaling?.loadBalancer?.kind !== "provider") return [];
   if (!isCloudProvider(plan.target.provider)) return [];
