@@ -64,7 +64,7 @@ RUN apt-get update -qq \\
  && useradd -m -s /bin/sh -G docker deploy && useradd -m -s /bin/sh git \\
  && mkdir -p /run/sshd
 STOPSIGNAL SIGRTMIN+3
-VOLUME /var/lib/docker
+VOLUME /var/lib/docker /var/lib/containerd
 CMD ["/sbin/init"]
 `;
 const APP = "shop";
