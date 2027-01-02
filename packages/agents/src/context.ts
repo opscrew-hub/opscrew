@@ -37,6 +37,11 @@ export interface PhaseDeps {
    * move's Docker API). Absent, a move uses core's `NodeStreamRunner`.
    */
   streams?: StreamRunner;
+  /**
+   * Runs a program that may ask the user in this terminal (Git with a signing key's passphrase).
+   * Absent: core's `NodeCommandRunner`, made for that.
+   */
+  terminal?: CommandRunner;
   fetch: FetchLike;
   /** Asks a registry's own nameservers for a domain's DS record and its full TTL; unset, the DS wait keeps its 24-hour floor. */
   registryDs?: RegistryDsLookup;

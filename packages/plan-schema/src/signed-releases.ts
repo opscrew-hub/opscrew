@@ -119,7 +119,7 @@ export function signedReleasesRefusals(plan: {
   const reasons: string[] = [];
   if (!releasedByUser(plan)) {
     reasons.push(
-      'needs environment.runner "none": while a pipeline can reach the server, whoever controls the Git host can get past the check; run `opscrew env set <environment> --runner none --secrets server` first, or remove signedReleases',
+      'needs environment.runner "none": while a pipeline can reach the server, whoever controls the Git host can get past the check; run `opscrew env set <environment> --runner none --secrets server` first, or end the signed releases with `opscrew release keys --off`',
     );
   }
   const host = cicdHost(plan.cicd.provider);

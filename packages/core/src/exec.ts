@@ -19,6 +19,11 @@ export interface NodeCommandRunnerOptions {
   defaultTimeoutMs?: number;
   /** Maximum bytes kept per stream (stdout, stderr); the rest is dropped. Default 16 MiB. */
   maxOutputBytes?: number;
+  /**
+   * The programs may ask the user in this terminal (a signing key's passphrase): they stay in its
+   * session and window. On a timeout only the program itself is ended then, not what it started.
+   */
+  terminal?: boolean;
 }
 
 /** Collects one output stream with a byte cap and splits it into lines for `onLine`. */
@@ -238,8 +243,10 @@ function definedEnv(env: Record<string, string | undefined>): Record<string, str
 export class NodeCommandRunner implements CommandRunner {
   private readonly defaultTimeoutMs: number;
   private readonly maxOutputBytes: number;
+  private readonly terminal: boolean;
 
   constructor(options: NodeCommandRunnerOptions = {}) {
+    this.terminal = options.terminal === true;
     this.defaultTimeoutMs = options.defaultTimeoutMs ?? 600_000;
     this.maxOutputBytes = options.maxOutputBytes ?? 16 * 1024 * 1024;
   }
@@ -273,9 +280,9 @@ export class NodeCommandRunner implements CommandRunner {
               ? definedEnv(options.env)
               : process.env,
           shell: false,
-          windowsHide: true,
+          windowsHide: !this.terminal,
           // Own process group on POSIX so a timeout can kill grandchildren too.
-          detached: process.platform !== "win32",
+          detached: process.platform !== "win32" && !this.terminal,
           stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
         });
       } catch (error) {

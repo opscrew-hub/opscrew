@@ -7613,6 +7613,17 @@
             "additionalProperties": false
           }
         },
+        "signedReleases": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^[a-z0-9]{16,64}$"
+            }
+          },
+          "required": ["id"],
+          "additionalProperties": false
+        },
         "lastApplyAt": {
           "type": "string",
           "format": "date-time",

@@ -17,8 +17,8 @@ import { parse } from "yaml";
 /**
  * A plan file without what OpsCrew records as it deploys and verifies (`updatedAt`,
  * `deployment.firstDeployAt`, `lastApplyAt`, `lastPlanHash`, `provisionedPlanSha256`,
- * `provisionedBy`, `gameRuntime`, `webPortsOpenTo`, `generatedBy`), which alone is no change to
- * propose.
+ * `provisionedBy`, `gameRuntime`, `signedReleases`, `webPortsOpenTo`, `generatedBy`), which alone is
+ * no change to propose.
  */
 function withoutRecords(text: string): Record<string, unknown> {
   const { updatedAt: _updated, deployment, ...rest } = parse(text) ?? {};
@@ -30,6 +30,7 @@ function withoutRecords(text: string): Record<string, unknown> {
     provisionedBy: _provisionedBy,
     gameRuntime: _gameRuntime,
     publicAdminPages: _publicAdminPages,
+    signedReleases: _signedReleases,
     webPortsOpenTo: _web,
     generatedBy: _generatedBy,
     ...kept
