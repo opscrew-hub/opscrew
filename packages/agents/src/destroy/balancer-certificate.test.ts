@@ -1,4 +1,4 @@
-import type { LoadBalancerApi } from "@opscrew/contracts";
+import { CLOUD_PROVIDER_DECLARATIONS, type LoadBalancerApi } from "@opscrew/contracts";
 import { findExecutable } from "@opscrew/core";
 import { type DeployPlan, readArtifact } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
@@ -39,7 +39,10 @@ async function setup(deleteCertificate: LoadBalancerApi["deleteCertificate"], ap
   return { deps, handler, loadBalancers: { health, deleteCertificate } as LoadBalancerApi };
 }
 
-const PROVIDERS = ["hetzner", "digitalocean", "scaleway", "ovhcloud"];
+/** Every provider OpsCrew uploads a certificate to. */
+const PROVIDERS = CLOUD_PROVIDER_DECLARATIONS.flatMap(({ id, loadBalancer }) =>
+  loadBalancer === undefined || loadBalancer.certificate === "state" ? [] : [id],
+);
 
 describe.skipIf(!findExecutable("git"))("destroy and the load balancer's certificate (126)", () => {
   it.each(PROVIDERS)("deletes the one OpsCrew uploaded at %s, by its recorded id", async (id) => {

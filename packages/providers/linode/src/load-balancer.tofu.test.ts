@@ -1,8 +1,10 @@
 // Feature 126: the real, pinned Linode provider plans OpsCrew's modules on the state of an app that
 // runs. Turning the load balancer on and off must never change, replace or delete a server, its
 // firewall or its volumes; joining only adds an address. Nothing is applied: each state is the one the provider's own plan
-// describes, planned again until the provider finds nothing to do. Any request it makes is refused.
+// describes, planned again until the provider finds nothing to do. Its requests get an empty list here.
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { findExecutable, NodeCommandRunner } from "@opscrew/core";
@@ -160,8 +162,16 @@ function stateAfter(planned: Planned, ids: Map<string, string>) {
 }
 
 describe.skipIf(!TOFU)("Linode's load balancer, planned by the pinned provider", () => {
+  // The provider tries its token on a list (the types of Linodes) before it plans anything.
+  const api = createServer((_request, response) => {
+    response.setHeader("content-type", "application/json");
+    response.end(JSON.stringify({ data: [], page: 1, pages: 1, results: 0 }));
+  });
   let dir = "";
+  let endpoint = "";
   beforeAll(async () => {
+    await new Promise<void>((done) => api.listen(0, "127.0.0.1", done));
+    endpoint = `http://127.0.0.1:${(api.address() as AddressInfo).port}`;
     dir = await mkdtemp(join(tmpdir(), "opscrew-linode-lb-"));
     for (const { name, files } of [terraform.module, balancer]) {
       for (const [file, content] of Object.entries(files)) {
@@ -186,7 +196,10 @@ describe.skipIf(!TOFU)("Linode's load balancer, planned by the pinned provider",
     };
     await writeFile(join(dir, "terraform.tfvars.json"), JSON.stringify(values));
   });
-  afterAll(() => rm(dir, { recursive: true, force: true }));
+  afterAll(async () => {
+    await new Promise((done) => api.close(done));
+    await rm(dir, { recursive: true, force: true });
+  });
 
   const tofu = (...args: string[]) =>
     new NodeCommandRunner().run(TOFU as string, [...args, "-no-color"], {
@@ -198,7 +211,7 @@ describe.skipIf(!TOFU)("Linode's load balancer, planned by the pinned provider",
         ),
         CHECKPOINT_DISABLE: "1",
         LINODE_TOKEN: fakeToken("{{hex:64}}", "lb-token"),
-        LINODE_URL: "http://127.0.0.1:9",
+        LINODE_URL: endpoint,
         LINODE_CONFIG: join(dir, "none"),
       },
     });
