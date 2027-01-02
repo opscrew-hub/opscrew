@@ -11,9 +11,11 @@
   patch, carries OpsCrew's labels, and no deletion of the StatefulSet reaches it. `ReadWriteOnce`. The
   claim never enters `prune[]`. When the plan drops the database, the volume stays and is named.
 - **D3. Rights.** A second set of rules in `rbac.ts`, rendered only with such a database:
-  `apps/statefulsets` and `persistentvolumeclaims` (get, list, watch, create, patch, delete), and `delete`
-  on Pods. The last is for a broken Pod that a reverted template doesn't replace; it is used only on the
-  database's own Pod when that Pod isn't Ready and its node is. No `pods/exec`, no `pods/portforward`.
+  `apps/statefulsets` and `persistentvolumeclaims` (get, list, watch, create, patch, delete). No `delete` on
+  Pods, no `pods/exec`, no `pods/portforward`. The StatefulSet has `podManagementPolicy: Parallel`, so a
+  reverted template replaces a broken Pod by itself; with one replica it changes nothing else. The field
+  can't be changed later. T12502 proves it on k3s (a broken image, reverted, no row lost). If that fails, the
+  `delete` right comes back to the lead for a decision.
   The pipeline has the same identity. Whoever takes it over can delete the data and, with the bucket's key
   in the namespace, the copies. The approval and the guide say so and recommend versioning on the bucket.
 - **D4. The Pod.** Image, user and group, data folder, grace period, probes, memory and writable folders
