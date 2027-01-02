@@ -306,6 +306,27 @@ describe("the server firewall's check", () => {
     expect(without.message).toContain("udp dport 51820 accept");
   });
 
+  it("expects the load balancer's network once the balancer is recorded, and only then (126)", () => {
+    const base = plan({ provider: "upcloud" });
+    const balanced: DeployPlan = {
+      ...base,
+      deployment: {
+        ...base.deployment,
+        loadBalancer: { id: "0a1b2c3d-1111-4222-8333-444444444444", stage: "active" },
+      },
+    };
+    const balancerSource = "10.126.1.0/24";
+    const open = answer(listing({ ...BEHIND, balancerSource }));
+    const passed = evaluate(balanced, CLOUDFLARE, open);
+    expect(passed).toMatchObject({ status: "pass" });
+    expect(passed.message).toContain(`the load balancer's requests from ${balancerSource}`);
+    expect(evaluate(balanced, CLOUDFLARE, answer(listing(BEHIND))).status).toBe("fail");
+    // Without a balancer nothing may ask the copies directly.
+    const left = evaluate(base, CLOUDFLARE, open);
+    expect(left.status).toBe("fail");
+    expect(left.message).toContain("18090");
+  });
+
   it("holds the public ports to the app's, then the other apps' shared ones (feature 094, FR-9425)", () => {
     const base = plan({ httpAllowedFrom: "any" });
     const deployPlan = DeployPlanSchema.parse({
