@@ -38,6 +38,7 @@ import type {
   ServiceSpec,
 } from "./types";
 
+export { mysqlSettings, sqlAppPing } from "./entries";
 export * from "./pooler";
 export * from "./postgres-extensions";
 export * from "./postgres-logins";

@@ -7,12 +7,19 @@ import {
   type K8sConnectionConfig,
   type K8sResource,
   type K8sTransport,
+  type K8sTransportRequest,
+  type K8sTransportResponse,
   OPSCREW_CI_FIELD_MANAGER,
   OPSCREW_FIELD_MANAGER,
 } from "@opscrew/connector-kubernetes";
 import type { Redactor } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { type DeployPlan, DeployPlanSchema, type KubernetesTarget } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  DeployPlanSchema,
+  type KubernetesDatabaseVolume,
+  type KubernetesTarget,
+} from "@opscrew/plan-schema";
 import type { ProvisionServices } from "../provision/types";
 import type { RollbackGitHubApi } from "../rollback";
 import {
@@ -51,6 +58,8 @@ export function testKubernetesPlan(
     cron?: DeployPlan["processes"]["cron"];
     env?: DeployPlan["app"]["env"];
     deployed?: boolean;
+    /** A PostgreSQL in the namespace (feature 125), with this volume. */
+    database?: KubernetesDatabaseVolume;
   } = {},
 ): DeployPlan {
   const appName = overrides.appName ?? "shop";
@@ -69,6 +78,7 @@ export function testKubernetesPlan(
     }),
     ...(overrides.tunnel !== undefined && { tunnel: overrides.tunnel }),
     ...(overrides.hpa !== undefined && { hpa: overrides.hpa }),
+    ...(overrides.database !== undefined && { databaseVolumes: { db: overrides.database } }),
   };
 
   return DeployPlanSchema.parse({
@@ -88,8 +98,22 @@ export function testKubernetesPlan(
       }),
       env: overrides.env ?? [],
     },
-    services: [],
-    externalServices: ["postgres"],
+    services:
+      overrides.database === undefined
+        ? []
+        : [
+            {
+              name: "db",
+              kind: "postgres",
+              version: "17",
+              memoryMb: 512,
+              enabled: true,
+              options: { logins: "separate" },
+              reason: "The app uses PostgreSQL.",
+              licence: "PostgreSQL",
+            },
+          ],
+    externalServices: overrides.database === undefined ? ["postgres"] : [],
     processes: {
       workers: overrides.workers ?? [],
       cron: overrides.cron ?? [],
@@ -131,6 +155,8 @@ export function testKubernetesPlan(
 
 const PLURAL_TO_META: Record<string, { apiVersion: string; kind: string }> = {
   deployments: { apiVersion: "apps/v1", kind: "Deployment" },
+  statefulsets: { apiVersion: "apps/v1", kind: "StatefulSet" },
+  persistentvolumeclaims: { apiVersion: "v1", kind: "PersistentVolumeClaim" },
   services: { apiVersion: "v1", kind: "Service" },
   ingresses: { apiVersion: "networking.k8s.io/v1", kind: "Ingress" },
   cronjobs: { apiVersion: "batch/v1", kind: "CronJob" },
@@ -151,9 +177,13 @@ export interface FakeK8sClusterOptions {
   clusterCaSha256?: string;
   overPrivileged?: boolean;
   missingRbacVerbs?: readonly string[];
+  /** Resources the login has no rights on, such as `statefulsets` with a role from before one. */
+  deniedResources?: readonly string[];
   metricsStatus?: number;
   liveObjects?: K8sResource[];
   podLogs?: Record<string, { current?: string; previous?: string; streamChunks?: string[] }>;
+  /** Logs by `<pod>/<container>`; a container that isn't here has none, as one that hasn't started. */
+  containerLogs?: Record<string, string>;
   releaseJobOutcome?: "Complete" | "Failed";
   releaseJobLogs?: string;
   /** What the Ingress controller reports on every Ingress (default: no address yet). */
@@ -211,18 +241,26 @@ export class FakeK8sCluster {
     body: K8sResource;
   }> = [];
   readonly deleteCalls: Array<{ path: string }> = [];
+  /** A test's own answer to a request, before the cluster's: `undefined` leaves it to the cluster. */
+  answer: ((request: K8sTransportRequest) => K8sTransportResponse | undefined) | undefined;
+  /** How many versions of a Secret were written. */
+  private versions = 0;
   readonly logRequests: Array<{
     pod: string;
     query?: Record<string, string | number | boolean | undefined>;
   }> = [];
 
+  /** How many objects were created, which each one's uid counts. */
+  private made = 0;
   private readonly overPrivileged: boolean;
   private readonly missingRbacVerbs: ReadonlySet<string>;
+  private readonly deniedResources: ReadonlySet<string>;
   private readonly metricsStatus: number;
   private readonly podLogs: Record<
     string,
     { current?: string; previous?: string; streamChunks?: string[] }
   >;
+  private readonly containerLogs: Record<string, string> | undefined;
   private readonly releaseJobOutcome: "Complete" | "Failed";
   private readonly releaseJobLogs: string;
   private readonly ingressAddress: FakeK8sClusterOptions["ingressAddress"];
@@ -233,8 +271,10 @@ export class FakeK8sCluster {
     this.clusterCaSha256 = options.clusterCaSha256 ?? "a".repeat(64);
     this.overPrivileged = options.overPrivileged ?? false;
     this.missingRbacVerbs = new Set(options.missingRbacVerbs ?? []);
+    this.deniedResources = new Set(options.deniedResources ?? []);
     this.metricsStatus = options.metricsStatus ?? 200;
     this.podLogs = options.podLogs ?? {};
+    this.containerLogs = options.containerLogs;
     this.releaseJobOutcome = options.releaseJobOutcome ?? "Complete";
     this.releaseJobLogs = options.releaseJobLogs ?? "migration ok\n";
     this.ingressAddress = options.ingressAddress;
@@ -298,6 +338,8 @@ export class FakeK8sCluster {
       clusterServer: this.clusterServer,
       clusterCaSha256: this.clusterCaSha256,
       request: async (req) => {
+        const own = this.answer?.(req);
+        if (own !== undefined) return own;
         if (req.path === "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews") {
           const parsed = JSON.parse(req.body ?? "{}") as {
             spec?: {
@@ -322,7 +364,10 @@ export class FakeK8sCluster {
               body: JSON.stringify({ status: { allowed: false } }),
             };
           }
-          const allowed = ns === this.namespace && !this.missingRbacVerbs.has(verb);
+          const allowed =
+            ns === this.namespace &&
+            !this.missingRbacVerbs.has(verb) &&
+            !this.deniedResources.has(resource);
           return {
             status: 201,
             headers: {},
@@ -350,6 +395,12 @@ export class FakeK8sCluster {
         if (logMatch !== null && req.method === "GET") {
           const podName = decodeURIComponent(logMatch[1] as string);
           this.logRequests.push({ pod: podName, query: req.query });
+          if (this.containerLogs !== undefined) {
+            const body = this.containerLogs[`${podName}/${req.query?.container}`];
+            if (body !== undefined) return { status: 200, headers: {}, body };
+            const message = `container "${req.query?.container}" in pod "${podName}" has no log yet`;
+            return { status: 400, headers: {}, body: JSON.stringify({ message }) };
+          }
           const entry = this.podLogs[podName];
           const text =
             req.query?.previous === true
@@ -387,6 +438,8 @@ export class FakeK8sCluster {
 
         if (req.method === "POST") {
           const body = JSON.parse(req.body ?? "{}") as K8sResource;
+          this.made += 1;
+          body.metadata.uid = `made-${this.made}`;
           if (body.kind === "Job") {
             const withStatus: K8sResource = {
               ...structuredClone(body),
@@ -483,6 +536,15 @@ export class FakeK8sCluster {
           }
 
           const merged = this.mergePatch(existing, body, manager, force);
+          // Only a Secret's version is looked at; one in the patch must be the live one.
+          if (body.kind === "Secret" && !dryRun) {
+            const sent = body.metadata.resourceVersion;
+            if (sent !== undefined && sent !== existing?.metadata.resourceVersion) {
+              const message = "Operation cannot be fulfilled: the object has been modified";
+              return { status: 409, headers: {}, body: JSON.stringify({ message }) };
+            }
+            merged.metadata.resourceVersion = String(++this.versions);
+          }
           if (!dryRun) {
             this.put(merged);
           }
@@ -586,6 +648,7 @@ export class FakeK8sCluster {
         };
       }
     } else {
+      if (patch.kind === "PersistentVolumeClaim") base.metadata.uid ??= `uid-${++this.made}`;
       base.metadata.generation = 1;
     }
 
@@ -652,6 +715,18 @@ export class FakeK8sCluster {
         availableReplicas: desired,
         readyReplicas: desired,
         conditions: [{ type: "Available", status: "True" }],
+      };
+    }
+
+    // And a database's Pod, of the version just applied.
+    if (base.kind === "StatefulSet") {
+      const revision = `${base.metadata.name}-${base.metadata.generation ?? 1}`;
+      base.status = {
+        observedGeneration: base.metadata.generation ?? 1,
+        readyReplicas: 1,
+        updatedReplicas: 1,
+        currentRevision: revision,
+        updateRevision: revision,
       };
     }
 

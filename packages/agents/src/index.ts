@@ -146,6 +146,11 @@ export {
   type RotateKubernetesResult,
   rotateKubernetesSecrets,
 } from "./rotate/kubernetes";
+export {
+  type RotateKubernetesDatabasesOptions,
+  type RotateKubernetesDatabasesResult,
+  rotateKubernetesDatabases,
+} from "./rotate/kubernetes-databases";
 export { rotateLocalServices } from "./rotate/localhost";
 export {
   type DeviceRotation,

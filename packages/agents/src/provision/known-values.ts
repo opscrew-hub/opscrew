@@ -6,7 +6,7 @@
  * every road, {@link valueState}; the roads differ in what they can see ({@link Seen}):
  * {@link requireNewestValues} GitHub's date of each secret, {@link requireKnownValues} only that the
  * app is there (the other Git hosts), and {@link requireSameValues} the values themselves (a
- * Portainer, a hosting account, the user's own Swarm). {@link settle} then asks once, or stops.
+ * Portainer, a hosting account, the user's own Swarm, a Kubernetes cluster). {@link settle} then asks once, or stops.
  *
  * Nobody is left without a way on: in a terminal the user may confirm, by typing the app's name, that
  * the app gets this computer's values or new ones, told what that breaks. Not for a service whose
@@ -21,6 +21,8 @@ import {
   deploySecretName,
   deploySecretNamesFor,
   isBuildValue,
+  k8sAppSecretName,
+  k8sDatabaseName,
   onSwarm,
   portainerSecretVariables,
   portainerStackName,
@@ -162,6 +164,12 @@ function runningValues(
   const swarm = isOwnSwarmPlan(plan);
   /** Where the service `name` (the app: `app`) has its variables. */
   const placeOf = (name: string, server?: string) => {
+    if (target.provider === "kubernetes") {
+      const service = plan.services.find((one) => one.name === name);
+      const secret =
+        service === undefined ? k8sAppSecretName(plan) : k8sDatabaseName(plan, service);
+      return `the Secret ${secret} (\`kubectl get secret ${secret} -n ${target.namespace} --template='{{.data.NAME | base64decode}}'\` shows one: put its name for NAME)`;
+    }
     if (portainer) return `the stack ${stack} in Portainer`;
     if (swarm) return `\`docker service inspect ${stack}_${name}\` on the manager`;
     const on =
@@ -275,6 +283,8 @@ async function confirmNew(
     again: string;
     planOnly?: boolean | undefined;
     copied?: false;
+    /** The command that makes the recovery copy, when that isn't `again`. */
+    copies?: string | undefined;
     fileInTerminal?: true;
     unchecked?: Unchecked;
   },
@@ -287,7 +297,7 @@ async function confirmNew(
       ? `Run \`${restore}\` here with your age key, then \`${again}\` again; or run it on the computer that set the app up.`
       : input.copied === false
         ? `Run \`${again}\` on the computer that set the app up, which has them.`
-        : `This checkout has no recovery copy of them. Run \`${again}\` on the computer that set the app up; it also makes the recovery copy, which brings them here once you merged and pulled it.`
+        : `This checkout has no recovery copy of them. Run \`${input.copies ?? again}\` on the computer that set the app up; it also makes the recovery copy, which brings them here once you merged and pulled it.`
   }${await bringHint(deps, plan, values, again)}${
     values.services.length === 0
       ? fileHint(values.app, { terminalToo: input.fileInTerminal === true })
@@ -443,6 +453,8 @@ async function settle(
     again: string;
     planOnly?: boolean | undefined;
     copied?: false;
+    /** The command that makes the recovery copy, when that isn't `again`. */
+    copies?: string | undefined;
     fileInTerminal?: true;
     unchecked?: Unchecked;
     /** None: the road says nothing of the values this computer has. */
@@ -690,7 +702,7 @@ export async function keptGeneratedValues(
 
 /**
  * For a target where OpsCrew can compare the app's generated values with this computer's (an
- * account's settings file, a stack's fingerprints, a Swarm's services). Stops when the app has one
+ * account's settings file, a stack's fingerprints, a Swarm's services, a cluster's Secrets). Stops when the app has one
  * this computer doesn't know, or another one than it keeps: `again` would replace it. In a terminal
  * the user can confirm that, by typing the app's name, unless a service's data keeps its password.
  * @throws OpsCrewError `PHASE_PRECONDITION` or `APPROVAL_REFUSED`, naming the values, never showing
@@ -704,6 +716,8 @@ export async function requireSameValues(
     planOnly?: boolean | undefined;
     /** Where the app has them, in the messages: "on the hosting account". */
     where: string;
+    /** The app's own variables that need no look: the command sets them itself. */
+    sets?: readonly string[];
     /**
      * What the app has of `one`, compared with `kept`, this computer's value (`undefined`: none).
      */
@@ -712,9 +726,14 @@ export async function requireSameValues(
     fileInTerminal?: true;
     /** `false`: provision makes no recovery copy for this target. */
     copied?: false;
+    /** The command that makes the recovery copy, when that isn't `again`. */
+    copies?: string | undefined;
   },
 ): Promise<readonly string[]> {
-  const given = await givenNames(deps, input.fileInTerminal === true ? { terminalToo: true } : {});
+  const given = new Set([
+    ...(await givenNames(deps, input.fileInTerminal === true ? { terminalToo: true } : {})),
+    ...(input.sets ?? []),
+  ]);
   const keptOf = await keptGeneratedValues(deps, plan);
   const looked: Looked[] = [];
   const look = (one: GeneratedValue, name: string, group: keyof Values) => {
@@ -730,10 +749,11 @@ export async function requireSameValues(
       look({ service: service.name, secret }, service.name, "services");
     }
   }
-  const { again, planOnly, where, copied, fileInTerminal } = input;
+  const { again, planOnly, where, copies, copied, fileInTerminal } = input;
   return settle(deps, plan, looked, {
     again,
     planOnly,
+    copies,
     ...(copied === undefined ? {} : { copied }),
     ...(fileInTerminal === undefined ? {} : { fileInTerminal }),
     older: {
@@ -766,6 +786,8 @@ async function confirmOlder(
     /** The app has others for sure, rather than maybe. */
     differ?: true;
     copied?: false;
+    /** The command that makes the recovery copy, when that isn't `again`. */
+    copies?: string | undefined;
     fileInTerminal?: true;
     unchecked?: Unchecked;
   },
@@ -784,8 +806,8 @@ async function confirmOlder(
   const restore = await restoreCommand(deps.paths, plan.app.name);
   const fromCopy =
     restore !== undefined
-      ? `If another computer changed them, run \`opscrew provision\` there and merge its pull request, which brings the recovery copy up to date; then here \`git pull\`, \`${restore}\` and \`${again}\` again. If you did that already, the copy in this checkout is older than the app's values: the other computer's copy must be pushed and merged first.`
-      : `If another computer changed them, run \`${again}\` there.${input.copied === false ? "" : " This checkout has no recovery copy to bring them here."}`;
+      ? `If another computer changed them, run \`${input.copies ?? "opscrew provision"}\` there and merge its pull request, which brings the recovery copy up to date; then here \`git pull\`, \`${restore}\` and \`${again}\` again. If you did that already, the copy in this checkout is older than the app's values: the other computer's copy must be pushed and merged first.`
+      : `If another computer changed them, run \`${input.copies ?? again}\` there.${input.copied === false ? "" : " This checkout has no recovery copy to bring them here."}`;
   const ways = `${fromCopy}${labels(bring).length > 0 ? await bringHint(deps, plan, bring, again) : ""}${
     values.services.length + lost.services.length === 0
       ? fileHint([...lost.app, ...values.app], { terminalToo: input.fileInTerminal === true })

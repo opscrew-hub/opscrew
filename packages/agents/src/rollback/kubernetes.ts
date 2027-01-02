@@ -1,10 +1,12 @@
 import {
   applyK8s,
+  assertNotHeld,
+  type K8sClient,
   type K8sResource,
   observeNamespaceStatus,
   planK8s,
 } from "@opscrew/connector-kubernetes";
-import { errorMessage, OpsCrewError } from "@opscrew/core";
+import { errorMessage, listText, OpsCrewError } from "@opscrew/core";
 import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import {
   assertPinnedImageDigest,
@@ -13,6 +15,7 @@ import {
   kubernetesTarget,
   PINNED_IMAGE_DIGEST_RE,
 } from "@opscrew/iac-templates";
+import { type DeployPlan, kubernetesDatabases } from "@opscrew/plan-schema";
 import { appImageOf } from "../promote/image";
 import { followsRuns } from "../promote/platforms";
 import {
@@ -24,7 +27,13 @@ import {
   saveK8sPlan,
   writeKubernetesRecord,
 } from "../provision/kubernetes-client";
-import { liveSecretHash, renderAppManifests } from "../provision/kubernetes-manifests";
+import {
+  liveDatabase,
+  liveSecretHash,
+  renderAppManifests,
+} from "../provision/kubernetes-manifests";
+import { assertNoLeftRotation } from "../rotate/kubernetes-left";
+import { readPendingRotation, rotationBegan, unfinishedRotation } from "../rotate/values-pending";
 import { PlanRefusedError } from "../shared/approvals";
 import { deployPauseOf } from "../shared/deploy-pause";
 import { codeOf } from "../shared/errors";
@@ -41,9 +50,18 @@ import {
 import type { VersionView } from "./types";
 import { describeImage } from "./versions";
 
-/** Mandatory plain-English warning shown on every Kubernetes rollback (FR-11109, T11111). */
+/** What every rollback in a cluster warns of (FR-11109, T11111): the data stays as it is. */
 export const KUBERNETES_DB_MIGRATION_WARNING =
   "External database migrations are not undone by rolling back Kubernetes workloads: verify backward compatibility with your current schema or restore your external database separately.";
+
+/** {@link KUBERNETES_DB_MIGRATION_WARNING}, or the same of the databases in the namespace. */
+export function databaseWarning(plan: DeployPlan): string {
+  const names = kubernetesDatabases(plan).map(({ name }) => name);
+  if (names.length === 0) return KUBERNETES_DB_MIGRATION_WARNING;
+  const one = names.length === 1;
+  const external = plan.externalServices.length === 0 ? "" : ` ${KUBERNETES_DB_MIGRATION_WARNING}`;
+  return `A rollback changes only the app's version. The ${one ? "database" : "databases"} ${listText(names)} in the namespace ${one ? "stays" : "stay"} as ${one ? "it is" : "they are"}, with what the newer version's release command changed there: check that the older version works with it. \`opscrew snapshot list\` shows the copies from before.${external}`;
+}
 
 /** What the pause of a rollback to `image` names: its digest, and its commit when GHCR says it. */
 async function pinnedVersion(
@@ -101,6 +119,18 @@ function resolveTargetDigest(
 }
 
 /**
+ * `plan` with only the databases that are in the cluster: the app's pods wait for each one before
+ * they start, and one the plan just got has never been there.
+ */
+async function withLiveDatabases(plan: DeployPlan, client: K8sClient): Promise<DeployPlan> {
+  const gone = new Set<string>();
+  for (const service of kubernetesDatabases(plan)) {
+    if ((await liveDatabase(client, plan, service)) === undefined) gone.add(service.name);
+  }
+  return { ...plan, services: plan.services.filter(({ name }) => !gone.has(name)) };
+}
+
+/**
  * `opscrew rollback` for Kubernetes targets (`FR-11109`, ADR 0046, T11111):
  * - Builds a `K8sPlan` (`action: "rollback"`) pinned to the chosen previous image digest (never
  *   `kubectl rollout undo` and never running the release `Job`).
@@ -108,7 +138,7 @@ function resolveTargetDigest(
  *   a check found no other field that another manager owns.
  * - Pauses the environment's deploys on GitHub until `--resume`, as on every other target: the next
  *   push would undo the rollback. OpsCrew can't pause GitLab's, and says so.
- * - Warns plainly that external database migrations are not undone.
+ * - Warns plainly that what a release changed in a database, in the namespace or not, stays.
  */
 export async function rollbackKubernetes(run: RollbackRun): Promise<RollbackResult> {
   const { deps, options, services, plan, command } = run;
@@ -157,6 +187,15 @@ export async function rollbackKubernetes(run: RollbackRun): Promise<RollbackResu
     const paused = github === undefined ? undefined : await deployPauseOf(github, plan);
     return { kind: "list", versions, ...(paused !== undefined && { paused }), leftOut: [] };
   }
+  const { environment } = deps.paths;
+  await assertNotHeld(client, target.namespace, { app: plan.app.name, environment });
+  const replaced =
+    "and the version's new pods might start with passwords the database doesn't take. Nothing was changed.";
+  const rotation = await readPendingRotation(deps);
+  if (rotation !== undefined && rotationBegan(rotation)) {
+    throw unfinishedRotation(rotation, environment, run.flags, replaced);
+  }
+  await assertNoLeftRotation(client, plan, environment, run.flags, replaced);
   if (github !== undefined) {
     await requireNoOtherPause(run, github);
     await requireNoDeployRunning(run, github);
@@ -164,17 +203,18 @@ export async function rollbackKubernetes(run: RollbackRun): Promise<RollbackResu
 
   const targetImage = resolveTargetDigest(options.to, runningImage, previousDigests);
   // The user the pods run as and the secrets' hash stay: rollback changes only the image.
-  const { bundle, live } = await renderAppManifests(deps, plan, {
+  // A database and its copies aren't the app's version: what the plan changed there waits for
+  // `provision`, whose approval says what it means for the data.
+  const { bundle, live } = await renderAppManifests(deps, await withLiveDatabases(plan, client), {
     client,
     services: k8sServices,
     image: targetImage,
     user: "running",
+    appOnly: true,
   });
+  const own = bundle.manifests;
   const secretHash = liveSecretHash(live);
-  const manifests =
-    secretHash === undefined
-      ? bundle.manifests
-      : injectSecretHashAnnotation(bundle.manifests, secretHash);
+  const manifests = secretHash === undefined ? own : injectSecretHashAnnotation(own, secretHash);
 
   deps.reporter.step(
     `Planning Kubernetes rollback of ${plan.app.name} in namespace "${target.namespace}"`,
@@ -214,7 +254,8 @@ export async function rollbackKubernetes(run: RollbackRun): Promise<RollbackResu
   }
 
   await saveK8sPlan(deps.paths, planResult.plan, planResult.hash);
-  deps.reporter.warn(KUBERNETES_DB_MIGRATION_WARNING);
+  const warning = databaseWarning(plan);
+  deps.reporter.warn(warning);
 
   const afterwards =
     github === undefined
@@ -226,7 +267,7 @@ export async function rollbackKubernetes(run: RollbackRun): Promise<RollbackResu
       `Target image: ${targetImage}`,
       ...(runningImage !== undefined ? [`Current image: ${runningImage}`] : []),
       afterwards,
-      `Warning: ${KUBERNETES_DB_MIGRATION_WARNING}`,
+      `Warning: ${warning}`,
     ].join("\n"),
   );
 

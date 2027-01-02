@@ -9,6 +9,7 @@ import {
   isHostingTarget,
   isKubernetesTarget,
   isServerlessTarget,
+  kubernetesDatabases,
   postgresReplica,
   replicaSlot,
   snapshotScheduleOf,
@@ -478,14 +479,15 @@ export function checkDiskVia(plan: DeployPlan): CheckServer["via"] | undefined {
 }
 
 /**
- * True when the check also reads the pods of `plan`'s app in the user's cluster: one with workers
- * or cron jobs, or without an address a visitor's request would tell about. Never where a
+ * True when the check also reads the pods of `plan`'s app in the user's cluster: one with workers,
+ * cron jobs or a database there, or without an address a visitor's request would tell about. Never where a
  * scheduled run may not read the cluster's login ({@link podsUnreadable}).
  */
 export function checksPods(plan: DeployPlan, defaultBranch?: string): boolean {
   if (!isKubernetesTarget(plan.target) || podsUnreadable(plan, defaultBranch)) return false;
   return (
     checkHosts(plan).length === 0 ||
+    kubernetesDatabases(plan).length > 0 ||
     plan.processes.workers.some(({ enabled }) => enabled) ||
     plan.processes.cron.some(({ enabled }) => enabled)
   );
@@ -529,6 +531,7 @@ function podsJob(
     `--namespace ${shellQuote(namespace)}`,
     `--app ${shellQuote(plan.app.name)}`,
     `--env ${shellQuote(environmentName(plan))}`,
+    ...kubernetesDatabases(plan).map(({ name }) => `--database ${shellQuote(name)}`),
     `--out "$RUNNER_TEMP/${PODS_FILE}"`,
   ].join(" ");
   return job({

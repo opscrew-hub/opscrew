@@ -19,6 +19,7 @@ import {
   K8S_CLI_PACKAGE_SPEC,
   renderKubernetesGitLabPipeline,
   renderKubernetesWorkflow,
+  renderSnapshotJob,
 } from "@opscrew/iac-templates";
 import { DeployPlanSchema, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
@@ -56,6 +57,7 @@ async function onGitHub(temp: TempProject): Promise<void> {
 async function setupKubernetesProject(options?: {
   cluster?: FakeK8sCluster;
   envFile?: Record<string, string>;
+  plan?: Parameters<typeof testKubernetesPlan>[0];
 }) {
   project = await tempProject();
   const cluster = options?.cluster ?? new FakeK8sCluster({ namespace: "shop-prod" });
@@ -67,7 +69,11 @@ async function setupKubernetesProject(options?: {
     env.OPSCREW_APP_ENV_FILE = envPath;
   }
   const paths = resolveProjectPaths(project.root, { env });
-  const plan = testKubernetesPlan({ namespace: "shop-prod", deployed: true });
+  const plan = testKubernetesPlan({
+    namespace: "shop-prod",
+    deployed: true,
+    ...options?.plan,
+  });
   await onGitHub(project);
   await writeArtifact("plan", paths.files.plan, plan);
   return { project, cluster, plan, env, paths };
@@ -101,6 +107,23 @@ function makeCtx(
   return ctx;
 }
 
+/** The hold of a restore that goes on. */
+const HOLD = {
+  apiVersion: "v1",
+  kind: "ConfigMap",
+  metadata: {
+    name: "shop-hold",
+    namespace: "shop-prod",
+    labels: {
+      "app.kubernetes.io/managed-by": "opscrew",
+      "opscrew.dev/app": "shop",
+      "opscrew.dev/env": "prod",
+      "opscrew.dev/component": "hold",
+    },
+  },
+  data: { held: "restore" },
+};
+
 describe("Kubernetes CLI commands (T11112)", () => {
   it("routes provision --plan-only and --approve <hash>, then status, logs, drift, rollback, rotate, and destroy", async () => {
     const secretVal = fakeSecret("stripe-live-key", "k8s-cli");
@@ -129,7 +152,8 @@ describe("Kubernetes CLI commands (T11112)", () => {
     expect(cluster.get("apps/v1", "Deployment", "shop-web")).toBeUndefined();
 
     // 2. provision --approve <hash> --yes applies under k8s-apply
-    const applyCtx = makeCtx(temp, env, cluster, { image: TEST_K8S_IMAGE_PREV });
+    const github = new FakeGitHub();
+    const applyCtx = makeCtx(temp, env, cluster, { image: TEST_K8S_IMAGE_PREV, github });
     expect(
       await run(
         applyCtx,
@@ -225,7 +249,9 @@ describe("Kubernetes CLI commands (T11112)", () => {
     const rotHash = rotPlanCtx.output.match(/([0-9a-f]{64})/)?.[1];
     expect(rotHash).toMatch(/^[0-9a-f]{64}$/);
 
-    const rotApplyCtx = makeCtx(temp, env, cluster);
+    // The pull request of the provision above is still open.
+    github.openPull = { number: 7, url: "https://github.com/acme/shop/pull/7" };
+    const rotApplyCtx = makeCtx(temp, env, cluster, { github });
     expect(
       await run(rotApplyCtx, "rotate", "app", "--approve", rotHash ?? ""),
       rotApplyCtx.errors,
@@ -237,6 +263,7 @@ describe("Kubernetes CLI commands (T11112)", () => {
     const badDestroyCtx = makeCtx(temp, env, cluster);
     expect(await run(badDestroyCtx, "destroy", "--undo-host")).toBe(2);
     expect(badDestroyCtx.errors).toContain("--undo-host");
+    expect(badDestroyCtx.errors).toContain("--delete-data");
 
     const destroyPlanCtx = makeCtx(temp, env, cluster);
     expect(await run(destroyPlanCtx, "destroy", "--plan-only"), destroyPlanCtx.errors).toBe(0);
@@ -244,12 +271,72 @@ describe("Kubernetes CLI commands (T11112)", () => {
     expect(cluster.get("apps/v1", "Deployment", "shop-web")).toBeDefined();
 
     const destroyCtx = makeCtx(temp, env, cluster);
-    expect(await run(destroyCtx, "destroy", "--confirm", "shop"), destroyCtx.errors).toBe(0);
+    expect(
+      await run(destroyCtx, "destroy", "--delete-data", "--confirm", "shop"),
+      destroyCtx.errors,
+    ).toBe(0);
     expect(destroyCtx.output).toContain("Applied Kubernetes teardown plan");
     expect(destroyCtx.output).toContain(
       "kubectl -n shop-prod delete rolebinding,role,serviceaccount opscrew-deployer",
     );
     expect(cluster.get("apps/v1", "Deployment", "shop-web")).toBeUndefined();
+  });
+
+  it("rotates a database's password by its name, apart from the app's own secrets", async () => {
+    const {
+      project: temp,
+      env,
+      cluster,
+    } = await setupKubernetesProject({
+      plan: {
+        database: { sizeGb: 10 },
+        env: [
+          { name: "SESSION_SECRET", secret: true, source: "generated" },
+          { name: "DATABASE_URL", secret: true, source: "derived" },
+        ],
+      },
+    });
+    const hashIn = (text: string) => text.match(/([0-9a-f]{64})/)?.[1] ?? "";
+    const database = () => cluster.get("v1", "Secret", "shop-db-db")?.data;
+    const github = new FakeGitHub();
+    const planned = makeCtx(temp, env, cluster);
+    const provision = ["provision", "--public-image", "--yes"];
+    expect(await run(planned, ...provision, "--plan-only"), planned.errors).toBe(0);
+    const approve = planned.output.match(/--approve ([0-9a-f]{64})/)?.[1] ?? "";
+    const made = makeCtx(temp, env, cluster, { github });
+    expect(await run(made, ...provision, "--approve", approve), made.errors).toBe(0);
+    github.openPull = { number: 7, url: "https://github.com/acme/shop/pull/7" };
+
+    const list = makeCtx(temp, env, cluster);
+    expect(await run(list, "rotate"), list.errors).toBe(0);
+    expect(list.output).toContain("A Job in the cluster gives PostgreSQL its new passwords");
+
+    const before = database();
+    const look = makeCtx(temp, env, cluster);
+    expect(await run(look, "rotate", "db", "--plan-only"), look.errors).toBe(0);
+    expect(database()).toEqual(before);
+    const turn = makeCtx(temp, env, cluster, { github });
+    const hash = hashIn(look.output);
+    expect(await run(turn, "rotate", "db", "--approve", hash, "--yes"), turn.errors).toBe(0);
+    // As for a server: the rotation's record and the recovery copy go to the repository.
+    expect(turn.output.match(/Pull request: /g)).toHaveLength(1);
+    expect(database()).not.toEqual(before);
+    expect(Object.keys(database() as object)).toEqual(Object.keys(before as object));
+    for (const value of Object.values(database() as Record<string, string>)) {
+      expect(turn.output).not.toContain(Buffer.from(value, "base64").toString());
+    }
+
+    for (const [args, says] of [
+      [["db", "--undo"], "nothing to undo"],
+      [["app", "--undo"], "have no undo on a Kubernetes cluster"],
+      [["db", "app", "--plan-only"], "change in two plans"],
+      [["SESSION_SECRET"], "rotate together"],
+      [["cache"], "no database of shop"],
+    ] as const) {
+      const refused = makeCtx(temp, env, cluster);
+      expect(await run(refused, "rotate", ...args), args.join(" ")).not.toBe(0);
+      expect(refused.errors).toContain(says);
+    }
   });
 
   it("goes from the interview to a deployment and its removal (T11115)", async () => {
@@ -548,6 +635,121 @@ describe("Kubernetes CLI commands (T11112)", () => {
     expect(cluster.patchCalls.length).toBeGreaterThan(patched);
   });
 
+  it.each(["Complete", "Failed"] as const)(
+    "takes the snapshot before the release, and stops there when it fails (%s)",
+    async (releaseJobOutcome) => {
+      const about = {
+        id: "20261106T190000Z",
+        kind: "release",
+        taken: "2026-11-06T19:00:00Z",
+        version: TEST_K8S_IMAGE.split("@")[1],
+        services: [{ name: "db", kind: "postgres", file: "db.dump", size: 7 }],
+      };
+      const cluster = new FakeK8sCluster({
+        namespace: "shop-prod",
+        releaseJobOutcome,
+        releaseJobLogs:
+          releaseJobOutcome === "Complete"
+            ? `opscrew-snapshot ${JSON.stringify(about)}\n`
+            : "OpsCrew: the dump of db failed; the reason is above.\n",
+      });
+      const { project: temp, env } = await setupKubernetesProject({ cluster });
+      const provisioned = makeCtx(temp, env, cluster);
+      const plan = DeployPlanSchema.parse({
+        ...testKubernetesPlan({ namespace: "shop-prod", database: { sizeGb: 1 } }),
+        snapshots: { offsite: { provider: "hetzner", bucket: "shop-backups", region: "fsn1" } },
+      });
+      const hash = async () => {
+        const ctx = makeCtx(temp, env, cluster);
+        expect(await run(ctx, "provision", "--plan-only", "--public-image", "--yes")).toBe(0);
+        return ctx.output.match(/--approve ([0-9a-f]{64})/)?.[1] ?? "";
+      };
+      expect(
+        await run(provisioned, "provision", "--approve", await hash(), "--public-image", "--yes"),
+        provisioned.errors,
+      ).toBe(0);
+      await writeFile(
+        path.join(temp.root, "snapshot-job.yaml"),
+        JSON.stringify(renderSnapshotJob(plan, "release")),
+      );
+      const deploy = async (mode: string, image: string, ...more: string[]) => {
+        const ctx = makeCtx(temp, env, cluster);
+        const code = await run(
+          ctx,
+          ...["k8s", "ci-deploy", "--namespace", "shop-prod", "--app", "shop", "--env", "prod"],
+          ...["--image", image, "--mode", mode, "--force-image-only"],
+          ...["--workloads", "Deployment/shop-web=web", "--snapshot-job", "snapshot-job.yaml"],
+          ...more,
+        );
+        return { code, text: `${ctx.output}${ctx.errors}` };
+      };
+      const jobs = () => [...cluster.objects.values()].filter(({ kind }) => kind === "Job");
+      const patched = cluster.patchCalls.length;
+      // Nothing to copy for an image that runs already, nor on a rollback.
+      expect((await deploy("deploy", TEST_K8S_IMAGE)).code).toBe(0);
+      expect((await deploy("rollback", TEST_K8S_IMAGE)).code).toBe(0);
+      expect(jobs()).toEqual([]);
+      const before = cluster.patchCalls.length;
+      expect(before).toBeGreaterThan(patched);
+
+      const { code, text } = await deploy("deploy", TEST_K8S_IMAGE_CI);
+      expect(jobs().map(({ metadata }) => metadata.name)).toEqual([
+        `shop-snapshot-${"3".repeat(12)}`,
+      ]);
+      if (releaseJobOutcome === "Complete") {
+        expect(code, text).toBe(0);
+        expect(text).toContain("Took the snapshot 20261106T190000Z before the release.");
+        expect(cluster.patchCalls.length).toBeGreaterThan(before);
+
+        // A restore that began while the snapshot was taken: its data gets no release command.
+        const open = cluster.createTransport.bind(cluster);
+        cluster.createTransport = () => {
+          const transport = open();
+          return {
+            ...transport,
+            request: async (req) => {
+              if (req.method === "POST" && req.path.endsWith("/jobs")) cluster.put(HOLD);
+              return transport.request(req);
+            },
+          };
+        };
+        const ran = jobs().length;
+        const patches = cluster.patchCalls.length;
+        const release = ["--release-job", "snapshot-job.yaml"];
+        const held = await deploy("deploy", TEST_K8S_IMAGE_PREV, ...release);
+        expect(held.code).toBe(1);
+        expect(held.text).toContain("so nothing was deployed");
+        expect(jobs()).toHaveLength(ran + 1);
+        expect(cluster.patchCalls.length).toBe(patches);
+      } else {
+        expect(code).toBe(2);
+        expect(text).toContain("the dump of db failed");
+        expect(text).toContain("set deploy.snapshots to false");
+        expect(cluster.patchCalls.length).toBe(before);
+      }
+    },
+  );
+
+  it("deploys nothing while a restore holds the app, and says how that ends", async () => {
+    const { project: temp, env, cluster } = await setupKubernetesProject();
+    cluster.put(HOLD);
+    for (const mode of ["deploy", "rollback"]) {
+      const ctx = makeCtx(temp, env, cluster);
+      const code = await run(
+        ctx,
+        ...["k8s", "ci-deploy", "--namespace", "shop-prod", "--app", "shop", "--env", "prod"],
+        ...["--image", TEST_K8S_IMAGE_CI, "--mode", mode, "--force-image-only"],
+        ...["--workloads", "Deployment/shop-web=web"],
+        ...["--release-job", "opscrew/k8s/release-job.yaml"],
+      );
+      expect(code).toBe(1);
+      expect(ctx.errors).toContain("so nothing was deployed");
+      expect(ctx.errors).toContain("opscrew restore --undo");
+    }
+    expect(cluster.patchCalls).toEqual([]);
+    expect([...cluster.objects.values()].map(({ kind }) => kind)).toEqual(["ConfigMap"]);
+  });
+
   it("runs no release command and changes no image while a workload isn't the app's own", async () => {
     const { project: temp, env, cluster } = await setupKubernetesProject();
     const theirs = {
@@ -577,9 +779,9 @@ describe("Kubernetes CLI commands (T11112)", () => {
 
   it("reads the pods for the scheduled check with the workflow's own login", async () => {
     const { project: temp, env, cluster } = await setupKubernetesProject();
-    const check = async () => {
+    const check = async (...more: string[]) => {
       const ctx = makeCtx(temp, env, cluster);
-      const flags = ["--namespace", "shop-prod", "--app", "shop", "--env", "prod"];
+      const flags = ["--namespace", "shop-prod", "--app", "shop", "--env", "prod", ...more];
       expect(await run(ctx, "k8s", "check", ...flags, "--out", "pods.json"), ctx.errors).toBe(0);
       return JSON.parse(await readFile(path.join(temp.root, "pods.json"), "utf8"));
     };
@@ -601,6 +803,10 @@ describe("Kubernetes CLI commands (T11112)", () => {
       status: { observedGeneration: 1, updatedReplicas: 1, readyReplicas: 1 },
     });
     expect(await check()).toEqual({ version: 1, problems: [] });
+    const missing = await check("--database", "db", "--database", "cache");
+    expect(missing.problems).toEqual([
+      expect.stringContaining("The databases db and cache aren't"),
+    ]);
   });
 
   it("takes an image of the user's own with --image, and never the placeholder's digest (B1)", async () => {

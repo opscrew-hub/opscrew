@@ -12,7 +12,7 @@ import {
   type UnfinishedService,
 } from "@opscrew/core";
 import { canClose, type SnapshotPart, serviceSpec } from "@opscrew/iac-templates";
-import { APP_SERVER } from "@opscrew/plan-schema";
+import { APP_SERVER, isKubernetesTarget } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import { isOwnSwarmPlan } from "../own/swarm";
 import { NOTHING_CHANGED } from "../promote/shared";
@@ -199,9 +199,11 @@ export function checkVersion(
     "PHASE_PRECONDITION",
     `The snapshot ${id} was taken while another version ran (${shortDigest(version)}) than the one that runs now (${running === "" ? "unknown" : shortDigest(running)}), so its data may not fit it. ${NOTHING_CHANGED}`,
     {
-      hint: isOwnSwarmPlan(run.plan)
-        ? `If you know that it fits, ${alone}. If not, put that version's code live first: undo the later commits on ${run.plan.cicd.branch}, push, and run \`opscrew provision${flags}\` once the image is built. Then restore with that option, since the new build has an image of its own.`
-        : `To go back to that version with its data, run \`opscrew rollback --to ${shortDigest(version)}${flags} --database snapshot\`; ${alone}.`,
+      hint: isKubernetesTarget(run.plan.target)
+        ? `To go back to that version with its data, run \`opscrew rollback --to ${shortDigest(version)}${flags}\` first, then this restore again; ${alone}.`
+        : isOwnSwarmPlan(run.plan)
+          ? `If you know that it fits, ${alone}. If not, put that version's code live first: undo the later commits on ${run.plan.cicd.branch}, push, and run \`opscrew provision${flags}\` once the image is built. Then restore with that option, since the new build has an image of its own.`
+          : `To go back to that version with its data, run \`opscrew rollback --to ${shortDigest(version)}${flags} --database snapshot\`; ${alone}.`,
     },
   );
 }
@@ -273,6 +275,8 @@ export interface RestoreApproval {
    * snapshot stays as it is; elsewhere the approval says it of the app.
    */
   stops?: string;
+  /** In a cluster: how the copy is opened there, since this computer doesn't decrypt it. */
+  key?: string;
   /** What an earlier restore left unfinished that this one doesn't put back, and its words. */
   left?: { services: readonly UnfinishedService[]; text: string };
 }
@@ -369,7 +373,8 @@ export async function approveRestore(run: SnapshotRun, input: RestoreApproval): 
     ...(notCopied === undefined || options.only !== undefined ? [] : [notCopied]),
     ...(options.from === "offsite"
       ? [
-          `This computer downloads the copy and decrypts it with your key, then sends it ${where}; the key never leaves this computer.`,
+          input.key ??
+            `This computer downloads the copy and decrypts it with your key, then sends it ${where}; the key never leaves this computer.`,
         ]
       : []),
     ...(options.allowOtherVersion === true

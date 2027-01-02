@@ -356,6 +356,7 @@ export {
   PORTAINER_RELEASE_MINUTES,
   RELEASE_LIMIT_MINUTES,
   releaseLimitMinutes,
+  releaseSnapshotMinutes,
 } from "./release-timeout";
 export * from "./requirements";
 export {

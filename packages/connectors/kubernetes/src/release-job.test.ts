@@ -2,7 +2,13 @@ import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import { applyK8s } from "./apply";
 import { K8S_PLAN_SCHEMA_VERSION, type K8sPlan, k8sPlanHash } from "./hash";
-import { fetchJobPodLogs, K8sReleaseJobError, runReleaseJob } from "./release-job";
+import {
+  fetchJobPodLogs,
+  K8sReleaseJobError,
+  runReleaseJob,
+  runSnapshotJob,
+  snapshotJobWords,
+} from "./release-job";
 import { createK8sClient } from "./transport";
 import type { K8sResource, K8sTransport } from "./types";
 
@@ -644,6 +650,19 @@ describe("runReleaseJob & applyK8s release Job gating (SC-11104)", () => {
     ]);
   });
 
+  it("doesn't take the wait for a database before the command for its start", async () => {
+    const { run, clock } = clusterWithPods(() => [
+      {
+        ...waiting("ImagePullBackOff"),
+        initContainerStatuses: [{ restartCount: 0, state: { terminated: { exitCode: 0 } } }],
+      },
+    ]);
+    await expect(run()).rejects.toMatchObject({
+      reason: "its command never started: ImagePullBackOff",
+    });
+    expect(clock.now()).toBe(5 * minute);
+  });
+
   it("never removes a Job whose command started, or may have just now", async () => {
     const running = { phase: "Running", containerStatuses: [{ state: { running: {} } }] };
     const restarted = {
@@ -685,6 +704,147 @@ describe("runReleaseJob & applyK8s release Job gating (SC-11104)", () => {
       hint: expect.stringMatching(/check the database[\s\S]*half of it/),
     });
     expect(clock.now()).toBe(2 * minute);
+  });
+});
+
+describe("runSnapshotJob (feature 125)", () => {
+  const words = snapshotJobWords("run `opscrew snapshot` again");
+  /** A cluster whose Job ends as `condition` says, with `pod` and the logs of its containers. */
+  function cluster(
+    condition: string,
+    pod: Record<string, unknown>,
+    logs: Record<string, string>,
+    jobs: readonly K8sResource[] = [],
+  ) {
+    const made: K8sResource[] = [];
+    const answer = (body: unknown) => ({ status: 200, headers: {}, body: JSON.stringify(body) });
+    const transport: K8sTransport = {
+      clusterServer: "https://k8s.example.com:6443",
+      clusterCaSha256: "a".repeat(64),
+      async request(req) {
+        if (req.method === "POST") {
+          made.push(JSON.parse(req.body ?? "{}") as K8sResource);
+          return answer(made[0]);
+        }
+        if (req.path.endsWith("/log")) {
+          const body = logs[String(req.query?.container ?? "main")];
+          return body === undefined
+            ? { status: 400, headers: {}, body: "{}" }
+            : { status: 200, headers: {}, body };
+        }
+        if (req.path.endsWith("/pods")) {
+          return answer({
+            items: [{ apiVersion: "v1", kind: "Pod", metadata: { name: "p" }, status: pod }],
+          });
+        }
+        return answer({
+          ...made[0],
+          status: { conditions: [{ type: condition, status: "True", reason: condition }] },
+        });
+      },
+    };
+    const job = makeReleaseJob("shop-snapshot-1");
+    job.metadata.labels = { ...job.metadata.labels, "opscrew.dev/component": "snapshot" };
+    const run = () =>
+      runSnapshotJob(createK8sClient(listing(transport, jobs)), "shop-prod", job, words, {
+        intervalMs: 1,
+      });
+    return { run, made, job, transport };
+  }
+
+  it("returns what the Job's log says it took", async () => {
+    const { run } = cluster("Complete", {}, { main: "opscrew-snapshot {}\n" });
+    expect((await run()).log).toBe("opscrew-snapshot {}");
+  });
+
+  it("shows the log of the dump that failed, and Kubernetes' own reason for a Pod it stopped", async () => {
+    const dump = { name: "dump-db", state: { terminated: { exitCode: 1 } } };
+    const failed = cluster(
+      "Failed",
+      { initContainerStatuses: [{ name: "wait", state: { terminated: { exitCode: 0 } } }, dump] },
+      { "dump-db": "the dump doesn't fit\n" },
+    );
+    await expect(failed.run()).rejects.toMatchObject({
+      message: expect.stringMatching(
+        /^Snapshot Job .* The app and its databases were NOT changed\.$/,
+      ),
+      hint: expect.stringContaining("the dump doesn't fit"),
+    });
+    const evicted = cluster("Failed", { reason: "Evicted", message: "low on disk" }, {});
+    await expect(evicted.run()).rejects.toMatchObject({
+      hint: expect.stringContaining("Evicted: low on disk"),
+    });
+  });
+
+  it("waits for a schedule's before a release, within its own minutes, when asked to", async () => {
+    const first = cluster("Complete", {}, {});
+    const other = {
+      ...structuredClone(first.job),
+      status: { active: 1 } as Record<string, unknown>,
+    };
+    other.metadata.name = "shop-snapshot-29012345";
+    const attempt = async (endsAt: number, intervalMs = 60_000) => {
+      const { made, job, transport } = cluster("Complete", {}, {});
+      job.spec = { ...(job.spec as object), activeDeadlineSeconds: 3600 };
+      let now = 0;
+      const told: string[] = [];
+      const jobs = [{ ...other }];
+      const run = runSnapshotJob(
+        createK8sClient(listing(transport, jobs)),
+        "shop-prod",
+        job,
+        words,
+        {
+          intervalMs,
+          now: () => now,
+          sleep: async (ms) => {
+            now += ms;
+            if (now >= endsAt && jobs[0] !== undefined) {
+              jobs[0].status = { conditions: [{ type: "Complete", status: "True" }] };
+            }
+          },
+          waitForOther: (name) => told.push(name),
+        },
+      );
+      const error = await run.then(
+        () => undefined,
+        (caught: unknown) => caught,
+      );
+      expect(told).toEqual(["shop-snapshot-29012345"]);
+      return { error, made, now };
+    };
+    const waited = await attempt(20 * 60_000);
+    expect(waited.error).toBeUndefined();
+    // Twenty of its sixty minutes are gone.
+    expect(waited.made[0]?.spec).toMatchObject({ activeDeadlineSeconds: 2400 });
+    // With less than half of them left it starts none that would be cut off.
+    const late = await attempt(2 * 3_600_000);
+    expect(late.error).toMatchObject({
+      message: expect.stringMatching(
+        /did not start: it waited 30 minutes for the Job "shop-snapshot-29012345", and less than half of its own (60 minutes|1 hour) were left\. The app and its databases were NOT changed\.$/,
+      ),
+      hint: expect.stringContaining("Wait until it has ended, then run `opscrew snapshot` again"),
+    });
+    expect(late.now).toBe(30 * 60_000);
+    expect(late.made).toEqual([]);
+    const tooLate = await attempt(35 * 60_000, 40 * 60_000);
+    expect(tooLate.error).toMatchObject({
+      message: expect.stringContaining("it waited 40 minutes"),
+      hint: expect.stringContaining("run `opscrew snapshot` again"),
+    });
+    expect(tooLate.made).toEqual([]);
+  });
+
+  it("doesn't start beside another snapshot of the app, a schedule's too", async () => {
+    const first = cluster("Complete", {}, {});
+    const other = { ...structuredClone(first.job), status: { active: 1 } };
+    other.metadata.name = "shop-snapshot-29012345";
+    const { run, made } = cluster("Complete", {}, {}, [other]);
+    await expect(run()).rejects.toMatchObject({
+      message: expect.stringContaining('(Job "shop-snapshot-29012345"), so this one did not start'),
+      hint: expect.stringContaining("then run `opscrew snapshot` again"),
+    });
+    expect(made).toEqual([]);
   });
 });
 

@@ -1,15 +1,17 @@
 import {
+  K8S_VOLUME_CLAIM,
   type K8sClient,
   OPSCREW_APP_LABEL,
   OPSCREW_ENV_LABEL,
   OPSCREW_MANAGED_BY_LABEL,
   OPSCREW_MANAGED_BY_VALUE,
+  type PlanK8sResult,
 } from "@opscrew/connector-kubernetes";
 import { kubernetesTarget } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { otherPlans } from "../check/files";
 import type { PhaseDeps } from "../context";
-import { readKubernetesRecord } from "../provision/kubernetes-client";
+import { keptText, readKubernetesRecord, setAsideText } from "../provision/kubernetes-client";
 
 /** The kinds that show an app of OpsCrew's in a namespace: every app has at least one of them. */
 const APP_KINDS = [
@@ -55,21 +57,45 @@ export async function namespaceUsers(
 }
 
 /**
+ * What a teardown keeps of the app's databases (feature 125, D11): each volume and its Secret, and
+ * how they go. `kept` and `setAside`: `planK8s`' lists of them.
+ */
+export function databasesLeft(
+  plan: DeployPlan,
+  { kept, setAside }: Pick<PlanK8sResult, "kept" | "setAside">,
+  flag: string,
+): string[] {
+  if (kept.length === 0) return [];
+  const { namespace } = kubernetesTarget(plan);
+  const several = kept.filter(({ kind }) => kind === K8S_VOLUME_CLAIM.kind).length > 1;
+  return [
+    `In the namespace "${namespace}": ${keptText(kept)} \`opscrew provision${flag}\` starts ${several ? "the databases" : "the database"} on ${several ? "them" : "it"} again. To delete the data for good, run \`opscrew destroy${flag} --delete-data\`.`,
+    ...setAsideText(setAside),
+  ];
+}
+
+/**
  * What `destroy` leaves in the namespace, and how the user removes it. OpsCrew's login there is
  * removed by name, never with the file that created it: that file has the namespace in it, so
  * deleting from it would delete every other app and environment in the namespace. While another one
- * uses the login, no command is given at all.
+ * uses the login, no command is given at all. `data`: the app's own database volumes stay there.
  */
 export async function namespaceLeft(
   deps: Pick<PhaseDeps, "paths">,
   plan: DeployPlan,
   client: K8sClient,
+  data: boolean,
 ): Promise<string[]> {
   const { namespace } = kubernetesTarget(plan);
   const users = await namespaceUsers(deps, plan, client);
   if (users.length > 0) {
     return [
       `The namespace "${namespace}" and OpsCrew's login in it (the ServiceAccount, Role and RoleBinding "opscrew-deployer"). Keep both: ${users.join(", ")} still ${users.length === 1 ? "uses" : "use"} them.`,
+    ];
+  }
+  if (data) {
+    return [
+      `The namespace "${namespace}" and OpsCrew's login in it (the ServiceAccount, Role and RoleBinding "opscrew-deployer"). Keep both while you want the database's data: deleting the namespace deletes its volume too, and OpsCrew needs the login to delete the data for you.`,
     ];
   }
   return [

@@ -86,6 +86,9 @@ export const K8sResourceRefSchema = z
   })
   .refine((ref) => ref.kind !== "Namespace", {
     message: "OpsCrew never prunes or deletes a Namespace resource",
+  })
+  .refine((ref) => ref.kind !== "PersistentVolumeClaim", {
+    message: "OpsCrew never prunes a database's volume",
   });
 
 export const K8sManifestSchema: z.ZodType<K8sResource> = z
@@ -185,21 +188,51 @@ export const K8sPlanSchema = z
     manifests: z.array(K8sManifestSchema),
     secrets: z.array(K8sPlanSecretSchema),
     prune: z.array(K8sResourceRefSchema),
+    /** The volumes of `manifests` the namespace didn't have: only these may be made, empty. */
+    newVolumes: z.array(z.string().min(1)).min(1).optional(),
+    /** The databases' volumes a `destroy` with `--delete-data` deletes: exactly these, by `uid`. */
+    deleteVolumes: z
+      .array(z.strictObject({ name: z.string().min(1), uid: z.string().min(1) }))
+      .min(1)
+      .optional(),
+    /**
+     * With `rotate`: the Job that gives the databases their new passwords before any Secret of
+     * theirs is written, and the Secret only it reads, which goes after it.
+     */
+    passwords: z.strictObject({ job: K8sManifestSchema, secret: K8sPlanSecretSchema }).optional(),
   })
   .superRefine((plan, ctx) => {
-    if (plan.releaseJob !== undefined) {
-      if (plan.releaseJob.apiVersion !== "batch/v1" || plan.releaseJob.kind !== "Job") {
+    if (plan.passwords !== undefined && plan.action !== "rotate") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["passwords"],
+        message: "only a rotation changes a database's passwords",
+      });
+    }
+    if (plan.deleteVolumes !== undefined && plan.action !== "destroy") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["deleteVolumes"],
+        message: "only a destroy deletes a database's volume",
+      });
+    }
+    for (const [name, job] of Object.entries({
+      releaseJob: plan.releaseJob,
+      passwords: plan.passwords?.job,
+    })) {
+      if (job === undefined) continue;
+      if (job.apiVersion !== "batch/v1" || job.kind !== "Job") {
         ctx.addIssue({
           code: "custom",
-          path: ["releaseJob"],
-          message: "releaseJob must be a batch/v1 Job",
+          path: [name],
+          message: `${name} must be a batch/v1 Job`,
         });
       }
-      if (plan.releaseJob.metadata.namespace !== plan.namespace) {
+      if (job.metadata.namespace !== plan.namespace) {
         ctx.addIssue({
           code: "custom",
-          path: ["releaseJob", "metadata", "namespace"],
-          message: `releaseJob must target namespace "${plan.namespace}"`,
+          path: [name, "metadata", "namespace"],
+          message: `${name} must target namespace "${plan.namespace}"`,
         });
       }
     }

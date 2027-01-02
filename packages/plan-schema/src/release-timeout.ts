@@ -34,6 +34,12 @@ export const PORTAINER_RELEASE_MINUTES = 20;
  */
 const CLOUD_LOGIN_RELEASE_MINUTES = 45;
 
+/**
+ * How long the snapshot before a release in a cluster may take: the release waits for it. On those
+ * three it gets a login of its own, of an hour too.
+ */
+const CLUSTER_SNAPSHOT_MINUTES = 60;
+
 /** What the rest of a deploy job may take: the image, the snapshot, the switch and the checks. */
 export const DEPLOY_REST_MINUTES = 30;
 
@@ -55,6 +61,18 @@ export function releaseLimitMinutes({
   );
 }
 
+/** What of a plan says how long a cluster's snapshot before a release may take. */
+interface ReleaseSnapshotFields {
+  readonly target: ReleaseTimeoutPlanFields["target"];
+  readonly deploy?: { readonly snapshots?: boolean | undefined } | undefined;
+}
+
+/** The minutes that the snapshot before a release in a cluster may take; 0 when `plan` takes none. */
+export function releaseSnapshotMinutes({ target, deploy }: ReleaseSnapshotFields): number {
+  if (target.provider !== "kubernetes" || deploy?.snapshots !== true) return 0;
+  return hasCloudLogin(target) ? CLOUD_LOGIN_RELEASE_MINUTES : CLUSTER_SNAPSHOT_MINUTES;
+}
+
 const hasCloudLogin = (target: ReleaseTimeoutPlanFields["target"]): boolean =>
   target.provider === "kubernetes" && isCloudLoginCluster(target.clusterKind);
 
@@ -62,7 +80,10 @@ const hasCloudLogin = (target: ReleaseTimeoutPlanFields["target"]): boolean =>
 export interface ReleaseTimeoutPlanFields {
   readonly target: { readonly provider: string; readonly clusterKind?: string | undefined };
   readonly cicd: { readonly provider: CicdProvider };
-  readonly deploy: { readonly releaseTimeoutMinutes?: number | undefined };
+  readonly deploy: {
+    readonly releaseTimeoutMinutes?: number | undefined;
+    readonly snapshots?: boolean | undefined;
+  };
   readonly app: {
     readonly releaseCommand?: string | undefined;
     readonly healthCheck?:
@@ -75,12 +96,14 @@ export interface ReleaseTimeoutPlanFields {
 
 /**
  * The most minutes the release command may get on `plan`'s target, an hour less than its Git host's
- * job for the rest of the deploy, and why. `undefined` where OpsCrew sets no limit of the user's.
+ * job for the rest of the deploy, less the snapshot before it in a cluster, and why. `undefined` where
+ * OpsCrew sets no limit of the user's.
  */
 export function mostReleaseMinutes({
   target,
   cicd,
-}: Pick<ReleaseTimeoutPlanFields, "target" | "cicd">):
+  deploy,
+}: Pick<ReleaseTimeoutPlanFields, "target" | "cicd"> & ReleaseSnapshotFields):
   | { readonly minutes: number; readonly why: string }
   | undefined {
   const { provider } = target;
@@ -101,13 +124,17 @@ export function mostReleaseMinutes({
     return undefined;
   }
   const { jobMinutes: most, pipeline: name } = CICD_HOSTS[cicd.provider];
-  const left = Math.min(most - 60, 300);
+  const snapshot = releaseSnapshotMinutes({ target, deploy });
+  const left = Math.min(most - 60 - snapshot, 300);
   return portainer
     ? {
         minutes: Math.min(PORTAINER_MOST_MINUTES, left),
         why: "in your Portainer, which deploys nothing else while the command runs",
       }
-    : { minutes: left, why: `with ${name}, whose jobs end after ${most / 60} hours` };
+    : {
+        minutes: left,
+        why: `with ${name}, whose jobs end after ${most / 60} hours${snapshot === 0 ? "" : `, ${snapshot} minutes of them for the snapshot before the release`}`,
+      };
 }
 
 /**

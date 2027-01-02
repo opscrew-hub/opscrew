@@ -40,7 +40,7 @@ export interface K8sObjectMeta {
   labels?: Record<string, string>;
   annotations?: Record<string, string>;
   /** What made the object, such as the Job of a pod. */
-  ownerReferences?: { uid?: string }[];
+  ownerReferences?: { apiVersion?: string; kind?: string; name?: string; uid?: string }[];
   managedFields?: K8sManagedFieldEntry[];
 }
 
@@ -251,9 +251,16 @@ export const K8S_RESOURCE_ROUTES: readonly K8sResourceRoute[] = [
   { apiVersion: "v1", kind: "Secret", plural: "secrets", namespaced: true },
   { apiVersion: "v1", kind: "Pod", plural: "pods", namespaced: true },
   { apiVersion: "v1", kind: "Event", plural: "events", namespaced: true },
+  {
+    apiVersion: "v1",
+    kind: "PersistentVolumeClaim",
+    plural: "persistentvolumeclaims",
+    namespaced: true,
+  },
   { apiVersion: "v1", kind: "Namespace", plural: "namespaces", namespaced: false },
   { apiVersion: "apps/v1", kind: "Deployment", plural: "deployments", namespaced: true },
   { apiVersion: "apps/v1", kind: "ReplicaSet", plural: "replicasets", namespaced: true },
+  { apiVersion: "apps/v1", kind: "StatefulSet", plural: "statefulsets", namespaced: true },
   { apiVersion: "batch/v1", kind: "Job", plural: "jobs", namespaced: true },
   { apiVersion: "batch/v1", kind: "CronJob", plural: "cronjobs", namespaced: true },
   { apiVersion: "networking.k8s.io/v1", kind: "Ingress", plural: "ingresses", namespaced: true },

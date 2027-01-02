@@ -46,6 +46,7 @@ import {
   splitFollowUps,
   withDefault,
 } from "./follow-ups";
+import { kubernetesDatabaseQuestions, notInCluster } from "./kubernetes";
 import type { InterviewAnswers } from "./questions";
 
 /** The prefix of the answers keeping a hosted service: `keepExternalServices.<kind>`. */
@@ -152,10 +153,8 @@ export function applyComponentAnswers(
   }
   if (rest.provider === "kubernetes") {
     for (const [kind, kept] of Object.entries(keep)) {
-      if (kept !== false) continue;
-      problems.push(
-        `${KEEP}.${kind}: OpsCrew runs no database or other service in your Kubernetes cluster and creates no bucket for an app there; answer yes and use a hosted one`,
-      );
+      const problem = kept === false ? notInCluster(kind as ServiceKind) : undefined;
+      if (problem !== undefined) problems.push(`${KEEP}.${kind}: ${problem}`);
     }
   }
   const parsed = RequirementsSchema.safeParse({
@@ -467,7 +466,8 @@ function storageQuestions(
  * with an S3 client, and one per worker no convention gives a command (BullMQ, asynq, river).
  * Defaults come from `defaults`: the answers so far with their target, or only some of them
  * without one (then the storage choices are every storage, with where each is offered). For the
- * user's Kubernetes cluster only the workers' commands are asked.
+ * user's Kubernetes cluster only the databases OpsCrew can run there are asked about, and the
+ * workers' commands.
  * `keepsOwn` is whether the app has storage already ({@link keepsOwnStorage}).
  */
 export function buildComponentQuestions(
@@ -479,8 +479,9 @@ export function buildComponentQuestions(
   keepsOwn = false,
 ): ComponentQuestion[] {
   const questions: ComponentQuestion[] = [];
-  // In the user's Kubernetes cluster OpsCrew runs only the app: every service stays hosted.
-  if (!("provider" in defaults && defaults.provider === "kubernetes")) {
+  if ("provider" in defaults && defaults.provider === "kubernetes") {
+    questions.push(...kubernetesDatabaseQuestions(facts, defaults.keepExternalServices));
+  } else {
     questions.push(
       ...hostedChoices(facts).map((choice) =>
         hostedQuestion(choice, defaults, additions.get(choice.kind)),

@@ -1,6 +1,8 @@
 import {
+  K8sApiError,
   type K8sResource,
   OPSCREW_COMPONENT_LABEL,
+  OPSCREW_DATABASE_LABEL,
   readPodLogs,
   selectComponentPods,
   streamPodLogs,
@@ -8,7 +10,7 @@ import {
 import { askedFor, type ContainerLogLine, withoutCutStart } from "@opscrew/connector-portainer";
 import { OpsCrewError } from "@opscrew/core";
 import { K8S_LABELS, kubernetesTarget, sanitizeK8sName } from "@opscrew/iac-templates";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, kubernetesDatabases } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
 import { gameServices } from "../provision/docker-first-password";
@@ -25,7 +27,7 @@ import {
 
 /** Options for {@link kubernetesLogs}. */
 export interface KubernetesLogOptions {
-  /** Component selector: `app`/`web` (default), `worker` (or worker name), `cron` (or cron name), `release`, or `tunnel`. */
+  /** Component selector: `app`/`web` (default), `worker` (or worker name), `cron` (or cron name), `release`, `tunnel`, a database's name, or `snapshot`. */
   service?: string;
   /** `--previous`: read logs from the previously terminated container instance (e.g. after CrashLoopBackOff). */
   previous?: boolean;
@@ -42,8 +44,10 @@ export interface KubernetesLogOptions {
 }
 
 interface ResolvedComponent {
-  readonly component: "web" | "worker" | "cron" | "release" | "tunnel";
+  readonly component: "web" | "worker" | "cron" | "release" | "tunnel" | "database" | "snapshot";
   readonly processName?: string;
+  /** The plan's name of a database in the namespace. */
+  readonly database?: string;
   readonly label: string;
 }
 
@@ -69,6 +73,15 @@ function resolveKubernetesComponent(plan: DeployPlan, raw?: string): ResolvedCom
     return { component: "cron", processName: sanitizeK8sName(cron.name), label: cron.name };
   }
 
+  const databases = kubernetesDatabases(plan);
+  const database = databases.find(({ name }) => name.toLowerCase() === value);
+  if (database !== undefined) {
+    return { component: "database", database: database.name, label: database.name };
+  }
+  if (value === "snapshot" && databases.length > 0) {
+    return { component: "snapshot", label: "snapshot" };
+  }
+
   const known = [
     "web",
     "worker",
@@ -77,6 +90,8 @@ function resolveKubernetesComponent(plan: DeployPlan, raw?: string): ResolvedCom
     ...(kubernetesTarget(plan).tunnel === "cloudflare" ? ["tunnel"] : []),
     ...plan.processes.workers.map((w) => w.name),
     ...plan.processes.cron.map((c) => c.name),
+    ...databases.map(({ name }) => name),
+    ...(databases.length > 0 ? ["snapshot"] : []),
   ];
   throw new OpsCrewError(
     "INVALID_INPUT",
@@ -130,6 +145,36 @@ function wholeLines(lines: readonly PodLogLine[], asked: number): PodLogLine[] {
   }));
 }
 
+/** One container of a pod, and what its lines are called. */
+interface LogSource {
+  readonly pod: string;
+  /** Undefined: the pod's only one. */
+  readonly container?: string;
+  readonly label: string;
+}
+
+/**
+ * The containers of `pod` whose logs are the component's. Kubernetes asks for the name as soon as a
+ * pod has two, and an app's pods have one that waits for the database. A snapshot's dumps run before
+ * its upload, and a database has one that sets it up.
+ */
+function logSources(pod: K8sResource, component: string, label: string): LogSource[] {
+  const spec = (pod.spec ?? {}) as Record<"containers" | "initContainers", { name: string }[]>;
+  const names = [
+    ...(component === "snapshot"
+      ? (spec.initContainers ?? []).filter(({ name }) => !name.startsWith("wait-"))
+      : []),
+    ...(spec.containers ?? []),
+  ].map(({ name }) => name);
+  const own = component === "snapshot" ? undefined : names[0];
+  if (names.length === 0) return [{ pod: pod.metadata.name, label }];
+  return names.map((container) => ({
+    pod: pod.metadata.name,
+    container,
+    label: container === own ? label : `${label}/${container}`,
+  }));
+}
+
 function filterByProcess(
   pods: readonly K8sResource[],
   processName: string | undefined,
@@ -174,7 +219,11 @@ export async function kubernetesLogs(
     environment: deps.paths.environment,
     component: resolved.component,
   });
-  const pods = filterByProcess(allPods, resolved.processName);
+  const pods = filterByProcess(allPods, resolved.processName).filter(
+    ({ metadata }) =>
+      resolved.database === undefined ||
+      metadata.labels?.[OPSCREW_DATABASE_LABEL] === resolved.database,
+  );
   if (pods.length === 0) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
@@ -183,9 +232,15 @@ export async function kubernetesLogs(
     );
   }
 
-  // Every component but the tunnel runs the app's image.
+  const sources = pods.flatMap((pod) =>
+    logSources(pod, resolved.component, pods.length > 1 ? pod.metadata.name : resolved.label),
+  );
+
+  // The other components run the app's image.
   const games = await gameServices(deps, plan);
-  const part = resolved.component === "tunnel" ? "tunnel" : "app";
+  const part = ["tunnel", "database", "snapshot"].includes(resolved.component)
+    ? resolved.component
+    : "app";
   const shown = <T extends LogLine>(line: T): T => ({
     ...line,
     text: gameLineText(games, part, line.text),
@@ -200,15 +255,30 @@ export async function kubernetesLogs(
   };
 
   const collected: LogLine[] = [];
-  for (const pod of pods) {
-    const rawText = await readPodLogs(client, target.namespace, pod.metadata.name, logOpts);
-    const serviceLabel = pods.length > 1 ? pod.metadata.name : resolved.label;
+  let unread: K8sApiError | undefined;
+  const answered: LogSource[] = [];
+  for (const source of sources) {
+    const { pod, container, label } = source;
+    let rawText: string;
+    try {
+      rawText = await readPodLogs(client, target.namespace, pod, {
+        ...logOpts,
+        ...(container !== undefined && { container }),
+      });
+    } catch (error) {
+      // A container that hasn't started, or with `--previous` one that never stopped.
+      if (!(error instanceof K8sApiError) || error.status !== 400) throw error;
+      unread ??= error;
+      continue;
+    }
+    answered.push(source);
     const read = rawText
       .split(/\r?\n/)
       .filter((line) => line !== "")
-      .map((line) => parseK8sLogLine(line, serviceLabel, fallbackTime));
+      .map((line) => parseK8sLogLine(line, label, fallbackTime));
     collected.push(...wholeLines(read, logOpts.tailLines).map(shown));
   }
+  if (answered.length === 0 && unread !== undefined) throw unread;
   collected.sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0));
   const bounded = collected.slice(-options.tail);
   const oldest = bounded[0]?.time;
@@ -229,9 +299,9 @@ export async function kubernetesLogs(
   const mask = lineMasker(deps.redactor.redact);
   const follow = async (push: (entry: LogLine) => void, signal: AbortSignal) => {
     await Promise.all(
-      pods.map(async (pod) => {
-        const serviceLabel = pods.length > 1 ? pod.metadata.name : resolved.label;
-        const stream = streamPodLogs(client, target.namespace, pod.metadata.name, {
+      answered.map(async ({ pod, container, label }) => {
+        const stream = streamPodLogs(client, target.namespace, pod, {
+          ...(container !== undefined && { container }),
           ...(options.previous === true && { previous: true }),
           tailLines: 0,
           timestamps: true,
@@ -241,7 +311,7 @@ export async function kubernetesLogs(
           if (signal.aborted) return;
           if (rawLine === "") continue;
           const now = deps.clock.now().toISOString();
-          push(mask(shown(parseK8sLogLine(rawLine, serviceLabel, now))));
+          push(mask(shown(parseK8sLogLine(rawLine, label, now))));
         }
       }),
     );

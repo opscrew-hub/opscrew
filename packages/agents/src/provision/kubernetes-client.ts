@@ -5,6 +5,7 @@ import { parseGitHubRepo } from "@opscrew/connector-github";
 import {
   createK8sClient,
   createK8sTransport,
+  databaseImage,
   inspectTokenExpiry,
   type K8sClient,
   type K8sConnectionConfig,
@@ -20,6 +21,7 @@ import {
   type TokenExpiryInfo,
 } from "@opscrew/connector-kubernetes";
 import {
+  listText,
   OpsCrewError,
   PlantedRepositoryError,
   type ProjectPaths,
@@ -31,15 +33,22 @@ import {
   assertPinnedImageDigest,
   firstDeployImage,
   isPlaceholderImageDigest,
+  type KeptServiceImage,
+  k8sDatabaseFile,
+  k8sDatabaseName,
   k8sWorkloadName,
   kubernetesTarget,
   PINNED_IMAGE_DIGEST_RE,
   PIPELINES,
+  type ServiceImageChanges,
+  serviceImageChanges,
 } from "@opscrew/iac-templates";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, kubernetesDatabases, snapshotOffsiteOf } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
+import { kubernetesDatabaseLines } from "../design/kubernetes";
 import { readKubernetesConnection } from "../kubernetes/record";
+import { keptImageText, movedImageLines } from "../shared/files";
 import { ensureSecretFile } from "../shared/secret-files";
 
 /** Environment variable supplying a pinned container image digest for Kubernetes provision/drift. */
@@ -409,6 +418,103 @@ export async function resolveK8sClient(
   return resolved;
 }
 
+/** The size a volume's claim asks for. */
+const claimSize = (claim: K8sResource | undefined) =>
+  (claim?.spec as { resources?: { requests?: { storage?: string } } } | undefined)?.resources
+    ?.requests?.storage;
+
+/** What stays of databases whose objects go, by name, and what it holds. */
+export const keptText = (kept: PlanK8sResult["kept"]): string =>
+  `${listText(kept.map(({ kind, name }) => `${kind}/${name}`))}. The volume has the database's data and the Secret its passwords.`;
+
+/** That a volume may also hold the data a restore set aside; empty when none does. */
+export const setAsideText = (setAside: PlanK8sResult["setAside"]): string[] =>
+  setAside.map(
+    ({ volume, data }) =>
+      `The volume "${volume}" may also hold the data from before a restore that didn't end, as "${data}".`,
+  );
+
+/**
+ * What a plan does to the images of the databases in the namespace: each one that moves with both
+ * versions, and each one that stays on an image OpsCrew doesn't know (124's rules).
+ */
+export function databaseImageChanges(
+  diffs: PlanK8sResult["diffs"],
+  plan: DeployPlan,
+): ServiceImageChanges {
+  const before: Record<string, string> = {};
+  const after: Record<string, string> = {};
+  for (const service of kubernetesDatabases(plan)) {
+    const name = k8sDatabaseName(plan, service);
+    const diff = diffs.find(({ ref }) => ref.kind === "StatefulSet" && ref.name === name);
+    const [was, is] = [diff?.before, diff?.after].map((set) => set && databaseImage(set));
+    if (was !== undefined) before[service.name] = was;
+    if (is !== undefined) after[service.name] = is;
+  }
+  return serviceImageChanges(before, after);
+}
+
+/** That a database stays on an image OpsCrew doesn't know, and how to take it further by hand. */
+export const keptDatabaseImageText = (kept: KeptServiceImage, plan: DeployPlan): string =>
+  keptImageText(
+    kept,
+    "in your cluster",
+    `write ${kept.ours} into ${k8sDatabaseFile(plan, { name: kept.service }, "StatefulSet")} and run \`kubectl set image statefulset/${k8sDatabaseName(plan, { name: kept.service })} '*=${kept.ours}' -n ${kubernetesTarget(plan).namespace}\``,
+  );
+
+/**
+ * What a plan means for the databases in the namespace (D3, D10, FR-12505): each one's volume, a
+ * restart, a bigger volume, and what stays though the plan dropped it.
+ */
+function databaseNotes(planResult: PlanK8sResult, plan: DeployPlan): string[] {
+  const { diffs, kept } = planResult;
+  const databases = kubernetesDatabases(plan);
+  const images = databaseImageChanges(diffs, plan);
+  const notes = [
+    ...movedImageLines(images.moved, "when this plan is applied"),
+    ...images.kept.map((kept) => keptDatabaseImageText(kept, plan)),
+  ];
+  for (const service of databases) {
+    const name = k8sDatabaseName(plan, service);
+    const of = (kind: string) =>
+      diffs.find(
+        ({ ref, change }) => ref.kind === kind && ref.name === name && change === "update",
+      );
+    if (
+      !images.moved.some((moved) => moved.service === service.name) &&
+      of("StatefulSet")?.changedPaths.some((path) => path.startsWith("spec.template"))
+    ) {
+      notes.push(
+        `This restarts the database ${service.name}: the app can't reach it until it runs again, usually within a minute. Its data stays.`,
+      );
+    }
+    if (planResult.plan.newVolumes?.includes(name) === true) {
+      notes.push(`The volume of ${service.name} is new: the database starts empty.`);
+    }
+    const claim = of("PersistentVolumeClaim");
+    const [before, after] = [claimSize(claim?.before), claimSize(claim?.after)];
+    if (before !== undefined && after !== undefined && before !== after) {
+      notes.push(
+        `The volume of ${service.name} grows from ${before} to ${after}. It can't shrink again.`,
+      );
+    }
+  }
+  if (databases.length > 0 && planResult.plan.action === "apply") {
+    const offsite = snapshotOffsiteOf(plan);
+    notes.push(
+      ...kubernetesDatabaseLines(kubernetesTarget(plan), databases, plan.snapshots),
+      `The deploy pipeline's login can change the database and delete its volume, as OpsCrew's own can. Whoever takes the pipeline over can delete the data${offsite === undefined ? "" : `, and its copies too, since the key of their place is in the namespace${offsite.provider === "s3" ? ": turn on versioning in your bucket" : ""}`}.`,
+    );
+  }
+  if (kept.length > 0) {
+    notes.push(
+      `Stays${planResult.plan.action === "destroy" ? "" : ", though the plan has no place for it"}: ${keptText(kept)}`,
+      ...setAsideText(planResult.setAside),
+    );
+  }
+  return notes;
+}
+
 /** Formats a plain-English summary of a {@link PlanK8sResult} (zero secret values). */
 export function describeK8sPlan(planResult: PlanK8sResult, plan: DeployPlan): string {
   const target = kubernetesTarget(plan);
@@ -458,6 +564,8 @@ export function describeK8sPlan(planResult: PlanK8sResult, plan: DeployPlan): st
       );
     }
   }
+
+  for (const note of databaseNotes(planResult, plan)) lines.push(`  ${note}`);
 
   if (planResult.warnings.length > 0) {
     for (const warning of planResult.warnings) {

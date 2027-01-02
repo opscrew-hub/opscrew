@@ -1247,6 +1247,8 @@ export async function offsiteSetup(
   input: {
     /** Where the recovery copy goes, when this run may make it. */
     github?: GitHubSetup;
+    /** How the recovery copy is made where the repository isn't on GitHub. */
+    makeCopy?: () => Promise<RecoveryCopy>;
     recovery?: RecoveryAnswers;
     key: OffsiteLogin | undefined;
     cloudflare: Pick<CloudflareSetup, "accountId"> | undefined;
@@ -1265,6 +1267,10 @@ export async function offsiteSetup(
       ...(input.recovery !== undefined ? { recovery: input.recovery } : {}),
     });
     recipient = recoveryCopy.recipients?.[0];
+  } else if (recipient === undefined && input.makeCopy !== undefined) {
+    recoveryCopy = await input.makeCopy();
+    recipient =
+      recoveryCopy.recipients?.[0] ?? (await sealingRecipients(deps, input.recovery?.given))?.[0];
   }
   if (recipient === undefined) {
     throw noAgeKey(

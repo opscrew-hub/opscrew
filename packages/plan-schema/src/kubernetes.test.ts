@@ -327,17 +327,6 @@ describe("KubernetesTargetSchema and DeployPlanSchema Kubernetes rules (FR-11101
     );
   });
 
-  it("refuses in-cluster self-hosted databases in plan.services", async () => {
-    const base = await readArtifact("plan", PLAN_FIXTURE);
-    const withDb = await baseK8sPlan({
-      services: base.services,
-    });
-    const result = DeployPlanSchema.safeParse(withDb);
-    expect(result.success).toBe(false);
-    const issue = result.error?.issues.find((i) => i.path.join(".") === "services.0");
-    expect(issue?.message).toMatch(/self-hosted databases/i);
-  });
-
   it("refuses target.tunnel: cloudflare without Cloudflare DNS and domain", async () => {
     const plan = await baseK8sPlan({
       dns: { provider: "none", proxied: false },

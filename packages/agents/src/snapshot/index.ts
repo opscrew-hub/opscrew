@@ -10,6 +10,7 @@
 export type { UndoneRestore } from "./cloud-restore";
 export { type DeleteSnapshotOptions, deleteSnapshot } from "./delete";
 export { drillSnapshot } from "./drill";
+export { type ReleaseSnapshotInput, snapshotBeforeClusterRelease } from "./kubernetes";
 export { type ListSnapshotsOptions, listSnapshots, snapshotListLines } from "./list";
 export {
   backupsBucketName,

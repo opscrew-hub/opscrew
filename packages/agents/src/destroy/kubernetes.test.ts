@@ -7,6 +7,7 @@ import { findExecutable } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { provisionKubernetes } from "../provision/kubernetes";
 import { runProvision } from "../provision/run";
 import { deleteTunnelIn, fakeTunnelApi } from "../shared/__fixtures__/tunnel";
 import {
@@ -79,6 +80,24 @@ async function deployed(tunnel: boolean) {
   return { ...project, services: { ...services, github: project.github }, events };
 }
 
+/** A restore's hold on the app, whoever took it, as the cluster has it. */
+function hold(cluster: FakeK8sCluster) {
+  cluster.put({
+    apiVersion: "v1",
+    kind: "ConfigMap",
+    metadata: {
+      name: "shop-hold",
+      labels: {
+        "app.kubernetes.io/managed-by": "opscrew",
+        "opscrew.dev/app": "shop",
+        "opscrew.dev/env": "prod",
+        "opscrew.dev/component": "hold",
+      },
+    },
+    data: { held: "restore" },
+  });
+}
+
 describe.skipIf(!findExecutable("git"))("destroy for a Kubernetes cluster", () => {
   it("removes the record first, then the namespace's resources and GitHub's secrets", async () => {
     const { deps, services, handler, events, github, cluster } = await deployed(false);
@@ -137,6 +156,18 @@ describe.skipIf(!findExecutable("git"))("destroy for a Kubernetes cluster", () =
     expect(deps.reporter.text()).toContain("Nothing is left to delete.");
   });
 
+  it("deletes no record once another computer's restore holds the app", async () => {
+    const { deps, services, events, cluster } = await deployed(false);
+    const confirm = async () => {
+      hold(cluster);
+      return true;
+    };
+    await expect(runDestroy(deps, { services, confirm })).rejects.toThrow(
+      /A restore holds shop .* so nothing was deleted\./,
+    );
+    expect(events).toEqual([]);
+  });
+
   it("changes nothing when the teardown isn't confirmed", async () => {
     const { deps, services, events, cluster, github } = await deployed(false);
     const before = [...github.secrets.keys()];
@@ -146,5 +177,124 @@ describe.skipIf(!findExecutable("git"))("destroy for a Kubernetes cluster", () =
     expect(events).toEqual([]);
     expect(cluster.get("apps/v1", "Deployment", "shop-web")).toBeDefined();
     expect([...github.secrets.keys()]).toEqual(before);
+  });
+});
+
+describe("destroy with a database in the namespace", () => {
+  const DB = "shop-db-db";
+  /** An app with its database, and teardowns of it. */
+  async function withDatabase() {
+    const plan = testKubernetesPlan({ database: { sizeGb: 10 } });
+    const project = await kubernetesProject({ plan });
+    const { deps, cluster, handler } = project;
+    const services = { ...project.services, github: project.github };
+    await provisionKubernetes(deps, plan, { services });
+    handler.requests.length = 0;
+    const has = (kind: string) => cluster.get("v1", kind, DB) !== undefined;
+    const destroy = (options: Parameters<typeof runDestroy>[1] = {}) =>
+      runDestroy(deps, { services, confirm: async () => true, ...options });
+    return {
+      ...project,
+      has,
+      destroy,
+      approval: () => handler.requests.find(({ kind }) => kind === "k8s-apply")?.details ?? "",
+    };
+  }
+
+  it("keeps the volume and its passwords, names both, and says how they go", async () => {
+    const { has, destroy, approval, cluster } = await withDatabase();
+    const { destroyed, remaining } = await destroy();
+    expect(cluster.get("apps/v1", "StatefulSet", DB)).toBeUndefined();
+    expect([has("PersistentVolumeClaim"), has("Secret")]).toEqual([true, true]);
+    expect(destroyed.map(({ type }) => type)).not.toContain("PersistentVolumeClaim");
+    expect(approval()).toContain(`Stays: PersistentVolumeClaim/${DB} and Secret/${DB}.`);
+    const text = remaining.join("\n");
+    expect(text).toContain(`PersistentVolumeClaim/${DB} and Secret/${DB}`);
+    expect(text).toContain("`opscrew destroy --delete-data`");
+    expect(text).toContain("deleting the namespace deletes its volume too");
+    expect(text).not.toContain("outside the cluster");
+  });
+
+  it("deletes them only with --delete-data, in an approval that names the volume", async () => {
+    const { has, destroy, handler } = await withDatabase();
+    let warning: string | undefined;
+    const { destroyed, remaining } = await destroy({
+      deleteData: true,
+      confirm: async (preview) => {
+        warning = preview.dataWarning;
+        expect(preview.confirmPrompt).toContain("with the data of its databases");
+        expect(preview.resources.map(({ address }) => address)).toContain(
+          `PersistentVolumeClaim/${DB}`,
+        );
+        return true;
+      },
+    });
+    expect([has("PersistentVolumeClaim"), has("Secret")]).toEqual([false, false]);
+    expect(destroyed.map(({ address }) => address)).toContain(`PersistentVolumeClaim/${DB}`);
+    expect(warning).toMatch(new RegExp(`the volume "${DB}" \\(uid .+\\)`));
+    expect(warning).toContain("RECLAIMPOLICY");
+    expect(warning).toContain("The plan keeps no copy of the data");
+    const asked = handler.requests.find(({ kind }) => kind === "k8s-apply");
+    expect(asked).toMatchObject({ allowDestroy: true, confirmPhrase: "shop" });
+    expect(asked?.details).toContain(warning);
+    expect(remaining.join("\n")).not.toContain(DB);
+  });
+
+  it.each([false, true])(
+    "names the data a restore set aside on the volume (--delete-data: %s)",
+    async (deleteData) => {
+      const { destroy, approval, cluster } = await withDatabase();
+      const volume = cluster.get("v1", "PersistentVolumeClaim", DB);
+      if (volume !== undefined) {
+        volume.metadata.annotations = { "opscrew.dev/set-aside": "before_1" };
+      }
+      const { remaining } = await destroy({ deleteData });
+      const named = `The volume "${DB}" may also hold the data from before a restore that didn't end, as "before_1".`;
+      expect(approval()).toContain(named);
+      expect(remaining.join("\n").includes(named)).toBe(!deleteData);
+    },
+  );
+
+  it.each([false, true])(
+    "keeps the passwords an unfinished rotation left, and says whose it may be (--delete-data: %s)",
+    async (deleteData) => {
+      const { destroy, cluster } = await withDatabase();
+      const { metadata } = cluster.get("v1", "Secret", DB) ?? {};
+      const labels = { ...metadata?.labels, "opscrew.dev/component": "passwords" };
+      cluster.put({
+        apiVersion: "v1",
+        kind: "Secret",
+        metadata: { name: "shop-passwords", namespace: "shop-prod", labels },
+        data: { "db.TO_POSTGRES_PASSWORD": "", "db.FROM_POSTGRES_PASSWORD": "" },
+      });
+      const { remaining } = await destroy({ deleteData });
+      const kept = cluster.get("v1", "Secret", "shop-passwords") !== undefined;
+      expect(kept).toBe(!deleteData);
+      expect(remaining.join("\n").includes("A rotation of db may be unfinished")).toBe(kept);
+    },
+  );
+
+  it("deletes later what an earlier destroy kept", async () => {
+    const { has, destroy } = await withDatabase();
+    await destroy();
+    await destroy({ deleteData: true });
+    expect([has("PersistentVolumeClaim"), has("Secret")]).toEqual([false, false]);
+  });
+
+  it("asks nothing while a restore holds the app", async () => {
+    const { has, destroy, cluster, handler } = await withDatabase();
+    hold(cluster);
+    await expect(destroy({ deleteData: true })).rejects.toThrow("A restore holds shop (prod)");
+    expect(handler.requests).toEqual([]);
+    expect(has("PersistentVolumeClaim")).toBe(true);
+  });
+
+  it("deletes nothing when the name isn't typed", async () => {
+    const { has, destroy, cluster } = await withDatabase();
+    await expect(destroy({ deleteData: true, confirm: async () => false })).rejects.toThrow(
+      /not confirmed/,
+    );
+    expect(has("PersistentVolumeClaim")).toBe(true);
+    expect(cluster.get("apps/v1", "StatefulSet", DB)).toBeDefined();
   });
 });

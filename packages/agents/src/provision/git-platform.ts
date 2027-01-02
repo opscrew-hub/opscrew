@@ -1089,7 +1089,8 @@ export async function prepareFirstRecoveryKey(
       };
 }
 
-async function platformRecoveryCopyFiles(
+/** The recovery copy's files for the request, brought up to date (and its first key made) now. */
+export async function platformRecoveryCopyFiles(
   deps: PhaseDeps,
   input: FirstKeyInput & { plan: DeployPlan; phase: PhaseName; firstKey?: StoreFirstKey },
   recovery: RecoveryInput = {},

@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { readCheckScript, renderGeneratedCheck } from "../../scripts/gen-modules";
 import { withAccess } from "../__fixtures__/access";
-import { testPlan } from "../__fixtures__/plans";
+import { testPlan, testServices } from "../__fixtures__/plans";
 import { withServices } from "../catalog/__fixtures__/plans";
 import { CHECK_SCRIPT } from "../generated/check";
 import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
@@ -947,6 +947,24 @@ describe("the check of an app in the user's cluster", () => {
     ]);
     expect(report.run).toBe(`node opscrew/check/check.mjs --only pods:${environment.key}`);
     expect(Object.values(report.env).join(" ")).not.toContain("K8S");
+  });
+
+  it("names the plan's databases, so one that is gone is missed", () => {
+    const plan = withCheck(withWorker(kubernetesTestPlan()));
+    const services = testServices({ postgres: true }).map((service) => ({
+      ...service,
+      options: { logins: "separate" },
+    }));
+    const target = { ...plan.target, databaseVolumes: { db: { sizeGb: 10 } } };
+    const withDatabase = DeployPlanSchema.parse({
+      ...plan,
+      externalServices: [],
+      services,
+      target,
+    });
+    const files = renderCheck({ plans: [withDatabase], repo: PUBLIC });
+    const job = parse(workflowOf(files)).jobs[`pods-${plan.app.name}`];
+    expect(job.steps.at(-2).run).toContain(" --database 'db' --out ");
   });
 
   it.each(["eks", "gke", "aks"] as const)("trades GitHub's token for %s's", (clusterKind) => {

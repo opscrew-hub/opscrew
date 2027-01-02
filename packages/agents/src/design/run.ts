@@ -86,6 +86,7 @@ import {
   isNativeGamePage,
   isServerlessProvider,
   isServerlessTarget,
+  kubernetesDatabases,
   type LinuxGsmPort,
   type LocalhostDeployTarget,
   linuxGsmOf,
@@ -351,6 +352,7 @@ import {
   overPrivilegedText,
   refuseOverPrivileged,
   requireNoKubernetesData,
+  withDatabaseVolumes,
   withoutServerParts,
   writeKubernetesBootstrapRbac,
 } from "./kubernetes";
@@ -477,6 +479,7 @@ import {
   sizeFor,
 } from "./sizing";
 import {
+  clusterSnapshotNote,
   droppedOffsiteLine,
   noProviderBackupsText,
   scheduleStopNote,
@@ -1244,16 +1247,20 @@ async function priceKubernetes(
   { facts, requirements, serviceLines = [] }: DesignInputs,
   warnings: string[],
   designed: Designed,
-  services: KubernetesServices | undefined,
+  { kubernetes: services, previous, shared }: PlanBasis,
   noWeb: boolean,
 ): Promise<DesignPreview> {
   requireNoKubernetesData(designed.components);
   const warn = warner(deps, warnings);
-  const choice = await kubernetesDesignChoice(deps, requirements, warn, services, noWeb);
+  const looked = await kubernetesDesignChoice(deps, requirements, warn, services, noWeb);
+  const databases = designed.components.services;
+  const target = withDatabaseVolumes(looked.target, databases, [previous, shared]);
+  const choice = { ...looked, target };
   const option = buildKubernetesOption({
     facts,
     requirements,
-    target: choice.target,
+    target,
+    databases: databases.filter(({ enabled }) => enabled),
     externalServices: designed.components.externalServices,
     noWeb,
     now: deps.clock.now(),
@@ -1713,7 +1720,7 @@ async function priceOptions(
     return priceHosting(deps, inputs, warnings, designed, previous);
   }
   if (requirements.provider === "kubernetes") {
-    return priceKubernetes(deps, inputs, warnings, designed, basis.kubernetes, noWeb !== undefined);
+    return priceKubernetes(deps, inputs, warnings, designed, basis, noWeb !== undefined);
   }
   // The server's proxy carries over from the earlier plan (`keepPlanSettings`); a server-less
   // plan or a hosting account had none.
@@ -3465,9 +3472,11 @@ async function design(
   ].map(say);
   for (const line of componentLines) reporter.info(line);
   const snapshotLines = [
-    ...[droppedOffsiteLine(plan, previous), scheduleStopNote(plan, previous)].filter(
-      (line) => line !== undefined,
-    ),
+    ...[
+      droppedOffsiteLine(plan, previous),
+      clusterSnapshotNote(plan, previous),
+      scheduleStopNote(plan, previous),
+    ].filter((line) => line !== undefined),
     ...snapshotDesignLines(plan, await commandFlags(paths.root, name, paths.app)),
   ].map(say);
   for (const line of snapshotLines) reporter.info(line);
@@ -3646,7 +3655,7 @@ async function design(
     const steps = [
       KUBERNETES_IMAGE_NOTE,
       ...(noWeb === undefined ? [kubernetesDnsNote(kubernetes.target, requirements)] : []),
-      `Wrote ${file.path}, which creates the login OpsCrew deploys with. Apply it once with your administrator login, \`kubectl apply -f ${file.path}\`, unless you already did.`,
+      `Wrote ${file.path}, which creates the login OpsCrew deploys with. Apply it once with your administrator login, \`kubectl apply -f ${file.path}\`, unless you already did${kubernetesDatabases(plan).length === 0 ? "" : " since the plan has a database: that adds rights for its volume"}.`,
     ].map(say);
     for (const line of steps) reporter.info(line);
     clusterLines.push(...disclosures, ...steps);

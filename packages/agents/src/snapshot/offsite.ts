@@ -46,7 +46,7 @@ import {
   stateContents,
 } from "../shared";
 import { readValidJson } from "../shared/files";
-import { type SnapshotRun, snapshotRun } from "./run";
+import { type SnapshotRun, snapshotRun, snapshotTarget } from "./run";
 import {
   provisionLine,
   requireSettingsPlace,
@@ -226,7 +226,7 @@ function regionFor(run: SnapshotRun, to: BackupsBucketProvider, region: string |
   if (chosen !== undefined) return chosen;
   throw new OpsCrewError(
     "INVALID_INPUT",
-    `OpsCrew needs the bucket's region at ${STORAGE_NAMES[to]}: ${target.provider === to ? `it has no object storage where the app's server is (${"location" in target ? target.location : "here"})` : "the app's server is elsewhere"}. ${NOTHING_CHANGED}`,
+    `OpsCrew needs the bucket's region at ${STORAGE_NAMES[to]}: ${target.provider === to ? `it has no object storage where the app's server is (${"location" in target ? target.location : "here"})` : target.provider === "kubernetes" ? "it can't tell where your cluster is" : "the app's server is elsewhere"}. ${NOTHING_CHANGED}`,
     { hint },
   );
 }
@@ -385,7 +385,7 @@ async function ownMachine(run: SnapshotRun, options: OffsiteOnOptions, days: num
     run.plan,
     "offsite",
     { ...machine, hostKey: UNCONFIRMED_KEY },
-    "copy the snapshots off the server",
+    `copy the snapshots ${away(run)}`,
   );
   const port = options.port ?? 22;
   const current = snapshotOffsiteOf(run.plan);
@@ -402,14 +402,24 @@ async function ownMachine(run: SnapshotRun, options: OffsiteOnOptions, days: num
   return { ...machine, hostKey };
 }
 
+/** How the copies are named: what leaves a cluster never was on a server of the app's. */
+const away = (run: SnapshotRun): string =>
+  snapshotTarget(run) === "cluster" ? "out of the cluster" : "off the server";
+
 /** What `opscrew provision` does next for the copies at `to`, after "Run `opscrew provision` to". */
-function provisionDoes(to: OffsiteProvider, user: string | undefined): string {
+function provisionDoes(run: SnapshotRun, to: OffsiteProvider, user: string | undefined): string {
+  const cluster = snapshotTarget(run) === "cluster";
+  // A cluster has no machine to try the login on: the first snapshot is what shows it.
+  const puts = cluster ? "into your cluster's namespace" : "on the server";
+  const checks = cluster
+    ? `; then \`opscrew snapshot${run.flags}\` takes the first one, which shows that the cluster can write there`
+    : " and check that it can write there";
   if (plannedBucket(to)) {
     return "create the bucket after you approve its plan; it asks for the bucket's access key, which you create";
   }
   return to === "s3"
-    ? `put the bucket's key on the server and check that it can write there; it asks for the key, which you create (in a script: ${OFFSITE_KEY_VARS.accessKeyId} and ${OFFSITE_KEY_VARS.secretAccessKey})`
-    : `put the private key the file in ${OFFSITE_SFTP_KEY_VAR} holds on the server and check that it can write there; first add its public half to ~/.ssh/authorized_keys of ${user} on the machine`;
+    ? `put the bucket's key ${puts}${checks}; it asks for the key, which you create (in a script: ${OFFSITE_KEY_VARS.accessKeyId} and ${OFFSITE_KEY_VARS.secretAccessKey})`
+    : `put the private key the file in ${OFFSITE_SFTP_KEY_VAR} holds ${puts}${checks}; first add its public half to ~/.ssh/authorized_keys of ${user} on the machine`;
 }
 
 /**
@@ -433,9 +443,9 @@ export async function snapshotOffsiteOn(
   options: OffsiteOnOptions,
   services: { engine?: EngineFactory } = {},
 ): Promise<SnapshotSettingChange> {
-  const run = await snapshotRun(deps);
+  const run = await snapshotRun(deps, {}, "snapshots");
   const { plan, flags } = run;
-  const what = "copy the snapshots off the server";
+  const what = `copy the snapshots ${away(run)}`;
   requireSettingsPlace(run, "offsite", what);
   checkFlags(run, options);
   const { to } = options;
@@ -473,22 +483,28 @@ export async function snapshotOffsiteOn(
     run,
     after,
     [
-      `The copy of ${run.environment}'s snapshots off the server (snapshots.offsite in ${planFile(plan)}): ${offsiteText(plan)} → ${offsiteText(after)}.`,
+      `The copy of ${run.environment}'s snapshots ${away(run)} (snapshots.offsite in ${planFile(plan)}): ${offsiteText(plan)} → ${offsiteText(after)}.`,
       ...(copy.provider === "sftp"
         ? [
             `The machine's host key, which you confirmed: ${copy.hostKey.split(" ")[0]} ${hostKeyFingerprint(copy.hostKey.split(" ")[1] ?? "")}; the copies go only to a machine that presents it.`,
           ]
         : []),
-      "Each snapshot taken by hand or on the schedule is encrypted to the recovery copy's age key before it leaves the machine that holds the data, so only that key opens the copies.",
+      ...(snapshotTarget(run) === "cluster"
+        ? [
+            "Each snapshot is encrypted to the recovery copy's age key in the cluster before it goes there, so only that key opens the copies. No snapshot stays in the cluster, and nothing is taken on its own: `opscrew snapshot schedule on` does that.",
+          ]
+        : [
+            "Each snapshot taken by hand or on the schedule is encrypted to the recovery copy's age key before it leaves the machine that holds the data, so only that key opens the copies.",
+          ]),
       offsitePriceText(to),
       ...(before !== undefined && before !== place
         ? [
             `The copies made so far stay in ${before}: OpsCrew never deletes them, and \`opscrew restore --from offsite\` reads only ${place} from now on.`,
           ]
         : []),
-      provisionLine(run, provisionDoes(to, copy.provider === "sftp" ? copy.user : undefined)),
+      provisionLine(run, provisionDoes(run, to, copy.provider === "sftp" ? copy.user : undefined)),
     ],
-    `The copy of ${run.environment}'s snapshots off the server is already ${offsiteText(plan)}.`,
+    `The copy of ${run.environment}'s snapshots ${away(run)} is already ${offsiteText(plan)}.`,
   );
 }
 
@@ -764,7 +780,7 @@ export async function offsiteCopiesLeft(
  * say so, when they expire and how to delete them, and to run provision.
  */
 export async function snapshotOffsiteOff(deps: PhaseDeps): Promise<SnapshotSettingChange> {
-  const run = await snapshotRun(deps);
+  const run = await snapshotRun(deps, {}, "snapshots");
   const { plan } = run;
   const offsite = snapshotOffsiteOf(plan);
   const after = withSnapshotSetting(plan, "offsite", undefined, "stop copying the snapshots");
@@ -772,7 +788,7 @@ export async function snapshotOffsiteOff(deps: PhaseDeps): Promise<SnapshotSetti
     offsite === undefined
       ? []
       : [
-          `The copy of ${run.environment}'s snapshots off the server (snapshots.offsite in ${planFile(plan)}): ${offsiteText(plan)} → off.`,
+          `The copy of ${run.environment}'s snapshots ${away(run)} (snapshots.offsite in ${planFile(plan)}): ${offsiteText(plan)} → off.`,
           copiesStayText(plan, offsite),
           provisionLine(run, "stop the uploads"),
         ];
@@ -780,6 +796,6 @@ export async function snapshotOffsiteOff(deps: PhaseDeps): Promise<SnapshotSetti
     run,
     after,
     lines,
-    `The copy of ${run.environment}'s snapshots off the server is already off.`,
+    `The copy of ${run.environment}'s snapshots ${away(run)} is already off.`,
   );
 }

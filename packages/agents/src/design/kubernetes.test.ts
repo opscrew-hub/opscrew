@@ -117,7 +117,11 @@ describe("the options for the user's Kubernetes cluster", () => {
     expect(said).toContain('namespace "shop"');
     // The app's database is one it reaches elsewhere.
     expect(preview.lines.join("\n")).toContain(
-      "The app uses PostgreSQL, which OpsCrew doesn't run in your cluster",
+      "The app uses PostgreSQL, which OpsCrew doesn't run in your cluster with this plan",
+    );
+    // It offers one inside, and says what that is (feature 125).
+    expect(preview.lines.join("\n")).toMatch(
+      /can run PostgreSQL in the namespace instead: one copy .* no automatic failover\. An app that can't be down should keep it outside.*keepExternalServices\.postgres: false/,
     );
     expect(preview.warnings.join("\n")).not.toContain("couldn't check");
     // Nothing is written for a preview.
@@ -155,6 +159,31 @@ describe("the options for the user's Kubernetes cluster", () => {
 });
 
 describe("a design for the user's Kubernetes cluster", () => {
+  it("runs Valkey in the namespace for the app's Redis when the user wants it there", async () => {
+    const facts = nextPostgresFacts();
+    const [postgres] = facts.services;
+    const withRedis = {
+      ...facts,
+      services: [{ ...postgres, kind: "redis", evidence: ["dependency:bullmq"] }],
+    } as ProjectFacts;
+    const outside = await previewDesignOptions(await setup({ facts: withRedis }), cluster());
+    expect(outside.lines.join("\n")).toMatch(
+      /can run Valkey for the app's Redis in the namespace instead: .*keepExternalServices\.redis: false/,
+    );
+    const { plan } = await runDesign(
+      await setup({
+        facts: withRedis,
+        requirements: answers({ keepExternalServices: { redis: false } }),
+      }),
+      cluster(),
+    );
+    expect(plan.services).toEqual([expect.objectContaining({ kind: "valkey", enabled: true })]);
+    const [service] = plan.services;
+    expect(plan.target).toMatchObject({
+      databaseVolumes: { [service?.name as string]: { sizeGb: expect.any(Number) } },
+    });
+  });
+
   it("writes a valid plan and the file that creates OpsCrew's login", async () => {
     const deps = await setup({ facts: nextPostgresFacts() });
     const { plan, lines } = await runDesign(deps, cluster());
@@ -334,6 +363,72 @@ describe("a design for the user's Kubernetes cluster", () => {
   });
 });
 
+describe("a database in the namespace (feature 125)", () => {
+  const withDatabase = () =>
+    setup({
+      facts: nextPostgresFacts(),
+      requirements: answers({ keepExternalServices: { postgres: false } }),
+    });
+
+  it("is in the plan with its volume, and the login's file has the rights for it", async () => {
+    const deps = await withDatabase();
+    const { plan, lines } = await runDesign(deps, cluster());
+    expect(plan.services).toEqual([
+      expect.objectContaining({
+        name: "db",
+        kind: "postgres",
+        enabled: true,
+        options: { logins: "separate" },
+      }),
+    ]);
+    expect(plan.target).toMatchObject({ databaseVolumes: { db: { sizeGb: 10 } } });
+    expect(plan.app.env.find(({ name }) => name === "DATABASE_URL")).toMatchObject({
+      source: "derived",
+    });
+    const file = await readFile(bootstrapFile(deps), "utf8");
+    expect(file).toContain("statefulsets");
+    expect(file).toContain("persistentvolumeclaims");
+    const said = lines.join("\n");
+    expect(said).toContain("one copy on a volume of your cluster, down for a short time");
+    expect(said).toContain("10 GiB, on your cluster's default storage class");
+    expect(said).toContain("`kubectl get storageclass` shows it");
+    expect(said).toContain(
+      "`kubectl apply -f opscrew/k8s/bootstrap-rbac.yaml`, unless you already did since the plan has a database",
+    );
+    // k3s's own class keeps the data on one node.
+    expect(said).toContain('usually "local-path"');
+    expect(said).toContain("the data is gone when that node is");
+    expect(said).not.toContain("which OpsCrew doesn't run in your cluster");
+  });
+
+  it("is said in the option, beside what the cluster's owner sees to", async () => {
+    const { options } = await previewDesignOptions(await withDatabase(), cluster());
+    expect(options[0]?.services.map(({ name }) => name)).toEqual(["db"]);
+    const said = options[0]?.tradeoffs.join("\n");
+    expect(said).toContain("no automatic failover");
+    expect(said).toContain("Nothing backs the database up until you say where its copies go");
+    expect(said).not.toContain("Databases remain outside the cluster");
+  });
+
+  it("keeps the volume the plan gave it", async () => {
+    const deps = await withDatabase();
+    await runDesign(deps, cluster());
+    const databaseVolumes = { db: { sizeGb: 50, storageClassName: "fast" } };
+    await editPlan(deps, (plan) => ({ ...plan, target: { ...plan.target, databaseVolumes } }));
+    const { plan, lines } = await runDesign(deps, cluster());
+    expect(plan.target).toMatchObject({ databaseVolumes });
+    expect(lines.join("\n")).toContain('50 GiB, on the storage class "fast"');
+    expect(lines.join("\n")).not.toContain("the data is gone when that node is");
+  });
+
+  it("leaves the login's file as it was without one", async () => {
+    const deps = await setup({ facts: nextPostgresFacts() });
+    await runDesign(deps, cluster());
+    const file = await readFile(bootstrapFile(deps), "utf8");
+    expect(file).not.toMatch(/statefulsets|persistentvolumeclaims|database/);
+  });
+});
+
 describe("an app without a web process", () => {
   const worker = () => ({ ...staticSpaFacts(), appKind: "worker" as const });
   const requirements = () => answers({ domain: undefined, dnsProvider: "none" });
@@ -445,14 +540,29 @@ describe("what stops a design for the user's Kubernetes cluster", () => {
     expect(error.message).toContain("A Cloudflare tunnel needs a domain");
   });
 
-  it("a database OpsCrew was asked to run there", async () => {
+  it("another engine than Valkey for the app's Redis", async () => {
+    const facts = nextPostgresFacts();
+    const [postgres] = facts.services;
+    const redis = { ...postgres, kind: "redis", evidence: ["compose-image:dragonfly"] };
     const deps = await setup({
-      facts: nextPostgresFacts(),
-      requirements: answers({ keepExternalServices: { postgres: false } }),
+      facts: { ...facts, services: [redis] } as ProjectFacts,
+      requirements: answers({ keepExternalServices: { redis: false } }),
+    });
+    expect((await refusal(runDesign(deps, cluster()))).message).toContain(
+      "OpsCrew runs no redis there",
+    );
+  });
+
+  it("a service OpsCrew can't run there", async () => {
+    const facts = nextPostgresFacts();
+    const [postgres] = facts.services;
+    const deps = await setup({
+      facts: { ...facts, services: [{ ...postgres, kind: "amqp" }] } as ProjectFacts,
+      requirements: answers({ keepExternalServices: { amqp: false } }),
     });
     const error = await refusal(runDesign(deps, cluster()));
-    expect(error.message).toContain("OpsCrew runs no postgres");
-    expect(error.hint).toContain("keepExternalServices.postgres: true");
+    expect(error.message).toContain("OpsCrew runs no amqp there");
+    expect(error.hint).toContain("keepExternalServices.amqp: true");
   });
 
   it("an app deployed on a server, or in the cluster when a server is asked for", async () => {

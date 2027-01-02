@@ -113,8 +113,44 @@ describe("the health of an app in a cluster", () => {
   });
 });
 
+describe("the health of a database in the cluster", () => {
+  const database = {
+    database: "db",
+    name: "jobs-db-db",
+    state: "problem" as const,
+    node: "node-1",
+    problem: { text: "its node doesn't answer", detail: "node node-1", hint: "Look at it." },
+  };
+
+  it("is a problem of the app's, without the cluster's own words", () => {
+    const { problems } = kubernetesHealth({ ...snapshot(), databases: [database] });
+    expect(problems).toEqual(["The database db needs a look: its node doesn't answer."]);
+  });
+
+  it("is judged before the app's first deploy too", () => {
+    const image = firstDeployImage("ghcr.io/acme/jobs");
+    const waiting = { ...snapshot({ ready: 0, image }), databases: [database] };
+    expect(kubernetesHealth(waiting)).toMatchObject({
+      awaitingFirstDeploy: true,
+      problems: [expect.stringContaining("The database db")],
+    });
+  });
+
+  it("is good when it is ready, and a kept volume is no problem", () => {
+    const { facts, problems } = kubernetesHealth({
+      ...snapshot(),
+      databases: [
+        { database: "db", name: "jobs-db-db", state: "ready" },
+        { database: "old", name: "jobs-old-db", state: "kept" },
+      ],
+    });
+    expect(problems).toEqual([]);
+    expect(facts).toEqual(["The database db is ready", "jobs-web: 1 of 1 pod ready"]);
+  });
+});
+
 describe("what the scheduled check reads", () => {
-  const app = { namespace: "jobs-prod", app: "jobs", environment: "prod" };
+  const app = { namespace: "jobs-prod", app: "jobs", environment: "prod", databases: [] };
   const deployment = (readyReplicas: number) => ({
     apiVersion: "apps/v1",
     kind: "Deployment",
@@ -142,6 +178,28 @@ describe("what the scheduled check reads", () => {
     });
     expect(health.problems).toEqual([]);
     expect(waits).toEqual([30_000, 30_000]);
+  });
+
+  it("misses a database of the plan that is gone, or that the login may not see", async () => {
+    const problems = async (denied: boolean) => {
+      const cluster = new FakeK8sCluster({
+        namespace: "jobs-prod",
+        liveObjects: [deployment(1)],
+      });
+      cluster.answer = ({ path }) =>
+        denied && path.endsWith("/statefulsets")
+          ? { status: 403, headers: {}, body: JSON.stringify({ message: "forbidden" }) }
+          : undefined;
+      const wait = { sleep: async () => undefined };
+      const asked = { ...app, databases: ["db"] };
+      return (await readKubernetesHealth(cluster.createClient(), asked, wait)).problems;
+    };
+    expect(await problems(false)).toEqual([
+      'The database db isn\'t in the namespace "jobs-prod". `opscrew provision` starts it.',
+    ]);
+    expect(await problems(true)).toEqual([
+      expect.stringContaining("OpsCrew's login may not see the database db"),
+    ]);
   });
 
   it("says what is wrong after two minutes, and passes on a cluster that never answers", async () => {

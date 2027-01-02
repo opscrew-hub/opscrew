@@ -195,3 +195,43 @@ export function ageFunctions(arch: PinArch): string[] {
     "age_ready() { age_ok || age_fetch || { echo 'OpsCrew: age could not be fetched and checked against its pinned SHA-256.' >&2; return 1; }; }",
   ];
 }
+
+/** The off-server copy's memory limit: age and rclone's multipart upload buffers. */
+export const OFFSITE_MEMORY_MB = 256;
+
+/**
+ * The sh function `put <file> <object>` in a one-off of the pinned rclone image, after
+ * {@link ageFunctions} and with `pipefail` on: the file streams through age, encrypted to the
+ * recovery copy's recipient, into the object under `root` ({@link offsiteRoot}).
+ */
+export function putFunction(root: string): string[] {
+  return [
+    "put() {",
+    "  age_ready || return 1",
+    `  ${AGE_BINARY} -r "$${PORTAINER_OFFSITE_VARIABLES.recipient}" < "$1" | rclone rcat ${shellQuote(`${root}/`)}"$2"`,
+    "}",
+  ];
+}
+
+/**
+ * The start of a snapshot's `about.json` (024 plan.md 1.), up to its parts, as sh prints it: each
+ * value is a word of the shell's, and the time is now. {@link aboutPart} prints each part, with a
+ * comma between two, and `]}` ends it.
+ */
+export function aboutStart(words: { id: string; kind: string; version: string }): string {
+  return `printf '{"id":"%s","kind":"%s","taken":"%s","version":"%s","services":[' ${words.id} ${words.kind} "$(date -u +%Y-%m-%dT%H:%M:%SZ)" ${words.version}`;
+}
+
+/**
+ * A copied part in `about.json`, with the size of its file in `folder` (a word of the shell's). `dataKb`,
+ * another word, is how many KiB its data took where it was copied from.
+ */
+export function aboutPart(
+  part: { name: string; kind: string; file: string; image?: string | undefined },
+  folder: string,
+  dataKb?: string,
+): string {
+  const image = part.image === undefined ? "" : `,"image":"${part.image}"`;
+  const data = dataKb === undefined ? "" : ',"dataKb":%s';
+  return `printf '{"name":"${part.name}","kind":"${part.kind}","file":"${part.file}","size":%s${image}${data}}' "$(stat -c %s ${folder}/${part.file})"${dataKb === undefined ? "" : ` ${dataKb}`}`;
+}

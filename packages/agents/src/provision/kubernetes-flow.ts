@@ -4,28 +4,43 @@
  * there: the pipeline, the secrets it reads and the pull request. The pipeline builds every image,
  * the first one too.
  */
+import { join } from "node:path";
 import type { GitClient } from "@opscrew/connector-github";
 import {
   assertNamespaceRbac,
   assertNoGitOps,
   assertOwnResources,
+  checkNamespaceRbac,
   requiredRbacRules,
+  type SeenSecrets,
 } from "@opscrew/connector-kubernetes";
-import { OpsCrewError } from "@opscrew/core";
+import { OpsCrewError, readTextIfExists, writeFileAtomic } from "@opscrew/core";
 import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import {
   k8sAppSecretName,
+  k8sDatabaseName,
+  k8sOffsiteSecretName,
   k8sRegistrySecretName,
+  k8sReleaseSecretName,
   k8sTunnelSecretName,
   kubernetesCloudflare,
   kubernetesTarget,
   requireKubernetesSupport,
 } from "@opscrew/iac-templates";
-import { type DeployPlan, onGitHub, type Requirements } from "@opscrew/plan-schema";
+import {
+  backupsBucketOf,
+  type DeployPlan,
+  kubernetesDatabases,
+  onGitHub,
+  type Requirements,
+} from "@opscrew/plan-schema";
 import { deploySetupCheck, provisionCheck, resumeCheck } from "../check/provision";
 import type { UptimeStep } from "../check/uptime";
 import type { PhaseDeps } from "../context";
+import { renderKubernetesBootstrapFile } from "../design/kubernetes";
 import { commandFlags } from "../environments/choice";
+import { assertNoLeftRotation } from "../rotate/kubernetes-left";
+import { readPendingRotation, unfinishedRotation } from "../rotate/values-pending";
 import { approvalEntry, type PlanApproval } from "../shared";
 import { approveAndWriteRenderedFiles, requireDashboardPart } from "../shared/files";
 import { provisionedPlanSha256 } from "../shared/provisioned-plan";
@@ -35,13 +50,14 @@ import { deploySetupDependabot } from "./dependabot";
 import {
   checkOwnRunner,
   type GitPlatformSetup,
+  platformRecoveryCopyFiles,
   prepareFirstRecoveryKey,
   publishPlatformDeployment,
   removeGitHubWorkflow,
   setPlatformDeploySecrets,
   setupGitPlatform,
 } from "./git-platform";
-import { appSetUp, onlyPlans, requireKnownValues, requireNewestValues } from "./known-values";
+import { appSetUp, onlyPlans, requireNewestValues } from "./known-values";
 import { type KubernetesOutcome, provisionKubernetes } from "./kubernetes";
 import {
   type ResolvedK8sClient,
@@ -60,7 +76,9 @@ import {
 } from "./kubernetes-dns";
 import { type WorkflowLogin, workflowLogin } from "./kubernetes-login";
 import { dockerfileUid, renderAppManifests } from "./kubernetes-manifests";
+import { type ClusterOffsite, clusterOffsite } from "./kubernetes-offsite";
 import { pullSecret } from "./kubernetes-registry";
+import { requireClusterValues } from "./kubernetes-values";
 import { follows } from "./plan-steps";
 import { platformSecretsScope } from "./platform-environment";
 import { workflowPushPaths } from "./push-paths";
@@ -81,6 +99,7 @@ import {
   reportPausedMerge,
   withLearnedZone,
 } from "./steps";
+import { offsitePreflight, requireR2Cloudflare } from "./storage";
 import type { LaterPlan, ProvisionOptions, ProvisionResult } from "./types";
 
 /** What the deploy secrets' record names instead of a server's address. */
@@ -110,29 +129,36 @@ const coordinates = ({ github, platform }: Repository) =>
  *    Cloudflare's and the cluster's access, the pipeline's own login to the namespace, the login
  *    the pods pull the image with, and that this computer has the app's values.
  * 2. With a Cloudflare Tunnel, the tunnel (`iac-apply`): its connector needs the token.
- * 3. The namespace's resources (`k8s-apply`). Before the app's first image exists its pods wait.
- * 4. With the domain's record at the Ingress controller, that record (`iac-apply`), once the
+ * 3. With copies of the databases' snapshots, the bucket they go to when OpsCrew plans it (`iac-apply`).
+ * 4. The namespace's resources (`k8s-apply`). Before the app's first image exists its pods wait.
+ * 5. With the domain's record at the Ingress controller, that record (`iac-apply`), once the
  *    controller gave the app an address. With another DNS provider, the record to add.
- * 5. The pipeline and the committed manifests, the secrets the pipeline reads (each named in the
+ * 6. The pipeline and the committed manifests, the secrets the pipeline reads (each named in the
  *    approval), the scheduled check's, and the pull request that deploys the app when it is merged.
  *
  * With `--plan-only` it shows and saves each plan it can make, and changes nothing.
  */
 export async function provisionKubernetesApp(
   deps: PhaseDeps,
-  options: ProvisionOptions,
+  given: ProvisionOptions,
   input: KubernetesProvisionInput,
 ): Promise<ProvisionResult> {
   const { git, requirements } = input;
+  let options = given;
   const services = options.services ?? {};
   const planOnly = options.planOnly === true;
   const stores = options.secrets !== false;
   const { root, environment: envName, app } = deps.paths;
-  const command = `opscrew provision${await commandFlags(root, envName, app)}`;
+  const flags = await commandFlags(root, envName, app);
+  const command = `opscrew provision${flags}`;
   let plan = input.plan;
   const { namespace } = kubernetesTarget(plan);
 
   // 1. The checks, before any change.
+  const replacing =
+    "and provision would give the app values the rotation is replacing. Nothing was changed.";
+  const rotation = await readPendingRotation(deps);
+  if (rotation !== undefined) throw unfinishedRotation(rotation, envName, flags, replacing);
   requireKubernetesSupport(plan);
   await requireOwnRoot(deps, plan);
   await dockerfileUid(deps, plan);
@@ -144,13 +170,22 @@ export async function provisionKubernetesApp(
   const repository = await repositoryOf(deps, plan, options, git);
   const { github, platform } = repository;
   const cloudflare =
-    kubernetesCloudflare(plan) === undefined
+    kubernetesCloudflare(plan) === undefined && backupsBucketOf(plan)?.provider !== "r2"
       ? undefined
       : await setupCloudflare(deps, plan, services);
   ({ plan } = withLearnedZone(deps, plan, cloudflare, command));
+  requireR2Cloudflare(plan, cloudflare);
   const resolved = await resolveK8sClient(deps, plan, services.kubernetes);
-  await checkNamespace(deps, plan, options, resolved);
-  await requireAppValues(deps, plan, options, { repository, resolved, command });
+  await checkNamespace(deps, plan, options, resolved, command);
+  await assertNoLeftRotation(resolved.client, plan, envName, flags, replacing);
+  const seen = await requireAppValues(deps, plan, options, { repository, resolved, command });
+  const asked = await offsitePreflight(deps, plan, services, {
+    command,
+    planOnly,
+    recovery: options.recovery,
+    ...(options.rotateStorageKey === true ? { rotate: true } : {}),
+  });
+  if (asked.recovery !== undefined) options = { ...options, recovery: asked.recovery };
   const login = stores ? await pipelineLogin(deps, plan, options, resolved) : undefined;
   const pull = await pullSecret(deps, plan, {
     client: resolved.client,
@@ -217,15 +252,49 @@ export async function provisionKubernetesApp(
     }
   }
 
-  // 3. The namespace's resources.
+  // 3. The bucket the databases' snapshots go to, and the Secret with its login.
+  const offsite = await clusterOffsite(deps, options, {
+    ...edge,
+    cloudflare,
+    asked,
+    makeCopy:
+      github ??
+      (async () => ({
+        files: await platformRecoveryCopyFiles(
+          deps,
+          {
+            git,
+            setup: platform,
+            plan,
+            push,
+            phase: "provision",
+            ...(firstKey?.store === undefined ? {} : { firstKey: firstKey.store }),
+          },
+          options.recovery,
+        ),
+      })),
+  });
+  const bucketHash =
+    offsite?.backupsPlanHash === undefined ? {} : { backupsPlanHash: offsite.backupsPlanHash };
+  if (planOnly && offsite?.waits !== undefined) {
+    follows(deps, later, {
+      plan: "the plan for your cluster",
+      why: `The plan for your cluster needs ${offsite.waits}: run the command without --plan-only.`,
+    });
+    return { applied: false, outputs: {}, ...planHashOf(dns), ...bucketHash, later };
+  }
+
+  // 4. The namespace's resources.
   const cluster = await provisionKubernetes(deps, plan, options, {
     resolved,
+    seen,
     pull,
     command,
+    ...(offsite !== undefined && { offsite: offsite.values }),
     ...(dns?.tunnelToken !== undefined && { tunnelToken: dns.tunnelToken }),
   });
 
-  // 4. The domain's record, at the address the Ingress controller gave the app.
+  // 5. The domain's record, at the address the Ingress controller gave the app.
   if (cloudflare !== undefined && kubernetesCloudflare(plan) === "record") {
     const found = await ingressAddress(
       deps,
@@ -267,11 +336,12 @@ export async function provisionKubernetesApp(
     return {
       ...cluster.result,
       ...planHashOf(dns),
+      ...bucketHash,
       ...(later.length > 0 && { later }),
     };
   }
 
-  // 5. The pipeline, its secrets and the pull request.
+  // 6. The pipeline, its secrets and the pull request.
   const approvals = [
     ...(dns?.result.approval === undefined ? [] : [approvalEntry(dns.result.approval)]),
     ...(cluster.approval === undefined ? [] : [cluster.approval]),
@@ -280,6 +350,7 @@ export async function provisionKubernetesApp(
   return {
     ...cluster.result,
     ...planHashOf(dns),
+    ...bucketHash,
     applied: cluster.result.applied || dns?.result.applied === true,
     outputs: { ...publicOutputs(dns?.result.outputs ?? {}), ...cluster.result.outputs },
     ...(await publishPipeline(deps, options, {
@@ -294,6 +365,7 @@ export async function provisionKubernetesApp(
       login,
       branch,
       firstKey: firstKey?.store,
+      offsite,
     })),
   };
 }
@@ -318,35 +390,26 @@ async function repositoryOf(
 
 /**
  * Stops before any change when this computer lacks values the app already has, in the cluster or
- * in the build's secrets on GitHub: new or older ones would take their place (#580).
+ * in the build's secrets on GitHub: new or older ones would take their place (#580). Returns what it
+ * saw in the cluster.
  */
 async function requireAppValues(
   deps: PhaseDeps,
   plan: DeployPlan,
   options: ProvisionOptions,
   input: { repository: Repository; resolved: ResolvedK8sClient; command: string },
-): Promise<void> {
+): Promise<SeenSecrets> {
   const { repository, resolved, command } = input;
   const mayRefuse = onlyPlans(options);
   const look = { again: command, planOnly: options.planOnly, mayRefuse };
-  const known = (await readKubernetesRecord(deps.paths)) !== undefined;
-  await requireKnownValues(deps, plan, {
-    ...look,
-    host: "your cluster",
-    ...(known && { known: true }),
-    there: async () =>
-      (await resolved.client.getResource(kubernetesTarget(plan).namespace, {
-        apiVersion: "v1",
-        kind: "Secret",
-        name: k8sAppSecretName(plan),
-      })) !== undefined,
-  });
+  const seen = await requireClusterValues(deps, plan, resolved.client, look);
   const { github } = repository;
-  if (github === undefined || options.secrets === false) return;
+  if (github === undefined || options.secrets === false) return seen;
   await requireNewestValues(deps, plan, github, {
     ...look,
     there: () => appSetUp(plan, { github, mayRefuse }),
   });
+  return seen;
 }
 
 /**
@@ -359,13 +422,35 @@ async function checkNamespace(
   plan: DeployPlan,
   options: ProvisionOptions,
   { client }: ResolvedK8sClient,
+  command: string,
 ): Promise<void> {
   const { namespace, hpa } = kubernetesTarget(plan);
-  await assertNamespaceRbac(
-    client,
-    namespace,
-    requiredRbacRules({ includeMetrics: hpa !== undefined }),
-  );
+  const databases = kubernetesDatabases(plan).length > 0;
+  const bootstrap = renderKubernetesBootstrapFile(plan);
+  try {
+    await assertNamespaceRbac(
+      client,
+      namespace,
+      requiredRbacRules({ includeMetrics: hpa !== undefined, databases }),
+      { bootstrapFile: bootstrap.path },
+    );
+  } catch (error) {
+    const withoutDatabases = requiredRbacRules({ includeMetrics: hpa !== undefined });
+    const rest = databases && (await checkNamespaceRbac(client, namespace, withoutDatabases));
+    if (rest === false || !rest.ok) throw error;
+    // Only the database's rights are missing. The error names this file, which may be older.
+    const file = join(deps.paths.root, bootstrap.path);
+    if ((await readTextIfExists(file)) === bootstrap.content) throw error;
+    if (options.planOnly === true) {
+      const { code, message, hint } = error as OpsCrewError;
+      throw new OpsCrewError(code, message, {
+        hint: `${bootstrap.path} here is from before the plan had a database. Run \`${command}\` without --plan-only: it stops here too, and writes the new one. ${hint}`,
+        cause: error,
+      });
+    }
+    await writeFileAtomic(file, bootstrap.content, { mode: 0o644 });
+    throw error;
+  }
   await assertNoGitOps(client, namespace);
   const { bundle } = await renderAppManifests(deps, plan, {
     client,
@@ -377,6 +462,8 @@ async function checkNamespace(
     k8sAppSecretName(plan),
     k8sRegistrySecretName(plan),
     ...(kubernetesTarget(plan).tunnel === undefined ? [] : [k8sTunnelSecretName(plan)]),
+    ...kubernetesDatabases(plan).map((service) => k8sDatabaseName(plan, service)),
+    ...[k8sReleaseSecretName(plan) ?? [], k8sOffsiteSecretName(plan) ?? []].flat(),
   ];
   await assertOwnResources(
     client,
@@ -447,7 +534,7 @@ function recorded(
   };
 }
 
-/** Step 5 of {@link provisionKubernetesApp}. */
+/** Step 6 of {@link provisionKubernetesApp}. */
 async function publishPipeline(
   deps: PhaseDeps,
   options: ProvisionOptions,
@@ -461,6 +548,7 @@ async function publishPipeline(
     login: WorkflowLogin | undefined;
     branch: Awaited<ReturnType<typeof deployBranchFor>>;
     firstKey: Awaited<ReturnType<typeof prepareFirstRecoveryKey>>["store"];
+    offsite: ClusterOffsite | undefined;
   },
 ): Promise<Partial<ProvisionResult>> {
   const { plan, git, repository, command, cluster, dns, login } = input;
@@ -543,10 +631,12 @@ async function publishPipeline(
   const paths = [
     ...cluster.manifests.files.map(({ path }) => path),
     ...(dns?.files ?? []).map(({ path }) => path),
+    ...(input.offsite?.files ?? []).map(({ path }) => path),
     ...files.map(({ path }) => path),
     ...check.removed,
     ...(await removeGitHubWorkflow(deps, plan)),
   ];
+  const recoveryCopy = input.offsite?.recoveryCopy();
   const publishing = {
     git,
     plan,
@@ -555,6 +645,7 @@ async function publishPipeline(
     secretsStored,
     phase,
     ...(options.recovery !== undefined ? { recovery: options.recovery } : {}),
+    ...(recoveryCopy !== undefined ? { recoveryCopy } : {}),
   };
   const { published } =
     github !== undefined

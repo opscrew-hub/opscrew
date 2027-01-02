@@ -1,4 +1,4 @@
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, kubernetesDatabases } from "@opscrew/plan-schema";
 import { releaseLimitMinutes } from "../release-task/limit";
 import {
   commonLabels,
@@ -17,6 +17,7 @@ import {
   sanitizeK8sName,
   selectorLabels,
   type WorkloadRenderOptions,
+  waitForDatabases,
   workloadImage,
 } from "./workloads";
 
@@ -39,6 +40,16 @@ export function k8sReleaseJobName(plan: DeployPlan, releaseRunId?: string): stri
 }
 
 /**
+ * Name of the `Secret` with the release command's own login to the databases in the namespace, which
+ * owns their tables (ADR 0037). Undefined without such a database.
+ */
+export function k8sReleaseSecretName(plan: DeployPlan): string | undefined {
+  return plan.app.releaseCommand === undefined || kubernetesDatabases(plan).length === 0
+    ? undefined
+    : k8sWorkloadName(plan.app.name, "release-env");
+}
+
+/**
  * Renders a `batch/v1` release `Job` gated before workload rollout (`FR-11105`) when
  * `plan.app.releaseCommand` is set.
  *
@@ -57,6 +68,7 @@ export function renderReleaseJob(
   const image = workloadImage(opts);
   const labels = commonLabels(plan, "release");
   const matchLabels = selectorLabels(plan, "release");
+  const ownLogin = k8sReleaseSecretName(plan);
 
   return {
     apiVersion: "batch/v1",
@@ -76,13 +88,18 @@ export function renderReleaseJob(
           restartPolicy: "Never",
           securityContext: podSecurityContext(imageUser(plan, opts)),
           ...imagePullSecretsBlock(opts.imagePullSecrets),
+          ...waitForDatabases(plan),
           containers: [
             {
               name: "release",
               image,
               ...containerStart(plan, command),
               ...containerEnv(plan),
-              envFrom: [{ secretRef: { name: k8sAppSecretName(plan) } }],
+              envFrom: [
+                { secretRef: { name: k8sAppSecretName(plan) } },
+                // The later one wins where both name a variable.
+                ...(ownLogin === undefined ? [] : [{ secretRef: { name: ownLogin } }]),
+              ],
               resources: containerResources(plan.app.memoryMb ?? DEFAULT_K8S_MEMORY_MB),
               securityContext: containerSecurityContext(),
             },

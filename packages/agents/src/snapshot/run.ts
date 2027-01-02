@@ -10,6 +10,7 @@ import { isOwnSwarmPlan } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
   isManagedCloudProvider,
+  kubernetesDatabases,
   onGitHub,
   onOneServer,
   readArtifact,
@@ -61,27 +62,55 @@ export interface SnapshotRun {
 
 /**
  * Where an environment's data lives: the app's servers (one OpsCrew created or the user's own,
- * and its extra servers), this computer, or the user's Portainer.
+ * and its extra servers), this computer, the user's Portainer, or their Kubernetes cluster.
  */
-export type SnapshotTarget = "servers" | "computer" | "portainer";
+export type SnapshotTarget = "servers" | "computer" | "portainer" | "cluster";
 
-/** The run of a snapshot command on the environment `deps` belong to. */
+/**
+ * What a command needs of the place an app's data is at: to take, list, delete and set up its
+ * `snapshots`, to `restore` one, to `drill` one, or the `host` the app runs on.
+ */
+export type SnapshotNeed = "snapshots" | "restore" | "drill" | "host";
+
+/** Why a cluster can't give `need`; undefined when it can. */
+function clusterRefusal(
+  plan: DeployPlan,
+  environment: string,
+  flags: string,
+  need: SnapshotNeed,
+): OpsCrewError | undefined {
+  const refuse = (why: string, hint: string) =>
+    new OpsCrewError("PHASE_PRECONDITION", `${why} ${NOTHING_CHANGED}`, { hint });
+  const where = `${environment} runs in your Kubernetes cluster`;
+  if (need === "host") {
+    return refuse(
+      `${where}, whose nodes OpsCrew never manages, so there is no server of the app's for this.`,
+      `\`opscrew status${flags}\` shows how the app is doing there.`,
+    );
+  }
+  if (kubernetesDatabases(plan).length > 0) return undefined;
+  return refuse(
+    `${where}, and OpsCrew runs no database there, so it has no data to snapshot.`,
+    "Back up and restore the app's external database where its provider keeps it.",
+  );
+}
+
+/**
+ * The run of a snapshot command on the environment `deps` belong to. `need` is what it does there:
+ * a target that can't refuses here, before anything else.
+ */
 export async function snapshotRun(
   deps: PhaseDeps,
   services: SnapshotServices = {},
+  need: SnapshotNeed = "host",
 ): Promise<SnapshotRun> {
   const plan = await readArtifact("plan", deps.paths.files.plan);
-  if (plan.target.provider === "kubernetes") {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `Snapshots do not apply to Kubernetes targets: OpsCrew keeps databases external to the cluster in this step. ${NOTHING_CHANGED}`,
-      {
-        hint: "Manage snapshots and restores through your external database provider.",
-      },
-    );
-  }
   const environment = deps.paths.environment;
   const flags = await commandFlags(deps.paths.root, environment, deps.paths.app);
+  if (plan.target.provider === "kubernetes") {
+    const refused = clusterRefusal(plan, environment, flags, need);
+    if (refused !== undefined) throw refused;
+  }
   return { deps, plan, environment, flags, services };
 }
 
@@ -97,13 +126,7 @@ export function snapshotTarget(run: SnapshotRun): SnapshotTarget {
   if (provider === "localhost") return "computer";
   if (provider === "portainer") return "portainer";
   if (onOneServer(provider)) return "servers";
-  if (provider === "kubernetes") {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `${run.environment} runs in a Kubernetes cluster with an external database, so OpsCrew has no local server data to snapshot. ${NOTHING_CHANGED}`,
-      { hint: "Manage backups and restores through your external database provider." },
-    );
-  }
+  if (provider === "kubernetes") return "cluster";
   if (provider === "hosting") {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",

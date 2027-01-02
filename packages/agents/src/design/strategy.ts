@@ -172,7 +172,8 @@ function stopsNote(
  * `plan` can have, those that are set. `snapshotStop` loses the names `plan` refuses, and all of it
  * goes where no service stops for a copy, so that the default holds again on a later server; an
  * empty one is the user's choice of no service and stays ({@link snapshotStopNote} says what went).
- * In the user's cluster, where the app keeps no data, OpsCrew takes no snapshot.
+ * None in the user's cluster, where `deploy.snapshots` depends on the plan's off-site copies:
+ * `withDesignedSnapshots` keeps it.
  */
 export function snapshotSettings(
   plan: SnapshotPlan,
@@ -240,9 +241,10 @@ export function keptHealthTimeout(
  */
 export function keptReleaseTimeout(
   plan: Parameters<typeof mostReleaseMinutes>[0],
-  { releaseTimeoutMinutes }: DeployPlan["deploy"],
+  deploy: DeployPlan["deploy"],
 ): Pick<DeployPlan["deploy"], "releaseTimeoutMinutes"> {
-  const most = mostReleaseMinutes(plan)?.minutes;
+  const { releaseTimeoutMinutes } = deploy;
+  const most = mostReleaseMinutes({ deploy, ...plan })?.minutes;
   return most === undefined || releaseTimeoutMinutes === undefined
     ? {}
     : { releaseTimeoutMinutes: Math.min(releaseTimeoutMinutes, most) };
@@ -258,7 +260,7 @@ export function releaseTimeoutNote(
 ): string | undefined {
   const minutes = before.releaseTimeoutMinutes;
   if (minutes === undefined) return undefined;
-  const most = mostReleaseMinutes(next);
+  const most = mostReleaseMinutes({ deploy: before, ...next });
   if (most === undefined) {
     const { provider } = next.target;
     const leftOut = `deploy.releaseTimeoutMinutes (${minutes}) is left out: it can't be set on`;

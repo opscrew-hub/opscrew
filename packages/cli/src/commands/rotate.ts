@@ -29,6 +29,7 @@ import {
   type RotateServicesOptions,
   type RotationRepository,
   readPendingRotation,
+  refreshRecoveryCopy,
   refuseCloudRotation,
   replaceToken,
   requireDeploysGo,
@@ -46,6 +47,7 @@ import {
   rotatedKeyRepository,
   rotateEdgeOriginToken,
   rotateGrant,
+  rotateKubernetesDatabases,
   rotateKubernetesSecrets,
   rotateLocalServices,
   rotateMonitoring,
@@ -81,9 +83,11 @@ import {
   upperFirst,
   writeFileAtomic,
 } from "@opscrew/core";
+import { kubernetesTarget } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
   isManagedCloudTarget,
+  kubernetesDatabases,
   onGitHub,
   onOneServer,
   readArtifact,
@@ -673,6 +677,121 @@ async function followingApi(deps: PhaseDeps) {
   return api;
 }
 
+/**
+ * A rotation in the user's cluster: its databases' passwords in one plan, and the app's own secrets
+ * in another, whose values are made once the first is done.
+ */
+async function rotateInCluster(
+  ctx: CliContext,
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  request: Request,
+  options: {
+    undo: boolean;
+    all: boolean;
+    planOnly: boolean;
+    hashes: readonly string[];
+    flag: string;
+    provision: NonNullable<CliServices["provision"]>;
+  },
+): Promise<void> {
+  const { undo, all, planOnly, hashes, flag, provision } = options;
+  const { namespace } = kubernetesTarget(plan);
+  if (request.kind !== "services") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `On a Kubernetes cluster, \`opscrew rotate\` changes the passwords of the databases in the namespace and the app's own secrets, not ${nameOf(request)}. Nothing was changed.`,
+      {
+        hint: `Run \`opscrew rotate${flag}\` to list what it can rotate, or mint a fresh ServiceAccount token with \`kubectl create token opscrew-deployer -n ${namespace} --duration=2160h\` and update OPSCREW_K8S_TOKEN.`,
+      },
+    );
+  }
+  const inCluster = kubernetesDatabases(plan).map(({ name }) => name);
+  const names = all ? [...inCluster, "app"] : [...new Set(request.names)];
+  const databases = names.filter((name) => inCluster.includes(name));
+  const other = names.find((name) => name !== "app" && !inCluster.includes(name));
+  if (other !== undefined) {
+    const own = plan.app.env.some((v) => v.source === "generated" && v.name === other);
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      own
+        ? `On a Kubernetes cluster the app's own secrets rotate together, so ${other} can't rotate by itself. Nothing was changed.`
+        : `${other} is no database of ${plan.app.name} in its namespace. Nothing was changed.`,
+      {
+        hint: own
+          ? `Run \`opscrew rotate app${flag}\` for all of them.`
+          : `Run \`opscrew rotate${flag}\` to list what it can rotate.`,
+      },
+    );
+  }
+  const app = names.includes("app");
+  if (undo && app) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `--undo puts back a database's passwords; the app's own secrets have no undo on a Kubernetes cluster. Nothing was changed.`,
+      {
+        hint: `To give the app other values, run \`opscrew rotate app${flag}\` again. To undo a database's rotation, name only the database.`,
+      },
+    );
+  }
+  if (app && databases.length > 0 && (planOnly || hashes.length > 0)) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `On a Kubernetes cluster the databases' passwords and the app's own secrets change in two plans, and the second can't be made before the first is done. Nothing was changed.`,
+      {
+        hint: `Run \`opscrew rotate ${databases.join(" ")}${flag}\` first, then \`opscrew rotate app${flag}\`, each with its own flags.`,
+      },
+    );
+  }
+  const approveHash = hashes[0] === undefined ? {} : { approveHash: hashes[0] };
+  const again = `opscrew rotate ${all ? "--all" : names.join(" ")}${flag}`;
+  // An undo leaves the values the repository's recovery copy has.
+  const proposes = !planOnly && !undo;
+  const repository = proposes
+    ? await repositoryOf(ctx, deps, plan, request, { flag, names, again })
+    : undefined;
+  // What would stop the recovery copy's update stops the rotation before any change.
+  if (proposes) await settleRecoveryKeys(deps);
+  let changed = false;
+  const propose = async () => {
+    if (changed && proposes) {
+      await publish(ctx, deps, repository, await refreshRecoveryCopy(deps, plan));
+    }
+  };
+  if (databases.length > 0) {
+    const rotated = await rotateKubernetesDatabases(deps, plan, databases, {
+      undo,
+      ...approveHash,
+      services: provision,
+    });
+    changed = rotated.applied;
+  }
+  if (app) {
+    try {
+      const rotated = await rotateKubernetesSecrets(deps, plan, {
+        ...approveHash,
+        services: provision,
+      });
+      changed ||= rotated.applied;
+      ctx.stdout(
+        rotated.applied
+          ? `Rotated ${listText(rotated.secretsRotated)} in namespace "${namespace}" and rolled ${listText(rotated.rolledDeployments)} (plan ${rotated.planHash}).\n`
+          : `Managed Secrets in namespace "${namespace}" already match (plan ${rotated.planHash}); nothing changed.\n`,
+      );
+    } catch (error) {
+      // The databases have their new passwords all the same.
+      await propose();
+      throw error;
+    }
+  }
+  await propose();
+  if (!changed) return;
+  printNextSteps(ctx, [
+    `run \`opscrew status${flag}\` to verify the RollingUpdate completed cleanly.`,
+    `run \`opscrew drift${flag}\` to confirm cluster state matches.`,
+  ]);
+}
+
 /** One rotation in the chosen environment: `requested`, or with `--all` every service and `app`. */
 async function rotate(
   ctx: CliContext,
@@ -759,38 +878,14 @@ async function rotate(
   }
   // On AWS, Azure and Google Cloud the app's secrets are in the cloud's own store: no repository.
   if (plan.target.provider === "kubernetes") {
-    if (request.kind !== "services") {
-      throw new OpsCrewError(
-        "PHASE_PRECONDITION",
-        `On a Kubernetes cluster, \`opscrew rotate app${flag}\` rotates managed application Secrets in memory and triggers a zero-downtime RollingUpdate via \`opscrew.dev/secret-hash\`. Nothing was changed.`,
-        {
-          hint: `Run \`opscrew rotate app${flag}\` to rotate application Secrets, or mint a fresh ServiceAccount token with \`kubectl create token opscrew-deployer -n ${plan.target.namespace} --duration=2160h\` and update OPSCREW_K8S_TOKEN.`,
-        },
-      );
-    }
-    if (undo) {
-      throw new OpsCrewError(
-        "INVALID_INPUT",
-        "--undo does not apply to Kubernetes secret rotation. Nothing was changed.",
-        {
-          hint: `To revert to previous secret values, update your environment values and run \`opscrew rotate app${flag}\` again.`,
-        },
-      );
-    }
-    const rotated = await rotateKubernetesSecrets(deps, plan, {
-      ...(hashes[0] !== undefined ? { approveHash: hashes[0] } : {}),
-      services: provision,
+    return rotateInCluster(ctx, deps, plan, request, {
+      undo,
+      all: flags.all === true,
+      planOnly: flags.planOnly === true,
+      hashes,
+      flag,
+      provision,
     });
-    ctx.stdout(
-      rotated.applied
-        ? `Rotated ${listText(rotated.secretsRotated)} in namespace "${plan.target.namespace}" and rolled ${listText(rotated.rolledDeployments)} (plan ${rotated.planHash}).\n`
-        : `Managed Secrets in namespace "${plan.target.namespace}" already match (plan ${rotated.planHash}); nothing changed.\n`,
-    );
-    printNextSteps(ctx, [
-      `run \`opscrew status${flag}\` to verify the RollingUpdate completed cleanly.`,
-      `run \`opscrew drift${flag}\` to confirm cluster state matches.`,
-    ]);
-    return;
   }
   if (isManagedCloudTarget(plan.target) && request.kind === "services") {
     const engine = await provision.engine?.(plan.infra.engine);

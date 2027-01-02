@@ -9,15 +9,22 @@ import {
   listK8sContexts,
 } from "@opscrew/connector-kubernetes";
 import { listText, OpsCrewError } from "@opscrew/core";
+import { serviceSpec } from "@opscrew/iac-templates";
 import {
   KUBERNETES_CLUSTER_KINDS,
+  KUBERNETES_DATABASE_KINDS,
   type KubernetesClusterKind,
   KubernetesNamespaceSchema,
   KubernetesSubdomainSchema,
+  type ProjectFacts,
   type Question,
+  type Requirements,
   readArtifact,
+  type ServiceKind,
+  ServiceKindSchema,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { clusterDatabase } from "../design/components";
 import {
   type KubernetesConnection,
   readKubernetesConnection,
@@ -276,6 +283,40 @@ export function buildKubernetesQuestions(
     ...(context.noWeb === true ? [] : [...web, ...ingressQuestions(context)]),
   ];
 }
+
+/** A question whether a database stays outside the cluster, answered like a hosted service's. */
+export interface KubernetesDatabaseQuestion extends Omit<Question, "id"> {
+  id: `keepExternalServices.${string}`;
+}
+
+/** For each database of the app OpsCrew can run in the cluster: outside (recommended), or inside. */
+export function kubernetesDatabaseQuestions(
+  facts: ProjectFacts,
+  keep: Requirements["keepExternalServices"],
+): KubernetesDatabaseQuestion[] {
+  return ServiceKindSchema.options.flatMap((kind) => {
+    const runs = clusterDatabase(kind, facts);
+    if (runs === undefined || !facts.services.some((service) => service.kind === kind)) return [];
+    const { title, memory } = serviceSpec(runs);
+    const question: KubernetesDatabaseQuestion = {
+      id: `keepExternalServices.${kind}`,
+      prompt: `Keep the app's ${kind === "redis" ? "Redis" : title} outside the cluster?`,
+      help: `Yes (recommended, and the choice for an app that can't be down) uses a hosted one or one you already run, and you set its address. No lets OpsCrew run ${title} in the app's namespace, with ${memory.defaultMb} MB of memory and a volume of your cluster: one copy, down for a short time at every restart and node drain, with no automatic failover. You move existing data yourself.`,
+      kind: "confirm",
+      default: keep[kind] ?? true,
+      required: false,
+    };
+    return [question];
+  });
+}
+
+/** What stops an answer that wants OpsCrew to run `kind` in the cluster; `undefined` for none. */
+export const notInCluster = (kind: ServiceKind): string | undefined =>
+  clusterDatabase(kind) !== undefined
+    ? undefined
+    : kind === "s3"
+      ? "OpsCrew creates no bucket for an app in your Kubernetes cluster; answer yes and use a hosted one"
+      : `in your Kubernetes cluster OpsCrew runs only ${listText(KUBERNETES_DATABASE_KINDS.map((each) => serviceSpec(each).title))}; answer yes and use a hosted one`;
 
 /** What is asked about the Ingress that serves the app. */
 function ingressQuestions(context: KubernetesQuestionContext): KubernetesQuestion[] {

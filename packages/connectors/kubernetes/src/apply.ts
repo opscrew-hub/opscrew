@@ -1,16 +1,40 @@
 import { durationText, isPlanHash, OpsCrewError, realSleep } from "@opscrew/core";
+import {
+  assertSameVolumes,
+  deleteVolume,
+  isDatabaseResource,
+  isStatefulSet,
+  isVolumeClaim,
+  needsDatabaseRights,
+  volumeProblem,
+  waitForStatefulSet,
+} from "./database";
+import { databaseImage } from "./database-status";
 import { assertNoGitOps } from "./gitops";
 import {
   type K8sPlan,
   type K8sPlanAction,
+  type K8sPlanSecret,
   k8sPlanHash,
   k8sSecretFingerprints,
   parseK8sPlan,
 } from "./hash";
+import { assertNotHeld, markReadyImage } from "./hold";
 import { assertOwnResources, type K8sResourceOwner, ownerLabels, ownerSelector } from "./ownership";
-import { buildImageOnlyPatch, managedContainerImageNames, stripContainerImages } from "./plan";
-import { assertNamespaceRbac, type RbacRuleRequirement } from "./rbac";
-import { assertNoOtherRelease, runReleaseJob } from "./release-job";
+import {
+  buildImageOnlyPatch,
+  managedContainerImageNames,
+  type SeenSecrets,
+  secretVersion,
+  stripContainerImages,
+} from "./plan";
+import { assertNamespaceRbac, type RbacRuleRequirement, requiredRbacRules } from "./rbac";
+import {
+  assertNoDatabaseJob,
+  assertNoOtherRelease,
+  runPasswordsJob,
+  runReleaseJob,
+} from "./release-job";
 import {
   K8sApiError,
   type K8sClient,
@@ -48,15 +72,20 @@ export interface ApplyK8sOptions {
   readonly secrets?: Readonly<Record<string, Readonly<Record<string, string>>>>;
   /** Local value key used to verify `plan.secrets[].valueFingerprints` before any API write. */
   readonly valueKey?: Uint8Array;
-  /** Optional custom RBAC rule subset (defaults to full R1.2 rules). */
+  /** Optional custom RBAC rule subset (defaults to the full rules, with a database's if it has one). */
   readonly requiredRbacRules?: readonly RbacRuleRequirement[];
-  /** Wait/poll controls for release Jobs and Deployment rollouts. */
+  /** Wait/poll controls for databases, release Jobs and Deployment rollouts. */
   readonly wait?: K8sWaitOptions;
   /**
    * Deployments whose rollout isn't waited for: their pods can't start yet, since the app's first
    * image doesn't exist until its first deploy.
    */
   readonly awaitingImage?: ReadonlySet<string>;
+  /**
+   * What the plan saw of its Secrets (`PlanK8sResult.seen`). Each is looked at again right before it
+   * is written, and one that changed since stops the run: another computer may have rotated it.
+   */
+  readonly seen?: SeenSecrets;
   /** Called once every check passed, right before the first change to the cluster. */
   readonly onFirstChange?: () => void;
 }
@@ -72,6 +101,10 @@ export interface ApplyK8sResult {
   readonly reclaimedImages: readonly K8sResourceRef[];
   readonly applied: readonly K8sResourceRef[];
   readonly pruned: readonly K8sResourceRef[];
+  /** The volumes of `plan.deleteVolumes` that are gone, by name. */
+  readonly deletedVolumes: readonly string[];
+  /** Those the cluster was told to delete, which go once their database's Pod is gone. */
+  readonly leavingVolumes: readonly string[];
 }
 
 /** Input for {@link applyCiImageUpdate} (CI-only minimal image patch). */
@@ -195,7 +228,8 @@ function verifyAndRegisterSecrets(
       }
     }
   }
-  if (plan.secrets.length === 0) return;
+  const all = [...plan.secrets, ...(plan.passwords === undefined ? [] : [plan.passwords.secret])];
+  if (all.length === 0) return;
 
   if (valueKey === undefined) {
     throw new OpsCrewError(
@@ -205,7 +239,7 @@ function verifyAndRegisterSecrets(
     );
   }
 
-  for (const planned of plan.secrets) {
+  for (const planned of all) {
     const provided = secrets?.[planned.name];
     if (provided === undefined) {
       throw new OpsCrewError(
@@ -240,6 +274,32 @@ function verifyAndRegisterSecrets(
   }
 }
 
+/** A Secret that changed since the plan saw it; `state` says what this run did so far. */
+function secretChanged(namespace: string, name: string, state: string, cause?: unknown) {
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `Secret "${name}" in namespace "${namespace}" changed after this was planned: another computer or a person wrote it. OpsCrew would have put older values back. ${state}`,
+    {
+      hint: "Find out who changed it, then run the command again: it compares the values first and says what to do.",
+      cause,
+    },
+  );
+}
+
+/** Stops when one of `secrets` isn't the one the plan saw any more. */
+async function assertSeen(
+  client: K8sClient,
+  namespace: string,
+  secrets: readonly K8sPlanSecret[],
+  seen: SeenSecrets,
+  state: string,
+): Promise<void> {
+  for (const { name } of secrets) {
+    const live = await client.getResource(namespace, { apiVersion: "v1", kind: "Secret", name });
+    if (secretVersion(live) !== seen[name]) throw secretChanged(namespace, name, state);
+  }
+}
+
 /**
  * Executes a hash-approved {@link K8sPlan} against `client`:
  * 1. Validates `plan` schema and checks `k8sPlanHash(plan) === approvedHash`.
@@ -248,13 +308,18 @@ function verifyAndRegisterSecrets(
  * 4. Verifies secret HMAC-SHA-256 fingerprints in memory (zero plaintext in plan or logs).
  * 5. Re-verifies namespace RBAC (refusing over-privileged credentials) and GitOps absence, that
  *    every resource it writes is this app's own, and that no other release `Job` of it runs.
- * 6. Upserts managed `Secret`s in memory over TLS.
- * 7. Runs `releaseJob` to completion (stopping with redacted logs on failure BEFORE touching workloads).
+ * 6. With `passwords`, runs the `Job` that changes them in the databases, from a Secret that belongs
+ *    to it. Then upserts managed `Secret`s in memory over TLS, unless one changed since `seen`, and
+ *    deletes the Job with its Secret; a run that stops before keeps both.
+ * 7. Applies the objects of the app's databases, StatefulSets last, and waits until each is ready,
+ *    then runs
+ *    `releaseJob` to completion (stopping with redacted logs on failure BEFORE touching workloads).
  * 8. Applies `plan.manifests[]` via SSA (`fieldManager=opscrew`, `force=false`), failing closed
  *    on 409 if another manager changed ownership since plan time. A `rollback` takes
  *    `containers[].image` back from `opscrew-ci` with `force=true`, once a dry-run without that
  *    image found nothing another manager owns.
- * 9. Waits for `Deployment` rollouts and deletes `prune[]` (NEVER deleting the `Namespace`).
+ * 9. Waits for `Deployment` rollouts and deletes `prune[]` (NEVER deleting the `Namespace`), then
+ *    `deleteVolumes[]`, each only while it is the very volume the plan named.
  */
 export async function applyK8s(
   client: K8sClient,
@@ -316,11 +381,43 @@ export async function applyK8s(
   // 4. Secret verification & registration.
   verifyAndRegisterSecrets(client, valid, options.secrets, options.valueKey);
 
-  // 5. Re-verify RBAC and GitOps absence right before mutation.
-  await assertNamespaceRbac(client, valid.namespace, options.requiredRbacRules);
+  // 5. Re-verify RBAC, GitOps absence and that no restore holds the app right before mutation.
+  await assertNamespaceRbac(
+    client,
+    valid.namespace,
+    options.requiredRbacRules ??
+      requiredRbacRules({
+        databases:
+          valid.deleteVolumes !== undefined ||
+          needsDatabaseRights([...valid.manifests, ...valid.prune]),
+      }),
+  );
   await assertNoGitOps(client, valid.namespace);
+  await assertNotHeld(client, valid.namespace, valid);
+  for (const volume of valid.manifests.filter(isVolumeClaim)) {
+    const { apiVersion, kind, metadata } = volume;
+    const ref = { apiVersion, kind, name: metadata.name };
+    const live = await client.getResource(valid.namespace, ref);
+    if (live === undefined && valid.newVolumes?.includes(metadata.name) !== true) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `The volume "${metadata.name}" was in namespace "${valid.namespace}" when this was planned, and is gone now: someone deleted it. OpsCrew would have made a new, empty one in its place. Nothing was changed.`,
+        {
+          hint: `Find out who deleted it and whether its disk is still there (\`kubectl get pv\`) before you run the command again: the new plan then starts the database empty.`,
+        },
+      );
+    }
+    const problem =
+      live === undefined ? undefined : volumeProblem(live, volume, (text) => client.redact(text));
+    if (problem !== undefined) {
+      throw new OpsCrewError("PHASE_PRECONDITION", problem.message, { hint: problem.hint });
+    }
+  }
+  await assertSameVolumes(client, valid.namespace, valid, valid.deleteVolumes ?? []);
   await assertOwnResources(client, valid.namespace, valid, [
-    ...valid.secrets.map(({ name }) => ({ apiVersion: "v1", kind: "Secret", name })),
+    ...[...valid.secrets, valid.passwords?.secret ?? []]
+      .flat()
+      .map(({ name }) => ({ apiVersion: "v1", kind: "Secret", name })),
     ...valid.manifests.map(({ apiVersion, kind, metadata }) => ({
       apiVersion,
       kind,
@@ -330,6 +427,14 @@ export async function applyK8s(
   if (valid.releaseJob !== undefined) {
     await assertNoOtherRelease(client, valid.namespace, valid.releaseJob);
   }
+  if (valid.passwords !== undefined) {
+    await assertNoDatabaseJob(client, valid.namespace, valid.passwords.job);
+  }
+  const { seen } = options;
+  if (seen !== undefined) {
+    const all = [...valid.secrets, ...(valid.passwords ? [valid.passwords.secret] : [])];
+    await assertSeen(client, valid.namespace, all, seen, "Nothing was changed.");
+  }
   let begun = false;
   const changing = () => {
     if (!begun) options.onFirstChange?.();
@@ -337,20 +442,23 @@ export async function applyK8s(
   };
 
   // 6. Upsert managed Secrets in memory over TLS (base64 data never logged or returned).
-  const secretsApplied: string[] = [];
-  for (const plannedSecret of valid.secrets) {
+  const secretResource = (
+    plannedSecret: K8sPlanSecret,
+    metadata: Partial<K8sResource["metadata"]>,
+  ): K8sResource => {
     const plain = options.secrets?.[plannedSecret.name] ?? {};
     const encodedData: Record<string, string> = {};
     for (const key of plannedSecret.keys) {
       encodedData[key] = Buffer.from(plain[key] ?? "", "utf8").toString("base64");
     }
-    const secretResource: K8sResource = {
+    return {
       apiVersion: "v1",
       kind: "Secret",
       type: plannedSecret.type,
       metadata: {
         name: plannedSecret.name,
         namespace: valid.namespace,
+        ...metadata,
         labels: {
           ...ownerLabels(valid),
           ...(plannedSecret.labels ?? {}),
@@ -358,28 +466,65 @@ export async function applyK8s(
       },
       data: encodedData,
     };
+  };
+  const upsert = async (plannedSecret: K8sPlanSecret, version?: string) => {
+    // With the version, the API refuses a Secret that changed in this very moment.
+    const resource = secretResource(plannedSecret, version ? { resourceVersion: version } : {});
     changing();
-    await client.applyManifest(valid.namespace, secretResource, {
-      fieldManager: OPSCREW_FIELD_MANAGER,
-      force: true,
+    try {
+      await client.applyManifest(valid.namespace, resource, {
+        fieldManager: OPSCREW_FIELD_MANAGER,
+        force: true,
+      });
+    } catch (error) {
+      if (!version || !(error instanceof K8sApiError && error.status === 409)) throw error;
+      throw secretChanged(valid.namespace, plannedSecret.name, "It was not written.", error);
+    }
+  };
+  const dropSecret = async ({ name }: K8sPlanSecret) => {
+    await client.deleteResource(valid.namespace, { apiVersion: "v1", kind: "Secret", name });
+  };
+  const dropPasswords = async () => {
+    if (valid.passwords === undefined) return;
+    const { job, secret } = valid.passwords;
+    await dropSecret(secret);
+    await client.deleteResource(
+      valid.namespace,
+      { apiVersion: "batch/v1", kind: "Job", name: job.metadata.name },
+      { propagationPolicy: "Background" },
+    );
+  };
+  if (valid.passwords !== undefined) {
+    const { job, secret } = valid.passwords;
+    await runPasswordsJob(client, valid.namespace, job, {
+      ...options.wait,
+      // Only one computer can make the Job, and its Pod changes nothing before it has this Secret.
+      created: async ({ apiVersion, kind, metadata: { name, uid = "" } }) => {
+        await dropSecret(secret);
+        const owned = { ownerReferences: [{ apiVersion, kind, name, uid }] };
+        changing();
+        await client.createResource(valid.namespace, secretResource(secret, owned));
+      },
     });
-    secretsApplied.push(plannedSecret.name);
+    if (seen !== undefined) {
+      const now = "The database has its new passwords, and no Secret was written.";
+      await assertSeen(client, valid.namespace, valid.secrets, seen, now);
+    }
   }
-
-  // 7. Run release Job to completion BEFORE touching any Deployment or CronJob.
-  let releaseJobCompleted: string | undefined;
-  if (valid.releaseJob !== undefined) {
-    changing();
-    const jobRes = await runReleaseJob(client, valid.namespace, valid.releaseJob, options.wait);
-    releaseJobCompleted = jobRes.jobName;
+  const secretsApplied: string[] = [];
+  for (const planned of valid.secrets) {
+    await upsert(planned, seen?.[planned.name]);
+    secretsApplied.push(planned.name);
   }
+  // Nothing is in it any more that the Secrets above don't have. What stays here goes at the end.
+  await dropPasswords().catch(() => undefined);
 
-  // 8. Apply all planned manifests with force=false (fails closed on unexpected 409 conflicts). A
+  // Applies one planned manifest with force=false (fails closed on unexpected 409 conflicts). A
   // rollback also takes the image back where the deploy workflow set it.
   const reclaimedImages: K8sResourceRef[] = [];
   const applied: K8sResourceRef[] = [];
   const deploymentsToWait: string[] = [];
-  for (const manifest of valid.manifests) {
+  const applyPlanned = async (manifest: K8sResource) => {
     const ref: K8sResourceRef = {
       apiVersion: manifest.apiVersion,
       kind: manifest.kind,
@@ -424,6 +569,34 @@ export async function applyK8s(
     if (manifest.apiVersion === "apps/v1" && manifest.kind === "Deployment") {
       deploymentsToWait.push(manifest.metadata.name);
     }
+  };
+
+  // 7. The databases first, as the release command needs them, then the release Job to completion
+  // BEFORE touching any Deployment or CronJob.
+  const databases = valid.manifests.filter(isDatabaseResource);
+  const sets = databases.filter(isStatefulSet);
+  // A StatefulSet last: its Pod reads the setup's ConfigMap once, when it starts, so a run that
+  // stops before this one still restarts it the next time.
+  for (const manifest of databases.filter((one) => !isStatefulSet(one))) {
+    await applyPlanned(manifest);
+  }
+  for (const manifest of sets) await applyPlanned(manifest);
+  for (const set of sets) {
+    const { name } = set.metadata;
+    await waitForStatefulSet(client, valid.namespace, name, options.wait);
+    const image = databaseImage(set);
+    if (image !== undefined) await markReadyImage(client, valid.namespace, name, image);
+  }
+  let releaseJobCompleted: string | undefined;
+  if (valid.releaseJob !== undefined) {
+    changing();
+    const jobRes = await runReleaseJob(client, valid.namespace, valid.releaseJob, options.wait);
+    releaseJobCompleted = jobRes.jobName;
+  }
+
+  // 8. Everything else.
+  for (const manifest of valid.manifests) {
+    if (!isDatabaseResource(manifest)) await applyPlanned(manifest);
   }
 
   // 9. Wait for Deployment rollouts.
@@ -434,7 +607,7 @@ export async function applyK8s(
 
   // 10. Prune / delete listed resources (NEVER deleting Namespace).
   const pruned: K8sResourceRef[] = [];
-  for (const ref of valid.prune) {
+  const prune = async (ref: K8sResourceRef) => {
     if (ref.kind === "Namespace") {
       throw new OpsCrewError("PHASE_PRECONDITION", "Refusing to delete a Namespace resource.");
     }
@@ -447,7 +620,22 @@ export async function applyK8s(
     if (outcome === "deleted") {
       pruned.push(ref);
     }
+  };
+  // A volume goes after the database that uses it, and its passwords only after the volume: a run
+  // that stops in between leaves the data readable.
+  const volumes = valid.deleteVolumes ?? [];
+  const isPassword = ({ kind, name }: K8sResourceRef) =>
+    kind === "Secret" && volumes.some((volume) => volume.name === name);
+  for (const ref of valid.prune.filter((one) => !isPassword(one))) await prune(ref);
+  const deletedVolumes: string[] = [];
+  const leavingVolumes: string[] = [];
+  for (const volume of volumes) {
+    changing();
+    const gone = await deleteVolume(client, valid.namespace, volume, options.wait);
+    (gone ? deletedVolumes : leavingVolumes).push(volume.name);
   }
+  for (const ref of valid.prune.filter(isPassword)) await prune(ref);
+  await dropPasswords();
 
   return {
     planHash: actualHash,
@@ -458,6 +646,8 @@ export async function applyK8s(
     reclaimedImages,
     applied,
     pruned,
+    deletedVolumes,
+    leavingVolumes,
   };
 }
 

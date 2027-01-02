@@ -428,6 +428,44 @@ export function loginPassword(login: PostgresLogin): string {
   return `PGPASSWORD="$OPSCREW_NEW" psql -X -q -w -h "$HOSTNAME" -U ${login} -d ${DATABASE} -c 'SELECT 1' > /dev/null 2>&1 || ${unlimited(change)}`;
 }
 
+/** The login of each variable with a password in the database's environment. */
+const LOGIN_OF: Readonly<Record<string, string>> = {
+  POSTGRES_PASSWORD: SUPERUSER,
+  [OWNER_PASSWORD_ENV]: OWNER,
+  [RUNTIME_PASSWORD_ENV]: RUNTIME,
+};
+
+/**
+ * The passwords of `variables` changed over TCP to `host`, in one transaction: wherever it stops,
+ * the database has all the old ones or all the new ones. Sh with the database's own client, and each
+ * password in its environment as `FROM_<variable>` and `TO_<variable>`, the superuser's always. That
+ * one logs in with the new password first, so a second run changes nothing. Only `SET_<variable>`
+ * goes over the network, what PostgreSQL keeps of the new one ({@link scramVerifier}): a login
+ * sends no password either.
+ */
+export function networkPasswords(host: string, variables: readonly string[]): string {
+  const look = (login: string, variable: string) =>
+    `PGPASSWORD="$${variable}" psql -X -q -w -h ${host} -U ${login} -d ${DATABASE} -c 'SELECT 1' > /dev/null`;
+  const change = transaction([
+    ...POSTGRES_LOGGING_OFF,
+    ...variables.flatMap((name) => [
+      `\\getenv password SET_${name}`,
+      `ALTER ROLE ${LOGIN_OF[name]} PASSWORD :'password';`,
+    ]),
+  ]);
+  return [
+    "export PGCONNECT_TIMEOUT=10",
+    `if ${look(SUPERUSER, "TO_POSTGRES_PASSWORD")} 2>&1; then export PGPASSWORD="$TO_POSTGRES_PASSWORD"`,
+    `elif ${look(SUPERUSER, "FROM_POSTGRES_PASSWORD")}; then export PGPASSWORD="$FROM_POSTGRES_PASSWORD"`,
+    `else echo "OpsCrew: ${host} takes neither the old nor the new password: another rotation may have changed it. Its answer is above, and nothing was changed in it." >&2; exit 1; fi`,
+    `${unlimited(change, host)} || { echo "OpsCrew: ${host} kept its old passwords; the reason is above." >&2; exit 1; }`,
+    ...variables.map(
+      (name) =>
+        `${look(LOGIN_OF[name] as string, `TO_${name}`)} || { echo "OpsCrew: ${host} has the new passwords, but ${LOGIN_OF[name]} can't log in with its own; the reason is above." >&2; exit 1; }`,
+    ),
+  ].join("\n");
+}
+
 /** Where a load runs, and whether its container can make the logins. */
 export interface LoginsLoad {
   /** Explicitly abort on the first error in a verified image upgrade or new-host restore. */
@@ -652,6 +690,18 @@ const OPENED = [
   `REVOKE TEMPORARY ON DATABASE ${DATABASE} FROM PUBLIC;`,
   `ALTER DATABASE ${DATABASE} CONNECTION LIMIT :limit;`,
 ];
+
+/**
+ * What a load that was cut off ({@link loginsLoad}) left besides the database it loaded, which is
+ * gone by now: {@link LOADER}, and the owner login's membership. Running it again changes nothing.
+ */
+export function loginsLoadLeft(host: string): string {
+  return [
+    ...OPEN_TO_ALL.map((database) => `${psql(database, host)} -c ${shellQuote(DISOWN_LOADER)}`),
+    piped(transaction(LEFT_MEMBERSHIP), "postgres", host),
+    `${psql("postgres", host)} -c "SET client_min_messages = warning" -c "DROP ROLE IF EXISTS ${LOADER}"`,
+  ].join(" && ");
+}
 
 /** The rights that name only `PUBLIC` and the two logins, which every server with them can give. */
 const OWN_RIGHTS = `^(GRANT|REVOKE) [A-Z, ]+ ON DATABASE ${DATABASE} (TO|FROM) (PUBLIC|${OWNER}|${RUNTIME})( WITH GRANT OPTION)?;$`;

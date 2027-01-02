@@ -5,10 +5,60 @@ import { stringify } from "yaml";
 import type { RenderedFile } from "../types";
 import { PIPELINE_FACTS } from "../workflow/git-host-facts";
 import { planFilePath } from "../workflow/shared";
+import { CUT_OFF_ADDRESSES, type CutOffAddress } from "./cut-off";
+import {
+  K8S_DATABASE_LABEL,
+  KUBERNETES_DATABASES,
+  type KubernetesDatabaseImages,
+  k8sDatabaseFile,
+  k8sDatabaseSecret,
+  kubernetesDatabaseFacts,
+  renderKubernetesDatabases,
+  setAsideName,
+} from "./databases";
+import {
+  type KubernetesDrill,
+  type KubernetesDrillEnd,
+  kubernetesDrillEnd,
+  renderKubernetesDrill,
+} from "./drill";
 import { assertHpaContainerRequests, renderHpa } from "./hpa";
 import { renderCloudflaredDeployment, renderIngress } from "./ingress";
+import { k8sDatabaseName } from "./names";
 import { NETWORK_POLICY_CNI_WARNING, renderNetworkPolicy } from "./network";
-import { k8sReleaseJobName, type ReleaseJobRenderOptions, renderReleaseJob } from "./release";
+import {
+  type DatabasePasswords,
+  databasesIn,
+  k8sPasswordsName,
+  k8sPasswordsSecret,
+  renderPasswordsJob,
+} from "./passwords";
+import {
+  k8sReleaseJobName,
+  k8sReleaseSecretName,
+  type ReleaseJobRenderOptions,
+  renderReleaseJob,
+} from "./release";
+import {
+  k8sHoldName,
+  RESTORE_KEY,
+  type RestoreFile,
+  renderRestoreEndJob,
+  renderRestoreJob,
+  renderRestoreLookJob,
+  restoreHeaderKey,
+  setAsideIn,
+} from "./restore";
+import {
+  K8S_SNAPSHOT_RESULT,
+  type KubernetesSnapshotKind,
+  k8sOffsiteSecretName,
+  releaseTakesKubernetesSnapshot,
+  renderSnapshotCronJob,
+  renderSnapshotJob,
+  snapshotCron,
+  snapshotJobFor,
+} from "./snapshots";
 import {
   assertPinnedImageDigest,
   commonLabels,
@@ -46,42 +96,79 @@ import {
 export {
   assertHpaContainerRequests,
   assertPinnedImageDigest,
+  CUT_OFF_ADDRESSES,
+  type CutOffAddress,
   commonLabels,
   containerResources,
   containerSecurityContext,
+  type DatabasePasswords,
   DEFAULT_K8S_MEMORY_MB,
+  databasesIn,
   firstDeployImage,
   isPlaceholderImageDigest,
+  K8S_DATABASE_LABEL,
   K8S_LABELS,
   K8S_MANAGED_BY_VALUE,
   K8S_SECRET_HASH_ANNOTATION,
+  K8S_SNAPSHOT_RESULT,
   type K8sComponent,
   type K8sContainerResources,
   type K8sObject,
   type K8sObjectMeta,
+  KUBERNETES_DATABASES,
+  type KubernetesDatabaseImages,
+  type KubernetesDrill,
+  type KubernetesDrillEnd,
+  type KubernetesSnapshotKind,
   k8sAppSecretName,
+  k8sDatabaseFile,
+  k8sDatabaseName,
+  k8sDatabaseSecret,
+  k8sHoldName,
   k8sManifestDir,
+  k8sOffsiteSecretName,
+  k8sPasswordsName,
+  k8sPasswordsSecret,
   k8sRegistrySecretName,
   k8sReleaseJobName,
+  k8sReleaseSecretName,
   k8sTunnelSecretName,
   k8sWorkloadName,
+  kubernetesDatabaseFacts,
+  kubernetesDrillEnd,
   kubernetesTarget,
   NETWORK_POLICY_CNI_WARNING,
   PINNED_IMAGE_DIGEST_RE,
   podSecurityContext,
+  RESTORE_KEY,
   type ReleaseJobRenderOptions,
+  type RestoreFile,
+  releaseTakesKubernetesSnapshot,
   renderCloudflaredDeployment,
   renderCronJobs,
   renderHpa,
   renderIngress,
+  renderKubernetesDatabases,
+  renderKubernetesDrill,
   renderNetworkPolicy,
+  renderPasswordsJob,
   renderPodDisruptionBudget,
   renderReleaseJob,
+  renderRestoreEndJob,
+  renderRestoreJob,
+  renderRestoreLookJob,
+  renderSnapshotCronJob,
+  renderSnapshotJob,
   renderWebDeployment,
   renderWebService,
   renderWorkerDeployments,
+  restoreHeaderKey,
   sanitizeK8sName,
   selectorLabels,
+  setAsideIn,
+  setAsideName,
+  snapshotCron,
+  snapshotJobFor,
   type WorkloadRenderOptions,
 };
 
@@ -218,6 +305,10 @@ export interface RenderKubernetesOptions {
   readonly secretHash?: string;
   /** Optional deterministic run suffix appended to the release `Job` name. */
   readonly releaseRunId?: string;
+  /** Leaves the databases in the namespace and their snapshots out: only the app's own workloads. */
+  readonly appOnly?: boolean;
+  /** The image of each database there, where it isn't the one OpsCrew pins (`keptServiceImage`). */
+  readonly databaseImages?: KubernetesDatabaseImages;
 }
 
 /** Complete output of {@link renderKubernetesManifests}. */
@@ -229,6 +320,8 @@ export interface RenderedKubernetesBundle {
   readonly manifests: readonly K8sObject[];
   /** Optional `batch/v1` release `Job` manifest (when `plan.app.releaseCommand` is set). */
   readonly releaseJob?: K8sObject;
+  /** The snapshot before a release, when the plan asks for it: the Job of {@link snapshotJobFor}. */
+  readonly snapshotJob?: K8sObject;
   /**
    * Committed YAML files under `<artefactsFolder>/k8s/*.yaml` (ZERO plaintext secrets and ZERO
    * `opscrew.dev/secret-hash` annotations).
@@ -370,15 +463,30 @@ export function renderKubernetesManifests(
     secretNames.add(k8sTunnelSecretName(plan));
   }
 
-  // 3. Optional NetworkPolicy (default true).
+  // 3. The databases in the namespace, each with a NetworkPolicy of its own whatever the app's is.
+  const databases =
+    options.appOnly === true ? [] : renderKubernetesDatabases(plan, options.databaseImages);
+  for (const { service, objects } of databases) {
+    secretNames.add(k8sDatabaseName(plan, service));
+    for (const object of objects) {
+      rawManifests.push(object);
+      files.push(toYamlFile(k8sDatabaseFile(plan, service, object.kind), object));
+    }
+  }
+  const releaseSecret = k8sReleaseSecretName(plan);
+  if (releaseSecret !== undefined) secretNames.add(releaseSecret);
+
+  // 4. Optional NetworkPolicy (default true).
   const networkPolicy = renderNetworkPolicy(plan);
   if (networkPolicy !== undefined) {
     rawManifests.push(networkPolicy);
     files.push(toYamlFile(`${dir}/network-policy.yaml`, networkPolicy));
+  }
+  if (networkPolicy !== undefined || databases.length > 0) {
     warnings.push(NETWORK_POLICY_CNI_WARNING);
   }
 
-  // 4. Worker Deployments.
+  // 5. Worker Deployments.
   const workers = renderWorkerDeployments(plan, workloadOpts);
   for (const workerDep of workers) {
     rawManifests.push(workerDep);
@@ -386,7 +494,7 @@ export function renderKubernetesManifests(
     files.push(toYamlFile(`${dir}/worker-${sanitizeK8sName(processName)}.yaml`, workerDep));
   }
 
-  // 5. CronJobs.
+  // 6. CronJobs.
   const cronJobs = renderCronJobs(plan, workloadOpts);
   for (const cronJob of cronJobs) {
     rawManifests.push(cronJob);
@@ -394,13 +502,29 @@ export function renderKubernetesManifests(
     files.push(toYamlFile(`${dir}/cron-${sanitizeK8sName(processName)}.yaml`, cronJob));
   }
 
-  // 6. Optional Release Job (gated before rollout; committed as template YAML too).
+  // 7. Optional Release Job (gated before rollout; committed as template YAML too).
   const releaseJob = renderReleaseJob(plan, {
     ...workloadOpts,
     ...(options.releaseRunId !== undefined && { releaseRunId: options.releaseRunId }),
   });
   if (releaseJob !== undefined) {
     files.push(toYamlFile(`${dir}/release-job.yaml`, releaseJob));
+  }
+
+  // 8. The databases' snapshots: on a schedule, and before a release.
+  const offsiteSecret = k8sOffsiteSecretName(plan);
+  if (offsiteSecret !== undefined) secretNames.add(offsiteSecret);
+  const scheduled =
+    options.appOnly === true ? undefined : renderSnapshotCronJob(plan, options.databaseImages);
+  if (scheduled !== undefined) {
+    rawManifests.push(scheduled);
+    files.push(toYamlFile(`${dir}/snapshot-cronjob.yaml`, scheduled));
+  }
+  const snapshotJob = releaseTakesKubernetesSnapshot(plan)
+    ? renderSnapshotJob(plan, "release", { images: options.databaseImages ?? {} })
+    : undefined;
+  if (snapshotJob !== undefined) {
+    files.push(toYamlFile(`${dir}/snapshot-job.yaml`, snapshotJob));
   }
 
   // Sort manifests and files deterministically; inject secret-hash ONLY into in-memory manifests.
@@ -415,6 +539,7 @@ export function renderKubernetesManifests(
   return {
     manifests,
     ...(releaseJob !== undefined && { releaseJob }),
+    ...(snapshotJob !== undefined && { snapshotJob }),
     files: sortedFiles,
     warnings,
     secretNames: [...secretNames].sort(),

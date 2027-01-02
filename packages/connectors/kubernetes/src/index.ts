@@ -24,6 +24,17 @@ export {
   type K8sCloudLogin,
 } from "./cloud-login";
 export {
+  isDatabaseResource,
+  K8S_VOLUME_CLAIM,
+  OPSCREW_DATABASE_COMPONENT,
+  OPSCREW_DATABASE_LABEL,
+  OPSCREW_READY_IMAGE_ANNOTATION,
+  OPSCREW_SET_ASIDE_ANNOTATION,
+  waitForStatefulSet,
+} from "./database";
+export { databaseImage, type ObservedDatabase } from "./database-status";
+export { policiesLettingOut } from "./egress";
+export {
   ARGOCD_FIELD_MANAGERS,
   assertNoGitOps,
   detectGitOps,
@@ -56,6 +67,21 @@ export {
   sortResourceRefs,
 } from "./hash";
 export {
+  assertNotHeld,
+  endK8sHold,
+  type HeldWorkload,
+  type K8sHold,
+  markSetAside,
+  OPSCREW_HOLD_COMPONENT,
+  OPSCREW_HOLD_FIELD_MANAGER,
+  readK8sHold,
+  runningWorkloads,
+  startWorkloads,
+  stopWorkloads,
+  takeK8sHold,
+  updateK8sHold,
+} from "./hold";
+export {
   computeCaSha256,
   inspectTokenExpiry,
   K8S_ENV_CA_DATA,
@@ -86,6 +112,7 @@ export {
   assertOwnResources,
   isOwnResource,
   type K8sResourceOwner,
+  ownerSelector,
 } from "./ownership";
 export {
   buildImageOnlyPatch,
@@ -103,6 +130,8 @@ export {
   probeMetricsServer,
   readWorkloadContainers,
   referencedSecretNames,
+  type SeenSecrets,
+  secretVersion,
   stripContainerImages,
 } from "./plan";
 export {
@@ -111,6 +140,7 @@ export {
   type BootstrapRbacInput,
   type BootstrapRbacSubject,
   checkNamespaceRbac,
+  DATABASE_ROLE_RULES,
   DEFAULT_DEPLOYER_ROLE,
   DEFAULT_DEPLOYER_ROLE_BINDING,
   DEFAULT_DEPLOYER_SERVICE_ACCOUNT,
@@ -130,10 +160,15 @@ export {
 } from "./rbac";
 export {
   fetchJobPodLogs,
+  isJobActive,
+  type JobWords,
   K8sReleaseJobError,
   type ReleaseJobResult,
   type ReleaseJobWaitOptions,
+  restoreJobWords,
   runReleaseJob,
+  runSnapshotJob,
+  snapshotJobWords,
 } from "./release-job";
 export {
   buildExecEnv,

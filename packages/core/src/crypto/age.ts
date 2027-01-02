@@ -7,6 +7,7 @@
  */
 import * as nodeCrypto from "node:crypto";
 import {
+  createCipheriv,
   createHmac,
   createPrivateKey,
   createPublicKey,
@@ -402,6 +403,131 @@ interface Identity {
   secret: Uint8Array;
 }
 
+/** The identities of a key text that this Node.js can use, and whether it left any out. */
+interface KeyText {
+  identities: readonly Identity[];
+  postQuantumLeftOut: boolean;
+}
+
+/**
+ * The identities of `keyText` ({@link ageIdentities}).
+ * @throws OpsCrewError `INVALID_INPUT` for a text that is no identity, `PHASE_PRECONDITION` when all
+ * are post-quantum and this Node.js can't open their stanzas.
+ */
+function readKeyText(keyText: string): KeyText {
+  const identities: Identity[] = [];
+  let postQuantumLeftOut = false;
+  for (const identity of ageIdentities(keyText)) {
+    // ageIdentities checked the identity's form, so it has a kind.
+    const kind = ageKeyKind(identity) as AgeKeyKind;
+    if (kind === "legacy" || agePostQuantumAvailable()) {
+      identities.push({ kind, secret: identityScalar(identity) });
+    } else {
+      postQuantumLeftOut = true;
+    }
+  }
+  if (identities.length === 0) requirePostQuantum();
+  return { identities, postQuantumLeftOut };
+}
+
+/** How many bytes the header at the start of `bytes` takes; undefined until all of it is there. */
+function headerLength(bytes: Buffer): number | undefined {
+  const footer = bytes.indexOf("\n--- ");
+  const end = footer === -1 ? -1 : bytes.indexOf("\n", footer + 1);
+  if (end !== -1) return end + 1;
+  if (bytes.length > MAX_HEADER_BYTES) throw damaged("has no age header");
+  return undefined;
+}
+
+/** The file key in the header `text`, whose MAC it checks. */
+function openHeader(keys: KeyText, text: string): Buffer {
+  const header = parseHeader(text);
+  const fileKey = unwrapFileKey(keys.identities, header.stanzas);
+  if (fileKey === undefined) {
+    // A post-quantum identity left out may be the key of the file's post-quantum stanzas.
+    const pqType = STANZAS["post-quantum"].type;
+    if (keys.postQuantumLeftOut && header.stanzas.some(({ args }) => args[0] === pqType)) {
+      requirePostQuantum();
+    }
+    throw new OpsCrewError(
+      "SECRETS_KEY_REJECTED",
+      "The age key cannot open the encrypted file: it is not one of the keys the file was encrypted to.",
+      { hint: "Use the recovery copy's age key the copy was made with, or the backup key." },
+    );
+  }
+  if (!timingSafeEqual(headerMac(fileKey, header.covered), header.mac)) {
+    throw damaged("has a header that was changed");
+  }
+  return fileKey;
+}
+
+/** The MAC of a header over `covered`, its text up to and including `---`. */
+function headerMac(fileKey: Uint8Array, covered: string | Uint8Array): Buffer {
+  return createHmac("sha256", hkdf(fileKey, Buffer.alloc(0), "header"))
+    .update(covered)
+    .digest();
+}
+
+/** `bytes` as unpadded standard base64, as age writes it. */
+const base64Text = (bytes: Uint8Array): string =>
+  Buffer.from(bytes).toString("base64").replace(/=+$/, "");
+
+/** {@link ageHeaderFor}'s header, and how many bytes at the start of the file it replaces. */
+export interface AgeHeader {
+  header: string;
+  replaces: number;
+}
+
+/**
+ * A header that opens an age file with the key of `recipient` alone, in place of the file's own:
+ * `start`, the file's first bytes with its whole header, is opened with `keyText` and the file's key
+ * sealed again in a new `X25519` stanza (c2sp.org/age). What follows the header stays as it is, so
+ * the file itself needn't be here. Whoever has the new header and its key can read this file and no
+ * other. `recipient` is a legacy key's; `random` gives the 32 bytes of the one-time share.
+ * @throws OpsCrewError as {@link ageDecryptStream} for the key, a header that is damaged, changed,
+ * cut short or sealed to another key; `INVALID_INPUT` for another kind of recipient.
+ */
+export function ageHeaderFor(
+  start: Uint8Array,
+  keyText: string,
+  recipient: string,
+  random: (size: number) => Uint8Array = randomBytes,
+): AgeHeader {
+  const theirs = bech32Decode(recipient)?.bytes;
+  if (!isAgeRecipient(recipient) || ageKeyKind(recipient) !== "legacy" || theirs === undefined) {
+    throw new OpsCrewError("INVALID_INPUT", "That is not an X25519 age recipient.", {
+      hint: "It is one line that starts with age1 and has 62 characters.",
+    });
+  }
+  const bytes = Buffer.from(start);
+  const replaces = headerLength(bytes);
+  if (replaces === undefined) throw damaged("is cut short");
+  const fileKey = openHeader(readKeyText(keyText), bytes.subarray(0, replaces).toString("latin1"));
+
+  const scalar = random(32);
+  const share = bech32Decode(recipientOfScalar(scalar))?.bytes as Uint8Array;
+  const shared = diffieHellman({
+    privateKey: createPrivateKey({
+      key: Buffer.concat([X25519_PKCS8_PREFIX, scalar]),
+      format: "der",
+      type: "pkcs8",
+    }),
+    publicKey: createPublicKey({
+      key: Buffer.concat([X25519_SPKI_PREFIX, theirs]),
+      format: "der",
+      type: "spki",
+    }),
+  });
+  const wrap = hkdf(shared, Buffer.concat([share, theirs]), X25519_INFO);
+  // The key is used once, so age's nonce is all zeros.
+  const cipher = createCipheriv("chacha20-poly1305", wrap, Buffer.alloc(12), {
+    authTagLength: TAG_BYTES,
+  });
+  const body = Buffer.concat([cipher.update(fileKey), cipher.final(), cipher.getAuthTag()]);
+  const covered = `${AGE_VERSION}\n-> X25519 ${base64Text(share)}\n${base64Text(body)}\n---`;
+  return { header: `${covered} ${base64Text(headerMac(fileKey, covered))}\n`, replaces };
+}
+
 /**
  * The file key of the first stanza an identity opens, trying each identity in turn on the stanzas
  * of its kind (c2sp.org/age): `X25519` for a legacy identity, `mlkem768x25519` for a post-quantum
@@ -442,52 +568,18 @@ function unwrapFileKey(
  * Node.js is older than 24.15.
  */
 export function ageDecryptStream(keyText: string): Transform {
-  const identities: Identity[] = [];
-  let postQuantumLeftOut = false;
-  for (const identity of ageIdentities(keyText)) {
-    // ageIdentities checked the identity's form, so it has a kind.
-    const kind = ageKeyKind(identity) as AgeKeyKind;
-    if (kind === "legacy" || agePostQuantumAvailable()) {
-      identities.push({ kind, secret: identityScalar(identity) });
-    } else {
-      postQuantumLeftOut = true;
-    }
-  }
-  // Only post-quantum identities, and a Node.js that can't open their stanzas: stop now.
-  if (identities.length === 0) requirePostQuantum();
+  const keys = readKeyText(keyText);
   let pending: Buffer = Buffer.alloc(0);
   let payloadKey: Buffer | undefined;
   let counter = 0;
 
   /** Reads the header off `pending` once it is all there; false until then. */
   function readHeader(): boolean {
-    const footer = pending.indexOf("\n--- ");
-    const end = footer === -1 ? -1 : pending.indexOf("\n", footer + 1);
-    if (end === -1 || pending.length < end + 1 + NONCE_BYTES) {
-      if (pending.length > MAX_HEADER_BYTES) throw damaged("has no age header");
-      return false;
-    }
-    const header = parseHeader(pending.subarray(0, end + 1).toString("latin1"));
-    const fileKey = unwrapFileKey(identities, header.stanzas);
-    if (fileKey === undefined) {
-      // A post-quantum identity left out may be the key of the file's post-quantum stanzas.
-      const pqType = STANZAS["post-quantum"].type;
-      if (postQuantumLeftOut && header.stanzas.some(({ args }) => args[0] === pqType)) {
-        requirePostQuantum();
-      }
-      throw new OpsCrewError(
-        "SECRETS_KEY_REJECTED",
-        "The age key cannot open the encrypted file: it is not one of the keys the file was encrypted to.",
-        { hint: "Use the recovery copy's age key the copy was made with, or the backup key." },
-      );
-    }
-    const mac = createHmac("sha256", hkdf(fileKey, Buffer.alloc(0), "header"))
-      .update(header.covered)
-      .digest();
-    if (!timingSafeEqual(mac, header.mac)) throw damaged("has a header that was changed");
-    const nonce = pending.subarray(end + 1, end + 1 + NONCE_BYTES);
-    payloadKey = hkdf(fileKey, nonce, "payload");
-    pending = pending.subarray(end + 1 + NONCE_BYTES);
+    const end = headerLength(pending);
+    if (end === undefined || pending.length < end + NONCE_BYTES) return false;
+    const fileKey = openHeader(keys, pending.subarray(0, end).toString("latin1"));
+    payloadKey = hkdf(fileKey, pending.subarray(end, end + NONCE_BYTES), "payload");
+    pending = pending.subarray(end + NONCE_BYTES);
     return true;
   }
 

@@ -25,8 +25,10 @@ import {
   type ImageBuilder,
   isCloudHostTarget,
   isHostingProvider,
+  isKubernetesDatabaseKind,
   isManagedCloudTarget,
   isServerlessProvider,
+  type KubernetesDatabaseKind,
   type Money,
   type PlanService,
   PlanServiceSchema,
@@ -300,6 +302,18 @@ export function selfHostedServices(
     if (runs === undefined || !used.has(kind) || keeps(kind)) return [];
     return [{ kind, title: kind === "redis" ? "Redis" : serviceSpec(runs).title }];
   });
+}
+
+/**
+ * What OpsCrew would run in the user's cluster for the app's services of `kind` (Valkey for Redis,
+ * unless `facts` name another engine); none for what it can't run there.
+ */
+export function clusterDatabase(
+  kind: ServiceKind,
+  facts?: ProjectFacts,
+): KubernetesDatabaseKind | undefined {
+  const runs = kind === "redis" && facts !== undefined ? redisEngine(facts).kind : RUNS[kind];
+  return runs !== undefined && isKubernetesDatabaseKind(runs) ? runs : undefined;
 }
 
 /** `text` in the plan's name form (`[a-z][a-z0-9-]*`), or empty: `celery_beat` → `celery-beat`. */
