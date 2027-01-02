@@ -59,9 +59,7 @@ function scramCredentials(password: string): string {
 /** How long each of a mechanism's values is in base64. */
 const base64Length = (bytes: number) => Math.ceil(bytes / 3) * 4;
 const LENGTHS = Object.entries(MECHANISMS)
-  .map(
-    ([name, { bytes, salt }]) => `"${name}": [${base64Length(salt)}, ${base64Length(bytes)}]`,
-  )
+  .map(([name, { bytes, salt }]) => `"${name}": [${base64Length(salt)}, ${base64Length(bytes)}]`)
   .join(", ");
 
 /**
@@ -71,14 +69,14 @@ const LENGTHS = Object.entries(MECHANISMS)
  * exactly the form of the version OpsCrew pins, and with one write to it.
  */
 const CHANGE = [
-  'const { FROM_MONGO_INITDB_ROOT_PASSWORD: from, TO_MONGO_INITDB_ROOT_PASSWORD: to } = process.env;',
+  "const { FROM_MONGO_INITDB_ROOT_PASSWORD: from, TO_MONGO_INITDB_ROOT_PASSWORD: to } = process.env;",
   "const next = JSON.parse(process.env.SET_MONGO_INITDB_ROOT_PASSWORD);",
   `const fresh = () => connect("mongodb://" + process.env.OPSCREW_HOST + ":${PORT}/admin?directConnection=true");`,
-  "const logsIn = (pwd, mechanism) => { const db = fresh(); try { db.auth({ user: \"app\", pwd, ...(mechanism ? { mechanism } : {}) }); return db; } catch (error) { if (error.codeName === \"AuthenticationFailed\" || error.code === 18) return undefined; throw error; } };",
-  "const said = (text) => { print(\"OpsCrew: \" + text); quit(1); };",
+  'const logsIn = (pwd, mechanism) => { const db = fresh(); try { db.auth({ user: "app", pwd, ...(mechanism ? { mechanism } : {}) }); return db; } catch (error) { if (error.codeName === "AuthenticationFailed" || error.code === 18) return undefined; throw error; } };',
+  'const said = (text) => { print("OpsCrew: " + text); quit(1); };',
   `const lengths = { ${LENGTHS} };`,
-  "const same = (value, names) => typeof value === \"object\" && value !== null && Object.keys(value).sort().join() === names.join();",
-  "const known = (user) => same(user, [\"_id\", \"credentials\", \"db\", \"roles\", \"user\", \"userId\"]) && user.credentials[\"SCRAM-SHA-256\"] !== undefined && Object.entries(user.credentials).every(([name, one]) => lengths[name] !== undefined && same(one, [\"iterationCount\", \"salt\", \"serverKey\", \"storedKey\"]) && one.iterationCount >= 5000 && one.iterationCount <= 1000000 && one.salt.length === lengths[name][0] && one.storedKey.length === lengths[name][1] && one.serverKey.length === lengths[name][1]);",
+  'const same = (value, names) => typeof value === "object" && value !== null && Object.keys(value).sort().join() === names.join();',
+  'const known = (user) => same(user, ["_id", "credentials", "db", "roles", "user", "userId"]) && user.credentials["SCRAM-SHA-256"] !== undefined && Object.entries(user.credentials).every(([name, one]) => lengths[name] !== undefined && same(one, ["iterationCount", "salt", "serverKey", "storedKey"]) && one.iterationCount >= 5000 && one.iterationCount <= 1000000 && one.salt.length === lengths[name][0] && one.storedKey.length === lengths[name][1] && one.serverKey.length === lengths[name][1]);',
   "let admin = logsIn(to);",
   "if (!admin) {",
   "admin = logsIn(from);",

@@ -43,9 +43,9 @@ interface Container {
 const files = [{ service: "db", object: "x/db.age", replaces: 200, size: 3_000_000 }];
 
 const podOf = (kind: KubernetesDatabaseKind) => {
-  const set = renderKubernetesDatabases(clusterPlan(kind)).flatMap(({ objects }) => objects).find(
-    (one) => one.kind === "StatefulSet",
-  );
+  const set = renderKubernetesDatabases(clusterPlan(kind))
+    .flatMap(({ objects }) => objects)
+    .find((one) => one.kind === "StatefulSet");
   return spec(set).template.spec;
 };
 
