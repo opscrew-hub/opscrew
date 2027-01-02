@@ -147,7 +147,8 @@ describe("a database in the app's namespace", () => {
   });
 
   it("is copied only to a place outside the cluster", async () => {
-    const snapshots = { offsite: OFFSITE, schedule: { every: "daily" } };
+    const drills = { schedule: "weekly" };
+    const snapshots = { offsite: OFFSITE, schedule: { every: "daily" }, drills };
     expect(await problems({ snapshots, deploy: { snapshots: true } })).toEqual([]);
     expect(await problems({ deploy: { snapshots: false } })).toEqual([]);
     expect(await problems({ snapshots: { schedule: {} }, deploy: { snapshots: true } })).toEqual([
@@ -168,11 +169,6 @@ describe("a database in the app's namespace", () => {
       "snapshots.schedule.stop",
       { snapshots: { offsite: OFFSITE, schedule: { stop: [] } } },
       "copied while it runs",
-    ],
-    [
-      "snapshots.drills.schedule",
-      { snapshots: { offsite: OFFSITE, schedule: {}, drills: { schedule: "weekly" } } },
-      "by hand with `opscrew snapshot drill`",
     ],
   ])("refuses %s, which a cluster can't have", async (field, overrides, why) => {
     const found = await problems(overrides);

@@ -210,7 +210,6 @@ export interface KubernetesPlanFields {
             }
           | undefined;
         readonly offsite?: unknown;
-        readonly drills?: { readonly schedule?: unknown } | undefined;
       }
     | undefined;
   readonly scaling?:
@@ -320,11 +319,6 @@ function checkKubernetesSnapshots(plan: KubernetesPlanFields, issue: Refuse): vo
     [["snapshots", "schedule", "keep"], snapshots?.schedule?.keep, counted],
     [["deploy", "snapshotStop"], deploy.snapshotStop, stopped],
     [["snapshots", "schedule", "stop"], snapshots?.schedule?.stop, stopped],
-    [
-      ["snapshots", "drills", "schedule"],
-      snapshots?.drills?.schedule,
-      "OpsCrew runs no restore drill on a schedule in a cluster; run one by hand with `opscrew snapshot drill`",
-    ],
   ];
   for (const [path, value, why] of settings) {
     if (value === undefined) continue;

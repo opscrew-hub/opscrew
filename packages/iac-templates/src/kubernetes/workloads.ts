@@ -29,6 +29,10 @@ export type K8sComponent =
   | "restore"
   | "drill"
   | "drill-check"
+  | "drill-schedule"
+  | "drill-dump"
+  | "drill-load"
+  | "drill-control"
   | "hold";
 
 /** Standard Kubernetes label keys stamped on every OpsCrew-managed resource. */

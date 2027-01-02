@@ -106,17 +106,26 @@ export function k8sOffsiteSecretName(plan: DeployPlan): string | undefined {
   return copiesOf(plan) === undefined ? undefined : k8sWorkloadName(plan.app.name, "offsite");
 }
 
+/** How often restore drills run in the cluster; undefined without a schedule or anything to drill. */
+export function k8sDrillSchedule(plan: DeployPlan): "weekly" | "daily" | undefined {
+  const every = plan.snapshots?.drills?.schedule;
+  return copiesOf(plan) === undefined ? undefined : every;
+}
+
 /** True when a release in the cluster takes a snapshot first: only when the plan asks for it. */
 export function releaseTakesKubernetesSnapshot(plan: DeployPlan): boolean {
   return plan.deploy.snapshots === true && copiesOf(plan) !== undefined;
 }
+
+/** The exit code of a container that had too little room, which a drill tells from other ends. */
+export const FULL_DISK_CODE = 3;
 
 /**
  * Stops unless the node's disk has `$need` KiB for `what` in `folder`, and as much left beside it as a
  * server's snapshots leave: the live database may be on that disk too.
  */
 export const roomFor = (folder: string, what: string): string =>
-  `df -Pk ${folder} | awk -v need="$need" 'END { keep = $2 / 10; if (keep < 1048576) keep = 1048576; exit !($4 - need >= keep) }' || { echo "OpsCrew: ${what} needs up to $(((need + 1023) / 1024)) MiB on the disk of the cluster's node, where 1 GiB and 10% of the disk must stay free beside it. Free some space there, or give the node a bigger disk." >&2; exit 1; }`;
+  `df -Pk ${folder} | awk -v need="$need" 'END { keep = $2 / 10; if (keep < 1048576) keep = 1048576; exit !($4 - need >= keep) }' || { echo "OpsCrew: ${what} needs up to $(((need + 1023) / 1024)) MiB on the disk of the cluster's node, where 1 GiB and 10% of the disk must stay free beside it. Free some space there, or give the node a bigger disk." >&2; exit ${FULL_DISK_CODE}; }`;
 
 /** The login of `service`'s image, from its Secret's variables. */
 export function loginOf({ kind }: PlanService): string {
@@ -126,7 +135,11 @@ export function loginOf({ kind }: PlanService): string {
 }
 
 /** What a dump's container runs. A dump there is no room for, and one too big, each have their words. */
-function dumpScript(plan: DeployPlan, { service, part }: DatabaseCopy): string {
+export function dumpScript(
+  plan: DeployPlan,
+  { service, part }: DatabaseCopy,
+  folder: string = FOLDER,
+): string {
   const host = k8sDatabaseName(plan, service);
   const copy = onlineCopy(part, '"$t"', host);
   if (copy === undefined) throw new Error(`${service.name} can't be copied while it runs.`);
@@ -134,27 +147,28 @@ function dumpScript(plan: DeployPlan, { service, part }: DatabaseCopy): string {
   const { size } = kubernetesDatabaseFacts(service);
   return [
     "umask 027",
-    `cd ${FOLDER} || exit 1`,
+    `cd ${folder} || exit 1`,
     // The snapshot's id is when its first dump began.
     "[ -f id ] || date -u +%Y%m%dT%H%M%SZ > id",
-    `t=${FOLDER}/${part.file}`,
+    `t=${folder}/${part.file}`,
     `${loginOf(service)} || exit 1`,
     `need="$(${size(host)})" || { echo "OpsCrew: ${name} could not say how large it is; the reason is above." >&2; exit 1; }`,
     // A restore asks the database's volume for as much.
     `echo "$need" > "$t.kb"`,
-    roomFor(FOLDER, `the dump of ${name}`),
+    roomFor(folder, `the dump of ${name}`),
     // In blocks of 512 bytes. What writes past it ends at once.
     `(ulimit -f $((ROOM_KB * 2)) && ${copy}) && exit 0`,
-    'size=$(wc -c < "$t" 2> /dev/null || echo 0)',
+    `size=$(wc -c < "$t" 2> /dev/null || echo 0) code=${FULL_DISK_CODE}`,
     'if [ "$size" -ge $((ROOM_KB * 1024)) ]; then',
     `  echo "OpsCrew: the dump of ${name} doesn't fit: it got to $((ROOM_KB / 1024)) MiB, the size of the database's volume. Give ${name} a bigger volume (target.databaseVolumes.${name}.sizeGb in the plan) and run opscrew provision." >&2`,
     // 64 MiB or less: what else writes there, the live database too, took the room meanwhile.
-    `elif [ "$(df -Pk ${FOLDER} | awk 'END { print $4 }')" -le 65536 ]; then`,
+    `elif [ "$(df -Pk ${folder} | awk 'END { print $4 }')" -le 65536 ]; then`,
     `  echo "OpsCrew: the disk of the cluster's node filled up during the dump of ${name}. Free some space there, or give the node a bigger disk." >&2`,
     "else",
     `  echo "OpsCrew: the dump of ${name} failed; the reason is above." >&2`,
+    "  code=1",
     "fi",
-    "exit 1",
+    'exit "$code"',
   ].join("\n");
 }
 
@@ -189,6 +203,16 @@ const fromSecret = (name: string, secret: string, key: string) => ({
   valueFrom: { secretKeyRef: { name: secret, key } },
 });
 
+/** What the upload's container reads: the place's login from `secret`, and the key it encrypts to. */
+export function uploadEnvironment(offsite: SnapshotOffsite, secret: string) {
+  const { recipient } = PORTAINER_OFFSITE_VARIABLES;
+  return [
+    { name: VERSION, value: "" },
+    ...offsiteEnvironment(offsite, secret),
+    fromSecret(recipient, secret, recipient),
+  ];
+}
+
 /** What a container of a Job on the database runs as: `user`, with nothing to write to but volumes. */
 export const jobSecurity = (user: { runAsUser: number; runAsGroup: number }) => ({
   ...containerSecurityContext(),
@@ -197,12 +221,13 @@ export const jobSecurity = (user: { runAsUser: number; runAsGroup: number }) => 
 });
 
 /** What the upload's container runs: each dump encrypted into its place, and the record last. */
-function uploadScript(
+export function uploadScript(
   plan: DeployPlan,
   { databases, offsite }: { databases: readonly DatabaseCopy[]; offsite: SnapshotOffsite },
   kind: KubernetesSnapshotKind,
   keepOld: boolean,
   images: KubernetesDatabaseImages,
+  folder: string = FOLDER,
 ): string {
   const root = offsiteRoot(plan, offsite);
   const failed = (what: string) =>
@@ -210,7 +235,7 @@ function uploadScript(
   return [
     "set -o pipefail",
     "umask 077",
-    `cd ${FOLDER} || exit 1`,
+    `cd ${folder} || exit 1`,
     ...ageForNode(),
     ...putFunction(root),
     "id=$(cat id)",
@@ -220,7 +245,7 @@ function uploadScript(
       ...(index > 0 ? ["printf ,"] : []),
       aboutPart(
         { ...part, image: databaseImageOf(service, images) },
-        FOLDER,
+        folder,
         `"$(cat ${part.file}.kb)"`,
       ),
     ]),
@@ -257,7 +282,6 @@ function jobSpec(
   const arch = facts
     .map(({ onlyOn }, i) => onlyOn?.(databases[i]?.service as PlanService))
     .find((only) => only !== undefined);
-  const { recipient } = PORTAINER_OFFSITE_VARIABLES;
   return {
     // Nobody looks at a scheduled one while it runs; the others say at once what is wrong.
     backoffLimit: kind === "scheduled" ? 2 : 0,
@@ -293,11 +317,7 @@ function jobSpec(
             name: "upload",
             image: IMAGES.rclone.ref,
             command: shellCommand(uploadScript(plan, copies, kind, keepOld, images)),
-            env: [
-              { name: VERSION, value: "" },
-              ...offsiteEnvironment(offsite, secret),
-              fromSecret(recipient, secret, recipient),
-            ],
+            env: uploadEnvironment(offsite, secret),
             resources: containerResources(OFFSITE_MEMORY_MB),
             securityContext: jobSecurity(HELPER_USER),
             volumeMounts: [

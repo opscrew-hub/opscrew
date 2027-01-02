@@ -312,6 +312,10 @@ function renderDatabase(
     terminationMessagePolicy: "FallbackToLogsOnError",
     securityContext: { ...containerSecurityContext(), readOnlyRootFilesystem: true },
   };
+  const mayReach: K8sComponent[] = [
+    ...APP_COMPONENTS,
+    ...(plan.snapshots?.drills?.schedule === undefined ? [] : ["drill-dump" as const]),
+  ];
   const scratch = (folder: string) => ({
     name: `scratch-${facts.writable.indexOf(folder)}`,
     mountPath: folder,
@@ -441,7 +445,7 @@ function renderDatabase(
                     [K8S_LABELS.env]: environmentName(plan),
                   },
                   matchExpressions: [
-                    { key: K8S_LABELS.component, operator: "In", values: [...APP_COMPONENTS] },
+                    { key: K8S_LABELS.component, operator: "In", values: mayReach },
                   ],
                 },
               },

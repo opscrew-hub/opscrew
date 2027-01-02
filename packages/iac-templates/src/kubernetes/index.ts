@@ -22,6 +22,12 @@ import {
   kubernetesDrillEnd,
   renderKubernetesDrill,
 } from "./drill";
+import {
+  k8sDrillFile,
+  k8sDrillGuards,
+  k8sDrillSlotText,
+  renderDrillSchedule,
+} from "./drill-schedule";
 import { assertHpaContainerRequests, renderHpa } from "./hpa";
 import { renderCloudflaredDeployment, renderIngress } from "./ingress";
 import { k8sDatabaseName } from "./names";
@@ -52,6 +58,7 @@ import {
 import {
   K8S_SNAPSHOT_RESULT,
   type KubernetesSnapshotKind,
+  k8sDrillSchedule,
   k8sOffsiteSecretName,
   releaseTakesKubernetesSnapshot,
   renderSnapshotCronJob,
@@ -124,6 +131,9 @@ export {
   k8sDatabaseFile,
   k8sDatabaseName,
   k8sDatabaseSecret,
+  k8sDrillGuards,
+  k8sDrillSchedule,
+  k8sDrillSlotText,
   k8sHoldName,
   k8sManifestDir,
   k8sOffsiteSecretName,
@@ -146,6 +156,7 @@ export {
   releaseTakesKubernetesSnapshot,
   renderCloudflaredDeployment,
   renderCronJobs,
+  renderDrillSchedule,
   renderHpa,
   renderIngress,
   renderKubernetesDatabases,
@@ -511,7 +522,7 @@ export function renderKubernetesManifests(
     files.push(toYamlFile(`${dir}/release-job.yaml`, releaseJob));
   }
 
-  // 8. The databases' snapshots: on a schedule, and before a release.
+  // 8. The databases' snapshots: on a schedule with its drills, and before a release.
   const offsiteSecret = k8sOffsiteSecretName(plan);
   if (offsiteSecret !== undefined) secretNames.add(offsiteSecret);
   const scheduled =
@@ -519,6 +530,11 @@ export function renderKubernetesManifests(
   if (scheduled !== undefined) {
     rawManifests.push(scheduled);
     files.push(toYamlFile(`${dir}/snapshot-cronjob.yaml`, scheduled));
+  }
+  const drills = options.appOnly === true ? [] : renderDrillSchedule(plan, options.databaseImages);
+  for (const object of drills) {
+    rawManifests.push(object);
+    files.push(toYamlFile(`${dir}/${k8sDrillFile(object)}`, object));
   }
   const snapshotJob = releaseTakesKubernetesSnapshot(plan)
     ? renderSnapshotJob(plan, "release", { images: options.databaseImages ?? {} })

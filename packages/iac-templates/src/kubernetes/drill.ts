@@ -84,8 +84,8 @@ export interface KubernetesDrill {
   checks: { service: string; job: K8sObject; control: K8sObject }[];
 }
 
-/** After the fetch: the place it was at, by its address, for the proof of {@link cutOffScript}. */
-const outsideScript = (place: string, services: readonly string[]) =>
+/** Writes the address and port of `place`, where the copies are, into `file`, for {@link cutOffScript}. */
+export const outsideScript = (place: string, file: string) =>
   [
     'to="${RCLONE_CONFIG_OFFSITE_ENDPOINT:-}"',
     'if [ -n "$to" ]; then',
@@ -99,17 +99,26 @@ const outsideScript = (place: string, services: readonly string[]) =>
     `at="$(getent ahostsv4 "$to" | awk '{ print $1; exit }')"`,
     `[ -n "$at" ] || at="$(getent hosts "$to" | awk '{ print $1; exit }')"`,
     `[ -n "$at" ] || ${failed(`the drill could not note where ${place} is, which its next pod must not reach.`)}`,
-    `mkdir -p ${services.map((name) => `${FOLDER}/${PROOF}/${name}`).join(" ")}`,
-    `echo "$at $port" > ${FOLDER}/${PROOF}/${COPIES}`,
+    `echo "$at $port" > ${file}`,
   ].join("\n");
 
-/** What a check's container runs: a server of its own, the load, and the count of ADR 0034. */
-function checkScript(plan: DeployPlan, { service, part }: DatabaseCopy): string {
+/** Where the app's live databases answer, which a drill's Pod must not reach either. */
+export const liveDatabases = (plan: DeployPlan) =>
+  (copiesOf(plan)?.databases ?? []).map(({ service }) => ({
+    host: k8sDatabaseName(plan, service),
+    port: serviceSpec(service.kind).port,
+  }));
+
+/** What a check's container runs on the dump in `file`: a server of its own, the load, and the count of ADR 0034. */
+export function checkScript(
+  plan: DeployPlan,
+  { service, part }: DatabaseCopy,
+  file: string,
+): string {
   const { start, ready } = kubernetesDatabaseFacts(service);
   const { name } = service;
   const words = (list: readonly string[]) => list.map(shellQuote).join(" ");
   const here = { ...part, name: "127.0.0.1" };
-  const file = `${FOLDER}/${name}`;
   const load = partRestore(here).load?.(file);
   const count = databaseCount(here);
   if (load === undefined || count === undefined) {
@@ -237,7 +246,10 @@ export function renderKubernetesDrill(
       containers: [
         fetchContainer(plan, files, {
           folder: FOLDER,
-          after: outsideScript(offsitePlace(plan, copies.offsite), databases.map(nameOf)),
+          after: [
+            `mkdir -p ${databases.map((one) => `${FOLDER}/${PROOF}/${nameOf(one)}`).join(" ")}`,
+            outsideScript(offsitePlace(plan, copies.offsite), `${FOLDER}/${PROOF}/${COPIES}`),
+          ].join("\n"),
         }),
       ],
       volumes: [
@@ -253,10 +265,7 @@ export function renderKubernetesDrill(
       .find(Boolean),
   );
   const proof = { name: "drill", mountPath: `/${PROOF}`, subPath: PROOF };
-  const lives = copies.databases.map(({ service }) => ({
-    host: k8sDatabaseName(plan, service),
-    port: serviceSpec(service.kind).port,
-  }));
+  const lives = liveDatabases(plan);
   const controlOf = (name: string, check: K8sObject) =>
     job(
       `control-${name}`,
@@ -310,7 +319,7 @@ export function renderKubernetesDrill(
         {
           name: "check",
           image: databaseImageOf(service, images),
-          command: shellCommand(checkScript(plan, database)),
+          command: shellCommand(checkScript(plan, database, `${FOLDER}/${service.name}`)),
           env: databaseEnvironment(plan, service, `${mountPath}/${facts.dataFolder}-${name}`),
           resources: containerResources(service.memoryMb),
           securityContext: jobSecurity(facts.user),

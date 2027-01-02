@@ -92,9 +92,12 @@ export function cutOffScript(folder: string): string {
     "  round=$((round + 1))",
     "  echo $round > new && mv new round",
     '  until [ -e "ask-$round" ]; do [ "$(date +%s)" -lt "$end" ] || finish 1; sleep 1; done',
+    // The control has the network, so its files are only text here, and no way to another file.
+    '  [ ! -L "ask-$round" ] || finish 1',
     "  since=${since:-$(date +%s)}",
     `  reached="$(ask "ask-$round" | sort -u | sed 's/^/ /' | tr -d '\\n')"`,
     '  until [ -e "reached-$round" ]; do [ "$(date +%s)" -lt "$end" ] || finish 1; sleep 1; done',
+    '  [ ! -L "reached-$round" ] || finish 1',
     '  if [ -z "$reached" ] && grep -qv "^database$" "reached-$round"; then alone=$((alone + 1)); else alone=0; fi',
     `  [ "$alone" -gt 0 ] || [ $(($(date +%s) - since)) -lt ${APPLIES_SECONDS} ] || finish 1`,
     "done",
