@@ -1,0 +1,151 @@
+/**
+ * What the plan for a new server may change around a provider's load balancer (feature 126, D8 and
+ * FR-12611): the new server's target in the lost one's place, and nothing the others serve through.
+ */
+import type { ResourceChange } from "@opscrew/contracts";
+import { describe, expect, it } from "vitest";
+import { type BalancerBounds, balancerChange } from "./lost-balancer";
+
+const BOUNDS: BalancerBounds = {
+  serves: true,
+  serving: ["web2", "web3"],
+  servingIds: new Set(["5002", "5003"]),
+  lostId: "5001",
+};
+
+interface Detail {
+  before?: Record<string, unknown>;
+  after?: Record<string, unknown>;
+  unknown?: Record<string, unknown>;
+}
+
+/** What {@link balancerChange} says of a plan that does `action` to `address`. */
+function asked(
+  address: string,
+  action: ResourceChange["action"],
+  detail: Detail = {},
+  bounds: BalancerBounds = BOUNDS,
+) {
+  const [, , type = "", name = ""] = address.split(".");
+  const { before = null, after = null, unknown = {} } = detail;
+  const json = {
+    resource_changes: [{ address, change: { before, after, after_unknown: unknown } }],
+  };
+  return balancerChange(
+    { address, action, type, name, provider: "registry.opentofu.org/example/example" },
+    json,
+    bounds,
+  );
+}
+
+/** The balancer with one list of its servers' ids going from `before` to `after`. */
+const list = (
+  before: readonly unknown[],
+  after: readonly unknown[] | "unknown",
+  bounds = BOUNDS,
+  more: Detail = {},
+) =>
+  asked(
+    "module.load_balancer.example_balancer.this",
+    "update",
+    {
+      before: { name: "shop", targets: before, ...more.before },
+      after: { name: "shop", ...(after === "unknown" ? {} : { targets: after }), ...more.after },
+      unknown: { ...(after === "unknown" ? { targets: true } : {}), ...more.unknown },
+    },
+    bounds,
+  );
+
+describe("the plan for a new server behind the load balancer", () => {
+  it("says nothing of what has nothing to do with it", () => {
+    for (const address of ["module.server.example_server.this", "module.bucket.example.this"]) {
+      expect(asked(address, "create")).toBeUndefined();
+      expect(asked(address, "delete")).toBeUndefined();
+    }
+    expect(asked("module.server_web2.example_firewall.this", "create")).toBeUndefined();
+  });
+
+  it.each(["create", "update", "replace", "delete"] as const)(
+    "may %s what is the lost server's own",
+    (action) => {
+      for (const module of ["load_balancer", "private_network"]) {
+        expect(asked(`module.${module}.example_target.servers["app"]`, action)).toBe(true);
+      }
+    },
+  );
+
+  it.each(["create", "update", "replace", "delete"] as const)(
+    "may not %s the target of a server that serves",
+    (action) => {
+      expect(asked('module.load_balancer.example_target.servers["web2"]', action)).toBe(
+        "it belongs to web2, which serves your visitors now",
+      );
+    },
+  );
+
+  it.each(["create", "replace", "delete"] as const)(
+    "may not %s the load balancer or its network",
+    (action) => {
+      expect(asked("module.load_balancer.example_balancer.this", action)).toContain(
+        "the load balancer, which your other servers use",
+      );
+      expect(asked("module.private_network.example_network.this", action)).toContain(
+        "the private network behind the load balancer, which your other servers use",
+      );
+    },
+  );
+
+  it("may not touch the domain while the load balancer serves it", () => {
+    const record = "module.dns.example_record.a";
+    expect(asked(record, "update")).toBe("the domain has to stay at the load balancer");
+    expect(asked(record, "update", {}, { ...BOUNDS, serves: false })).toBeUndefined();
+  });
+
+  it("may not make a serving server anew", () => {
+    expect(asked("module.server_web3.hcloud_server.this", "replace")).toBe(
+      "web3 serves your visitors now",
+    );
+    expect(asked("module.server_web3.hcloud_server.this", "update")).toBe(
+      "web3 serves your visitors now",
+    );
+  });
+
+  describe("with its servers in one list", () => {
+    it("may put the new server in the lost one's place", () => {
+      expect(list([5001, 5002, 5003], [5009, 5002, 5003])).toBe(true);
+      expect(list(["5001", "5002", "5003"], ["5002", "5003"])).toBe(true);
+      // The lost one went out of the list with its server.
+      expect(list([5002, 5003], [5009, 5002, 5003])).toBe(true);
+      // OpsCrew doesn't know the lost one's id, and one unknown server leaves.
+      const unnamed = { ...BOUNDS, lostId: undefined };
+      expect(list([4711, 5002, 5003], [5009, 5002, 5003], unnamed)).toBe(true);
+      expect(list([4711, 4712, 5002, 5003], [5009, 5002, 5003], unnamed)).toContain("targets");
+    });
+
+    it("may not drop a server that serves, or one it doesn't know", () => {
+      expect(list([5001, 5002, 5003], [5009, 5002])).toBe("it changes the load balancer: targets");
+      expect(list([5001, 5002, 5003, 7777], [5009, 5002, 5003])).toContain("targets");
+      expect(list([5001, 5002, 5003], [])).toContain("targets");
+    });
+
+    it("takes a list that is known after the apply only when every server in it is known", () => {
+      expect(list([5001, 5002, 5003], "unknown")).toBe(true);
+      expect(list([5001, 5002, 5003, 7777], "unknown")).toContain("targets");
+    });
+
+    it("may not change anything else of it", () => {
+      const other = { before: { algorithm: "round_robin" }, after: { algorithm: "least" } };
+      expect(list([5001, 5002, 5003], [5009, 5002, 5003], BOUNDS, other)).toBe(
+        "it changes the load balancer: algorithm",
+      );
+      const computed = { before: { status: "active" }, unknown: { status: true } };
+      expect(list([5001, 5002, 5003], [5009, 5002, 5003], BOUNDS, computed)).toBe(true);
+    });
+
+    it("refuses a change it can't read", () => {
+      expect(asked("module.load_balancer.example_balancer.this", "update")).toContain(
+        "can't read what changes in it",
+      );
+    });
+  });
+});

@@ -4,7 +4,7 @@
  * and the parts of the app's data that server held. Nothing here asks or changes anything.
  */
 import { listText, OpsCrewError } from "@opscrew/core";
-import { usesTunnel } from "@opscrew/iac-templates";
+import { usesManagedLoadBalancer, usesTunnel } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type DeployPlan,
@@ -20,6 +20,7 @@ import {
 import { isDataEncrypted } from "../crypt";
 import { refuseMailServer } from "../shared/mail-server";
 import { serverWords } from "../shared/server-address";
+import { balancerStage } from "./lost-balancer";
 import { placeWords } from "./sides";
 import { emptyLoses, managedDns, RUN_COMMAND } from "./texts";
 import type { RetargetOptions } from "./types";
@@ -174,10 +175,26 @@ export function refuseLostForGood(plan: DeployPlan, flags: string): void {
       onward(),
     );
   }
-  if (plan.scaling?.loadBalancer?.kind === "provider") {
+  refuseUnsettledBalancer(plan);
+}
+
+/**
+ * A provider's load balancer that isn't made yet, or that the plan turns off while it still exists
+ * (126): the plan for the new server would also make it, or delete it.
+ */
+function refuseUnsettledBalancer(plan: DeployPlan): void {
+  const { name } = plan.app;
+  const exists = plan.deployment.loadBalancer?.id !== undefined;
+  if (usesManagedLoadBalancer(plan) && !exists) {
     throw refused(
-      `${app.name} is served through its provider's load balancer, and OpsCrew can't put a new server behind it without the lost one yet.`,
-      onward(),
+      `${name} is to get a load balancer from its provider, which isn't made yet, and OpsCrew can't make it together with the new server.`,
+      "Take `scaling.loadBalancer` out of opscrew/plan.yaml and run the same command again. After the move's `--finish`, put it back and run `opscrew provision`.",
+    );
+  }
+  if (!usesManagedLoadBalancer(plan) && exists && balancerStage(plan) !== "rollback") {
+    throw refused(
+      `opscrew/plan.yaml turns off the load balancer of ${name}, which still serves your visitors through the other servers.`,
+      'Put `scaling.loadBalancer` back in opscrew/plan.yaml with `kind: "provider"` and run the same command again. Turn it off after the move\'s `--finish`.',
     );
   }
 }

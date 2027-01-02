@@ -38,6 +38,7 @@ import {
   isCloudTarget,
   readArtifact,
   secretsOnServer,
+  servicesOn,
   snapshotOffsiteOf,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
@@ -65,6 +66,8 @@ import { typedApprovalRefused } from "../snapshot/restore-checks";
 import { bucketKeyVariable, readAppValues } from "../values/record";
 import { edgeMove } from "./edge";
 import { oldSideTarget } from "./layouts";
+import { balancedCopies, balancerServes } from "./lost-balancer";
+import { copiesRelease } from "./lost-balancer-steps";
 import { askOldSide, type LostAnswer } from "./lost-check";
 import type { LostPool } from "./lost-pool";
 import { askProvider, endItHint } from "./lost-provider";
@@ -477,14 +480,17 @@ export async function requireLostValues(
 }
 
 /**
- * The version that ran on the lost server, whose containers can't be asked: the one a rollback
+ * The version that ran on the lost server, whose containers can't be asked: the one the other
+ * servers behind a provider's load balancer run ({@link copiesRelease}); else the one a rollback
  * holds the app at (`rollback`), which GitHub keeps with the deploys' pause; else the last promotion
  * or rollback this computer recorded, or the one its data's copy was made with (`copy`), whichever
  * is newer. Another computer may have promoted since this one's record.
  */
 async function lostVersion(
   session: MoveSession,
-): Promise<{ digest: string; by: "rollback" | "record" | "copy" } | undefined> {
+): Promise<{ digest: string; by: "servers" | "rollback" | "record" | "copy" } | undefined> {
+  const running = await copiesRelease(session);
+  if (running !== undefined) return { digest: running.digest, by: "servers" };
   const pinned = await rolledBackTo(session);
   if (pinned !== undefined) return { digest: pinned, by: "rollback" };
   const promoted = await readPromotion(session.deps.paths);
@@ -604,7 +610,18 @@ export function rotationText(plan: DeployPlan, flags: string): string[] {
 async function startsRecorded(session: MoveSession): Promise<boolean> {
   const { plan } = session;
   const builds = followsBranch(plan) && plan.target.provider !== "portainer";
-  return !builds || (await rolledBackTo(session)) !== undefined;
+  return !builds || (await startsPinned(session));
+}
+
+/**
+ * True when the app starts with a version on record although it follows a branch: the one its other
+ * servers run behind the load balancer (126), or the one it was rolled back to.
+ */
+export async function startsPinned(session: MoveSession, unchanged?: string): Promise<boolean> {
+  return (
+    (await copiesRelease(session, unchanged)) !== undefined ||
+    (await rolledBackTo(session)) !== undefined
+  );
 }
 
 /** The version the new server starts with, for the approval. */
@@ -615,6 +632,10 @@ async function versionLine(session: MoveSession): Promise<string> {
   }
   const image = await lostImage(session, "so the new side has none to start.");
   switch ((await lostVersion(session))?.by) {
+    case "servers": {
+      const { servers = [], behind = [] } = (await copiesRelease(session)) ?? {};
+      return `The app starts with the version that ${listText(servers)} ${servers.length === 1 ? "runs" : "run"}: ${image}.${behind.length === 0 ? "" : ` ${listText(behind)} ${behind.length === 1 ? "runs" : "run"} another one, deployed earlier, and ${behind.length === 1 ? "gets" : "get"} this one once the new server serves.`}`;
+    }
     case "rollback":
       return `The app starts with the version it was rolled back to: ${image}.`;
     case "copy":
@@ -635,10 +656,29 @@ async function wentBackLines(
 ): Promise<string[]> {
   const { deps, plan } = session;
   if (!(await startsRecorded(session))) return [];
+  // The other servers say which version runs.
+  if ((await copiesRelease(session)) !== undefined) return [];
   if (!(await mayGoBack(deps.paths, { ...plan, target: from }))) return [];
   return [
     `The lost server had the crash-loop rollback on, so it may have gone back from that version by itself, and nobody can ask it now. The move starts that version all the same. To run another one, finish the move first (\`${FINISH_COMMAND}${flags}\`). Then \`opscrew rollback --list${flags}\` shows the versions, and \`opscrew rollback --to <version>${flags}\` puts one of them live.`,
   ];
+}
+
+/** What visitors notice behind a provider's load balancer, for the approval (126). */
+function balancedText(plan: DeployPlan, data: LostData): string {
+  const others = balancedCopies(plan);
+  const gone = servicesOn(plan, APP_SERVER).map(({ name }) => name);
+  return [
+    `The DNS records of ${plan.dns.domain} stay at the load balancer.`,
+    others.length === 0
+      ? "No other server is behind it, so your app stays offline until the new server is ready."
+      : `${upperFirst(listText(others))} ${others.length === 1 ? "goes" : "go"} on serving your visitors, and the new server gets some once the app is healthy there.`,
+    ...(gone.length > 0 && others.length > 0
+      ? [
+          `What needs ${listText(gone)} gives errors until ${gone.length === 1 ? "it runs" : "they run"} again on the new server${data.copy === undefined ? "" : " with the data of the copy"}; then ${listText(others)} ${others.length === 1 ? "is" : "are"} deployed again to use ${gone.length === 1 ? "it" : "them"} there.`,
+        ]
+      : []),
+  ].join(" ");
 }
 
 /**
@@ -705,13 +745,15 @@ export async function approveLost(
         ]
       : []),
     ...(input.pool === undefined ? [] : ["", ...input.pool.lines, ""]),
-    managedDns(plan)
-      ? `The DNS records of ${plan.dns.domain} point to the new address as soon as OpsCrew has it.`
-      : edgeMove(plan)
-        ? `${edgeName(plan)} gets the new server as its origin server; the records of ${plan.dns.domain} stay as they are.`
-        : rootSwitches(plan)
-          ? `The DNS records of ${plan.dns.domain} at ${edgeName(plan)} point to the new address as soon as OpsCrew has it.`
-          : "OpsCrew shows you the new address for your DNS records as soon as it has it.",
+    balancerServes(plan)
+      ? balancedText(plan, data)
+      : managedDns(plan)
+        ? `The DNS records of ${plan.dns.domain} point to the new address as soon as OpsCrew has it.`
+        : edgeMove(plan)
+          ? `${edgeName(plan)} gets the new server as its origin server; the records of ${plan.dns.domain} stay as they are.`
+          : rootSwitches(plan)
+            ? `The DNS records of ${plan.dns.domain} at ${edgeName(plan)} point to the new address as soon as OpsCrew has it.`
+            : "OpsCrew shows you the new address for your DNS records as soon as it has it.",
     `There is no way back once the new side exists: until then \`${ABORT_COMMAND}${flags}\` undoes the move.`,
     ...(comesBack ? ["", comesBackText(plan, from)] : []),
     ...rotationText(plan, flags),

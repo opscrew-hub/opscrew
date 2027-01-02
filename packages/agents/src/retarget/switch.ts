@@ -51,6 +51,8 @@ import { edgeSwitchChange } from "./edge-plan";
 import { giveUpCommand, needsOldSide } from "./gave-up";
 import { oldSideTarget } from "./layouts";
 import { asksOldSide, isLostMove, rotationText, slotLines } from "./lost";
+import { balancerServes } from "./lost-balancer";
+import { awaitBalanced, deployCopies } from "./lost-balancer-steps";
 import { LOST_FLAG } from "./lost-refusals";
 import { restoreLost } from "./lost-restore";
 import { pointMonitoringAfterWindow } from "./network";
@@ -632,6 +634,7 @@ export async function switchStep(
     const stop = await restoreLost(session);
     if (stop !== undefined) return stop;
   }
+  if (lost && balancerServes(session.plan)) return switchBehindBalancer(session, next);
   const windowAhead = !lost && moveOf(session).step === "deployed" && copiesData(session.plan);
   if (dnssrvMove(session.plan)) return switchDnssrv(session, options, windowAhead, next);
   if (edgeMove(session.plan) && usesOriginMtls(session.plan)) {
@@ -640,6 +643,22 @@ export async function switchStep(
   return rootSwitches(session.plan)
     ? switchManagedDns(session, options, windowAhead, next)
     : switchByHand(session, options, windowAhead, next);
+}
+
+/**
+ * Step 6 behind a provider's load balancer that serves visitors (126, FR-12609): the new server is
+ * among its targets since its creation, so nothing is switched. {@link settleSwitch} waits until the
+ * balancer takes it in.
+ */
+async function switchBehindBalancer(
+  session: MoveSession,
+  next: ServerAddress,
+): Promise<RetargetResult | undefined> {
+  // The other servers' Alloy sends to the new stack from now on.
+  const monitored = await pointMonitoringAfterWindow(session);
+  if (monitored !== undefined) return monitored;
+  await recordSwitched(session, { url: publicUrl(session.plan, next.ipv4) });
+  return undefined;
 }
 
 /**
@@ -901,7 +920,9 @@ export async function settleSwitch(
   // Its app at a managed cloud would answer the check below while the change is on its way.
   const ownRecords = managedDns(plan);
   const leaves = isManagedCloudProvider(move.from.target.provider) && !plan.dns.proxied;
-  if (domain !== undefined && !behind && (!ownRecords || leaves)) {
+  // A lost server's domain that leads to its provider's load balancer stays there (126).
+  const balanced = isLostMove(session) && balancerServes(plan);
+  if (domain !== undefined && !behind && !balanced && (!ownRecords || leaves)) {
     deps.reporter.step(`Checking that ${domain} resolves to ${fresh} (up to 5 minutes)`);
     const from = session.servers.from;
     const problem = await waitForDns(session, domain, {
@@ -968,6 +989,13 @@ export async function settleSwitch(
     const unproven = await proveEdge(session, check);
     if (unproven !== undefined) throw refuse(unproven);
   }
+  const unbalanced = balanced ? await awaitBalanced(session) : undefined;
+  if (unbalanced !== undefined) {
+    throw refuse({
+      problem: unbalanced,
+      hint: `Your other servers go on serving meanwhile. ${logs}`,
+    });
+  }
   if (
     moveOf(session).oldAppStoppedAt === undefined &&
     !isLostMove(session) &&
@@ -1003,6 +1031,8 @@ export async function settleSwitch(
       decision: "approved",
     });
   }
+  // From here on a deploy reaches the app's other servers again.
+  await deployCopies(session);
   return site;
 }
 

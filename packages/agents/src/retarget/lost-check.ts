@@ -36,6 +36,7 @@ import { reasonOf } from "../shared/errors";
 import { portainerClientFor } from "../shared/portainer-stacks";
 import type { OwnServerConnection, PortainerConnection } from "../shared/server-record";
 import { hostKeyFingerprint, keysFor, knownHostsName, scanHostKeys } from "../shared/wait";
+import { balancerServes } from "./lost-balancer";
 import type { RetargetServices } from "./types";
 
 /** What a port says: a machine accepts, a machine refuses, or nothing answers at all. */
@@ -421,7 +422,8 @@ async function throughDomain(question: LostQuestion, replaced = false): Promise<
   const { plan } = question;
   const domain = plan.dns.domain;
   const copies = (plan.app.servers ?? []).some((server) => server !== APP_SERVER);
-  if (!question.domain || domain === undefined || copies) return [];
+  // So does a provider's load balancer, whatever it still has behind it (126).
+  if (!question.domain || domain === undefined || copies || balancerServes(plan)) return [];
   return [await askDomain(question, domain, replaced)];
 }
 

@@ -840,6 +840,23 @@ async function defaultCheckLoadBalancerPortBound(
 }
 
 /**
+ * The shell command that asks a server, on the server itself, what the load balancer's check asks
+ * it: it prints the HTTP status, `0` without an answer. `ip` is the address the port listens on
+ * (`*`: whichever it is).
+ */
+export function balancerProbeCommand(
+  ip: string,
+  port: number,
+  path: string,
+  host: string | undefined,
+): string {
+  const hostFlag = host !== undefined && host !== "" ? ` -H 'Host: ${host}'` : "";
+  return ip === "*"
+    ? `addr=$(ss -H -ltn "sport = :${port}" 2>/dev/null | awk '{ print $4 }' | head -n 1 | sed 's/:[0-9]*$//; s/^\\[//; s/\\]$//'); [ -n "$addr" ] || { echo 0; exit 0; }; curl -sS -o /dev/null -w '%{http_code}' --max-time 5${hostFlag} "http://\${addr}:${port}${path}" 2>/dev/null || echo 0`
+    : `curl -sS -o /dev/null -w '%{http_code}' --max-time 5${hostFlag} "http://${ip}:${port}${path}" 2>/dev/null || echo 0`;
+}
+
+/**
  * Sends an HTTP `GET` probe over SSH to `server`'s health-check gate (`:18091<healthPath>`) and
  * returns the numeric HTTP status code (`0` when unreachable or not listening) (Feature 112, L11).
  */
@@ -854,12 +871,7 @@ async function defaultProbeLoadBalancerGateHttp(
   services: ProvisionServices,
 ): Promise<number> {
   const { remote } = await loginShell(deps, plan, server, services);
-  const hostFlag = host !== undefined && host !== "" ? ` -H 'Host: ${host}'` : "";
-  const probeCmd =
-    ip === "*"
-      ? `addr=$(ss -H -ltn "sport = :${port}" 2>/dev/null | awk '{ print $4 }' | head -n 1 | sed 's/:[0-9]*$//; s/^\\[//; s/\\]$//'); [ -n "$addr" ] || { echo 0; exit 0; }; curl -sS -o /dev/null -w '%{http_code}' --max-time 5${hostFlag} "http://\${addr}:${port}${healthPath}" 2>/dev/null || echo 0`
-      : `curl -sS -o /dev/null -w '%{http_code}' --max-time 5${hostFlag} "http://${ip}:${port}${healthPath}" 2>/dev/null || echo 0`;
-  const result = await remote.run(probeCmd);
+  const result = await remote.run(balancerProbeCommand(ip, port, healthPath, host));
   if (result.exitCode !== 0) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
@@ -997,8 +1009,11 @@ export async function applyLoadBalancerPrivateFilters(
   serverIps: Readonly<Record<string, string>>,
   input: Pick<
     ServerHostPlansInput,
-    "plan" | "services" | "ownRun" | "extraOwn" | "command" | "phase" | "planOnly"
-  >,
+    "plan" | "services" | "ownRun" | "extraOwn" | "command" | "phase" | "planOnly" | "app"
+  > & {
+    /** Installs it on these web servers alone (default: every one). */
+    only?: readonly string[];
+  },
 ): Promise<HostPlanOutcome[]> {
   if (!isCloudProvider(plan.target.provider)) return [];
   const mod = cloudProvider(plan.target.provider).terraform.loadBalancerModule;
@@ -1008,7 +1023,7 @@ export async function applyLoadBalancerPrivateFilters(
   const outcomes: HostPlanOutcome[] = [];
   const targets =
     mode === "install"
-      ? webServers(plan)
+      ? (input.only ?? webServers(plan))
       : Object.keys(serverIps).length > 0
         ? Object.keys(serverIps)
         : webServers(plan);

@@ -21,6 +21,7 @@ import {
   type RuntimeContext,
   renderDeployment,
   thirdPartyEdgeId,
+  usesManagedLoadBalancer,
 } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
@@ -79,6 +80,7 @@ import {
 } from "../shared";
 import { withAppliedWebPorts } from "../shared/provisioned-plan";
 import { oldSideTarget } from "./layouts";
+import type { CopiesRelease } from "./lost-balancer-steps";
 import {
   loadMoveServers,
   type MoveServers,
@@ -92,6 +94,8 @@ import type { RetargetGitHubApi, RetargetServices } from "./types";
 
 /** Everything the steps of one run share: credentials checked, engine ready, files rendered. */
 export interface MoveSession {
+  /** What the app's other servers run behind a load balancer, once asked (`lost-balancer-steps.ts`). */
+  copiesRelease?: CopiesRelease;
   deps: PhaseDeps;
   services: RetargetServices;
   /** The plan as last written to `opscrew/plan.yaml`. */
@@ -491,6 +495,23 @@ export async function renderFiles(
   });
 }
 
+/**
+ * A move keeps the provider's load balancer as the last provision left it (126): one being turned
+ * off still exists, and one whose servers don't all have the health gate yet asks the other port.
+ */
+function balancerRender(
+  plan: DeployPlan,
+): Pick<RuntimeContext, "loadBalancerStage" | "loadBalancerHealthGate"> {
+  const recorded = plan.deployment.loadBalancer;
+  if (recorded?.id === undefined) return {};
+  if (!usesManagedLoadBalancer(plan)) {
+    return recorded.stage === "rollback" ? { loadBalancerStage: "rollback" } : {};
+  }
+  return recorded.stage === "active"
+    ? { loadBalancerHealthGate: recorded.healthGate ?? "prepare" }
+    : {};
+}
+
 /** What `movePlan`'s files are rendered with, as {@link renderFiles} does it. */
 export async function renderContext(
   session: MoveSession,
@@ -522,6 +543,7 @@ export async function renderContext(
     own,
     edge: session.site.edge,
     builderBranch: session.builderBranch,
+    ...balancerRender(plan),
     // OpsCrew's agent as provision decides it, so the move keeps it (or its removal).
     serverAgent: (await serverAgentOf(session.deps, plan, session.github)).serverAgent,
   });

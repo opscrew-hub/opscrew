@@ -723,14 +723,27 @@ describe("what this version can't replace", () => {
         "opscrew env add",
       ],
       [
-        "a created server behind its provider's load balancer",
+        "a load balancer of the provider that isn't made yet",
         {
           ...plan,
           target: targetOf("hetzner"),
           scaling: { loadBalancer: { kind: "provider" } },
         },
-        "its provider's load balancer",
-        "run `opscrew provision --env staging`: once you type the app's name",
+        "which isn't made yet",
+        "Take `scaling.loadBalancer` out of opscrew/plan.yaml",
+      ],
+      [
+        "a load balancer the plan turns off while it serves",
+        {
+          ...plan,
+          target: targetOf("hetzner"),
+          deployment: {
+            ...plan.deployment,
+            loadBalancer: { id: "lb-42", stage: "active", serverPrivateIps: {} },
+          },
+        },
+        "turns off the load balancer of shop",
+        "Put `scaling.loadBalancer` back",
       ],
       [
         "a database moved to a newer PostgreSQL",

@@ -9,6 +9,7 @@ import type { SavedPlan } from "../provision";
 import { planStop } from "../shared";
 import { moveProvider } from "../shared/vps-target";
 import { listedAgain, lookById } from "./lost";
+import { type BalancerBounds, balancerChange } from "./lost-balancer";
 import {
   askProvider,
   forgetGivenUp,
@@ -56,13 +57,17 @@ export function lostPlanCheck(
   session: MoveSession,
   made: boolean,
   hint: string,
-): (saved: Pick<SavedPlan, "changes" | "moves">) => void {
+  /** What the app's provider network holds besides this server (126, `lost-balancer.ts`). */
+  bounds?: BalancerBounds,
+): (saved: Pick<SavedPlan, "changes" | "moves" | "planJson">) => void {
   const from = moveOf(session).from.target;
   const created = isCloudProvider(from.provider);
   const where = isCloudProvider(from.provider) ? destroyTexts(from.provider).console : "";
   const bounded = planBounded({
     lead: "The plan for the new server would also change, replace or delete what may still exist, so OpsCrew stopped. Nothing was changed.",
-    change: (c) => {
+    change: (c, planJson) => {
+      const around = bounds === undefined ? undefined : balancerChange(c, planJson, bounds);
+      if (around !== undefined) return around;
       if (c.action === "create") return true;
       const own = c.address.startsWith(APP_MODULE);
       // A server there before the new one is made could only be the lost one.

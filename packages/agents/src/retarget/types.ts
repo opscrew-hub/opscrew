@@ -88,6 +88,8 @@ export interface RetargetServices
       | "dnssrv"
       // A third-party edge or DNS provider (#607): its key's check, its zone and its origin server.
       | "edgeFetch"
+      // The provider's load balancer a lost app server was behind (126).
+      | "loadBalancers"
       // A lost app server's servers on demand, deleted from this computer (100, 105).
       | "serverPool"
     >,
