@@ -54,12 +54,13 @@ import {
 import { builtFrom, runningPipeline } from "./off-pipeline-runs";
 import type { RecoveryCopy } from "./publish";
 import { placeText } from "./secrets";
-import { branchHasPipeline, lookAtServerSecrets, recordedHostCopies } from "./server-secrets";
+import { branchHasPipeline, lookAtServerSecrets } from "./server-secrets";
 import {
   type HostCopies,
+  ownRecordedCopies,
+  ownSecretsAtHost,
   removeHostCopies,
   type SecretHost,
-  secretsLeftAtHost,
 } from "./server-secrets-move";
 import type { PlanToCome, ProvisionServices } from "./types";
 
@@ -70,7 +71,7 @@ const flagsOf = ({ paths: { root, environment, app } }: Pick<PhaseDeps, "paths">
 interface Left {
   /** The app's runner on its server. */
   runner: boolean;
-  /** The Git host's deploy secrets. */
+  /** The Git host's deploy secrets, without those another app or environment also reads. */
   copies: HostCopies;
   /** The deploy key the pipeline had or could open has to be replaced, or its replacement isn't over. */
   key: boolean;
@@ -149,7 +150,7 @@ async function whatIsLeft(
 ): Promise<Left> {
   const { workflowPath } = plan.cicd;
   const { runner, key } = onServer;
-  const copies = await secretsLeftAtHost(deps, plan, host);
+  const copies = await ownSecretsAtHost(deps, plan, host);
   const tracked = (await trackedFiles(deps, [workflowPath])).length > 0;
   const file =
     (tracked && !onlyOthersPipelines(plan, await indexText(deps, workflowPath))) ||
@@ -430,8 +431,10 @@ async function noteRunningCommit(
 /**
  * Step 5: deletes the pipeline's file in this checkout, with the scripts only it ran, and answers their
  * paths for the pull request. An edited one goes too, since it deploys as well, and the pull request
- * shows it. The one file a Git host runs for the whole repository stays, written again without this
- * deploy (`renderRootPipeline`). Nothing for an environment with a pipeline.
+ * shows it; where the Git host runs no other file, the user agreed to that before any change
+ * (`requireRunnablePipeline`). A file with nothing of OpsCrew's stays there, and so does the one file
+ * that includes the others', written again without this deploy (`renderRootPipeline`). Nothing for an
+ * environment with a pipeline.
  */
 export async function removePipelineFile(
   deps: PhaseDeps,
@@ -444,6 +447,7 @@ export async function removePipelineFile(
   const file = join(deps.paths.root, workflowPath);
   // Already deleted here by a run that stopped before its commit: as Git has it.
   const text = (await readTextIfExists(file)) ?? (await indexText(deps, workflowPath));
+  if (onlyOthersPipelines(plan, text)) return [];
   await rm(file, { force: true });
   return [workflowPath, ...(await removePipelineScripts(deps, text, kept))];
 }
@@ -521,8 +525,8 @@ export async function reachLeft(
   });
   const key = await ask("which keys log in to the server", () => serverKey(deps, plan, services));
   const places = await ask("whether the Git host has deploy secrets", async () => {
-    if (host === undefined) return recordedHostCopies(deps, plan);
-    const found = await secretsLeftAtHost(deps, plan, host);
+    if (host === undefined) return ownRecordedCopies(deps, plan);
+    const found = await ownSecretsAtHost(deps, plan, host);
     if (found.unread !== undefined) {
       unknown.push(`which secrets the GitHub environment ${found.unread} has`);
     }
@@ -573,7 +577,8 @@ export async function protectionText(
   }
   return [
     `Whoever takes over the Git host may still change what runs on ${name}'s server:`,
-    ...left.map((line) => `  - ${upperFirst(line)}.`),
+    // A line that starts with a file's path keeps it as it is.
+    ...left.map((line) => `  - ${/^\S*[./]/.test(line) ? line : upperFirst(line)}.`),
     `\`opscrew provision${await flagsOf(deps)}\` takes away what is left, and merging its pull request the pipeline itself.`,
   ].join("\n");
 }

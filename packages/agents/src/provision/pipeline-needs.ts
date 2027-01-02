@@ -6,11 +6,11 @@
 import { join } from "node:path";
 import type { GitClient } from "@opscrew/connector-github";
 import { exists, listText, OpsCrewError, readTextIfExists } from "@opscrew/core";
-import { additionsPath, deployShortfalls } from "@opscrew/iac-templates";
+import { additionsPath, deployShortfalls, PIPELINES } from "@opscrew/iac-templates";
 import { type DeployPlan, releasedByUser } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { confirmPaths, keptPipelineHint } from "../shared/files";
-import { deploysEnvironment, inRootFile } from "../shared/own-pipeline";
+import { deploysEnvironment, inRootFile, onlyOthersPipelines } from "../shared/own-pipeline";
 import { readBranch } from "../shared/pipeline-commit";
 import { pipelineFiles, pipelineProblem } from "../shared/pipeline-set";
 
@@ -23,6 +23,8 @@ export interface PipelineShortfall {
   edited: string[];
   /** It can't run with the scripts beside it, whatever the plan ({@link pipelineProblem}). */
   mixed: boolean;
+  /** OpsCrew deletes it instead of writing its own version. */
+  deletes?: true;
 }
 
 /**
@@ -49,6 +51,11 @@ export async function pipelineShortfall(
   if (releasedByUser(plan)) {
     // Its file goes, but for the repository's one file, which stays without this deploy.
     const text = files.find(({ path }) => path === pipeline)?.text ?? "";
+    const { singleFile } = PIPELINES[plan.cicd.provider];
+    if (singleFile && edited.includes(pipeline) && !onlyOthersPipelines(plan, text)) {
+      const why = `it still deploys ${deps.paths.environment}, which you release yourself, so the file goes, with every pipeline of your own in it`;
+      return { pipeline, why, edited: [pipeline], mixed: false, deletes: true };
+    }
     if (!inRootFile(plan) || !deploysEnvironment(plan, text)) return undefined;
     const why = `it still deploys ${deps.paths.environment}, which you release yourself, and the other environments' pipelines run only through this file, so OpsCrew can't delete it`;
     return { pipeline, why, edited, mixed: false };
@@ -117,6 +124,27 @@ async function agreeToReplace(
   if (shortfall === undefined) return false;
   const { why, edited, mixed } = shortfall;
   const files = listText(edited);
+  if (shortfall.deletes === true) {
+    const keep = `To keep your own pipelines, take OpsCrew's deploy out of ${files} yourself, with every line that names OpsCrew, and commit that: OpsCrew then leaves the file alone.`;
+    const script = `\`${command} ${confirmPaths(edited)}\``;
+    const deletion = await deps.approvals.request({
+      kind: "repo-write",
+      title: `This run deletes your copy of ${files}`,
+      details: [
+        `You edited ${files} (or OpsCrew doesn't recognize it), and your Git host runs no other pipeline file: ${why}.`,
+        "Agree, and OpsCrew deletes it later in this run, and its pull request shows that. Your own pipelines stop once that is merged.",
+        `Decline, and this run stops now, with nothing changed. ${keep}`,
+        `In a script: ${script}.`,
+      ].join("\n"),
+      confirmPhrase: edited.join(" "),
+    });
+    if (deletion.approved) return true;
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `Nothing was changed. This run can't work with your copy of ${files}: ${why}.`,
+      { hint: `${keep} Or agree to its deletion, in a script with ${script}.` },
+    );
+  }
   const [it, copy] = edited.length === 1 ? ["it", "that copy"] : ["them", "those copies"];
   const approval = await deps.approvals.request({
     kind: "repo-write",

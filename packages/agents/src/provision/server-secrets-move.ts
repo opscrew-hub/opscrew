@@ -55,6 +55,7 @@ import {
   lookAtServerSecrets,
   movingBack,
   namesAtHost,
+  recordedHostCopies,
   removeServerSecrets,
   type ServerSecretsWrite,
 } from "./server-secrets";
@@ -146,6 +147,67 @@ export async function secretsLeftAtHost(
   return { places };
 }
 
+/** Those of `places`, the secrets `host` has of this environment, that another one also reads. */
+const sharedAtHost = (
+  deps: Pick<PhaseDeps, "paths">,
+  host: SecretHost,
+  places: readonly SecretPlace[],
+) =>
+  secretsOthersRead(
+    deps,
+    places,
+    isPlatform(host)
+      ? { repository: repositoryOf(host), placeOf: platformScope }
+      : {
+          repository: { owner: host.owner, repo: host.repo },
+          placeOf: secretsEnvironment,
+          github: host,
+        },
+  );
+
+const among = (shared: readonly SecretPlace[], place: SecretPlace) =>
+  shared.some((one) => one.name === place.name && one.environment === place.environment);
+
+/**
+ * {@link secretsLeftAtHost} without those that stay there on purpose, since another app or environment
+ * also reads them: what the move off a pipeline still has to delete.
+ */
+export async function ownSecretsAtHost(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
+  host: SecretHost,
+): Promise<HostCopies> {
+  const left = await secretsLeftAtHost(deps, plan, host);
+  const shared = await sharedAtHost(deps, host, left.places);
+  return { ...left, places: left.places.filter((place) => !among(shared, place)) };
+}
+
+/** {@link ownSecretsAtHost} by name, from this computer's records alone; `undefined` without one. */
+export async function ownRecordedCopies(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
+): Promise<string[] | undefined> {
+  const names = await recordedHostCopies(deps, plan);
+  const record = await readSecretsRecord(deps);
+  if (names === undefined || record === undefined) return undefined;
+  const github = onGitHub(plan.cicd);
+  const placeOf = github ? secretsEnvironment : platformScope;
+  const [owner = "", repo = ""] = record.repo.split("/");
+  // The record has names only, so each counts wherever this environment's secrets may have been.
+  const scopes = new Set([undefined, record.environment, placeOf(await atGitHost(deps, plan))]);
+  const places = names.flatMap((name) =>
+    [...scopes].map((environment) => ({
+      name,
+      ...(environment === undefined ? {} : { environment }),
+    })),
+  );
+  const shared = await secretsOthersRead(deps, places, {
+    repository: github ? { owner, repo } : record.repo,
+    placeOf,
+  });
+  return names.filter((name) => !shared.some((one) => one.name === name));
+}
+
 /** What the steps of a move get from the command that runs them. */
 type MoveInput = Pick<ServerSecretsWrite, "command" | "phase" | "services">;
 
@@ -200,21 +262,8 @@ export async function removeHostCopies(
     return;
   }
   const repository = repositoryOf(host);
-  const shared = await secretsOthersRead(
-    deps,
-    places,
-    isPlatform(host)
-      ? { repository, placeOf: platformScope }
-      : {
-          repository: { owner: host.owner, repo: host.repo },
-          placeOf: secretsEnvironment,
-          github: host,
-        },
-  );
-  const gone = places.filter(
-    (place) =>
-      !shared.some((one) => one.name === place.name && one.environment === place.environment),
-  );
+  const shared = await sharedAtHost(deps, host, places);
+  const gone = places.filter((place) => !among(shared, place));
   if (shared.length > 0) {
     deps.reporter.info(
       `${listText(shared.map(placeText))} ${shared.length === 1 ? "stays" : "stay"} at ${name}, since another app or environment also reads ${shared.length === 1 ? "it" : "them"}.`,

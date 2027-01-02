@@ -74,6 +74,7 @@ import {
 import { firstBootPackages } from "../shared/encrypted-files";
 import { requireGitPlatformRemote, requirePlanRemote } from "../shared/git-platform";
 import { githubClientFromToken } from "../shared/github";
+import { withoutUsersRootFile } from "../shared/own-pipeline";
 import { readOwnServerRecord, requireOwnServerRecord } from "../shared/own-server";
 import { siteForProbeRule } from "../shared/wordpress-site";
 import { letsIn } from "../shares/web-ports";
@@ -714,16 +715,20 @@ export async function previewDeploymentFiles(
   // On another environment's server, the recipe's edge is that environment's (`previewServer`).
   const shared =
     plan.environment?.previews?.server === undefined ? undefined : await previewServer(deps, plan);
-  const files = deploymentFiles(
+  const files = await withoutUsersRootFile(
+    deps.paths.root,
     plan,
-    context,
-    values,
-    plan.environment?.previews === undefined
-      ? undefined
-      : {
-          templates: (await previewEnvironment(deps, plan)).templates,
-          host: shared?.plan,
-        },
+    deploymentFiles(
+      plan,
+      context,
+      values,
+      plan.environment?.previews === undefined
+        ? undefined
+        : {
+            templates: (await previewEnvironment(deps, plan)).templates,
+            host: shared?.plan,
+          },
+    ),
   );
   return {
     ...(await comparedFiles(deps, plan, files, cloudflare)),

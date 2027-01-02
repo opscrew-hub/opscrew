@@ -29,6 +29,7 @@ import {
 } from "../shared";
 import { requireGitPlatformRemote } from "../shared/git-platform";
 import { refuseMailServer } from "../shared/mail-server";
+import { withoutUsersRootFile } from "../shared/own-pipeline";
 import { provisionedPlanSha256 } from "../shared/provisioned-plan";
 import { setupGitHub } from "./credentials";
 import { readDataKey, requireValidDataEncryptionPolicies } from "./data-encryption";
@@ -196,7 +197,10 @@ export async function updateWorkflows(
   const previews = plan.environment?.previews !== undefined;
   const files: RenderedFile[] = previews
     ? [renderPreviewWorkflow(plan, context)]
-    : [...renderWorkflowFiles(plan, context), ...renderRootPipeline(plan)];
+    : await withoutUsersRootFile(deps.paths.root, plan, [
+        ...renderWorkflowFiles(plan, context),
+        ...renderRootPipeline(plan),
+      ]);
   if (plan.dataEncryption !== undefined) {
     const existingDataKey = await readDataKey(deps);
     requireValidDataEncryptionPolicies({

@@ -284,6 +284,7 @@ import {
   SYSTEM_RESERVE_MB,
   serverEdgeMemoryMb,
 } from "../shared/memory";
+import { withoutUsersRootFile } from "../shared/own-pipeline";
 import { readOwnServerRecord } from "../shared/own-server";
 import { runPhase } from "../shared/phase-status";
 import { leftPool, readPoolRecord } from "../shared/pool-record";
@@ -2185,15 +2186,16 @@ async function provisionFlow(
   // The scheduled check's files, rendered from every app's and environment's plan; off GitHub, those
   // a repository that moved from there still has go.
   const check = await deploySetupCheck(deps, plan, github);
+  const deployment = deploymentFiles(
+    plan,
+    ctx,
+    site.values,
+    previewEnv === undefined
+      ? undefined
+      : { templates: previewEnv.templates, host: sharedRun?.server.plan },
+  );
   const rendered = [
-    ...deploymentFiles(
-      plan,
-      ctx,
-      site.values,
-      previewEnv === undefined
-        ? undefined
-        : { templates: previewEnv.templates, host: sharedRun?.server.plan },
-    ),
+    ...(await withoutUsersRootFile(root, plan, deployment)),
     ...(dependabot?.action === "write" ? [dependabot.file] : []),
     ...check.files,
   ];

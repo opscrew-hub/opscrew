@@ -3,7 +3,9 @@
  * environment, so a file that is there deploys it; where one file holds or includes the others'
  * (`rootFile` of `PIPELINES`), it may stay without this environment's own deploy (feature 123).
  */
-import { PIPELINES } from "@opscrew/iac-templates";
+import { join } from "node:path";
+import { readTextIfExists } from "@opscrew/core";
+import { PIPELINES, parseMarker } from "@opscrew/iac-templates";
 import { type DeployPlan, releasedByUser } from "@opscrew/plan-schema";
 import { parseAllDocuments } from "yaml";
 
@@ -44,8 +46,29 @@ export const inRootFile = ({ cicd }: Pick<DeployPlan, "cicd">): boolean =>
   PIPELINES[cicd.provider].rootFile?.().path === cicd.workflowPath;
 
 /**
- * Whether `text`, the file at `plan`'s pipeline path, is only what stays of the repository's one
- * pipeline file where the user releases `plan`'s environment: it deploys other environments, not this.
+ * Whether the user releases `plan`'s environment, and `text`, the file at its pipeline path, doesn't
+ * deploy it: what stays of the repository's one pipeline file ({@link inRootFile}), or, where a Git
+ * host runs a single file, the user's own, with nothing of OpsCrew's in it.
  */
 export const onlyOthersPipelines = (plan: DeployPlan, text: string): boolean =>
-  releasedByUser(plan) && inRootFile(plan) && !deploysEnvironment(plan, text);
+  releasedByUser(plan) &&
+  ((inRootFile(plan) && !deploysEnvironment(plan, text)) ||
+    (PIPELINES[plan.cicd.provider].singleFile && !byOpsCrew(text)));
+
+/**
+ * `files` as they are written for `plan`: without what stays of the repository's one pipeline file
+ * where the one in `root` is the user's own, which OpsCrew neither wrote nor deploys through.
+ */
+export async function withoutUsersRootFile<T extends { path: string }>(
+  root: string,
+  plan: DeployPlan,
+  files: readonly T[],
+): Promise<T[]> {
+  const { workflowPath } = plan.cicd;
+  if (!releasedByUser(plan) || !inRootFile(plan)) return [...files];
+  const text = await readTextIfExists(join(root, workflowPath));
+  if (text === undefined || parseMarker(text) !== undefined || deploysEnvironment(plan, text)) {
+    return [...files];
+  }
+  return files.filter(({ path }) => path !== workflowPath);
+}
