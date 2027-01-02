@@ -47,6 +47,8 @@ export interface KubernetesDatabase {
    * the password itself where the script encrypts its connection.
    */
   stored: (password: string) => string;
+  /** Its logins send the password as it is, the app's own too. */
+  loginsInClear?: true;
   /** Prints, with {@link login}, how many KiB the app's data at `host` takes. */
   size: (host: string) => string;
   /** Puts the copy `file` of `part` in place of the app's data at `host`. */
