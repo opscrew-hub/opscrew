@@ -21,6 +21,7 @@ import { hasDeployment } from "../shared";
 import { clusterSnapshotStatus } from "../snapshot/kubernetes";
 import { newestClusterCopy } from "../snapshot/list";
 import { clusterPauseReport, type DeployState } from "./deploys";
+import { clusterDrillStatus } from "./kubernetes-drill";
 import { awaitsFirstImage, HELD_TEXT, kubernetesHealth } from "./kubernetes-health";
 import type { ComponentStatusOptions } from "./run";
 
@@ -124,9 +125,14 @@ export function formatKubernetesStatusLines(
   }
 
   // Pods (including waiting/terminated reasons such as CrashLoopBackOff, ImagePullBackOff, OOMKilled)
-  if (snapshot.pods.length > 0) {
+  // The pods of scheduled drills that have ended are their history, which has lines of its own.
+  const pods = snapshot.pods.filter(
+    ({ component = "", phase }) =>
+      !(component.startsWith("drill-") && ["Succeeded", "Failed"].includes(phase)),
+  );
+  if (pods.length > 0) {
     lines.push("  Pods:");
-    for (const pod of snapshot.pods) {
+    for (const pod of pods) {
       const reasons: string[] = [];
       if (pod.waitingReasons.length > 0) {
         reasons.push(`waiting: ${pod.waitingReasons.join(", ")}`);
@@ -274,8 +280,11 @@ export async function kubernetesStatusReport(
       services: {},
     };
     const copies = await clusterSnapshotStatus(run, client, () => newestClusterCopy(run));
+    const drills = await clusterDrillStatus(run, client);
     lines.push(
       ...copies.lines,
+      ...drills.lines,
+      ...drills.warnings.map((text) => `Warning: ${text}`),
       ...(await copyKeyLines(deps, plan, client, run.flags)),
       ...(await rotationLines(deps, plan, client, run.flags)),
     );

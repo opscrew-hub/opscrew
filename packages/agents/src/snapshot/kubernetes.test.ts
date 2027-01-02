@@ -25,7 +25,7 @@ import { deleteSnapshot } from "./delete";
 import { snapshotBeforeClusterRelease } from "./kubernetes";
 import { listSnapshots, snapshotListLines } from "./list";
 import { snapshotOffsiteOff, snapshotOffsiteOn } from "./offsite";
-import { snapshotScheduleOff, snapshotScheduleOn } from "./schedule";
+import { snapshotDrillScheduleOn, snapshotScheduleOff, snapshotScheduleOn } from "./schedule";
 import { takeSnapshot } from "./take";
 
 describe("opscrew snapshot in a cluster", () => {
@@ -190,11 +190,17 @@ describe("the snapshot settings of a cluster", () => {
     expect(said(await failure(snapshotScheduleOn(deps, { every: "daily", keep: 3 })))).toContain(
       "snapshots.offsite.days",
     );
+    const drills = (await snapshotDrillScheduleOn(deps)).lines.join("\n");
+    expect(drills).toContain("off → weekly, on Thursdays at 03:30 UTC.");
+    expect(drills).toContain("It doesn't open the encrypted copy it uploaded");
+    expect(drills).toContain("put the schedule on your cluster");
+
     // The schedule needs the place, so the place can't go first.
     await expect(snapshotOffsiteOff(deps)).rejects.toThrow("snapshots.offsite");
     await snapshotScheduleOff(deps);
     await snapshotOffsiteOff(deps);
-    expect((await readArtifact("plan", deps.paths.files.plan)).snapshots).toBeUndefined();
+    // Drills by hand stay.
+    expect((await readArtifact("plan", deps.paths.files.plan)).snapshots).toEqual({ drills: {} });
   });
 });
 

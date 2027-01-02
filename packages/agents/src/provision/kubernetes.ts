@@ -42,6 +42,7 @@ import {
   saveK8sPlan,
   writeKubernetesRecord,
 } from "./kubernetes-client";
+import { assertNoCopiesKey, drillWayOutWarnings } from "./kubernetes-drills";
 import { type AppManifests, renderAppManifests } from "./kubernetes-manifests";
 import { offsiteSecretNote } from "./kubernetes-offsite";
 import type { PullSecret } from "./kubernetes-registry";
@@ -136,7 +137,10 @@ export async function buildK8sSecrets(
 
   // What follows isn't in the hash: the app's running pods don't read it, so a new one restarts none.
   const aggregateHash = k8sSecretAggregateHash(valueKey, planSecrets);
-  if (options.appOnly === true) return { planSecrets, secretValues, aggregateHash };
+  if (options.appOnly === true) {
+    await assertNoCopiesKey(deps, plan, secretValues);
+    return { planSecrets, secretValues, aggregateHash };
+  }
   const generated = appEnv.values.services;
   for (const service of kubernetesDatabases(plan)) {
     const secret = k8sDatabaseSecret(plan, service, generated[service.name] ?? {});
@@ -169,6 +173,7 @@ export async function buildK8sSecrets(
     planSecrets.push(options.pull);
     secretValues[options.pull.name] = { ...options.pull.values };
   }
+  await assertNoCopiesKey(deps, plan, secretValues);
   return { planSecrets, secretValues, aggregateHash };
 }
 
@@ -342,6 +347,9 @@ export async function provisionKubernetes(
     user: "dockerfile",
   });
   const { bundle, awaitingFirstImage } = manifests;
+  await assertNoCopiesKey(deps, plan, {
+    "The app's manifests": { all: JSON.stringify(bundle.manifests) },
+  });
   await approveAndWriteRenderedFiles(deps, deps.paths.root, [...manifests.files], {
     what: "the Kubernetes manifests and bootstrap RBAC",
   });
@@ -374,7 +382,10 @@ export async function provisionKubernetes(
     hpaEnabled: target.hpa !== undefined,
   });
   const before = await readKubernetesRecord(deps.paths).catch(() => undefined);
-  const warnings = [...planned.warnings];
+  const warnings = [
+    ...planned.warnings,
+    ...(await drillWayOutWarnings(client, plan, bundle.manifests)),
+  ];
   if (planned.plan.newVolumes !== undefined && before && before.namespace !== target.namespace) {
     warnings.push(
       `This computer last put the app in namespace "${before.namespace}". What a database has there stays there: the one in "${target.namespace}" starts empty.`,

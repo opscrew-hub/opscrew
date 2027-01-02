@@ -50,6 +50,7 @@ import { kubernetesDatabaseLines } from "../design/kubernetes";
 import { readKubernetesConnection } from "../kubernetes/record";
 import { keptImageText, movedImageLines } from "../shared/files";
 import { ensureSecretFile } from "../shared/secret-files";
+import { drillScheduleNotes, scratchNotes } from "./kubernetes-drills";
 
 /** Environment variable supplying a pinned container image digest for Kubernetes provision/drift. */
 export const K8S_ENV_IMAGE = "OPSCREW_K8S_IMAGE";
@@ -503,8 +504,12 @@ function databaseNotes(planResult: PlanK8sResult, plan: DeployPlan): string[] {
     const offsite = snapshotOffsiteOf(plan);
     notes.push(
       ...kubernetesDatabaseLines(kubernetesTarget(plan), databases, plan.snapshots),
+      ...drillScheduleNotes(plan, planResult.plan),
       `The deploy pipeline's login can change the database and delete its volume, as OpsCrew's own can. Whoever takes the pipeline over can delete the data${offsite === undefined ? "" : `, and its copies too, since the key of their place is in the namespace${offsite.provider === "s3" ? ": turn on versioning in your bucket" : ""}`}.`,
     );
+  }
+  if (databases.length === 0 || planResult.plan.action !== "apply") {
+    notes.push(...scratchNotes(planResult.plan));
   }
   if (kept.length > 0) {
     notes.push(

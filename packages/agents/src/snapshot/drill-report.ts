@@ -92,7 +92,7 @@ export const DRILL_TARGET_WORDS: Record<
   cluster: {
     proves: () =>
       "each database's dump loads into a throwaway server in your cluster that could reach nothing, and holds its tables; the app itself wasn't started",
-    logged: () => "the audit log on the computer that ran it has each drill's line",
+    logged: () => "each scheduled one's line is in the log of its drill-dump Job in your cluster",
     notRemoved: (flags) =>
       `its copy could not be removed: run \`${drillCommandText(flags, { remove: true })}\``,
     failedHint: FIX_IT,

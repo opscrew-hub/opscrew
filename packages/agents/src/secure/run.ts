@@ -54,6 +54,7 @@ import { type HostingSecurity, hostingSecurityChecks } from "../hosting/secure";
 import { LOCAL_PROBES_SKIPPED, LOCAL_SECURE_NOTES, localSecurityChecks } from "../localhost/secure";
 import type { LocalhostServices } from "../localhost/services";
 import { planProvider, providerProfile } from "../providers";
+import type { KubernetesServices } from "../provision/kubernetes-client";
 import { originTlsHostnames } from "../provision/origin-tls";
 import { sharesOf } from "../provision/own";
 import { findSavedPlan } from "../provision/plan-apply";
@@ -71,6 +72,7 @@ import {
   proxyRenewalAdvice,
   readRenewalFailure,
 } from "../status/certificates";
+import { clusterDrillWarnings } from "../status/kubernetes-drill";
 import { appDeployed } from "../status/run";
 import { verifyHosts } from "../verify/checks";
 import { siteHost } from "../verify/serverless";
@@ -140,6 +142,8 @@ export interface RunSecureOptions {
   deep?: boolean;
   /** Docker on this computer, for ssh-audit and testssl.sh (default: `docker` through `deps.runner`). */
   docker?: LocalDocker;
+  /** The app's cluster, for its scheduled restore drills (a fake in tests). */
+  kubernetes?: KubernetesServices;
   /** Cloudflare, for the zone's CAA records and minimum TLS (default: `CLOUDFLARE_API_TOKEN`'s). */
   cloudflare?: CloudflareClient;
   /** DNS TXT lookup for email authentication checks (default: `node:dns/promises`). */
@@ -542,6 +546,9 @@ async function secure(deps: PhaseDeps, options: RunSecureOptions): Promise<Secur
   const say = (text: string) => deps.redactor.redact(text);
   const plan = await readArtifact("plan", paths.files.plan);
   if (plan.target.provider === "kubernetes") {
+    for (const warning of await clusterDrillWarnings(deps, plan, options.kubernetes)) {
+      reporter.warn(warning);
+    }
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       "`opscrew secure` does not audit or modify Kubernetes cluster nodes (OpsCrew operates strictly inside a single namespace and never manages node firewalls or SSH). Nothing was changed.",

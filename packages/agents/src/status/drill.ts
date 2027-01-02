@@ -65,6 +65,12 @@ const REASONS: Record<string, string> = {
   stopped: "it was stopped",
   login: "no drill database login yet",
   quota: "the account's quota leaves less room than the dump",
+  dump: "a database could not be dumped",
+  upload: "its snapshot could not be uploaded",
+  unproved: "nothing could prove that its pod reaches nothing, so it opened no data",
+  killed: "the cluster stopped its container, often for too little memory",
+  alone: "its other pods never started beside it, often because the node has no room for them",
+  pod: "its pod never started, or went away with its node",
   [DRILL_NO_DATABASE]: "it had no database to restore, so it restored nothing",
 };
 
@@ -172,13 +178,17 @@ export function drillStatusLine(
 }
 
 /**
- * The line of a Portainer's scheduled dump drill of `service` (research R28): it proves the dump
- * restores into a scratch server of its own, never the app.
+ * The line of a Portainer's or a cluster's scheduled dump drill of `service` (research R28): it proves
+ * the dump restores into a scratch server of its own, never the app.
  */
-function dumpDrillLine(service: string, record: DrillRecord): string {
+export function dumpDrillLine(
+  service: string,
+  record: DrillRecord,
+  target: "portainer" | "cluster" = "portainer",
+): string {
   const time = took(record.start, record.end);
   const count = record.tables.find((table) => table.service === service);
-  const reason = reasonWords(record, "portainer");
+  const reason = reasonWords(record, target);
   const result =
     record.result === "skipped" || (record.result === "failed" && reason !== "")
       ? `${record.result}: ${reason}`
@@ -190,7 +200,7 @@ function dumpDrillLine(service: string, record: DrillRecord): string {
     `Last scheduled dump drill of ${service}: ${record.id ?? "no snapshot"}`,
     formatUtc(record.end),
     ...(time === undefined || record.result === "skipped" ? [] : [`took ${time}`]),
-    `${result}.`,
+    `${result}${target === "cluster" && record.removal === "failed" ? "; its data could not be removed, and the next drill removes it first" : ""}.`,
   ].join(", ");
 }
 
@@ -199,7 +209,7 @@ function dumpDrillLine(service: string, record: DrillRecord): string {
  * waiting for one was taken) is more than twice the schedule and an hour ago, as the scheduled
  * check counts it; `what` says what `since` is.
  */
-function overdueWarning(
+export function overdueWarning(
   deps: PhaseDeps,
   every: DrillEvery | undefined,
   since: string,
@@ -238,7 +248,7 @@ function drillRecords(text: string): DrillRecord[] {
 }
 
 /** The last of `records` that ran (not a skip), whose end the overdue warning counts from. */
-function lastRan(records: readonly DrillRecord[]): DrillRecord | undefined {
+export function lastRan(records: readonly DrillRecord[]): DrillRecord | undefined {
   return records.findLast((record) => record.result !== "skipped");
 }
 

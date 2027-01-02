@@ -9,6 +9,7 @@
 import { listText, OpsCrewError } from "@opscrew/core";
 import {
   drillSlotText,
+  k8sDrillSlotText,
   onSwarm,
   portainerSnapshotParts,
   portainerSwarmScheduleHint,
@@ -27,6 +28,7 @@ import {
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { NOTHING_CHANGED } from "../promote/shared";
+import { DRILL_PROVES } from "../provision/kubernetes-drills";
 import { planFile } from "../runners/words";
 import { refuseMailDrill } from "../shared/mail-server";
 import { refuseOnCloud } from "../shared/managed-cloud";
@@ -385,12 +387,20 @@ export async function snapshotDrillScheduleOn(
   const every = options.every ?? current ?? "weekly";
   const after = withDrillSchedule(plan, every, "schedule restore drills");
   const undrilled = undrilledLine(after);
+  const cluster = snapshotTarget(run) === "cluster";
   return writeSnapshotSetting(
     run,
     after,
     [
-      `Scheduled restore drills of ${run.environment} (snapshots.drills.schedule in ${planFile(plan)}): ${current ?? "off"} → ${every}, three hours after the scheduled snapshot.`,
-      "Each one restores the latest scheduled snapshot into a throwaway copy with no internet and none of the production .env's values, checks it and removes it. A deploy or a snapshot running, or too little disk or memory, skips it.",
+      `Scheduled restore drills of ${run.environment} (snapshots.drills.schedule in ${planFile(plan)}): ${current ?? "off"} → ${cluster ? k8sDrillSlotText(every) : `${every}, three hours after the scheduled snapshot`}.`,
+      ...(cluster
+        ? [
+            "Each one takes a snapshot of its own, loads the dumps it just made into throwaway databases in your cluster that can reach nothing, and deletes them.",
+            DRILL_PROVES,
+          ]
+        : [
+            "Each one restores the latest scheduled snapshot into a throwaway copy with no internet and none of the production .env's values, checks it and removes it. A deploy or a snapshot running, or too little disk or memory, skips it.",
+          ]),
       ...(undrilled === undefined ? [] : [undrilled]),
       provisionLine(run, `put the schedule on ${where(after)}`),
     ],

@@ -2,6 +2,7 @@ import {
   type K8sClient,
   type K8sWaitOptions,
   type NamespaceStatusSnapshot,
+  OPSCREW_DRILL_SCHEDULE_COMPONENT,
   observeNamespaceStatus,
 } from "@opscrew/connector-kubernetes";
 import { listText } from "@opscrew/core";
@@ -88,6 +89,8 @@ export function kubernetesHealth(
     }
   }
   for (const job of snapshot.cronJobs) {
+    // A restore drill that failed says something of the snapshots, and nothing of the app.
+    if (job.component === OPSCREW_DRILL_SCHEDULE_COMPONENT) continue;
     const { name, suspend, activeCount, lastScheduleTime, lastSuccessfulTime } = job;
     if (suspend) facts.push(`${name}: suspended in the cluster`);
     else if (lastScheduleTime === undefined) facts.push(`${name}: has not run yet`);
