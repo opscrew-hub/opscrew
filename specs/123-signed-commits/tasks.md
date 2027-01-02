@@ -51,6 +51,10 @@ Wave 2's tasks are written once the founder has approved the words in `constitut
   - **Accept:** FR-12302, D10, SC-12302. The order is: releases work, then the runner goes, then the host's secrets, then the deploy
     key is rotated, then the pipeline's file goes by pull request. Stopped at each step and run again. Until the last one,
     `status` and `secure` say that the protection isn't on yet, and what is missing. The way back to a runner works too.
+    From #795's review: the old pipeline's file and its runner are both gone at the end, and until then a push still deploys and
+    every text says so. An app with a pipeline can't be added beside an app without one on the same server. The move records the
+    commit that runs, so the first release can list what changed. Code that expects a pipeline file (`provision/run.ts`,
+    `workflows-update.ts`, `promotion.ts`), `deploysOnTheirOwn` and `requireBranchFree` know a plan without one.
   - **Effort:** xhigh.
 - [ ] T12307 `status`, `secure`, `drift`, MCP and the guide
   - **Owns:** `packages/agents/src/{status,secure,drift}/**`, `packages/mcp-server/src/**`, `plugin/skills/**`, `docs/guide/**`,
@@ -58,6 +62,8 @@ Wave 2's tasks are written once the founder has approved the words in `constitut
   - **Depends:** T12305, T12306.
   - **Accept:** FR-12308. The guide says what the feature stops and what it doesn't (research R8), that a server which may be altered
     already should be replaced, and how long a release takes in each place. SC-12303 with the Git host's fake switched off.
+    From #795's review: the MCP environment tools accept `none`; the guide says that `docker image prune -a` deletes the image a
+    rollback needs, and that a build which prints a secret shows it, unless the log is masked by then.
   - **Effort:** high.
 - [ ] T12308 A live release on a real server (in the founder's queue: it costs money)
   - **Accept:** a move off a runner, a release built in each place, one that fails and goes back, a rollback and a changed value, on
