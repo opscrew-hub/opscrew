@@ -158,8 +158,9 @@ unreadable() {
 as_deploy() {
   _seconds=$1 _script=$2
   shift 2
-  timeout -k 30 "$_seconds" runuser -u deploy -- env -i LC_ALL=C PATH="$PATH" USER=deploy LOGNAME=deploy \
-    HOME="$(getent passwd deploy | cut -d : -f 6)" sh -c "$_script" sh "$@" 9>&-
+  runuser -u deploy -- env -i LC_ALL=C PATH="$PATH" USER=deploy LOGNAME=deploy \
+    HOME="$(getent passwd deploy | cut -d : -f 6)" \
+    timeout -k 30 "$_seconds" sh -c "$_script" sh "$@" 9>&-
 }
 
 # For awk: when the newest release began that no signed tag started, from the history in the app's folder.
@@ -234,8 +235,9 @@ while read -r number tag _; do
   fetched=0
   fetch look 16384 120 --filter=tree:0 || fetched=$?
   if [ "$fetched" -ne 0 ]; then
-    # The first thing that went wrong, and only in Git's own words: the host's come after "remote".
-    if grep -m 1 "^fatal: " "$work/said" |
+    # What was sent, and not what the host said, must have failed: the first thing that went wrong, in Git's
+    # own words (the host's come after "remote"), and in the part of Git that unpacks the tag.
+    if grep -q "^fatal: .*index-pack" "$work/said" && grep -m 1 "^fatal: " "$work/said" |
       grep -Exq "fatal: (fsck error in pack(ed object| objects)|write error: File too large|Out of memory.*)"; then
       refuse "could not be read alone: Git refuses it as broken, or the Git host sent more than 16 MB with it. On your own Forgejo or Gitea, partial clones must be allowed. Sign the release again."
     else
@@ -376,7 +378,7 @@ fi
 ${REPOSITORY_LINES.join("\n")}
 git index-pack --stdin > /dev/null
 # Its history stayed at the Git host, unless earlier releases brought all of it.
-git -c core.commitGraph=false rev-list --objects --quiet "$commit" > /dev/null 2>&1 || echo "$commit" >> "$GIT_DIR/shallow"
+whole "$commit" || grep -qsxF "$commit" "$GIT_DIR/shallow" || echo "$commit" >> "$GIT_DIR/shallow"
 git update-ref ${SIGNED_REF} "$commit"
 # What earlier releases brought goes, except within the last hour. The release does not wait for more.
 (
