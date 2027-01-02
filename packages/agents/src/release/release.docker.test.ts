@@ -329,7 +329,7 @@ describe.skipIf(!RUN)("opscrew release over SSH (123)", () => {
       const killed = failure(release({ build: { place: "server", memoryMb: 1024 } }));
       await until(() => /^.*#\d+ [\d.]+ waiting$/m.test(said()));
       expect(root("docker ps --format '{{.Names}}'")).toContain("buildkit");
-      root(`pkill -KILL -s "$(pgrep -o -f '^sh ${APP}/[.]release/run/release$')"`);
+      root(`pkill -KILL -s "$(pgrep -o -f '^sh ${APP}/[.]opscrew-release/run/release$')"`);
       expect((await killed).message, said()).toContain("was cut off on the server");
       serves("v2", second);
       clean();
