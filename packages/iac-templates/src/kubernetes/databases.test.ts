@@ -246,7 +246,9 @@ describe("a database in the app's namespace", () => {
       ({ kind, metadata }) => kind === "NetworkPolicy" && metadata.name === "shop-netpol",
     );
     expect(app?.spec?.podSelector).toMatchObject({
-      matchExpressions: [{ key: K8S_LABELS.component, operator: "NotIn", values: ["database"] }],
+      matchExpressions: [
+        { key: K8S_LABELS.component, operator: "NotIn", values: ["database", "drill-check"] },
+      ],
     });
   });
 

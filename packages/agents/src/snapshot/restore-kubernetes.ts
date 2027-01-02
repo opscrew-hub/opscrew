@@ -79,8 +79,9 @@ import {
 import { requireNoDeployOrMove, type SnapshotRun } from "./run";
 import { type About, snapshotIdAt } from "./store";
 
-const SECRET = { apiVersion: "v1", kind: "Secret" } as const;
-const JOB = { apiVersion: "batch/v1", kind: "Job" } as const;
+const POD = { apiVersion: "v1", kind: "Pod" } as const;
+export const SECRET = { apiVersion: "v1", kind: "Secret" } as const;
+export const JOB = { apiVersion: "batch/v1", kind: "Job" } as const;
 
 /** What the hold of a restore says besides its marker. */
 const HoldDataSchema = z.object({
@@ -114,70 +115,95 @@ const HoldDataSchema = z.object({
 type HoldData = z.infer<typeof HoldDataSchema>;
 
 /** One restore while it goes on. */
-interface Restore {
-  readonly run: SnapshotRun;
-  readonly client: K8sClient;
-  readonly namespace: string;
+interface Restore extends ClusterPlace {
   readonly hold: K8sHold;
   readonly data: HoldData;
-  /** How its Jobs and pods are waited for. */
-  readonly wait: K8sWaitOptions | undefined;
 }
 
 const ownerOf = ({ plan, environment }: SnapshotRun) => ({ app: plan.app.name, environment });
 const undoCommand = (run: SnapshotRun) => `opscrew restore --undo${run.flags}`;
 
-/** The pods of `component` of the app. */
-const podsOf = (run: SnapshotRun, client: K8sClient, namespace: string, component: string) =>
-  client.listResources(namespace, "v1", "Pod", {
+/** The app in its namespace, and how what happens there is waited for. */
+export interface ClusterPlace {
+  readonly run: SnapshotRun;
+  readonly client: K8sClient;
+  readonly namespace: string;
+  readonly wait: K8sWaitOptions | undefined;
+}
+
+/** The app's objects of `ref`'s kind that belong to `component`. */
+export const objectsOf = (
+  { run, client, namespace }: Omit<ClusterPlace, "wait">,
+  component: string,
+  ref: { apiVersion: string; kind: string },
+) =>
+  client.listResources(namespace, ref.apiVersion, ref.kind, {
     labelSelector: `${ownerSelector(ownerOf(run))},${OPSCREW_COMPONENT_LABEL}=${component}`,
   });
 
 /** How long a stopped Job's pod may take to go: its shell waits for the client it runs. */
-const PODS_GONE_MS = 2 * 60_000;
+const GONE_MS = 2 * 60_000;
 
-/**
- * Deletes the Jobs of a restore with their one-time Secrets, and waits until none of their pods runs:
- * one that still loads would work against what comes next.
- */
-async function clearJobs({ run, client, namespace, wait }: Omit<Restore, "hold" | "data">) {
-  const labelSelector = `${ownerSelector(ownerOf(run))},${OPSCREW_COMPONENT_LABEL}=restore`;
-  // The Secrets first: they are gone even when the rest doesn't answer.
-  for (const ref of [SECRET, JOB]) {
-    const found = await client.listResources(namespace, ref.apiVersion, ref.kind, {
-      labelSelector,
-    });
-    for (const { metadata } of found) {
-      await client.deleteResource(
-        namespace,
+/** Deletes the app's objects of `component` of each of the kinds `refs`, in that order. */
+export async function deleteAll(
+  place: ClusterPlace,
+  component: string,
+  refs: readonly { apiVersion: string; kind: string }[],
+): Promise<void> {
+  for (const ref of refs) {
+    for (const { metadata } of await objectsOf(place, component, ref)) {
+      await place.client.deleteResource(
+        place.namespace,
         { ...ref, name: metadata.name },
         { propagationPolicy: "Background" },
       );
     }
   }
+}
+
+/** Waits until nothing `left` reads is there any more. */
+export async function untilGone(
+  { namespace, wait }: ClusterPlace,
+  left: () => Promise<readonly K8sResource[]>,
+): Promise<void> {
   const now = wait?.now ?? Date.now;
   const startedAt = now();
   for (;;) {
-    const running = (await podsOf(run, client, namespace, "restore")).filter(
-      ({ status }) => !["Succeeded", "Failed"].includes(String(status?.phase)),
-    );
-    if (running.length === 0) return;
-    if (now() - startedAt >= PODS_GONE_MS) {
+    const [first] = await left();
+    if (first === undefined) return;
+    if (now() - startedAt >= GONE_MS) {
       throw new OpsCrewError(
         "COMMAND_FAILED",
-        `The pod ${running[0]?.metadata.name} of the restore still runs in namespace "${namespace}".`,
+        `The ${first.kind ?? "pod"} ${first.metadata.name} is still there in namespace "${namespace}".`,
       );
     }
     await (wait?.sleep ?? realSleep)(wait?.intervalMs ?? 2_000);
   }
 }
 
+/** The pods of `component` that haven't ended. */
+export const runningPods = async (place: ClusterPlace, component: string) =>
+  (await objectsOf(place, component, POD)).filter(
+    ({ status }) => !["Succeeded", "Failed"].includes(String(status?.phase)),
+  );
+
+/**
+ * Deletes the Jobs of a restore with their one-time Secrets, and waits until none of their pods runs:
+ * one that still loads would work against what comes next.
+ */
+async function clearJobs(place: ClusterPlace): Promise<void> {
+  // The Secrets first: they are gone even when the rest doesn't answer.
+  await deleteAll(place, "restore", [SECRET, JOB]);
+  await untilGone(place, () => runningPods(place, "restore"));
+}
+
 /** The address of each of `databases`' pods: a database that isn't ready has none by its name. */
 async function addressesOf(
-  { run, client, namespace }: Restore,
+  place: Restore,
   databases: readonly string[],
 ): Promise<Map<string, string>> {
-  const pods = await podsOf(run, client, namespace, OPSCREW_DATABASE_COMPONENT);
+  const { run, namespace } = place;
+  const pods = await objectsOf(place, OPSCREW_DATABASE_COMPONENT, POD);
   return new Map(
     databases.map((name) => {
       const pod = pods.find(({ metadata }) => metadata.labels?.[OPSCREW_DATABASE_LABEL] === name);
@@ -227,7 +253,7 @@ async function keepSnapshot(restore: Restore): Promise<void> {
 }
 
 /** The files of `parts` for a Job in the cluster, and the Secret's values that open them there. */
-async function filesFor(
+export async function filesFor(
   run: SnapshotRun,
   bucket: OffsiteBucket,
   identity: string,
@@ -261,31 +287,35 @@ async function load(
   const words = restoreJobWords("run the restore again");
   const { log } = await runSnapshotJob(client, namespace, job, words, {
     ...wait,
-    created: async ({ metadata }) => {
-      await client.createResource(namespace, {
-        ...SECRET,
-        type: "Opaque",
-        metadata: {
-          name: metadata.name,
-          namespace,
-          labels: commonLabels(run.plan, "restore"),
-          // It goes with the Job, also when nobody is left to delete it.
-          ownerReferences: [{ ...JOB, name: metadata.name, uid: metadata.uid ?? "" }],
-        },
-        data: Object.fromEntries(
-          Object.entries(values).map(([name, value]) => [
-            name,
-            Buffer.from(value).toString("base64"),
-          ]),
-        ),
-      });
+    created: async (made) => {
+      await client.createResource(namespace, keySecret(made, values));
     },
   });
   return loginsLoadNotes(log);
 }
 
+/** What belongs to `job` goes with it, also when nobody is left to delete it. */
+export const ownedBy = ({ metadata }: K8sResource) => ({
+  ownerReferences: [{ ...JOB, name: metadata.name, uid: metadata.uid ?? "" }],
+});
+
+/** The Secret of `job`'s own name with the one-time key, `values` of {@link filesFor}. */
+export const keySecret = (job: K8sResource, values: Record<string, string>): K8sResource => ({
+  ...SECRET,
+  type: "Opaque",
+  metadata: {
+    name: job.metadata.name,
+    namespace: job.metadata.namespace,
+    labels: job.metadata.labels,
+    ...ownedBy(job),
+  },
+  data: Object.fromEntries(
+    Object.entries(values).map(([name, value]) => [name, Buffer.from(value).toString("base64")]),
+  ),
+});
+
 /** `wait` that ends with the error of `check` once the user stopped the command. */
-function stoppable(wait: K8sWaitOptions | undefined, check: () => void): K8sWaitOptions {
+export function stoppable(wait: K8sWaitOptions | undefined, check: () => void): K8sWaitOptions {
   const sleep = wait?.sleep ?? realSleep;
   return {
     ...wait,
@@ -301,7 +331,7 @@ function stoppable(wait: K8sWaitOptions | undefined, check: () => void): K8sWait
 }
 
 /** The plan's databases in the cluster, as the parts of a snapshot. */
-function partsOf(plan: DeployPlan): SnapshotPart[] {
+export function partsOf(plan: DeployPlan): SnapshotPart[] {
   const names = new Set(kubernetesDatabases(plan).map(({ name }) => name));
   return snapshotParts(plan).filter(({ name }) => names.has(name));
 }
@@ -496,7 +526,7 @@ async function backAfter(restore: Restore, cause: unknown): Promise<OpsCrewError
 }
 
 /** Refuses a restore while an earlier one, or anything else, holds the app. */
-async function requireNoHold(
+export async function requireNoHold(
   run: SnapshotRun,
   client: K8sClient,
   namespace: string,

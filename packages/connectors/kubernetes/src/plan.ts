@@ -332,10 +332,14 @@ export async function probeMetricsServer(
   }
 }
 
+const ownedByJob = ({ metadata }: K8sResource) =>
+  metadata.ownerReferences?.some(({ kind }) => kind === "Job") === true;
+
 /**
  * Lists all resources in `namespace` carrying OpsCrew's ownership labels
  * (`app.kubernetes.io/managed-by=opscrew,opscrew.dev/app=<app>,opscrew.dev/env=<env>`). A login
- * without a database's rights can't list StatefulSets: `onUnseen` is told.
+ * without a database's rights can't list StatefulSets: `onUnseen` is told. What belongs to a Job, such
+ * as the network policy of a restore drill, comes and goes with it: it is listed only with the Jobs.
  */
 export async function listOpsCrewResources(
   client: K8sClient,
@@ -355,7 +359,7 @@ export async function listOpsCrewResources(
       const items = await client.listResources(namespace, apiVersion, kind, {
         labelSelector: selector,
       });
-      found.push(...items);
+      found.push(...items.filter((item) => options?.includeJobs === true || !ownedByJob(item)));
     } catch (error) {
       if (error instanceof K8sApiError && error.status === 404) continue;
       if (error instanceof K8sApiError && error.status === 403 && kind === "StatefulSet") {

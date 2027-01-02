@@ -11,6 +11,12 @@ import {
   k8sDatabaseSecret,
   renderKubernetesDatabases,
 } from "./databases";
+import {
+  type KubernetesDrill,
+  type KubernetesDrillEnd,
+  kubernetesDrillEnd,
+  renderKubernetesDrill,
+} from "./drill";
 import { assertHpaContainerRequests, renderHpa } from "./hpa";
 import { renderCloudflaredDeployment, renderIngress } from "./ingress";
 import { k8sDatabaseName } from "./names";
@@ -92,6 +98,8 @@ export {
   type K8sObject,
   type K8sObjectMeta,
   KUBERNETES_DATABASES,
+  type KubernetesDrill,
+  type KubernetesDrillEnd,
   type KubernetesSnapshotKind,
   k8sAppSecretName,
   k8sDatabaseName,
@@ -104,6 +112,7 @@ export {
   k8sReleaseSecretName,
   k8sTunnelSecretName,
   k8sWorkloadName,
+  kubernetesDrillEnd,
   kubernetesTarget,
   NETWORK_POLICY_CNI_WARNING,
   PINNED_IMAGE_DIGEST_RE,
@@ -117,6 +126,7 @@ export {
   renderHpa,
   renderIngress,
   renderKubernetesDatabases,
+  renderKubernetesDrill,
   renderNetworkPolicy,
   renderPodDisruptionBudget,
   renderReleaseJob,

@@ -22,8 +22,8 @@ export const NETWORK_POLICY_CNI_WARNING =
  *   Nothing comes in to an app without a web process.
  * - Egress: allows cluster DNS (UDP/TCP 53), intra-namespace pods, and outbound traffic to
  *   external databases/APIs while blocking cloud metadata IP `169.254.169.254/32`.
- * - A database in the namespace isn't among these pods: it has a stricter policy of its own, which
- *   this one would widen.
+ * - A database in the namespace isn't among these pods, nor is a drill's: each has a stricter policy
+ *   of its own, which this one would widen.
  */
 export function renderNetworkPolicy(plan: DeployPlan): K8sObject | undefined {
   const target = kubernetesTarget(plan);
@@ -76,7 +76,7 @@ export function renderNetworkPolicy(plan: DeployPlan): K8sObject | undefined {
                 {
                   key: K8S_LABELS.component,
                   operator: "NotIn",
-                  values: ["database" satisfies K8sComponent],
+                  values: ["database", "drill-check"] satisfies K8sComponent[],
                 },
               ],
             }),

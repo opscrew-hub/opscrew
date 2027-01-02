@@ -54,8 +54,9 @@ interface RestoreFlags extends AppEnvFlags {
 
 /**
  * Refuses a drill's flags that don't go together, before any work (exit code 2): `--drill` takes
- * no `--server`, `--from` or `--key-file` (a drill restores the snapshot where it is), and
- * `--remove` nothing but itself; `--keep`, `--remove` and `--json` need `--drill`.
+ * no `--server` or `--from` (a drill restores the snapshot where it is), and `--remove` nothing but
+ * itself; `--keep`, `--remove` and `--json` need `--drill`. Whether it takes `--key-file` is the
+ * target's to say.
  */
 function checkDrillFlags(flags: RestoreFlags, id: string | undefined, given: string): void {
   const drill = `opscrew restore --drill${id === undefined ? "" : ` ${id}`}`;
@@ -75,10 +76,10 @@ function checkDrillFlags(flags: RestoreFlags, id: string | undefined, given: str
       },
     );
   }
-  if (flags.server === true || flags.from !== undefined || flags.keyFile !== undefined) {
+  if (flags.server === true || flags.from !== undefined) {
     throw new OpsCrewError(
       "INVALID_INPUT",
-      "--drill restores the snapshot where it is, into a throwaway copy, so it takes no --server, --from or --key-file.",
+      "--drill restores the snapshot where it is, into a throwaway copy, so it takes no --server or --from.",
       { hint: `Run \`${drill}${given}\` without them.` },
     );
   }
@@ -88,6 +89,7 @@ function checkDrillFlags(flags: RestoreFlags, id: string | undefined, given: str
     [flags.only !== undefined, "--only"],
     [flags.keep === true, "--keep"],
     [flags.allowOtherVersion === true, "--allow-other-version"],
+    [flags.keyFile !== undefined, "--key-file"],
   ] as const;
   const named = extra.filter(([set]) => set).map(([, name]) => name);
   if (named.length === 0) return;
@@ -278,6 +280,9 @@ export function register(program: Command, ctx: CliContext): void {
         "In your Kubernetes cluster, a restore needs --from offsite --key-file <path>: the",
         "snapshots are only there, and your key stays on this computer. If one is cut, --undo ends",
         "it: the app gets the data from before back, or keeps the snapshot's once that is whole.",
+        "A drill there needs --key-file <path>. It restores each database into a throwaway server",
+        "that can reach nothing, doesn't start the app, and ends before it opens the data when",
+        "your cluster doesn't enforce network policies. --remove deletes what a cut one left.",
         "",
         "On AWS, Azure and Google Cloud, a drill makes a throwaway database server, which costs",
         "money while it runs (the approval shows the price), reads every table of it and deletes",
@@ -305,7 +310,7 @@ export function register(program: Command, ctx: CliContext): void {
     )
     .option(
       "--key-file <path>",
-      "With --from offsite: the file with your age key, which opens the copy",
+      "With --from offsite, or with --drill in your Kubernetes cluster: the file with your age key, which opens the copy",
     )
     .option(
       "--server",
@@ -320,7 +325,7 @@ export function register(program: Command, ctx: CliContext): void {
       "On AWS, Azure and Google Cloud, and in your Kubernetes cluster: put back what the app had before a restore that was cut, and delete what that one left",
     )
     .option("--keep", "With --drill: keep the copy for you to look at")
-    .option("--remove", "With --drill: remove a copy kept with --keep, or left at a cloud")
+    .option("--remove", "With --drill: remove a copy kept with --keep, or left at a cloud or in your cluster")
     .option("--json", "With --drill: print the drill's report as JSON")
     .option(
       "--confirm <name>",
@@ -381,8 +386,10 @@ export function register(program: Command, ctx: CliContext): void {
         }
         return;
       }
+      const only = flags.only?.trim();
+      const identity =
+        flags.keyFile === undefined ? undefined : await readKeyFile(ctx, flags.keyFile);
       if (flags.drill === true) {
-        const only = flags.only?.trim();
         let stopping: ReturnType<typeof stopSignal> | undefined;
         const report = await runApprovalPlanOnly(ctx, flags.planOnly, () =>
           drillSnapshot(deps, trimmed, {
@@ -390,6 +397,7 @@ export function register(program: Command, ctx: CliContext): void {
             ...(flags.keep === true ? { keep: true } : {}),
             ...(flags.remove === true ? { remove: true } : {}),
             ...(flags.allowOtherVersion === true ? { allowOtherVersion: true } : {}),
+            ...(identity === undefined ? {} : { identity }),
             stop: () => {
               stopping = stopSignal(ctx);
               return stopping;
@@ -419,9 +427,6 @@ export function register(program: Command, ctx: CliContext): void {
         }
         return;
       }
-      const only = flags.only?.trim();
-      const identity =
-        flags.keyFile === undefined ? undefined : await readKeyFile(ctx, flags.keyFile);
       let stopping: ReturnType<typeof stopSignal> | undefined;
       const restored = await runApprovalPlanOnly(ctx, flags.planOnly, async () => {
         await restoreSnapshot(deps, id, {

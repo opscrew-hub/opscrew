@@ -16,14 +16,12 @@ import {
   failure,
   ID,
   logOf,
-  OFFSITE,
   RECIPIENT,
   said,
   shown,
   world,
 } from "./__fixtures__/cluster";
 import { deleteSnapshot } from "./delete";
-import { drillSnapshot } from "./drill";
 import { snapshotBeforeClusterRelease } from "./kubernetes";
 import { listSnapshots, snapshotListLines } from "./list";
 import { snapshotOffsiteOff, snapshotOffsiteOn } from "./offsite";
@@ -167,13 +165,6 @@ describe("the snapshots of a cluster's database in their bucket", () => {
     expect(approvals.requests[0]?.confirmPhrase).toBe(ID);
     expect(approvals.requests[0]?.details).toContain("the only copy of it there is");
     expect([...bucket.objects.keys()]).toEqual([]);
-  });
-
-  it("can't be drilled yet, and says how to open one", async () => {
-    const { deps, services } = await withCopy();
-    expect(said(await failure(drillSnapshot(deps, ID, { services })))).toContain(
-      "`age --decrypt` opens one",
-    );
   });
 });
 

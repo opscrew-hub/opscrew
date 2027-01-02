@@ -65,7 +65,7 @@ export interface RestoreFile {
 }
 
 /** Ends the script with OpsCrew's own words for it: the CLI shows what the log says last. */
-const failed = (why: string) => `{ echo ${shellQuote(`OpsCrew: ${why}`)} >&2; exit 1; }`;
+export const failed = (why: string) => `{ echo ${shellQuote(`OpsCrew: ${why}`)} >&2; exit 1; }`;
 
 /**
  * What fetches `files` into `folder`, each opened as it arrives. Its data comes from the bucket and its
@@ -100,7 +100,7 @@ export function fetchScript(
  * What of a load's messages the log may have: the notes of {@link LOGINS_LOAD_NOTE}, and the first lines
  * of errors with every quoted part left out. The rest may quote the app's rows.
  */
-const saidOf = (log: string) => {
+export const saidOf = (log: string) => {
   const note = `grep -E ${shellQuote(LOGINS_LOAD_NOTE)}`;
   return `{ ${note} ${log}; grep -E '^(PostgreSQL |ERROR|FATAL|[a-z_]+:[^ ]* (error|ERROR|FATAL):)' ${log} | ${note} -v | sed -e 's/"[^"]*"/(...)/g' -e 's/".*$/(...)/' | head -n 5; } >&2`;
 };
@@ -199,21 +199,22 @@ const databaseContainer = (
   ],
 });
 
-/** The container that fetches `files` into the volume `restore` at `folder`. */
+/** The container that fetches `files` into the volume `restore` at `folder`, and runs `after`. */
 export function fetchContainer(
   plan: DeployPlan,
   files: readonly RestoreFile[],
-  folder: string = FOLDER,
+  { folder = FOLDER, after }: { folder?: string; after?: string } = {},
 ): Record<string, unknown> {
   const copies = copiesOf(plan);
   const secret = k8sOffsiteSecretName(plan);
   if (copies === undefined || secret === undefined) {
     throw new Error("The plan doesn't say where the copies are.");
   }
+  const script = fetchScript(plan, copies.offsite, files, folder);
   return {
     name: "fetch",
     image: IMAGES.rclone.ref,
-    command: shellCommand(fetchScript(plan, copies.offsite, files, folder)),
+    command: shellCommand(after === undefined ? script : `${script}\n${after}`),
     env: offsiteEnvironment(copies.offsite, secret),
     resources: containerResources(OFFSITE_MEMORY_MB),
     securityContext: jobSecurity(HELPER_USER),

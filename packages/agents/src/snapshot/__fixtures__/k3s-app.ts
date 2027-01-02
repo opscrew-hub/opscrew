@@ -7,13 +7,14 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { buffer } from "node:stream/consumers";
+import type { K8sClient, K8sResource } from "@opscrew/connector-kubernetes";
 import { ageDecryptStream, generateAgeIdentity, OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { IMAGES } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { renderKubernetesBootstrapFile } from "../../design/kubernetes";
 import { type K3s, startK3s, until } from "../../provision/__fixtures__/k3s";
-import { provisionKubernetes } from "../../provision/kubernetes";
+import { provisionKubernetes, resolveK8sClient } from "../../provision/kubernetes";
 import {
   createTestPhaseDeps,
   ScriptedApprovalHandler,
@@ -101,6 +102,9 @@ const PLACE = [
             ":8333",
             "--auth-key",
             `${KEY.id},${KEY.secret}`,
+            // It sees at once what a test puts into its folder.
+            "--dir-cache-time",
+            "1s",
           ],
           volumeMounts: [{ name: "data", mountPath: "/data" }],
         },
@@ -130,8 +134,8 @@ export class AppInK3s {
     deps.streams = this.seen.streams();
   }
 
-  static async start(): Promise<AppInK3s> {
-    const cluster = await startK3s();
+  static async start(options: Parameters<typeof startK3s>[0] = {}): Promise<AppInK3s> {
+    const cluster = await startK3s(options);
     try {
       const plan = appPlan();
       const deps = await createTestPhaseDeps({
@@ -215,6 +219,33 @@ export class AppInK3s {
     for (const path of this.objects().split("\n").filter(Boolean)) {
       this.seen.objects.set(path.replace(/^\.\//, ""), this.sealed(path));
     }
+  }
+
+  /** The names of the namespace's objects of `kinds` that belong to one of `components`. */
+  owned(kinds: string, components: readonly string[]): string[] {
+    return this.cluster
+      .json<{ items: K8sResource[] }>([
+        ...["get", kinds, "-n", NAMESPACE],
+        ...["-l", `app.kubernetes.io/component in (${components.join(",")})`],
+      ])
+      .items.map(({ kind, metadata }) => `${kind} ${metadata.name}`);
+  }
+
+  /** The cluster's API until the call that `last` picks, which and after which nothing answers. */
+  async cutAt(last: RegExp): Promise<K8sClient> {
+    const { client } = await resolveK8sClient(this.deps, this.plan);
+    let gone = false;
+    return new Proxy(client, {
+      get(target, key) {
+        const value: unknown = Reflect.get(target, key);
+        if (typeof value !== "function" || key === "redact") return value;
+        return (...args: unknown[]) => {
+          gone ||= last.test(JSON.stringify(args));
+          if (gone) return Promise.reject(new Error("this computer is gone"));
+          return Reflect.apply(value, target, args) as unknown;
+        };
+      },
+    });
   }
 
   /** One statement in the database's own pod, also while the app is stopped. */

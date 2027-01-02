@@ -14,6 +14,7 @@
  * - **The user's Portainer and a hosting account with a panel:** their own drills
  *   (`drillInPortainer`, `drillOnHosting`).
  * - **AWS, Azure and Google Cloud:** `drillAtCloud`, on the cloud's own backups of the database.
+ * - **A Kubernetes cluster:** `drillInCluster`, its databases alone, with the user's age key.
  * - **SFTP hosts, Cloudflare's hosting, GitHub Pages:** refused with the reason, before any change.
  * Nothing it prints, audits or asks holds a password, a key, an address or a value.
  */
@@ -69,6 +70,7 @@ import {
   pickSnapshot,
 } from "./drill-core";
 import { drillOnHosting } from "./drill-hosting";
+import { drillInCluster } from "./drill-kubernetes";
 import { drillInPortainer } from "./drill-portainer";
 import { type DrillTarget, drillReport, drillSteps } from "./drill-report";
 import { dataHosts, hostFailure, READ_TIMEOUT_MS, type ScriptHost, scriptCommand } from "./hosts";
@@ -723,7 +725,7 @@ const WITHOUT_IT = (flags: string, request: DrillRequest, option: DrillOption) =
  * the refusal's code and hint; a server's and this computer's take every one.
  */
 const NOT_TAKEN: Record<
-  "portainer" | "hosting" | "cloud",
+  "portainer" | "hosting" | "cloud" | "cluster",
   {
     code: "PHASE_PRECONDITION" | "INVALID_INPUT";
     why: Partial<Record<DrillOption, string>>;
@@ -761,6 +763,15 @@ const NOT_TAKEN: Record<
     },
     hint: WITHOUT_IT,
   },
+  cluster: {
+    code: "INVALID_INPUT",
+    why: {
+      keep: "A drill in your Kubernetes cluster always removes its copy when it ends, so --keep doesn't apply there.",
+      "allow-other-version":
+        "--allow-other-version starts today's version of the app on a server's copy; in your Kubernetes cluster a drill starts no app.",
+    },
+    hint: WITHOUT_IT,
+  },
 };
 
 /**
@@ -791,10 +802,17 @@ export async function drillSnapshot(
   id: string | undefined,
   options: DrillSnapshotOptions = {},
 ): Promise<DrillReport> {
-  const { services = {}, stop, ...rest } = options;
+  const { services = {}, stop, identity, ...rest } = options;
   const request: DrillRequest = { ...(id === undefined ? {} : { id }), ...rest };
   const run = await snapshotRun(deps, services, "drill");
   const { plan, environment } = run;
+  if (identity !== undefined && plan.target.provider !== "kubernetes") {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `A drill takes --key-file only for a database in your Kubernetes cluster; elsewhere it restores the snapshot where that is. ${NOTHING_CHANGED}`,
+      { hint: `Run \`${drillCommandText(run.flags, request)}\` without it.` },
+    );
+  }
   await requireNoUnmigratedRuntimeSwitch(deps, plan, `opscrew snapshot drill${run.flags}`, {
     flags: run.flags,
   });
@@ -824,6 +842,10 @@ export async function drillSnapshot(
   if (target === "portainer") {
     refuseOptions(run, "portainer", request);
     return drillInPortainer(run, request);
+  }
+  if (target === "cluster") {
+    refuseOptions(run, "cluster", request);
+    return drillInCluster(run, request, { identity, stop });
   }
   if (isOwnSwarmPlan(plan)) {
     await requireNoDeployOrMove(run, "run a restore drill");

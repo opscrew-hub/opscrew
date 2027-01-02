@@ -365,8 +365,9 @@ describe("opscrew restore --drill", () => {
     [["--drill", "--server"], "--drill restores the snapshot where it is, into a throwaway copy"],
     [
       ["--drill", ID, "--from", "offsite", "--key-file", "age.txt"],
-      "so it takes no --server, --from or --key-file",
+      "so it takes no --server or --from",
     ],
+    [["--drill", "--remove", "--key-file", "age.txt"], "--drill --remove takes no --key-file"],
     [["--drill", "--remove", ID], "--drill --remove takes no snapshot id"],
     [["--drill", "--remove", "--keep", "--only", "db"], "--drill --remove takes no --only, --keep"],
     [["--drill", "--files"], "--drill takes no --files"],
@@ -377,6 +378,20 @@ describe("opscrew restore --drill", () => {
     expect(await run(ctx, "restore", ...flags, "--env", "staging")).toBe(2);
     expect(ctx.errors).toContain(message);
     expect(fake.calls).toEqual([]);
+  });
+
+  it("gives a drill the key of --key-file, and shows it nowhere", async () => {
+    const ctx = await setup();
+    const identity = `AGE-SECRET-KEY-1${"H".repeat(58)}`;
+    await writeFile(path.join(project().root, "age.txt"), `${identity}\n`);
+    fake.answers.drillSnapshot = async () => DRILLED;
+    const code = await run(ctx, "restore", "--drill", "--key-file", "age.txt", "--env", "staging");
+    expect(code, ctx.errors).toBe(0);
+    expect(lastCall(fake.calls, "drillSnapshot").args).toEqual([
+      undefined,
+      { identity: `${identity}\n`, stop: expect.any(Function) },
+    ]);
+    expect(`${ctx.output}${ctx.errors}`).not.toContain(identity);
   });
 
   it("drills the latest by default, or the id given with --only, --keep and --allow-other-version", async () => {
