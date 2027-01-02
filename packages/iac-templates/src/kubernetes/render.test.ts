@@ -122,6 +122,30 @@ describe("Kubernetes manifest renderer (T11107)", () => {
     }
   });
 
+  // The stored text is what OpsCrew 0.2.18 renders: a change restarts people's apps or shows up in
+  // their repositories, so update it only on purpose (feature 125, SC-12502).
+  it.each([
+    ["ingress", {}, { replicas: 2, releaseCommand: "npx prisma migrate" }],
+    ["tunnel", { tunnel: "cloudflare", hpa: { minReplicas: 2, maxReplicas: 4 } }, {}],
+  ])("renders an app without a database as before, with %s", async (name, target, app) => {
+    const base = k8sPlan();
+    const plan = k8sPlan({
+      app: { ...base.app, ...app, memoryMb: 512 },
+      target: { ...base.target, ...target },
+      processes: {
+        workers: [{ name: "mail", command: "node dist/mail.js", source: "user", memoryMb: 256 }],
+        cron: [
+          { name: "cleanup", schedule: "0 3 * * *", command: "node dist/cleanup.js" },
+          { name: "ping", schedule: "*/5 * * * *", route: "/tick" },
+        ],
+      },
+    });
+    const { files } = renderKubernetesManifests(plan, { image: IMAGE });
+    await expect(
+      files.map(({ path, content }) => `# ${path}\n${content}`).join("\n"),
+    ).toMatchFileSnapshot(`./__snapshots__/app-without-database-${name}.yaml`);
+  });
+
   it("renders hardened web Deployment, ClusterIP Service, and PDB when fixed replicas > 1", () => {
     const plan = k8sPlan({
       app: { ...k8sPlan().app, replicas: 3, memoryMb: 512 },

@@ -13,6 +13,7 @@ import {
   postgresImageVariant,
 } from "@opscrew/plan-schema";
 import {
+  checkServiceVersion,
   dataDirs,
   renderContext,
   secretVariables,
@@ -170,6 +171,7 @@ function renderDatabase(plan: DeployPlan, service: PlanService): K8sObject[] {
   if (volume === undefined || data === undefined || more.length > 0) {
     throw new OpsCrewError("INTERNAL", `The plan has no volume for ${service.name}.`);
   }
+  checkServiceVersion(plan, service, serviceSpec(service.kind));
   const facts = kubernetesDatabaseFacts(service);
   const { port } = serviceSpec(service.kind);
   const name = k8sDatabaseName(plan, service);
@@ -217,7 +219,7 @@ function renderDatabase(plan: DeployPlan, service: PlanService): K8sObject[] {
       command: ["sh", `${SETUP_FOLDER}/${SETUP_SCRIPT}`],
       readinessProbe: {
         exec: { command: ["test", "-f", SETUP_DONE] },
-        periodSeconds: 2,
+        periodSeconds: 10,
         timeoutSeconds: 5,
       },
       resources: {

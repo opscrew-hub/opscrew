@@ -303,6 +303,12 @@ describe("a database in the app's namespace", () => {
     expect(named(`${long}-prod`)).not.toBe(named(`${long}-test`));
   });
 
+  it("refuses another version than the one OpsCrew runs, as a server does", () => {
+    const base = clusterPlan();
+    const plan = { ...base, services: base.services.map((s) => ({ ...s, version: "15" })) };
+    expect(() => renderKubernetesDatabases(plan)).toThrow(/asks for PostgreSQL 15 \(the service db\)/);
+  });
+
   it("commits a file for each object, with no password and no budget that blocks a drain (D5)", () => {
     const { files, manifests } = renderKubernetesManifests(clusterPlan(), { image: IMAGE });
     expect(files.map(({ path }) => path).filter((path) => path.includes("/db-"))).toEqual(
