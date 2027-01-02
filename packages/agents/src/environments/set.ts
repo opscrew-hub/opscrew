@@ -81,7 +81,12 @@ export async function setEnvironment(
   );
   let plan = before;
   if (settings.branch !== undefined) {
-    const branch = await requireBranch(paths, gitClient(deps), settings.branch, releasedByUser(before));
+    const branch = await requireBranch(
+      paths,
+      gitClient(deps),
+      settings.branch,
+      releasedByUser(before),
+    );
     plan = { ...plan, cicd: { ...plan.cicd, branch } };
   }
   if (settings.from !== undefined && settings.from !== "main") {

@@ -11,11 +11,11 @@ import type { RemoteExec } from "@opscrew/contracts";
 import { isUserFacingError, listText, OpsCrewError, plural, upperFirst } from "@opscrew/core";
 import {
   localComposeProject,
+  localImageBase,
   PIPELINES,
   portainerStackName,
   portainerTarget,
   shellQuote,
-  localImageBase,
 } from "@opscrew/iac-templates";
 import {
   APP_SERVER,

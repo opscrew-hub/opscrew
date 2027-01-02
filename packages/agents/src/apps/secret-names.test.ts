@@ -50,8 +50,11 @@ const ELSEWHERE = new Set(
 const FAMILIES = {
   /** A service's env file, an extra server's secrets, a site's variables. */
   stored: ["OPSCREW_SERVICE_", "OPSCREW_SERVER_", "OPSCREW_ENV_", "OPSCREW_PG_MAINTENANCE_"],
-  /** A Portainer stack's variables, a cloud's start script's, a Swarm autoscaler's worker replicas. */
-  elsewhere: ["OPSCREW_SVC_", "OPSCREW_SECRET_", "OPSCREW_WORKER_"],
+  /**
+   * A Portainer stack's variables, a cloud's start script's, a Swarm autoscaler's worker replicas, and
+   * a build secret on its way to the Docker of the user's computer.
+   */
+  elsewhere: ["OPSCREW_BUILD_SECRET_", "OPSCREW_SVC_", "OPSCREW_SECRET_", "OPSCREW_WORKER_"],
 };
 
 /**

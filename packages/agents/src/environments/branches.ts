@@ -179,7 +179,9 @@ export async function requireBranch(
     throw new OpsCrewError(
       "INVALID_INPUT",
       `This computer's repository has no branch ${branch}, and \`opscrew release\` deploys the ${name} environment from here.`,
-      { hint: `Create it first (\`git switch ${branch}\` also takes it from the Git host), or name one it has.` },
+      {
+        hint: `Create it first (\`git switch ${branch}\` also takes it from the Git host), or name one it has.`,
+      },
     );
   }
   if ((await git.remoteBranchSha(branch)) === undefined) {

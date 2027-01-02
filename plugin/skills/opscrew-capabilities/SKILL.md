@@ -132,6 +132,7 @@ in OpsCrew's guides, not that it is impossible.
 | "My laptop was stolen", "I lost my phone" | cut the device off first (`npx opscrew vpn revoke <name> <service>`, `npx opscrew vpn remove <name>`), then replace the tokens, keys and passwords it held: the `opscrew-rotate` skill, "A lost or stolen computer" | `credential-rotation`, `private-network` |
 | "Where do my tokens go?" | `npx opscrew credentials set <NAME>`, `npx opscrew credentials list`, `npx opscrew credentials remove <NAME>` | `tokens` |
 | "I have a new computer", "back up OpsCrew's secrets" | `opscrew_secrets_status`, `opscrew_secrets_restore`, `opscrew_secrets_rotate`, `opscrew_secrets_folder`; `npx opscrew secrets status`, `npx opscrew secrets restore`, `npx opscrew secrets folder <path>` | `secrets-recovery` |
+| "Release from my own computer, not through GitHub" | for an environment with `environment.runner: none` (`npx opscrew env set <env> --runner none --secrets server`): `npx opscrew release`, or `npx opscrew release --plan-only` to see it first | `server-secrets` |
 | "Keep my app's secrets off GitHub" | `npx opscrew env set <env> --runner server --secrets server`, then `npx opscrew provision` | `server-secrets` |
 | "My repository has encrypted files" | the scan and the design read their names only | `encrypted-files` |
 | "Sign the images", "what is in my image?" | the design (`supplyChain`) | `supply-chain` |
