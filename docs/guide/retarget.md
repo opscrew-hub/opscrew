@@ -994,6 +994,27 @@ maintenance window.
 
 **In scripts**, the first run stops with a hash. Go on with `--approve <hash> --confirm app`.
 
+### Behind the provider's load balancer
+
+With [`scaling.loadBalancer.kind: provider`](scaling.md#managed-cloud-load-balancers-optional-ha) your
+other web servers go on serving while `app` is replaced, with the release they have:
+
+```bash
+npx opscrew retarget --to <the same provider> --server-lost app
+```
+
+- **Your domain stays at the load balancer.** No DNS record changes. The plan that makes the new server
+  puts it in the lost one's place behind the load balancer and touches no other server there. The new
+  server gets visitors only once the app is healthy on it.
+- **The same provider and location:** the private network and the load balancer are there, so OpsCrew
+  refuses any other.
+- **The version** is the one your other servers run, also for an app that deploys from a branch. When
+  they don't all run the same one, the approval says which the new server starts with.
+- **What was on the lost server:** a part of your app that needs its database or cache gives errors until
+  it runs again on the new server. Then your other servers are deployed once more, to use it there.
+- **When the load balancer was only being turned on,** or off, your domain still led to the lost server,
+  so the move changes the DNS records as it does without a load balancer.
+
 ### After the move
 
 - **Change the passwords and keys** that the approval listed if someone else may have the lost
@@ -1072,8 +1093,7 @@ The move is refused, with nothing changed and another way named, for:
 - a server OpsCrew made or took over at a provider but sets up as
   [a server you own](own-server.md), as that provider's guide page says (for example
   [netcup](netcup.md) or [Proxmox VE](proxmox.md));
-- an app behind its provider's load balancer, or behind your own proxy with Portainer and Cloudflare
-  DNS;
+- an app behind your own proxy with Portainer and Cloudflare DNS;
 - an app with copies on other servers, when its data comes back from a copy: the refusal says how to
   stop them first;
 - a move from a lost Portainer into another one, and putting a copy back into a Portainer: move to a

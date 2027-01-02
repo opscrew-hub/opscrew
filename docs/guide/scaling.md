@@ -248,14 +248,16 @@ price line in `plan.cost` before you approve any plan):
     each with its floating IP address (€3.47 of it; from https://upcloud.com/pricing/, as of
     2027-01-02, excl. VAT).
 
-  What differs there: [Scaleway and OVHcloud](#scaleway-and-ovhcloud),
+  Side by side: [what each load balancer does](#what-each-providers-load-balancer-does). What differs
+  there: [Scaleway and OVHcloud](#scaleway-and-ovhcloud),
   [Akamai Cloud (Linode) and UpCloud](#akamai-cloud-linode-and-upcloud).
 - **Refused clearly elsewhere:** All web copies must be on the same provider, `dns.provider` must
   be `cloudflare` with `dns.domain` set and `dns.proxied: true` (so Cloudflare terminates public
   TLS and OpsCrew uploads a Cloudflare Origin CA certificate to the load balancer), the server must
   not be shared with another OpsCrew app.
-  Providers without a managed load balancer module in OpsCrew (such as Contabo), unproxied DNS, and
-  unknown sizes are refused with a plain-English message.
+  Unproxied DNS, unknown sizes and the providers
+  [without a load balancer that fits](#providers-whose-load-balancer-opscrew-doesnt-use) are refused
+  with a plain-English message.
 - **Public source filtering and Cloudflare bypass:**
   - **DigitalOcean (filtered to Cloudflare IPv4):** When `security.httpAllowedFrom` is `"edge"` (the
     default for proxied Cloudflare plans), OpsCrew attaches a `firewall { allow }` block to the
@@ -320,9 +322,9 @@ price line in `plan.cost` before you approve any plan):
        (hash-approved and recorded immediately; `--plan-only` prints the certificate plan and hash
        and stops before `tofu plan` until the certificate is uploaded), creates the load balancer
        and private-network/firewall attachments while DNS and front-server edge balancing stay on
-       `app`, installs the `lb-private` `DOCKER-USER` filter on every web server (on DigitalOcean the
-       cloud firewall does this), and pushes
-       Compose files publishing port `18090`.
+       `app`, closes port `18090` on every web server to all but the load balancer (the `lb-private`
+       `DOCKER-USER` filter, or the cloud firewall on DigitalOcean and Linode), and pushes Compose
+       files publishing that port.
      - **Wait for your deploy workflow** to finish binding `app-proxy` on port `18090` on every web
        server.
      - **Run 2 (`active`):** reads `load_balancer_ipv4` from OpenTofu outputs, polls provider
@@ -339,8 +341,8 @@ price line in `plan.cost` before you approve any plan):
        TTL (5 minutes) to elapse.
      - **Run 2 (`edge`):** verifies the 5-minute drain window has elapsed and port `18090` is no
        longer bound on any web server, destroys the idle load balancer (with destroy confirmation),
-       removes the `lb-private` filter, and deletes the uploaded origin certificate from your
-       provider.
+       removes the `lb-private` filter where there is one, and deletes the uploaded origin
+       certificate from your provider.
    - **Removing the whole app:** `npx opscrew destroy` deletes the load balancer, then the certificate
      OpsCrew uploaded for it, with its private key. Both are listed and approved first. If the
      certificate can't be deleted, it says which one to delete by hand.
@@ -348,18 +350,20 @@ price line in `plan.cost` before you approve any plan):
 - **What still stops if `app` fails:** Moving visitors behind a managed load balancer keeps web
   requests flowing to surviving copy servers, but deploys, scheduled jobs (cron and single
   workers), scaling, automatic crash-loop rollback, and every backing service placed on `app` still
-  stop while `app` is down. If
+  stop while `app` is down. Visitors get the release the other servers have. If
   your database runs on `app`, your app will not survive losing `app` — place databases and caches
   on another server (`services[].server`), and note that a PostgreSQL standby is promoted by hand
-  (`npx opscrew db promote`). Replacing a lost `app` behind a provider's balancer and deploying
-  while `app` is down are not built yet.
+  (`npx opscrew db promote`). When `app` is gone for good, `npx opscrew retarget --server-lost app`
+  [replaces it behind the load balancer](retarget.md#behind-the-providers-load-balancer) while the
+  others go on serving. Deploying while `app` is down, without replacing it, isn't built.
 - **Autoscaling kept servers behind a managed load balancer:** `scaling.loadBalancer.kind: provider`
   works together with kept-server web autoscaling (`scaling.autoscale` with `poolMode: kept`) on
   every provider above, with **no provider API key on any server** and no OpenTofu state drift:
   - **Health-check gate (`:18091`):** every web server's `app-proxy` runs a small second listener
     on port `18091` (restricted to the load balancer by the `DOCKER-USER` filter or, on
     DigitalOcean, its cloud firewall) that passes the app's own health check while the copy is in and
-    answers `503` while it is out. Visitor traffic stays on port `18090`.
+    answers `503` while it is out. Visitor traffic stays on port `18090`. On Linode and UpCloud the
+    gate is a path on port `18090` instead, [as below](#akamai-cloud-linode-and-upcloud).
   - **Safe in and out:** a copy opens its gate only after passing its health check. Before scaling
     in, its gate closes first, the autoscaler waits for the balancer's checks
     (`healthCheckIntervalSeconds × 3`) plus `drainSeconds` while open requests finish on `:18090`,
@@ -371,8 +375,10 @@ price line in `plan.cost` before you approve any plan):
     locked, paused, or in a canary, and it never stops anything by itself. `npx opscrew status`
     shows when a self-start happened, and when `app` returns the autoscaler adopts the running
     copies and honors its usual cooldown before scaling in.
-  - **Still refused:** servers on demand (`poolMode: on-demand`) behind a provider's load balancer,
-    canary rollouts, and apps on a shared server (`target.shares`).
+  - **A copy that is scaled in** holds nothing up: OpsCrew doesn't wait for it when it turns the load
+    balancer on or puts a server in the private network.
+  - **Still refused:** servers on demand (`poolMode: on-demand`) behind a provider's load balancer, and
+    apps on a shared server (`target.shares`).
   - **Not yet proved on a live provider balancer:** what each provider does with open
     connections (including WebSockets) when a target fails its health check, and what each provider
     does when every target is unhealthy, await a live balancer test.
@@ -388,6 +394,36 @@ scaling:
     size: lb11        # optional provider size (refused for "edge")
     policy: least_conn
 ```
+
+### What each provider's load balancer does
+
+Prices are a month for the smallest size OpsCrew offers, without tax, as listed with their sources
+[above](#managed-cloud-load-balancers-optional-ha). "Not documented" is what the provider's own pages
+don't say, so OpsCrew can't promise it.
+
+| Provider | From | Its health check asks | Who can reach it | Not documented |
+|---|---|---|---|---|
+| Hetzner Cloud | €7.49 | your app's health path, or the gate on port `18091` | everyone: it can't filter, so you set `httpAllowedFrom: any` | what happens to open connections when a server fails its check |
+| DigitalOcean | $12 | the same as above | Cloudflare only | what happens to open connections when a server fails its check |
+| Scaleway | €23.65 | the same as above | Cloudflare only | how long the replacement of a failed machine takes |
+| OVHcloud | €9.97 | the same as above | Cloudflare only | what happens to open connections when a server fails its check |
+| Akamai Cloud (Linode) | $10 | a path of OpsCrew's own on port `18090` | Cloudflare only, by a Cloud Firewall | what happens to open connections, and which addresses its checks come from |
+| UpCloud | €33.47 | a path of OpsCrew's own on port `18090` | Cloudflare only: others get an error | what it answers while no server is healthy |
+
+The gate is there with autoscaling or the crash-loop rollback; without them the check asks your app.
+
+### Providers whose load balancer OpsCrew doesn't use
+
+`kind: provider` is refused there; `kind: edge` works.
+
+| Provider | Why |
+|---|---|
+| Contabo | Its load balancer (in its Labs) never asks a server whether it is healthy, so a copy couldn't be taken out before it stops |
+| Kamatera | No documented API or OpenTofu resource makes one |
+| netcup, Proxmox VE | They have none |
+| Vultr | Its pages don't say whether the load balancer survives the failure of one of its machines, or what more machines cost |
+| IONOS Cloud | The one that checks over TCP can't filter who reaches it. For the other, its pages don't say what survives a failure or how your app sees the visitor's address |
+| OVHcloud VPS | OVHcloud's separate load balancer checks every 30 seconds at the fastest, and no page says how it reaches a VPS privately |
 
 ### Scaleway and OVHcloud
 
@@ -428,7 +464,10 @@ scaling:
   again. The copies come first. The `app` server comes last, and its approval says that your site is
   down while it restarts. A server that a later `opscrew provision` makes joins from the start.
 - **If a run stops halfway,** run the same command again: it first brings back the server it had shut
-  down.
+  down. That also works when you have set `kind: edge` meanwhile: OpsCrew finishes that one server and
+  leaves the others alone.
+- **Your app sees an HTTPS check.** OpsCrew asks your app's health path with `X-Forwarded-Proto: https`,
+  as for a visitor, so an app that sends plain HTTP to HTTPS still counts as healthy.
 - **Only one port.** These load balancers can't check another port than the one they send visitors
   to. So OpsCrew's check is a path on port `18090` that OpsCrew answers itself, not your app:
   `200` while the copy is in, `503` while it is out and before your app's first release. It says
@@ -443,9 +482,12 @@ scaling:
   which encrypts the state, and refuses with Terraform. The key is in no log, plan or message, and on
   no server.
 - **The private address stays.** Each web server gets a private IPv4 address
-  (`192.168.128.0/17`), which Linode doesn't take back. Linode's customers in a region share that
-  network, so the Linode's Cloud Firewall and the `DOCKER-USER` filter let only NodeBalancers'
-  addresses (`192.168.255.0/24`) reach port `18090`.
+  (`192.168.128.0/17`), which Linode doesn't take back.
+- **One lock on port `18090`: the Linode's Cloud Firewall.** Linode's customers in a region share that
+  private network, and the firewall lets only NodeBalancers' addresses (`192.168.255.0/24`) reach the
+  port. There is no second filter on the server itself. Linode doesn't say whether another
+  customer's NodeBalancer could be pointed at your server's address, so don't let your app trust a
+  request only because it came over that port.
 - **Servers with "Linode interfaces" are refused** before anything changes: they can't have such an
   address. OpsCrew makes its Linodes with the kind that can.
 - **The token** needs **NodeBalancers: Read/Write** as well.
@@ -461,6 +503,10 @@ scaling:
   network reach port `18090`, and nobody else.
 - **Anyone else gets an error.** Visitors who don't come through Cloudflare reach UpCloud's load
   balancer, never your servers.
+- **Some approvals ask you to type the app's name.** The list of addresses that may reach the load
+  balancer is a rule, and UpCloud's provider changes a rule by making the new one and then deleting the
+  old one. OpenTofu counts that as a deletion. It happens when the traffic moves to the load balancer
+  and whenever Cloudflare's addresses change. The approval says so when the rule is all that goes.
 - **The balancing method is UpCloud's own:** it has no setting for it, so `least_conn` has no effect
   there.
 - **The sub-account** of the token needs load balancers and networks as well. The floating IP address

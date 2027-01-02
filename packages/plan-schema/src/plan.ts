@@ -3860,9 +3860,10 @@ const DeployPlanFieldsSchema = z.strictObject({
           provider: CloudProviderSchema,
           servers: z.record(z.string(), z.ipv4()),
           /**
-           * The running server a run was restarting to join it, where the app was healthy before. A
-           * run that stopped then leaves it here, so the next one brings this server back and waits
-           * for its health before another restarts. Only ever on this computer.
+           * The running server a run was restarting to join it, where the app was healthy before or
+           * the autoscaler keeps its copy stopped. A run that stopped then leaves it here, so the
+           * next one brings this server back before another restarts, also when the load balancer
+           * was turned off meanwhile. Only ever on this computer.
            */
           joining: z.string().optional(),
         })
