@@ -13,7 +13,6 @@ import { DRILL_LIMIT_SECONDS } from "../drill/record";
 import { offsitePlace } from "../offsite";
 import { IMAGES } from "../pins";
 import { shellQuote } from "../runtime/services";
-import { databaseCount, partRestore } from "../workflow/snapshots";
 import { type CutOffAddress, controlScript, cutOffScript, stillReached } from "./cut-off";
 import {
   databaseEnvironment,
@@ -23,7 +22,7 @@ import {
 } from "./databases";
 import { k8sDatabaseName, sanitizeK8sName } from "./names";
 import { failed, fetchContainer, fetchVolumes, type RestoreFile, saidOf } from "./restore";
-import { copiesOf, type DatabaseCopy, jobSecurity, loginOf, roomFor } from "./snapshots";
+import { copiesOf, type DatabaseCopy, jobSecurity, roomFor } from "./snapshots";
 import {
   commonLabels,
   containerResources,
@@ -45,8 +44,11 @@ export const K8S_DRILL_RESULT = "opscrew-drill";
 
 /** How a check ended, by its line {@link K8S_DRILL_RESULT}. */
 export type KubernetesDrillEnd =
-  /** The snapshot loaded, and its database has so many tables (none when it didn't answer). */
-  | { end: "loaded"; seconds: number; tables?: number }
+  /**
+   * The snapshot loaded, and its database has so many tables (none when it didn't answer), or is a
+   * store without tables that answers.
+   */
+  | { end: "loaded"; seconds: number; tables?: number | "no such thing" }
   /** The snapshot didn't load. */
   | { end: "broken"; seconds: number }
   /** The Pod still reached `reached`, or with none of them nothing could prove that it is cut off. */
@@ -59,7 +61,7 @@ export function kubernetesDrillEnd(log: string): KubernetesDrillEnd | undefined 
   const reached = stillReached(log);
   if (reached !== undefined) return { end: "network", reached };
   const [, end, seconds, tables] =
-    new RegExp(`^${K8S_DRILL_RESULT} (loaded|broken|disk)(?: (\\d+))?(?: (\\d+))?$`, "m").exec(
+    new RegExp(`^${K8S_DRILL_RESULT} (loaded|broken|disk)(?: (\\d+))?(?: (\\d+|-))?$`, "m").exec(
       log,
     ) ?? [];
   if (end === "disk") return { end };
@@ -68,7 +70,9 @@ export function kubernetesDrillEnd(log: string): KubernetesDrillEnd | undefined 
   return {
     end,
     seconds: Number(seconds),
-    ...(tables === undefined ? {} : { tables: Number(tables) }),
+    ...(tables === undefined
+      ? {}
+      : { tables: tables === "-" ? ("no such thing" as const) : Number(tables) }),
   };
 }
 
@@ -104,17 +108,14 @@ const outsideScript = (place: string, services: readonly string[]) =>
   ].join("\n");
 
 /** What a check's container runs: a server of its own, the load, and the count of ADR 0034. */
-function checkScript(plan: DeployPlan, { service, part }: DatabaseCopy): string {
-  const { start, ready } = kubernetesDatabaseFacts(service);
+function checkScript(plan: DeployPlan, { service, part }: DatabaseCopy, folder: string): string {
+  const facts = kubernetesDatabaseFacts(service);
   const { name } = service;
   const words = (list: readonly string[]) => list.map(shellQuote).join(" ");
-  const here = { ...part, name: "127.0.0.1" };
+  const here = "127.0.0.1";
   const file = `${FOLDER}/${name}`;
-  const load = partRestore(here).load?.(file);
-  const count = databaseCount(here);
-  if (load === undefined || count === undefined) {
-    throw new Error(`${name} can't be drilled in a cluster.`);
-  }
+  const load = facts.load(part, here, file);
+  const count = facts.count?.(part, here);
   return [
     "umask 077",
     `need=$(($(wc -c < ${file}) / 1024))`,
@@ -124,14 +125,14 @@ function checkScript(plan: DeployPlan, { service, part }: DatabaseCopy): string 
     ...secretVariables(plan, service).map(
       ({ variable, before }) => `export ${variable}=${shellQuote(before)}"$(random)"`,
     ),
-    `${words(start)} > /tmp/server.log 2>&1 &`,
+    `${words(facts.command({ plan, service, folder, alone: true }))} > /tmp/server.log 2>&1 &`,
     "server=$! tries=0",
-    `until ${words(ready)} > /dev/null 2>&1; do`,
+    `until ${words(facts.ready)} > /dev/null 2>&1; do`,
     "  tries=$((tries + 1))",
     `  { [ "$tries" -lt 180 ] && kill -0 "$server" 2> /dev/null; } || { tail -n 20 /tmp/server.log >&2; echo "OpsCrew: the drill's own server of ${name} did not start; the reason is above." >&2; exit 1; }`,
     "  sleep 1",
     "done",
-    `${loginOf(service)} || exit 1`,
+    `${facts.login()} || exit 1`,
     "began=$(date +%s)",
     `(${load}) > /dev/null 2> /tmp/load.log`,
     "code=$?",
@@ -143,7 +144,9 @@ function checkScript(plan: DeployPlan, { service, part }: DatabaseCopy): string 
     `  echo "${K8S_DRILL_RESULT} broken $took"`,
     "  exit 0",
     "fi",
-    `tables="$(${count})" || tables=`,
+    count === undefined
+      ? `tables=; ! ${facts.restore.answers(here)} || tables=-`
+      : `tables="$(${count})" || tables=`,
     `echo "${K8S_DRILL_RESULT} loaded $took\${tables:+ $tables}"`,
   ].join("\n");
 }
@@ -294,6 +297,7 @@ export function renderKubernetesDrill(
     if (dataDir === undefined) throw new Error(`${service.name} keeps no data.`);
     const [, mountPath] = dataDir;
     const name = nameOf(database);
+    const folder = `${mountPath}/${facts.dataFolder}-${name}`;
     const scratch = facts.writable.map((path, i) => ({ name: `scratch-${i}`, mountPath: path }));
     const spec = {
       initContainers: [
@@ -310,9 +314,10 @@ export function renderKubernetesDrill(
         {
           name: "check",
           image: databaseImageOf(service, images),
-          command: shellCommand(checkScript(plan, database)),
-          env: databaseEnvironment(plan, service, `${mountPath}/${facts.dataFolder}-${name}`),
-          resources: containerResources(service.memoryMb),
+          command: shellCommand(checkScript(plan, database, folder)),
+          env: databaseEnvironment(plan, service, folder),
+          // The server, and the load beside it.
+          resources: containerResources(service.memoryMb + facts.loadMemoryMb(service)),
           securityContext: jobSecurity(facts.user),
           // Its server's data is on the scratch volume too, not on the node's own disk.
           volumeMounts: [

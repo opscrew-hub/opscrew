@@ -15,7 +15,6 @@ import { LOGINS_LOAD_NOTE } from "../catalog/postgres-logins";
 import { AGE_BINARY, OFFSITE_MEMORY_MB, offsitePlace, offsiteRoot } from "../offsite";
 import { IMAGES } from "../pins";
 import { shellQuote } from "../runtime/services";
-import { databaseCount, partRestore } from "../workflow/snapshots";
 import {
   databaseImageOf,
   type KubernetesDatabaseImages,
@@ -27,13 +26,12 @@ import {
   ageForNode,
   copiesOf,
   type DatabaseCopy,
-  DUMP_MEMORY_MB,
   jobSecurity,
   k8sOffsiteSecretName,
-  loginOf,
   MOST_HOURS,
   offsiteEnvironment,
   roomFor,
+  tmpOf,
 } from "./snapshots";
 import {
   commonLabels,
@@ -108,28 +106,31 @@ export function fetchScript(
  */
 export const saidOf = (log: string) => {
   const note = `grep -E ${shellQuote(LOGINS_LOAD_NOTE)}`;
-  return `{ ${note} ${log}; grep -E '^(PostgreSQL |ERROR|FATAL|[a-z_]+:[^ ]* (error|ERROR|FATAL):)' ${log} | ${note} -v | sed -e 's/"[^"]*"/(...)/g' -e 's/".*$/(...)/' | head -n 5; } >&2`;
+  return `{ ${note} ${log}; grep -E '^(PostgreSQL |ERROR|FATAL|Mongo[A-Za-z]*Error:|[a-z_-]+:[^ ]* (Got )?(error|ERROR|FATAL):|[0-9TZ:.+-]+[[:space:]]+Failed:)' ${log} | ${note} -v | sed -e 's/"[^"]*"/(...)/g' -e "s/'[^']*'/(...)/g" -e "s/[\\"'{].*$/(...)/" | head -n 5; } >&2`;
 };
+
+/** Runs `step`, and ends the script with `said` when it fails: its own messages may quote rows too. */
+const quietly = (step: string, said: string): string[] => [
+  `(${step}) > /dev/null 2> /tmp/step.log`,
+  `[ $? = 0 ] || { ${saidOf("/tmp/step.log")}; ${failed(said)}; }`,
+];
 
 /** The load of one database: room for both, the app's data aside, the snapshot's in its place. */
 function loadScript(
   plan: DeployPlan,
-  { service, part }: DatabaseCopy,
+  { service, part, sizeGb }: DatabaseCopy,
   { run, dataKb }: { run: string; dataKb: number | undefined },
 ): string {
   const host = k8sDatabaseName(plan, service);
-  const { restore } = kubernetesDatabaseFacts(service);
-  const here = { ...part, name: host };
-  const load = partRestore(here).load?.(`${FOLDER}/${service.name}`);
-  const count = databaseCount(here);
-  if (load === undefined || count === undefined) {
-    throw new Error(`${service.name} can't be restored while it runs.`);
-  }
+  const { restore, login, ...facts } = kubernetesDatabaseFacts(service);
   const { name } = service;
+  const load = facts.load(part, host, `${FOLDER}/${name}`);
+  const count = facts.count?.(part, host);
+  const unread = failed(`${name} doesn't answer with the snapshot's data; the reason is above.`);
   return [
     "umask 077",
-    `${loginOf(service)} || exit 1`,
-    `room="$(${restore.room(host)})" || ${failed(`${name} could not say how much room its volume has; the reason is above.`)}`,
+    `${login()} || exit 1`,
+    `room="$(${restore.room(host, sizeGb * 1024 * 1024)})" || ${failed(`${name} could not say how much room it has; the reason is above.`)}`,
     "free=${room% *} used=${room#* }",
     ...(dataKb === undefined
       ? [
@@ -137,22 +138,36 @@ function loadScript(
           `dump=$(($(wc -c < ${FOLDER}/${name}) / 1024 * 3))`,
           '[ "$dump" -le "$used" ] || used=$dump',
         ]
-      : [`used=${dataKb}`]),
-    // The data, as much again for the server's own log of it up to 1 GiB, and some for the rest.
-    "more=$used",
-    '[ "$more" -le 1048576 ] || more=1048576',
-    "need=$((used + more + 65536))",
-    `[ "$free" -ge "$need" ] || { echo "OpsCrew: the volume of ${name} has $((free / 1024)) MiB free, and the restore needs about $((need / 1024)) MiB, since the data from before stays there until the snapshot's is whole. Give ${name} a bigger volume (target.databaseVolumes.${name}.sizeGb in the plan) and run opscrew provision." >&2; exit 1; }`,
+      : // What is set aside as a copy takes as much as it does now.
+        [restore.copies ? `[ "$used" -ge ${dataKb} ] || used=${dataKb}` : `used=${dataKb}`]),
+    ...(restore.needs === "memory"
+      ? [
+          `[ "$free" -ge "$used" ] || { echo "OpsCrew: ${name} has $((free / 1024)) MiB of its memory free, and the restore needs about $((used / 1024)) MiB, since the data from before stays there until the snapshot's is whole. Give ${name} more memory (its memoryMb in the plan) and run opscrew provision." >&2; exit 1; }`,
+        ]
+      : [
+          // The data, as much again for the server's own log of it up to 1 GiB, and some for the rest.
+          "more=$used",
+          '[ "$more" -le 1048576 ] || more=1048576',
+          "need=$((used + more + 65536))",
+          `[ "$free" -ge "$need" ] || { echo "OpsCrew: the volume of ${name} has $((free / 1024)) MiB free, and the restore needs about $((need / 1024)) MiB, since the data from before stays there until the snapshot's is whole. Give ${name} a bigger volume (target.databaseVolumes.${name}.sizeGb in the plan) and run opscrew provision." >&2; exit 1; }`,
+        ]),
     // The look before the app stopped found none: this one is for the time between.
     `left="$(${restore.left(host)})" || ${failed(`${name} could not say whether an earlier restore left data; the reason is above.`)}`,
     `[ -z "$left" ] || ${failed(`${name} still has data an earlier restore set aside.`)}`,
-    `${restore.aside(host, setAsideName(run))} || ${failed(`the data of ${name} could not be set aside; the reason is above.`)}`,
+    ...quietly(
+      restore.aside(host, setAsideName(run)),
+      `the data of ${name} could not be set aside; the reason is above.`,
+    ),
     `(${load}) > /dev/null 2> /tmp/load.log`,
     "code=$?",
     saidOf("/tmp/load.log"),
     `[ "$code" = 0 ] || ${failed(`the snapshot's data could not be loaded into ${name}; the reason is above.`)}`,
-    `count="$(${count})" || ${failed(`${name} doesn't answer with the snapshot's data; the reason is above.`)}`,
-    `echo "${name}: the snapshot's data is loaded ($count tables or collections)"`,
+    ...(count === undefined
+      ? [`${restore.answers(host)} || ${unread}`, `echo "${name}: the snapshot's data is loaded"`]
+      : [
+          `count="$(${count})" || ${unread}`,
+          `echo "${name}: the snapshot's data is loaded ($count tables or collections)"`,
+        ]),
   ].join("\n");
 }
 
@@ -212,11 +227,11 @@ const databaseContainer = (
   command: shellCommand(script),
   ...(o.env === undefined ? {} : { env: o.env }),
   envFrom: [{ secretRef: { name: k8sDatabaseName(plan, service) } }],
-  resources: containerResources(DUMP_MEMORY_MB),
+  resources: containerResources(kubernetesDatabaseFacts(service).loadMemoryMb(service)),
   securityContext: jobSecurity(kubernetesDatabaseFacts(service).user),
   volumeMounts: [
     ...(o.folder === true ? [{ name: "restore", mountPath: FOLDER }] : []),
-    { name: "tmp", mountPath: "/tmp" },
+    { name: tmpOf(service).name, mountPath: "/tmp" },
   ],
 });
 
@@ -323,10 +338,10 @@ export function renderRestoreLookJob(
   service: PlanService,
   o: { run: string; images?: KubernetesDatabaseImages },
 ): K8sObject {
-  const { restore } = kubernetesDatabaseFacts(service);
+  const { restore, login } = kubernetesDatabaseFacts(service);
   const look = [
     "umask 077",
-    `${loginOf(service)} || exit 1`,
+    `${login()} || exit 1`,
     `left="$(${restore.left(k8sDatabaseName(plan, service))})" || ${failed(`${service.name} could not say whether an earlier restore left data; the reason is above.`)}`,
     `for one in $left; do echo "${SET_ASIDE_RESULT} $one"; done`,
   ].join("\n");
@@ -337,7 +352,7 @@ export function renderRestoreLookJob(
     spec: jobSpec(plan, END_MINUTES * 60, [service], {
       ...waitForDatabases(plan),
       containers: [databaseContainer(plan, service, "look", look, { images: o.images ?? {} })],
-      volumes: [{ name: "tmp", emptyDir: {} }],
+      volumes: [tmpOf(service)],
     }),
   };
 }
@@ -365,22 +380,28 @@ export function renderRestoreEndJob(
 ): K8sObject {
   const services = kubernetesDatabases(plan).filter(({ name }) => o.addresses.has(name));
   const ends = services.map((service) => {
-    const { restore } = kubernetesDatabaseFacts(service);
+    const { restore, login } = kubernetesDatabaseFacts(service);
     const { name } = service;
     const host = '"$DATABASE_HOST"';
     const aside = setAsideName(o.run);
     const script = [
       "umask 077",
-      `${loginOf(service)} || exit 1`,
+      `${login()} || exit 1`,
       "tries=0",
       `until ${restore.answers(host)} > /dev/null 2> /tmp/answer; do`,
       "  tries=$((tries + 1))",
       `  [ "$tries" -lt 90 ] || { cat /tmp/answer >&2; echo "OpsCrew: ${name} doesn't answer." >&2; exit 1; }`,
       "  sleep 2",
       "done",
-      o.keep === "before"
-        ? `${restore.back(host, aside)} || ${failed(`the data of ${name} from before could not be put back; the reason is above.`)}`
-        : `${restore.done(host, aside)} || ${failed(`the data of ${name} from before could not be deleted; the reason is above.`)}`,
+      ...(o.keep === "before"
+        ? quietly(
+            restore.back(host, aside),
+            `the data of ${name} from before could not be put back; the reason is above.`,
+          )
+        : quietly(
+            restore.done(host, aside),
+            `the data of ${name} from before could not be deleted; the reason is above.`,
+          )),
       `echo "${name}: done"`,
     ].join("\n");
     return databaseContainer(plan, service, "end", script, {
@@ -390,14 +411,17 @@ export function renderRestoreEndJob(
   });
   const last = ends.pop();
   if (last === undefined) throw new Error("The restore has no database.");
+  // A copy takes as long to put back as it took to make.
+  const copies = services.some((each) => kubernetesDatabaseFacts(each).restore.copies);
+  const minutes = copies && o.keep === "before" ? MOST_HOURS * 60 : END_MINUTES;
   return {
     apiVersion: "batch/v1",
     kind: "Job",
     metadata: jobMetadata(plan, o.keep === "before" ? "back" : "done", o.run),
-    spec: jobSpec(plan, END_MINUTES * 60, services, {
+    spec: jobSpec(plan, minutes * 60, services, {
       ...(ends.length === 0 ? {} : { initContainers: ends }),
       containers: [last],
-      volumes: [{ name: "tmp", emptyDir: {} }],
+      volumes: services.map(tmpOf),
     }),
   };
 }

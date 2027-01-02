@@ -538,9 +538,9 @@ interface DatabaseCommands {
 
 /** For a row larger than MySQL's and MariaDB's tools and servers take by default. */
 export const LARGE_ROWS = "--max-allowed-packet=1G";
-/** Prints the statement that gives a database the character set and collation `app` has. */
-const CHARACTER_SET =
-  "SELECT CONCAT('ALTER DATABASE CHARACTER SET ', DEFAULT_CHARACTER_SET_NAME, ' COLLATE ', DEFAULT_COLLATION_NAME, ';') FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = 'app'";
+/** Prints the statement that gives a database the character set and collation `name` has. */
+const characterSet = (name: string) =>
+  `SELECT CONCAT('ALTER DATABASE CHARACTER SET ', DEFAULT_CHARACTER_SET_NAME, ' COLLATE ', DEFAULT_COLLATION_NAME, ';') FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = '${name}'`;
 
 /**
  * MySQL's and MariaDB's commands: root, whose password reaches the client in `MYSQL_PWD`. A dump
@@ -549,18 +549,24 @@ const CHARACTER_SET =
  * dump, so the server takes longer statements than usual until the load ends. One that such a row was
  * too much for starts again by itself: the data from before the restore is put back once it answers.
  */
-function mysqlCommands(client: string, dump: string, rootPassword: string): DatabaseCommands {
+function mysqlCommands(
+  client: string,
+  dump: string,
+  rootPassword: string,
+  name = "app",
+): DatabaseCommands {
   return {
     login: `export MYSQL_PWD="$${rootPassword}"`,
     dump: (host, file) => {
-      const stream = `{ ${client} -h ${host} -u root -N -B -e "${CHARACTER_SET}" && ${dump} -h ${host} -u root ${LARGE_ROWS} --single-transaction --routines --events --triggers --no-tablespaces app; }`;
+      const stream = `{ ${client} -h ${host} -u root -N -B -e "${characterSet(name)}" && ${dump} -h ${host} -u root ${LARGE_ROWS} --single-transaction --routines --events --triggers --no-tablespaces ${name}; }`;
       return file === "-" ? stream : `${stream} > ${file}`;
     },
     restore: (host, file) => {
       const run = `${client} -h ${host} -u root`;
       const answers = `{ tries=0; until ${run} -e "SELECT 1" > /dev/null 2>&1; do tries=$((tries + 1)); [ "$tries" -lt 60 ] || break; sleep 1; done; }`;
-      const load = file === "-" ? `${run} ${LARGE_ROWS} app` : `${run} ${LARGE_ROWS} app < ${file}`;
-      return `${answers} && most="$(${run} -N -B -e "SELECT @@GLOBAL.max_allowed_packet")" && ${run} -e "SET GLOBAL max_allowed_packet = 1073741824; DROP DATABASE IF EXISTS app; CREATE DATABASE app" && { loaded=yes; ${load} || loaded=no; ${run} -e "SET GLOBAL max_allowed_packet = $most" && [ "$loaded" = yes ]; }`;
+      const load =
+        file === "-" ? `${run} ${LARGE_ROWS} ${name}` : `${run} ${LARGE_ROWS} ${name} < ${file}`;
+      return `${answers} && most="$(${run} -N -B -e "SELECT @@GLOBAL.max_allowed_packet")" && ${run} -e "SET GLOBAL max_allowed_packet = 1073741824; DROP DATABASE IF EXISTS ${name}; CREATE DATABASE ${name}" && { loaded=yes; ${load} || loaded=no; ${run} -e "SET GLOBAL max_allowed_packet = $most" && [ "$loaded" = yes ]; }`;
     },
   };
 }
@@ -572,6 +578,34 @@ const MONGO_CONFIG = "/tmp/opscrew-mongo.yaml";
 function mongoLogin(host: string): string {
   return `--host ${host} --username app --authenticationDatabase admin --config ${MONGO_CONFIG}`;
 }
+
+/** MySQL's or MariaDB's database `from` as the dump on stdout, and its load from stdin as `to`. */
+export function mysqlCopy(
+  kind: "mysql" | "mariadb",
+  host: string,
+  from: string,
+  to: string,
+): { dump: string; load: string } {
+  const [client, dump, password] = MYSQL_TOOLS[kind];
+  return {
+    dump: mysqlCommands(client, dump, password, from).dump(host, "-"),
+    load: mysqlCommands(client, dump, password, to).restore(host, "-"),
+  };
+}
+
+/** MongoDB's database `from` as the archive on stdout, and its load from stdin as the new one `to`. */
+export function mongoCopy(host: string, from: string, to: string): { dump: string; load: string } {
+  return {
+    dump: `mongodump ${mongoLogin(host)} --db ${from} --archive`,
+    load: `mongorestore ${mongoLogin(host)} --nsInclude="${from}.*" --nsFrom="${from}.*" --nsTo="${to}.*" --archive`,
+  };
+}
+
+/** The client, the dump's tool and the variable with root's password of each. */
+const MYSQL_TOOLS = {
+  mysql: ["mysql", "mysqldump", "MYSQL_ROOT_PASSWORD"],
+  mariadb: ["mariadb", "mariadb-dump", "MARIADB_ROOT_PASSWORD"],
+} as const;
 
 /**
  * The databases a snapshot holds, by kind, and their commands (019 research R9), with the
@@ -596,8 +630,8 @@ export const DATABASES: Record<(typeof DATABASE_KINDS)[number], DatabaseCommands
       return `psql -X -q -h ${host} -U app -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS app WITH (FORCE)" -c "CREATE DATABASE app OWNER app TEMPLATE template0" && ${load}`;
     },
   },
-  mysql: mysqlCommands("mysql", "mysqldump", "MYSQL_ROOT_PASSWORD"),
-  mariadb: mysqlCommands("mariadb", "mariadb-dump", "MARIADB_ROOT_PASSWORD"),
+  mysql: mysqlCommands(...MYSQL_TOOLS.mysql),
+  mariadb: mysqlCommands(...MYSQL_TOOLS.mariadb),
   mongodb: {
     login: `printf "password: '%s'\\n" "$MONGO_INITDB_ROOT_PASSWORD" > ${MONGO_CONFIG}`,
     dump: (host, file) =>

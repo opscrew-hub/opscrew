@@ -830,16 +830,23 @@ const DRAGONFLY: ServiceSpec = {
  * 200 MB idle); 50 connections.
  */
 function myCnf(plan: DeployPlan, memoryMb: number): string {
-  const pool = Math.max(128, Math.floor((memoryMb - 400) / 128) * 128);
   return [
     ...header(plan, "#", `MySQL settings for its ${memoryMb} MB memory limit.`),
     "[mysqld]",
+    ...mysqlSettings(memoryMb),
+    "",
+  ].join("\n");
+}
+
+/** MySQL's settings for a memory limit of `memoryMb`, each as a line of its settings file. */
+export function mysqlSettings(memoryMb: number): string[] {
+  const pool = Math.max(128, Math.floor((memoryMb - 400) / 128) * 128);
+  return [
     `innodb_buffer_pool_size = ${pool}M`,
     "innodb_buffer_pool_instances = 1",
     "performance_schema = OFF",
     "max_connections = 50",
-    "",
-  ].join("\n");
+  ];
 }
 
 /**
@@ -916,22 +923,22 @@ function mysqlRoot(statement: string, ...values: string[]): string {
  * It exits 0 once the server answers, also when it refuses the login. Over TCP, since the image's
  * first-start server listens on the socket only, and over TLS, which the client asks for by itself.
  */
-function mysqlAppPing(password: string): string {
-  return `${sqlClient("mysqladmin", "app", password)} -h 127.0.0.1 ping`;
+export function sqlAppPing(password: string, client = "mysqladmin"): string {
+  return `${sqlClient(client, "app", password)} -h 127.0.0.1 ping`;
 }
 
-/** {@link mysqlAppPing} with the app's old password too, while a rotation is under way. */
-const MYSQL_OLD_PING = `[ ! -f ${OLD_PASSWORD_FILE} ] || ${mysqlAppPing(current(OLD_PASSWORD_FILE))}`;
+/** {@link sqlAppPing} with the app's old password too, while a rotation is under way. */
+const MYSQL_OLD_PING = `[ ! -f ${OLD_PASSWORD_FILE} ] || ${sqlAppPing(current(OLD_PASSWORD_FILE))}`;
 
 /**
  * MySQL's start: root's and the app's passwords from the env into {@link ROOT_PASSWORD_FILE} and
  * {@link PASSWORD_FILE} at the container's first start only, then the image's own start, with
- * {@link mysqlAppPing} in the background as soon as the server answers, for an app that connects
+ * {@link sqlAppPing} in the background as soon as the server answers, for an app that connects
  * again after a restart before the next health check.
  */
 function mysqlCommand(): string[] {
   const keep = `${keepFile("MYSQL_ROOT_PASSWORD", ROOT_PASSWORD_FILE)} && ${keepFile("MYSQL_PASSWORD")}`;
-  const login = `(until ${mysqlAppPing(current())}; do sleep 0.5; done; ${MYSQL_OLD_PING}) > /dev/null 2>&1`;
+  const login = `(until ${sqlAppPing(current())}; do sleep 0.5; done; ${MYSQL_OLD_PING}) > /dev/null 2>&1`;
   return ["bash", "-c", `${keep} && { ${login} & exec docker-entrypoint.sh mysqld; }`];
 }
 
@@ -969,7 +976,7 @@ const MYSQL: ServiceSpec = {
   // every driver of the app logs in (#547). The start time is longer on this computer, where
   // Docker's virtual machine is slower (#379); a changed value recreates a server's container.
   healthcheck: ({ plan }) => ({
-    test: ["CMD", ...bash(`${MYSQL_OLD_PING}; exec ${mysqlAppPing(current())}`)],
+    test: ["CMD", ...bash(`${MYSQL_OLD_PING}; exec ${sqlAppPing(current())}`)],
     startSeconds: plan.target.provider === "localhost" ? 180 : 60,
   }),
   secrets: [PASSWORD, ROOT_PASSWORD],
@@ -983,7 +990,7 @@ const MYSQL: ServiceSpec = {
   // rotation stopped: root's `begin` writes the file only once the new password works. Each undo
   // is its own: `begin` with the values swapped would skip (the old password logs in, retained)
   // and `finish` would then discard it. Each change drops the app from the server's cache, so the
-  // same command logs in again at once with every password the app may use ({@link mysqlAppPing}),
+  // same command logs in again at once with every password the app may use ({@link sqlAppPing}),
   // and the old one's file has the start and the health check do so until `finish` or `undo`.
   rotation: {
     secrets: [
@@ -996,8 +1003,8 @@ const MYSQL: ServiceSpec = {
                 "app",
                 mysqlRoot("ALTER USER 'app'@'%%' IDENTIFIED BY '%s' RETAIN CURRENT PASSWORD;", NEW),
               ),
-              mysqlAppPing(OLD),
-              mysqlAppPing(NEW),
+              sqlAppPing(OLD),
+              sqlAppPing(NEW),
               newFile(OLD_PASSWORD_FILE, "OPSCREW_OLD"),
               newFile(),
             ].join(" && "),
@@ -1008,7 +1015,7 @@ const MYSQL: ServiceSpec = {
           bash(
             [
               mysqlRoot("ALTER USER 'app'@'%%' DISCARD OLD PASSWORD;"),
-              mysqlAppPing(NEW),
+              sqlAppPing(NEW),
               `rm -f ${OLD_PASSWORD_FILE}`,
             ].join(" && "),
           ),
@@ -1022,7 +1029,7 @@ const MYSQL: ServiceSpec = {
                 "ALTER USER 'app'@'%%' IDENTIFIED BY '%s'; ALTER USER 'app'@'%%' DISCARD OLD PASSWORD;",
                 OLD,
               ),
-              mysqlAppPing(OLD),
+              sqlAppPing(OLD),
               newFile(PASSWORD_FILE, "OPSCREW_OLD"),
               `rm -f ${OLD_PASSWORD_FILE}`,
             ].join(" && "),

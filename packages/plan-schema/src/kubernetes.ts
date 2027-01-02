@@ -15,7 +15,13 @@ import {
  * The databases OpsCrew runs in the app's namespace (feature 125). Each has a row in iac-templates'
  * table of facts, which is keyed by this list, and passed the container tests there.
  */
-export const KUBERNETES_DATABASE_KINDS = ["postgres"] as const satisfies PlanService["kind"][];
+export const KUBERNETES_DATABASE_KINDS = [
+  "postgres",
+  "mysql",
+  "mariadb",
+  "mongodb",
+  "valkey",
+] as const satisfies PlanService["kind"][];
 export type KubernetesDatabaseKind = (typeof KUBERNETES_DATABASE_KINDS)[number];
 
 /** True for a database OpsCrew can run in the app's namespace. */

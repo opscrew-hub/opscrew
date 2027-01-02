@@ -7,27 +7,26 @@ import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import {
   type DeployPlan,
   isKubernetesDatabaseKind,
-  type KubernetesDatabaseKind,
   kubernetesDatabases,
   type PlanService,
-  postgresImageVariant,
 } from "@opscrew/plan-schema";
 import {
   checkServiceVersion,
   dataDirs,
-  networkPasswords,
   renderContext,
   secretVariables,
   serviceImageRef,
   serviceSecrets,
   serviceSpec,
 } from "../catalog";
-import { loginsLoadLeft } from "../catalog/postgres-logins";
 import { shellQuote } from "../runtime/services";
 import { environmentName } from "../workflow/shared";
 import type { ServiceInitStep } from "../workflow/switch";
+import { KUBERNETES_DATABASES, type KubernetesDatabase } from "./facts";
 import { k8sDatabaseName } from "./names";
+
 import {
+  asWritten,
   commonLabels,
   containerResources,
   containerSecurityContext,
@@ -41,137 +40,10 @@ import {
   selectorLabels,
 } from "./workloads";
 
+export { KUBERNETES_DATABASES, setAsideName } from "./facts";
+
 /** Which database of the plan (the service's name) an object belongs to. */
 export const K8S_DATABASE_LABEL = "opscrew.dev/database";
-
-/** What a cluster needs to know of a database besides its entry in the catalog. */
-interface KubernetesDatabase {
-  /** What its image starts by itself, for a server beside the one of the app. */
-  start: readonly string[];
-  /** The user and group it runs as. They own its files, so a later image must keep them. */
-  user: { runAsUser: number; runAsGroup: number };
-  /** The folder of its data in the volume, which it makes itself and so owns. */
-  dataFolder: string;
-  /** Tells the image where `dataFolder` is. */
-  environment: (dataFolder: string) => Record<string, string>;
-  /** The folders it writes to besides its data. The rest of its disk is read-only. */
-  writable: readonly string[];
-  /** Exits 0 once it answers, asked over the Pod's own network, as the setup does. */
-  ready: readonly string[];
-  /** How long a clean stop may take before Kubernetes kills it. */
-  stopGraceSeconds: number;
-  /** The only processor its image is built for, when it isn't built for both. */
-  onlyOn?: (service: PlanService) => "amd64" | undefined;
-  /**
-   * What the Job of `opscrew rotate` runs (sh in this image): the passwords of `variables` changed in
-   * the database at `host`, from `FROM_<variable>` to `TO_<variable>` of its environment. All of them
-   * or none, and nothing when the new ones already work.
-   */
-  passwords: (host: string, variables: readonly string[]) => string;
-  /** Prints, with the login of {@link DATABASES} set, how many KiB the app's data at `host` takes. */
-  size: (host: string) => string;
-  /** How a restore swaps its data. */
-  restore: DatabaseSwap;
-}
-
-/**
- * How a restore keeps a database's data from before until the snapshot's is whole. Each is sh with
- * the login of {@link DATABASES} set, against the server at `host`.
- */
-export interface DatabaseSwap {
-  /** Passes once the server takes logins. */
-  answers: (host: string) => string;
-  /** Prints, in KiB, what its volume has free and what the app's data takes: `<free> <used>`. */
-  room: (host: string) => string;
-  /** Prints the name of any data a restore set aside, one on a line. */
-  left: (host: string) => string;
-  /** Sets the app's data aside as `name`, with an empty database in its place. */
-  aside: (host: string, name: string) => string;
-  /** Puts the data that is aside as `name` back over whatever is in its place; nothing when none is. */
-  back: (host: string, name: string) => string;
-  /** Deletes the data that is aside as `name`; nothing when none is. */
-  done: (host: string, name: string) => string;
-  /** What the user runs in the database's own container to save data that is aside, and to delete it. */
-  byHand: (name: string) => { save: string; drop: string };
-}
-
-const SET_ASIDE = "opscrew_before_";
-
-/**
- * What the app's data is called while the restore `run` loads another in its place. Each restore has a
- * name of its own, so it never puts back or deletes what an earlier one left.
- */
-export const setAsideName = (run: string): string =>
-  `${SET_ASIDE}${run.toLowerCase().replace(/[^a-z0-9]/g, "")}`;
-
-/** psql as the superuser on the server's own database `postgres`, each of `sql` by itself. */
-const psqlEach = (host: string, sql: readonly string[], flags = "") =>
-  `psql -X -q${flags} -h ${host} -U app -d postgres -v ON_ERROR_STOP=1 ${sql.map((one) => `-c ${shellQuote(one)}`).join(" ")}`;
-
-const POSTGRES_SWAP: DatabaseSwap = {
-  answers: (host) => psqlEach(host, ["SELECT 1"]),
-  // The server asks for its own disk: no other Pod has the volume.
-  room: (host) =>
-    psqlEach(
-      host,
-      [
-        "CREATE TEMP TABLE room (line text)",
-        `COPY room FROM PROGRAM 'df -Pk "$PGDATA" | tail -n 1'`,
-        "SELECT split_part(regexp_replace(line, ' +', ' ', 'g'), ' ', 4) || ' ' || pg_database_size('app') / 1024 FROM room",
-      ],
-      " -At",
-    ),
-  left: (host) =>
-    psqlEach(
-      host,
-      [`SELECT datname FROM pg_database WHERE starts_with(datname, '${SET_ASIDE}') ORDER BY 1`],
-      " -At",
-    ),
-  aside: (host, name) =>
-    psqlEach(
-      host,
-      [
-        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'app'",
-        `ALTER DATABASE app RENAME TO ${name}`,
-        "CREATE DATABASE app TEMPLATE template0",
-      ],
-      " -o /dev/null",
-    ),
-  back: (host, name) =>
-    `there="$(${psqlEach(host, [`SELECT count(*) FROM pg_database WHERE datname = '${name}'`], " -At")})" && { [ "$there" = 0 ] || ${psqlEach(host, ["DROP DATABASE IF EXISTS app WITH (FORCE)", `ALTER DATABASE ${name} RENAME TO app`])}; } && ${loginsLoadLeft(host)}`,
-  done: (host, name) =>
-    // Only with the app's own there: a swap cut between its two steps has all of the data aside.
-    `there="$(${psqlEach(host, ["SELECT count(*) FROM pg_database WHERE datname = 'app'"], " -At")})" && [ "$there" = 1 ] && ${psqlEach(
-      host,
-      ["SET client_min_messages = warning", `DROP DATABASE IF EXISTS ${name} WITH (FORCE)`],
-    )}`,
-  byHand: (name) => ({
-    save: `pg_dump -U app -Fc ${name}`,
-    drop: `dropdb -U app ${name}`,
-  }),
-};
-
-/** The databases OpsCrew runs in a cluster, each proven there by a container test. */
-export const KUBERNETES_DATABASES: Readonly<Record<KubernetesDatabaseKind, KubernetesDatabase>> = {
-  postgres: {
-    start: ["docker-entrypoint.sh", "postgres"],
-    // `postgres` in the Alpine images. The Debian one (pgvector) calls 999 that, and runs as any
-    // user: with 70 for all three, an extension that changes the image finds the files its own.
-    user: { runAsUser: 70, runAsGroup: 70 },
-    // The volume's own folder belongs to root and may hold `lost+found`: initdb refuses both.
-    dataFolder: "pgdata",
-    environment: (dataFolder) => ({ PGDATA: dataFolder }),
-    writable: ["/var/run/postgresql", "/tmp"],
-    // During the image's first start, the server it sets the data up with has only a socket.
-    ready: ["pg_isready", "-q", "-h", "127.0.0.1", "-U", "app", "-d", "app"],
-    // A stop writes what is in memory to the disk first.
-    stopGraceSeconds: 120,
-    onlyOn: (service) => (postgresImageVariant(service) === "postgis" ? "amd64" : undefined),
-    passwords: networkPasswords,
-    size: (host) => psqlEach(host, ["SELECT pg_database_size('app') / 1024"], " -At"),
-    restore: POSTGRES_SWAP,
-  },
-};
 
 /** The app's own pods, which alone reach a database. */
 const APP_COMPONENTS: readonly K8sComponent[] = [
@@ -187,7 +59,7 @@ const APP_COMPONENTS: readonly K8sComponent[] = [
 const SETUP_FOLDER = "/opscrew";
 const SETUP_SCRIPT = "setup.sh";
 const SETUP_DONE = "/tmp/opscrew-setup-done";
-/** The setup's memory limit: a shell and one client of the database at a time. */
+/** What the setup asks the node for: a shell that waits. Its limit has room for the database's client. */
 const SETUP_MEMORY_MB = 64;
 
 /** What the cluster needs to know of `service`, a database it can run. */
@@ -284,11 +156,15 @@ function renderDatabase(
   const target = kubernetesTarget(plan);
   const volume = target.databaseVolumes?.[service.name];
   const [data, ...more] = dataDirs(serviceSpec(service.kind));
-  if (volume === undefined || data === undefined || more.length > 0) {
+  const facts = kubernetesDatabaseFacts(service);
+  if (
+    volume === undefined ||
+    data === undefined ||
+    more.some(([, folder]) => !facts.writable.includes(folder))
+  ) {
     throw new OpsCrewError("INTERNAL", `The plan has no volume for ${service.name}.`);
   }
   checkServiceVersion(plan, service, serviceSpec(service.kind));
-  const facts = kubernetesDatabaseFacts(service);
   const { port } = serviceSpec(service.kind);
   const name = k8sDatabaseName(plan, service);
   const labels = databaseLabels(plan, service);
@@ -298,23 +174,25 @@ function renderDatabase(
   const setup = steps.length === 0 ? undefined : setupScript(facts.ready, steps);
 
   const [, mountPath] = data;
+  const folder = `${mountPath}/${facts.dataFolder}`;
   const nodeArch = facts.onlyOn?.(service);
   const shared = {
     image: databaseImageOf(service, images),
-    env: databaseEnvironment(plan, service, `${mountPath}/${facts.dataFolder}`),
+    env: databaseEnvironment(plan, service, folder),
     envFrom: [{ secretRef: { name } }],
     // The end of its log then says in the Pod's status why it stopped.
     terminationMessagePolicy: "FallbackToLogsOnError",
     securityContext: { ...containerSecurityContext(), readOnlyRootFilesystem: true },
   };
-  const scratch = (folder: string) => ({
-    name: `scratch-${facts.writable.indexOf(folder)}`,
-    mountPath: folder,
+  const scratch = (path: string) => ({
+    name: `scratch-${facts.writable.indexOf(path)}`,
+    mountPath: path,
   });
   const containers: Record<string, unknown>[] = [
     {
       name: "database",
       ...shared,
+      command: asWritten(facts.command({ plan, service, folder })),
       ports: [{ name: "database", containerPort: port, protocol: "TCP" }],
       // No liveness probe: a database that stops ends its container, and one that reads its log
       // after a crash isn't ready for a while, which a restart would only begin again.
@@ -340,7 +218,7 @@ function renderDatabase(
       },
       resources: {
         requests: { cpu: "10m", memory: `${SETUP_MEMORY_MB}Mi` },
-        limits: { cpu: "500m", memory: `${SETUP_MEMORY_MB}Mi` },
+        limits: { cpu: "500m", memory: `${facts.clientMemoryMb}Mi` },
       },
       volumeMounts: [
         { name: "setup", mountPath: SETUP_FOLDER, readOnly: true },
@@ -392,11 +270,15 @@ function renderDatabase(
               fsGroupChangePolicy: "OnRootMismatch",
             },
             terminationGracePeriodSeconds: facts.stopGraceSeconds,
+            // It looks itself up before its Service leads to it, and may ask no DNS.
+            ...(facts.callsItself?.(service) === true
+              ? { hostAliases: [{ ip: "127.0.0.1", hostnames: [name] }] }
+              : {}),
             ...(nodeArch === undefined ? {} : { nodeSelector: { "kubernetes.io/arch": nodeArch } }),
             containers,
             volumes: [
               { name: "data", persistentVolumeClaim: { claimName: name } },
-              ...facts.writable.map((folder) => ({ name: scratch(folder).name, emptyDir: {} })),
+              ...facts.writable.map((path) => ({ name: scratch(path).name, emptyDir: {} })),
               ...(setup === undefined
                 ? []
                 : [

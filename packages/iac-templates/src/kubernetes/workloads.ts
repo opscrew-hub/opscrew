@@ -324,11 +324,11 @@ export function containerSecurityContext(capAdd?: readonly string[]): Record<str
  * `$(NAME)` as one and `$$` as `$`, also the `$$` around a block of SQL. With each `$` written twice, the
  * shell gets `script` as it is.
  */
-export const shellCommand = (script: string): string[] => [
-  "sh",
-  "-c",
-  script.replaceAll("$", () => "$$"),
-];
+export const shellCommand = (script: string): string[] => ["sh", "-c", ...asWritten([script])];
+
+/** `words` of a container's command, in which Kubernetes would put the value of a `$(NAME)`. */
+export const asWritten = (words: readonly string[]): string[] =>
+  words.map((word) => word.replaceAll("$", () => "$$"));
 
 /** Derives deterministic, explicit `resources.requests` and `resources.limits` from `memoryMb`. */
 export function containerResources(memoryMb: number): K8sContainerResources {

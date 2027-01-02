@@ -5,7 +5,6 @@
  * cluster, and the key that opens one is never there.
  */
 import {
-  DATABASE_KINDS,
   type DeployPlan,
   kubernetesDatabases,
   type PlanService,
@@ -30,13 +29,7 @@ import {
 } from "../offsite";
 import { IMAGES } from "../pins";
 import { shellQuote } from "../runtime/services";
-import {
-  DATABASES,
-  onlineCopy,
-  type SnapshotPart,
-  scheduleHours,
-  snapshotParts,
-} from "../workflow/snapshots";
+import { onlineCopy, type SnapshotPart, scheduleHours, snapshotParts } from "../workflow/snapshots";
 import {
   databaseImageOf,
   type KubernetesDatabaseImages,
@@ -69,7 +62,7 @@ const VERSION = "OPSCREW_SNAPSHOT_VERSION";
 export const MOST_HOURS = 6;
 
 /** A dump's memory limit: the database's own client writes as it reads. */
-export const DUMP_MEMORY_MB = 256;
+const DUMP_MEMORY_MB = 256;
 
 /** The Pod's folder for the dumps, gone with the Pod. */
 const FOLDER = "/snapshot";
@@ -118,12 +111,11 @@ export function releaseTakesKubernetesSnapshot(plan: DeployPlan): boolean {
 export const roomFor = (folder: string, what: string): string =>
   `df -Pk ${folder} | awk -v need="$need" 'END { keep = $2 / 10; if (keep < 1048576) keep = 1048576; exit !($4 - need >= keep) }' || { echo "OpsCrew: ${what} needs up to $(((need + 1023) / 1024)) MiB on the disk of the cluster's node, where 1 GiB and 10% of the disk must stay free beside it. Free some space there, or give the node a bigger disk." >&2; exit 1; }`;
 
-/** The login of `service`'s image, from its Secret's variables. */
-export function loginOf({ kind }: PlanService): string {
-  const database = DATABASE_KINDS.find((one) => one === kind);
-  if (database === undefined) throw new Error(`OpsCrew runs no ${kind} in a cluster.`);
-  return DATABASES[database].login;
-}
+/** The volume for `/tmp` of `service`'s containers in a Job: each database's user has files of its own. */
+export const tmpOf = ({ name }: Pick<PlanService, "name">) => ({
+  name: `tmp-${sanitizeK8sName(name)}`,
+  emptyDir: {},
+});
 
 /** What a dump's container runs. A dump there is no room for, and one too big, each have their words. */
 function dumpScript(plan: DeployPlan, { service, part }: DatabaseCopy): string {
@@ -131,14 +123,14 @@ function dumpScript(plan: DeployPlan, { service, part }: DatabaseCopy): string {
   const copy = onlineCopy(part, '"$t"', host);
   if (copy === undefined) throw new Error(`${service.name} can't be copied while it runs.`);
   const { name } = service;
-  const { size } = kubernetesDatabaseFacts(service);
+  const { size, login } = kubernetesDatabaseFacts(service);
   return [
     "umask 027",
     `cd ${FOLDER} || exit 1`,
     // The snapshot's id is when its first dump began.
     "[ -f id ] || date -u +%Y%m%dT%H%M%SZ > id",
     `t=${FOLDER}/${part.file}`,
-    `${loginOf(service)} || exit 1`,
+    `${login()} || exit 1`,
     `need="$(${size(host)})" || { echo "OpsCrew: ${name} could not say how large it is; the reason is above." >&2; exit 1; }`,
     // A restore asks the database's volume for as much.
     `echo "$need" > "$t.kb"`,
@@ -285,7 +277,10 @@ function jobSpec(
             envFrom: [{ secretRef: { name: k8sDatabaseName(plan, copy.service) } }],
             resources: containerResources(DUMP_MEMORY_MB),
             securityContext: jobSecurity((facts[i] as (typeof facts)[number]).user),
-            volumeMounts: [{ name: "snapshot", mountPath: FOLDER }],
+            volumeMounts: [
+              { name: "snapshot", mountPath: FOLDER },
+              { name: tmpOf(copy.service).name, mountPath: "/tmp" },
+            ],
           })),
         ],
         containers: [
@@ -317,6 +312,7 @@ function jobSpec(
           },
           { name: "tools", emptyDir: {} },
           { name: "tmp", emptyDir: {} },
+          ...databases.map(({ service }) => tmpOf(service)),
         ],
       },
     },
