@@ -262,6 +262,7 @@ import {
   type HostStep,
   type HostStepId,
   PortainerVersionSchema,
+  PreviewRepositorySchema,
   ProjectIdSchema,
   RecipePathSchema,
   RepositoryNameSchema,
@@ -5429,7 +5430,7 @@ function previewsScripts(plan: HostPlan, step: HostStep): StepScripts {
   if (plan.deleteData !== true) throw invalid(step, "deleteData");
   const app = AppNameSchema.safeParse(plan.app);
   if (!app.success) throw invalid(step, "app");
-  const p = params(step, z.object({ runAs: RunAsSchema, repository: RepositoryNameSchema }));
+  const p = params(step, z.object({ runAs: RunAsSchema, repository: PreviewRepositorySchema }));
   const shared = {
     DIR: appDirs(app.data).app,
     TLS_DIR: `${EDGE_DIR}/tls/${app.data}`,
