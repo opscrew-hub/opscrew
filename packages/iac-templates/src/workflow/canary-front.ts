@@ -15,6 +15,7 @@ import {
 import { APP_COPY_PROXY_PORT, APP_KAMAL_PROXY_SERVICE } from "../edge";
 import { loadBalancerHealthIntervalSeconds, loadBalancerPrivateBind } from "../load-balancer";
 import { drainSecondsOf } from "../php/server";
+import { siteHosts } from "../runtime";
 import {
   CANARY_FRONT_LABEL,
   CANARY_FRONT_SERVICE,
@@ -26,7 +27,6 @@ import {
   balancerCheck,
   LB_HEALTH_CHECK_RETRIES,
 } from "../runtime/health-gate";
-import { siteHosts } from "../runtime";
 import { shellQuote } from "../runtime/services";
 import { healthPath } from "./shared";
 import { kamalProxy } from "./switch";

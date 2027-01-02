@@ -2078,12 +2078,7 @@ async function provisionFlow(
       services.provider !== undefined || !isCloudProvider(provider)
         ? services.provider?.servers
         : vpsConnector(provider, deps).servers;
-    return balancerServerChanges(
-      plan,
-      await lbOutputsBefore(),
-      servers,
-      serverRecord.lostServers,
-    );
+    return balancerServerChanges(plan, await lbOutputsBefore(), servers, serverRecord.lostServers);
   };
   if (lbCutover === "active" && previousLb?.stage === "prepare") {
     const changes = await lbServerChanges();
@@ -4312,33 +4307,37 @@ async function provisionFlow(
     : undefined;
   const published =
     gitPlatform !== undefined
-      ? await publishing(() => publishPlatformDeployment(deps, {
-          git,
-          setup: gitPlatform,
-          plan: persisted(plan),
-          files: publishPaths,
-          push: options.push !== false,
-          secretsStored,
-          phase,
-          ...(recovery !== undefined ? { recovery } : {}),
-          ...(recoveryCopy !== undefined ? { recoveryCopy } : {}),
-          ...(firstKey?.store !== undefined ? { firstKey: firstKey.store } : {}),
-          agentNote: agentPullRequestParagraph(agent, connectionNames ?? agentVariables(plan)),
-        }))
-      : await publishing(() => publishDeployment(deps, {
-          git,
-          github: github as GitHubSetup,
-          plan: persisted(plan),
-          files: publishPaths,
-          push: options.push !== false,
-          secretsStored,
-          phase,
-          branch: deployBranch,
-          dependabot,
-          ...(recovery !== undefined ? { recovery } : {}),
-          ...(recoveryCopy !== undefined ? { recoveryCopy } : {}),
-          agentNote: agentPullRequestParagraph(agent, connectionNames),
-        }));
+      ? await publishing(() =>
+          publishPlatformDeployment(deps, {
+            git,
+            setup: gitPlatform,
+            plan: persisted(plan),
+            files: publishPaths,
+            push: options.push !== false,
+            secretsStored,
+            phase,
+            ...(recovery !== undefined ? { recovery } : {}),
+            ...(recoveryCopy !== undefined ? { recoveryCopy } : {}),
+            ...(firstKey?.store !== undefined ? { firstKey: firstKey.store } : {}),
+            agentNote: agentPullRequestParagraph(agent, connectionNames ?? agentVariables(plan)),
+          }),
+        )
+      : await publishing(() =>
+          publishDeployment(deps, {
+            git,
+            github: github as GitHubSetup,
+            plan: persisted(plan),
+            files: publishPaths,
+            push: options.push !== false,
+            secretsStored,
+            phase,
+            branch: deployBranch,
+            dependabot,
+            ...(recovery !== undefined ? { recovery } : {}),
+            ...(recoveryCopy !== undefined ? { recoveryCopy } : {}),
+            agentNote: agentPullRequestParagraph(agent, connectionNames),
+          }),
+        );
   plan = published.plan;
   // No first deploy for a preview environment: its previews come from pull requests.
   const pushPaths = previews

@@ -743,7 +743,14 @@ describe("UpCloud's cloud provider definition", () => {
 
   it("outputs what the root module reads from every server module, the server's UUID as its id", () => {
     const outputs = definition.terraform.module.files["outputs.tf"] ?? "";
-    for (const name of ["ipv4_address", "ipv6_address", "server_id", "server_name", "ssh_key_id", "private_mac"]) {
+    for (const name of [
+      "ipv4_address",
+      "ipv6_address",
+      "server_id",
+      "server_name",
+      "ssh_key_id",
+      "private_mac",
+    ]) {
       expect(outputs).toContain(`output "${name}" {`);
     }
     expect(block('output "server_id" {', outputs)).toContain(

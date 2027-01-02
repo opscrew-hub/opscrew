@@ -141,7 +141,9 @@ const details = (uuid: string, interfaces: Interface[]) => ({
           type: one.type,
           mac: one.mac_address,
           network: one.network ?? "",
-          ip_addresses: { ip_address: [{ family: "IPv4", floating: "no", address: one.ip_address }] },
+          ip_addresses: {
+            ip_address: [{ family: "IPv4", floating: "no", address: one.ip_address }],
+          },
           source_ip_filtering: "yes",
           bootable: "no",
         })),
@@ -188,7 +190,10 @@ function answered({ type, address, values }: PlannedResource): Record<string, un
 }
 
 interface State {
-  resources: { type: string; instances: { attributes: Record<string, unknown> }[] }[];
+  resources: {
+    type: string;
+    instances: { schema_version: number; attributes: Record<string, unknown> }[];
+  }[];
 }
 
 /** The state after `planned`, with an id for what the provider would have created. */
@@ -245,7 +250,8 @@ describe.skipIf(!TOFU)("UpCloud's load balancer, planned by the pinned provider"
     "/1.3/zone": { zones: { zone: UPCLOUD_ZONES.map((id) => ({ id, public: "yes" })) } },
   };
   const api = createServer((request, response) => {
-    const answer = request.method === "GET" ? { ...answers, ...there }[request.url ?? ""] : undefined;
+    const answer =
+      request.method === "GET" ? { ...answers, ...there }[request.url ?? ""] : undefined;
     response.statusCode = answer === undefined ? 404 : 200;
     response.setHeader("content-type", "application/json");
     response.end(
@@ -363,7 +369,7 @@ describe.skipIf(!TOFU)("UpCloud's load balancer, planned by the pinned provider"
         (key) => JSON.stringify(after?.[key]) !== JSON.stringify(before?.[key]),
       );
       expect(different, address).toEqual(["network_interface"]);
-      const [publicOne, utility, mine, ...more] = after?.network_interface as object[];
+      const [publicOne, utility, mine, ...more] = (after?.network_interface ?? []) as object[];
       expect([publicOne, utility]).toEqual(before?.network_interface);
       expect(mine).toMatchObject({
         index: 3,

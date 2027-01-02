@@ -105,9 +105,7 @@ export async function joinTurn(
   const left = existingServersToJoin(plan, existing);
   const { joining } = plan.deployment.privateNetwork ?? {};
   const resumed = joining !== undefined && left.includes(joining);
-  const [server, ...after] = resumed
-    ? [joining, ...left.filter((name) => name !== joining)]
-    : left;
+  const [server, ...after] = resumed ? [joining, ...left.filter((name) => name !== joining)] : left;
   if (server === undefined) return undefined;
   if (plan.deployment.loadBalancer?.id !== undefined) {
     const { displayName } = providerProfile(planProvider(plan));
@@ -482,7 +480,9 @@ export function joinRun(deps: PhaseDeps, input: JoinRunInput): JoinRun {
     async resume() {
       if (turn.resumed !== true) return;
       const { api, id, name } = powered();
-      deps.reporter.step(`Making sure the ${noun} ${name} is on, which a stopped run was restarting`);
+      deps.reporter.step(
+        `Making sure the ${noun} ${name} is on, which a stopped run was restarting`,
+      );
       await audit("start server", `${name}, after a run that stopped while it joined`);
       await api.powerOn(id);
       await back();

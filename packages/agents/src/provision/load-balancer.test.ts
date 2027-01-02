@@ -121,25 +121,25 @@ function lbPlan(options: LbPlanOptions) {
     },
     app: { ...base.app, servers: options.web3 === true ? ["web2", "web3"] : ["web2"] },
     servers: (options.web3 === true ? ["web2", "web3"] : ["web2"]).map((name) => ({
-        name,
-        target: other
-          ? sampleTarget
-          : provider === "digitalocean"
-            ? {
-                provider: "digitalocean",
-                mode: "vps-compose",
-                location: "fra1",
-                serverType: "s-1vcpu-2gb",
-                backups: false,
-              }
-            : {
-                provider: "hetzner",
-                mode: "vps-compose",
-                location: "nbg1",
-                serverType: "cx23",
-                backups: false,
-              },
-      })),
+      name,
+      target: other
+        ? sampleTarget
+        : provider === "digitalocean"
+          ? {
+              provider: "digitalocean",
+              mode: "vps-compose",
+              location: "fra1",
+              serverType: "s-1vcpu-2gb",
+              backups: false,
+            }
+          : {
+              provider: "hetzner",
+              mode: "vps-compose",
+              location: "nbg1",
+              serverType: "cx23",
+              backups: false,
+            },
+    })),
     scaling: {
       loadBalancer:
         options.kind === "provider"
@@ -301,7 +301,9 @@ function runningUpcloudServers(mainTf: string, tfvars: string) {
     ),
     configuration: {
       root_module: {
-        module_calls: Object.fromEntries(calls.map(({ name, expressions }) => [name, { expressions }])),
+        module_calls: Object.fromEntries(
+          calls.map(({ name, expressions }) => [name, { expressions }]),
+        ),
       },
     },
     planned_values: {
@@ -396,7 +398,11 @@ async function setupLbProvision(
     runner: projectRunner(),
     approvalHandler: handler,
   });
-  await recordGeneratedEntries(deps, "network", { app: WG_KEY(3), web2: WG_KEY(4), web3: WG_KEY(6) });
+  await recordGeneratedEntries(deps, "network", {
+    app: WG_KEY(3),
+    web2: WG_KEY(4),
+    web3: WG_KEY(6),
+  });
   const look = await firstAppLook(deps.paths, options.otherAppRecords ?? []);
   const serverHost = new FakeHostServer(HostFactsSchema.parse(freshFacts()));
   const services: ProvisionServices = {
@@ -1213,7 +1219,10 @@ describe.skipIf(!findExecutable("git"))(
           for (const { id, params } of steps) {
             order.push(`${id} ${remote.host}`);
             if (id !== "server-firewall") continue;
-            const list = (name: string) => String(params[name] ?? "").split(" ").filter(Boolean);
+            const list = (name: string) =>
+              String(params[name] ?? "")
+                .split(" ")
+                .filter(Boolean);
             const { wireguardPort, balancerSource } = params;
             firewalls.set(remote.host, {
               schemaVersion: 1,
@@ -1596,7 +1605,11 @@ describe.skipIf(!findExecutable("git"))("a load balancer's runs that stop on the
   it.each(BALANCER_PROVIDERS)("refuses every step at %s once and still gets there", async (id) => {
     const refused = new Set<string>();
     const app = await balancedApp(
-      lbPlan({ kind: "provider", provider: id, httpAllowedFrom: id === "hetzner" ? "any" : "edge" }),
+      lbPlan({
+        kind: "provider",
+        provider: id,
+        httpAllowedFrom: id === "hetzner" ? "any" : "edge",
+      }),
       (request) => {
         const key = approvalKey(request);
         if (refused.has(key)) return true;
@@ -1614,7 +1627,11 @@ describe.skipIf(!findExecutable("git"))("a load balancer's runs that stop on the
   it.each(BALANCER_PROVIDERS)("gets there at %s with only --approve <hash>", async (id) => {
     const hashes: string[] = [];
     const app = await balancedApp(
-      lbPlan({ kind: "provider", provider: id, httpAllowedFrom: id === "hetzner" ? "any" : "edge" }),
+      lbPlan({
+        kind: "provider",
+        provider: id,
+        httpAllowedFrom: id === "hetzner" ? "any" : "edge",
+      }),
       ({ planHash }) => {
         if (planHash === undefined || hashes.includes(planHash)) return true;
         hashes.push(planHash);
@@ -1629,7 +1646,11 @@ describe.skipIf(!findExecutable("git"))("a load balancer's runs that stop on the
 
   it.each(BALANCER_PROVIDERS)("fails at every step at %s once and still gets there", async (id) => {
     const app = await balancedApp(
-      lbPlan({ kind: "provider", provider: id, httpAllowedFrom: id === "hetzner" ? "any" : "edge" }),
+      lbPlan({
+        kind: "provider",
+        provider: id,
+        httpAllowedFrom: id === "hetzner" ? "any" : "edge",
+      }),
     );
     const failed = new Set<string>();
     const once = (step: string) => {
@@ -1733,7 +1754,11 @@ describe.skipIf(!findExecutable("git"))("a load balancer's runs that stop on the
 
   it.each(BALANCER_PROVIDERS)("makes a lost copy again at %s, before and after", async (id) => {
     const app = await balancedApp(
-      lbPlan({ kind: "provider", provider: id, httpAllowedFrom: id === "hetzner" ? "any" : "edge" }),
+      lbPlan({
+        kind: "provider",
+        provider: id,
+        httpAllowedFrom: id === "hetzner" ? "any" : "edge",
+      }),
     );
     while ((await app.recorded())?.stage !== "prepare") await app.run();
     app.there.delete("shop-web2");

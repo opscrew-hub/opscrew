@@ -64,7 +64,13 @@ describe("the health of an UpCloud load balancer's members", () => {
       [`GET /load-balancer/${LB}`]: [{ uuid: LB, operational_state: state }],
       [`GET /load-balancer/${LB}/metrics`]: [
         // The backend without a server comes along with the servers'.
-        { frontends: [], backends: [{ name: "closed", members: [] }, { name: "web", members }] },
+        {
+          frontends: [],
+          backends: [
+            { name: "closed", members: [] },
+            { name: "web", members },
+          ],
+        },
       ],
     }).balancers.health(LB);
 
@@ -126,7 +132,7 @@ describe("the certificate of an UpCloud load balancer", () => {
     });
     expect(waits).toHaveLength(2);
     const made = calls.find(({ method }) => method === "POST")?.body;
-    const fingerprint = (made?.labels as { value: string }[])[0]?.value ?? "";
+    const fingerprint = ((made?.labels ?? []) as { value: string }[])[0]?.value ?? "";
     expect(made).toMatchObject({
       name: `shop-lb-origin-${fingerprint.slice(0, 8)}`,
       type: "manual",

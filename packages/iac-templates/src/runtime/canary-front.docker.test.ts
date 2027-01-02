@@ -71,9 +71,7 @@ function get(host: string, target: string, headers: http.OutgoingHttpHeaders, ti
           body += chunk;
         });
         res.on("error", reject);
-        res.on("end", () =>
-          resolve({ status: res.statusCode ?? 0, body, headers: res.headers }),
-        );
+        res.on("end", () => resolve({ status: res.statusCode ?? 0, body, headers: res.headers }));
       },
     );
     req.on("timeout", () => req.destroy(new Error("timed out")));
@@ -354,129 +352,133 @@ describe.skipIf(SKIP !== undefined)("a canary behind a load balancer, in contain
     if (work !== "") rmSync(work, { recursive: true, force: true });
   }, 300_000);
 
-  it.each(KINDS)("keeps a visitor on one release, and loses no request (%s, %s)", async (kind, id) => {
-    const planOf = (o: Parameters<typeof providerPlan>[1] = {}) => {
-      const plan = providerPlan(id as CloudProvider, { stage: "active", ...o });
-      return DeployPlanSchema.parse({
-        ...plan,
-        deploy: { ...plan.deploy, drainSeconds: 5 },
-        scaling: {
-          ...plan.scaling,
-          loadBalancer: {
-            ...plan.scaling?.loadBalancer,
-            healthCheckIntervalSeconds: INTERVAL_SECONDS,
+  it.each(KINDS)(
+    "keeps a visitor on one release, and loses no request (%s, %s)",
+    async (kind, id) => {
+      const planOf = (o: Parameters<typeof providerPlan>[1] = {}) => {
+        const plan = providerPlan(id as CloudProvider, { stage: "active", ...o });
+        return DeployPlanSchema.parse({
+          ...plan,
+          deploy: { ...plan.deploy, drainSeconds: 5 },
+          scaling: {
+            ...plan.scaling,
+            loadBalancer: {
+              ...plan.scaling?.loadBalancer,
+              healthCheckIntervalSeconds: INTERVAL_SECONDS,
+            },
           },
-        },
-      });
-    };
-    const plain = planOf();
-    const on = planOf({ extra: { canary: { enabled: true } } });
-    const off = planOf({ canaryFront: true });
-    expect(balancerCheck(plain)).toBe(kind === "traffic" ? kind : undefined);
-    const servers = [
-      new Server(`${work}/${kind}-a`, `${kind}a`, "127.0.1.11"),
-      new Server(`${work}/${kind}-b`, `${kind}b`, "127.0.1.21"),
-    ];
-    const upload = (plan: DeployPlan) => {
-      for (const server of servers) server.upload(plan);
-    };
-    upload(plain);
-    for (const server of servers) await server.deploy(plain, "v1");
-    const balancer = new Balancer(
-      servers,
-      kind === "traffic" ? "/.opscrew/balancer-check" : "/api/health",
-    );
-    let visitors: Visitors | undefined;
-    try {
-      await balancer.settled(2);
-      const before = JSON.parse((await balancer.send("/who")).body).headers;
-      visitors = new Visitors(balancer);
-
-      // Turned on: one server after the other, and nobody notices.
-      upload(on);
-      for (const server of servers) {
-        expect(await server.deploy(on, "v1")).toContain("leaves the load balancer's load");
-        expect(balancer.serving).toHaveLength(2);
-        expect(server.containers()).toEqual(["app", "app-proxy", "canary-front"]);
-      }
-      expect(visitors.lost).toEqual([]);
-      // Again: nothing changes, so nothing leaves.
-      for (const server of servers) {
-        expect(await server.deploy(on, "v1")).not.toContain("leaves the load balancer's load");
-      }
-
-      // The visitor's address and protocol as before: theirs, then one private one.
-      const first = await balancer.send("/who");
-      const after = JSON.parse(first.body).headers;
-      const hops = (list: string) => list.split(",").map((one) => one.trim());
-      expect(hops(before["x-forwarded-for"])).toHaveLength(2);
-      expect(hops(after["x-forwarded-for"])).toHaveLength(2);
-      expect(hops(after["x-forwarded-for"])[0]).toBe(VISITOR);
-      for (const name of ["x-forwarded-proto", "x-forwarded-host", "host"]) {
-        expect(after[name], name).toEqual(before[name]);
-      }
-      expect(after["x-forwarded-proto"]).toBe("https");
-      expect(Object.keys(after).sort()).toEqual(Object.keys(before).sort());
-      // The cookie beside the app's own, and only for a visitor without one.
-      expect(first.headers["set-cookie"]).toHaveLength(2);
-      expect(rolloutCookie(first)).toBeDefined();
-      expect(rolloutCookie(await balancer.send("/who", rolloutCookie(first)))).toBeUndefined();
-
-      // A canary at 20% on both servers.
-      for (const server of servers) {
-        await server.deploy(on, "v2", {
-          MODE: "canary",
-          CANARY_PERCENT: "20",
-          _canary_run: "1.1",
         });
-      }
-      const cookies = await Promise.all(
-        Array.from({ length: 150 }, async () => {
-          const cookie = rolloutCookie(await balancer.send("/"));
-          if (cookie === undefined) throw new Error("a visitor got no cookie");
-          return cookie;
-        }),
+      };
+      const plain = planOf();
+      const on = planOf({ extra: { canary: { enabled: true } } });
+      const off = planOf({ canaryFront: true });
+      expect(balancerCheck(plain)).toBe(kind === "traffic" ? kind : undefined);
+      const servers = [
+        new Server(`${work}/${kind}-a`, `${kind}a`, "127.0.1.11"),
+        new Server(`${work}/${kind}-b`, `${kind}b`, "127.0.1.21"),
+      ];
+      const upload = (plan: DeployPlan) => {
+        for (const server of servers) server.upload(plan);
+      };
+      upload(plain);
+      for (const server of servers) await server.deploy(plain, "v1");
+      const balancer = new Balancer(
+        servers,
+        kind === "traffic" ? "/.opscrew/balancer-check" : "/api/health",
       );
-      const shares = { v1: 0, v2: 0 };
-      for (const cookie of cookies) {
-        const seen = new Set<string>();
-        const at = new Set<string>();
-        for (let n = 0; n < 6 || at.size < 2; n += 1) {
-          const answer = await balancer.send("/", cookie);
-          seen.add(releaseOf(answer));
-          at.add(answer.server);
+      let visitors: Visitors | undefined;
+      try {
+        await balancer.settled(2);
+        const before = JSON.parse((await balancer.send("/who")).body).headers;
+        visitors = new Visitors(balancer);
+
+        // Turned on: one server after the other, and nobody notices.
+        upload(on);
+        for (const server of servers) {
+          expect(await server.deploy(on, "v1")).toContain("leaves the load balancer's load");
+          expect(balancer.serving).toHaveLength(2);
+          expect(server.containers()).toEqual(["app", "app-proxy", "canary-front"]);
         }
-        expect([...seen], cookie).toHaveLength(1);
-        shares[[...seen][0] as "v1" | "v2"] += 1;
-      }
-      // 20% of 150, give or take.
-      expect(shares.v2).toBeGreaterThan(10);
-      expect(shares.v2).toBeLessThan(55);
+        expect(visitors.lost).toEqual([]);
+        // Again: nothing changes, so nothing leaves.
+        for (const server of servers) {
+          expect(await server.deploy(on, "v1")).not.toContain("leaves the load balancer's load");
+        }
 
-      // Taken back: within seconds nobody gets it, while the balancer goes on as before.
-      const ended = Date.now();
-      await Promise.all(servers.map((server) => server.endCanary(on, "1.1")));
-      const back = new Set<string>();
-      for (const cookie of cookies) back.add(releaseOf(await balancer.send("/", cookie)));
-      expect([...back]).toEqual(["v1"]);
-      expect(Date.now() - ended).toBeLessThan(30_000);
-      expect(balancer.serving).toHaveLength(2);
-      expect(visitors.lost).toEqual([]);
+        // The visitor's address and protocol as before: theirs, then one private one.
+        const first = await balancer.send("/who");
+        const after = JSON.parse(first.body).headers;
+        const hops = (list: string) => list.split(",").map((one) => one.trim());
+        expect(hops(before["x-forwarded-for"])).toHaveLength(2);
+        expect(hops(after["x-forwarded-for"])).toHaveLength(2);
+        expect(hops(after["x-forwarded-for"])[0]).toBe(VISITOR);
+        for (const name of ["x-forwarded-proto", "x-forwarded-host", "host"]) {
+          expect(after[name], name).toEqual(before[name]);
+        }
+        expect(after["x-forwarded-proto"]).toBe("https");
+        expect(Object.keys(after).sort()).toEqual(Object.keys(before).sort());
+        // The cookie beside the app's own, and only for a visitor without one.
+        expect(first.headers["set-cookie"]).toHaveLength(2);
+        expect(rolloutCookie(first)).toBeDefined();
+        expect(rolloutCookie(await balancer.send("/who", rolloutCookie(first)))).toBeUndefined();
 
-      // Turned off: the same way back.
-      upload(off);
-      for (const server of servers) {
-        expect(await server.deploy(off, "v1")).toContain("leaves the load balancer's load");
+        // A canary at 20% on both servers.
+        for (const server of servers) {
+          await server.deploy(on, "v2", {
+            MODE: "canary",
+            CANARY_PERCENT: "20",
+            _canary_run: "1.1",
+          });
+        }
+        const cookies = await Promise.all(
+          Array.from({ length: 150 }, async () => {
+            const cookie = rolloutCookie(await balancer.send("/"));
+            if (cookie === undefined) throw new Error("a visitor got no cookie");
+            return cookie;
+          }),
+        );
+        const shares = { v1: 0, v2: 0 };
+        for (const cookie of cookies) {
+          const seen = new Set<string>();
+          const at = new Set<string>();
+          for (let n = 0; n < 6 || at.size < 2; n += 1) {
+            const answer = await balancer.send("/", cookie);
+            seen.add(releaseOf(answer));
+            at.add(answer.server);
+          }
+          expect([...seen], cookie).toHaveLength(1);
+          shares[[...seen][0] as "v1" | "v2"] += 1;
+        }
+        // 20% of 150, give or take.
+        expect(shares.v2).toBeGreaterThan(10);
+        expect(shares.v2).toBeLessThan(55);
+
+        // Taken back: within seconds nobody gets it, while the balancer goes on as before.
+        const ended = Date.now();
+        await Promise.all(servers.map((server) => server.endCanary(on, "1.1")));
+        const back = new Set<string>();
+        for (const cookie of cookies) back.add(releaseOf(await balancer.send("/", cookie)));
+        expect([...back]).toEqual(["v1"]);
+        expect(Date.now() - ended).toBeLessThan(30_000);
         expect(balancer.serving).toHaveLength(2);
-        expect(server.containers()).toEqual(["app", "app-proxy"]);
+        expect(visitors.lost).toEqual([]);
+
+        // Turned off: the same way back.
+        upload(off);
+        for (const server of servers) {
+          expect(await server.deploy(off, "v1")).toContain("leaves the load balancer's load");
+          expect(balancer.serving).toHaveLength(2);
+          expect(server.containers()).toEqual(["app", "app-proxy"]);
+        }
+        expect(rolloutCookie(await balancer.send("/who"))).toBeUndefined();
+        expect(visitors.lost).toEqual([]);
+        expect(visitors.answers).toBeGreaterThan(1000);
+      } finally {
+        await visitors?.stop();
+        await balancer.stop();
+        for (const server of servers) server.remove();
       }
-      expect(rolloutCookie(await balancer.send("/who"))).toBeUndefined();
-      expect(visitors.lost).toEqual([]);
-      expect(visitors.answers).toBeGreaterThan(1000);
-    } finally {
-      await visitors?.stop();
-      await balancer.stop();
-      for (const server of servers) server.remove();
-    }
-  }, 1_500_000);
+    },
+    1_500_000,
+  );
 });

@@ -152,6 +152,12 @@ function stateAfter(planned: Planned, ids: Map<string, string>) {
               ...answered(one),
               id: one.values.id ?? id,
             },
+            // OpenTofu records what the provider's schema marks secret, and without the marks it
+            // plans an update that changes nothing.
+            sensitive_attributes:
+              one.type === "linode_instance"
+                ? ["root_pass", "stackscript_data"].map((value) => [{ type: "get_attr", value }])
+                : [],
           },
         ],
       });
