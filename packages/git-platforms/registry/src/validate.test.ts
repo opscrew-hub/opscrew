@@ -47,6 +47,22 @@ describe("validateGitPlatform", () => {
     ).toThrow(OpsCrewError);
   });
 
+  it("refuses a change request text without a usable limit, or hidden in an unknown way", () => {
+    for (const wrong of [
+      { maxLength: 0 },
+      { maxLength: 100 },
+      { undocumented: "" },
+      { comments: "none" },
+      { folds: undefined },
+    ]) {
+      const changeRequestText = { ...github.changeRequestText, ...wrong };
+      expect(
+        () => validateGitPlatform({ ...github, changeRequestText } as typeof github),
+        JSON.stringify(wrong),
+      ).toThrow(OpsCrewError);
+    }
+  });
+
   it("refuses empty credentials.envVars or blank env var names", () => {
     expect(() =>
       validateGitPlatform({

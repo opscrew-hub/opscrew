@@ -161,7 +161,9 @@ describe.skipIf(!findExecutable("git"))("a later pull request of an app at home"
   it("that brings the outside check says what it does and what to set on the router", async () => {
     const pull = await published({ check: true });
     expect(pull?.title).toBe("OpsCrew: the outside check for shop");
-    expect(pull?.body).toContain(CHECK_LINE);
+    expect(pull?.body).toContain(
+      "- **Outside check:** added. `opscrew verify` starts it: from GitHub's network, outside your home,",
+    );
     expect(routerLines(pull?.body ?? "")[0]).toBe(
       "**Before merging, set your router** (the first deploy fetches the site's certificate through them). `opscrew provision` named the server's address on your home network, which is never written here:",
     );

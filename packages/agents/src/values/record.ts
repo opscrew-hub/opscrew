@@ -10,6 +10,7 @@ import { providerBucket } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
+import { noteNewValues } from "../pull-request/new-values";
 import { readDotenvLine, storageVariableKind } from "../shared/app-env";
 import { readValidJson } from "../shared/files";
 
@@ -59,6 +60,8 @@ export async function writeAppValues(
   const kept = (part: Record<string, string>) =>
     Object.fromEntries(Object.entries(part).filter(([name]) => !bucketKeyVariable(plan, name)));
   const record = { app: kept(values.app), build: kept(values.build) };
+  // The names of the new values, for the pull request that will carry the recovery copy.
+  await noteNewValues(deps, await readAppValues(deps), record);
   await writeFileAtomic(appValuesFile(deps), `${JSON.stringify(record)}\n`);
 }
 

@@ -10,13 +10,9 @@ import { PIPELINE_FACTS } from "@opscrew/iac-templates";
 import { CICD_HOSTS, type DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { followsBranch, workflowBranch } from "../environments/branches";
-import {
-  type BranchGitHub,
-  DEPLOY_SETUP_BRANCH,
-  isRecoveryCopyPath,
-  type PublishResult,
-} from "../provision/publish";
-import { pushStartsRun, workflowPushPaths } from "../provision/push-paths";
+import { type BranchGitHub, DEPLOY_SETUP_BRANCH, type PublishResult } from "../provision/publish";
+import { willMergeTriggerDeploy, workflowPushPaths } from "../provision/push-paths";
+import { isRecoveryCopyPath } from "../pull-request/files";
 import { copyPath } from "../secrets/files";
 import { appBranchNames } from "../shared/app-branches";
 
@@ -187,27 +183,6 @@ export async function inspectOpenPullRequests(
     });
   }
   return results;
-}
-
-/**
- * True when merging a pull/merge request changing `changedPaths` will start a deploy automatically
- * under the merge-result workflow's `on.push.paths`.
- *
- * - Hosts without push path filters (`filtersPaths === false`) always deploy on merge.
- * - If `changedPaths` is unknown (for example an unfetched PR), returns `true` rather than
- *   claiming the workflow skips it.
- * - If the PR modifies `plan.cicd.workflowPath` itself, merging always starts a deploy because
- *   OpsCrew deploy workflows list themselves in `on.push.paths` (FR-12105).
- */
-export function willMergeTriggerDeploy(input: {
-  plan: Pick<DeployPlan, "cicd">;
-  workflowPaths: readonly string[] | undefined;
-  changedPaths: readonly string[] | undefined;
-}): boolean {
-  if (!CICD_HOSTS[input.plan.cicd.provider].filtersPaths) return true;
-  if (input.changedPaths === undefined) return true;
-  if (input.changedPaths.includes(input.plan.cicd.workflowPath)) return true;
-  return pushStartsRun(input.workflowPaths, input.changedPaths);
 }
 
 /**

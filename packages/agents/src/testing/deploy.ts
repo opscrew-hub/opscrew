@@ -671,12 +671,12 @@ export class FakeGitHub implements GitHubApi {
   hasIssues = true;
   /** Open pull request returned for every head (see `openPulls` for one per head). */
   openPull:
-    | { number: number; url: string; title?: string; head?: string; base?: string }
+    | { number: number; url: string; title?: string; head?: string; base?: string; body?: string }
     | undefined;
   /** Open pull requests by head branch. */
   readonly openPulls = new Map<
     string,
-    { number: number; url: string; title?: string; head?: string; base?: string }
+    { number: number; url: string; title?: string; head?: string; base?: string; body?: string }
   >();
   /** Heads looked up with `findOpenPullRequest`. */
   readonly lookups: string[] = [];
@@ -835,7 +835,10 @@ export class FakeGitHub implements GitHubApi {
   }
   async findOpenPullRequest(_owner: string, _repo: string, head: string) {
     this.lookups.push(head);
-    return this.openPulls.get(head) ?? this.openPull;
+    const pull = this.openPulls.get(head) ?? this.openPull;
+    return pull === undefined
+      ? undefined
+      : { body: "", ...pull, ...this.#written.get(pull.number) };
   }
   async createPullRequest(input: {
     owner: string;
@@ -848,6 +851,8 @@ export class FakeGitHub implements GitHubApi {
     this.pulls.push(input);
     return { number: 7, url: "https://github.com/acme/shop/pull/7" };
   }
+  /** What an update wrote, by the pull request's number. */
+  readonly #written = new Map<number, { title: string; body: string }>();
   /** Every `updatePullRequest`: the pull request's number and its new title and body. */
   readonly pullUpdates: { number: number; title: string; body: string }[] = [];
   async updatePullRequest(input: {
@@ -858,6 +863,7 @@ export class FakeGitHub implements GitHubApi {
     body: string;
   }) {
     this.pullUpdates.push({ number: input.number, title: input.title, body: input.body });
+    this.#written.set(input.number, { title: input.title, body: input.body });
     return { number: input.number, url: `https://github.com/acme/shop/pull/${input.number}` };
   }
   /** The runs `listWorkflowRuns` returns, newest first (none by default). */

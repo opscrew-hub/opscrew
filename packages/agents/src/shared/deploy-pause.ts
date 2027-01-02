@@ -339,6 +339,49 @@ export async function readableDeployPause(
   }
 }
 
+/** Whether an environment's deploys are paused, and why: `unknown` when the host didn't say. */
+export type PauseAnswer = DeployPause | "none" | "unknown";
+
+/** Answers for any environment of the repository ({@link pauseAnswers}). */
+export type PauseLookup = (plan: DeployPlan) => Promise<PauseAnswer>;
+
+/**
+ * What words need to know of the pauses, where a failed read must stop nothing: the variable is
+ * read once, at the first question, for every environment. A token GitHub refuses the read is an
+ * answer nobody can change; any other failure is given to `failed` once. Without `github` (another
+ * Git host) nothing pauses a deploy there.
+ */
+export function pauseAnswers(
+  github: Repo<"getRepoVariable"> | undefined,
+  failed: (error: unknown) => void,
+): PauseLookup {
+  if (github === undefined) return async () => "none";
+  let said = false;
+  const unknown = (error: unknown): "unknown" => {
+    if (!said && !codeOf(error).startsWith("CREDENTIALS_")) failed(error);
+    said = true;
+    return "unknown";
+  };
+  let variable: Promise<string | undefined> | undefined;
+  const once: Repo<"getRepoVariable"> = {
+    ...github,
+    api: {
+      getRepoVariable: (owner, repo, name) => {
+        if (name !== DEPLOY_PAUSED_VARIABLE) return github.api.getRepoVariable(owner, repo, name);
+        variable ??= github.api.getRepoVariable(owner, repo, name);
+        return variable;
+      },
+    },
+  };
+  return async (plan) => {
+    try {
+      return (await deployPauseOf(once, plan)) ?? "none";
+    } catch (error) {
+      return unknown(error);
+    }
+  };
+}
+
 /**
  * Pauses the plan's environment's deploys with `entry`, replacing its entry; audited. Returns the
  * entry it replaced, for {@link restoreDeployPause}.

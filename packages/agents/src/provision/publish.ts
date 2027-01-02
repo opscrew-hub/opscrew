@@ -12,8 +12,8 @@ import {
   upperFirst,
   writeFileAtomic,
 } from "@opscrew/core";
+import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import {
-  CHECK_WORKFLOW_FILE,
   deploySecretName,
   hasPreviewGate,
   homeMode,
@@ -21,7 +21,6 @@ import {
   k8sManifestDir,
   kubernetesCloudflare,
   kubernetesTarget,
-  OUTSIDE_CHECK_WORKFLOW_FILE,
   PIPELINES,
   type PreviewGatePlan,
   pagesVerificationRootDir,
@@ -35,8 +34,6 @@ import {
   renderWranglerConfig,
   runnerLabel,
   runtimeDir,
-  serviceImageChanges,
-  serviceImagesOf,
 } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
@@ -49,6 +46,7 @@ import {
   onGitHub,
 } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
+import { appPaths } from "../apps/list";
 import {
   MANAGED_CLOUD_VARIABLES,
   type ManagedCloudVariable,
@@ -62,6 +60,23 @@ import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
 import { homeForwards } from "../home/forwards";
 import { hostingPullRequestBody } from "../hosting/provision-pr";
 import { planProvider, providerProfile } from "../providers";
+import { type BranchFacts, branchFacts, gitOutput, stagedFacts } from "../pull-request/facts";
+import {
+  isAnyRecoveryCopy,
+  OUTSIDE_CHECK_WORKFLOW_PATH,
+  ownWorkflows,
+} from "../pull-request/files";
+import { mergeEffect, previewsNext } from "../pull-request/merge-effect";
+import { forgetNewValues, newValuesLine, valuesPlace } from "../pull-request/new-values";
+import { pausedMerge, placeOfPlan, samePlan } from "../pull-request/paused";
+import { type CommandWords, deploymentProposal, type Proposal } from "../pull-request/proposal";
+import { proposeChangeRequest } from "../pull-request/propose";
+import {
+  keepProvisionNotes,
+  type ProvisionNotes,
+  readProvisionNotes,
+} from "../pull-request/provision-notes";
+import { setupLines, shorterSetupBodies } from "../pull-request/setup-text";
 import {
   imageRegistry,
   pipelinePlace,
@@ -75,10 +90,12 @@ import {
   keyHandoverNote,
   type RefreshRecoveryOptions,
   refreshRecoveryCopy,
-  SOPS_CONFIG_PATH,
 } from "../secrets";
+import { oldCommitsNote } from "../secrets/copy";
 import { appBranchNames, numberedBranches } from "../shared/app-branches";
-import { consumeApprovedArtifacts, type MovedImage, movedImageLines } from "../shared/files";
+import { type PauseAnswer, type PauseLookup, pauseAnswers } from "../shared/deploy-pause";
+import { reasonOf } from "../shared/errors";
+import { consumeApprovedArtifacts } from "../shared/files";
 import { commitPaths, requireRunnablePipelines } from "../shared/pipeline-commit";
 import { onlyRecordsDiffer } from "../shared/provisioned-plan";
 import { planStopsText } from "../snapshot/folders";
@@ -93,15 +110,13 @@ import {
 import { createdTarget } from "./created";
 import { type GitHubSetup, portainerCloudflare } from "./credentials";
 import { type DependabotStep, dependabotPullRequestLines } from "./dependabot";
+import { deploySecretsRecorded } from "./secrets";
 
 /**
  * Branch holding the generated deployment files of the repository's first app, then `-2`, `-3`,
  * …; a further app's is `opscrew/deploy-setup-<key>`, then `_2`, … (`appBranchNames`).
  */
 export const DEPLOY_SETUP_BRANCH = "opscrew/deploy-setup";
-
-/** The outside check's workflow: one per repository, which every app of it at home shares. */
-const OUTSIDE_CHECK_WORKFLOW_PATH = `.github/workflows/${OUTSIDE_CHECK_WORKFLOW_FILE}`;
 
 /**
  * True when the pipeline file holds the server's address and SSH host key, so that nobody who starts
@@ -159,10 +174,6 @@ function homeRouterLines(plan: DeployPlan, flag: string): string[] {
   ];
 }
 
-/** The pull request's line about the recovery copy at `path`, when it is in the pull request. */
-const recoveryCopyLine = (path: string) =>
-  `- \`${path}\`: the encrypted recovery copy of what OpsCrew keeps on your computer for this app (its generated secrets, the deploy key, the infrastructure state and its records). Only the age keys \`${SOPS_CONFIG_PATH}\` names open it; the names of the files in it are readable. \`opscrew secrets restore\` rebuilds them on another computer.`;
-
 export interface PublishResult {
   /** The branch holding the files: the current one when nothing was committed. */
   branch: string;
@@ -183,6 +194,8 @@ export interface PublishResult {
    * its pull request merges); absent when nothing was pushed or git could not tell.
    */
   changed?: string[];
+  /** Whether the environment's deploys are paused; absent when nothing was pushed to GitHub. */
+  paused?: PauseAnswer;
 }
 
 /**
@@ -214,7 +227,7 @@ interface DeploySetupBodyOptions {
   /** Whether the deploy secrets are known to be stored (default true). */
   secretsStored?: boolean;
   /** Dependabot's configuration: added in this pull request, or the user's and what it lacks. */
-  dependabot?: DependabotStep;
+  dependabot?: ProvisionNotes["dependabot"];
   /** The recovery copy's path (`copyPath`) when it is in the pull request. */
   recoveryCopy?: string;
   /** What the run checked for the review lists (absent: left to the reviewer). */
@@ -328,7 +341,7 @@ export function deploySetupPullRequestBody(
     pinsServerAddress(plan)
       ? `- \`${file}\`: the deployment plan. The server's address${home ? " on your home network" : ""} and its SSH host key are in \`${plan.cicd.workflowPath}\`, so everyone who can read the repository sees them.`
       : `- \`${file}\`: the deployment plan. The server's IP address is not in the repository; \`opscrew status${flag}\` shows it on the computer that ran \`opscrew provision${flag}\`.`,
-    ...(options.recoveryCopy === undefined ? [] : [recoveryCopyLine(options.recoveryCopy)]),
+    ...setupLines(plan, options.recoveryCopy),
     ...dependabotPullRequestLines(options.dependabot),
     "",
     ...(home ? [...homeRouterLines(plan, flag), ""] : []),
@@ -428,7 +441,7 @@ function ec2ComposePullRequestBody(
     `- \`${runtimeDir(plan)}/\`: Docker Compose and Caddy configuration for the EC2 instance.`,
     `- \`${plan.cicd.workflowPath}\`: builds the image, pushes it to ${imageRegistry(plan.cicd)} and deploys it over SSH on every push to \`${plan.cicd.branch}\`, rolling back when the health check fails.`,
     `- \`${file}\`: the deployment plan. The instance's IP address is not in the repository; \`opscrew status${flag}\` shows it on the computer that ran \`opscrew provision${flag}\`.`,
-    ...(options.recoveryCopy === undefined ? [] : [recoveryCopyLine(options.recoveryCopy)]),
+    ...setupLines(plan, options.recoveryCopy),
     ...dependabotPullRequestLines(options.dependabot),
     "",
     ...appNoteLines(options.appNote),
@@ -472,7 +485,7 @@ function managedCloudPullRequestBody(
     `- \`${plan.infra.dir}/\`: infrastructure code for ${providerName} (works with OpenTofu and Terraform).`,
     `- \`${plan.cicd.workflowPath}\`: builds the container image and deploys on every push to \`${plan.cicd.branch}\` using keyless GitHub Actions OIDC (no long-lived cloud keys stored in GitHub Secrets).`,
     `- \`${file}\`: the deployment plan.`,
-    ...(options.recoveryCopy === undefined ? [] : [recoveryCopyLine(options.recoveryCopy)]),
+    ...setupLines(plan, options.recoveryCopy),
     "",
     `The ${providerName} infrastructure is set up.`,
     "",
@@ -487,14 +500,6 @@ function managedCloudPullRequestBody(
     "",
     `Opened by OpsCrew ${version}.`,
   ].join("\n");
-}
-
-/**
- * What happens once a preview environment's workflow is on the repository's default branch: each
- * pull request from a branch of the repository that changes the app gets its preview.
- */
-export function previewsNext(plan: DeployPlan): string {
-  return `each pull request from a branch of this repository that changes the app gets its own preview at pr-<number>-<random>.${plan.environment?.previews?.domain}, an address nobody can guess, with a comment holding it; it is updated on each push and removed with its data when the pull request is closed or merged`;
 }
 
 /**
@@ -528,7 +533,7 @@ function previewsPullRequestBody(
     `- \`${previewWorkflowPath(plan)}\`: builds each pull request from a branch of this repository on ${pipelinePlace(plan.cicd)} and asks the preview server to start, update or remove its preview; pull requests from forks and Dependabot get none.`,
     `- \`${previewRecipeDir(plan)}/\`: the preview recipe you approved, ${recipe}`,
     `- \`${planFile(plan)}\`: the deployment plan. The server's IP address is not in the repository.`,
-    ...(options.recoveryCopy === undefined ? [] : [recoveryCopyLine(options.recoveryCopy)]),
+    ...setupLines(plan, options.recoveryCopy),
     "",
     options.secretsStored === false
       ? `The preview server is set up, but OpsCrew has no record of storing its secrets in ${secretsPlace(plan.cicd)}, so previews would fail. **Before merging, run \`opscrew provision${flag}\` in a terminal in the project directory.**`
@@ -557,7 +562,7 @@ function gatePullRequestBody(
     `- \`${previewWorkflowPath(plan)}\`: builds each pull request from a branch of this repository on ${pipelinePlace(plan.cicd)} and asks the preview gate to start, update or remove its preview; pull requests from forks and Dependabot get none.`,
     `- \`${recipe}/\`: the previews' recipe you approved: its bounds (\`settings.env\`), each preview's files (\`template/\`) and the gate's own stack (\`gate/swarm-stack.yaml\`). They hold no value, and of the gate's token only its SHA-256.`,
     `- \`${planFile(plan)}\`: the deployment plan. Portainer's address is not in the repository.`,
-    ...(options.recoveryCopy === undefined ? [] : [recoveryCopyLine(options.recoveryCopy)]),
+    ...setupLines(plan, options.recoveryCopy),
     "",
     options.secretsStored === false
       ? `The preview gate runs in your Portainer, but OpsCrew has no record of storing its token in ${secretsPlace(plan.cicd)}, so previews would fail. **Before merging, run \`opscrew provision${flag}\` in a terminal in the project directory.**`
@@ -592,7 +597,7 @@ function localPullRequestBody(
       ? `- \`${plan.cicd.workflowPath}\`: deploys ${arrives.text} with the runner on your computer, rolling back when the health check fails.`
       : `- \`${plan.cicd.workflowPath}\`: builds the image on ${pipelinePlace(plan.cicd)}, pushes it to ${imageRegistry(plan.cicd)} and, on ${arrives.text}, deploys it with the runner on your computer, rolling back when the health check fails.`,
     `- \`${file}\`: the deployment plan.`,
-    ...(options.recoveryCopy === undefined ? [] : [recoveryCopyLine(options.recoveryCopy)]),
+    ...setupLines(plan, options.recoveryCopy),
     ...dependabotPullRequestLines(options.dependabot),
     "",
     ...(options.secretsStored === false
@@ -650,7 +655,7 @@ function sitePullRequestBody(
         ]),
     `- \`${plan.cicd.workflowPath}\`: ${workflow}`,
     `- \`${file}\`: the deployment plan.`,
-    ...(options.recoveryCopy === undefined ? [] : [recoveryCopyLine(options.recoveryCopy)]),
+    ...setupLines(plan, options.recoveryCopy),
     ...dependabotPullRequestLines(options.dependabot),
     "",
     ...nextStepLines(
@@ -753,7 +758,7 @@ function portainerPullRequestBody(
       ? `- \`${plan.cicd.workflowPath}\`: writes ${arrives.text} to the \`${branch}\` branch; ${redeploy}. It checks the site and writes the previous version back when the health check fails.`
       : `- \`${plan.cicd.workflowPath}\`: builds the image, pushes it to ${imageRegistry(plan.cicd)} and writes it to the \`${branch}\` branch on ${arrives.text}; ${redeploy}. It checks the site and writes the previous version back when the health check fails.`,
     `- \`${file}\`: the deployment plan. Portainer's address is not in the repository; it stays on the computer that ran \`opscrew provision${flag}\`.`,
-    ...(options.recoveryCopy === undefined ? [] : [recoveryCopyLine(options.recoveryCopy)]),
+    ...setupLines(plan, options.recoveryCopy),
     ...dependabotPullRequestLines(options.dependabot),
     "",
     ...nextStepLines(
@@ -793,7 +798,7 @@ function ownSwarmPullRequestBody(
     "",
     `- \`${plan.cicd.workflowPath}\`: builds the app's image on ${imageArrives(plan).text} and pushes it to GitHub Container Registry. It deploys nothing: GitHub gets no login to your Swarm.`,
     `- \`${file}\`: the deployment plan. The manager's address is not in the repository; it stays on the computer that ran \`${provision}\`.`,
-    ...(options.recoveryCopy === undefined ? [] : [recoveryCopyLine(options.recoveryCopy)]),
+    ...setupLines(plan, options.recoveryCopy),
     ...dependabotPullRequestLines(options.dependabot),
     "",
     ...(options.secretsStored === false
@@ -837,7 +842,7 @@ function kubernetesPullRequestBody(
           `- \`${plan.infra.dir}/\` and \`opscrew/infra/modules/\`: ${cloudflare === "tunnel" ? "the Cloudflare Tunnel visitors reach the app through and its DNS records; the tunnel's token is only in the namespace" : "the domain's DNS record at Cloudflare; your Ingress controller's address is not in the repository"} (works with OpenTofu and Terraform).`,
         ]),
     `- \`${file}\`: the deployment plan.`,
-    ...(options.recoveryCopy === undefined ? [] : [recoveryCopyLine(options.recoveryCopy)]),
+    ...setupLines(plan, options.recoveryCopy),
     ...dependabotPullRequestLines(options.dependabot),
     "",
     ...nextStepLines(
@@ -902,7 +907,9 @@ export type BranchGitHub = Omit<GitHubSetup, "api"> & {
 
 /** The GitHub calls a pull request of OpsCrew's makes, and the repository. */
 export type PullRequestGitHub = Omit<BranchGitHub, "api"> & {
-  api: Pick<GitHubSetup["api"], "findOpenPullRequest" | "createPullRequest" | "updatePullRequest">;
+  api: Pick<GitHubSetup["api"], "findOpenPullRequest" | "createPullRequest" | "updatePullRequest"> &
+    // On GitHub alone, for whether the environment's deploys are paused.
+    Partial<Pick<GitHubSetup["api"], "getRepoVariable">>;
 };
 
 /** What to do when destroy opened no pull request: the app is gone already, so no rerun helps. */
@@ -1309,81 +1316,6 @@ async function copyAgain(
   return { ...copy, files: [...copy.files.filter((file) => !renewed.has(file.path)), ...files] };
 }
 
-/** A path a commit or pull request changes; `added` when the file is new there. */
-export interface PathChange {
-  path: string;
-  added: boolean;
-}
-
-/** A pull request's title and body, and the commit message, whose subject follows the title. */
-export interface Proposal {
-  title: string;
-  body: string;
-  commitMessage: string;
-}
-
-/** Runs `git -C <root> <args>` and returns its output; a failure is an error. */
-async function gitOutput(
-  deps: Pick<PhaseDeps, "paths" | "runner">,
-  args: readonly string[],
-): Promise<string> {
-  const result = await deps.runner.run("git", ["-C", deps.paths.root, ...args]);
-  if (result.exitCode !== 0) {
-    throw new Error(`git ${args[0]} failed: ${result.stderr.trim()}`);
-  }
-  return result.stdout;
-}
-
-/**
- * The files (of `paths`, by default all) that `git diff <range>` names, each with whether it was
- * added.
- */
-async function changesOf(
-  deps: Pick<PhaseDeps, "paths" | "runner">,
-  range: readonly string[],
-  paths: readonly string[] = [],
-): Promise<PathChange[]> {
-  const out = await gitOutput(deps, [
-    "diff",
-    "--name-status",
-    "--no-renames",
-    "--relative",
-    ...range,
-    "--",
-    ...paths,
-  ]);
-  return out
-    .split("\n")
-    .filter((line) => line.length > 0)
-    .map((line) => {
-      const [status, path] = line.split("\t");
-      return { path: path ?? "", added: status === "A" };
-    });
-}
-
-/**
- * The services whose image the Compose files and stack templates of `changes` move between the
- * commits `from` and HEAD.
- */
-async function movedImages(
-  deps: Pick<PhaseDeps, "paths" | "runner">,
-  changes: readonly PathChange[],
-  from: string,
-): Promise<MovedImage[]> {
-  /** The images in the file at `rev`; none for a file that commit doesn't have. */
-  const imagesAt = async (rev: string, path: string) => {
-    const shown = await deps.runner.run("git", ["-C", deps.paths.root, "show", `${rev}:./${path}`]);
-    return shown.exitCode === 0 ? serviceImagesOf(shown.stdout) : {};
-  };
-  const moved: MovedImage[] = [];
-  for (const { path, added } of changes) {
-    if (added || !/^opscrew\/.*\.ya?ml$/.test(path)) continue;
-    const images = serviceImageChanges(await imagesAt(from, path), await imagesAt("HEAD", path));
-    moved.push(...images.moved.map((image) => ({ ...image, path })));
-  }
-  return moved;
-}
-
 /**
  * True when, of `paths`, only the plan file `planPath` differs from HEAD (staged, unstaged or
  * untracked files count), and only in its records ({@link onlyRecordsDiffer}).
@@ -1404,197 +1336,229 @@ async function onlyPlanRecords(
   return onlyRecordsDiffer(committed, current);
 }
 
-/** A group of a deployment's files, as a pull request names and lists it. */
-interface ChangeGroup {
-  /** Whether the changed file `path` is in the group (the first group that has it). */
-  has: (path: string) => boolean;
-  /** The title's phrase when the run changes this group alone; `undefined`: the general title. */
-  phrase: (paths: readonly string[]) => string | undefined;
-  /** The body's lines for the group's changed files. */
-  lines: (paths: readonly string[]) => string[];
+/** What the text of a command's pull request says beyond the plan and what the branch changes. */
+export interface BranchTextOptions {
+  /** ` --env <name>` for the commands the text names. */
+  flag: string;
+  /** What the running `opscrew provision` knows; any other command takes the branch's last one's. */
+  notes?: ProvisionNotes;
+  /** What another command's pull request says of its own. */
+  own?: CommandWords;
+  /** What merging does, where the command knows better than the deploy pipeline. */
+  merge?: readonly string[];
+  /** True when the command removed the app: nothing of it is left to prepare before the merge. */
+  gone?: boolean;
+  /** Whether an environment's deploys are paused. */
+  paused: PauseLookup;
 }
 
-/** The most files a pull request lists for one group of {@link changeGroups}. */
-const LISTED_FILES = 20;
-
-/** The scheduled check's workflow, one per repository. */
-const CHECK_WORKFLOW_PATH = `.github/workflows/${CHECK_WORKFLOW_FILE}`;
-
-/** OpsCrew's own workflows of `plan`: the deploy (or preview) workflow and the scheduled check. */
-const ownWorkflows = (plan: DeployPlan): string[] => [
-  plan.cicd.workflowPath,
-  previewWorkflowPath(plan),
-  CHECK_WORKFLOW_PATH,
-];
-
-/**
- * True when `path` is one of the repository files written for the encrypted recovery copy
- * (`copy`, `opscrew/.sops.yaml`, or `.gitattributes`). Reused by {@link changeGroups} and
- * `values/redeploy.ts` so both agree on what counts as a recovery-copy-only change.
- */
-export function isRecoveryCopyPath(path: string, copy: string): boolean {
-  return path === copy || path === SOPS_CONFIG_PATH || path === ".gitattributes";
-}
-
-/**
- * The groups of `plan`'s deployment files, in the order a pull request lists them (`flag`: the
- * environment's ` --env <name>` in the commands they name).
- */
-function changeGroups(plan: DeployPlan, copy: string, flag: string): ChangeGroup[] {
-  const file = planFile(plan);
-  // At most LISTED_FILES files a group, so the body stays far below GitHub's size limit.
-  const listed = (label: string) => (paths: readonly string[]) => {
-    const shown = paths.slice(0, LISTED_FILES).map((path) => `\`${path}\``);
-    const more = paths.length - shown.length;
-    return [`- ${label}: ${shown.join(", ")}${more > 0 ? ` and ${more} more` : ""}.`];
-  };
-  const named = (phrase: string) => () => phrase;
+/** What the user does before merging, as far as the deploy secrets need it. */
+function secretsNeeded(plan: DeployPlan, flag: string, notes: ProvisionNotes): string[] {
+  if (isManagedCloudTarget(plan.target) && !isCloudHostTarget(plan.target)) {
+    return managedCloudVariableCheck(plan, plan.target.provider);
+  }
+  if (notes.secretsStored) return [];
+  const provision = `**Before merging, run \`opscrew provision${flag}\` in a terminal in the project directory`;
   return [
-    {
-      has: (path) =>
-        path.startsWith("opscrew/infra/") || path.startsWith(`${posix.dirname(plan.infra.dir)}/`),
-      phrase: named("the infrastructure code"),
-      lines: listed("The infrastructure code (works with OpenTofu and Terraform)"),
-    },
-    {
-      has: (path) => path === CHECK_WORKFLOW_PATH,
-      phrase: named("the scheduled check"),
-      lines: listed("The scheduled check"),
-    },
-    {
-      has: (path) => path === OUTSIDE_CHECK_WORKFLOW_PATH,
-      phrase: named("the outside check"),
-      // It changes for a plan away from home only when the repository's last app left home.
-      lines: () => [
-        homeMode(plan)
-          ? outsideCheckLine(flag)
-          : `- \`${OUTSIDE_CHECK_WORKFLOW_PATH}\`: removed, since no app of this repository is at home any more.`,
-      ],
-    },
-    {
-      // The scheduled check matched above.
-      has: (path) => ownWorkflows(plan).includes(path),
-      phrase: named("the deploy workflow"),
-      lines: listed("The deploy workflow"),
-    },
-    {
-      has: (path) => isKubernetesTarget(plan.target) && path.startsWith(`${k8sManifestDir(plan)}/`),
-      phrase: named("the Kubernetes manifests"),
-      lines: listed(
-        `The app's Kubernetes manifests, which \`opscrew provision${flag}\` applies, never the workflow`,
-      ),
-    },
-    {
-      has: (path) => isRecoveryCopyPath(path, copy),
-      phrase: (paths) => (paths.includes(copy) ? "the recovery copy" : "the recovery copy's keys"),
-      lines: (paths) =>
-        paths.map((path) =>
-          path === copy
-            ? recoveryCopyLine(copy)
-            : path === SOPS_CONFIG_PATH
-              ? `- \`${SOPS_CONFIG_PATH}\`: the keys that open the recovery copy (its recipients).`
-              : "- `.gitattributes`: keeps the recovery copy's line endings as they are on every computer.",
-        ),
-    },
-    {
-      has: (path) => path === file,
-      phrase: named("the deployment plan"),
-      lines: () => [
-        `- \`${file}\`: the deployment plan, with OpsCrew's records of the deployment.`,
-      ],
-    },
-    {
-      has: (path) => path.startsWith("opscrew/") && path.endsWith(".md"),
-      phrase: named("the runbook and reports"),
-      lines: listed("The runbook and reports"),
-    },
-    {
-      has: (path) => path.startsWith(`${posix.dirname(file)}/`),
-      phrase: named("the runtime"),
-      lines: listed("The runtime the app runs with"),
-    },
-    { has: () => true, phrase: () => undefined, lines: listed("Other files") },
+    isOwnSwarmPlan(plan)
+      ? `OpsCrew has no record of storing the build's values in GitHub Actions, so the image would be built without them. ${provision}** to store them.`
+      : `OpsCrew has no record of storing the deploy secrets ${secretsKept(plan)}, so a deploy would fail. ${provision}.**`,
   ];
 }
 
+/** Whether the branch adds the workflow that deploys `plan` (or, for previews, makes them). */
+const isFirstSetup = (plan: DeployPlan, { changes }: Pick<BranchFacts, "changes">): boolean => {
+  const workflow =
+    plan.environment?.previews !== undefined ? previewWorkflowPath(plan) : plan.cicd.workflowPath;
+  return changes.some(({ path, added }) => added && path === workflow);
+};
+
 /**
- * The pull request of a run that is not the first setup: its title names the one group of files
- * it changes ("OpsCrew: the recovery copy's keys for shop"), or else "OpsCrew: update the
- * deployment of shop"; its body lists the changed files by group, whether the deploy secrets are
- * stored (`flag` names the environment in the command that stores them), and the pinned-actions
- * check when a workflow changed. The commit message follows the title.
+ * What is known without a provision's notes on the branch (another computer, a rebase, a later pull
+ * request): only whether this computer's record has the deploy secrets. Without one they count as
+ * not stored, the safe half to say.
  */
-function deploymentUpdate(
+const notesFromRecord = async (
+  paths: PhaseDeps["paths"],
   plan: DeployPlan,
-  version: string,
-  changes: readonly PathChange[],
-  options: {
-    copy: string;
-    flag: string;
-    secretsStored: boolean;
-    checks?: ReviewChecks;
-    agentNote?: string;
-    appNote?: string | undefined;
-    /** The services whose image the changes move. */
-    moved: readonly MovedImage[];
-  },
-): Proposal {
-  const app = plan.app.name;
-  const file = planFile(plan);
-  const all = changeGroups(plan, options.copy, options.flag);
-  const byGroup = new Map<ChangeGroup, string[]>();
-  for (const { path } of changes) {
-    const group = all.find((candidate) => candidate.has(path)) as ChangeGroup;
-    byGroup.set(group, [...(byGroup.get(group) ?? []), path]);
+): Promise<ProvisionNotes> => ({ secretsStored: await deploySecretsRecorded({ paths }, plan) });
+
+/** The review lists' checks of `files` as they are now; a recovery copy is encrypted, so never of one. */
+async function reviewChecks(
+  deps: Pick<PhaseDeps, "fetch" | "paths" | "runner">,
+  plan: DeployPlan,
+  files: readonly string[],
+): Promise<ReviewChecks> {
+  const { root } = deps.paths;
+  const workflow = await checkWorkflowFiles(
+    root,
+    ownWorkflows(plan).filter((path) => files.includes(path)),
+  );
+  return {
+    secrets: await scanSecrets(
+      deps,
+      root,
+      files.filter((path) => !isAnyRecoveryCopy(path)),
+    ),
+    ...(workflow === undefined ? {} : { workflow }),
+  };
+}
+
+/**
+ * What the first setups of other environments on the same branch need before the merge. Their own
+ * text is the one their command wrote, and this one takes its place.
+ */
+async function otherSetups(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
+  facts: BranchFacts,
+): Promise<string[]> {
+  const lines: string[] = [];
+  for (const { is } of facts.plans) {
+    if (is.state !== "read" || samePlan(is.plan, plan) || !isFirstSetup(is.plan, facts)) continue;
+    const { app, environment } = is.plan;
+    const { flag } = await planWhere(deps.paths.root, is.plan);
+    const paths = appPaths(deps.paths, app.key, environment?.name);
+    const notes =
+      (await readProvisionNotes(paths, (commit) => facts.commits.includes(commit))) ??
+      (await notesFromRecord(paths, is.plan));
+    const needs = [
+      ...(homeMode(is.plan) ? [...homeRouterLines(is.plan, flag), ""] : []),
+      ...appNoteLines(notes.appNote),
+      ...secretsNeeded(is.plan, flag, notes),
+    ];
+    lines.push(
+      `This pull request is the first setup of \`${placeOfPlan(is.plan)}\` too.`,
+      "",
+      ...needs,
+      "",
+    );
   }
-  const groups = all.filter((group) => byGroup.has(group));
-  const [only] = groups;
-  const phrase =
-    groups.length === 1 && only !== undefined ? only.phrase(byGroup.get(only) ?? []) : undefined;
-  const subject = phrase !== undefined ? `${phrase} for ${app}` : `update the deployment of ${app}`;
-  const workflowChanged = changes.some(({ path }) => ownWorkflows(plan).includes(path));
+  return lines;
+}
+
+/**
+ * The pull request of any command that changes `plan`'s deployment: the first setup's
+ * ({@link deploySetupPullRequestBody}) while the branch adds the workflow that deploys, else what it
+ * changes ({@link deploymentProposal}); each with what `opscrew provision` asks the user to do
+ * before merging, also when another command pushes to its branch, and with that command's own words.
+ */
+export async function branchProposal(
+  deps: Pick<PhaseDeps, "fetch" | "paths" | "redactor" | "runner" | "version">,
+  plan: DeployPlan,
+  facts: BranchFacts,
+  options: BranchTextOptions,
+): Promise<Proposal> {
+  const { flag, own } = options;
+  const copy = copyPath(deps.paths);
+  const { changes } = facts;
+  const kept =
+    options.notes ??
+    (await readProvisionNotes(deps.paths, (commit) => facts.commits.includes(commit)));
+  const notes = kept ?? (await notesFromRecord(deps.paths, plan));
+  /** This run's own checks; another command than provision checks what the branch changes now. */
+  const checked = async (): Promise<ReviewChecks | undefined> =>
+    options.notes !== undefined
+      ? options.notes.checks
+      : reviewChecks(
+          deps,
+          plan,
+          changes.map(({ path }) => path),
+        );
+  const others = await otherSetups(deps, plan, facts);
+  // The plan file may be on the base branch already, as `opscrew adapt` commits it. Another command
+  // alone on its branch sets nothing up: it writes a deployed environment's missing workflow again.
+  if (isFirstSetup(plan, facts) && !(own !== undefined && facts.onlyThisRun)) {
+    const newKey = facts.rotated.get(valuesPlace(deps.paths))?.includes("recovery-key") === true;
+    const intro = [...(own?.intro ?? []), ...(newKey ? [oldCommitsNote(copy)] : [])];
+    const held =
+      options.merge ??
+      [await pausedMerge(deps, { plan, facts, flag, paused: await options.paused(plan) })].filter(
+        (line) => line !== undefined,
+      );
+    const setup = deploySetupPullRequestBody(plan, deps.version, {
+      flag,
+      ...notes,
+      checks: await checked(),
+      ...(changes.some((change) => change.path === copy) ? { recoveryCopy: copy } : {}),
+    });
+    const write = (body: string) =>
+      deps.redactor.redact(
+        [...intro.flatMap((line) => [line, ""]), ...others]
+          .concat(held.length === 0 ? [] : [`**For now:** ${held.join(" ")}`, ""], body)
+          .join("\n"),
+      );
+    return {
+      title: notes.setupTitle ?? `OpsCrew: deployment infrastructure for ${plan.app.name}`,
+      body: write(setup),
+      shorter: shorterSetupBodies(setup).map(write),
+      app: plan.app.name,
+      paths: changes.map(({ path }) => path),
+      commitMessage:
+        own?.commitMessage ??
+        `chore(opscrew): deployment infrastructure for ${plan.app.name}\n\nGenerated by OpsCrew ${deps.version} from ${planFile(plan)}.`,
+    };
+  }
   // A server at home whose outside check arrives now: the router's settings come before the merge.
   const router =
-    homeMode(plan) && changes.some(({ path }) => path === OUTSIDE_CHECK_WORKFLOW_PATH)
-      ? [...homeRouterLines(plan, options.flag), ""]
+    homeMode(plan) &&
+    changes.some(({ path, added }) => added && path === OUTSIDE_CHECK_WORKFLOW_PATH)
+      ? [...homeRouterLines(plan, flag), ""]
       : [];
-  const moved = movedImageLines(options.moved, "at the deploy after the merge", "markdown");
-  const body = [
-    `This pull request updates the deployment of **${app}** that OpsCrew generated from \`${file}\`:`,
-    "",
-    ...groups.flatMap((group) => group.lines(byGroup.get(group) ?? [])),
-    "",
-    ...(moved.length === 0 ? [] : [...moved, ""]),
-    ...router,
-    ...(options.agentNote !== undefined ? [options.agentNote, ""] : []),
-    ...appNoteLines(options.appNote),
-    ...(isManagedCloudTarget(plan.target) && !isCloudHostTarget(plan.target)
-      ? managedCloudVariableCheck(plan, plan.target.provider)
-      : isOwnSwarmPlan(plan)
-        ? [
-            ...(options.secretsStored
-              ? []
-              : [
-                  `OpsCrew has no record of storing the build's values in GitHub Actions, so the image would be built without them. **Before merging, run \`opscrew provision${options.flag}\` in a terminal in the project directory** to store them.`,
-                  "",
-                ]),
-            `Merging it deploys nothing by itself: a new version goes live with \`opscrew provision${options.flag}\`, once the workflow has built its image.`,
-          ]
+  const workflowChanged = changes.some(({ path }) => ownWorkflows(plan).includes(path));
+  return deploymentProposal(deps, {
+    plan,
+    facts,
+    ...(own === undefined ? {} : { own }),
+    before: [
+      ...others,
+      ...router,
+      ...appNoteLines(notes.appNote),
+      // Your Swarm's image may read no value, and then no record says so.
+      ...(options.gone === true || (kept === undefined && isOwnSwarmPlan(plan))
+        ? []
+        : secretsNeeded(plan, flag, notes)),
+    ],
+    merge: options.merge ?? [
+      await mergeEffect(deps, {
+        plan,
+        facts,
+        flag,
+        paused: options.paused,
+        resumes: own === undefined,
+      }),
+      ...appStopLines(plan),
+    ],
+    after:
+      kept === undefined
+        ? []
         : [
-            options.secretsStored
-              ? `Nothing else is needed before merging: the deploy secrets are stored ${secretsKept(plan)}.`
-              : `OpsCrew has no record of storing the deploy secrets ${secretsKept(plan)}, so a deploy would fail. **Before merging, run \`opscrew provision${options.flag}\` in a terminal in the project directory.**`,
-          ]),
-    ...appStopLines(plan),
-    ...(workflowChanged ? reviewListLines(workflowItems(options.checks?.workflow), "label") : []),
-    "",
-    `Opened by OpsCrew ${version}.`,
-  ].join("\n");
-  return {
-    title: `OpsCrew: ${subject}`,
-    body,
-    commitMessage: `chore(opscrew): ${subject}\n\nGenerated by OpsCrew ${version} from ${file}.`,
-  };
+            ...(kept.agentNote !== undefined ? [kept.agentNote] : []),
+            ...(workflowChanged
+              ? reviewListLines(workflowItems((await checked())?.workflow), "label")
+              : []),
+          ],
+  });
+}
+
+/**
+ * `notes` with the paragraph on OpsCrew's agent that an earlier run wrote on `branch`, when this
+ * one has none: only the run that adds or removes the agent has it.
+ */
+export async function withEarlierNotes(
+  deps: PhaseDeps,
+  git: GitClient,
+  at: { branch: string; base: string },
+  notes: ProvisionNotes,
+): Promise<ProvisionNotes> {
+  if (notes.agentNote !== undefined || (await git.currentBranch()) !== at.branch) return notes;
+  const base = (await lastFetchedTip(git, at.base)) ?? at.base;
+  const earlier = await readProvisionNotes(
+    deps.paths,
+    async (commit) =>
+      (await git.isAncestor(commit, "HEAD")) && !(await git.isAncestor(commit, base)),
+  );
+  return earlier?.agentNote === undefined ? notes : { ...notes, agentNote: earlier.agentNote };
 }
 
 /**
@@ -1704,36 +1668,23 @@ export async function publishDeploySetup(
       ...(open !== undefined ? { prUrl: open } : {}),
     };
   }
-  const copy = copyPath(deps.paths);
   const flag = (await planWhere(deps.paths.root, plan)).flag;
   const secretsStored = input.secretsStored !== false;
-  // The first setup adds the workflow that deploys (or, for previews, the preview workflow); the
-  // plan file may be on the base branch already, as `opscrew adapt` commits it.
-  const workflow =
-    plan.environment?.previews !== undefined ? previewWorkflowPath(plan) : plan.cicd.workflowPath;
   // The review lists' checks, over the files as this run wrote them (the recovery copy is encrypted).
   const written = paths.filter((path) => !recovery.some((file) => file.path === path));
-  const workflowCheck = await checkWorkflowFiles(
-    deps.paths.root,
-    ownWorkflows(plan).filter((path) => written.includes(path)),
-  );
-  const checks: ReviewChecks = {
-    secrets: await scanSecrets(deps, deps.paths.root, written),
-    ...(workflowCheck === undefined ? {} : { workflow: workflowCheck }),
-  };
-  const firstSetup = (changes: readonly PathChange[]): Proposal => ({
-    title: `OpsCrew: deployment infrastructure for ${plan.app.name}`,
-    body: deploySetupPullRequestBody(plan, deps.version, {
-      flag,
+  const checks = await reviewChecks(deps, plan, written);
+  const notes = await withEarlierNotes(
+    deps,
+    git,
+    { branch: chosen.branch, base },
+    {
       secretsStored,
       checks,
       ...(input.dependabot !== undefined ? { dependabot: input.dependabot } : {}),
-      ...(changes.some((change) => change.path === copy) ? { recoveryCopy: copy } : {}),
       ...(input.agentNote !== undefined ? { agentNote: input.agentNote } : {}),
-      appNote: input.appNote,
-    }),
-    commitMessage: `chore(opscrew): deployment infrastructure for ${plan.app.name}\n\nGenerated by OpsCrew ${deps.version} from ${file}.`,
-  });
+      ...(input.appNote !== undefined ? { appNote: input.appNote } : {}),
+    },
+  );
   return commitAndPropose(deps, {
     git,
     github,
@@ -1742,18 +1693,8 @@ export async function publishDeploySetup(
     files: recovery,
     paths,
     what: "the deployment files",
-    describe: (changes, moved) =>
-      changes.some((change) => change.added && change.path === workflow)
-        ? firstSetup(changes)
-        : deploymentUpdate(plan, deps.version, changes, {
-            copy,
-            flag,
-            secretsStored,
-            checks,
-            ...(input.agentNote !== undefined ? { agentNote: input.agentNote } : {}),
-            appNote: input.appNote,
-            moved,
-          }),
+    notes,
+    describe: (facts, paused) => branchProposal(deps, plan, facts, { flag, notes, paused }),
     push: input.push,
     phase,
   });
@@ -1801,6 +1742,88 @@ export async function hasUnpublishedFiles(
   return diff.exitCode !== 0;
 }
 
+/** Words a commit and a pull request from what they change; `paused` answers for the merge. */
+export type Describe = (facts: BranchFacts, paused: PauseLookup) => Proposal | Promise<Proposal>;
+
+/** For a commit, and for a Git host without a pause. */
+export const NOT_PAUSED: PauseLookup = pauseAnswers(undefined, () => undefined);
+
+/**
+ * The message of the commit that takes the staged `paths`, from what they change, with the line that
+ * names the new values when a recovery copy is among them ({@link newValuesLine}).
+ */
+export async function commitMessage(
+  deps: Pick<PhaseDeps, "paths" | "redactor" | "runner">,
+  paths: readonly string[],
+  describe: Describe,
+): Promise<{ text: string; facts: BranchFacts; hasCopy: boolean }> {
+  const line = await newValuesLine(deps);
+  const facts = await stagedFacts(deps, paths, line ?? "");
+  const hasCopy = facts.changes.some(({ path }) => path === copyPath(deps.paths));
+  // A commit's message says nothing of the merge, so nobody is asked about a pause for it.
+  const text = deps.redactor.redact((await describe(facts, NOT_PAUSED)).commitMessage);
+  return {
+    text: hasCopy && line !== undefined ? `${text}\n\n${line}` : text,
+    facts,
+    hasCopy,
+  };
+}
+
+/**
+ * What `branch` (HEAD) changes since it left `base`, as this clone last fetched it from the host,
+ * else this clone's own; `undefined`, with a warning, when git cannot tell (no merge base, a
+ * shallow clone). `committed` is what this run's commit changed.
+ */
+export async function wholeBranchFacts(
+  deps: PhaseDeps,
+  git: GitClient,
+  input: { branch: string; base: string; committed: BranchFacts | undefined },
+): Promise<BranchFacts | undefined> {
+  const { branch, base, committed } = input;
+  try {
+    return await branchFacts(
+      deps,
+      (await lastFetchedTip(git, base)) ?? base,
+      (committed?.changes ?? []).map(({ path }) => path),
+    );
+  } catch (error) {
+    deps.reporter.warn(
+      deps.redactor.redact(
+        `OpsCrew could not tell what ${branch} changes since it left ${base} (${(error as Error).message}).`,
+      ),
+    );
+    return undefined;
+  }
+}
+
+/** The commit this clone is at. */
+export const headCommit = async (deps: Pick<PhaseDeps, "paths" | "runner">): Promise<string> =>
+  (await gitOutput(deps, ["rev-parse", "HEAD"])).trim();
+
+/**
+ * Whether an environment's deploys are paused, for what OpsCrew says of a merge: only GitHub has a
+ * pause, and one line warns when it can't be read.
+ */
+export function pausesOf(
+  deps: Pick<PhaseDeps, "redactor" | "reporter">,
+  github: PullRequestGitHub,
+  plan: Pick<DeployPlan, "cicd">,
+): PauseLookup {
+  const { owner, repo, api } = github;
+  const read = api.getRepoVariable?.bind(api);
+  const from =
+    onGitHub(plan.cicd) && read !== undefined
+      ? { owner, repo, api: { getRepoVariable: read } }
+      : undefined;
+  return pauseAnswers(from, (error) =>
+    deps.reporter.warn(
+      deps.redactor.redact(
+        `OpsCrew could not read whether the deploys are paused (${reasonOf(error)}), so it says "unless its deploys are paused".`,
+      ),
+    ),
+  );
+}
+
 /**
  * The commit, push and pull request every OpsCrew pull request shares: writes `files` and stages
  * `paths`; when none of `paths` is staged, and GitHub has `paths` as the deploy branch this clone is on
@@ -1813,65 +1836,36 @@ export async function hasUnpublishedFiles(
  * after its own approval. A refused push or pull request is not an error: the commit stays local
  * and the user is told how to continue. The checkout stays on the deploy branch; after opening the
  * pull request it says how to get back to the user's branch. `what` names the files in the
- * messages. The commit message, title and body are fixed, or come from `describe`: given this
- * commit's changed files for the commit message, and the pull request's (what the branch changes
- * since it left the base branch as this clone last fetched it, and the services whose image that
- * moves) for its title and body. With
- * `describe`, an open pull request gets the new title and body after its own approval; when git
- * cannot tell what the branch changes, an open one keeps its text and a new one describes this
- * commit.
+ * messages. `describe` words the commit message from what this commit changes, and the title and
+ * text from all the branch changes since it left the base branch as this clone last fetched it, so
+ * an open pull request's are brought up to date at each push ({@link proposeChangeRequest}). When
+ * git cannot tell what the branch changes, an open one keeps its text and a new one describes this
+ * commit. A commit with the recovery copy names the values that are new in it, for that text.
  */
 export async function commitAndPropose(
   deps: PhaseDeps,
   input: {
     git: GitClient;
     github: PullRequestGitHub;
-    plan: Pick<DeployPlan, "cicd" | "environment">;
+    plan: DeployPlan;
     chosen: DeployBranch;
     files: readonly RenderedFile[];
     paths: readonly string[];
     what: string;
     push: boolean;
     phase?: PublishPhase;
-  } & (
-    | Proposal
-    | { describe: (changes: readonly PathChange[], moved: readonly MovedImage[]) => Proposal }
-  ),
+    /** What this `opscrew provision` knows, kept for the next command on the branch. */
+    notes?: ProvisionNotes;
+    describe: Describe;
+  },
 ): Promise<PublishResult> {
   const { git, github, plan, chosen } = input;
   const paths = await commitPaths(deps, git, input.paths);
   const { name: host, noun } = github.words ?? GITHUB_WORDS;
   const branch = chosen.branch;
   const base = workflowBranch(plan, github.defaultBranch);
-  /** This commit's staged changes, for the commit message (and when the branch's diff fails). */
-  let committed: PathChange[] = [];
-  /** The text for `changes`: fixed, or from `describe`. */
-  const textFor = (changes: readonly PathChange[], moved: readonly MovedImage[] = []): Proposal =>
-    "describe" in input ? input.describe(changes, moved) : input;
-  /**
-   * The text for what the branch changes since it left the base branch (as this clone last
-   * fetched it from GitHub, else this clone's own); `undefined`, with a warning, when git cannot
-   * tell (no merge base, a shallow clone).
-   */
-  const branchText = async (): Promise<Proposal | undefined> => {
-    if (!("describe" in input)) return input;
-    const from = (await lastFetchedTip(git, base)) ?? base;
-    let changes: PathChange[];
-    let left: string;
-    try {
-      // Every file of the branch, OpsCrew's earlier runs' too, not only this run's paths.
-      changes = await changesOf(deps, [`${from}...HEAD`]);
-      left = (await gitOutput(deps, ["merge-base", from, "HEAD"])).trim();
-    } catch (error) {
-      deps.reporter.warn(
-        deps.redactor.redact(
-          `OpsCrew could not tell what ${branch} changes since it left ${base} (${(error as Error).message}).`,
-        ),
-      );
-      return undefined;
-    }
-    return textFor(changes, await movedImages(deps, changes, left));
-  };
+  /** What this commit changes, for its message (and when the branch's changes can't be told). */
+  let committed: BranchFacts | undefined;
   const phase = input.phase !== undefined ? { phase: auditPhase(input.phase) } : {};
   const current = await git.currentBranch();
   for (const file of input.files) {
@@ -1910,12 +1904,15 @@ export async function commitAndPropose(
   }
   let commit: string | undefined;
   if (staged) {
-    if ("describe" in input) committed = await changesOf(deps, ["--cached"], paths);
-    commit = await git.commit(textFor(committed).commitMessage, paths);
+    const message = await commitMessage(deps, paths, input.describe);
+    committed = message.facts;
+    commit = await git.commit(message.text, paths);
+    if (message.hasCopy) await forgetNewValues(deps);
+    const changed = committed.changes.map((change) => change.path);
     const recorded = await consumeApprovedArtifacts(
       deps.approvals,
       deps.paths.root,
-      committed.length > 0 ? committed.map((change) => change.path) : paths,
+      changed.length > 0 ? changed : paths,
     );
     if (recorded.length === 0) {
       await deps.audit.append({
@@ -1941,6 +1938,9 @@ export async function commitAndPropose(
       }
     }
     deps.reporter.success(`Committed ${input.what} on branch ${branch}.`);
+  }
+  if (input.notes !== undefined) {
+    await keepProvisionNotes(deps, commit ?? (await headCommit(deps)), input.notes);
   }
   const result: PublishResult = {
     branch,
@@ -1970,13 +1970,9 @@ export async function commitAndPropose(
   }
   await git.push(branch, { setUpstream: true });
   result.pushed = true;
-  try {
-    // What the pull request merges, for whether its merge starts a deploy (`mergeDeploysNote`).
-    const from = (await lastFetchedTip(git, base)) ?? base;
-    result.changed = (await changesOf(deps, [`${from}...HEAD`])).map((change) => change.path);
-  } catch {
-    // Unknown (no merge base, a shallow clone): the note then says what it always did.
-  }
+  const facts = await wholeBranchFacts(deps, git, { branch, base, committed });
+  // What the pull request merges, for whether its merge starts a deploy (`mergeDeploysNote`).
+  if (facts !== undefined) result.changed = facts.changes.map((change) => change.path);
   await deps.audit.append({
     kind: "git",
     actor: "opscrew",
@@ -1986,88 +1982,46 @@ export async function commitAndPropose(
     decision: "approved",
   });
 
-  const existing =
-    chosen.pullRequest ?? (await github.api.findOpenPullRequest(github.owner, github.repo, branch));
-  if (existing) {
-    result.prUrl = existing.url;
-    // Fixed text describes only this run's files, so only text built from the branch's whole
-    // change replaces what the open pull request says.
-    if (!("describe" in input)) {
-      deps.reporter.info(`The ${noun} is already open: ${existing.url}`);
-      return result;
-    }
-    const unchanged = `Pushed to the open ${noun} ${existing.url}; its title and body stay as they were.`;
-    const text = await branchText();
-    if (text === undefined) {
-      deps.reporter.warn(unchanged);
-      return result;
-    }
-    const { title, body } = text;
-    const update = await deps.approvals.request({
-      kind: "pull-request",
-      title: `Update the open ${noun} ${existing.url} to "${title}"`,
-      details: body,
-    });
-    if (!update.approved) {
-      deps.reporter.warn(unchanged);
-      return result;
-    }
-    await github.api.updatePullRequest({
-      owner: github.owner,
-      repo: github.repo,
-      number: existing.number,
-      title,
-      body,
-    });
-    await deps.audit.append({
-      kind: "git",
-      actor: "opscrew",
-      action: "pull-request-update",
+  // The one read of the pause, which only chooses words: a failure stops nothing.
+  const paused = pausesOf(deps, github, plan);
+  result.paused = await paused(plan);
+  const outcome = await proposeChangeRequest(
+    deps,
+    {
+      head: branch,
+      base,
+      noun,
+      text: gitPlatformByCicdProvider(plan.cicd.provider).changeRequestText,
       ...phase,
-      target: existing.url,
-      decision: "approved",
-    });
-    deps.reporter.success(
-      `Pushed to the open ${noun} ${existing.url} and updated its title and body.`,
-    );
-    return result;
-  }
-  // When git cannot tell what the branch changes, the text says what this commit changes.
-  const { title, body } =
-    (await branchText()) ?? textFor(committed, await movedImages(deps, committed, "HEAD^"));
-  const pr = await deps.approvals.request({
-    kind: "pull-request",
-    title: `Open the ${noun} "${title}" into ${base}`,
-    details: body,
-  });
-  if (!pr.approved) {
-    deps.reporter.warn(
-      `No ${noun} opened. Open one from ${branch} into ${base} when you are ready.`,
-    );
-    return result;
-  }
-  const opened = await github.api.createPullRequest({
-    owner: github.owner,
-    repo: github.repo,
-    head: branch,
-    base,
-    title,
-    body,
-  });
-  await deps.audit.append({
-    kind: "git",
-    actor: "opscrew",
-    action: "pull-request",
-    ...phase,
-    target: opened.url,
-    decision: "approved",
-  });
-  deps.reporter.success(`Opened ${opened.url}`);
+      known: chosen.pullRequest,
+      find: () => github.api.findOpenPullRequest(github.owner, github.repo, branch),
+      create: ({ title, body }) =>
+        github.api.createPullRequest({
+          owner: github.owner,
+          repo: github.repo,
+          head: branch,
+          base,
+          title,
+          body,
+        }),
+      update: (number, { title, body }) =>
+        github.api.updatePullRequest({
+          owner: github.owner,
+          repo: github.repo,
+          number,
+          title,
+          body,
+        }),
+    },
+    facts === undefined ? undefined : await input.describe(facts, paused),
+    async () => input.describe(committed ?? (await stagedFacts(deps, [], "")), paused),
+  );
+  if (outcome.request !== undefined) result.prUrl = outcome.request.url;
+  if (!outcome.created) return result;
   if (current !== branch) {
     deps.reporter.info(
       `Your checkout is on ${branch}, where these files are. After the ${noun} is merged, run \`git switch ${current} && git pull\` before you commit anything else.`,
     );
   }
-  result.prUrl = opened.url;
   return result;
 }

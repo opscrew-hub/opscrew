@@ -434,7 +434,7 @@ export async function provisionPages(
   const merge = mergeDeploysNote(published.plan, published.published, options.secrets !== false);
   if (secretsStored && merge !== undefined) deps.reporter.info(merge);
   // While a rollback pins the environment, what this run merges deploys only once it resumes.
-  await reportPausedMerge(deps, plan, github);
+  await reportPausedMerge(deps, github, plan, published.published);
   // The site is set up again: a pause of its check (a teardown) ends.
   await resumeCheck(deps, github, plan, { command, phase: "provision" });
   if (record.applied) deps.reporter.info(verifyStepNote({ owner, domain, page }));

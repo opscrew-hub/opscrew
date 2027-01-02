@@ -3,7 +3,7 @@ import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { splitPlan } from "../network/__fixtures__/plans";
 import { botPlan } from "../shares/__fixtures__/first-apps";
-import { createTestPhaseDeps, ownPlan, provisioned, testPlan } from "../testing";
+import { createTestPhaseDeps, FakeGitHub, ownPlan, provisioned, testPlan } from "../testing";
 import { withServerSecrets } from "../testing/server-secrets";
 import { requireDesignedPlacement } from "./servers";
 import { deploymentRecord, mergeDeploysNote, pausedMergeNote, reportPausedMerge } from "./steps";
@@ -53,39 +53,42 @@ describe("pausedMergeNote", () => {
 });
 
 describe("reportPausedMerge", () => {
-  const repo = (read: () => Promise<string | undefined>) => ({
-    api: { getRepoVariable: read },
-    owner: "acme",
-    repo: "shop",
-  });
+  const github = (api: FakeGitHub) => ({ api, owner: "acme", repo: "shop", defaultBranch: "main" });
 
-  it("reports the note for the pause GitHub holds", async () => {
+  it("reports the note for the pause", async () => {
     const deps = await createTestPhaseDeps();
-    await reportPausedMerge(
-      deps,
-      testPlan(),
-      repo(async () => JSON.stringify({ "shop/prod": PINNED })),
-    );
+    await reportPausedMerge(deps, github(new FakeGitHub()), testPlan(), { paused: PINNED });
     expect(deps.reporter.lines).toEqual([
       { level: "info", message: await pausedMergeNote(deps, testPlan(), PINNED) },
     ]);
   });
 
-  it("reports nothing when no rollback pins it, or the token cannot read the variable", async () => {
+  it("reports nothing without one", async () => {
     const deps = await createTestPhaseDeps();
-    await reportPausedMerge(
-      deps,
-      testPlan(),
-      repo(async () => undefined),
-    );
-    await reportPausedMerge(
-      deps,
-      testPlan(),
-      repo(async () => {
-        throw new OpsCrewError("CREDENTIALS_INVALID", "no Variables: read");
-      }),
-    );
+    await reportPausedMerge(deps, github(new FakeGitHub()), testPlan(), {});
+    await reportPausedMerge(deps, github(new FakeGitHub()), testPlan(), { paused: "unknown" });
     expect(deps.reporter.lines).toEqual([]);
+  });
+
+  it("reads the pause itself after a run that pushed nothing, and only warns when it can't", async () => {
+    const deps = await createTestPhaseDeps();
+    const api = new FakeGitHub();
+    api.variables.set("OPSCREW_DEPLOY_PAUSED", JSON.stringify({ "shop/prod": PINNED }));
+    await reportPausedMerge(deps, github(api), testPlan(), {});
+    expect(deps.reporter.text()).toContain("pinned it to ccccccc");
+
+    const silent = await createTestPhaseDeps();
+    api.getRepoVariable = async () => {
+      throw new OpsCrewError("COMMAND_FAILED", "GitHub answered 502.");
+    };
+    await reportPausedMerge(silent, github(api), testPlan(), {});
+    expect(silent.reporter.lines).toEqual([
+      {
+        level: "warn",
+        message:
+          'OpsCrew could not read whether the deploys are paused (GitHub answered 502), so it says "unless its deploys are paused".',
+      },
+    ]);
   });
 });
 

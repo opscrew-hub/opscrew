@@ -75,7 +75,10 @@ describe.skipIf(findExecutable("git") === undefined)("publishRotatedKey", () => 
     expect(result.handover.path).toBe(keyOut);
     const [pull] = r.github.api.pulls;
     expect(pull?.title).toBe("Rotate the recovery copy's key");
-    expect(pull?.body).toContain(`\`${COPY_PATH}\`: the copy, encrypted again to the new key.`);
+    expect(pull?.body).toContain("- **Rotated:** `recovery-key`");
+    expect(pull?.body).toContain(
+      "Until the merge its old key opens it, then only the new one does",
+    );
     expect(pull?.body).toContain("The backup key is dropped.");
     expect(pull?.body).toContain("Older commits of opscrew/secrets.sops.json can still be opened");
     const log = await r.project.git(
@@ -100,9 +103,6 @@ describe.skipIf(findExecutable("git") === undefined)("publishRotatedKey", () => 
     // another computer's provision asks for a restore with the new key first.
     const record = await readArtifact("credentials", credentialsRecordFile(r.deps.paths));
     expect(record.environments.prod?.["recovery-key"]).toMatchObject({ generation: 2 });
-    expect(pull?.body).toContain(
-      "- `opscrew/credentials.yaml`: when the key was rotated (no value).",
-    );
     const recordCommitted = await r.project.git(
       r.project.root,
       "show",

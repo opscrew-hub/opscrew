@@ -558,7 +558,12 @@ async function publishPipeline(
   };
   const { published } =
     github !== undefined
-      ? await publishDeployment(deps, { ...publishing, github, branch: input.branch, dependabot })
+      ? await publishDeployment(deps, {
+          ...publishing,
+          github,
+          branch: input.branch,
+          dependabot,
+        })
       : await publishPlatformDeployment(deps, {
           ...publishing,
           setup: platform,
@@ -579,7 +584,7 @@ async function publishPipeline(
     );
   }
   if (github !== undefined) {
-    await reportPausedMerge(deps, plan, github);
+    await reportPausedMerge(deps, github, plan, published);
     await resumeCheck(deps, github, plan, { command, phase });
   }
   return { ...published };

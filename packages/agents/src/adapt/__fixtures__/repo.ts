@@ -258,4 +258,12 @@ export class FakeGitHub implements AdaptGitHub {
     this.created.push(input);
     return { number: 7, url: `https://github.com/${input.owner}/${input.repo}/pull/7` };
   }
+  readonly updated: Parameters<AdaptGitHub["updatePullRequest"]>[0][] = [];
+  async updatePullRequest(input: Parameters<AdaptGitHub["updatePullRequest"]>[0]) {
+    this.updated.push(input);
+    return {
+      number: input.number,
+      url: `https://github.com/${input.owner}/${input.repo}/pull/${input.number}`,
+    };
+  }
 }

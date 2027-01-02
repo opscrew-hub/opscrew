@@ -64,6 +64,13 @@ const DefinitionSchema = z.object({
     remoteFixHint: z.string().min(1),
     tokenFixHint: z.string().min(1),
   }),
+  changeRequestText: z.object({
+    // Below it, not even the shortest text OpsCrew writes fits.
+    maxLength: z.number().int().min(1_000),
+    undocumented: z.string().min(1).optional(),
+    comments: z.enum(["html", "reference"]),
+    folds: z.boolean(),
+  }),
   wording: WordingSchema.optional(),
   planning: PlanningSchema.optional(),
   runs: z

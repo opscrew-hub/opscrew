@@ -20,6 +20,7 @@ import { failureReason } from "../destroy/deletion";
 import { workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
 import type { MoveShell } from "../move/shells";
+import { previewsNext } from "../pull-request/merge-effect";
 import { type PromotionOnBranch, promotionOnBranch } from "../replica/stay-paused";
 import { planFile, secretsKept } from "../runners/words";
 import {
@@ -34,7 +35,6 @@ import {
   clearDeployPause,
   type DeployPause,
   pinnedText,
-  readableDeployPause,
   rotationWindowText,
 } from "../shared/deploy-pause";
 import type { CloudflareSetup, GitHubSetup } from "./credentials";
@@ -45,7 +45,7 @@ import {
   type DeployBranch,
   localDeployBranch,
   type PublishResult,
-  previewsNext,
+  pausesOf,
   publishDeploySetup,
   type RecoveryCopy,
 } from "./publish";
@@ -400,16 +400,17 @@ export async function pausedMergeNote(
 }
 
 /**
- * Reports {@link pausedMergeNote} for the environment's pause in GitHub, read without asking the
- * token for a new permission ({@link readableDeployPause}); nothing when no rollback or rotation
- * holds it.
+ * Reports {@link pausedMergeNote} for the pause the publishing read, or read here when it pushed
+ * nothing; nothing when no rollback or rotation pauses the deploys, or GitHub didn't say.
  */
 export async function reportPausedMerge(
   deps: Pick<PhaseDeps, "paths" | "reporter" | "redactor">,
+  github: GitHubSetup,
   plan: DeployPlan,
-  github: Parameters<typeof readableDeployPause>[0],
+  published: Pick<PublishResult, "paused">,
 ): Promise<void> {
-  const note = await pausedMergeNote(deps, plan, await readableDeployPause(github, plan));
+  const pause = published.paused ?? (await pausesOf(deps, github, plan)(plan));
+  const note = await pausedMergeNote(deps, plan, typeof pause === "object" ? pause : undefined);
   if (note !== undefined) deps.reporter.info(note);
 }
 

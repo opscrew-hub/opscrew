@@ -42,7 +42,6 @@ export {
 export {
   type GitPlatformSetup,
   platformRepository,
-  publishPlatformChangeRequest,
   publishPlatformDeployment,
   RECOVERY_KEY_SECRET,
   setPlatformDeploySecrets,
@@ -135,7 +134,6 @@ export {
   DEPLOY_SETUP_BRANCH,
   type DeployBranch,
   deploySetupPullRequestBody,
-  isRecoveryCopyPath,
   localDeployBranch,
   type PublishPhase,
   type PublishResult,

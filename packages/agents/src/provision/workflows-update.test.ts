@@ -13,6 +13,7 @@ import {
   writeArtifact,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { previewsNext } from "../pull-request/merge-effect";
 import { ensureDeployKey } from "../shared";
 import { provisionedPlanSha256 } from "../shared/provisioned-plan";
 import {
@@ -31,7 +32,6 @@ import {
   testPlan,
 } from "../testing";
 import { firstAppLook, noOtherApps } from "../testing/other-apps";
-import { previewsNext } from "./publish";
 import { runProvision } from "./run";
 import type { ProvisionServices } from "./types";
 import { updateWorkflows } from "./workflows-update";
@@ -254,7 +254,13 @@ describe.skipIf(!findExecutable("git"))("updateWorkflows on a server with GitHub
     const services = throwingServices(
       only(
         project.github,
-        ["getRepo", "findOpenPullRequest", "createPullRequest", "updatePullRequest"],
+        [
+          "getRepo",
+          "findOpenPullRequest",
+          "createPullRequest",
+          "updatePullRequest",
+          "getRepoVariable",
+        ],
         "GitHub",
       ),
     );
@@ -282,9 +288,12 @@ describe.skipIf(!findExecutable("git"))("updateWorkflows on a server with GitHub
     expect(workflow).toContain('"!docs/**"');
     const [, pull] = project.github.pulls;
     expect(pull?.head).toBe("opscrew/deploy-setup-2");
-    expect(pull?.body).toContain("Merging it deploys the same code once");
+    expect(pull?.body).toContain("- **Files whose change starts no deploy:** added `docs/**`");
+    expect(pull?.body).toContain("Merging this deploys the same code once");
     expect(pull?.body).toContain("`[skip ci]` in the merge commit's message");
-    expect(pull?.body).toContain(`\`${workflowPath(provisioned)}\``);
+    expect(pull?.body).toContain(
+      "- **Files OpsCrew writes:** the deploy pipeline changes to match",
+    );
     // The plan with its new list goes in the same commit.
     const committed = execFileSync(
       "git",
@@ -301,6 +310,27 @@ describe.skipIf(!findExecutable("git"))("updateWorkflows on a server with GitHub
     const again = await project.provisionDeps();
     await runProvision(again.deps, { services: again.services });
     expect(await readFile(join(project.root, workflowPath(provisioned)), "utf8")).toBe(workflow);
+  });
+
+  it("never advises skipping the run on an open first setup, whose merge is the first deploy", async () => {
+    const project = await serverProject();
+    const first = await project.provisionDeps();
+    await runProvision(first.deps, { services: first.services });
+    const [pull] = project.github.pulls;
+    const url = "https://github.com/acme/shop/pull/7";
+    project.github.openPulls.set("opscrew/deploy-setup", { ...pull, number: 7, url });
+    await editPlan(first.deps.paths.files.plan, (plan) => ({
+      ...plan,
+      cicd: { ...plan.cicd, skipPaths: ["docs/**"] },
+    }));
+    const { deps } = await project.updateDeps(() => true);
+    const result = await updateWorkflows(deps, { services: { github: project.github } });
+    expect(result.prUrl).toBe(url);
+    expect(deps.reporter.text()).not.toContain("[skip ci]");
+    // The setup's own text still says it all: the new list is in the workflow it adds.
+    expect(pull?.body).toContain("This pull request adds the deployment setup");
+    expect(deps.reporter.text()).toContain("whose title and text already say what it changes");
+    expect(project.github.pullUpdates).toEqual([]);
   });
 
   it("writes no record on a plan-only run", async () => {
@@ -459,6 +489,52 @@ describe.skipIf(!findExecutable("git"))("updateWorkflows on a server with GitHub
   });
 });
 
+describe.skipIf(!findExecutable("git"))("updateWorkflows on a promoted environment", () => {
+  it("never says that the merge deploys the same code", async () => {
+    const plan = DeployPlanSchema.parse({
+      ...testPlan({ deployed: true }),
+      environment: { deploySource: { from: "promote", source: "staging" }, runner: "github" },
+    });
+    const project = await createProject(plan);
+    await writeArtifact(
+      "plan",
+      join(project.root, "opscrew/environments/staging/plan.yaml"),
+      DeployPlanSchema.parse({
+        ...testPlan(),
+        app: { ...testPlan().app, name: "shop-staging" },
+        environment: { name: "staging", deploySource: { from: "main" }, runner: "github" },
+        cicd: { ...testPlan().cicd, workflowPath: undefined },
+      }),
+    );
+    const github = new FakeGitHub();
+    const deps = await createTestPhaseDeps({
+      root: project.root,
+      runner: gitOnlyRunner(),
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+    });
+    await ensureDeployKey(deps.paths, deps.redactor);
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...plan,
+      deployment: {
+        ...plan.deployment,
+        provisionedPlanSha256: provisionedPlanSha256(plan, deps.version),
+        provisionedBy: deps.version,
+      },
+    });
+    const services = throwingServices(
+      only(
+        github,
+        ["getRepo", "findOpenPullRequest", "createPullRequest", "getRepoVariable"],
+        "GitHub",
+      ),
+    );
+    await updateWorkflows(deps, { services });
+    expect(github.pulls[0]?.body).toContain("`opscrew promote --to prod`");
+    expect(github.pulls[0]?.body).not.toContain("the same code once");
+    expect(deps.reporter.text()).not.toContain("the same code once");
+  });
+});
+
 describe.skipIf(!findExecutable("git"))("updateWorkflows on a preview environment", () => {
   it("writes the preview workflow and says what merging it does for pull requests", async () => {
     const project = await createProject(testPlan());
@@ -486,7 +562,11 @@ describe.skipIf(!findExecutable("git"))("updateWorkflows on a preview environmen
 
     const result = await updateWorkflows(deps, {
       services: throwingServices(
-        only(github, ["getRepo", "findOpenPullRequest", "createPullRequest"], "GitHub"),
+        only(
+          github,
+          ["getRepo", "findOpenPullRequest", "createPullRequest", "getRepoVariable"],
+          "GitHub",
+        ),
       ),
     });
     expect(result.written).toEqual([".github/workflows/opscrew-preview.yml"]);

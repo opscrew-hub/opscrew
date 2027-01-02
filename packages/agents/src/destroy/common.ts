@@ -64,6 +64,7 @@ import {
   secretsOthersRead,
 } from "../provision/shared-secrets";
 import { applyMarkerFile } from "../provision/takeover";
+import { forgetProvisionNotes } from "../pull-request/provision-notes";
 import { dropPendingRotation } from "../rotate/values-pending";
 import { planWhere } from "../runners/words";
 import {
@@ -1065,6 +1066,7 @@ export async function recordTeardown(
   await writePlan(deps, deps.paths.files.plan, destroyed);
   if (opts.forgetAddress) await recordServerAddress(deps.paths, undefined);
   await rm(deps.paths.files.deploySecrets, { force: true });
+  await forgetProvisionNotes(deps.paths);
   // The app's server had them in the app's folder (122), which is gone.
   await keepStoreVersion(deps.paths, undefined);
   await rm(applyMarkerFile(deps.paths), { force: true });

@@ -138,6 +138,12 @@ export const forgejoDefinition: GitPlatformDefinition = {
     tokenFixHint:
       "Set FORGEJO_TOKEN (created at Settings -> Applications with repository and package write scopes).",
   },
+  changeRequestText: {
+    maxLength: 65_536,
+    undocumented: "Forgejo documents no limit; this is GitHub's.",
+    comments: "html",
+    folds: true,
+  },
   planning: { hostVariable: "FORGEJO_HOST" },
   parseRemote: parseForgejoRemote,
   containerImage: forgeContainerImage,
@@ -166,6 +172,12 @@ export const giteaDefinition: GitPlatformDefinition = {
       "Run `opscrew publish --to gitea` to create a private repository and push to it, or create the repository on Gitea (or your self-hosted instance), run `git remote add origin https://gitea.com/<owner>/<repo>.git`, push, then run `opscrew init` again.",
     tokenFixHint:
       "Set GITEA_TOKEN (created at Settings -> Applications with repository and package write scopes).",
+  },
+  changeRequestText: {
+    maxLength: 65_536,
+    undocumented: "Gitea documents no limit; this is GitHub's.",
+    comments: "html",
+    folds: true,
   },
   planning: { hostVariable: "GITEA_HOST" },
   parseRemote: parseGiteaRemote,

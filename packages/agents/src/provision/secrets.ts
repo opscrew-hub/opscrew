@@ -58,6 +58,7 @@ import {
   isKubernetesTarget,
   isServerlessProvider,
   linuxGsmRconToken,
+  onGitHub,
   poolServers,
   postgresExtensions,
   postgresLogins,
@@ -1402,6 +1403,25 @@ export async function deploySecretsStoredFor(
   } catch {
     return false;
   }
+}
+
+/**
+ * Whether this computer's record has the deploy secrets stored where the plan's environment keeps them
+ * now, whatever server they are for: for a command that only words a pull request and doesn't reach
+ * the server. True for a plan whose pipeline reads none.
+ */
+export async function deploySecretsRecorded(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
+): Promise<boolean> {
+  if (deploySecretNames(plan).length === 0) return true;
+  const record = await readSecretsRecord(deps);
+  if (record === undefined) return false;
+  if (secretsOnServer(plan)) return (await keptStoreVersion(deps.paths)) !== undefined;
+  // Without a target they are stored for nothing any more ({@link forgetDeploySecretsServer}); a
+  // hosting account's record never names one.
+  const stored = isHostingTarget(plan.target) ? record.names.length > 0 : record.host !== undefined;
+  return stored && (!onGitHub(plan.cicd) || record.environment === secretsEnvironment(plan));
 }
 
 /**

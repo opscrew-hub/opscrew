@@ -287,6 +287,8 @@ export interface PullRequest {
   title?: string;
   head?: string;
   base?: string;
+  /** Its text, "" when it has none; absent when GitHub's answer doesn't have it. */
+  body?: string;
 }
 
 /** An open Dependabot alert: its advisory's severity, the package and the alert's page. */
@@ -378,6 +380,7 @@ const PullSchema = z.looseObject({
   number: z.number(),
   html_url: z.string(),
   title: z.string().optional(),
+  body: z.string().nullable().optional(),
   head: z.looseObject({ ref: z.string() }).optional(),
   base: z.looseObject({ ref: z.string() }).optional(),
 });
@@ -1575,6 +1578,7 @@ export class GitHubClient {
           ...(first.title !== undefined ? { title: first.title } : {}),
           ...(first.head?.ref !== undefined ? { head: first.head.ref } : {}),
           ...(first.base?.ref !== undefined ? { base: first.base.ref } : {}),
+          ...(first.body !== undefined ? { body: first.body ?? "" } : {}),
         }
       : undefined;
   }

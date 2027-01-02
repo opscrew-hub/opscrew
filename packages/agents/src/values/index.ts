@@ -1176,7 +1176,6 @@ export {
   readWorkflowPushPaths,
   redeployApprovalLines,
   valuesNextStepNote,
-  willMergeTriggerDeploy,
 } from "./redeploy";
 export { afterValuesStored, retryAfterValues } from "./stored";
 

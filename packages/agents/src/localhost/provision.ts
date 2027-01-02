@@ -298,7 +298,7 @@ export async function provisionLocalhost(
   const merge = mergeDeploysNote(published.plan, published.published, options.secrets !== false);
   if (secretsStored && merge !== undefined) deps.reporter.info(merge);
   // While a rollback pins the environment, what this run merges deploys only once it resumes.
-  await reportPausedMerge(deps, recorded, github.setup);
+  await reportPausedMerge(deps, github.setup, recorded, published.published);
   deps.reporter.info(
     `Once the deploy workflow ${plan.cicd.workflowPath} is on ${published.published.base}, \`opscrew runner start --env ${deps.paths.environment}\` runs its deploy job on this computer.`,
   );

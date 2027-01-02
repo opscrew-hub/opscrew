@@ -610,7 +610,7 @@ describe.skipIf(!findExecutable("git"))("leaving home on one server", () => {
     expect(await s.git(s.root, "ls-tree", "-r", "--name-only", "main")).toContain(path);
     expect(s.github.pulls).toHaveLength(1);
     expect(s.github.pulls[0]?.body).toContain(
-      `- \`${path}\`: removed, since no app of this repository is at home any more.`,
+      "- **Outside check:** removed, since no app of this repository is at home any more",
     );
     expect(s.deps.reporter.text()).toContain(
       "No app of this repository is at home any more, so the pull request removes the outside check's workflow.",

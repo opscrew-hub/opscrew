@@ -94,6 +94,7 @@ catalogue. Its schema is
 - [Elixir and Phoenix (Mix Releases)](elixir.md)
 - [Compiled and JVM/CLR runtimes: Java/Kotlin, .NET, Go, and Rust](compiled-runtimes.md)
 - [When a push deploys your app](when-deploys-run.md)
+- [What OpsCrew's pull requests say](pull-requests.md)
 - [Deploys without downtime](zero-downtime.md)
 - [Self-hosted runners and runner machines: where the deploy job and the build run](runners.md)
 - [The image supply chain](supply-chain.md)

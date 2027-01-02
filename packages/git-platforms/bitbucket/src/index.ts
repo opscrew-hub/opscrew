@@ -137,6 +137,15 @@ export const definition: GitPlatformDefinition = {
       "Create the repository on Bitbucket Cloud, run `git remote add origin https://bitbucket.org/<workspace>/<repo>.git`, push, then run `opscrew init` again.",
     tokenFixHint: TOKEN_HINT,
   },
+  // https://support.atlassian.com/bitbucket-cloud/docs/markup-comments/: "We don't support arbitrary
+  // HTML in Markdown", so an HTML comment or `<details>` would show as text.
+  changeRequestText: {
+    maxLength: 32_768,
+    undocumented:
+      "Bitbucket Cloud documents no limit; this is Bitbucket Data Center's (https://jira.atlassian.com/browse/BSERV-14135).",
+    comments: "reference",
+    folds: false,
+  },
   wording,
   planning: {
     externalRegistry: "optional",

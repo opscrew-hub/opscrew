@@ -149,6 +149,9 @@ export const definition: GitPlatformDefinition = {
       "Create the repository in Azure Repos, run `git remote add origin https://dev.azure.com/<organisation>/<project>/_git/<repository>`, push, then run `opscrew init` again.",
     tokenFixHint: TOKEN_HINT,
   },
+  // https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-requests/update: "description
+  // (up to 4000 characters)". Its Markdown guide has `<details>` for wiki pages only.
+  changeRequestText: { maxLength: 4_000, comments: "html", folds: false },
   wording: {
     remoteDetail: describeAzureDevOpsRemote,
     pipelineAccess: azurePipelineAccess,

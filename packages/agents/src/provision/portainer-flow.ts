@@ -2269,7 +2269,7 @@ export async function provisionPortainer(
   const merge = mergeDeploysNote(plan, published.published, options.secrets !== false);
   if (secretsStored && merge !== undefined) deps.reporter.info(merge);
   // While a rollback pins the environment, what this run merges deploys only once it resumes.
-  await reportPausedMerge(deps, plan, github);
+  await reportPausedMerge(deps, github, plan, published.published);
   // The environment is set up again: a pause of its check (a teardown) ends.
   await resumeCheck(deps, github, plan, { command, phase });
   return {

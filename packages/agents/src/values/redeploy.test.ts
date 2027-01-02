@@ -4,7 +4,9 @@ import { findExecutable } from "@opscrew/core";
 import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import { CICD_PROVIDERS, type CicdProvider, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { DEPLOY_SETUP_BRANCH, isRecoveryCopyPath } from "../provision/publish";
+import { DEPLOY_SETUP_BRANCH } from "../provision/publish";
+import { willMergeTriggerDeploy } from "../provision/push-paths";
+import { isRecoveryCopyPath } from "../pull-request/files";
 import { SOPS_CONFIG_PATH } from "../secrets/store";
 import { gitClient } from "../shared/github";
 import {
@@ -20,7 +22,6 @@ import {
   inspectOpenPullRequests,
   redeployApprovalLines,
   valuesNextStepNote,
-  willMergeTriggerDeploy,
 } from "./redeploy";
 
 const CICD: Record<CicdProvider, Partial<ReturnType<typeof testPlan>["cicd"]>> = {

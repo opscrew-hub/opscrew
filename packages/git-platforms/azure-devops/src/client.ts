@@ -11,7 +11,7 @@ import type {
   GitPlatformSecretOptions,
   ProviderRedactor,
 } from "@opscrew/contracts";
-import { OpsCrewError, Redactor, tokenRefused } from "@opscrew/core";
+import { isUserFacingError, OpsCrewError, Redactor, tokenRefused } from "@opscrew/core";
 import { z } from "zod";
 import { apiBase, isAzureDevOpsServices, projectOf } from "./remote";
 
@@ -229,6 +229,7 @@ const RepoSchema = z.looseObject({
 const PullRequestSchema = z.looseObject({
   pullRequestId: z.number(),
   title: z.string(),
+  description: z.string().nullable().optional(),
   sourceRefName: z.string(),
   targetRefName: z.string(),
   repository: z.looseObject({ webUrl: z.string().optional() }).optional(),
@@ -691,7 +692,30 @@ export class AzureDevOpsClient implements GitPlatformClient {
     });
     const op = { what: "look for an open pull request", scope: SCOPES.code };
     const first = (await this.#get(url, op, List(PullRequestSchema))).value[0];
-    return first === undefined ? undefined : this.#changeRequest(remote, first);
+    if (first === undefined) return undefined;
+    const body = await this.#wholeDescription(remote, first.pullRequestId);
+    return {
+      ...(await this.#changeRequest(remote, first)),
+      ...(body !== undefined ? { body } : {}),
+    };
+  }
+
+  /**
+   * The whole description of pull request `id`. A list has only its start ("will be truncated up to
+   * 400 symbols in the result", without saying where:
+   * https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-requests/get-pull-requests), so
+   * it comes from the pull request itself. `undefined` when that can't be read.
+   */
+  async #wholeDescription(remote: GitPlatformRemote, id: number): Promise<string | undefined> {
+    const op = { what: `read pull request ${id}`, scope: SCOPES.code };
+    try {
+      const pull = await this.#get(this.#pullRequests(remote, `/${id}`), op, PullRequestSchema);
+      // An empty description is left out of the answer.
+      return pull.description ?? "";
+    } catch (error) {
+      if (!isUserFacingError(error)) throw error;
+      return undefined;
+    }
   }
 
   async createChangeRequest(

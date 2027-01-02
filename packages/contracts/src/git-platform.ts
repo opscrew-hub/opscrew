@@ -65,6 +65,30 @@ export interface GitPlatformChangeRequest {
   title: string;
   head: string;
   base: string;
+  /**
+   * Its text, whole, as {@link GitPlatformClient.findOpenChangeRequest} reads it ("" when it has
+   * none). Absent when the platform didn't return it or gave only its start: it may then never be
+   * replaced, since what the user wrote in it can't be kept.
+   */
+  body?: string;
+}
+
+/** What a change request's text may be on a platform. */
+export interface GitPlatformChangeRequestText {
+  /** The longest text, in characters. */
+  maxLength: number;
+  /**
+   * Where {@link maxLength} comes from when the platform's documentation has no limit. A platform
+   * may then refuse a shorter text too.
+   */
+  undocumented?: string;
+  /**
+   * How a line stays invisible: `html`, an HTML comment; `reference`, a Markdown link reference
+   * that nothing links to, where the platform shows HTML as text.
+   */
+  comments: "html" | "reference";
+  /** Whether `<details>` folds its content. */
+  folds: boolean;
 }
 
 /** Whether deployment environments (and optional protection rules) are available on this repo/tier. */
@@ -397,6 +421,7 @@ export interface GitPlatformDefinition {
   registryId: string;
   credentials: GitPlatformCredentials;
   texts: GitPlatformTexts;
+  changeRequestText: GitPlatformChangeRequestText;
   /** Wording most platforms don't need. */
   wording?: GitPlatformWording;
   /** What a new plan needs to know; absent where the other fields say everything. */

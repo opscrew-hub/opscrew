@@ -28,6 +28,7 @@ import { appFlag } from "../apps/choice";
 import { appPaths } from "../apps/list";
 import type { PhaseDeps } from "../context";
 import { environmentPaths } from "../environments/paths";
+import type { ProvisionNotes } from "../pull-request/provision-notes";
 
 /** The places Dependabot reads its configuration from. */
 const DEPENDABOT_FILES = [".github/dependabot.yml", ".github/dependabot.yaml"];
@@ -197,7 +198,7 @@ export async function dependabotStep(
  * The deploy-setup pull request's file-list line about Dependabot: the file OpsCrew added, or the
  * user's and the entries it lacks; none when there is nothing to say.
  */
-export function dependabotPullRequestLines(step: DependabotStep | undefined): string[] {
+export function dependabotPullRequestLines(step: ProvisionNotes["dependabot"]): string[] {
   if (step?.action === "write") {
     return [
       `- \`${step.file.path}\`: weekly dependency updates, with minor and patch versions grouped; major versions of the runtime images are left to you.`,
