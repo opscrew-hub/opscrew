@@ -121,7 +121,10 @@ async function requireNoWayOut(
   again: string,
 ): Promise<void> {
   const [check] = checks;
-  const { template } = check?.job.spec as { template: { metadata: { labels: Record<string, string> } } };
+  if (check === undefined) return;
+  const { template } = check.job.spec as {
+    template: { metadata: { labels: Record<string, string> } };
+  };
   const names = await policiesLettingOut(client, namespace, template.metadata.labels);
   if (names.length === 0) return;
   throw new OpsCrewError(

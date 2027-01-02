@@ -140,6 +140,8 @@ function dumpScript(plan: DeployPlan, { service, part }: DatabaseCopy): string {
     `t=${FOLDER}/${part.file}`,
     `${loginOf(service)} || exit 1`,
     `need="$(${size(host)})" || { echo "OpsCrew: ${name} could not say how large it is; the reason is above." >&2; exit 1; }`,
+    // A restore asks the database's volume for as much.
+    `echo "$need" > "$t.kb"`,
     roomFor(FOLDER, `the dump of ${name}`),
     // In blocks of 512 bytes. What writes past it ends at once.
     `(ulimit -f $((ROOM_KB * 2)) && ${copy}) && exit 0`,
@@ -216,7 +218,11 @@ function uploadScript(
     aboutStart({ id: '"$id"', kind, version: `"$${VERSION}"` }),
     ...databases.flatMap(({ service, part }, index) => [
       ...(index > 0 ? ["printf ,"] : []),
-      aboutPart({ ...part, image: databaseImageOf(service, images) }, FOLDER),
+      aboutPart(
+        { ...part, image: databaseImageOf(service, images) },
+        FOLDER,
+        `"$(cat ${part.file}.kb)"`,
+      ),
     ]),
     "printf ']}\\n'",
     "} > /tmp/about.json || exit 1",

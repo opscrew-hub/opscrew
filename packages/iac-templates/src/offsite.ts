@@ -222,11 +222,16 @@ export function aboutStart(words: { id: string; kind: string; version: string })
   return `printf '{"id":"%s","kind":"%s","taken":"%s","version":"%s","services":[' ${words.id} ${words.kind} "$(date -u +%Y-%m-%dT%H:%M:%SZ)" ${words.version}`;
 }
 
-/** A copied part in `about.json`, with the size of its file in `folder` (a word of the shell's). */
+/**
+ * A copied part in `about.json`, with the size of its file in `folder` (a word of the shell's). `dataKb`,
+ * another word, is how many KiB its data took where it was copied from.
+ */
 export function aboutPart(
   part: { name: string; kind: string; file: string; image?: string | undefined },
   folder: string,
+  dataKb?: string,
 ): string {
   const image = part.image === undefined ? "" : `,"image":"${part.image}"`;
-  return `printf '{"name":"${part.name}","kind":"${part.kind}","file":"${part.file}","size":%s${image}}' "$(stat -c %s ${folder}/${part.file})"`;
+  const data = dataKb === undefined ? "" : ',"dataKb":%s';
+  return `printf '{"name":"${part.name}","kind":"${part.kind}","file":"${part.file}","size":%s${image}${data}}' "$(stat -c %s ${folder}/${part.file})"${dataKb === undefined ? "" : ` ${dataKb}`}`;
 }

@@ -41,21 +41,26 @@ import {
 } from "@opscrew/core";
 import {
   commonLabels,
+  k8sDatabaseName,
   k8sHoldName,
+  kubernetesDatabaseFacts,
   kubernetesTarget,
   loginsLoadNotes,
   RESTORE_KEY,
   type RestoreFile,
   renderRestoreEndJob,
   renderRestoreJob,
+  renderRestoreLookJob,
   restoreHeaderKey,
   type SnapshotPart,
+  setAsideIn,
   snapshotParts,
 } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan, kubernetesDatabases } from "@opscrew/plan-schema";
 import { z } from "zod";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { deployedImage, liveAppDeployment, resolveK8sClient } from "../provision/kubernetes-client";
+import { runningDatabaseImages } from "../provision/kubernetes-manifests";
 import type { UndoneRestore } from "./cloud-restore";
 import { placeText, requireReady, snapshotNow } from "./kubernetes";
 import {
@@ -225,6 +230,7 @@ async function endData(restore: Restore, keep: "before" | "snapshot"): Promise<v
     run: data.run,
     keep,
     addresses: await addressesOf(restore, data.databases.split(",")),
+    images: await runningDatabaseImages(client, run.plan),
   });
   const words = restoreJobWords(`run \`${undoCommand(run)}\``);
   await runSnapshotJob(client, namespace, job as K8sResource, words, wait);
@@ -272,7 +278,13 @@ export async function filesFor(
     const start = await bucketStart(run, bucket, object);
     const { header, replaces } = ageHeaderFor(start, identity, key.recipient);
     values[restoreHeaderKey(name)] = header;
-    files.push({ service: name, object, replaces, size: entry.size });
+    files.push({
+      service: name,
+      object,
+      replaces,
+      size: entry.size,
+      ...(entry.dataKb === undefined ? {} : { dataKb: entry.dataKb }),
+    });
   }
   return { files, values };
 }
@@ -283,7 +295,8 @@ async function load(
   { files, values }: { files: readonly RestoreFile[]; values: Record<string, string> },
 ): Promise<string[]> {
   const { run, client, namespace, data, wait } = restore;
-  const job = renderRestoreJob(run.plan, { run: data.run, files }) as K8sResource;
+  const images = await runningDatabaseImages(client, run.plan);
+  const job = renderRestoreJob(run.plan, { run: data.run, files, images }) as K8sResource;
   const words = restoreJobWords("run the restore again");
   const { log } = await runSnapshotJob(client, namespace, job, words, {
     ...wait,
@@ -292,6 +305,37 @@ async function load(
     },
   });
   return loginsLoadNotes(log);
+}
+
+/**
+ * Refuses a restore while the data an earlier one set aside is still in one of `parts`: its hold is gone,
+ * so nothing says any more which of the two the app needs.
+ */
+async function requireNothingAside(
+  place: ClusterPlace,
+  at: string,
+  parts: readonly SnapshotPart[],
+  again: string,
+): Promise<void> {
+  const { run, client, namespace, wait } = place;
+  const images = await runningDatabaseImages(client, run.plan);
+  for (const service of kubernetesDatabases(run.plan)) {
+    if (!parts.some(({ name }) => name === service.name)) continue;
+    const job = renderRestoreLookJob(run.plan, service, { run: at, images }) as K8sResource;
+    const words = restoreJobWords(`run \`${again}\``);
+    const { log } = await runSnapshotJob(client, namespace, job, words, wait);
+    const [name] = setAsideIn(log);
+    if (name === undefined) continue;
+    const { save, drop } = kubernetesDatabaseFacts(service).restore.byHand(name);
+    const exec = `kubectl exec -n ${namespace} ${k8sDatabaseName(run.plan, service)}-0 -c database --`;
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${service.name} still has the data an earlier restore set aside (${name}), and nothing says any more whether the app needs it. ${NOTHING_CHANGED}`,
+      {
+        hint: `With your admin login to the cluster, \`${exec} ${save} > ${name}.dump\` saves it on this computer, and \`${exec} ${drop}\` deletes it. Then run \`${again}\` again.`,
+      },
+    );
+  }
 }
 
 /** What belongs to `job` goes with it, also when nobody is left to delete it. */
@@ -398,8 +442,9 @@ export async function restoreInCluster(
     key: keyText,
   });
 
-  const stopping = options.stop?.();
   const at = snapshotIdAt(deps.clock.now());
+  await requireNothingAside({ run, client, namespace, wait }, at, parts, again);
+  const stopping = options.stop?.();
   const data: HoldData = {
     run: at,
     snapshot: id,
@@ -492,6 +537,18 @@ export async function restoreInCluster(
   };
 }
 
+/** How a database that can't start on a full volume gets room while the restore holds the app. */
+function fullVolumeText({ run, namespace, data }: Restore): string {
+  const held = data.databases.split(",");
+  const claims = kubernetesDatabases(run.plan)
+    .filter(({ name }) => held.includes(name))
+    .map((service) => k8sDatabaseName(run.plan, service));
+  const [first] = claims;
+  const claim = claims.length === 1 ? first : "<volume>";
+  const which = claims.length === 1 ? "" : ` (its volume is one of ${claims.join(", ")})`;
+  return ` If a database's volume is full, give it more room first${which}, when its storage class can: \`kubectl patch pvc ${claim} -n ${namespace} --type merge -p '{"spec":{"resources":{"requests":{"storage":"<size>Gi"}}}}'\`, and write the same size into target.databaseVolumes in the plan.`;
+}
+
 /** Puts the app back as it was after `cause`, and returns the error that says how it is. */
 async function backAfter(restore: Restore, cause: unknown): Promise<OpsCrewError> {
   const { run, client, namespace, hold } = restore;
@@ -513,7 +570,7 @@ async function backAfter(restore: Restore, cause: unknown): Promise<OpsCrewError
       "COMMAND_FAILED",
       `${why} OpsCrew could not put the app back as it was: ${errorMessage(error)} The app is stopped or stays held, and the data it had is still in its database.`,
       {
-        hint: `Once the cause is gone, run \`${undoCommand(run)}\`: the app then runs again on the data it had.${hint === undefined ? "" : ` ${hint}`}`,
+        hint: `Once the cause is gone, run \`${undoCommand(run)}\`: the app then runs again on the data it had.${fullVolumeText(restore)}${hint === undefined ? "" : ` ${hint}`}`,
         cause,
       },
     );

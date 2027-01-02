@@ -392,6 +392,8 @@ export function register(program: Command, ctx: CliContext): void {
           flags.namespace,
           image,
         );
+        // A restore may have begun while the snapshot was taken, or while this waited for its turn.
+        await assertNotHeld(client, flags.namespace, owner, "nothing was deployed");
         const jobResult = await runReleaseJob(client, flags.namespace, jobManifest, wait);
         ctx.stdout(
           ctx.redactor.redact(

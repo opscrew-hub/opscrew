@@ -114,6 +114,9 @@ describe("the hold on an app in a cluster", () => {
     await expect(takeK8sHold(client, NAMESPACE, OWNER, hold)).rejects.toMatchObject({
       hint: expect.stringContaining("opscrew restore --undo"),
     });
+    await expect(assertNotHeld(client, NAMESPACE, OWNER)).rejects.toMatchObject({
+      hint: expect.stringContaining("`opscrew restore --undo --env prod`"),
+    });
     await updateK8sHold(client, NAMESPACE, taken, { phase: "loaded" });
     const live = await readK8sHold(client, NAMESPACE, OWNER);
     expect(live).toMatchObject({ uid: taken.uid, data: { run: "1", phase: "loaded" } });
@@ -148,6 +151,8 @@ describe("the app's pods while it is held", () => {
         object("CronJob", "shop-nightly", "cron", { spec: { schedule: "0 0 * * *" } }),
         object("CronJob", "shop-off", "cron", { spec: { suspend: true } }),
         object("Pod", "shop-db-db-0", "database", { status: { phase: "Running" } }),
+        object("Pod", "shop-drill-1", "drill", { status: { phase: "Running" } }),
+        object("Pod", "shop-drill-check-1", "drill-check", { status: { phase: "Running" } }),
         object("Pod", "shop-done", "cron", { status: { phase: "Succeeded" } }),
       ],
       options,

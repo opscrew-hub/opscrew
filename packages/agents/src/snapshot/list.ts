@@ -248,6 +248,12 @@ async function bucketEntries(
   };
 }
 
+/** The variables a command that never asks reads the key of the copies from. */
+const offsiteKeyNames = (plan: SnapshotRun["plan"]): string =>
+  snapshotOffsiteOf(plan)?.provider === "sftp"
+    ? OFFSITE_SFTP_KEY_VAR
+    : Object.values(OFFSITE_KEY_VARS).join(" and ");
+
 /** The newest copy of a cluster's snapshot by its id, for `status`: no key opens it here. */
 export async function newestClusterCopy(run: SnapshotRun): Promise<NewestCopy> {
   try {
@@ -258,11 +264,9 @@ export async function newestClusterCopy(run: SnapshotRun): Promise<NewestCopy> {
   } catch (error) {
     if (!isUserFacingError(error)) throw error;
     if (error instanceof OpsCrewError && error.code === "CREDENTIALS_MISSING") {
-      const names =
-        snapshotOffsiteOf(run.plan)?.provider === "sftp"
-          ? OFFSITE_SFTP_KEY_VAR
-          : Object.values(OFFSITE_KEY_VARS).join(" and ");
-      return { unread: `it has no key for them. Set ${names} in the environment to see them.` };
+      return {
+        unread: `it has no key for them. Set ${offsiteKeyNames(run.plan)} in the environment to see them.`,
+      };
     }
     return { unread: errorText(error) };
   }
@@ -282,9 +286,11 @@ async function readableBucket(
   } catch (error) {
     if (!(error instanceof OpsCrewError)) throw error;
     if (error.code !== "CREDENTIALS_MISSING" && error.code !== "PHASE_PRECONDITION") throw error;
-    run.deps.reporter.warn(
-      `The off-server ${offsiteNoun(run.plan)} is not read: ${error.message}${error.hint === undefined ? "" : ` ${error.hint}`}`,
-    );
+    const why =
+      error.code === "CREDENTIALS_MISSING"
+        ? `this computer has no key for it. Set ${offsiteKeyNames(run.plan)} in the environment to see its copies.`
+        : `${error.message}${error.hint === undefined ? "" : ` ${error.hint}`}`;
+    run.deps.reporter.warn(`The off-server ${offsiteNoun(run.plan)} is not read: ${why}`);
     return undefined;
   }
 }

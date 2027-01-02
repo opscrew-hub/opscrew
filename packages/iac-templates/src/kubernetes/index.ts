@@ -12,7 +12,9 @@ import {
   type KubernetesDatabaseImages,
   k8sDatabaseFile,
   k8sDatabaseSecret,
+  kubernetesDatabaseFacts,
   renderKubernetesDatabases,
+  setAsideName,
 } from "./databases";
 import {
   type KubernetesDrill,
@@ -42,7 +44,9 @@ import {
   type RestoreFile,
   renderRestoreEndJob,
   renderRestoreJob,
+  renderRestoreLookJob,
   restoreHeaderKey,
+  setAsideIn,
 } from "./restore";
 import {
   K8S_SNAPSHOT_RESULT,
@@ -91,11 +95,11 @@ import {
 export {
   assertHpaContainerRequests,
   assertPinnedImageDigest,
+  CUT_OFF_ADDRESSES,
+  type CutOffAddress,
   commonLabels,
   containerResources,
   containerSecurityContext,
-  CUT_OFF_ADDRESSES,
-  type CutOffAddress,
   type DatabasePasswords,
   DEFAULT_K8S_MEMORY_MB,
   firstDeployImage,
@@ -128,6 +132,7 @@ export {
   k8sReleaseSecretName,
   k8sTunnelSecretName,
   k8sWorkloadName,
+  kubernetesDatabaseFacts,
   kubernetesDrillEnd,
   kubernetesTarget,
   NETWORK_POLICY_CNI_WARNING,
@@ -149,6 +154,7 @@ export {
   renderReleaseJob,
   renderRestoreEndJob,
   renderRestoreJob,
+  renderRestoreLookJob,
   renderSnapshotCronJob,
   renderSnapshotJob,
   renderWebDeployment,
@@ -157,6 +163,8 @@ export {
   restoreHeaderKey,
   sanitizeK8sName,
   selectorLabels,
+  setAsideIn,
+  setAsideName,
   snapshotCron,
   snapshotJobFor,
   type WorkloadRenderOptions,
