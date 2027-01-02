@@ -8,6 +8,7 @@
  * modules say who gets one, and the addresses come back in {@link PRIVATE_ADDRESSES_OUTPUT}.
  */
 import {
+  APP_SERVER,
   type CloudProvider,
   type DeployPlan,
   isCloudProvider,
@@ -34,7 +35,11 @@ export function privateNetworkServers(
   if (provider === undefined || !isCloudProvider(provider)) return undefined;
   const assigned = assignedNetwork(provider) !== undefined;
   if (!assigned && privateNetworkModule(provider) === undefined) return undefined;
-  const servers: Record<string, string | undefined> = { ...joinedServers(plan, provider) };
+  // A server taken out of the plan is gone, and its address is free again.
+  const kept = new Set([APP_SERVER, ...(plan.servers ?? []).map(({ name }) => name)]);
+  const servers: Record<string, string | undefined> = Object.fromEntries(
+    Object.entries(joinedServers(plan, provider)).filter(([name]) => kept.has(name)),
+  );
   if (managed) {
     const addresses = allocateLoadBalancerPrivateIps(plan) ?? {};
     const joins = stage === "join" ? joining : webServers(plan);
@@ -85,13 +90,17 @@ function byServer(
 }
 
 /**
- * The root wiring of the private network, or undefined without one. `moduleOf` names the root's
- * server module of a server at a provider, and undefined for a server it doesn't render.
+ * The root wiring of the private network, or undefined without one. `serverOf` names the root's
+ * server module of a server at a provider and the variable with its location, and is undefined for
+ * a server it doesn't render.
  */
 export function privateNetworkRoot(
   plan: DeployPlan,
   ctx: RenderContext,
-  moduleOf: (server: string, provider: CloudProvider) => string | undefined,
+  serverOf: (
+    server: string,
+    provider: CloudProvider,
+  ) => { module: string; location: string } | undefined,
 ): PrivateNetworkRoot | undefined {
   const stage = effectiveLoadBalancerStage(plan, ctx.loadBalancerStage);
   const placed = privateNetworkServers(plan, stage, ctx.privateNetworkJoin);
@@ -99,8 +108,8 @@ export function privateNetworkRoot(
   const { provider } = placed;
   const assigned = assignedNetwork(provider);
   const rendered = Object.entries(placed.servers).flatMap(([name, privateIp]) => {
-    const module = moduleOf(name, provider);
-    return module === undefined ? [] : [{ name, module, privateIp }];
+    const server = serverOf(name, provider);
+    return server === undefined ? [] : [{ name, ...server, privateIp }];
   });
   if (rendered.length === 0) return undefined;
   if (assigned !== undefined) {
@@ -121,7 +130,8 @@ export function privateNetworkRoot(
   const servers = rendered.flatMap(({ privateIp, ...server }) =>
     privateIp === undefined ? [] : [{ ...server, privateIp }],
   );
-  if (spec === undefined || servers.length === 0) return undefined;
+  const first = servers.find(({ name }) => name === APP_SERVER) ?? servers[0];
+  if (spec === undefined || first === undefined) return undefined;
   const { macAddress } = spec;
   return {
     provider,
@@ -133,7 +143,7 @@ export function privateNetworkRoot(
       ],
       name: "private_network",
       source: spec.name,
-      args: spec.arguments({ servers }),
+      args: spec.arguments({ servers, location: first.location }),
     }),
     outputs:
       macAddress === undefined

@@ -3835,6 +3835,13 @@ const DeployPlanFieldsSchema = z.strictObject({
            * `:18091` once every web server is listening there.
            */
           healthGate: z.enum(["prepare", "active"]).optional(),
+          /**
+           * The run of this stage hasn't finished (126): it stopped after its infrastructure, before
+           * the servers' own plans or its files, so the next run does the same stage again. Only
+           * ever on this computer: a finished run takes it out before it commits the plan, and a
+           * record without it is of a run that finished.
+           */
+          unfinished: z.literal(true).optional(),
         })
         .optional(),
       /**
@@ -3847,6 +3854,12 @@ const DeployPlanFieldsSchema = z.strictObject({
         .strictObject({
           provider: CloudProviderSchema,
           servers: z.record(z.string(), z.ipv4()),
+          /**
+           * The running server a run was restarting to join it, where the app was healthy before. A
+           * run that stopped then leaves it here, so the next one brings this server back and waits
+           * for its health before another restarts. Only ever on this computer.
+           */
+          joining: z.string().optional(),
         })
         .optional(),
       /**

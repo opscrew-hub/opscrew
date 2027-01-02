@@ -20,6 +20,7 @@ import {
 import { edgeProvider } from "@opscrew/edge-providers";
 import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import {
+  APP_COPY_PROXY_PORT,
   additionsPath,
   agentVariables,
   allocateLoadBalancerPrivateIps,
@@ -36,7 +37,6 @@ import {
   KAMAL_PROXY_MEMORY_MB,
   loadBalancerCertificateName,
   makesIpv6Network,
-  PRIVATE_INTERFACES_OUTPUT,
   previewRecipeDir,
   proxyingEdge,
   renderBackups,
@@ -434,16 +434,22 @@ import {
 } from "./linuxgsm";
 import {
   applyLoadBalancerPrivateFilters,
+  balancerServerChanges,
   deleteLoadBalancerOriginCertificate,
   detectLoadBalancerProbeCidr,
   ensureLoadBalancerOriginCertificate,
+  finishedLoadBalancer,
+  hasPrivateFilters,
   type LoadBalancerCertResult,
   loadBalancerApprovalNote,
   loadBalancerCertificateDeletionHash,
+  loadBalancerCertificateUploadHashes,
   loadBalancerHealthGateStageForRun,
   loadBalancerNextStepNote,
   loadBalancerStageForRun,
+  preparesAgainNote,
   recordedLoadBalancer,
+  removedLoadBalancer,
   uploadsCertificate,
   verifyLoadBalancerGateReady,
   verifyLoadBalancerHealthy,
@@ -551,9 +557,9 @@ import {
   joinNextStepNote,
   joinRun,
   joinTurn,
-  setsUpInterface,
   withAssigned,
   withJoined,
+  withJoining,
 } from "./private-network";
 import { promotionNotRecorded, publishPromotionDuringMove } from "./promotion";
 import {
@@ -1657,10 +1663,12 @@ async function provisionFlow(
     if (!planOnly) left = undefined;
     return outcome;
   };
-  // Likewise the deletion of a certificate the app's load balancer used.
+  // Likewise the deletion of a certificate the app's load balancer used, and the upload of its own.
   const recordedLb = plan.deployment.loadBalancer;
   const certificateHash =
     recordedLb === undefined ? undefined : loadBalancerCertificateDeletionHash(plan, recordedLb);
+  const uploadHashes =
+    ownServer || previews ? [] : await loadBalancerCertificateUploadHashes(deps, plan);
   // The saved infrastructure plans the `--approve` hashes name (applied instead of planning again).
   const saved = await savedInfrastructureHashes(deps, options, plan, [
     ...cloudflarePlanHashes(shared),
@@ -1668,6 +1676,7 @@ async function provisionFlow(
     ...dnssrvHashes,
     ...(left?.planHash === undefined ? [] : [left.planHash]),
     ...(certificateHash === undefined ? [] : [certificateHash]),
+    ...uploadHashes,
   ]);
   const approveHash = saved.apply;
   const approvedPlan =
@@ -2046,11 +2055,32 @@ async function provisionFlow(
   // Each `opscrew provision` executes AT MOST ONE cutover stage (`prepare` -> deploy -> `active`,
   // or `rollback` -> deploy + DNS TTL -> `edge`).
   const previousLb = plan.deployment.loadBalancer;
-  const lbCutover = !ownServer && !previews ? loadBalancerStageForRun(plan) : undefined;
+  let lbCutover = !ownServer && !previews ? loadBalancerStageForRun(plan) : undefined;
   // Before the balancer, a running server that can't join its private network without a restart
   // joins it, one a run (126, FR-12605).
   const lbOutputsBefore = () =>
     infrastructureOutputs(deps, plan, { engine: async () => engine, engineEnv });
+  // Nothing waits for a server that isn't there: the run that makes it again would never start.
+  const lbServerChanges = async () => {
+    const { provider } = plan.target;
+    const servers =
+      services.provider !== undefined || !isCloudProvider(provider)
+        ? services.provider?.servers
+        : vpsConnector(provider, deps).servers;
+    return balancerServerChanges(
+      plan,
+      await lbOutputsBefore(),
+      servers,
+      serverRecord.lostServers,
+    );
+  };
+  if (lbCutover === "active" && previousLb?.stage === "prepare") {
+    const changes = await lbServerChanges();
+    if (changes.missing.length + changes.removed.length > 0) {
+      lbCutover = "prepare";
+      deps.reporter.info(preparesAgainNote(changes));
+    }
+  }
   const joining =
     lbCutover === "prepare" || lbCutover === "active"
       ? await joinTurn(plan, lbOutputsBefore)
@@ -2058,8 +2088,19 @@ async function provisionFlow(
   const joinStep =
     joining === undefined
       ? undefined
-      : joinRun(deps, { plan, turn: joining, services, command, phase });
+      : joinRun(deps, {
+          plan,
+          turn: joining,
+          record: async () => {
+            plan = withJoining(plan, joining);
+            await writePlanIfChanged(deps, persisted(plan));
+          },
+          services,
+          command,
+          phase,
+        });
   await joinStep?.check();
+  if (options.planOnly !== true) await joinStep?.resume();
   const lbStage = joining === undefined ? lbCutover : "join";
   if (
     joining === undefined &&
@@ -2069,25 +2110,8 @@ async function provisionFlow(
   ) {
     plan = withAssigned(plan, await lbOutputsBefore());
   }
-  const lbHealthGate =
-    !ownServer && !previews ? loadBalancerHealthGateStageForRun(plan) : undefined;
+  let lbHealthGate = !ownServer && !previews ? loadBalancerHealthGateStageForRun(plan) : undefined;
   const lbManaged = lbStage !== undefined && (lbStage !== "edge" || previousLb !== undefined);
-  if (commits && lbStage === "active" && setsUpInterface(plan)) {
-    // One that undid itself in the run before, without which no target answers.
-    const outputs = await lbOutputsBefore();
-    if (outputs?.[PRIVATE_INTERFACES_OUTPUT] !== undefined) {
-      const again = await applyPrivateInterfaces(
-        deps,
-        plan,
-        plan.deployment.privateNetwork?.servers ?? {},
-        outputs,
-        { plan, services, ownRun, extraOwn, command, phase, planOnly: false },
-      );
-      for (const { approval } of again) {
-        if (approval !== undefined) approvals.push(approvalEntry(approval));
-      }
-    }
-  }
   if (lbStage === "active" && previousLb?.stage === "prepare") {
     const lbOutputs =
       (await infrastructureOutputs(deps, plan, { engine: async () => engine, engineEnv })) ??
@@ -2095,11 +2119,27 @@ async function provisionFlow(
     const lbIpv4 = stringOutput(lbOutputs, "load_balancer_ipv4");
     await verifyLoadBalancerHealthy(deps, plan, previousLb, lbIpv4, services, command);
   }
-  if (lbStage === "active" && lbHealthGate === "active" && previousLb?.stage === "active") {
-    await verifyLoadBalancerGateReady(deps, plan, previousLb, services, command);
+  // Only the switch of the check waits for every server's gate: a balancer that checks it already
+  // takes a server that doesn't answer out itself.
+  if (
+    lbStage === "active" &&
+    lbHealthGate === "active" &&
+    previousLb?.stage === "active" &&
+    previousLb.healthGate !== "active"
+  ) {
+    const { missing } = await lbServerChanges();
+    if (missing.length > 0) {
+      lbHealthGate = "prepare";
+      deps.reporter.info(
+        `The load balancer keeps checking port ${APP_COPY_PROXY_PORT} in this run, which makes ${listText(missing)} again first.`,
+      );
+    } else {
+      await verifyLoadBalancerGateReady(deps, plan, previousLb, services, command);
+    }
   }
-  if (lbStage === "edge" && previousLb !== undefined) {
-    await verifyReadyToDestroyLoadBalancer(deps, plan, previousLb, services, command);
+  if (lbStage === "edge" && previousLb?.id !== undefined) {
+    const { missing } = await lbServerChanges();
+    await verifyReadyToDestroyLoadBalancer(deps, plan, previousLb, services, command, missing);
   }
   let lbCert: LoadBalancerCertResult | undefined;
   if (
@@ -3376,7 +3416,8 @@ async function provisionFlow(
       const hadCert =
         previousLb.certificateId !== undefined || previousLb.certificateName !== undefined;
       if (applied.applied || certDel.deleted || !hadCert) {
-        plan = withLoadBalancerRecord(plan, undefined);
+        // The servers' filters go later in this run; one that stops there goes on with them next time.
+        plan = withLoadBalancerRecord(plan, removedLoadBalancer(previousLb));
         await writePlanIfChanged(deps, persisted(plan));
       }
     } else {
@@ -3752,7 +3793,7 @@ async function provisionFlow(
           plan,
           planOnly: false,
         })
-      : lbStage === "edge" && previousLb?.id !== undefined
+      : lbStage === "edge" && hasPrivateFilters(previousLb)
         ? await applyLoadBalancerPrivateFilters(deps, plan, "remove", lbServerPrivateIps, {
             ...serverPlansInput,
             plan,
@@ -4201,6 +4242,21 @@ async function provisionFlow(
     }
   }
 
+  // Everything of the load balancer's stage is done but the files the deploy needs: the plan they are
+  // published with has a finished record, and a run that can't publish them does the stage again.
+  const lbUnpublished = plan.deployment.loadBalancer;
+  plan = finishedLoadBalancer(plan);
+  const publishing = async <T>(publish: () => Promise<T>): Promise<T> => {
+    try {
+      return await publish();
+    } catch (error) {
+      if (lbUnpublished?.unfinished === true) {
+        await writePlanIfChanged(deps, persisted(withLoadBalancerRecord(plan, lbUnpublished)));
+      }
+      throw error;
+    }
+  };
+
   // What this run provisioned, as it is committed, and with which OpsCrew, which
   // `opscrew workflows update` compares the plan with. For games, also record the deployed game
   // runtime so the migration guard can trust it directly without looking at HEAD (#632).
@@ -4244,7 +4300,7 @@ async function provisionFlow(
     : undefined;
   const published =
     gitPlatform !== undefined
-      ? await publishPlatformDeployment(deps, {
+      ? await publishing(() => publishPlatformDeployment(deps, {
           git,
           setup: gitPlatform,
           plan: persisted(plan),
@@ -4256,8 +4312,8 @@ async function provisionFlow(
           ...(recoveryCopy !== undefined ? { recoveryCopy } : {}),
           ...(firstKey?.store !== undefined ? { firstKey: firstKey.store } : {}),
           agentNote: agentPullRequestParagraph(agent, connectionNames ?? agentVariables(plan)),
-        })
-      : await publishDeployment(deps, {
+        }))
+      : await publishing(() => publishDeployment(deps, {
           git,
           github: github as GitHubSetup,
           plan: persisted(plan),
@@ -4270,7 +4326,7 @@ async function provisionFlow(
           ...(recovery !== undefined ? { recovery } : {}),
           ...(recoveryCopy !== undefined ? { recoveryCopy } : {}),
           agentNote: agentPullRequestParagraph(agent, connectionNames),
-        });
+        }));
   plan = published.plan;
   // No first deploy for a preview environment: its previews come from pull requests.
   const pushPaths = previews

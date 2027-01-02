@@ -19,7 +19,8 @@ const GOLDEN_INIT_FIX: Readonly<Record<string, string>> = {
   kamatera:
     "In Kamatera's console, open API → Keys and create a key, then set KAMATERA_API_CLIENT_ID to its access key and KAMATERA_API_SECRET to its secret key. Kamatera's steps: https://www.kamatera.com/knowledgebase/how-to-deploy-terraform-on-a-kamatera-vps/. A key can't be limited: it can do everything on your Kamatera account, so a separate Kamatera account for OpsCrew is the safest.",
   linode:
-    "Create a Personal Access Token at https://cloud.linode.com/profile/tokens with Linodes (Read/Write), Firewalls (Read/Write), Images (Read/Write) and Account (Read Only), then export LINODE_TOKEN.",
+    // With NodeBalancers since feature 126.
+    "Create a Personal Access Token at https://cloud.linode.com/profile/tokens with Linodes (Read/Write), Firewalls (Read/Write), Images (Read/Write) and Account (Read Only), and with NodeBalancers (Read/Write) for an app with a load balancer, then export LINODE_TOKEN.",
   vultr:
     "Create an API key at https://my.vultr.com/settings/#settingsapi, allow your machine's IP under Access Control (or Allow All IPv4/IPv6 for CI/roaming), and set VULTR_API_KEY to it.",
   scaleway:

@@ -8,6 +8,7 @@ import { renderInfra } from "../infra";
 import type { LoadBalancerStage } from "../types";
 import { allocateLoadBalancerPrivateIps, effectiveLoadBalancerStage } from "./index";
 import { existingServersToJoin } from "./join";
+import { privateNetworkServers } from "./private-network";
 
 const facts = vi.hoisted(() => ({
   // Off while the registry checks the real definitions, which have no balancer for Kamatera.
@@ -78,8 +79,9 @@ vi.mock("@opscrew/providers", async (importOriginal) => {
                 name: "made-up-private-network",
                 files: files("network"),
                 range: "10.126.1.0/24",
-                arguments: ({ servers }) => [
+                arguments: ({ servers, location }) => [
                   ["servers", JSON.stringify(servers.map(({ module }) => module))],
+                  ["location", location],
                 ],
                 serverArguments: ({ privateIp }) => [["private_ip", JSON.stringify(privateIp)]],
                 macAddress: (module) => `module.${module}.private_mac`,
@@ -197,6 +199,35 @@ describe("the private network behind a managed load balancer (126)", () => {
     expect(
       root(plan({ balancer: false, deployment: { ...DEPLOYED, ...other } })).modules.size,
     ).toBe(0);
+  });
+
+  it("lies where its servers are, also after the app moved to another provider", () => {
+    const servers = { app: "10.126.1.10", web2: "10.126.1.11" };
+    const here = plan({ balancer: false, deployment: { ...DEPLOYED, ...joined(servers) } });
+    expect(root(here).main).toMatch(/location += var\.location\n/);
+    const { samples } = cloudProvider("linode");
+    const moved = DeployPlanSchema.parse({
+      ...here,
+      target: {
+        ...here.target,
+        provider: "linode",
+        location: samples.location,
+        serverType: samples.serverType,
+      },
+    });
+    const { main } = root(moved);
+    const network = main.slice(main.indexOf('module "private_network"')).split("\n}")[0] ?? "";
+    expect(network).toContain('servers = ["server_web2"]');
+    expect(network).toMatch(/location += var\.web2_location$/m);
+  });
+
+  it("forgets a server that left the plan, whose address is free again", () => {
+    const servers = { app: "10.126.1.10", web2: "10.126.1.11", web3: "10.126.1.12" };
+    const p = plan({ deployment: { ...DEPLOYED, ...joined(servers) } });
+    expect(privateNetworkServers(p, "prepare")?.servers).toEqual({
+      app: "10.126.1.10",
+      web2: "10.126.1.11",
+    });
   });
 
   it("gives the certificate's id to the module once it is uploaded", () => {

@@ -82,7 +82,7 @@ export function ovhcloudConnector(deps: ProviderConnectorDeps): OvhcloudConnecto
     credentials: OVHCLOUD_CREDENTIALS,
     configured: client !== undefined,
     servers: client === undefined ? undefined : ovhcloudServerApi(client, { redactor, sleep, now }),
-    loadBalancers: client === undefined ? undefined : ovhcloudLoadBalancerApi(client, sleep),
+    loadBalancers: client === undefined ? undefined : ovhcloudLoadBalancerApi(client, sleep, redactor),
     catalog: () => {
       catalog ??=
         client === undefined

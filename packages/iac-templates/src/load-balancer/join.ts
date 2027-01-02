@@ -60,6 +60,11 @@ export function joinedServers(
   return recorded?.provider === provider ? recorded.servers : {};
 }
 
+/** Whether the app's servers were made and not destroyed since. */
+export function serversExist({ deployment }: Pick<DeployPlan, "deployment">): boolean {
+  return deployment.lastApplyAt !== undefined && deployment.destroyedAt === undefined;
+}
+
 /**
  * The web servers that already run and still have to join the private network where joining
  * restarts them (FR-12605), in the order they do: the copies first, the main server last. None for
@@ -73,7 +78,7 @@ export function existingServersToJoin(
 ): string[] {
   const { provider } = plan.target;
   if ((loadBalancerFacts(provider)?.join.restart ?? "none") === "none") return [];
-  if (existing === undefined && plan.deployment.lastApplyAt === undefined) return [];
+  if (existing === undefined && !serversExist(plan)) return [];
   const joined = joinedServers(plan, provider);
   const left = webServers(plan).filter(
     (name) => joined[name] === undefined && (existing === undefined || existing.includes(name)),

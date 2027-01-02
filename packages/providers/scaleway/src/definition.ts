@@ -224,9 +224,9 @@ export const definition: BuiltInCloudProviderDefinition = {
         name: "scaleway-private-network",
         files: PRIVATE_NETWORK_MODULE_FILES,
         range: LB_RANGE,
-        arguments: ({ servers }) => [
+        arguments: ({ servers, location }) => [
           ["app_name", "var.app_name"],
-          ["location", "var.location"],
+          ["location", location],
           ["range", JSON.stringify(LB_RANGE)],
           [
             "servers",

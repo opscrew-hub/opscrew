@@ -13,6 +13,7 @@ import {
   joinTurn,
   withAssigned,
   withJoined,
+  withJoining,
 } from "./private-network";
 import type { ProvisionServices } from "./types";
 
@@ -23,7 +24,20 @@ const facts = vi.hoisted(() => ({
   // True for a provider that chooses the servers' private addresses itself.
   assigned: false,
 }));
-const app = vi.hoisted(() => ({ down: new Set<string>(), waited: [] as string[] }));
+const app = vi.hoisted(() => ({
+  down: new Set<string>(),
+  waited: [] as string[],
+  /** The copies the autoscaler keeps stopped. */
+  scaledIn: new Set<string>(),
+}));
+
+vi.mock("../scaling/copies", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../scaling/copies")>()),
+  planScalesCopies: () => app.scaledIn.size > 0,
+  readAutoscalerLog: async () => ({ entries: [] }),
+  copyIntent: (_plan: unknown, _log: unknown, _process: string, server: string) =>
+    app.scaledIn.has(server) ? "stopped" : "run",
+}));
 
 vi.mock("../retarget/server-ops", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../retarget/server-ops")>()),
@@ -124,7 +138,14 @@ vi.mock("@opscrew/providers", async (importOriginal) => {
   return { ...actual, cloudProvider: (id: string) => withBalancer(actual.cloudProvider(id)) };
 });
 
-function plan(edit: { joined?: Record<string, string>; id?: string } = {}): DeployPlan {
+function plan(
+  edit: {
+    joined?: Record<string, string>;
+    id?: string;
+    joining?: string;
+    destroyed?: boolean;
+  } = {},
+): DeployPlan {
   const base = testPlan({ domain: "shop.example.com", deployed: true });
   const { samples } = cloudProvider("kamatera");
   const target = {
@@ -144,7 +165,14 @@ function plan(edit: { joined?: Record<string, string>; id?: string } = {}): Depl
       ...base.deployment,
       ...(edit.joined === undefined
         ? {}
-        : { privateNetwork: { provider: "kamatera", servers: edit.joined } }),
+        : {
+            privateNetwork: {
+              provider: "kamatera",
+              servers: edit.joined,
+              ...(edit.joining === undefined ? {} : { joining: edit.joining }),
+            },
+          }),
+      ...(edit.destroyed === true ? { destroyedAt: "2027-01-01T00:00:00.000Z" } : {}),
       ...(edit.id === undefined ? {} : { loadBalancer: { id: edit.id, stage: "active" } }),
     },
     network: {
@@ -197,6 +225,32 @@ describe("joinTurn", () => {
       code: "PHASE_PRECONDITION",
       message: expect.stringContaining("Nothing was changed"),
     });
+  });
+});
+
+describe("a turn after a run that stopped, or after destroy", () => {
+  it("is the server's whose restart didn't finish, before any other", async () => {
+    const turn = await joinTurn(plan({ joined: {}, joining: "web3" }), state("web2", "web3"));
+    expect(turn).toMatchObject({ server: "web3", after: ["web2", "app"], resumed: true });
+  });
+
+  it("ends with the record of the server that joined", async () => {
+    const turn = (await joinTurn(plan(), state("web2", "web3"))) as JoinTurn;
+    const during = withJoining(plan(), turn);
+    expect(during.deployment.privateNetwork).toEqual({
+      provider: "kamatera",
+      servers: {},
+      joining: "web2",
+    });
+    expect(withJoined(during, "join", {}, turn.joins).deployment.privateNetwork).toEqual({
+      provider: "kamatera",
+      servers: { web2: "10.126.1.11" },
+    });
+  });
+
+  it("is none for an app that was destroyed: its new servers join when they are made", async () => {
+    expect(await joinTurn(plan({ destroyed: true }), async () => ({}))).toBeUndefined();
+    expect(await joinTurn(plan({ destroyed: true }), async () => undefined)).toBeUndefined();
   });
 });
 
@@ -268,6 +322,8 @@ describe("joinRun", () => {
   ) {
     app.down.clear();
     app.waited = [];
+    app.scaledIn.clear();
+    const recorded: string[] = [];
     addresses = [];
     const approvals = new ScriptedApprovalHandler();
     const deps = await createTestPhaseDeps({ approvalHandler: approvals });
@@ -289,11 +345,12 @@ describe("joinRun", () => {
     const join = joinRun(deps, {
       plan: plan(),
       turn: { ...TURN, ...turn },
+      record: async () => void recorded.push(calls.join()),
       services,
       command: "opscrew provision",
       phase: "provision",
     });
-    return { join, calls, approvals };
+    return { join, calls, approvals, recorded };
   }
 
   it("shuts the server down before the apply and starts it after, also when the apply failed", async () => {
@@ -322,6 +379,61 @@ describe("joinRun", () => {
       message: expect.stringContaining("doesn't answer on web3"),
     });
     expect(calls).toEqual([]);
+  });
+
+  it("refuses to restart the main server too while a copy doesn't answer", async () => {
+    const { join } = await run({ server: "app", after: [] });
+    app.down.add("web2");
+    await expect(join.check()).rejects.toMatchObject({
+      message: expect.stringContaining("doesn't answer on web2"),
+    });
+  });
+
+  it("doesn't wait for a copy that the autoscaler keeps stopped", async () => {
+    const { join, calls } = await run();
+    app.down.add("web3");
+    app.scaledIn.add("web3");
+    await join.check();
+    await join.beforeApply();
+    expect(calls).toEqual(["off id-shop-web2"]);
+  });
+
+  it("checks that the server of a stopped copy is back, without waiting for the app", async () => {
+    const { join, recorded } = await run();
+    app.down.add("web2");
+    app.scaledIn.add("web2");
+    await join.check();
+    await join.beforeApply();
+    await join.start();
+    await join.restart(true, {});
+    await join.healthy();
+    expect(app.waited).toEqual([]);
+    expect(recorded).toEqual([]);
+    // While the copies that run don't answer, it isn't restarted either.
+    app.down.add("web3");
+    await expect(join.check()).rejects.toMatchObject({
+      message: expect.stringContaining("doesn't answer on web3"),
+    });
+  });
+
+  it("records the turn before the shutdown, and a next run brings the server back first", async () => {
+    const before = await run();
+    await before.join.check();
+    await before.join.resume();
+    expect(before.calls).toEqual([]);
+    await before.join.beforeApply();
+    expect(before.recorded).toEqual([""]);
+
+    // That run was killed: the app doesn't answer there, and nobody else's state matters now.
+    const next = await run({ resumed: true });
+    app.down.add("web2");
+    app.down.add("web3");
+    await next.join.check();
+    await next.join.resume();
+    expect(next.calls).toEqual(["on id-shop-web2"]);
+    await next.join.restart(false, {});
+    await next.join.healthy();
+    expect(app.waited).toEqual(["web2"]);
   });
 
   it("restarts after the apply where that connects the server, and not once it is connected", async () => {

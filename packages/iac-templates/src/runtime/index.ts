@@ -688,7 +688,7 @@ export function renderServerCompose(
     const proxyPorts = [
       ...(wgIp !== undefined ? [`${wgIp}:${APP_COPY_PROXY_PORT}:80`] : []),
       ...(lbBind === undefined ? [] : [`${lbBind.bindAddress}:${lbBind.port}:80`]),
-      ...(check === "own"
+      ...(lbBind !== undefined && check === "own"
         ? [
             `${lbBind.bindAddress}:${APP_COPY_HEALTH_GATE_PORT}:${APP_COPY_HEALTH_GATE_CONTAINER_PORT}`,
           ]

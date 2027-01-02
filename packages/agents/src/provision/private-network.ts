@@ -29,7 +29,14 @@ import {
   type RemoteExec,
   type ServerSnapshotApi,
 } from "@opscrew/contracts";
-import { canonicalJson, errorText, listText, OpsCrewError, sha256Hex } from "@opscrew/core";
+import {
+  canonicalJson,
+  errorText,
+  isUserFacingError,
+  listText,
+  OpsCrewError,
+  sha256Hex,
+} from "@opscrew/core";
 import {
   appDir,
   assignedNetwork,
@@ -40,6 +47,7 @@ import {
   PRIVATE_INTERFACES_OUTPUT,
   privateNetworkModule,
   privateNetworkServers,
+  serversExist,
 } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan, isCloudProvider, webServers } from "@opscrew/plan-schema";
 import { z } from "zod";
@@ -48,9 +56,11 @@ import { isDataEncrypted, runUnlockScript } from "../crypt";
 import { destroyTexts } from "../destroy/texts";
 import { planProvider, providerProfile, vpsConnector } from "../providers";
 import { isAppReady, waitAppReady } from "../retarget/server-ops";
+import { copyIntent, planScalesCopies, readAutoscalerLog } from "../scaling/copies";
 import { approveAndApplyHostPlan, type HostPlanOutcome } from "../shared";
 import { cloudServerName, loginShell } from "../shared/servers";
 import { pollUntil } from "../shared/wait";
+import { serverShell } from "../status/servers";
 import { readDataKey } from "./data-encryption";
 import { type LoadBalancerStage, resolveLoadBalancerApi } from "./load-balancer";
 import { extraServerOutputs, type ServerHostPlansInput, serverForNetwork } from "./servers";
@@ -63,6 +73,8 @@ export interface JoinTurn {
   after: readonly string[];
   /** What this run puts in the network: this server, and the web servers it makes. */
   joins: readonly string[];
+  /** A run before this one stopped while it restarted the server, whose app was healthy before. */
+  resumed?: true;
   /** Its private address; absent where the provider chooses it, which says so after the apply. */
   privateIp?: string;
   restart: "reboot" | "stop";
@@ -89,8 +101,13 @@ export async function joinTurn(
   const existing =
     extra === undefined
       ? undefined
-      : [...(plan.deployment.lastApplyAt !== undefined ? [APP_SERVER] : []), ...Object.keys(extra)];
-  const [server, ...after] = existingServersToJoin(plan, existing);
+      : [...(serversExist(plan) ? [APP_SERVER] : []), ...Object.keys(extra)];
+  const left = existingServersToJoin(plan, existing);
+  const { joining } = plan.deployment.privateNetwork ?? {};
+  const resumed = joining !== undefined && left.includes(joining);
+  const [server, ...after] = resumed
+    ? [joining, ...left.filter((name) => name !== joining)]
+    : left;
   if (server === undefined) return undefined;
   if (plan.deployment.loadBalancer?.id !== undefined) {
     const { displayName } = providerProfile(planProvider(plan));
@@ -112,6 +129,7 @@ export async function joinTurn(
     server,
     after,
     joins,
+    ...(resumed ? { resumed } : {}),
     ...(privateIp === undefined ? {} : { privateIp }),
     restart: join.restart,
   };
@@ -207,10 +225,23 @@ export function withAssigned(
   };
 }
 
+/** `plan` with the turn of a server whose app is healthy, until {@link withJoined} ends it. */
+export function withJoining(plan: DeployPlan, { server }: JoinTurn): DeployPlan {
+  const { provider } = plan.target;
+  if (!isCloudProvider(provider)) return plan;
+  const servers = { ...joinedServers(plan, provider) };
+  return {
+    ...plan,
+    deployment: { ...plan.deployment, privateNetwork: { provider, servers, joining: server } },
+  };
+}
+
 /** {@link JoinRun}'s input. */
 export interface JoinRunInput {
   plan: DeployPlan;
   turn: JoinTurn;
+  /** Records {@link withJoining}, right before a server whose app is healthy is shut down. */
+  record?: () => Promise<void>;
   services: ProvisionServices;
   command: string;
   phase: PhaseName;
@@ -225,6 +256,8 @@ export interface JoinRun {
    * up while a copy restarts; an encrypted app's key is on this computer; the server is found.
    */
   check(): Promise<void>;
+  /** Before anything else changes: brings back a server a run before this one may have left off. */
+  resume(): Promise<void>;
   /** Right before the apply: shuts the server down where it has to be off to join. */
   beforeApply(): Promise<void>;
   /** After the apply, also one that failed: starts a server {@link beforeApply} shut down. */
@@ -239,8 +272,25 @@ export interface JoinRun {
   healthy(): Promise<void>;
 }
 
+/** The copies of the app that the autoscaler keeps stopped on purpose; none when it can't be read. */
+async function scaledInCopies(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  services: ProvisionServices,
+): Promise<string[]> {
+  if (!planScalesCopies(plan)) return [];
+  try {
+    const { docker } = await serverShell(deps, plan, APP_SERVER, services);
+    const log = await readAutoscalerLog(deps, plan, docker);
+    return webServers(plan).filter((name) => copyIntent(plan, log, "app", name) === "stopped");
+  } catch (error) {
+    if (!isUserFacingError(error)) throw error;
+    return [];
+  }
+}
+
 export function joinRun(deps: PhaseDeps, input: JoinRunInput): JoinRun {
-  const { plan, turn, services, command, phase } = input;
+  const { plan, turn, record, services, command, phase } = input;
   const { provider } = plan.target;
   if (!isCloudProvider(provider)) throw new Error(`${provider} creates no servers`);
   const { noun, console: where } = destroyTexts(provider);
@@ -253,6 +303,8 @@ export function joinRun(deps: PhaseDeps, input: JoinRunInput): JoinRun {
   let api: ServerSnapshotApi | undefined;
   let server: AppServer | undefined;
   let wasReady = false;
+  /** The autoscaler keeps the app's copy on this server stopped. */
+  let scaledIn = false;
   let off = false;
 
   const audit = (action: string, detail: string) =>
@@ -273,6 +325,7 @@ export function joinRun(deps: PhaseDeps, input: JoinRunInput): JoinRun {
     const { api, id, name } = powered();
     deps.reporter.step(`Shutting the ${noun} ${name} down gracefully (up to 5 minutes)`);
     await audit("shut down server", `${name}, to join the private network`);
+    if (wasReady) await record?.();
     // Set first: a shutdown that is reported late still gets its start.
     off = true;
     await api.powerOff(id);
@@ -347,12 +400,14 @@ export function joinRun(deps: PhaseDeps, input: JoinRunInput): JoinRun {
           return false;
         }
       };
-      wasReady = await ready(turn.server);
-      const down: string[] = [];
-      for (const name of webServers(plan)) {
-        if (name !== turn.server && !(await ready(name))) down.push(name);
-      }
-      if (wasReady && turn.server !== APP_SERVER && down.length > 0) {
+      const silent: string[] = [];
+      for (const name of webServers(plan)) if (!(await ready(name))) silent.push(name);
+      const stopped = silent.length > 0 ? await scaledInCopies(deps, plan, services) : [];
+      scaledIn = stopped.includes(turn.server);
+      wasReady = turn.resumed === true || !silent.includes(turn.server);
+      const down = silent.filter((name) => name !== turn.server && !stopped.includes(name));
+      // A server that a run before this one left halfway comes back first, whatever the others do.
+      if ((wasReady || scaledIn) && turn.resumed !== true && down.length > 0) {
         throw new OpsCrewError(
           "PHASE_PRECONDITION",
           `Server ${turn.server} has to restart to join the private network, and the app doesn't answer on ${listText(down)} now, so OpsCrew did not restart it. Nothing was changed.`,
@@ -397,6 +452,14 @@ export function joinRun(deps: PhaseDeps, input: JoinRunInput): JoinRun {
       }
       api = snapshots;
       server = found[0];
+    },
+    async resume() {
+      if (turn.resumed !== true) return;
+      const { api, id, name } = powered();
+      deps.reporter.step(`Making sure the ${noun} ${name} is on, which a stopped run was restarting`);
+      await audit("start server", `${name}, after a run that stopped while it joined`);
+      await api.powerOn(id);
+      await back();
     },
     async beforeApply() {
       if (turn.restart === "stop") await stop();
@@ -460,6 +523,32 @@ export function joinRun(deps: PhaseDeps, input: JoinRunInput): JoinRun {
       return approval;
     },
     async healthy() {
+      if (scaledIn) {
+        // Nothing of the app runs there to wait for: the autoscaler needs Docker to start it.
+        const answers = await pollUntil(
+          async () => {
+            try {
+              const { docker } = await serverShell(deps, plan, turn.server, services);
+              const read = await docker.run("docker ps -q", { timeoutMs: 15_000 });
+              return read.exitCode === 0 ? true : undefined;
+            } catch {
+              return undefined;
+            }
+          },
+          { timeoutMs: SSH_WAIT_MS, intervalMs: 5_000, ...waits },
+        );
+        if (answers !== true) {
+          throw new OpsCrewError(
+            "COMMAND_FAILED",
+            `Docker on ${turn.server} didn't answer within 5 minutes after the restart, so OpsCrew stopped before the next server.`,
+            { hint: `Check the ${noun} in ${where}, then run \`${command}\` again.` },
+          );
+        }
+        deps.reporter.info(
+          `The autoscaler keeps the app's copy on ${turn.server} stopped, so OpsCrew checked only that the server and its Docker are back.`,
+        );
+        return;
+      }
       if (!wasReady) {
         deps.reporter.warn(
           `The app didn't answer on ${turn.server} before it joined the private network, so OpsCrew did not wait for it after.`,
@@ -479,10 +568,7 @@ export function joinRun(deps: PhaseDeps, input: JoinRunInput): JoinRun {
 }
 
 /** The `private_interfaces` output: each joined server's MAC address there. */
-const InterfacesSchema = z.record(
-  z.string(),
-  z.string().regex(/^[0-9a-f]{2}(?::[0-9a-f]{2}){5}$/i),
-);
+const MacAddressSchema = z.string().regex(/^[0-9a-f]{2}(?::[0-9a-f]{2}){5}$/i);
 
 /** True where the provider leaves the private interface to the server. */
 export function setsUpInterface(plan: DeployPlan): boolean {
@@ -506,10 +592,11 @@ export async function applyPrivateInterfaces(
 ): Promise<HostPlanOutcome[]> {
   if (!setsUpInterface(plan)) return [];
   const prefix = privateNetworkModule(plan.target.provider)?.range.split("/")[1];
-  const macs = InterfacesSchema.safeParse(outputs[PRIVATE_INTERFACES_OUTPUT]);
+  const read = z.record(z.string(), z.unknown()).safeParse(outputs[PRIVATE_INTERFACES_OUTPUT]);
+  const macs = read.success ? read.data : {};
   const outcomes: HostPlanOutcome[] = [];
   for (const [name, privateIp] of Object.entries(servers)) {
-    const mac = macs.success ? macs.data[name] : undefined;
+    const mac = MacAddressSchema.safeParse(macs[name]).data;
     if (mac === undefined || prefix === undefined) {
       throw new OpsCrewError(
         "PHASE_PRECONDITION",

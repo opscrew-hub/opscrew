@@ -32,6 +32,7 @@ import {
   type LoadBalancerApi,
   type LoadBalancerHealth,
   type PhaseName,
+  type ServerSnapshotApi,
 } from "@opscrew/contracts";
 import {
   canonicalJson,
@@ -53,6 +54,7 @@ import {
   usesManagedLoadBalancer,
 } from "@opscrew/iac-templates";
 import {
+  APP_SERVER,
   type DeployPlan,
   isCloudProvider,
   requireWebProcess,
@@ -62,9 +64,14 @@ import { cloudProvider } from "@opscrew/providers";
 import type { PhaseDeps } from "../context";
 import { vpsConnector } from "../providers";
 import { approveAndApplyHostPlan, type HostPlanOutcome } from "../shared";
-import { loginShell } from "../shared/servers";
+import { cloudServerName, loginShell } from "../shared/servers";
 import { readOriginTlsValues } from "./origin-tls";
-import { type ServerHostPlansInput, serverForNetwork } from "./servers";
+import {
+  extraServerOutputs,
+  removedCloudServers,
+  type ServerHostPlansInput,
+  serverForNetwork,
+} from "./servers";
 import type { ProvisionServices } from "./types";
 
 export type { LoadBalancerStage };
@@ -112,6 +119,8 @@ export interface LoadBalancerCertResult {
  *   before the follow-up `"edge"` run destroys the LB and private network;
  * - `"prepare"` a second time where the certificate belongs to the balancer (126, D5) and isn't
  *   uploaded yet: the first run made the balancer, this one its HTTPS;
+ * - `"prepare"` or `"rollback"` again when the run that did it stopped before its end
+ *   (`unfinished`): the servers' own plans or the files it publishes may be missing;
  * - `"edge"` when no managed LB is configured, only a certificate was uploaded before the LB was
  *   created, or on the follow-up run after `"rollback"`.
  */
@@ -122,15 +131,69 @@ export function loadBalancerStageForRun(plan: DeployPlan): LoadBalancerStage {
       recorded?.id !== undefined &&
       (recorded.stage === "prepare" || recorded.stage === "active")
     ) {
-      if (recorded.stage === "prepare" && certificateWaits(plan, recorded)) return "prepare";
+      if (
+        recorded.stage === "prepare" &&
+        (recorded.unfinished === true || certificateWaits(plan, recorded))
+      ) {
+        return "prepare";
+      }
       return "active";
     }
     return "prepare";
   }
-  if (recorded?.id !== undefined && (recorded.stage === "active" || recorded.stage === "prepare")) {
+  if (
+    recorded?.id !== undefined &&
+    (recorded.stage !== "rollback" || recorded.unfinished === true)
+  ) {
     return "rollback";
   }
   return "edge";
+}
+
+/** How the app's web servers differ from the ones the load balancer was last set up with. */
+export interface BalancerServerChanges {
+  /** In the plan, and not in the infrastructure yet or gone at the provider. */
+  missing: string[];
+  /** Still in the infrastructure, and no longer in the plan. */
+  removed: string[];
+}
+
+/**
+ * Compares the web servers of `plan` with the infrastructure's `outputs` before this run and with
+ * the servers the provider has (126). A check that waits for every one of them would stop the very
+ * run that makes a missing one again, so a run that finds a change prepares the balancer first.
+ * `lost` are the servers the user gave up, which the plan removes on its own.
+ */
+export async function balancerServerChanges(
+  plan: DeployPlan,
+  outputs: Record<string, unknown> | undefined,
+  servers: Pick<ServerSnapshotApi, "findAppServers"> | undefined,
+  lost: readonly string[] = [],
+): Promise<BalancerServerChanges> {
+  const webs = webServers(plan);
+  const atProvider = (name: string) =>
+    name === APP_SERVER ? plan.app.name : cloudServerName(plan, name);
+  const found = await servers?.findAppServers(plan.app.name, webs.map(atProvider));
+  const there = found === undefined ? undefined : new Set(found.map(({ name }) => name));
+  const made =
+    outputs === undefined
+      ? undefined
+      : new Set([APP_SERVER, ...Object.keys(extraServerOutputs(outputs))]);
+  return {
+    missing: webs.filter(
+      (name) => made?.has(name) === false || there?.has(atProvider(name)) === false,
+    ),
+    removed: removedCloudServers(plan, outputs, lost),
+  };
+}
+
+/** What a run says that prepares the balancer again for {@link BalancerServerChanges}. */
+export function preparesAgainNote({ missing, removed }: BalancerServerChanges): string {
+  const changes = [
+    ...(missing.length > 0 ? [`missing: ${missing.join(", ")}`] : []),
+    ...(removed.length > 0 ? [`no longer in the plan: ${removed.join(", ")}`] : []),
+  ];
+  return `The app's servers changed since the load balancer was prepared (${changes.join("; ")}), so this run prepares it for the servers the plan has now. The traffic doesn't move yet.`;
 }
 
 /** True where the certificate belongs to the balancer, and `recorded` has none uploaded yet. */
@@ -168,7 +231,7 @@ export function loadBalancerHealthGateStageForRun(
   if (balancerCheck(plan) !== "own") return undefined;
   const recorded = plan.deployment.loadBalancer;
   if (recorded?.stage === "active" && recorded.healthGate !== "active") {
-    return recorded.healthGate === "prepare" ? "active" : "prepare";
+    return recorded.healthGate === "prepare" && recorded.unfinished !== true ? "active" : "prepare";
   }
   return "active";
 }
@@ -188,7 +251,11 @@ export function resolveLoadBalancerApi(
   );
 }
 
-/** Builds the `deployment.loadBalancer` record to persist after `stage` completes (`undefined` clears it). */
+/**
+ * Builds the `deployment.loadBalancer` record to persist once `stage`'s infrastructure is applied
+ * (`undefined` clears it). A stage the next run can't pick up from its middle is `unfinished` until
+ * {@link finishedLoadBalancer}.
+ */
 export function recordedLoadBalancer(
   plan: DeployPlan,
   stage: LoadBalancerStage,
@@ -238,7 +305,43 @@ export function recordedLoadBalancer(
     ...(interval !== undefined ? { healthCheckIntervalSeconds: interval } : {}),
     ...(rollbackAt !== undefined ? { rollbackAt } : {}),
     ...(healthGate !== undefined ? { healthGate } : {}),
+    ...(stage !== "active" || healthGate === "prepare" ? { unfinished: true as const } : {}),
   };
+}
+
+/**
+ * The record once the balancer and its certificate are gone, while the servers' filters still have
+ * to go: without an id, so the next run goes on with the removal.
+ */
+export function removedLoadBalancer({
+  serverPrivateIps,
+}: RecordedLoadBalancer): RecordedLoadBalancer {
+  return {
+    stage: "rollback",
+    ...(serverPrivateIps === undefined ? {} : { serverPrivateIps }),
+    unfinished: true,
+  };
+}
+
+/** True when `recorded` may still have its filter on the servers' private addresses. */
+export function hasPrivateFilters(recorded: RecordedLoadBalancer | undefined): boolean {
+  return recorded?.id !== undefined || recorded?.serverPrivateIps !== undefined;
+}
+
+/**
+ * `plan` once the run of its balancer's stage has done everything but publish: what is left of a
+ * balancer that was removed is forgotten, and any other record is a finished one.
+ */
+export function finishedLoadBalancer(plan: DeployPlan): DeployPlan {
+  const recorded = plan.deployment.loadBalancer;
+  if (recorded?.unfinished !== true) return plan;
+  const { unfinished: _unfinished, ...finished } = recorded;
+  const gone =
+    recorded.stage === "rollback" &&
+    recorded.id === undefined &&
+    recorded.certificateId === undefined &&
+    recorded.certificateName === undefined;
+  return withLoadBalancerRecord(plan, gone ? undefined : finished);
 }
 
 /** Returns `plan` with `deployment.loadBalancer` updated (or removed when `recorded` is undefined). */
@@ -254,6 +357,36 @@ export function withLoadBalancerRecord(
       ...(recorded !== undefined ? { loadBalancer: recorded } : {}),
     },
   };
+}
+
+/** The upload of the certificate `certPem` for the load balancer of `plan`, which its hash names. */
+function certificateUpload(plan: DeployPlan, certPem: string, loadBalancerId: string | undefined) {
+  return {
+    kind: "load-balancer-certificate",
+    provider: plan.target.provider,
+    name: loadBalancerCertificateName(plan),
+    hostnames: [...siteHosts(plan)].sort(),
+    certificateSha256: fingerprintSha256(certPem),
+    ...(loadBalancerId !== undefined ? { loadBalancerId } : {}),
+  };
+}
+
+/**
+ * The hashes of the certificate's upload a run may have asked for (the balancer's id is in it where
+ * the certificate belongs to that balancer), which has no saved file either: none where nothing is
+ * uploaded or this computer has no certificate yet.
+ */
+export async function loadBalancerCertificateUploadHashes(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+): Promise<string[]> {
+  if (!usesManagedLoadBalancer(plan) || !uploadsCertificate(plan)) return [];
+  const values = await readOriginTlsValues(deps).catch(() => undefined);
+  const certPem = values?.ORIGIN_TLS_CERT;
+  if (certPem === undefined) return [];
+  return [undefined, plan.deployment.loadBalancer?.id].map((id) =>
+    sha256Hex(canonicalJson(certificateUpload(plan, certPem, id))),
+  );
 }
 
 /**
@@ -324,16 +457,9 @@ export async function ensureLoadBalancerOriginCertificate(
       },
     );
   }
-  const certFingerprint = fingerprintSha256(certPem);
   const loadBalancerId = certificateWaits(plan, recorded) ? recorded?.id : undefined;
-  const certPlan = {
-    kind: "load-balancer-certificate",
-    provider: plan.target.provider,
-    name,
-    hostnames,
-    certificateSha256: certFingerprint,
-    ...(loadBalancerId !== undefined ? { loadBalancerId } : {}),
-  };
+  const certPlan = certificateUpload(plan, certPem, loadBalancerId);
+  const certFingerprint = certPlan.certificateSha256;
   const planHash = sha256Hex(canonicalJson(certPlan));
   const details = [
     `Upload Cloudflare Origin CA certificate "${name}" to ${plan.target.provider} via its API (never written to Terraform files or state).`,
@@ -935,7 +1061,8 @@ export async function verifyLoadBalancerGateReady(
  * 1. When coming from `"rollback"`, enforces at least one DNS TTL (300s) since `rollbackAt` so
  *    in-flight traffic finishes draining back to the front server.
  * 2. On providers with a managed private network (Hetzner), verifies `:18090` is no longer bound
- *    to the LB private IP on any web server so removing `hcloud_network` cannot break Compose.
+ *    to the LB private IP on any web server so removing `hcloud_network` cannot break Compose. A
+ *    server that left the plan, or one of `missing`, which the provider doesn't have, binds nothing.
  */
 export async function verifyReadyToDestroyLoadBalancer(
   deps: PhaseDeps,
@@ -943,6 +1070,7 @@ export async function verifyReadyToDestroyLoadBalancer(
   recorded: RecordedLoadBalancer,
   services: ProvisionServices,
   command: string,
+  missing: readonly string[] = [],
 ): Promise<void> {
   if (recorded.id === undefined || recorded.id === "") return;
   if (recorded.stage === "rollback") {
@@ -980,7 +1108,9 @@ export async function verifyReadyToDestroyLoadBalancer(
     ((server, ip, port) =>
       defaultCheckLoadBalancerPortBound(deps, plan, server, ip, port, services));
   const stillBound: string[] = [];
+  const gone = goneServers(plan, missing);
   for (const [server, ip] of Object.entries(serverIps)) {
+    if (gone(server)) continue;
     if (await checkBound(server, ip, APP_COPY_PROXY_PORT)) {
       stillBound.push(`${server} (${ip}:${APP_COPY_PROXY_PORT})`);
     }
@@ -988,7 +1118,7 @@ export async function verifyReadyToDestroyLoadBalancer(
   if (stillBound.length > 0) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `Cannot remove the managed load balancer and its private network yet because app-proxy still binds port ${APP_COPY_PROXY_PORT} on ${stillBound.join(", ")}.`,
+      `Cannot remove the managed load balancer${mod.network === undefined ? " and its private network" : ""} yet because app-proxy still binds port ${APP_COPY_PROXY_PORT} on ${stillBound.join(", ")}.`,
       {
         hint: `Wait for the rollback deploy workflow to finish unbinding port ${APP_COPY_PROXY_PORT} on every web server, then run \`${command}\` again.`,
       },
@@ -1025,7 +1155,7 @@ export async function applyLoadBalancerPrivateFilters(
     mode === "install"
       ? (input.only ?? webServers(plan))
       : Object.keys(serverIps).length > 0
-        ? Object.keys(serverIps)
+        ? Object.keys(serverIps).filter((name) => !goneServers(plan)(name))
         : webServers(plan);
   for (const serverName of targets) {
     const server = await serverForNetwork(deps, input, serverName);
@@ -1072,6 +1202,15 @@ export async function applyLoadBalancerPrivateFilters(
     outcomes.push(outcome);
   }
   return outcomes;
+}
+
+/** Whether a server isn't in `plan` any more, or is one of `missing`. */
+function goneServers(
+  plan: DeployPlan,
+  missing: readonly string[] = [],
+): (server: string) => boolean {
+  const kept = new Set([APP_SERVER, ...(plan.servers ?? []).map(({ name }) => name)]);
+  return (server) => !kept.has(server) || missing.includes(server);
 }
 
 /** Human-readable approval note describing the load balancer cutover stage being applied. */
