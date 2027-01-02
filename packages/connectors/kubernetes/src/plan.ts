@@ -803,7 +803,7 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
     );
     if (secret === undefined) continue;
     warnings.push(
-      `The database "${database}" has a Secret in namespace "${input.namespace}" but no volume, so it starts with a new, empty one. If it held data, someone deleted its volume: don't approve this before you know why.`,
+      `The database "${database}" has a Secret in namespace "${input.namespace}" but no volume, so it starts with a new, empty one. A run that stopped before it made the volume leaves the same, and then nothing is lost. If the database held data, someone deleted its volume: don't approve this before you know which it is.`,
     );
   }
   if (unseenDatabases && liveOwned.some((i) => i.kind === "Service" && isDatabaseResource(i))) {

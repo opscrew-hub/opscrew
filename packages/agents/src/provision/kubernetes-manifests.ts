@@ -136,6 +136,8 @@ export async function renderAppManifests(
     services?: KubernetesServices | undefined;
     image?: string | undefined;
     user: "dockerfile" | "running";
+    /** Leaves the databases in the namespace, and their snapshots, out. */
+    appOnly?: true;
   },
 ): Promise<AppManifests> {
   const { client, services } = input;
@@ -153,6 +155,7 @@ export async function renderAppManifests(
     releaseRunId: releaseRunIdFromImage(image),
     ...(awaitingFirstImage && { awaitingFirstImage: true }),
     ...(runAsUser !== undefined && { runAsUser }),
+    ...(input.appOnly === true && { appOnly: true }),
   });
   const files = await asCommitted(
     deps,

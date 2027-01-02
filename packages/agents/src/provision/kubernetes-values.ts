@@ -4,8 +4,9 @@
  * keeps the passwords its volume was made with, so new ones lock the app out.
  */
 import type { K8sClient, K8sResource } from "@opscrew/connector-kubernetes";
-import { OpsCrewError } from "@opscrew/core";
+import { listText, OpsCrewError } from "@opscrew/core";
 import {
+  appVariables,
   isBuildValue,
   k8sAppSecretName,
   k8sDatabaseName,
@@ -14,11 +15,11 @@ import {
   releaseVariables,
   secretVariables,
 } from "@opscrew/iac-templates";
-import { type DeployPlan, kubernetesDatabases } from "@opscrew/plan-schema";
+import { type DeployPlan, kubernetesDatabases, type PlanService } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { commandFlags } from "../environments/choice";
+import { readPendingK8sRotation } from "../rotate/kubernetes-pending";
 import { restoreCommand } from "../secrets/store";
-import { GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
-import { readValidJson } from "../shared/files";
 import { type GeneratedValue, keptGeneratedValues, requireSameValues } from "./known-values";
 import { readKubernetesRecord } from "./kubernetes-client";
 
@@ -35,18 +36,49 @@ const decoded = (secret: K8sResource | undefined): Values | undefined =>
         ]),
       );
 
-/** The variables of the release's Secret that hold `secret` of `service`. */
-function releaseNames(plan: DeployPlan, service: string, secret: string): string[] {
+/** The variables of the app's and the release's Secret that hold `secret` of `service`. */
+function loginNames(
+  plan: DeployPlan,
+  service: PlanService,
+  secret: string,
+): { app: string[]; release: string[] } {
   const mark = (of: string, name: string) => `opscrew-${of}-${name}-mark`;
-  return Object.entries(releaseVariables(plan, (of, name) => mark(of.name, name)))
-    .filter(([, text]) => text.includes(mark(service, secret)))
+  const names = (variables: Record<string, string>) =>
+    Object.entries(variables)
+      .filter(([, text]) => text.includes(mark(service.name, secret)))
+      .map(([name]) => name);
+  return {
+    app: names(
+      appVariables({
+        plan,
+        service,
+        secretRef: (name) => mark(service.name, name),
+        ...(service.variable === undefined ? {} : { variable: service.variable }),
+      }),
+    ),
+    release: names(releaseVariables(plan, (of, name) => mark(of.name, name))),
+  };
+}
+
+/** The app's variables whose live value is the one a rotation here set out to write and never recorded. */
+async function cutRotation(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  app: Values | undefined,
+  kept: (variable: string) => string | undefined,
+): Promise<string[]> {
+  const pending = await readPendingK8sRotation(deps.paths);
+  if (pending === undefined || pending.app !== plan.app.name) return [];
+  return Object.entries(pending.generatedEnv)
+    .filter(([name, value]) => app?.[name] === value && kept(name) !== value)
     .map(([name]) => name);
 }
 
 /**
- * Stops before any change when a generated value in the namespace's Secrets (the app's own, a
- * database's or the release's) is missing on this computer or is another one: `again` would replace
- * it. In a terminal the user can confirm that for the app's own, by the app's name, and never for a
+ * Stops before any change when a generated value in the namespace's Secrets (the app's own or a
+ * database's) is missing on this computer or is another one: `again` would replace it. A database's
+ * own Secret says what its passwords are; the app's and the release's logins say it only for a
+ * volume whose Secret is gone, and are written again otherwise. In a terminal the user can confirm that for the app's own, by the app's name, and never for a
  * database's.
  * @throws OpsCrewError `PHASE_PRECONDITION` or `APPROVAL_REFUSED`, naming the values, never showing
  * one.
@@ -58,6 +90,8 @@ export async function requireClusterValues(
   input: {
     again: string;
     planOnly?: boolean | undefined;
+    /** The command that makes the recovery copy, when that isn't `again`. */
+    copies?: string;
     /** The app's own variables the command makes anew itself. */
     sets?: readonly string[];
   },
@@ -69,7 +103,20 @@ export async function requireClusterValues(
   const releaseName = k8sReleaseSecretName(plan);
   const release = releaseName === undefined ? undefined : decoded(await get("Secret", releaseName));
   const keptOf = await keptGeneratedValues(deps, plan);
+  const sets = new Set(input.sets ?? []);
+  const cut = await cutRotation(deps, plan, app, (variable) => keptOf({ variable }));
+  if (cut.some((name) => !sets.has(name))) {
+    const { root, environment, app: key } = deps.paths;
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `A rotation of ${listText(cut)} was cut: the cluster has the new ${cut.length === 1 ? "value" : "values"}, and this computer hasn't recorded ${cut.length === 1 ? "it" : "them"} yet, so \`${input.again}\` would put the old ${cut.length === 1 ? "one" : "ones"} back. Nothing was changed.`,
+      {
+        hint: `Run \`opscrew rotate app${await commandFlags(root, environment, key)}\` again, which finishes it, then \`${input.again}\`.`,
+      },
+    );
+  }
   const databases = new Map<string, Values | undefined>();
+  const volumes = new Set<string>();
   for (const service of kubernetesDatabases(plan)) {
     const name = k8sDatabaseName(plan, service);
     const live = decoded(await get("Secret", name));
@@ -77,7 +124,10 @@ export async function requireClusterValues(
     const known = secretVariables(plan, service).every(
       ({ secret }) => keptOf({ service: service.name, secret }) !== undefined,
     );
-    if (live === undefined && !known && (await get("PersistentVolumeClaim", name)) !== undefined) {
+    if (live !== undefined) continue;
+    if ((await get("PersistentVolumeClaim", name)) === undefined) continue;
+    volumes.add(service.name);
+    if (!known) {
       const restore = await restoreCommand(deps.paths, plan.app.name);
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
@@ -88,10 +138,6 @@ export async function requireClusterValues(
       );
     }
   }
-  const file = (await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema)) ?? {};
-  const here = [file.dbPassword, ...Object.values(file.services ?? {}).flatMap(Object.values)]
-    .filter((value): value is string => typeof value === "string")
-    .flatMap((value) => [value, encodeURIComponent(value)]);
   // A value only the build reads is in no Secret: the cluster says only that the app is there.
   const unseen =
     app !== undefined && (await readKubernetesRecord(deps.paths)) === undefined ? "there" : "none";
@@ -108,23 +154,28 @@ export async function requireClusterValues(
     const of = plan.services.find(({ name }) => name === service);
     const held = of && secretVariables(plan, of).find((one) => one.secret === secret);
     const live = held && databases.get(service)?.[held.variable];
-    const logins = releaseNames(plan, service, secret)
-      .map((name) => release?.[name])
-      .filter((text) => text !== undefined);
-    for (const text of [live, ...logins]) {
-      if (text !== undefined) deps.redactor.addLiteral(text, secret);
+    if (live !== undefined) {
+      deps.redactor.addLiteral(live, secret);
+      if (kept === undefined) return "there";
+      return live === `${held?.before ?? ""}${kept}` ? "same" : "other";
     }
-    if (live === undefined && logins.length === 0) return "none";
+    // Without its Secret nor a volume the database is new: what its logins say is of another one.
+    if (of === undefined || !volumes.has(service)) return "none";
+    const names = loginNames(plan, of, secret);
+    const logins = [
+      ...names.app.map((name) => app?.[name]),
+      ...names.release.map((name) => release?.[name]),
+    ].filter((text) => text !== undefined);
+    for (const text of logins) deps.redactor.addLiteral(text, secret);
+    if (logins.length === 0) return "none";
     if (kept === undefined) return "there";
-    // The release's may be of a database the plan had before, whose password this computer has too.
-    const same =
-      (live === undefined || live === `${held?.before ?? ""}${kept}`) &&
-      logins.every((text) => here.some((value) => text.includes(value)));
-    return same ? "same" : "other";
+    const mine = [kept, encodeURIComponent(kept)];
+    return logins.every((text) => mine.some((value) => text.includes(value))) ? "same" : "other";
   };
   await requireSameValues(deps, plan, {
     again: input.again,
     planOnly: input.planOnly,
+    copies: input.copies,
     where: "in your cluster",
     ...(input.sets !== undefined && { sets: input.sets }),
     seen: ({ variable, service = "", secret = "" }: GeneratedValue, kept) =>

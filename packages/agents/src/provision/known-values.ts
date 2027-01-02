@@ -283,6 +283,8 @@ async function confirmNew(
     again: string;
     planOnly?: boolean | undefined;
     copied?: false;
+    /** The command that makes the recovery copy, when that isn't `again`. */
+    copies?: string | undefined;
     fileInTerminal?: true;
     unchecked?: Unchecked;
   },
@@ -295,7 +297,7 @@ async function confirmNew(
       ? `Run \`${restore}\` here with your age key, then \`${again}\` again; or run it on the computer that set the app up.`
       : input.copied === false
         ? `Run \`${again}\` on the computer that set the app up, which has them.`
-        : `This checkout has no recovery copy of them. Run \`${again}\` on the computer that set the app up; it also makes the recovery copy, which brings them here once you merged and pulled it.`
+        : `This checkout has no recovery copy of them. Run \`${input.copies ?? again}\` on the computer that set the app up; it also makes the recovery copy, which brings them here once you merged and pulled it.`
   }${await bringHint(deps, plan, values, again)}${
     values.services.length === 0
       ? fileHint(values.app, { terminalToo: input.fileInTerminal === true })
@@ -451,6 +453,8 @@ async function settle(
     again: string;
     planOnly?: boolean | undefined;
     copied?: false;
+    /** The command that makes the recovery copy, when that isn't `again`. */
+    copies?: string | undefined;
     fileInTerminal?: true;
     unchecked?: Unchecked;
     /** None: the road says nothing of the values this computer has. */
@@ -722,6 +726,8 @@ export async function requireSameValues(
     fileInTerminal?: true;
     /** `false`: provision makes no recovery copy for this target. */
     copied?: false;
+    /** The command that makes the recovery copy, when that isn't `again`. */
+    copies?: string | undefined;
   },
 ): Promise<readonly string[]> {
   const given = new Set([
@@ -743,10 +749,11 @@ export async function requireSameValues(
       look({ service: service.name, secret }, service.name, "services");
     }
   }
-  const { again, planOnly, where, copied, fileInTerminal } = input;
+  const { again, planOnly, where, copies, copied, fileInTerminal } = input;
   return settle(deps, plan, looked, {
     again,
     planOnly,
+    copies,
     ...(copied === undefined ? {} : { copied }),
     ...(fileInTerminal === undefined ? {} : { fileInTerminal }),
     older: {
@@ -779,6 +786,8 @@ async function confirmOlder(
     /** The app has others for sure, rather than maybe. */
     differ?: true;
     copied?: false;
+    /** The command that makes the recovery copy, when that isn't `again`. */
+    copies?: string | undefined;
     fileInTerminal?: true;
     unchecked?: Unchecked;
   },
@@ -797,8 +806,8 @@ async function confirmOlder(
   const restore = await restoreCommand(deps.paths, plan.app.name);
   const fromCopy =
     restore !== undefined
-      ? `If another computer changed them, run \`opscrew provision\` there and merge its pull request, which brings the recovery copy up to date; then here \`git pull\`, \`${restore}\` and \`${again}\` again. If you did that already, the copy in this checkout is older than the app's values: the other computer's copy must be pushed and merged first.`
-      : `If another computer changed them, run \`${again}\` there.${input.copied === false ? "" : " This checkout has no recovery copy to bring them here."}`;
+      ? `If another computer changed them, run \`${input.copies ?? "opscrew provision"}\` there and merge its pull request, which brings the recovery copy up to date; then here \`git pull\`, \`${restore}\` and \`${again}\` again. If you did that already, the copy in this checkout is older than the app's values: the other computer's copy must be pushed and merged first.`
+      : `If another computer changed them, run \`${input.copies ?? again}\` there.${input.copied === false ? "" : " This checkout has no recovery copy to bring them here."}`;
   const ways = `${fromCopy}${labels(bring).length > 0 ? await bringHint(deps, plan, bring, again) : ""}${
     values.services.length + lost.services.length === 0
       ? fileHint([...lost.app, ...values.app], { terminalToo: input.fileInTerminal === true })

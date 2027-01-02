@@ -1,5 +1,7 @@
 import {
   applyK8s,
+  K8sApiError,
+  type K8sClient,
   type K8sResource,
   observeNamespaceStatus,
   planK8s,
@@ -10,12 +12,11 @@ import {
   assertPinnedImageDigest,
   injectSecretHashAnnotation,
   isPlaceholderImageDigest,
-  K8S_LABELS,
-  type K8sComponent,
-  type K8sObject,
+  k8sDatabaseName,
   kubernetesTarget,
   PINNED_IMAGE_DIGEST_RE,
 } from "@opscrew/iac-templates";
+import { type DeployPlan, kubernetesDatabases } from "@opscrew/plan-schema";
 import { appImageOf } from "../promote/image";
 import { followsRuns } from "../promote/platforms";
 import {
@@ -103,10 +104,25 @@ function resolveTargetDigest(
   );
 }
 
-/** What a rollback leaves as it is: the databases and their copies, by their component. */
-const DATABASE_PARTS: readonly string[] = ["database", "snapshot"] satisfies K8sComponent[];
-const isDatabasePart = ({ metadata }: Pick<K8sObject, "metadata">): boolean =>
-  DATABASE_PARTS.includes(metadata.labels[K8S_LABELS.component] ?? "");
+/**
+ * `plan` with only the databases that are in the cluster: the app's pods wait for each one before
+ * they start, and one the plan just got has never been there.
+ */
+async function withLiveDatabases(plan: DeployPlan, client: K8sClient): Promise<DeployPlan> {
+  const { namespace } = kubernetesTarget(plan);
+  const gone = new Set<string>();
+  for (const service of kubernetesDatabases(plan)) {
+    const name = k8sDatabaseName(plan, service);
+    const ref = { apiVersion: "apps/v1", kind: "StatefulSet", name };
+    const live = await client.getResource(namespace, ref).catch((error: unknown) => {
+      // Rights from before the plan had a database don't show one: then OpsCrew made none.
+      if (error instanceof K8sApiError && error.status === 403) return undefined;
+      throw error;
+    });
+    if (live === undefined) gone.add(service.name);
+  }
+  return { ...plan, services: plan.services.filter(({ name }) => !gone.has(name)) };
+}
 
 /**
  * `opscrew rollback` for Kubernetes targets (`FR-11109`, ADR 0046, T11111):
@@ -172,15 +188,16 @@ export async function rollbackKubernetes(run: RollbackRun): Promise<RollbackResu
 
   const targetImage = resolveTargetDigest(options.to, runningImage, previousDigests);
   // The user the pods run as and the secrets' hash stay: rollback changes only the image.
-  const { bundle, live } = await renderAppManifests(deps, plan, {
+  // A database and its copies aren't the app's version: what the plan changed there waits for
+  // `provision`, whose approval says what it means for the data.
+  const { bundle, live } = await renderAppManifests(deps, await withLiveDatabases(plan, client), {
     client,
     services: k8sServices,
     image: targetImage,
     user: "running",
+    appOnly: true,
   });
-  // A database and its copies aren't the app's version: what the plan changed there waits for
-  // `provision`, whose approval says what it means for the data.
-  const own = bundle.manifests.filter((manifest) => !isDatabasePart(manifest));
+  const own = bundle.manifests;
   const secretHash = liveSecretHash(live);
   const manifests = secretHash === undefined ? own : injectSecretHashAnnotation(own, secretHash);
 

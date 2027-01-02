@@ -256,6 +256,8 @@ export interface RenderKubernetesOptions {
   readonly secretHash?: string;
   /** Optional deterministic run suffix appended to the release `Job` name. */
   readonly releaseRunId?: string;
+  /** Leaves the databases in the namespace and their snapshots out: only the app's own workloads. */
+  readonly appOnly?: boolean;
 }
 
 /** Complete output of {@link renderKubernetesManifests}. */
@@ -411,7 +413,7 @@ export function renderKubernetesManifests(
   }
 
   // 3. The databases in the namespace, each with a NetworkPolicy of its own whatever the app's is.
-  const databases = renderKubernetesDatabases(plan);
+  const databases = options.appOnly === true ? [] : renderKubernetesDatabases(plan);
   for (const { service, objects } of databases) {
     secretNames.add(k8sDatabaseName(plan, service));
     for (const object of objects) {
@@ -465,7 +467,7 @@ export function renderKubernetesManifests(
   // 8. The databases' snapshots: on a schedule, and before a release.
   const offsiteSecret = k8sOffsiteSecretName(plan);
   if (offsiteSecret !== undefined) secretNames.add(offsiteSecret);
-  const scheduled = renderSnapshotCronJob(plan);
+  const scheduled = options.appOnly === true ? undefined : renderSnapshotCronJob(plan);
   if (scheduled !== undefined) {
     rawManifests.push(scheduled);
     files.push(toYamlFile(`${dir}/snapshot-cronjob.yaml`, scheduled));

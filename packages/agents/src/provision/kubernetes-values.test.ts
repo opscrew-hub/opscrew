@@ -2,7 +2,7 @@
  * The app's and its database's generated values on a second computer, for a cluster (#580, feature
  * 125): provision and rotate compare them with the namespace's Secrets before any approval.
  */
-import { rm } from "node:fs/promises";
+import { readFile, rm } from "node:fs/promises";
 import { OPSCREW_SECRET_HASH_ANNOTATION } from "@opscrew/connector-kubernetes";
 import { findExecutable } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
@@ -10,6 +10,7 @@ import { type DeployPlan, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { rollback } from "../rollback";
 import { rotateKubernetesSecrets } from "../rotate/kubernetes";
+import { writePendingK8sRotation } from "../rotate/kubernetes-pending";
 import { changeGenerated, generatedValuesFile } from "../shared/app-secrets";
 import {
   type FakeK8sCluster,
@@ -34,6 +35,12 @@ const withDatabase = (overrides: Parameters<typeof testKubernetesPlan>[0] = {}) 
 
 const secretData = (cluster: FakeK8sCluster, name: string) =>
   cluster.get("v1", "Secret", name)?.data as Record<string, string> | undefined;
+const removeSecret = (cluster: FakeK8sCluster, name: string) => {
+  const found = [...cluster.objects].find(
+    ([, one]) => one.metadata.name === name && one.kind === "Secret",
+  );
+  cluster.objects.delete(found?.[0] ?? "");
+};
 /** Every value in the namespace's Secrets, which no message may show. */
 const everyValue = (cluster: FakeK8sCluster): string[] =>
   [...cluster.objects.values()]
@@ -101,14 +108,68 @@ describe.skipIf(!findExecutable("git"))("a second computer and the cluster's Sec
     expect(await refusal(provision)).toContain("keeps other values of the password of db");
   });
 
-  it("stops provision when only the release's login is another one", async () => {
-    const { cluster, provision, refusal } = await provisioned();
+  it("repairs a release login that matches nothing: the database's own Secret counts", async () => {
+    const { cluster, provision } = await provisioned();
+    const right = secretData(cluster, "shop-release-env");
     const release = cluster.get("v1", "Secret", "shop-release-env");
     const other = `postgresql://app_owner:${fakeSecret("generic-password", "release")}@db:5432/app`;
     if (release !== undefined) {
       release.data = { DATABASE_URL: Buffer.from(other).toString("base64") };
     }
-    expect(await refusal(provision)).toContain("keeps other values of the password of db");
+    await provision();
+    expect(secretData(cluster, "shop-release-env")).toEqual(right);
+  });
+
+  it.each(["shop-env", "shop-release-env"])(
+    "compares the login in %s when the database's Secret is gone and its volume isn't",
+    async (holder) => {
+      const { cluster, deps, provision, refusal } = await provisioned();
+      removeSecret(cluster, "shop-db-db");
+      for (const name of ["shop-env", "shop-release-env"]) {
+        const secret = cluster.get("v1", "Secret", name);
+        const { DATABASE_URL: _url, ...rest } = secretData(cluster, name) ?? {};
+        if (secret !== undefined && name !== holder) secret.data = rest;
+      }
+      const values = JSON.parse(await readFile(generatedValuesFile(deps), "utf8"));
+      const another = fakeSecret("generic-password", "another");
+      const services = Object.fromEntries(
+        Object.entries(values.services ?? {}).map(([name, all]) => [
+          name,
+          Object.fromEntries(Object.keys(all as object).map((one) => [one, another])),
+        ]),
+      );
+      await changeGenerated(deps, (kept) => ({ ...kept, dbPassword: another, services }));
+      expect(await refusal(provision)).toContain("keeps other values of the password of db");
+    },
+  );
+
+  it("puts a deleted database Secret back from the computer that has its passwords", async () => {
+    const { cluster, provision } = await provisioned();
+    const before = secretData(cluster, "shop-db-db");
+    removeSecret(cluster, "shop-db-db");
+    await provision();
+    expect(secretData(cluster, "shop-db-db")).toEqual(before);
+  });
+
+  it("says to finish a rotation that was cut, instead of putting the old value back", async () => {
+    const { cluster, deps, provision, refusal } = await provisioned();
+    const value = "the value the rotation wrote";
+    await writePendingK8sRotation(deps.paths, {
+      app: "shop",
+      environment: "prod",
+      planHash: "a".repeat(64),
+      generatedEnv: { SESSION_SECRET: value },
+      createdAt: "2027-01-02T00:00:00Z",
+    });
+    const secret = cluster.get("v1", "Secret", "shop-env");
+    if (secret === undefined) throw new Error("no Secret");
+    secret.data = {
+      ...secretData(cluster, "shop-env"),
+      SESSION_SECRET: Buffer.from(value).toString("base64"),
+    };
+    const text = await refusal(provision);
+    expect(text).toContain("A rotation of SESSION_SECRET was cut");
+    expect(text).toContain("Run `opscrew rotate app` again");
   });
 
   it.each([
@@ -130,11 +191,7 @@ describe.skipIf(!findExecutable("git"))("a second computer and the cluster's Sec
   it("never makes new passwords for a volume whose Secret is gone", async () => {
     const { cluster, forget, provision, refusal } = await provisioned();
     await forget();
-    cluster.objects.delete(
-      [...cluster.objects].find(
-        ([, one]) => one.metadata.name === "shop-db-db" && one.kind === "Secret",
-      )?.[0] ?? "",
-    );
+    removeSecret(cluster, "shop-db-db");
     const text = await refusal(provision);
     expect(text).toContain('The volume "shop-db-db" in namespace "shop-prod" has the data');
   });
@@ -142,7 +199,10 @@ describe.skipIf(!findExecutable("git"))("a second computer and the cluster's Sec
   it("stops a rotation without the database's passwords", async () => {
     const { forget, rotate, refusal } = await provisioned();
     await forget();
-    expect(await refusal(rotate)).toContain("the password of db");
+    const text = await refusal(rotate);
+    expect(text).toContain("the password of db");
+    // A rotation makes no recovery copy: provision does.
+    expect(text).toContain("Run `opscrew provision` on the computer that set the app up");
   });
 
   it("rotates the app's own values alone, and the next provision restarts nothing", async () => {
@@ -205,5 +265,29 @@ describe.skipIf(!findExecutable("git"))("a second computer and the cluster's Sec
     expect(touched).toContain("shop-web");
     expect(touched).not.toContain("shop-db-db");
     expect(handler.requests.at(-1)?.details).not.toContain("shop-db-db");
+  });
+
+  it("rolls back while the plan's database isn't in the cluster, whatever its version", async () => {
+    const plan = withDatabase({ deployed: true });
+    const project = await kubernetesProject({ plan: testKubernetesPlan({ deployed: true }) });
+    const { deps, cluster, services } = project;
+    await provisionKubernetes(deps, testKubernetesPlan({ deployed: true }), {
+      services: { kubernetes: { ...services.kubernetes, image: TEST_K8S_IMAGE } },
+    });
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...plan,
+      services: plan.services.map((service) => ({ ...service, version: "9" })),
+    });
+    await rollback(deps, {
+      to: TEST_K8S_IMAGE_PREV,
+      services: {
+        github: rollbackGitHub(project.github),
+        sleep: async () => undefined,
+        kubernetes: services.kubernetes,
+      },
+    });
+    const web = JSON.stringify(cluster.get("apps/v1", "Deployment", "shop-web")?.spec);
+    expect(web).toContain(TEST_K8S_IMAGE_PREV);
+    expect(web).not.toContain("wait-db");
   });
 });

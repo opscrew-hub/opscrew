@@ -9,13 +9,7 @@ import {
   k8sSecretAggregateHash,
   planK8s,
 } from "@opscrew/connector-kubernetes";
-import {
-  exists,
-  OpsCrewError,
-  type ProjectPaths,
-  readTextIfExists,
-  writeFileAtomic,
-} from "@opscrew/core";
+import { exists, OpsCrewError } from "@opscrew/core";
 import {
   injectSecretHashAnnotation,
   K8S_LABELS,
@@ -25,8 +19,8 @@ import {
   kubernetesTarget,
 } from "@opscrew/iac-templates";
 import { type DeployPlan, kubernetesDatabases } from "@opscrew/plan-schema";
-import { z } from "zod";
 import type { PhaseDeps } from "../context";
+import { commandFlags } from "../environments/choice";
 import { buildK8sSecrets } from "../provision/kubernetes";
 import {
   describeK8sPlan,
@@ -42,6 +36,13 @@ import type { ProvisionServices } from "../provision/types";
 import { changeGenerated } from "../shared/app-secrets";
 import { PlanRefusedError } from "../shared/approvals";
 import { chooseEngine, stringOutput } from "../shared/engine";
+import {
+  k8sPendingRotateFile,
+  readPendingK8sRotation,
+  writePendingK8sRotation,
+} from "./kubernetes-pending";
+
+export { k8sPendingRotateFile } from "./kubernetes-pending";
 
 /** Options for {@link rotateKubernetesSecrets}. */
 export interface RotateKubernetesOptions {
@@ -71,50 +72,6 @@ export interface RotateKubernetesResult {
 }
 
 /**
- * Local mode-0600 staging file (never committed to Git, never logged) holding staged generated
- * secret values between `--plan-only` and `--approve <hash>` so non-constant random bytes produce
- * the exact same `k8sPlanHash` across both runs (B2-R2). Deleted immediately after `applyK8s`.
- */
-export function k8sPendingRotateFile(
-  paths: Pick<ProjectPaths, "projectHomeDir" | "environment">,
-): string {
-  return join(paths.projectHomeDir, `k8s-rotate-pending.${paths.environment}.json`);
-}
-
-const PendingK8sRotationSchema = z.strictObject({
-  app: z.string().min(1),
-  environment: z.string().min(1),
-  planHash: z.string().regex(/^[0-9a-f]{64}$/),
-  generatedEnv: z.record(z.string(), z.string()),
-  createdAt: z.string().min(1),
-});
-type PendingK8sRotation = z.infer<typeof PendingK8sRotationSchema>;
-
-async function readPendingK8sRotation(
-  paths: Pick<ProjectPaths, "projectHomeDir" | "environment">,
-): Promise<PendingK8sRotation | undefined> {
-  const text = await readTextIfExists(k8sPendingRotateFile(paths));
-  if (text === undefined) return undefined;
-  try {
-    const parsed = PendingK8sRotationSchema.safeParse(JSON.parse(text));
-    return parsed.success ? parsed.data : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-async function writePendingK8sRotation(
-  paths: Pick<ProjectPaths, "projectHomeDir" | "environment">,
-  pending: PendingK8sRotation,
-): Promise<void> {
-  await writeFileAtomic(
-    k8sPendingRotateFile(paths),
-    `${JSON.stringify(PendingK8sRotationSchema.parse(pending))}\n`,
-    { mode: 0o600 },
-  );
-}
-
-/**
  * Resolves the Cloudflare Tunnel token for `target.tunnel === "cloudflare"` during rotation (S3):
  * 1. Explicit `options.tunnelToken` / `services.kubernetes.tunnelToken` / `OPSCREW_TUNNEL_TOKEN`.
  * 2. Existing external IaC state output (`tunnel_token`).
@@ -125,6 +82,7 @@ async function resolveRotationTunnelToken(
   plan: DeployPlan,
   client: K8sClient,
   services: ProvisionServices,
+  flags: string,
   explicitToken?: string,
 ): Promise<string> {
   const target = kubernetesTarget(plan);
@@ -175,13 +133,13 @@ async function resolveRotationTunnelToken(
     "PHASE_PRECONDITION",
     `Cloudflare Tunnel is enabled (target.tunnel: "cloudflare"), but no tunnel token could be read from external IaC state, live Secret "${tunnelSecretName}", or OPSCREW_TUNNEL_TOKEN. Nothing was changed.`,
     {
-      hint: "Run `opscrew provision` first so the tunnel Secret exists in the cluster, or set OPSCREW_TUNNEL_TOKEN and re-run `opscrew rotate app`.",
+      hint: `Run \`opscrew provision${flags}\` first so the tunnel Secret exists in the cluster, or set OPSCREW_TUNNEL_TOKEN and re-run \`opscrew rotate app${flags}\`.`,
     },
   );
 }
 
 /** Refuses a rotation while a database of the plan isn't there: the app's pods would need it. */
-async function requireDatabases(plan: DeployPlan, client: K8sClient): Promise<void> {
+async function requireDatabases(plan: DeployPlan, client: K8sClient, flags: string): Promise<void> {
   const { namespace } = kubernetesTarget(plan);
   for (const service of kubernetesDatabases(plan)) {
     const name = k8sDatabaseName(plan, service);
@@ -189,7 +147,9 @@ async function requireDatabases(plan: DeployPlan, client: K8sClient): Promise<vo
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `The database "${service.name}" of the plan isn't in namespace "${namespace}" yet, and the app's pods would start with its address. Nothing was changed.`,
-      { hint: "Run `opscrew provision` first, then `opscrew rotate app` again." },
+      {
+        hint: `Run \`opscrew provision${flags}\` first, then \`opscrew rotate app${flags}\` again.`,
+      },
     );
   }
 }
@@ -217,13 +177,15 @@ export async function rotateKubernetesSecrets(
   const services = options.services ?? {};
   const k8sServices = services.kubernetes;
   const valueKey = await ensureK8sValueKey(deps, k8sServices?.randomBytes);
+  const { root, environment, app } = deps.paths;
+  const flags = await commandFlags(root, environment, app);
 
   deps.reporter.step(`Planning Kubernetes secret rotation in namespace "${target.namespace}"`);
   const { client, contextName } = await resolveK8sClient(deps, plan, k8sServices);
 
   const resolvedTunnelToken =
     target.tunnel === "cloudflare"
-      ? await resolveRotationTunnelToken(deps, plan, client, services, options.tunnelToken)
+      ? await resolveRotationTunnelToken(deps, plan, client, services, flags, options.tunnelToken)
       : undefined;
 
   const generatedNames = plan.app.env.filter((v) => v.source === "generated").map((v) => v.name);
@@ -257,11 +219,12 @@ export async function rotateKubernetesSecrets(
     }
     aggregateHash = k8sSecretAggregateHash(valueKey, planSecrets);
   } else {
-    await requireDatabases(plan, client);
+    await requireDatabases(plan, client, flags);
     // The app's own are made anew here. A database keeps the passwords its volume was made with,
     // so its Secret and the release's stay, and the app's variables need the ones they have.
     await requireClusterValues(deps, plan, client, {
-      again: "opscrew rotate app",
+      again: `opscrew rotate app${flags}`,
+      copies: `opscrew provision${flags}`,
       planOnly: options.planOnly,
       sets: generatedNames,
     });
@@ -348,7 +311,9 @@ export async function rotateKubernetesSecrets(
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `Secret rotation stopped because of field-manager conflicts in namespace "${target.namespace}": ${deps.redactor.redact(detail)}. Nothing was changed.`,
-      { hint: "Resolve the conflicting edits in the namespace and run `opscrew rotate` again." },
+      {
+        hint: `Resolve the conflicting edits in the namespace and run \`opscrew rotate app${flags}\` again.`,
+      },
     );
   }
 
@@ -405,7 +370,7 @@ export async function rotateKubernetesSecrets(
       plan: "Kubernetes secret rotation plan",
       ...(approval.reason !== undefined && { reason: approval.reason }),
       unchanged: `Nothing in namespace "${target.namespace}" was changed.`,
-      hint: `To apply this rotation without prompts, run: opscrew rotate app --approve ${planResult.hash}`,
+      hint: `To apply this rotation without prompts, run: opscrew rotate app${flags} --approve ${planResult.hash}`,
     });
   }
   await deps.approvals.assertApprovedK8sPlan(planResult.hash);
