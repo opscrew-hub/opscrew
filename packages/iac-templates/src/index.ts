@@ -192,6 +192,11 @@ export {
 } from "./release/build";
 export { LOCAL_MARK, localImageBase, RELEASE_HOME } from "./release/local-image";
 export {
+  forgetPipelineKeyScript,
+  notePipelineKeyScript,
+  serverLoginsScript,
+} from "./release/pipeline-key";
+export {
   noteDeployedScript,
   RELEASE_ATTRIBUTES,
   RELEASE_REF,

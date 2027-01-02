@@ -7,9 +7,10 @@ import { join } from "node:path";
 import type { GitClient } from "@opscrew/connector-github";
 import { exists, listText, OpsCrewError, readTextIfExists } from "@opscrew/core";
 import { additionsPath, deployShortfalls } from "@opscrew/iac-templates";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, releasedByUser } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { confirmPaths, keptPipelineHint } from "../shared/files";
+import { deploysEnvironment, inRootFile } from "../shared/own-pipeline";
 import { readBranch } from "../shared/pipeline-commit";
 import { pipelineFiles, pipelineProblem } from "../shared/pipeline-set";
 
@@ -45,6 +46,13 @@ export async function pipelineShortfall(
   const files = await pipelineFiles(pipeline, read, deps.version);
   const edited = files.filter((file) => file.edited).map(({ path }) => path);
   if (edited.length === 0) return undefined;
+  if (releasedByUser(plan)) {
+    // Its file goes, but for the repository's one file, which stays without this deploy.
+    const text = files.find(({ path }) => path === pipeline)?.text ?? "";
+    if (!inRootFile(plan) || !deploysEnvironment(plan, text)) return undefined;
+    const why = `it still deploys ${deps.paths.environment}, which you release yourself, and the other environments' pipelines run only through this file, so OpsCrew can't delete it`;
+    return { pipeline, why, edited, mixed: false };
+  }
   const problem = await pipelineProblem(pipeline, read, deps.version);
   if (problem !== undefined) return { pipeline, why: problem, edited, mixed: true };
   const short = deployShortfalls(plan, files.map(({ text }) => text).join("\n"), {
@@ -65,7 +73,7 @@ async function branchShortfall(
   plan: DeployPlan,
   o: { git: GitClient; branch: string },
 ): Promise<PipelineShortfall | undefined> {
-  if (plan.environment?.previews !== undefined) return undefined;
+  if (plan.environment?.previews !== undefined || releasedByUser(plan)) return undefined;
   const pipeline = plan.cicd.workflowPath;
   const read = (path: string) => readTextIfExists(join(deps.paths.root, path));
   const files = await pipelineFiles(pipeline, read, deps.version);

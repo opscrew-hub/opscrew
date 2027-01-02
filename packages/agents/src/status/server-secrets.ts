@@ -220,7 +220,7 @@ export async function pipelineDrift(
     {
       area: "server",
       title: "The Git host can't change what runs on the server",
-      detail: `The plan has no pipeline deploy the app, but ${left.join("; ")}. Provision takes away what is left, and merging its pull request the pipeline's file.`,
+      detail: `The plan has no pipeline deploy the app, but ${left.join("; ")}. Provision takes away what is left, and merging its pull request the pipeline itself.`,
       restoredByProvision: true,
     },
   ];

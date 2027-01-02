@@ -442,6 +442,8 @@ describe("opscrew release (123)", () => {
     };
     const [rendered] = PIPELINES["gitlab-ci"].render(plan, context, {} as GitHubRenderers);
     expect(await old(rendered?.content ?? "")).toBe(".gitlab-ci.yml");
+    // What stays of it for the other environments deploys nothing here (finding 25).
+    expect(await old(PIPELINES["gitlab-ci"].rootFile?.().content ?? "")).toBeUndefined();
   });
 
   it("warns of the old pipeline, and of files that only their own store has", async () => {

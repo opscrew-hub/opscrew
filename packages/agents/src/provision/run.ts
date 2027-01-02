@@ -456,7 +456,6 @@ import { monitoringHostPlans } from "./monitoring";
 import { markMeshNodesFiltered } from "./network";
 import {
   checkOffPipeline,
-  forgetHeldKey,
   offPipelineFollows,
   protectionText,
   removePipelineFile,
@@ -4099,7 +4098,7 @@ async function provisionFlow(
           await runnerMachines();
         },
       })) ?? recoveryCopy;
-  } else if (!released) await forgetHeldKey(deps);
+  }
 
   // Where each service runs, once verify saw a deploy succeed and no move is under way.
   plan = withPlacement(plan);
@@ -4171,7 +4170,7 @@ async function provisionFlow(
 
   // 10. Commit, push and open the pull/merge request (with the user's additions, which the deploy
   // uploads, and the recovery copy when this computer's files changed).
-  const releaseScript = await removeReleaseScript(deps, plan);
+  const releaseScript = await removeReleaseScript(deps, plan, services);
   const publishPaths = [
     ...files.map((f) => f.path),
     ...(ctx.additions === true ? [additionsPath(plan)] : []),

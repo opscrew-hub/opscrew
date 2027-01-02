@@ -2,6 +2,7 @@ import { listText, OpsCrewError, toPosixRelative } from "@opscrew/core";
 import {
   type RenderedFile,
   renderPreviewWorkflow,
+  renderRootPipeline,
   renderWorkflowFiles,
 } from "@opscrew/iac-templates";
 import {
@@ -195,7 +196,7 @@ export async function updateWorkflows(
   const previews = plan.environment?.previews !== undefined;
   const files: RenderedFile[] = previews
     ? [renderPreviewWorkflow(plan, context)]
-    : renderWorkflowFiles(plan, context);
+    : [...renderWorkflowFiles(plan, context), ...renderRootPipeline(plan)];
   if (plan.dataEncryption !== undefined) {
     const existingDataKey = await readDataKey(deps);
     requireValidDataEncryptionPolicies({

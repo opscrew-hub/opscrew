@@ -24,6 +24,7 @@ import { cloudflarePlan, pagesPlan, ssrPlan } from "../serverless/__fixtures__/p
 import type { RenderedFile } from "../types";
 import { renderWorkflowFiles } from "../workflow";
 import { localhostPlan, serverPlan, splitPlan } from "../workflow/__fixtures__/plans";
+import { PIPELINES } from "../workflow/git-hosts";
 import { renderOutsideCheckWorkflow } from "../workflow/outside-check";
 import { renderPreviewWorkflow } from "../workflow/preview";
 import { isPipelineFile, pipelineScripts, pipelineSets } from "../workflow/set";
@@ -331,6 +332,14 @@ const FIXTURES: readonly {
         testContext(),
       ),
     templates: [[/./, "gitlab-deploy"]],
+  },
+  {
+    name: "gitlab-root",
+    files: () => {
+      const root = PIPELINES["gitlab-ci"].rootFile?.();
+      return root === undefined ? [] : [root];
+    },
+    templates: [[/./, "gitlab-root"]],
   },
   ...(
     [
