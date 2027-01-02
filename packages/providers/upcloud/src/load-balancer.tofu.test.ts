@@ -190,7 +190,10 @@ function answered({ type, address, values }: PlannedResource): Record<string, un
 }
 
 interface State {
-  resources: { type: string; instances: { attributes: Record<string, unknown> }[] }[];
+  resources: {
+    type: string;
+    instances: { schema_version: number; attributes: Record<string, unknown> }[];
+  }[];
 }
 
 /** The state after `planned`, with an id for what the provider would have created. */
