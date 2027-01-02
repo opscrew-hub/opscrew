@@ -10,10 +10,10 @@
  * somebody was shown how it ended).
  */
 import type { DeployPlan } from "@opscrew/plan-schema";
-import { appDir } from "../edge";
+import { APPS_DIR, appDir } from "../edge";
 import { shellQuote } from "../runtime/services";
 import { COMMIT_LABEL } from "../workflow/deployed-line";
-import { removeBuilderLine, serverBuildLines } from "./build";
+import { removeBuildLines, serverBuildLines } from "./build";
 import { RELEASE_BUSY_CODE, releaseScriptPath } from "./index";
 import { LOCAL_MARK, localImageBase } from "./local-image";
 
@@ -25,6 +25,16 @@ export const RELEASE_REF = "refs/opscrew/release";
 
 /** The last line of the values a run reads: without it they didn't arrive in full. */
 export const VALUES_END = "# end of the build's values";
+
+/**
+ * For `info/attributes` of a repository a release's files come from, over every `.gitattributes`: the
+ * deployment files are the commit's own bytes, those the approval compared and its hash names. Without
+ * it, a line for all files (`* text eol=crlf`) would change the script on its way to the server.
+ */
+export const RELEASE_ATTRIBUTES = "/opscrew/** -text -ident !eol !filter !working-tree-encoding";
+
+/** Files of a run that hold the commit, its build's values or its image's copy. */
+const PASSING = ["files", "build", "built", "scan", "values", "index"];
 
 const home = (plan: DeployPlan) => `${appDir(plan)}/${RELEASE_HOME}`;
 
@@ -45,6 +55,12 @@ export function releaseFactsScript(plan: DeployPlan): string {
     "done",
     "if docker buildx version > /dev/null 2>&1; then echo buildx=yes; fi",
     `echo "arch=$(docker version --format '{{.Server.Arch}}' 2> /dev/null || true)"`,
+    // Each app's deploys have the same login, so another one's pipeline could change this app.
+    `for other in ${APPS_DIR}/*/; do`,
+    '  other="${other%/}"',
+    `  if [ "$other" != ${appDir(plan)} ] && { [ -e "$other/.env" ] || [ -e "$other/compose.yaml" ] || [ -e "$other/.deploy-secrets" ]; }; then others="\${others:+$others }\${other##*/}"; fi`,
+    "done",
+    'echo "others=${others:-}"',
     `echo "memory=$(awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo)"`,
     // Docker keeps images in one of these, whichever image store it has.
     `echo "disk=$(for dir in /var/lib/docker /var/lib/containerd ${appDir(plan)}; do if [ -d "$dir" ]; then df -Pm "$dir" 2> /dev/null | awk 'NR == 2 { print $4 }'; fi; done | sort -n | head -n 1)"`,
@@ -103,6 +119,28 @@ function checkWords(words: Partial<Record<keyof typeof WORDS, string>>): void {
   }
 }
 
+/** Writes the files of `commit` into the folder the shell is in, `$files`. */
+export function commitFilesLines(repository: string, commit: string): string[] {
+  return [
+    "(",
+    `  export GIT_DIR=${repository} GIT_WORK_TREE="$files" GIT_INDEX_FILE="$run/index"`,
+    `  mkdir -p "$GIT_DIR/info" && printf '%s\\n' ${shellQuote(RELEASE_ATTRIBUTES)} > "$GIT_DIR/info/attributes" &&`,
+    `  git read-tree ${commit} && git checkout-index --all --force`,
+    ') || stop "The commit\'s files could not be written on the server. Nothing changed."',
+  ];
+}
+
+/** Removes the image `$run/image` names after a failure, unless the app runs it or ran it before. */
+function failedImageLines(plan: DeployPlan): string[] {
+  const envs = ["/.env", "/.env.previous"].map((file) => `${appDir(plan)}${file}`).join(" ");
+  return [
+    'if [ "$_code" -ne 0 ] && [ -s "$run/image" ]; then',
+    '  _failed="$(cat "$run/image")"',
+    `  if ! grep -qsxF "APP_IMAGE=$_failed" ${envs}; then docker image rm "$_failed" > /dev/null 2>&1 || true; fi`,
+    "fi",
+  ];
+}
+
 /** What the run does in its own process, with its output in its log. */
 function runLines(plan: DeployPlan, run: ReleaseRun): string[] {
   const script = releaseScriptPath(plan);
@@ -113,10 +151,7 @@ function runLines(plan: DeployPlan, run: ReleaseRun): string[] {
     'mkdir "$files"',
     'cd "$files"',
     `echo "Taking the files of ${run.commit}."`,
-    "(",
-    `  export GIT_DIR=${releaseRepository(plan)} GIT_WORK_TREE="$files" GIT_INDEX_FILE="$run/index"`,
-    `  git read-tree ${run.commit} && git checkout-index --all --force`,
-    ') || stop "The commit\'s files could not be written on the server. Nothing changed."',
+    ...commitFilesLines(releaseRepository(plan), run.commit),
     `if ! printf '%s  %s\\n' ${run.scriptSha256} ${shellQuote(script)} | sha256sum -c - > /dev/null 2>&1; then stop ${shellQuote(`${script} is not the script you approved. Nothing changed.`)}; fi`,
     ...("id" in run.image
       ? [
@@ -124,7 +159,8 @@ function runLines(plan: DeployPlan, run: ReleaseRun): string[] {
           `if [ "$(docker image inspect --format '{{.Id}}' "$IMAGE_ID" 2> /dev/null || true)" != "$IMAGE_ID" ]; then stop "The server doesn't have the image you built, so nothing changed."; fi`,
           `docker tag "$IMAGE_ID" "${localImageBase(plan)}${LOCAL_MARK}\${IMAGE_ID#sha256:}"`,
         ]
-      : serverBuildLines(plan, run.commit, run.image.memoryMb)),
+      : serverBuildLines(plan, run, run.image.memoryMb)),
+    `printf '%s\\n' "${localImageBase(plan)}${LOCAL_MARK}\${IMAGE_ID#sha256:}" > "$run/image"`,
     'echo "Starting the new version."',
     `sh ${shellQuote(script)} deploy "$IMAGE_ID"`,
   ];
@@ -136,12 +172,15 @@ function runLines(plan: DeployPlan, run: ReleaseRun): string[] {
     `run=${home(plan)}/run`,
     'files="$run/files"',
     "set +e",
+    // What a run that was cut off left.
+    ...removeBuildLines(plan),
     "(",
     ...body,
     ")",
     "_code=$?",
-    ...("id" in run.image ? [] : [removeBuilderLine(plan)]),
-    'cd / && rm -rf "$files" "$run/build" "$run/scan" "$run/values" "$run/index"',
+    ...failedImageLines(plan),
+    ...("id" in run.image ? [] : removeBuildLines(plan)),
+    `cd / && rm -rf ${PASSING.map((name) => `"$run/${name}"`).join(" ")}`,
     `(umask 077 && printf '%s\\n' "$_code" > "$run/result.new" && mv -f "$run/result.new" "$run/result")`,
     'exit "$_code"',
   ];
@@ -200,6 +239,22 @@ export function releaseFollowScript(plan: DeployPlan, id: string, from = 0): str
     '  if [ -n "$ended" ]; then exit 0; fi',
     "  sleep 1",
     "done",
+    "",
+  ].join("\n");
+}
+
+/**
+ * Removes what a run that was cut off left: the commit's files, its build's values and secrets, the
+ * builder and its volume. Nothing while a release runs.
+ */
+export function releaseCleanScript(plan: DeployPlan): string {
+  const dir = home(plan);
+  return [
+    "set -u",
+    `exec 5>> ${dir}/lock`,
+    "flock -n 5 || exit 0",
+    `rm -rf ${PASSING.map((name) => `${dir}/run/${name}`).join(" ")}`,
+    ...removeBuildLines(plan),
     "",
   ].join("\n");
 }

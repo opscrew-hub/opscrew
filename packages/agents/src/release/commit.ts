@@ -4,19 +4,23 @@
  * sees the project's commits and nothing else of it: no Git setting, hook, replaced object or graft
  * of the project or the user can change what is shown, built or sent.
  */
-import { copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { rmSync } from "node:fs";
+import { copyFile, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   GitClient,
   type GitTreeEntry,
   isolatedGitEnv,
+  isSubmodule,
   plainGitEnv,
 } from "@opscrew/connector-github";
 import type { CommandResult } from "@opscrew/contracts";
 import { OpsCrewError, readTextIfExists } from "@opscrew/core";
+import { RELEASE_ATTRIBUTES } from "@opscrew/iac-templates";
 import type { PhaseDeps } from "../context";
 import { requireGitRepo } from "../shared";
+import { beforeStopping } from "../shared/run-end";
 import { harmless, shortCommit } from "./show";
 
 type CommitDeps = Pick<PhaseDeps, "paths" | "runner" | "env" | "redactor">;
@@ -55,6 +59,8 @@ export interface Commits {
   /** Whether the local branch `branch` has `commit`; `undefined` without such a branch. */
   onBranch(commit: string, branch: string): Promise<boolean | undefined>;
   files(commit: string): Promise<GitTreeEntry[]>;
+  /** What a build of `commit` lacks: these folders are empty, and these files only name a file. */
+  missing(commit: string): Promise<{ submodules: string[]; lfs: string[] }>;
   /** The text of each of `entries`, by path. */
   texts(entries: readonly GitTreeEntry[]): Promise<Map<string, string>>;
   /** Writes the commit's files into `folder`, as a checkout of the Git host has them. */
@@ -66,10 +72,42 @@ export interface Commits {
 /** A word for the POSIX shell Git runs `GIT_SSH_COMMAND` with, also on Windows. */
 const shellWord = (word: string) => `'${word.replace(/'/g, "'\\''")}'`;
 
-/** Runs `use` with the project's {@link Commits}, then removes the temporary repository. */
+/** The start of a release's temporary folder, which its process' id follows. */
+const TEMP_PREFIX = "opscrew-release-";
+
+/** True while a process with this id runs, also another user's. */
+function runs(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/** Removes the folders in `dir` of releases whose process ended without removing its own. */
+export async function sweepReleases(dir: string, isRunning = runs): Promise<void> {
+  for (const name of await readdir(dir).catch(() => [])) {
+    const pid = name.startsWith(TEMP_PREFIX)
+      ? /^(\d+)-/.exec(name.slice(TEMP_PREFIX.length))?.[1]
+      : undefined;
+    if (pid === undefined || isRunning(Number(pid))) continue;
+    // Another user's stays, and so does one that another release removes right now.
+    await rm(join(dir, name), { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+/** The line an LFS pointer starts with (https://github.com/git-lfs/git-lfs/blob/main/docs/spec.md). */
+const LFS_POINTER = "^version https://git-lfs\\.github\\.com/spec/v1$";
+
+/**
+ * Runs `use` with the project's {@link Commits}, then removes the temporary repository, also when
+ * Ctrl-C ends the release. A killed one's is removed by the next release.
+ */
 export async function withCommits<T>(
   deps: CommitDeps,
   use: (commits: Commits) => Promise<T>,
+  o: { tempDir?: string } = {},
 ): Promise<T> {
   await requireGitRepo(deps);
   const { root } = deps.paths;
@@ -83,7 +121,16 @@ export async function withCommits<T>(
       { hint: "Run the command in the repository's top folder." },
     );
   }
-  const temp = await mkdtemp(join(tmpdir(), "opscrew-release-"));
+  const tempDir = o.tempDir ?? tmpdir();
+  await sweepReleases(tempDir);
+  const temp = await mkdtemp(join(tempDir, `${TEMP_PREFIX}${process.pid}-`));
+  const stop = beforeStopping(() => {
+    try {
+      rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    } catch {
+      // A build that still ends may hold a file: the next release removes the folder.
+    }
+  });
   try {
     const gitDir = join(temp, "repo.git");
     const settings = join(temp, "gitconfig");
@@ -98,6 +145,8 @@ export async function withCommits<T>(
     const objects = await project.gitPath("objects");
     const isolated = client(isolatedEnv(root));
     await isolated.initIsolated(objectFormat);
+    await mkdir(join(gitDir, "info"), { recursive: true });
+    await writeFile(join(gitDir, "info", "attributes"), `${RELEASE_ATTRIBUTES}\n`);
     // Without it, Git misses the parents a shallow clone doesn't have.
     const shallow = await project.gitPath("shallow");
     if ((await readTextIfExists(shallow)) !== undefined) {
@@ -106,7 +155,7 @@ export async function withCommits<T>(
 
     const git = async (
       args: readonly string[],
-      o: { workTree?: string; env?: Record<string, string>; allowFailure?: boolean } = {},
+      o: { workTree?: string; env?: Record<string, string>; also?: number } = {},
     ): Promise<CommandResult> => {
       const workTree = o.workTree ?? root;
       const result = await deps.runner.run("git", ["-C", workTree, ...args], {
@@ -114,7 +163,7 @@ export async function withCommits<T>(
         timeoutMs: LONG_MS,
         maxOutputBytes: LIST_MAX_BYTES,
       });
-      if (result.exitCode !== 0 && o.allowFailure !== true) {
+      if (result.exitCode !== 0 && result.exitCode !== o.also) {
         const detail = deps.redactor.redact(result.stderr).trim().split(/\r?\n/).slice(-3);
         throw new OpsCrewError(
           "COMMAND_FAILED",
@@ -178,6 +227,16 @@ export async function withCommits<T>(
           ? project.isAncestor(commit, `refs/heads/${branch}`)
           : undefined,
       files: (commit) => isolated.treeFiles(commit),
+      missing: async (commit) => {
+        const submodules = (await isolated.treeFiles(commit)).filter(isSubmodule);
+        // Git grep's exit code 1: no file has it.
+        const found = await git(["grep", "-l", "-z", "-e", LFS_POINTER, commit, "--"], { also: 1 });
+        const lfs = found.stdout.split("\0").filter((name) => name !== "");
+        return {
+          submodules: submodules.map(({ path }) => path),
+          lfs: lfs.map((name) => name.slice(commit.length + 1)),
+        };
+      },
       texts: async (entries) => {
         const bySha = await isolated.objectTexts(
           await isolated.objectSizes([...new Set(entries.map((entry) => entry.sha))]),
@@ -209,6 +268,7 @@ export async function withCommits<T>(
       },
     });
   } finally {
+    stop();
     await rm(temp, { recursive: true, force: true, maxRetries: 5 });
   }
 }

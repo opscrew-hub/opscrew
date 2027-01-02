@@ -1,4 +1,7 @@
 import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { testContext, testPlan } from "../__fixtures__/plans";
@@ -6,10 +9,12 @@ import { IMAGES } from "../pins";
 import { storedDeployValues } from "../workflow";
 import { withBuild } from "../workflow/__fixtures__/plans";
 import { shWorks } from "../workflow/__fixtures__/sh";
-import { NOT_SCANNED, releaseBuild } from "./build";
+import { buildPathLines, buildTag, loadImageCommand, NOT_SCANNED, releaseBuild } from "./build";
 import { renderReleaseScript } from "./index";
 import {
+  commitFilesLines,
   type ReleaseRun,
+  releaseCleanScript,
   releaseFactsScript,
   releaseFollowScript,
   releaseRepositoryScript,
@@ -43,9 +48,9 @@ const withSecret = released(testPlan(), {
   ] as DeployPlan["app"]["env"],
 });
 
-describe("the build of a release on the server", () => {
-  const start = releaseStartScript(plan, run({ memoryMb: 1536 }));
+const start = releaseStartScript(plan, run({ memoryMb: 1536 }));
 
+describe("the build of a release on the server", () => {
   it("runs in a pinned builder with the limit, which goes with the build however it ends", () => {
     expect(start).toContain(
       `docker buildx create --name opscrew-release-shop --driver docker-container --driver-opt image=${IMAGES.buildkit.ref} --driver-opt memory=1536m --driver-opt memory-swap=1536m`,
@@ -54,6 +59,11 @@ describe("the build of a release on the server", () => {
     const builds = lines.findIndex((line) => line.includes("docker buildx build "));
     const removals = lines.flatMap((line, at) =>
       line.startsWith("docker buildx rm ") ? [at] : [],
+    );
+    // Nor does it start again with the server.
+    expect(start).toContain("--bootstrap");
+    expect(start).toContain(
+      "docker update --restart=no buildx_buildkit_opscrew-release-shop0 > /dev/null",
     );
     expect(removals.some((at) => at < builds)).toBe(true);
     // After the build's own subshell, which a failure leaves.
@@ -126,8 +136,150 @@ describe("the build of a release on the server", () => {
   });
 });
 
+/** Real programs and links, as on a server. */
+const POSIX = process.platform !== "win32" && shWorks();
+
+describe.skipIf(!POSIX)("the server's shell", () => {
+  /** Runs `use` in a folder of its own. */
+  function inFolder(use: (folder: string) => void): void {
+    const folder = mkdtempSync(join(tmpdir(), "opscrew-release-build-test-"));
+    try {
+      use(folder);
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  }
+  const sh = (lines: readonly string[], cwd: string, env: Record<string, string> = {}) =>
+    spawnSync("sh", ["-s"], {
+      cwd,
+      env: { ...process.env, ...env },
+      input: ["set -eu", 'stop() { echo "$1" >&2; exit 1; }', ...lines, ""].join("\n"),
+      encoding: "utf8",
+    });
+
+  it("refuses a Dockerfile or a build folder that is a link out of the commit", () => {
+    inFolder((folder) => {
+      const commit = join(folder, "files");
+      mkdirSync(join(commit, "app"), { recursive: true });
+      writeFileSync(join(folder, "secret"), "x");
+      writeFileSync(join(commit, "Dockerfile"), "FROM busybox\n");
+      symlinkSync("Dockerfile", join(commit, "Inside"));
+      symlinkSync("../secret", join(commit, "Outside"));
+      symlinkSync("../..", join(commit, "app", "up"));
+      symlinkSync(folder, join(commit, "away"));
+      const check = (app: Partial<DeployPlan["app"]>) =>
+        sh(buildPathLines({ app: { ...plan.app, ...app } }), commit);
+      expect(check({ dockerfile: "Dockerfile", buildContext: "." }).stderr).toBe("");
+      expect(check({ dockerfile: "Inside", buildContext: "app" }).status).toBe(0);
+      for (const app of [
+        { dockerfile: "Outside" },
+        { dockerfile: "gone/Dockerfile" },
+        { buildContext: "app/up" },
+        { buildContext: "away" },
+      ]) {
+        const refused = check({ dockerfile: "Dockerfile", buildContext: ".", ...app });
+        expect(refused.status).toBe(1);
+        expect(refused.stderr).toContain("is a link out of the commit, or is missing in it");
+      }
+      expect(check({ dockerfile: "app", buildContext: "." }).stderr).toContain("has no app");
+    });
+  });
+
+  it("takes the deployment files as the commit has them, whatever .gitattributes says", () => {
+    inFolder((folder) => {
+      const env = {
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_AUTHOR_NAME: "a",
+        GIT_AUTHOR_EMAIL: "a@example.com",
+        GIT_COMMITTER_NAME: "a",
+        GIT_COMMITTER_EMAIL: "a@example.com",
+      };
+      const source = join(folder, "source");
+      const script = "#!/bin/sh\n# $Id$\necho one\n";
+      mkdirSync(join(source, "opscrew/runtime"), { recursive: true });
+      mkdirSync(join(folder, "run/files"), { recursive: true });
+      writeFileSync(join(source, ".gitattributes"), "* text eol=crlf ident\n");
+      writeFileSync(join(source, "opscrew/runtime/release.sh"), script);
+      writeFileSync(join(source, "app.txt"), "one\n");
+      const made = sh(
+        ["git init -q", "git add -A", "git commit -q -m one", "git rev-parse HEAD"],
+        source,
+        env,
+      );
+      const commit = made.stdout.trim();
+      const files = join(folder, "run/files");
+      const written = sh(
+        [
+          `run=${join(folder, "run")}`,
+          'files="$run/files"',
+          ...commitFilesLines(join(source, ".git"), commit),
+        ],
+        files,
+        env,
+      );
+      expect(written.stderr).toBe("");
+      expect(readFileSync(join(files, "opscrew/runtime/release.sh"), "utf8")).toBe(script);
+      // The app's own files are as a pipeline's checkout has them.
+      expect(readFileSync(join(files, "app.txt"), "utf8")).toBe("one\r\n");
+    });
+  });
+
+  it("hides the lines of the build's secrets in its log", () => {
+    const script = releaseStartScript(withSecret, run({ memoryMb: 2048 }));
+    const lines = /^hide_secrets\(\) \{\n[\s\S]*?^_newline='\n'$/m.exec(script)?.[0] ?? "";
+    expect(script).toContain("2>&1 | hide_secrets");
+    expect(start).not.toContain("hide_secrets");
+    inFolder((folder) => {
+      const value = ["a*b c", "x".repeat(20), "abc"].join("\r\n");
+      writeFileSync(join(folder, "NPM_TOKEN"), value);
+      const log = `1 a*b c a*b c.\n2 \\n %s ${"x".repeat(25)}\n  3 abc aXb c\n4 end`;
+      const shown = sh(
+        [...lines.split("\n"), `BUILD_SECRETS_DIR=${folder}`, 'printf "%s" "$LOG" | hide_secrets'],
+        folder,
+        { LOG: log },
+      );
+      expect(shown.stderr).toBe("");
+      // A line of three characters would hide parts of every other one.
+      expect(shown.stdout).toBe("1 *** ***.\n2 \\n %s ***xxxxx\n  3 abc aXb c\n4 end\n");
+    });
+  });
+});
+
 describe("a release's run on the server", () => {
   const id = `sha256:${"e".repeat(64)}`;
+
+  it("names each release's image apart until it has its own name", () => {
+    expect(buildTag(plan, "abcdefgh")).toBe("localhost/opscrew-build/shop:abcdefgh");
+    expect(start).toContain("--tag localhost/opscrew-build/shop:abcdefgh");
+    expect(loadImageCommand(plan, "abcdefgh")).toContain("localhost/opscrew-build/shop:abcdefgh");
+    expect(() => buildTag(plan, "a b")).toThrow("unexpected form");
+  });
+
+  it("removes what a run that was cut off left, before any run and when one is found", () => {
+    const sent = releaseStartScript(plan, run({ id }));
+    const builder = "docker buildx rm --force opscrew-release-shop ";
+    expect(sent.indexOf(builder)).toBeGreaterThan(0);
+    expect(sent.indexOf(builder)).toBeLessThan(sent.indexOf("Taking the files"));
+    const clean = releaseCleanScript(plan);
+    expect(clean).toContain("flock -n 5 || exit 0");
+    expect(clean).toContain(builder);
+    expect(clean).toContain("docker volume rm buildx_buildkit_opscrew-release-shop0_state");
+    for (const name of ["files", "build", "values", "scan"]) {
+      expect(clean).toContain(`/srv/apps/shop/.release/run/${name}`);
+    }
+    expect(clean).not.toContain("run/result");
+  });
+
+  it("removes the image of a release that failed, unless the app runs it", () => {
+    for (const script of [start, releaseStartScript(plan, run({ id }))]) {
+      const removal = script.indexOf('docker image rm "$_failed"');
+      expect(removal).toBeGreaterThan(script.indexOf("_code=$?"));
+      expect(script).toContain(
+        'grep -qsxF "APP_IMAGE=$_failed" /srv/apps/shop/.env /srv/apps/shop/.env.previous',
+      );
+    }
+  });
 
   it("runs only the approved script, and an image sent there only under its own id", () => {
     const script = releaseStartScript(plan, run({ id }));
@@ -135,7 +287,7 @@ describe("a release's run on the server", () => {
     expect(check).toBeGreaterThan(0);
     expect(script.indexOf('release.sh\' deploy "$IMAGE_ID"')).toBeGreaterThan(check);
     expect(script).toContain(`IMAGE_ID=${id}`);
-    expect(script).not.toContain("buildx");
+    expect(script).not.toContain("buildx build");
   });
 
   it("starts nothing with values that didn't arrive in full", () => {
@@ -159,6 +311,7 @@ describe("a release's run on the server", () => {
       releaseStartScript(plan, run({ id })),
       releaseFollowScript(plan, "abcdefgh", 12),
       releaseSeenScript(plan, "abcdefgh"),
+      releaseCleanScript(plan),
     ]) {
       const parsed = spawnSync("sh", ["-n"], { input: script, encoding: "utf8" });
       expect(parsed.stderr).toBe("");

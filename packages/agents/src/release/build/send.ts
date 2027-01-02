@@ -27,6 +27,8 @@ export async function sendImage(
   deps: Pick<PhaseDeps, "streams" | "reporter" | "redactor">,
   server: Pick<ReleaseServer, "ssh">,
   plan: DeployPlan,
+  /** The release's id. */
+  run: string,
   image: BuiltImage,
   freeDiskMb: number,
 ): Promise<string> {
@@ -41,7 +43,7 @@ export async function sendImage(
   deps.reporter.step(`Sending the image to the server (${sizeMb} MB, compressed on the way)`);
   const ssh = (deps.streams ?? new NodeStreamRunner()).open("ssh", [
     ...server.ssh,
-    loadImageCommand(plan),
+    loadImageCommand(plan, run),
   ]);
   let output = "";
   ssh.stream.on("data", (chunk: Buffer) => {

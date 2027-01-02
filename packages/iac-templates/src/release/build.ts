@@ -13,6 +13,7 @@ import { shellQuote } from "../runtime/services";
 import { dockerfileSeal } from "../workflow/build";
 import { releaseBuildValues } from "../workflow/deploy-values";
 import { COMMIT_LABEL } from "../workflow/deployed-line";
+import { MIN_MASKED_LENGTH } from "../workflow/encrypted-env";
 import { imageScanLines, scanFromArchive } from "../workflow/image-scan";
 import { buildValueLines } from "../workflow/pipeline-shell";
 import { storedValues } from "../workflow/secret-store";
@@ -31,9 +32,15 @@ export const BUILD_RESERVE_MB = 512;
 /** The free disk a build needs for its layers, its packages and the finished image. */
 export const BUILD_DISK_MB = 5120;
 
-/** The build's name for its image until the release has its own, in a repository no release runs. */
-export function buildTag(plan: Pick<DeployPlan, "app">): string {
-  return `localhost/opscrew-build/${plan.app.name}:latest`;
+/** The repository of {@link buildTag}'s names, which no release runs. */
+export function buildRepository(plan: Pick<DeployPlan, "app">): string {
+  return `localhost/opscrew-build/${plan.app.name}`;
+}
+
+/** The name the release `id` has for its image until the image has its own; no other build's. */
+export function buildTag(plan: Pick<DeployPlan, "app">, id: string): string {
+  if (!/^[a-z0-9]{8,64}$/.test(id)) throw new Error("A release's id has an unexpected form.");
+  return `${buildRepository(plan)}:${id}`;
 }
 
 /** What a release's build makes of the plan, for whichever Docker runs it. */
@@ -73,8 +80,8 @@ export const NOT_SCANNED =
  * {@link buildTag}), gives it the name its release runs, and prints its id there. Docker unpacks the
  * whole archive before it keeps an image, so a cut connection leaves none.
  */
-export function loadImageCommand(plan: Pick<DeployPlan, "app">): string {
-  const tag = buildTag(plan);
+export function loadImageCommand(plan: Pick<DeployPlan, "app">, id: string): string {
+  const tag = buildTag(plan, id);
   return [
     "docker load > /dev/null",
     `id="$(docker image inspect --format '{{.Id}}' ${tag})"`,
@@ -91,18 +98,81 @@ function builderNames(plan: DeployPlan): { builder: string; container: string } 
 }
 
 /** Removes the builder with everything it kept; nothing when there is none. */
-export function removeBuilderLine(plan: DeployPlan): string {
+function removeBuilderLine(plan: DeployPlan): string {
   return `docker buildx rm --force ${builderNames(plan).builder} > /dev/null 2>&1 || true`;
 }
 
-/** Builds the commit's image within `memoryMb` and leaves it as `$IMAGE_ID`, under its release's name. */
-export function serverBuildLines(plan: DeployPlan, commit: string, memoryMb: number): string[] {
-  const { dockerfile, context, platform, seal, label, scan } = releaseBuild(plan, commit);
+/** Removes what a release that was cut off left in the server's Docker; nothing when there is none. */
+export function removeBuildLines(plan: DeployPlan): string[] {
+  const { container } = builderNames(plan);
+  return [
+    removeBuilderLine(plan),
+    // Also without buildx's own note of the builder.
+    `docker rm --force ${container} > /dev/null 2>&1 || true`,
+    `docker volume rm ${container}_state > /dev/null 2>&1 || true`,
+    `for _left in $(docker images --format '{{.Repository}}:{{.Tag}}' ${buildRepository(plan)} 2> /dev/null || true); do docker image rm "$_left" > /dev/null 2>&1 || true; done`,
+  ];
+}
+
+/**
+ * `hide_secrets` copies its input with each line of the build's secrets replaced, as the Git hosts do
+ * in a pipeline's log; lines of a few characters stay, as there. The shell itself does it: no other
+ * program shows a line as soon as it is there on every system, or keeps the values out of its
+ * arguments.
+ */
+const HIDE_SECRETS = [
+  "hide_secrets() {",
+  "  set -f",
+  "  _hidden=",
+  '  for _secret_file in $(ls "$BUILD_SECRETS_DIR" 2> /dev/null); do',
+  '    while IFS= read -r _secret || [ -n "$_secret" ]; do',
+  `      _secret="\${_secret%"$(printf '\\r')"}"`,
+  `      if [ "\${#_secret}" -ge ${MIN_MASKED_LENGTH} ]; then _hidden="$_hidden$_secret$_newline"; fi`,
+  '    done < "$BUILD_SECRETS_DIR/$_secret_file"',
+  "  done",
+  '  while IFS= read -r _line || [ -n "$_line" ]; do',
+  '    IFS="$_newline"',
+  "    for _secret in $_hidden; do",
+  '      while :; do case "$_line" in *"$_secret"*) _line="${_line%%"$_secret"*}***${_line#*"$_secret"}" ;; *) break ;; esac; done',
+  "    done",
+  "    IFS=",
+  `    printf '%s\\n' "$_line"`,
+  "  done",
+  "}",
+  "_newline='",
+  "'",
+];
+
+/**
+ * The Dockerfile's and the context's real paths, `$_dockerfile` and `$_context`. A link in the commit
+ * could lead the build to the app's own files on this server, so one that leaves the commit stops.
+ */
+export function buildPathLines(plan: Pick<DeployPlan, "app">): string[] {
+  const dockerfile = plan.app.dockerfile || "Dockerfile";
+  const context = plan.app.buildContext || ".";
+  return [
+    `_dockerfile="$(readlink -f ${shellQuote(dockerfile)} || true)"`,
+    `_context="$(readlink -f ${shellQuote(context)} || true)"`,
+    'for _path in "$_dockerfile" "$_context"; do',
+    '  case "$_path/" in "$(readlink -f .)"/*) ;; *) stop "The Dockerfile or the build\'s folder is a link out of the commit, or is missing in it." ;; esac',
+    "done",
+    `if [ ! -f "$_dockerfile" ]; then stop ${shellQuote(`The commit has no ${dockerfile}.`)}; fi`,
+  ];
+}
+
+/** Builds the image of `run`'s commit within `memoryMb` and leaves it as `$IMAGE_ID`, under its release's name. */
+export function serverBuildLines(
+  plan: DeployPlan,
+  run: { id: string; commit: string },
+  memoryMb: number,
+): string[] {
+  const { platform, seal, label, scan } = releaseBuild(plan, run.commit);
   const { builder, container } = builderNames(plan);
-  const tag = buildTag(plan);
+  const tag = buildTag(plan, run.id);
   const secrets = storedValues(plan, releaseBuildValues(plan));
   const hasSecrets = releaseBuildValues(plan).length > 0 && secrets !== undefined;
   const need = memoryMb + BUILD_RESERVE_MB;
+  const build = `docker buildx build --builder ${builder} --platform ${platform} --pull --load --provenance=false --progress=plain -f "$_dockerfile" "$@" --label ${label} --tag ${tag} "$_context"`;
   const failed = [
     // The kernel ends the build's process, or the builder itself, which then starts again and counts
     // from nothing: Docker's events tell of both.
@@ -116,13 +186,7 @@ export function serverBuildLines(plan: DeployPlan, commit: string, memoryMb: num
   return [
     `_free="$(awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo)"`,
     `if [ "\${_free:-0}" -lt ${need} ]; then stop "The server has only \${_free:-0} MB of memory free now, and the build needs ${need} MB (${memoryMb} MB for itself and ${BUILD_RESERVE_MB} MB for the app). Release again with --build computer."; fi`,
-    // A link in the commit could lead the build to the app's own files on this server.
-    `_dockerfile="$(readlink -f ${shellQuote(dockerfile)} || true)"`,
-    `_context="$(readlink -f ${shellQuote(context)} || true)"`,
-    'for _path in "$_dockerfile" "$_context"; do',
-    '  case "$_path/" in "$(readlink -f .)"/*) ;; *) stop "The Dockerfile or the build\'s folder is a link out of the commit, or is missing in it." ;; esac',
-    "done",
-    `if [ ! -f "$_dockerfile" ]; then stop ${shellQuote(`The commit has no ${dockerfile}.`)}; fi`,
+    ...buildPathLines(plan),
     ...(seal.length === 0
       ? []
       : [`printf '%s\\n' "" ${seal.map(shellQuote).join(" ")} >> "$_dockerfile"`]),
@@ -134,11 +198,18 @@ export function serverBuildLines(plan: DeployPlan, commit: string, memoryMb: num
       { has: '[ -s "$run/values" ]', print: 'cat "$run/values"' },
       hasSecrets ? { has: "true", print: secrets.read(DEPLOY_SECRETS.buildSecrets) } : undefined,
     ),
-    removeBuilderLine(plan),
     `echo "Building on the server, with at most ${memoryMb} MB of memory."`,
     '_began="$(date +%s)"',
-    `docker buildx create --name ${builder} --driver docker-container --driver-opt image=${IMAGES.buildkit.ref} --driver-opt memory=${memoryMb}m --driver-opt memory-swap=${memoryMb}m --driver-opt cpu-shares=512 > /dev/null`,
-    `if ! docker buildx build --builder ${builder} --platform ${platform} --pull --load --provenance=false --progress=plain -f "$_dockerfile" "$@" --label ${label} --tag ${tag} "$_context"; then`,
+    `docker buildx create --name ${builder} --driver docker-container --driver-opt image=${IMAGES.buildkit.ref} --driver-opt memory=${memoryMb}m --driver-opt memory-swap=${memoryMb}m --driver-opt cpu-shares=512 --bootstrap > /dev/null`,
+    // Buildx's own setting would start it again with the server.
+    `docker update --restart=no ${container} > /dev/null`,
+    ...(hasSecrets
+      ? [
+          ...HIDE_SECRETS,
+          `{ if ${build}; then echo 0 > "$run/built"; else echo 1 > "$run/built"; fi; } 2>&1 | hide_secrets`,
+          'if [ "$(cat "$run/built")" != 0 ]; then',
+        ]
+      : [`if ! ${build}; then`]),
     ...failed.map((line) => `  ${line}`),
     "fi",
     'rm -rf "$BUILD_SECRETS_DIR"',

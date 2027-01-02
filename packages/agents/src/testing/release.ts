@@ -4,7 +4,8 @@
  * scripts from a few values. Git is real, except for the push.
  */
 import { createHash } from "node:crypto";
-import { rm, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
 import { Duplex } from "node:stream";
 import { gunzipSync } from "node:zlib";
 import type {
@@ -42,6 +43,9 @@ export function releasedPlan(plan: DeployPlan = testPlan()): DeployPlan {
   });
 }
 
+/** The public half of the server's host key. */
+const HOST_KEY = Buffer.from("the host key of the test's server").toString("base64");
+
 /** Cloudflare's public addresses, the one thing a check of the files may ask for. */
 export const cloudflareRangesOnly: FetchLike = async (input) => {
   const url = String(input);
@@ -66,6 +70,9 @@ export async function releaseProject(
     env?: Record<string, string | undefined>;
     address?: string;
     version?: string;
+    fetch?: FetchLike;
+    /** The public addresses of the proxy in front of the app, as provision read them. */
+    ranges?: readonly string[];
   } = {},
 ) {
   const folder = await testFolder({
@@ -84,7 +91,7 @@ export async function releaseProject(
     root: folder.root,
     env: { ...folder.env, ...o.env },
     runner: o.runner ?? new NodeCommandRunner(),
-    fetch: cloudflareRangesOnly,
+    fetch: o.fetch ?? cloudflareRangesOnly,
     ...(o.version === undefined ? {} : { version: o.version }),
   });
   await folder.git(["init", "-q"]);
@@ -94,24 +101,33 @@ export async function releaseProject(
     ...known,
     deployment: { ipv4: o.address ?? SERVER_IPV4 },
   }));
-  const { context, values } = await recordedRenderContext(deps, plan, {
-    github: { owner: "acme", repo: "shop" },
-  });
-  const files = deploymentFiles(
-    plan,
-    plan.dns.proxied
-      ? {
-          ...context,
-          cloudflare: { zoneId: "b".repeat(32) },
-          cloudflareRanges: [...CF_V4, ...CF_V6],
-        }
-      : context,
-    values,
-  );
-  await writeRenderedFiles(folder.root, files, { version: deps.version });
+  if (o.address === undefined) {
+    await mkdir(dirname(deps.paths.files.knownHosts), { recursive: true });
+    await writeFile(deps.paths.files.knownHosts, `${SERVER_IPV4} ssh-ed25519 ${HOST_KEY}\n`);
+  }
+  /** Writes the deployment files, from what the folder and this computer's records have now. */
+  const provision = async () => {
+    const { context, values } = await recordedRenderContext(deps, plan, {
+      github: { owner: "acme", repo: "shop" },
+    });
+    const files = deploymentFiles(
+      plan,
+      plan.dns.proxied
+        ? {
+            ...context,
+            cloudflare: { zoneId: "b".repeat(32) },
+            edge: { dnsZoneId: 7, dnsZoneName: "example.com" },
+            cloudflareRanges: o.ranges ?? [...CF_V4, ...CF_V6],
+          }
+        : context,
+      values,
+    );
+    await writeRenderedFiles(folder.root, files, { version: deps.version });
+  };
+  await provision();
   const first = await folder.commit("The app, and its deployment files");
   const remove = () => rm(folder.outside, { recursive: true, force: true, maxRetries: 5 });
-  return { folder, deps, first, remove };
+  return { folder, deps, first, remove, provision };
 }
 
 const ok = (stdout = ""): CommandResult => ({ exitCode: 0, stdout, stderr: "" });
@@ -168,12 +184,16 @@ export class ReleaseFakes implements CommandRunner, StreamRunner {
   };
   /** How the next run ends: its exit code, or `cut` without one. */
   outcome = "0";
+  /** False: a run that ends well leaves the version from before, as a deploy that is held back. */
+  starts = true;
   /** What a run prints. */
   log = ["Starting the new version."];
   /** ssh ends before the run does, this many more times. */
   drops = 0;
   docker: "runs" | "missing" | "stopped" = "runs";
   architecture = "x86_64";
+  /** `docker buildx inspect`'s platforms; empty when it doesn't name them. */
+  platforms = "";
   readonly image = { config: digestOf("config"), manifest: digestOf("manifest") };
   /** Which of the two ids each side's Docker names the image by. */
   named: { computer: "config" | "manifest"; server: string } = {
@@ -211,6 +231,7 @@ export class ReleaseFakes implements CommandRunner, StreamRunner {
       runResult: state === "0" || state === "1" ? state : "",
     });
     if (seen) this.facts.runSeen = "yes";
+    else delete this.facts.runSeen;
   }
 
   async run(
@@ -259,7 +280,7 @@ export class ReleaseFakes implements CommandRunner, StreamRunner {
       if (this.facts.runResult === "" && this.facts.runBusy === "yes") {
         this.facts.runBusy = "";
         if (this.outcome !== "cut") this.facts.runResult = this.outcome;
-        if (this.outcome === "0") {
+        if (this.outcome === "0" && this.starts) {
           this.facts.running = this.#running ?? this.facts.runCommit ?? "";
           this.facts.image = "localhost/opscrew/shop:sha256-new";
         }
@@ -282,6 +303,9 @@ export class ReleaseFakes implements CommandRunner, StreamRunner {
           Architecture: this.architecture,
         }),
       );
+    }
+    if (what === "buildx" && how === "inspect") {
+      return ok(`Name: default\nDriver: docker\n\nNodes:\nPlatforms: ${this.platforms}\n`);
     }
     if (what === "buildx" && how === "build") await this.onBuild(args);
     if (what === "image" && how === "inspect") return ok(`${this.image[this.named.computer]}\n`);

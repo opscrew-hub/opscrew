@@ -182,6 +182,7 @@ export {
   BUILD_DISK_MB,
   BUILD_MEMORY_MB,
   BUILD_RESERVE_MB,
+  buildRepository,
   buildTag,
   loadImageCommand,
   MIN_BUILD_MEMORY_MB,
@@ -191,9 +192,11 @@ export {
 } from "./release/build";
 export { LOCAL_MARK, localImageBase } from "./release/local-image";
 export {
+  RELEASE_ATTRIBUTES,
   RELEASE_HOME,
   RELEASE_REF,
   type ReleaseRun,
+  releaseCleanScript,
   releaseFactsScript,
   releaseFollowScript,
   releaseRepository,

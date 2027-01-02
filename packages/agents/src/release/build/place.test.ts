@@ -7,14 +7,12 @@ import { type BuildChoice, chooseBuildPlace } from "./place";
 const PLAN = releasedPlan();
 const ROOM = { memory: 2560, disk: 5120, buildx: true };
 
-const choose = (
-  facts: Partial<typeof ROOM>,
-  choice: BuildChoice = {},
-  docker: Partial<Pick<ReleaseFakes, "docker" | "architecture">> = {},
-) => chooseBuildPlace({ runner: fakes(docker) }, PLAN, { ...ROOM, ...facts }, choice);
+type Docker = Partial<Pick<ReleaseFakes, "docker" | "architecture" | "platforms">>;
 
-const fakes = (docker: Partial<Pick<ReleaseFakes, "docker" | "architecture">>) =>
-  Object.assign(new ReleaseFakes(PLAN), docker);
+const choose = (facts: Partial<typeof ROOM>, choice: BuildChoice = {}, docker: Docker = {}) =>
+  chooseBuildPlace({ runner: fakes(docker) }, PLAN, { ...ROOM, ...facts }, choice);
+
+const fakes = (docker: Docker) => Object.assign(new ReleaseFakes(PLAN), docker);
 
 async function refusal(promise: Promise<unknown>): Promise<OpsCrewError> {
   const error = await promise.then(
@@ -61,6 +59,20 @@ describe("where a release builds (123)", () => {
       place: "computer",
       slow: expect.stringMatching(/needs linux\/amd64.*linux\/arm64.*slow/),
     });
+  });
+
+  it("says before anything is approved that this computer can't build for the server's processor", async () => {
+    const arm = { architecture: "aarch64", platforms: "linux/arm64, linux/arm/v7 (+1)" };
+    const error = await refusal(choose({}, { place: "computer" }, arm));
+    expect(error.message).toContain(
+      "This computer is linux/arm64, and its Docker can't build for the server's linux/amd64",
+    );
+    expect(error.hint).toMatch(/emulation.*docs\.docker\.com/);
+    expect((await refusal(choose({ memory: 0 }, {}, arm))).message).toContain("built nowhere");
+    for (const platforms of ["linux/arm64*, linux/amd64 (+2)", ""]) {
+      const choice = choose({}, { place: "computer" }, { ...arm, platforms });
+      expect(await choice).toMatchObject({ place: "computer", slow: expect.any(String) });
+    }
   });
 
   it("names both sizes when neither place can build, and what to do", async () => {

@@ -33,19 +33,20 @@ async function inside(folder: string, path: string): Promise<string | undefined>
 }
 
 /**
- * Builds `commit` and saves the image in the release's temporary folder. Secret build values are
+ * Builds the commit of `run` and saves the image in the release's temporary folder. Secret build values are
  * mounts of single steps, so they are in no layer, and reach Docker through its environment only.
  */
 export async function buildOnComputer(
   deps: Pick<PhaseDeps, "runner" | "env" | "reporter">,
   plan: DeployPlan,
   commits: Commits,
-  commit: string,
+  run: { id: string; commit: string },
   inputs: BuildInputs,
   options: { platform?: NodeJS.Platform } = {},
 ): Promise<BuiltImage> {
+  const { commit } = run;
   const build = releaseBuild(plan, commit);
-  const tag = buildTag(plan);
+  const tag = buildTag(plan, run.id);
   const files = join(commits.temp, "files");
   const links = (await commits.files(commit)).filter(({ mode }) => mode === "120000");
   if ((options.platform ?? process.platform) === "win32" && links.length > 0) {

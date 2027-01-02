@@ -13,6 +13,7 @@ import {
   RELEASE_BUSY_CODE,
   RELEASE_REF,
   type ReleaseRun,
+  releaseCleanScript,
   releaseFollowScript,
   releaseRepository,
   releaseRepositoryScript,
@@ -223,6 +224,11 @@ const auditOf =
       detail: `env ${run.environment}; commit ${commit}; ${detail}`,
     });
 
+/** Removes what a run that was cut off left on the server; the next run does it as well. */
+async function cleanUp({ server, plan }: Run): Promise<void> {
+  await server.shell.run(releaseCleanScript(plan), { timeoutMs: 120_000 }).catch(() => undefined);
+}
+
 /** What the server runs after a release that didn't go through, from what it says itself. */
 function stillRuns(facts: ReleaseFacts): string {
   if (facts.image === "") return "Nothing runs there yet.";
@@ -258,6 +264,7 @@ async function conclude(run: Run, id: string, lines: readonly string[]): Promise
   );
   await noteSeen(run, last);
   if (last.state === "cut") {
+    await cleanUp(run);
     throw new OpsCrewError(
       "COMMAND_FAILED",
       `The release of ${shortCommit(last.commit)} was cut off on the server, as by a restart. ${stillRuns(facts)}`,
@@ -294,6 +301,7 @@ async function settleLastRun(
     deps.reporter.info(
       `The release of ${name} before this one ${how}; nobody had been shown that yet.`,
     );
+    if (last.state === "cut") await cleanUp(run);
     await noteSeen(run, last);
     return undefined;
   }
@@ -460,11 +468,12 @@ export async function releaseApp(
     }
     await deps.approvals.assertApprovedRemoteExec(planHash);
 
+    const id = randomBytes(8).toString("hex");
     let image: ReleaseRun["image"];
     if (build.place === "server") image = { memoryMb: build.memoryMb };
     else {
-      const built = await buildOnComputer(deps, committed, commits, commit, inputs);
-      image = { id: await sendImage(deps, server, committed, built, facts.disk) };
+      const built = await buildOnComputer(deps, committed, commits, { id, commit }, inputs);
+      image = { id: await sendImage(deps, server, committed, id, built, facts.disk) };
     }
     deps.reporter.step("Sending the commit to the server");
     const { shell } = server;
@@ -489,7 +498,6 @@ export async function releaseApp(
         `Run \`${command}\` again to see what changes now.`,
       );
     }
-    const id = randomBytes(8).toString("hex");
     await audit("start release", "approved", `${bound}; run ${id}`);
     await onServer(
       run,

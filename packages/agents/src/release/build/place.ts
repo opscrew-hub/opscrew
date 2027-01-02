@@ -57,9 +57,27 @@ export function checkBuildChoice({ place, memoryMb }: BuildChoice): void {
 /** Docker's names of the CPUs OpsCrew's servers have. */
 const ARCHITECTURES: Readonly<Record<string, string>> = { x86_64: "amd64", aarch64: "arm64" };
 
-/** Why this computer can't build; `undefined` with the Docker that can. */
+/**
+ * The platforms this computer's builder says it builds for, its own and those it imitates; `undefined`
+ * when it doesn't say, as one that isn't started yet.
+ */
+async function builderPlatforms(deps: Pick<PhaseDeps, "runner">): Promise<string[] | undefined> {
+  const shown = await deps.runner
+    .run("docker", ["buildx", "inspect"], { timeoutMs: 30_000 })
+    .catch(() => undefined);
+  if (shown?.exitCode !== 0) return undefined;
+  const listed = [...shown.stdout.matchAll(/^Platforms:(.*)$/gm)]
+    .flatMap(([, platforms = ""]) => platforms.split(","))
+    // `*` marks one that was set by hand, and `(+2)` counts its variants.
+    .map((platform) => platform.trim().replace(/[\s*(].*$/, ""))
+    .filter((platform) => platform !== "");
+  return listed.length === 0 ? undefined : listed;
+}
+
+/** Why this computer can't build for `platform`; its processor with the Docker that can. */
 async function computerLacks(
   deps: Pick<PhaseDeps, "runner">,
+  platform: string,
 ): Promise<{ lacks: string; hint: string } | { architecture: string }> {
   const info = await dockerInfo(deps);
   if (info === "missing") {
@@ -83,7 +101,17 @@ async function computerLacks(
       hint: "install Docker's Buildx plugin on this computer",
     };
   }
-  return { architecture: ARCHITECTURES[info.architecture] ?? info.architecture };
+  const architecture = ARCHITECTURES[info.architecture] ?? info.architecture;
+  if (platform !== `linux/${architecture}`) {
+    const platforms = await builderPlatforms(deps);
+    if (platforms?.includes(platform) === false) {
+      return {
+        lacks: `is linux/${architecture}, and its Docker can't build for the server's ${platform}`,
+        hint: `turn on Docker's emulation of other processors on this computer (https://docs.docker.com/build/building/multi-platform/#qemu; Docker Desktop has it, and on Linux it is a package such as qemu-user-static)`,
+      };
+    }
+  }
+  return { architecture };
 }
 
 /** Chooses where to build. @throws OpsCrewError when neither place can, with both sizes. */
@@ -124,7 +152,8 @@ export async function chooseBuildPlace(
       `Free some of it, or build on this computer with \`--build computer\`${less}.`,
     );
   }
-  const computer = await computerLacks(deps);
+  const { platform } = releaseBuild(plan, "");
+  const computer = await computerLacks(deps, platform);
   if ("lacks" in computer) {
     if (choice.place === "computer") {
       throw refuse(
@@ -143,7 +172,6 @@ export async function chooseBuildPlace(
       "`opscrew status` shows what fills the disk. Free some of it, then release again.",
     );
   }
-  const { platform } = releaseBuild(plan, "");
   const slow =
     platform === `linux/${computer.architecture}`
       ? undefined

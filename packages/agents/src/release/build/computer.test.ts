@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { Duplex } from "node:stream";
 import { OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { releaseBuild } from "@opscrew/iac-templates";
+import { buildTag, releaseBuild } from "@opscrew/iac-templates";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { ON_COMPUTER, releasedPlan, releaseWorld } from "../../testing";
@@ -68,17 +68,19 @@ describe("a release built on this computer (123)", () => {
     const load = w.fakes.scripts.find(({ script }) => script.startsWith("docker load"));
     expect(load?.script).not.toContain("\n");
     expect(w.fakes.started[0]?.script).toContain(`IMAGE_ID=${manifest}`);
-    expect(w.fakes.started[0]?.script).not.toContain("buildx");
+    expect(w.fakes.started[0]?.script).not.toContain("buildx build");
     expect(
       (w.deps.approvalHandler as { requests?: { details: string }[] }).requests?.[0]?.details,
     ).toContain("on this computer, and sent to the server over SSH (you asked for it)");
     // Nothing of it stays here.
     expect(existsSync(context)).toBe(false);
-    expect(w.fakes.dockerCalls.at(-1)?.args).toEqual([
-      "image",
-      "rm",
-      "localhost/opscrew-build/shop:latest",
-    ]);
+    const [tag = ""] = after(args, "--tag");
+    expect(w.fakes.dockerCalls.at(-1)?.args).toEqual(["image", "rm", tag]);
+    // The name is this run's own, on both sides, so two builds never take each other's image.
+    expect(tag).toBe(buildTag(w.plan, w.fakes.facts.runId ?? ""));
+    expect(load?.script).toContain(tag);
+    await releaseApp(w.deps, ON_COMPUTER);
+    expect(after(w.fakes.dockerCalls.at(-1)?.args ?? [], "rm")).not.toEqual([tag]);
   });
 
   it("keeps secret build values out of the arguments, the output and the approval", async () => {
@@ -177,13 +179,14 @@ describe("a release built on this computer (123)", () => {
     await releaseApp(w.deps, ON_COMPUTER);
     const plan = w.plan;
     await withCommits(w.deps, async (commits) => {
-      const image = await buildOnComputer(w.deps, plan, commits, w.first, {
+      const run = { id: "0123456789abcdef", commit: w.first };
+      const image = await buildOnComputer(w.deps, plan, commits, run, {
         public: {},
         secret: {},
       });
       const server = { ssh: ["deploy@x"] };
       const big = { ...image, bytes: 3 * 1024 ** 3 };
-      const error = await failure(sendImage(w.deps, server, plan, big, 7000));
+      const error = await failure(sendImage(w.deps, server, plan, run.id, big, 7000));
       expect(error.message).toMatch(/3072 MB.*7168 MB.*7000 MB free/);
     });
   });
@@ -197,8 +200,9 @@ describe("a release built on this computer (123)", () => {
     const commit = await w.folder.git(["rev-parse", "HEAD"]);
     await withCommits(w.deps, async (commits) => {
       const inputs = { public: {}, secret: {} };
+      const run = { id: "0123456789abcdef", commit };
       const build = (platform: NodeJS.Platform) =>
-        failure(buildOnComputer(w.deps, w.plan, commits, commit, inputs, { platform }));
+        failure(buildOnComputer(w.deps, w.plan, commits, run, inputs, { platform }));
       expect((await build("win32")).hint).toContain("--build server");
       if (process.platform !== "win32") {
         expect((await build("linux")).message).toContain("a link out of the repository");

@@ -32,6 +32,7 @@ import {
   poolerName,
   postgresPooler,
   publicAdminPortsOf,
+  releasedByUser,
   requireWebProcess,
   servicesOn,
   storageVolumeKey,
@@ -157,7 +158,7 @@ import {
   forgetPreviousCreatedSet,
   restoreCreatedSet,
 } from "./created";
-import { sayHeld, sayNotDeployed, saysDeployed } from "./deployed-line";
+import { COMMIT_LABEL, sayHeld, sayNotDeployed, saysDeployed } from "./deployed-line";
 import {
   ENCRYPTED_ENV_NAMES_FILE,
   RESTORE_ENCRYPTED_ENV_NAMES,
@@ -1158,9 +1159,21 @@ function writeReleaseRecord(
  * each other's running or rollback images. Lists only the app's repository by image ID
  * (`docker images --no-trunc --format '{{.ID}}' <repo> | sort -u`), calls `docker rmi` without
  * `-f` (which also refuses any image tagged in another repository or used by a container), and
- * prints a warning instead of failing the deploy if any removal fails.
+ * prints a warning instead of failing the deploy if any removal fails. Where the app's user
+ * releases it (123) it also keeps the newest image of another commit than the running one: no
+ * registry has it, and after the same commit was released twice no `.env.previous` names it.
  */
-export function pruneAppImagesCommands(): string[] {
+export function pruneAppImagesCommands(plan?: Pick<DeployPlan, "environment">): string[] {
+  const label = (image: string) =>
+    `"$(docker image inspect --format '{{index .Config.Labels "${COMMIT_LABEL}"}}' ${image} 2> /dev/null || true)"`;
+  const keepOtherCommit = [
+    `  _cur_commit=${label('"$APP_IMAGE"')}`,
+    "  # Docker lists the newest first.",
+    "  for _img_id in $(docker images --no-trunc --format '{{.ID}}' \"$_img_repo\" 2> /dev/null || true); do",
+    `    _img_commit=${label('"$_img_id"')}`,
+    '    if [ -n "$_img_commit" ] && [ "$_img_commit" != "$_cur_commit" ]; then _keep_ids="${_keep_ids}${_img_id} "; break; fi',
+    "  done",
+  ];
   return [
     '_img_repo="${APP_IMAGE%%@*}"',
     'case "${_img_repo##*/}" in *:*) _img_repo="${_img_repo%:*}" ;; esac',
@@ -1178,6 +1191,7 @@ export function pruneAppImagesCommands(): string[] {
     '    _ref_id="$(docker image inspect --format \'{{.Id}}\' "$_ref" 2> /dev/null || true)"',
     '    if [ -n "$_ref_id" ]; then _keep_ids="${_keep_ids}${_ref_id} "; fi',
     "  done",
+    ...(plan !== undefined && releasedByUser(plan) ? keepOtherCommit : []),
     "  _prune_failed=0",
     '  _old_ids="$(docker images --no-trunc --format \'{{.ID}}\' "$_img_repo" 2> /dev/null | sort -u || true)"',
     "  for _img_id in $_old_ids; do",
@@ -1194,7 +1208,7 @@ export function pruneAppImagesCommands(): string[] {
 
 /** {@link pruneAppImagesCommands}, then the decrypted files of the versions whose image went (127). */
 function pruneVersions(plan: DeployPlan): string[] {
-  return [...pruneAppImagesCommands(), ...forgetFilesCommands(plan)];
+  return [...pruneAppImagesCommands(plan), ...forgetFilesCommands(plan)];
 }
 
 /**

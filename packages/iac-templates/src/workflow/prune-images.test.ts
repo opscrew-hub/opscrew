@@ -30,6 +30,9 @@ function runPrune(opts: {
   images: readonly string[];
   /** Image IDs for which `docker rmi` fails (e.g. still used by another container). */
   inUseIds?: readonly string[];
+  /** Image IDs' commit labels. */
+  commits?: Readonly<Record<string, string>>;
+  plan?: Pick<DeployPlan, "environment">;
   /** Simulate `docker images` exiting non-zero. */
   imagesExitCode?: number;
 }) {
@@ -60,6 +63,13 @@ function runPrune(opts: {
 
     const imagesFile = join(dir, "images.txt");
     const inUseFile = join(dir, "in-use.txt");
+    const commitsFile = join(dir, "commits.txt");
+    writeFileSync(
+      commitsFile,
+      Object.entries(opts.commits ?? {})
+        .map(([id, commit]) => `${id} ${commit}\n`)
+        .join(""),
+    );
     const logFile = join(dir, "docker.log");
     writeFileSync(imagesFile, `${opts.images.join("\n")}\n`);
     writeFileSync(inUseFile, `${(opts.inUseIds ?? []).join("\n")}\n`);
@@ -72,6 +82,7 @@ function runPrune(opts: {
 set -eu
 IMAGES_FILE=${JSON.stringify(toPosix(imagesFile))}
 IN_USE_FILE=${JSON.stringify(toPosix(inUseFile))}
+COMMITS_FILE=${JSON.stringify(toPosix(commitsFile))}
 LOG_FILE=${JSON.stringify(toPosix(logFile))}
 IMAGES_EXIT=${String(opts.imagesExitCode ?? 0)}
 printf '%s\\n' "$*" >> "$LOG_FILE"
@@ -84,7 +95,10 @@ case "$1" in
       [ -n "$id" ] || continue
       norm_repo="\${repo#docker.io/}"
       if [ "$ref" = "$repo@$digest" ] || [ "$ref" = "$repo:$tag" ] || [ "$ref" = "$id" ] || [ "$norm_ref" = "$norm_repo@$digest" ] || [ "$norm_ref" = "$norm_repo:$tag" ]; then
-        printf '%s\\n' "$id"
+        case "$4" in
+          *Labels*) sed -n "s/^$id //p" "$COMMITS_FILE" ;;
+          *) printf '%s\\n' "$id" ;;
+        esac
         exit 0
       fi
     done < "$IMAGES_FILE"
@@ -127,7 +141,7 @@ exit 1
       `PATH=${JSON.stringify(toPosix(bin))}:"$PATH"`,
       `cd ${JSON.stringify(toPosix(work))}`,
       `APP_IMAGE=${JSON.stringify(opts.appImage)}`,
-      ...pruneAppImagesCommands(),
+      ...pruneAppImagesCommands(opts.plan),
     ].join("\n");
 
     const res = spawnSync("sh", ["-c", script], { encoding: "utf8" });
@@ -219,6 +233,36 @@ describe("post-deploy per-repo old image cleanup (#341)", () => {
     expect(guardMatch).not.toBeNull();
     expect(afterGuard.slice(0, guardMatch?.index)).toContain('docker rmi "$_img_id"');
   });
+
+  it.skipIf(!BASH_AVAILABLE)(
+    "keeps the newest image of another commit too where the app's user releases it (123)",
+    () => {
+      const repo = "localhost/opscrew/shop";
+      const id = (digit: string) => `sha256:${digit.repeat(64)}`;
+      const named = (digit: string) => `${repo}:sha256-${digit.repeat(64)}`;
+      const row = (digit: string) => `${id(digit)}|${repo}|sha256-${digit.repeat(64)}|`;
+      // Commit b was released twice, so `.env.previous` names b as well; a ran before it.
+      const input = {
+        appImage: named("4"),
+        envCurrent: named("4"),
+        envPrevious: named("3"),
+        images: ["4", "3", "2", "1"].map(row),
+        commits: { [id("4")]: "b", [id("3")]: "b", [id("2")]: "a", [id("1")]: "0" },
+      };
+      const plan = {
+        environment: {
+          deploySource: { from: "main" },
+          runner: "none",
+          secrets: "server",
+        },
+      } as Pick<DeployPlan, "environment">;
+      const removed = (log: readonly string[]) => log.filter((line) => line.startsWith("rmi "));
+      const kept = runPrune({ ...input, plan });
+      expect(kept.status, kept.stderr).toBe(0);
+      expect(removed(kept.log)).toEqual([`rmi ${id("1")}`]);
+      expect(removed(runPrune(input).log)).toEqual([`rmi ${id("1")}`, `rmi ${id("2")}`]);
+    },
+  );
 
   it.skipIf(!BASH_AVAILABLE)(
     "keeps current and previous images across sibling environments sharing one repository, removes older images of that repo, and never touches other repos",
