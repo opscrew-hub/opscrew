@@ -35,6 +35,7 @@ import {
   releaseRunIdFromImage,
   resolveK8sClient,
 } from "../provision/kubernetes-client";
+import { runningDatabaseImages } from "../provision/kubernetes-manifests";
 import { mergeListings, snapshotListLines } from "./list";
 import { NOTHING_TAKEN, type SnapshotRun } from "./run";
 import { type About, aboutOf, snapshotIdAt } from "./store";
@@ -182,7 +183,10 @@ export async function snapshotNow(
   o: { keepOld?: boolean; again?: string; wait: K8sWaitOptions | undefined },
 ): Promise<About> {
   const { deps, plan, flags } = run;
-  const job = renderSnapshotJob(plan, "manual", { keepOld: o.keepOld === true }) as K8sResource;
+  const job = renderSnapshotJob(plan, "manual", {
+    images: await runningDatabaseImages(client, plan),
+    keepOld: o.keepOld === true,
+  }) as K8sResource;
   const { about, warnings } = await runSnapshot(
     client,
     kubernetesTarget(plan).namespace,

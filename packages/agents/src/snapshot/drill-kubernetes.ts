@@ -11,10 +11,12 @@ import {
   type JobWords,
   K8sReleaseJobError,
   type K8sResource,
+  policiesLettingOut,
   runSnapshotJob,
 } from "@opscrew/connector-kubernetes";
 import { canonicalJson, errorMessage, listText, OpsCrewError, sha256Hex } from "@opscrew/core";
 import {
+  CUT_OFF_ADDRESSES,
   DRILL_LIMIT_SECONDS,
   type DrillRecord,
   drillName,
@@ -27,6 +29,7 @@ import { APP_SERVER } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { resolveK8sClient } from "../provision/kubernetes-client";
+import { runningDatabaseImages } from "../provision/kubernetes-manifests";
 import { drillCommandText, partWordsOf, pickParts } from "./drill-core";
 import { drillReport, drillSteps } from "./drill-report";
 import { placeText, requireReady } from "./kubernetes";
@@ -105,12 +108,30 @@ async function leftOf(place: ClusterPlace): Promise<{ any: boolean; runs?: K8sRe
   };
 }
 
-/** What `kinds` of the drill's objects are called, for its approval. */
 const nameOf = ({ metadata }: { metadata: { name: string } }) => metadata.name;
 
 /** The requested size of the scratch volume. */
 const sizeOf = ({ claim }: KubernetesDrill) =>
   (claim.spec as { resources: { requests: { storage: string } } }).resources.requests.storage;
+
+/** Refuses when a network policy of the namespace would let the pods that open the data out. */
+async function requireNoWayOut(
+  { client, namespace }: ClusterPlace,
+  { checks }: KubernetesDrill,
+  again: string,
+): Promise<void> {
+  const [check] = checks;
+  const { template } = check?.job.spec as { template: { metadata: { labels: Record<string, string> } } };
+  const names = await policiesLettingOut(client, namespace, template.metadata.labels);
+  if (names.length === 0) return;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${names.length === 1 ? "The network policy" : "The network policies"} ${listText(names)} in namespace "${namespace}" would let the drill's pods reach something, and they must reach nothing before they open a snapshot. ${NOTHING_CHANGED}`,
+    {
+      hint: `Make ${names.length === 1 ? "its" : "their"} podSelector leave out the pods with the label app.kubernetes.io/component=${CHECK}, then run \`${again}\` again.`,
+    },
+  );
+}
 
 /** Asks for the drill like a destroy, by typing `<app>-drill`. */
 async function approve(
@@ -139,9 +160,9 @@ async function approve(
     details: [
       `The drill restores the snapshot ${id} (${KIND_WORDS[found.about.kind]}, ${formatUtc(found.about.taken)}) into throwaway databases ${WHERE}, checks them, and removes them.`,
       `  Snapshot: ${listText(parts.map(partWords))}, fetched from where the copies are, ${placeText(plan)}.`,
-      `  It creates and removes, in namespace "${namespace}": a volume of ${sizeOf(drill)}, ${drill.checks.length + 1} Jobs, a Secret and a network policy, all named ${name}-…. The volume may cost money while it is there. If its storage class keeps deleted volumes (reclaim policy Retain), its disk stays with the opened data on it: delete that yourself.`,
+      `  It creates and removes, in namespace "${namespace}": a volume of ${sizeOf(drill)}, ${drill.checks.length * 2 + 1} Jobs, a Secret and a network policy, all named ${name}-…. The volume may cost money while it is there. If its storage class keeps deleted volumes (reclaim policy Retain), its disk stays with the opened data on it: delete that yourself.`,
       `  Memory: ${listText(memory)}, one after the other.`,
-      "  Network: the pods that open the data may reach nothing and nothing reaches them. Each first tries to reach the place of the copies. If it can, your cluster doesn't enforce network policies, and the drill ends before it opens the data.",
+      "  Network: one pod fetches the copies and opens them onto the volume. It runs nothing of the snapshot, and may reach what the app's pods may. The pods that load the data into a database may reach nothing, and nothing reaches them. Each first proves that, beside a second pod on the same node that has the network and not the data. If it can't, the drill ends before the data is loaded.",
       "  This computer reads only the start of each copy and opens it with your key, which never leaves it. Your cluster gets a key made for this one drill, which opens the files of this snapshot and nothing else.",
       "  The app, its databases and its passwords are not touched. The app itself isn't started on the copy.",
       `  Limit: ${DRILL_LIMIT_SECONDS / 60} minutes for each Job.`,
@@ -261,17 +282,15 @@ export async function drillInCluster(
 
   // 2. The approval. The hash is the same however often it is asked for.
   const { files } = opened;
-  await approve(run, {
-    request,
-    found,
-    parts,
-    drill: renderKubernetesDrill(plan, { run: "drill", files }),
-  });
+  const images = await runningDatabaseImages(client, plan);
+  const shown = renderKubernetesDrill(plan, { run: "drill", files, images });
+  await requireNoWayOut(place, shown, again);
+  await approve(run, { request, found, parts, drill: shown });
 
   // 3. The drill.
   const started = deps.clock.now();
   const isoOf = (date: Date) => date.toISOString().replace(/\.\d{3}Z$/, "Z");
-  const drill = renderKubernetesDrill(plan, { run: snapshotIdAt(started), files });
+  const drill = renderKubernetesDrill(plan, { run: snapshotIdAt(started), files, images });
   const words = jobWords(`run \`${again}\` again`);
   const stopping = stop?.();
   const check = () => {
@@ -280,15 +299,18 @@ export async function drillInCluster(
   const halting = stoppable(wait, check);
   const done: Pick<DrillRecord, "parts" | "tables"> = { parts: [], tables: [] };
 
+  let reached = "";
   const outcome = async (): Promise<Pick<DrillRecord, "result" | "reason">> => {
     if (before.any) await clear(place);
     check();
     deps.reporter.step(`Fetching the snapshot ${id} onto a scratch volume ${WHERE}`);
+    let owner = {};
     await runSnapshotJob(client, namespace, drill.fetch as K8sResource, words, {
       ...halting,
       created: async (made) => {
+        owner = ownedBy(made);
         for (const object of [drill.policy, drill.claim] as K8sResource[]) {
-          const metadata = { ...object.metadata, ...ownedBy(made) };
+          const metadata = { ...object.metadata, ...owner };
           await client.createResource(namespace, { ...object, metadata });
         }
         await client.createResource(namespace, keySecret(made, opened.values));
@@ -296,9 +318,14 @@ export async function drillInCluster(
     });
     await deleteAll(place, DRILL, [SECRET]);
     let bad: string | undefined;
-    for (const { service, job } of drill.checks) {
+    for (const { service, job, control } of drill.checks) {
       check();
+      await requireNoWayOut(place, drill, again);
       deps.reporter.step(`Restoring ${service} into a database that reaches nothing`);
+      await client.createResource(namespace, {
+        ...(control as K8sResource),
+        metadata: { ...control.metadata, ...owner },
+      });
       const log = await runSnapshotJob(client, namespace, job as K8sResource, words, halting).then(
         (ran) => ran.log,
         (error: unknown) => {
@@ -315,7 +342,11 @@ export async function drillInCluster(
           `The drill of ${service} ended well, but its log doesn't say how the database did.`,
         );
       }
-      if (end.end === "network") return { result: "failed", reason: "network" };
+      if (end.end === "network") {
+        if (end.reached.length === 0) return { result: "failed", reason: "unproved" };
+        reached = listText(end.reached.map((name) => CUT_OFF_ADDRESSES[name]));
+        return { result: "failed", reason: "network" };
+      }
       if (end.end === "disk") {
         throw new OpsCrewError(
           "COMMAND_FAILED",
@@ -392,6 +423,7 @@ export async function drillInCluster(
     );
   }
   for (const step of drillSteps(record, partWordsOf(parts))) deps.reporter.step(step);
+  if (reached !== "") deps.reporter.warn(`The drill's pod could still reach ${reached}.`);
   const report = drillReport(record, {
     id,
     flags,

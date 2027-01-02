@@ -107,6 +107,7 @@ describe("opscrew restore --drill in a cluster", () => {
       "create Secret shop-drill-fetch-",
       // The key goes before the data is opened, and the policy only when no pod holds it any more.
       "delete shop-drill-fetch-",
+      "create Job shop-drill-control-db-",
       "create Job shop-drill-check-db-",
       "delete shop-drill-check-db-",
     ].map(at);
@@ -118,7 +119,7 @@ describe("opscrew restore --drill in a cluster", () => {
     expect(more).toEqual([]);
     expect(request).toMatchObject({ allowDestroy: true, confirmPhrase: "shop-drill" });
     expect(request?.details).toContain("The app, its databases and its passwords are not touched");
-    expect(request?.details).toContain("doesn't enforce network policies");
+    expect(request?.details).toContain("Each first proves that");
     expect(audit()).toEqual([
       expect.objectContaining({ decision: "approved", detail: `${ID}: db: healthy` }),
     ]);
@@ -157,9 +158,15 @@ describe("opscrew restore --drill in a cluster", () => {
     ["it has no tables", { log: "opscrew-drill loaded 7 0" }, "not-restored", "db"],
     [
       "the pod isn't cut off",
-      { log: "opscrew-drill network", fails: "BackoffLimitExceeded" },
+      { log: "opscrew-cut-off api dns", fails: "BackoffLimitExceeded" },
       "failed",
-      "before it opened the data",
+      "Your cluster doesn't enforce network policies",
+    ],
+    [
+      "nothing proves that the pod is cut off",
+      { log: "opscrew-cut-off", fails: "BackoffLimitExceeded" },
+      "failed",
+      "nothing could prove",
     ],
     ["the time is up", { fails: "DeadlineExceeded" }, "failed", "30-minute limit"],
   ])("reports it and leaves nothing when %s", async (_what, check, outcome, words) => {
@@ -252,6 +259,21 @@ describe("opscrew restore --drill in a cluster", () => {
     expect(error.code).toBe("PHASE_PRECONDITION");
     expect(said(error)).toContain("shop-drill-fetch-other");
     expect(said(error)).toContain("--drill --remove");
+    expect(steps).toEqual([]);
+  });
+
+  it("doesn't start where a policy of the user's would let its pods out", async () => {
+    const { drill, steps, cluster } = await running();
+    cluster.put({
+      apiVersion: "networking.k8s.io/v1",
+      kind: "NetworkPolicy",
+      metadata: { name: "allow-all", namespace: "shop-prod" },
+      spec: { podSelector: {}, egress: [{}] },
+    } as K8sResource);
+    const error = await failure(drill());
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    expect(said(error)).toContain("The network policy allow-all");
+    expect(said(error)).toContain("app.kubernetes.io/component=drill-check");
     expect(steps).toEqual([]);
   });
 
