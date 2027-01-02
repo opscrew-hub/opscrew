@@ -235,7 +235,7 @@ describe("post-deploy per-repo old image cleanup (#341)", () => {
   });
 
   it.skipIf(!BASH_AVAILABLE)(
-    "keeps the newest image of another commit too where the app's user releases it (123)",
+    "always keeps an image of another commit where the app's user releases it (123)",
     () => {
       const repo = "localhost/opscrew/shop";
       const id = (digit: string) => `sha256:${digit.repeat(64)}`;
@@ -261,6 +261,12 @@ describe("post-deploy per-repo old image cleanup (#341)", () => {
       expect(kept.status, kept.stderr).toBe(0);
       expect(removed(kept.log)).toEqual([`rmi ${id("1")}`]);
       expect(removed(runPrune(input).log)).toEqual([`rmi ${id("1")}`, `rmi ${id("2")}`]);
+      // The version before is another commit already: a newer one that failed needn't stay.
+      const other = runPrune({ ...input, plan, envPrevious: named("2") });
+      expect(removed(other.log)).toEqual([`rmi ${id("1")}`, `rmi ${id("3")}`]);
+      const failed = { ...input.commits, [id("3")]: "c" };
+      const after = runPrune({ ...input, plan, commits: failed, envPrevious: named("2") });
+      expect(removed(after.log)).toEqual([`rmi ${id("1")}`, `rmi ${id("3")}`]);
     },
   );
 
