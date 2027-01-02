@@ -38,7 +38,12 @@ import {
 } from "@opscrew/plan-schema";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ensureDeployKey } from "../../shared";
-import { releasedPlan, releaseProject, type ScriptedApprovalHandler, testPlan } from "../../testing";
+import {
+  releasedPlan,
+  releaseProject,
+  type ScriptedApprovalHandler,
+  testPlan,
+} from "../../testing";
 import { releaseApp } from "../run";
 import { changeSigningKeys } from "./keys";
 import { ensureSignedReleases, readKeyTitle, type SignedReleasesServices } from "./setup";
@@ -173,7 +178,7 @@ class GitHost {
 const gitHostUp = () => git("/usr/sbin/sshd");
 const gitHostDown = () => git("pkill -x sshd || true");
 
-const subnet = `10.${100 + (randomBytes(1)[0] ?? 0) % 100}.${randomBytes(1)[0]}`;
+const subnet = `10.${100 + ((randomBytes(1)[0] ?? 0) % 100)}.${randomBytes(1)[0]}`;
 const [SERVER_IP, GIT_IP] = [`${subnet}.10`, `${subnet}.11`];
 
 let w: Awaited<ReturnType<typeof setUp>>;
@@ -220,7 +225,9 @@ async function setUp() {
   const { folder } = project;
   const sshUrl = `ssh://git@${GIT_IP}/srv/git/shop.git`;
   const host = new GitHost(sshUrl, pusher.publicKey);
-  git("git init -q --bare -b main /srv/git/shop.git && git --git-dir=/srv/git/shop.git config uploadpack.allowFilter true && chown -R git:git /srv/git");
+  git(
+    "git init -q --bare -b main /srv/git/shop.git && git --git-dir=/srv/git/shop.git config uploadpack.allowFilter true && chown -R git:git /srv/git",
+  );
   gitHostUp();
 
   // Pushes go to the Git host beside the server; the project's origin stays the plan's.
@@ -310,7 +317,9 @@ describe.skipIf(!RUN)("signed releases on a server with systemd (123)", () => {
     const refused = async (says: RegExp, clock = w.deps.clock) => {
       await expect(install(w.services, clock), said()).rejects.toThrow(says);
       expect(requests).toEqual([]);
-      expect(server(`ls -d ${DIR} ${STATE} ${SIGNED_RELEASE_PROGRAM} 2>/dev/null || true`)).toBe("");
+      expect(server(`ls -d ${DIR} ${STATE} ${SIGNED_RELEASE_PROGRAM} 2>/dev/null || true`)).toBe(
+        "",
+      );
       expect(w.host.keys).toEqual([]);
     };
     // A runner by its service, which doesn't even run, by its program and by its folder.
@@ -350,7 +359,13 @@ describe.skipIf(!RUN)("signed releases on a server with systemd (123)", () => {
         if (applies) expect(command).toMatch(/^sh -c '/);
         const { status, stdout, stderr } = docker(
           [
-            ...["exec", "-i", "-e", `CUT=${cut}`, ...(applies ? ["-e", "BASH_ENV=/tmp/cut.sh"] : [])],
+            ...[
+              "exec",
+              "-i",
+              "-e",
+              `CUT=${cut}`,
+              ...(applies ? ["-e", "BASH_ENV=/tmp/cut.sh"] : []),
+            ],
             ...[SERVER, "sh", "-c", applies ? command.replace(/^sh/, "bash") : command],
           ],
           options.input,
@@ -416,7 +431,9 @@ describe.skipIf(!RUN)("signed releases on a server with systemd (123)", () => {
     const readKey = `GIT_SSH_COMMAND='ssh -F none -i ${DIR}/read_key -o UserKnownHostsFile=${DIR}/known_hosts'`;
     const url = `ssh://git@${GIT_IP}/srv/git/shop.git`;
     server(`${readKey} git ls-remote ${url}`);
-    server("rm -rf /tmp/r && git init -q /tmp/r && cd /tmp/r && git config user.name x && git config user.email x@example.com && git commit -q --allow-empty -m x");
+    server(
+      "rm -rf /tmp/r && git init -q /tmp/r && cd /tmp/r && git config user.name x && git config user.email x@example.com && git commit -q --allow-empty -m x",
+    );
     const write = docker([
       ...["exec", SERVER, "sh", "-c"],
       `cd /tmp/r && ${readKey} git push ${url} HEAD:refs/heads/x`,

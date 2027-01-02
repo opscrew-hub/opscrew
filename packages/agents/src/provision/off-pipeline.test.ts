@@ -570,7 +570,11 @@ describe.skipIf(!findExecutable("git") || !findExecutable("ssh-keygen"))(
       const keys = [{ name: "laptop", publicKey: line.split(" ").slice(0, 2).join(" ") }];
       await writeArtifact("plan", w.deps.paths.files.plan, {
         ...plan,
-        environment: { deploySource: { from: "main" }, ...plan.environment, signedReleases: { keys } },
+        environment: {
+          deploySource: { from: "main" },
+          ...plan.environment,
+          signedReleases: { keys },
+        },
       });
       const signed = new FakeSignedServer(() => w.deps.clock.now());
       // Who can get on the server is what the steps before it left there.
@@ -636,7 +640,9 @@ describe.skipIf(!findExecutable("git") || !findExecutable("ssh-keygen"))(
       // Nothing changes when it runs again.
       await w.provision();
       expect(w.signed.applied).toHaveLength(1);
-      expect((await w.readPlan()).deployment.signedReleases).toEqual(plan.deployment.signedReleases);
+      expect((await w.readPlan()).deployment.signedReleases).toEqual(
+        plan.deployment.signedReleases,
+      );
 
       // Dropped from the plan: off the server first, then out of the repository.
       const { signedReleases: _dropped, ...environment } = plan.environment ?? {};

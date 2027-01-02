@@ -214,7 +214,11 @@ describe("setting up signed releases (123)", () => {
   it("is refused while the server has a runner, another key or a wrong clock, and asks nothing", async () => {
     for (const [name, change, says] of [
       ["runner", (s: FakeSignedServer) => s.runners.push("the service act_runner"), /runner/],
-      ["key", (s: FakeSignedServer) => s.otherKeys.push(`SHA256:${"x".repeat(43)}`), /didn't put there/],
+      [
+        "key",
+        (s: FakeSignedServer) => s.otherKeys.push(`SHA256:${"x".repeat(43)}`),
+        /didn't put there/,
+      ],
       ["clock", (s: FakeSignedServer) => (s.clockAhead = -7200), /clock is 2 hours behind/],
     ] as const) {
       const w = await world();
