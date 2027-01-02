@@ -392,6 +392,12 @@ describe("joinRun", () => {
     expect(calls).toEqual([]);
   });
 
+  it("doesn't wait for a copy that this run makes", async () => {
+    const { join } = await run({ server: "app", after: [], joins: ["app", "web3"] });
+    app.down.add("web3");
+    await join.check();
+  });
+
   it("refuses to restart the main server too while a copy doesn't answer", async () => {
     const { join } = await run({ server: "app", after: [] });
     app.down.add("web2");

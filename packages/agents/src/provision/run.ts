@@ -863,19 +863,21 @@ async function namesHostOrLocalPlan(deps: PhaseDeps, hash: string): Promise<bool
  * applied as the removal; the host or stack plan's hash is granted by the approval handler. On
  * every target, the saved plan of the `storage` root (the app's bucket) is kept apart as `storage`,
  * and the `backups` root's (the off-server copies' bucket) as `backups`.
- * A hash that names a saved host plan or local plan is left out.
+ * A hash that names a saved host plan or local plan is left out, and so are the `uploads` of the
+ * load balancer's certificate.
  */
 async function savedInfrastructureHashes(
   deps: PhaseDeps,
   options: ProvisionOptions,
   plan: DeployPlan,
   cloudflare: readonly string[] = [],
+  uploads: readonly string[] = [],
 ): Promise<SavedInfrastructureHashes> {
   const found: SavedInfrastructureHashes = {};
   const others: string[] = [];
   const saved = new Map<string, SavedPlan>();
   for (const hash of (options.approveHashes ?? []).filter(
-    (hash) => !cloudflare.includes(hash.toLowerCase()),
+    (hash) => !cloudflare.includes(hash.toLowerCase()) && !uploads.includes(hash.toLowerCase()),
   )) {
     const savedPlan = await findSavedPlan(deps.paths, hash);
     // A credential rotation's saved plan is only ever applied by that rotation.
@@ -903,6 +905,10 @@ async function savedInfrastructureHashes(
     const unapplied = others.find((hash) => saved.has(hash) && !saved.get(hash)?.appliedAt);
     if (unapplied !== undefined) return { ...found, apply: unapplied };
     if (others.some((hash) => saved.has(hash))) return found;
+    // The run before this one stopped at the load balancer's certificate, before any plan was saved:
+    // another hash given with it is an earlier Cloudflare plan's, and the infrastructure is planned
+    // (and asked for) now.
+    if (options.approveHashes?.some((hash) => uploads.includes(hash.toLowerCase()))) return found;
     return others[0] === undefined ? found : { ...found, apply: others[0] };
   }
   const applied = plan.deployment.lastPlanHash?.toLowerCase();
@@ -1670,14 +1676,19 @@ async function provisionFlow(
   const uploadHashes =
     ownServer || previews ? [] : await loadBalancerCertificateUploadHashes(deps, plan);
   // The saved infrastructure plans the `--approve` hashes name (applied instead of planning again).
-  const saved = await savedInfrastructureHashes(deps, options, plan, [
-    ...cloudflarePlanHashes(shared),
-    ...uptimeHashes,
-    ...dnssrvHashes,
-    ...(left?.planHash === undefined ? [] : [left.planHash]),
-    ...(certificateHash === undefined ? [] : [certificateHash]),
-    ...uploadHashes,
-  ]);
+  const saved = await savedInfrastructureHashes(
+    deps,
+    options,
+    plan,
+    [
+      ...cloudflarePlanHashes(shared),
+      ...uptimeHashes,
+      ...dnssrvHashes,
+      ...(left?.planHash === undefined ? [] : [left.planHash]),
+      ...(certificateHash === undefined ? [] : [certificateHash]),
+    ],
+    uploadHashes,
+  );
   const approveHash = saved.apply;
   const approvedPlan =
     approveHash === undefined ? undefined : await findSavedPlan(deps.paths, approveHash);
