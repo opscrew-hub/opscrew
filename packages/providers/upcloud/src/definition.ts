@@ -8,11 +8,16 @@ import { isRecord } from "@opscrew/core";
 import declaration from "../declaration.json";
 import { UPCLOUD_CONTROL_PANEL_URL, UPCLOUD_CREDENTIALS_HINT, UPCLOUD_ENV } from "./client";
 import { UPCLOUD_CREDENTIALS, upcloudConnector } from "./connector";
+import { LOAD_BALANCER_MODULE_FILES } from "./generated/load-balancer-module";
 import { MODULE_FILES } from "./generated/module";
+import { PRIVATE_NETWORK_MODULE_FILES } from "./generated/private-network-module";
 import { VOLUME_MODULE_FILES } from "./generated/volume-module";
 import {
   HOURS_A_MONTH,
   HOURS_PER_30_DAYS,
+  STATIC_LOAD_BALANCER_MONTHLY_EUR,
+  STATIC_LOAD_BALANCER_PRICES_AS_OF,
+  STATIC_LOAD_BALANCER_PRICING_SOURCE,
   STATIC_RATES,
   STATIC_VOLUME_PER_GB_MONTH_EUR,
   STATIC_VOLUME_PRICES_AS_OF,
@@ -35,6 +40,13 @@ const OPEN_PORTS =
   "to let the answers to the server's own connections back in, it would have to open thousands of ports to the whole internet";
 /** What keeps billing until a delete, as every text says it. */
 const STOPPED = "a stopped server still bills its plan";
+
+/**
+ * The private network behind a load balancer. The balancer's nodes get addresses in it by DHCP, so
+ * OpsCrew gives the servers the last ones, and a server lets in the whole network: nothing but the
+ * app's servers and the balancer is in it.
+ */
+const LB_SERVERS_RANGE = "10.126.1.0/24";
 
 /** The server's name: the app's, or `<app>-<name>` for an extra server. */
 function nameArgument({ extra }: ModuleCall): readonly [string, string] {
@@ -183,6 +195,11 @@ export const definition: BuiltInCloudProviderDefinition = {
       /RESOURCES_UNAVAILABLE|no (?:available )?capacity|not enough capacity|out of stock|not available in (?:this|the) zone|(?<!service (?:temporarily )?)unavailable/i,
     // An account's resource limits (cores, memory, MaxIOPS storage, addresses), which support raises.
     serverLimit: /[A-Z_]+_LIMIT_REACHED/,
+    loadBalancer: {
+      pricesAsOf: STATIC_LOAD_BALANCER_PRICES_AS_OF,
+      pricingSource: STATIC_LOAD_BALANCER_PRICING_SOURCE,
+      monthly: STATIC_LOAD_BALANCER_MONTHLY_EUR,
+    },
     volume: {
       perGbMonth: STATIC_VOLUME_PER_GB_MONTH_EUR,
       pricesAsOf: STATIC_VOLUME_PRICES_AS_OF,
@@ -203,6 +220,56 @@ export const definition: BuiltInCloudProviderDefinition = {
     mirroredAttributes: {},
     lifecycleIgnored: ["user_data", "login", "template"],
     module: { name: "upcloud-instance", files: MODULE_FILES },
+    loadBalancerModule: {
+      name: "upcloud-load-balancer",
+      files: LOAD_BALANCER_MODULE_FILES,
+      privateNetwork: {
+        // Its nodes take any free address of `trafficFrom`; this one stands for them.
+        loadBalancerIp: "10.126.1.1",
+        trafficFrom: LB_SERVERS_RANGE,
+        serverIp: (index) => `10.126.1.${200 + index}`,
+      },
+      network: {
+        name: "upcloud-private-network",
+        files: PRIVATE_NETWORK_MODULE_FILES,
+        range: LB_SERVERS_RANGE,
+        arguments: ({ location }) => [
+          ["app_name", "var.app_name"],
+          ["location", location],
+          ["range", JSON.stringify(LB_SERVERS_RANGE)],
+        ],
+        serverArguments: ({ privateIp }) => [
+          [
+            "private_interface",
+            `{ network_id = module.private_network.private_network_id, location = module.private_network.location, ip = ${JSON.stringify(privateIp)} }`,
+          ],
+        ],
+        macAddress: (module) => `module.${module}.private_mac`,
+      },
+      serverFirewallArg: ["load_balancer_cidr", JSON.stringify(LB_SERVERS_RANGE)],
+      arguments: (call) => [
+        ["app_name", "var.app_name"],
+        ["location", "var.location"],
+        ["size", JSON.stringify(call.size)],
+        ["servers_network_id", "module.private_network.private_network_id"],
+        [
+          "servers",
+          `{ ${Object.entries(call.serverPrivateIps ?? {})
+            .map(([name, ip]) => `${JSON.stringify(name)} = ${JSON.stringify(ip)}`)
+            .join(", ")} }`,
+        ],
+        ["certificate_id", JSON.stringify(call.certificateId ?? "")],
+        ["target_port", String(call.targetPort)],
+        ["health_path", JSON.stringify(call.healthPath)],
+        ["health_interval_seconds", String(call.healthIntervalSeconds)],
+        [
+          "allowed_cidrs",
+          call.includeProbeCidrs === true
+            ? "concat(var.http_allowed_cidrs, var.lb_probe_cidrs)"
+            : "var.http_allowed_cidrs",
+        ],
+      ],
+    },
     volumeModule: {
       name: "upcloud-volume",
       files: VOLUME_MODULE_FILES,
@@ -253,7 +320,7 @@ export const definition: BuiltInCloudProviderDefinition = {
     },
     init: {
       fix: `${UPCLOUD_CREDENTIALS_HINT} UpCloud's page for API tokens: ${UPCLOUD_CREDENTIALS.createUrl}.`,
-      tokenSteps: `In UpCloud's control panel (${UPCLOUD_CREDENTIALS.createUrl}), open Account → API tokens and create a token, then copy it. A token acts with the permissions of the account that made it and can't be limited to some resources, so make it as a sub-account limited to servers and storage, with an expiry of 90 days or less.`,
+      tokenSteps: `In UpCloud's control panel (${UPCLOUD_CREDENTIALS.createUrl}), open Account → API tokens and create a token, then copy it. A token acts with the permissions of the account that made it and can't be limited to some resources, so make it as a sub-account limited to servers and storage (and, for an app with a load balancer, load balancers and networks), with an expiry of 90 days or less.`,
       scopeNote: "",
     },
     runbook: {

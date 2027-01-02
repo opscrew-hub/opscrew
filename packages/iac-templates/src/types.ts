@@ -201,8 +201,15 @@ export interface RenderContext {
    * - `"rollback"`: restore DNS and front-server edge balancing back to `app` while keeping the
    *   load balancer alive until the next approved plan removes it (`"edge"`).
    * - `"edge"`: omit the managed load balancer module (removing it if previously created).
+   * - `"join"`: no load balancer yet. Running servers still have to join the provider's private
+   *   network, which restarts them there, one at a time (126, FR-12605).
    */
-  loadBalancerStage?: "prepare" | "active" | "rollback" | "edge" | undefined;
+  loadBalancerStage?: LoadBalancerStage | undefined;
+  /**
+   * The servers this run puts in the provider's private network behind a managed load balancer,
+   * besides those the plan records as joined (126).
+   */
+  privateNetworkJoin?: readonly string[] | undefined;
   /**
    * Health-check gate cutover stage when adding kept-server autoscaling to an already-active
    * provider load balancer (Feature 112): `"prepare"` opens `:18091` on firewalls and Compose
@@ -211,6 +218,9 @@ export interface RenderContext {
    */
   loadBalancerHealthGate?: "prepare" | "active" | undefined;
 }
+
+/** A stage of the cutover to or from a managed load balancer; see `RenderContext`. */
+export type LoadBalancerStage = "join" | "prepare" | "active" | "rollback" | "edge";
 
 /**
  * The sides of the root module while a deployment moves (`opscrew retarget`). Each slot holds a

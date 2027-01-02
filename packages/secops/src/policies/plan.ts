@@ -317,6 +317,8 @@ export interface ServerFirewallNetworks {
   meshSsh?: string | undefined;
   /** Plan-declared public ports as `<port>/<tcp|udp>` (e.g. `["25565/tcp", "19132/udp"]`); omitted when empty. */
   publicPorts?: string[] | undefined;
+  /** The network a provider's load balancer asks the app's copies from (126); omitted without one. */
+  balancerSource?: string | undefined;
 }
 
 /**
@@ -399,6 +401,7 @@ function scriptNetworks(script: string | undefined): ServerFirewallNetworks | un
   const [ssh, web, wireguard] = ["ssh_sources", "web_sources", "wireguard_port"].map(value);
   if (ssh === undefined || web === undefined || wireguard === undefined) return undefined;
   const meshSsh = value("mesh_ssh_port");
+  const balancerSource = value("balancer_cidr");
   const publicPortsRaw = value("public_ports");
   const publicPorts = publicPortsRaw === undefined ? [] : words(publicPortsRaw);
   return {
@@ -407,12 +410,13 @@ function scriptNetworks(script: string | undefined): ServerFirewallNetworks | un
     wireguard,
     ...(meshSsh !== undefined && meshSsh !== "" ? { meshSsh } : {}),
     ...(publicPorts.length > 0 ? { publicPorts } : {}),
+    ...(balancerSource !== undefined && balancerSource !== "" ? { balancerSource } : {}),
   };
 }
 
 /** Converts {@link ServerFirewallNetworks} into {@link PlannedFirewallRule}s for port/SSH checks. */
 function serverFirewallRulesFromNetworks(networks: ServerFirewallNetworks): PlannedFirewallRule[] {
-  const { ssh, web, wireguard, publicPorts = [] } = networks;
+  const { ssh, web, wireguard, publicPorts = [], balancerSource } = networks;
   const rule = (protocol: string, port: string, sources: string[]) =>
     sources.length === 0 ? [] : [{ direction: "in", protocol, port, source_ips: sources }];
   const publicRules = publicPorts.flatMap((spec) => {
@@ -429,6 +433,9 @@ function serverFirewallRulesFromNetworks(networks: ServerFirewallNetworks): Plan
     ...rule("udp", "443", web),
     ...(wireguard === "" ? [] : rule("udp", wireguard, [...OPEN_TO_ALL])),
     ...publicRules,
+    ...(balancerSource === undefined
+      ? []
+      : ["18090", "18091"].flatMap((port) => rule("tcp", port, [balancerSource]))),
   ];
 }
 
@@ -503,6 +510,7 @@ const ModuleCallSchema = z.object({
       wireguard_port: z.object({ constant_value: z.union([z.number(), z.string()]) }).optional(),
       mesh_ssh_port: z.object({ constant_value: z.union([z.number(), z.string()]) }).optional(),
       public_ports: z.unknown().optional(),
+      load_balancer_cidr: z.object({ constant_value: z.string() }).optional(),
     })
     .optional(),
 });
@@ -510,8 +518,8 @@ const ModuleCallSchema = z.object({
 /**
  * The networks the plan gives the server at `address` (`module.<call>.<type>.<name>`): the root's
  * `ssh_allowed_cidrs`, its `http_allowed_cidrs` unless the module call closes the web ports
- * (`web = false`, an extra server), the module call's `wireguard_port` and `mesh_ssh_port`, and
- * the root's `public_ports` when the module call passes them. Undefined when the plan JSON doesn't
+ * (`web = false`, an extra server), the module call's `wireguard_port`, `mesh_ssh_port` and
+ * `load_balancer_cidr`, and the root's `public_ports` when the module call passes them. Undefined when the plan JSON doesn't
  * say them.
  */
 function plannedNetworks(planJson: unknown, address: string): ServerFirewallNetworks | undefined {
@@ -527,6 +535,7 @@ function plannedNetworks(planJson: unknown, address: string): ServerFirewallNetw
   if (web === undefined) return undefined;
   const port = module.expressions?.wireguard_port?.constant_value;
   const meshPort = module.expressions?.mesh_ssh_port?.constant_value;
+  const balancerSource = module.expressions?.load_balancer_cidr?.constant_value;
   const publicPorts =
     module.expressions?.public_ports !== undefined && variables.public_ports !== undefined
       ? variables.public_ports.value.map((p) => `${p.port}/${p.protocol}`)
@@ -537,6 +546,7 @@ function plannedNetworks(planJson: unknown, address: string): ServerFirewallNetw
     wireguard: port === undefined ? "" : String(port),
     ...(meshPort === undefined ? {} : { meshSsh: String(meshPort) }),
     ...(publicPorts.length > 0 ? { publicPorts } : {}),
+    ...(balancerSource === undefined ? {} : { balancerSource }),
   };
 }
 
@@ -685,6 +695,12 @@ export function serverFirewallUpdates(
           current.publicPorts ?? [],
           planned.publicPorts ?? [],
         ),
+        ...networkDifference(
+          "the load balancer",
+          provider.noun,
+          words(current.balancerSource ?? ""),
+          words(planned.balancerSource ?? ""),
+        ),
       ];
       if (differences.length === 0) continue;
       out.push({
@@ -766,6 +782,12 @@ function storedFirewallResult(
     ...portDifference(noun, stored.wireguard, planned.wireguard),
     ...meshSshDifference(noun, stored.meshSsh, planned.meshSsh),
     ...networkDifference("public ports", noun, stored.publicPorts ?? [], planned.publicPorts ?? []),
+    ...networkDifference(
+      "the load balancer",
+      noun,
+      words(stored.balancerSource ?? ""),
+      words(planned.balancerSource ?? ""),
+    ),
   ];
   if (differences.length === 0) {
     return {

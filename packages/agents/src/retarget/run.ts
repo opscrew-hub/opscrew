@@ -46,6 +46,7 @@ import {
   refuseUnsupportedLost,
   requireConfirmOff,
 } from "./lost";
+import { balancerServes } from "./lost-balancer";
 import { requireNoPostgresRebuild } from "./lost-leftovers";
 import { LOST_NAME } from "./lost-refusals";
 import { changeSources, requireRestoreOptions } from "./lost-restore";
@@ -195,7 +196,7 @@ async function continueMove(
  */
 async function sayNewAddress(session: MoveSession): Promise<void> {
   const { plan, servers, deps } = session;
-  if (!isLostMove(session) || servers.next === undefined) return;
+  if (!isLostMove(session) || servers.next === undefined || balancerServes(plan)) return;
   if (rootSwitches(plan) || dnssrvMove(plan) || (await inPlace(session))) return;
   deps.reporter.info(
     [

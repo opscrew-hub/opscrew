@@ -43,6 +43,7 @@ import {
 } from "../snapshot/restore-offsite";
 import type { SnapshotRun } from "../snapshot/run";
 import { type About, requireSnapshotId } from "../snapshot/store";
+import { balancedCopies } from "./lost-balancer";
 import { lostParts, NOTHING, partLoses, partWords, refused } from "./lost-refusals";
 import { oldPrimaries } from "./old-primary";
 import { type MoveBase, moveOf } from "./session";
@@ -430,7 +431,9 @@ async function chooseCopy(
     );
   }
   // Servers on demand are deleted before anything is created (`lost-pool.ts`).
-  if (appCopyServers(plan).length > 0) {
+  // Behind a provider's load balancer the others can't reach the new server's database before they
+  // are deployed again, which the move does once the data is back (126, `lost-balancer-steps.ts`).
+  if (appCopyServers(plan).length > balancedCopies(plan).length) {
     throw refused(
       `${name} also runs on other servers, whose copies of the app would write to the database while it is brought back.`,
       `Stop the app on each of them (as deploy, in the app's folder: \`docker compose stop\`), and take app.servers, the workers' servers and scaling out of opscrew/plan.yaml. Then run the same command again. After the move, put them back and run \`opscrew provision${flags}\`.`,

@@ -2201,7 +2201,7 @@
             },
             "size": {
               "type": "string",
-              "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
+              "pattern": "^[a-zA-Z0-9][a-zA-Z0-9-]{0,31}$"
             },
             "healthCheckIntervalSeconds": {
               "type": "integer",
@@ -7679,9 +7679,56 @@
             "healthGate": {
               "type": "string",
               "enum": ["prepare", "active"]
+            },
+            "canaryFront": {
+              "type": "boolean",
+              "const": true
+            },
+            "unfinished": {
+              "type": "boolean",
+              "const": true
             }
           },
           "required": ["stage"],
+          "additionalProperties": false
+        },
+        "privateNetwork": {
+          "type": "object",
+          "properties": {
+            "provider": {
+              "type": "string",
+              "enum": [
+                "hetzner",
+                "digitalocean",
+                "contabo",
+                "ovhcloud",
+                "kamatera",
+                "linode",
+                "vultr",
+                "scaleway",
+                "upcloud",
+                "ionos",
+                "netcup",
+                "proxmox",
+                "ovhcloudvps"
+              ]
+            },
+            "servers": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "type": "string",
+                "format": "ipv4",
+                "pattern": "^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])$"
+              }
+            },
+            "joining": {
+              "type": "string"
+            }
+          },
+          "required": ["provider", "servers"],
           "additionalProperties": false
         },
         "placement": {

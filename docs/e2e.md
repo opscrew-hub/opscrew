@@ -5352,6 +5352,67 @@ Run `npx opscrew destroy` in both repositories, then delete them. List the serve
 prove that both are gone: a stopped server still costs money. Record the pass, with the minutes of steps 4 and
 5, in [the coverage page](e2e-coverage.md#live-results).
 
+## Load balancers of cloud providers
+
+Feature 126's pass (T12606), by hand. Once per provider with a load balancer; begin with the ones that
+have never run. **What it needs:** the provider's token, a throwaway Cloudflare zone, a throwaway GitHub
+repository and two small servers for about two hours. The load balancer and the servers are billed by the
+hour everywhere; note the exact sum from the invoice. What each step must show is in
+[the guide](guide/scaling.md#managed-cloud-load-balancers-optional-ha).
+
+Keep requests running through the domain during the whole pass, one WebSocket open, and count what
+fails. Use an app that sends plain HTTP to HTTPS (by `X-Forwarded-Proto`), with a health path of its own.
+Where the provider's check asks the app itself (the guide's table), leave the health path out of that
+redirect for the part without autoscaling.
+
+### At every provider
+
+1. **Turning it on.** Two web servers with the free `edge` balancer first, then
+   `scaling.loadBalancer.kind: provider`. The prepare plan must destroy and replace nothing. On the
+   providers whose network the servers join one at a time, note how long each restart takes and whether a
+   request failed. Kill one run between a server's shutdown and its start, and run the command again.
+   Kill another one there, set `kind: edge`, and run it: that server must come back.
+2. **The cutover.** No request may fail. Compare the month's price in the approval with the provider's own
+   page, then with the invoice.
+3. **The check.** On each server, log the health request's headers, path, HTTP version, sender and
+   interval for a minute, with and without autoscaling: what is its `Host`, does it carry
+   `X-Forwarded-For` or `X-Forwarded-Proto`, and is an app that sends HTTP to HTTPS still healthy? Write
+   them down for the guide.
+4. **Who can reach it.** From a computer outside Cloudflare, open the balancer's address and each
+   server's ports 80, 443, 18090 and 18091: only what the guide says may answer. Ask for the check's path
+   through the domain: it must not show whether a server is in.
+5. **A copy goes out.** With autoscaling, let a copy scale in. Note the seconds until the last request
+   reaches it, and what happens to the open WebSocket.
+6. **A lost server.** Switch `app` off in the provider's console and note how long visitors see errors.
+   Then switch the other one off too, and note what the balancer answers with no healthy server. Start both.
+7. **Canary.** Deploy with 20%, count about 200 visitors by their cookie, abort, deploy again, promote.
+8. **Replace `app`.** Delete it in the console, then `opscrew retarget --to <provider> --server-lost app`.
+   DNS must not change, and the other server must go on serving until the new one is healthy.
+9. **Turning it off.** `kind: edge`. No request may fail, no server restarts, and the certificate and the
+   balancer are gone at the provider.
+10. **Nothing left to do.** Run `opscrew provision` again right after each finished one (the balancer on,
+    and off again): it must plan nothing. Do the same once at Linode, UpCloud and OVHcloud with an app
+    that OpsCrew 0.2.18 made and that never had a load balancer.
+
+### What only one provider can show
+
+- **Scaleway:** the whole Cloudflare list fits in one access rule; the time until a failed machine is
+  replaced (ask support if it can't be forced); what the standby's checks look like in the servers' logs.
+- **OVHcloud:** the balancer takes the certificate as the two secrets OpsCrew uploads; the security group
+  holds on the network interface added to a running server; the interface's file survives a reboot.
+- **Akamai Cloud (Linode):** the balancer takes the origin certificate's key as OpsCrew writes it (P-256,
+  PKCS#8); the checks and the visitors' requests come from `192.168.255.0/24` only; the private address
+  works after one restart. With a second account in the same region, point a NodeBalancer at the first
+  account's private address: does it reach port 18090? If it does, say so in the guide.
+- **UpCloud:** the checks' sender and path; what it answers with no healthy server; a public address by
+  DHCP beside the fixed private one after a reboot; the two prices, which its page showed only in part.
+- **Hetzner and DigitalOcean:** an app set up with the release before this one: `opscrew provision` must
+  plan no change to the balancer, the servers or the network.
+
+Record the pass in [the coverage page](e2e-coverage.md#live-results). Cleanup: `opscrew destroy`, then
+list the provider's servers, load balancers, networks, addresses and certificates to prove that nothing
+is left. Delete the repository and the zone's records.
+
 ## Price tables
 
 Before each release, check that the dated price tables OpsCrew falls back to without a token still

@@ -44,6 +44,7 @@ import {
 } from "@opscrew/iac-engine";
 import {
   backupsRootDir,
+  certificateInState,
   deploySecretName,
   deploySecretNamesFor,
   hasPreviewGate,
@@ -103,6 +104,7 @@ import {
   type ProjectEngine,
   pagesVerificationStateFile,
   projectEngine,
+  setStateCertificate,
   stringOutput,
 } from "../shared/engine";
 import { continued } from "../shared/errors";
@@ -1109,6 +1111,9 @@ async function passphraseRoots(
       statePath: main,
       env: async (encryption) => {
         const env = { ...setup.env, TF_ENCRYPTION: encryption };
+        if (certificateInState(plan)) {
+          await setStateCertificate(deps, plan, { engine: setup.engine, env });
+        }
         await rootVariables(deps, plan, { engine: setup.engine, env }, again);
         return env;
       },

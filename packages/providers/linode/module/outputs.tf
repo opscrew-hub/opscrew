@@ -22,3 +22,8 @@ output "ssh_key_id" {
   description = "Public half of the deploy key, for the app's other servers on Linode."
   value       = local.ssh_key_id
 }
+
+output "private_ipv4" {
+  description = "Private IPv4 address in the region's network, or null without one."
+  value       = linode_instance.this.private_ip_address != "" ? linode_instance.this.private_ip_address : null
+}

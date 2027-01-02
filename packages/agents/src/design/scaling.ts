@@ -7,15 +7,20 @@ import {
 import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
 import { listText, OpsCrewError } from "@opscrew/core";
 import {
+  balancerCheck,
+  CANARY_FRONT_MEMORY_MB,
+  CANARY_FRONT_SERVICE,
   KAMAL_PROXY_MEMORY_MB,
   managedLoadBalancerCost,
   swarmAutoscaleDisclosure,
+  usesCanaryFront,
   usesProviderBalancerGate,
 } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   appCopies,
   appCopyServers,
+  BALANCER_CHECK_PATH,
   type CostEstimate,
   CostEstimateSchema,
   createdCopies,
@@ -29,6 +34,7 @@ import {
   poolerLimits,
   postgresPooler,
   serversRunning,
+  webServers,
 } from "@opscrew/plan-schema";
 import { providerProfile } from "../providers";
 import type { MemoryLimit } from "../shared/memory";
@@ -43,7 +49,7 @@ type CopyFields = Pick<DeployPlan, "app" | "processes"> & Partial<Pick<DeployPla
 /**
  * Memory limits of the web and worker copies placed on extra server `serverName` (feature 033), or
  * on a server the pool creates (100): the web process plus `app-proxy` (32 MB) when it runs a web
- * copy, and each enabled worker's `memoryMb * count` when it runs that worker. Empty on the front
+ * copy, with what shares a canary's visitors out behind a provider's load balancer (126), and each enabled worker's `memoryMb * count` when it runs that worker. Empty on the front
  * app server (`app`), whose own limits are already counted by `appMemoryLimits`.
  */
 export function copyServerLimits(plan: CopyFields, serverName: string): MemoryLimit[] {
@@ -54,6 +60,9 @@ export function copyServerLimits(plan: CopyFields, serverName: string): MemoryLi
       { name: "the web process", memoryMb: plan.app.memoryMb },
       { name: "app-proxy", memoryMb: KAMAL_PROXY_MEMORY_MB },
     );
+    if (usesCanaryFront(plan)) {
+      limits.push({ name: CANARY_FRONT_SERVICE, memoryMb: CANARY_FRONT_MEMORY_MB });
+    }
   }
   for (const worker of plan.processes.workers) {
     if (!worker.enabled || !runs.includes(worker.name)) continue;
@@ -382,11 +391,11 @@ export function withLoadBalancerCost(plan: DeployPlan, cost: CostEstimate): Cost
  *   the load balancer's public address can be reached directly around Cloudflare (bypassing
  *   Cloudflare's proxy and WAF).
  * - Notes that requests go straight from the load balancer to each web server's `app-proxy:18090`,
- *   skipping the front server's reverse proxy (so canary rollouts, proxy additions, and front-server
- *   www redirects do not run on the request path).
+ *   skipping the front server's reverse proxy (so basic auth, proxy additions, and front-server www
+ *   redirects do not run on the request path), and where a canary rollout's visitors are shared out.
  */
 export function loadBalancerDesignLines(
-  plan: Pick<DeployPlan, "target" | "scaling"> & Partial<Pick<DeployPlan, "services">>,
+  plan: Pick<DeployPlan, "app" | "target" | "scaling"> & Partial<Pick<DeployPlan, "services">>,
 ): string[] {
   if (plan.scaling?.loadBalancer?.kind !== "provider") return [];
   if (!isCloudProvider(plan.target.provider)) return [];
@@ -400,8 +409,23 @@ export function loadBalancerDesignLines(
     );
   }
   lines.push(
-    `Managed load balancer routing (${name}): requests flow from the load balancer straight to each web server's \`app-proxy:18090\`, skipping the front server's reverse proxy (so \`scaling.canary.enabled\`, \`security.basicAuth\`, front-server proxy additions, and front-server \`www\` redirects are not on the request path).`,
+    `Managed load balancer routing (${name}): requests flow from the load balancer straight to each web server's \`app-proxy:18090\`, skipping the front server's reverse proxy (so \`security.basicAuth\`, front-server proxy additions, and front-server \`www\` redirects are not on the request path).`,
   );
+  if (usesCanaryFront(plan)) {
+    lines.push(
+      `Canary rollouts behind the load balancer: each web server runs one more small container (\`${CANARY_FRONT_SERVICE}\`, ${CANARY_FRONT_MEMORY_MB} MB) that gives a visitor the cookie a canary's share goes by. The deploy after canary rollouts are turned on or off takes one server at a time out of the load for a minute or two, and the others serve meanwhile.${webServers(plan).length < 2 ? " This app has only one web server, so that deploy interrupts it for a few seconds." : ""}`,
+    );
+  }
+  if (cap.failoverGap === true) {
+    lines.push(
+      `If the load balancer's own machine fails (${name}): ${name} puts another in its place by itself, and the app doesn't answer for the short time that takes. ${name} does not say how long it is.`,
+    );
+  }
+  if (cap.join.restart !== "none") {
+    lines.push(
+      `Joining ${name}'s private network restarts a server that already runs, so turning the load balancer on for a running app takes one more \`opscrew provision\` per server, each with its own approval: the copies first, "${APP_SERVER}" last, which takes the app offline for a few minutes. Servers made for a new app restart nothing.${cap.join.permanent === true ? ` ${name} can't take the private address away again.` : ""}`,
+    );
+  }
   lines.push(
     `What still stops if server "${APP_SERVER}" fails: deploys, scheduled jobs (cron and single workers), scaling${plan.scaling.autoscale !== undefined ? ` (stopped kept copies start themselves after 10 minutes without word from "${APP_SERVER}", then scaling waits until "${APP_SERVER}" returns)` : ""}${plan.scaling.crashLoopRollback !== undefined ? ", automatic crash-loop rollback" : ""}, and any backing service placed on "${APP_SERVER}". A database standby is promoted by hand (\`opscrew db promote\`).`,
   );
@@ -478,7 +502,7 @@ export function autoscaleDesignLines(
  * copy-control credential lives and what it reaches. Empty on single-server plans (SC-11504).
  */
 export function crashLoopDesignLines(
-  plan: Pick<DeployPlan, "app" | "scaling"> & Partial<Pick<DeployPlan, "processes">>,
+  plan: Pick<DeployPlan, "app" | "scaling" | "target"> & Partial<Pick<DeployPlan, "processes">>,
 ): string[] {
   const policy = plan.scaling?.crashLoopRollback;
   if (policy === undefined) return [];
@@ -486,7 +510,7 @@ export function crashLoopDesignLines(
   if (copies.length === 0) return [];
   const allServers = [APP_SERVER, ...copies];
   const lbMode = usesProviderBalancerGate(plan)
-    ? "the provider load balancer health gate (:18091)"
+    ? `the provider load balancer health gate (${balancerCheck(plan) === "own" ? ":18091" : BALANCER_CHECK_PATH})`
     : "the front reverse proxy's active-copies list";
   const created = createdCopies(plan);
   return [

@@ -2,12 +2,13 @@ import { describe, expect, it } from "vitest";
 import { LINODE_CREDENTIALS, linodeConnector } from "./connector";
 
 describe("linodeConnector", () => {
-  it("requests linodes, firewall, images, volumes, and account scopes", () => {
+  it("requests linodes, firewall, images, volumes, nodebalancers, and account scopes", () => {
     expect(LINODE_CREDENTIALS.scopes).toEqual([
       "linodes:read_write",
       "firewall:read_write",
       "images:read_write",
       "volumes:read_write",
+      "nodebalancers:read_write",
       "account:read_only",
     ]);
   });

@@ -105,6 +105,7 @@ function recordToSecops(record: ServerFirewallNetworksRecord): ServerFirewallNet
     ...(record.publicPorts !== undefined && record.publicPorts.length > 0
       ? { publicPorts: [...record.publicPorts] }
       : {}),
+    ...(record.balancerSource !== undefined ? { balancerSource: record.balancerSource } : {}),
   };
 }
 
@@ -164,6 +165,7 @@ export function secopsToServerFirewallParams(networks: ServerFirewallNetworks) {
     ...(wireguardPort !== undefined ? { wireguardPort } : {}),
     ...(meshSshPort !== undefined ? { meshSshPort } : {}),
     ...(publicPorts.length > 0 ? { publicPorts: [...publicPorts] } : {}),
+    ...(networks.balancerSource !== undefined ? { balancerSource: networks.balancerSource } : {}),
   };
 }
 

@@ -6,6 +6,7 @@ import type { AuditInput, PhaseName } from "@opscrew/contracts";
 import {
   formatMoney,
   isUserFacingError,
+  listText,
   OpsCrewError,
   readTextIfExists,
   writeFileAtomic,
@@ -74,6 +75,7 @@ import {
   readyNewServer,
   sameRenderedCopy,
   serverOfProvider,
+  serverWords,
   startBilling,
   withOneTime,
   writeRenderedFiles,
@@ -92,7 +94,9 @@ import { bucketKeys, copyBucket, createBucket, movingBucket, renameBucket } from
 import { snapshotsBeforeMove } from "./closed";
 import { edgeMove, edgeOriginSecret, newOriginCertificate, recordEdgeOrigin } from "./edge";
 import { oldSideTarget, previousCloud } from "./layouts";
-import { isLostMove, lostImage, newSideExists, requireStillLost, rolledBackTo } from "./lost";
+import { isLostMove, lostImage, newSideExists, requireStillLost, startsPinned } from "./lost";
+import { balancerBounds, balancerServes, balancerStage } from "./lost-balancer";
+import { holdCopies, joinBalancerNetwork, recordPrivateAddress } from "./lost-balancer-steps";
 import { endLostLeftovers } from "./lost-leftovers";
 import { beforeLostPlan, lostPlanCheck, requireServerCreated } from "./lost-plan";
 import { joinMoveNetwork, moveMonitoring, sideServer } from "./network";
@@ -301,6 +305,9 @@ export async function createStep(session: MoveSession): Promise<RetargetResult |
   const files = await useLayout(session, lost ? "finish" : "both");
   const { domain } = session.plan.dns;
   const made = !lost || (await newSideExists(session));
+  const bounds = lost ? await balancerBounds(session) : undefined;
+  const balancer = lost ? balancerStage(session.plan) : undefined;
+  const serves = lost && balancerServes(session.plan);
   if (!made) await beforeLostPlan(session);
   // What a lost server OpsCrew created left at its provider goes with this plan.
   const leaves = lost && isCloudProvider(move.from.target.provider);
@@ -312,7 +319,7 @@ export async function createStep(session: MoveSession): Promise<RetargetResult |
     // The approval may have waited: the old server must still be gone right before the apply.
     ...(lost ? { beforeApply: () => requireStillLost(session) } : {}),
     check: lost
-      ? lostPlanCheck(session, made, LOST_DRIFT_HINT)
+      ? lostPlanCheck(session, made, LOST_DRIFT_HINT, bounds)
       : planBounded({
           lead: "The plan for the new server would also change, replace or delete what is already running, so OpsCrew stopped. Nothing was changed.",
           change: (c) =>
@@ -329,10 +336,20 @@ export async function createStep(session: MoveSession): Promise<RetargetResult |
             `This creates the new ${fresh.noun} on ${fresh.name} in place of ${old}, which is lost. Nothing on ${old} is asked or changed.`,
             ...(leaves
               ? [
-                  `What it deletes is only what ${old} left at ${placeWords(move.from.target)}, such as its firewall and its SSH key. No server, volume or snapshot is deleted there.`,
+                  `What it deletes is only what ${old} left at ${placeWords(move.from.target)}, such as its firewall and its SSH key${balancer === undefined || serves ? "" : ", and settings of the load balancer that are made anew, which ${domain} doesn't lead to now"}. No server, volume or snapshot is deleted there.`,
                 ]
               : []),
-            ...(rootSwitches(session.plan) && !edgeMove(session.plan)
+            ...(balancer === undefined
+              ? []
+              : [
+                  ...(bounds === undefined || bounds.givenUp.length === 0
+                    ? []
+                    : [
+                        `It takes ${listText(bounds.givenUp.map(serverWords))}, which you gave up, out of the load balancer and its network where ${bounds.givenUp.length === 1 ? "it is" : "they are"} still in them.`,
+                      ]),
+                  `It also puts the new ${fresh.noun} behind the load balancer in the lost one's place. The load balancer sends it visitors only once the app is healthy there, and nothing changes for your other servers behind it.${serves ? ` ${domain} stays at the load balancer.` : ""}`,
+                ]),
+            ...(rootSwitches(session.plan) && !edgeMove(session.plan) && !serves
               ? [
                   `It points ${domain} at the new ${fresh.noun} too; the app answers there once OpsCrew has deployed it.`,
                 ]
@@ -342,7 +359,7 @@ export async function createStep(session: MoveSession): Promise<RetargetResult |
                   `It also points ${edgeName(session.plan)}'s origin server at the new ${fresh.noun}; the app answers there once OpsCrew has deployed it.`,
                 ]
               : []),
-            `The new ${fresh.noun} costs about ${formatMoney(session.plan.cost.monthly)} per month from its creation on. Once it exists, the move can't be aborted any more.`,
+            `The new ${fresh.noun} costs about ${formatMoney(session.plan.cost.monthly)} per month from its creation on${balancer === undefined ? "" : ", with the load balancer you already pay for"}. Once it exists, the move can't be aborted any more.`,
           ]
         : [
             `This creates the new ${fresh.noun} on ${fresh.name} next to ${old}; your app keeps running there.`,
@@ -406,6 +423,7 @@ export async function createStep(session: MoveSession): Promise<RetargetResult |
   } else if (cost !== plan.cost) {
     await savePlan(session, { ...plan, cost });
   }
+  await recordPrivateAddress(session, outcome.outputs);
   await waitForNewServer(session, next.address.ipv4, next.id);
   // The new bucket, when the move takes the bucket along.
   const bucketStop = await createBucket(session);
@@ -498,16 +516,29 @@ export async function firstDeployInputs(
   session: MoveSession,
   unchanged: string,
 ): Promise<Record<string, string>> {
-  const { deps, plan, github } = session;
+  const { deps, plan } = session;
   if (plan.target.provider === "portainer") return {};
   // A rolled-back app starts with the version it was rolled back to (105).
-  const pinned = isLostMove(session) && (await rolledBackTo(session)) !== undefined;
+  // behind a provider's load balancer with the one its other servers run (126).
+  const pinned = isLostMove(session) && (await startsPinned(session, unchanged));
   if (followsBranch(plan) && !pinned) return {};
   const environment = deps.paths.environment;
   const image = await runningImage(
     session,
     `and ${environment} takes only the images \`opscrew promote\` deploys, so OpsCrew has none to start the app with on the new side. ${unchanged}`,
   );
+  return deployInputsOf(session, image, unchanged, pinned);
+}
+
+/** The inputs that have the deploy workflow deploy `image`, on a server `newMachine` or not. */
+export async function deployInputsOf(
+  session: MoveSession,
+  image: string,
+  unchanged: string,
+  newMachine = true,
+): Promise<Record<string, string>> {
+  const { deps, plan, github } = session;
+  const environment = deps.paths.environment;
   return imageInputs(
     deps,
     { api: session.githubApi, owner: github.owner, repo: github.repo },
@@ -516,7 +547,7 @@ export async function firstDeployInputs(
     {
       where: sideWords(moveOf(session).from.target, "old"),
       unchanged,
-      newMachine: pinned,
+      newMachine,
       hint: isLostMove(session)
         ? `Choose a new side with the processor of the lost server (${targetArch(moveOf(session).from.target)}), which the app's version is built for, and check that its image is still on GitHub. Then run \`${RUN_COMMAND}\` again${undoesHint(session)}.`
         : `Put a version of the app built for the new side there first (\`opscrew promote --to ${environment}\`), then run \`${RUN_COMMAND}\` again${undoesHint(session)}.`,
@@ -1308,6 +1339,8 @@ export async function deployStep(
   // services on the extra servers.
   const joined = await joinMoveNetwork(session);
   if (joined !== undefined) return joined;
+  const balanced = await joinBalancerNetwork(session);
+  if (balanced !== undefined) return balanced;
   const certificate = await newOriginCertificate(session);
   if (certificate !== undefined) return certificate;
   const words = sideWords(plan.target, "new");
@@ -1315,6 +1348,7 @@ export async function deployStep(
   const waits = side.markMove !== undefined && copiesData(plan);
   if (!waits) await leaveCheckToMove(session, side, words);
   if (waits) {
+    await holdCopies(session, true);
     await side.markMove?.(session, "waiting");
     await auditMove(session, {
       kind: "remote-exec",

@@ -89,6 +89,18 @@ resource "linode_firewall" "this" {
     }
   }
 
+  # Plain HTTP from the app's load balancer over the private network; no rule without one.
+  dynamic "inbound" {
+    for_each = var.load_balancer_cidr[*]
+    content {
+      label    = "allow-load-balancer"
+      action   = "ACCEPT"
+      protocol = "TCP"
+      ports    = tostring(var.load_balancer_port)
+      ipv4     = [inbound.value]
+    }
+  }
+
   lifecycle {
     # The instance attaches this firewall at creation via firewall_id; Linode mirrors that
     # attachment into linodes, which is not set here.
@@ -106,6 +118,11 @@ resource "linode_instance" "this" {
   firewall_id     = linode_firewall.this.id
   tags            = concat([var.app_tag], var.shared_tags)
   resize_disk     = true
+  # A private address in the region's network, for a load balancer. Linode can't take it away again.
+  private_ip = var.private_ip ? true : null
+  # The kind of network interface that can have one, which Linode's Network Helper sets up at boot.
+  interface_generation = "legacy_config"
+  network_helper       = true
 
   metadata {
     user_data = local.user_data
@@ -113,6 +130,6 @@ resource "linode_instance" "this" {
 
   lifecycle {
     # Changing these would rebuild the instance and wipe its disk; OpsCrew never does that silently.
-    ignore_changes = [metadata, image, authorized_keys]
+    ignore_changes = [metadata, image, authorized_keys, interface_generation, network_helper]
   }
 }

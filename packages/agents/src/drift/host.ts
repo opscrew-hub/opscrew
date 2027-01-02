@@ -45,6 +45,7 @@ import {
 import {
   APP_KAMAL_PROXY_SERVICE,
   addressUpdaterName,
+  CANARY_FRONT_SERVICE,
   DEPLOY_SECRETS,
   EDGE_DIR,
   EDGE_PROJECT,
@@ -150,6 +151,7 @@ export const AREA_TITLES: Readonly<Record<HostStepId, string>> = {
   ufw: "Firewall (ufw)",
   "ssh-firewall": "SSH firewall (nftables table inet opscrew)",
   "server-firewall": "Server's own firewall (nftables table inet opscrew-firewall)",
+  "private-interface": "The provider's private network (the interface's settings)",
   "web-filter": "Web filter (only Cloudflare reaches ports 80 and 443)",
   network: "The private network (WireGuard)",
   "admin-ports": "The game's admin pages (only granted devices, in ufw)",
@@ -1026,6 +1028,7 @@ function stepDetails(
     case "admin-ports":
     case "public-ssh":
     case "server-firewall":
+    case "private-interface":
     case "grant":
       return [];
     case "tailscale-mesh":
@@ -1191,6 +1194,15 @@ export function containerDifferences(
     out.push({
       ...ofContainers,
       detail: `The app's proxy (${APP_KAMAL_PROXY_SERVICE}) is not running on the server. ${redeploy(plan)}`,
+    });
+  }
+  if (
+    status.missingCanaryFront === true &&
+    !stopped.some((name) => containerService(plan.app.name, name) === CANARY_FRONT_SERVICE)
+  ) {
+    out.push({
+      ...ofContainers,
+      detail: `The container that gives the load balancer's visitors their share of a canary (${CANARY_FRONT_SERVICE}) is not running on the server, so the load balancer sends nobody there. ${REDEPLOY}`,
     });
   }
   return out;

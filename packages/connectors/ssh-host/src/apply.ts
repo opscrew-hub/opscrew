@@ -25,6 +25,7 @@ import {
   type AddonKind,
   DEFAULT_DEAD_MAN_SECONDS,
   MAX_PREVIEW_VALUES_BYTES,
+  PRIVATE_INTERFACE_DEAD_MAN_SECONDS,
 } from "./constants";
 import { CRYPT_DATA_KEY_RE, parseCryptHeaderBackup } from "./crypt";
 import { areDeploySecrets, deploySecretLines, INVALID_DEPLOY_SECRETS } from "./deploy-secrets";
@@ -833,12 +834,17 @@ async function guardedApply(
   deadMan: NonNullable<StepScripts["deadMan"]>,
   input: string | undefined,
 ): Promise<void> {
-  const seconds = ctx.deadManSeconds;
+  // A wrong interface file can cut the server off, so its undo never waits longer than two minutes.
+  const seconds =
+    deadMan.step === "private-interface"
+      ? Math.min(ctx.deadManSeconds, PRIVATE_INTERFACE_DEAD_MAN_SECONDS)
+      : ctx.deadManSeconds;
   const what = {
     sshd: "SSH settings",
     ufw: "firewall settings",
     "ssh-firewall": "SSH firewall settings",
     "server-firewall": "server firewall settings",
+    "private-interface": "network settings",
   }[deadMan.step];
   await runOk(
     ctx,

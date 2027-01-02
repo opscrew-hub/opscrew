@@ -3,7 +3,11 @@ import type { GitClient } from "@opscrew/connector-github";
 import type { IacEngine, PhaseName } from "@opscrew/contracts";
 import { OpsCrewError, toPosixRelative } from "@opscrew/core";
 import { engineLabel } from "@opscrew/iac-engine";
-import { checkEnvironmentKey, DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
+import {
+  certificateInState,
+  checkEnvironmentKey,
+  DEPLOY_PAUSED_VARIABLE,
+} from "@opscrew/iac-templates";
 import {
   type DeployPlan,
   DeployPlanSchema,
@@ -137,6 +141,17 @@ export async function provisionEngine(
     preference: options.engine,
     services: options.services,
   });
+  if (certificateInState(plan) && setup.engine.info.name !== "tofu") {
+    const { root, environment, app } = deps.paths;
+    const command = `opscrew provision${await commandFlags(root, environment, app)}`;
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The load balancer's certificate comes with its private key, which ${engineLabel(setup.engine.info.name)} would keep unencrypted in its state, so OpsCrew provisions this app only with OpenTofu. Nothing was changed.`,
+      {
+        hint: `Install OpenTofu (https://opentofu.org/docs/intro/install/) and run \`${command}\` again, without \`--engine terraform\`, or set \`scaling.loadBalancer.kind: edge\`.`,
+      },
+    );
+  }
   deps.reporter.info(`Using ${engineLabel(setup.engine.info.name)} ${setup.engine.info.version}.`);
   if (plan.infra.stateEncryption && setup.engine.info.name !== "tofu") {
     deps.reporter.warn(

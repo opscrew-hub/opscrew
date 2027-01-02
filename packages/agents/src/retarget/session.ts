@@ -21,6 +21,7 @@ import {
   type RuntimeContext,
   renderDeployment,
   thirdPartyEdgeId,
+  usesManagedLoadBalancer,
 } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
@@ -51,6 +52,7 @@ import {
 import { serverAgentOf } from "../provision/agent";
 import { portainerCloudflare } from "../provision/credentials";
 import { setupThirdPartyEdge, type ThirdPartyEdgeSetup } from "../provision/edge-origin-token";
+import { detectLoadBalancerProbeCidr } from "../provision/load-balancer";
 import { recordedEdge, withCloudflareZone } from "../provision/render";
 import { planWhere } from "../runners/words";
 import {
@@ -79,6 +81,8 @@ import {
 } from "../shared";
 import { withAppliedWebPorts } from "../shared/provisioned-plan";
 import { oldSideTarget } from "./layouts";
+import { balancerStage } from "./lost-balancer";
+import type { CopiesRelease } from "./lost-balancer-steps";
 import {
   loadMoveServers,
   type MoveServers,
@@ -92,6 +96,8 @@ import type { RetargetGitHubApi, RetargetServices } from "./types";
 
 /** Everything the steps of one run share: credentials checked, engine ready, files rendered. */
 export interface MoveSession {
+  /** What the app's other servers run behind a load balancer, once asked (`lost-balancer-steps.ts`). */
+  copiesRelease?: CopiesRelease;
   deps: PhaseDeps;
   services: RetargetServices;
   /** The plan as last written to `opscrew/plan.yaml`. */
@@ -402,6 +408,13 @@ export async function openSession(
   for (const key of [thirdPartyEdge, thirdPartyEdge?.dnsProvider]) {
     if (key !== undefined) env[key.envVar] = key.apiKey;
   }
+  // A balancer that is prepared lets this computer's address in for its check, as provision left it.
+  const stage = plan.retarget?.lost === undefined ? undefined : balancerStage(plan);
+  const probe =
+    stage === undefined
+      ? undefined
+      : await detectLoadBalancerProbeCidr(deps, plan, stage, services);
+  if (probe !== undefined) env.TF_VAR_lb_probe_cidrs = JSON.stringify([probe]);
   const dir = join(deps.paths.root, plan.infra.dir);
   // Read only when the local record lacks an address; `init` first where the state was copied.
   const servers =
@@ -491,6 +504,23 @@ export async function renderFiles(
   });
 }
 
+/**
+ * A move keeps the provider's load balancer as the last provision left it (126): one being turned
+ * off still exists, and one whose servers don't all have the health gate yet asks the other port.
+ */
+function balancerRender(
+  plan: DeployPlan,
+): Pick<RuntimeContext, "loadBalancerStage" | "loadBalancerHealthGate"> {
+  const recorded = plan.deployment.loadBalancer;
+  if (recorded?.id === undefined) return {};
+  if (!usesManagedLoadBalancer(plan)) {
+    return recorded.stage === "rollback" ? { loadBalancerStage: "rollback" } : {};
+  }
+  return recorded.stage === "active"
+    ? { loadBalancerHealthGate: recorded.healthGate ?? "prepare" }
+    : {};
+}
+
 /** What `movePlan`'s files are rendered with, as {@link renderFiles} does it. */
 export async function renderContext(
   session: MoveSession,
@@ -522,6 +552,7 @@ export async function renderContext(
     own,
     edge: session.site.edge,
     builderBranch: session.builderBranch,
+    ...balancerRender(plan),
     // OpsCrew's agent as provision decides it, so the move keeps it (or its removal).
     serverAgent: (await serverAgentOf(session.deps, plan, session.github)).serverAgent,
   });

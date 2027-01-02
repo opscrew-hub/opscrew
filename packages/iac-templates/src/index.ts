@@ -99,6 +99,8 @@ export type { JsBuiltApp } from "./js/app";
 export { bunCommand, missingJsProgram } from "./js/commands";
 export * from "./kubernetes";
 export * from "./load-balancer";
+export * from "./load-balancer/join";
+export * from "./load-balancer/private-network";
 export * from "./markers";
 export * from "./mesh";
 export * from "./monitoring";
