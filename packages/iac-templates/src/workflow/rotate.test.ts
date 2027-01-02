@@ -1309,7 +1309,7 @@ describe.skipIf(!shWorks())("rotate.sh", { timeout: 180_000 }, () => {
       expect(failed.stderr).toContain(
         "then run opscrew rotate again to finish it: it has begun to drop the old values, so it can no longer be undone.",
       );
-      expect(read(ROTATE_DROPPING)).toBe(`${HASH}\n`);
+      expect(read(at(ROTATE_DROPPING))).toBe(`${HASH}\n`);
       approve("undo");
       const late = run(["--undo", HASH]);
       expect(late.status).toBe(1);
