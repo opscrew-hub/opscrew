@@ -246,7 +246,8 @@ price line in `plan.cost` before you approve any plan):
     https://www.akamai.com/cloud/pricing/nodebalancers, read 2027-01-02, excl. tax).
   - **UpCloud:** `production-small` (2 nodes) €33.47/mo, `production-medium` (5 nodes) €78.47/mo,
     each with its floating IP address (€3.47 of it; from https://upcloud.com/pricing/, as of
-    2027-01-02, excl. VAT).
+    2027-01-02, excl. VAT). **These two prices aren't confirmed yet:** OpsCrew has them from a search
+    engine's excerpt of that page, so compare them with the page before you approve.
 
   Side by side: [what each load balancer does](#what-each-providers-load-balancer-does). What differs
   there: [Scaleway and OVHcloud](#scaleway-and-ovhcloud),
@@ -294,7 +295,9 @@ price line in `plan.cost` before you approve any plan):
   OpsCrew uploads the app's Cloudflare Origin CA certificate directly through your cloud provider's
   API (its private key stays only in your local `generated_values.json` and is never written to
   Terraform files, Terraform state, logs or approvals; if a certificate with the same name already
-  exists on the provider with a different fingerprint, OpsCrew refuses to reuse it). Terraform
+  exists on the provider with a different fingerprint, OpsCrew refuses to reuse it). Not at Akamai
+  Cloud (Linode): nothing is uploaded there, and the key is in the
+  [encrypted state](#akamai-cloud-linode-and-upcloud). Terraform
   references the uploaded certificate read-only (`data "hcloud_certificate"` on Hetzner,
   `certificate_name` directly on DigitalOcean), and HTTPS runs end-to-end from Cloudflare's edge to
   the load balancer without opening a public port-80 redirect loop. The load balancer's public IPv4
@@ -320,7 +323,9 @@ price line in `plan.cost` before you approve any plan):
   1. **Moving to `kind: provider` (Run 1 `prepare` → deploy → Run 2 `active`):**
      - **Run 1 (`prepare`):** uploads the Cloudflare Origin CA certificate via the provider API
        (hash-approved and recorded immediately; `--plan-only` prints the certificate plan and hash
-       and stops before `tofu plan` until the certificate is uploaded), creates the load balancer
+       and stops before `tofu plan` until the certificate is uploaded; at
+       [Akamai Cloud (Linode)](#akamai-cloud-linode-and-upcloud) nothing is uploaded, and the
+       certificate is part of the load balancer's own plan), creates the load balancer
        and private-network/firewall attachments while DNS and front-server edge balancing stay on
        `app`, closes port `18090` on every web server to all but the load balancer (the `lb-private`
        `DOCKER-USER` filter, or the cloud firewall on DigitalOcean and Linode), and pushes Compose
@@ -341,8 +346,8 @@ price line in `plan.cost` before you approve any plan):
        TTL (5 minutes) to elapse.
      - **Run 2 (`edge`):** verifies the 5-minute drain window has elapsed and port `18090` is no
        longer bound on any web server, destroys the idle load balancer (with destroy confirmation),
-       removes the `lb-private` filter where there is one, and deletes the uploaded origin
-       certificate from your provider.
+       removes the `lb-private` filter where there is one, and deletes the origin certificate from
+       your provider if `prepare` uploaded one.
    - **Removing the whole app:** `npx opscrew destroy` deletes the load balancer, then the certificate
      OpsCrew uploaded for it, with its private key. Both are listed and approved first. If the
      certificate can't be deleted, it says which one to delete by hand.
@@ -408,9 +413,12 @@ don't say, so OpsCrew can't promise it.
 | Scaleway | €23.65 | the same as above | Cloudflare only | how long the replacement of a failed machine takes |
 | OVHcloud | €9.97 | the same as above | Cloudflare only | what happens to open connections when a server fails its check |
 | Akamai Cloud (Linode) | $10 | a path of OpsCrew's own on port `18090` | Cloudflare only, by a Cloud Firewall | what happens to open connections, and which addresses its checks come from |
-| UpCloud | €33.47 | a path of OpsCrew's own on port `18090` | Cloudflare only: others get an error | what it answers while no server is healthy |
+| UpCloud | €33.47, not confirmed yet | a path of OpsCrew's own on port `18090` | Cloudflare only: others get an error | what it answers while no server is healthy |
 
-The gate is there with autoscaling or the crash-loop rollback; without them the check asks your app.
+The gate is there with autoscaling or the crash-loop rollback, and it asks your app as an HTTPS
+request (`X-Forwarded-Proto: https`). Without them the provider's check asks your app itself, over plain
+HTTP: the health path must then answer 200 there. If your app sends plain HTTP to HTTPS, leave the health
+path out of that redirect, or the move to the load balancer is refused.
 
 ### Providers whose load balancer OpsCrew doesn't use
 

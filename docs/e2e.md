@@ -5302,6 +5302,8 @@ hour everywhere; note the exact sum from the invoice. What each step must show i
 
 Keep requests running through the domain during the whole pass, one WebSocket open, and count what
 fails. Use an app that sends plain HTTP to HTTPS (by `X-Forwarded-Proto`), with a health path of its own.
+Where the provider's check asks the app itself (the guide's table), leave the health path out of that
+redirect for the part without autoscaling.
 
 ### At every provider
 
@@ -5312,9 +5314,10 @@ fails. Use an app that sends plain HTTP to HTTPS (by `X-Forwarded-Proto`), with 
    Kill another one there, set `kind: edge`, and run it: that server must come back.
 2. **The cutover.** No request may fail. Compare the month's price in the approval with the provider's own
    page, then with the invoice.
-3. **The check.** On each server, log the health request's headers, path, sender and interval for a
-   minute, with and without autoscaling: does it carry `X-Forwarded-For` or `X-Forwarded-Proto`, and is an
-   app that sends HTTP to HTTPS still healthy? Write them down for the guide.
+3. **The check.** On each server, log the health request's headers, path, HTTP version, sender and
+   interval for a minute, with and without autoscaling: what is its `Host`, does it carry
+   `X-Forwarded-For` or `X-Forwarded-Proto`, and is an app that sends HTTP to HTTPS still healthy? Write
+   them down for the guide.
 4. **Who can reach it.** From a computer outside Cloudflare, open the balancer's address and each
    server's ports 80, 443, 18090 and 18091: only what the guide says may answer. Ask for the check's path
    through the domain: it must not show whether a server is in.
@@ -5327,6 +5330,9 @@ fails. Use an app that sends plain HTTP to HTTPS (by `X-Forwarded-Proto`), with 
    DNS must not change, and the other server must go on serving until the new one is healthy.
 9. **Turning it off.** `kind: edge`. No request may fail, no server restarts, and the certificate and the
    balancer are gone at the provider.
+10. **Nothing left to do.** Run `opscrew provision` again right after each finished one (the balancer on,
+    and off again): it must plan nothing. Do the same once at Linode, UpCloud and OVHcloud with an app
+    that OpsCrew 0.2.18 made and that never had a load balancer.
 
 ### What only one provider can show
 
