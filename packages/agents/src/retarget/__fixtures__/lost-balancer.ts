@@ -137,6 +137,7 @@ export async function balancedWorld(options: BalancedWorldOptions = {}) {
     dns: "cloudflare",
     ...rest,
     from: provider,
+    to: provider,
     copies,
     change: (given) => {
       const plan = change?.(given) ?? given;
@@ -186,6 +187,10 @@ export async function balancedWorld(options: BalancedWorldOptions = {}) {
   const added = NEW_SERVERS[provider];
   const lost = w.server.id;
 
+  for (const [at, digit] of ["a", "d"].entries()) {
+    const build = { runId: 501 + at, commit: digit.repeat(40) };
+    w.github.registry.build(`sha256:${digit.repeat(64)}`, build);
+  }
   // The other servers run one release, with the database they had.
   for (const ip of Object.values(copies)) {
     Object.assign(w.hosts.host(ip), { app: true, caddy: true, image: release("a") });

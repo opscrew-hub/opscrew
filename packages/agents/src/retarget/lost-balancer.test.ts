@@ -6,7 +6,7 @@
 import { findExecutable } from "@opscrew/core";
 import { describe, expect, it } from "vitest";
 import { SH_AVAILABLE } from "../snapshot/__fixtures__/server";
-import { NEW_SERVERS, OLD_IPV4 } from "../testing";
+import { APP, NEW_SERVERS, OLD_IPV4 } from "../testing";
 import { crashAfter, crashOn, expectGated, trail } from "./__fixtures__/assert";
 import { broken, expectUntouched, finish, planOf, snapshot } from "./__fixtures__/lost";
 import {
@@ -212,7 +212,8 @@ describe.skipIf(!git || !SH_AVAILABLE)("stopped after any step, the same command
 
   it("a script stops at each plan's hash, and every plan is approved by it", async () => {
     const w = await world({ interactive: false });
-    let options: Parameters<typeof w.move>[0] = { ...w.lose, confirm: "app" };
+    let options: Parameters<typeof w.move>[0] = { ...w.lose };
+    w.cli.confirm = APP;
     const hashes: string[] = [];
     for (let run = 0; run < 14; run++) {
       const result = await w.move(options).catch((error: Error & { hint?: string }) => error);
@@ -227,7 +228,6 @@ describe.skipIf(!git || !SH_AVAILABLE)("stopped after any step, the same command
       const started = (await planOf(w)).retarget !== undefined;
       options = {
         ...(started ? { identity: w.key.identity } : { ...w.lose }),
-        confirm: "app",
         ...(hash === undefined ? {} : { approvePlanHash: hash }),
       };
       if (hash !== undefined) hashes.push(hash);

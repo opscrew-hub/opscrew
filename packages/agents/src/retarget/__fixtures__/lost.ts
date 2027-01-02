@@ -68,7 +68,7 @@ const FENCED = "2026-10-13T11:00:05.000Z";
 
 type PlanWithoutNetwork = Omit<DeployPlan, "network">;
 
-export interface LostWorldOptions extends Pick<MoveHarnessOptions, "dns" | "edgeDns" | "interactive"> {
+export interface LostWorldOptions extends Pick<MoveHarnessOptions, "dns" | "edgeDns" | "interactive" | "to"> {
   /**
    * What the app ran on, and lost (default: the user's own server). A cloud provider's: OpsCrew
    * created the server, and its provider deleted it (`w.listed` changes what it says).
@@ -109,6 +109,7 @@ export async function lostWorld(options: LostWorldOptions = {}) {
     ...(options.edgeDns !== undefined ? { edgeDns: options.edgeDns } : {}),
     ...(options.interactive !== undefined ? { interactive: options.interactive } : {}),
     ...(isCloudProvider(from) ? { from } : {}),
+    ...(options.to !== undefined ? { to: options.to } : {}),
   });
   const { network: _none, ...live } = h.plan;
   const base: PlanWithoutNetwork = {
