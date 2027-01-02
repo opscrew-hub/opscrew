@@ -156,3 +156,15 @@ workflow would be no bound at all.
   doesn't start without (`NET_BIND_SERVICE`), as in every stack of OpsCrew's; it has no Docker access.
 
   How it is built, how GitHub reaches it and the threats are in feature 113's `plan.md`, D7.
+
+- **2027-01-02: previews of merge requests on GitLab** (feature 042's FR-4208, working since #800). The
+  standing approval and the server's bounds are the same; no right is added.
+  - **What gets a preview:** merge requests from branches of the same project. The one image the
+    recipe accepts is in the project's own GitLab container registry, pinned by digest.
+  - **Who can use the preview key:** as on GitHub, whoever may push a branch. The preview environment's
+    variables aren't protected, because its jobs run on branches that aren't either.
+  - **A difference from GitHub (D5):** a fork's pipeline runs in the fork and gets nothing, but GitLab
+    lets a member of the project run it in the project itself, after a warning. It then uses the fork's
+    own pipeline file and can read the preview environment's variables. So the approval and the guide
+    say that such a run hands over the preview key and the preview's build values. The server still
+    accepts only what the recipe allows, and the preview environment holds no production value.
