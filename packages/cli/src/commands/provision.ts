@@ -52,6 +52,7 @@ import {
   isServerlessProvider,
   onGitHub,
   readArtifact,
+  releasedByUser,
   ServerNameSchema,
 } from "@opscrew/plan-schema";
 import { type Command, InvalidArgumentError, Option } from "commander";
@@ -307,6 +308,17 @@ export function deployAgainStep(flag: string): string {
 function verifyStep(flag: string, runbook: string, deploys: boolean): string {
   const check = `run \`opscrew verify${flag}\` to check the live site and write ${runbook}.`;
   return deploys ? `when the deploy run in GitHub Actions has finished, ${check}` : check;
+}
+
+/**
+ * The next steps of an app its user releases, which no merge deploys (feature 123); `merges` while a pull
+ * request with its files waits.
+ */
+export function releaseSteps(flag: string, runbook: string, merges: boolean): string[] {
+  return [
+    `${merges ? "merge the pull request, which deploys nothing, update this checkout (`git pull`) and " : ""}run \`opscrew release${flag}\` to put a commit live.`,
+    verifyStep(flag, runbook, false),
+  ];
 }
 
 /** The next step for a server: check its hardening (`report` is the environment's report). */
@@ -834,10 +846,12 @@ export async function runInfraCommand(
   // refused still needs it first.
   const { published, pushed, prUrl, branch, base } = result.result;
   const deploys = published !== false || prUrl !== undefined;
+  // No pipeline deploys an app its user releases (feature 123).
+  const released = result.plan !== undefined && releasedByUser(result.plan);
   const push =
     published === true && pushed === false && branch !== undefined
       ? [
-          `push ${branch} (\`git push -u origin ${branch}\`) and open a pull request into ${base}; merging it deploys the app.`,
+          `push ${branch} (\`git push -u origin ${branch}\`) and open a pull request into ${base}${released ? "" : "; merging it deploys the app"}.`,
         ]
       : [];
   if (result.portainer) {
@@ -919,11 +933,13 @@ export async function runInfraCommand(
     // First of all: nothing else is at work there yet, and a deploy would wait for its end.
     ...(fresh
       ? [
-          `before you merge the first deploy, run \`opscrew benchmark${flag}\` if you want to know what the new server can do.`,
+          `before ${released ? "your first release" : "you merge the first deploy"}, run \`opscrew benchmark${flag}\` if you want to know what the new server can do.`,
         ]
       : []),
     ...push,
-    verifyStep(flag, result.runbook, deploys),
+    ...(released
+      ? releaseSteps(flag, result.runbook, deploys)
+      : [verifyStep(flag, result.runbook, deploys)]),
     result.site
       ? secureSiteStep(flag, result.securityReport)
       : secureServerStep(flag, result.securityReport),

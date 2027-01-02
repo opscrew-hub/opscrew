@@ -145,16 +145,21 @@ export function registerEnvironmentTools(
     "opscrew_env_set",
     {
       title: "Configure environment deploy",
-      description: "Change an environment's deploy source, branch, runner, or build place.",
+      description:
+        "Change an environment's deploy source, branch, runner (none: the user releases it with `npx opscrew release`), build place or secrets.",
       inputSchema: z.object({
         ...projectDirInput,
         ...appInput,
         name: NAME_INPUT,
         from: z.string().min(1).optional().describe("main, or source environment."),
         branch: z.string().min(1).optional().describe("Branch followed from main."),
-        runner: z.enum(["github", "server", "local", "host"]).optional(),
+        runner: z.enum(["github", "server", "local", "host", "none"]).optional(),
         runnerHost: z.string().min(1).optional().describe("Runner machine (with runner host)."),
         build: z.enum(["github", "runner"]).optional().describe("Where the image builds."),
+        secrets: z
+          .enum(["server"])
+          .optional()
+          .describe("On the app's server; runner none needs it."),
       }),
       annotations: {
         readOnlyHint: false,
@@ -163,17 +168,21 @@ export function registerEnvironmentTools(
         openWorldHint: false,
       },
     },
-    ({ projectDir, app, name, from, branch, runner, runnerHost, build }, ctx) =>
+    ({ projectDir, app, name, from, branch, runner, runnerHost, build, secrets }, ctx) =>
       runTool(deps, ctx, "opscrew_env_set", projectDir, async (call) => {
         if (runner === undefined && (runnerHost !== undefined || build !== undefined)) {
           throw new OpsCrewError("INVALID_INPUT", "runnerHost and build go with runner.", {
             hint: 'For example runner "host", runnerHost "home" and build "runner".',
           });
         }
-        if (from === undefined && branch === undefined && runner === undefined) {
-          throw new OpsCrewError("INVALID_INPUT", "Pass from, branch, runner or several of them.", {
-            hint: "from changes how the environment gets new versions; branch the branch it follows from main; runner (with runnerHost and build) where its deploy job runs.",
-          });
+        if ([from, branch, runner, secrets].every((value) => value === undefined)) {
+          throw new OpsCrewError(
+            "INVALID_INPUT",
+            "Pass from, branch, runner, secrets or several of them.",
+            {
+              hint: "from changes how the environment gets new versions; branch the branch it follows from main; runner (with runnerHost and build) where its deploy job runs; secrets where its deploy secrets are kept.",
+            },
+          );
         }
         const lines: string[] = [];
         const appKey = await toolApp(call.projectDir, app);
@@ -201,11 +210,20 @@ export function registerEnvironmentTools(
                   ...(build === undefined ? {} : { build }),
                 },
               }),
+          ...(secrets === undefined ? {} : { secrets }),
         });
         const environment = plan.environment;
         const source = environment?.deploySource ?? { from: "main" as const };
         const built = builtOnPush(plan.cicd.branch, isOwnSwarmPlan(plan), releasedByUser(plan));
-        if (runner !== undefined) {
+        const flags = `${await appFlag(call.projectDir, appKey)} --env ${name}`;
+        if (secrets !== undefined) {
+          lines.push(`The ${name} environment's deploy secrets stay on its own server.`);
+        }
+        if (runner === "none") {
+          lines.push(
+            `No pipeline deploys the ${name} environment: the user releases it with \`npx opscrew release${flags}\` in a terminal (no tool does it), once provisioning took the old pipeline's access away.`,
+          );
+        } else if (runner !== undefined) {
           lines.push(
             `The ${name} environment's deploy job runs on ${deployJobPlace(environment?.runner ?? "github", environment?.runnerHost?.name, plan.cicd)}${environment?.build === "runner" ? ", which also builds its image" : `; ${pipelineBuilds(plan.cicd)}`}.`,
           );
@@ -223,7 +241,7 @@ export function registerEnvironmentTools(
           );
         }
         lines.push(
-          `Next: apply the change with \`npx opscrew provision${await appFlag(call.projectDir, appKey)} --env ${name}\`, or opscrew_plan with environment ${name}${andApp(appKey)}.`,
+          `Next: apply the change with \`npx opscrew provision${flags}\`, or opscrew_plan with environment ${name}${andApp(appKey)}.`,
         );
         return {
           text: lines.join(" "),

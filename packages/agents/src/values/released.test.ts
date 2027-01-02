@@ -1,6 +1,6 @@
 // Feature 123: a changed value where the user releases the app (T12305, FR-12307): one approval for the
 // change and the start, or the command that gives the app the value is named; never a Git host.
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
@@ -119,6 +119,17 @@ describe("opscrew values where the user releases the app (123)", () => {
     };
     await w.set({ NEXT_PUBLIC_URL: "https://newer.example.com" }, false);
     expect(w.deps.reporter.text()).toContain("`opscrew release <commit>`");
+  });
+
+  it("names both ways out on a computer that can't see whether the old pipeline is gone", async () => {
+    const w = await world();
+    await rm(w.deps.paths.files.deploySecrets);
+    const error = await w.failure(w.set({ STRIPE_SECRET_KEY: NEW }, true));
+    expect(error.message).toContain("Nothing was changed.");
+    expect(error.hint).toContain("on the computer that made the move off the pipeline");
+    expect(error.hint).toContain("`git fetch` has to work");
+    expect(w.stored()).toContain(OLD);
+    expect(w.requests).toEqual([]);
   });
 
   it("changes nothing when it is refused", async () => {

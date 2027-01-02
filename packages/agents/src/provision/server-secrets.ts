@@ -606,14 +606,16 @@ async function requireMovedOver(
   if (reads === undefined) {
     throw refusal(
       "OpsCrew couldn't read the deploy branch to see that its pipeline reads the deploy secrets on the app's own server, and not the Git host's copies, with the old value.",
-      "Check that `git fetch` works here",
+      released
+        ? "Run it on the computer that made the move off the pipeline, which has a record of what is left at the Git host. Or reach the Git host from here: `git fetch` has to work"
+        : "Check that `git fetch` works here",
     );
   }
   throw refusal(
     reads === "none"
       ? "The deploy branch has no pipeline that reads the deploy secrets on the app's own server yet, and the Git host still has copies with the old value."
       : "The deploy branch's pipeline still reads the Git host's copies of the deploy secrets, so the next deploy would bring the old value back.",
-    `Run \`opscrew provision${await flagsOf(deps)}\`, merge its pull request and let the deploy pass`,
+    `Run \`opscrew provision${await flagsOf(deps)}\`, merge its pull request${released ? ", which removes that pipeline" : " and let the deploy pass"}`,
   );
 }
 

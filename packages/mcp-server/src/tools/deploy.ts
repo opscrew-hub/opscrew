@@ -69,7 +69,13 @@ import {
   resolveProjectPaths,
   upperFirst,
 } from "@opscrew/core";
-import { backupsBucketOf, type DeployPlan, onOneServer, readArtifact } from "@opscrew/plan-schema";
+import {
+  backupsBucketOf,
+  type DeployPlan,
+  onOneServer,
+  readArtifact,
+  releasedByUser,
+} from "@opscrew/plan-schema";
 import { CLOUD_CREDENTIALS } from "@opscrew/providers";
 import { DEEP_TOOL_NAME, type DeepToolResult } from "@opscrew/secops";
 import { z } from "zod";
@@ -751,8 +757,18 @@ function publishedLines(result: ProvisionResult): string[] {
   return result.branch ? [`Deployment files committed on branch ${result.branch}.`] : [];
 }
 
-/** The next step after `opscrew_apply`; `secrets` says whether this call stored the deploy secrets. */
-function nextLine(result: ProvisionResult, secrets: boolean): string {
+/**
+ * The next step after `opscrew_apply`; `secrets` says whether this call stored the deploy secrets, and
+ * `release` is the terminal command that deploys an app its user releases (feature 123).
+ */
+function nextLine(result: ProvisionResult, secrets: boolean, release?: string): string {
+  if (release !== undefined) {
+    const merge =
+      result.published === false && !result.prUrl
+        ? ""
+        : `${result.pushed === false && !result.prUrl ? "once the branch is pushed, " : ""}merge the pull request (that deploys nothing) and pull it, then `;
+    return `${secrets ? "Next" : "Then"}: ${merge}ask the user to run \`${release}\` in a terminal, which no tool does, then call opscrew_verify.`;
+  }
   if (result.published === false && !result.prUrl) {
     return secrets
       ? "Next: call opscrew_verify to check the live site."
@@ -1424,12 +1440,13 @@ export function registerDeployTools(
         const { mailServer, swarmPlanHash } = result;
         const deploysNothing =
           localOnlyRun || mailServer !== undefined || swarmPlanHash !== undefined;
+        const release = releasedByUser(plan) ? `npx opscrew release${flag}` : undefined;
         const secretsNote =
           secrets || deploysNothing
             ? []
             : [
                 "",
-                `The deploy secrets are NOT stored yet: OpsCrew never asks for production values through this chat. Ask the user to run \`opscrew provision${flag}\` in a terminal in the project directory. It finds no infrastructure changes, then asks for the production environment values and stores the GitHub Actions secrets.`,
+                `The deploy secrets are NOT stored yet: OpsCrew never asks for production values through this chat. Ask the user to run \`opscrew provision${flag}\` in a terminal in the project directory. It finds no infrastructure changes, then asks for the production environment values and ${release === undefined ? "stores the GitHub Actions secrets" : "writes them on the app's server, and takes away what an old pipeline could reach"}.`,
               ];
         const asked = (planHash: string) => gate.approved.has(planHash);
         const applied = otherHashes.filter((other) => asked(other) && other !== swarmPlanHash);
@@ -1514,7 +1531,7 @@ export function registerDeployTools(
                   ? "Next: call opscrew_verify to check the app on the user's computer."
                   : swarmPlanHash !== undefined
                     ? "Next: call opscrew_verify to check the live site. Merging builds a new version's image and deploys nothing on a Swarm: once the deploy workflow has built it, opscrew_plan and opscrew_apply put it live."
-                    : nextLine(result, secrets),
+                    : nextLine(result, secrets, release),
               ]),
         ].join("\n");
         return {

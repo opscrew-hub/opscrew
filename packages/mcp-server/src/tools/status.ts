@@ -22,6 +22,7 @@ import {
   isCloudProvider,
   type Retarget,
   readDeployedPlan,
+  releasedByUser,
   webServers,
   workerServers,
 } from "@opscrew/plan-schema";
@@ -50,6 +51,8 @@ function nextStep(
     planFile: string;
     flag: string;
     mailServer: boolean;
+    /** The user releases the app: no pipeline does (feature 123). */
+    released: boolean;
   },
 ): string {
   const app = andApp(input.appKey, "with");
@@ -61,7 +64,7 @@ function nextStep(
   if (input.mailServer) {
     return `A mail server needs no code changes: call opscrew_plan, or run \`npx opscrew provision${input.flag}\` in a terminal, to set it up or go on from what is there. Then call opscrew_verify.`;
   }
-  return `Apply the pending code changes from ${input.planFile} (opscrew-adapt skill), then provision with \`npx opscrew provision${input.flag}\` in a terminal.`;
+  return `Apply the pending code changes from ${input.planFile} (opscrew-adapt skill), then provision with \`npx opscrew provision${input.flag}\` in a terminal.${input.released ? ` After that, each new version is the user's own \`npx opscrew release${input.flag}\` there.` : ""}`;
 }
 
 /**
@@ -290,6 +293,7 @@ export function registerStatusTool(
                   planFile: toPosixRelative(paths.root, paths.files.plan),
                   flag,
                   mailServer: plan?.mailServer !== undefined,
+                  released: plan !== undefined && releasedByUser(plan),
                 });
         const components =
           plan === undefined ? undefined : await componentsOf(phase, plan, options);

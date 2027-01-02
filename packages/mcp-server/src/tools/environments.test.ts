@@ -305,6 +305,31 @@ describe("the environment tools", () => {
     expect(textOf(alone)).toContain("runnerHost and build go with runner.");
   });
 
+  it("takes an environment off its pipeline, and names the command that releases it (123)", async () => {
+    const h = await connect();
+    const qa = path.join(h.root, "opscrew", "environments", "qa", "plan.yaml");
+    await writeArtifact("plan", qa, inEnvironment(testPlan(), "qa"));
+    // The deploy secrets have to leave the Git host too.
+    const alone = await h.call("opscrew_env_set", { name: "qa", runner: "none" });
+    expect(alone.isError).toBe(true);
+    expect((await readArtifact("plan", qa)).environment?.runner).toBe("github");
+
+    const set = await h.call("opscrew_env_set", { name: "qa", runner: "none", secrets: "server" });
+    expect(set.isError, textOf(set)).toBeFalsy();
+    expect(textOf(set)).toContain("The qa environment's deploy secrets stay on its own server.");
+    expect(textOf(set)).toContain(
+      "No pipeline deploys the qa environment: the user releases it with `npx opscrew release --env qa` in a terminal",
+    );
+    expect(textOf(set)).toContain("`npx opscrew provision --env qa`");
+    expect(textOf(set)).not.toContain("deploy job");
+    expect((await readArtifact("plan", qa)).environment).toMatchObject({
+      runner: "none",
+      secrets: "server",
+    });
+    const listed = textOf(await h.call("opscrew_env_list"));
+    expect(listed).toContain("deploy job on your own computer, with `opscrew release`");
+  });
+
   it("sets the branch an environment follows, refusing one the repository lacks or another environment follows", async () => {
     const h = await connect();
     await h.git(h.root, "push", "-q", "origin", "main:main", "main:develop");

@@ -50,6 +50,7 @@ import {
   run,
   ScriptedPrompts,
 } from "../ui/__fixtures__/harness";
+import { releaseSteps } from "./provision";
 
 /** A legacy and a post-quantum age recipient, made at run time. */
 const legacy = () => generateAgeIdentity(undefined, { postQuantum: false }).recipient;
@@ -153,6 +154,19 @@ const lostServers = () => ({
       action: "delete" as const,
     },
   ],
+});
+
+it("names the release, and no deploy run, where no pipeline deploys the app (123)", () => {
+  const verify =
+    "run `opscrew verify --env qa` to check the live site and write opscrew/RUNBOOK.md.";
+  expect(releaseSteps(" --env qa", "opscrew/RUNBOOK.md", true)).toEqual([
+    "merge the pull request, which deploys nothing, update this checkout (`git pull`) and run `opscrew release --env qa` to put a commit live.",
+    verify,
+  ]);
+  expect(releaseSteps(" --env qa", "opscrew/RUNBOOK.md", false)).toEqual([
+    "run `opscrew release --env qa` to put a commit live.",
+    verify,
+  ]);
 });
 
 describe.skipIf(GIT === undefined)("opscrew provision", () => {
