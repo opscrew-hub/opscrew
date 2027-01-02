@@ -62,6 +62,8 @@ interface Content {
   fill: (rows: number) => string;
   /** Leaves `rows` rows. */
   trim: (rows: number) => string;
+  /** Leaves nothing, as on a new volume. */
+  empty: string;
   /** Prints the rows, and what else the app has. */
   look: string;
   /** What the look prints with `rows` rows. */
@@ -81,6 +83,7 @@ CREATE TRIGGER stamp BEFORE INSERT ON orders FOR EACH ROW SET NEW.note = CONCAT(
 CREATE PROCEDURE one() SELECT 1;
 CREATE EVENT ticking ON SCHEDULE EVERY 1 SECOND DO INSERT INTO ticks (seen) SELECT n FROM totals;`),
     trim: (rows) => run(`DELETE FROM orders WHERE id > ${rows};`),
+    empty: run("DROP DATABASE app; CREATE DATABASE app;"),
     look: run(
       `SELECT CONCAT_WS(' ', (SELECT n FROM totals),
 (SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = 'app'),
@@ -96,6 +99,7 @@ const CONTENT: Record<KubernetesDatabaseKind, Content> = {
     fill: (rows) =>
       `psql -X -q -U app -d app -v ON_ERROR_STOP=1 -c "create table orders(id int primary key, note text); insert into orders select g, md5(g::text) from generate_series(1, ${rows}) g; create view totals as select count(*) as n from orders"`,
     trim: (rows) => `psql -X -q -U app -d app -c "delete from orders where id > ${rows}"`,
+    empty: 'psql -X -q -U app -d app -c "drop table orders cascade"',
     look: 'psql -X -At -U app -d app -c "select n from totals"',
     seen: String,
   },
@@ -110,6 +114,7 @@ const CONTENT: Record<KubernetesDatabaseKind, Content> = {
           `app.orders.insertMany([...Array(${rows}).keys()].map((i) => ({ _id: i + 1, note: "n" + i }))); app.orders.createIndex({ note: 1 }); app.createView("late", "orders", [{ $match: { _id: { $gt: 0 } } }]);`,
         ),
       trim: (rows) => run(`app.orders.deleteMany({ _id: { $gt: ${rows} } });`),
+      empty: run("app.dropDatabase();"),
       look: run(
         'print(app.orders.countDocuments() + " " + app.late.countDocuments() + " " + app.orders.getIndexes().length);',
       ),
@@ -121,6 +126,7 @@ const CONTENT: Record<KubernetesDatabaseKind, Content> = {
       `export REDISCLI_AUTH="$VALKEY_PASSWORD"; valkey-cli EVAL "for i = 1, ${rows} do redis.call('SET', 'order:' .. i, i) end redis.call('SELECT', 3) redis.call('HSET', 'a key \\0 with\\nall', 'f', 'v') redis.call('SET', 'soon', 1, 'EX', 99999)" 0`,
     trim: (rows) =>
       `export REDISCLI_AUTH="$VALKEY_PASSWORD"; valkey-cli EVAL "for i = ${rows + 1}, 9999 do redis.call('DEL', 'order:' .. i) end" 0`,
+    empty: 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli FLUSHALL',
     look: `export REDISCLI_AUTH="$VALKEY_PASSWORD"; echo "$(valkey-cli DBSIZE) $(valkey-cli -n 3 DBSIZE) $(valkey-cli -n 3 TTL soon | cut -c 1-2)"`,
     seen: (rows) => `${rows} 2 99`,
   },
@@ -301,6 +307,22 @@ describe.skipIf(reason !== undefined).each(KUBERNETES_DATABASE_KINDS.map((kind) 
         expect(aside()).toEqual([]);
         end("r2", "before");
         expect(look()).toBe(content.seen(5));
+      },
+      10 * MINUTES,
+    );
+
+    it(
+      "restores into a database that holds nothing, as on a new volume",
+      () => {
+        inside(content.empty);
+        load("r7");
+        expect(look()).toBe(content.seen(ROWS));
+        end("r7", "before");
+        expect(ran(look)).not.toMatchObject({ said: content.seen(ROWS) });
+        load("r8");
+        end("r8", "snapshot");
+        expect(look()).toBe(content.seen(ROWS));
+        expect(aside()).toEqual([]);
       },
       10 * MINUTES,
     );

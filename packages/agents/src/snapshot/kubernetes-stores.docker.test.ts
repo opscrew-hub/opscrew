@@ -107,7 +107,8 @@ const STORES: readonly Store[] = [
       mongo(`orders.insertMany(${JSON.stringify(ids(from, to))}.map((_id) => ({ _id })));`),
     trim: (rows) => mongo(`orders.deleteMany({ _id: { $gt: ${rows} } });`),
     count: mongo("print(orders.countDocuments());"),
-    up: /Waiting for connections/,
+    // It writes a line for each connection, and the one of its start is long gone.
+    up: /"msg":"/,
   },
   {
     name: "valkey",
@@ -163,7 +164,7 @@ describe.skipIf(SKIP !== undefined)("MySQL, MariaDB, MongoDB and Valkey in a rea
   const github = fakeRuns();
   const services = { github };
 
-  const kubectl = (args: string[]) => app.cluster.kubectl([...args, "-n", NAMESPACE]);
+  const kubectl = (args: string[]) => app.cluster.kubectl(["-n", NAMESPACE, ...args]);
   /** The app's own address of `store`, as its running container has it. */
   const address = (store: Store) =>
     new URL(

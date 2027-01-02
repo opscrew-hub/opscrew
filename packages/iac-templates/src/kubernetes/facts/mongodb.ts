@@ -121,7 +121,8 @@ const SWAP: DatabaseSwap = {
   room: (host) =>
     mongosh(
       host,
-      'const s = of("app").stats(); print(Math.floor((s.fsTotalSize - s.fsUsedSize) / 1024) + " " + Math.ceil((Number(s.storageSize) + Number(s.indexSize)) / 1024));',
+      // A database that holds nothing isn't there, and says nothing about the disk.
+      'const s = of("app").stats(); const disk = of("admin").stats(); print(Math.floor((disk.fsTotalSize - disk.fsUsedSize) / 1024) + " " + Math.ceil((Number(s.storageSize) + Number(s.indexSize)) / 1024));',
     ),
   left: (host) =>
     mongosh(
