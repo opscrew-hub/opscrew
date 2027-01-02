@@ -102,7 +102,8 @@ only go forward: a run that stopped keeps the hold, and the same command finishe
 `edge-origin-token` that has to be on the computer that began it, which alone has the new token; on
 another one the command stops before it changes anything and says what to do if that computer is lost.
 The hold is a file in the app's folder on the server, which the first deploy makes: before that, both
-stop without changing anything and ask you to deploy first.
+stop without changing anything and ask you to deploy first. So both also need the server to answer. If
+the Access token leaked while it is down, see [Cloudflare's tokens](#cloudflares-tokens).
 An app behind a
 tunnel that GitLab deploys from the server itself keeps no access token at GitLab, so there nothing
 waits. `edge-origin-token` exists only on Forgejo and Gitea, since the other three don't deploy an app
@@ -371,6 +372,15 @@ clear the terminal once it is scanned. See [Your devices on the private network]
 |---|---|
 | `access-token` | The [Cloudflare](https://www.cloudflare.com/) Access service token the deploy reaches your server (or Portainer's webhook) through. An infrastructure plan replaces it, approved by its hash with the app's name typed (in a script, `--confirm <app>` with `--approve <hash>`). Then the deploy's GitHub secrets follow, with deploys paused. |
 | `tunnel-token` | The Cloudflare Tunnel's token. Cloudflare takes a new secret in place, and the running connectors stay connected. Then each connector restarts with the new token: with one connector, what the tunnel serves pauses for a few seconds; with two, not at all. |
+
+`access-token` needs the app's server to answer. **If the token leaked while the server is down,** turn
+it off at Cloudflare first: in the [Cloudflare dashboard](https://dash.cloudflare.com/), go to **Zero
+Trust > Access controls > Service credentials > Service Tokens**, select the three dots of
+`OpsCrew deploy (<app>)`, then **Disable token > Disable**
+([Cloudflare's steps](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/#turn-a-service-token-on-or-off)).
+From then on it lets nobody in, and the app's deploys fail at Access too. Visitors aren't affected.
+Once the server answers, run `npx opscrew rotate access-token`: it makes a new token and deletes that
+one. Don't delete it yourself, because the rotation's plan replaces it.
 
 ### The state passphrase
 
