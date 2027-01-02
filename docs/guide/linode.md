@@ -17,6 +17,8 @@ deploys, and `verify`, `secure` and `drift` checks.
    - **Firewalls:** Read/Write
    - **Images:** Read/Write
    - **Volumes:** Read/Write (`volumes:read_write`, for storage server block volumes)
+   - **NodeBalancers:** Read/Write, only for an app with
+     [a NodeBalancer](scaling.md#akamai-cloud-linode-and-upcloud)
    - **Account / Profile:** Read Only (OpsCrew passes the deploy public key directly via `authorized_keys` on the Linode and does not create profile SSH keys)
 4. Export the token in your terminal:
 

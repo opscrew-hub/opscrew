@@ -50,7 +50,7 @@ import {
 } from "./types";
 
 /** The crash-loop script and units' version: a step never replaces a newer copy on the server. */
-export const CRASH_LOOP_SCRIPT_VERSION = 8;
+export const CRASH_LOOP_SCRIPT_VERSION = 10;
 
 export { CRASH_LOOP_KNOWN_HOSTS_REL, CRASH_LOOP_MULTI_SCRIPT_VERSION };
 

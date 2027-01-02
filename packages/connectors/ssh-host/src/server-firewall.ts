@@ -88,7 +88,8 @@ function uniqueOrdered(items: readonly string[]): string[] {
 
 /**
  * Parameters for the `server-firewall` host step: the networks that reach SSH, the web ports
- * (80/tcp, 443/tcp, 443/udp), and the optional WireGuard UDP port.
+ * (80/tcp, 443/tcp, 443/udp), the optional WireGuard UDP port, and the network of a provider's load
+ * balancer (`balancerSource`), which reaches the app's copies there.
  */
 export const ServerFirewallParamsSchema = z.strictObject({
   ssh: z.array(ServerFirewallNetworkSchema).max(MAX_FIREWALL_NETWORKS),
@@ -96,6 +97,7 @@ export const ServerFirewallParamsSchema = z.strictObject({
   wireguardPort: z.number().int().min(1).max(65535).optional(),
   meshSshPort: z.number().int().min(1).max(65535).optional(),
   publicPorts: z.array(ServerFirewallPublicPortSchema).max(MAX_PUBLIC_PORTS).optional(),
+  balancerSource: ServerFirewallNetworkSchema.optional(),
 });
 export type ServerFirewallParams = z.infer<typeof ServerFirewallParamsSchema>;
 
@@ -107,6 +109,7 @@ export const ServerFirewallNetworksRecordSchema = z.strictObject({
   wireguardPort: z.number().int().min(1).max(65535).optional(),
   meshSshPort: z.number().int().min(1).max(65535).optional(),
   publicPorts: z.array(ServerFirewallPublicPortSchema).max(MAX_PUBLIC_PORTS).optional(),
+  balancerSource: ServerFirewallNetworkSchema.optional(),
 });
 export type ServerFirewallNetworksRecord = z.infer<typeof ServerFirewallNetworksRecordSchema>;
 
@@ -123,6 +126,7 @@ export function serverFirewallFields(
     ...(params.wireguardPort !== undefined ? { wireguardPort: params.wireguardPort } : {}),
     ...(params.meshSshPort !== undefined ? { meshSshPort: params.meshSshPort } : {}),
     ...(publicPorts.length > 0 ? { publicPorts: publicPorts.join(" ") } : {}),
+    ...(params.balancerSource !== undefined ? { balancerSource: params.balancerSource } : {}),
   };
 }
 
@@ -134,6 +138,7 @@ export const ServerFirewallFieldsSchema = z
     wireguardPort: z.number().int().min(1).max(65535).optional(),
     meshSshPort: z.number().int().min(1).max(65535).optional(),
     publicPorts: spaceList.optional(),
+    balancerSource: z.string().optional(),
   })
   .pipe(ServerFirewallParamsSchema);
 
@@ -168,6 +173,10 @@ function nftListedSource(network: string): string {
   const listed = canonicalSshSource(network) ?? network;
   return `${listed.includes(":") ? "ip6" : "ip"} saddr ${listed}`;
 }
+
+/** The ports of a provider's load balancer: its traffic's and its own health check's (126). */
+const DNAT_BALANCER =
+  "ct direction original ct status dnat meta l4proto tcp ct original proto-dst { 18090, 18091 }";
 
 const DNAT_WEB_SPECS = [
   "tcp ct original proto-dst 80",
@@ -231,6 +240,9 @@ export function serverFirewallRulesFile(params: ServerFirewallParams): string {
           `\t\tct direction original ct status dnat meta l4proto ${dnat} ${nftSource(net)} accept`,
       ),
     ),
+    ...(params.balancerSource === undefined
+      ? []
+      : [`\t\t${DNAT_BALANCER} ${nftSource(params.balancerSource)} accept`]),
     ...publicPorts.map((spec) => {
       const [port, proto] = splitPort(spec);
       return `\t\tct direction original ct status dnat meta l4proto ${proto} ct original proto-dst ${port} accept`;
@@ -297,6 +309,9 @@ export function serverFirewallListing(params: ServerFirewallParams): string {
           `ct direction original ct status dnat meta l4proto ${dnat} ${nftListedSource(net)} accept`,
       ),
     ),
+    ...(params.balancerSource === undefined
+      ? []
+      : [`${DNAT_BALANCER} ${nftListedSource(params.balancerSource)} accept`]),
     ...publicPorts.map((spec) => {
       const [port, proto] = splitPort(spec);
       return `ct direction original ct status dnat meta l4proto ${proto} ct original proto-dst ${port} accept`;
@@ -321,6 +336,7 @@ export function serverFirewallNetworksJson(params: ServerFirewallParams): string
     ...(params.wireguardPort !== undefined ? { wireguardPort: params.wireguardPort } : {}),
     ...(params.meshSshPort !== undefined ? { meshSshPort: params.meshSshPort } : {}),
     ...(publicPorts.length > 0 ? { publicPorts } : {}),
+    ...(params.balancerSource !== undefined ? { balancerSource: params.balancerSource } : {}),
   };
   return `${JSON.stringify(record, null, 2)}\n`;
 }
@@ -336,7 +352,7 @@ export function serverFirewallFileHashes(params: ServerFirewallParams): {
   };
 }
 
-/** True when two network sets represent the same SSH, web, WireGuard, mesh SSH and public-port rules (in any order). */
+/** True when two network sets represent the same SSH, web, WireGuard, mesh SSH, public-port and load balancer rules (in any order). */
 export function sameServerFirewallNetworks(
   a: ServerFirewallParams,
   b: ServerFirewallParams,
@@ -351,7 +367,8 @@ export function sameServerFirewallNetworks(
     sameList(a.web, b.web) &&
     (a.wireguardPort ?? undefined) === (b.wireguardPort ?? undefined) &&
     (a.meshSshPort ?? undefined) === (b.meshSshPort ?? undefined) &&
-    sameList(a.publicPorts ?? [], b.publicPorts ?? [])
+    sameList(a.publicPorts ?? [], b.publicPorts ?? []) &&
+    a.balancerSource === b.balancerSource
   );
 }
 

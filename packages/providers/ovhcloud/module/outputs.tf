@@ -13,6 +13,15 @@ output "server_id" {
   value       = ovh_cloud_instance.this.id
 }
 
+output "private_mac" {
+  description = "MAC address of the server's interface in the app's private network, or null without one."
+  value = one(flatten([
+    for network in ovh_cloud_instance.this.current_state.networks : [
+      for address in network.addresses : address.mac if address.ip == try(var.private_interface.ip, null)
+    ] if network.id != null
+  ]))
+}
+
 output "server_name" {
   description = "Server name."
   value       = ovh_cloud_instance.this.name

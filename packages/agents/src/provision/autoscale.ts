@@ -48,6 +48,7 @@ import {
   ACTIVE_COPIES_NOTICE_PREFIX,
   ACTIVE_WORKERS_NOTICE_PREFIX,
   APP_COPY_HEALTH_GATE_PORT,
+  balancerCheck,
   IMAGES,
   KEPT_START_SCRIPT,
   LB_HEALTH_CHECK_RETRIES,
@@ -59,6 +60,7 @@ import {
 import {
   APP_SERVER,
   appCopyServers,
+  BALANCER_CHECK_PATH,
   type DeployPlan,
   onOneServer,
   poolMonthlyMost,
@@ -423,7 +425,7 @@ export function autoscaleApprovalDetails(
   ];
   if (usesProviderBalancerGate(plan)) {
     lines.push(
-      `Provider load balancer gate and fail-open self-start (ADR 0042): each kept web copy answers the balancer's health check on its gate port (${APP_COPY_HEALTH_GATE_PORT}, reachable only by the balancer) with no provider API key on any server. If a kept copy has not heard from the autoscaler on "${APP_SERVER}" for ${COPY_SELF_START_SILENCE_SEC / 60} minutes, its self-start timer starts this app's web service on the release it holds and opens its gate (within the approved copies and monthly budget cap). It does not self-start while the app is held, stopped, closed, locked, paused, or in a canary, and it never stops anything by itself.`,
+      `Provider load balancer gate and fail-open self-start (ADR 0042): each kept web copy answers the balancer's health check ${balancerCheck(plan) === "own" ? `on its gate port (${APP_COPY_HEALTH_GATE_PORT}, reachable only by the balancer)` : `on a path of OpsCrew's own (${BALANCER_CHECK_PATH})`} with no provider API key on any server. If a kept copy has not heard from the autoscaler on "${APP_SERVER}" for ${COPY_SELF_START_SILENCE_SEC / 60} minutes, its self-start timer starts this app's web service on the release it holds and opens its gate (within the approved copies and monthly budget cap). It does not self-start while the app is held, stopped, closed, locked, paused, or in a canary, and it never stops anything by itself.`,
     );
   }
   lines.push(...workerLines);

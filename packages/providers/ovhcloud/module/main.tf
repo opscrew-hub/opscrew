@@ -40,6 +40,11 @@ locals {
       for p in var.public_ports :
       [for cidr in ["0.0.0.0/0", "::/0"] : { description = "Public ${p.port}/${p.protocol}", protocol = upper(p.protocol), port = p.port, cidr = cidr }]
     ]),
+    # The app's load balancer, over the private network only.
+    flatten([
+      for cidr in var.load_balancer_cidr[*] :
+      [for port in concat([18090], var.load_balancer_health_port[*]) : { description = "Load balancer ${port}", protocol = "TCP", port = port, cidr = cidr }]
+    ]),
   )
 
   # The public interface is the one observed network without an id; its own (fixed) addresses
@@ -102,10 +107,20 @@ resource "ovh_cloud_instance" "this" {
   # Always set: without it OVHcloud puts the server on the project's default group, which lets
   # every connection in.
   security_group_ids = [ovh_cloud_security_group.this.id]
-  volume_ids         = var.volume_ids
+  # Null without volumes: the provider reads none back as null, and refuses an empty list for it.
+  volume_ids = length(var.volume_ids) == 0 ? null : var.volume_ids
 
-  # A public interface, with the addresses OVHcloud assigns.
-  networks = [{ auto_assign_public_ip = true }]
+  # A public interface, with the addresses OVHcloud assigns, and behind a load balancer one more in
+  # the app's private network, which a running server gets without a restart.
+  networks = concat(
+    [{ auto_assign_public_ip = true, network_id = null, subnet_id = null, ip = null }],
+    [for private in var.private_interface[*] : {
+      auto_assign_public_ip = null
+      network_id            = private.network_id
+      subnet_id             = private.subnet_id
+      ip                    = private.ip
+    }],
+  )
 
   # The scheduled check's key goes in as a second authorized key (YAML-quoted); none without it.
   user_data = base64encode(templatefile("${path.module}/cloud-init.yaml.tftpl", {
@@ -115,6 +130,10 @@ resource "ovh_cloud_instance" "this" {
   }))
 
   lifecycle {
+    precondition {
+      condition     = try(var.private_interface.location == var.location, true)
+      error_message = "The server ${var.name} is in ${var.location}, and the app's private network is in one OVHcloud region only. Keep every web server behind the load balancer there."
+    }
     # Changing user_data or image_id reinstalls the server and wipes its disk, and changing
     # ssh_key_name recreates it; OpsCrew never does that silently. A server taken over with an
     # import block has no user_data in the state, which then stays as it is.

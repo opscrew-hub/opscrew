@@ -520,6 +520,8 @@ describe("the server firewall's step, for a provider with no cloud firewall", ()
             { port: 19132, protocol: "udp" },
           ],
         },
+        // A copy behind a provider's load balancer: its two ports answer that network alone.
+        { sshSources: ["203.0.113.7/32"], webSources: [], balancerSource: "10.126.1.0/24" },
       ];
       for (const rules of cases) {
         const result = rulesFile(rules);
@@ -547,6 +549,10 @@ describe("the server firewall's step, for a provider with no cloud firewall", ()
       expect(pub).toContain(
         "ct direction original ct status dnat meta l4proto udp ct original proto-dst 19132 accept",
       );
+      const balanced = serverFirewallTable(cases[6] as ServerFirewallRules);
+      expect(balanced.filter((line) => line.includes("18090"))).toEqual([
+        "ct direction original ct status dnat meta l4proto tcp ct original proto-dst { 18090, 18091 } ip saddr 10.126.1.0/24 accept",
+      ]);
       // Public-port DNAT rules must appear before the default DNAT drop.
       expect(
         pub.indexOf(
@@ -563,6 +569,7 @@ describe("the server firewall's step, for a provider with no cloud firewall", ()
         { sshSources: ["203.0.113.7/32;", "10.0.0.0/8"], webSources: [] },
         { sshSources: [], webSources: ["0.0.0.0/0", "accept"] },
         { sshSources: [], webSources: [], wireguardPort: Number.NaN },
+        { sshSources: [], webSources: [], balancerSource: "10.126.1.0/24 accept" },
         {
           sshSources: [],
           webSources: [],

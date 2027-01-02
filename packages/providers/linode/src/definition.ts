@@ -8,6 +8,7 @@ import { isRecord } from "@opscrew/core";
 import declaration from "../declaration.json";
 import { LINODE_TOKEN_ENV, LINODE_TOKEN_HINT, LINODE_TOKEN_URL } from "./client";
 import { LINODE_CREDENTIALS, linodeConnector } from "./connector";
+import { LOAD_BALANCER_MODULE_FILES } from "./generated/load-balancer-module";
 import { MODULE_FILES } from "./generated/module";
 import { VOLUME_MODULE_FILES } from "./generated/volume-module";
 import { linodeServerPool } from "./pool";
@@ -15,6 +16,9 @@ import {
   SNAPSHOT_PER_GB_HOUR,
   SNAPSHOT_PER_GB_MONTH,
   STATIC_BACKUP_PERCENT,
+  STATIC_LOAD_BALANCER_MONTHLY_USD,
+  STATIC_LOAD_BALANCER_PRICES_AS_OF,
+  STATIC_LOAD_BALANCER_PRICING_SOURCE,
   STATIC_VOLUME_PER_GB_MONTH_USD,
   STATIC_VOLUME_PRICES_AS_OF,
   STATIC_VOLUME_PRICING_SOURCE,
@@ -24,6 +28,17 @@ const CONSOLE = "Akamai Cloud Manager";
 const CONSOLE_URL = "https://cloud.linode.com/";
 const SIGNUP_URL = "https://login.linode.com/signup";
 const PRICING_URL = "https://www.linode.com/pricing/";
+
+/** The region's network of private addresses, which every Linode customer there shares. */
+const PRIVATE_RANGE = "192.168.128.0/17";
+/** The part of it that NodeBalancers connect from. */
+const NODEBALANCER_RANGE = "192.168.255.0/24";
+/** Prints the server's own address in {@link PRIVATE_RANGE}, on its interface to the internet. */
+const PRIVATE_IP_COMMAND = [
+  `ip -4 -o addr show dev "$(ip -4 route show default | sed -nE '1s/.* dev ([^ ]+).*/\\1/p')" 2> /dev/null`,
+  `sed -nE 's#.* inet (192\\.168\\.(12[89]|1[3-9][0-9]|2[0-9][0-9])\\.[0-9]+)/.*#\\1#p'`,
+  "head -n 1 || true",
+].join(" | ");
 
 const COMMON_ARGUMENTS = {
   sshKey: ["ssh_public_key", "var.deploy_ssh_public_key"],
@@ -181,6 +196,11 @@ export const definition: BuiltInCloudProviderDefinition = {
     unavailable:
       /type .* not available|not available in (this|the selected) region|out of capacity|sold out|(?<!service (temporarily )?)unavailable/i,
     serverLimit: /account limit|quota exceeded|too many linodes|maximum number of linodes/i,
+    loadBalancer: {
+      pricesAsOf: STATIC_LOAD_BALANCER_PRICES_AS_OF,
+      pricingSource: STATIC_LOAD_BALANCER_PRICING_SOURCE,
+      monthly: STATIC_LOAD_BALANCER_MONTHLY_USD,
+    },
     volume: {
       perGbMonth: STATIC_VOLUME_PER_GB_MONTH_USD,
       pricesAsOf: STATIC_VOLUME_PRICES_AS_OF,
@@ -201,8 +221,54 @@ export const definition: BuiltInCloudProviderDefinition = {
     connectorRemoval: false,
     homeCacheFiles: [],
     mirroredAttributes: {},
-    lifecycleIgnored: ["metadata", "image", "authorized_keys"],
+    lifecycleIgnored: [
+      "metadata",
+      "image",
+      "authorized_keys",
+      "interface_generation",
+      "network_helper",
+    ],
     module: { name: "linode-instance", files: MODULE_FILES },
+    loadBalancerModule: {
+      name: "linode-load-balancer",
+      files: LOAD_BALANCER_MODULE_FILES,
+      hasIpv6Output: true,
+      assignedNetwork: {
+        range: PRIVATE_RANGE,
+        serverArguments: [["private_ip", "true"]],
+        address: (module) => `module.${module}.private_ipv4`,
+      },
+      hostPrivateIp: {
+        command: PRIVATE_IP_COMMAND,
+        from: `its network (${PRIVATE_RANGE}; Linode's Network Helper sets it up at boot)`,
+      },
+      serverFirewallArg: ["load_balancer_cidr", JSON.stringify(NODEBALANCER_RANGE)],
+      arguments: (call) => [
+        ["app_name", "var.app_name"],
+        ["location", "var.location"],
+        ["load_balancer_type", JSON.stringify(call.size)],
+        ["algorithm", JSON.stringify(call.policy === "least_conn" ? "leastconn" : "roundrobin")],
+        [
+          "servers",
+          `{ ${call.webServerModules
+            .map(({ name, module }) => `${JSON.stringify(name)} = module.${module}.private_ipv4`)
+            .join(", ")} }`,
+        ],
+        ["certificate", call.stateCertificate?.certificate ?? "null"],
+        ["certificate_key", call.stateCertificate?.key ?? "null"],
+        ["target_port", String(call.targetPort)],
+        ["health_path", JSON.stringify(call.healthPath)],
+        ["health_interval_seconds", String(call.healthIntervalSeconds)],
+        [
+          "allowed_cidrs",
+          call.includeProbeCidrs === true
+            ? "concat(var.http_allowed_cidrs, var.lb_probe_cidrs)"
+            : "var.http_allowed_cidrs",
+        ],
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: HCL interpolation, not JavaScript.
+        ["tags", '["managed-by:opscrew", "opscrew-app:${var.app_name}"]'],
+      ],
+    },
     volumeModule: {
       name: "linode-volume",
       files: VOLUME_MODULE_FILES,
@@ -254,7 +320,7 @@ export const definition: BuiltInCloudProviderDefinition = {
     },
     init: {
       fix: LINODE_TOKEN_HINT,
-      tokenSteps: `Create a Personal Access Token at ${LINODE_TOKEN_URL} with these permissions: Linodes (Read/Write), Firewalls (Read/Write), Images (Read/Write) and Account (Read Only), then copy the token.`,
+      tokenSteps: `Create a Personal Access Token at ${LINODE_TOKEN_URL} with these permissions: Linodes (Read/Write), Firewalls (Read/Write), Images (Read/Write) and Account (Read Only), and for an app with a load balancer NodeBalancers (Read/Write), then copy the token.`,
       scopeNote: "",
     },
     runbook: {

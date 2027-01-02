@@ -10,6 +10,9 @@ export const STATIC_LOCATIONS: readonly string[] = ["fra1", "nyc1"];
 /** Automated backups, as a percentage of the server price. */
 export const BACKUP_PERCENT = 20;
 
+/** A load balancer per month, by size. */
+export const LOAD_BALANCER_MONTHLY: Readonly<Record<string, number>> = { "fx-lb": 6 };
+
 /** A whole-server snapshot per GB per month. */
 export const SNAPSHOT_PER_GB_MONTH = 0.012;
 

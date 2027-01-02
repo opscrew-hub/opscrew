@@ -19,6 +19,17 @@
     ],
     "setup": "Make a Public Cloud project for them alone, and a service account whose IAM policy has that project as its only resource and only the actions that OpsCrew's guide on OVHcloud lists. Activate the region in the project, and keep the account's ID, its secret and the ID of the project."
   },
+  "loadBalancer": {
+    "defaultSize": "SMALL",
+    "sizes": ["SMALL", "MEDIUM", "LARGE", "XL"],
+    "priceKey": "ovhcloud-lb",
+    "currency": "EUR",
+    "minHealthIntervalSeconds": 5,
+    "sourceFiltering": true,
+    "checkPort": "own",
+    "join": { "restart": "none", "interface": "host-plan" },
+    "certificate": "api"
+  },
   "volume": {
     "minGb": 10,
     "maxGb": 12000,

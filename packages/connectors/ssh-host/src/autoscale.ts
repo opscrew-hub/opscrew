@@ -85,16 +85,16 @@ import {
 } from "./types";
 
 /** The autoscale script and units' version: a step never replaces a newer copy on the server. */
-export const AUTOSCALE_SCRIPT_VERSION = 17;
+export const AUTOSCALE_SCRIPT_VERSION = 21;
 
 /** The version installed for a recipe with workers (feature 100). */
-export const AUTOSCALE_WORKERS_SCRIPT_VERSION = 18;
+export const AUTOSCALE_WORKERS_SCRIPT_VERSION = 22;
 
 /** The version for copies on servers made on demand, workers or not. */
-export const AUTOSCALE_POOL_SCRIPT_VERSION = 19;
+export const AUTOSCALE_POOL_SCRIPT_VERSION = 23;
 
 /** The version for kept copies behind a provider load balancer (feature 112); the newest this CLI knows. */
-export const AUTOSCALE_PROVIDER_LB_SCRIPT_VERSION = 20;
+export const AUTOSCALE_PROVIDER_LB_SCRIPT_VERSION = 24;
 
 /** The file's name in `.controllers`: see {@link FINISHING_COPIES_REL}. */
 const FINISHING_COPIES = "finishing-copies";

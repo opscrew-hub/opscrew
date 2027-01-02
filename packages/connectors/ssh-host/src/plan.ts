@@ -176,6 +176,7 @@ import {
 import { PLATFORM_RUNNER_KINDS } from "./platform-runner";
 import { poolRehearsalStep } from "./pool-rehearsal";
 import { poolUndoStep } from "./pool-removal";
+import { PRIVATE_INTERFACE_FILE, PrivateInterfaceParamsSchema } from "./private-interface";
 import { PINNED_IMAGE_RE } from "./privilege";
 import {
   networkSshRule,
@@ -4912,6 +4913,7 @@ export function planServerFirewall(
     ...(p.publicPorts !== undefined && p.publicPorts.length > 0
       ? [`public ports: ${some(p.publicPorts)}`]
       : []),
+    ...(p.balancerSource !== undefined ? [`the load balancer: ${p.balancerSource}`] : []),
   ].join("; ");
   const title = `Update the server's own firewall (${SERVER_FIREWALL_RULES})`;
   const reason = `Rewrites ${SERVER_FIREWALL_RULES} (${summary}), reloads ${SERVER_FIREWALL_SERVICE} (replacing only ${SERVER_FIREWALL_TABLE}), and records the applied networks in ${SERVER_FIREWALL_NETWORKS_FILE}. Runs under the automatic undo: when new SSH logins fail, the server puts the previous rules and networks record back on its own.`;
@@ -4924,6 +4926,43 @@ export function planServerFirewall(
     reason,
   );
   return networkPlan(input.app, [item], found);
+}
+
+/**
+ * A one-step host plan that sets up the interface of a provider's private network inside a server
+ * (feature 126, D12): one netplan file matched by the interface's MAC address, with the address
+ * only, never a route or a DNS server. Runs under the dead-man switch. `inPlace` is what
+ * `readPrivateInterface` read on the server just now.
+ */
+export function planPrivateInterface(
+  facts: HostFacts,
+  input: { app: string; mac: string; address: string; inPlace?: boolean },
+  command: string,
+): HostPlan {
+  const { f, findings, found } = networkPlanStart(facts, input.app, command);
+  const p = parseInput(
+    PrivateInterfaceParamsSchema,
+    { mac: input.mac, address: input.address },
+    "The private network's interface is not valid",
+    "This is a problem in OpsCrew; please report it.",
+  );
+  if (found.length === 0) found.push(...platformFindings(f, findings));
+  const item = networkStep(
+    "private-interface",
+    `Set up the provider's private network on this server (${p.address})`,
+    { ...p },
+    found[0],
+    input.inPlace === true,
+    `Writes ${PRIVATE_INTERFACE_FILE} for the interface ${p.mac}: the address ${p.address}, no route and no DNS server, so this server is still reached over its public address. Runs under the automatic undo: unless a new SSH login works, the server takes the change back on its own. Nothing restarts.`,
+  );
+  return networkPlan(input.app, [item], found);
+}
+
+/** The read-only script that tells whether a {@link planPrivateInterface} step is in place. */
+export function privateInterfaceCheck(plan: HostPlan): string {
+  const item = plan.steps.find(({ id }) => id === "private-interface");
+  if (item === undefined) throw new Error("This plan has no private-interface step.");
+  return stepScripts(plan, item).check;
 }
 
 /**

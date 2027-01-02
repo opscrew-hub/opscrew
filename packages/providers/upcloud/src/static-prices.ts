@@ -109,3 +109,18 @@ export const STATIC_VOLUME_PER_GB_MONTH_EUR = Number(
 );
 export const STATIC_VOLUME_PRICES_AS_OF = "2026-12-30T00:00:00.000Z";
 export const STATIC_VOLUME_PRICING_SOURCE = "https://upcloud.com/pricing/";
+
+/**
+ * Dated static published price of a Managed Load Balancer (net EUR a month, excl. VAT), by plan,
+ * with the floating IP address OpsCrew puts in front of it (€3.47): Production S €30, Production M
+ * €75.
+ *
+ * Source: https://upcloud.com/pricing/ as a search engine quoted it on 2027-01-02. UpCloud's page
+ * answers only a browser, so these are to be checked there by hand before a release.
+ */
+export const STATIC_LOAD_BALANCER_MONTHLY_EUR: Readonly<Record<string, number>> = {
+  "production-small": 33.47,
+  "production-medium": 78.47,
+};
+export const STATIC_LOAD_BALANCER_PRICES_AS_OF = "2027-01-02T00:00:00.000Z";
+export const STATIC_LOAD_BALANCER_PRICING_SOURCE = "https://upcloud.com/pricing/";

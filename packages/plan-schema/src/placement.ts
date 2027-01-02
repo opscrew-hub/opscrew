@@ -34,6 +34,19 @@ export function isSwarmAutoscaleOnly(plan: {
   return Object.entries(obj).every(([k, v]) => k === "swarmAutoscale" || v === undefined);
 }
 
+/**
+ * The path a provider's load balancer asks on the port its visitors use, where it can't check another
+ * one (126, D2). It is OpsCrew's own: kamal-proxy answers it, and an app behind such a balancer never
+ * gets a request for it.
+ */
+export const BALANCER_CHECK_PATH = "/.opscrew/balancer-check";
+
+/**
+ * The health paths by which OpsCrew can take a server out of a provider's balancer that asks the app
+ * itself (126, D7): not `/`, which is every visitor's, and nothing a path can't match whole.
+ */
+export const CANARY_BALANCER_HEALTH_PATH = /^\/[.~/-]*[A-Za-z0-9_][A-Za-z0-9._~/-]*$/;
+
 /** A device's name on an app's network (`network.devices[].name`). */
 export const DeviceNameSchema = z
   .string()
@@ -570,6 +583,7 @@ interface PlacementFields extends StorageServerFields {
       }
     | undefined;
   environment?: { name?: string | undefined; previews?: unknown } | undefined;
+  infra?: { engine?: string | undefined; stateEncryption?: boolean | undefined } | undefined;
   network?: Network;
   move?: Move;
   retarget?: unknown;
@@ -956,10 +970,14 @@ export function checkPlacement(plan: PlacementFields, ctx: z.RefinementCtx): voi
             'is "provider", which requires dns.provider "cloudflare" with dns.proxied: true so the load balancer terminates TLS with Cloudflare\'s origin certificate behind Cloudflare\'s proxy; enable Cloudflare proxy or use kind "edge"',
           );
         }
-        if (plan.scaling.canary?.enabled === true) {
+        if (
+          plan.scaling.canary?.enabled === true &&
+          cap.checkPort === "own" &&
+          !CANARY_BALANCER_HEALTH_PATH.test(plan.app.healthPath ?? "/health")
+        ) {
           issue(
-            ["scaling", "canary", "enabled"],
-            'is refused with scaling.loadBalancer.kind "provider": a managed cloud load balancer forwards directly to each server\'s app-proxy:18090 and skips the front server\'s reverse proxy that assigns the sticky kamal-rollout cookie; disable scaling.canary.enabled or use scaling.loadBalancer.kind "edge"',
+            ["app", "healthPath"],
+            `must be a path of its own, such as /health, with scaling.canary.enabled and a managed load balancer on "${plan.target.provider}": OpsCrew takes a server out of the load by that path before it changes what answers there; give the app a health route without a query, or use scaling.loadBalancer.kind "edge"`,
           );
         }
         if (plan.security?.basicAuth !== undefined) {
@@ -980,6 +998,38 @@ export function checkPlacement(plan: PlacementFields, ctx: z.RefinementCtx): voi
             ["security", "httpAllowedFrom"],
             `must be "any" with a managed load balancer on "${plan.target.provider}": ${plan.target.provider}'s load balancer cannot filter public source IP addresses, so its public address can be reached directly around Cloudflare (bypassing Cloudflare's proxy and WAF); set security.httpAllowedFrom to "any" explicitly to accept this, ${filteringHint}or use scaling.loadBalancer.kind "edge"`,
           );
+        }
+        if (cap.certificate === "state") {
+          const why = `with a managed load balancer on "${plan.target.provider}": the key of its certificate is kept in the infrastructure state there, and only OpenTofu encrypts that`;
+          if (plan.infra?.engine === "terraform") {
+            issue(
+              ["infra", "engine"],
+              `must be "tofu" ${why}; set infra.engine to "tofu", or use scaling.loadBalancer.kind "edge"`,
+            );
+          }
+          if (plan.infra?.stateEncryption === false) {
+            issue(
+              ["infra", "stateEncryption"],
+              `must be true ${why}; remove it, or use scaling.loadBalancer.kind "edge"`,
+            );
+          }
+        }
+        const healthPath = plan.app.healthPath;
+        if (cap.checkPort === "traffic" && healthPath !== undefined) {
+          if (`${healthPath}/`.startsWith(`${BALANCER_CHECK_PATH}/`)) {
+            issue(
+              ["app", "healthPath"],
+              `is a path OpsCrew keeps for the load balancer's own check on "${plan.target.provider}", so the app never gets a request for it; give the app's health check another path`,
+            );
+          } else if (
+            plan.scaling.autoscale === undefined &&
+            !/^\/[A-Za-z0-9._~/-]*$/.test(healthPath)
+          ) {
+            issue(
+              ["app", "healthPath"],
+              `can hold only letters, digits and . _ ~ / - with a managed load balancer on "${plan.target.provider}", whose check OpsCrew answers for the app; use a path without a query`,
+            );
+          }
         }
         if (lb?.size !== undefined && !cap.sizes.includes(lb.size)) {
           const valid = cap.sizes.join(", ");

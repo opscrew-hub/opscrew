@@ -12,8 +12,10 @@ import { tempDir } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import { cloudServer, SH_AVAILABLE, shSyntax } from "./__fixtures__/helpers";
 import {
+  AUTOSCALE_POOL_SCRIPT_VERSION,
   AUTOSCALE_PROVIDER_LB_SCRIPT_VERSION,
   AUTOSCALE_SCRIPT_VERSION,
+  AUTOSCALE_WORKERS_SCRIPT_VERSION,
   autoscaleFileHashes,
   autoscaleRecipeText,
   autoscaleStepScripts,
@@ -538,7 +540,7 @@ describe("feature 112 (T11203): copy-self-start.sh silence bound, every forbidde
         'case "$*" in',
         `  *"service=canary"*) ${opts.canaryContainer === true ? 'echo "canary-1"' : "true"} ;;`,
         '  *"service=app-proxy"*) echo "proxy-1" ;;',
-        `  *"kamal-proxy list --json"*) echo '${opts.canaryRollout === true ? '[{"service":"shop","rollout":{"enabled":true,"targets":["canary-1"]}}]' : '[{"service":"shop"}]'}' ;;`,
+        `  *"kamal-proxy list --json"*) echo '${opts.canaryRollout === true ? '{"shop":{"targets":["app-1"],"rollout":{"enabled":true,"targets":["canary-1"]}}}' : '{"opscrew-balancer-check":{"targets":["127.0.0.1:8081"],"rollout":{"enabled":false,"targets":[]}},"shop":{"targets":["app-1"],"rollout":{"enabled":false,"targets":[]}},"shop-admin-stats":{"targets":["stats:3000"],"rollout":{"enabled":false,"targets":[]}}}'}' ;;`,
         `  *"ps -q app"*) if [ -f "${runP}" ]; then echo "app-1"; fi ;;`,
         `  *"inspect --format"*) if [ -f "${runP}" ]; then echo "true"; else echo "false"; fi ;;`,
         '  *"image inspect"*) exit 0 ;;',
@@ -900,7 +902,7 @@ describe("feature 112 (T11203): autoscale.sh behind a provider load balancer (in
         'case "$*" in',
         '  *"service=canary"*) true ;;',
         '  *"service=app-proxy"*) echo "proxy-1" ;;',
-        '  *"kamal-proxy list --json"*) echo \'[{"service":"shop"}]\' ;;',
+        '  *"kamal-proxy list --json"*) echo \'{"shop":{"targets":["app-1"],"rollout":{"enabled":false,"targets":[]}}}\' ;;',
         '  *"ps -q app"*) echo "app-1" ;;',
         `  *"stats --no-stream"*) echo "${opts.appCpu}% 20%" ;;`,
         `  *"run --rm -i"*) node "${bundleP}" ;;`,
@@ -1157,21 +1159,29 @@ describe("feature 112 (T11203): autoscale.sh behind a provider load balancer (in
     },
   );
 
-  it("keeps non-provider-LB v17/v18/v19 autoscale scripts byte-identical to main and includes gate-open in provider LB removal (SC-11203, B4)", () => {
+  it("keeps the other recipes' scripts as they are, byte for byte, and includes gate-open in provider LB removal (SC-11203, B4)", () => {
     expect(renderAutoscaleScript()).toContain(
       `# opscrew-autoscale version ${AUTOSCALE_SCRIPT_VERSION}`,
     );
     expect(renderAutoscaleScript()).not.toContain("gate-open");
-    // B4: exact SHA-256 hashes of v17 (web), v18 (workers), and v19 (pool) on main before Feature 112.
-    expect(sha256Hex(renderAutoscaleScript())).toBe(
-      "f372d07c1227b4809f1014570fb97426a5aa091bfdd717785ebd3902bc500705",
-    );
-    expect(sha256Hex(renderAutoscaleScript({ workers: true }))).toBe(
-      "26a928935789897689a671bd08d10bdb3df912630b8c7130b10ddfcf25b53116",
-    );
-    expect(sha256Hex(renderAutoscaleScript({ pool: true }))).toBe(
-      "9fb99b94a7adee545975dea503b443c63cedbb1dc3a1d92a29980054978bd537",
-    );
+    // A script whose text changes gets a new version too, past the newest one released: an older
+    // OpsCrew never puts its own text back over it.
+    expect({
+      web: sha256Hex(renderAutoscaleScript()),
+      workers: sha256Hex(renderAutoscaleScript({ workers: true })),
+      pool: sha256Hex(renderAutoscaleScript({ pool: true })),
+      versions: [
+        AUTOSCALE_SCRIPT_VERSION,
+        AUTOSCALE_WORKERS_SCRIPT_VERSION,
+        AUTOSCALE_POOL_SCRIPT_VERSION,
+        AUTOSCALE_PROVIDER_LB_SCRIPT_VERSION,
+      ],
+    }).toEqual({
+      web: "39e8f76625552d778e68ca48df80119f0d8dd61d2af443c7fc7d93022120db7f",
+      workers: "af1f9c220da03cb437dd88fde7f42d543359e27205eef3d84e0eb4211fc61e0c",
+      pool: "5c870e38902526a663e24817402c61ff8015eef3ae11cdeb195b5fc07990b4e1",
+      versions: [21, 22, 23, 24],
+    });
     expect(renderAutoscaleScript({ providerLb: true })).toContain(
       `# opscrew-autoscale version ${AUTOSCALE_PROVIDER_LB_SCRIPT_VERSION}`,
     );

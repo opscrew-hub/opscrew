@@ -183,8 +183,8 @@ export const ScalingSchema = z.strictObject({
       /** Optional provider-specific load balancer size/tier (for example `lb11` on Hetzner or `2` on DigitalOcean). */
       size: z
         .string()
-        .regex(/^[a-z0-9][a-z0-9-]{0,31}$/, {
-          message: "must be a lower-case size or tier name such as lb11 or 2",
+        .regex(/^[a-zA-Z0-9][a-zA-Z0-9-]{0,31}$/, {
+          message: "must be a size or tier name such as lb11, 2 or LB-S",
         })
         .optional(),
       /** Optional health-check probe interval in seconds (5–300). */
@@ -3835,6 +3835,37 @@ const DeployPlanFieldsSchema = z.strictObject({
            * `:18091` once every web server is listening there.
            */
           healthGate: z.enum(["prepare", "active"]).optional(),
+          /**
+           * The web servers have run the container that shares a canary's visitors out behind this
+           * balancer (126), so a deploy after canary rollouts are turned off takes it away.
+           */
+          canaryFront: z.literal(true).optional(),
+          /**
+           * The run of this stage hasn't finished (126): it stopped after its infrastructure, before
+           * the servers' own plans or its files, so the next run does the same stage again. Only
+           * ever on this computer: a finished run takes it out before it commits the plan, and a
+           * record without it is of a run that finished.
+           */
+          unfinished: z.literal(true).optional(),
+        })
+        .optional(),
+      /**
+       * The servers in the provider's private network behind a managed load balancer, a network of
+       * its own there (126): each server's address, recorded once it has joined. They stay in it
+       * after the balancer is turned off, so none restarts (FR-12613). Absent for a provider whose
+       * balancer brings its network, or none needed to join one.
+       */
+      privateNetwork: z
+        .strictObject({
+          provider: CloudProviderSchema,
+          servers: z.record(z.string(), z.ipv4()),
+          /**
+           * The running server a run was restarting to join it, where the app was healthy before or
+           * the autoscaler keeps its copy stopped. A run that stopped then leaves it here, so the
+           * next one brings this server back before another restarts, also when the load balancer
+           * was turned off meanwhile. Only ever on this computer.
+           */
+          joining: z.string().optional(),
         })
         .optional(),
       /**

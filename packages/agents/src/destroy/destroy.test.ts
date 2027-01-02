@@ -358,6 +358,36 @@ describe.skipIf(!findExecutable("git"))("runDestroy", () => {
     expect(approval?.details).toContain("  OPSCREW_CHECK_SERVER");
   });
 
+  it("lists the load balancer's certificate, and deletes it once the infrastructure is gone", async () => {
+    const base = deployedPlan();
+    const loadBalancer = {
+      ...{ id: "77", stage: "active" as const },
+      ...{ certificateId: "4711", certificateName: "shop-lb-origin" },
+    };
+    const plan = { ...base, deployment: { ...base.deployment, loadBalancer } };
+    const s = await setup({ plan, answer: scriptedConfirm("shop") });
+    const loadBalancers = {
+      health: async () => Promise.reject(new Error("the health is not read")),
+      deleteCertificate: async (id: string) => s.events.push(`certificate ${id}`) > 0,
+    };
+    let shownBeforeName = "";
+    await runDestroy(s.deps, {
+      services: { ...s.services, loadBalancers },
+      confirm: async () => {
+        shownBeforeName = s.deps.reporter.text();
+        return true;
+      },
+    });
+    expect(shownBeforeName).toContain(`"shop-lb-origin" (id 4711)`);
+    const at = (event: string) => s.events.lastIndexOf(event);
+    expect(at("certificate 4711")).toBeGreaterThan(
+      s.events.findLastIndex((event) => event.startsWith("apply")),
+    );
+    expect(s.events.filter((event) => event.startsWith("certificate"))).toHaveLength(1);
+    const { deployment } = await readArtifact("plan", s.deps.paths.files.plan);
+    expect(deployment.loadBalancer).toBeUndefined();
+  });
+
   it("removes the Cloudflare uptime Worker's entry under the typed name, the Worker with the last entry", async () => {
     const base = deployedPlan({ domain: "shop.example.com" });
     const plan = DeployPlanSchema.parse({

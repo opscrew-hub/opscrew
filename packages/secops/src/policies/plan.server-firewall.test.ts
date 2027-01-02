@@ -54,6 +54,7 @@ interface Networks {
   wireguard?: number;
   meshSsh?: number;
   publicPorts?: string[];
+  balancer?: string;
 }
 
 /**
@@ -62,7 +63,7 @@ interface Networks {
  * would have it.
  */
 function startupScript(
-  { ssh = WORLD, web = WORLD, wireguard, meshSsh, publicPorts = [] }: Networks,
+  { ssh = WORLD, web = WORLD, wireguard, meshSsh, publicPorts = [], balancer = "" }: Networks,
   firewall = true,
 ) {
   const step = shared("server-firewall.sh.tftpl")
@@ -70,7 +71,8 @@ function startupScript(
     .replace("${web_sources}", web.join(" "))
     .replace("${wireguard_port}", wireguard === undefined ? "" : String(wireguard))
     .replace("${mesh_ssh_port}", meshSsh === undefined ? "" : String(meshSsh))
-    .replace("${public_ports}", publicPorts.join(" "));
+    .replace("${public_ports}", publicPorts.join(" "))
+    .replace("${balancer_cidr}", balancer);
   return shared("first-boot.sh.tftpl")
     .replace("${server_firewall}", firewall ? step : "")
     .replace("${cloud_config_b64}", Buffer.from("#cloud-config\n").toString("base64"));
@@ -105,6 +107,9 @@ function planJson(script?: string, actions: string[] = ["create"], planned: Plan
     ...(planned?.wireguard === undefined
       ? {}
       : { wireguard_port: { constant_value: planned.wireguard } }),
+    ...(planned?.balancer === undefined
+      ? {}
+      : { load_balancer_cidr: { constant_value: planned.balancer } }),
     ...(planned?.webServer === undefined ? {} : { web: { constant_value: planned.webServer } }),
   };
   return {
@@ -499,6 +504,17 @@ describe("a provider whose firewall is the server's own", () => {
     const fallback = serverFirewallUpdates(json);
     expect(fallback).toHaveLength(1);
     expect(fallback[0]?.current).toEqual({ ssh: WORLD, web: WORLD, wireguard: "" });
+  });
+
+  it("lists a server whose firewall doesn't know the plan's load balancer yet, or still does (126)", () => {
+    const balancer = "10.126.1.0/24";
+    const update = (had: Networks, wants: Networks) =>
+      serverFirewallUpdates(planJson(startupScript(had), ["no-op"], wants))[0];
+    const added = update({}, { balancer });
+    expect(added?.planned.balancerSource).toBe(balancer);
+    expect(added?.differences).toEqual([`the load balancer: the plan adds ${balancer}`]);
+    expect(update({ balancer }, {})?.differences.join()).toContain(balancer);
+    expect(update({ balancer }, { balancer })).toBeUndefined();
   });
 
   it("passes server-firewall-as-planned when in-place host plan is enabled, while still enforcing port and SSH policies", () => {

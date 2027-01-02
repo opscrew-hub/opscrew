@@ -33,7 +33,8 @@ a password.
 **A token can't be limited to some resources.** It acts with the rights of the account that made
 it: on your main account, it can create, change and delete every server, disk and backup there,
 and spend the account's credits. UpCloud lets you limit a token only to some IP ranges and to an
-expiry. So make it under a sub-account that may reach only servers and storage:
+expiry. So make it under a sub-account that may reach only servers and storage (and, for an app with
+[a load balancer](scaling.md#akamai-cloud-linode-and-upcloud), load balancers and networks):
 
 1. In [UpCloud's control panel](https://hub.upcloud.com/), as the main account, add a
    sub-account for OpsCrew. Give it access to servers and storage only, and no billing role. UpCloud's guide says a token made under a sub-account has stricter permissions; whether
@@ -290,8 +291,9 @@ Each of these is a limit of OpsCrew on UpCloud for now, with what to do instead:
 - **No delete protection.** UpCloud has none: deleting the server in its control panel removes it
   and its disk for good. Use `npx opscrew destroy` instead, which shows the plan, offers a snapshot
   and asks for the typed name first.
-- **Not yet:** UpCloud's private networks (SDN), load balancers and managed databases. OpsCrew's
-  own private network (WireGuard) connects the app's servers and your devices as on the other
+- **A load balancer of UpCloud's** is an option: see
+  [Managed cloud load balancers](scaling.md#managed-cloud-load-balancers-optional-ha).
+- **Not yet:** UpCloud's managed databases. OpsCrew's own private network (WireGuard) connects the app's servers and your devices as on the other
   providers: see [Your devices on the private network](private-network.md). For your app's files,
   see [Object storage](object-storage.md).
 

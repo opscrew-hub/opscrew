@@ -242,7 +242,7 @@ export interface ControllerStateSummary {
   disarmedReason?: string;
   lastRollbackAt?: string;
   rolledBackReleases?: string[];
-  /** Multi-server rollback progress recorded by crash-loop v9 (Feature 115, FR-11506). */
+  /** Multi-server rollback progress recorded by the crash-loop controller (Feature 115, FR-11506). */
   rollbackProgress?: "in-progress" | "completed" | "failed" | "interrupted";
   /** Server where a multi-server rollback stopped; its alert says if it is in load (FR-11506). */
   failedServer?: string;

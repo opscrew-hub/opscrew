@@ -204,6 +204,12 @@ import { poolControllerStepScripts } from "./pool-controller";
 import { poolRehearsalStepScripts } from "./pool-rehearsal";
 import { poolRemovalStepScripts } from "./pool-removal";
 import { postgresColdFenceScripts } from "./postgres-cold-fence";
+import {
+  PRIVATE_INTERFACE_FILE,
+  PRIVATE_INTERFACE_FUNCTIONS,
+  PrivateInterfaceParamsSchema,
+  privateInterfaceFile,
+} from "./private-interface";
 import { PINNED_IMAGE_RE } from "./privilege";
 import { networkSshRule, PublicSshFieldsSchema, publicSshRules } from "./public-ssh";
 import { runnerSopsScripts } from "./runner-sops";
@@ -312,7 +318,7 @@ import {
 } from "./web-filter";
 
 /** Steps whose change can cut SSH access; they run under the dead-man switch. */
-export type GuardedStep = "sshd" | "ufw" | "ssh-firewall" | "server-firewall";
+export type GuardedStep = "sshd" | "ufw" | "ssh-firewall" | "server-firewall" | "private-interface";
 
 export interface StepScripts {
   /** Read-only: prints `state=in-place|change` and `prev.<key>=<value>` lines. */
@@ -1490,6 +1496,82 @@ printf '%s' "$NETWORKS_B64" | base64 -d | write_file "$NETWORKS_FILE" 0600`,
     deadMan: { step: "server-firewall", capture: SERVER_FIREWALL_CAPTURE, params: {} },
     doing: "updating the server's own firewall",
     timeoutMs: 2 * MINUTE,
+  });
+}
+
+// ---------------------------------------------------------------------------------------------
+// private-interface: a provider's private network inside a running server (see
+// private-interface.ts)
+
+/**
+ * Dead-man capture of the private interface: the undo puts OpsCrew's file from before back, or
+ * takes it away with the interface's address, and applies netplan's settings as they were.
+ */
+const PRIVATE_INTERFACE_CAPTURE = `if [ -f ${PRIVATE_INTERFACE_FILE} ]; then cp -p ${PRIVATE_INTERFACE_FILE} ${DEAD_MAN_DIR}/private-interface.prev; else rm -f ${DEAD_MAN_DIR}/private-interface.prev; fi
+printf 'ADDRESS=%s\n' "$ADDRESS" > ${DEAD_MAN_DIR}/private-interface.env
+cat > ${DEAD_MAN_DIR}/private-interface.undo.sh <<'OPSCREW_UNDO'
+${undoPreamble("private-interface", "puts the previous network settings back.")}
+. ${DEAD_MAN_DIR}/private-interface.env
+if [ -f ${DEAD_MAN_DIR}/private-interface.prev ]; then
+  cp -p ${DEAD_MAN_DIR}/private-interface.prev ${PRIVATE_INTERFACE_FILE}
+else
+  rm -f ${PRIVATE_INTERFACE_FILE}
+  iface=$(ip -4 -o addr show 2>/dev/null | grep -F " $ADDRESS " | awk '{ print $2; exit }')
+  [ -z "$iface" ] || ip -4 addr del "$ADDRESS" dev "$iface" >/dev/null 2>&1 || true
+fi
+netplan generate >/dev/null 2>&1 || true
+netplan apply >/dev/null 2>&1 || true
+OPSCREW_UNDO`;
+
+function privateInterfaceScripts(step: HostStep): StepScripts {
+  const p = params(step, PrivateInterfaceParamsSchema);
+  const file = privateInterfaceFile(p);
+  const values = { MAC: p.mac, ADDRESS: p.address };
+  return scripts({
+    name: "private-interface",
+    params: {
+      ...values,
+      FILE: PRIVATE_INTERFACE_FILE,
+      FILE_B64: base64(file),
+      FILE_SHA256: sha256Hex(file),
+    },
+    helpers: `${PRIVATE_INTERFACE_FUNCTIONS}
+${FILE_IS}`,
+    // Without OpsCrew's file the server's own first boot set the address up, which is as good.
+    verify: `  iface=$(interface_of_mac) || return 1
+  has_address "$iface" || return 1
+  if has_default_route "$iface"; then return 1; fi
+  [ ! -e "$FILE" ] || file_is "$FILE" "$FILE_SHA256" || return 1
+  ! systemctl is-active --quiet opscrew-undo-private-interface.timer`,
+    snapshot: `if [ -f "$FILE" ]; then echo prev.file=present; else echo prev.file=absent; fi`,
+    apply: `command -v netplan >/dev/null 2>&1 || fail 'This server does not set its network up with netplan, so OpsCrew did not change it. Use a server with Ubuntu, which does, or set scaling.loadBalancer.kind to edge in opscrew/plan.yaml, then run opscrew provision again.'
+systemctl is-active --quiet systemd-networkd || fail 'systemd-networkd does not run on this server, so OpsCrew did not change its network. Start it there as root (systemctl enable --now systemd-networkd), then run opscrew provision again.'
+tries=0
+until iface=$(interface_of_mac); do
+  tries=$((tries + 1))
+  [ "$tries" -lt 30 ] || fail "The private network's interface ($MAC) did not show up on this server."
+  sleep 1
+done
+# Never the interface this server is reached over.
+if has_default_route "$iface"; then
+  fail "The interface $iface ($MAC) carries this server's default route, so OpsCrew did not change it."
+fi
+printf '%s' "$FILE_B64" | base64 -d | write_file "$FILE" 0600
+netplan generate || fail 'netplan refused the settings of the private network.'
+# Only what changed is set up again: the public interface stays as it is.
+networkctl reload
+networkctl reconfigure "$iface" >/dev/null 2>&1 || true
+tries=0
+until has_address "$iface"; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 30 ] || fail "The private network's interface $iface did not get the address $ADDRESS."
+  sleep 1
+done`,
+    failed: "The private network's interface does not have its address.",
+    deadMan: { step: "private-interface", capture: PRIVATE_INTERFACE_CAPTURE, params: values },
+    doing: "setting up the private network's interface",
+    // Under the automatic undo's two minutes, with time left to prove a new login.
+    timeoutMs: 1.5 * MINUTE,
   });
 }
 
@@ -6442,6 +6524,8 @@ export function stepScripts(plan: HostPlan, step: HostStep): StepScripts {
       return sshFirewallScripts(step);
     case "server-firewall":
       return serverFirewallScripts(step);
+    case "private-interface":
+      return privateInterfaceScripts(step);
     case "web-filter":
       return webFilterScripts(step);
     case "network":
@@ -6598,7 +6682,11 @@ echo armed`,
  * The lock and the cancelled mark stay until the next arm.
  */
 export function cancelScript(step: GuardedStep): string {
-  const extraPrev = step === "server-firewall" ? ` "${DEAD_MAN_DIR}/$STEP.networks.prev"` : "";
+  const more = { "server-firewall": "networks.prev", "private-interface": "env" };
+  const extraPrev = Object.entries(more)
+    .filter(([name]) => name === step)
+    .map(([, file]) => ` "${DEAD_MAN_DIR}/$STEP.${file}"`)
+    .join("");
   return buildScript(
     `deadman.cancel.${step}`,
     { STEP: step, UNIT: deadManUnit(step) },

@@ -8,12 +8,17 @@ import { isRecord, listText } from "@opscrew/core";
 import declaration from "../declaration.json";
 import { SCALEWAY_CREDENTIALS_HINT, SCALEWAY_ENV, SCALEWAY_KEYS_URL } from "./client";
 import { SCALEWAY_CREDENTIALS, scalewayConnector } from "./connector";
+import { LOAD_BALANCER_MODULE_FILES } from "./generated/load-balancer-module";
 import { MODULE_FILES } from "./generated/module";
+import { PRIVATE_NETWORK_MODULE_FILES } from "./generated/private-network-module";
 import { VOLUME_MODULE_FILES } from "./generated/volume-module";
 import { scalewayServerPool } from "./pool";
 import {
   SNAPSHOT_PER_GB_HOUR,
   SNAPSHOT_PER_GB_MONTH,
+  STATIC_LB_PRICES_AS_OF,
+  STATIC_LB_PRICES_EUR,
+  STATIC_LB_PRICING_SOURCE,
   STATIC_VOLUME_PER_GB_MONTH_EUR,
   STATIC_VOLUME_PRICES_AS_OF,
   STATIC_VOLUME_PRICING_SOURCE,
@@ -25,12 +30,24 @@ const CONSOLE_URL = "https://console.scaleway.com/";
 const SIGNUP_URL = "https://console.scaleway.com/register";
 const PRICING_URL = "https://www.scaleway.com/en/pricing/virtual-instances/";
 
+// biome-ignore lint/suspicious/noTemplateCurlyInString: HCL interpolation, not JavaScript.
+const TAGS = '["managed-by:opscrew", "opscrew-app:${var.app_name}"]';
+
+/** The load balancer's own address in the private network, below the servers'. */
+const LB_PRIVATE_IP = "10.126.1.5";
+const LB_RANGE = "10.126.1.0/24";
+
 const COMMON_ARGUMENTS = {
   sshKey: ["ssh_public_key", "var.deploy_ssh_public_key"],
   sshCidrs: ["ssh_allowed_cidrs", "var.ssh_allowed_cidrs"],
   // biome-ignore lint/suspicious/noTemplateCurlyInString: HCL interpolation, not JavaScript.
   appTag: ["app_tag", '"opscrew-app:${var.app_name}"'],
 } as const;
+
+/** A list of strings the way `tofu fmt` writes it. */
+function hclList(values: readonly string[]): string {
+  return `[${values.map((value) => JSON.stringify(value)).join(", ")}]`;
+}
 
 function nameArgument({ extra }: ModuleCall): readonly [string, string] {
   return ["name", extra === undefined ? "var.app_name" : `"\${var.app_name}-${extra}"`];
@@ -169,6 +186,11 @@ export const definition: BuiltInCloudProviderDefinition = {
     removal: { kind: "delete" },
     unavailable: /shortage|out of stock|not available in|no available capacity/i,
     serverLimit: /quota|limit exceeded|maximum number of servers/i,
+    loadBalancer: {
+      pricesAsOf: STATIC_LB_PRICES_AS_OF,
+      pricingSource: STATIC_LB_PRICING_SOURCE,
+      monthly: STATIC_LB_PRICES_EUR,
+    },
     volume: {
       perGbMonth: STATIC_VOLUME_PER_GB_MONTH_EUR,
       pricesAsOf: STATIC_VOLUME_PRICES_AS_OF,
@@ -191,6 +213,55 @@ export const definition: BuiltInCloudProviderDefinition = {
     mirroredAttributes: {},
     lifecycleIgnored: ["image", "cloud_init"],
     module: { name: "scaleway-instance", files: MODULE_FILES },
+    loadBalancerModule: {
+      name: "scaleway-load-balancer",
+      files: LOAD_BALANCER_MODULE_FILES,
+      privateNetwork: {
+        loadBalancerIp: LB_PRIVATE_IP,
+        serverIp: (index) => `10.126.1.${10 + index}`,
+      },
+      network: {
+        name: "scaleway-private-network",
+        files: PRIVATE_NETWORK_MODULE_FILES,
+        range: LB_RANGE,
+        arguments: ({ servers, location }) => [
+          ["app_name", "var.app_name"],
+          ["location", location],
+          ["range", JSON.stringify(LB_RANGE)],
+          [
+            "servers",
+            `{ ${servers
+              .map(
+                ({ name, module, privateIp }) =>
+                  `${JSON.stringify(name)} = { server_id = module.${module}.server_id, private_ip = ${JSON.stringify(privateIp)} }`,
+              )
+              .join(", ")} }`,
+          ],
+          ["tags", TAGS],
+        ],
+      },
+      arguments: (call) => [
+        ["app_name", "var.app_name"],
+        ["location", "var.location"],
+        ["load_balancer_type", JSON.stringify(call.size)],
+        ["algorithm", JSON.stringify(call.policy === "least_conn" ? "leastconn" : "roundrobin")],
+        ["private_network_id", "module.private_network.private_network_id"],
+        ["load_balancer_private_ip", JSON.stringify(LB_PRIVATE_IP)],
+        ["server_ips", hclList(Object.values(call.serverPrivateIps ?? {}))],
+        ["domains", hclList(call.domains)],
+        ["certificate_id", JSON.stringify(call.certificateId ?? null)],
+        ["target_port", String(call.targetPort)],
+        ["health_path", JSON.stringify(call.healthPath)],
+        ["health_interval_seconds", String(call.healthIntervalSeconds)],
+        [
+          "allowed_cidrs",
+          call.includeProbeCidrs === true
+            ? "concat(var.http_allowed_cidrs, var.lb_probe_cidrs)"
+            : "var.http_allowed_cidrs",
+        ],
+        ["tags", TAGS],
+      ],
+    },
     volumeModule: {
       name: "scaleway-volume",
       files: VOLUME_MODULE_FILES,
@@ -198,8 +269,7 @@ export const definition: BuiltInCloudProviderDefinition = {
         ["name", `"\${var.app_name}-${call.server}-volume"`],
         ["zone", `var.${call.prefix}location`],
         ["size_gb", `var.${call.prefix}volume_gb`],
-        // biome-ignore lint/suspicious/noTemplateCurlyInString: HCL interpolation, not JavaScript.
-        ["tags", '["managed-by:opscrew", "opscrew-app:${var.app_name}"]'],
+        ["tags", TAGS],
       ],
     },
     credentialsComment: `Credentials from the ${listText(ENV_VARS)} environment variables (never stored in files or state).`,
@@ -240,7 +310,8 @@ export const definition: BuiltInCloudProviderDefinition = {
     init: {
       fix: SCALEWAY_CREDENTIALS_HINT,
       tokenSteps: `Create a Scaleway API key with InstancesFullAccess and BlockStorageFullAccess permissions on your project at ${SCALEWAY_KEYS_URL}, then copy the access key, secret key and project id.`,
-      scopeNote: "",
+      scopeNote:
+        " For a managed load balancer, give the key LoadBalancersFullAccess, VPCFullAccess, PrivateNetworksFullAccess and IPAMFullAccess on that project too.",
     },
     runbook: {
       serverLabel: (type, location) => `Scaleway ${type} in ${location}`,

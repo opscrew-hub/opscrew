@@ -71,6 +71,8 @@ export interface DestroyServices
     // Servers autoscaling made (feature 100), at the pool's provider.
     | "serverPool"
     | "kubernetes"
+    // The certificate OpsCrew uploaded for a managed load balancer.
+    | "loadBalancers"
   > {
   /** Cloudflare API (default: client from `CLOUDFLARE_API_TOKEN`); `null` means no token. */
   cloudflare?: DestroyCloudflareApi | null;

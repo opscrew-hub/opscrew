@@ -14,10 +14,15 @@ import {
   OVHCLOUD_ENV,
 } from "./client";
 import { ovhcloudConnector } from "./connector";
+import { LOAD_BALANCER_MODULE_FILES } from "./generated/load-balancer-module";
 import { MODULE_FILES } from "./generated/module";
+import { PRIVATE_NETWORK_MODULE_FILES } from "./generated/private-network-module";
 import { VOLUME_MODULE_FILES } from "./generated/volume-module";
 import { ovhcloudServerPool } from "./pool";
 import {
+  STATIC_LB_PRICES_AS_OF,
+  STATIC_LB_PRICES_EUR,
+  STATIC_LB_PRICING_SOURCE,
   STATIC_SNAPSHOT_PER_GB_HOUR_EUR,
   STATIC_SNAPSHOT_PER_GB_MONTH_EUR,
   STATIC_VOLUME_PER_GB_MONTH_EUR,
@@ -45,6 +50,18 @@ const SERVICE_ACCOUNTS = "Identity and Access Management → Identities → Serv
  * D11).
  */
 const PROJECT_VARIABLE = "ovhcloud_project_id";
+
+/** The servers' private network behind a load balancer: servers in its lower half only. */
+const LB_SERVERS_RANGE = "10.126.1.0/24";
+/** Its upper half, where OVHcloud puts the load balancer's own machines. */
+const LB_MACHINES_RANGE = "10.126.1.128/25";
+/** The load balancer's own network, with the gateway its public address needs; no server is in it. */
+const LB_GATEWAY_RANGE = "10.126.2.0/24";
+
+/** A list of strings the way `tofu fmt` writes it. */
+function hclList(values: readonly string[]): string {
+  return `[${values.map((value) => JSON.stringify(value)).join(", ")}]`;
+}
 
 /** The server's name: the app's, or `<app>-<name>` for an extra server. */
 function nameArgument({ extra }: ModuleCall): readonly [string, string] {
@@ -250,6 +267,11 @@ export const definition: BuiltInCloudProviderDefinition = {
     // Unverified until the live pass: "Quota exceeded" is OpenStack's wording, INSUFFICIENT the
     // availability API's quota status. A refused right ("insufficient rights") is not a limit.
     serverLimit: /quota exceeded|insufficient quota|quota\w*\W+insufficient/i,
+    loadBalancer: {
+      pricesAsOf: STATIC_LB_PRICES_AS_OF,
+      pricingSource: STATIC_LB_PRICING_SOURCE,
+      monthly: STATIC_LB_PRICES_EUR,
+    },
     volume: {
       perGbMonth: STATIC_VOLUME_PER_GB_MONTH_EUR,
       pricesAsOf: STATIC_VOLUME_PRICES_AS_OF,
@@ -268,6 +290,65 @@ export const definition: BuiltInCloudProviderDefinition = {
     mirroredAttributes: {},
     lifecycleIgnored: ["user_data", "image_id", "ssh_key_name"],
     module: { name: "ovhcloud-instance", files: MODULE_FILES },
+    loadBalancerModule: {
+      name: "ovhcloud-load-balancer",
+      files: LOAD_BALANCER_MODULE_FILES,
+      privateNetwork: {
+        // Its machines take their addresses from `trafficFrom`; this is the first of them.
+        loadBalancerIp: "10.126.1.129",
+        trafficFrom: LB_MACHINES_RANGE,
+        serverIp: (index) => `10.126.1.${10 + index}`,
+      },
+      network: {
+        name: "ovhcloud-private-network",
+        files: PRIVATE_NETWORK_MODULE_FILES,
+        range: LB_SERVERS_RANGE,
+        arguments: ({ location }) => [
+          ["app_name", "var.app_name"],
+          ["project_id", `var.${PROJECT_VARIABLE}`],
+          ["location", location],
+          ["range", JSON.stringify(LB_SERVERS_RANGE)],
+          ["load_balancer_range", JSON.stringify(LB_MACHINES_RANGE)],
+        ],
+        serverArguments: ({ privateIp }) => [
+          [
+            "private_interface",
+            `{ network_id = module.private_network.private_network_id, subnet_id = module.private_network.subnet_id, location = module.private_network.location, ip = ${JSON.stringify(privateIp)} }`,
+          ],
+        ],
+        macAddress: (module) => `module.${module}.private_mac`,
+      },
+      serverFirewallArg: ["load_balancer_cidr", JSON.stringify(LB_MACHINES_RANGE)],
+      arguments: (call) => [
+        ["app_name", "var.app_name"],
+        ["project_id", `var.${PROJECT_VARIABLE}`],
+        ["location", "var.location"],
+        ["size", JSON.stringify(call.size)],
+        [
+          "algorithm",
+          JSON.stringify(call.policy === "least_conn" ? "LEAST_CONNECTIONS" : "ROUND_ROBIN"),
+        ],
+        ["gateway_range", JSON.stringify(LB_GATEWAY_RANGE)],
+        ["servers_subnet_id", "module.private_network.subnet_id"],
+        [
+          "servers",
+          `{ ${Object.entries(call.serverPrivateIps ?? {})
+            .map(([name, ip]) => `${JSON.stringify(name)} = ${JSON.stringify(ip)}`)
+            .join(", ")} }`,
+        ],
+        ["domains", hclList(call.domains)],
+        ["certificate_id", JSON.stringify(call.certificateId ?? "")],
+        ["target_port", String(call.targetPort)],
+        ["health_path", JSON.stringify(call.healthPath)],
+        ["health_interval_seconds", String(call.healthIntervalSeconds)],
+        [
+          "allowed_cidrs",
+          call.includeProbeCidrs === true
+            ? "concat(var.http_allowed_cidrs, var.lb_probe_cidrs)"
+            : "var.http_allowed_cidrs",
+        ],
+      ],
+    },
     volumeModule: {
       name: "ovhcloud-volume",
       files: VOLUME_MODULE_FILES,

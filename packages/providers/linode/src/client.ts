@@ -6,7 +6,7 @@ export const LINODE_API_URL = "https://api.linode.com/v4";
 export const LINODE_TOKEN_ENV = "LINODE_TOKEN";
 export const LINODE_TOKEN_URL = "https://cloud.linode.com/profile/tokens";
 
-export const LINODE_TOKEN_HINT = `Create a Personal Access Token at ${LINODE_TOKEN_URL} with Linodes (Read/Write), Firewalls (Read/Write), Images (Read/Write) and Account (Read Only), then export ${LINODE_TOKEN_ENV}.`;
+export const LINODE_TOKEN_HINT = `Create a Personal Access Token at ${LINODE_TOKEN_URL} with Linodes (Read/Write), Firewalls (Read/Write), Images (Read/Write) and Account (Read Only), and with NodeBalancers (Read/Write) for an app with a load balancer, then export ${LINODE_TOKEN_ENV}.`;
 
 const LinodeErrorEnvelopeSchema = z.object({
   errors: z.array(z.object({ reason: z.string(), field: z.string().optional() })).optional(),
@@ -77,6 +77,8 @@ export const LinodeInstanceSchema = z.object({
   region: z.string().optional(),
   type: z.string().optional(),
   tags: z.array(z.string()).optional(),
+  /** `legacy_config` or `linode`; only the first can have a private IPv4 address. */
+  interface_generation: z.string().nullable().optional(),
 });
 export type LinodeInstance = z.infer<typeof LinodeInstanceSchema>;
 
@@ -102,6 +104,8 @@ export const LinodeConfigSchema = z.object({
   label: z.string().optional(),
   root_device: z.string().nullable().optional(),
   devices: z.record(z.string(), LinodeDeviceSlotSchema).nullable().optional(),
+  /** `network`: Network Helper, which sets the Linode's addresses up at each boot. */
+  helpers: z.object({ network: z.boolean().optional() }).nullable().optional(),
 });
 export type LinodeConfig = z.infer<typeof LinodeConfigSchema>;
 
@@ -116,6 +120,17 @@ export const LinodeImageSchema = z.object({
   tags: z.array(z.string()).optional(),
 });
 export type LinodeImage = z.infer<typeof LinodeImageSchema>;
+
+const NodeBalancerConfigSchema = z.object({ id: z.number(), port: z.number().optional() });
+export type NodeBalancerConfig = z.infer<typeof NodeBalancerConfigSchema>;
+
+const NodeBalancerNodeSchema = z.object({
+  /** `<private IPv4>:<port>`. */
+  address: z.string(),
+  /** `UP`, `DOWN`, or `unknown` before the first check. */
+  status: z.string(),
+});
+export type NodeBalancerNode = z.infer<typeof NodeBalancerNodeSchema>;
 
 function pagedSchema<T extends z.ZodTypeAny>(item: T) {
   return z.object({
@@ -233,6 +248,23 @@ export class LinodeClient {
     return this.paginate(
       `/linode/instances/${encodeURIComponent(String(id))}/configs`,
       LinodeConfigSchema,
+    );
+  }
+
+  async listNodeBalancerConfigs(id: string | number): Promise<NodeBalancerConfig[]> {
+    return this.paginate(
+      `/nodebalancers/${encodeURIComponent(String(id))}/configs`,
+      NodeBalancerConfigSchema,
+    );
+  }
+
+  async listNodeBalancerNodes(
+    id: string | number,
+    configId: string | number,
+  ): Promise<NodeBalancerNode[]> {
+    return this.paginate(
+      `/nodebalancers/${encodeURIComponent(String(id))}/configs/${encodeURIComponent(String(configId))}/nodes`,
+      NodeBalancerNodeSchema,
     );
   }
 
@@ -461,7 +493,7 @@ export class LinodeClient {
           "CREDENTIALS_INVALID",
           `Linode denied access (${method} ${path}): ${safeDetail}`,
           {
-            hint: `Ensure ${LINODE_TOKEN_ENV} has Linodes (Read/Write), Firewalls (Read/Write), Images (Read/Write) and Account (Read Only) scopes at ${LINODE_TOKEN_URL}.`,
+            hint: `Ensure ${LINODE_TOKEN_ENV} has Linodes (Read/Write), Firewalls (Read/Write), Images (Read/Write) and Account (Read Only) scopes, and NodeBalancers (Read/Write) for a load balancer, at ${LINODE_TOKEN_URL}.`,
           },
         );
       }

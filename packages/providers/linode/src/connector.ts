@@ -2,6 +2,7 @@ import type {
   ComputeCatalog,
   CredentialCheck,
   CredentialRequirement,
+  LoadBalancerApi,
   ProviderConnectorDeps,
   ServerSnapshotApi,
   VpsConnector,
@@ -15,17 +16,19 @@ import {
   LinodeClient,
   readLinodeToken,
 } from "./client";
+import { linodeLoadBalancerApi } from "./load-balancers";
 import { linodeServerApi } from "./servers";
 
 export const LINODE_CREDENTIALS: CredentialRequirement = {
   envVars: [LINODE_TOKEN_ENV],
   description:
-    "Akamai Cloud (Linode) Personal Access Token with Linodes, Firewalls, Images, and Volumes Read/Write access.",
+    "Akamai Cloud (Linode) Personal Access Token with Linodes, Firewalls, Images, and Volumes Read/Write access, and NodeBalancers Read/Write access for a load balancer.",
   scopes: [
     "linodes:read_write",
     "firewall:read_write",
     "images:read_write",
     "volumes:read_write",
+    "nodebalancers:read_write",
     "account:read_only",
   ],
   createUrl: LINODE_TOKEN_URL,
@@ -35,6 +38,7 @@ export interface LinodeConnector extends VpsConnector {
   readonly id: "linode";
   readonly configured: boolean;
   readonly servers: ServerSnapshotApi | undefined;
+  readonly loadBalancers: LoadBalancerApi | undefined;
   catalog(): ComputeCatalog;
   staticCatalog(): ComputeCatalog;
 }
@@ -60,6 +64,7 @@ export function linodeConnector(deps: ProviderConnectorDeps): LinodeConnector {
     catalog: () => (token === undefined ? staticCatalog : liveCatalog),
     staticCatalog: () => staticCatalog,
     servers: token === undefined ? undefined : linodeServerApi(client),
+    loadBalancers: token === undefined ? undefined : linodeLoadBalancerApi(client),
 
     async verifyCredentials(): Promise<CredentialCheck> {
       if (!token) {

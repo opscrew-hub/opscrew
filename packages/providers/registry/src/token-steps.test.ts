@@ -19,13 +19,14 @@ const GOLDEN_INIT_FIX: Readonly<Record<string, string>> = {
   kamatera:
     "In Kamatera's console, open API → Keys and create a key, then set KAMATERA_API_CLIENT_ID to its access key and KAMATERA_API_SECRET to its secret key. Kamatera's steps: https://www.kamatera.com/knowledgebase/how-to-deploy-terraform-on-a-kamatera-vps/. A key can't be limited: it can do everything on your Kamatera account, so a separate Kamatera account for OpsCrew is the safest.",
   linode:
-    "Create a Personal Access Token at https://cloud.linode.com/profile/tokens with Linodes (Read/Write), Firewalls (Read/Write), Images (Read/Write) and Account (Read Only), then export LINODE_TOKEN.",
+    // With NodeBalancers since feature 126.
+    "Create a Personal Access Token at https://cloud.linode.com/profile/tokens with Linodes (Read/Write), Firewalls (Read/Write), Images (Read/Write) and Account (Read Only), and with NodeBalancers (Read/Write) for an app with a load balancer, then export LINODE_TOKEN.",
   vultr:
     "Create an API key at https://my.vultr.com/settings/#settingsapi, allow your machine's IP under Access Control (or Allow All IPv4/IPv6 for CI/roaming), and set VULTR_API_KEY to it.",
   scaleway:
     "Create a Scaleway API key with InstancesFullAccess and BlockStorageFullAccess on your project at https://console.scaleway.com/iam/api-keys, then export SCW_ACCESS_KEY, SCW_SECRET_KEY and SCW_DEFAULT_PROJECT_ID.",
   upcloud:
-    "In UpCloud's control panel (https://hub.upcloud.com/), open Account → API tokens and create a token, then set UPCLOUD_TOKEN to it. A token acts with the rights of the account that made it and can't be limited to some resources, so make it as a sub-account limited to servers and storage, with an expiry of 90 days or less. UpCloud's page for API tokens: https://hub.upcloud.com/account/api-tokens.",
+    "In UpCloud's control panel (https://hub.upcloud.com/), open Account → API tokens and create a token, then set UPCLOUD_TOKEN to it. A token acts with the rights of the account that made it and can't be limited to some resources, so make it as a sub-account limited to servers and storage (and, for an app with a load balancer, load balancers and networks), with an expiry of 90 days or less. UpCloud's page for API tokens: https://hub.upcloud.com/account/api-tokens.",
   ionos:
     'In IONOS\'s Data Center Designer, open the Token Manager (https://docs.ionos.com/cloud/set-up-ionos-cloud/management/identity-access-management/token-manager) and generate a token, best as a sub-user whose group has only the "Create Data Center", "Create Snapshot" and "Reserve IP" privileges, then set IONOS_TOKEN to it. A token can\'t be limited: it acts as the user who made it, so make it as a sub-user, and give it at most 90 days. IONOS Cloud sells to businesses only.',
   netcup:
