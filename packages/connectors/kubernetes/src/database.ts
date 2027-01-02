@@ -157,8 +157,11 @@ interface ContainerStatus {
   ready?: boolean;
   image?: string;
   state?: { waiting?: { reason?: string; message?: string } };
-  lastState?: { terminated?: { exitCode?: number; reason?: string } };
+  lastState?: { terminated?: { exitCode?: number; reason?: string; message?: string } };
 }
+
+/** How much of a stopped container's log an error quotes. */
+const LOG_LINES = 3;
 
 /** What is wrong with a database's Pod. `stuck`: waiting longer won't help. */
 function podProblem(pod: K8sResource): { text: string; stuck: boolean } | undefined {
@@ -190,7 +193,12 @@ function podProblem(pod: K8sResource): { text: string; stuck: boolean } | undefi
             : last.reason === "OOMKilled"
               ? ", as it needs more memory than the plan gives it"
               : `, last with exit code ${last.exitCode}`;
-        return { text: `its container "${container.name}" keeps stopping${exit}`, stuck: true };
+        // The end of its log, which Kubernetes keeps for the containers that ask for it.
+        const log = last?.message?.trim().split("\n").slice(-LOG_LINES).join("\n");
+        return {
+          text: `its container "${container.name}" keeps stopping${exit}${log ? ` (${log})` : ""}`,
+          stuck: true,
+        };
       }
     }
   }

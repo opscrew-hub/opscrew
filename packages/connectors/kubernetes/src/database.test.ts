@@ -424,9 +424,9 @@ describe("waitForStatefulSet", () => {
       "a container that keeps stopping",
       {
         state: { waiting: { reason: "CrashLoopBackOff" } },
-        lastState: { terminated: { exitCode: 1 } },
+        lastState: { terminated: { exitCode: 1, message: "one\ntwo\nthree\nthe disk is full\n" } },
       },
-      'its container "database" keeps stopping, last with exit code 1',
+      'its container "database" keeps stopping, last with exit code 1 (two\nthree\nthe disk is full)',
     ],
     [
       "too little memory",

@@ -1,0 +1,162 @@
+/*
+ * A database in the app's namespace through provision (feature 125, T12502): where its passwords
+ * go, what the approval says, and what stays when the plan drops it. How it runs in a real cluster
+ * is `kubernetes-databases.docker.test.ts`.
+ */
+import { readdir, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { type DeployPlan, writeArtifact } from "@opscrew/plan-schema";
+import { describe, expect, it } from "vitest";
+import {
+  createTestPhaseDeps,
+  FakeK8sCluster,
+  ScriptedApprovalHandler,
+  TEST_K8S_IMAGE,
+  testKubernetesPlan,
+} from "../testing";
+import { provisionKubernetes } from "./kubernetes";
+
+const TEST_VALUE_KEY = new Uint8Array(32).fill(0x33);
+const DATABASE_URL = [{ name: "DATABASE_URL", secret: true, source: "derived" as const }];
+
+const withDatabase = (
+  database: { sizeGb: number; storageClassName?: string },
+  overrides: Parameters<typeof testKubernetesPlan>[0] = {},
+) =>
+  testKubernetesPlan({
+    releaseCommand: "pnpm db:migrate",
+    env: DATABASE_URL,
+    database,
+    ...overrides,
+  });
+
+/** One app in one fake cluster, provisioned again and again. */
+async function setup() {
+  const approvals = new ScriptedApprovalHandler(() => true);
+  const deps = await createTestPhaseDeps({ approvalHandler: approvals });
+  const cluster = new FakeK8sCluster({ namespace: "shop-prod" });
+  const provision = async (plan: DeployPlan) => {
+    await writeArtifact("plan", deps.paths.files.plan, plan);
+    await provisionKubernetes(deps, plan, {
+      services: {
+        kubernetes: {
+          client: cluster.createClient(deps.redactor),
+          image: TEST_K8S_IMAGE,
+          randomBytes: () => TEST_VALUE_KEY,
+          wait: { intervalMs: 1, timeoutMs: 5_000 },
+        },
+      },
+    });
+    const request = approvals.requests.at(-1);
+    if (request === undefined) throw new Error("nothing asked for an approval");
+    return request;
+  };
+  return { deps, cluster, provision };
+}
+
+const valuesOf = (cluster: FakeK8sCluster, name: string): Record<string, string> =>
+  Object.fromEntries(
+    Object.entries((cluster.get("v1", "Secret", name)?.data ?? {}) as Record<string, string>).map(
+      ([key, value]) => [key, Buffer.from(value, "base64").toString()],
+    ),
+  );
+
+describe("provision with a database in the namespace", () => {
+  it("gives the database, the app and the release each their own login, and shows no password", async () => {
+    const { deps, cluster, provision } = await setup();
+    const request = await provision(withDatabase({ sizeGb: 10 }));
+
+    const database = valuesOf(cluster, "shop-db-db");
+    const owner = database.OPSCREW_OWNER_PASSWORD;
+    const runtime = database.OPSCREW_RUNTIME_PASSWORD;
+    expect(Object.keys(database).sort()).toEqual([
+      "OPSCREW_OWNER_PASSWORD",
+      "OPSCREW_RUNTIME_PASSWORD",
+      "POSTGRES_PASSWORD",
+    ]);
+    expect(new Set(Object.values(database)).size).toBe(3);
+    expect(valuesOf(cluster, "shop-env").DATABASE_URL).toBe(
+      `postgresql://app_runtime:${runtime}@shop-db-db:5432/app`,
+    );
+    expect(valuesOf(cluster, "shop-release-env")).toEqual({
+      DATABASE_URL: `postgresql://app_owner:${owner}@shop-db-db:5432/app`,
+    });
+
+    const manifests = join(deps.paths.root, "opscrew", "k8s");
+    const shown = [
+      request.details,
+      JSON.stringify([...cluster.objects.values()].filter(({ kind }) => kind !== "Secret")),
+      JSON.stringify(deps.audit.entries),
+      ...(await Promise.all(
+        (await readdir(manifests)).map((file) => readFile(join(manifests, file), "utf8")),
+      )),
+      ...(await Promise.all(
+        (
+          await readdir(deps.paths.files.plansDir)
+        ).map((file) => readFile(join(deps.paths.files.plansDir, file), "utf8")),
+      )),
+    ].join("\n");
+    for (const password of Object.values(database)) expect(shown).not.toContain(password);
+  });
+
+  it("starts the database before the release command and the app", async () => {
+    const { cluster, provision } = await setup();
+    await provision(withDatabase({ sizeGb: 10 }));
+    const order = cluster.patchCalls
+      .filter(({ query }) => query?.dryRun !== "All")
+      .map(({ body }) => `${body.kind}/${body.metadata.name}`);
+    const app = order.indexOf("Deployment/shop-web");
+    for (const kind of ["PersistentVolumeClaim", "StatefulSet", "NetworkPolicy"]) {
+      expect(order.indexOf(`${kind}/shop-db-db`)).toBeGreaterThanOrEqual(0);
+      expect(order.indexOf(`${kind}/shop-db-db`)).toBeLessThan(app);
+    }
+  });
+
+  it("says in the approval what the volume is and who can delete it", async () => {
+    const { provision } = await setup();
+    const { details } = await provision(withDatabase({ sizeGb: 10 }));
+    expect(details).toContain("Its volume has 10 GiB");
+    expect(details).toContain("on one node's own disk");
+    expect(details).toContain("kubectl get storageclass");
+    expect(details).toContain("Whoever takes the pipeline over can delete the data");
+    expect(details).toContain("turn on versioning in that bucket");
+    expect(details).not.toContain("This restarts the database");
+  });
+
+  it("says when the database restarts, and when its volume grows", async () => {
+    const { provision } = await setup();
+    const plan = withDatabase({ sizeGb: 10 });
+    await provision(plan);
+    const again = await provision(plan);
+    expect(again.details).not.toContain("This restarts the database");
+
+    const grown = await provision(withDatabase({ sizeGb: 20 }));
+    expect(grown.details).toContain("The volume of db grows from 10Gi to 20Gi");
+    expect(grown.details).not.toContain("This restarts the database");
+
+    const bigger = withDatabase({ sizeGb: 20 });
+    const { details } = await provision({
+      ...bigger,
+      services: bigger.services.map((service) => ({ ...service, memoryMb: 1024 })),
+    });
+    expect(details).toContain("This restarts the database db");
+  });
+
+  it("keeps the volume and its passwords when the plan drops the database, and takes them back", async () => {
+    const { cluster, provision } = await setup();
+    await provision(withDatabase({ sizeGb: 10 }));
+    const passwords = valuesOf(cluster, "shop-db-db");
+
+    const dropped = await provision(testKubernetesPlan());
+    expect(dropped.allowDestroy).toBe(true);
+    expect(dropped.details).toContain(
+      "Stays, though the plan has no place for it: PersistentVolumeClaim/shop-db-db and Secret/shop-db-db",
+    );
+    expect(cluster.get("apps/v1", "StatefulSet", "shop-db-db")).toBeUndefined();
+    expect(cluster.get("v1", "PersistentVolumeClaim", "shop-db-db")).toBeDefined();
+    expect(valuesOf(cluster, "shop-db-db")).toEqual(passwords);
+
+    await provision(withDatabase({ sizeGb: 10 }));
+    expect(valuesOf(cluster, "shop-db-db")).toEqual(passwords);
+  });
+});

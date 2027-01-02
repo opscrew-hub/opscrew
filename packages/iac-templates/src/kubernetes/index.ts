@@ -5,10 +5,22 @@ import { stringify } from "yaml";
 import type { RenderedFile } from "../types";
 import { PIPELINE_FACTS } from "../workflow/git-host-facts";
 import { planFilePath } from "../workflow/shared";
+import {
+  K8S_DATABASE_LABEL,
+  KUBERNETES_DATABASES,
+  k8sDatabaseSecret,
+  renderKubernetesDatabases,
+} from "./databases";
 import { assertHpaContainerRequests, renderHpa } from "./hpa";
 import { renderCloudflaredDeployment, renderIngress } from "./ingress";
+import { k8sDatabaseName } from "./names";
 import { NETWORK_POLICY_CNI_WARNING, renderNetworkPolicy } from "./network";
-import { k8sReleaseJobName, type ReleaseJobRenderOptions, renderReleaseJob } from "./release";
+import {
+  k8sReleaseJobName,
+  k8sReleaseSecretName,
+  type ReleaseJobRenderOptions,
+  renderReleaseJob,
+} from "./release";
 import {
   assertPinnedImageDigest,
   commonLabels,
@@ -52,6 +64,7 @@ export {
   DEFAULT_K8S_MEMORY_MB,
   firstDeployImage,
   isPlaceholderImageDigest,
+  K8S_DATABASE_LABEL,
   K8S_LABELS,
   K8S_MANAGED_BY_VALUE,
   K8S_SECRET_HASH_ANNOTATION,
@@ -59,10 +72,14 @@ export {
   type K8sContainerResources,
   type K8sObject,
   type K8sObjectMeta,
+  KUBERNETES_DATABASES,
   k8sAppSecretName,
+  k8sDatabaseName,
+  k8sDatabaseSecret,
   k8sManifestDir,
   k8sRegistrySecretName,
   k8sReleaseJobName,
+  k8sReleaseSecretName,
   k8sTunnelSecretName,
   k8sWorkloadName,
   kubernetesTarget,
@@ -74,6 +91,7 @@ export {
   renderCronJobs,
   renderHpa,
   renderIngress,
+  renderKubernetesDatabases,
   renderNetworkPolicy,
   renderPodDisruptionBudget,
   renderReleaseJob,
@@ -370,15 +388,34 @@ export function renderKubernetesManifests(
     secretNames.add(k8sTunnelSecretName(plan));
   }
 
-  // 3. Optional NetworkPolicy (default true).
+  // 3. The databases in the namespace, each with a NetworkPolicy of its own whatever the app's is.
+  const databases = renderKubernetesDatabases(plan);
+  for (const { service, objects } of databases) {
+    secretNames.add(k8sDatabaseName(plan, service));
+    for (const object of objects) {
+      rawManifests.push(object);
+      files.push(
+        toYamlFile(
+          `${dir}/db-${sanitizeK8sName(service.name)}-${object.kind.toLowerCase()}.yaml`,
+          object,
+        ),
+      );
+    }
+  }
+  const releaseSecret = k8sReleaseSecretName(plan);
+  if (releaseSecret !== undefined) secretNames.add(releaseSecret);
+
+  // 4. Optional NetworkPolicy (default true).
   const networkPolicy = renderNetworkPolicy(plan);
   if (networkPolicy !== undefined) {
     rawManifests.push(networkPolicy);
     files.push(toYamlFile(`${dir}/network-policy.yaml`, networkPolicy));
+  }
+  if (networkPolicy !== undefined || databases.length > 0) {
     warnings.push(NETWORK_POLICY_CNI_WARNING);
   }
 
-  // 4. Worker Deployments.
+  // 5. Worker Deployments.
   const workers = renderWorkerDeployments(plan, workloadOpts);
   for (const workerDep of workers) {
     rawManifests.push(workerDep);
@@ -386,7 +423,7 @@ export function renderKubernetesManifests(
     files.push(toYamlFile(`${dir}/worker-${sanitizeK8sName(processName)}.yaml`, workerDep));
   }
 
-  // 5. CronJobs.
+  // 6. CronJobs.
   const cronJobs = renderCronJobs(plan, workloadOpts);
   for (const cronJob of cronJobs) {
     rawManifests.push(cronJob);
@@ -394,7 +431,7 @@ export function renderKubernetesManifests(
     files.push(toYamlFile(`${dir}/cron-${sanitizeK8sName(processName)}.yaml`, cronJob));
   }
 
-  // 6. Optional Release Job (gated before rollout; committed as template YAML too).
+  // 7. Optional Release Job (gated before rollout; committed as template YAML too).
   const releaseJob = renderReleaseJob(plan, {
     ...workloadOpts,
     ...(options.releaseRunId !== undefined && { releaseRunId: options.releaseRunId }),

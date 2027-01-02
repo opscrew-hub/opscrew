@@ -12,12 +12,15 @@ import {
   injectSecretHashAnnotation,
   isPlaceholderImageDigest,
   k8sAppSecretName,
+  k8sDatabaseSecret,
+  k8sReleaseSecretName,
   k8sTunnelSecretName,
   kubernetesTarget,
   kubernetesWebAddress,
+  releaseVariables,
   requireKubernetesSupport,
 } from "@opscrew/iac-templates";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, kubernetesDatabases } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { kubernetesDisclosureLines } from "../design/kubernetes";
 import { approvalEntry, type PlanApproval, PlanRefusedError } from "../shared";
@@ -66,7 +69,8 @@ export interface BuiltK8sSecrets {
 
 /**
  * Builds all in-memory Kubernetes Secrets for `plan`, registers every value with `deps.redactor`,
- * and computes the keyed aggregate `opscrew.dev/secret-hash`.
+ * and computes the keyed aggregate `opscrew.dev/secret-hash`. A database in the namespace has a
+ * Secret of its own, and the release command one with the databases' owner login.
  */
 export async function buildK8sSecrets(
   deps: PhaseDeps,
@@ -112,8 +116,26 @@ export async function buildK8sSecrets(
     secretValues[tunnelSecretName] = { TUNNEL_TOKEN: trimmed };
   }
 
-  // The registry's login isn't in the hash: running pods don't read it, so a new one restarts none.
+  // What follows isn't in the hash: the app's running pods don't read it, so a new one restarts none.
   const aggregateHash = k8sSecretAggregateHash(valueKey, planSecrets);
+  const generated = appEnv.values.services;
+  for (const service of kubernetesDatabases(plan)) {
+    const secret = k8sDatabaseSecret(plan, service, generated[service.name] ?? {});
+    planSecrets.push(secret);
+    secretValues[secret.name] = secret.values;
+  }
+  const releaseSecret = k8sReleaseSecretName(plan);
+  if (releaseSecret !== undefined) {
+    const values = releaseVariables(plan, (service, name) => {
+      const value = generated[service.name]?.[name];
+      if (value === undefined) {
+        throw new OpsCrewError("INTERNAL", `The ${name} of ${service.name} wasn't generated.`);
+      }
+      return value;
+    });
+    planSecrets.push({ name: releaseSecret, type: "Opaque", values });
+    secretValues[releaseSecret] = values;
+  }
   if (options.pull !== undefined) {
     planSecrets.push(options.pull);
     secretValues[options.pull.name] = { ...options.pull.values };

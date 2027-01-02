@@ -18,6 +18,7 @@ import {
   APP_SERVER,
   type DeployPlan,
   DeviceNameSchema,
+  isKubernetesTarget,
   MONGODB_REPLICA_SET,
   mongodbInitiate,
   type PlanService,
@@ -27,6 +28,7 @@ import {
   postgresLogins,
   postgresPooler,
 } from "@opscrew/plan-schema";
+import { k8sDatabaseName } from "../kubernetes/names";
 import { appServerOf, placedReplica } from "../runtime/move";
 import { privateAddress } from "../runtime/network";
 import { shellQuote } from "../runtime/services";
@@ -180,9 +182,10 @@ export function hasLogin(service: PlanService): boolean {
  * (`advertisedHost`: Kafka's and Redpanda's listeners, MongoDB's replica set): its Compose name on
  * the app's server, or the private address of the extra server it is placed on (ADR 0022). During a
  * move until its switch, the old copy's (`appServerOf`); the kinds that advertise their host never
- * move on a live app.
+ * move on a live app. In a Kubernetes cluster, the name of its Service in the app's namespace (125).
  */
 function serviceHost(ctx: ServiceContext): string {
+  if (isKubernetesTarget(ctx.plan.target)) return k8sDatabaseName(ctx.plan, ctx.service);
   const server = appServerOf(ctx.plan, ctx.service);
   const consumer = ctx.consumerServer ?? APP_SERVER;
   return server === consumer ? ctx.service.name : privateAddress(ctx.plan, server);
@@ -376,7 +379,7 @@ export const POSTGRES_LOGINS: { secrets: GeneratedSecret[]; rotation: SecretRota
   ),
 };
 
-/** Where a Portainer stack's setup container reaches its service: the address the image trusts. */
+/** Where a setup container beside its service reaches it: the address the image trusts. */
 const LOOPBACK = "127.0.0.1";
 
 /**
@@ -409,7 +412,7 @@ function postgresReady(host: string, extensions: readonly PostgresExtension[]): 
  * - With `logins: separate`: creates the two logins, moves owners and grants rights in one
  *   transaction (`loginsSetup`), unless its check finds them in place.
  * Runs over the container's socket on servers/localhost, over {@link LOOPBACK} in a Portainer
- * stack's `<service>-init` container, and on a Docker Swarm, where that container has only the
+ * stack's `<service>-init` container and a cluster's `setup` one, and on a Docker Swarm, where that container has only the
  * network, at the service's name, which asks for the superuser's password.
  */
 function postgresInit(ctx: ServiceContext): ServiceInitStep[] {
@@ -420,7 +423,7 @@ function postgresInit(ctx: ServiceContext): ServiceInitStep[] {
   const swarm = onSwarm(ctx.plan);
   const host = swarm
     ? ctx.service.name
-    : ctx.plan.target.provider === "portainer"
+    : ctx.plan.target.provider === "portainer" || isKubernetesTarget(ctx.plan.target)
       ? LOOPBACK
       : undefined;
   const login = swarm ? 'export PGPASSWORD="$POSTGRES_PASSWORD"; ' : "";

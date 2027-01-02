@@ -686,6 +686,18 @@ export class FakeK8sCluster {
       };
     }
 
+    // And a database's Pod, of the version just applied.
+    if (base.kind === "StatefulSet") {
+      const revision = `${base.metadata.name}-${base.metadata.generation ?? 1}`;
+      base.status = {
+        observedGeneration: base.metadata.generation ?? 1,
+        readyReplicas: 1,
+        updatedReplicas: 1,
+        currentRevision: revision,
+        updateRevision: revision,
+      };
+    }
+
     return base;
   }
 }

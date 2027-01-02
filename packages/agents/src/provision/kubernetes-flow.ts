@@ -16,7 +16,9 @@ import { OpsCrewError, writeFileAtomic } from "@opscrew/core";
 import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import {
   k8sAppSecretName,
+  k8sDatabaseName,
   k8sRegistrySecretName,
+  k8sReleaseSecretName,
   k8sTunnelSecretName,
   kubernetesCloudflare,
   kubernetesTarget,
@@ -341,12 +343,20 @@ async function requireAppValues(
     ...look,
     host: "your cluster",
     ...(known && { known: true }),
-    there: async () =>
-      (await resolved.client.getResource(kubernetesTarget(plan).namespace, {
-        apiVersion: "v1",
-        kind: "Secret",
-        name: k8sAppSecretName(plan),
-      })) !== undefined,
+    // A database's Secret stays with its volume, also when the app is gone: new passwords wouldn't
+    // open what is in there.
+    there: async () => {
+      const names = [
+        k8sAppSecretName(plan),
+        ...kubernetesDatabases(plan).map((service) => k8sDatabaseName(plan, service)),
+      ];
+      for (const name of names) {
+        const secret = { apiVersion: "v1", kind: "Secret", name };
+        const { namespace } = kubernetesTarget(plan);
+        if ((await resolved.client.getResource(namespace, secret)) !== undefined) return true;
+      }
+      return false;
+    },
   });
   const { github } = repository;
   if (github === undefined || options.secrets === false) return;
@@ -397,6 +407,8 @@ async function checkNamespace(
     k8sAppSecretName(plan),
     k8sRegistrySecretName(plan),
     ...(kubernetesTarget(plan).tunnel === undefined ? [] : [k8sTunnelSecretName(plan)]),
+    ...kubernetesDatabases(plan).map((service) => k8sDatabaseName(plan, service)),
+    ...[k8sReleaseSecretName(plan) ?? []].flat(),
   ];
   await assertOwnResources(
     client,

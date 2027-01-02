@@ -20,6 +20,7 @@ import {
   type TokenExpiryInfo,
 } from "@opscrew/connector-kubernetes";
 import {
+  listText,
   OpsCrewError,
   PlantedRepositoryError,
   type ProjectPaths,
@@ -31,14 +32,16 @@ import {
   assertPinnedImageDigest,
   firstDeployImage,
   isPlaceholderImageDigest,
+  k8sDatabaseName,
   k8sWorkloadName,
   kubernetesTarget,
   PINNED_IMAGE_DIGEST_RE,
   PIPELINES,
 } from "@opscrew/iac-templates";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, kubernetesDatabases } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
+import { kubernetesDatabaseLines } from "../design/kubernetes";
 import { readKubernetesConnection } from "../kubernetes/record";
 import { ensureSecretFile } from "../shared/secret-files";
 
@@ -409,6 +412,52 @@ export async function resolveK8sClient(
   return resolved;
 }
 
+/** The size a volume's claim asks for. */
+const claimSize = (claim: K8sResource | undefined) =>
+  (claim?.spec as { resources?: { requests?: { storage?: string } } } | undefined)?.resources
+    ?.requests?.storage;
+
+/**
+ * What a plan means for the databases in the namespace (D3, D10, FR-12505): each one's volume, a
+ * restart, a bigger volume, and what stays though the plan dropped it.
+ */
+function databaseNotes(planResult: PlanK8sResult, plan: DeployPlan): string[] {
+  const { diffs, kept } = planResult;
+  const databases = kubernetesDatabases(plan);
+  const notes: string[] = [];
+  for (const service of databases) {
+    const name = k8sDatabaseName(plan, service);
+    const of = (kind: string) =>
+      diffs.find(
+        ({ ref, change }) => ref.kind === kind && ref.name === name && change === "update",
+      );
+    if (of("StatefulSet")?.changedPaths.some((path) => path.startsWith("spec.template"))) {
+      notes.push(
+        `This restarts the database ${service.name}: the app can't reach it until it runs again, usually within a minute. Its data stays.`,
+      );
+    }
+    const claim = of("PersistentVolumeClaim");
+    const [before, after] = [claimSize(claim?.before), claimSize(claim?.after)];
+    if (before !== undefined && after !== undefined && before !== after) {
+      notes.push(
+        `The volume of ${service.name} grows from ${before} to ${after}. It can't shrink again.`,
+      );
+    }
+  }
+  if (databases.length > 0 && planResult.plan.action === "apply") {
+    notes.push(
+      ...kubernetesDatabaseLines(kubernetesTarget(plan), databases),
+      `The deploy pipeline's login can change the database and delete its volume, as OpsCrew's own can. Whoever takes the pipeline over can delete the data, and the copies too if their bucket's key is in the namespace: turn on versioning in that bucket.`,
+    );
+  }
+  if (kept.length > 0) {
+    notes.push(
+      `Stays, though the plan has no place for it: ${listText(kept.map(({ kind, name }) => `${kind}/${name}`))}. The volume has the database's data and the Secret its passwords.`,
+    );
+  }
+  return notes;
+}
+
 /** Formats a plain-English summary of a {@link PlanK8sResult} (zero secret values). */
 export function describeK8sPlan(planResult: PlanK8sResult, plan: DeployPlan): string {
   const target = kubernetesTarget(plan);
@@ -458,6 +507,8 @@ export function describeK8sPlan(planResult: PlanK8sResult, plan: DeployPlan): st
       );
     }
   }
+
+  for (const note of databaseNotes(planResult, plan)) lines.push(`  ${note}`);
 
   if (planResult.warnings.length > 0) {
     for (const warning of planResult.warnings) {

@@ -7,7 +7,7 @@
 import { readFileSync } from "node:fs";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { testPlan } from "../__fixtures__/plans";
+import { testPlan, testServices } from "../__fixtures__/plans";
 import { renderKubernetesManifests, requireKubernetesSupport } from "./index";
 
 type Node = {
@@ -78,6 +78,7 @@ const RENDERED = [
     "target.hpa",
     "minReplicas maxReplicas targetCpuPercent targetMemoryPercent scaleDownStabilizationSeconds",
   ),
+  ...under("target.databaseVolumes.*", "sizeGb storageClassName"),
   "environment.name",
 ];
 
@@ -96,6 +97,7 @@ const REFUSED = [
 
 /** Refused by `DeployPlanSchema` on Kubernetes targets, by `checkKubernetesTarget` for most. */
 const REFUSED_BY_SCHEMA = [
+  // All but a database OpsCrew runs in a cluster, which `databases.test.ts` renders (feature 125).
   "services[].**",
   "dataEncryption.**",
   "servers[].**",
@@ -352,7 +354,26 @@ describe("the fields of a plan on a Kubernetes cluster (T11107)", () => {
       }),
     );
 
-    expect(RENDERED.filter((field) => !read.has(field.replace(/\.\*$/, "")))).toEqual([]);
+    // Plan 4: a database in the namespace.
+    render(
+      k8s({
+        services: testServices({ postgres: true }).map((service) => ({
+          ...service,
+          options: { logins: "separate" },
+        })),
+        externalServices: [],
+        target: {
+          provider: "kubernetes",
+          mode: "kubernetes",
+          namespace: "shop-prod",
+          clusterKind: "k3s",
+          databaseVolumes: { db: { sizeGb: 20, storageClassName: "fast" } },
+        },
+      }),
+    );
+
+    const path = (field: string) => field.replace(/\.\*$/, "").replace(".*.", ".db.");
+    expect(RENDERED.filter((field) => !read.has(path(field)))).toEqual([]);
   });
 
   const refusal = (plan: DeployPlan): string => {

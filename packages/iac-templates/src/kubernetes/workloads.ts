@@ -10,9 +10,12 @@ import { composeEnvironmentMap, shellQuote } from "../runtime";
 import { imageStart, plainWords, sqliteVolumeOwner } from "../runtime/components";
 import { artefactsFolder } from "../runtime-dir";
 import { environmentName } from "../workflow/shared";
+import { k8sWorkloadName, sanitizeK8sName } from "./names";
+
+export { k8sWorkloadName, sanitizeK8sName };
 
 /** Supported workload/component roles in OpsCrew's Kubernetes manifests. */
-export type K8sComponent = "web" | "worker" | "cron" | "release" | "tunnel";
+export type K8sComponent = "web" | "worker" | "cron" | "release" | "tunnel" | "database";
 
 /** Standard Kubernetes label keys stamped on every OpsCrew-managed resource. */
 export const K8S_LABELS = {
@@ -152,25 +155,6 @@ const ownHost = (plan: DeployPlan): string => plan.dns.domain ?? "localhost";
  * stops at once would otherwise pass for a good release.
  */
 const MIN_READY_SECONDS = 10;
-
-/** Sanitizes an arbitrary identifier into a valid DNS-1123 label fragment (<= 63 chars). */
-export function sanitizeK8sName(raw: string, maxLength = 63): string {
-  const cleaned = raw
-    .toLowerCase()
-    .replace(/[^a-z0-9-]+/g, "-")
-    .replace(/^-+/, "")
-    .replace(/-+$/, "");
-  const base = cleaned.length > 0 ? cleaned : "app";
-  return base.slice(0, maxLength).replace(/-+$/, "") || "app";
-}
-
-/** Builds a deterministic DNS-1123 Kubernetes resource name `<app>-<suffix>` (<= 63 chars). */
-export function k8sWorkloadName(appName: string, suffix: string): string {
-  const cleanSuffix = sanitizeK8sName(suffix, 32);
-  const maxAppLen = Math.max(1, 63 - cleanSuffix.length - 1);
-  const cleanApp = sanitizeK8sName(appName, maxAppLen);
-  return `${cleanApp}-${cleanSuffix}`;
-}
 
 /** Repository folder for committed Kubernetes YAML manifests (`opscrew/k8s` for prod). */
 export function k8sManifestDir(plan: DeployPlan): string {
