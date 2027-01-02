@@ -766,7 +766,7 @@ describe("the new key's deploy on Forgejo and Gitea (#775)", () => {
         () => "",
         (e: unknown) => String(e),
       );
-    host.reads = ["failure"];
+    host.reads = ["failed"];
     expect(await error()).toContain("the old one still works");
     host.reads = ["success"];
     host.jobs = [{ name: "Deploy to the server", status: "skipped" }];
