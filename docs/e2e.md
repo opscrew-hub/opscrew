@@ -2532,6 +2532,23 @@ that time (a few cents), two or three deploy runs and six preview runs, most wit
 40 Actions minutes in a private repository). The previews need no Let's Encrypt certificate: the
 preview server serves one Cloudflare Origin CA certificate for the preview zone.
 
+### Previews on GitLab, by hand
+
+No live test covers merge request previews on GitLab. The jobs, the server's command and a registry
+with a login are tested together without GitLab (`packages/iac-templates/src/previews/gitlab.test.ts`
+and `docker.test.ts`). What only a real GitLab shows, in a throwaway project inside a subgroup:
+
+1. Provision prod, then a preview environment (`env add preview --previews …`), and merge both merge
+   requests. The approval must name the image `registry.gitlab.com/<group>/<subgroup>/<project>`, and
+   the merge request must hold `.gitlab/opscrew-deploy-preview.yml` and nothing under `.github/`.
+2. Open a merge request. Its pipeline must have `preview_up` and `preview_down` only, `preview_up`
+   must succeed, the address it prints must serve the app, and its artifact must hold
+   `opscrew-preview.json` with the same address.
+3. Push again: the same address serves the new commit.
+4. Merge it: GitLab must start `preview_down` by itself, and `opscrew preview list` must be empty.
+   Close another one without merging: the same.
+5. Repeat step 2 on a self-managed GitLab whose registry has a port, if one is at hand.
+
 ## Previews on dev's server
 
 `packages/cli/test/live/previews-shared.test.ts`, with `OPSCREW_E2E_PREVIEWS_SHARED=1`, runs the
