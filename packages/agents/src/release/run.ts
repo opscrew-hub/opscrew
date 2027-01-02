@@ -11,8 +11,8 @@ import {
   PIPELINES,
   RELEASE_REF,
   type ReleaseRun,
-  releaseRepository,
   releaseReceiveCommand,
+  releaseRepository,
   releaseRepositoryScript,
 } from "@opscrew/iac-templates";
 import { type DeployPlan, parseArtifact, releasedByUser } from "@opscrew/plan-schema";
@@ -384,15 +384,10 @@ export async function releaseApp(
       releaseRepositoryScript(plan, commits.objectFormat),
       `The server could not prepare its repository. ${NOTHING_CHANGED} It said`,
     );
-    await commits.push(
-      commit,
-      repositoryUrl(server.reach, plan),
-      RELEASE_REF,
-      {
-        ssh: server.ssh.slice(0, -1).map((word) => word.replaceAll("\\", "/")),
-        receive: releaseReceiveCommand(plan),
-      },
-    );
+    await commits.push(commit, repositoryUrl(server.reach, plan), RELEASE_REF, {
+      ssh: server.ssh.slice(0, -1).map((word) => word.replaceAll("\\", "/")),
+      receive: releaseReceiveCommand(plan),
+    });
 
     // The build may have taken long: what was approved must still be what happens.
     const now = await releaseFacts(server, plan);

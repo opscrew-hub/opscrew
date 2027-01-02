@@ -1003,7 +1003,13 @@ perl -e 'printf "$ARGV[0] refs/tags/release-of-the-monorepo/v%06d\\n", $_ for 1 
     timeout: 120_000,
   }, () => {
     w.works(1, "v1");
-    const left = ["config", "shallow", "packed-refs", "refs/opscrew/signed", "refs/opscrew/running"];
+    const left = [
+      "config",
+      "shallow",
+      "packed-refs",
+      "refs/opscrew/signed",
+      "refs/opscrew/running",
+    ];
     w.root(asDeploy(`touch ${left.map((file) => `${REPO}/${file}.lock`).join(" ")}`));
     w.works(2);
 
