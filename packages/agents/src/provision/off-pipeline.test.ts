@@ -592,7 +592,7 @@ describe.skipIf(!findExecutable("git") || !findExecutable("ssh-keygen"))(
             ...shell,
             run: (command, options) => {
               look();
-              return /signed-releases[.]look|[/]looked/.test(command)
+              return /signed-releases[.]look|[/]looked|sudo -n true/.test(command)
                 ? signed.remote.run(command, options)
                 : shell.run(command, options);
             },
