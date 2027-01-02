@@ -651,7 +651,7 @@ describe("addEnvironment", () => {
     );
     expect(promoted.message).toContain("staging environment is promoted from prod");
     const { design } = await addEnvironment(staging, {
-      answers: { from: "main", branch: "develop", runner: "none" },
+      answers: { from: "main", runner: "none" },
       design: { catalog: euCatalog() },
     });
     expect(design.plan.environment).toMatchObject({ runner: "none", secrets: "server" });
@@ -1143,6 +1143,7 @@ describe("an environment on a runner machine", () => {
       "github",
       "server",
       "local",
+      "none",
       "host",
     ]);
     // "This computer" is offered once, among the interview's targets.
