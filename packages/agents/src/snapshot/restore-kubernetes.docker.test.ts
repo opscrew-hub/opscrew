@@ -135,9 +135,7 @@ describe.skipIf(SKIP !== undefined)("a restore of a database in a real cluster",
         ([, command = ""]) => command.split(" > ")[0],
       );
       // Both printed commands do what they say, in the database's own container.
-      expect(app.cluster.kubectl([...save.split(" "), "--schema-only", "-f", "/dev/null"])).toBe(
-        "",
-      );
+      expect(app.cluster.kubectl([...save.split(" "), "--schema-only"])).toMatch(/^PGDMP/);
       app.cluster.kubectl(drop.split(" "));
 
       const broken = await refusal(restore(BROKEN));
