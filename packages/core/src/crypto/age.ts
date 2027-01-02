@@ -502,10 +502,7 @@ export function ageHeaderFor(
   const bytes = Buffer.from(start);
   const replaces = headerLength(bytes);
   if (replaces === undefined) throw damaged("is cut short");
-  const fileKey = openHeader(
-    readKeyText(keyText),
-    bytes.subarray(0, replaces).toString("latin1"),
-  );
+  const fileKey = openHeader(readKeyText(keyText), bytes.subarray(0, replaces).toString("latin1"));
 
   const scalar = random(32);
   const share = bech32Decode(recipientOfScalar(scalar))?.bytes as Uint8Array;
