@@ -283,7 +283,6 @@ export {
   serverSecretsNote,
   type ValueNames,
   valuesNextStepNote,
-  willMergeTriggerDeploy,
 } from "./values";
 export * from "./verify";
 export * from "./vpn";

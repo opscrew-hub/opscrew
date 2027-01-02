@@ -6,6 +6,7 @@
  */
 import { join } from "node:path";
 import { readTextIfExists } from "@opscrew/core";
+import { CICD_HOSTS, type DeployPlan } from "@opscrew/plan-schema";
 import { parse as parseYaml } from "yaml";
 
 /** A `paths` pattern as a regular expression: `**` any path, `*` and `?` within one name. */
@@ -63,4 +64,25 @@ export async function workflowPushPaths(root: string, path: string): Promise<str
   }
   const paths = (parsed as { on?: { push?: { paths?: unknown } } } | null)?.on?.push?.paths;
   return Array.isArray(paths) && paths.every((p) => typeof p === "string") ? paths : undefined;
+}
+
+/**
+ * True when merging a pull/merge request changing `changedPaths` will start a deploy automatically
+ * under the merge-result workflow's `on.push.paths`.
+ *
+ * - Hosts without push path filters (`filtersPaths === false`) always deploy on merge.
+ * - If `changedPaths` is unknown (for example an unfetched PR), returns `true` rather than
+ *   claiming the workflow skips it.
+ * - If the PR modifies `plan.cicd.workflowPath` itself, merging always starts a deploy because
+ *   OpsCrew deploy workflows list themselves in `on.push.paths` (FR-12105).
+ */
+export function willMergeTriggerDeploy(input: {
+  plan: Pick<DeployPlan, "cicd">;
+  workflowPaths: readonly string[] | undefined;
+  changedPaths: readonly string[] | undefined;
+}): boolean {
+  if (!CICD_HOSTS[input.plan.cicd.provider].filtersPaths) return true;
+  if (input.changedPaths === undefined) return true;
+  if (input.changedPaths.includes(input.plan.cicd.workflowPath)) return true;
+  return pushStartsRun(input.workflowPaths, input.changedPaths);
 }

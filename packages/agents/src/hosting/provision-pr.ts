@@ -5,8 +5,8 @@
 import { releaseBranch } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { deployReviewLines, type ReviewChecks } from "../provision/checklist";
+import { setupLines } from "../pull-request/setup-text";
 import { planFile } from "../runners/words";
-import { SOPS_CONFIG_PATH } from "../secrets/store";
 import { committedHostingFolder, environmentOf, hostingTarget } from "./provision-plans";
 
 /** The pull request's body on an SFTP-only host: the workflow and the plan (plan 10). */
@@ -46,12 +46,7 @@ export function hostingPullRequestBody(
   const flag = options.flag ?? "";
   const folder = committedHostingFolder(plan);
   const where = plan.dns.domain ?? "the hosting account";
-  const recovery =
-    options.recoveryCopy === undefined
-      ? []
-      : [
-          `- \`${options.recoveryCopy}\`: the encrypted recovery copy of what OpsCrew keeps on your computer for this app (its records, the infrastructure state). Only the age keys \`${SOPS_CONFIG_PATH}\` names open it.`,
-        ];
+  const recovery = setupLines(plan, options.recoveryCopy);
   if (hostingTarget(plan).panel === "sftp") {
     return sftpPullRequestBody(plan, version, { flag, recovery, checks: options.checks });
   }

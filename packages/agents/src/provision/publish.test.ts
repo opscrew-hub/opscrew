@@ -44,7 +44,7 @@ async function provisioned() {
   const inner = sops.runner(projectRunner());
   const runner: CommandRunner = {
     run: (command, args, options) =>
-      world.failDiff && args.some((arg) => arg.endsWith("...HEAD"))
+      world.failDiff && args.includes("merge-base") && !args.includes("--is-ancestor")
         ? Promise.resolve({ exitCode: 128, stdout: "", stderr: "fatal: no merge base" })
         : inner.run(command, args, options),
   };
@@ -193,8 +193,7 @@ describe.skipIf(!findExecutable("git"))("publishDeploySetup's pull request text"
     expect((await p.committed()).sort()).toEqual([".gitattributes", "opscrew/.sops.yaml"]);
     const pull = p.github.pulls[0];
     expect(pull?.title).toBe("OpsCrew: the recovery copy's keys for shop");
-    expect(pull?.body).toContain("- `opscrew/.sops.yaml`: the keys that open the recovery copy");
-    expect(pull?.body).toContain("- `.gitattributes`: keeps the recovery copy's line endings");
+    expect(pull?.body).toContain("- **Recovery copy:** the keys that open it change\n");
     expect(pull?.body).not.toContain("adds the deployment setup");
     expect(pull?.body).not.toContain("infrastructure code");
     expect(pull?.body).not.toContain("Review checklist");
@@ -219,8 +218,8 @@ describe.skipIf(!findExecutable("git"))("publishDeploySetup's pull request text"
     const update = p.github.pullUpdates[0];
     expect(update?.number).toBe(7);
     expect(update?.title).toBe("OpsCrew: update the deployment of shop");
-    expect(update?.body).toContain("- `opscrew/.sops.yaml`: the keys that open the recovery copy");
-    expect(update?.body).toContain("- The runbook and reports: `opscrew/RUNBOOK.md`");
+    expect(update?.body).toContain("- **Recovery copy:** the keys that open it change\n");
+    expect(update?.body).toContain("- **Files OpsCrew writes:** the runbook and reports change");
     expect(p.handler.requests.at(-1)).toMatchObject({
       kind: "pull-request",
       title: `Update the open pull request ${OPEN.url} to "OpsCrew: update the deployment of shop"`,
@@ -238,7 +237,7 @@ describe.skipIf(!findExecutable("git"))("publishDeploySetup's pull request text"
     );
   });
 
-  it("lists the user's own files on the branch as other files, never as OpsCrew's", async () => {
+  it("counts the user's own files on the branch, never as OpsCrew's", async () => {
     const p = await provisioned();
     await p.openRunbookPull();
     await mkdir(join(p.root, ".github", "workflows"), { recursive: true });
@@ -249,31 +248,48 @@ describe.skipIf(!findExecutable("git"))("publishDeploySetup's pull request text"
 
     await p.addSopsConfig();
     const body = p.github.pullUpdates[0]?.body;
-    expect(body).toContain("- Other files: `.github/workflows/ci.yml`, `README.md`.");
-    expect(body).toContain("- The runbook and reports: `opscrew/RUNBOOK.md`.");
-    expect(body).not.toContain("The deploy workflow");
-    expect(body).not.toContain("Review checklist");
+    expect(body).toContain("- **Other files:** 2 that OpsCrew doesn't write change too\n");
+    expect(body).toContain("- **Files OpsCrew writes:** the runbook and reports change");
+    expect(body).not.toContain("the deploy pipeline change");
+    expect(body).not.toContain("Checked by OpsCrew");
   });
 
-  it("lists at most 20 files a group, so a large change keeps the body small", async () => {
+  it("names the variables a run adds, and keeps what the user wrote around its part", async () => {
     const p = await provisioned();
-    await p.openRunbookPull();
-    await mkdir(join(p.root, "notes"), { recursive: true });
-    const notes = Array.from({ length: 30 }, (_, i) => `notes/${String(i).padStart(2, "0")}.txt`);
-    for (const note of notes) await writeFile(join(p.root, note), `${note}\n`);
-    await p.git(p.root, "add", "notes");
-    await p.git(p.root, "commit", "-q", "-m", "notes");
-
-    await p.addSopsConfig();
-    const body = p.github.pullUpdates[0]?.body ?? "";
-    expect(body).toContain(
-      `- Other files: ${notes
-        .slice(0, 20)
-        .map((note) => `\`${note}\``)
-        .join(", ")} and 10 more.`,
+    await p.firstSetup();
+    await p.merge();
+    const withVariables = (...names: string[]) =>
+      writeArtifact("plan", p.deps.paths.files.plan, {
+        ...p.plan,
+        app: {
+          ...p.plan.app,
+          env: [
+            ...p.plan.app.env,
+            ...names.map((name) => ({ name, secret: true, source: "user" as const })),
+          ],
+        },
+      });
+    await withVariables("APP_OAUTH_CLIENT_ID", "APP_OAUTH_CLIENT_SECRET");
+    const { branch } = await p.publish();
+    const pull = p.github.pulls[0];
+    expect(pull?.title).toBe("OpsCrew: add 2 environment variables for shop");
+    expect(pull?.body).toContain(
+      "**What changes**\n- **Environment variables added:** `APP_OAUTH_CLIENT_ID` (secret), `APP_OAUTH_CLIENT_SECRET` (secret)\n\nMerging this deploys the app.\n",
     );
-    expect(body).not.toContain("notes/20.txt");
-    expect(body.length).toBeLessThan(10_000);
+    expect(await p.git(p.root, "log", "-1", "--format=%s")).toBe(
+      "chore(opscrew): add 2 environment variables for shop",
+    );
+
+    const text = `Ask the team first.\n\n${pull?.body}\n\nSee the ticket.`;
+    p.github.openPulls.set(branch, { ...OPEN, title: "Sign-in for the shop", body: text });
+    await withVariables("APP_OAUTH_CLIENT_ID", "APP_OAUTH_CLIENT_SECRET", "APP_OAUTH_ISSUER");
+    await p.publish();
+    const update = p.github.pullUpdates.at(-1);
+    expect(update?.title).toBe("Sign-in for the shop");
+    expect(update?.body.startsWith("Ask the team first.\n\n<!-- opscrew:begin")).toBe(true);
+    expect(update?.body.endsWith("<!-- opscrew:end -->\n\nSee the ticket.")).toBe(true);
+    expect(update?.body).toContain("`APP_OAUTH_ISSUER` (secret)");
+    expect(update?.body.match(/opscrew:begin/g)).toHaveLength(1);
   });
 
   it("keeps the open pull request's title and body when the update is refused", async () => {
@@ -300,11 +316,11 @@ describe.skipIf(!findExecutable("git"))("publishDeploySetup's pull request text"
     const update = p.github.pullUpdates[0];
     expect(update?.title).toBe("OpsCrew: deployment infrastructure for shop");
     expect(update?.body).toContain(
-      "- `opscrew/secrets.sops.json`: the encrypted recovery copy of what OpsCrew keeps on your computer for this app",
+      "- `opscrew/secrets.sops.json`: an encrypted copy of what OpsCrew keeps on your computer for this app",
     );
   });
 
-  it("a later run lists what it changes by group, with the pinned-actions check for a workflow", async () => {
+  it("a later run says which kinds of files change, with the pinned-actions check for a workflow", async () => {
     const p = await provisioned();
     await p.firstSetup();
     await p.merge();
@@ -324,18 +340,10 @@ describe.skipIf(!findExecutable("git"))("publishDeploySetup's pull request text"
     });
     const pull = p.github.pulls[0];
     expect(pull?.title).toBe("OpsCrew: update the deployment of shop");
-    expect(pull?.body).toContain("This pull request updates the deployment of **shop**");
     expect(pull?.body).toContain(
-      "- The infrastructure code (works with OpenTofu and Terraform): `opscrew/infra/prod/main.tf`.",
+      "- **Files OpsCrew writes:** the deploy pipeline, the infrastructure code, the files the app runs with and the runbook and reports change, while no setting of the plan does\n\nMerging this deploys the app.\n",
     );
-    expect(pull?.body).toContain(
-      "- The runtime the app runs with: `opscrew/runtime/compose.yaml`.",
-    );
-    expect(pull?.body).toContain("- The runbook and reports: `opscrew/RUNBOOK.md`.");
-    expect(pull?.body).toContain(`- The deploy workflow: \`${p.workflowPath}\`.`);
-    expect(pull?.body).toContain(
-      "Nothing else is needed before merging: the deploy secrets are stored in GitHub Actions.",
-    );
+    expect(pull?.body).not.toContain("`opscrew/infra/prod/main.tf`");
     // The test workflow uses no action: nothing to pin, no owner to trust.
     expect(pull?.body).toContain(
       "Checked by OpsCrew:\n- [x] Every action the workflow uses is pinned to a commit SHA.",
@@ -371,7 +379,7 @@ describe.skipIf(!findExecutable("git"))("publishDeploySetup's pull request text"
     expect(published).toMatchObject({ pushed: true, prUrl: OPEN.url });
     expect(p.github.pulls[0]?.title).toBe("OpsCrew: the runbook and reports for shop");
     expect(p.deps.reporter.text()).toContain(
-      `OpsCrew could not tell what ${DEPLOY_SETUP_BRANCH}-2 changes since it left main (git diff failed: fatal: no merge base).`,
+      `OpsCrew could not tell what ${DEPLOY_SETUP_BRANCH}-2 changes since it left main (git merge-base failed: fatal: no merge base).`,
     );
   });
 
@@ -487,7 +495,7 @@ describe.skipIf(!findExecutable("git"))("publishDeploySetup and the recovery cop
     const push = p.handler.requests.find((r) => r.kind === "git-push");
     for (const file of COPY_FILES) expect(push?.details).toContain(`  ${file}`);
     expect(p.github.pulls[0]?.body).toContain(
-      "- `opscrew/secrets.sops.json`: the encrypted recovery copy of what OpsCrew keeps on your computer for this app",
+      "- `opscrew/secrets.sops.json`: an encrypted copy of what OpsCrew keeps on your computer for this app",
     );
     expect(p.deps.reporter.text()).toContain(`OpsCrew wrote your new age key to ${keyOut}.`);
 
@@ -773,7 +781,7 @@ describe("managed-cloud pull request text (061)", () => {
         secretsStored: false,
       });
       const body = github.pulls[0]?.body ?? "";
-      expect(body).toContain("This pull request updates the deployment");
+      expect(body).toContain("**What changes**");
       expect(body).toContain(
         "- `OPSCREW_STAGING_AWS_DEPLOY_ROLE_ARN`: from infrastructure output `deploy_role_arn`.",
       );
@@ -1011,7 +1019,7 @@ describe.skipIf(!findExecutable("git"))("chooseDeployBranch UX (#717)", () => {
         await writeFile(join(p.root, path), `# New.\n${compose(IMAGES.postgres.ref)}`);
       }
       await p.publish({ paths: PATHS });
-      expect(p.github.pulls[0]?.body).toContain("This pull request updates the deployment");
+      expect(p.github.pulls[0]?.body).toContain("**What changes**");
       expect(p.github.pulls[0]?.body).not.toMatch(/new image|restart/);
     });
   });

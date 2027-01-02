@@ -20,11 +20,13 @@ import {
   writeFileAtomic,
 } from "@opscrew/core";
 import { detectSite, listProjectFiles } from "@opscrew/detect";
+import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import { dockerignore, type RenderedFile } from "@opscrew/iac-templates";
 import {
   appBranch,
   type CodeChangeKind,
   type CodeChangeStatus,
+  DEFAULT_CICD_PROVIDER,
   type DeployPlan,
   isServerlessTarget,
   type ProjectFacts,
@@ -49,6 +51,7 @@ import {
 import { imageNpmTokens } from "../design/npm-tokens";
 import { releaseCommandNote } from "../design/release";
 import { scanSecrets } from "../provision/checklist";
+import { proposeChangeRequest } from "../pull-request/propose";
 import {
   githubClientFromToken,
   requireGitRepo,
@@ -110,6 +113,13 @@ export interface AdaptGitHub {
     repo: string;
     head: string;
     base: string;
+    title: string;
+    body: string;
+  }): Promise<PullRequest>;
+  updatePullRequest(input: {
+    owner: string;
+    repo: string;
+    number: number;
     title: string;
     body: string;
   }): Promise<PullRequest>;
@@ -1054,12 +1064,6 @@ async function pushAndOpen(ctx: PushContext): Promise<AdaptResult> {
       );
       return done(`pushed ${branch}`);
     }
-    const existing = await github.findOpenPullRequest(repo.owner, repo.repo, branch);
-    if (existing !== undefined) {
-      result.pullRequest = existing;
-      reporter.success(`A pull request for ${branch} is already open: ${existing.url}`);
-      return done(`pull request #${existing.number}`);
-    }
     const backgroundJobs = backgroundJobsWarning(facts);
     const migrations = releaseCommandNote(plan, facts, await appFlag(paths.root, paths.app))?.text;
     const body = say(
@@ -1096,32 +1100,32 @@ async function pushAndOpen(ctx: PushContext): Promise<AdaptResult> {
         ...(facts.notes === undefined ? {} : { appNotes: facts.notes }),
       }),
     );
-    const prApproval = await deps.approvals.request({
-      kind: "pull-request",
-      title: `Open a pull request from ${branch} into ${baseBranch} on ${repo.owner}/${repo.repo}`,
-      details: say(`Title: ${PULL_REQUEST_TITLE}\n\n${body}`),
-    });
-    if (!prApproval.approved) {
-      warn(`No pull request was opened. Open it yourself when you are ready: ${compareUrl}`);
-      return done(`pushed ${branch}`);
-    }
-    const pullRequest = await github.createPullRequest({
-      owner: repo.owner,
-      repo: repo.repo,
-      head: branch,
-      base: baseBranch,
-      title: PULL_REQUEST_TITLE,
-      body,
-    });
-    result.pullRequest = pullRequest;
-    await audit({
-      kind: "provider-call",
-      actor: "opscrew",
-      action: "create pull request",
-      target: `${repo.owner}/${repo.repo}#${pullRequest.number}`,
-    });
-    reporter.success(`Opened pull request #${pullRequest.number}: ${pullRequest.url}`);
-    return done(`pull request #${pullRequest.number}`);
+    const { request } = await proposeChangeRequest(
+      deps,
+      {
+        head: branch,
+        base: baseBranch,
+        noun: "pull request",
+        text: gitPlatformByCicdProvider(DEFAULT_CICD_PROVIDER).changeRequestText,
+        phase: "adapt",
+        byHand: compareUrl,
+        find: () => github.findOpenPullRequest(repo.owner, repo.repo, branch),
+        create: (text) =>
+          github.createPullRequest({
+            owner: repo.owner,
+            repo: repo.repo,
+            head: branch,
+            base: baseBranch,
+            ...text,
+          }),
+        update: (number, text) =>
+          github.updatePullRequest({ owner: repo.owner, repo: repo.repo, number, ...text }),
+      },
+      { title: PULL_REQUEST_TITLE, body },
+    );
+    if (request === undefined) return done(`pushed ${branch}`);
+    result.pullRequest = request;
+    return done(`pull request #${request.number}`);
   } catch (error) {
     if (!isUserFacingError(error)) throw error;
     warn(`The pull request could not be opened: ${error.message} Open it yourself: ${compareUrl}`);

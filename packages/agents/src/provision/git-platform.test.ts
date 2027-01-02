@@ -29,6 +29,7 @@ import {
 } from "@opscrew/iac-templates";
 import { CICD_PROVIDERS, DeployPlanSchema, workflowPathFor } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { proposeChangeRequest } from "../pull-request/propose";
 import { FAKE_SOPS, FakeSops } from "../secrets/__fixtures__/fake-sops";
 import { provisionedFiles, writeLocal } from "../secrets/__fixtures__/world";
 import { sopsConfigFile } from "../secrets/store";
@@ -50,9 +51,9 @@ import { noOtherApps } from "../testing/other-apps";
 import { changePlatformAppValues, checkValueChange } from "../values";
 import { writeAppValues } from "../values/record";
 import {
+  changeRequestPlace,
   checkOwnRunner,
   prepareFirstRecoveryKey,
-  publishPlatformChangeRequest,
   publishPlatformDeployment,
   RECOVERY_KEY_SECRET,
   registryLoginSecrets,
@@ -379,12 +380,17 @@ describe("git-platform agents integration (GitLab)", () => {
         secrets: { OPSCREW_HOST: "198.51.100.10" },
       }),
     ).rejects.toMatchObject({ code: "APPROVAL_REFUSED" } satisfies Partial<OpsCrewError>);
-    const deniedMr = await publishPlatformChangeRequest(deniedDeps, deniedSetup, {
-      head: "opscrew/deploy-setup",
-      base: "main",
-      title: "Add deploy",
-      body: "Deploy setup",
-    });
+    const deniedMr = await proposeChangeRequest(
+      deniedDeps,
+      changeRequestPlace(deniedSetup, {
+        head: "opscrew/deploy-setup",
+        base: "main",
+      }),
+      {
+        title: "Add deploy",
+        body: "Deploy setup",
+      },
+    );
     expect(deniedMr.approved).toBe(false);
     expect(deniedMr.created).toBe(false);
     expect(calls.filter((c) => c.method !== "GET")).toEqual([]);
@@ -406,15 +412,20 @@ describe("git-platform agents integration (GitLab)", () => {
     expect(stored.created).toEqual(["OPSCREW_HOST"]);
     expect(stored.updated).toEqual([]);
 
-    const published = await publishPlatformChangeRequest(deps, setup, {
-      head: "opscrew/deploy-setup",
-      base: "main",
-      title: "Add deploy",
-      body: "Deploy setup",
-    });
+    const published = await proposeChangeRequest(
+      deps,
+      changeRequestPlace(setup, {
+        head: "opscrew/deploy-setup",
+        base: "main",
+      }),
+      {
+        title: "Add deploy",
+        body: "Deploy setup",
+      },
+    );
     expect(published.approved).toBe(true);
     expect(published.created).toBe(true);
-    expect(published.changeRequest?.number).toBe(5);
+    expect(published.request?.number).toBe(5);
     expect(approvedHandler.requests.map((r) => r.kind)).toEqual(["github-secrets", "pull-request"]);
     expect(
       calls.some((c) => c.method === "POST" && c.path === "/projects/acme%2Fshop/variables"),
@@ -3121,14 +3132,19 @@ describe("git-platform agents integration (Bitbucket Cloud, 062)", () => {
     });
     expect(stored.created).toEqual(["OPSCREW_APP_ENV"]);
 
-    const pr = await publishPlatformChangeRequest(approvedDeps, setup, {
-      head: "opscrew/deploy-setup",
-      base: "main",
-      title: "Add OpsCrew deploy",
-      body: "Bitbucket Pipelines setup",
-    });
+    const pr = await proposeChangeRequest(
+      approvedDeps,
+      changeRequestPlace(setup, {
+        head: "opscrew/deploy-setup",
+        base: "main",
+      }),
+      {
+        title: "Add OpsCrew deploy",
+        body: "Bitbucket Pipelines setup",
+      },
+    );
     expect(pr.approved).toBe(true);
-    expect(pr.changeRequest?.number).toBe(14);
+    expect(pr.request?.number).toBe(14);
     expect(
       calls.some(
         (c) =>

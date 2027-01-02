@@ -16,6 +16,7 @@ import { failureReason } from "../destroy/deletion";
 import { workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
 import type { MoveShell } from "../move/shells";
+import { previewsNext } from "../pull-request/merge-effect";
 import { type PromotionOnBranch, promotionOnBranch } from "../replica/stay-paused";
 import { planFile, secretsKept } from "../runners/words";
 import {
@@ -41,7 +42,6 @@ import {
   type DeployBranch,
   localDeployBranch,
   type PublishResult,
-  previewsNext,
   publishDeploySetup,
   type RecoveryCopy,
 } from "./publish";

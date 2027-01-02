@@ -20,6 +20,7 @@ import { OUTSIDE_CHECK_PATH, outsideCheckUnused } from "../home/outside-check";
 import { deleteUpdaterRecords } from "../home/records";
 import { cloudflareTokenMissing } from "../provision/credentials";
 import { chooseDeployBranch, commitAndPropose } from "../provision/publish";
+import { deploymentProposal } from "../pull-request/proposal";
 import { gitClient } from "../shared";
 import { hintOf, reasonOf } from "../shared/errors";
 import type { GitHubTarget } from "./common";
@@ -128,7 +129,13 @@ export async function proposeOutsideCheckRemoval(
     const git = gitClient(deps);
     const chosen = await chooseDeployBranch(deps, git, setup, plan, "destroy");
     await rm(join(deps.paths.root, OUTSIDE_CHECK_PATH), { force: true });
-    const title = "OpsCrew: remove the outside check";
+    const own = {
+      title: "OpsCrew: remove the outside check",
+      intro: [
+        `This pull request removes \`${OUTSIDE_CHECK_PATH}\`, the outside check \`opscrew verify\` started from GitHub's network for apps served from home. \`opscrew destroy\` removed **${plan.app.name}**, the last app of this repository at home, so nothing uses it any more.`,
+      ],
+      commitMessage: `chore(opscrew): remove the outside check\n\nNo app of this repository is at home any more after the removal of ${plan.app.name}.`,
+    };
     const result = await commitAndPropose(deps, {
       git,
       github: setup,
@@ -139,13 +146,8 @@ export async function proposeOutsideCheckRemoval(
       what: "the outside check's workflow",
       push: true,
       phase: "destroy",
-      title,
-      body: [
-        `This pull request removes \`${OUTSIDE_CHECK_PATH}\`, the outside check \`opscrew verify\` started from GitHub's network for apps served from home. \`opscrew destroy\` removed **${plan.app.name}**, the last app of this repository at home, so nothing uses it any more.`,
-        "",
-        `Opened by OpsCrew ${deps.version}.`,
-      ].join("\n"),
-      commitMessage: `chore(opscrew): remove the outside check\n\nNo app of this repository is at home any more after the removal of ${plan.app.name}.`,
+      // The app is gone, so merging it deploys nothing.
+      describe: (facts) => deploymentProposal(deps, { plan, facts, flag: "", own, merge: [] }),
     });
     return result.prUrl === undefined
       ? stays(

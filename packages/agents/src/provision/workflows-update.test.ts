@@ -13,6 +13,7 @@ import {
   writeArtifact,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { previewsNext } from "../pull-request/merge-effect";
 import { ensureDeployKey } from "../shared";
 import { provisionedPlanSha256 } from "../shared/provisioned-plan";
 import {
@@ -31,7 +32,6 @@ import {
   testPlan,
 } from "../testing";
 import { firstAppLook, noOtherApps } from "../testing/other-apps";
-import { previewsNext } from "./publish";
 import { runProvision } from "./run";
 import type { ProvisionServices } from "./types";
 import { updateWorkflows } from "./workflows-update";
