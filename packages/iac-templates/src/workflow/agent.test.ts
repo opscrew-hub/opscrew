@@ -433,7 +433,7 @@ describe.skipIf(!shWorks())("the agent's lines on the server", { timeout: 180_00
     }
     // snapshot_running still reads the image's digest.
     const running = runSh(
-      [`cd ${app("").replace(/\/$/, "")}`, ...snapshotRunning(testPlan()), "snapshot_running"],
+      [`cd ${app("").replace(/\/$/, "")}`, ...snapshotRunning(), "snapshot_running"],
       [],
       { WORK: work },
     );

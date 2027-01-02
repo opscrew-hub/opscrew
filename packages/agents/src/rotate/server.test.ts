@@ -636,7 +636,7 @@ describe("rotateServices on one server", () => {
         environment: { ...postgres.environment, runner: "none" },
       });
       const { w, store } = await onServer(undefined, released);
-      // The first looks find a release that still runs.
+      // A release that started after the first look is waited for, under the hold.
       let busy = 2;
       const remote = (): RemoteExec => {
         const shell = store.remote();
@@ -645,7 +645,8 @@ describe("rotateServices on one server", () => {
           run: async (command, options) => {
             if (command !== releaseBusyScript(w.plan)) return shell.run(command, options);
             w.log.push("look");
-            return ok(`release=${busy-- > 0 ? "c".repeat(40) : "none"}\n`);
+            const runs = w.log.includes("app hold") && busy-- > 0;
+            return ok(`release=${runs ? "c".repeat(40) : "none"}\n`);
           },
         };
       };
@@ -658,7 +659,8 @@ describe("rotateServices on one server", () => {
       const fresh = (await generated(w)).dbPassword as string;
       expect(fresh).not.toBe(w.old.dbPassword);
       expect(w.log.filter((line) => line !== "look")).toEqual(["app hold", "store", "app rotate"]);
-      expect(w.log.lastIndexOf("look")).toBeGreaterThan(w.log.indexOf("app hold"));
+      const held = w.log.indexOf("app hold");
+      expect(w.log.slice(held + 1, w.log.indexOf("store"))).toEqual(["look", "look", "look"]);
       expect(store.secrets?.OPSCREW_APP_ENV).toContain(fresh);
       const [request] = w.handler.requests;
       expect(w.handler.requests).toHaveLength(1);

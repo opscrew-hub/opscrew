@@ -1,9 +1,12 @@
 // Feature 123: a changed value where the user releases the app (T12305, FR-12307): one approval for the
 // change and the start, or the command that gives the app the value is named; never a Git host.
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
 import { OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
+import { generatedValuesFile } from "../shared/app-secrets";
 import {
   FakeSecretStore,
   releasedPlan,
@@ -23,7 +26,11 @@ const OLD = fakeSecret("stripe-live-key", "released-old");
 const NEW = fakeSecret("stripe-live-key", "released-new");
 const PASSWORD = fakeSecret("generic-password", "released-db");
 const RECORDED = {
-  app: { DATABASE_URL: PASSWORD, SESSION_SECRET: PASSWORD, STRIPE_SECRET_KEY: OLD },
+  app: {
+    DATABASE_URL: `postgres://app:${PASSWORD}@db:5432/app`,
+    SESSION_SECRET: PASSWORD,
+    STRIPE_SECRET_KEY: OLD,
+  },
   build: { NEXT_PUBLIC_URL: "https://old.example.com" },
 };
 const envOf = (values: Record<string, string>) =>
@@ -49,6 +56,11 @@ async function world() {
   const store = new FakeSecretStore({ OPSCREW_APP_ENV: envOf(RECORDED.app) });
   await store.reach(w.deps);
   await writeAppValues(w.deps, plan, RECORDED);
+  await mkdir(dirname(generatedValuesFile(w.deps)), { recursive: true });
+  await writeFile(
+    generatedValuesFile(w.deps),
+    JSON.stringify({ dbPassword: PASSWORD, env: { SESSION_SECRET: PASSWORD } }),
+  );
   const handler = w.deps.approvalHandler as ScriptedApprovalHandler;
   const set = async (
     values: Record<string, string>,
@@ -133,8 +145,14 @@ describe("opscrew values where the user releases the app (123)", () => {
 
   it("shows the plan of both and changes nothing for --plan-only", async () => {
     const w = await world();
-    await w.set({ STRIPE_SECRET_KEY: NEW }, true, { planOnly: true });
-    expect(w.requests).toEqual([]);
+    // The command line's own handler for it: it shows the plan and never approves one.
+    const ask = w.handler.request.bind(w.handler);
+    w.handler.request = async (request) => {
+      w.deps.reporter.info(`${request.title}\n${request.details}`);
+      return { ...(await ask(request)), approved: false };
+    };
+    await w.failure(w.set({ STRIPE_SECRET_KEY: NEW }, true, { planOnly: true }));
+    expect((await readAppValues(w.deps))?.app.STRIPE_SECRET_KEY).toBe(OLD);
     expect(w.stored()).toContain(OLD);
     expect(w.fakes.started).toEqual([]);
     expect(w.deps.reporter.text()).toContain("Change STRIPE_SECRET_KEY of prod");

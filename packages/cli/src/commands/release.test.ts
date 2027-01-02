@@ -68,12 +68,26 @@ describe("opscrew release on the command line (123)", () => {
     expect(w.fakes.started).toHaveLength(1);
   });
 
+  it("starts the version that runs again with --again, and builds nothing", async () => {
+    const w = await project();
+    w.fakes.files = { commit: w.first, script: "5".repeat(64) };
+    w.fakes.versions = [{ digit: "b", commit: w.first, subject: "The app" }];
+    w.fakes.runs("b", w.first);
+    const planned = await w.release("--again", "--plan-only");
+    expect(planned.code, planned.errors).toBe(0);
+    expect(planned.output).toContain("nothing is built");
+    const started = await w.release("--again", "--approve", hashOf(planned.output));
+    expect(started.code, started.errors).toBe(0);
+    expect(w.fakes.started).toHaveLength(1);
+  });
+
   it("refuses what can't be meant before it asks the server", async () => {
     const w = await project();
     for (const [args, says] of [
       [["--build", "cloud"], "--build takes"],
       [["--build-memory", "2GB"], "whole number of megabytes"],
       [["--build", "computer", "--build-memory", "1024"], "--build-memory limits a build"],
+      [["--again", "--build", "server"], "--again starts the version that runs"],
       [["--plan-only", "--approve", "a".repeat(64)], "either --plan-only or --approve"],
     ] as const) {
       const { code, errors } = await w.release(...args);

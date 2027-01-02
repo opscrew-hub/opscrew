@@ -147,6 +147,12 @@ async function connect(
       path.join(home, "deploy_secrets.json"),
       JSON.stringify({ repo: "acme/shop", names: ["OPSCREW_APP_ENV"] }),
     );
+    if (options.store !== undefined) {
+      await writeFile(
+        path.join(home, "generated_values.json"),
+        JSON.stringify({ dbPassword: SESSION, env: { SESSION_SECRET: SESSION } }),
+      );
+    }
   }
   const deps = resolveMcpDeps({
     version: "0.2.15",

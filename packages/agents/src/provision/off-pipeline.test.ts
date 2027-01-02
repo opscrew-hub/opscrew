@@ -15,6 +15,7 @@ import { setEnvironment } from "../environments/set";
 import { bareKey } from "../rotate/keys-files";
 import { FakeCloudRunnerHost } from "../runners/__fixtures__/cloud-host";
 import { RunnerHost } from "../runners/__fixtures__/own-host";
+import { pipelineGoneCheck, protectionStatusLines } from "../status/server-secrets";
 import {
   createProject,
   createTestPhaseDeps,
@@ -54,7 +55,7 @@ const DEPLOYED = "d".repeat(40);
 /** The app's server: its deploy secrets, the image it runs, and the keys its deploy user takes. */
 class AppServer {
   readonly store = new FakeSecretStore(undefined, {
-    run: (command) => this.#other(command),
+    run: (command: string) => this.#other(command),
   } as never);
   /** Each key's `<type> <base64>`; `undefined` before the first login. */
   keys: string[] | undefined;
@@ -281,6 +282,17 @@ const reachable = async (w: World) =>
       : undefined) as never,
   });
 
+/** What `opscrew status` says of it, and what `opscrew verify` and `opscrew secure` check. */
+const reported = async (w: World) => {
+  const plan = await w.readPlan();
+  const check = await pipelineGoneCheck(w.deps, plan, {
+    github: { client: w.github, repo: { owner: "acme", repo: "shop" } },
+    services: w.services,
+  });
+  const lines = await protectionStatusLines(w.deps, plan, w.services);
+  return { check, status: lines.join("\n") };
+};
+
 const RUNNER = /runner/i;
 const SECRETS = /^Delete \d+ deploy secrets? from/;
 const KEY = /deploy key/i;
@@ -340,6 +352,11 @@ describe.skipIf(!findExecutable("git"))("the move off the pipeline (123, FR-1230
       expect(whole(stopped)).toContain("`opscrew provision` goes on from there.");
       // The pipeline's file is still there, and so is everything after the step that stopped.
       expect(await reachable(w)).toHaveLength(left + 1);
+      const during = await reported(w);
+      expect(during.status).toContain("may still change what runs on prod's server");
+      expect(during.status).toContain("so a push still starts it");
+      expect(during.check).toMatchObject({ id: "pipeline-gone", status: "warn" });
+      expect(during.check?.message).toContain("The protection isn't on yet");
       expect(await exists(join(w.root, (await w.readPlan()).cicd.workflowPath))).toBe(true);
 
       delete w.refuse.title;
@@ -349,8 +366,12 @@ describe.skipIf(!findExecutable("git"))("the move off the pipeline (123, FR-1230
       expect([RUNNER, SECRETS, KEY].filter((t) => asked.some((one) => t.test(one)))).toHaveLength(
         left,
       );
+      expect((await reported(w)).check?.status).toBe("warn");
       await merge(w);
       expect(await reachable(w)).toEqual([]);
+      const done = await reported(w);
+      expect(done.status).toContain("No pipeline deploys prod");
+      expect(done.check).toMatchObject({ id: "pipeline-gone", status: "pass" });
     },
     120_000,
   );

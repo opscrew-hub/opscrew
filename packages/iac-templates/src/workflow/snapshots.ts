@@ -32,7 +32,7 @@ import { extensionsAvailable, extensionsInstall } from "../catalog/postgres-exte
 import { LOGINS_LOAD_NOTE, loginsCheck, loginsLoad } from "../catalog/postgres-logins";
 import { GITEA_PROJECT, GITEA_VOLUMES } from "../gitea";
 import { IMAGES } from "../pins";
-import { versionHex, versionMark } from "../release/local-image";
+import { VERSION_MARK, versionHex } from "../release/local-image";
 import { FILES_VOLUME, HEADER_SCRIPT, SQLITE_VOLUME, UNLOCKED_DIR } from "../runtime";
 import { composeProjectShell } from "../runtime/companion-folders";
 import { companionsInOrder } from "../runtime/companions";
@@ -491,14 +491,13 @@ export const RUNNING_FILE = ".running";
 /**
  * `snapshot_running`, which prints the 64-hex digest of the version that runs, in the app's
  * folder: the one `.env` names, or on an extra server {@link RUNNING_FILE}'s; nothing when neither
- * names one by digest, or by its id where the user releases the app ({@link versionMark}). The start
+ * names one by digest, or by its id after the user's own release ({@link VERSION_MARK}). The start
  * script and the snapshot script read it alone.
  */
-export function snapshotRunning(plan: Pick<DeployPlan, "environment">): string[] {
-  const mark = versionMark(plan);
+export function snapshotRunning(): string[] {
   return shellFunction("snapshot_running", [
     "  if [ -f .env ]; then",
-    `    sed -n 's/^APP_IMAGE=.*${mark}\\([0-9a-f]\\{64\\}\\)$/\\1/p' .env`,
+    `    sed -n 's/^APP_IMAGE=.*${VERSION_MARK}\\([0-9a-f]\\{64\\}\\)$/\\1/p' .env`,
     `  elif [ -f ${RUNNING_FILE} ]; then`,
     `    sed -n 's/^[^=]*@sha256:\\([0-9a-f]\\{64\\}\\)$/\\1/p' ${RUNNING_FILE}`,
     "  fi",
@@ -1983,7 +1982,7 @@ function functionPieces(
       "  fi",
       ...partCase(parts, (part) => commands.get(part.name)?.restore ?? []),
     ]),
-    snapshot_running: snapshotRunning(plan),
+    snapshot_running: snapshotRunning(),
     snapshot_version: snapshotVersionFunction(),
     snapshot_about: shellFunction("snapshot_about", [
       '  _about_version=""',

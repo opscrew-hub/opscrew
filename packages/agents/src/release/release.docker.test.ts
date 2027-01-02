@@ -34,6 +34,7 @@ import {
 import { afterAll, describe, expect, it } from "vitest";
 import { rollback } from "../rollback";
 import { ensureDeployKey } from "../shared";
+import { generatedValuesFile } from "../shared/app-secrets";
 import { keepStoreVersion } from "../shared/secret-dates";
 import { releasedPlan, releaseProject, type ScriptedApprovalHandler, testPlan } from "../testing";
 import { checkValueChange } from "../values";
@@ -433,6 +434,10 @@ describe.skipIf(!RUN)("opscrew release over SSH (123)", () => {
         app: { MAIL_KEY: mail.old, SESSION_SECRET: session },
         build: { NPM_TOKEN: tokens.server, VITE_API_URL: "https://api.example.com" },
       });
+      await writeFile(
+        generatedValuesFile(deps),
+        JSON.stringify({ env: { SESSION_SECRET: session } }),
+      );
       await keepStoreVersion(deps.paths, {
         version: STORE_VERSION,
         updatedAt: new Date().toISOString(),
