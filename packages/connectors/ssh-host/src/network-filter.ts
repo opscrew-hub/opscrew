@@ -90,6 +90,17 @@ export interface NetworkFilterRule {
   page?: { name: string; devices: string[] } | undefined;
 }
 
+/** A network of addresses, small enough to be a part of a private one and written by its first. */
+const Ipv4NetworkSchema = z.cidrv4().refine(
+  (cidr) => {
+    const [address = "", prefix = ""] = cidr.split("/");
+    const size = 2 ** (32 - Number(prefix));
+    const first = address.split(".").reduce((sum, part) => sum * 256 + Number(part), 0);
+    return Number(prefix) >= 16 && Number(prefix) <= 30 && first % size === 0;
+  },
+  { message: "must be an IPv4 network such as 10.126.1.128/25" },
+);
+
 /**
  * The `network-filter` step's parameters (contracts/split-placement.md "ssh-host"): the interface,
  * this server's private address, and per published port the addresses that may open it (none:
@@ -102,7 +113,7 @@ export const NetworkFilterParamsSchema = z
     rules: z.array(
       z.strictObject({
         port: z.int().min(1).max(65535),
-        sources: z.array(z.union([Ipv4AddressSchema, z.cidrv4()])),
+        sources: z.array(z.union([Ipv4AddressSchema, Ipv4NetworkSchema])),
         page: z.strictObject({ name: z.string(), devices: z.array(z.string()) }).optional(),
       }),
     ),

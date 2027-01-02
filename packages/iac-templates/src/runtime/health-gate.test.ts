@@ -336,11 +336,15 @@ describe("feature 112 (T11202): health-check gate inside app-proxy", () => {
     const repoRoot = resolve(fileURLToPath(new URL("../../../../", import.meta.url)));
     expect(LB_PROVIDERS.length).toBeGreaterThanOrEqual(2);
     for (const entry of LB_PROVIDERS) {
-      const retryRe = /\b(retries|unhealthy_threshold)\s*=\s*(\d+)/;
+      // Each setting that says how many failed checks take a server out, under any provider's name.
+      const retriesIn = (tf: string) =>
+        [...tf.matchAll(/\b(?:\w*retries(?:_down)?|unhealthy_threshold)\s*=\s*(\d+)/g)].map(
+          ([, count]) => Number(count),
+        );
       const generatedMain = entry.def.terraform.loadBalancerModule?.files["main.tf"] ?? "";
-      const genMatch = retryRe.exec(generatedMain);
-      expect(genMatch, `${entry.id} generated loadBalancerModule main.tf`).not.toBeNull();
-      expect(Number(genMatch?.[2])).toBe(LB_HEALTH_CHECK_RETRIES);
+      const generated = retriesIn(generatedMain);
+      expect(generated, `${entry.id} generated loadBalancerModule main.tf`).not.toEqual([]);
+      expect(generated.every((count) => count === LB_HEALTH_CHECK_RETRIES)).toBe(true);
 
       const sourceTfPath = resolve(
         repoRoot,
@@ -351,9 +355,7 @@ describe("feature 112 (T11202): health-check gate inside app-proxy", () => {
         "main.tf",
       );
       const sourceTf = readFileSync(sourceTfPath, "utf8");
-      const srcMatch = retryRe.exec(sourceTf);
-      expect(srcMatch, `${entry.id} source load-balancer/main.tf`).not.toBeNull();
-      expect(Number(srcMatch?.[2])).toBe(LB_HEALTH_CHECK_RETRIES);
+      expect(retriesIn(sourceTf), `${entry.id} source load-balancer/main.tf`).toEqual(generated);
 
       const basePlan = providerPlan(entry.id, { withAutoscale: true, stage: "active" });
       expect(loadBalancerHealthIntervalSeconds(basePlan)).toBe(

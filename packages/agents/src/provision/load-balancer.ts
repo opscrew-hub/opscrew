@@ -203,6 +203,8 @@ export function recordedLoadBalancer(
 ): RecordedLoadBalancer | undefined {
   if (stage === "edge") return undefined;
   const prev = plan.deployment.loadBalancer;
+  // Only a server joins the private network: the load balancer is as it was.
+  if (stage === "join") return prev;
   const resolvedId = details.id ?? prev?.id;
   const certificateId = details.certificateId ?? prev?.certificateId;
   const certificateName = details.certificateName ?? prev?.certificateName;
@@ -369,7 +371,9 @@ export async function ensureLoadBalancerOriginCertificate(
     certificate: certPem,
     privateKey: keyPem,
     labels: { managed_by: "opscrew", app: plan.app.name },
-    ...(plan.target.location !== undefined ? { location: plan.target.location } : {}),
+    ...("location" in plan.target && plan.target.location !== undefined
+      ? { location: plan.target.location }
+      : {}),
     ...(loadBalancerId !== undefined ? { loadBalancerId } : {}),
   });
   await deps.audit.append({

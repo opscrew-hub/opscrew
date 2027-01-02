@@ -134,6 +134,8 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "provision/postgres-rebuild-execute.ts": { planned: 1 },
   "provision/postgres-rebuild-retire.ts": { elsewhere: 1 },
   "provision/postgres-rebuild-stage.ts": { planned: 1 },
+  // The restart is of a server that just joined, in the run that applies; its interface is planned.
+  "provision/private-network.ts": { planned: 1, applying: 1 },
   // Publishing a promotion during a Cloudflare move: its hash is in the result (`promotion`).
   "provision/promotion.ts": { planned: 1 },
   "provision/publish.ts": { applying: 3 },

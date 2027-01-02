@@ -2069,7 +2069,7 @@ async function provisionFlow(
         plan,
         plan.deployment.privateNetwork?.servers ?? {},
         outputs,
-        { plan, services, ownRun, extraOwn, command, phase },
+        { plan, services, ownRun, extraOwn, command, phase, planOnly: false },
       );
       for (const { approval } of again) {
         if (approval !== undefined) approvals.push(approvalEntry(approval));
@@ -3328,7 +3328,7 @@ async function provisionFlow(
       plan,
       { [joining.server]: joining.privateIp },
       outputs,
-      { plan, services, ownRun, extraOwn, command, phase },
+      { plan, services, ownRun, extraOwn, command, phase, planOnly: false },
     );
     for (const { approval } of interfaces) {
       if (approval !== undefined) approvals.push(approvalEntry(approval));
