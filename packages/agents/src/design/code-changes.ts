@@ -39,6 +39,15 @@ import {
 export type CodeChange = DeployPlan["codeChanges"][number];
 
 /**
+ * Whether two plans mean one change. The number of a secret's or a port's change is only its place
+ * in the list, which moves when another file's goes, so the file alone tells those apart.
+ */
+export function isSameChange(a: CodeChange, b: CodeChange): boolean {
+  const numbered = a.kind === "secret-removal" || a.kind === "port-config";
+  return a.kind === b.kind && a.path === b.path && (numbered || a.id === b.id);
+}
+
+/**
  * Repository details that are not part of `ProjectFacts` but decide which code changes are
  * needed. Collected by {@link collectCodeChangeSignals}; every field is optional and a missing
  * field falls back to a conservative default.

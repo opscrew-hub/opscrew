@@ -266,6 +266,7 @@ import {
   type CodeChangeSignals,
   collectCodeChangeSignals,
   deriveCodeChanges,
+  isSameChange,
   readScanReport,
 } from "./code-changes";
 import {
@@ -5088,9 +5089,6 @@ function keepPlanSettings(
   files: readonly string[] | undefined,
   ownServerApps?: readonly string[] | undefined,
 ): { plan: DeployPlan; added: string[]; notes: string[] } {
-  const key = (change: DeployPlan["codeChanges"][number]) =>
-    `${change.id}\u0000${change.kind}\u0000${change.path}`;
-  const statuses = new Map(previous.codeChanges.map((change) => [key(change), change.status]));
   const variables = new Map(previous.app.env.map((variable) => [variable.name, variable]));
   const userDockerfile =
     fresh.app.build?.chosen === "user" && fresh.app.build.builder === "own-dockerfile";
@@ -5214,7 +5212,12 @@ function keepPlanSettings(
     codeChanges: fresh.codeChanges.map((change) =>
       change.kind === "dockerfile" && files?.includes(change.path) === false
         ? change
-        : { ...change, status: statuses.get(key(change)) ?? change.status },
+        : {
+            ...change,
+            status:
+              previous.codeChanges.find((before) => isSameChange(before, change))?.status ??
+              change.status,
+          },
     ),
     infra: previous.infra,
     ...(previous.environment === undefined ? {} : { environment: previous.environment }),
