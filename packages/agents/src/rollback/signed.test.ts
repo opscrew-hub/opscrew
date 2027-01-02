@@ -63,7 +63,7 @@ describe("opscrew rollback --sign (123)", { timeout: 120_000 }, () => {
     expect(request?.details).toContain("the database stays as it is");
     const [tag] = await w.tags();
     expect(tag?.commit).toBe(w.first);
-    const text = await w.folder.git(["cat-file", "tag", tag?.id ?? ""], w.host);
+    const text = await w.atHost(["cat-file", "tag", tag?.id ?? ""]);
     expect(parseReleaseTagMessage(text.split("\n")[5] ?? "")?.action).toBe("rollback");
     expect(w.fakes.started).toEqual([]);
   });

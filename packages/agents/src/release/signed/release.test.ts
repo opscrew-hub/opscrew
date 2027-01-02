@@ -102,7 +102,7 @@ describe("opscrew release --sign (123)", { timeout: 120_000 }, () => {
     const [tag, ...others] = await w.tags();
     expect(others).toEqual([]);
     expect(tag).toMatchObject({ name: releaseTagName(w.plan, 1), commit: second });
-    const text = await w.folder.git(["cat-file", "tag", tag?.id ?? ""], w.host);
+    const text = await w.atHost(["cat-file", "tag", tag?.id ?? ""]);
     expect(parseReleaseTagMessage(text.split("\n")[5] ?? "")).toEqual({
       deployment: w.plan.deployment.signedReleases?.id,
       number: 1,
@@ -136,7 +136,7 @@ describe("opscrew release --sign (123)", { timeout: 120_000 }, () => {
     const first = await releaseSigned(w.deps, { sleep, commit: w.first, withoutHistory: true });
     expect(first).toMatchObject({ number: 1, waiting: true, changed: true });
     expect(w.requests[0]?.details).toContain("Running now: not known");
-    expect(w.said()).toContain("doesn't reach the server (The server did not answer)");
+    expect(w.requests[0]?.details).toContain("reach the server (The server did not answer)");
     expect(w.said()).toContain("`opscrew status` shows it where a computer reaches the server");
     expect(w.said()).toContain("/var/lib/opscrew/releases/shop/looked");
 
@@ -285,10 +285,12 @@ describe("opscrew release --sign (123)", { timeout: 120_000 }, () => {
     const handler = w.deps.approvalHandler as ScriptedApprovalHandler;
     const request = handler.request.bind(handler);
     handler.request = async (asked) => ({ ...(await request(asked)), approved: false });
+    const second = await w.folder.commit("Show prices", { "src/a.js": "2\n" });
     await failure(w.deps, { planOnly: true, commit: w.first });
     expect(await w.folder.git(["tag"])).toBe("");
     const hash = w.requests[0]?.planHash ?? "";
-    await w.signs(1, w.first, desk);
+    // Another computer took the number that plan names.
+    await w.signs(1, second, desk);
     expect((await failure(w.deps, { approved: [hash], commit: w.first })).code).toBe(
       "PLAN_HASH_MISMATCH",
     );

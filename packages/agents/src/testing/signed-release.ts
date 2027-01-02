@@ -72,12 +72,15 @@ export async function signedWorld(keys: readonly [Key, ...Key[]], plan = signedP
   await signWith(keys[0]);
   fakes.signed = { now: NOW, looked: `${NOW} Nothing new to release.`, releases: [], refusals: [] };
 
+  /** Git in the host's repository, which a Git with `safe.bareRepository=explicit` only takes by name. */
+  const atHost = (args: readonly string[]) => folder.git([`--git-dir=${host}`, ...args]);
   /** The release tags at the Git host, the newest number first. */
   const tags = async () => {
-    const all = await folder.git(
-      ["for-each-ref", "--format=%(refname:lstrip=2) %(objectname) %(*objectname)", "refs/tags"],
-      host,
-    );
+    const all = await atHost([
+      "for-each-ref",
+      "--format=%(refname:lstrip=2) %(objectname) %(*objectname)",
+      "refs/tags",
+    ]);
     return all
       .split("\n")
       .filter((line) => line !== "")
@@ -114,5 +117,5 @@ export async function signedWorld(keys: readonly [Key, ...Key[]], plan = signedP
     };
   };
   const deps = { ...w.deps, terminal: real };
-  return { ...w, deps, host, tags, takes, signWith, said: () => w.deps.reporter.text() };
+  return { ...w, deps, host, atHost, tags, takes, signWith, said: () => w.deps.reporter.text() };
 }
