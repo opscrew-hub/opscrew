@@ -294,7 +294,7 @@ dir=/srv/apps/bot
 tls=/srv/edge/tls/bot
 hold="$(if [ -f "$dir"/.snapshots/.held ]; then echo held $(cat "$dir"/.snapshots/.held); fi)"
 if [[ "$hold" == held* ]]; then
-  case "$hold" in "held rotation "*) printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${hold#held rotation }" ;; *) printf '::error::OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac
+  case "$hold" in "held rotation "*) printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${hold#held rotation }" ;; *) printf '::error::OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac
   exit 1
 fi
 if [[ "\${MODE:-deploy}" != rollback ]]; then
@@ -601,7 +601,7 @@ snapshot_new_id() {
 }
 snapshot_rotation_held() {
   _holder="held $(cat .snapshots/.held 2> /dev/null || true)"
-  case "$_holder" in "held rotation "*) printf '%sa credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "$1" "\${_holder#held rotation }" >&2; return 0 ;; esac
+  case "$_holder" in "held rotation "*) printf '%sa credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "$1" "\${_holder#held rotation }" >&2; return 0 ;; esac
   return 1
 }
 snapshot_cmd_take() {
@@ -1414,7 +1414,7 @@ set -euo pipefail
 ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -o Port=2222)
 hold="$(ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'if [ -f /srv/apps/bot/.snapshots/.held ]; then echo held $(cat /srv/apps/bot/.snapshots/.held); fi')"
 if [[ "$hold" == held* ]]; then
-  case "$hold" in "held rotation "*) printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${hold#held rotation }" ;; *) printf '::error::OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac
+  case "$hold" in "held rotation "*) printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${hold#held rotation }" ;; *) printf '::error::OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac
   exit 1
 fi
 if [[ "\${MODE:-deploy}" != rollback ]]; then
@@ -1721,7 +1721,7 @@ snapshot_new_id() {
 }
 snapshot_rotation_held() {
   _holder="held $(cat .snapshots/.held 2> /dev/null || true)"
-  case "$_holder" in "held rotation "*) printf '%sa credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "$1" "\${_holder#held rotation }" >&2; return 0 ;; esac
+  case "$_holder" in "held rotation "*) printf '%sa credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "$1" "\${_holder#held rotation }" >&2; return 0 ;; esac
   return 1
 }
 snapshot_cmd_take() {
