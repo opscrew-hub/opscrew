@@ -1202,7 +1202,7 @@ export function containerDifferences(
   ) {
     out.push({
       ...ofContainers,
-      detail: `The container that gives the load balancer's visitors their share of a canary (${CANARY_FRONT_SERVICE}) is not running on the server, so the load balancer sends nobody there. ${REDEPLOY}`,
+      detail: `The container that gives the load balancer's visitors their share of a canary (${CANARY_FRONT_SERVICE}) is not running on the server, so the load balancer sends nobody there. ${redeploy(plan)}`,
     });
   }
   return out;
