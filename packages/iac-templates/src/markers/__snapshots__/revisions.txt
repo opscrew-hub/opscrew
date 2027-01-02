@@ -53,6 +53,7 @@ gitlab-kubernetes-gke:.gitlab-ci.yml gitlab-kubernetes@2 sha256:4808e205c74248fa
 kubernetes-aks:.github/workflows/opscrew-deploy.yml gha-kubernetes@2 sha256:7428cbedc9a09887798e4732cbeebc8c6e3d2b9bbc9da6111dab24a83a20b233
 gitlab-kubernetes-aks:.gitlab-ci.yml gitlab-kubernetes@2 sha256:3caaf03c0b30ad2cd72a2e70a782397984daae662e6e7746fce319b085bfebba
 gitlab:.gitlab-ci.yml gitlab-deploy@29 sha256:6cdb0178349f3a36b696be286abcce1a8a978b7c778ce5a82a8eba27352eed33
+gitlab-root:.gitlab-ci.yml gitlab-root@1 sha256:f1fe89835b71059e61e8fa95bc0660f71cdab2dd3790301c67398a9efa80bd6d
 forgejo:.forgejo/workflows/opscrew-deploy.yml forgejo-gitea-deploy@36 sha256:1ebe6fcd9dd57444064bdbed52c93bbc4c33b4d855e355ce6c0898a74ad701e6
 gitea:.gitea/workflows/opscrew-deploy.yml forgejo-gitea-deploy@36 sha256:fe69368b48cb004a719344494a3a7d1d40fce9785d014698cefa2bfaae1819ba
 github-encrypted-env:.github/workflows/opscrew-deploy.yml gha-deploy@30 sha256:e96dc53c8a9a5dd8437a59f8c5c304605f041e5b5f6aa4f7bda82188d6db385b

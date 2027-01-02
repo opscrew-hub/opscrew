@@ -6,7 +6,8 @@
  * 2. its runner goes, from the server or from its runner machine; then
  * 3. the Git host's deploy secrets; then
  * 4. the deploy key is replaced, since the host had it or could open it; and last
- * 5. the pipeline's file goes, by pull request ({@link removePipelineFile}).
+ * 5. the pipeline itself goes, by pull request: its file, or its jobs from the file that a Git host runs
+ *    for the whole repository ({@link removePipelineFile}).
  *
  * A run that stops in between is run again: what is done is found done. Until all five are, a push may
  * still deploy the app, or whoever takes over the Git host may still reach its server, and
@@ -14,7 +15,7 @@
  */
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { inspectRunners, keyFingerprint, type RunnerFacts } from "@opscrew/connector-ssh-host";
+import { inspectRunners, type RunnerFacts } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
 import {
   errorText,
@@ -23,7 +24,6 @@ import {
   orText,
   readTextIfExists,
   upperFirst,
-  writeFileAtomic,
 } from "@opscrew/core";
 import {
   noteDeployedScript,
@@ -32,7 +32,6 @@ import {
   splitDashboardBlock,
 } from "@opscrew/iac-templates";
 import { type DeployPlan, releasedByUser, snapshotsOn } from "@opscrew/plan-schema";
-import { z } from "zod";
 import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
 import { notAlone } from "../design/no-runner";
@@ -42,11 +41,17 @@ import { releaseFacts, requireReleaseServer } from "../release/server";
 import { shortCommit } from "../release/show";
 import { rotateSshKey } from "../rotate/keys";
 import type { DeployPause } from "../shared/deploy-pause";
-import { readValidJson } from "../shared/files";
 import { trackedFiles } from "../shared/github";
+import { inRootFile, onlyOthersPipelines } from "../shared/own-pipeline";
 import { deployShell } from "../status/certificates";
 import { removePipelineScripts } from "./git-platform";
-import { type PipelineRuns, pipelineRuns } from "./off-pipeline-runs";
+import {
+  forgetPipelineKey,
+  notePipelineKey,
+  type PipelineKey,
+  pipelineKey,
+} from "./off-pipeline-key";
+import { builtFrom, runningPipeline } from "./off-pipeline-runs";
 import type { RecoveryCopy } from "./publish";
 import { placeText } from "./secrets";
 import { branchHasPipeline, lookAtServerSecrets, recordedHostCopies } from "./server-secrets";
@@ -58,45 +63,8 @@ import {
 } from "./server-secrets-move";
 import type { PlanToCome, ProvisionServices } from "./types";
 
-/** In the environment's private folder: the deploy key a pipeline could use, until it is replaced. */
-const HELD_KEY_FILE = "pipeline_key.json";
-const HeldKeySchema = z.object({ fingerprint: z.string() });
-
-type Here = Pick<PhaseDeps, "paths">;
-
-const heldKeyFile = (deps: Here) => join(deps.paths.projectHomeDir, HELD_KEY_FILE);
-
-const flagsOf = ({ paths: { root, environment, app } }: Here) =>
+const flagsOf = ({ paths: { root, environment, app } }: Pick<PhaseDeps, "paths">) =>
   commandFlags(root, environment, app);
-
-/** The fingerprint of the deploy key the last pipeline had, or could open; absent when none is known. */
-export const heldKeyFingerprint = async (deps: Here): Promise<string | undefined> =>
-  (await readValidJson(heldKeyFile(deps), HeldKeySchema))?.fingerprint;
-
-/** True while the deploy key is still the one a pipeline of this environment had, or could open. */
-async function keyStillHeld(deps: Here): Promise<boolean> {
-  const held = await heldKeyFingerprint(deps);
-  const key = await readTextIfExists(deps.paths.files.deployKeyPub);
-  return held !== undefined && key !== undefined && keyFingerprint(key) === held;
-}
-
-/** Whether a run of the move recorded the pipeline's key, which the key it made later differs from. */
-const heldKeyNoted = async (deps: Here): Promise<boolean> =>
-  (await heldKeyFingerprint(deps)) !== undefined;
-
-/** The environment has a pipeline (again), whose host gets the deploy key or can reach it. */
-export async function forgetHeldKey(deps: Here): Promise<void> {
-  await rm(heldKeyFile(deps), { force: true });
-}
-
-/** Records the deploy key as the pipeline's, unless an earlier run did: it may be a new one by now. */
-async function noteHeldKey(deps: Here): Promise<void> {
-  if (await heldKeyNoted(deps)) return;
-  const key = await readTextIfExists(deps.paths.files.deployKeyPub);
-  if (key === undefined) return;
-  const held: z.infer<typeof HeldKeySchema> = { fingerprint: keyFingerprint(key) };
-  await writeFileAtomic(heldKeyFile(deps), `${JSON.stringify(held)}\n`, { mode: 0o600 });
-}
 
 /** What is left of an environment's pipeline. */
 interface Left {
@@ -104,9 +72,11 @@ interface Left {
   runner: boolean;
   /** The Git host's deploy secrets. */
   copies: HostCopies;
-  /** The deploy key is still the one the pipeline had. */
+  /** The deploy key the pipeline had or could open has to be replaced, or its replacement isn't over. */
   key: boolean;
-  /** The pipeline's file, on the deploy branch or in this checkout. */
+  /** The server has no note of that key yet, or one of an earlier pipeline. */
+  noteKey: boolean;
+  /** The pipeline itself, on the deploy branch or in this checkout. */
   file: boolean;
 }
 
@@ -146,22 +116,46 @@ async function aloneWithRunner(
   return names.includes(plan.app.name);
 }
 
+/** What the app's server says of the pipeline's key; `undefined` without a server this computer knows. */
+async function serverKey(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  services: ProvisionServices | undefined,
+): Promise<PipelineKey | undefined> {
+  const shell = await deployShell(deps, plan, services);
+  return shell === undefined ? undefined : pipelineKey(deps, plan, shell);
+}
+
+/**
+ * Whether the server's note of the pipeline's key is still to be made. A pipeline with a runner or
+ * secrets has the key in use, whatever an earlier move noted; one whose file alone is left had its key
+ * noted before the rest went.
+ */
+const keyNotNoted = (
+  left: { runner: boolean; secrets: boolean; file: boolean },
+  key: PipelineKey | undefined,
+): boolean => left.runner || left.secrets || (left.file && key?.noted !== true);
+
+/** `path` as Git has it for this checkout's next commit, whatever a run changed on the disk since. */
+const indexText = async ({ runner, paths }: Pick<PhaseDeps, "paths" | "runner">, path: string) =>
+  (await runner.run("git", ["-C", paths.root, "show", `:${path}`])).stdout;
+
 /** @throws the Git host's own error when it doesn't say what it has. */
 async function whatIsLeft(
   deps: PhaseDeps,
   plan: DeployPlan,
   host: SecretHost,
-  runner: boolean,
+  onServer: { runner: boolean; key: PipelineKey | undefined },
 ): Promise<Left> {
   const { workflowPath } = plan.cicd;
-  return {
-    runner,
-    copies: await secretsLeftAtHost(deps, plan, host),
-    key: await keyStillHeld(deps),
-    file:
-      (await trackedFiles(deps, [workflowPath])).length > 0 ||
-      (await branchHasPipeline(deps, plan, host.defaultBranch)) === true,
-  };
+  const { runner, key } = onServer;
+  const copies = await secretsLeftAtHost(deps, plan, host);
+  const tracked = (await trackedFiles(deps, [workflowPath])).length > 0;
+  const file =
+    (tracked && !onlyOthersPipelines(plan, await indexText(deps, workflowPath))) ||
+    (await branchHasPipeline(deps, plan, host.defaultBranch)) === true;
+  const noteKey = keyNotNoted({ runner, secrets: copies.places.length > 0, file }, key);
+  return { runner, copies, key: noteKey || key?.held === true, noteKey, file };
 }
 
 /**
@@ -222,25 +216,18 @@ export async function offPipelineFollows(
 ): Promise<PlanToCome | undefined> {
   if (!releasedByUser(plan)) return undefined;
   const runner = await aloneWithRunner(deps, plan, input.services).catch(() => undefined);
-  const left = await whatIsLeft(deps, plan, input.host, runner === true);
+  const key = await serverKey(deps, plan, input.services).catch(() => undefined);
+  const left = await whatIsLeft(deps, plan, input.host, { runner: runner === true, key });
   const steps = [
     ...(left.runner ? ["the host plan that removes the app's runner from its server"] : []),
     ...(left.copies.places.length > 0 ? ["the deletion of the Git host's deploy secrets"] : []),
-    ...(left.key || !(await keyReplaced(deps, left))
-      ? ["the plan that replaces the deploy key"]
-      : []),
+    ...(left.key ? ["the plan that replaces the deploy key"] : []),
   ];
   if (steps.length === 0 && !left.file) return undefined;
   return {
     plan: "the steps that take the old pipeline away",
-    why: `The pipeline goes once the server has the deploy secrets and can take a release.${steps.length === 0 ? "" : ` The run that applies this asks for ${listText(steps)}, one after the other.`}${left.file ? " Its pull request then removes the pipeline's file." : ""}`,
+    why: `The pipeline goes once the server has the deploy secrets and can take a release.${steps.length === 0 ? "" : ` The run that applies this asks for ${listText(steps)}, one after the other.`}${left.file ? " Its pull request then removes the pipeline itself." : ""}`,
   };
-}
-
-/** Whether nothing is left to show that a pipeline had the key, or a record says it was replaced. */
-async function keyReplaced(deps: Here, left: Left): Promise<boolean> {
-  const evidence = left.runner || left.copies.places.length > 0 || left.file;
-  return !evidence || (await heldKeyNoted(deps));
 }
 
 /**
@@ -279,10 +266,11 @@ export async function takePipelineAway(
   const before =
     "The move off the pipeline stopped before its first step: a push still deploys the app.";
   const left = await at(before, async () =>
-    whatIsLeft(deps, plan, host, (await aloneWithRunner(deps, plan, services)) === true),
+    whatIsLeft(deps, plan, host, {
+      runner: (await aloneWithRunner(deps, plan, services)) === true,
+      key: await serverKey(deps, plan, services),
+    }),
   );
-  if (left.runner || left.copies.places.length > 0 || left.file) await noteHeldKey(deps);
-  left.key = await keyStillHeld(deps);
   const unread = left.copies.unread !== undefined;
   // A runner machine's part is asked for every time: it finds by itself that nothing is left.
   if (!left.runner && left.copies.places.length === 0 && !unread && !left.key && !left.file) {
@@ -293,6 +281,8 @@ export async function takePipelineAway(
     await at(before, async () => {
       const image = await requireReleases(deps, plan, services, flags);
       await noteRunningCommit(deps, plan, input, image);
+      const shell = left.noteKey ? await deployShell(deps, plan, services) : undefined;
+      if (shell !== undefined) await notePipelineKey(deps, plan, shell);
     });
     deps.reporter.step(
       `The app's server can take a release with ${release} now, so its old pipeline goes`,
@@ -310,13 +300,26 @@ export async function takePipelineAway(
   deps.reporter.step("Replacing the deploy key, which the pipeline had or could open");
   const { copy } = await at(
     `The app can be released with ${release}, and no pipeline deploys it any more. Whoever had the deploy key from the Git host can still log in to the server with it.`,
-    () =>
-      rotateSshKey(deps, plan, "deploy-key", {
-        provision: services,
-        ...(services.sleep === undefined ? {} : { sleep: services.sleep }),
-        ...(services.engine === undefined ? {} : { engine: services.engine }),
-        ...(services.remote === undefined ? {} : { remote: services.remote }),
-      }),
+    async () => {
+      const replace = () =>
+        rotateSshKey(deps, plan, "deploy-key", {
+          provision: services,
+          ...(services.sleep === undefined ? {} : { sleep: services.sleep }),
+          ...(services.engine === undefined ? {} : { engine: services.engine }),
+          ...(services.remote === undefined ? {} : { remote: services.remote }),
+        });
+      const replaced = await replace();
+      const held = async () => (await serverKey(deps, plan, services))?.held === true;
+      if (!(await held())) return replaced;
+      // That ended a replacement from before the move, which took an older key away.
+      const again = await replace();
+      if (!(await held())) return again;
+      throw new OpsCrewError(
+        "COMMAND_FAILED",
+        "The app's server still takes the deploy key its pipeline had.",
+        { hint: "Look at the deploy user's ~/.ssh/authorized_keys on the server." },
+      );
+    },
   );
   if (!copy.changed) {
     if (copy.warning !== undefined) deps.reporter.warn(deps.redactor.redact(copy.warning));
@@ -364,8 +367,9 @@ async function requireReleases(
 }
 
 /**
- * Notes on the server which commit its pipeline last deployed, so that the first release can list what
- * changed since. A deploy that still runs stops the move: it needs what the next steps take away.
+ * Stops the move while a deploy still runs, which needs what the next steps take away. Then notes on the
+ * server which commit the running `image` was built from, so that the first release can list what changed
+ * since; nothing without an `image`, whose commit is known.
  */
 async function noteRunningCommit(
   deps: PhaseDeps,
@@ -373,30 +377,39 @@ async function noteRunningCommit(
   input: OffPipelineInput,
   image: string | undefined,
 ): Promise<void> {
-  let runs: PipelineRuns;
+  const why = (error: unknown) => errorText(error).replace(/\.$/, "");
+  let running: string | undefined;
   try {
-    runs = await pipelineRuns(deps, plan, input.host);
+    running = await runningPipeline(deps, plan, input.host);
   } catch (error) {
     deps.reporter.warn(
       deps.redactor.redact(
-        `OpsCrew couldn't ask ${hostNameOf(input.host)} for the pipeline's runs (${errorText(error).replace(/\.$/, "")}). Make sure that no deploy runs before you approve the next step.${image === undefined ? "" : " Your first release won't be able to list what changed since the last deploy."}`,
+        `OpsCrew couldn't ask ${hostNameOf(input.host)} for the pipeline's runs (${why(error)}). Make sure that no deploy runs before you approve the next step.`,
       ),
     );
-    return;
   }
-  if (runs.running !== undefined) {
+  if (running !== undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `A run of the app's pipeline isn't over yet (${runs.running}).`,
+      `A run of the app's pipeline isn't over yet (${running}).`,
       { hint: "Let it end first." },
     );
   }
-  if (image === undefined || runs.deployed === undefined) return;
-  const shell = await deployShell(deps, plan, input.services);
-  const noted = await shell?.run(noteDeployedScript(plan, image, runs.deployed));
-  if (noted?.exitCode !== 0) {
+  if (image === undefined) return;
+  const commit = await builtFrom(deps, plan, input.host, image).catch((error: unknown) => {
     deps.reporter.warn(
-      "OpsCrew couldn't note on the server which commit runs there, so your first release won't be able to list what changed since.",
+      deps.redactor.redact(
+        `OpsCrew couldn't ask ${hostNameOf(input.host)} which commit the running version is (${why(error)}).`,
+      ),
+    );
+    return undefined;
+  });
+  const shell = commit === undefined ? undefined : await deployShell(deps, plan, input.services);
+  const noted =
+    commit === undefined ? undefined : await shell?.run(noteDeployedScript(plan, image, commit));
+  if (commit === undefined || noted?.exitCode !== 0) {
+    deps.reporter.info(
+      "Nothing on the server says which commit its version is, so your first release can't list what changed since.",
     );
     return;
   }
@@ -407,17 +420,18 @@ async function noteRunningCommit(
     phase: input.phase,
     target: "server",
     decision: "allow",
-    detail: runs.deployed,
+    detail: commit,
   });
   deps.reporter.info(
-    `The pipeline last deployed ${shortCommit(runs.deployed)}, so your first release lists what changed since.`,
+    `The server runs ${shortCommit(commit)}, so your first release lists what changed since.`,
   );
 }
 
 /**
  * Step 5: deletes the pipeline's file in this checkout, with the scripts only it ran, and answers their
  * paths for the pull request. An edited one goes too, since it deploys as well, and the pull request
- * shows it. Nothing for an environment with a pipeline.
+ * shows it. The one file a Git host runs for the whole repository stays, written again without this
+ * deploy (`renderRootPipeline`). Nothing for an environment with a pipeline.
  */
 export async function removePipelineFile(
   deps: PhaseDeps,
@@ -426,21 +440,29 @@ export async function removePipelineFile(
 ): Promise<string[]> {
   if (!releasedByUser(plan)) return [];
   const { workflowPath } = plan.cicd;
-  if ((await trackedFiles(deps, [workflowPath])).length === 0) return [];
+  if (inRootFile(plan) || (await trackedFiles(deps, [workflowPath])).length === 0) return [];
   const file = join(deps.paths.root, workflowPath);
   // Already deleted here by a run that stopped before its commit: as Git has it.
-  const text =
-    (await readTextIfExists(file)) ??
-    (await deps.runner.run("git", ["-C", deps.paths.root, "show", `:${workflowPath}`])).stdout;
+  const text = (await readTextIfExists(file)) ?? (await indexText(deps, workflowPath));
   await rm(file, { force: true });
   return [workflowPath, ...(await removePipelineScripts(deps, text, kept))];
 }
 
-/** The way back: deletes the release script of an environment that has a pipeline again. */
-export async function removeReleaseScript(deps: PhaseDeps, plan: DeployPlan): Promise<string[]> {
+/**
+ * The way back: deletes the release script of an environment that has a pipeline again, and the server's
+ * note of the key that an earlier pipeline had.
+ */
+export async function removeReleaseScript(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  services: ProvisionServices,
+): Promise<string[]> {
   if (releasedByUser(plan)) return [];
   const path = releaseScriptPath(plan);
   if ((await trackedFiles(deps, [path])).length === 0) return [];
+  const shell = await deployShell(deps, plan, services);
+  // A note that stays is made anew by the next move, as long as the pipeline's runner is there.
+  if (shell !== undefined) await forgetPipelineKey(plan, shell).catch(() => undefined);
   await rm(join(deps.paths.root, path), { force: true });
   return [path];
 }
@@ -497,6 +519,7 @@ export async function reachLeft(
     const shell = await deployShell(deps, plan, services);
     return shell === undefined ? undefined : (await runnersOn(services, shell)).runners;
   });
+  const key = await ask("which keys log in to the server", () => serverKey(deps, plan, services));
   const places = await ask("whether the Git host has deploy secrets", async () => {
     if (host === undefined) return recordedHostCopies(deps, plan);
     const found = await secretsLeftAtHost(deps, plan, host);
@@ -511,9 +534,13 @@ export async function reachLeft(
   const names = (runners ?? []).map(({ app }) => `"${app}"`);
   // Before the move's first step nothing is recorded yet: the pipeline's key is the one in use.
   const held =
-    (await keyStillHeld(deps)) ||
-    (!(await heldKeyNoted(deps)) &&
-      (names.length > 0 || (places ?? []).length > 0 || file === true));
+    key !== undefined &&
+    (key.held || (!key.noted && (names.length > 0 || (places ?? []).length > 0 || file === true)));
+  if (key !== undefined && key.others.length > 0) {
+    unknown.push(
+      `whose ${key.others.length === 1 ? "key" : "keys"} ${listText(key.others)} ${key.others.length === 1 ? "is, which logs" : "are, which log"} in to the server too`,
+    );
+  }
   const left = [
     ...(names.length === 0
       ? []
@@ -523,7 +550,9 @@ export async function reachLeft(
     ...((places ?? []).length === 0
       ? []
       : [`the Git host still has deploy secrets: ${listText(places ?? [])}`]),
-    ...(held ? ["the deploy key is still the one the old pipeline had or could open"] : []),
+    ...(held
+      ? ["the deploy key the old pipeline had or could open isn't replaced on the server yet"]
+      : []),
     ...(file === true ? [`${workflowPath} is still on ${branch}, so a push still starts it`] : []),
   ];
   return {
@@ -545,6 +574,6 @@ export async function protectionText(
   return [
     `Whoever takes over the Git host may still change what runs on ${name}'s server:`,
     ...left.map((line) => `  - ${upperFirst(line)}.`),
-    `\`opscrew provision${await flagsOf(deps)}\` takes away what is left, and merging its pull request the pipeline's file.`,
+    `\`opscrew provision${await flagsOf(deps)}\` takes away what is left, and merging its pull request the pipeline itself.`,
   ].join("\n");
 }

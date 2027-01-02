@@ -8,7 +8,6 @@
  */
 import { listText, OpsCrewError, readTextIfExists, toPosixRelative } from "@opscrew/core";
 import {
-  PIPELINES,
   RELEASE_REF,
   type ReleaseRun,
   releaseReceiveCommand,
@@ -16,11 +15,11 @@ import {
   releaseRepositoryScript,
 } from "@opscrew/iac-templates";
 import { type DeployPlan, parseArtifact, releasedByUser } from "@opscrew/plan-schema";
-import { parse } from "yaml";
 import { hashListed } from "../app-control/plan";
 import type { PhaseDeps } from "../context";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { requireGitRepo } from "../shared";
+import { deploysEnvironment } from "../shared/own-pipeline";
 import { asLastProvisioned, onlyRecordsDiffer } from "../shared/provisioned-plan";
 import { type ReleaseFactsShown, type Running, releaseHash, releaseRequest } from "./approval";
 import { buildOnComputer } from "./build/computer";
@@ -176,44 +175,19 @@ export async function runningNow(
   return { kind: "known", ...(await comparedWith(commits, running, commit)) };
 }
 
-/** The jobs and steps called `name` in a parsed pipeline: by their key, or by their `name`. */
-function jobsNamed(node: unknown, name: string): unknown[] {
-  if (typeof node !== "object" || node === null) return [];
-  const own = (node as { name?: unknown }).name === name ? [node] : [];
-  return [
-    ...own,
-    ...Object.entries(node).flatMap(([key, value]) =>
-      key === name ? [value] : jobsNamed(value, name),
-    ),
-  ];
-}
-
 /**
- * The pipeline's file that deployed the environment before, when `commit` still has it. Where the Git
- * host's pipeline has a deploy job of a known name, only this environment's own job counts: the same
- * file can hold or include another environment's, and the user's own.
+ * The pipeline's file that deployed the environment before, when `commit` still has it
+ * ({@link deploysEnvironment}).
  */
 export async function oldPipeline(
   plan: DeployPlan,
   commits: Pick<Commits, "files" | "texts">,
   commit: string,
 ): Promise<string | undefined> {
-  const { workflowPath, provider } = plan.cicd;
+  const { workflowPath } = plan.cicd;
   const entries = (await commits.files(commit)).filter(({ path }) => path === workflowPath);
   const text = (await commits.texts(entries)).get(workflowPath);
-  const ours = (part: string) => /opscrew/i.test(part);
-  if (text === undefined || !ours(text)) return undefined;
-  const job = PIPELINES[provider].deployJob?.name(plan);
-  if (job === undefined) return workflowPath;
-  let pipeline: unknown;
-  try {
-    pipeline = parse(text, { logLevel: "error" });
-  } catch {
-    // Nobody can say which jobs such a file has: better one warning too many.
-    return workflowPath;
-  }
-  const found = jobsNamed(pipeline, job);
-  return found.some((part) => ours(JSON.stringify(part) ?? "")) ? workflowPath : undefined;
+  return text !== undefined && deploysEnvironment(plan, text) ? workflowPath : undefined;
 }
 
 /** `paths` for a warning, the rest of a long list counted. */

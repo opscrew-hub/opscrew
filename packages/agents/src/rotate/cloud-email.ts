@@ -393,7 +393,7 @@ export async function rotateCloudEmail(
       }
 
       // Step 3: Deploy with the new credentials while old key(s) remain active.
-      const run = await dispatchAndFollow(deps, github, {
+      const run = await dispatchAndFollow(deps, plan, github, {
         workflowFile: workflow,
         ref: plan.cicd.branch,
         inputs: {},

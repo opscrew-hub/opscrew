@@ -44,6 +44,7 @@ import {
   type HostPlanOutcome,
   type HostPlanStep,
 } from "../shared/host-plan";
+import { onlyOthersPipelines } from "../shared/own-pipeline";
 import {
   endStoreMove,
   keepStoreVersion,
@@ -537,8 +538,8 @@ export async function recordedHostCopies(
 
 /**
  * Whose deploy secrets the pipeline on the deploy branch reads, as the Git host has it: the app's
- * server's `store`, the Git `host`'s, or `none` without a pipeline there; `undefined` when the branch
- * can't be read.
+ * server's `store`, the Git `host`'s, or `none` without a pipeline of this environment there;
+ * `undefined` when the branch can't be read.
  */
 async function branchReads(
   deps: Pick<PhaseDeps, "paths" | "runner">,
@@ -549,6 +550,8 @@ async function branchReads(
   if (sha === undefined) return undefined;
   const pipeline = await readWorkflowScripts(plan, read);
   if (pipeline === undefined) return "none";
+  const file = (await read(plan.cicd.workflowPath)) ?? "";
+  if (onlyOthersPipelines(plan, file)) return "none";
   return pipeline.includes(DEPLOY_SECRETS_STORE) ? "store" : "host";
 }
 

@@ -43,6 +43,7 @@ import { requestApproval } from "../shared/approvals";
 import { followDeploy } from "../shared/deploy-run";
 import { type EngineFactory, infrastructureOutputs } from "../shared/engine";
 import { codeOf, continued } from "../shared/errors";
+import { startCheckWorkflow } from "../shared/start-run";
 import { requireFirstAppHere } from "../shares/reference";
 import { type DeployReads, requireDeploysGo } from "./deploys";
 import { replaceDeployKeyObject } from "./infra";
@@ -400,7 +401,8 @@ function auditChange(deps: PhaseDeps, holder: KeyHolder, action: string): Promis
 /** Starts the scheduled check's workflow on the default branch and follows its run to success. */
 async function checkRun(deps: PhaseDeps, github: SshKeyGitHub, again: string): Promise<void> {
   const { api, owner, repo, defaultBranch } = github;
-  const started = await api.dispatchWorkflow(
+  const started = await startCheckWorkflow(
+    api,
     owner,
     repo,
     CHECK_WORKFLOW_FILE,

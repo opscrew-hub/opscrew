@@ -5,7 +5,9 @@
  */
 import { listText, OpsCrewError, type ProjectPaths } from "@opscrew/core";
 import { type DeployPlan, releasedByUser } from "@opscrew/plan-schema";
+import { appFlag } from "../apps/choice";
 import { sharedPreviewsOn } from "../previews/host";
+import { commandFlags } from "./choice";
 import { promotedFrom } from "./cluster-promotion";
 
 /**
@@ -21,13 +23,14 @@ export async function requireNoDependents(
 ): Promise<void> {
   if (!releasedByUser(plan)) return;
   const name = paths.environment;
+  const ofApp = await appFlag(paths.root, paths.app);
   const [first, ...others] = await promotedFrom(paths, name);
   if (first !== undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `${listText([first, ...others])} ${others.length === 0 ? "is" : "are"} promoted from ${name}, and a promotion takes the image ${name}'s pipeline built: with environment.runner "none" there is no such pipeline yet. ${unchanged}`,
       {
-        hint: `Give ${others.length === 0 ? "it" : "each"} a branch of its own first (\`opscrew env set ${first} --from main --branch <branch>\`), then run the command again.`,
+        hint: `Give ${others.length === 0 ? "it" : "each"} a branch of its own first (\`opscrew env set ${first}${ofApp} --from main --branch <branch>\`), then run the command again.`,
       },
     );
   }
@@ -37,7 +40,7 @@ export async function requireNoDependents(
       "PHASE_PRECONDITION",
       `The previews of the ${previews.name} environment run on ${name}'s server, and they run pull requests' code there: whoever takes over the Git host could change what runs on it, which environment.runner "none" is there to prevent. ${unchanged}`,
       {
-        hint: `Remove them first with \`opscrew destroy --env ${previews.name}\` and \`opscrew env remove ${previews.name}\`, then run the command again.`,
+        hint: `Remove them first with \`opscrew destroy${ofApp} --env ${previews.name}\` and \`opscrew env remove ${previews.name}${ofApp}\`, then run the command again.`,
       },
     );
   }
@@ -59,19 +62,23 @@ export function requirePipelineSource(
 
 /**
  * Stops what only an environment with a deploy pipeline can do yet, by name and before anything
- * changes: `what` completes "OpsCrew can't … an app that you release yourself yet".
+ * changes: `what` completes "OpsCrew can't … an app that you release yourself yet". `plan` is
+ * `environment`'s, of the app and repository `paths` belong to.
  */
-export function requirePipeline(
+export async function requirePipeline(
+  paths: Pick<ProjectPaths, "root" | "app" | "environment">,
   plan: Pick<DeployPlan, "environment">,
-  environment: string,
   what: string,
-): void {
+  environment: string = paths.environment,
+): Promise<void> {
   if (!releasedByUser(plan)) return;
+  const ofApp = await appFlag(paths.root, paths.app);
+  const flags = await commandFlags(paths.root, environment, paths.app);
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
     `OpsCrew can't ${what} yet where you release the app yourself (environment.runner "none" of ${environment}): a deploy pipeline does part of it. Nothing was changed.`,
     {
-      hint: `Give ${environment} its pipeline back first (\`opscrew env set ${environment} --runner server\`, then \`opscrew provision\`), and take it away again once this is done.`,
+      hint: `Give ${environment} its pipeline back first (\`opscrew env set ${environment}${ofApp} --runner server\`, then \`opscrew provision${flags}\`), and take it away again once this is done.`,
     },
   );
 }

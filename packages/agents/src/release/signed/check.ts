@@ -19,9 +19,8 @@ import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../../context";
 import type { HostDifference } from "../../drift/host";
 import { commandFlags } from "../../environments/choice";
-import { heldKeyFingerprint } from "../../provision/off-pipeline";
 import { checkResult } from "../../shared/check-results";
-import { type SignedReleasesServices, signedReleasesServer } from "./setup";
+import { pipelineKeys, type SignedReleasesServices, signedReleasesServer } from "./setup";
 
 export interface SignedReleasesCheck {
   /** What isn't as it was approved, each as a few words. */
@@ -48,7 +47,6 @@ export async function checkSignedReleases(
   }
   const files = signedReleaseFiles(plan, { ...record, deployment: record.id });
   const own = await readTextIfExists(deps.paths.files.deployKeyPub);
-  const old = await heldKeyFingerprint(deps);
   const findings =
     own === undefined
       ? []
@@ -56,7 +54,7 @@ export async function checkSignedReleases(
           {
             app: plan.app.name,
             deployKey: keyFingerprint(own),
-            oldKeys: old === undefined ? [] : [old],
+            oldKeys: await pipelineKeys(deps, plan, services),
           },
           look,
         );

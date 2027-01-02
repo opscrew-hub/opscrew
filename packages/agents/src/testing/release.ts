@@ -16,7 +16,12 @@ import type {
   StreamRunner,
 } from "@opscrew/contracts";
 import { NodeCommandRunner, OpsCrewError } from "@opscrew/core";
-import { type RunKind, releaseFactsScript, releaseVersionsScript } from "@opscrew/iac-templates";
+import {
+  type RunKind,
+  releaseFactsScript,
+  releaseVersionsScript,
+  serverLoginsScript,
+} from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { deploymentFiles, recordedRenderContext } from "../provision/render";
 import { testFolder } from "../publish/__fixtures__/repo";
@@ -230,6 +235,8 @@ export class ReleaseFakes implements CommandRunner, StreamRunner {
   versions: FakeVersion[] = [];
   /** The commit whose deployment files run, and the SHA-256 of its release script. */
   files: { commit: string; script: string } | undefined;
+  /** The lines of the deploy user's authorized_keys. */
+  logins: string[] = [];
   /** The repository the server has a copy of. */
   root: string | undefined;
   readonly #real = new NodeCommandRunner();
@@ -288,6 +295,9 @@ export class ReleaseFakes implements CommandRunner, StreamRunner {
           .map(([name, value]) => `${name}=${value}\n`)
           .join(""),
       );
+    }
+    if (script === serverLoginsScript(this.#plan)) {
+      return ok([...this.logins.map((line) => `login=${line}`), "read=yes", ""].join("\n"));
     }
     if (script === releaseVersionsScript(this.#plan)) {
       const running = /sha256-([0-9a-f]{64})$/.exec(this.facts.image ?? "")?.[1];

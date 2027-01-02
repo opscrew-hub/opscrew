@@ -34,6 +34,8 @@ export class FakeSignedServer {
   /** More keys of the login deploy, by fingerprint. */
   otherKeys: string[] = [];
   deployKey = "";
+  /** The fingerprint that is noted there as the old pipeline's key. */
+  pipelineKey: string | undefined;
   clockAhead = 0;
   looks = 0;
   looked = "Nothing new to release.";
@@ -56,6 +58,9 @@ export class FakeSignedServer {
         const at = (seconds: number) =>
           new Date(Date.UTC(2027, 0, 2, 3, 4, seconds)).toISOString().replace(".000", "");
         return ok(`${at(this.looks)}\n${at(this.looks < 3 ? 0 : 3)} ${this.looked}\n`);
+      }
+      if (command.includes("pipeline=")) {
+        return ok(`${this.pipelineKey === undefined ? "" : `pipeline=${this.pipelineKey}\n`}read=yes\n`);
       }
       return ok(command.includes("signed-releases.look") ? this.#look() : "root\n");
     },

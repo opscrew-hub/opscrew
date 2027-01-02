@@ -2989,6 +2989,15 @@ export function renderWorkflowFiles(
 }
 
 /**
+ * What stays of the repository's one pipeline file where the user releases the environment whose
+ * deploy was in it (`rootFile` of `PIPELINES`): nothing for every other plan, and where no such file is.
+ */
+export function renderRootPipeline(plan: DeployPlan): RenderedFile[] {
+  const root = releasedByUser(plan) ? PIPELINES[plan.cicd.provider].rootFile?.() : undefined;
+  return root?.path === plan.cicd.workflowPath ? [root] : [];
+}
+
+/**
  * The server deploy's workflow and, when `split` (GitHub Actions), the files of its deploy steps'
  * long scripts ({@link moveLongRuns}), under `<artefactsFolder>/deploy-steps`: per app and
  * environment. Their folder joins the push trigger's paths.

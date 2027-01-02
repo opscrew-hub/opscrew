@@ -1783,7 +1783,7 @@ export async function runGameMigration(
 ): Promise<RunGameMigrationResult> {
   // 1. Load working-copy destination plan and source plan from deploy branch.
   const destination = await readDestinationPlan(deps.paths.files.plan);
-  requirePipeline(destination, deps.paths.environment, "move a game between Docker and LinuxGSM");
+  await requirePipeline(deps.paths, destination, "move a game between Docker and LinuxGSM");
   const recorded = gameServerMigrationOf(destination);
   const branch =
     options.branch ?? workflowBranch(destination, options.defaultBranch ?? destination.cicd.branch);

@@ -24,6 +24,7 @@ import {
   gitlabJobId,
   gitlabSecretsScope,
   renderGitLabPipeline,
+  renderGitLabRoot,
 } from "./gitlab";
 
 /** GitHub's own renderers, which a host whose workflow is GitHub's adapted needs too. */
@@ -91,6 +92,12 @@ export interface GitHostPipeline extends GitHostFacts {
    * the commit and the ref's branch. Absent elsewhere.
    */
   forgeRunRecord?: ForgeRunRecord;
+  /**
+   * The one pipeline file the platform runs, without a deploy in it, which then only includes the
+   * other apps' and environments' files: what stays of it where the user releases the first app's
+   * prod. Absent where every environment's file runs by itself.
+   */
+  rootFile?(): RenderedFile;
   /** The deploy job; absent where a run that skipped a job is no success. */
   deployJob?: DeployJobFacts;
   /** The jobs that use a preview environment's key, by their names; absent without previews there. */
@@ -139,6 +146,7 @@ export const PIPELINES: Readonly<Record<CicdProvider, GitHostPipeline>> = {
     previewJobs: (plan) => ["preview_up", "preview_down"].map((id) => gitlabJobId(plan, id)),
     checksHoldSince: { template: "gitlab-deploy", revision: 29 },
     render: (plan, ctx) => [renderGitLabPipeline(plan, ctx)],
+    rootFile: renderGitLabRoot,
     image: (plan, repository) => {
       // A self-managed instance's registry, as the platform's `containerImage` names it.
       const instance = normalizeHost(plan.cicd.host, defaultHost(plan)).replace(/:\d+$/, "");

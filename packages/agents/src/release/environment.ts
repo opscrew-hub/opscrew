@@ -52,7 +52,7 @@ export async function openRun(
   return { run, facts };
 }
 
-/** What a start without a build needs. @throws OpsCrewError before the environment's first release. */
+/** What a start without a build needs. @throws OpsCrewError unless a release started what runs. */
 export function requireReleased(
   run: Pick<Run, "environment" | "flags">,
   { files, running }: ReleasedVersions,
@@ -61,7 +61,7 @@ export function requireReleased(
 ): { files: { commit: string; scriptSha256: string }; running: string } {
   if (files !== undefined && running !== undefined) return { files, running };
   throw refuse(
-    `Nothing was released to ${run.environment} from your computer yet, so its server has no deployment files to ${what} with.`,
+    `No release from your computer started the version that ${run.environment} runs, so its server has no deployment files to ${what} with.`,
     `Run \`opscrew release${run.flags}\` first.`,
   );
 }

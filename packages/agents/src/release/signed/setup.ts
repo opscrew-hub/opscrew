@@ -34,7 +34,7 @@ import {
 import { APP_SERVER, type DeployPlan, type SigningKey, signingKeyBody } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../../context";
-import { heldKeyFingerprint } from "../../provision/off-pipeline";
+import { notedPipelineKey } from "../../provision/off-pipeline-key";
 import type { ServerSecretsServices } from "../../provision/server-secrets";
 import type { ProvisionServices } from "../../provision/types";
 import { readValidJson } from "../../shared/files";
@@ -46,6 +46,7 @@ import {
 } from "../../shared/host-plan";
 import { loginShell } from "../../shared/servers";
 import { hostKeyFingerprint } from "../../shared/wait";
+import { deployShell } from "../../status/certificates";
 import { buildInputs } from "../build/values";
 import { harmless } from "../show";
 import {
@@ -253,6 +254,17 @@ async function tryKeys(
   );
 }
 
+/** The key that the old pipeline had, as the app's server notes it. */
+export async function pipelineKeys(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  services: SignedReleasesServices | undefined,
+): Promise<string[]> {
+  const shell = await deployShell(deps, plan, services ?? {});
+  const noted = shell === undefined ? undefined : await notedPipelineKey(plan, shell);
+  return noted === undefined ? [] : [noted];
+}
+
 /** The one key that may open the login deploy. */
 async function deployKeyFingerprint(deps: Pick<PhaseDeps, "paths">): Promise<string> {
   const key = await readTextIfExists(deps.paths.files.deployKeyPub);
@@ -324,7 +336,7 @@ export async function ensureSignedReleases(
     knownHosts: repository.knownHosts,
     deployment: id,
   });
-  const old = await heldKeyFingerprint(deps);
+  const oldKeys = await pipelineKeys(deps, plan, input.services);
   const hostPlan = planSignedReleases(
     {
       app,
@@ -346,7 +358,7 @@ export async function ensureSignedReleases(
       repository: repository.url,
       hostKeys: repository.fingerprints,
       deployKey: await deployKeyFingerprint(deps),
-      oldKeys: old === undefined ? [] : [old],
+      oldKeys,
     },
     look,
   );

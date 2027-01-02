@@ -210,7 +210,7 @@ export interface ReleasedVersion {
 export interface ReleasedVersions {
   /**
    * The commit whose deployment files the app runs with, and the SHA-256 of its release script; absent
-   * before the first release.
+   * while no release from here started the running version.
    */
   files?: { commit: string; scriptSha256: string };
   /** The running image's id. */

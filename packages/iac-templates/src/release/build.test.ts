@@ -362,7 +362,11 @@ describe.skipIf(!POSIX)("the server's shell", () => {
         '  case "$*" in',
         `    *Created*" ${id("1")}") return 1 ;;`,
         "    *Created*) echo 2027-01-02T03:04:05Z ;;",
-        `    *registry*) echo "${id("1")} ${old}" ;;`,
+        "    *Labels*hostile*) cat label ;;",
+        `    *hostile*) echo "${id("5")}" ;;`,
+        // A GitHub workflow's image has no label with its commit.
+        `    *Labels*registry*) echo "${id("1")} " ;;`,
+        `    *registry*) echo "${id("1")}" ;;`,
         '    *) _last="${*##*sha256-}"; echo "sha256:$_last" ;;',
         "  esac",
         "}",
@@ -378,7 +382,7 @@ describe.skipIf(!POSIX)("the server's shell", () => {
       };
       const starts = (release: ReleaseRun, digit: string) => {
         const script = releaseStartScript(plan, release);
-        const before = script.slice(script.indexOf("_ran="), script.indexOf("\n(\n"));
+        const before = script.slice(script.indexOf("is_commit()"), script.indexOf("\n(\n"));
         const after = script.slice(
           script.indexOf('if [ -s "$run/image" ]; then'),
           script.indexOf("cd / && rm -rf"),
@@ -392,9 +396,11 @@ describe.skipIf(!POSIX)("the server's shell", () => {
           .split("\n")
           .slice(0, -1);
 
-      writeFileSync(join(folder, ".env"), "APP_IMAGE=registry.example.com/shop@sha256:x\n");
+      const pipelines = "registry.example.com/shop@sha256:x";
+      writeFileSync(join(folder, ".env"), `APP_IMAGE=${pipelines}\n`);
+      shell([noteDeployedScript(plan, pipelines, old)]);
       // Nothing was released yet, so nothing says whose files run.
-      expect(versions()).toEqual([`running=${id("1")} ${old}`]);
+      expect(versions()).toEqual([`running=${id("1")}`]);
       starts({ ...run({ id: id("2") }), commit: one }, "2");
       starts({ ...run({ id: id("3") }), commit: two }, "3");
       const back: ReleaseRun["start"] = { what: "rollback", commit: one };
@@ -402,9 +408,9 @@ describe.skipIf(!POSIX)("the server's shell", () => {
       const sum = spawnSync("sha256sum", { input: "echo two\n", encoding: "utf8" }).stdout;
       // The version gone back to keeps its place, so the next one back is the one before it.
       expect(versions().map((line) => line.replace(/ \d{10} /, " "))).toEqual([
+        `running=${id("2")}`,
         `files=${two}`,
         `script=${sum.slice(0, 64)}`,
-        `running=${id("2")}`,
         `version=${id("3")} release ${two} 2027-01-02T03:04:05Z Two`,
         `version=${id("2")} release ${one} 2027-01-02T03:04:05Z One | and a half`,
         `version=${id("1")} before ${old} - A pipeline's`,
@@ -412,6 +418,30 @@ describe.skipIf(!POSIX)("the server's shell", () => {
       expect(shell([releasedFileScript(plan, one, "opscrew/runtime/release.sh")])).toBe(
         "echo one\n",
       );
+
+      // A pipeline deployed since: the files kept here are an older version's, not the running one's.
+      writeFileSync(join(folder, ".env"), `APP_IMAGE=${pipelines}\n`);
+      const since = versions();
+      expect(since[0]).toBe(`running=${id("1")}`);
+      expect(since.join("\n")).not.toMatch(/^(?:files|script)=/m);
+      starts({ ...run({ id: id("4") }), commit: two }, "4");
+      expect(versions()).toContain(`files=${two}`);
+
+      // A label is its builder's own text, and dash's echo makes lines of its "\\n" (finding 31).
+      const history = join(folder, ".opscrew-release/history");
+      const kept = readFileSync(history, "utf8");
+      const forged = `1 release ${id("9")} ${one}`;
+      for (const label of [`${old}\\n${forged}`, `${old}\n${forged}`, "HEAD", "a".repeat(41)]) {
+        writeFileSync(join(folder, "label"), `${label}\n`);
+        writeFileSync(join(folder, ".env"), "APP_IMAGE=hostile.example/shop@sha256:x\n");
+        expect(shell([releaseFactsScript(plan)])).toMatch(/^running=\nstarted=/m);
+        writeFileSync(history, kept);
+        starts({ ...run({ id: id("6") }), commit: two }, "6");
+        const added = readFileSync(history, "utf8").slice(kept.length);
+        expect(added.replace(/^\d{10} /gm, "")).toBe(
+          `before ${id("5")} -\nrelease ${id("6")} ${two}\n`,
+        );
+      }
     });
   });
 });

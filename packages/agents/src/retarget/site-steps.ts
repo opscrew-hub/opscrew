@@ -68,6 +68,7 @@ import { behindLogin, discard, visit } from "../shared/access";
 import { requireDeploysRun } from "../shared/deploy-pause";
 import { deployWaitMs } from "../shared/deploy-run";
 import { codeOf, hintOf, reasonOf } from "../shared/errors";
+import { startWorkflow } from "../shared/start-run";
 import { runningVersions, versionBuild } from "../status/site";
 import { planBounded, planThenApply } from "./plans";
 import { auditStep, moveOf, recordApply, saveMove, savePlan, waitsOf } from "./session";
@@ -463,15 +464,24 @@ export async function runDeployWorkflow(
   deps.reporter.step(`Running the deploy workflow (${workflowFile} on ${ref}) ${texts.purpose}`);
   let run: Awaited<ReturnType<RetargetGitHubApi["waitForWorkflowRun"]>>;
   try {
-    const { runId } = await api.dispatchWorkflow(owner, repo, workflowFile, ref, inputs, () =>
-      deps.audit.append({
-        kind: "provider-call",
-        actor: "opscrew",
-        action: "dispatch workflow",
-        phase,
-        target: `${owner}/${repo}`,
-        detail: `${workflowFile} on ${ref}`,
-      }),
+    const { runId } = await startWorkflow(
+      deps,
+      plan,
+      api,
+      owner,
+      repo,
+      workflowFile,
+      ref,
+      inputs,
+      () =>
+        deps.audit.append({
+          kind: "provider-call",
+          actor: "opscrew",
+          action: "dispatch workflow",
+          phase,
+          target: `${owner}/${repo}`,
+          detail: `${workflowFile} on ${ref}`,
+        }),
     );
     run = await api.waitForWorkflowRun(owner, repo, {
       workflowFile,

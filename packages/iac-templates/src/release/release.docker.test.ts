@@ -26,14 +26,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { afterAll, describe, expect, it } from "vitest";
-import { docker, hasImage } from "../__fixtures__/docker";
+import { docker } from "../__fixtures__/docker";
 import { testContext, testPlan } from "../__fixtures__/plans";
-import { serviceSpec } from "../catalog";
-import { IMAGES } from "../pins";
 import { renderCompose, renderEdgeSite, renderRuntimeFiles } from "../runtime";
 import { withBuild } from "../workflow/__fixtures__/plans";
 import { skipReason, write } from "../workflow/__fixtures__/sh";
-import { snapshotScript } from "../workflow/snapshot-script";
+import { dockerfile, releaseServer, removeReleaseServers, SERVERS } from "./__fixtures__/server";
 import { RELEASE_BUSY_CODE, releaseScriptPath, renderReleaseScript } from "./index";
 import { LOCAL_MARK, localImageBase } from "./local-image";
 
@@ -41,13 +39,7 @@ const reason = skipReason();
 if (reason) console.warn(`[iac-templates] skipping the releases on Docker: ${reason}`);
 
 const RUN = randomBytes(3).toString("hex");
-/** Docker with its classic image store, and with containerd's. */
-const SERVERS = [
-  ["28", IMAGES.dockerDind.ref],
-  ["29", "docker:29-dind@sha256:2e5afaf0dca61bfd7da2939d4d446772b9fdcd2f9da0d18a4613d4a454dfb30c"],
-] as const;
 const nameOf = (version: string) => `opscrew-release-${version}-${RUN}`;
-const pulled: string[] = [];
 const dirs: string[] = [];
 
 const base = withBuild(testPlan(), "generated-dockerfile", { language: "node", version: "22" });
@@ -56,53 +48,9 @@ const plan = DeployPlanSchema.parse({
   app: { ...base.app, build: { ...base.app.build, probe: "wget" } },
   environment: { deploySource: { from: "main" }, runner: "none", secrets: "server" },
 });
-const APP = `/srv/apps/${plan.app.name}`;
-
-/** What `opscrew provision` leaves on the server, with the app's folder on a disk of 3 GB. */
-const SETUP = `set -eu
-apk add -q --no-cache dash curl flock util-linux-misc coreutils e2fsprogs
-ln -sf "$(command -v dash)" /bin/sh
-adduser -D deploy
-addgroup deploy docker
-mkdir -p ${APP} /srv/edge/sites
-truncate -s 3G /disk.img
-mkfs.ext4 -q /disk.img
-loop="$(losetup -f)"
-[ -b "$loop" ] || mknod "$loop" b 7 "\${loop#/dev/loop}"
-mount -o loop /disk.img ${APP}
-store=${APP}/.deploy-secrets
-mkdir -m 700 "$store-1"
-printf 'APP_MODE=prod\\n' > "$store-1/OPSCREW_APP_ENV"
-cat > "$store-1/OPSCREW_SERVICE_DB_ENV"
-printf 'id=%s\\nnames=OPSCREW_APP_ENV OPSCREW_SERVICE_DB_ENV\\n' abcdefgh12345678 > "$store-1/version"
-chmod 600 "$store-1"/*
-ln -s .deploy-secrets-1 "$store"
-: > "$store.lock"
-chown -Rh deploy:deploy /srv/apps /srv/edge
-`;
-
-/** An app that answers its health check with its version, or with 404. */
-function dockerfile(version: string, healthy: boolean): string {
-  const start = [
-    "#!/bin/sh",
-    "mkdir -p /www/api",
-    ...(healthy ? [`echo ${version} > /www/api/health`] : []),
-    'exec httpd -f -p "${PORT:-3000}" -h /www',
-  ].join("\n");
-  return [
-    `FROM ${IMAGES.busybox.ref}`,
-    `RUN echo ${Buffer.from(`${start}\n`).toString("base64")} | base64 -d > /start.sh && chmod 755 /start.sh`,
-    'ENTRYPOINT ["/bin/sh", "-c"]',
-    'CMD ["exec /start.sh"]',
-    "",
-  ].join("\n");
-}
 
 afterAll(() => {
-  for (const [version] of SERVERS) {
-    spawnSync("docker", ["rm", "-f", "-v", nameOf(version)], { stdio: "ignore" });
-  }
-  for (const ref of pulled) spawnSync("docker", ["image", "rm", ref], { stdio: "ignore" });
+  removeReleaseServers();
   for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
 }, 120_000);
 
@@ -114,37 +62,7 @@ describe.skipIf(reason !== undefined)("release.sh on a server", () => {
     },
     async (version, image) => {
       const server = nameOf(version);
-      if (!hasImage(image)) {
-        docker(["pull", "-q", image]);
-        pulled.push(image);
-      }
-      docker(["run", "-d", "--privileged", "-e", "DOCKER_TLS_CERTDIR=", "--name", server, image]);
-      const root = (script: string, input = "") =>
-        docker(["exec", "-i", server, "sh", "-c", script], { input });
-      for (let n = 0; ; n++) {
-        const up = spawnSync("docker", ["exec", server, "docker", "info"], { stdio: "ignore" });
-        if (up.status === 0) break;
-        if (n > 60) throw new Error(docker(["logs", server]));
-        await new Promise((resolve) => setTimeout(resolve, 1_000));
-      }
-      const password = randomBytes(16).toString("hex");
-      const [service] = plan.services;
-      if (service === undefined) throw new Error("The plan has no database.");
-      const database = serviceSpec(service.kind).environment({
-        plan,
-        service,
-        secretRef: () => password,
-      });
-      root(
-        SETUP,
-        Object.entries(database)
-          .map(([name, value]) => `${name}=${value}\n`)
-          .join(""),
-      );
-      root(
-        `cat > ${APP}/snapshot.sh && chown deploy:deploy ${APP}/snapshot.sh`,
-        `${snapshotScript(plan).join("\n")}\n`,
-      );
+      const { root, app, password } = await releaseServer(server, image, plan);
 
       const dir = mkdtempSync(join(tmpdir(), `opscrew-release-${RUN}-`));
       dirs.push(dir);
@@ -190,7 +108,6 @@ describe.skipIf(reason !== undefined)("release.sh on a server", () => {
       };
       const local = (id: string) =>
         `${localImageBase(plan)}${LOCAL_MARK}${id.slice("sha256:".length)}`;
-      const app = (command: string) => root(`cd ${APP} && ${command}`);
       const has = (id: string) =>
         spawnSync("docker", ["exec", server, "docker", "image", "inspect", id], { stdio: "ignore" })
           .status === 0;
@@ -260,7 +177,7 @@ describe.skipIf(reason !== undefined)("release.sh on a server", () => {
 
       const whole = files();
       docker([
-        ...["exec", "-u", "deploy", "-w", APP, server, "sh", "-c"],
+        ...["exec", "-u", "deploy", "-w", `/srv/apps/${plan.app.name}`, server, "sh", "-c"],
         "fallocate -l \"$(($(df -Pk . | awk 'NR == 2 { print $4 }') - 64))K\" fill; dd if=/dev/zero of=rest bs=1k 2> /dev/null || true",
       ]);
       expect(app("df -Pk . | awk 'NR == 2 { print $4 }'")).toBe("0");

@@ -93,6 +93,7 @@ import { writePlanIfChanged } from "../shared/plan-file";
 import { mayGoBack, releaseText, runningRelease } from "../shared/running-release";
 import { type DatedRepository, keptSecretDate, readSecretDates } from "../shared/secret-dates";
 import { hasDeployment } from "../shared/server-address";
+import { startPipeline, startWorkflow } from "../shared/start-run";
 import { type EncryptedEnvNames, readEncryptedEnvNames } from "../shared/values-file";
 import { bucketKeyVariable, type RecordedValues, readAppValues, writeAppValues } from "./record";
 import {
@@ -869,7 +870,10 @@ export async function changeAppValues(
   }
   deps.reporter.step(`Starting ${workflowFile} on ${branch}, which ${deploys}`);
   const dispatch = (inputs: Record<string, string>) =>
-    github.api.dispatchWorkflow(
+    startWorkflow(
+      deps,
+      nextPlan,
+      github.api,
       github.owner,
       github.repo,
       workflowFile,
@@ -1149,7 +1153,7 @@ export async function changePlatformAppValues(
       next: `Start ${plan.cicd.workflowPath} on ${branch} at ${setup.platform.displayName} to deploy with them, or wait for the next deploy.`,
     },
     () =>
-      setup.client.triggerPipeline(setup.remote, {
+      startPipeline(deps, nextPlan, setup.client, setup.remote, {
         ref: branch,
         workflowFile: plan.cicd.workflowPath,
       }),

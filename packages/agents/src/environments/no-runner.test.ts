@@ -1,6 +1,6 @@
 // Feature 123: an environment its user releases, set with `opscrew env set` (T12301, FR-12301).
 import { mkdir, readFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { OpsCrewError } from "@opscrew/core";
 import {
   type DeployPlan,
@@ -145,6 +145,20 @@ describe("what needs a pipeline yet (123, T12305)", () => {
     expect(refused.message).toContain("Nothing was changed.");
     expect(refused.hint).toContain("opscrew env set prod --runner server");
     expect(await readFile(deps.paths.files.plan, "utf8")).toBe(before);
-    expect(() => requirePipeline(testPlan(), "prod", "move the app")).not.toThrow();
+    await requirePipeline(deps.paths, testPlan(), "move the app");
+  });
+
+  it("names the app and the environment in its commands where there are several", async () => {
+    const deps = await withPlan();
+    await setEnvironment(deps, NONE);
+    await another(deps, "staging", promoted(testPlan()));
+    const hint = async () => (await failure(runRetarget(deps, { to: "own" } as never))).hint;
+    expect(await hint()).toContain(
+      "(`opscrew env set prod --runner server`, then `opscrew provision --env prod`)",
+    );
+    await mkdir(join(deps.paths.root, "opscrew", "apps", "blog"), { recursive: true });
+    expect(await hint()).toContain(
+      "(`opscrew env set prod --app . --runner server`, then `opscrew provision --app . --env prod`)",
+    );
   });
 });

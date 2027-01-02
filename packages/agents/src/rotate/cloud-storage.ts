@@ -175,7 +175,7 @@ export async function rotateCloudStorageKey(
         ready: () => sleep(KNOWN_MS),
       });
     });
-    const run = await dispatchAndFollow(deps, github, {
+    const run = await dispatchAndFollow(deps, plan, github, {
       workflowFile: workflow,
       ref: plan.cicd.branch,
       inputs: {},

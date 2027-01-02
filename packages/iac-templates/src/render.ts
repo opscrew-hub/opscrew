@@ -5,7 +5,7 @@ import { type RuntimeContext, renderCompose, renderEdgeSite, renderRuntimeFiles 
 import { renderHeadersEntry, renderWranglerConfig } from "./serverless";
 import { isOwnSwarmPlan } from "./swarm";
 import type { RenderedFile } from "./types";
-import { renderWorkflow, renderWorkflowFiles } from "./workflow";
+import { renderRootPipeline, renderWorkflow, renderWorkflowFiles } from "./workflow";
 
 /**
  * Everything `opscrew provision` writes into the repository for a plan: infrastructure (root module,
@@ -50,5 +50,6 @@ export function renderDeployment(plan: DeployPlan, ctx: RuntimeContext): Rendere
     ...(webProcessOf(plan) !== undefined ? renderEdgeSite(plan, ctx) : []),
     // The workflow and the files of its deploy steps too long for a `run:` (issue #96).
     ...renderWorkflowFiles(plan, ctx),
+    ...renderRootPipeline(plan),
   ];
 }

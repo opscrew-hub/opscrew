@@ -70,7 +70,8 @@ npx opscrew release
    - the runner goes from your server;
    - the Git host's copies of the deploy secrets are deleted;
    - the deploy key is replaced, so the old one opens nothing any more.
-3. **Merge the pull request.** It deletes the pipeline's file. Until then OpsCrew says that a push still starts it.
+3. **Merge the pull request.** It takes the pipeline itself away. Until then OpsCrew says that a push still
+   starts it.
 4. **Replace the secrets that were at the Git host.** OpsCrew names them. Whoever read one there still knows it
    ([how to replace them](server-secrets.md#replace-the-values-that-were-there)).
 5. **Release:** `git pull`, then `npx opscrew release`.
@@ -82,8 +83,13 @@ Good to know:
 
 - **A secret that another app or environment still reads** stays at the Git host. OpsCrew lists it each time. It
   goes when nothing else reads it.
-- **Another computer may replace the deploy key once more.** The record that it was replaced is on the computer
-  that made the move. If you run `provision` somewhere else, you may be asked again. It does no harm.
+- **OpsCrew asks the server which keys log in to it.** It says that the move is complete only when the
+  pipeline's key isn't among them. A key that isn't from this computer is listed by its fingerprint.
+- **On GitLab, `.gitlab-ci.yml` stays.** GitLab runs only that file, and your other environments and apps need
+  it. OpsCrew writes it again without this app's deploy. If you edited the file, OpsCrew asks before it replaces
+  it, and stops before any change when you say no.
+- **The first release may not list what changed.** It can only when GitHub says which commit the running version
+  was built from. On the other Git hosts OpsCrew says that it doesn't know.
 - **Bitbucket keeps every pipeline in one file.** If yours also has pipelines of the OpsCrew dashboard, the move
   is refused. Turn those off first.
 - **The check that the Git host runs** ([alerts](alerts.md)) stays when you use it. It has a key that only reads.
@@ -212,7 +218,7 @@ Deploys (read from the server now):
 Your Git host shows none of this: no deployments, no runs and no status beside a commit. Only your server knows
 what runs.
 
-`npx opscrew drift` tells you when a runner, a secret at the Git host or the pipeline's file has come back.
+`npx opscrew drift` tells you when a runner, a secret at the Git host or the pipeline itself has come back.
 
 ## Go back to a pipeline
 

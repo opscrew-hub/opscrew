@@ -59,7 +59,9 @@ describe("opscrew release --again (123)", () => {
     const w = await world();
     w.fakes.files = undefined;
     const error = await w.failure();
-    expect(error.message).toContain("Nothing was released to prod from your computer yet");
+    expect(error.message).toContain(
+      "No release from your computer started the version that prod runs",
+    );
     expect(error.hint).toContain("opscrew release");
     expect(w.requests).toEqual([]);
   });

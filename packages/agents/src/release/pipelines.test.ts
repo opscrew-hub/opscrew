@@ -2,14 +2,26 @@
  * Every place that starts or follows a deploy pipeline, or asks the Git host about its runs, with
  * what it does where there is none because the user releases the app (`environment.runner: none`,
  * feature 123, T12305). A new caller, a caller whose guard is gone, or a new method of a Git host's
- * connector about its runs fails the test until it is decided here.
+ * connector about its runs fails the test until it is decided here. A run is started in one place
+ * only, which refuses where there is no pipeline (`shared/start-run.ts`).
  */
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import type { DeployPlan } from "@opscrew/plan-schema";
+import { describe, expect, it, vi } from "vitest";
+import * as startRun from "../shared/start-run";
+import { createTestPhaseDeps } from "../testing";
 
 const packages = join(import.meta.dirname, "../../..");
-const SCANNED = ["agents", "cli", "mcp-server"];
+
+/** The Git hosts' connectors and their contract, which are what the rest of the code calls. */
+const CONNECTORS = ["connectors/github", "contracts", "git-platforms"];
+
+/** The connectors' methods that start a run, which only `shared/start-run.ts` calls. */
+const STARTS = ["dispatchWorkflow", "rerunWorkflowRun", "retryPipelineRun", "triggerPipeline"];
+
+/** Who starts a workflow that deploys nothing, which needs no look at who releases the app. */
+const CHECKS = ["agents/home/outside-check.ts", "agents/rotate/keys.ts"];
 
 /** What starts, follows or lists the runs of a pipeline, by the connectors' names. */
 const METHODS = [
@@ -60,7 +72,11 @@ const HELPERS = [
   "resumeDeploys",
   "runDeployWorkflow",
   "runningDeploy",
+  "startCheckWorkflow",
   "startDeployBranch",
+  "startPipeline",
+  "startWorkflow",
+  "startWorkflowRunAgain",
   "waitForDeploys",
   "withDeploysHeld",
   "withDeploysPaused",
@@ -160,6 +176,7 @@ const CALLERS: Record<string, Handled> = {
   "agents/shared/deploy-pause.ts": part,
   "agents/shared/deploy-run.ts": part,
   "agents/shared/host-deploy.ts": part,
+  "agents/shared/start-run.ts": part,
   "agents/snapshot/cloud-restore.ts": CLOUD,
   "agents/snapshot/delete.ts": SNAPSHOTS,
   "agents/snapshot/drill.ts": SNAPSHOTS,
@@ -179,22 +196,42 @@ const CALLERS: Record<string, Handled> = {
 
 const withoutComments = (source: string) => source.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "");
 
-/** Each source file of the scanned packages that names a method or a helper, without its comments. */
-function callers(): string[] {
-  const names = new RegExp(`\\b(?:${[...METHODS, ...HELPERS].join("|")})\\b`);
-  return SCANNED.flatMap((name) => {
+/** Every package's folder, also inside the folders that only group some (`connectors/…`). */
+function packageFolders(folder = ""): string[] {
+  return readdirSync(join(packages, folder), { withFileTypes: true }).flatMap((entry) => {
+    const path = folder === "" ? entry.name : `${folder}/${entry.name}`;
+    if (!entry.isDirectory() || entry.name === "node_modules") return [];
+    return existsSync(join(packages, path, "package.json")) ? [path] : packageFolders(path);
+  });
+}
+
+/** Each source file outside the connectors, by its package and path, without its comments. */
+const sources = packageFolders()
+  .filter((name) => !CONNECTORS.some((own) => name === own || name.startsWith(`${own}/`)))
+  .filter((name) => existsSync(join(packages, name, "src")))
+  .flatMap((name) => {
     const src = join(packages, name, "src");
     return readdirSync(src, { recursive: true, encoding: "utf8" })
       .map((file) => file.replaceAll("\\", "/"))
       .filter(
         (file) =>
-          file.endsWith(".ts") &&
-          !file.endsWith(".test.ts") &&
+          /\.tsx?$/.test(file) &&
+          !/\.test\.tsx?$/.test(file) &&
           !/(?:^|\/)(?:testing|__[a-z]+__)\//.test(file),
       )
-      .filter((file) => names.test(withoutComments(readFileSync(join(src, file), "utf8"))))
-      .map((file) => `${name}/${file}`);
-  }).sort();
+      .map((file) => ({
+        file: `${name}/${file}`,
+        source: withoutComments(readFileSync(join(src, file), "utf8")),
+      }));
+  });
+
+/** The files that name one of `names`. */
+function callers(names: readonly string[]): string[] {
+  const named = new RegExp(`\\b(?:${names.join("|")})\\b`);
+  return sources
+    .filter(({ source }) => named.test(source))
+    .map(({ file }) => file)
+    .sort();
 }
 
 /** The methods of a connector's source whose name is about runs, jobs, pipelines or workflows. */
@@ -207,7 +244,41 @@ function runMethods(file: string): string[] {
 
 describe("what starts or follows a pipeline", () => {
   it("knows every caller, and no caller that is gone", () => {
-    expect(callers()).toEqual(Object.keys(CALLERS).sort());
+    expect(callers([...METHODS, ...HELPERS])).toEqual(Object.keys(CALLERS).sort());
+  });
+
+  it("starts a run in one place only, which refuses where the user releases the app", () => {
+    // A type may name a method ("dispatchWorkflow" in quotes); only the one helper may use it.
+    const uses = new RegExp(`(?<!["'])\\b(?:${STARTS.join("|")})\\b(?!["'])`);
+    const found = sources.filter(({ source }) => uses.test(source)).map(({ file }) => file);
+    // `opscrew game` only looks whether the client it was given has the method.
+    expect(found.sort()).toEqual(["agents/shared/start-run.ts", "cli/commands/game.ts"]);
+    const game = sources.find(({ file }) => file === "cli/commands/game.ts")?.source ?? "";
+    expect(game).not.toMatch(new RegExp(`\\b(?:${STARTS.join("|")})\\s*(?:\\?\\.)?\\(`));
+    expect(
+      callers(["startCheckWorkflow"]).filter((file) => file !== "agents/shared/start-run.ts"),
+    ).toEqual(CHECKS);
+  });
+
+  it.each([
+    ["startWorkflow", { dispatchWorkflow: vi.fn() }],
+    ["startWorkflowRunAgain", { rerunWorkflowRun: vi.fn() }],
+    ["startPipeline", { triggerPipeline: vi.fn() }],
+  ] as const)("%s starts nothing where there is no pipeline", async (name, client) => {
+    const deps = await createTestPhaseDeps();
+    const start = (plan: Pick<DeployPlan, "environment">) =>
+      (startRun[name] as (...input: unknown[]) => Promise<unknown>)(deps, plan, client, "input");
+    await expect(
+      start({ environment: { name: "prod", runner: "none", secrets: "server" } as never }),
+    ).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("No run was started."),
+      hint: "Release it with `opscrew release`.",
+    });
+    const [method] = Object.values(client);
+    expect(method).not.toHaveBeenCalled();
+    await start({});
+    expect(method).toHaveBeenCalledExactlyOnceWith("input");
   });
 
   it("knows every method of the Git hosts' connectors about runs", () => {
