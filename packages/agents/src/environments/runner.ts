@@ -47,7 +47,7 @@ function misfit(runner: Runner, provider: DeployProvider): string | undefined {
     return "runner host needs a server OpsCrew creates or your own server as the target: the runner machine deploys to it over SSH, which a Portainer, this computer, Cloudflare hosting and GitHub Pages do not take.";
   }
   if (runner === "none" && !onServer) {
-    return "runner none needs a server OpsCrew creates or your own server as the target: `opscrew release` starts the image your computer built there.";
+    return "runner none needs a server OpsCrew creates or your own server as the target: `opscrew release` starts the app there.";
   }
   return undefined;
 }
@@ -111,7 +111,7 @@ export async function runnerChoice(
       runner === "server"
         ? "The server's runner never builds: the app's build scripts would then run on the server the app serves from."
         : runner === "none"
-          ? "build runner builds on the environment's own runner, and with runner none it has none: your own computer builds the image."
+          ? "build runner builds on the environment's own runner, and with runner none it has none: `opscrew release` builds the image, on the server or on your computer."
           : "build runner builds on the environment's own runner, and its deploy job runs on GitHub's machines.",
       {
         hint: "Build on GitHub's machines (build github), or build on a runner machine (runner host) or, for this computer, the local runner (runner local).",

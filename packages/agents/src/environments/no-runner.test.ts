@@ -88,7 +88,7 @@ describe("setEnvironment --runner none (123)", () => {
     );
     const built = { runner: { runner: "none", build: "runner" }, secrets: "server" } as const;
     expect((await failure(setEnvironment(deps, built))).message).toContain(
-      "your own computer builds the image",
+      "builds the image, on the server or on your computer",
     );
   });
 

@@ -72,7 +72,7 @@ export function noRunnerRefusals(plan: NoRunnerFields): string[] {
   }
   if (!onOneServer(target.provider) || target.swarm === true) {
     reasons.push(
-      `can't be "none" on this target yet: \`opscrew release\` builds the app's image on your computer and starts it with Docker Compose on one server; choose a cloud server or your own server, or ${KEEP_PIPELINE}`,
+      `can't be "none" on this target yet: \`opscrew release\` starts the app's image with Docker Compose on one server; choose a cloud server or your own server, or ${KEEP_PIPELINE}`,
     );
   } else if (!secretsOnServer(plan)) {
     reasons.push(
@@ -111,7 +111,7 @@ export function noRunnerRefusals(plan: NoRunnerFields): string[] {
     );
   } else if (!DOCKERFILE_BUILDERS.includes(builder)) {
     reasons.push(
-      `can't be "none" with app.build.builder "${builder}" yet: a release builds the image from a Dockerfile with your computer's Docker; set app.build.builder to "own-dockerfile" and add a Dockerfile, or ${KEEP_PIPELINE}`,
+      `can't be "none" with app.build.builder "${builder}" yet: a release builds the image from a Dockerfile, on the server or on your computer; set app.build.builder to "own-dockerfile" and add a Dockerfile, or ${KEEP_PIPELINE}`,
     );
   }
   if (plan.app.build?.githubToken === true) {

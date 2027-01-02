@@ -4481,7 +4481,7 @@ function checkReleasedByUser(plan: DeployPlanFields, ctx: z.RefinementCtx): void
   if (plan.environment?.build !== undefined) {
     issue(
       ["environment", "build"],
-      'is where a pipeline builds the image, and with environment.runner "none" your own computer builds it; remove environment.build',
+      'is where a pipeline builds the image, and with environment.runner "none" `opscrew release` builds it, on the server or on your computer; remove environment.build',
     );
   }
   if (plan.cicd.deployTags.enabled && !refuses.includes("deployTags")) {

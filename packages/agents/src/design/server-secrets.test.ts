@@ -20,7 +20,12 @@ describe("the design summary of deploy secrets on the app's server (122)", () =>
     const lines = serverSecretsSummary({ environment: none }).join("\n");
     expect(lines).toContain("It doesn't stop the code you release from reading them");
     expect(lines).not.toContain("the server's runner");
-    expect(releaseSummary({ environment: none }).join("\n")).toContain("No pipeline deploys");
+    const release = releaseSummary({ environment: none }).join("\n");
+    expect(release).toContain("OpsCrew writes no pipeline that deploys");
+    expect(release).toContain("goes on deploying each push until its file and its runner are gone");
+    expect(release).toContain(
+      "scanned for known vulnerabilities where `opscrew release` builds it",
+    );
     expect(releaseSummary({ environment })).toEqual([]);
   });
 
