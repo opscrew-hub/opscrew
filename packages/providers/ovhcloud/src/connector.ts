@@ -15,6 +15,7 @@ import {
   OvhcloudClient,
   readOvhcloudCredentials,
 } from "./client";
+import { ovhcloudLoadBalancerApi } from "./load-balancers";
 import { ovhcloudServerApi } from "./servers";
 
 /** Credentials OpsCrew needs for OVHcloud: a service account, its project and the zone. */
@@ -81,6 +82,7 @@ export function ovhcloudConnector(deps: ProviderConnectorDeps): OvhcloudConnecto
     credentials: OVHCLOUD_CREDENTIALS,
     configured: client !== undefined,
     servers: client === undefined ? undefined : ovhcloudServerApi(client, { redactor, sleep, now }),
+    loadBalancers: client === undefined ? undefined : ovhcloudLoadBalancerApi(client, sleep),
     catalog: () => {
       catalog ??=
         client === undefined

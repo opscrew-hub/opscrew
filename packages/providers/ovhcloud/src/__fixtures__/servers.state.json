@@ -1,0 +1,784 @@
+{
+  "version": 4,
+  "terraform_version": "1.13.1",
+  "serial": 1,
+  "lineage": "00000000-0000-4000-8000-000000000000",
+  "outputs": {},
+  "resources": [
+    {
+      "mode": "managed",
+      "type": "ovh_cloud_ssh_key",
+      "name": "deploy",
+      "provider": "provider[\"registry.opentofu.org/hashicorp/ovh\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "created_at": "2027-01-02T09:00:00Z",
+            "name": "shop-deploy",
+            "public_key": "ssh-ed25519 AAAA shop",
+            "service_name": "0123456789abcdef0123456789abcdef",
+            "updated_at": "2027-01-02T09:00:00Z"
+          },
+          "sensitive_attributes": []
+        }
+      ]
+    },
+    {
+      "module": "module.server",
+      "mode": "managed",
+      "type": "ovh_cloud_instance",
+      "name": "this",
+      "provider": "provider[\"registry.opentofu.org/ovh/ovh\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "availability_zone": null,
+            "checksum": "1",
+            "created_at": "2027-01-02T09:00:00Z",
+            "current_state": {
+              "flavor": {
+                "disk": 0,
+                "ephemeral": 0,
+                "id": "flavor-1",
+                "name": "",
+                "ram": 0,
+                "swap": 0,
+                "vcpus": 0
+              },
+              "group": null,
+              "host_id": "",
+              "image": {
+                "deprecated": false,
+                "id": "image-1",
+                "name": "",
+                "size": 0,
+                "status": ""
+              },
+              "location": {
+                "availability_zone": "",
+                "region": "GRA11"
+              },
+              "locked": false,
+              "name": "shop",
+              "networks": [
+                {
+                  "addresses": [
+                    {
+                      "ip": "203.0.113.4",
+                      "mac": "fa:16:3e:00:00:04",
+                      "type": "FIXED",
+                      "version": 4
+                    }
+                  ],
+                  "gateway_id": "",
+                  "id": "",
+                  "subnet_id": ""
+                }
+              ],
+              "power_state": "ACTIVE",
+              "project_id": "",
+              "security_groups": [
+                {
+                  "id": "00000000-0000-4000-8000-000000000001"
+                }
+              ],
+              "shares": null,
+              "ssh_key_name": "shop-deploy",
+              "user_id": "",
+              "volumes": null
+            },
+            "flavor_id": "flavor-1",
+            "group_id": null,
+            "id": "00000000-0000-4000-8000-000000000004",
+            "image_id": "image-1",
+            "name": "shop",
+            "networks": [
+              {
+                "auto_assign_public_ip": true,
+                "ip": null,
+                "network_id": null,
+                "subnet_id": null
+              }
+            ],
+            "power_state": "ACTIVE",
+            "region": "GRA11",
+            "resource_status": "READY",
+            "security_group_ids": [
+              "00000000-0000-4000-8000-000000000001"
+            ],
+            "service_name": "0123456789abcdef0123456789abcdef",
+            "shares": null,
+            "ssh_key_name": "shop-deploy",
+            "updated_at": "2027-01-02T09:00:00Z",
+            "user_data": "e30=",
+            "volume_ids": null
+          },
+          "sensitive_attributes": [
+            [
+              {
+                "type": "get_attr",
+                "value": "user_data"
+              }
+            ]
+          ],
+          "dependencies": [
+            "module.server.data.ovh_cloud_instance_flavors.this",
+            "module.server.data.ovh_cloud_instance_images.this",
+            "module.server.ovh_cloud_security_group.this",
+            "module.server.ovh_cloud_ssh_key.deploy",
+            "ovh_cloud_ssh_key.deploy"
+          ]
+        }
+      ]
+    },
+    {
+      "module": "module.server",
+      "mode": "managed",
+      "type": "ovh_cloud_security_group",
+      "name": "this",
+      "provider": "provider[\"registry.opentofu.org/ovh/ovh\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "checksum": "1",
+            "created_at": "2027-01-02T09:00:00Z",
+            "current_state": {
+              "default_rules": null,
+              "description": "OpsCrew's firewall of shop.",
+              "location": {
+                "region": "GRA11"
+              },
+              "name": "opscrew-shop",
+              "rules": [
+                {
+                  "description": "SSH",
+                  "direction": "INGRESS",
+                  "ethernet_type": "IPV4",
+                  "id": "",
+                  "port_range_max": 22,
+                  "port_range_min": 22,
+                  "protocol": "TCP",
+                  "remote_group_id": "",
+                  "remote_ip_prefix": "0.0.0.0/0"
+                },
+                {
+                  "description": "SSH",
+                  "direction": "INGRESS",
+                  "ethernet_type": "IPV6",
+                  "id": "",
+                  "port_range_max": 22,
+                  "port_range_min": 22,
+                  "protocol": "TCP",
+                  "remote_group_id": "",
+                  "remote_ip_prefix": "::/0"
+                },
+                {
+                  "description": "HTTP",
+                  "direction": "INGRESS",
+                  "ethernet_type": "IPV4",
+                  "id": "",
+                  "port_range_max": 80,
+                  "port_range_min": 80,
+                  "protocol": "TCP",
+                  "remote_group_id": "",
+                  "remote_ip_prefix": "173.245.48.0/20"
+                },
+                {
+                  "description": "HTTP",
+                  "direction": "INGRESS",
+                  "ethernet_type": "IPV6",
+                  "id": "",
+                  "port_range_max": 80,
+                  "port_range_min": 80,
+                  "protocol": "TCP",
+                  "remote_group_id": "",
+                  "remote_ip_prefix": "2400:cb00::/32"
+                },
+                {
+                  "description": "HTTPS",
+                  "direction": "INGRESS",
+                  "ethernet_type": "IPV4",
+                  "id": "",
+                  "port_range_max": 443,
+                  "port_range_min": 443,
+                  "protocol": "TCP",
+                  "remote_group_id": "",
+                  "remote_ip_prefix": "173.245.48.0/20"
+                },
+                {
+                  "description": "HTTPS",
+                  "direction": "INGRESS",
+                  "ethernet_type": "IPV6",
+                  "id": "",
+                  "port_range_max": 443,
+                  "port_range_min": 443,
+                  "protocol": "TCP",
+                  "remote_group_id": "",
+                  "remote_ip_prefix": "2400:cb00::/32"
+                },
+                {
+                  "description": "HTTP/3",
+                  "direction": "INGRESS",
+                  "ethernet_type": "IPV4",
+                  "id": "",
+                  "port_range_max": 443,
+                  "port_range_min": 443,
+                  "protocol": "UDP",
+                  "remote_group_id": "",
+                  "remote_ip_prefix": "173.245.48.0/20"
+                },
+                {
+                  "description": "HTTP/3",
+                  "direction": "INGRESS",
+                  "ethernet_type": "IPV6",
+                  "id": "",
+                  "port_range_max": 443,
+                  "port_range_min": 443,
+                  "protocol": "UDP",
+                  "remote_group_id": "",
+                  "remote_ip_prefix": "2400:cb00::/32"
+                },
+                {
+                  "description": "Ping",
+                  "direction": "INGRESS",
+                  "ethernet_type": "IPV4",
+                  "id": "",
+                  "port_range_max": null,
+                  "port_range_min": null,
+                  "protocol": "ICMP",
+                  "remote_group_id": "",
+                  "remote_ip_prefix": "0.0.0.0/0"
+                },
+                {
+                  "description": "Ping",
+                  "direction": "INGRESS",
+                  "ethernet_type": "IPV6",
+                  "id": "",
+                  "port_range_max": null,
+                  "port_range_min": null,
+                  "protocol": "ICMPV6",
+                  "remote_group_id": "",
+                  "remote_ip_prefix": "::/0"
+                }
+              ]
+            },
+            "description": "OpsCrew's firewall of shop.",
+            "id": "00000000-0000-4000-8000-000000000001",
+            "name": "opscrew-shop",
+            "region": "GRA11",
+            "resource_status": "READY",
+            "rule": [
+              {
+                "description": "SSH",
+                "direction": "INGRESS",
+                "ethernet_type": "IPV4",
+                "port_range_max": 22,
+                "port_range_min": 22,
+                "protocol": "TCP",
+                "remote_group_id": null,
+                "remote_ip_prefix": "0.0.0.0/0"
+              },
+              {
+                "description": "SSH",
+                "direction": "INGRESS",
+                "ethernet_type": "IPV6",
+                "port_range_max": 22,
+                "port_range_min": 22,
+                "protocol": "TCP",
+                "remote_group_id": null,
+                "remote_ip_prefix": "::/0"
+              },
+              {
+                "description": "HTTP",
+                "direction": "INGRESS",
+                "ethernet_type": "IPV4",
+                "port_range_max": 80,
+                "port_range_min": 80,
+                "protocol": "TCP",
+                "remote_group_id": null,
+                "remote_ip_prefix": "173.245.48.0/20"
+              },
+              {
+                "description": "HTTP",
+                "direction": "INGRESS",
+                "ethernet_type": "IPV6",
+                "port_range_max": 80,
+                "port_range_min": 80,
+                "protocol": "TCP",
+                "remote_group_id": null,
+                "remote_ip_prefix": "2400:cb00::/32"
+              },
+              {
+                "description": "HTTPS",
+                "direction": "INGRESS",
+                "ethernet_type": "IPV4",
+                "port_range_max": 443,
+                "port_range_min": 443,
+                "protocol": "TCP",
+                "remote_group_id": null,
+                "remote_ip_prefix": "173.245.48.0/20"
+              },
+              {
+                "description": "HTTPS",
+                "direction": "INGRESS",
+                "ethernet_type": "IPV6",
+                "port_range_max": 443,
+                "port_range_min": 443,
+                "protocol": "TCP",
+                "remote_group_id": null,
+                "remote_ip_prefix": "2400:cb00::/32"
+              },
+              {
+                "description": "HTTP/3",
+                "direction": "INGRESS",
+                "ethernet_type": "IPV4",
+                "port_range_max": 443,
+                "port_range_min": 443,
+                "protocol": "UDP",
+                "remote_group_id": null,
+                "remote_ip_prefix": "173.245.48.0/20"
+              },
+              {
+                "description": "HTTP/3",
+                "direction": "INGRESS",
+                "ethernet_type": "IPV6",
+                "port_range_max": 443,
+                "port_range_min": 443,
+                "protocol": "UDP",
+                "remote_group_id": null,
+                "remote_ip_prefix": "2400:cb00::/32"
+              },
+              {
+                "description": "Ping",
+                "direction": "INGRESS",
+                "ethernet_type": "IPV4",
+                "port_range_max": null,
+                "port_range_min": null,
+                "protocol": "ICMP",
+                "remote_group_id": null,
+                "remote_ip_prefix": "0.0.0.0/0"
+              },
+              {
+                "description": "Ping",
+                "direction": "INGRESS",
+                "ethernet_type": "IPV6",
+                "port_range_max": null,
+                "port_range_min": null,
+                "protocol": "ICMPV6",
+                "remote_group_id": null,
+                "remote_ip_prefix": "::/0"
+              }
+            ],
+            "service_name": "0123456789abcdef0123456789abcdef",
+            "updated_at": "2027-01-02T09:00:00Z"
+          },
+          "sensitive_attributes": []
+        }
+      ]
+    },
+    {
+      "module": "module.server_web2",
+      "mode": "managed",
+      "type": "ovh_cloud_instance",
+      "name": "this",
+      "provider": "provider[\"registry.opentofu.org/ovh/ovh\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "availability_zone": null,
+            "checksum": "1",
+            "created_at": "2027-01-02T09:00:00Z",
+            "current_state": {
+              "flavor": {
+                "disk": 0,
+                "ephemeral": 0,
+                "id": "flavor-1",
+                "name": "",
+                "ram": 0,
+                "swap": 0,
+                "vcpus": 0
+              },
+              "group": null,
+              "host_id": "",
+              "image": {
+                "deprecated": false,
+                "id": "image-1",
+                "name": "",
+                "size": 0,
+                "status": ""
+              },
+              "location": {
+                "availability_zone": "",
+                "region": "GRA11"
+              },
+              "locked": false,
+              "name": "shop-web2",
+              "networks": [
+                {
+                  "addresses": [
+                    {
+                      "ip": "203.0.113.3",
+                      "mac": "fa:16:3e:00:00:03",
+                      "type": "FIXED",
+                      "version": 4
+                    }
+                  ],
+                  "gateway_id": "",
+                  "id": "",
+                  "subnet_id": ""
+                }
+              ],
+              "power_state": "ACTIVE",
+              "project_id": "",
+              "security_groups": [
+                {
+                  "id": "00000000-0000-4000-8000-000000000002"
+                }
+              ],
+              "shares": null,
+              "ssh_key_name": "shop-deploy",
+              "user_id": "",
+              "volumes": null
+            },
+            "flavor_id": "flavor-1",
+            "group_id": null,
+            "id": "00000000-0000-4000-8000-000000000003",
+            "image_id": "image-1",
+            "name": "shop-web2",
+            "networks": [
+              {
+                "auto_assign_public_ip": true,
+                "ip": null,
+                "network_id": null,
+                "subnet_id": null
+              }
+            ],
+            "power_state": "ACTIVE",
+            "region": "GRA11",
+            "resource_status": "READY",
+            "security_group_ids": [
+              "00000000-0000-4000-8000-000000000002"
+            ],
+            "service_name": "0123456789abcdef0123456789abcdef",
+            "shares": null,
+            "ssh_key_name": "shop-deploy",
+            "updated_at": "2027-01-02T09:00:00Z",
+            "user_data": "e30=",
+            "volume_ids": null
+          },
+          "sensitive_attributes": [
+            [
+              {
+                "type": "get_attr",
+                "value": "user_data"
+              }
+            ]
+          ],
+          "dependencies": [
+            "module.server_web2.data.ovh_cloud_instance_flavors.this",
+            "module.server_web2.data.ovh_cloud_instance_images.this",
+            "module.server_web2.ovh_cloud_security_group.this",
+            "module.server_web2.ovh_cloud_ssh_key.deploy",
+            "ovh_cloud_ssh_key.deploy"
+          ]
+        }
+      ]
+    },
+    {
+      "module": "module.server_web2",
+      "mode": "managed",
+      "type": "ovh_cloud_security_group",
+      "name": "this",
+      "provider": "provider[\"registry.opentofu.org/ovh/ovh\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "checksum": "1",
+            "created_at": "2027-01-02T09:00:00Z",
+            "current_state": {
+              "default_rules": null,
+              "description": "OpsCrew's firewall of shop-web2.",
+              "location": {
+                "region": "GRA11"
+              },
+              "name": "opscrew-shop-web2",
+              "rules": [
+                {
+                  "description": "SSH",
+                  "direction": "INGRESS",
+                  "ethernet_type": "IPV4",
+                  "id": "",
+                  "port_range_max": 22,
+                  "port_range_min": 22,
+                  "protocol": "TCP",
+                  "remote_group_id": "",
+                  "remote_ip_prefix": "0.0.0.0/0"
+                },
+                {
+                  "description": "SSH",
+                  "direction": "INGRESS",
+                  "ethernet_type": "IPV6",
+                  "id": "",
+                  "port_range_max": 22,
+                  "port_range_min": 22,
+                  "protocol": "TCP",
+                  "remote_group_id": "",
+                  "remote_ip_prefix": "::/0"
+                },
+                {
+                  "description": "HTTP",
+                  "direction": "INGRESS",
+                  "ethernet_type": "IPV4",
+                  "id": "",
+                  "port_range_max": 80,
+                  "port_range_min": 80,
+                  "protocol": "TCP",
+                  "remote_group_id": "",
+                  "remote_ip_prefix": "173.245.48.0/20"
+                },
+                {
+                  "description": "HTTP",
+                  "direction": "INGRESS",
+                  "ethernet_type": "IPV6",
+                  "id": "",
+                  "port_range_max": 80,
+                  "port_range_min": 80,
+                  "protocol": "TCP",
+                  "remote_group_id": "",
+                  "remote_ip_prefix": "2400:cb00::/32"
+                },
+                {
+                  "description": "HTTPS",
+                  "direction": "INGRESS",
+                  "ethernet_type": "IPV4",
+                  "id": "",
+                  "port_range_max": 443,
+                  "port_range_min": 443,
+                  "protocol": "TCP",
+                  "remote_group_id": "",
+                  "remote_ip_prefix": "173.245.48.0/20"
+                },
+                {
+                  "description": "HTTPS",
+                  "direction": "INGRESS",
+                  "ethernet_type": "IPV6",
+                  "id": "",
+                  "port_range_max": 443,
+                  "port_range_min": 443,
+                  "protocol": "TCP",
+                  "remote_group_id": "",
+                  "remote_ip_prefix": "2400:cb00::/32"
+                },
+                {
+                  "description": "HTTP/3",
+                  "direction": "INGRESS",
+                  "ethernet_type": "IPV4",
+                  "id": "",
+                  "port_range_max": 443,
+                  "port_range_min": 443,
+                  "protocol": "UDP",
+                  "remote_group_id": "",
+                  "remote_ip_prefix": "173.245.48.0/20"
+                },
+                {
+                  "description": "HTTP/3",
+                  "direction": "INGRESS",
+                  "ethernet_type": "IPV6",
+                  "id": "",
+                  "port_range_max": 443,
+                  "port_range_min": 443,
+                  "protocol": "UDP",
+                  "remote_group_id": "",
+                  "remote_ip_prefix": "2400:cb00::/32"
+                },
+                {
+                  "description": "Ping",
+                  "direction": "INGRESS",
+                  "ethernet_type": "IPV4",
+                  "id": "",
+                  "port_range_max": null,
+                  "port_range_min": null,
+                  "protocol": "ICMP",
+                  "remote_group_id": "",
+                  "remote_ip_prefix": "0.0.0.0/0"
+                },
+                {
+                  "description": "Ping",
+                  "direction": "INGRESS",
+                  "ethernet_type": "IPV6",
+                  "id": "",
+                  "port_range_max": null,
+                  "port_range_min": null,
+                  "protocol": "ICMPV6",
+                  "remote_group_id": "",
+                  "remote_ip_prefix": "::/0"
+                }
+              ]
+            },
+            "description": "OpsCrew's firewall of shop-web2.",
+            "id": "00000000-0000-4000-8000-000000000002",
+            "name": "opscrew-shop-web2",
+            "region": "GRA11",
+            "resource_status": "READY",
+            "rule": [
+              {
+                "description": "SSH",
+                "direction": "INGRESS",
+                "ethernet_type": "IPV4",
+                "port_range_max": 22,
+                "port_range_min": 22,
+                "protocol": "TCP",
+                "remote_group_id": null,
+                "remote_ip_prefix": "0.0.0.0/0"
+              },
+              {
+                "description": "SSH",
+                "direction": "INGRESS",
+                "ethernet_type": "IPV6",
+                "port_range_max": 22,
+                "port_range_min": 22,
+                "protocol": "TCP",
+                "remote_group_id": null,
+                "remote_ip_prefix": "::/0"
+              },
+              {
+                "description": "HTTP",
+                "direction": "INGRESS",
+                "ethernet_type": "IPV4",
+                "port_range_max": 80,
+                "port_range_min": 80,
+                "protocol": "TCP",
+                "remote_group_id": null,
+                "remote_ip_prefix": "173.245.48.0/20"
+              },
+              {
+                "description": "HTTP",
+                "direction": "INGRESS",
+                "ethernet_type": "IPV6",
+                "port_range_max": 80,
+                "port_range_min": 80,
+                "protocol": "TCP",
+                "remote_group_id": null,
+                "remote_ip_prefix": "2400:cb00::/32"
+              },
+              {
+                "description": "HTTPS",
+                "direction": "INGRESS",
+                "ethernet_type": "IPV4",
+                "port_range_max": 443,
+                "port_range_min": 443,
+                "protocol": "TCP",
+                "remote_group_id": null,
+                "remote_ip_prefix": "173.245.48.0/20"
+              },
+              {
+                "description": "HTTPS",
+                "direction": "INGRESS",
+                "ethernet_type": "IPV6",
+                "port_range_max": 443,
+                "port_range_min": 443,
+                "protocol": "TCP",
+                "remote_group_id": null,
+                "remote_ip_prefix": "2400:cb00::/32"
+              },
+              {
+                "description": "HTTP/3",
+                "direction": "INGRESS",
+                "ethernet_type": "IPV4",
+                "port_range_max": 443,
+                "port_range_min": 443,
+                "protocol": "UDP",
+                "remote_group_id": null,
+                "remote_ip_prefix": "173.245.48.0/20"
+              },
+              {
+                "description": "HTTP/3",
+                "direction": "INGRESS",
+                "ethernet_type": "IPV6",
+                "port_range_max": 443,
+                "port_range_min": 443,
+                "protocol": "UDP",
+                "remote_group_id": null,
+                "remote_ip_prefix": "2400:cb00::/32"
+              },
+              {
+                "description": "Ping",
+                "direction": "INGRESS",
+                "ethernet_type": "IPV4",
+                "port_range_max": null,
+                "port_range_min": null,
+                "protocol": "ICMP",
+                "remote_group_id": null,
+                "remote_ip_prefix": "0.0.0.0/0"
+              },
+              {
+                "description": "Ping",
+                "direction": "INGRESS",
+                "ethernet_type": "IPV6",
+                "port_range_max": null,
+                "port_range_min": null,
+                "protocol": "ICMPV6",
+                "remote_group_id": null,
+                "remote_ip_prefix": "::/0"
+              }
+            ],
+            "service_name": "0123456789abcdef0123456789abcdef",
+            "updated_at": "2027-01-02T09:00:00Z"
+          },
+          "sensitive_attributes": []
+        }
+      ]
+    }
+  ],
+  "check_results": [
+    {
+      "object_kind": "resource",
+      "config_addr": "module.server_web2.ovh_cloud_instance.this",
+      "status": "pass",
+      "objects": [
+        {
+          "object_addr": "module.server_web2.ovh_cloud_instance.this",
+          "status": "pass"
+        }
+      ]
+    },
+    {
+      "object_kind": "var",
+      "config_addr": "module.server_web2.var.public_ports",
+      "status": "pass",
+      "objects": [
+        {
+          "object_addr": "module.server_web2.var.public_ports",
+          "status": "pass"
+        }
+      ]
+    },
+    {
+      "object_kind": "resource",
+      "config_addr": "module.server.ovh_cloud_instance.this",
+      "status": "pass",
+      "objects": [
+        {
+          "object_addr": "module.server.ovh_cloud_instance.this",
+          "status": "pass"
+        }
+      ]
+    },
+    {
+      "object_kind": "var",
+      "config_addr": "module.server.var.public_ports",
+      "status": "pass",
+      "objects": [
+        {
+          "object_addr": "module.server.var.public_ports",
+          "status": "pass"
+        }
+      ]
+    }
+  ]
+}

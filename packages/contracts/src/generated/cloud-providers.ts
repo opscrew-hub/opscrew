@@ -139,6 +139,20 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (Omit<
       commands: ["ovhcloud", "openstack"],
       configDirs: [],
     },
+    loadBalancer: {
+      defaultSize: "SMALL",
+      sizes: ["SMALL", "MEDIUM", "LARGE", "XL"],
+      priceKey: "ovhcloud-lb",
+      currency: "EUR",
+      minHealthIntervalSeconds: 5,
+      sourceFiltering: true,
+      checkPort: "own",
+      join: {
+        restart: "none",
+        interface: "host-plan",
+      },
+      certificate: "api",
+    },
     controllerToken: {
       envVars: ["OPSCREW_CONTROLLER_OVH_CLIENT_ID", "OPSCREW_CONTROLLER_OVH_CLIENT_SECRET", "OPSCREW_CONTROLLER_OVH_PROJECT_ID"],
     },
@@ -221,6 +235,21 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (Omit<
     agentPolicy: {
       commands: ["scw"],
       configDirs: ["scw"],
+    },
+    loadBalancer: {
+      defaultSize: "LB-S",
+      sizes: ["LB-S", "LB-GP-M", "LB-GP-L"],
+      priceKey: "scaleway-lb",
+      currency: "EUR",
+      minHealthIntervalSeconds: 3,
+      sourceFiltering: true,
+      checkPort: "own",
+      join: {
+        restart: "none",
+        interface: "automatic",
+      },
+      certificate: "after-balancer",
+      failoverGap: true,
     },
     controllerToken: {
       envVars: ["OPSCREW_CONTROLLER_SCW_SECRET_KEY", "OPSCREW_CONTROLLER_SCW_PROJECT_ID"],
