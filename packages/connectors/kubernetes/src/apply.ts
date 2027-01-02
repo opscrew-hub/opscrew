@@ -1,5 +1,7 @@
 import { durationText, isPlanHash, OpsCrewError, realSleep } from "@opscrew/core";
 import {
+  assertSameVolumes,
+  deleteVolume,
   isDatabaseResource,
   isStatefulSet,
   isVolumeClaim,
@@ -80,6 +82,10 @@ export interface ApplyK8sResult {
   readonly reclaimedImages: readonly K8sResourceRef[];
   readonly applied: readonly K8sResourceRef[];
   readonly pruned: readonly K8sResourceRef[];
+  /** The volumes of `plan.deleteVolumes` that are gone, by name. */
+  readonly deletedVolumes: readonly string[];
+  /** Those the cluster was told to delete, which go once their database's Pod is gone. */
+  readonly leavingVolumes: readonly string[];
 }
 
 /** Input for {@link applyCiImageUpdate} (CI-only minimal image patch). */
@@ -264,7 +270,8 @@ function verifyAndRegisterSecrets(
  *    on 409 if another manager changed ownership since plan time. A `rollback` takes
  *    `containers[].image` back from `opscrew-ci` with `force=true`, once a dry-run without that
  *    image found nothing another manager owns.
- * 9. Waits for `Deployment` rollouts and deletes `prune[]` (NEVER deleting the `Namespace`).
+ * 9. Waits for `Deployment` rollouts and deletes `prune[]` (NEVER deleting the `Namespace`), then
+ *    `deleteVolumes[]`, each only while it is the very volume the plan named.
  */
 export async function applyK8s(
   client: K8sClient,
@@ -331,7 +338,11 @@ export async function applyK8s(
     client,
     valid.namespace,
     options.requiredRbacRules ??
-      requiredRbacRules({ databases: needsDatabaseRights([...valid.manifests, ...valid.prune]) }),
+      requiredRbacRules({
+        databases:
+          valid.deleteVolumes !== undefined ||
+          needsDatabaseRights([...valid.manifests, ...valid.prune]),
+      }),
   );
   await assertNoGitOps(client, valid.namespace);
   for (const volume of valid.manifests.filter(isVolumeClaim)) {
@@ -353,6 +364,7 @@ export async function applyK8s(
       throw new OpsCrewError("PHASE_PRECONDITION", problem.message, { hint: problem.hint });
     }
   }
+  await assertSameVolumes(client, valid.namespace, valid, valid.deleteVolumes ?? []);
   await assertOwnResources(client, valid.namespace, valid, [
     ...valid.secrets.map(({ name }) => ({ apiVersion: "v1", kind: "Secret", name })),
     ...valid.manifests.map(({ apiVersion, kind, metadata }) => ({
@@ -485,7 +497,7 @@ export async function applyK8s(
 
   // 10. Prune / delete listed resources (NEVER deleting Namespace).
   const pruned: K8sResourceRef[] = [];
-  for (const ref of valid.prune) {
+  const prune = async (ref: K8sResourceRef) => {
     if (ref.kind === "Namespace") {
       throw new OpsCrewError("PHASE_PRECONDITION", "Refusing to delete a Namespace resource.");
     }
@@ -498,7 +510,21 @@ export async function applyK8s(
     if (outcome === "deleted") {
       pruned.push(ref);
     }
+  };
+  // A volume goes after the database that uses it, and its passwords only after the volume: a run
+  // that stops in between leaves the data readable.
+  const volumes = valid.deleteVolumes ?? [];
+  const isPassword = ({ kind, name }: K8sResourceRef) =>
+    kind === "Secret" && volumes.some((volume) => volume.name === name);
+  for (const ref of valid.prune.filter((one) => !isPassword(one))) await prune(ref);
+  const deletedVolumes: string[] = [];
+  const leavingVolumes: string[] = [];
+  for (const volume of volumes) {
+    changing();
+    const gone = await deleteVolume(client, valid.namespace, volume, options.wait);
+    (gone ? deletedVolumes : leavingVolumes).push(volume.name);
   }
+  for (const ref of valid.prune.filter(isPassword)) await prune(ref);
 
   return {
     planHash: actualHash,
@@ -509,6 +535,8 @@ export async function applyK8s(
     reclaimedImages,
     applied,
     pruned,
+    deletedVolumes,
+    leavingVolumes,
   };
 }
 

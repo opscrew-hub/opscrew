@@ -238,6 +238,7 @@ describe("Kubernetes CLI commands (T11112)", () => {
     const badDestroyCtx = makeCtx(temp, env, cluster);
     expect(await run(badDestroyCtx, "destroy", "--undo-host")).toBe(2);
     expect(badDestroyCtx.errors).toContain("--undo-host");
+    expect(badDestroyCtx.errors).toContain("--delete-data");
 
     const destroyPlanCtx = makeCtx(temp, env, cluster);
     expect(await run(destroyPlanCtx, "destroy", "--plan-only"), destroyPlanCtx.errors).toBe(0);
@@ -245,7 +246,10 @@ describe("Kubernetes CLI commands (T11112)", () => {
     expect(cluster.get("apps/v1", "Deployment", "shop-web")).toBeDefined();
 
     const destroyCtx = makeCtx(temp, env, cluster);
-    expect(await run(destroyCtx, "destroy", "--confirm", "shop"), destroyCtx.errors).toBe(0);
+    expect(
+      await run(destroyCtx, "destroy", "--delete-data", "--confirm", "shop"),
+      destroyCtx.errors,
+    ).toBe(0);
     expect(destroyCtx.output).toContain("Applied Kubernetes teardown plan");
     expect(destroyCtx.output).toContain(
       "kubectl -n shop-prod delete rolebinding,role,serviceaccount opscrew-deployer",

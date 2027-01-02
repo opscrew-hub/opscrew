@@ -3,10 +3,12 @@ import {
   isDatabaseResource,
   isStatefulSet,
   isVolumeClaim,
+  K8S_VOLUME_CLAIM,
   keptDatabaseResources,
   listVolumes,
   needsDatabaseRights,
   newVolumeWarning,
+  OPSCREW_DATABASE_COMPONENT,
   OPSCREW_DATABASE_LABEL,
   volumeGrowthError,
   volumeProblem,
@@ -33,6 +35,7 @@ import {
   type K8sResource,
   type K8sResourceRef,
   OPSCREW_CI_FIELD_MANAGER,
+  OPSCREW_COMPONENT_LABEL,
   OPSCREW_FIELD_MANAGER,
 } from "./types";
 
@@ -87,6 +90,8 @@ export interface PlanK8sInput {
    * any change. `report` lists it among the conflicts instead, for a command that only looks.
    */
   readonly notOwn?: "refuse" | "report";
+  /** With `destroy`: also the databases' volumes, with all their data, and their Secrets. */
+  readonly deleteData?: boolean;
 }
 
 /** Diff summary for one resource in {@link PlanK8sResult}. */
@@ -493,7 +498,8 @@ export function referencedSecretNames(manifests: readonly K8sResource[]): Set<st
  * 6. Refuses resources and Secrets that exist without OpsCrew's labels for this app: applying them
  *    would take over someone else's, and a later destroy would delete them.
  * 7. Lists OpsCrew-labeled resources in `namespace` to compute deterministic `prune[]` (never
- *    including `Namespace`, nor a database's volume and Secret, which `kept` names instead).
+ *    including `Namespace`, nor a database's volume and Secret, which `kept` names instead). Only a
+ *    `destroy` with `deleteData` has both go, the volumes in a field of their own.
  * 8. Returns the canonical `K8sPlan`, `k8sPlanHash`, diffs, conflicts, and warnings.
  */
 export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<PlanK8sResult> {
@@ -778,17 +784,36 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
       },
     },
   );
-  const volumes = await listVolumes(client, input.namespace);
+  const deleteData = input.action === "destroy" && input.deleteData === true;
+  let unseenVolumes = false;
+  const volumes = await listVolumes(client, input.namespace, () => {
+    unseenVolumes = true;
+  });
+  if (deleteData) {
+    if (volumes.length > 0 || liveOwned.some(isDatabaseResource)) {
+      const rules = requiredRbacRules({ databases: true });
+      await assertNamespaceRbac(client, input.namespace, rules).catch((error: unknown) => {
+        if (!(error instanceof OpsCrewError)) throw error;
+        // The role's file has these rights only while the plan has a database.
+        throw new OpsCrewError(error.code, error.message, {
+          hint: `${error.hint} If the plan has no database any more, run the command without --delete-data, then delete what is left with your admin context: kubectl delete pvc,secret -n ${input.namespace} -l ${ownerSelector(input)},${OPSCREW_COMPONENT_LABEL}=${OPSCREW_DATABASE_COMPONENT}. That deletes the data for good.`,
+          cause: error,
+        });
+      });
+    } else if (unseenVolumes) {
+      warnings.push(
+        `OpsCrew's login may not see volumes in namespace "${input.namespace}", so it deletes none. If a database of the app ever ran there, look with your admin context: kubectl get pvc -n ${input.namespace} -l ${ownerSelector(input)}.`,
+      );
+    }
+  }
+  const ownVolumes = volumes.filter((volume) => isOwnResource(volume, input));
   const isDesired = (item: K8sResource) =>
     desiredKeys.has(`${item.apiVersion}|${item.kind}|${item.metadata.name}`);
   // A rotation or a rollback has only a part of the app in its manifests, and deletes nothing.
-  const kept = ADDS_ONLY.has(input.action)
-    ? []
-    : keptDatabaseResources(
-        volumes.filter((volume) => isOwnResource(volume, input)),
-        liveOwned,
-        isDesired,
-      );
+  const kept =
+    ADDS_ONLY.has(input.action) || deleteData
+      ? []
+      : keptDatabaseResources(ownVolumes, liveOwned, isDesired);
   const others = volumes.filter((volume) => !isDesired(volume));
   if (newVolumes.length > 0 && others.length > 0) {
     warnings.push(newVolumeWarning(input.namespace, newVolumes, others));
@@ -819,7 +844,7 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
           .filter((item) => {
             if (item.kind === "Namespace") return false;
             // A database's password stays with its volume: the data can't be read without it.
-            if (item.kind === "Secret" && isDatabaseResource(item)) return false;
+            if (item.kind === "Secret" && isDatabaseResource(item) && !deleteData) return false;
             return !isDesired(item);
           })
           .map((item) => ({
@@ -831,6 +856,18 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
 
   for (const ref of prune) {
     diffs.push({ ref, change: "delete", changedPaths: ["(deleted)"] });
+  }
+  const deleteVolumes = deleteData
+    ? ownVolumes
+        .map(({ metadata: { name, uid } }) => ({ name, uid: uid ?? "" }))
+        .sort((a, b) => a.name.localeCompare(b.name))
+    : [];
+  for (const { name } of deleteVolumes) {
+    diffs.push({
+      ref: { ...K8S_VOLUME_CLAIM, name },
+      change: "delete",
+      changedPaths: ["(deleted)"],
+    });
   }
 
   // 7. Build canonical K8sPlan and compute its SHA-256 hash.
@@ -860,6 +897,7 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
     ...(newVolumes.length > 0 && {
       newVolumes: newVolumes.map(({ metadata }) => metadata.name).sort(),
     }),
+    ...(deleteVolumes.length > 0 && { deleteVolumes }),
   });
 
   const hash = k8sPlanHash(plan);

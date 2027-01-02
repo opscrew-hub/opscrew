@@ -239,6 +239,8 @@ export class FakeK8sCluster {
     body: K8sResource;
   }> = [];
   readonly deleteCalls: Array<{ path: string }> = [];
+  /** How many volumes it made, for their uids. */
+  private made = 0;
   readonly logRequests: Array<{
     pod: string;
     query?: Record<string, string | number | boolean | undefined>;
@@ -627,6 +629,7 @@ export class FakeK8sCluster {
         };
       }
     } else {
+      if (patch.kind === "PersistentVolumeClaim") base.metadata.uid ??= `uid-${++this.made}`;
       base.metadata.generation = 1;
     }
 

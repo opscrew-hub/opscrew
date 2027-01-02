@@ -190,8 +190,20 @@ export const K8sPlanSchema = z
     prune: z.array(K8sResourceRefSchema),
     /** The volumes of `manifests` the namespace didn't have: only these may be made, empty. */
     newVolumes: z.array(z.string().min(1)).min(1).optional(),
+    /** The databases' volumes a `destroy` with `--delete-data` deletes: exactly these, by `uid`. */
+    deleteVolumes: z
+      .array(z.strictObject({ name: z.string().min(1), uid: z.string().min(1) }))
+      .min(1)
+      .optional(),
   })
   .superRefine((plan, ctx) => {
+    if (plan.deleteVolumes !== undefined && plan.action !== "destroy") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["deleteVolumes"],
+        message: "only a destroy deletes a database's volume",
+      });
+    }
     if (plan.releaseJob !== undefined) {
       if (plan.releaseJob.apiVersion !== "batch/v1" || plan.releaseJob.kind !== "Job") {
         ctx.addIssue({

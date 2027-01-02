@@ -4,7 +4,7 @@ import { readTextIfExists } from "@opscrew/core";
 import { injectSecretHashAnnotation, kubernetesTarget } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { resolveK8sClient } from "../provision/kubernetes-client";
+import { keptText, resolveK8sClient } from "../provision/kubernetes-client";
 import {
   dockerfileUid,
   liveSecretHash,
@@ -19,6 +19,7 @@ import type { DriftOptions, DriftReport, KubernetesDrift } from "./types";
  *   owned `containers[].image` digest updates (never triggering false drift conflicts!).
  * - Ignores `spec.replicas` on HPA-managed Deployments.
  * - Ignores plaintext `Secret.data` (never reads or diffs secret values).
+ * - Names a kept volume of a database the plan dropped, and its Secret, which is no difference.
  * - Reports manifest diffs, unexpected field-manager conflicts, orphaned OpsCrew-labeled
  *   resources, GitOps markers, and repository YAML file diffs.
  */
@@ -196,6 +197,12 @@ export async function kubernetesDrift(
 
   const notes = [
     ...k8sDrift.warnings,
+    // Nothing to put right: provision keeps it on purpose.
+    ...(planResult.kept.length > 0
+      ? [
+          `The plan has no place for what is left of a database in namespace "${target.namespace}", and it stays: ${keptText(planResult.kept)} Put the database back in the plan to use them again; \`opscrew destroy --delete-data\` deletes them with the app.`,
+        ]
+      : []),
     ...(awaitingFirstImage && live !== undefined
       ? [
           "The app's pods still wait for its first image: merge OpsCrew's pull request, and the deploy workflow builds it.",

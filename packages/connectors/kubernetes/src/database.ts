@@ -4,6 +4,7 @@
  */
 import { durationText, listText, OpsCrewError, realSleep } from "@opscrew/core";
 import type { K8sWaitOptions } from "./apply";
+import { isOwnResource, type K8sResourceOwner } from "./ownership";
 import { lostNode, type PodProblem, podProblem, problemText } from "./pod-problem";
 import {
   K8sApiError,
@@ -139,16 +140,66 @@ export function volumeGrowthError(
 
 /**
  * The volumes of OpsCrew's databases in the namespace, other apps' too; none where OpsCrew's login
- * may not list them.
+ * may not list them, which `onUnseen` is told.
  */
-export async function listVolumes(client: K8sClient, namespace: string): Promise<K8sResource[]> {
+export async function listVolumes(
+  client: K8sClient,
+  namespace: string,
+  onUnseen?: () => void,
+): Promise<K8sResource[]> {
   const labelSelector = `${OPSCREW_MANAGED_BY_LABEL}=${OPSCREW_MANAGED_BY_VALUE},${OPSCREW_COMPONENT_LABEL}=${OPSCREW_DATABASE_COMPONENT}`;
   try {
     const { apiVersion, kind } = K8S_VOLUME_CLAIM;
     return await client.listResources(namespace, apiVersion, kind, { labelSelector });
   } catch (error) {
-    if (error instanceof K8sApiError && (error.status === 403 || error.status === 404)) return [];
-    throw error;
+    if (error instanceof K8sApiError && error.status === 404) return [];
+    if (!(error instanceof K8sApiError) || error.status !== 403) throw error;
+    onUnseen?.();
+    return [];
+  }
+}
+
+/** Stops before a volume that isn't the one the approved plan deletes. */
+export async function assertSameVolumes(
+  client: K8sClient,
+  namespace: string,
+  owner: K8sResourceOwner,
+  volumes: readonly { readonly name: string; readonly uid: string }[],
+): Promise<void> {
+  for (const { name, uid } of volumes) {
+    const live = await client.getResource(namespace, { ...K8S_VOLUME_CLAIM, name });
+    if (live === undefined || (live.metadata.uid === uid && isOwnResource(live, owner))) continue;
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The volume "${name}" in namespace "${namespace}" isn't the one this plan was made for. Nothing was deleted.`,
+      { hint: "Run the command again and look at the new plan before you approve it." },
+    );
+  }
+}
+
+/** How long a deleted volume's database may take to stop before the command goes on without it. */
+const VOLUME_TIMEOUT_MS = 5 * 60_000;
+
+/**
+ * Deletes one volume, only if it is still the one with `uid`. `false`: the cluster was told, and the
+ * volume goes once its database's Pod is gone, which hasn't happened yet.
+ */
+export async function deleteVolume(
+  client: K8sClient,
+  namespace: string,
+  { name, uid }: { readonly name: string; readonly uid: string },
+  options: K8sWaitOptions = {},
+): Promise<boolean> {
+  const ref = { ...K8S_VOLUME_CLAIM, name };
+  const now = options.now ?? Date.now;
+  const startedAt = now();
+  if ((await client.deleteResource(namespace, ref, undefined, { uid })) === "not-found")
+    return true;
+  for (;;) {
+    const live = await client.getResource(namespace, ref);
+    if (live === undefined || live.metadata.uid !== uid) return true;
+    if (now() - startedAt >= (options.timeoutMs ?? VOLUME_TIMEOUT_MS)) return false;
+    await (options.sleep ?? realSleep)(options.intervalMs ?? DEFAULT_INTERVAL_MS);
   }
 }
 

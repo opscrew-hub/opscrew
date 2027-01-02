@@ -417,6 +417,10 @@ const claimSize = (claim: K8sResource | undefined) =>
   (claim?.spec as { resources?: { requests?: { storage?: string } } } | undefined)?.resources
     ?.requests?.storage;
 
+/** What stays of databases whose objects go, by name, and what it holds. */
+export const keptText = (kept: PlanK8sResult["kept"]): string =>
+  `${listText(kept.map(({ kind, name }) => `${kind}/${name}`))}. The volume has the database's data and the Secret its passwords.`;
+
 /**
  * What a plan means for the databases in the namespace (D3, D10, FR-12505): each one's volume, a
  * restart, a bigger volume, and what stays though the plan dropped it.
@@ -455,7 +459,7 @@ function databaseNotes(planResult: PlanK8sResult, plan: DeployPlan): string[] {
   }
   if (kept.length > 0) {
     notes.push(
-      `Stays, though the plan has no place for it: ${listText(kept.map(({ kind, name }) => `${kind}/${name}`))}. The volume has the database's data and the Secret its passwords.`,
+      `Stays${planResult.plan.action === "destroy" ? "" : ", though the plan has no place for it"}: ${keptText(kept)}`,
     );
   }
   return notes;

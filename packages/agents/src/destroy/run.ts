@@ -763,7 +763,7 @@ async function destroyDeployment(
   // Nor while the data that stays may have either password of an unfinished rotation. A move's old
   // side is past that: the app runs elsewhere, so no rotation there can go on or back.
   const dataStays =
-    ["own", "portainer"].includes(plan.target.provider) &&
+    ["own", "portainer", "kubernetes"].includes(plan.target.provider) &&
     options.deleteData !== true &&
     options.moved !== true &&
     !deletesItsData(plan);

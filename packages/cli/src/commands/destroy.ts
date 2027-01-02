@@ -269,7 +269,7 @@ export function register(program: Command, ctx: CliContext): void {
     )
     .option(
       "--delete-data",
-      "Also delete the app's data: its Docker volumes and /srv/data on your own server, in your Portainer or on this computer, its bucket at a provider with its files, and its storage on AWS, Azure or Google Cloud, which stays otherwise; asks for the name",
+      "Also delete the app's data: its Docker volumes and /srv/data on your own server, in your Portainer or on this computer, its databases' volumes in your Kubernetes cluster, its bucket at a provider with its files, and its storage on AWS, Azure or Google Cloud, which stays otherwise; asks for the name",
     )
     .option(
       "--approve <hash>",
@@ -394,14 +394,13 @@ export async function runDestroyCommand(
         { hint: `Run \`${again}\` without it.` },
       );
     }
-    if (
-      kubernetes &&
-      (flags.undoHost === true || flags.snapshot !== undefined || flags.deleteData === true)
-    ) {
+    if (kubernetes && (flags.undoHost === true || flags.snapshot !== undefined)) {
       throw new OpsCrewError(
         "INVALID_INPUT",
-        "--undo-host, --snapshot and --delete-data do not apply to a Kubernetes cluster: OpsCrew deletes only OpsCrew-labeled workloads in the namespace and leaves the Namespace, bootstrap RBAC and external databases untouched.",
-        { hint: `Run \`${again}\` without them.` },
+        "--undo-host and --snapshot do not apply to a Kubernetes cluster: OpsCrew deletes only what it made in the namespace, and leaves the Namespace and its own login there.",
+        {
+          hint: `Run \`${again}\` without them (add --delete-data to delete the data of the app's databases in the cluster too). \`opscrew snapshot${flag}\` copies that data first.`,
+        },
       );
     }
     if ((portainer || local) && flags.undoHost === true) {

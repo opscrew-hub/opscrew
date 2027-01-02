@@ -458,6 +458,27 @@ describe("Kubernetes day-to-day operations: status, logs, drift (T11110)", () =>
       expect(report.clean).toBe(true);
     });
 
+    it("names the volume and the Secret of a database the plan dropped, as no difference", async () => {
+      const { deps, cluster, services } = await kubernetesProject({
+        plan: testKubernetesPlan({ deployed: true, database: { sizeGb: 1 } }),
+      });
+      const plan = testKubernetesPlan({ deployed: true });
+      await provisionKubernetes(
+        deps,
+        testKubernetesPlan({ deployed: true, database: { sizeGb: 1 } }),
+        { services },
+      );
+      await writeArtifact("plan", deps.paths.files.plan, plan);
+      await provisionKubernetes(deps, plan, { services });
+      expect(cluster.get("v1", "PersistentVolumeClaim", "shop-db-db")).toBeDefined();
+      const report = await runDrift(deps, { services });
+      expect(report.kubernetes?.orphans).toEqual([]);
+      expect(report.clean).toBe(true);
+      const text = renderDriftReport(report, plan);
+      expect(text).toContain("PersistentVolumeClaim/shop-db-db and Secret/shop-db-db");
+      expect(text).toContain("`opscrew destroy --delete-data`");
+    });
+
     it("reports a resource of someone else's under a name of the app's, and goes on", async () => {
       const plan = testKubernetesPlan({ deployed: true });
       const { deps, cluster, services } = await kubernetesProject({ plan });
