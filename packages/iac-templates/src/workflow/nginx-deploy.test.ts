@@ -40,7 +40,7 @@ const edgePart = (plan: DeployPlan, c: RuntimeContext) => {
 describe("the deploy on the nginx edge", () => {
   it("writes the deploy user's uid and gid to the edge's .env, which runs nginx and certbot as them", () => {
     expect(edgePart(dnsOnly, ctx)).toContain(
-      `  printf 'OPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n' "$(id -u)" "$(id -g)" > "$EDGE_DIR"/.env\n`,
+      `  printf 'OPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n' "$(id -u)" "$(id -g)" > "$EDGE_DIR"/.env.new\n  mv -f "$EDGE_DIR"/.env.new "$EDGE_DIR"/.env\n`,
     );
     expect(edgePart(on("caddy", true), ctx)).not.toContain(".env");
   });
@@ -58,10 +58,10 @@ describe("the deploy on the nginx edge", () => {
     expect(part).toContain(
       [
         "  if edge run --rm --no-deps -T --entrypoint test certbot -f /etc/letsencrypt/live/shop/fullchain.pem < /dev/null; then",
-        '    cp edge/sites/shop.conf "$EDGE_DIR"/sites/shop.conf',
+        '    put edge/sites/shop.conf "$EDGE_DIR"/sites/shop.conf',
         "    first=0",
         "  else",
-        '    cp edge/sites/shop.http.conf "$EDGE_DIR"/sites/shop.conf',
+        '    put edge/sites/shop.http.conf "$EDGE_DIR"/sites/shop.conf',
         "    first=1",
         "  fi",
       ].join("\n"),
@@ -93,7 +93,7 @@ describe("the deploy on the nginx edge", () => {
     const after = part.slice(at("certbot certonly"));
     const order = [
       "--entrypoint sh certbot -c",
-      '  cp edge/sites/shop.conf "$EDGE_DIR"/sites/shop.conf\n',
+      '  put edge/sites/shop.conf "$EDGE_DIR"/sites/shop.conf\n',
       "  if ! edge exec -T nginx sh -c 'nginx -t -q && nginx -s reload' < /dev/null; then\n",
     ].map((text) => after.indexOf(text));
     expect(order.every((n) => n > 0)).toBe(true);
@@ -107,7 +107,7 @@ describe("the deploy on the nginx edge", () => {
     expect(part).toContain(failedReload);
     const afterFailed = part.slice(part.indexOf(failedReload));
     expect(afterFailed).toContain(
-      '    if [ -f .site.previous ]; then cp .site.previous "$EDGE_DIR"/sites/shop.conf; else rm -f "$EDGE_DIR"/sites/shop.conf; fi\n',
+      '    if [ -f .site.previous ]; then mv -f .site.previous "$EDGE_DIR"/sites/shop.conf; else rm -f "$EDGE_DIR"/sites/shop.conf; fi\n',
     );
     expect(part).toContain(
       `nginx and kamal-proxy, in '"$EDGE_DIR"') did not start or did not accept this app'\\''s site (opscrew/runtime/edge/sites/shop.conf)`,
@@ -118,7 +118,7 @@ describe("the deploy on the nginx edge", () => {
     const part = edgePart(proxied, origin);
     expect(part).not.toContain("certonly");
     expect(part).not.toContain("--entrypoint test");
-    expect(part).toContain('  cp edge/sites/shop.conf "$EDGE_DIR"/sites/shop.conf\n');
+    expect(part).toContain('  put edge/sites/shop.conf "$EDGE_DIR"/sites/shop.conf\n');
     // A proxied app without the origin certificate (no permission yet) gets certbot's.
     expect(edgePart(proxied, ctx)).toContain("certonly");
   });
@@ -129,7 +129,7 @@ describe("the deploy on the nginx edge", () => {
       ' opscrew/runtime/compose.yaml opscrew/runtime/edge opscrew/proxy/additions.nginx "deploy@${HOST}:/srv/apps/shop/.upload/" || upload_failed\n',
     );
     expect(edgePart(dnsOnly, c)).toContain(
-      '  cp additions.nginx "$EDGE_DIR"/sites/shop.additions\n',
+      '  put additions.nginx "$EDGE_DIR"/sites/shop.additions\n',
     );
   });
 
@@ -144,7 +144,7 @@ describe("the deploy on the nginx edge", () => {
         '  if [ -n "$proxy" ] && [ "$proxy" != nginx ]; then',
         "    echo '::notice::OpsCrew switches this server'\\''s proxy from Caddy to nginx (target.edge in opscrew/plan.yaml). kamal-proxy and the apps keep running; the sites stop for a few seconds while nginx starts, and hostnames not proxied by Cloudflare have no HTTPS for under a minute while certbot gets their certificates.'",
         '    cp "$EDGE_DIR"/compose.yaml .edge.previous',
-        '    cp "$_edge_file" "$EDGE_DIR"/compose.yaml',
+        '    put "$_edge_file" "$EDGE_DIR"/compose.yaml',
         '  elif [ "$uploaded" -gt "${current:-0}" ]; then',
       ].join("\n"),
     );

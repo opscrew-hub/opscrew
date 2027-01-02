@@ -84,7 +84,7 @@ describe("the deploy with origin TLS", () => {
     ].join("\n");
     expect(script).toContain(swap);
     expect(at("flock 9")).toBeLessThan(at(swap));
-    expect(at(swap)).toBeLessThan(at("cp edge/sites/shop.caddy"));
+    expect(at(swap)).toBeLessThan(at("put edge/sites/shop.caddy"));
     // The upload, which writes the files, runs before the start step, which switches the site.
     const ids = steps(plan, origin).map((s) => s.name ?? s.id);
     expect(ids.indexOf("Upload runtime files and environment")).toBeLessThan(
@@ -166,17 +166,17 @@ describe("the deploy with the user's additions", () => {
         'if [ -f "$EDGE_DIR"/sites/shop.additions ]; then cp "$EDGE_DIR"/sites/shop.additions .additions.previous; fi',
       ),
     ).toBeGreaterThan(-1);
-    expect(at('cp edge/sites/shop.caddy "$EDGE_DIR"/sites/shop.caddy')).toBeLessThan(
-      at('cp additions.caddy "$EDGE_DIR"/sites/shop.additions'),
+    expect(at('put edge/sites/shop.caddy "$EDGE_DIR"/sites/shop.caddy')).toBeLessThan(
+      at('put additions.caddy "$EDGE_DIR"/sites/shop.additions'),
     );
-    expect(at("cp additions.caddy")).toBeLessThan(at("edge exec -T caddy curl"));
+    expect(at("put additions.caddy")).toBeLessThan(at("edge exec -T caddy curl"));
     expect(script).toContain(
-      'if [ -f .additions.previous ]; then cp .additions.previous "$EDGE_DIR"/sites/shop.additions; else rm -f "$EDGE_DIR"/sites/shop.additions; fi',
+      'if [ -f .additions.previous ]; then mv -f .additions.previous "$EDGE_DIR"/sites/shop.additions; else rm -f "$EDGE_DIR"/sites/shop.additions; fi',
     );
     expect(script).toContain(
       "s site (opscrew/runtime/edge/sites/shop.caddy) or your additions (opscrew/proxy/additions.caddy), so",
     );
-    expect(start(plan, ctx)).not.toContain("cp additions.caddy");
+    expect(start(plan, ctx)).not.toContain("put additions.caddy");
   });
 
   it("takes the app's additions off the server when the deploy has none, and back when Caddy refuses the site", () => {
@@ -189,7 +189,7 @@ describe("the deploy with the user's additions", () => {
       at("edge exec -T caddy curl"),
     );
     expect(script).toContain(
-      'if [ -f .additions.previous ]; then cp .additions.previous "$EDGE_DIR"/sites/shop.additions; else rm -f "$EDGE_DIR"/sites/shop.additions; fi',
+      'if [ -f .additions.previous ]; then mv -f .additions.previous "$EDGE_DIR"/sites/shop.additions; else rm -f "$EDGE_DIR"/sites/shop.additions; fi',
     );
   });
 });

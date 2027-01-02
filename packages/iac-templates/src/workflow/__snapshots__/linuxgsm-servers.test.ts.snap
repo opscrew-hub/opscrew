@@ -7,7 +7,7 @@ opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:450
 opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:4ea6f2f6039bf1a321daa7ce396db39a15e2f667794be2d530c912e44233190d
 opscrew/deploy-steps/deploy-upload.sh sha256:95d4571134d0fc2f994ee73d02dc0a2917550a518e252a6f3f4f323d62f72f37
 opscrew/deploy-steps/deploy-others.sh sha256:d4c00d55b43677ff1e9baceaaf17644e62d0c7ce5b9c4a5bc6489fd049250c69
-opscrew/deploy-steps/deploy-start.sh sha256:7e93f39225deebbcedebdd11261cfd15706d14eb7104e0e91e8e0afd60876042
+opscrew/deploy-steps/deploy-start.sh sha256:c4465f63c88988370f53d5c2cacce404567c15523ba8e3a9d590ca4747f8c3c4
 opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:26d3a057df1cc72720a353171a91d4e2171b0068fc2a28dd14cb5d76df406bdd
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
 `;
@@ -19,14 +19,14 @@ opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:450
 opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:4ea6f2f6039bf1a321daa7ce396db39a15e2f667794be2d530c912e44233190d
 opscrew/deploy-steps/deploy-upload.sh sha256:ad40bde891aa4fb5a465547440f340759f81dc15030cf165d9ba954153b15076
 opscrew/deploy-steps/deploy-others.sh sha256:49a54b1079f09294bb6f90ec7f0a965949bc931300cfc75110f53137162b60d6
-opscrew/deploy-steps/deploy-start.sh sha256:a386651197907e74b2939d87bb0726327654e8c321937662c3611fc5828f3a10
+opscrew/deploy-steps/deploy-start.sh sha256:0c1ffabfb714bf2f42e72bb704e8555c09fb8b431c2d752d63a3ddc2b6977a84
 opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:9d5f05b949fd57b97eeb629124ffee53aff947500c01d3e4c33c9fb36abe577b
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
 `;
 
 exports[`today's renders stay byte for byte (093 D8) > a Docker app with extra servers on Forgejo 1`] = `
 "secrets: OPSCREW_HOST OPSCREW_SSH_PRIVATE_KEY OPSCREW_SSH_KNOWN_HOSTS OPSCREW_SERVER_DATA_HOST OPSCREW_SERVER_DATA_KNOWN_HOSTS OPSCREW_SERVER_BOX_2_HOST OPSCREW_SERVER_BOX_2_KNOWN_HOSTS OPSCREW_REGISTRY_TOKEN OPSCREW_APP_ENV OPSCREW_SERVICE_DB_ENV OPSCREW_SERVICE_DOCS_ENV OPSCREW_SERVICE_ORDERS_ENV OPSCREW_SERVICE_CACHE_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
-.forgejo/workflows/opscrew-deploy.yml sha256:93608aaa60c18208595b0dd7fa1553650572d79c2d54808040f7f62aa50c41d8"
+.forgejo/workflows/opscrew-deploy.yml sha256:66f1b105a77d84e9450db1a2043199095ef5ef47b7306beda65c3e0dc0109e92"
 `;
 
 exports[`today's renders stay byte for byte (093 D8) > a Docker app with extra servers on the server's runner 1`] = `
@@ -36,7 +36,7 @@ opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:450
 opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:4ea6f2f6039bf1a321daa7ce396db39a15e2f667794be2d530c912e44233190d
 opscrew/deploy-steps/deploy-upload.sh sha256:ad40bde891aa4fb5a465547440f340759f81dc15030cf165d9ba954153b15076
 opscrew/deploy-steps/deploy-others.sh sha256:49a54b1079f09294bb6f90ec7f0a965949bc931300cfc75110f53137162b60d6
-opscrew/deploy-steps/deploy-start.sh sha256:a386651197907e74b2939d87bb0726327654e8c321937662c3611fc5828f3a10
+opscrew/deploy-steps/deploy-start.sh sha256:0c1ffabfb714bf2f42e72bb704e8555c09fb8b431c2d752d63a3ddc2b6977a84
 opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:9d5f05b949fd57b97eeb629124ffee53aff947500c01d3e4c33c9fb36abe577b
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
 `;
@@ -56,7 +56,7 @@ opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:450
 opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:4ea6f2f6039bf1a321daa7ce396db39a15e2f667794be2d530c912e44233190d
 opscrew/deploy-steps/deploy-upload.sh sha256:43c581c516b639b0a36d8480fde52701adfcb7b3a052743e025aa086002a78a2
 opscrew/deploy-steps/deploy-others.sh sha256:c603f0fbef40637e15e145d0b8636e450e3df45e6e4050836919875daa3a6b9e
-opscrew/deploy-steps/deploy-start.sh sha256:ed8738fcca618260ebdc8e055ae630a9475f9359816fdf4637fdd4dc291f5bbf
+opscrew/deploy-steps/deploy-start.sh sha256:5e5cf9c40c3c3c541d0268e708ec7b501af29018002d79bb7b542bd5ee5fffda
 opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:06a8c9e845ff1d450ed3043328a56f268db3a6608e2b9af254a393e24eb423e6
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
 `;

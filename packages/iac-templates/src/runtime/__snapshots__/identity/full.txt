@@ -257,5 +257,5 @@ volumes:
   game_docker_scoped: {}
 === .github/workflows/opscrew-deploy.yml sha256:dd002acf20130ee12f340f387fb0dacd0b832949b14f82a327a1a03f85c097b0
 === opscrew/deploy-steps/deploy-upload.sh sha256:00a684a2238aef4b7648b334bc049bbb4221db6702018a917a3e7e3b3d683724
-=== opscrew/deploy-steps/deploy-start.sh sha256:9d1558a18f7e387b9ec742ba152a1f721172956821f2b7436b4000c8e469fe2e
+=== opscrew/deploy-steps/deploy-start.sh sha256:df4fa9b62eff8fc8bfbb58a0fe36e4a6b5e14c92864011a4fca4b6e35974fc62
 === opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e

@@ -3060,7 +3060,7 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
       ).run;
       expect(start).not.toContain("certonly");
       expect(start).not.toContain("http.conf");
-      expect(start).toContain('  cp edge/sites/shop.conf "$EDGE_DIR"/sites/shop.conf\n');
+      expect(start).toContain('  put edge/sites/shop.conf "$EDGE_DIR"/sites/shop.conf\n');
       // The chown still runs: certbot's volumes stay the deploy user's.
       expect(start).toContain("--entrypoint chown certbot");
     });
@@ -3529,8 +3529,9 @@ describe("the deploy job per strategy", () => {
       const calls = job.split("\n").filter((line) => line.includes("kamal-proxy deploy"));
       // An app with a database has a recreate switch for a rollback that changes it: one more in
       // the rollback script, one more in a rolling app's start script, plus `restoreRoute` in
-      // `install_edge` to put `$old` back if the edge reload fails.
-      expect(calls, strategy).toHaveLength(strategy === "rolling" ? 5 : 4);
+      // `install_edge` to put `$old` back: where the disk has no room for the edge's files, and
+      // where the edge reload fails.
+      expect(calls, strategy).toHaveLength(strategy === "rolling" ? 6 : 5);
       // kamal-proxy reads no stdin: the server script itself arrives on it.
       for (const call of calls) expect(call).toContain(" --target-timeout 300s < /dev/null");
     }
