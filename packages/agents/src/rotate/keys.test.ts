@@ -1064,7 +1064,8 @@ describe("rotateSshKey: the deploy key off GitHub", () => {
     ["Gitea", "gitea", ".gitea/workflows/opscrew-deploy.yml"],
     ["Bitbucket", "bitbucket", "bitbucket-pipelines.yml"],
   ] as const;
-  const byJob = ([, id, workflowPath]: (typeof BY_JOB)[number], answer?: ScriptedApprovalHandler) =>
+  type ByJob = readonly [string, (typeof BY_JOB)[number][1], string];
+  const byJob = ([, id, workflowPath]: ByJob, answer?: ScriptedApprovalHandler) =>
     azure(answer, new FakePipelines(id), {
       branch: "main",
       workflowPath,
