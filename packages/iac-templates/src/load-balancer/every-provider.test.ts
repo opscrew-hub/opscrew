@@ -60,6 +60,8 @@ function render(plan: ReturnType<typeof planOf>, stage: LoadBalancerStage) {
     main: at((path) => path.endsWith("/main.tf") && !path.includes("/modules/")),
     outputs: at((path) => path.endsWith("/outputs.tf") && !path.includes("/modules/")),
     module: (name: string) => at((path) => path.includes(`/modules/${name}/`)),
+    variables: at((path) => path.endsWith("/variables.tf") && !path.includes("/modules/")),
+    values: at((path) => path.endsWith("/terraform.tfvars.json")),
     all: at((path) => path.endsWith(".tf")),
   };
 }
@@ -83,9 +85,43 @@ describe.each(WITH_BALANCER)("the managed load balancer of $id", ({ id, loadBala
     for (const size of loadBalancer.sizes) expect(priced[size], size).toBeGreaterThan(0);
   });
 
-  it("keeps the certificate's key out of the files, unless it is declared to be in the state", () => {
-    if (loadBalancer.certificate === "state") return;
-    expect(render(planOf(id, "provider"), "prepare").all).not.toMatch(/private_key/);
+  it("keeps the certificate's key out of the files; a sensitive variable where the state holds it", () => {
+    const { all, main, variables, values } = render(planOf(id, "provider"), "prepare");
+    expect(all).not.toMatch(/private_key|PRIVATE KEY/);
+    expect(values).not.toContain("lb_certificate");
+    if (loadBalancer.certificate !== "state") {
+      expect(variables).not.toContain("lb_certificate");
+      return;
+    }
+    expect(main).toContain("var.lb_certificate_key");
+    const declared = /variable "lb_certificate_key" \{[\s\S]*?\n\}/.exec(variables)?.[0];
+    expect(declared).toMatch(/sensitive\s+= true/);
+    expect(declared).toMatch(/default\s+= null/);
+    // Without it nothing may change: the module refuses to plan.
+    expect(render(planOf(id, "provider"), "prepare").module(spec.name)).toContain("precondition");
+    expect(render(planOf(id, "edge"), "edge").variables).not.toContain("lb_certificate");
+  });
+
+  it("keeps asking for the addresses the provider gave the servers, and reads them back", () => {
+    const { assignedNetwork } = spec;
+    if (assignedNetwork === undefined) return;
+    const asks = ({ main }: { main: string }) =>
+      assignedNetwork.serverArguments.map(
+        ([name, value]) => main.match(new RegExp(`^ +${name} += ${value}$`, "gm"))?.length ?? 0,
+      );
+    const prefix = assignedNetwork.range.split(".").slice(0, 3).join(".");
+    const servers = { app: `${prefix}.7`, web2: `${prefix}.8` };
+    const joined = { privateNetwork: { provider: id, servers } };
+    const on = render(planOf(id, "provider", joined), "active");
+    const off = render(planOf(id, "edge", joined), "edge");
+    for (const one of [on, off]) {
+      expect(asks(one)).toEqual(assignedNetwork.serverArguments.map(() => 2));
+      expect(one.outputs).toMatch(/output "private_addresses" \{/);
+      expect(one.outputs).toContain(assignedNetwork.address("server_web2"));
+    }
+    expect(asks(render(planOf(id, "edge"), "edge"))).toEqual(
+      assignedNetwork.serverArguments.map(() => 0),
+    );
   });
 
   it("leaves the balancer out once it is turned off, and keeps a network of its own", () => {
@@ -111,6 +147,7 @@ describe.each(WITH_BALANCER)("the managed load balancer of $id", ({ id, loadBala
     const declared = new Set(
       [
         ...(spec.network?.serverArguments?.({ privateIp: "10.0.0.1" }) ?? []),
+        ...(spec.assignedNetwork?.serverArguments ?? []),
         ...(spec.serverFirewallArg === undefined ? [] : [spec.serverFirewallArg]),
       ].map(([name]) => name),
     );

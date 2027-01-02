@@ -4,6 +4,7 @@
  */
 import {
   CLOUD_PROVIDER_DECLARATIONS,
+  type ProviderAssignedNetworkSpec,
   type ProviderLoadBalancerDeclaration,
   type ProviderPrivateNetworkModuleSpec,
 } from "@opscrew/contracts";
@@ -15,12 +16,39 @@ export function loadBalancerFacts(provider: string): ProviderLoadBalancerDeclara
   return CLOUD_PROVIDER_DECLARATIONS.find(({ id }) => id === provider)?.loadBalancer;
 }
 
+/** The root variables of a certificate that only the state holds (FR-12612), given as `TF_VAR_*`. */
+export const STATE_CERTIFICATE_VARIABLES = {
+  certificate: "lb_certificate",
+  key: "lb_certificate_key",
+} as const;
+
+/**
+ * Whether the infrastructure state of `plan` holds the key of its load balancer's certificate
+ * (FR-12612): the provider takes it only with the balancer's own resource, and the plan has such a
+ * balancer, or still has one to take down.
+ */
+export function certificateInState(
+  plan: Partial<Pick<DeployPlan, "target" | "scaling" | "deployment">>,
+): boolean {
+  if (plan.target === undefined) return false;
+  if (loadBalancerFacts(plan.target.provider)?.certificate !== "state") return false;
+  return (
+    plan.scaling?.loadBalancer?.kind === "provider" || plan.deployment?.loadBalancer !== undefined
+  );
+}
+
 /** The provider's private network module, for a provider that has it as a module of its own. */
 export function privateNetworkModule(
   provider: string,
 ): ProviderPrivateNetworkModuleSpec | undefined {
   if (!isCloudProvider(provider)) return undefined;
   return cloudProvider(provider).terraform.loadBalancerModule?.network;
+}
+
+/** How the provider's servers get a private address it chooses itself, where it does that. */
+export function assignedNetwork(provider: string): ProviderAssignedNetworkSpec | undefined {
+  if (!isCloudProvider(provider)) return undefined;
+  return cloudProvider(provider).terraform.loadBalancerModule?.assignedNetwork;
 }
 
 /** The servers recorded in `provider`'s private network, with their addresses; none elsewhere. */

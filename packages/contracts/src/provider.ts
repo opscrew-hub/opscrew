@@ -547,6 +547,12 @@ export interface ProviderLoadBalancerCall {
    */
   certificateId?: string;
   /**
+   * The HCL expressions of the certificate and its key (PEM), only with `certificate: "state"`:
+   * sensitive root variables, null on a computer that doesn't have them. The module must refuse a
+   * null one rather than change the balancer.
+   */
+  stateCertificate?: { certificate: string; key: string };
+  /**
    * Stable provider-private IPv4 per web server name (Hetzner `10.10.1.10+`), preserved across
    * scale-in/copy removal so removing a middle copy never renumbers remaining servers.
    */
@@ -588,6 +594,16 @@ export interface ProviderPrivateNetworkModuleSpec {
   macAddress?(module: string): string;
 }
 
+/** A private network whose addresses the provider hands out itself, one per server (126). */
+export interface ProviderAssignedNetworkSpec {
+  /** The network the addresses are in, for example `192.168.128.0/17`. */
+  range: string;
+  /** Arguments of the module of a server that gets one. */
+  serverArguments: readonly (readonly [string, string])[];
+  /** The HCL expression of a server's address, given its server module's name. */
+  address(module: string): string;
+}
+
 /** Vendored managed load balancer module and root wiring metadata for a cloud provider. */
 export interface ProviderLoadBalancerModuleSpec {
   name: string;
@@ -616,6 +632,22 @@ export interface ProviderLoadBalancerModuleSpec {
    * (DigitalOcean).
    */
   network?: ProviderPrivateNetworkModuleSpec;
+  /**
+   * For a provider that gives a server its private address itself once the server asks for one
+   * (Linode): there is no network to make and no address to choose, so OpsCrew reads each server's
+   * address from the infrastructure's outputs. Instead of `privateNetwork` and `network`.
+   */
+  assignedNetwork?: ProviderAssignedNetworkSpec;
+  /**
+   * How a server finds its own private IPv4 while a deploy runs on it. Present exactly when
+   * `privateNetwork` is absent: with that one OpsCrew chose the address and knows it.
+   */
+  hostPrivateIp?: {
+    /** A POSIX shell command that prints the address, or nothing; it never fails. */
+    command: string;
+    /** Where that reads it, for the message when there is none. */
+    from: string;
+  };
   /**
    * Optional HCL argument passed to each web server module so the server's cloud firewall admits
    * HTTP traffic on `targetPort` ONLY from the managed load balancer (e.g. DigitalOcean's `load_balancer_uids`).

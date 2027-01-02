@@ -32,8 +32,11 @@ import {
 import { canonicalJson, errorText, listText, OpsCrewError, sha256Hex } from "@opscrew/core";
 import {
   appDir,
+  assignedNetwork,
   existingServersToJoin,
   IMAGES,
+  joinedServers,
+  PRIVATE_ADDRESSES_OUTPUT,
   PRIVATE_INTERFACES_OUTPUT,
   privateNetworkModule,
   privateNetworkServers,
@@ -49,7 +52,7 @@ import { approveAndApplyHostPlan, type HostPlanOutcome } from "../shared";
 import { cloudServerName, loginShell } from "../shared/servers";
 import { pollUntil } from "../shared/wait";
 import { readDataKey } from "./data-encryption";
-import type { LoadBalancerStage } from "./load-balancer";
+import { type LoadBalancerStage, resolveLoadBalancerApi } from "./load-balancer";
 import { extraServerOutputs, type ServerHostPlansInput, serverForNetwork } from "./servers";
 import type { ProvisionServices } from "./types";
 
@@ -60,7 +63,8 @@ export interface JoinTurn {
   after: readonly string[];
   /** What this run puts in the network: this server, and the web servers it makes. */
   joins: readonly string[];
-  privateIp: string;
+  /** Its private address; absent where the provider chooses it, which says so after the apply. */
+  privateIp?: string;
   restart: "reboot" | "stop";
 }
 
@@ -101,10 +105,16 @@ export async function joinTurn(
   const running = new Set([server, ...after]);
   const joins = [server, ...webServers(plan).filter((name) => !running.has(name))];
   const privateIp = privateNetworkServers(plan, "join", joins)?.servers[server];
-  if (privateIp === undefined) {
+  if (privateIp === undefined && assignedNetwork(plan.target.provider) === undefined) {
     throw new OpsCrewError("INTERNAL", `Server ${server} has no private address to join with.`);
   }
-  return { server, after, joins, privateIp, restart: join.restart };
+  return {
+    server,
+    after,
+    joins,
+    ...(privateIp === undefined ? {} : { privateIp }),
+    restart: join.restart,
+  };
 }
 
 /** What the approval says of a server's turn. */
@@ -136,15 +146,65 @@ export function joinNextStepNote(turn: JoinTurn, command: string): string {
     : `Server ${turn.server} is in the private network and healthy. Run \`${command}\` again for the next one (${turn.after[0]}).`;
 }
 
-/** `plan` with the servers of `stage` recorded in the provider's private network. */
+/** The private addresses the provider chose, by server, from the infrastructure's `outputs`. */
+export function assignedAddresses(outputs: Record<string, unknown>): Record<string, string> {
+  const read = z.record(z.string(), z.unknown()).safeParse(outputs[PRIVATE_ADDRESSES_OUTPUT]);
+  return Object.fromEntries(
+    Object.entries(read.success ? read.data : {}).flatMap(([name, value]) => {
+      const address = z.ipv4().safeParse(value);
+      return address.success ? [[name, address.data]] : [];
+    }),
+  );
+}
+
+/**
+ * `plan` with the servers of `stage` recorded in the provider's private network. Where the provider
+ * chose their addresses, those come from `outputs`, and a server without one there isn't recorded.
+ */
 export function withJoined(
   plan: DeployPlan,
   stage: LoadBalancerStage,
+  outputs: Record<string, unknown>,
   joins: readonly string[] = [],
 ): DeployPlan {
   const placed = privateNetworkServers(plan, stage, joins);
   if (placed === undefined) return plan;
-  return { ...plan, deployment: { ...plan.deployment, privateNetwork: placed } };
+  const assigned = assignedNetwork(placed.provider) === undefined ? {} : assignedAddresses(outputs);
+  const servers = Object.fromEntries(
+    Object.entries(placed.servers).flatMap(([name, recorded]) => {
+      const address = assigned[name] ?? recorded;
+      return address === undefined ? [] : [[name, address]];
+    }),
+  );
+  if (Object.keys(servers).length === 0) return plan;
+  return {
+    ...plan,
+    deployment: { ...plan.deployment, privateNetwork: { provider: placed.provider, servers } },
+  };
+}
+
+/**
+ * `plan` with the servers that `outputs` (the infrastructure's before this run) say have a private
+ * address of the provider's own choosing, though a run that stopped halfway didn't record them. Such
+ * an address may not go away again, so the next plan has to keep asking for it.
+ */
+export function withAssigned(
+  plan: DeployPlan,
+  outputs: Record<string, unknown> | undefined,
+): DeployPlan {
+  const { provider } = plan.target;
+  if (!isCloudProvider(provider) || outputs === undefined) return plan;
+  const recorded = joinedServers(plan, provider);
+  const known = new Set([APP_SERVER, ...(plan.servers ?? []).map(({ name }) => name)]);
+  const missing = Object.entries(assignedAddresses(outputs)).filter(
+    ([name]) => known.has(name) && recorded[name] === undefined,
+  );
+  if (missing.length === 0) return plan;
+  const servers = { ...recorded, ...Object.fromEntries(missing) };
+  return {
+    ...plan,
+    deployment: { ...plan.deployment, privateNetwork: { provider, servers } },
+  };
 }
 
 /** {@link JoinRun}'s input. */
@@ -172,8 +232,9 @@ export interface JoinRun {
   /**
    * Restarts the server where that is what connects it, unless it has its address already. A run
    * that applied nothing (`applied: false`, one before it stopped halfway) asks for it on its own.
+   * `outputs` are the infrastructure's after the apply, which name an address the provider chose.
    */
-  restart(applied: boolean): Promise<ApprovalRecord | undefined>;
+  restart(applied: boolean, outputs: Record<string, unknown>): Promise<ApprovalRecord | undefined>;
   /** Waits until the app on the server is healthy, unless it wasn't before. */
   healthy(): Promise<void>;
 }
@@ -270,11 +331,11 @@ export function joinRun(deps: PhaseDeps, input: JoinRunInput): JoinRun {
     }
   };
   /** True when the server's own network has the private address. */
-  const hasAddress = async (): Promise<boolean> => {
+  const hasAddress = async (privateIp: string): Promise<boolean> => {
     const remote = await shell(turn.server);
     const read = await remote.run("ip -4 -o addr show", { timeoutMs: 30_000 });
     if (read.exitCode !== 0) return false;
-    return read.stdout.includes(` ${turn.privateIp}/`);
+    return read.stdout.includes(` ${privateIp}/`);
   };
 
   return {
@@ -311,14 +372,27 @@ export function joinRun(deps: PhaseDeps, input: JoinRunInput): JoinRun {
       }
       const snapshots = services.provider?.servers ?? vpsConnector(provider, deps).servers;
       const name = turn.server === APP_SERVER ? plan.app.name : cloudServerName(plan, turn.server);
-      const found = (await snapshots?.findAppServers(plan.app.name, [name]))?.filter(
-        (one) => one.name === name,
+      const later = turn.after.map((one) =>
+        one === APP_SERVER ? plan.app.name : cloudServerName(plan, one),
       );
-      if (snapshots === undefined || found?.[0] === undefined || found.length > 1) {
+      const all = (await snapshots?.findAppServers(plan.app.name, [name, ...later])) ?? [];
+      const found = all.filter((one) => one.name === name);
+      if (snapshots === undefined || found[0] === undefined || found.length > 1) {
         throw new OpsCrewError(
           "PHASE_PRECONDITION",
           `OpsCrew could not find the one ${noun} named ${name} to restart. Nothing was changed.`,
           { hint: `Check the ${noun}s in ${where}, then run \`${command}\` again.` },
+        );
+      }
+      // The later ones too: a first restart is for nothing when the last server can't join.
+      const loadBalancers = resolveLoadBalancerApi(deps, plan, services);
+      for (const one of all.filter((each) => [name, ...later].includes(each.name))) {
+        const refusal = await loadBalancers?.joinRefusal?.(one.id);
+        if (refusal === undefined) continue;
+        throw new OpsCrewError(
+          "PHASE_PRECONDITION",
+          `The ${noun} ${one.name} can't join the private network behind the load balancer. Nothing was changed.`,
+          { hint: refusal },
         );
       }
       api = snapshots;
@@ -328,12 +402,20 @@ export function joinRun(deps: PhaseDeps, input: JoinRunInput): JoinRun {
       if (turn.restart === "stop") await stop();
     },
     start,
-    async restart(applied) {
+    async restart(applied, outputs) {
       if (turn.restart === "stop") {
         if (applied) await back();
         return undefined;
       }
-      if (await hasAddress()) return undefined;
+      const privateIp = turn.privateIp ?? assignedAddresses(outputs)[turn.server];
+      if (privateIp === undefined) {
+        throw new OpsCrewError(
+          "PROVIDER_ERROR",
+          `The infrastructure doesn't say which private address the ${noun} ${turn.server} got, so OpsCrew did not restart it.`,
+          { hint: `Run \`${command}\` again: it reads the address from the provider again.` },
+        );
+      }
+      if (await hasAddress(privateIp)) return undefined;
       let approval: ApprovalRecord | undefined;
       if (!applied) {
         const { id, name } = powered();
@@ -344,7 +426,7 @@ export function joinRun(deps: PhaseDeps, input: JoinRunInput): JoinRun {
             provider,
             serverId: id,
             server: name,
-            privateIp: turn.privateIp,
+            privateIp,
           }),
         );
         approval = await deps.approvals.request({
@@ -368,7 +450,7 @@ export function joinRun(deps: PhaseDeps, input: JoinRunInput): JoinRun {
         await start();
       }
       await back();
-      if (!(await hasAddress())) {
+      if (!(await hasAddress(privateIp))) {
         throw new OpsCrewError(
           "COMMAND_FAILED",
           `The ${noun} ${turn.server} restarted, but it has no address in the private network, so OpsCrew stopped before the next one.`,

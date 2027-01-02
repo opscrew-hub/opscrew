@@ -395,6 +395,12 @@ export interface LoadBalancerApi {
   }): Promise<LoadBalancerCertificate>;
   /** Deletes an uploaded certificate by provider id or name; returns false when already absent. */
   deleteCertificate?(idOrName: string): Promise<boolean>;
+  /**
+   * Why the server `serverId` can't join the private network behind the load balancer, as a plain
+   * sentence with what to do, or undefined when it can. Asked before anything changes, at a
+   * provider whose servers come in kinds that can't.
+   */
+  joinRefusal?(serverId: string): Promise<string | undefined>;
 }
 
 /** A portal-ordered server visible to the provider's connector that OpsCrew can adopt (ADR 0029, D14). */

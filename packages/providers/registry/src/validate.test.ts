@@ -486,6 +486,43 @@ describe("validateCloudProvider", () => {
       }
     });
 
+    it("takes the addresses the provider hands out instead, and how a server finds its own", () => {
+      const assignedNetwork = {
+        range: "192.168.128.0/17",
+        serverArguments: [["private_ip", "true"]],
+        address: () => "x",
+      };
+      const hostPrivateIp = { command: "true", from: "its network" };
+      const assigned = (edit: Record<string, unknown> = {}) => ({
+        ...hetzner,
+        terraform: {
+          ...terraform,
+          loadBalancerModule: {
+            ...terraform.loadBalancerModule,
+            privateNetwork: undefined,
+            assignedNetwork,
+            hostPrivateIp,
+            ...edit,
+          },
+        },
+      });
+      const reboots = joining({ restart: "reboot", permanent: true });
+      const own = assigned();
+      expect(validateCloudProvider(own, reboots)).toBe(own);
+      expect(failure(assigned({ hostPrivateIp: undefined }), reboots)).toContain(
+        "terraform.loadBalancerModule.hostPrivateIp: is required without privateNetwork",
+      );
+      expect(failure(assigned({ network }), reboots)).toContain(
+        "terraform.loadBalancerModule.assignedNetwork: goes only without privateNetwork and network",
+      );
+      expect(failure(assigned(), joining({ interface: "host-plan" }))).toContain(
+        "terraform.loadBalancerModule.assignedNetwork: can't go with",
+      );
+      expect(failure(withNetwork({}, { hostPrivateIp }), joining({}))).toContain(
+        "terraform.loadBalancerModule.hostPrivateIp: goes only without privateNetwork",
+      );
+    });
+
     it("wants the interface's MAC address exactly for a host plan", () => {
       expect(failure(withNetwork(), joining({ interface: "host-plan" }))).toContain(
         'terraform.loadBalancerModule.network.macAddress: is required when declaration.json says join.interface "host-plan"',

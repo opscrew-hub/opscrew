@@ -189,6 +189,21 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (Omit<
       commands: ["linode-cli"],
       configDirs: [],
     },
+    loadBalancer: {
+      defaultSize: "common",
+      sizes: ["common"],
+      priceKey: "linode-nodebalancer",
+      currency: "USD",
+      minHealthIntervalSeconds: 6,
+      sourceFiltering: true,
+      checkPort: "traffic",
+      join: {
+        restart: "reboot",
+        interface: "automatic",
+        permanent: true,
+      },
+      certificate: "state",
+    },
     controllerToken: {
       envVars: ["OPSCREW_CONTROLLER_LINODE_TOKEN"],
     },

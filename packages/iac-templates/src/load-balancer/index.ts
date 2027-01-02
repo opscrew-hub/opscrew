@@ -21,7 +21,7 @@ import { APP_COPY_PROXY_PORT } from "../edge";
 import { besideInfraDir, moduleBlock, output, type VariableSpec } from "../infra/hcl";
 import { APP_COPY_HEALTH_GATE_PORT, balancerCheck } from "../runtime/health-gate";
 import type { LoadBalancerStage, RenderContext, RenderedFile } from "../types";
-import { existingServersToJoin, joinedServers } from "./join";
+import { existingServersToJoin, joinedServers, STATE_CERTIFICATE_VARIABLES } from "./join";
 
 /** Baseline monthly cost shown in `opscrew design` before approving a managed load balancer. */
 export interface ManagedLoadBalancerCost {
@@ -39,20 +39,25 @@ export interface ManagedLoadBalancerCost {
 }
 
 /** Private HTTP bind details for a web server's `app-proxy` behind a managed cloud load balancer. */
-export interface LoadBalancerPrivateBind {
+export type LoadBalancerPrivateBind = {
   /** IP or Compose env interpolation bound on host port `port` (never `0.0.0.0`). */
   bindAddress: string;
   /** Host port the managed load balancer forwards plain HTTP and health probes to (`18090`). */
   port: number;
-  /**
-   * True when `bindAddress` is a deterministic RFC1918 IP declared in Terraform (Hetzner
-   * `hcloud_network`); false when the provider assigns a dynamic VPC IP read on the host
-   * (`OPSCREW_PRIVATE_IPV4`, DigitalOcean).
-   */
-  deterministic: boolean;
-  /** Provider-private IP of the load balancer itself, when deterministic (Hetzner `10.10.1.2`). */
-  loadBalancerIp?: string;
-}
+} & (
+  | {
+      /** `bindAddress` is an address OpsCrew chose and the infrastructure declares. */
+      deterministic: true;
+      /** The load balancer's own address in that network. */
+      loadBalancerIp: string;
+    }
+  | {
+      /** The provider chose the address: the server reads it itself (`OPSCREW_PRIVATE_IPV4`). */
+      deterministic: false;
+      /** How it does, from the provider's package. */
+      read: NonNullable<ProviderLoadBalancerModuleSpec["hostPrivateIp"]>;
+    }
+);
 
 /** True when `plan` configures a managed cloud provider load balancer (`kind: "provider"`). */
 export function usesManagedLoadBalancer(plan: Pick<DeployPlan, "scaling">): boolean {
@@ -177,11 +182,13 @@ export function loadBalancerPrivateBind(
       loadBalancerIp: mod.privateNetwork.loadBalancerIp,
     };
   }
+  if (mod.hostPrivateIp === undefined) return undefined;
   return {
     // biome-ignore lint/suspicious/noTemplateCurlyInString: Compose environment interpolation, not a JS template.
     bindAddress: "${OPSCREW_PRIVATE_IPV4:?OPSCREW_PRIVATE_IPV4 is not set}",
     port: APP_COPY_PROXY_PORT,
     deterministic: false,
+    read: mod.hostPrivateIp,
   };
 }
 
@@ -408,6 +415,7 @@ export function managedLoadBalancerRoot(
     stage === "prepare" && cap.sourceFiltering === true && plan.security.httpAllowedFrom !== "any";
   const withGate = loadBalancerHealthPortActive(plan, ctx.loadBalancerHealthGate);
   const certificateId = recorded?.certificateId;
+  const inState = cap.certificate === "state";
 
   return {
     kind: "provider",
@@ -433,6 +441,14 @@ export function managedLoadBalancerRoot(
           domains,
           certificateName,
           ...(certificateId !== undefined ? { certificateId } : {}),
+          ...(inState
+            ? {
+                stateCertificate: {
+                  certificate: `var.${STATE_CERTIFICATE_VARIABLES.certificate}`,
+                  key: `var.${STATE_CERTIFICATE_VARIABLES.key}`,
+                },
+              }
+            : {}),
           ...(serverPrivateIps !== undefined ? { serverPrivateIps } : {}),
           targetPort: APP_COPY_PROXY_PORT,
           ...(includeProbeCidrs ? { includeProbeCidrs: true } : {}),
@@ -440,17 +456,38 @@ export function managedLoadBalancerRoot(
         ...(withGate ? ([["health_port", String(APP_COPY_HEALTH_GATE_PORT)]] as const) : []),
       ],
     }),
-    variables: includeProbeCidrs
-      ? [
-          {
-            name: "lb_probe_cidrs",
-            type: "list(string)",
-            description:
-              "Temporary operator IPv4 /32 CIDR admitted during load balancer prepare so Run 2 can verify HTTPS directly before active cutover drops it. OpsCrew passes it as TF_VAR_lb_probe_cidrs; it is never written to a committed file.",
-            default: "[]",
-          },
-        ]
-      : [],
+    variables: [
+      ...(includeProbeCidrs
+        ? [
+            {
+              name: "lb_probe_cidrs",
+              type: "list(string)",
+              description:
+                "Temporary operator IPv4 /32 CIDR admitted during load balancer prepare so Run 2 can verify HTTPS directly before active cutover drops it. OpsCrew passes it as TF_VAR_lb_probe_cidrs; it is never written to a committed file.",
+              default: "[]",
+            },
+          ]
+        : []),
+      ...(inState
+        ? [
+            {
+              name: STATE_CERTIFICATE_VARIABLES.certificate,
+              type: "string",
+              description:
+                "The app's Cloudflare origin certificate for the load balancer (PEM). OpsCrew passes it as TF_VAR_lb_certificate; it is never written to a committed file.",
+              default: "null",
+            },
+            {
+              name: STATE_CERTIFICATE_VARIABLES.key,
+              type: "string",
+              description:
+                "That certificate's private key. OpsCrew passes it as TF_VAR_lb_certificate_key; only the encrypted state and the provider hold it.",
+              default: "null",
+              sensitive: true,
+            },
+          ]
+        : []),
+    ],
     outputs: [
       ...output("load_balancer_id", "module.load_balancer.load_balancer_id"),
       ...output("load_balancer_ipv4", "module.load_balancer.load_balancer_ipv4"),

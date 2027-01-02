@@ -203,6 +203,11 @@ export const definition: BuiltInCloudProviderDefinition = {
       name: "digitalocean-load-balancer",
       files: LOAD_BALANCER_MODULE_FILES,
       hasIpv6Output: false,
+      hostPrivateIp: {
+        command:
+          "curl -fsS --max-time 5 http://169.254.169.254/metadata/v1/interfaces/private/0/ipv4/address 2> /dev/null || true",
+        from: "DigitalOcean metadata (169.254.169.254)",
+      },
       serverFirewallArg: ["load_balancer_uids", "[module.load_balancer.load_balancer_id]"],
       arguments: (call) => {
         const algo = call.policy === "least_conn" ? "least_connections" : "round_robin";

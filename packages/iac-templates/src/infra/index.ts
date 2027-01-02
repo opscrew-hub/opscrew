@@ -866,7 +866,7 @@ function cloudRoot(plan: DeployPlan, ctx: RenderContext): RootFiles {
       ...(zone !== undefined ? ["cloudflare-dns"] : []),
       ...edgeModuleNames,
       ...(lbRoot !== undefined ? [lbRoot.moduleName] : []),
-      ...(privateNetwork !== undefined ? [privateNetwork.moduleName] : []),
+      ...(privateNetwork?.moduleName !== undefined ? [privateNetwork.moduleName] : []),
       ...(cryptVol !== undefined ? [cryptVol.spec.name] : []),
       ...(storage?.modules ?? []),
       ...(pieces?.modules ?? []),

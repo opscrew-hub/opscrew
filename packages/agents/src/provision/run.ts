@@ -23,7 +23,9 @@ import {
   additionsPath,
   agentVariables,
   allocateLoadBalancerPrivateIps,
+  assignedNetwork,
   type CloudInitInputs,
+  certificateInState,
   certificateLaterHosts,
   checkEnvironmentKey,
   checkGameServerAgent,
@@ -241,6 +243,7 @@ import {
   serverAddress,
   serverInstallFile,
   serverlessDnsByProvision,
+  setStateCertificate,
   stringOutput,
   trackedFiles,
   updateApprovedArtifact,
@@ -549,6 +552,7 @@ import {
   joinRun,
   joinTurn,
   setsUpInterface,
+  withAssigned,
   withJoined,
 } from "./private-network";
 import { promotionNotRecorded, publishPromotionDuringMove } from "./promotion";
@@ -2057,6 +2061,14 @@ async function provisionFlow(
       : joinRun(deps, { plan, turn: joining, services, command, phase });
   await joinStep?.check();
   const lbStage = joining === undefined ? lbCutover : "join";
+  if (
+    joining === undefined &&
+    !ownServer &&
+    !previews &&
+    assignedNetwork(plan.target.provider) !== undefined
+  ) {
+    plan = withAssigned(plan, await lbOutputsBefore());
+  }
   const lbHealthGate =
     !ownServer && !previews ? loadBalancerHealthGateStageForRun(plan) : undefined;
   const lbManaged = lbStage !== undefined && (lbStage !== "edge" || previousLb !== undefined);
@@ -2116,6 +2128,23 @@ async function provisionFlow(
       );
       await writePlanIfChanged(deps, persisted(plan));
     }
+  }
+  // A provider that takes the certificate only with the balancer itself (FR-12612): the run may have
+  // issued it after the engine was set up.
+  if (
+    lbStage !== undefined &&
+    lbStage !== "join" &&
+    lbStage !== "edge" &&
+    certificateInState(plan) &&
+    !(await setStateCertificate(deps, plan, { engine, env: engineEnv }))
+  ) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "The load balancer ends HTTPS with a Cloudflare origin certificate, and this computer doesn't have it with its key. Nothing was changed.",
+      {
+        hint: `Ensure CLOUDFLARE_API_TOKEN has "Zone -> SSL and Certificates -> Edit" and dns.proxied is true, or bring the app's values from the recovery copy (\`opscrew secrets restore\`), then run \`${command}\` again.`,
+      },
+    );
   }
   const lbProbeCidr =
     lbStage !== undefined
@@ -3321,12 +3350,12 @@ async function provisionFlow(
   if (joining !== undefined && joinStep !== undefined) {
     const outputs = await currentOutputs(applied, engine, dir, engineEnv);
     await recordExtraServers(deps, plan, outputs);
-    const restarted = await joinStep.restart(applied.applied);
+    const restarted = await joinStep.restart(applied.applied, outputs);
     if (restarted !== undefined) approvals.push(approvalEntry(restarted));
     const interfaces = await applyPrivateInterfaces(
       deps,
       plan,
-      { [joining.server]: joining.privateIp },
+      joining.privateIp === undefined ? {} : { [joining.server]: joining.privateIp },
       outputs,
       { plan, services, ownRun, extraOwn, command, phase, planOnly: false },
     );
@@ -3334,7 +3363,7 @@ async function provisionFlow(
       if (approval !== undefined) approvals.push(approvalEntry(approval));
     }
     await joinStep.healthy();
-    plan = withJoined(plan, "join", joining.joins);
+    plan = withJoined(plan, "join", outputs, joining.joins);
     await writePlanIfChanged(deps, persisted(plan));
   } else if (lbStage !== undefined && lbManaged) {
     if (lbStage === "edge" && previousLb !== undefined) {
@@ -3373,7 +3402,7 @@ async function provisionFlow(
           healthGate: lbHealthGate,
         }),
       );
-      plan = withJoined(plan, lbStage);
+      plan = withJoined(plan, lbStage, stageOutputs);
       await writePlanIfChanged(deps, persisted(plan));
     }
   }

@@ -3,6 +3,9 @@
  * (126): which servers are in it, and its root wiring. The servers stay in it after the balancer
  * is turned off (FR-12613), so it is rendered from the plan's record of who joined, apart from the
  * balancer's. Everything about a provider comes from its declaration and its module.
+ *
+ * A provider that hands the addresses out itself has no network to make: only the servers' own
+ * modules say who gets one, and the addresses come back in {@link PRIVATE_ADDRESSES_OUTPUT}.
  */
 import {
   type CloudProvider,
@@ -14,28 +17,30 @@ import { cloudProvider } from "@opscrew/providers";
 import { moduleBlock } from "../infra/hcl";
 import type { LoadBalancerStage, RenderContext } from "../types";
 import { allocateLoadBalancerPrivateIps, effectiveLoadBalancerStage } from "./index";
-import { joinedServers, privateNetworkModule } from "./join";
+import { assignedNetwork, joinedServers, privateNetworkModule } from "./join";
 
 /**
  * The servers in the private network at `stage`, with their addresses: those that joined and, once
- * the balancer is being made, every web server. Undefined without a network of its own.
+ * the balancer is being made, every web server. An address is undefined while only the provider can
+ * know it. The whole is undefined without a network that outlives the balancer.
  */
 export function privateNetworkServers(
   plan: DeployPlan,
   stage: LoadBalancerStage,
   joining: readonly string[] = [],
-): { provider: CloudProvider; servers: Record<string, string> } | undefined {
+): { provider: CloudProvider; servers: Record<string, string | undefined> } | undefined {
   const managed = stage === "prepare" || stage === "active" || stage === "join";
   const provider = managed ? plan.target.provider : plan.deployment.privateNetwork?.provider;
   if (provider === undefined || !isCloudProvider(provider)) return undefined;
-  if (privateNetworkModule(provider) === undefined) return undefined;
-  const servers: Record<string, string> = { ...joinedServers(plan, provider) };
+  const assigned = assignedNetwork(provider) !== undefined;
+  if (!assigned && privateNetworkModule(provider) === undefined) return undefined;
+  const servers: Record<string, string | undefined> = { ...joinedServers(plan, provider) };
   if (managed) {
     const addresses = allocateLoadBalancerPrivateIps(plan) ?? {};
     const joins = stage === "join" ? joining : webServers(plan);
     for (const name of joins) {
       const ip = addresses[name];
-      if (ip !== undefined) servers[name] ??= ip;
+      if (ip !== undefined || assigned) servers[name] ??= ip;
     }
   }
   return Object.keys(servers).length === 0 ? undefined : { provider, servers };
@@ -44,7 +49,8 @@ export function privateNetworkServers(
 /** Root Terraform fragments of the private network in `renderInfra`. */
 export interface PrivateNetworkRoot {
   provider: CloudProvider;
-  moduleName: string;
+  /** The network's own module; none where the provider hands the addresses out itself. */
+  moduleName?: string;
   main: string[];
   outputs: string[];
   /** The arguments of the server module call `module` in the network; none for any other. */
@@ -53,6 +59,30 @@ export interface PrivateNetworkRoot {
 
 /** The output with the MAC address of each joined server's private interface, by server. */
 export const PRIVATE_INTERFACES_OUTPUT = "private_interfaces";
+
+/** The output with the private address the provider gave each joined server, by server. */
+export const PRIVATE_ADDRESSES_OUTPUT = "private_addresses";
+
+/** A root output with one value per server. */
+function byServer(
+  name: string,
+  comment: string,
+  servers: readonly { name: string; module: string }[],
+  value: (module: string) => string,
+): string[] {
+  const width = Math.max(...servers.map((server) => JSON.stringify(server.name).length));
+  return [
+    `# ${comment}`,
+    `output "${name}" {`,
+    "  value = {",
+    ...servers.map(
+      (server) => `    ${JSON.stringify(server.name).padEnd(width)} = ${value(server.module)}`,
+    ),
+    "  }",
+    "}",
+    "",
+  ];
+}
 
 /**
  * The root wiring of the private network, or undefined without one. `moduleOf` names the root's
@@ -67,14 +97,32 @@ export function privateNetworkRoot(
   const placed = privateNetworkServers(plan, stage, ctx.privateNetworkJoin);
   if (placed === undefined) return undefined;
   const { provider } = placed;
-  const spec = privateNetworkModule(provider);
-  const servers = Object.entries(placed.servers).flatMap(([name, privateIp]) => {
+  const assigned = assignedNetwork(provider);
+  const rendered = Object.entries(placed.servers).flatMap(([name, privateIp]) => {
     const module = moduleOf(name, provider);
     return module === undefined ? [] : [{ name, module, privateIp }];
   });
+  if (rendered.length === 0) return undefined;
+  if (assigned !== undefined) {
+    const modules = new Set(rendered.map(({ module }) => module));
+    return {
+      provider,
+      main: [],
+      outputs: byServer(
+        PRIVATE_ADDRESSES_OUTPUT,
+        `The private address ${cloudProvider(provider).displayName} gave each server behind the load balancer.`,
+        rendered,
+        assigned.address,
+      ),
+      serverArguments: (module) => (modules.has(module) ? assigned.serverArguments : []),
+    };
+  }
+  const spec = privateNetworkModule(provider);
+  const servers = rendered.flatMap(({ privateIp, ...server }) =>
+    privateIp === undefined ? [] : [{ ...server, privateIp }],
+  );
   if (spec === undefined || servers.length === 0) return undefined;
   const { macAddress } = spec;
-  const width = Math.max(...servers.map(({ name }) => JSON.stringify(name).length));
   return {
     provider,
     moduleName: spec.name,
@@ -90,18 +138,12 @@ export function privateNetworkRoot(
     outputs:
       macAddress === undefined
         ? []
-        : [
-            "# The private interface of each server, which OpsCrew sets up on the server.",
-            `output "${PRIVATE_INTERFACES_OUTPUT}" {`,
-            "  value = {",
-            ...servers.map(
-              ({ name, module }) =>
-                `    ${JSON.stringify(name).padEnd(width)} = ${macAddress(module)}`,
-            ),
-            "  }",
-            "}",
-            "",
-          ],
+        : byServer(
+            PRIVATE_INTERFACES_OUTPUT,
+            "The private interface of each server, which OpsCrew sets up on the server.",
+            servers,
+            macAddress,
+          ),
     serverArguments: (module) => {
       const server = servers.find((one) => one.module === module);
       if (server === undefined) return [];

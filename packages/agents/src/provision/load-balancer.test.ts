@@ -5,7 +5,12 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { FakeZone } from "@opscrew/connector-cloudflare/testing";
 import { type AppRecord, HostFactsSchema, LB_PRIVATE_INTERFACE } from "@opscrew/connector-ssh-host";
-import type { LoadBalancerApi, LoadBalancerHealth } from "@opscrew/contracts";
+import type {
+  AppServer,
+  LoadBalancerApi,
+  LoadBalancerHealth,
+  ServerSnapshotApi,
+} from "@opscrew/contracts";
 import {
   findExecutable,
   generateP256,
@@ -172,6 +177,7 @@ function recordingEngine(
     url: "https://shop.example.com",
     load_balancer_id: "8801",
     private_interfaces: { app: "fa:16:3e:00:00:01", web2: "fa:16:3e:00:00:02" },
+    private_addresses: { app: "192.168.140.7", web2: "192.168.141.8" },
     load_balancer_ipv4: "198.51.100.88",
     load_balancer_ipv6: "2001:db8:88::1",
     extra_servers: {
@@ -285,6 +291,7 @@ async function setupLbProvision(
       SCW_ACCESS_KEY: fakeToken("SCW{{upper:17}}", "lb"),
       SCW_SECRET_KEY: fakeToken("{{hex:32}}", "lb-scw"),
       SCW_DEFAULT_PROJECT_ID: "11111111-2222-4333-8444-777777777777",
+      LINODE_TOKEN: fakeToken("{{hex:64}}", "lb-linode"),
       OVH_ENDPOINT: "ovh-eu",
       OVH_CLIENT_ID: fakeToken("{{hex:16}}", "lb-ovh-id"),
       OVH_CLIENT_SECRET: fakeToken("{{hex:32}}", "lb-ovh"),
@@ -951,6 +958,113 @@ describe.skipIf(!findExecutable("git"))(
           servers: { app: "10.126.1.10", web2: "10.126.1.11" },
         },
       });
+    });
+
+    it("restarts Linode's running servers one a run, and gives the certificate's key only to OpenTofu (126)", async () => {
+      const ctx = await setupLbProvision(
+        lbPlan({ kind: "provider", provider: "linode", httpAllowedFrom: "edge" }),
+      );
+      const power: string[] = [];
+      const up = new Set<string>();
+      const server = (name: string) => ({ id: name, name, status: "running" }) as AppServer;
+      const { services } = ctx;
+      services.provider = {
+        configured: true,
+        verify: async () => ({ ok: true, message: "ok" }),
+        servers: {
+          findAppServers: async (_app: string, names: readonly string[] = []) => names.map(server),
+          powerOff: async (id: string) => void power.push(`off ${id}`),
+          powerOn: async (id: string) => {
+            power.push(`on ${id}`);
+            // Linode's Network Helper sets the address up at the boot.
+            up.add(id === "shop" ? "192.168.140.7" : "192.168.141.8");
+          },
+        } as unknown as ServerSnapshotApi,
+      };
+      services.remote = (host) => {
+        const remote = readyRemote(host);
+        return {
+          ...remote,
+          run: async (command, options) =>
+            command === "ip -4 -o addr show"
+              ? {
+                  exitCode: 0,
+                  stdout: [...up]
+                    .map((ip) => `2: eth0    inet ${ip}/17 scope global eth0`)
+                    .join("\n"),
+                  stderr: "",
+                }
+              : remote.run(command, options),
+        };
+      };
+      const run = async () => {
+        await runProvision(ctx.deps, { services, push: false, secrets: false });
+        return (await readArtifact("plan", ctx.deps.paths.files.plan)).deployment;
+      };
+      const mains = () => ctx.snapshots.at(-1)?.mainTf ?? "";
+
+      // Two runs: the copy, then the main server. No balancer yet, and no certificate.
+      expect((await run()).privateNetwork?.servers).toEqual({ web2: "192.168.141.8" });
+      expect(power).toEqual(["off shop-web2", "on shop-web2"]);
+      expect(mains().match(/private_ip += true/g)).toHaveLength(1);
+      expect(mains()).not.toContain('module "load_balancer"');
+      expect((await run()).privateNetwork?.servers).toEqual({
+        app: "192.168.140.7",
+        web2: "192.168.141.8",
+      });
+      expect(power.slice(2)).toEqual(["off shop", "on shop"]);
+      const restart = ctx.handler.requests.find(({ details }) =>
+        details.includes('the running Linode "app" joins it'),
+      );
+      expect(restart?.details).toContain("so the app is offline until it is back");
+      expect(restart?.details).toContain("can't take this private address away again");
+
+      // Then the balancer, and the traffic. Nothing restarts.
+      expect((await run()).loadBalancer).toMatchObject({ id: "8801", stage: "prepare" });
+      expect(mains()).toContain('source = "../modules/linode-load-balancer"');
+      expect(mains()).toContain("module.server_web2.private_ipv4");
+      const env = ctx.snapshots.at(-1)?.env ?? {};
+      expect(env.TF_VAR_lb_certificate).toContain("BEGIN CERTIFICATE");
+      const key = env.TF_VAR_lb_certificate_key ?? "";
+      expect(key).toContain("BEGIN PRIVATE KEY");
+      expect((await run()).loadBalancer?.stage).toBe("active");
+      expect(power).toHaveLength(4);
+      expect(ctx.uploadedCerts).toEqual([]);
+
+      const body = key.split("\n")[1] ?? "";
+      expect(body.length).toBeGreaterThan(40);
+      const plan = await readFile(ctx.deps.paths.files.plan, "utf8");
+      for (const text of [
+        plan,
+        ...ctx.handler.requests.map(({ details }) => details),
+        ...ctx.snapshots.flatMap(({ mainTf, tfvars, caddy, appCompose, copyCompose }) => [
+          mainTf,
+          tfvars,
+          caddy,
+          appCompose,
+          copyCompose,
+        ]),
+      ]) {
+        expect(text).not.toContain(body);
+      }
+    });
+
+    it("refuses Terraform where the state would hold the certificate's key (FR-12612)", async () => {
+      const ctx = await setupLbProvision(
+        lbPlan({ kind: "provider", provider: "linode", httpAllowedFrom: "edge" }),
+      );
+      const engine = Object.assign(Object.create(ctx.engine), {
+        info: { name: "terraform", version: "1.14.0", binary: "/fake/terraform" },
+      }) as typeof ctx.engine;
+      ctx.services.engine = async () => engine;
+      await expect(
+        runProvision(ctx.deps, { services: ctx.services, push: false, secrets: false }),
+      ).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining("only with OpenTofu"),
+        hint: expect.stringContaining("Install OpenTofu"),
+      });
+      expect(ctx.snapshots).toEqual([]);
     });
 
     it("requires a dedicated hash-bound approval before deleting an orphaned origin certificate when the edge OpenTofu plan has zero changes (Constitution I)", async () => {

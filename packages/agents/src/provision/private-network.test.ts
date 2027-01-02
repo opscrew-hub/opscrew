@@ -1,6 +1,6 @@
 // Feature 126: running servers join a provider's private network one at a time where that restarts
 // them (FR-12605). No provider with such a balancer is needed: Kamatera gets a made-up one.
-import type { AppServer, ServerSnapshotApi } from "@opscrew/contracts";
+import type { AppServer, LoadBalancerApi, ServerSnapshotApi } from "@opscrew/contracts";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import { describe, expect, it, vi } from "vitest";
@@ -11,6 +11,7 @@ import {
   joinNextStepNote,
   joinRun,
   joinTurn,
+  withAssigned,
   withJoined,
 } from "./private-network";
 import type { ProvisionServices } from "./types";
@@ -19,6 +20,8 @@ const facts = vi.hoisted(() => ({
   // Off while the registry checks the real definitions, which have no balancer for Kamatera.
   on: false,
   restart: "stop" as "none" | "reboot" | "stop",
+  // True for a provider that chooses the servers' private addresses itself.
+  assigned: false,
 }));
 const app = vi.hoisted(() => ({ down: new Set<string>(), waited: [] as string[] }));
 
@@ -89,15 +92,30 @@ vi.mock("@opscrew/providers", async (importOriginal) => {
             loadBalancerModule: {
               name: "made-up-load-balancer",
               files: {},
-              privateNetwork: {
-                loadBalancerIp: "10.126.1.2",
-                serverIp: (index) => `10.126.1.${10 + index}`,
+              get assignedNetwork() {
+                return facts.assigned
+                  ? {
+                      range: "192.168.128.0/17",
+                      serverArguments: [["private_ip", "true"]] as const,
+                      address: (module: string) => `module.${module}.private_ipv4`,
+                    }
+                  : undefined;
               },
-              network: {
-                name: "made-up-private-network",
-                files: {},
-                range: "10.126.1.0/24",
-                arguments: () => [],
+              get privateNetwork() {
+                if (facts.assigned) return undefined;
+                return {
+                  loadBalancerIp: "10.126.1.2",
+                  serverIp: (index: number) => `10.126.1.${10 + index}`,
+                };
+              },
+              get network() {
+                if (facts.assigned) return undefined;
+                return {
+                  name: "made-up-private-network",
+                  files: {},
+                  range: "10.126.1.0/24",
+                  arguments: () => [],
+                };
               },
               arguments: () => [],
             },
@@ -153,7 +171,7 @@ describe("joinTurn", () => {
     const first = await joinTurn(plan(), state("web2", "web3"));
     expect(first).toMatchObject({ server: "web2", after: ["web3", "app"], joins: ["web2"] });
     expect(first?.privateIp).toBe("10.126.1.11");
-    const after = withJoined(plan(), "join", first?.joins);
+    const after = withJoined(plan(), "join", {}, first?.joins);
     expect(after.deployment.privateNetwork?.servers).toEqual({ web2: "10.126.1.11" });
     const last = plan({ joined: { web2: "10.126.1.11", web3: "10.126.1.12" } });
     expect(await joinTurn(last, state("web2", "web3"))).toMatchObject({ server: "app", after: [] });
@@ -182,6 +200,44 @@ describe("joinTurn", () => {
   });
 });
 
+describe("where the provider chooses the addresses", () => {
+  const outputs = { private_addresses: { web2: "192.168.140.7", app: null, old: "192.168.140.9" } };
+  const assigned = async <T>(run: () => Promise<T> | T) => {
+    facts.assigned = true;
+    try {
+      return await run();
+    } finally {
+      facts.assigned = false;
+    }
+  };
+
+  it("takes a turn without an address, and records the one the provider gave", () =>
+    assigned(async () => {
+      const turn = await joinTurn(plan(), state("web2", "web3"));
+      expect(turn).toMatchObject({ server: "web2", joins: ["web2"] });
+      expect(turn).not.toHaveProperty("privateIp");
+      const after = withJoined(plan(), "join", outputs, turn?.joins);
+      expect(after.deployment.privateNetwork).toEqual({
+        provider: "kamatera",
+        servers: { web2: "192.168.140.7" },
+      });
+      // One the provider hasn't named yet isn't recorded, and nothing recorded is forgotten.
+      expect(withJoined(after, "prepare", {}).deployment.privateNetwork?.servers).toEqual({
+        web2: "192.168.140.7",
+      });
+      expect(withJoined(plan(), "join", {}, ["web2"])).toEqual(plan());
+    }));
+
+  it("keeps an address that a run which stopped halfway didn't record", () =>
+    assigned(() => {
+      const kept = withAssigned(plan(), outputs);
+      expect(kept.deployment.privateNetwork?.servers).toEqual({ web2: "192.168.140.7" });
+      expect(withAssigned(kept, outputs)).toBe(kept);
+      const none = plan();
+      expect(withAssigned(none, undefined)).toBe(none);
+    }));
+});
+
 describe("what the approval and the next step say", () => {
   it("names what stops, what stays and what comes after", () => {
     const turn = { server: "web2", after: ["app"], joins: ["web2"], privateIp: "10.126.1.11" };
@@ -205,7 +261,11 @@ describe("joinRun", () => {
     restart: "stop",
   };
 
-  async function run(turn: Partial<JoinTurn> = {}, onPowerOn = () => {}) {
+  async function run(
+    turn: Partial<JoinTurn> = {},
+    onPowerOn = () => {},
+    joinRefusal?: LoadBalancerApi["joinRefusal"],
+  ) {
     app.down.clear();
     app.waited = [];
     addresses = [];
@@ -223,6 +283,7 @@ describe("joinRun", () => {
     } as unknown as ServerSnapshotApi;
     const services: ProvisionServices = {
       provider: { configured: true, verify: async () => ({}) as never, servers },
+      loadBalancers: { health: vi.fn(), ...(joinRefusal === undefined ? {} : { joinRefusal }) },
       sleep: async () => {},
     };
     const join = joinRun(deps, {
@@ -242,7 +303,7 @@ describe("joinRun", () => {
     await join.start();
     await join.start();
     expect(calls).toEqual(["off id-shop-web2", "on id-shop-web2"]);
-    await join.restart(true);
+    await join.restart(true, {});
     await join.healthy();
     expect(app.waited).toEqual(["web2"]);
   });
@@ -270,9 +331,9 @@ describe("joinRun", () => {
     await join.check();
     await join.beforeApply();
     expect(calls).toEqual([]);
-    await join.restart(true);
+    await join.restart(true, {});
     expect(calls).toEqual(["off id-shop-web2", "on id-shop-web2"]);
-    await join.restart(true);
+    await join.restart(true, {});
     expect(calls).toHaveLength(2);
   });
 
@@ -281,8 +342,31 @@ describe("joinRun", () => {
       addresses = ["2: eth0    inet 10.126.1.11/17 scope global"];
     });
     await join.check();
-    const approval = await join.restart(false);
+    const approval = await join.restart(false, {});
     expect(approval?.planHash).toMatch(/^[0-9a-f]{64}$/);
     expect(approvals.requests.at(-1)?.title).toContain("finish joining the private network");
+  });
+
+  it("refuses a server of a kind that can't join, a later one too, before anything changes", async () => {
+    const { join, calls } = await run({ restart: "reboot" }, undefined, async (id) =>
+      id === "id-shop" ? "Give the app a new server." : undefined,
+    );
+    await expect(join.check()).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("shop can't join"),
+      hint: "Give the app a new server.",
+    });
+    expect(calls).toEqual([]);
+  });
+
+  it("waits for the address the provider chose, and stops when it names none", async () => {
+    const { join, calls } = await run({ restart: "reboot", privateIp: undefined }, () => {
+      addresses = ["2: eth0    inet 192.168.140.7/17 scope global"];
+    });
+    await join.check();
+    await expect(join.restart(true, {})).rejects.toMatchObject({ code: "PROVIDER_ERROR" });
+    expect(calls).toEqual([]);
+    await join.restart(true, { private_addresses: { web2: "192.168.140.7" } });
+    expect(calls).toEqual(["off id-shop-web2", "on id-shop-web2"]);
   });
 });

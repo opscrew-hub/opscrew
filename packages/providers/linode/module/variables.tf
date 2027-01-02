@@ -92,3 +92,21 @@ variable "public_ports" {
     error_message = "Each entry in public_ports must have a whole-number port from 1 to 65535 and protocol \"tcp\" or \"udp\"."
   }
 }
+
+variable "private_ip" {
+  description = "Whether the server has a private IPv4 address in the region's network, for a load balancer. It can't be taken away again."
+  type        = bool
+  default     = false
+}
+
+variable "load_balancer_cidr" {
+  description = "Network the app's load balancer connects from, which then reaches load_balancer_port; null for none."
+  type        = string
+  default     = null
+}
+
+variable "load_balancer_port" {
+  description = "Private HTTP port the load balancer forwards to."
+  type        = number
+  default     = 18090
+}

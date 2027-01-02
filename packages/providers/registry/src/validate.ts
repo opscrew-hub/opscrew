@@ -31,6 +31,9 @@ type Definition = CloudProviderDefinition;
 type PrivateNetwork = NonNullable<
   NonNullable<Definition["terraform"]["loadBalancerModule"]>["network"]
 >;
+type AssignedNetwork = NonNullable<
+  NonNullable<Definition["terraform"]["loadBalancerModule"]>["assignedNetwork"]
+>;
 const regex = z.instanceof(RegExp);
 const lines = z.array(z.string());
 
@@ -252,6 +255,14 @@ const terraform = z.object({
           macAddress: fn<NonNullable<PrivateNetwork["macAddress"]>>().optional(),
         })
         .optional(),
+      assignedNetwork: z
+        .object({
+          range: z.cidrv4(),
+          serverArguments: z.array(z.tuple([z.string().min(1), z.string().min(1)])).min(1),
+          address: fn<AssignedNetwork["address"]>(),
+        })
+        .optional(),
+      hostPrivateIp: z.object({ command: z.string().min(1), from: z.string().min(1) }).optional(),
       serverFirewallArg: z.tuple([z.string().min(1), z.string().min(1)]).optional(),
       arguments: fn<NonNullable<Definition["terraform"]["loadBalancerModule"]>["arguments"]>(),
     })
@@ -645,7 +656,9 @@ function checkParity(
 /**
  * The private network behind a provider's balancer against how its declaration says servers join
  * it (126, D12): a step of OpsCrew's own (a restart, an interface to configure) needs the network
- * as a module of its own, and a host plan needs the interface's MAC address.
+ * as a module of its own, and a host plan needs the interface's MAC address. Where the provider
+ * hands the addresses out itself there is no network to make, and no address to set up. A server
+ * whose address OpsCrew didn't choose has to find it itself.
  */
 function checkPrivateNetwork(
   { loadBalancer }: CloudProviderDeclaration,
@@ -654,11 +667,31 @@ function checkPrivateNetwork(
 ): void {
   if (loadBalancer === undefined || loadBalancerModule === undefined) return;
   const { join } = loadBalancer;
-  const { network, privateNetwork } = loadBalancerModule;
+  const { network, privateNetwork, assignedNetwork, hostPrivateIp } = loadBalancerModule;
   const path = ["terraform", "loadBalancerModule"];
   const issue = (field: readonly string[], message: string) =>
     ctx.addIssue({ code: "custom", path: [...path, ...field], message });
   const hostPlan = join.interface === "host-plan";
+  if ((privateNetwork === undefined) !== (hostPrivateIp !== undefined)) {
+    issue(
+      ["hostPrivateIp"],
+      privateNetwork === undefined
+        ? "is required without privateNetwork: a server has to find its own private address"
+        : "goes only without privateNetwork, which already says each server's address",
+    );
+  }
+  if (assignedNetwork !== undefined) {
+    if (privateNetwork !== undefined || network !== undefined) {
+      issue(["assignedNetwork"], "goes only without privateNetwork and network");
+    }
+    if (hostPlan) {
+      issue(
+        ["assignedNetwork"],
+        "can't go with declaration.json's join.interface \"host-plan\": OpsCrew has no address to set up",
+      );
+    }
+    return;
+  }
   if (network === undefined) {
     if (join.restart !== "none" || hostPlan) {
       issue(

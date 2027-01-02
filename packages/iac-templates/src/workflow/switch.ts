@@ -1909,9 +1909,8 @@ function sharedKamalProxy(words: string): string {
 /**
  * Ensures the server's provider-private IPv4 address is present on a host interface BEFORE
  * recreating `app-proxy` (preventing an existing server whose private network hasn't come up
- * from losing live traffic). For dynamic VPC providers (DigitalOcean), reads the address from
- * DigitalOcean's metadata service (`169.254.169.254`) and persists `OPSCREW_PRIVATE_IPV4` into
- * `.env` so plain `docker compose ps/exec/logs`, backups, and restore drills work cleanly.
+ * from losing live traffic). Where the provider chose the address, the server reads it as its
+ * provider's package says (`hostPrivateIp`) and persists `OPSCREW_PRIVATE_IPV4` into `.env` so plain `docker compose ps/exec/logs`, backups, and restore drills work cleanly.
  */
 function ensureLbPrivateIp(plan: DeployPlan, server: string): string[] {
   const bind = loadBalancerPrivateBind(plan, server);
@@ -1924,9 +1923,10 @@ function ensureLbPrivateIp(plan: DeployPlan, server: string): string[] {
       "fi",
     ];
   }
+  const { command, from } = bind.read;
   return [
-    'OPSCREW_PRIVATE_IPV4="${OPSCREW_PRIVATE_IPV4:-$(curl -fsS --max-time 5 http://169.254.169.254/metadata/v1/interfaces/private/0/ipv4/address 2> /dev/null || true)}"',
-    'case "$OPSCREW_PRIVATE_IPV4" in 10.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*|192.168.*) ;; *) echo "::error::Could not read a valid provider-private IPv4 address from DigitalOcean metadata (169.254.169.254) for the managed load balancer."; exit 1 ;; esac',
+    `OPSCREW_PRIVATE_IPV4="\${OPSCREW_PRIVATE_IPV4:-$(${command})}"`,
+    `case "$OPSCREW_PRIVATE_IPV4" in 10.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*|192.168.*) ;; *) echo "::error::Could not read a valid provider-private IPv4 address from ${from} for the managed load balancer."; exit 1 ;; esac`,
     "export OPSCREW_PRIVATE_IPV4",
     'if ! ip -4 -o addr show 2> /dev/null | grep -Fq " $OPSCREW_PRIVATE_IPV4/"; then',
     '  echo "::error::The server\'s private VPC IPv4 address ($OPSCREW_PRIVATE_IPV4) is not up on any network interface yet, so OpsCrew stopped before recreating app-proxy."',
