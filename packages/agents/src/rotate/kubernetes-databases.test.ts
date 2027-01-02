@@ -16,6 +16,7 @@ import {
   type FakeK8sCluster,
   kubernetesProject,
   rollbackGitHub,
+  TEST_K8S_IMAGE,
   TEST_K8S_IMAGE_PREV,
   testKubernetesPlan,
 } from "../testing";
@@ -63,8 +64,9 @@ async function rotating() {
   );
   if (runtime === undefined) throw new Error("the app has no login of the database");
   let jobFails = false;
-  /** From the first request that matches on, none gets an answer, as for a computer cut off. */
+  /** From the first request that matches on, once a Job is made, none gets an answer, as for a computer cut off. */
   let cutAt: Match | undefined;
+  let jobMade = false;
   let cut = false;
   /** Every one-time Secret a Job read. */
   const seen: Values[] = [];
@@ -91,12 +93,13 @@ async function rotating() {
       }
       if (!jobFails) logins = to;
     }
-    if (jobFails && method === "GET" && path.endsWith("/jobs/shop-passwords")) {
-      const job = cluster.get("batch/v1", "Job", "shop-passwords");
+    if (method === "POST" && path.endsWith("/jobs")) jobMade = true;
+    const job = cluster.get("batch/v1", "Job", "shop-passwords");
+    if (job && jobFails && method === "GET" && path.endsWith("/jobs/shop-passwords")) {
       const conditions = [{ type: "Failed", status: "True", reason: "BackoffLimitExceeded" }];
       return { status: 200, headers: {}, body: JSON.stringify({ ...job, status: { conditions } }) };
     }
-    if (query?.dryRun === undefined && cutAt?.(method, path) === true) {
+    if (jobMade && query?.dryRun === undefined && cutAt?.(method, path) === true) {
       cut = true;
       return refused;
     }
@@ -135,6 +138,7 @@ async function rotating() {
       jobFails = fails;
     },
     cutAt: (match: Match) => {
+      jobMade = false;
       cutAt = match;
     },
     reconnect: () => {
@@ -289,6 +293,7 @@ describe.skipIf(!findExecutable("git"))("rotating a database's password in the c
 
   it("stops every other change of the app's values while it is unfinished", async () => {
     const { cluster, deps, services, failure } = app;
+    cluster.simulateCiImageDeploy("shop-web", "web", TEST_K8S_IMAGE);
     app.cutAt(writes("secrets/shop-env"));
     await failure(app.rotate);
     app.reconnect();
@@ -323,6 +328,7 @@ describe.skipIf(!findExecutable("git"))("rotating a database's password in the c
 
   it("stops every change of the app's values for the one another computer left", async () => {
     const { cluster, deps, services, failure, failJob } = app;
+    cluster.simulateCiImageDeploy("shop-web", "web", TEST_K8S_IMAGE);
     failJob(true);
     await failure(app.rotate);
     // This computer doesn't know of it.
@@ -339,7 +345,7 @@ describe.skipIf(!findExecutable("git"))("rotating a database's password in the c
     ]) {
       const text = await failure(run);
       expect(text).toContain("A rotation of db may be unfinished in namespace");
-      expect(text).toContain("`opscrew rotate db` on the computer that began it");
+      expect(text).toMatch(/`opscrew rotate db( --env prod)?` on the computer that began it/);
       expect(text).toContain('keep the Secret "shop-passwords"');
     }
     const client = cluster.createClient(deps.redactor);

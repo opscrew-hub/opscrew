@@ -152,7 +152,8 @@ describe("Kubernetes CLI commands (T11112)", () => {
     expect(cluster.get("apps/v1", "Deployment", "shop-web")).toBeUndefined();
 
     // 2. provision --approve <hash> --yes applies under k8s-apply
-    const applyCtx = makeCtx(temp, env, cluster, { image: TEST_K8S_IMAGE_PREV });
+    const github = new FakeGitHub();
+    const applyCtx = makeCtx(temp, env, cluster, { image: TEST_K8S_IMAGE_PREV, github });
     expect(
       await run(
         applyCtx,
@@ -248,7 +249,9 @@ describe("Kubernetes CLI commands (T11112)", () => {
     const rotHash = rotPlanCtx.output.match(/([0-9a-f]{64})/)?.[1];
     expect(rotHash).toMatch(/^[0-9a-f]{64}$/);
 
-    const rotApplyCtx = makeCtx(temp, env, cluster);
+    // The pull request of the provision above is still open.
+    github.openPull = { number: 7, url: "https://github.com/acme/shop/pull/7" };
+    const rotApplyCtx = makeCtx(temp, env, cluster, { github });
     expect(
       await run(rotApplyCtx, "rotate", "app", "--approve", rotHash ?? ""),
       rotApplyCtx.errors,
@@ -300,8 +303,9 @@ describe("Kubernetes CLI commands (T11112)", () => {
     const provision = ["provision", "--public-image", "--yes"];
     expect(await run(planned, ...provision, "--plan-only"), planned.errors).toBe(0);
     const approve = planned.output.match(/--approve ([0-9a-f]{64})/)?.[1] ?? "";
-    const made = makeCtx(temp, env, cluster);
+    const made = makeCtx(temp, env, cluster, { github });
     expect(await run(made, ...provision, "--approve", approve), made.errors).toBe(0);
+    github.openPull = { number: 7, url: "https://github.com/acme/shop/pull/7" };
 
     const list = makeCtx(temp, env, cluster);
     expect(await run(list, "rotate"), list.errors).toBe(0);
@@ -313,7 +317,7 @@ describe("Kubernetes CLI commands (T11112)", () => {
     expect(database()).toEqual(before);
     const turn = makeCtx(temp, env, cluster, { github });
     const hash = hashIn(look.output);
-    expect(await run(turn, "rotate", "db", "--approve", hash), turn.errors).toBe(0);
+    expect(await run(turn, "rotate", "db", "--approve", hash, "--yes"), turn.errors).toBe(0);
     // As for a server: the rotation's record and the recovery copy go to the repository.
     expect(turn.output.match(/Pull request: /g)).toHaveLength(1);
     expect(database()).not.toEqual(before);
