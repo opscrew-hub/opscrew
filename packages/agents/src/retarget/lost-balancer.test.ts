@@ -194,7 +194,10 @@ describe.skipIf(!git || !SH_AVAILABLE)("a lost server behind its provider's load
     expect(text.match(/stage: prepare/g)).toHaveLength(1);
     await writeFile(plan, text.replace("stage: prepare", "stage: active"));
     recorded = true;
-    expect(await w.settle({ identity: w.key.identity })).toMatchObject({ step: "switched", done: true });
+    expect(await w.settle({ identity: w.key.identity })).toMatchObject({
+      step: "switched",
+      done: true,
+    });
     expectServed(w);
     expectReplaced(w);
   });
