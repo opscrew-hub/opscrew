@@ -174,6 +174,95 @@ describe("replaceToken: the registry's login off GitHub", () => {
   });
 });
 
+// #775: Forgejo's and Gitea's own registry takes a token alone, of the host token's user.
+describe("replaceToken: the token of a Git host's own registry", () => {
+  const HOSTS = [
+    ["forgejo", "Forgejo"],
+    ["gitea", "Gitea"],
+  ] as const;
+
+  async function forge(id: "forgejo" | "gitea") {
+    const plan = DeployPlanSchema.parse({
+      ...testPlan({ deployed: true }),
+      cicd: {
+        provider: `${id}-actions`,
+        registry: `${id}-registry`,
+        branch: "main",
+        workflowPath: `.${id}/workflows/opscrew-deploy.yml`,
+        deployTags: { enabled: false },
+      },
+      supplyChain: { ...testPlan({ deployed: true }).supplyChain, sign: false },
+    });
+    const registry = new FakeRegistry();
+    registry.login = `dana:${TOKEN}`;
+    registry.session = SESSION;
+    const handler = new ScriptedApprovalHandler(() => true);
+    const deps = await createTestPhaseDeps({
+      approvalHandler: handler,
+      env: { [SECRET]: TOKEN },
+      fetch: registry.fetch,
+    });
+    await writeArtifact("plan", deps.paths.files.plan, plan);
+    const host = new FakePipelines(id);
+    const run = () =>
+      replaceToken(deps, plan, "registry-token", {
+        platform: host.setup(),
+        server: { sleep: async () => {} },
+      });
+    return { plan, registry, handler, deps, host, run };
+  }
+
+  it.each(HOSTS)("replaces it on %s and proves it by the deploy job", async (id, name) => {
+    const { registry, handler, deps, host, run } = await forge(id);
+    await run();
+    expect(registry.asked.at(-1)).toContain("git.example.com/v2/acme/shop/");
+    expect(host.calls).toEqual([
+      `secret ${SECRET}`,
+      `run .${id}/workflows/opscrew-deploy.yml main`,
+    ]);
+    const details = handler.requests[0]?.details ?? "";
+    expect(details).toContain(`${name}'s secret ${SECRET} of acme/shop is replaced.`);
+    expect(details).not.toContain(USER);
+    expect(details).not.toContain(TOKEN);
+    expect(deps.reporter.text()).not.toContain(TOKEN);
+    expect((await readCredentialsRecord(deps)).environments.prod).toHaveProperty("registry-token");
+  });
+
+  it("says to keep the old one when the deploy job didn't run or the host didn't take it", async () => {
+    const skipped = await forge("forgejo");
+    skipped.host.jobs = [{ name: "Deploy to the server", status: "skipped" }];
+    const error = await failure(skipped.run());
+    expect(error.message).toContain('without running its job "Deploy to the server"');
+    expect(error.message).toContain("don't delete it yet");
+    expect((await readCredentialsRecord(skipped.deps)).environments).toEqual({});
+
+    const refused = await forge("forgejo");
+    refused.host.failing = [SECRET, SECRET];
+    const kept = await failure(refused.run());
+    expect(kept.message).toContain("Forgejo may still have the old token");
+    expect(kept.message).not.toContain("user name");
+    expect(refused.host.calls).toEqual([]);
+  });
+
+  it("stops before the approval on a version that can't say how a job ended", async () => {
+    const { registry, handler, host, run } = await forge("gitea");
+    host.version = "1.25.5";
+    const error = await failure(run());
+    expect(error.hint).toContain("to 1.26.0 or newer");
+    expect(handler.requests).toEqual([]);
+    expect(registry.asked).toEqual([]);
+    expect(host.calls).toEqual([]);
+  });
+
+  it("is listed only while it is set", async () => {
+    const { deps, plan } = await forge("forgejo");
+    const names = async (env: Record<string, string>) =>
+      (await credentialInventory({ ...deps, env }, plan)).map((c) => c.name);
+    expect(await names({ [SECRET]: TOKEN })).toContain("registry-token");
+    expect(await names({})).not.toContain("registry-token");
+  });
+});
+
 describe("credentialInventory", () => {
   it("lists the registry's login only where the pipeline needs one and OpsCrew can prove it", async () => {
     const { deps, plan } = await world();

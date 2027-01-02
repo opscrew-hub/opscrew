@@ -677,6 +677,40 @@ describe("GitLabClient REST API v4", () => {
     });
   });
 
+  it("lists every page of a pipeline's jobs, each with its own result (#775)", async () => {
+    const run = "GET /projects/acme%2Fsub%2Fshop/pipelines/7";
+    const list = `${run}/jobs?per_page=100`;
+    const { fetch } = fakeFetch(
+      {
+        [run]: { body: { id: 7, status: "success", web_url: "https://gitlab.com/p/7" } },
+        [`${list}&page=1`]: {
+          body: Array.from({ length: 100 }, (_, i) => ({ name: `test ${i}`, status: "success" })),
+        },
+        [`${list}&page=2`]: {
+          body: [
+            { name: "build", status: "success" },
+            { name: "deploy", status: "manual" },
+            { name: "deploy-web", status: "skipped" },
+            { name: "deploy-api", status: "failed" },
+            { name: "verify", status: "canceled" },
+          ],
+        },
+      },
+      { base: "https://gitlab.com/api/v4" },
+    );
+    const client = new GitLabClient({ token, fetch });
+    expect((await client.getPipelineRun(remote, 7)).status).toBe("success");
+    const jobs = await client.listPipelineJobs(remote, 7);
+    expect(jobs).toHaveLength(105);
+    expect(jobs.slice(100)).toEqual([
+      { name: "build", status: "success" },
+      { name: "deploy", status: "skipped" },
+      { name: "deploy-web", status: "skipped" },
+      { name: "deploy-api", status: "failed" },
+      { name: "verify", status: "cancelled" },
+    ]);
+  });
+
   it("lists every page of the project's own runners, and says which one is busy", async () => {
     const runner = (id: number) => ({ id, description: `runner-${id}`, status: "offline" });
     const list = "GET /projects/acme%2Fsub%2Fshop/runners?type=project_type&per_page=100";

@@ -70,9 +70,8 @@ it.
 
 After step 3, OpsCrew names what was at the Git host and who can replace it. It replaces nothing by itself.
 
-- **On GitHub,** [`npx opscrew rotate <name>`](credential-rotation.md) replaces what OpsCrew made, such as a
-  database's password. OpsCrew can't do that yet for a repository on another Git host
-  ([#775](https://github.com/opscrew-hub/opscrew/issues/775)).
+- [`npx opscrew rotate <name>`](credential-rotation.md) replaces what OpsCrew made, such as a database's
+  password.
 - **Only you can replace** what comes from someone else, such as a payment provider's key. Make a new one there,
   then run `npx opscrew values set <NAME>`.
 

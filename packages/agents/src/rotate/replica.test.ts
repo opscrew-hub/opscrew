@@ -14,6 +14,7 @@ import { splitStagingPlan } from "../snapshot/__fixtures__/world";
 import { createTestPhaseDeps, type ScriptedApprovalHandler, type TestPhaseDeps } from "../testing";
 import { credentialInventory } from "./inventory";
 import { approveRotation, type RotationPlan, rotationHash, serverRuns, serviceSteps } from "./plan";
+import { GITHUB_WORDS } from "./services-host";
 import { completePendingRotation, newRotationValues, serviceValues } from "./values";
 
 const value = () => randomBytes(32).toString("hex");
@@ -80,6 +81,7 @@ describe("rotating a database with a standby", () => {
         values: await newRotationValues(deps, db(p)),
         runs: serverRuns(p, serviceSteps(p, db(p))),
         secrets: [{ name: "OPSCREW_STAGING_APP_ENV" }],
+        host: GITHUB_WORDS,
       };
       await approveRotation(
         deps,
@@ -128,6 +130,7 @@ describe("rotating a database with a standby", () => {
       values: await newRotationValues(deps, db(p)),
       runs: serverRuns(p, steps),
       secrets: [{ name: "OPSCREW_STAGING_APP_ENV" }],
+      host: GITHUB_WORDS,
     };
     await approveRotation(deps, p, rotation, rotationHash(deps, p, rotation), "opscrew rotate db");
     const details = (deps.approvalHandler as ScriptedApprovalHandler).requests[0]?.details ?? "";

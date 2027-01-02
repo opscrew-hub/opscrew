@@ -599,7 +599,10 @@ export async function rotateSshKey(
     !(await onlyRemovalLeft(deps.paths, which))
   ) {
     if (host === undefined) await requireDeploysGo(deps, plan, onlyGitHub(services), again);
-    else await host.requireNoDeploy(again, "Nothing was changed.");
+    else {
+      await host.requireProof(again);
+      await host.requireNoDeploy(again, "Nothing was changed.");
+    }
   }
   let stage = await keyStage(deps.paths, which, deps.redactor);
   let hash: string;

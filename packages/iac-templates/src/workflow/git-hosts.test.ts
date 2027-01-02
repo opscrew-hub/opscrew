@@ -287,6 +287,21 @@ describe("PIPELINES", () => {
     ]);
   });
 
+  it("names the job of the written pipeline that deploys, where its own result counts (#775)", () => {
+    const hosts = CICD_PROVIDERS.filter((p) => PIPELINES[p].deployJob !== undefined);
+    expect(hosts).toEqual(["gitlab-ci", "forgejo-actions", "gitea-actions", "bitbucket-pipelines"]);
+    for (const provider of hosts) {
+      const plan = planOn(provider);
+      const [pipeline] = renderWorkflowFiles(plan, context());
+      const job = PIPELINES[provider].deployJob?.name(plan);
+      // GitLab's jobs are keys of the file.
+      const lines = (pipeline?.content ?? "")
+        .split("\n")
+        .map((line) => line.replace(/^ +(- )?/, ""));
+      expect(lines.includes(`name: ${job}`) || lines.includes(`${job}:`), provider).toBe(true);
+    }
+  });
+
   it("provides manualDeployHint (and manualDeployCommand on GitHub) for every CicdProvider", () => {
     for (const provider of CICD_PROVIDERS) {
       const plan = planOn(provider);

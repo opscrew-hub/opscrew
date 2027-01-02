@@ -428,8 +428,8 @@ export function holdReasonCase(held: string, say: (reason: NotDeployedReason) =>
   return `case "$${held}" in ${own.join("")}*) ${say(unknown)} ;; esac`;
 }
 
-/** What {@link HOLD_FILE} says while a move, a promotion or an encryption with this id holds the app. */
-export function holdLine(by: "move" | "promotion" | "encryption", id: string): string {
+/** What {@link HOLD_FILE} says while `by` with this id holds the app (a rotation: its plan's hash). */
+export function holdLine(by: "rotation" | "move" | "promotion" | "encryption", id: string): string {
   if (!HOLD_ID.test(id)) throw new Error("A hold's id has only letters, digits and . _ : -");
   return `${by} ${id}`;
 }
@@ -437,12 +437,12 @@ export function holdLine(by: "move" | "promotion" | "encryption", id: string): s
 /**
  * What `hold` means for the user: who holds the app (the start of a sentence) and the way to end
  * it, with `flags` (` --env staging`) on every command it names. Every hold has one. `o.unit` is a
- * native game's systemd unit.
+ * native game's systemd unit, `o.rotation` the command of the rotation that holds it, where known.
  */
 export function describeHold(
   hold: AppHold,
   flags = "",
-  o: { unit?: string } = {},
+  o: { unit?: string; rotation?: string } = {},
 ): { who: string; end: string } {
   switch (hold.by) {
     case "restore": {
@@ -464,7 +464,10 @@ export function describeHold(
     case "rotation":
       return {
         who: "A credential rotation",
-        end: `Finish it with \`opscrew rotate${flags}\`, or put the old values back with \`opscrew rotate --undo${flags}\`, then try again.`,
+        end:
+          o.rotation === undefined
+            ? `On the computer that began it, finish it with \`opscrew rotate <name>${flags}\`, its command, or put the old values back with \`opscrew rotate <name>${flags} --undo\`. Then try again.`
+            : `Finish it with \`${o.rotation}\`, or put the old values back with \`${o.rotation} --undo\`. Then try again.`,
       };
     case "move":
       return {

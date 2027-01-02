@@ -1,9 +1,10 @@
 /**
- * One operation's hold of the app (ADR 0042, the "one hold" amendment): `promotion <db>:<time>` or
- * `move <what>:<time>` in the app's folder on each server it changes, taken before the first change
+ * One operation's hold of the app (ADR 0042, the "one hold" amendment): `promotion <db>:<time>`,
+ * `move <what>:<time>` or `rotation <hash>` in the app's folder on each server it changes, taken before the first change
  * and removed after the last, so no deploy, restore, copy command or controller touches the app
  * meanwhile. Each write and removal takes the app's start lock there. The same operation run again
- * takes its own hold on, so running its command again always ends it.
+ * takes its own hold on, so running its command again always ends it. A rotation's is the one its
+ * `rotate.sh` also takes on each server and ends there.
  */
 import {
   APP_CONTROL_RUN_ID_ERE,
@@ -29,14 +30,18 @@ import type { PhaseDeps } from "../context";
 import { failureDetail } from "../move/app-env";
 import type { MoveShell } from "../move/shells";
 import { closedRefusal } from "./closed";
+import { holdWords } from "./hold-unit";
 import { serverWords } from "./server-address";
 
 /** How long a hold waits for the start lock: longer than a controller's run holds it. */
 const LOCK_WAIT_SECONDS = 300;
 
-/** Whose hold it is, whenever it began: a promotion of the database `what`, or a move of `what`. */
+/**
+ * Whose hold it is, whenever it began: a promotion of the database `what`, a move of `what`, or the
+ * credential rotation whose plan's hash is `what`, which says no time.
+ */
 export interface Holder {
-  by: "promotion" | "move";
+  by: "promotion" | "move" | "rotation";
   what: string;
   /** The command that goes on with the operation, and so ends its hold. */
   again: string;
@@ -48,7 +53,7 @@ export interface Holder {
  */
 export type HoldTaken = "new" | "ours" | "silent";
 
-/** Something else holds the app, or is at work on it: no hold was taken. */
+/** Something else holds the app or is at work on it, or `refuseNew` said no: no hold was taken. */
 export class HeldByOtherError extends OpsCrewError {}
 
 /** The start of every script: the app's folder and its start lock (exit 75 while something has it). */
@@ -63,10 +68,13 @@ function locked(plan: DeployPlan, action: "take" | "release"): string[] {
 }
 
 const lineOf = (holder: Holder, since: string): string =>
-  holdLine(holder.by, `${holder.what}:${since}`);
+  holdLine(holder.by, holder.by === "rotation" ? holder.what : `${holder.what}:${since}`);
 
 /** The sh `case` pattern of `holder`'s hold, whenever it began. */
-const ours = (holder: Holder): string => `${shellQuote(`${holder.by} ${holder.what}:`)}*`;
+const ours = (holder: Holder): string =>
+  holder.by === "rotation"
+    ? shellQuote(lineOf(holder, ""))
+    : `${shellQuote(`${holder.by} ${holder.what}:`)}*`;
 
 /** Runs `script` on `shell`, turning a busy or failing server into what the user can do. */
 async function underLock(
@@ -117,7 +125,7 @@ async function underLock(
  * `COMMAND_FAILED` when the server fails, or doesn't answer without `maySilent`.
  */
 export async function takeHold(
-  deps: Pick<PhaseDeps, "redactor">,
+  deps: Pick<PhaseDeps, "redactor"> & Partial<Pick<PhaseDeps, "paths">>,
   shell: MoveShell,
   plan: DeployPlan,
   holder: Holder,
@@ -128,6 +136,8 @@ export async function takeHold(
     stopped?: boolean;
     /** What an app closed for maintenance (feature 107) stops, in words: no new hold is taken then. */
     refuseClosed?: string;
+    /** The sh test, in the app's folder, that refuses a new hold with these words (`kept`: its own too). */
+    refuseNew?: { test: string; message: string; hint: string; kept?: true };
   },
 ): Promise<HoldTaken> {
   /** One file written in one step. */
@@ -137,6 +147,8 @@ export async function takeHold(
     `mv -f "$tmp" ${file}`,
     `sync -f ${file} 2> /dev/null || true`,
   ];
+  const refuses =
+    o.refuseNew === undefined ? [] : [`  if ${o.refuseNew.test}; then echo refused; exit 76; fi`];
   const result = await underLock(
     deps,
     shell,
@@ -146,10 +158,12 @@ export async function takeHold(
       `if ${holdTest()}; then`,
       `  held=$(head -n 1 ${HOLD_FILE})`,
       `  case "$held" in ${ours(holder)}) said=ours ;; *) printf 'held %s\\n' "$held"; exit 76 ;; esac`,
+      ...(o.refuseNew?.kept === true ? refuses : []),
       "else",
       ...(o.refuseClosed === undefined
         ? []
         : [`  if ${closedTest()}; then echo closed; exit 76; fi`]),
+      ...refuses,
       ...[
         `mkdir -p "$(dirname ${HOLD_FILE})"`,
         ...write(HOLD_FILE, lineOf(holder, o.since)),
@@ -177,11 +191,18 @@ export async function takeHold(
     if (o.refuseClosed !== undefined && result.stdout.trim() === "closed") {
       throw closedRefusal(o.refuseClosed, o.flags);
     }
+    if (o.refuseNew !== undefined && result.stdout.trim() === "refused") {
+      const { message, hint } = o.refuseNew;
+      throw new HeldByOtherError("PHASE_PRECONDITION", message, { hint });
+    }
     const line = result.stdout
       .trim()
       .replace(/^held ?/, "")
       .trim();
-    const { who, end } = describeHold(parseHold(line), o.flags);
+    const { who, end } =
+      deps.paths === undefined
+        ? describeHold(parseHold(line), o.flags)
+        : await holdWords({ ...deps, paths: deps.paths }, parseHold(line), o.flags);
     throw new HeldByOtherError(
       "PHASE_PRECONDITION",
       `${who} holds the app on ${serverWords(shell.name)}`,

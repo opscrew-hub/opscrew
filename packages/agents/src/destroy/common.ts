@@ -64,6 +64,7 @@ import {
   secretsOthersRead,
 } from "../provision/shared-secrets";
 import { applyMarkerFile } from "../provision/takeover";
+import { dropPendingRotation } from "../rotate/values-pending";
 import { planWhere } from "../runners/words";
 import {
   approvalEntry,
@@ -1026,7 +1027,7 @@ function gitHubFailed(
  * `destroyedAt`, the plans this run's `approvals` approved and its billed cost items ended then;
  * the record of the stored deploy secrets goes (with `forgetAddress`, the server's address in
  * `.opscrew/server.json` too), and so does the marker of a provision that stopped mid-apply (its
- * servers are gone), and the `provision` phase is recorded as skipped with `summary`. Returns the
+ * servers are gone) and an unfinished rotation, and the `provision` phase is recorded as skipped with `summary`. Returns the
  * plan as written.
  */
 export async function recordTeardown(
@@ -1064,6 +1065,8 @@ export async function recordTeardown(
   // The app's server had them in the app's folder (122), which is gone.
   await keepStoreVersion(deps.paths, undefined);
   await rm(applyMarkerFile(deps.paths), { force: true });
+  // An unfinished rotation's servers and hold are gone too: nothing is left to finish or undo.
+  await dropPendingRotation(deps);
   await removeLoginFiles(deps);
   await deps.state.markPhase("provision", "skipped", opts.summary);
   return destroyed;

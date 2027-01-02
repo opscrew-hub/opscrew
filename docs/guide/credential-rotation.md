@@ -43,18 +43,16 @@ value) and refreshes the recovery copy. Both go into the deploy pull request. In
 itself. For an app on this computer that GitHub doesn't deploy, OpsCrew writes them and asks you
 to commit them.
 
-Rotating works only for a repository on GitHub so far, except `controller-token`, `recovery-key` and a
-bare-metal LinuxGSM game's [RCON password](game-server-agent.md#the-rcon-password), which work on
-every host. On Azure DevOps `deploy-key` and `registry-token` work
-[too](azure-devops.md#a-new-deploy-key-or-registry-token), each proven by a deploy OpsCrew follows
-to its end. For one on GitLab, Forgejo, Gitea, Azure DevOps or Bitbucket, any other
-`opscrew rotate <name>` stops before anything changes: give the app a new value of one of its own
-secrets with `npx opscrew values set <name>`. The RCON password's rotation starts the pipeline there
-and doesn't wait for its end, so check that it passes.
-
 While a deploy, a move or a snapshot runs, a rotation is refused, and they refuse a rotation in
 turn. On servers and in your Portainer, a rotation of services pauses the app's deploys in GitHub
-until it ends; on this computer and on your own Docker Swarm it holds the app's deploys there.
+until it ends, and on servers it holds the app there too; on this computer and on your own Docker
+Swarm it only holds the app's deploys there. A
+repository on another Git host: see
+[below](#a-repository-on-gitlab-forgejo-gitea-azure-devops-or-bitbucket).
+
+On servers and in your Portainer, a deploy can still change the app's settings or its stack while the
+plan waits for your approval. OpsCrew reads them again once no deploy can run. If they changed, it
+stops before it changes anything: run the command again, and it makes a new plan from them.
 
 While something else pauses the deploys in GitHub (a rollback, a database's promotion, a move or
 another rotation), these rotations are refused before anything is made or changed, and the message
@@ -67,6 +65,56 @@ see the pause, so OpsCrew says it couldn't check and relies on that second look.
 `npx opscrew rotate --all`, after a leak, rotates every service and the app's own secrets in one
 plan, each as it rotates alone; you type the app's name once for those that log users out. Then
 it lists the other credentials, to rotate one by one.
+
+### A repository on GitLab, Forgejo, Gitea, Azure DevOps or Bitbucket
+
+Everything on this page works there as on GitHub, with these differences.
+
+**Services, `app`, `app:<NAME>`, `--all` and `grant:<device>/<service>`** rotate for an app on
+servers, wherever its deploy secrets are (at the Git host or
+[on the app's server](server-secrets.md)). The old values work until the new ones are proven, and
+`--undo` puts them back after a run that stopped. These hosts have no pause for deploys, so OpsCrew
+keeps them away on the servers:
+
+1. It waits for a deploy that runs to end. When one is running as you start, it stops before the
+   approval instead.
+2. It holds the app on each server the rotation changes, then looks for a running deploy once more.
+   A deploy or rollback that starts from now on fails at that hold before it writes anything to the
+   server, and says why. Run it again when the rotation is done.
+3. It replaces the deploy secrets, waits for any deploy that may have read the old ones, then
+   changes the servers. Each server's hold ends with its last step.
+
+When a run stops halfway, the hold stays. `npx opscrew rotate <name>`, with the same names, goes on,
+and the same with `--undo` goes back; either one ends the hold. Every other command that meets the
+hold names them. When your token can't see the host's runs, the plan says so before you approve: then
+make sure yourself that no deploy runs.
+
+On GitLab, Azure DevOps and Bitbucket, a pipeline that OpsCrew 0.2.18 or older wrote meets the hold
+only after it has written the app's settings. The rotation reads the pipeline on the deploy branch and
+stops before any change when it is that old: run `npx opscrew provision`, merge its pull request, then
+rotate. While a rotation runs, start a new deploy instead of retrying one from before that update: a
+retry runs the old pipeline.
+
+**Names that need more of the Git host:**
+
+| Name | Where it works |
+|---|---|
+| `deploy-key` | Every host, proven by a deploy OpsCrew starts and follows to its end. Forgejo has to be 16.0 or newer, Gitea 1.26 or newer. |
+| `registry-token` | The same way, on [Azure DevOps](azure-devops.md#a-new-deploy-key-or-registry-token), Bitbucket (with a registry of your own), and Forgejo and Gitea (the same versions). GitLab's own registry needs no such token. |
+| `app:<NAME>` of a bare-metal LinuxGSM game's [RCON password](game-server-agent.md#the-rcon-password) | Every host. It starts the pipeline and doesn't wait for its end, so check that it passes. |
+| `network`, `device:<name>`, `tunnel-token`, `state-passphrase`, `portainer`, `monitoring`, `beszel`, `controller-token`, `recovery-key`, and your own tokens that OpsCrew keeps no copy of at the Git host | Every host. |
+
+A deploy proves a new key or token only when its deploy job ran and passed. On GitLab, Forgejo, Gitea
+and Bitbucket OpsCrew reads that job's own result, since a run that skipped it can still count as
+passed. An older Forgejo or Gitea can't say it, so there both names stop before anything changes, with
+the version you need.
+
+**What stops before anything changes:** services and app secrets in your Portainer or of a site without
+a server, and on all five hosts
+`access-token`, `edge-origin-token`, `data-key`, `unlock-key`, `storage-links`, `storage-sftp`, and
+what is there only with GitHub (`check-key`, `preview-key`, `preview-token`, `github`, `ghcr`, `ntfy`,
+`cloudflare-deploy`). For one of the app's own secrets, `npx opscrew values set <name>` stores a new
+value.
 
 ## What each name rotates
 
@@ -228,8 +276,8 @@ For an app on [AWS](aws.md#mongodb-on-aws-ec2-ebs-mongodb-and-mongodb-atlas-aws)
 | `preview-key` | The [preview](previews.md) server. For previews in your Portainer, see [`preview-token`](#the-preview-gates-token). |
 
 A new pair is made on this computer, and its public half is added on every server it opens,
-beside the old one. GitHub's secret (for the deploy key on Azure DevOps, the pipeline's secure
-file) is replaced. Then the new key proves itself: a deploy, a
+beside the old one. The Git host's secret (on GitLab its CI/CD variable, on Azure DevOps the
+pipeline's secure file, on Bitbucket the deployment variable) is replaced. Then the new key proves itself: a deploy, a
 check run or the preview server's check. Only after that is the old half removed. Nothing is down
 meanwhile.
 
@@ -353,7 +401,7 @@ The other tokens:
 | `ntfy` | `OPSCREW_CHECK_NTFY_TOKEN` |
 | `dns-updater` | `OPSCREW_DNS_UPDATER_TOKEN` |
 | `dnssrv-acme` | `OPSCREW_DNSSRV_ACME_TOKEN` |
-| `registry-token` | `OPSCREW_REGISTRY_USER` and `OPSCREW_REGISTRY_TOKEN` |
+| `registry-token` | `OPSCREW_REGISTRY_USER` and `OPSCREW_REGISTRY_TOKEN`; on Forgejo and Gitea `OPSCREW_REGISTRY_TOKEN` alone |
 | `controller-token` | `OPSCREW_CONTROLLER_HCLOUD_TOKEN` at Hetzner; `OPSCREW_CONTROLLER_DIGITALOCEAN_TOKEN` at DigitalOcean; `OPSCREW_CONTROLLER_SCW_SECRET_KEY` and `OPSCREW_CONTROLLER_SCW_PROJECT_ID` at Scaleway; `OPSCREW_CONTROLLER_OVH_CLIENT_ID`, `OPSCREW_CONTROLLER_OVH_CLIENT_SECRET` and `OPSCREW_CONTROLLER_OVH_PROJECT_ID` at OVHcloud; `OPSCREW_CONTROLLER_LINODE_TOKEN` at Linode |
 
 `dns-updater` is the address updater's token of a [server at home](home-hosting.md): its only copy
@@ -368,9 +416,12 @@ next renewal. With Bunny DNS or Gcore DNS the server has
 `OPSCREW_BUNNY_ACME_KEY` or `OPSCREW_GCORE_ACME_TOKEN` and run `npx opscrew provision`.
 
 `registry-token` is the login of your container registry on
-[Azure DevOps](azure-devops.md#a-new-deploy-key-or-registry-token), which the pipeline pushes the image
-with and the server pulls it with. OpsCrew asks the registry whether the new one may do both, stores it
-in the pipeline's variable group and proves it with a deploy. You delete the old token at the registry.
+[Azure DevOps](azure-devops.md#a-new-deploy-key-or-registry-token) and Bitbucket, which the pipeline
+pushes the image with and the server pulls it with. OpsCrew asks the registry whether the new one may
+do both, stores it in the pipeline's secrets and proves it with a deploy. You delete the old token at
+the registry. On Forgejo and Gitea it is the token for the host's own registry. Without one the deploys
+use the run's own token, and this command stores the first one too. Make it with the account whose
+token OpsCrew uses there (`FORGEJO_TOKEN` or `GITEA_TOKEN`).
 
 `controller-token` is the token that makes and deletes an app's
 [servers on demand](scaling.md#on-demand-cloud-pool-autoscaling-version-2). OpsCrew's copy is on the

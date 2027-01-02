@@ -63,6 +63,10 @@ function nameParts(plan: DeployPlan): string[] {
   return [plan.app.key, env === "prod" ? undefined : env].filter((part) => part !== undefined);
 }
 
+/** The job `id` of `plan`'s environment: `id` in `.gitlab-ci.yml`, `id-<key>-<env>` else. */
+export const gitlabJobId = (plan: DeployPlan, id: string): string =>
+  [id, ...nameParts(plan)].join("-");
+
 /**
  * `.gitlab-ci.yml`'s pipeline inputs (`spec:inputs`), each set as the global variable beside it so
  * every job, the included files' too, reads it in its rules. GitLab allows only `.gitlab-ci.yml`
@@ -203,8 +207,7 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
   const envName = gitlabEnvironmentName(plan);
   const parts = nameParts(plan);
   const root = parts.length === 0;
-  /** The job `id` of this app's environment: `id` in `.gitlab-ci.yml`, `id-<key>-<env>` else. */
-  const jobId = (id: string) => [id, ...parts].join("-");
+  const jobId = (id: string) => gitlabJobId(plan, id);
   const label = `opscrew-${environmentName(plan)}`;
   const sshPort = ctx.sshPort ?? 22;
   const selfHosted = plan.environment?.runner === "server" || plan.environment?.runner === "host";

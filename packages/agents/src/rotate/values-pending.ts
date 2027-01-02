@@ -57,6 +57,8 @@ const PendingRotationSchema = RotationValuesSchema.extend({
    * site's GitHub secrets (T2509).
    */
   target: z.enum(["portainer", "localhost", "own-swarm", "site"]).optional(),
+  /** The version of OpsCrew it began with; absent in one from before OpsCrew noted it (#775). */
+  version: z.string().optional(),
   /** The hash of the stack plan the rotation's approval covers, bound into `hash`. */
   stackPlanHash: z
     .string()
@@ -159,6 +161,10 @@ export async function dropPendingRotation(deps: Pick<PhaseDeps, "paths">): Promi
  */
 export const ADDON_ROTATION_HASH = "0".repeat(64);
 
+/** Whether `pending` may have changed something: more than shown, and no add-on's. */
+export const rotationBegan = (pending: PendingRotation): boolean =>
+  pending.step !== "planned" && pending.hash !== ADDON_ROTATION_HASH;
+
 /** Where a rotation runs: its unfinished rotation's `target`, or the servers. */
 export type RotationTarget = NonNullable<PendingRotation["target"]> | "server";
 
@@ -176,6 +182,33 @@ export function sameNames(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && [...a].sort().join(" ") === [...b].sort().join(" ");
 }
 
+/** The last version of OpsCrew that noted no version in an unfinished rotation. */
+const LAST_UNNOTED = "0.2.18";
+
+/**
+ * How to go on with the unfinished rotation that began with another plan (`files`, in words) or
+ * version of OpsCrew and got to `step`: from "switched" on, it can no longer be undone.
+ */
+export async function asItBegan(
+  deps: Pick<PhaseDeps, "paths" | "redactor" | "version">,
+  again: string,
+  step: PendingRotation["step"],
+  files = "the plan",
+): Promise<string> {
+  const version = (await readPendingRotation(deps))?.version;
+  const same = version === deps.version;
+  const command = same
+    ? again
+    : again.replace(/^opscrew /, `npx opscrew@${version ?? LAST_UNNOTED} `);
+  const undo = step === "switched" ? "" : ` or \`${command} --undo\` to put the old values back`;
+  const which = same
+    ? ""
+    : version === undefined
+      ? ` It began with OpsCrew ${LAST_UNNOTED} or an older version: if this one stops the same way, use the one you had then.`
+      : ` It began with OpsCrew ${version}, and only that version can finish it.`;
+  return `Put ${files} back as it was when the rotation began, then run \`${command}\` to finish it${undo}.${which}`;
+}
+
 /** `opscrew rotate <names><flags>`: the command that rotates `names`, or goes on with it. */
 export function rotateCommand(names: readonly string[], flags: string): string {
   return `opscrew rotate ${names.join(" ")}${flags}`;
@@ -184,13 +217,14 @@ export function rotateCommand(names: readonly string[], flags: string): string {
 /**
  * The refusal while `existing`, the environment's unfinished rotation, is another one than the
  * command's: "The rotation of … in … is unfinished, " then `after`, with how to finish it or to
- * undo it (never once it switched, nor an add-on's: they only go forward).
+ * undo it (never once it switched, nor an add-on's: they only go forward), and `or`, another way out.
  */
 export function unfinishedRotation(
   existing: PendingRotation,
   environment: string,
   flags: string,
   after = "so OpsCrew starts no other one. Nothing was changed.",
+  or = "",
 ): OpsCrewError {
   const theirs = rotateCommand(existing.names, flags);
   const forward = existing.step === "switched" || existing.hash === ADDON_ROTATION_HASH;
@@ -198,7 +232,7 @@ export function unfinishedRotation(
     "PHASE_PRECONDITION",
     `The rotation of ${listText(existing.names)} in ${environment} is unfinished, ${after}`,
     {
-      hint: `Finish it with \`${theirs}\`${forward ? "" : `, or put the old values back with \`${theirs} --undo\``}, then run this command again.`,
+      hint: `Finish it with \`${theirs}\`${forward ? "" : `, or put the old values back with \`${theirs} --undo\``}, then run this command again.${or}`,
     },
   );
 }

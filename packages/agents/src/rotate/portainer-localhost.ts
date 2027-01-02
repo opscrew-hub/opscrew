@@ -48,6 +48,7 @@ import { startsBeforeApp } from "./swarm-switch";
 import { completePendingRotation, newRotationValues, recordedGeneration } from "./values";
 import {
   ADDON_ROTATION_HASH,
+  asItBegan,
   beganElsewhere,
   dropPendingRotation,
   forgetPlannedRotation,
@@ -101,9 +102,13 @@ export interface DockerRotationTarget {
   ): Promise<void>;
   /**
    * Runs the rotation's (or its undo's) units under the target's own lock or pause; `rotation`
-   * is the command that goes on and the rotation's hash.
+   * is the command that goes on and the rotation's hash. `onUnchanged` is for a target that stopped
+   * before the first unit and holds nothing any more: the rotation is then again as it was before.
    */
-  locked<T>(fn: () => Promise<T>, rotation: { command: string; hash: string }): Promise<T>;
+  locked<T>(
+    fn: () => Promise<T>,
+    rotation: { command: string; hash: string; onUnchanged?: () => Promise<void> },
+  ): Promise<T>;
   /**
    * The command and entrypoint the running container of `service` started with; `undefined` when
    * none runs.
@@ -724,11 +729,11 @@ export async function rotateThroughDocker(
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `The plan of the unfinished rotation of ${listText(began.names)} changed since it was approved (as ${began.hash}), so OpsCrew does not go on with it. Nothing was changed.`,
-      { hint: asItBegan(again, began.step) },
+      { hint: await asItBegan(deps, again, began.step) },
     );
   }
   await target.check(steps, values, began?.hash ?? identity, began?.step);
-  await requireCurrentStart(target, plan, steps, { again, flags, step: began?.step });
+  await requireCurrentStart(deps, target, plan, steps, { again, flags, step: began?.step });
   // What the switch applies, planned now and bound into the hash, unless the switch is done.
   let done = began?.done ?? 0;
   const dropped = began?.step === "switched";
@@ -772,6 +777,7 @@ export async function rotateThroughDocker(
     // Kept as it is when the switch goes on once more: a dropped value doesn't come back.
     step: began?.step ?? "planned",
     target: target.target,
+    version: began === undefined ? deps.version : began.version,
     ...(stack === undefined ? {} : { stackPlanHash: stack.hash }),
     done,
   };
@@ -793,16 +799,8 @@ export async function rotateThroughDocker(
   return target.locked(() => runRotation(deps, plan, target, started, steps, { again, approval }), {
     command: again,
     hash,
+    onUnchanged: () => keepPendingRotation(deps, pending),
   });
-}
-
-/**
- * How to go on with a rotation that began with another plan or version of OpsCrew and got to
- * `step`: from "switched" on, it can no longer be undone.
- */
-export function asItBegan(again: string, step: PendingRotation["step"]): string {
-  const undo = step === "switched" ? "" : ` or \`${again} --undo\` to put the old values back`;
-  return `Put the plan back as it was when the rotation began and use the same version of OpsCrew, then run \`${again}\` to finish it${undo}.`;
 }
 
 /**
@@ -816,6 +814,7 @@ export function asItBegan(again: string, step: PendingRotation["step"]): string 
  * on the new start command, or for a rotation that began, that its own version of OpsCrew goes on.
  */
 async function requireCurrentStart(
+  deps: PhaseDeps,
   target: DockerRotationTarget,
   plan: DeployPlan,
   steps: readonly ServiceStep[],
@@ -849,7 +848,7 @@ async function requireCurrentStart(
         // Provision refuses while a rotation is unfinished.
         hint:
           step !== undefined
-            ? asItBegan(again, step)
+            ? await asItBegan(deps, again, step)
             : `Run \`opscrew provision${flags}\` first: it creates ${service.name} again on the plan's start command. Then run the command again.`,
       },
     );

@@ -23,7 +23,6 @@ import {
   usesTunnel,
 } from "@opscrew/iac-templates";
 import {
-  CICD_HOSTS,
   type CredentialEntry,
   type DeployPlan,
   isManagedCloudTarget,
@@ -45,7 +44,7 @@ import { readValidJson } from "../shared/files";
 import { poolPlace } from "../shared/pool-place";
 import { linksServer } from "../storage-server/values";
 import { declared } from "../vpn/grants";
-import { rotatesOnPlatform } from "./on-platform";
+import { registryLoginOf } from "./on-platform";
 import { SWITCH_SECONDS } from "./plan";
 import { readCredentialsRecord, type UserTokenName } from "./record";
 import { tokenSeenAt } from "./record-tokens";
@@ -217,6 +216,8 @@ function appSecretCredentials(names: readonly string[]): Omit<Credential, "date"
 /** One of the user's own tokens (see {@link USER_TOKENS}). */
 export interface UserTokenEntry {
   name: UserTokenName;
+  /** What it is called there, where its name's own title doesn't fit. */
+  title?: string;
   vars: readonly string[];
   /**
    * The token is a set of credentials, every one of `vars` needed (a cloud provider's credentials
@@ -290,10 +291,15 @@ export const USER_TOKENS: readonly UserTokenEntry[] = [
     name: "registry-token",
     vars: [REGISTRY_USER_SECRET, FORGE_REGISTRY_TOKEN_SECRET],
     all: true,
-    uses: (plan) =>
-      rotatesOnPlatform(plan) &&
-      linuxGsmOf(plan) === undefined &&
-      CICD_HOSTS[plan.cicd.provider].registryLogin(plan.cicd.registry) === "user-and-token",
+    uses: (plan) => registryLoginOf(plan) === "user-and-token" && linuxGsmOf(plan) === undefined,
+  },
+  // The same where it is the token alone, and the run's own one without it.
+  {
+    name: "registry-token",
+    title: "registry token",
+    vars: [FORGE_REGISTRY_TOKEN_SECRET],
+    optional: true,
+    uses: (plan) => registryLoginOf(plan) === "optional-token" && linuxGsmOf(plan) === undefined,
   },
 ];
 

@@ -6,17 +6,20 @@
  */
 import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import { type CicdProvider, type DeployPlan, ghcrImageFor } from "@opscrew/plan-schema";
+import type { TemplateId } from "../markers";
 import type { RuntimeContext } from "../runtime";
 import type { RenderedFile } from "../types";
 import { azureImageBase, renderAzurePipeline } from "./azure-pipelines";
 import {
+  bitbucketDeployStep,
   bitbucketEnvironmentName,
   bitbucketImageBase,
   renderBitbucketPipeline,
 } from "./bitbucket-pipelines";
+import { deployJobName } from "./deploy-job";
 import { normalizeHost, renderForgejoOrGiteaWorkflow } from "./forgejo-gitea";
 import { type GitHostFacts, PIPELINE_FACTS } from "./git-host-facts";
-import { gitlabEnvironmentName, renderGitLabPipeline } from "./gitlab";
+import { gitlabEnvironmentName, gitlabJobId, renderGitLabPipeline } from "./gitlab";
 
 /** GitHub's own renderers, which a host whose workflow is GitHub's adapted needs too. */
 export interface GitHubRenderers {
@@ -37,6 +40,24 @@ export interface ForgeRunRecord {
   readonly name: string;
   readonly since: string;
   readonly fields: string;
+}
+
+/** The job whose own result says whether a run deployed, where a good run skips other jobs. */
+export interface DeployJobFacts {
+  /** Its name in `plan`'s pipeline, as the host's client lists it (`listPipelineJobs`). */
+  name(plan: DeployPlan): string;
+  /**
+   * The instance's first version that says which run it started and how that run's jobs ended;
+   * absent where every version does.
+   */
+  since?: string;
+}
+
+/** The first pipeline that looks at the app's hold before it writes anything to the server. */
+export interface HoldCheckFacts {
+  template: TemplateId;
+  /** What the file's marker says from then on (`../markers`). */
+  revision: number;
 }
 
 /** The pipeline OpsCrew writes for one Git host. */
@@ -60,6 +81,14 @@ export interface GitHostPipeline extends GitHostFacts {
    * the commit and the ref's branch. Absent elsewhere.
    */
   forgeRunRecord?: ForgeRunRecord;
+  /** The deploy job; absent where a run that skipped a job is no success. */
+  deployJob?: DeployJobFacts;
+  /**
+   * Since when a deploy stops at the app's hold (`HOLD_FILE`) before it writes the app's new settings
+   * to the server; an earlier pipeline leaves them there for the version that runs (#775). Absent
+   * where every pipeline with a marker stops first.
+   */
+  checksHoldSince?: HoldCheckFacts;
 }
 
 /** `<owner>/<repo>`, with a placeholder for what isn't known. */
@@ -75,7 +104,7 @@ const defaultHost = ({ cicd }: Pick<DeployPlan, "cicd">) =>
   gitPlatformByCicdProvider(cicd.provider).defaultHost;
 
 /** Forgejo's and Gitea's workflow: GitHub's, adapted to the instance the repository is on. */
-const FORGE: Omit<GitHostPipeline, keyof GitHostFacts | "forgeRunRecord"> = {
+const FORGE: Omit<GitHostPipeline, keyof GitHostFacts | "forgeRunRecord" | "deployJob"> = {
   render: (plan, ctx, github) => [renderForgejoOrGiteaWorkflow(plan, ctx, github.inline)],
   image: (plan, repository) => {
     const host = normalizeHost(plan.cicd.registryHost ?? plan.cicd.host, defaultHost(plan));
@@ -94,6 +123,8 @@ export const PIPELINES: Readonly<Record<CicdProvider, GitHostPipeline>> = {
   },
   "gitlab-ci": {
     ...PIPELINE_FACTS["gitlab-ci"],
+    deployJob: { name: (plan) => gitlabJobId(plan, "deploy") },
+    checksHoldSince: { template: "gitlab-deploy", revision: 29 },
     render: (plan, ctx) => [renderGitLabPipeline(plan, ctx)],
     image: (plan, repository) => {
       // A self-managed instance's registry, as the platform's `containerImage` names it.
@@ -108,6 +139,9 @@ export const PIPELINES: Readonly<Record<CicdProvider, GitHostPipeline>> = {
   "forgejo-actions": {
     ...PIPELINE_FACTS["forgejo-actions"],
     ...FORGE,
+    // A started run's id is in the API since 11.0 (`return_run_info`), and its jobs since 16.0:
+    // https://codeberg.org/forgejo/forgejo/src/tag/v16.0.0/templates/swagger/v1_json.tmpl
+    deployJob: { name: deployJobName, since: "16.0.0" },
     // Forgejo's `event` is empty for a run started by hand, so its `trigger_event` counts, and
     // the ref is in the event's own payload.
     forgeRunRecord: {
@@ -120,6 +154,9 @@ export const PIPELINES: Readonly<Record<CicdProvider, GitHostPipeline>> = {
   "gitea-actions": {
     ...PIPELINE_FACTS["gitea-actions"],
     ...FORGE,
+    // The jobs are in the API since 1.25, and a started run's id since 1.26 (`return_run_details`):
+    // https://github.com/go-gitea/gitea/blob/v1.26.0/templates/swagger/v1_json.tmpl
+    deployJob: { name: deployJobName, since: "1.26.0" },
     // Gitea leaves `head_branch` out for a tag; Gitea 1.25 and 1.26 say `push` for a scheduled run.
     forgeRunRecord: {
       name: "Gitea",
@@ -129,6 +166,7 @@ export const PIPELINES: Readonly<Record<CicdProvider, GitHostPipeline>> = {
   },
   "azure-pipelines": {
     ...PIPELINE_FACTS["azure-pipelines"],
+    checksHoldSince: { template: "azure-pipelines-deploy", revision: 30 },
     render: (plan, ctx) => [renderAzurePipeline(plan, ctx)],
     image: (plan, repository) =>
       plan.cicd.registryHost
@@ -138,6 +176,8 @@ export const PIPELINES: Readonly<Record<CicdProvider, GitHostPipeline>> = {
   },
   "bitbucket-pipelines": {
     ...PIPELINE_FACTS["bitbucket-pipelines"],
+    checksHoldSince: { template: "bitbucket-deploy", revision: 29 },
+    deployJob: { name: bitbucketDeployStep },
     render: (plan, ctx) => [renderBitbucketPipeline(plan, ctx)],
     image: (plan, repository) => {
       if (plan.cicd.registry !== "bitbucket-packages" && plan.cicd.registryHost === undefined) {

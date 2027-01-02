@@ -193,13 +193,11 @@ answer from Gitea, let a running deploy end before you reboot or restore one of 
   workflow to start by hand ([above](#roll-back-or-promote)).
 - **`opscrew retarget`:** it stops before anything happens. OpsCrew moves an app to another server
   only for a repository on GitHub.
-- **`opscrew rotate <name>`:** it stops before anything happens. It has to replace the deploy secrets and pause
-  the deploys, which OpsCrew does only on GitHub. Give the app a new value of one of its own secrets
-  with `npx opscrew values set <name>`. `opscrew rotate controller-token` and
-  `opscrew rotate recovery-key` work here too.
-  So does `npx opscrew rotate app:RCON_PASSWORD`, with your variable's name, for a bare-metal LinuxGSM
-  game's [RCON password](game-server-agent.md#the-rcon-password): it stores the new one and starts the
-  pipeline, without waiting for its end.
+- **`opscrew rotate <name>`** works for the app's services, its own secrets and most other names, and
+  keeps deploys away with a hold on the servers. `deploy-key` and `registry-token` are proven by a
+  deploy OpsCrew starts and follows, and need Gitea 1.26 or newer. A few names stop before anything
+  happens. See
+  [what differs from GitHub](credential-rotation.md#a-repository-on-gitlab-forgejo-gitea-azure-devops-or-bitbucket).
 - **The [scheduled check](alerts.md) in Actions:** it isn't added to your repository, and design,
   provision and status say so. With the app's DNS on Cloudflare,
   [a Worker in your Cloudflare account](alerts.md#in-your-cloudflare-account-instead-of-github-actions)

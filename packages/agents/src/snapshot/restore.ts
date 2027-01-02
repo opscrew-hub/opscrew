@@ -273,7 +273,7 @@ async function restoreOnHosts(
   await requireUnlockedHost(plan, app, guarded);
   await requireNoUnfinishedMove(plan, app, guarded);
   const hold = await readHoldFile(run, app);
-  refuseOtherHold(hold?.text, flags);
+  await refuseOtherHold(run, hold?.text);
   await requireNoFinishingCopies(run, app);
   const partsOf = (server: string): SnapshotPart[] =>
     local ? snapshotParts(plan) : snapshotParts(plan, server);
@@ -808,7 +808,7 @@ async function restoreEach(
   const moving = !native && (await windowOpenSince(deps.paths)) !== undefined;
   // Again right before the hold: something else may have taken one since the approval.
   const before = await readHoldFile(run, app);
-  refuseOtherHold(before?.text, flags);
+  await refuseOtherHold(run, before?.text);
   const hold = parseHold(before?.text ?? "");
   let starts = hold.by === "restore" && hold.game === true;
   // What an unfinished restore left stays held, unless this one puts it back.

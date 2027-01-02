@@ -87,6 +87,40 @@ describe.skipIf(!SH_AVAILABLE)("an operation's hold of the app", () => {
     await releaseHold(deps, s.shell, plan, promotion);
   });
 
+  it("is one rotation's by its whole hash, as its rotate.sh writes it (#775)", async () => {
+    const s = server();
+    const rotation: Holder = { by: "rotation", what: "ab".repeat(32), again: "opscrew rotate db" };
+    const options = { since: "", flags: "" };
+    const gone = {
+      test: "[ -f finished ]",
+      message: "This rotation finished.",
+      hint: "Go forward.",
+    };
+    const refuseNew = { ...options, refuseNew: gone };
+    expect(await takeHold(deps, s.shell, plan, rotation, refuseNew)).toBe("new");
+    expect(s.held()).toBe(`rotation ${rotation.what}\n`);
+    s.write("finished", "");
+    // The test refuses only a new hold.
+    expect(await takeHold(deps, s.shell, plan, rotation, refuseNew)).toBe("ours");
+    // Unless it asks about its own too.
+    const kept = { ...options, refuseNew: { ...gone, kept: true as const } };
+    await expect(takeHold(deps, s.shell, plan, rotation, kept)).rejects.toThrow("finished");
+    expect(s.held()).toBe(`rotation ${rotation.what}\n`);
+
+    const other = { ...rotation, what: "ab".repeat(31) };
+    const refusal = await takeHold(deps, s.shell, plan, other, options).catch((e: unknown) => e);
+    expect(refusal).toBeInstanceOf(HeldByOtherError);
+    expect((refusal as HeldByOtherError).hint).toContain("opscrew rotate <name> --undo");
+    await releaseHold(deps, s.shell, plan, other);
+    expect(s.held()).toBe(`rotation ${rotation.what}\n`);
+    await releaseHold(deps, s.shell, plan, rotation);
+    expect(s.held()).toBeUndefined();
+    await expect(takeHold(deps, s.shell, plan, rotation, refuseNew)).rejects.toThrow(
+      "This rotation finished.",
+    );
+    expect(s.held()).toBeUndefined();
+  });
+
   it("leaves every other hold as it is, and says whose it is and how it ends", async () => {
     for (const [line, who, end] of [
       ["", "A restore", "--env staging"],

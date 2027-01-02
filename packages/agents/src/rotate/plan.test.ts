@@ -12,6 +12,7 @@ import {
   serviceSteps,
   stepValues,
 } from "./plan";
+import { GITHUB_WORDS } from "./services-host";
 import type { RotationValues } from "./values-pending";
 
 const pair = (old: string, fresh: string) => ({ old, new: fresh });
@@ -151,6 +152,7 @@ describe("the rotation's hash and approval", () => {
         values: pendingOf(plan, seed),
         runs,
         secrets: [{ name: "OPSCREW_STAGING_APP_ENV" }],
+        host: GITHUB_WORDS,
       },
     };
   }
@@ -202,6 +204,7 @@ describe("the rotation's hash and approval", () => {
       values: pendingOf(plan, "one"),
       runs: serverRuns(plan, serviceSteps(plan, plan.services)),
       secrets: [{ name: "OPSCREW_STAGING_APP_ENV" }],
+      host: GITHUB_WORDS,
     };
     await approveRotation(
       deps,

@@ -928,3 +928,23 @@ in Portainer (ADR 0012 addendum), keeping every Principle I guarantee intact.
      > reach other stacks on the Swarm. With worker queue triggers, whoever can change the app's
      > image can change what the backlog command prints, and so when it scales, but never past
      > the approved counts.
+
+## Amendment: a rotation's hold keeps deploys away on every Git host (2027-01-02, #775)
+
+GitHub's workflow reads the variable `OPSCREW_DEPLOY_PAUSED`, so a rotation there pauses deploys
+before they start. The other Git hosts' pipelines have no such pause.
+
+1. **The hold is the pause.** For a repository on another Git host, a rotation takes the hold of the
+   amendment of 2026-12-23 (`rotation <plan hash>`) on each server its plan changes, before it
+   replaces anything at the Git host. No marker and no pause file is added. The pipelines of GitLab,
+   Azure DevOps and Bitbucket now check the hold before they write to a server, as GitHub's, Forgejo's
+   and Gitea's do; a rotation refuses an older one of theirs before it changes anything.
+2. **Order:** no deploy may run when the rotation starts, and it looks again once it has the hold.
+   Only then does it replace the deploy secrets, and it waits for any deploy that may have read the
+   old ones before it changes a server. Each server's last step ends that server's hold.
+3. **What the user sees:** a deploy that starts meanwhile fails at the hold, changes nothing and has to
+   be run again. On GitHub it is skipped. A rotation that stopped keeps its hold until it is
+   continued or undone.
+4. **On GitHub both apply:** the variable stays the pause, and the rotation takes the hold on each
+   server as well, once no deploy runs. A deploy that read the variable before it was set meets the
+   hold.
