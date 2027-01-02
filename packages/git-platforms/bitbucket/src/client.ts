@@ -3,6 +3,7 @@ import type {
   GitPlatformChangeRequest,
   GitPlatformClient,
   GitPlatformEnvironmentCapability,
+  GitPlatformPipelineJob,
   GitPlatformPipelineRun,
   GitPlatformRemote,
   GitPlatformRepoInfo,
@@ -159,6 +160,17 @@ const RunnerSchema = z.looseObject({
     .optional(),
 });
 
+/** A pipeline's step, which ends with a result of its own (`NOT_RUN` for one that never ran). */
+const StepSchema = z.looseObject({
+  name: z.string().optional(),
+  state: z
+    .looseObject({
+      name: z.string().optional(),
+      result: z.looseObject({ name: z.string().optional() }).optional(),
+    })
+    .optional(),
+});
+
 function pagedSchema<T extends z.ZodTypeAny>(item: T) {
   return z.looseObject({
     values: z.array(item).default([]),
@@ -198,6 +210,13 @@ function mapPipelineStatus(
   }
   if (state === "PAUSED" || state === "HALTED") return "queued";
   return "unknown";
+}
+
+/** A step's states are a pipeline's, with two of its own: ready to start, and never run. */
+function mapStepStatus(stateName?: string, resultName?: string): GitPlatformPipelineRun["status"] {
+  if (stateName?.toUpperCase() === "READY") return "queued";
+  if (resultName?.toUpperCase() === "NOT_RUN") return "skipped";
+  return mapPipelineStatus(stateName, resultName);
 }
 
 function toPipelineRun(
@@ -719,6 +738,26 @@ export class BitbucketClient implements GitPlatformClient {
     const what = `read pipeline #${runId}`;
     const { json } = await this.#request("GET", `${repoPath(remote)}/pipelines/${runId}`, what);
     return toPipelineRun(remote, this.#parse(PipelineSchema, json, what));
+  }
+
+  /**
+   * The pipeline's steps
+   * (https://developer.atlassian.com/cloud/bitbucket/rest/api-group-pipelines/#api-repositories-workspace-repo-slug-pipelines-pipeline-uuid-steps-get).
+   */
+  async listPipelineJobs(
+    remote: GitPlatformRemote,
+    runId: number,
+  ): Promise<GitPlatformPipelineJob[]> {
+    const { uuid = "" } = await this.getPipelineRun(remote, runId);
+    const steps = await this.#listAll(
+      `${repoPath(remote)}/pipelines/${encodeURIComponent(uuid)}/steps`,
+      StepSchema,
+      `read the steps of pipeline #${runId}`,
+    );
+    return steps.map(({ name = "", state }) => ({
+      name,
+      status: mapStepStatus(state?.name, state?.result?.name),
+    }));
   }
 
   async retryPipelineRun(remote: GitPlatformRemote, runId: number): Promise<void> {

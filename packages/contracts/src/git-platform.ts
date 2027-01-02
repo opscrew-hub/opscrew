@@ -115,6 +115,13 @@ export interface GitPlatformPipelineRun {
   variableNames?: readonly string[];
 }
 
+/** One job of a run (Bitbucket: a step), by the name the pipeline's file gives it. */
+export interface GitPlatformPipelineJob {
+  name: string;
+  /** How far it is, or how it ended; `skipped` when it never ran. */
+  status: GitPlatformPipelineRun["status"];
+}
+
 /** A project-scoped self-hosted runner. */
 export interface GitPlatformRunnerInfo {
   id: number;
@@ -244,6 +251,12 @@ export interface GitPlatformClient {
     options?: { ref?: string; workflowFile?: string; limit?: number },
   ): Promise<GitPlatformPipelineRun[]>;
   getPipelineRun(remote: GitPlatformRemote, runId: number): Promise<GitPlatformPipelineRun>;
+  /**
+   * The jobs of a run, each with its own result: on some platforms a run succeeds though jobs of it
+   * were skipped. Absent when the host or its version can't say; a version that can't is refused by
+   * the caller first, which knows the one it needs.
+   */
+  listPipelineJobs?(remote: GitPlatformRemote, runId: number): Promise<GitPlatformPipelineJob[]>;
   retryPipelineRun(remote: GitPlatformRemote, runId: number): Promise<void>;
 
   /** The version of the instance `remote` is on, where a runner OpsCrew installs needs a minimum one. */

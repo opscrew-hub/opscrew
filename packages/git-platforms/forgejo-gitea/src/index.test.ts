@@ -359,7 +359,11 @@ describe("ForgejoGiteaClient protocol behavior (Forgejo vs Gitea)", () => {
       ) {
         return {
           status: 200,
-          body: { id: 99, html_url: "https://gitea.com/bob/app/actions/runs/99" },
+          body: {
+            workflow_run_id: 99,
+            run_url: "https://gitea.com/api/v1/repos/bob/app/actions/runs/99",
+            html_url: "https://gitea.com/bob/app/actions/runs/99",
+          },
         };
       }
       if (req.method === "GET" && req.url.includes("/actions/runs")) {
@@ -498,6 +502,50 @@ describe("a secret at the cut of an error text", () => {
     expect(error).toBeInstanceOf(OpsCrewError);
     expect((error as OpsCrewError).message).toContain("[REDACTED");
     expect((error as OpsCrewError).message).not.toContain("ghp_");
+  });
+});
+
+describe("the jobs of a run (#775)", () => {
+  it("are read from Forgejo's list and every page of Gitea's", async () => {
+    const jobs = (definition: typeof forgejoDefinition, url: string, pages: unknown[]) => {
+      const remote = (definition === forgejoDefinition ? parseForgejoRemote : parseGiteaRemote)(
+        url,
+      );
+      if (!remote) throw new Error("expected a remote");
+      const { fetch } = makeFakeFetch((req) => {
+        const asked = new URL(req.url);
+        if (!asked.pathname.endsWith("/actions/runs/7/jobs")) return { status: 404 };
+        const page = Number(asked.searchParams.get("page"));
+        return { status: 200, body: pages[Math.min(page, pages.length) - 1] };
+      });
+      const token = fakeSecret("gitea-token");
+      const { client } = definition.createConnector({ token, host: remote.host, fetch });
+      return client?.listPipelineJobs?.(remote, 7);
+    };
+    expect(
+      await jobs(forgejoDefinition, "https://codeberg.org/alice/app.git", [
+        [
+          { id: 1, name: "Build the image", status: "success" },
+          { id: 2, name: "Deploy to the server", status: "skipped" },
+        ],
+      ]),
+    ).toEqual([
+      { name: "Build the image", status: "success" },
+      { name: "Deploy to the server", status: "skipped" },
+    ]);
+    expect(
+      await jobs(giteaDefinition, "https://gitea.com/bob/app.git", [
+        {
+          total_count: 2,
+          jobs: [{ id: 1, name: "a", status: "completed", conclusion: "failure" }],
+        },
+        { total_count: 2, jobs: [{ id: 2, name: "b", status: "in_progress", conclusion: "" }] },
+        { total_count: 2, jobs: null },
+      ]),
+    ).toEqual([
+      { name: "a", status: "failed" },
+      { name: "b", status: "running" },
+    ]);
   });
 });
 

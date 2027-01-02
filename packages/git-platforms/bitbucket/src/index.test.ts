@@ -520,6 +520,42 @@ describe("the variables a run was started with (#638)", () => {
   });
 });
 
+describe("a pipeline's steps (#775)", () => {
+  it("are its jobs, one that never ran as skipped", async () => {
+    const remote = { host: "bitbucket.org", owner: "acme", repo: "shop", fullPath: "acme/shop" };
+    const step = (name: string, state: string, result?: string) => ({
+      name,
+      state: { name: state, ...(result === undefined ? {} : { result: { name: result } }) },
+    });
+    const asked: string[] = [];
+    const client = new BitbucketClient({
+      token: fakeSecret("bitbucket-token"),
+      fetch: async (input) => {
+        const { pathname } = new URL(String(input));
+        asked.push(pathname);
+        const body = pathname.endsWith("/steps")
+          ? {
+              values: [
+                step("Build", "COMPLETED", "SUCCESSFUL"),
+                step("Deploy", "COMPLETED", "NOT_RUN"),
+                step("Later", "READY"),
+                step("Broken", "COMPLETED", "ERROR"),
+              ],
+            }
+          : { uuid: "{p}", build_number: 42 };
+        return new Response(JSON.stringify(body), { status: 200 });
+      },
+    });
+    expect(await client.listPipelineJobs(remote, 42)).toEqual([
+      { name: "Build", status: "success" },
+      { name: "Deploy", status: "skipped" },
+      { name: "Later", status: "queued" },
+      { name: "Broken", status: "failed" },
+    ]);
+    expect(asked.at(-1)).toMatch(/\/pipelines\/%7Bp%7D\/steps$/);
+  });
+});
+
 describe("the pipeline a command runs in", () => {
   it("is this repository's alone, and none where a variable is missing", () => {
     const own = (env: Record<string, string | undefined>) =>
