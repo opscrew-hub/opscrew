@@ -12,6 +12,7 @@ export {
   applyDeclared,
   type DeclaredParts,
   declaredFile,
+  declaredServiceName,
   withDeclaredComponents,
   withoutDeclaredChanges,
 } from "./apply";

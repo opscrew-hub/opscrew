@@ -99,6 +99,7 @@ import { adminPageApprovalNotes } from "../design/admin-pages";
 import { requireCronInImage } from "../design/cloud-processes";
 import { setupFeeOf } from "../design/cost";
 import { serverOf } from "../design/idle-processes";
+import { replacedValueLines, usersOwnNames } from "../design/mapped-names";
 import { requireNoNativeMove, withRanPlacement } from "../design/moves";
 import { resolveCatalog } from "../design/run";
 import { appServerChange } from "../design/server-changes";
@@ -926,6 +927,12 @@ async function provisionFlow(
     deps,
     extras.plan ?? (await readArtifact("plan", deps.paths.files.plan)),
   );
+  // A mapping written into plan.yaml by hand, without a design after it (#803).
+  if (extras.plan === undefined && hasDeployment(plan)) {
+    for (const line of replacedValueLines(await usersOwnNames(deps.paths.files.plan), plan)) {
+      deps.reporter.warn(line);
+    }
+  }
   const initialRecovery =
     optionsArg.planOnly === true
       ? optionsArg.recovery

@@ -20,6 +20,7 @@ import {
   isManagedCloudProvider,
   isServerlessProvider,
   type MailServer,
+  mappedServiceVariables,
   onOneServer,
   type PlanService,
   type ProjectFacts,
@@ -382,8 +383,9 @@ export function withServerThreads(
 
 /**
  * The app's variables as detection and `owner`'s services give them, by name: the user's own, the
- * keys OpsCrew generates, and what the deployment fills. `hosting`: the app runs on a hosting
- * account, whose WordPress keeps its own settings; `phpFpm`: OpsCrew's PHP-FPM image builds it.
+ * keys OpsCrew generates, and what the deployment fills, a name a service's `variables` maps
+ * included. `hosting`: the app runs on a hosting account, whose WordPress keeps its own settings;
+ * `phpFpm`: OpsCrew's PHP-FPM image builds it.
  */
 export function detectedAppEnv(
   facts: ProjectFacts,
@@ -391,8 +393,15 @@ export function detectedAppEnv(
   options: { hosting?: boolean; phpFpm?: boolean } = {},
 ): Map<string, DeployPlan["app"]["env"][number]> {
   const env = new Map<string, DeployPlan["app"]["env"][number]>();
+  const mapped = mappedServiceVariables(components.services);
   for (const variable of facts.envVars) {
     if (variable.name === "PORT") continue;
+    // A name a service's `variables` maps is the service's, whatever detection makes of it (#803).
+    const by = mapped.get(variable.name);
+    if (by !== undefined) {
+      env.set(variable.name, derived(variable.name, variable.secretLikely || by.secret));
+      continue;
+    }
     // The app's own names for the database and Redis URLs are filled from the services OpsCrew
     // runs (FR-814), whatever default the code has for development, unless a committed example
     // gives the variable another kind of URL (`CELERY_BROKER_URL=amqp://…`). It is a secret when

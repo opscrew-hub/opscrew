@@ -37,6 +37,7 @@ import {
   type SelfHostedServiceKind,
   type ServiceKind,
   ServiceKindSchema,
+  serviceVariableEntries,
 } from "@opscrew/plan-schema";
 import { localhostHostSettingProblem } from "../localhost/preflight";
 import { appMemoryLimits, type MemoryLimit, SYSTEM_RESERVE_MB } from "../shared/memory";
@@ -1198,15 +1199,19 @@ const OWN_DATABASE_VARIABLE: Readonly<Partial<Record<SelfHostedServiceKind, stri
 /**
  * Two databases that both give the app `DATABASE_URL`: the one whose variable the app reads it
  * for keeps it (else the first), and each other one gets a name of its own, which design says.
- * A variable two services would both fill stays with the first.
+ * A variable two services would both fill stays with the first. A database whose `variables` map
+ * `DATABASE_URL` has it instead ({@link withoutMappedVariables}).
  */
 function resolveVariables(services: PlanService[], lines: string[]): PlanService[] {
   const databases = services.filter(
     (s) => s.enabled && OWN_DATABASE_VARIABLE[s.kind] !== undefined,
   );
   const owner = databases.find((s) => s.variable === "DATABASE_URL") ?? databases[0];
+  const mapped = databases.some((s) =>
+    serviceVariableEntries(s).some(([, name]) => name === "DATABASE_URL"),
+  );
   const resolved = services.map((service) => {
-    if (databases.length < 2 || !databases.includes(service)) return service;
+    if (mapped || databases.length < 2 || !databases.includes(service)) return service;
     if (service === owner) return { ...service, variable: "DATABASE_URL" };
     const own =
       service.variable !== undefined && service.variable !== "DATABASE_URL"
@@ -1225,6 +1230,28 @@ function resolveVariables(services: PlanService[], lines: string[]): PlanService
       seen.add(service.variable);
       return service;
     }
+    const { variable: _taken, ...rest } = service;
+    return rest;
+  });
+}
+
+/**
+ * `services` without a detected `variable` (the name the app reads a service's address by) that a
+ * mapping (`variables`) gives another value: another service's, or the service's own other than its
+ * `url`. The mapping owns the name (#803).
+ */
+function withoutMappedVariables(services: readonly PlanService[]): PlanService[] {
+  const taken = (service: PlanService) =>
+    services.some(
+      (other) =>
+        other.enabled &&
+        serviceVariableEntries(other).some(
+          ([field, name]) =>
+            name === service.variable && !(other.name === service.name && field === "url"),
+        ),
+    );
+  return services.map((service) => {
+    if (!service.enabled || service.variable === undefined || !taken(service)) return service;
     const { variable: _taken, ...rest } = service;
     return rest;
   });
@@ -1387,7 +1414,8 @@ export function designComponents(input: {
     ...(Object.keys(keptStorage).length > 0 ? { storage: keptStorage } : {}),
     externalServices,
   };
-  const merged = input.merge === undefined ? plannedComponents : input.merge(plannedComponents);
+  const unmapped = input.merge === undefined ? plannedComponents : input.merge(plannedComponents);
+  const merged = { ...unmapped, services: withoutMappedVariables(unmapped.services) };
   const dropReason = isHostingProvider(requirements.provider)
     ? "hosting"
     : input.builder !== undefined && input.builder !== "own-dockerfile"

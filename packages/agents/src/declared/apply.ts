@@ -138,6 +138,11 @@ function defaultName(service: { kind: string; options?: object | undefined }): s
   return mode ?? service.kind;
 }
 
+/** The name the plan gives a service the fragment declares: its own, else the default. */
+export function declaredServiceName(service: DeclaredService): string {
+  return service.name ?? defaultName(service);
+}
+
 const onRedisProtocol = (kind: string) =>
   (REDIS_PROTOCOL_KINDS as readonly string[]).includes(kind);
 
@@ -203,7 +208,7 @@ function servicesWith(
 ): PlanService[] {
   const own = declared.services;
   if (own === undefined) return [...planned];
-  const names = own.map((service) => service.name ?? defaultName(service));
+  const names = own.map((service) => declaredServiceName(service));
   const detected = new Set(facts.services.map((service) => service.kind));
   const introduced = new Set(declaredKinds(declared).filter((kind) => !detected.has(kind)));
   const kept = planned.filter((service) => {

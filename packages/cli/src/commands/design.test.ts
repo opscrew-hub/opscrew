@@ -74,6 +74,31 @@ describe("opscrew design", () => {
     expect(shown).toMatch(/Memory limits: the app 512 MB \(€\d+\.\d\d\/month\), db 512 MB \(€/);
   });
 
+  it("says which entry to remove when app.env declares a name a service maps (#803)", async () => {
+    project = await prepared();
+    const { declared } = resolveProjectPaths(project.root, { env: project.env }).files;
+    await writeFile(
+      declared,
+      [
+        "schemaVersion: 1",
+        "app:",
+        "  env:",
+        "    - name: DB_USER",
+        "services:",
+        "  - kind: postgres",
+        "    name: db",
+        "    variables: { user: DB_USER }",
+        "",
+      ].join("\n"),
+    );
+    const ctx = projectContext(project);
+    expect(await run(ctx, "design")).not.toBe(0);
+    const shown = `${ctx.output}\n${ctx.errors}`;
+    expect(shown).toContain("app.env in opscrew/declared.yaml (line 4)");
+    expect(shown).toContain("Remove DB_USER from app.env in opscrew/declared.yaml");
+    expect(shown).not.toContain("went wrong");
+  });
+
   it("takes --option <id>", async () => {
     project = await prepared();
     const first = projectContext(project);

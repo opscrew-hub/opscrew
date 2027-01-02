@@ -365,6 +365,12 @@ import {
   requireMailServerProvider,
   requireMailServerSize,
 } from "./mail-server";
+import {
+  plannedParts,
+  replacedValueLines,
+  requireOneValueEach,
+  usersOwnNames,
+} from "./mapped-names";
 import { checkNpmTokens, imageNpmTokens, NPM_TOKEN_FORM } from "./npm-tokens";
 import { buildDesignOptionSet, lowHeadroomText, minimumMonthlyCost } from "./options";
 import {
@@ -1381,6 +1387,13 @@ async function componentsFor(
     designed.components.processes.workers = stripped.workers;
     if (stripped.note !== undefined) designed.lines.push(stripped.note);
   }
+  await requireOneValueEach(deps.paths, {
+    services: designed.components.services,
+    cron: designed.components.processes.cron,
+    facts: rawFacts,
+    declared,
+    previous,
+  });
   const { sqlite, files, volumes } = designed.components.storage ?? {};
   if (sqlite !== undefined) await checkSqliteFolder(deps.paths.root, rawFacts, sqlite.dir);
   if (files !== undefined) await checkKeptFolder(deps.paths.root, rawFacts, files.dir);
@@ -2698,29 +2711,35 @@ async function design(
         ? derivedChanges
         : serverlessCodeChanges(serverless, derivedChanges);
   const planFor = (planned: Components) => {
-    const plan = optionToPlan(chosen, {
-      facts,
-      requirements,
-      now,
-      key: paths.app,
-      codeChanges,
-      signals,
-      ...(previous ? { createdAt: previous.createdAt } : {}),
-      ...(preview.access !== undefined ? { access: preview.access } : {}),
-      ...(preview.serving !== undefined ? { serving: preview.serving } : {}),
-      ...(preview.ownSwarm === true ? { ownSwarm: true } : {}),
-      ...(preview.portainer !== undefined ? { portainer: preview.portainer } : {}),
-      ...(preview.localhost !== undefined ? { localhost: preview.localhost } : {}),
-      ...(serverless !== undefined ? { serverless } : {}),
-      ...(hosting !== undefined ? { hosting } : {}),
-      ...(kubernetes !== undefined ? { kubernetes } : {}),
-      ...(build !== undefined ? { build } : {}),
-      ...(noWeb === undefined ? {} : { noWeb }),
-      ...(mail === undefined ? {} : { mailServer: mail }),
-      ...(preview.dataEncryption === undefined ? {} : { dataEncryption: preview.dataEncryption }),
-      components: planned,
-      placed: edits.placed,
-    });
+    const plan = plannedParts(
+      () =>
+        optionToPlan(chosen, {
+          facts,
+          requirements,
+          now,
+          key: paths.app,
+          codeChanges,
+          signals,
+          ...(previous ? { createdAt: previous.createdAt } : {}),
+          ...(preview.access !== undefined ? { access: preview.access } : {}),
+          ...(preview.serving !== undefined ? { serving: preview.serving } : {}),
+          ...(preview.ownSwarm === true ? { ownSwarm: true } : {}),
+          ...(preview.portainer !== undefined ? { portainer: preview.portainer } : {}),
+          ...(preview.localhost !== undefined ? { localhost: preview.localhost } : {}),
+          ...(serverless !== undefined ? { serverless } : {}),
+          ...(hosting !== undefined ? { hosting } : {}),
+          ...(kubernetes !== undefined ? { kubernetes } : {}),
+          ...(build !== undefined ? { build } : {}),
+          ...(noWeb === undefined ? {} : { noWeb }),
+          ...(mail === undefined ? {} : { mailServer: mail }),
+          ...(preview.dataEncryption === undefined
+            ? {}
+            : { dataEncryption: preview.dataEncryption }),
+          components: planned,
+          placed: edits.placed,
+        }),
+      paths.app,
+    );
     return preview.created === undefined ? plan : createdPlan(plan, preview.created);
   };
   let planned = components;
@@ -3064,6 +3083,9 @@ async function design(
     toPosixRelative(paths.root, paths.files.plan),
   );
   if (unusedBuildMarker !== undefined) declaredLines.push(say(unusedBuildMarker));
+  // A value the user gave a variable a service fills now (#803).
+  const replaced = previous === undefined ? [] : await usersOwnNames(paths.files.plan);
+  declaredLines.push(...replacedValueLines(replaced, plan).map(say));
   for (const line of declaredLines) reporter.info(line);
   // What the previews are, and what a preview environment left out of plan.yaml.
   const previewLines = [
