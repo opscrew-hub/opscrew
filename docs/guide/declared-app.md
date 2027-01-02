@@ -162,8 +162,20 @@ services never shadow them), marks them as `derived` so provision never prompts 
 `url`, `password` and `replicaUrl` as secrets while keeping non-secret fields (`host`, `port`,
 `database`, `user`) readable, and updates them cleanly across PostgreSQL's separate `app_owner` /
 `app_runtime` logins, PgBouncer, extra servers, Portainer, and `opscrew rotate`. Client-exposed
-prefixes (`NEXT_PUBLIC_`, `VITE_`, etc.), `OPSCREW_*` / `COMPOSE_*` names, duplicate names across
-services, and collisions with non-`derived` `app.env` entries are refused.
+prefixes (`NEXT_PUBLIC_`, `VITE_`, etc.) and `OPSCREW_*` / `COMPOSE_*` names are refused.
+
+The mapping owns its name, so you can map a name your app already lists, for example in
+`.env.example`: design marks it `derived` instead of asking you for it. If you gave that variable a
+value before, design says that the service's value replaces it at the next provision. The replica
+fields own their names only once the database has a read replica.
+
+A variable has one value, so design stops, at its options already, and names both places when a
+mapped name would get two:
+
+- you also declare it under `app.env` in `opscrew/declared.yaml`: remove it there, since OpsCrew
+  fills it;
+- two services map it;
+- OpsCrew generates that variable itself, such as Laravel's `APP_KEY` or `CRON_SECRET`.
 
 ### `storage`
 
