@@ -159,6 +159,7 @@ export {
 } from "./rbac";
 export {
   fetchJobPodLogs,
+  isJobActive,
   type JobWords,
   K8sReleaseJobError,
   type ReleaseJobResult,

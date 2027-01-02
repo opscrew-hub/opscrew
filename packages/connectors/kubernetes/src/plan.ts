@@ -29,6 +29,7 @@ import {
 } from "./hash";
 import { isOwnResource, notOwnError, ownerSelector } from "./ownership";
 import { assertNamespaceRbac, type RbacRuleRequirement, requiredRbacRules } from "./rbac";
+import { OPSCREW_PASSWORDS_COMPONENT } from "./release-job";
 import {
   K8S_NAMESPACE_PATTERN,
   K8sApiError,
@@ -879,6 +880,13 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
             if (item.kind === "Namespace") return false;
             // A database's password stays with its volume: the data can't be read without it.
             if (item.kind === "Secret" && isDatabaseResource(item) && !deleteData) return false;
+            // Nor do the passwords of an unfinished rotation: the database may take only those.
+            if (
+              item.metadata.labels?.[OPSCREW_COMPONENT_LABEL] === OPSCREW_PASSWORDS_COMPONENT &&
+              !deleteData
+            ) {
+              return false;
+            }
             return !isDesired(item);
           })
           .map((item) => ({

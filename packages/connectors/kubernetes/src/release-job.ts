@@ -69,7 +69,7 @@ const PASSWORD_WORDS: JobWords = {
   title: "Password Job",
   runs: "the change of the database's passwords",
   again: "run the command again",
-  fix: "Fix what its log says, then run the command again.",
+  fix: "Fix what its log says, then run the command again. Until then keep the Secret of the Job's name: it has the old and the new passwords, and the database takes one of them.",
   halfway: "The database may have its new passwords already: run the command again.",
   unchanged: "The namespace's other Secrets and the app's pods were NOT changed.",
   beside: (namespace, other) =>
@@ -324,7 +324,8 @@ function isPassing(error: unknown): boolean {
     : error instanceof OpsCrewError && error.code === "PROVIDER_ERROR";
 }
 
-function isJobActive(job: K8sResource): boolean {
+/** True until the cluster says that `job` has ended. */
+export function isJobActive(job: K8sResource): boolean {
   const status = job.status as Record<string, unknown> | undefined;
   if (typeof status?.active === "number" && status.active > 0) return true;
   return !isJobFinished(job);
@@ -486,8 +487,10 @@ export async function runSnapshotJob(
   return { ...result, log: await fetchJobPodLogs(client, namespace, result.jobName) };
 }
 
+/** The `opscrew.dev/component` of the Job that changes the databases' passwords, and of its Secret. */
+export const OPSCREW_PASSWORDS_COMPONENT = "passwords";
 /** What else of the app logs in to its databases in a Job, by the Job's part. */
-const DATABASE_JOBS = ["passwords", "release", "snapshot", "restore"];
+const DATABASE_JOBS = [OPSCREW_PASSWORDS_COMPONENT, "release", "snapshot", "restore"];
 
 /** Refuses to change the databases' passwords while a Job of the app works in one. */
 export async function assertNoDatabaseJob(

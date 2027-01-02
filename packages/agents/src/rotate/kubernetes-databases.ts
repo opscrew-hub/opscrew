@@ -52,7 +52,8 @@ import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy
 import { restoreCommand } from "../secrets/store";
 import { PlanRefusedError } from "../shared/approvals";
 import { continued } from "../shared/errors";
-import { refuseConflicts, rolledDeployments } from "./kubernetes";
+import { recoveryCopyText, refuseConflicts, rolledDeployments } from "./kubernetes";
+import { assertNoLeftRotation } from "./kubernetes-left";
 import { assertValuesCurrent } from "./record";
 import { completePendingRotation, newRotationValues, serviceSides, swapAppRecord } from "./values";
 import {
@@ -285,8 +286,18 @@ export async function rotateKubernetesDatabases(
 
   const { client, contextName } = await resolveK8sClient(deps, plan, k8sServices);
   await assertNotHeld(client, namespace, { app: plan.app.name, environment });
+  const noOther = (ours?: readonly string[]) =>
+    assertNoLeftRotation(
+      client,
+      plan,
+      environment,
+      flags,
+      "so OpsCrew starts no other one. Nothing was changed.",
+      ours,
+    );
   let compared: SeenSecrets = {};
   if (began === undefined) {
+    await noOther();
     await assertValuesCurrent(deps);
     compared = await requireClusterValues(deps, plan, client, {
       again,
@@ -317,6 +328,8 @@ export async function rotateKubernetesDatabases(
       },
     );
   }
+  const oneTime = k8sPasswordsSecret(plan, passwords);
+  if (began !== undefined) await noOther(Object.values(oneTime.values));
   await requireRunning(
     deps,
     plan,
@@ -338,7 +351,6 @@ export async function rotateKubernetesDatabases(
     valueKey,
     provision,
   );
-  const oneTime = k8sPasswordsSecret(plan, passwords);
   const { bundle, awaitingFirstImage, databaseImages } = await renderAppManifests(deps, plan, {
     client,
     services: k8sServices,

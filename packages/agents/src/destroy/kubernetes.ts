@@ -28,6 +28,7 @@ import {
   saveK8sPlan,
   setAsideText,
 } from "../provision/kubernetes-client";
+import { leftRotation, leftRotationText } from "../rotate/kubernetes-left";
 import { planWhere } from "../runners/words";
 import { hasDeployment, hasState } from "../shared";
 import { refusalReason } from "../shared/approvals";
@@ -160,7 +161,7 @@ function dataLoss(
   const one = deleteVolumes.length === 1;
   const offsite = snapshotOffsiteOf(plan);
   return [
-    `This deletes ${one ? "the volume" : "the volumes"} ${listText(deleteVolumes.map(({ name }) => `"${name}"`))} in namespace "${namespace}", with all the data of ${one ? "its database" : "their databases"}, and ${one ? "its" : "their"} passwords.`,
+    `This deletes ${one ? "the volume" : "the volumes"} ${listText(deleteVolumes.map(({ name, uid }) => `"${name}" (uid ${uid})`))} in namespace "${namespace}", with all the data of ${one ? "its database" : "their databases"}, and ${one ? "its" : "their"} passwords.`,
     ...setAsideText(setAside),
     `Where the storage class says so, ${one ? "the disk goes" : "the disks go"} with it at once, and nobody can bring it back (\`kubectl get storageclass\` shows it under RECLAIMPOLICY).`,
     offsite === undefined
@@ -230,10 +231,14 @@ export async function destroyKubernetes(
     );
   }
   const files = await deploymentFiles(deps, plan);
-  const left = [
+  const rotation =
+    options.deleteData === true ? undefined : await leftRotation(client, plan, owner.environment);
+  const passwords = rotation && leftRotationText(plan, rotation, flag);
+  const kept = [
     ...databasesLeft(plan, planned, flag),
-    ...(await namespaceLeft(deps, plan, client, planned.kept.length > 0)),
+    ...(passwords === undefined ? [] : [`${passwords.said}. ${passwords.hint}`]),
   ];
+  const left = [...kept, ...(await namespaceLeft(deps, plan, client, planned.kept.length > 0))];
   if (options.deleteData === true && dataWarning === undefined) {
     for (const warning of planned.warnings) deps.reporter.warn(deps.redactor.redact(warning));
     deps.reporter.info(
@@ -273,7 +278,7 @@ export async function destroyKubernetes(
     confirmPrompt: `Type "${appName}" to delete ${plural(goes.length, "OpsCrew-managed resource")} in namespace "${namespace}"${dataWarning === undefined ? "" : ", with the data of its databases,"}${edge === undefined ? "" : ` and the app's ${words.what}`} (the Namespace itself and user-owned resources will NOT be deleted):`,
   };
   if (dataWarning !== undefined) deps.reporter.warn(dataWarning);
-  else for (const line of databasesLeft(plan, planned, flag)) deps.reporter.info(line);
+  else for (const line of kept) deps.reporter.info(line);
   const confirmed = options.confirm === undefined || (await options.confirm(preview));
   if (options.planOnly === true) throw new StoppedAfterPlanning();
   if (!confirmed) {

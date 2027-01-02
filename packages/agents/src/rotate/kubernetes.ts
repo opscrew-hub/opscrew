@@ -13,6 +13,7 @@ import {
   type SeenSecrets,
 } from "@opscrew/connector-kubernetes";
 import { exists, OpsCrewError } from "@opscrew/core";
+import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import {
   injectSecretHashAnnotation,
   K8S_LABELS,
@@ -40,6 +41,7 @@ import type { ProvisionServices } from "../provision/types";
 import { changeGenerated } from "../shared/app-secrets";
 import { PlanRefusedError } from "../shared/approvals";
 import { chooseEngine, stringOutput } from "../shared/engine";
+import { assertNoLeftRotation } from "./kubernetes-left";
 import {
   k8sPendingRotateFile,
   readPendingK8sRotation,
@@ -48,6 +50,10 @@ import {
 import { readPendingRotation, unfinishedRotation } from "./values-pending";
 
 export { k8sPendingRotateFile } from "./kubernetes-pending";
+
+/** Where the new values go besides the cluster. */
+export const recoveryCopyText = ({ cicd }: Pick<DeployPlan, "cicd">): string =>
+  `a ${gitPlatformByCicdProvider(cicd.provider).texts.changeRequestNoun} brings the repository the encrypted recovery copy with the new values.`;
 
 /** Options for {@link rotateKubernetesSecrets}. */
 export interface RotateKubernetesOptions {
@@ -227,6 +233,8 @@ export async function rotateKubernetesSecrets(
   deps.reporter.step(`Planning Kubernetes secret rotation in namespace "${target.namespace}"`);
   const { client, contextName } = await resolveK8sClient(deps, plan, k8sServices);
   await assertNotHeld(client, target.namespace, { app: plan.app.name, environment });
+  const after = "so OpsCrew starts no other one. Nothing was changed.";
+  await assertNoLeftRotation(client, plan, environment, flags, after);
 
   const resolvedTunnelToken =
     target.tunnel === "cloudflare"

@@ -3,17 +3,25 @@
  * pods in that order, and a run stopped at each of them. The database is a table of its logins, which
  * the one-time Secret's Job changes as the real one does.
  */
-import { readFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import type { ApprovalRequest } from "@opscrew/contracts";
 import { findExecutable } from "@opscrew/core";
 import { beforeEach, describe, expect, it } from "vitest";
 import { k8sPlanFile } from "../provision/kubernetes-client";
 import { runProvision } from "../provision/run";
+import { rollback } from "../rollback";
 import { generatedValuesFile } from "../shared/app-secrets";
-import { type FakeK8sCluster, kubernetesProject, testKubernetesPlan } from "../testing";
+import { rotationLines } from "../status/kubernetes";
+import {
+  type FakeK8sCluster,
+  kubernetesProject,
+  rollbackGitHub,
+  TEST_K8S_IMAGE_PREV,
+  testKubernetesPlan,
+} from "../testing";
 import { rotateKubernetesSecrets } from "./kubernetes";
 import { rotateKubernetesDatabases } from "./kubernetes-databases";
-import { readPendingRotation } from "./values-pending";
+import { pendingRotationFile, readPendingRotation } from "./values-pending";
 
 type Values = Record<string, string>;
 
@@ -26,12 +34,12 @@ const plan = testKubernetesPlan({
   ],
 });
 
-const secret = (cluster: FakeK8sCluster, name: string): Values =>
+const plain = (data: Values): Values =>
   Object.fromEntries(
-    Object.entries((cluster.get("v1", "Secret", name)?.data ?? {}) as Values).map(
-      ([key, value]) => [key, Buffer.from(value, "base64").toString()],
-    ),
+    Object.entries(data).map(([key, value]) => [key, Buffer.from(value, "base64").toString()]),
   );
+const secret = (cluster: FakeK8sCluster, name: string): Values =>
+  plain((cluster.get("v1", "Secret", name)?.data ?? {}) as Values);
 
 const passwordIn = (url = "") => decodeURIComponent(new URL(url).password);
 
@@ -64,8 +72,14 @@ async function rotating() {
   cluster.answer = ({ method, path, query, body }) => {
     const refused = { status: 403, headers: {}, body: JSON.stringify({ message: "cut off" }) };
     if (cut) return refused;
-    if (method === "POST" && path.endsWith("/jobs") && body?.includes('"shop-passwords"')) {
-      const both = secret(cluster, "shop-passwords");
+    // Its Job is there already, and waits for it.
+    if (method === "POST" && path.endsWith("/secrets") && body?.includes('"shop-passwords"')) {
+      const made = JSON.parse(body) as { metadata: { ownerReferences: unknown }; data: Values };
+      const job = cluster.get("batch/v1", "Job", "shop-passwords");
+      expect(made.metadata.ownerReferences).toEqual([
+        { apiVersion: "batch/v1", kind: "Job", name: "shop-passwords", uid: job?.metadata.uid },
+      ]);
+      const both = plain(made.data);
       seen.push(both);
       const side = (which: string): Values =>
         Object.fromEntries(
@@ -104,6 +118,15 @@ async function rotating() {
       if (error === undefined) throw new Error("expected it to stop");
       return `${error.message}\n${error.hint}`;
     },
+    rollback: () =>
+      rollback(deps, {
+        to: TEST_K8S_IMAGE_PREV,
+        services: {
+          github: rollbackGitHub(project.github),
+          sleep: async () => undefined,
+          kubernetes: services.kubernetes,
+        },
+      }),
     logins: () => logins,
     approval: (answer: typeof onApproval) => {
       onApproval = answer;
@@ -131,6 +154,7 @@ async function rotating() {
       const kept = await readFile(generatedValuesFile(deps), "utf8");
       for (const value of Object.values(logins)) expect(kept).toContain(value);
       expect(cluster.get("v1", "Secret", "shop-passwords")).toBeUndefined();
+      expect(cluster.get("batch/v1", "Job", "shop-passwords")).toBeUndefined();
       expect(await readPendingRotation(deps)).toBeUndefined();
     },
   };
@@ -173,13 +197,7 @@ describe.skipIf(!findExecutable("git"))("rotating a database's password in the c
       .slice(from)
       .filter(({ query }) => query?.dryRun === undefined)
       .map(({ body }) => body.metadata.name);
-    expect(written).toEqual([
-      "shop-passwords",
-      "shop-db-db",
-      "shop-env",
-      "shop-release-env",
-      "shop-web",
-    ]);
+    expect(written).toEqual(["shop-db-db", "shop-env", "shop-release-env", "shop-web"]);
     expect(cluster.get("apps/v1", "StatefulSet", "shop-db-db")).toEqual(database);
 
     expect(handler.requests).toHaveLength(1);
@@ -232,7 +250,8 @@ describe.skipIf(!findExecutable("git"))("rotating a database's password in the c
     failJob(true);
     expect(await failure(rotate)).toContain("opscrew rotate db --undo");
     expect(app.logins()).toEqual(app.before);
-    expect(app.cluster.get("v1", "Secret", "shop-passwords")).toBeUndefined();
+    // Nowhere else in the cluster are both sets, and the next run replaces it.
+    expect(app.cluster.get("v1", "Secret", "shop-passwords")).toBeDefined();
     failJob(false);
     await rotate({ undo: true });
     await app.expectOneSide("old");
@@ -276,11 +295,70 @@ describe.skipIf(!findExecutable("git"))("rotating a database's password in the c
     const secrets = () =>
       structuredClone([...cluster.objects.values()].filter(({ kind }) => kind === "Secret"));
     const live = secrets();
-    await failure(() => runProvision(deps, { publicImage: true, services }));
+    const provisioned = await failure(() => runProvision(deps, { publicImage: true, services }));
+    expect(provisioned).toContain("The rotation of db in prod is unfinished, and provision would");
+    expect(provisioned).toContain("`opscrew rotate db --undo`");
+    const rolledBack = await failure(app.rollback);
+    expect(rolledBack).toContain("The rotation of db in prod is unfinished, and the version's new");
     expect(await failure(() => rotateKubernetesSecrets(deps, plan, { services }))).toContain(
       "Finish it with `opscrew rotate db`",
     );
     expect(secrets()).toEqual(live);
+  });
+
+  it("isn't in the way of the app's own secrets while nobody approved it", async () => {
+    const { cluster, deps, services, rotate, failure, approval } = app;
+    approval(() => false);
+    await failure(rotate);
+    approval(() => true);
+    const session = secret(cluster, "shop-env").SESSION_SECRET;
+    expect(await rotateKubernetesSecrets(deps, plan, { services })).toMatchObject({
+      applied: true,
+    });
+    expect(secret(cluster, "shop-env").SESSION_SECRET).not.toBe(session);
+    expect(app.logins()).toEqual(app.before);
+    await rotate();
+    await app.expectOneSide("new");
+  });
+
+  it("stops every change of the app's values for the one another computer left", async () => {
+    const { cluster, deps, services, failure, failJob } = app;
+    failJob(true);
+    await failure(app.rotate);
+    // This computer doesn't know of it.
+    const pending = pendingRotationFile(deps);
+    const ours = await readFile(pending, "utf8");
+    await rm(pending);
+    app.handler.requests.length = 0;
+    const requests = cluster.patchCalls.length;
+    for (const run of [
+      () => runProvision(deps, { publicImage: true, services }),
+      () => rotateKubernetesSecrets(deps, plan, { services }),
+      app.rollback,
+      app.rotate,
+    ]) {
+      const text = await failure(run);
+      expect(text).toContain("A rotation of db may be unfinished in namespace");
+      expect(text).toContain("`opscrew rotate db` on the computer that began it");
+      expect(text).toContain('keep the Secret "shop-passwords"');
+    }
+    const client = cluster.createClient(deps.redactor);
+    expect(await rotationLines(deps, plan, client, "")).toEqual([
+      expect.stringContaining("this computer didn't begin it. Run `opscrew rotate db`"),
+    ]);
+    expect(app.handler.requests).toEqual([]);
+    expect(
+      cluster.patchCalls.slice(requests).filter(({ query }) => query?.dryRun === undefined),
+    ).toEqual([]);
+
+    // Nor does this computer's own replace it: one of the two left the database its passwords.
+    await writeFile(pending, ours);
+    const left = cluster.get("v1", "Secret", "shop-passwords");
+    if (left === undefined) throw new Error("no Secret");
+    const theirs = { ...(left.data as Values), "db.TO_POSTGRES_PASSWORD": "dGhlaXJz" };
+    cluster.put({ ...left, data: theirs });
+    expect(await failure(app.rotate)).toContain("this computer didn't begin it");
+    expect(cluster.get("v1", "Secret", "shop-passwords")?.data).toEqual(theirs);
   });
 
   it("writes nothing when a Secret changed while the approval was open", async () => {
@@ -295,6 +373,33 @@ describe.skipIf(!findExecutable("git"))("rotating a database's password in the c
     expect(text).toContain("Nothing was changed.");
     expect(app.logins()).toEqual(app.before);
     expect(app.seen).toEqual([]);
+  });
+
+  it("changes nothing when another computer made the Job in the same moment", async () => {
+    const { cluster, rotate, failure } = app;
+    const answer = cluster.answer;
+    const theirs = { data: { "db.TO_POSTGRES_PASSWORD": "dGhlaXJz" } };
+    cluster.answer = (request) => {
+      if (request.method === "POST" && request.path.endsWith("/jobs")) {
+        cluster.answer = answer;
+        const { metadata } = JSON.parse(request.body ?? "{}");
+        cluster.put({ apiVersion: "batch/v1", kind: "Job", metadata, status: { active: 1 } });
+        cluster.put({
+          ...theirs,
+          apiVersion: "v1",
+          kind: "Secret",
+          metadata: { name: "shop-passwords", namespace: "shop-prod", labels: metadata.labels },
+        });
+        return { status: 409, headers: {}, body: JSON.stringify({ reason: "AlreadyExists" }) };
+      }
+      return answer?.(request);
+    };
+    expect(await failure(rotate)).toContain('Password Job "shop-passwords"');
+    expect(app.logins()).toEqual(app.before);
+    expect(app.seen).toEqual([]);
+    expect(cluster.get("v1", "Secret", "shop-passwords")).toMatchObject(theirs);
+    // Nothing of it began, so it can be forgotten or asked for again.
+    expect((await readPendingRotation(app.deps))?.step).toBe("planned");
   });
 
   it("leaves another computer's newer passwords alone, and its undo only forgets its own", async () => {

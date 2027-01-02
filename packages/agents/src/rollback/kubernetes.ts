@@ -32,6 +32,8 @@ import {
   liveSecretHash,
   renderAppManifests,
 } from "../provision/kubernetes-manifests";
+import { assertNoLeftRotation } from "../rotate/kubernetes-left";
+import { readPendingRotation, rotationBegan, unfinishedRotation } from "../rotate/values-pending";
 import { PlanRefusedError } from "../shared/approvals";
 import { deployPauseOf } from "../shared/deploy-pause";
 import { codeOf } from "../shared/errors";
@@ -184,10 +186,15 @@ export async function rollbackKubernetes(run: RollbackRun): Promise<RollbackResu
     const paused = github === undefined ? undefined : await deployPauseOf(github, plan);
     return { kind: "list", versions, ...(paused !== undefined && { paused }), leftOut: [] };
   }
-  await assertNotHeld(client, target.namespace, {
-    app: plan.app.name,
-    environment: deps.paths.environment,
-  });
+  const { environment } = deps.paths;
+  await assertNotHeld(client, target.namespace, { app: plan.app.name, environment });
+  const replaced =
+    "and the version's new pods might start with passwords the database doesn't take. Nothing was changed.";
+  const rotation = await readPendingRotation(deps);
+  if (rotation !== undefined && rotationBegan(rotation)) {
+    throw unfinishedRotation(rotation, environment, run.flags, replaced);
+  }
+  await assertNoLeftRotation(client, plan, environment, run.flags, replaced);
   if (github !== undefined) {
     await requireNoOtherPause(run, github);
     await requireNoDeployRunning(run, github);
