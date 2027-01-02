@@ -855,7 +855,12 @@ async function stoppedTargets(
       const address = addresses[name];
       return address === undefined
         ? [name]
-        : [name, address, `${address}:${APP_COPY_PROXY_PORT}`, `${address}:${APP_COPY_HEALTH_GATE_PORT}`];
+        : [
+            name,
+            address,
+            `${address}:${APP_COPY_PROXY_PORT}`,
+            `${address}:${APP_COPY_HEALTH_GATE_PORT}`,
+          ];
     }),
     ...found.flatMap(({ id, name }) => (atProvider.has(name) ? [id] : [])),
   ]);
@@ -918,8 +923,7 @@ export async function verifyLoadBalancerHealthy(
     );
     const waitingOnUnknown =
       explicitUnhealthy.length === 0 &&
-      (health.targets.length === 0 ||
-        waited.some((t) => t.status.toLowerCase() === "unknown"));
+      (health.targets.length === 0 || waited.some((t) => t.status.toLowerCase() === "unknown"));
     if (!waitingOnUnknown || now() >= deadline) {
       const unhealthy = waited.filter((t) => !t.healthy);
       const detail =

@@ -1829,53 +1829,57 @@ describe.skipIf(!findExecutable("git"))("a load balancer's runs that stop on the
     ["its private address", "10.10.1.11"],
     ["its private address and port", "10.10.1.11:18090"],
     ["its name", "web2"],
-  ])("moves the traffic without a copy that the autoscaler keeps stopped, by %s", async (_, named) => {
-    const health = (app: string) => async (id: string) => ({
-      id,
-      status: "running",
-      allHealthy: false,
-      targets: [
-        { targetId: "101", healthy: app === "healthy", status: app },
-        { targetId: named, healthy: false, status: "unhealthy" },
-      ],
-    });
-    const prepared = lbPlan({
-      kind: "provider",
-      deploymentLb: {
-        id: "8801",
-        stage: "prepare",
-        certificateId: "cert-99",
-        certificateName: "shop-lb-origin",
-        serverPrivateIps: { app: "10.10.1.10", web2: "10.10.1.11" },
-      },
-    });
-    const go = async (app: string) => {
-      const ctx = await setupLbProvision(prepared, { healthImpl: health(app) });
-      ctx.services.provider = {
-        configured: true,
-        verify: async () => ({ ok: true, message: "ok" }),
-        servers: {
-          findAppServers: async (_app: string, names: readonly string[] = []) =>
-            names.map((name) => ({ id: name === "shop" ? "101" : "102", name }) as AppServer),
-        } as unknown as ServerSnapshotApi,
-      };
-      await runProvision(ctx.deps, { services: ctx.services, push: false, secrets: false });
-      return (await readArtifact("plan", ctx.deps.paths.files.plan)).deployment.loadBalancer?.stage;
-    };
-    await expect(go("healthy")).rejects.toMatchObject({
-      message: expect.stringContaining(`${named} (unhealthy)`),
-    });
-    scaledIn.add("web2");
-    try {
-      expect(await go("healthy")).toBe("active");
-      // The servers that do run still have to answer.
-      await expect(go("unhealthy")).rejects.toMatchObject({
-        message: expect.stringContaining("(101 (unhealthy))"),
+  ])(
+    "moves the traffic without a copy that the autoscaler keeps stopped, by %s",
+    async (_, named) => {
+      const health = (app: string) => async (id: string) => ({
+        id,
+        status: "running",
+        allHealthy: false,
+        targets: [
+          { targetId: "101", healthy: app === "healthy", status: app },
+          { targetId: named, healthy: false, status: "unhealthy" },
+        ],
       });
-    } finally {
-      scaledIn.clear();
-    }
-  });
+      const prepared = lbPlan({
+        kind: "provider",
+        deploymentLb: {
+          id: "8801",
+          stage: "prepare",
+          certificateId: "cert-99",
+          certificateName: "shop-lb-origin",
+          serverPrivateIps: { app: "10.10.1.10", web2: "10.10.1.11" },
+        },
+      });
+      const go = async (app: string) => {
+        const ctx = await setupLbProvision(prepared, { healthImpl: health(app) });
+        ctx.services.provider = {
+          configured: true,
+          verify: async () => ({ ok: true, message: "ok" }),
+          servers: {
+            findAppServers: async (_app: string, names: readonly string[] = []) =>
+              names.map((name) => ({ id: name === "shop" ? "101" : "102", name }) as AppServer),
+          } as unknown as ServerSnapshotApi,
+        };
+        await runProvision(ctx.deps, { services: ctx.services, push: false, secrets: false });
+        return (await readArtifact("plan", ctx.deps.paths.files.plan)).deployment.loadBalancer
+          ?.stage;
+      };
+      await expect(go("healthy")).rejects.toMatchObject({
+        message: expect.stringContaining(`${named} (unhealthy)`),
+      });
+      scaledIn.add("web2");
+      try {
+        expect(await go("healthy")).toBe("active");
+        // The servers that do run still have to answer.
+        await expect(go("unhealthy")).rejects.toMatchObject({
+          message: expect.stringContaining("(101 (unhealthy))"),
+        });
+      } finally {
+        scaledIn.clear();
+      }
+    },
+  );
 
   it("says why a plan that only replaces the balancer's own rule asks for the name", () => {
     const rule = {
@@ -1883,7 +1887,12 @@ describe.skipIf(!findExecutable("git"))("a load balancer's runs that stop on the
       type: "upcloud_loadbalancer_frontend_rule",
       action: "replace" as const,
     };
-    const update = { ...rule, address: "module.server.x.this", type: "x", action: "update" as const };
+    const update = {
+      ...rule,
+      address: "module.server.x.this",
+      type: "x",
+      action: "update" as const,
+    };
     expect(replacedRuleNotes([rule, update]).join()).toContain("asks for the app's name");
     expect(replacedRuleNotes([update])).toEqual([]);
     const server = { ...update, action: "delete" as const };
