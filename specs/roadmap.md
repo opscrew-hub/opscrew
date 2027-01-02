@@ -189,7 +189,9 @@ live passes of 074 to 077 are left.
   version, so that a new pin arrives in provision's pull request.
 - **`125` Databases inside the user's Kubernetes cluster** (111's open part; placed 2027-01-01;
   [#767](https://github.com/opscrew-hub/opscrew/issues/767)): an app's database in the app's own
-  namespace, with snapshots, their schedule, restores and restore drills.
+  namespace, with snapshots, their schedule, restores and restore drills. Planned 2027-01-02
+  ([specs/125-kubernetes-databases/](125-kubernetes-databases/)). Drills on a schedule there wait for
+  the founder's words.
 - **`126` Load balancers of more providers** (112's open part; placed 2027-01-01;
   [#768](https://github.com/opscrew-hub/opscrew/issues/768)), by research: which other providers'
   balancers keep 112's promise that no server holds a key that can change the balancer. Then canary
