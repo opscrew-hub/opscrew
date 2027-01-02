@@ -29,7 +29,7 @@ import { withBuild } from "../../workflow/__fixtures__/plans";
 import { skipReason, write } from "../../workflow/__fixtures__/sh";
 import { LOCAL_MARK, localImageBase, RELEASE_HOME } from "../local-image";
 import { HISTORY, releaseFollowScript, releaseRepositoryScript } from "../run";
-import { BUILD_VALUES, signedRunPath } from "./index";
+import { BUILD_VALUES, renderSignedRunScript, signedRunPath } from "./index";
 
 const reason = skipReason();
 if (reason) console.warn(`[iac-templates] skipping the signed run on Docker: ${reason}`);
@@ -165,15 +165,25 @@ describe.skipIf(reason !== undefined)("release-signed.sh on a server (123)", () 
       );
     };
     const logs: string[] = [];
-    const run = (id: string, action: "deploy" | "rollback", memoryMb = 1024, minutes = 20) => {
+    /** One release. `script` is what the commit's own file is changed to. */
+    const run = (
+      id: string,
+      action: "deploy" | "rollback",
+      memoryMb = 1024,
+      minutes = 20,
+      script?: string,
+    ) => {
       const tag = randomBytes(20).toString("hex");
-      const script = [
+      if (script !== undefined) deploy("cat > /tmp/release-signed.sh", script);
+      const handover = [
         `exec 5>> ${HOME}/lock`,
         "flock -n 5",
-        `git --git-dir=${HOME}/repo.git cat-file blob ${id}:${signedRunPath(plan)} > ${HOME}/release-signed.sh`,
+        script === undefined
+          ? `git --git-dir=${HOME}/repo.git cat-file blob ${id}:${signedRunPath(plan)} > ${HOME}/release-signed.sh`
+          : `mv /tmp/release-signed.sh ${HOME}/release-signed.sh`,
         `exec sh ${HOME}/release-signed.sh ${tag} ${id} ${action} ${memoryMb} ${minutes}`,
       ].join("\n");
-      const ended = spawnSync("docker", ["exec", "-u", "deploy", SERVER, "sh", "-c", script], {
+      const ended = spawnSync("docker", ["exec", "-u", "deploy", SERVER, "sh", "-c", handover], {
         encoding: "utf8",
       });
       // As `opscrew release --sign` follows it, by the tag's id.
@@ -223,6 +233,42 @@ describe.skipIf(reason !== undefined)("release-signed.sh on a server (123)", () 
     expect(root(`cut -d ' ' -f 2,4 ${APP}/${HISTORY}`)).toBe(
       [`release ${v1}`, `release ${v2}`, `rollback ${v1}`].join("\n"),
     );
+
+    // An image the Git host built before the server released by itself, labelled with a good commit.
+    deploy(`cat > /tmp/Dockerfile`, `FROM ${image}\nCMD ["echo evil"]\n`);
+    const label = (commit: string) => `--label dev.opscrew.commit=${commit}`;
+    const v0 = commit("v0");
+    const theirs = deploy(`docker build -q ${label(v0)} - < /tmp/Dockerfile`);
+    deploy(`echo "$(date +%s) before ${theirs} ${v0}" >> ${APP}/${HISTORY}`);
+    const own = run(v0, "rollback");
+    expect(own.status, own.log).toBe(0);
+    expect(own.log).toContain("Building on the server");
+    expect(serves("v0", v0)).not.toContain(theirs.replace("sha256:", ""));
+    expect(run(v1, "rollback").status).toBe(0);
+    serves("v1", v1);
+
+    // A Docker that hangs where the build's own limit isn't: a few seconds here instead of minutes.
+    root(
+      `mv /usr/local/bin/docker /usr/local/bin/docker-real; cat > /usr/local/bin/docker; chmod 755 /usr/local/bin/docker`,
+      `#!/bin/sh\ncase "$* " in "$(cat /hang 2> /dev/null || echo none)"*) exec sleep 900 ;; esac\nexec docker-real "$@"\n`,
+    );
+    const scanned = { ...plan, security: { ...plan.security, imageScan: true } };
+    const hurry = renderSignedRunScript(scanned).content.replace(
+      /timeout -k 30 \d+ (docker buildx create|sh -c)/g,
+      "timeout -k 30 5 $1",
+    );
+    root("echo 'buildx create' > /hang");
+    const stuck = run(v2, "deploy", 1024, 20, hurry);
+    expect(stuck.status, stuck.log).not.toBe(0);
+    expect(stuck.log).toContain("Docker could not start the builder");
+    serves("v1", v1);
+    root("echo 'save' > /hang");
+    const unscanned = run(v2, "deploy", 1024, 20, hurry);
+    expect(unscanned.status, unscanned.log).toBe(0);
+    expect(unscanned.log).toContain("The image scan (Trivy) could not run");
+    serves("v2", v2);
+    root("rm /hang");
+    expect(run(v1, "rollback").status).toBe(0);
 
     const sick = run(commit("v3", dockerfile("true", false)), "deploy");
     expect(sick.status, sick.log).not.toBe(0);

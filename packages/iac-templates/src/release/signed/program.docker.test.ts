@@ -19,6 +19,7 @@ import { testPlan } from "../../__fixtures__/plans";
 import { withBuild } from "../../workflow/__fixtures__/plans";
 import { skipReason } from "../../workflow/__fixtures__/sh";
 import { RELEASE_HOME } from "../local-image";
+import { HISTORY } from "../run";
 import {
   releaseTagMessage,
   releaseTagName,
@@ -50,6 +51,7 @@ echo "$(id -un) $*" >> ${APP}/ran
 while [ -e ${APP}/hold ]; do sleep 0.1; done
 version="$(git --git-dir=${APP}/${RELEASE_HOME}/repo.git cat-file blob "$2:version")"
 [ "$version" != broken ] || exit 1
+[ "$version" != busy ] || exit 75
 echo "$version" > ${APP}/running
 `;
 
@@ -94,6 +96,14 @@ case "$mode" in
   hang) exec sleep 600 ;;
   cut) git-shell -c "$SSH_ORIGINAL_COMMAND" | head -c 100 ;;
   half) git-shell -c "$SSH_ORIGINAL_COMMAND" | head -c 700 ;;
+  slow) sleep 4; exec git-shell -c "$SSH_ORIGINAL_COMMAND" ;;
+  # An old host, which names all its refs whatever it is asked for.
+  old) unset GIT_PROTOCOL; exec git-shell -c "$SSH_ORIGINAL_COMMAND" ;;
+  # One commit more than it is asked for.
+  deeper) perl -e 'while (sysread STDIN, my $b, 65536) { $b =~ s/deepen 1/deepen 2/; syswrite STDOUT, $b }' | git-shell -c "$SSH_ORIGINAL_COMMAND" ;;
+  # What Git and SSH would say here themselves.
+  "says "*) echo "\${mode#says }" >&2; exit 1 ;;
+  "error "*) perl -e '$_ = "ERR gone\\n$ARGV[0]\\n"; printf "%04x%s", length($_) + 4, $_' "\${mode#error }"; exit 1 ;;
   names | endless) exec perl refs.pl "$mode" ;;
   *) exec git-shell -c "$SSH_ORIGINAL_COMMAND" ;;
 esac
@@ -148,6 +158,17 @@ for format in sha1 sha256; do
   mkdir -p opscrew/runtime
   cp /owner/script opscrew/runtime/release-signed.sh
   for version in v1 v2 broken; do echo $version > version; save $version; done
+  git checkout -q --detach v1
+  echo side > version
+  save side
+  echo busy > version
+  save busy
+  git checkout -q --detach v2
+  for version in m1 m2 m3; do
+    head -c 20971520 /dev/urandom > big
+    echo $version > version
+    save $version
+  done
   git checkout -q --detach v2
   head -c 125829120 /dev/urandom > big
   echo big > version
@@ -171,10 +192,10 @@ for file in /etc/gitconfig /root/.gitconfig /home/deploy/.gitconfig; do cp /owne
 mkdir -p -m 700 /root/.ssh
 printf 'Host *\\n  ProxyCommand /owner/pwned\\n' > /root/.ssh/config
 
-# The program as it is, but it waits 5 seconds where it would wait 2 or 30 minutes.
-sed -e 's/^  fetch look 16384 120 /  fetch look 16384 5 /' -e 's/^fetch commit "$room" 1800 /fetch commit "$room" 5 /' ${SIGNED_RELEASE_PROGRAM} > /usr/local/sbin/hurry
+# The program as it is, but it waits 5 seconds where it would wait 2 or 30 minutes, or hours.
+sed -e 's/^  fetch look 16384 120 /  fetch look 16384 5 /' -e 's/^fetch commit "$room" 1800 /fetch commit "$room" 5 /' -e 's/^run_limit=.*/run_limit=5/' ${SIGNED_RELEASE_PROGRAM} > /usr/local/sbin/hurry
 chmod 755 /usr/local/sbin/hurry
-[ "$(diff ${SIGNED_RELEASE_PROGRAM} /usr/local/sbin/hurry | grep -c '^>')" = 2 ]
+[ "$(diff ${SIGNED_RELEASE_PROGRAM} /usr/local/sbin/hurry | grep -c '^>')" -ge 2 ]
 `;
 
 const EVIL_CONFIG = `[core]
@@ -224,6 +245,11 @@ function world(image: string) {
       input,
     );
   const exec = (program = SIGNED_RELEASE_PROGRAM) => ["exec", name, program, "shop"];
+  /** One minute's run, while the test goes on. */
+  const start = () => {
+    const run = spawn("docker", exec(), { stdio: "ignore" });
+    return new Promise<number | null>((resolve) => run.on("close", resolve));
+  };
   /** One minute's run. */
   const look = (program?: string) => {
     const run = spawnSync("docker", exec(program), { encoding: "utf8" });
@@ -305,11 +331,24 @@ function world(image: string) {
     expect(last()).toBe(String(number));
   };
   return {
-    ...{ name, root, git, exec, look, approve, text, tag, signed, put, record, last },
+    ...{ name, root, git, exec, start, look, approve, text, tag, signed, put, record, last },
     ...{ ran, running, untouched, modes, works },
   };
 }
 type World = ReturnType<typeof world>;
+
+const REPO = `${APP}/${RELEASE_HOME}/repo.git`;
+/** `command` as the user deploy, with the settings of the owner's Git. */
+const asDeploy = (command: string) =>
+  `runuser -u deploy -- env GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/owner/gitconfig ${command}`;
+
+/** Waits until `seen` is true. */
+async function until(seen: () => boolean, what: () => string): Promise<void> {
+  for (let n = 0; !seen(); n++) {
+    if (n > 150) throw new Error(what());
+    await sleep(200);
+  }
+}
 
 afterAll(() => {
   for (const image of SERVERS) {
@@ -435,6 +474,23 @@ const REFUSED: [string, (w: World) => void, RegExp][] = [
         `${w.root("cat > /owner/t; cat /owner/t; openssl cms -sign -binary -in /owner/t -signer /owner/x509.crt -inkey /owner/x509.key -outform PEM | sed 's/CMS/SIGNED MESSAGE/'", w.tag(1))}\n`,
       ),
     / 1 - It has a signature of another kind \(GPG or X\.509\)/,
+  ],
+  [
+    "a tag that Git itself finds broken",
+    (w) => w.put(1, w.signed(w.tag(1)).replace(/^(tagger .*>) \d+/m, "$1 then")),
+    / 1 - It could not be read alone: .* Sign the release again\.$/,
+  ],
+  [
+    "a tag that is small only until it is unpacked",
+    (w) =>
+      w.root(
+        `cat > /owner/t; { cat /owner/t; head -c 629145600 /dev/zero | tr '\\0' x; } > /owner/bomb
+id=$(git --git-dir=/srv/git/sha1.git hash-object -t tag -w --literally /owner/bomb)
+rm /owner/bomb
+git --git-dir=/srv/git/sha1.git update-ref refs/tags/opscrew/shop/prod/1 "$id"`,
+        w.tag(1),
+      ),
+    / 1 - It could not be read alone: /,
   ],
   [
     "a tag as long as a book",
@@ -724,12 +780,11 @@ describe.skipIf(reason !== undefined).each(SERVERS)("signed releases on %s (123)
   it("does one release at a time", { timeout: 120_000 }, async () => {
     w.root(`: > ${APP}/hold`);
     w.put(1, w.signed(w.tag(1)));
-    const first = spawn("docker", w.exec(), { stdio: "ignore" });
-    const ended = new Promise<number | null>((resolve) => first.on("close", resolve));
-    for (let n = 0; w.ran() === ""; n++) {
-      if (n > 100) throw new Error(w.record("looked"));
-      await sleep(200);
-    }
+    const ended = w.start();
+    await until(
+      () => w.ran() !== "",
+      () => w.record("looked"),
+    );
     w.put(2, w.signed(w.tag(2, { object: w.git("rev-parse v2") })));
     expect(w.look()).toEqual({ status: 0, output: "" });
     expect(w.last()).toBe("1");
@@ -815,7 +870,7 @@ describe.skipIf(reason !== undefined).each(SERVERS)("signed releases on %s (123)
     w.approve(undefined, w.root("cut -d' ' -f1,2 /owner/stranger.pub"));
     const other = w.look();
     expect(other.status).toBe(1);
-    expect(other.output).toContain("showed another SSH host key than the approved one");
+    expect(other.output).toContain("said or showed another SSH host key than the approved one");
     w.untouched();
 
     w.approve();
@@ -825,6 +880,189 @@ describe.skipIf(reason !== undefined).each(SERVERS)("signed releases on %s (123)
     expect(refused.status).toBe(1);
     expect(refused.output).toContain("refused this server's read-only key");
     w.untouched();
+  });
+
+  it("leaves a repository that `opscrew release` can push any commit to", {
+    timeout: 120_000,
+  }, () => {
+    w.works(1);
+    const push = (branch: string) =>
+      w.root(
+        asDeploy(
+          `git -C /owner/sha1 push -q --force --receive-pack='flock -n ${APP}/${RELEASE_HOME}/lock git-receive-pack' ${REPO} ${branch}:refs/opscrew/release 2>&1`,
+        ),
+      );
+    // A sibling, older ones, and one that comes after it with the history the server didn't have.
+    for (const branch of ["side", "v1", "none", "busy", "broken"]) {
+      expect(push(branch), branch).toBe("");
+      expect(w.root(asDeploy(`git --git-dir=${REPO} rev-parse refs/opscrew/release`))).toBe(
+        w.git(`rev-parse ${branch}`),
+      );
+    }
+    // That history stays.
+    w.works(2);
+    w.root(asDeploy(`git --git-dir=${REPO} gc -q --prune=now`));
+    expect(push("side")).toBe("");
+  });
+
+  it("keeps of earlier releases only what the app runs with", { timeout: 300_000 }, () => {
+    const size = () => Number(w.root(`du -sm ${REPO} | cut -f 1`));
+    for (const [n, version] of ["m1", "m2", "m3"].entries()) {
+      w.works(n + 1, version);
+      // As if it had been hours ago.
+      w.root(`find ${REPO}/objects -type f -exec touch -d '3 hours ago' {} +`);
+    }
+    expect(size()).toBeLessThan(25);
+    w.works(4, "v1");
+    expect(size()).toBeLessThan(5);
+  });
+
+  it("takes a commit of a host that sends more history than it was asked for", {
+    timeout: 60_000,
+  }, () => {
+    w.modes("normal", "normal", "deeper");
+    w.works(1);
+    w.root(asDeploy(`git --git-dir=${REPO} gc -q --prune=now 2>&1`));
+    w.root(asDeploy(`git --git-dir=${REPO} fsck --strict 2>&1`));
+    w.works(2, "v1");
+  });
+
+  it("gives Git little memory until a signature is good, and ends it first", {
+    timeout: 120_000,
+  }, async () => {
+    w.modes("hang");
+    const ended = w.start();
+    const id = () => w.root("pgrep -of '^git ls-remote' || true");
+    await until(
+      () => id() !== "",
+      () => "git ls-remote never ran",
+    );
+    const limits = w.root(`cat /proc/${id()}/limits /proc/${id()}/oom_score_adj`);
+    w.root("pkill -f '^git ls-remote'");
+    expect(await ended).toBe(1);
+    expect(limits).toMatch(/^Max address space +268435456 +268435456 /m);
+    expect(limits).toMatch(/^500$/m);
+  });
+
+  it("finds a release among 200,000 tags, also on a host that names them all", {
+    timeout: 300_000,
+  }, () => {
+    w.git("pack-refs --all");
+    w.root(
+      `cd /srv/git/sha1.git && cp packed-refs /owner/packed && id=$(git --git-dir=. rev-parse v1) &&
+perl -e 'printf "$ARGV[0] refs/tags/release-of-the-monorepo/v%06d\\n", $_ for 1 .. 200000' "$id" > /owner/more &&
+{ grep '^#' /owner/packed; grep -v '^[#^]' /owner/packed | cat - /owner/more | sort -k 2; } > packed-refs`,
+    );
+    try {
+      w.works(1, "v1");
+      w.modes("old", "old", "old");
+      w.works(2);
+    } finally {
+      w.root("mv /owner/packed /srv/git/sha1.git/packed-refs; rm /owner/more");
+    }
+  });
+
+  it("doesn't undo a newer release over SSH with a tag that was held back", {
+    timeout: 120_000,
+  }, async () => {
+    const history = (...lines: string[]) =>
+      w.root(asDeploy(`sh -c 'umask 077; cat > ${APP}/${HISTORY}'`), `${lines.join("\n")}\n`);
+    const now = Math.floor(Date.now() / 1000);
+    const [image, commit] = [`sha256:${"ab".repeat(32)}`, w.git("rev-parse v1")];
+    const release = (began: number, more = "") =>
+      `${began + 30} release ${image} ${commit} ${began}${more}`;
+    w.works(1, "v1");
+
+    w.put(2, w.signed(w.tag(2, { object: w.git("rev-parse v2") })));
+    history(release(now - 900), release(now + 120));
+    expect(w.look().status).toBe(0);
+    expect(w.record("refusals")).toMatch(
+      / 2 laptop It was signed at \S+Z by the clock of the computer that signed it, and a newer release began here at \S+Z by this server's clock\. .* sign it again\.$/,
+    );
+    expect([w.running(), w.last()]).toEqual(["v1", "1"]);
+    // A signed one's order is its number's, whenever it began.
+    history(release(now - 900), release(now + 120, " signed"));
+    w.works(3);
+
+    // One that began and ended while this one's commit was on its way.
+    history(release(now - 900));
+    w.modes("normal", "normal", "slow");
+    w.put(4, w.signed(w.tag(4)));
+    const ended = w.start();
+    await until(
+      () => w.last() === "4",
+      () => w.record("looked"),
+    );
+    history(release(now + 120));
+    expect(await ended).toBe(1);
+    expect(w.record("releases")).toMatch(/ 4 failed deploy \S+ laptop Another release /);
+    expect(w.running()).toBe("v2");
+  });
+
+  it("goes on after a Git that was killed, and says when the commit can't be taken in", {
+    timeout: 120_000,
+  }, () => {
+    w.works(1, "v1");
+    const left = ["config", "shallow", "packed-refs", "refs/opscrew/signed", "refs/opscrew/running"];
+    w.root(asDeploy(`touch ${left.map((file) => `${REPO}/${file}.lock`).join(" ")}`));
+    w.works(2);
+
+    w.root(`mv ${REPO}/objects/pack ${REPO}/away && : > ${REPO}/objects/pack`);
+    w.put(3, w.signed(w.tag(3)));
+    const failed = w.look();
+    expect(failed.status).toBe(1);
+    const says = "The commit could not be put into the app's own repository on the server";
+    expect(failed.output).toContain(says);
+    expect(w.record("releases")).toContain(`laptop ${says}`);
+    expect(w.record("releases")).not.toContain("run/log");
+    expect(w.running()).toBe("v2");
+    w.root(`rm ${REPO}/objects/pack && mv ${REPO}/away ${REPO}/objects/pack`);
+    w.works(4, "v1");
+  });
+
+  it("ends a release that hangs, and frees both locks", { timeout: 90_000 }, () => {
+    w.root(`: > ${APP}/hold`);
+    w.put(1, w.signed(w.tag(1)));
+    const [command, ...args] = ["docker", ...w.exec("/usr/local/sbin/hurry")] as const;
+    const run = spawnSync(command, args, { encoding: "utf8", timeout: 60_000 });
+    expect(run.status, run.stderr).toBe(1);
+    expect(run.stderr).toMatch(/Release 1 failed\. It took longer than \d+ minutes/);
+    expect(w.root("pgrep -u deploy || true")).toBe("");
+    w.root(`rm ${APP}/hold`);
+    w.works(2);
+  });
+
+  it("gives up no good tag for what the host says instead of sending it", {
+    timeout: 120_000,
+  }, () => {
+    w.put(1, w.signed(w.tag(1)));
+    const broken = "fatal: fsck error in packed object";
+    for (const mode of [`says ${broken}`, `error ${broken}`]) {
+      w.modes("normal", mode);
+      expect(w.look().status).toBe(0);
+      expect(w.record("refusals")).toBe("");
+      expect(w.record("looked")).toContain("The Git host could not be read");
+    }
+    // Nor does it say what SSH would: that was settled when the list came.
+    w.modes("normal", "says Host key verification failed.");
+    expect(w.look().status).toBe(0);
+    expect(w.record("looked")).toContain("The Git host could not be read");
+    expect(w.look().status).toBe(0);
+    expect(w.running()).toBe("v1");
+  });
+
+  it("says that a number is too long to be a release's", { timeout: 60_000 }, () => {
+    w.put("1234567890", w.signed(w.tag(1_234_567_890)));
+    expect(w.look()).toEqual({ status: 0, output: "" });
+    expect(w.record("looked")).toMatch(/ Nothing new to release\. .* ten or more digits/);
+    w.untouched();
+    w.works(1);
+  });
+
+  it("tells a script's own exit code from another release", { timeout: 60_000 }, () => {
+    w.put(1, w.signed(w.tag(1, { object: w.git("rev-parse busy") })));
+    expect(w.look().output).toContain("The server could not build or start it.");
+    expect(w.running()).toBe("v0");
   });
 
   it("writes nothing of root's where the user deploy points it", { timeout: 60_000 }, () => {
