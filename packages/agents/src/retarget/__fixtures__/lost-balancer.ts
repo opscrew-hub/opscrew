@@ -305,6 +305,7 @@ export async function balancedWorld(options: BalancedWorldOptions = {}) {
     },
   };
   // The app's domain leads to the balancer.
+  if (stage === "active") w.github.checkFromOutside = () => ask() !== undefined;
   const fetch = w.deps.fetch;
   w.deps.fetch = async (input, init) => {
     if (new URL(String(input)).hostname !== DOMAIN || stage !== "active") return fetch(input, init);
@@ -324,8 +325,8 @@ export async function balancedWorld(options: BalancedWorldOptions = {}) {
     return outcome;
   };
 
-  return {
-    ...w,
+  // The world itself, whose hooks (`breaks`) a test sets.
+  return Object.assign(w, {
     targets,
     /** The other servers' ids at the provider, by name. */
     ids: Object.fromEntries(Object.keys(copies).map((name) => [name, IDS[name] ?? name])),
@@ -340,7 +341,7 @@ export async function balancedWorld(options: BalancedWorldOptions = {}) {
       serverLost: "app",
       ...(rest.db === "promoted" ? {} : { identity: w.key.identity }),
     } as const,
-  };
+  });
 }
 
 export type BalancedWorld = Awaited<ReturnType<typeof balancedWorld>>;

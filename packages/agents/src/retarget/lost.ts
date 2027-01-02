@@ -672,7 +672,7 @@ function balancedText(plan: DeployPlan, data: LostData): string {
     `The DNS records of ${plan.dns.domain} stay at the load balancer.`,
     others.length === 0
       ? "No other server is behind it, so your app stays offline until the new server is ready."
-      : `${upperFirst(listText(others))} ${others.length === 1 ? "goes" : "go"} on serving your visitors, and the new server gets some once the app is healthy there.`,
+      : `Your visitors go on being served by ${listText(others)}, and the new server gets some of them once the app is healthy there.`,
     ...(gone.length > 0 && others.length > 0
       ? [
           `What needs ${listText(gone)} gives errors until ${gone.length === 1 ? "it runs" : "they run"} again on the new server${data.copy === undefined ? "" : " with the data of the copy"}; then ${listText(others)} ${others.length === 1 ? "is" : "are"} deployed again to use ${gone.length === 1 ? "it" : "them"} there.`,

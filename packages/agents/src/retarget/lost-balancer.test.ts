@@ -26,7 +26,8 @@ const NEW = NEW_SERVERS.hetzner.ipv4;
 
 async function world(options: BalancedWorldOptions = {}): Promise<BalancedWorld> {
   const w = await balancedWorld(options);
-  if (options.db !== "promoted") w.put(NEWEST);
+  if (options.db === "promoted") await w.merge();
+  else w.put(NEWEST);
   return w;
 }
 
@@ -90,8 +91,10 @@ describe.skipIf(!git || !SH_AVAILABLE)("a lost server behind its provider's load
     const w = await world({ copies: { web2: WEB2_IPV4, web3: WEB3_IPV4 } });
     await w.settle({ ...w.lose });
     const { details } = asked(w, "The app's server is lost:") ?? {};
-    expect(details).toContain("The DNS records of app.example.com stay at the load balancer.");
-    expect(details).toContain("web2 and web3 go on serving your visitors");
+    expect(details).toContain("The DNS records of shop.example.com stay at the load balancer.");
+    expect(details).toContain(
+      "Your visitors go on being served by web2 and web3, and the new server gets some",
+    );
     expect(details).toContain("What needs db gives errors until it runs again on the new server");
     expect(details).toContain(
       `The app starts with the version that web2 and web3 run: ${release("a")}.`,
@@ -106,8 +109,8 @@ describe.skipIf(!git || !SH_AVAILABLE)("a lost server behind its provider's load
     expectServed(w);
     expectReplaced(w);
     expect(trail(w.events)).not.toContain(`${WEB2_IPV4} mark waiting`);
-    // The first deploy reached the other server too, with the release it ran.
-    expect(w.redeployed).toEqual([release("a")]);
+    // The other server runs that release, and needs nothing on the new one.
+    expect(w.redeployed).toEqual([]);
     expect(await finish(w)).toMatchObject({ done: true });
   });
 
@@ -154,9 +157,7 @@ describe.skipIf(!git || !SH_AVAILABLE)("a lost server behind its provider's load
   it("waits until the balancer calls the new server healthy, and goes on with the same command", async () => {
     const w = await world();
     w.says.unhealthy.add(NEW_SERVERS.hetzner.id);
-    await w.move({ ...w.lose });
-    await w.merge();
-    const said = await broken(w);
+    const said = await broken(w, { ...w.lose });
     expect(said).toContain("the load balancer does not call the new server healthy yet");
     expect(said).toContain("Your other servers go on serving meanwhile.");
     expect(w.redeployed).toEqual([]);
@@ -198,9 +199,7 @@ describe.skipIf(!git || !SH_AVAILABLE)("stopped after any step, the same command
   it("before the other servers were deployed again", async () => {
     const w = await world();
     crashOn(w, "let the copy start by itself again");
-    await w.move({ ...w.lose });
-    await w.merge();
-    expect(await broken(w)).toContain("interrupted");
+    expect(await broken(w, { ...w.lose })).toContain("interrupted");
     expect(w.redeployed).toEqual([]);
     expect(await w.settle({})).toMatchObject({ done: true });
     expect(w.redeployed).toEqual([release("a")]);
@@ -213,8 +212,14 @@ describe.skipIf(!git || !SH_AVAILABLE)("stopped after any step, the same command
   it("a script stops at each plan's hash, and every plan is approved by it", async () => {
     const w = await world({ interactive: false });
     let options: Parameters<typeof w.move>[0] = { ...w.lose };
-    w.cli.confirm = APP;
+    // The approval that gives the server up takes its hash and the typed name too.
+    const answer = w.handler.answer;
+    w.handler.answer = (request) =>
+      request.kind === "remote-exec" && request.planHash !== undefined
+        ? request.planHash === w.cli.approve && request.confirmPhrase === w.cli.confirm
+        : answer(request);
     const hashes: string[] = [];
+    const said: string[] = [];
     for (let run = 0; run < 14; run++) {
       const result = await w.move(options).catch((error: Error & { hint?: string }) => error);
       const hash =
@@ -224,15 +229,18 @@ describe.skipIf(!git || !SH_AVAILABLE)("stopped after any step, the same command
       if (result instanceof Error && hash === undefined) throw result;
       if (!(result instanceof Error) && result.done) break;
       await w.merge();
-      w.cli.approve = hash;
       const started = (await planOf(w)).retarget !== undefined;
+      w.cli.approve = hash;
+      // The lost server's name for the first approval, the app's name for a plan that deletes.
+      w.cli.confirm = started ? APP : "app";
       options = {
         ...(started ? { identity: w.key.identity } : { ...w.lose }),
         ...(hash === undefined ? {} : { approvePlanHash: hash }),
       };
       if (hash !== undefined) hashes.push(hash);
+      said.push(result instanceof Error ? result.message : result.next.join(" "));
     }
-    expect((await planOf(w)).retarget?.step).toBe("switched");
+    expect((await planOf(w)).retarget?.step, said.join("\n---\n")).toBe("switched");
     expect(new Set(hashes).size).toBe(hashes.length);
     expectServed(w);
     expectReplaced(w);
