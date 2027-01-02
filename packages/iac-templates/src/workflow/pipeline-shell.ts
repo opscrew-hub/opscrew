@@ -4,6 +4,7 @@ import {
   APP_SERVER,
   type DeployPlan,
   linuxGsmOf,
+  releasedByUser,
   servicesOn,
   snapshotOffsiteOf,
 } from "@opscrew/plan-schema";
@@ -26,7 +27,7 @@ import { shellQuote } from "../runtime/services";
 import { runtimeDir } from "../runtime-dir";
 import { tunnelMode } from "../tunnel";
 import { agentConnectionLines, agentUploadLines, agentVariables, withRunId } from "./agent";
-import { storedDeployValues } from "./deploy-values";
+import { deployJobValues } from "./deploy-values";
 import {
   COMMIT_LABEL,
   pipelineDeployedLines,
@@ -297,7 +298,7 @@ function serverAgentLines(
   on: (cmd: string) => string,
   readFrom: (name: string) => string,
 ): { check: string[]; guard: string[]; write: string[] } {
-  const { runId } = PIPELINE_FACTS[plan.cicd.provider];
+  const runId = runIdVariable(plan);
   const [url = "", token] = agentVariables(plan);
   const value = (name: string) => `$( (${readFrom(name)}) | tr -d '\\r\\n')`;
   const read =
@@ -306,11 +307,17 @@ function serverAgentLines(
       : { url: value(url), token: value(token) };
   return {
     check: token === undefined ? agentConnectionLines(url) : [],
-    guard: [`safe_word ${runId} "\${${runId}:-}"`],
-    write: agentUploadLines(dir, on, plan, { ...read, run: `$${runId}` }).map((line) =>
-      orUploadFailed(line.trim()),
-    ),
+    guard: runId === undefined ? [] : [`safe_word ${runId} "\${${runId}:-}"`],
+    write: agentUploadLines(dir, on, plan, {
+      ...read,
+      run: runId === undefined ? "0" : `$${runId}`,
+    }).map((line) => orUploadFailed(line.trim())),
   };
+}
+
+/** The Git host's variable with its run's id; none where no pipeline runs (`environment.runner: none`). */
+function runIdVariable(plan: DeployPlan): string | undefined {
+  return releasedByUser(plan) ? undefined : PIPELINE_FACTS[plan.cicd.provider].runId;
 }
 
 function runtimeUploadPaths(
@@ -326,6 +333,59 @@ function runtimeUploadPaths(
     `${dir}/compose.yaml`,
     ...new Set(top),
     ...(includeAdditions ? [additionsPath(plan)] : []),
+  ];
+}
+
+/** A set of build values: the shell's test that there are any, and the commands that print them. */
+export interface BuildValues {
+  has: string;
+  print: string;
+}
+
+/**
+ * Adds the `NAME=value` lines of `env` to `"$@"` as build arguments, and those of `secrets` as
+ * BuildKit's secret mounts, through files in `$BUILD_SECRETS_DIR`. BuildKit's own settings stop it.
+ */
+export function buildValueLines(env: BuildValues, secrets?: BuildValues): string[] {
+  return [
+    `if ${env.has}; then`,
+    `  (umask 077 && (${env.print}) > "$BUILD_SECRETS_DIR/_env")`,
+    '  while IFS= read -r line || [ -n "$line" ]; do',
+    '    case "$line" in',
+    '      "" | "#"*) continue ;;',
+    "      *=*)",
+    '        arg_key="${line%%=*}"',
+    '        case "$arg_key" in',
+    '          "" | [0-9]* | *[!A-Za-z0-9_]*) echo "Invalid build arg name: $arg_key" >&2; exit 1 ;;',
+    `          BUILDKIT_*) echo "The build argument $arg_key is one of the build tool's own settings, so nothing was built. Remove it from the build's values." >&2; exit 1 ;;`,
+    "        esac",
+    '        set -- "$@" --build-arg "$line"',
+    "        ;;",
+    "    esac",
+    '  done < "$BUILD_SECRETS_DIR/_env"',
+    "fi",
+    ...(secrets === undefined
+      ? []
+      : [
+          `if ${secrets.has}; then`,
+          `  (umask 077 && (${secrets.print}) > "$BUILD_SECRETS_DIR/_secrets")`,
+          '  while IFS= read -r line || [ -n "$line" ]; do',
+          '    case "$line" in',
+          '      "" | "#"*) continue ;;',
+          "      *=*)",
+          '        secret_key="${line%%=*}"',
+          '        secret_val="${line#*=}"',
+          '        case "$secret_key" in',
+          '          "" | [0-9]* | *[!A-Za-z0-9_]*) echo "Invalid build secret name: $secret_key" >&2; exit 1 ;;',
+          "        esac",
+          '        (umask 077 && printf \'%s\' "$secret_val" > "$BUILD_SECRETS_DIR/$secret_key")',
+          '        chmod 600 "$BUILD_SECRETS_DIR/$secret_key"',
+          '        set -- "$@" --secret "id=$secret_key,src=$BUILD_SECRETS_DIR/$secret_key"',
+          "        ;;",
+          "    esac",
+          '  done < "$BUILD_SECRETS_DIR/_secrets"',
+          "fi",
+        ]),
   ];
 }
 
@@ -359,44 +419,12 @@ export function dockerBuildLines(
     `cleanup_build_secrets() { rm -rf "$BUILD_SECRETS_DIR";${onExit === undefined ? "" : ` ${onExit};`} }`,
     "trap cleanup_build_secrets EXIT",
     "set --",
-    `if [ -n "\${${buildEnvVar}:-}" ]; then`,
-    `  (umask 077 && (${readVar(buildEnvVar, files)}) > "$BUILD_SECRETS_DIR/_env")`,
-    '  while IFS= read -r line || [ -n "$line" ]; do',
-    '    case "$line" in',
-    '      "" | "#"*) continue ;;',
-    "      *=*)",
-    '        arg_key="${line%%=*}"',
-    '        case "$arg_key" in',
-    '          "" | [0-9]* | *[!A-Za-z0-9_]*) echo "Invalid build arg name: $arg_key" >&2; exit 1 ;;',
-    `          BUILDKIT_*) echo "The build argument $arg_key is one of the build tool's own settings, so nothing was built. Remove it from the build's values." >&2; exit 1 ;;`,
-    "        esac",
-    '        set -- "$@" --build-arg "$line"',
-    "        ;;",
-    "    esac",
-    '  done < "$BUILD_SECRETS_DIR/_env"',
-    "fi",
-    ...(readsSecrets
-      ? [
-          `if [ -n "\${${buildSecretsVar}:-}" ]; then`,
-          `  (umask 077 && (${readVar(buildSecretsVar, files)}) > "$BUILD_SECRETS_DIR/_secrets")`,
-          '  while IFS= read -r line || [ -n "$line" ]; do',
-          '    case "$line" in',
-          '      "" | "#"*) continue ;;',
-          "      *=*)",
-          '        secret_key="${line%%=*}"',
-          '        secret_val="${line#*=}"',
-          '        case "$secret_key" in',
-          '          "" | [0-9]* | *[!A-Za-z0-9_]*) echo "Invalid build secret name: $secret_key" >&2; exit 1 ;;',
-          "        esac",
-          '        (umask 077 && printf \'%s\' "$secret_val" > "$BUILD_SECRETS_DIR/$secret_key")',
-          '        chmod 600 "$BUILD_SECRETS_DIR/$secret_key"',
-          '        set -- "$@" --secret "id=$secret_key,src=$BUILD_SECRETS_DIR/$secret_key"',
-          "        ;;",
-          "    esac",
-          '  done < "$BUILD_SECRETS_DIR/_secrets"',
-          "fi",
-        ]
-      : []),
+    ...buildValueLines(
+      { has: `[ -n "\${${buildEnvVar}:-}" ]`, print: readVar(buildEnvVar, files) },
+      readsSecrets
+        ? { has: `[ -n "\${${buildSecretsVar}:-}" ]`, print: readVar(buildSecretsVar, files) }
+        : undefined,
+    ),
     ...encryptedBuildLines(plan, { stored: '[ -e "$BUILD_SECRETS_DIR/$_opscrew_name" ]' }),
     ...rebuildWhenFileChanged(plan),
     `docker build --pull -f ${shellQuote(dockerfile)} "$@"${commit === undefined ? "" : ` --label "${COMMIT_LABEL}=${commit}"`} -t "${imageTag}" ${shellQuote(context)}`,
@@ -497,8 +525,9 @@ export interface ServerSteps {
   /**
    * The deploy of an image to the server: `before`, the SSH connection (none on the server
    * itself), the release database login's check, the `guards`, `checks`, then the server's
-   * registry login and `pulled` (a rollback's check that the registry keeps its image; a deploy's
-   * image is pulled by the switch script), all before anything of the app changes; then the
+   * registry login (none for an image that is only on the server, `environment.runner: none`) and
+   * `pulled` (a rollback's check that the registry keeps its image; a deploy's image is pulled by
+   * the switch script), all before anything of the app changes; then the
    * upload, the env files and the switch with `args`, after which `SWITCHED=yes` goes into the
    * `report` file when the switch finished there ({@link START_OUTCOME}), never when a move's
    * marker held the app; {@link ServerSteps.deployed} reads `$OUTCOME` after it. The registry's
@@ -550,6 +579,9 @@ export function serverSteps(
   o: ServerStepsOptions,
 ): ServerSteps {
   const { onServer } = o;
+  // The image its user releases is only on the server: no registry has it (feature 123).
+  const localImage = releasedByUser(plan);
+  const again = localImage ? "release it again" : "push again";
   const sshDir = o.sshDir ?? "~/.ssh";
   const onExit = o.onExit === undefined ? "" : ` ${o.onExit};`;
   const user = `$${o.registryUser}`;
@@ -566,7 +598,7 @@ export function serverSteps(
   const initSteps = initStepsFor(plan);
   const startScript = switchCommands(plan, initSteps, edgeFiles, {
     deployedLine: saysDeployed(plan),
-    imageRegistry: true,
+    ...(localImage ? { localImage } : { imageRegistry: true }),
     gameAgent: ctx.gameAgent,
     serverAgent: ctx.serverAgent,
   });
@@ -585,7 +617,7 @@ export function serverSteps(
   const onSsh = (cmd: string) => `ssh $SSH_OPTS "deploy@$DEPLOY_HOST" '${cmd}'`;
   const onTarget = onServer ? onLocal : onSsh;
 
-  const stored = storedValues(plan, storedDeployValues(plan, ctx));
+  const stored = storedValues(plan, deployJobValues(plan, ctx));
   const takeStored = stored === undefined ? [] : [stored.take];
   const read = (name: string) => stored?.read(name) ?? readVar(name, o.files);
   const hasEncryptedEnv = plan.environment?.encryptedEnvFile !== undefined;
@@ -656,9 +688,11 @@ export function serverSteps(
     ? // In a subshell: the files the job copies next keep the modes the app's containers can read.
       `(umask 077 && mkdir -p ${targetDockerConfig} && chmod 700 ${targetDockerConfig} && printf '%s\\n' "${token}" | DOCKER_CONFIG=${targetDockerConfig} docker login "$REGISTRY_HOST" -u "${user}" --password-stdin)`
     : `printf '%s\\n' "${token}" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "umask 077 && mkdir -p ${targetDockerConfig} && chmod 700 ${targetDockerConfig} && DOCKER_CONFIG=${targetDockerConfig} docker login '$REGISTRY_HOST' -u '${user}' --password-stdin"`;
-  const serverLogoutFunc = onServer
-    ? `cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; DOCKER_CONFIG=${targetDockerConfig} docker logout "$REGISTRY_HOST" > /dev/null 2>&1 || true; rm -f ${targetDockerConfig}/config.json;${onExit} }`
-    : `cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=${targetDockerConfig} docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true; rm -f ${targetDockerConfig}/config.json" || true;${onExit} }`;
+  const serverLogoutFunc = localImage
+    ? `cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}";${onExit} }`
+    : onServer
+      ? `cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; DOCKER_CONFIG=${targetDockerConfig} docker logout "$REGISTRY_HOST" > /dev/null 2>&1 || true; rm -f ${targetDockerConfig}/config.json;${onExit} }`
+      : `cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=${targetDockerConfig} docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true; rm -f ${targetDockerConfig}/config.json" || true;${onExit} }`;
   // The app's hold (a restore, a rotation, a move): a deploy and a rollback stop before they change
   // anything there, as one that wrote the new settings would leave them for the running version.
   const heldCheckLines = [
@@ -691,7 +725,10 @@ export function serverSteps(
     ].join("\n"),
   ];
   const saveStartCmd = `umask 077 && mkdir -p ${targetDir}/${CONTROLLERS_DIR} && cat > ${targetDir}/${KEPT_START_SCRIPT}.new && chmod 700 ${targetDir}/${KEPT_START_SCRIPT}.new && mv -f ${targetDir}/${KEPT_START_SCRIPT}.new ${targetDir}/${KEPT_START_SCRIPT}`;
-  const startShell = `${dashboard ? `${withRunId(PIPELINE_FACTS[plan.cicd.provider].runId)} ` : ""}sh`;
+  const runId = dashboard ? runIdVariable(plan) : undefined;
+  const startShell = `${runId === undefined ? "" : `${withRunId(runId)} `}sh`;
+  const checkImage = (name: string, value: string) =>
+    `${localImage ? "image_local" : "image_digest"} ${name} "${value}" "$APP_IMAGE_BASE"`;
   const switchLine = (args: string) =>
     [
       'START_SCRIPT_TMP="$(umask 077 && mktemp)"',
@@ -789,7 +826,7 @@ export function serverSteps(
         ...heldCheckLines,
         ...(isRollback ? [] : pauseCheckLines),
         serverLogoutFunc,
-        serverLoginLine,
+        ...(localImage ? [] : [serverLoginLine]),
         "trap cleanup_logout EXIT",
         ...pulled,
         ...(isRollback
@@ -836,7 +873,7 @@ export function serverSteps(
           ]),
       ...connect(before).slice(1),
       ...guards,
-      'image_digest IMAGE "$IMAGE" "$APP_IMAGE_BASE"',
+      checkImage("IMAGE", "$IMAGE"),
       'ROLLBACK_SCRIPT_TMP="$(umask 077 && mktemp)"',
       `cleanup_rollback() { rm -f "\${ROLLBACK_SCRIPT_TMP:-}";${onExit} }`,
       "trap cleanup_rollback EXIT",
@@ -859,7 +896,7 @@ export function serverSteps(
         "  *:unchanged)",
         '    echo "The deploy failed before the new version took traffic; the server still runs the version it had." >&2 ;;',
         "  *:no-previous)",
-        '    echo "The deploy failed and there is no earlier version to restore (first deploy, or the same image was already running). Fix the problem and push again." >&2 ;;',
+        `    echo "The deploy failed and there is no earlier version to restore (first deploy, or the same image was already running). Fix the problem and ${again}." >&2 ;;`,
         "  *)",
         `    echo "The deploy failed and OpsCrew could not restore the previous version. Connect to the server and run \\\`docker compose ps\\\` in ${targetDir}." >&2 ;;`,
         "esac",
@@ -876,7 +913,7 @@ export function serverSteps(
         readLabel: readImageLabel(image),
       }),
     deployChecks: (report) => [
-      'image_digest APP_IMAGE "${APP_IMAGE:-}" "$APP_IMAGE_BASE"',
+      checkImage("APP_IMAGE", "${APP_IMAGE:-}"),
       runningImageLine,
       `printf 'PREVIOUS_IMAGE=%s\\n' "$RUNNING_IMAGE" > ${report}`,
     ],

@@ -276,6 +276,19 @@ describe("--branch", () => {
     }
     expect(deps.runner.asked).toEqual([]);
   });
+
+  it("looks on this computer, not at the Git host, for an environment its user releases (123)", async () => {
+    const deps = await project({ dev: inEnvironment("dev") }, { environment: "dev" });
+    const git = {
+      branchExists: async (name: string) => name === "develop",
+      remoteBranchSha: () => Promise.reject(new Error("the Git host was asked")),
+    } as unknown as ReturnType<typeof gitClient>;
+    expect(await requireBranch(deps.paths, git, " develop ", true)).toBe("develop");
+    const error = await failure(requireBranch(deps.paths, git, "qa", true));
+    expect(error.message).toBe(
+      "This computer's repository has no branch qa, and `opscrew release` deploys the dev environment from here.",
+    );
+  });
 });
 
 describe("builderBranch", () => {

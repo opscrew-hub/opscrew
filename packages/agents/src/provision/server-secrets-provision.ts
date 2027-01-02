@@ -51,6 +51,13 @@ export const SERVER_SECRETS_FOLLOW: PlanToCome = {
   why: "Two approvals of the deploy secrets follow in the run that applies this, if they changed: the plan that writes them on the app's own server, and what the build reads at the Git host.",
 };
 
+/** The same where no pipeline deploys the app: the Git host gets nothing. */
+export const RELEASED_SECRETS_FOLLOW: PlanToCome = {
+  plan: "the plan that writes the deploy secrets on the app's own server",
+  when: "if they changed",
+  why: "The plan that writes the deploy secrets on the app's own server follows in the run that applies this, if they changed.",
+};
+
 /** What the Git host's approval says of the secrets it doesn't get. */
 export const REST_ON_SERVER =
   "Only what the build reads goes here; the app's deploy secrets stay on its own server.";

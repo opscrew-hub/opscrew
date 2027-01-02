@@ -110,7 +110,8 @@ terminal command and guide.
    stores deploy secrets in CI, and opens a pull request with the infrastructure and deploy
    workflow. Merging that pull request deploys the app, except on the user's own Docker Swarm: there
    it only builds the image, and `npx opscrew provision` run again afterwards puts it live (so does
-   every later version). On the user's Kubernetes cluster the pods wait for the first image, which the
+   every later version), and except with `runner` `none`, where the user runs `npx opscrew release`
+   after the merge. On the user's Kubernetes cluster the pods wait for the first image, which the
    merge builds.
 
    If the user wants to approve from chat instead, call `opscrew_plan`, show them the plan, cost

@@ -13,6 +13,7 @@ import {
   DeployPlanSchema,
   isCloudTarget,
   type OneTimeCost,
+  releasedByUser,
   secretsOnServer,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
@@ -21,7 +22,7 @@ import { workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
 import type { MoveShell } from "../move/shells";
 import { type PromotionOnBranch, promotionOnBranch } from "../replica/stay-paused";
-import { planFile, secretsKept } from "../runners/words";
+import { namedEnvironmentFlag, planFile, secretsKept } from "../runners/words";
 import {
   type PlanApproval,
   type ProjectEngine,
@@ -37,6 +38,7 @@ import {
   readableDeployPause,
   rotationWindowText,
 } from "../shared/deploy-pause";
+import { startWorkflow } from "../shared/start-run";
 import type { CloudflareSetup, GitHubSetup } from "./credentials";
 import type { DependabotStep } from "./dependabot";
 import type { PlanAndApplyResult } from "./plan-apply";
@@ -338,6 +340,19 @@ export function mergeDeploysNote(
   workflow: { pushPaths?: readonly string[] } = {},
 ): string | undefined {
   const { base } = published;
+  if (releasedByUser(plan)) {
+    const release = `\`opscrew release${namedEnvironmentFlag(plan)}\``;
+    const merge =
+      published.prUrl ||
+      (published.published && published.branch !== base ? published.branch : undefined);
+    if (merge) {
+      return `Merging ${merge} deploys nothing by itself: no pipeline deploys the app any more. Merge it, update your checkout of ${base}, then deploy with ${release}.`;
+    }
+    if (published.published) return undefined;
+    return storedNow
+      ? `OpsCrew stored the deploy secrets ${secretsKept(plan)} again. If you changed a value, the running app gets it from ${release.replace(/`$/, " --again`")}.`
+      : undefined;
+  }
   if (published.prUrl) {
     const { changed } = published;
     // A merge that changes none of the files the deploy reads (only opscrew/plan.yaml) starts no run.
@@ -505,7 +520,7 @@ async function deployPromotedFiles(
   const branch = plan.cicd.branch;
   const { owner, repo } = github;
   try {
-    await github.api.dispatchWorkflow(owner, repo, workflow, branch, {}, () =>
+    await startWorkflow(deps, plan, github.api, owner, repo, workflow, branch, {}, () =>
       deps.audit.append({
         kind: "provider-call",
         actor: "opscrew",

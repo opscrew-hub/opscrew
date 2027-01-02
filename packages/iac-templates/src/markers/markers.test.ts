@@ -224,6 +224,7 @@ describe("TEMPLATE_REVISIONS", () => {
       "gha-hosting": 2,
       "gha-sftp": 4,
       "gitlab-deploy": 29,
+      "gitlab-root": 1,
       "forgejo-gitea-deploy": 36,
       "azure-pipelines-deploy": 30,
       "bitbucket-deploy": 29,

@@ -204,8 +204,11 @@ async function approveSummary(
   return true;
 }
 
-/** The running version's digest in the app's `.env` (`version <hex>`), as `snapshot.sh` reads it. */
-const VERSION_COMMAND = `sed -n 's/^APP_IMAGE=.*@sha256:\\([0-9a-f]\\{64\\}\\)$/version \\1/p' .env 2> /dev/null; exit 0`;
+/**
+ * The running version's digest in the app's `.env`, or the id of the user's own release there
+ * (`version <hex>`), as `snapshot.sh` reads it.
+ */
+const VERSION_COMMAND = `sed -n 's/^APP_IMAGE=.*[@:]sha256[:-]\\([0-9a-f]\\{64\\}\\)$/version \\1/p' .env 2> /dev/null; exit 0`;
 
 /** The free disk and the running version on `host`, read-only. */
 async function probe(run: SnapshotRun, host: ScriptHost): Promise<{ disk: Disk; version: string }> {

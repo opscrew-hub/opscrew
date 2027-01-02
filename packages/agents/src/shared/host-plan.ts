@@ -212,6 +212,12 @@ export interface HostPlanStep {
   /** Show and save the plan only. */
   planOnly?: boolean;
   /**
+   * Another approval covers this plan: its hash binds {@link ApprovedHostPlan.hash}, and it shows
+   * {@link ApprovedHostPlan.details}. So nothing is shown or asked here, and the caller adds the
+   * `approval` and `approvedAs` before {@link applyApprovedHostPlan}.
+   */
+  covered?: true;
+  /**
    * The secrets the adapter sends (the tunnel token, Portainer's password), read only once the
    * plan is approved; never shown, planned or audited.
    */
@@ -295,6 +301,8 @@ export interface ApprovedHostPlan {
   typed?: TypedApproval;
   /** The hash `approval` is bound to when it covers more than this plan, whose own hash it binds. */
   approvedAs?: string;
+  /** With `covered`: the plan as the covering approval shows it; empty when it changes nothing. */
+  details?: string;
 }
 
 /**
@@ -311,9 +319,10 @@ export async function approveHostPlan(
   step.shown?.(hash);
   await writeFileAtomic(hostPlanFile(deps.paths, hash), `${JSON.stringify(plan, null, 2)}\n`);
   const details = [...(step.intro ?? []), describeHostPlan(plan, hash, step.planOf)].join("\n");
-  deps.reporter.info(details);
+  if (step.covered !== true) deps.reporter.info(details);
   requireNoBlockers(plan, step);
   const changes = plan.steps.filter((item) => item.state === "change");
+  if (step.covered === true) return { hash, changes, details: changes.length === 0 ? "" : details };
   if (changes.length === 0) {
     deps.reporter.success(step.upToDate);
     return { hash, changes };

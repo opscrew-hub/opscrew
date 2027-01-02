@@ -12,6 +12,7 @@ import {
   CICD_HOSTS,
   type DeployPlan,
   isCloudProvider,
+  releasedByUser,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { providerProfile } from "../providers";
@@ -186,9 +187,13 @@ export async function remainingSteps(
     `Run \`opscrew provision${flag}\`: it ${listText(does)}. Keys it needs: ${provisionKeys(plan)}; and any other key your last provision used.`,
   ];
   if (publishing || settings) {
-    const deploy = publishing
-      ? `Merge that ${noun}, which starts the deploy.`
-      : `Run ${posix.basename(plan.cicd.workflowPath)} in ${CICD_HOSTS[plan.cicd.provider].pipeline} to deploy now, or wait for the next deploy.`;
+    const deploy = releasedByUser(plan)
+      ? publishing
+        ? `Merge that ${noun}, update your checkout and run \`opscrew release${flag}\`.`
+        : `Run \`opscrew release --again${flag}\`.`
+      : publishing
+        ? `Merge that ${noun}, which starts the deploy.`
+        : `Run ${posix.basename(plan.cicd.workflowPath)} in ${CICD_HOSTS[plan.cicd.provider].pipeline} to deploy now, or wait for the next deploy.`;
     steps.push(`${deploy} It restarts ${left.restart}.`);
   }
   steps.push(`Turn device ${device}'s tunnel on.`);

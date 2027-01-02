@@ -50,6 +50,7 @@ import {
   requireDeployed,
 } from "../shared/deploy-run";
 import { codeOf, hintOf, reasonOf } from "../shared/errors";
+import { startWorkflow, startWorkflowRunAgain } from "../shared/start-run";
 import { pagesMarks, runningVersions, versionBuild } from "../status/site";
 import {
   auditCheckGateOverride,
@@ -476,7 +477,10 @@ async function promoteBuild(run: SiteRun): Promise<PromoteResult> {
   let accepted = false;
   let dispatched: { runId: number; url: string };
   try {
-    dispatched = await github.api.dispatchWorkflow(
+    dispatched = await startWorkflow(
+      run,
+      plan,
+      github.api,
       owner,
       repo,
       workflowFile,
@@ -758,12 +762,19 @@ export async function rollBackPages(
   });
   await run.beforeChange?.();
   deps.reporter.step(`Re-running the GitHub Pages run ${chosen.runId}`);
-  await github.api.rerunWorkflowRun(owner, repo, chosen.runId).catch((error: unknown) => {
-    const code = codeOf(error);
-    // A definite refusal re-runs nothing; after a lost answer the run may have started.
-    if (code !== "PHASE_PRECONDITION" && !code.startsWith("CREDENTIALS_")) throw error;
-    throw new DeployRunError({ kind: "refused" }, code, errorMessage(error), hintOf(error).trim());
-  });
+  await startWorkflowRunAgain(run, plan, github.api, owner, repo, chosen.runId).catch(
+    (error: unknown) => {
+      const code = codeOf(error);
+      // A definite refusal re-runs nothing; after a lost answer the run may have started.
+      if (code !== "PHASE_PRECONDITION" && !code.startsWith("CREDENTIALS_")) throw error;
+      throw new DeployRunError(
+        { kind: "refused" },
+        code,
+        errorMessage(error),
+        hintOf(error).trim(),
+      );
+    },
+  );
   await deps.audit.append({
     kind: "provider-call",
     actor: "opscrew",

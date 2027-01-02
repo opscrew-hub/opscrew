@@ -12,6 +12,7 @@ import {
   onGitHub,
   postgresLogins,
   postgresPooler,
+  releasedByUser,
   requireWebProcess,
   secretsOnServer,
   storageVolumeKey,
@@ -657,10 +658,10 @@ export function runnerLabel(plan: DeployPlan): string {
 
 /**
  * True when the deploy job runs on the environment's self-hosted runner (`environment.runner`
- * `server`, `local` or `host`) rather than on GitHub's machines.
+ * `server`, `local` or `host`) rather than on GitHub's machines. With `none` there is no such runner.
  */
 export function selfHosted(plan: DeployPlan): boolean {
-  return (plan.environment?.runner ?? "github") !== "github";
+  return (plan.environment?.runner ?? "github") !== "github" && !releasedByUser(plan);
 }
 
 /**

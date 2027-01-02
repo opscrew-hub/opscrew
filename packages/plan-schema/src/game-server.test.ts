@@ -1553,6 +1553,12 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
           if (key === "publicAdminPages" && "lastApplyAt" in node) continue;
           // Feature 116 (T11607): optional `environment.encryptedEnvFile`.
           if (key === "encryptedEnvFile" && "deploySource" in node && "runner" in node) continue;
+          // Feature 123: `environment.runner: none`, no pipeline deploys.
+          if (key === "runner" && "deploySource" in node) {
+            const { enum: runners, ...runner } = value as { enum: string[] };
+            out[key] = { ...runner, enum: runners.filter((one) => one !== "none") };
+            continue;
+          }
           // Feature 113 (T11320): optional `scaling.swarmAutoscale`.
           if (key === "swarmAutoscale" && "autoscale" in node && "workerAutoscale" in node)
             continue;

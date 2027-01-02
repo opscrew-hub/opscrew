@@ -41,6 +41,7 @@ export const TEMPLATE_REVISIONS = {
   "gha-kubernetes": 2,
   "gitlab-kubernetes": 2,
   "gitlab-deploy": 29,
+  "gitlab-root": 1,
   "forgejo-gitea-deploy": 36,
   "azure-pipelines-deploy": 30,
   "bitbucket-deploy": 29,

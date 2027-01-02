@@ -26,7 +26,7 @@ export interface RunnerAnswer {
   build?: string;
 }
 
-const RUNNERS: readonly Runner[] = ["github", "server", "local", "host"];
+const RUNNERS: readonly Runner[] = ["github", "server", "local", "host", "none"];
 
 /** What the environment deploys to, as far as its runner is concerned. */
 export interface RunnerTarget {
@@ -45,6 +45,9 @@ function misfit(runner: Runner, provider: DeployProvider): string | undefined {
   }
   if (runner === "host" && !onServer) {
     return "runner host needs a server OpsCrew creates or your own server as the target: the runner machine deploys to it over SSH, which a Portainer, this computer, Cloudflare hosting and GitHub Pages do not take.";
+  }
+  if (runner === "none" && !onServer) {
+    return "runner none needs a server OpsCrew creates or your own server as the target: `opscrew release` starts the app there.";
   }
   return undefined;
 }
@@ -70,8 +73,8 @@ function archMismatch(
 
 /**
  * The runner block of the environment `paths` belong to, from `answer`, checked for its target:
- * a runner that fits it (`local` for this computer, `server` and `host` for a server OpsCrew
- * creates or the user's own); for `host`, a runner machine recorded on this computer (the only one
+ * a runner that fits it (`local` for this computer, `server`, `host` and `none` for a server OpsCrew
+ * creates or the user's own, `none` only without a promotion); for `host`, a runner machine recorded on this computer (the only one
  * by default), with its CPU in `runnerHost`; and `build: runner` only on a local runner or a
  * runner machine, for an environment that follows main. {@link requireMachineFits} checks the
  * machine against the server once that is known.
@@ -86,8 +89,8 @@ export async function runnerChoice(
   const environment = paths.environment;
   const runner = answer.runner.trim().toLowerCase() as Runner;
   if (!RUNNERS.includes(runner)) {
-    throw new OpsCrewError("INVALID_INPUT", "runner must be github, server, local or host.", {
-      hint: "Answer github (GitHub's machines), server, local (this computer) or host (a runner machine).",
+    throw new OpsCrewError("INVALID_INPUT", "runner must be github, server, local, host or none.", {
+      hint: "Answer github (GitHub's machines), server, local (this computer), host (a runner machine) or none (no pipeline deploys: you release it from your own computer).",
     });
   }
   const problem = misfit(runner, target.provider);
@@ -107,7 +110,9 @@ export async function runnerChoice(
       "INVALID_INPUT",
       runner === "server"
         ? "The server's runner never builds: the app's build scripts would then run on the server the app serves from."
-        : "build runner builds on the environment's own runner, and its deploy job runs on GitHub's machines.",
+        : runner === "none"
+          ? "build runner builds on the environment's own runner, and with runner none it has none: `opscrew release` builds the image, on the server or on your computer."
+          : "build runner builds on the environment's own runner, and its deploy job runs on GitHub's machines.",
       {
         hint: "Build on GitHub's machines (build github), or build on a runner machine (runner host) or, for this computer, the local runner (runner local).",
       },
@@ -118,6 +123,13 @@ export async function runnerChoice(
       "INVALID_INPUT",
       `The ${environment} environment is promoted from ${target.deploySource.source}, so it deploys the image ${target.deploySource.source} built and builds none.`,
       { hint: "Leave build at github, or deploy the environment from main." },
+    );
+  }
+  if (runner === "none" && target.deploySource.from !== "main") {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `The ${environment} environment is promoted from ${target.deploySource.source}, and a promotion is a pipeline's job, so runner none can't go with it yet.`,
+      { hint: "Deploy the environment from main (--from main), or choose another runner." },
     );
   }
   if (runner !== "host") {
@@ -172,12 +184,14 @@ async function onlyMachine(paths: ProjectPaths): Promise<string> {
 /**
  * `plan` of the environment `paths` belong to with where it runs its deploy job (`opscrew env set
  * <name> --runner …`, and with `build` its build), checked for its target ({@link runnerChoice};
- * without `build`, the plan's own where it still fits). `plan` itself when it is unchanged.
+ * without `build`, the plan's own where it still fits). With `secrets`, the deploy secrets move to
+ * the app's server in the same step, which `none` needs. `plan` itself when it is unchanged.
  */
 export async function withRunner(
   paths: ProjectPaths,
   plan: DeployPlan,
   answer: RunnerAnswer,
+  secrets?: "server",
 ): Promise<DeployPlan> {
   const current = plan.environment;
   const runner = answer.runner.trim().toLowerCase();
@@ -195,7 +209,11 @@ export async function withRunner(
   );
   await requireMachineFits(paths, choice, { provider, arch: targetArch(plan.target) });
   const { runner: _runner, runnerHost: _host, build: _build, ...rest } = current ?? {};
-  const environment = EnvironmentSchema.parse({ ...rest, ...choice });
+  const environment = EnvironmentSchema.parse({
+    ...rest,
+    ...choice,
+    ...(secrets === undefined ? {} : { secrets }),
+  });
   if (current !== undefined && canonicalJson(current) === canonicalJson(environment)) return plan;
   const parsed = DeployPlanSchema.safeParse({ ...plan, environment });
   if (!parsed.success) {
@@ -203,7 +221,7 @@ export async function withRunner(
     const field = first && first.path.length > 0 ? `${first.path.join(".")} ` : "";
     throw new OpsCrewError(
       "INVALID_INPUT",
-      `${field}${first?.message ?? "Invalid runner setting."} Nothing was changed.`,
+      `${field}${(first?.message ?? "Invalid runner setting").replace(/\.$/, "")}. Nothing was changed.`,
     );
   }
   return parsed.data;

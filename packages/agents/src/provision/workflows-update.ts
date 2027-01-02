@@ -2,6 +2,7 @@ import { listText, OpsCrewError, toPosixRelative } from "@opscrew/core";
 import {
   type RenderedFile,
   renderPreviewWorkflow,
+  renderRootPipeline,
   renderWorkflowFiles,
 } from "@opscrew/iac-templates";
 import {
@@ -13,6 +14,7 @@ import {
   isManagedCloudTarget,
   onGitHub,
   readArtifact,
+  releasedByUser,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
@@ -27,6 +29,7 @@ import {
 } from "../shared";
 import { requireGitPlatformRemote } from "../shared/git-platform";
 import { refuseMailServer } from "../shared/mail-server";
+import { withoutUsersRootFile } from "../shared/own-pipeline";
 import { provisionedPlanSha256 } from "../shared/provisioned-plan";
 import { setupGitHub } from "./credentials";
 import { readDataKey, requireValidDataEncryptionPolicies } from "./data-encryption";
@@ -69,6 +72,9 @@ function unsupported(plan: DeployPlan): string | undefined {
             ? "on a hosting account"
             : `on ${serverlessName(target.provider)}`;
     return `\`opscrew workflows update\` writes the pipeline files of an app on a server or in your Kubernetes cluster; this app runs ${where}.`;
+  }
+  if (releasedByUser(plan)) {
+    return 'No pipeline deploys this app (environment.runner "none"): you release it with `opscrew release`, so it has no pipeline files to write. If its old pipeline is still in the repository, `opscrew provision` removes it.';
   }
   const ci = plan.cicd.provider;
   if (!CICD_HOSTS[ci].filtersPaths) {
@@ -191,7 +197,10 @@ export async function updateWorkflows(
   const previews = plan.environment?.previews !== undefined;
   const files: RenderedFile[] = previews
     ? [renderPreviewWorkflow(plan, context)]
-    : renderWorkflowFiles(plan, context);
+    : await withoutUsersRootFile(deps.paths.root, plan, [
+        ...renderWorkflowFiles(plan, context),
+        ...renderRootPipeline(plan),
+      ]);
   if (plan.dataEncryption !== undefined) {
     const existingDataKey = await readDataKey(deps);
     requireValidDataEncryptionPolicies({

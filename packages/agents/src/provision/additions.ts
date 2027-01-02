@@ -69,7 +69,14 @@ export async function additionsContext(
   root: string,
   plan: DeployPlan,
 ): Promise<Pick<RuntimeContext, "additions" | "additionsRealIp">> {
-  const text = await readTextIfExists(join(root, additionsPath(plan)));
+  return additionsOf(plan, await readTextIfExists(join(root, additionsPath(plan))));
+}
+
+/** {@link additionsContext} for additions whose text is `text`; `undefined` without any. */
+export function additionsOf(
+  plan: DeployPlan,
+  text: string | undefined,
+): Pick<RuntimeContext, "additions" | "additionsRealIp"> {
   if (text === undefined) return {};
   const realIp = edgeProxy(plan) === "nginx" && nginxSendsHeader(text, "X-Real-IP");
   return { additions: true, ...(realIp ? { additionsRealIp: true } : {}) };

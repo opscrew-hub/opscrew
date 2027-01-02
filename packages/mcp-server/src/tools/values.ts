@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import type { McpServer } from "@modelcontextprotocol/server";
 import {
   type AppValueRow,
@@ -6,6 +7,7 @@ import {
   appValueRows,
   changeAppValues,
   changePlatformAppValues,
+  changeReleasedValues,
   changesAgentValues,
   checkValueChange,
   chooseDeployBranch,
@@ -16,6 +18,7 @@ import {
   formatPlainAppValue,
   inspectOpenPullRequests,
   isBuildValue,
+  type PhaseDeps,
   type ProvisionServices,
   type PublishResult,
   platformRepository,
@@ -26,6 +29,7 @@ import {
   readWorkflowPushPaths,
   recordedSecretValues,
   refreshFolderRecoveryCopy,
+  refreshRecoveryCopy,
   requireGitRepo,
   retryAfterValues,
   type ServerSecretsServices,
@@ -39,8 +43,21 @@ import {
   willWriteRecoveryCopy,
   workflowBranch,
 } from "@opscrew/agents";
-import { listText, OpsCrewError, Redactor, toPosixRelative, upperFirst } from "@opscrew/core";
-import { EnvVarNameSchema, isGameSteamLoginName, readArtifact } from "@opscrew/plan-schema";
+import {
+  listText,
+  OpsCrewError,
+  Redactor,
+  toPosixRelative,
+  upperFirst,
+  writeFileAtomic,
+} from "@opscrew/core";
+import {
+  type DeployPlan,
+  EnvVarNameSchema,
+  isGameSteamLoginName,
+  readArtifact,
+  releasedByUser,
+} from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { ResolvedMcpDeps } from "../deps";
 import { type CallExtra, registerDialogTool } from "./dialog-tool";
@@ -54,6 +71,19 @@ const storeServices = ({ remote, host }: StoreServices): StoreServices => ({
   ...(remote === undefined ? {} : { remote }),
   ...(host === undefined ? {} : { host }),
 });
+
+/** Writes the recovery copy in the checkout, where no pull request takes it; its files' paths. */
+async function writeCopyHere(deps: PhaseDeps, plan: DeployPlan): Promise<string[]> {
+  const copy = await refreshRecoveryCopy(deps, plan);
+  if (copy.warning !== undefined) deps.reporter.warn(deps.redactor.redact(copy.warning));
+  const files = copy.changed ? copy.repositoryFiles : [];
+  for (const file of files) {
+    await writeFileAtomic(join(deps.paths.root, file.path), file.content, {
+      mode: file.mode ?? 0o644,
+    });
+  }
+  return files.map(({ path }) => path);
+}
 
 /** Test-only collaborators for the app values tools. */
 export interface ValuesToolOptions {
@@ -342,10 +372,43 @@ export function registerValuesTools(
           },
           services,
         );
-        const git = await requireGitRepo(callPhase);
         const copyWillChange =
           checked.kind !== "site" && (await willWriteRecoveryCopy(callPhase.paths));
         const planPath = toPosixRelative(callPhase.paths.root, callPhase.paths.files.plan);
+        // The user releases the app (123): the store is on its server, and no Git host is asked.
+        if (releasedByUser(plan)) {
+          await settleRecoveryKeys(callPhase);
+          const changed = await changeReleasedValues(
+            callPhase,
+            plan,
+            redeployNow === true
+              ? { ...checked, names: { ...checked.names, redeploy: true } }
+              : checked,
+            values,
+            { services: storeServices(services) },
+          );
+          const files = copyWillChange
+            ? await writeCopyHere(callPhase, changed.plan)
+            : await refreshFolderRecoveryCopy(callPhase, changed.plan).then(() => []);
+          const commit = [...(changed.planChanged ? [planPath] : []), ...files];
+          return {
+            text: [
+              changed.unchanged === true
+                ? `${name} has ${listText(names)} with ${names.length === 1 ? "this value" : "these values"} already.`
+                : `Updated ${listText(names)} in ${name}.`,
+              redeploy === true || redeployNow === true
+                ? ""
+                : `If the app doesn't run with ${names.length === 1 ? "it" : "them"} yet, \`npx opscrew release --again${flag}\` starts it with the new values (a build value needs \`npx opscrew release <commit>${flag}\`).`,
+              commit.length === 0
+                ? ""
+                : `Commit ${listText(commit)}, since a release takes only committed files.`,
+            ]
+              .filter((line) => line !== "")
+              .join("\n"),
+            data: { environment: name, updated: names, waitingForPr: false },
+          };
+        }
+        const git = await requireGitRepo(callPhase);
         const copy = copyPath(callPhase.paths);
         if (usesDirectPlatformSecrets(plan.cicd.provider)) {
           const setup = await setupGitPlatform(callPhase, plan, {

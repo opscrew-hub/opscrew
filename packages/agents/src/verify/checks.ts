@@ -82,6 +82,8 @@ export interface VerifyCheckContext {
    * GitHub token.
    */
   deployRuns: () => Promise<{ branch: string; runs: DeployRunInfo[] } | undefined>;
+  /** Where the user releases the app: how the last release on its server ended, in place of a run. */
+  lastRelease?: () => Promise<CheckResult>;
   /** Per-request timeout. Default 10 s (3 s for TCP). */
   timeoutMs?: number;
   /**
@@ -1203,11 +1205,12 @@ export async function checkOriginBlocked(ctx: VerifyCheckContext): Promise<Check
 
 /** The latest run of the deploy workflow on the deploy branch succeeded. */
 export async function checkDeployRun(
-  ctx: Pick<VerifyCheckContext, "plan" | "deployRuns">,
+  ctx: Pick<VerifyCheckContext, "plan" | "deployRuns" | "lastRelease">,
 ): Promise<{
   check: CheckResult;
   latestDeployAt?: string;
 }> {
+  if (ctx.lastRelease !== undefined) return { check: await ctx.lastRelease() };
   const id = "deploy-run";
   const { workflowPath } = ctx.plan.cicd;
   const workflow = workflowPath.split("/").pop() ?? workflowPath;

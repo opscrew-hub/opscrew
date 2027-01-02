@@ -62,6 +62,7 @@ import {
   postgresExtensions,
   postgresLogins,
   postgresPooler,
+  releasedByUser,
   secretsOnServer,
   snapshotOffsiteOf,
 } from "@opscrew/plan-schema";
@@ -1388,6 +1389,8 @@ export async function deploySecretsStoredFor(
   plan: DeployPlan,
   where: { host: string; owner: string; repo: string },
 ): Promise<boolean> {
+  // No Git host has any where the user releases the app: the set on its server is all there is.
+  if (releasedByUser(plan)) return (await keptStoreVersion(deps.paths)) !== undefined;
   const text = await readTextIfExists(deps.paths.files.deploySecrets);
   if (text === undefined) return false;
   const onServer = secretsOnServer(plan);

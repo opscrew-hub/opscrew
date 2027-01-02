@@ -35,6 +35,7 @@ import * as providers from "./providers";
 import * as provision from "./provision";
 import * as publish from "./publish";
 import * as reboot from "./reboot";
+import * as release from "./release";
 import * as restore from "./restore";
 import * as retarget from "./retarget";
 import * as rollback from "./rollback";
@@ -71,6 +72,7 @@ export const ALL_COMMANDS: readonly CommandModule[] = [
   values,
   adapt,
   provision,
+  release,
   promote,
   canary,
   rollback,

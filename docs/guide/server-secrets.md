@@ -8,7 +8,8 @@ that server instead. OpsCrew writes them there, and the pipeline names none of t
 
 - **It stops** anyone from reading the app's secrets in the Git host's storage, backups or settings.
 - **It doesn't stop** whoever can change what the server's runner runs, such as anyone who can push to the
-  deployed branch. Their job can read the same secrets on the server.
+  deployed branch. Their job can read the same secrets on the server. To stop that too,
+  [release from your own computer](releases-from-your-computer.md), without a pipeline.
 - **It doesn't stop another app on the same server.** Every app there deploys with the login `deploy`, which
   reads these files. So whoever has another app's deploy key, or can change what that app's runner runs, can read
   them. Give an app whose secrets must stay apart a server of its own.
@@ -19,7 +20,8 @@ that server instead. OpsCrew writes them there, and the pipeline names none of t
 
 ## What you need
 
-- **The server's runner** (`runner: server`), on [GitHub](https://github.com/), [GitLab](gitlab.md),
+- **No pipeline** (`runner: none`, [releases from your own computer](releases-from-your-computer.md)), or **the
+  server's runner** (`runner: server`), on [GitHub](https://github.com/), [GitLab](gitlab.md),
   [Forgejo](forgejo.md) or [Gitea](gitea.md). OpsCrew installs no runner of Azure Pipelines or Bitbucket on a
   server.
 - **One server:** a server OpsCrew creates or [one you already have](own-server.md), with Docker Compose or

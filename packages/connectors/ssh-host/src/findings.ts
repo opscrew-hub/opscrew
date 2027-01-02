@@ -84,6 +84,7 @@ export function claimFindings(
     home?: HomeMode | undefined;
     publicPorts?: readonly string[] | undefined;
     mailServer?: true | undefined;
+    releasedByUser?: true | undefined;
     linuxGsmPorts?: readonly string[] | undefined;
     web?: false | undefined;
   },
@@ -101,6 +102,11 @@ export function claimFindings(
   }
   const mail = others.find((record) => record.mailServer === true);
   if (mail !== undefined) found.push(findings.mailServerHere(mail.app));
+  if (claim.releasedByUser === true && others[0] !== undefined) {
+    found.push(findings.releasedAppNotAlone(others.map((record) => record.app)));
+  }
+  const released = others.find((record) => record.releasedByUser === true);
+  if (released !== undefined) found.push(findings.releasedAppHere(released.app));
   const wanted = new Set(claim.hostnames);
   const wantedPorts = new Set([...(claim.publicPorts ?? []), ...(claim.linuxGsmPorts ?? [])]);
   for (const other of others) {
@@ -343,6 +349,16 @@ export function hostFindings(command: string) {
       code: "mail-server-here",
       message: `This server is the mail server "${app}", which needs it to itself: three of mailcow's containers can control the whole server.`,
       hint: `Choose another server for this app in \`opscrew interview\`, ${rerun}.`,
+    }),
+    releasedAppNotAlone: (apps: readonly string[]): HostFinding => ({
+      code: "released-app-not-alone",
+      message: `This server already runs ${listText(apps.map((app) => `"${app}"`))}, and an app you release yourself (environment.runner "none") must be alone on its server for now: every app there is deployed with the same login, so another one's pipeline could change what this app runs.`,
+      hint: `Give one of them a server of its own, or let a pipeline deploy this app (\`opscrew env set <environment> --runner server\`), ${rerun}.`,
+    }),
+    releasedAppHere: (app: string): HostFinding => ({
+      code: "released-app-here",
+      message: `The app "${app}" on this server is released by its user and no pipeline deploys it (environment.runner "none"), so for now it must be alone there: this app's deploys have the same login, so they could change what "${app}" runs.`,
+      hint: `Choose another server for this app in \`opscrew interview\`, or give "${app}" its pipeline back in its own project first, ${rerun}.`,
     }),
     publicPortTaken: (app: string, ports: readonly string[]): HostFinding => ({
       code: "public-port-conflict",

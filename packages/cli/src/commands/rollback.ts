@@ -382,6 +382,7 @@ export function register(program: Command, ctx: CliContext): void {
         rollback(deps, {
           ...(flags.to === undefined ? {} : { to: flags.to.trim() }),
           ...(flags.list === true ? { list: true } : {}),
+          ...(flags.planOnly === true ? { planOnly: true } : {}),
           ...(flags.resume === true ? { resume: true } : {}),
           ...(flags.deploy === true ? { deploy: true } : {}),
           ...(approve === undefined ? {} : { approveHash: approve }),

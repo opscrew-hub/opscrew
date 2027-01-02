@@ -6,6 +6,7 @@ import {
   type ProjectFacts,
   readArtifact,
   readOptionalArtifact,
+  releasedByUser,
 } from "@opscrew/plan-schema";
 import { promotesNothing } from "../shared/git-platform";
 import { environmentPaths } from "./paths";
@@ -66,9 +67,11 @@ const BRANCH_NAME = /^[A-Za-z0-9._/-]+$/;
 
 /**
  * How an environment built from `branch` gets a new version, after "is": a push builds and deploys
- * it, but on the user's own Docker Swarm it only builds it, since GitHub has no login there.
+ * it, but on the user's own Docker Swarm it only builds it, since GitHub has no login there, and
+ * where the user releases the app (`released`) it does neither.
  */
-export function builtOnPush(branch: string, ownSwarm: boolean): string {
+export function builtOnPush(branch: string, ownSwarm: boolean, released = false): string {
+  if (released) return `released from ${branch} by you, with \`opscrew release\``;
   return ownSwarm
     ? `built on each push to ${branch}, and goes live when you run \`opscrew provision\``
     : `built and deployed on each push to ${branch}`;
@@ -124,17 +127,24 @@ export function defaultBranchOf(facts: Pick<ProjectFacts, "git">): string {
  * follows it (its plan is deployed on each push to its own `cicd.branch`), since each push to it
  * would then build and deploy both. The repository's default branch ({@link defaultBranchOf} of
  * the analysis, `main` without one) is exempt: a new environment follows it unless told
- * otherwise, and promotion first has two environments follow it for a while.
+ * otherwise, and promotion first has two environments follow it for a while. An environment its user
+ * releases is deployed by no push, so it shares any branch: as the other one, and with `released` as
+ * this one.
  * @throws OpsCrewError `INVALID_INPUT` naming both environments.
  */
-export async function requireBranchFree(paths: ProjectPaths, branch: string): Promise<void> {
+export async function requireBranchFree(
+  paths: ProjectPaths,
+  branch: string,
+  released = false,
+): Promise<void> {
+  if (released) return;
   const analysis = await readOptionalArtifact("architecture", paths.files.architecture);
   if (branch === defaultBranchOf(analysis?.facts ?? { git: {} })) return;
   const name = paths.environment;
   for (const other of await environmentsOf(paths.root, paths.app)) {
     if (other === name) continue;
     const plan = await readArtifact("plan", environmentPaths(paths, other).files.plan);
-    if (followsBranch(plan) && plan.cicd.branch === branch) {
+    if (followsBranch(plan) && !releasedByUser(plan) && plan.cicd.branch === branch) {
       throw new OpsCrewError(
         "INVALID_INPUT",
         `The ${other} environment already follows ${branch}, so the ${name} environment cannot follow it too: each push to ${branch} would then build and deploy both.`,
@@ -152,8 +162,9 @@ export async function requireBranchFree(paths: ProjectPaths, branch: string): Pr
 
 /**
  * `--branch <name>` for the environment `paths` belong to: a branch the repository has on GitHub,
- * which no other environment of the app follows ({@link requireBranchFree}). Returns the branch,
- * trimmed.
+ * which no other environment of the app follows ({@link requireBranchFree}). No pipeline deploys an
+ * environment its user releases (`releasedByUser`), so the branch need only be on this computer.
+ * Returns the branch, trimmed.
  * @throws OpsCrewError `INVALID_INPUT` naming the branch, and the other environment when it
  * already follows it; `COMMAND_FAILED` when git cannot reach the remote.
  */
@@ -161,6 +172,7 @@ export async function requireBranch(
   paths: ProjectPaths,
   git: GitClient,
   requested: string,
+  released = false,
 ): Promise<string> {
   const branch = requested.trim();
   const name = paths.environment;
@@ -171,7 +183,17 @@ export async function requireBranch(
       { hint: "Name a branch of letters, digits, `.`, `_`, `/` and `-`, for example develop." },
     );
   }
-  await requireBranchFree(paths, branch);
+  await requireBranchFree(paths, branch, released);
+  if (released) {
+    if (await git.branchExists(branch)) return branch;
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `This computer's repository has no branch ${branch}, and \`opscrew release\` deploys the ${name} environment from here.`,
+      {
+        hint: `Create it first (\`git switch ${branch}\` also takes it from the Git host), or name one it has.`,
+      },
+    );
+  }
   if ((await git.remoteBranchSha(branch)) === undefined) {
     throw new OpsCrewError(
       "INVALID_INPUT",

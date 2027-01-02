@@ -38,6 +38,7 @@ import {
   isServerlessTarget,
   linuxGsmRconToken,
   publicServiceVariableNames,
+  releasedByUser,
   secretsOnServer,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
@@ -92,6 +93,7 @@ import { writePlanIfChanged } from "../shared/plan-file";
 import { mayGoBack, releaseText, runningRelease } from "../shared/running-release";
 import { type DatedRepository, keptSecretDate, readSecretDates } from "../shared/secret-dates";
 import { hasDeployment } from "../shared/server-address";
+import { startPipeline, startWorkflow } from "../shared/start-run";
 import { type EncryptedEnvNames, readEncryptedEnvNames } from "../shared/values-file";
 import { bucketKeyVariable, type RecordedValues, readAppValues, writeAppValues } from "./record";
 import {
@@ -131,7 +133,7 @@ export interface CheckedChange {
 }
 
 /** The plan's variable `name`, if any. */
-function variableOf(plan: DeployPlan, name: string) {
+export function variableOf(plan: DeployPlan, name: string) {
   return plan.app.env.find((variable) => variable.name === name);
 }
 
@@ -147,7 +149,7 @@ function elsewhere(plan: DeployPlan): string | undefined {
 }
 
 const nothing = (message: string) => `${message} Nothing was changed.`;
-const refuse = (message: string, hint?: string) =>
+export const refuse = (message: string, hint?: string) =>
   new OpsCrewError("INVALID_INPUT", nothing(message), hint ? { hint } : {});
 const stop = (message: string, hint: string) =>
   new OpsCrewError("PHASE_PRECONDITION", nothing(message), { hint });
@@ -401,7 +403,7 @@ export async function checkValueChange(
 }
 
 /** One secret this change sets (with its value) or deletes. */
-type SecretChange = SecretPlace & { value?: string };
+export type SecretChange = SecretPlace & { value?: string };
 
 /**
  * The record with the change applied: each changed value where the plan puts it now (the build's
@@ -410,7 +412,7 @@ type SecretChange = SecretPlace & { value?: string };
  * stores that side's secret again without it. Names the change doesn't touch stay where they are
  * until they are set again or the environment is provisioned.
  */
-function changedRecord(
+export function changedRecord(
   plan: DeployPlan,
   record: RecordedValues,
   set: Readonly<Record<string, string>>,
@@ -429,7 +431,7 @@ function changedRecord(
 }
 
 /** `values` with the bucket's key in its variables, as provision gives the app them. */
-function withBucketKey(
+export function withBucketKey(
   plan: DeployPlan,
   values: RecordedValues,
   login: StorageLogin | undefined,
@@ -460,7 +462,7 @@ function buildPart(plan: DeployPlan, values: Record<string, string>, secret: boo
  * @throws OpsCrewError `PHASE_PRECONDITION` when this computer lacks a service's password, which a
  * copy's env file has too.
  */
-async function serverSecrets(
+export async function serverSecrets(
   deps: Pick<PhaseDeps, "paths">,
   plan: DeployPlan,
   before: RecordedValues,
@@ -501,9 +503,13 @@ async function serverSecrets(
     [DEPLOY_SECRETS.buildSecrets, true],
   ] as const) {
     const text = buildLinesText(buildPart(plan, after.build, secret));
-    if (text !== buildLinesText(buildPart(plan, before.build, secret))) {
+    if (text === buildLinesText(buildPart(plan, before.build, secret))) continue;
+    if (!releasedByUser(plan)) {
       // The build job reads them outside any GitHub environment: repository secrets.
       changes.push({ name: deploySecretName(plan, name), value: text });
+    } else if (secret) {
+      // A release's build reads the secret ones on the server; the public ones go with each release.
+      changes.push({ ...deploySecretPlace(plan, name), value: text });
     }
   }
   return changes;
@@ -602,7 +608,7 @@ function siteSecrets(
 }
 
 /** The plan's `app.env` with the removed names out and the new names in (`source: user`). */
-function changedPlan(plan: DeployPlan, names: ValueNames): DeployPlan {
+export function changedPlan(plan: DeployPlan, names: ValueNames): DeployPlan {
   const added = names.set
     .filter((name) => variableOf(plan, name) === undefined)
     .map((name) => ({ name, secret: names.plain !== true, source: "user" as const }));
@@ -864,7 +870,10 @@ export async function changeAppValues(
   }
   deps.reporter.step(`Starting ${workflowFile} on ${branch}, which ${deploys}`);
   const dispatch = (inputs: Record<string, string>) =>
-    github.api.dispatchWorkflow(
+    startWorkflow(
+      deps,
+      nextPlan,
+      github.api,
       github.owner,
       github.repo,
       workflowFile,
@@ -1144,7 +1153,7 @@ export async function changePlatformAppValues(
       next: `Start ${plan.cicd.workflowPath} on ${branch} at ${setup.platform.displayName} to deploy with them, or wait for the next deploy.`,
     },
     () =>
-      setup.client.triggerPipeline(setup.remote, {
+      startPipeline(deps, nextPlan, setup.client, setup.remote, {
         ref: branch,
         workflowFile: plan.cicd.workflowPath,
       }),

@@ -48,7 +48,7 @@ export function encryptedPathSchema(message: string) {
 export interface EncryptedEnvFileFields {
   environment?:
     | {
-        runner: "github" | "server" | "local" | "host";
+        runner: "github" | "server" | "local" | "host" | "none";
         previews?: unknown;
         encryptedEnvFile?: string | undefined;
       }
@@ -98,7 +98,11 @@ export function checkDecryptsOnRunner(
     return;
   }
   const { runner } = environment;
-  if (runner !== "server" && runner !== "host") {
+  if (runner === "none") {
+    issue(
+      `requires environment.runner "server" or "host", not "none" yet: a deploy job's runner decrypts these files, and with "none" no such job runs; put their values in the app's variables, or ${remove}`,
+    );
+  } else if (runner !== "server" && runner !== "host") {
     issue(
       runner === "local"
         ? `requires environment.runner "server" or "host", not "local": the local runner deploys to this computer's Docker and has no runner key for encrypted deploy files; set environment.runner to "server" or "host", or ${remove}`

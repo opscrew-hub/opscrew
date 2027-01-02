@@ -365,6 +365,7 @@ import {
   requireMailServerProvider,
   requireMailServerSize,
 } from "./mail-server";
+import { releaseSummary, requireAloneOnServer } from "./no-runner";
 import { checkNpmTokens, imageNpmTokens, NPM_TOKEN_FORM } from "./npm-tokens";
 import { buildDesignOptionSet, lowHeadroomText, minimumMonthlyCost } from "./options";
 import {
@@ -541,7 +542,7 @@ export interface RunDesignOptions extends PlacementOptions {
    */
   environment?: Pick<
     NonNullable<DeployPlan["environment"]>,
-    "deploySource" | "runner" | "runnerHost" | "build" | "previews"
+    "deploySource" | "runner" | "runnerHost" | "build" | "previews" | "secrets"
   >;
   /** A new preview environment's Cloudflare zone and chosen server type (`opscrew env add`). */
   preview?: PreviewDesignInput;
@@ -3047,6 +3048,7 @@ async function design(
     const [other, ...others] = (ownServer?.apps ?? [])
       .filter((app) => app.name !== plan.app.name)
       .map((app) => app.name);
+    if (other !== undefined) requireAloneOnServer(plan, [other, ...others]);
     if (shares === undefined && other !== undefined) warn(sharedAccessWarning(other, ...others));
   }
   // A Raspberry Pi whose data would live on an SD card: warned of, never refused.
@@ -3565,7 +3567,11 @@ async function design(
     appFiles: readAppFiles(deps, plan),
     ...(checkRepo.public === undefined ? {} : { isPublic: checkRepo.public }),
   });
-  const encryptedEnvLines = [...encryptedEnv.lines, ...serverSecretsSummary(plan)].map(say);
+  const encryptedEnvLines = [
+    ...encryptedEnv.lines,
+    ...releaseSummary(plan),
+    ...serverSecretsSummary(plan),
+  ].map(say);
   for (const line of encryptedEnvLines) reporter.info(line);
   for (const warning of encryptedEnv.warnings) warn(warning);
   // Constitution v1.14.0 / ADR 0043 D7: surface who on the server can exceed game-agent bounds

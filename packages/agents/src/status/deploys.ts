@@ -8,7 +8,7 @@ import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import { errorText, isUserFacingError, OpsCrewError } from "@opscrew/core";
 import { appDir } from "@opscrew/iac-templates";
-import { type DeployPlan, isServerlessProvider } from "@opscrew/plan-schema";
+import { type DeployPlan, isServerlessProvider, releasedByUser } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
 import { followsBranch } from "../environments/branches";
@@ -34,6 +34,7 @@ import { ghcrPackage } from "../shared/github";
 import { mayGoBack } from "../shared/running-release";
 import { sections } from "../shared/server-output";
 import { CONTROLLERS_READ_SNIPPET } from "./controllers";
+import { type LastRelease, releasedDeploys } from "./released";
 import { appServerCommand } from "./resources";
 import type { ComponentStatusOptions } from "./run";
 
@@ -45,6 +46,8 @@ export interface DeployState {
   previous?: VersionView;
   /** Its entry in `OPSCREW_DEPLOY_PAUSED`; absent when its deploys are on. */
   paused?: DeployPause;
+  /** How the last run of `opscrew release` or `opscrew rollback` stands, where the user releases it. */
+  lastRelease?: LastRelease;
 }
 
 /**
@@ -232,9 +235,10 @@ function versionWords(image: string, view: VersionView | undefined): string {
 /**
  * True when its workflow deploys the environment on its own: every target but this computer
  * without the local runner, the user's own Docker Swarm (where only `opscrew provision` deploys),
- * and no mail server, which has no workflow.
+ * and no mail server, which has no workflow, nor an app that the user releases (feature 123).
  */
 export function deploysOnTheirOwn(plan: DeployPlan): boolean {
+  if (releasedByUser(plan)) return false;
   if (plan.mailServer !== undefined) return false;
   if (plan.target.provider === "own" && plan.target.swarm === true) return false;
   return plan.target.provider !== "localhost" || plan.environment?.runner === "local";
@@ -259,7 +263,11 @@ function pauseLines(
 ): string[] {
   const branch = plan.cicd.branch;
   if (pause === undefined) {
-    return [`  Deploys: on${pushesDeploy(plan) ? ` (each push to ${branch} deploys)` : ""}`];
+    return [
+      releasedByUser(plan)
+        ? `  Deploys: yours, with \`opscrew release${flag}\``
+        : `  Deploys: on${pushesDeploy(plan) ? ` (each push to ${branch} deploys)` : ""}`,
+    ];
   }
   const since = formatUtc(pause.since);
   if (pause.reason === "postgres-rebuild")
@@ -483,6 +491,7 @@ export async function deployStateReport(
   options: ComponentStatusOptions & { check?: () => Promise<void> } = {},
   components: ComponentsRead = "read",
 ): Promise<{ lines: string[]; deploys?: DeployState; controllersOutput?: string }> {
+  if (releasedByUser(plan)) return releasedStateReport(deps, plan, options, components);
   const early = components === "not-read" && (await mayGoBack(deps.paths, plan));
   let source = versionSource(plan, components, early);
   let allowed = true;
@@ -550,6 +559,29 @@ export async function deployStateReport(
     deploys,
     ...(controllersOutput === undefined ? {} : { controllersOutput }),
   };
+}
+
+/** {@link deployStateReport} where the user releases the app (feature 123). */
+async function releasedStateReport(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  options: ComponentStatusOptions & { check?: () => Promise<void> },
+  components: ComponentsRead,
+): Promise<{ lines: string[]; deploys?: DeployState }> {
+  const head = "Deploys (read from the server now):";
+  const allowed = await (options.check?.() ?? Promise.resolve()).then(
+    () => true,
+    (error: unknown) => {
+      if (!isUserFacingError(error)) throw error;
+      return false;
+    },
+  );
+  if (!allowed || components === "failed") {
+    return { lines: [head, "  OpsCrew did not read them, for the same reason as the components."] };
+  }
+  const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+  const { lines, ...deploys } = await releasedDeploys(deps, plan, flag, options.services);
+  return { lines: [head, ...lines].map((line) => deps.redactor.redact(line)), deploys };
 }
 
 /** Whether the deploys of an app in the user's cluster are paused: only a pause on GitHub can be. */

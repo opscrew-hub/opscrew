@@ -8,9 +8,11 @@ import {
   type DeployPlan,
   hasPublicAdminPorts,
   linuxGsmOf,
+  releasedByUser,
   servicesOn,
   snapshotOffsiteOf,
 } from "@opscrew/plan-schema";
+import { isBuildValue } from "../docker/stacks";
 import { caddyDnsModule } from "../edge";
 import { usesSharedOriginHeader } from "../predicates";
 import type { RuntimeContext } from "../runtime";
@@ -81,6 +83,20 @@ export function nativeGameUploads(plan: DeployPlan, ctx: RuntimeContext): boolea
  * too, or the deploy stops before it changes anything.
  */
 export function storedDeployValues(plan: DeployPlan, ctx: RuntimeContext): DeployValue[] {
+  return [...deployJobValues(plan, ctx), ...releaseBuildValues(plan)];
+}
+
+/**
+ * The build's secret values, which only the build of a release on the server reads (feature 123):
+ * with a pipeline they are at the Git host, whose machines build. None without such a value.
+ */
+export function releaseBuildValues(plan: DeployPlan): DeployValue[] {
+  const secret = plan.app.env.some((value) => value.secret && isBuildValue(value));
+  return releasedByUser(plan) && secret ? [{ name: DEPLOY_SECRETS.buildSecrets }] : [];
+}
+
+/** {@link storedDeployValues} without what only a build reads. */
+export function deployJobValues(plan: DeployPlan, ctx: RuntimeContext): DeployValue[] {
   const uploads = linuxGsmOf(plan) === undefined || nativeGameUploads(plan, ctx);
   return [...(uploads ? uploadValues(plan, ctx) : []), ...nativeGameAgentValues(plan)];
 }

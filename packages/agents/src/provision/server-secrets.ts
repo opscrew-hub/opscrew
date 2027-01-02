@@ -17,7 +17,7 @@ import {
   probePrivilege,
   readDeploySecrets,
 } from "@opscrew/connector-ssh-host";
-import type { PhaseName, RemoteExec } from "@opscrew/contracts";
+import type { ApprovalRecord, PhaseName, RemoteExec } from "@opscrew/contracts";
 import { isForbidden, listText, OpsCrewError, writeFileAtomic } from "@opscrew/core";
 import { EDGE_PROVIDERS } from "@opscrew/edge-providers";
 import { deploySecretName, deploySecretNamesFor, githubEnvironment } from "@opscrew/iac-templates";
@@ -25,6 +25,7 @@ import {
   APP_SERVER,
   type DeployPlan,
   isCloudProvider,
+  releasedByUser,
   secretsOnServer,
 } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
@@ -43,6 +44,7 @@ import {
   type HostPlanOutcome,
   type HostPlanStep,
 } from "../shared/host-plan";
+import { onlyOthersPipelines } from "../shared/own-pipeline";
 import {
   endStoreMove,
   keepStoreVersion,
@@ -57,13 +59,30 @@ import { readSecretsRecord } from "./secrets";
 import { platformScope } from "./shared-secrets";
 import type { ProvisionServices } from "./types";
 
+/** The limit that goes with the server's runner ({@link serverSecretsLimits}). */
+const RUNNER_LIMIT =
+  "It doesn't stop whoever can change what the server's runner runs, such as anyone who can push to the deployed branch: their job can read the same secrets on the server.";
+
 /** What keeping the deploy secrets on the app's server does and doesn't do, before the user chooses. */
 export const SERVER_SECRETS_LIMITS: readonly string[] = [
   "It stops anyone from reading the app's secrets in the Git host's storage, backups or settings.",
-  "It doesn't stop whoever can change what the server's runner runs, such as anyone who can push to the deployed branch: their job can read the same secrets on the server.",
+  RUNNER_LIMIT,
   "It doesn't keep them from another app on the same server: OpsCrew deploys every app there with the login deploy, so another app's deploy key, runner or repository can read them too.",
   "It doesn't undo what was at the Git host before: whoever read a secret there still knows it until you replace it.",
 ];
+
+/**
+ * {@link SERVER_SECRETS_LIMITS} as `plan`'s environment has them: without a runner (feature 123) no
+ * job can read the secrets there, but what its user releases can.
+ */
+export function serverSecretsLimits(plan: Pick<DeployPlan, "environment">): readonly string[] {
+  if (!releasedByUser(plan)) return SERVER_SECRETS_LIMITS;
+  return SERVER_SECRETS_LIMITS.map((limit) =>
+    limit === RUNNER_LIMIT
+      ? "It doesn't stop the code you release from reading them: each release runs on the server with these secrets."
+      : limit,
+  );
+}
 
 /** Where the Git host is asked which secrets it has, by their names. */
 export type ServerSecretsSource =
@@ -91,10 +110,11 @@ function providerTokens(plan: DeployPlan): string[] {
  * Checks at the Git host what would undo `environment.secrets: server`, before anything is changed;
  * nothing for any other plan. A stored recovery key is refused: it opens the committed recovery
  * copy, which holds the same values. A provider's token stored for runs of OpsCrew is warned of by its
- * name. Both are looked for in the repository and in the deploy's own environment there; an
- * organisation's or a group's secrets, and another environment's, aren't seen.
- * @throws OpsCrewError `PHASE_PRECONDITION` with a stored recovery key; the host's own error when it
- * can't say whether the repository has one.
+ * name, and refused too where no pipeline deploys the app (FR-12302). Both are looked for in the
+ * repository and in the deploy's own environment there; an organisation's or a group's secrets, and
+ * another environment's, aren't seen.
+ * @throws OpsCrewError `PHASE_PRECONDITION` with a stored recovery key, or such a token; the host's own
+ * error when it can't say whether the repository has one.
  */
 export async function requireServerSecrets(
   deps: Pick<PhaseDeps, "reporter">,
@@ -143,6 +163,16 @@ export async function requireServerSecrets(
   for (const name of providerTokens(plan)) {
     const place = await placeOf(name);
     if (place !== undefined) stored.push(`${name}${place}`);
+  }
+  if (releasedByUser(plan) && stored.length > 0) {
+    const them = stored.length === 1 ? "it" : "them";
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${repository} on ${host} has ${listText(stored)}. Whoever takes over ${host} can change the app's server with ${them}, which environment.runner "none" is there to prevent. Nothing was changed.`,
+      {
+        hint: `Keep ${them} on your own computer, delete ${them} on ${host}, then run the command again.`,
+      },
+    );
   }
   if (unread) {
     deps.reporter.warn(
@@ -205,7 +235,18 @@ export interface ServerSecretsWrite {
   command: string;
   phase: PhaseName;
   planOnly?: boolean | undefined;
+  /**
+   * Another approval covers the write: nothing is asked here. It binds {@link ApprovedStoreWrite.hash}
+   * and shows {@link ApprovedStoreWrite.details}, and {@link ApprovedStoreWrite.write} gets it.
+   */
+  covered?: true | undefined;
   services?: ServerSecretsServices | undefined;
+}
+
+/** The approval that covers a write, and the hash it is bound to. */
+export interface CoveringApproval {
+  approval: ApprovalRecord;
+  approvedAs: string;
 }
 
 export interface ServerSecretsResult extends HostPlanOutcome {
@@ -220,8 +261,10 @@ export interface ApprovedStoreWrite {
   changes: boolean;
   /** The version id the store has once it is written. */
   version: string;
-  /** With `planOnly`, nothing is written. */
-  write(): Promise<ServerSecretsResult>;
+  /** With `covered`: what the covering approval shows; empty when nothing changes. */
+  details: string;
+  /** With `planOnly`, nothing is written. With `covered`, only under the approval that covers it. */
+  write(covering?: CoveringApproval): Promise<ServerSecretsResult>;
 }
 
 /** The ids of changes that aren't applied yet, and a store the user said may be replaced. */
@@ -343,7 +386,9 @@ export async function approveServerSecrets(
   }
   const { afterwards } = write;
   if (afterwards === undefined) {
-    return { first: { ...first, write: () => first.write().then(done(deps, write)) } };
+    return {
+      first: { ...first, write: (covering) => first.write(covering).then(done(deps, write)) },
+    };
   }
   const names = Object.keys(afterwards);
   const second = await approveWrite(
@@ -358,7 +403,10 @@ export async function approveServerSecrets(
     },
     { ...write, values: afterwards, remove: [] },
   );
-  return { first, second: { ...second, write: () => second.write().then(done(deps, write)) } };
+  return {
+    first,
+    second: { ...second, write: (covering) => second.write(covering).then(done(deps, write)) },
+  };
 }
 
 /** The pending ids go once the command's last write is made. */
@@ -413,7 +461,7 @@ async function approveWrite(
     intro: [
       ...(write.intro ?? []),
       "The deploy secrets stay on the app's own server; the plan below names them without their values.",
-      ...SERVER_SECRETS_LIMITS,
+      ...serverSecretsLimits(plan),
     ],
     server: "the server",
     planOf: "the app's deploy secrets",
@@ -421,6 +469,7 @@ async function approveWrite(
     command,
     phase: write.phase,
     ...(planOnly === true ? { planOnly: true } : {}),
+    ...(write.covered === true ? { covered: true } : {}),
     secrets: async () => ({
       deploySecrets: Object.fromEntries(
         deploySecretsToSend(hostPlan).map((name) => [name, values[name] ?? ""]),
@@ -434,11 +483,18 @@ async function approveWrite(
     hash: approved.hash,
     changes,
     version,
+    details: approved.details ?? "",
     names: [
       ...new Set([...change.given, ...kept.filter((name) => change.keep.includes(name))]),
     ].sort(),
-    write: async () => {
-      const outcome = await applyApprovedHostPlan(deps, step, approved);
+    write: async (covering) => {
+      if (write.covered === true && changes && covering === undefined) {
+        throw new Error("A covered write of the deploy secrets needs the approval that covers it.");
+      }
+      const outcome = await applyApprovedHostPlan(deps, step, {
+        ...approved,
+        ...(write.covered === true && changes ? covering : {}),
+      });
       if (changes && planOnly !== true) {
         // By the server's clock, so no two computers' clocks are compared.
         const now = await readDeploySecrets(remote, app, {}, privilege).catch(() => undefined);
@@ -465,19 +521,25 @@ function newerStore(command: string): OpsCrewError {
   );
 }
 
+/** The secrets a deploy of `plan` reads at the Git host: none where no pipeline deploys the app. */
+export function namesAtHost(plan: DeployPlan): string[] {
+  if (releasedByUser(plan)) return [];
+  return deploySecretNamesFor(plan).map((name) => deploySecretName(plan, name));
+}
+
 /** The names the record of this computer says the Git host has though `plan` keeps them on the server. */
 export async function recordedHostCopies(
   deps: Pick<PhaseDeps, "paths">,
   plan: DeployPlan,
 ): Promise<string[] | undefined> {
-  const stay = new Set(deploySecretNamesFor(plan).map((name) => deploySecretName(plan, name)));
+  const stay = new Set(namesAtHost(plan));
   return (await readSecretsRecord(deps))?.names.filter((name) => !stay.has(name));
 }
 
 /**
  * Whose deploy secrets the pipeline on the deploy branch reads, as the Git host has it: the app's
- * server's `store`, the Git `host`'s, or `none` without a pipeline there; `undefined` when the branch
- * can't be read.
+ * server's `store`, the Git `host`'s, or `none` without a pipeline of this environment there;
+ * `undefined` when the branch can't be read.
  */
 async function branchReads(
   deps: Pick<PhaseDeps, "paths" | "runner">,
@@ -488,7 +550,17 @@ async function branchReads(
   if (sha === undefined) return undefined;
   const pipeline = await readWorkflowScripts(plan, read);
   if (pipeline === undefined) return "none";
+  const file = (await read(plan.cicd.workflowPath)) ?? "";
+  if (onlyOthersPipelines(plan, file)) return "none";
   return pipeline.includes(DEPLOY_SECRETS_STORE) ? "store" : "host";
+}
+
+/** Whether the deploy branch, as the Git host has it, has the plan's pipeline; `undefined` unread. */
+export async function branchHasPipeline(
+  ...of: Parameters<typeof branchReads>
+): Promise<boolean | undefined> {
+  const reads = await branchReads(...of);
+  return reads === undefined ? undefined : reads !== "none";
 }
 
 /**
@@ -522,7 +594,9 @@ async function requireMovedOver(
     new OpsCrewError("PHASE_PRECONDITION", `${why} Nothing was changed.`, {
       hint: `${hint}, then run the command again.`,
     });
-  if (look.used === undefined && !noneRecorded) {
+  // A release reads the server's set alone: only a pipeline that is still there can bring one back.
+  const released = releasedByUser(plan);
+  if (!released && look.used === undefined && !noneRecorded) {
     throw refusal(
       "No deploy has read the deploy secrets on the app's own server yet, so the next one may still use the Git host's copies, with the old value.",
       "Merge OpsCrew's pull request and let the deploy pass",
@@ -531,17 +605,20 @@ async function requireMovedOver(
   // The plan schema refuses a promoted environment, so its pipeline is on its own branch.
   const reads = await branchReads(deps, plan, plan.cicd.branch);
   if (reads === "store" || (noneRecorded && reads !== "host")) return;
+  if (released && reads === "none") return;
   if (reads === undefined) {
     throw refusal(
       "OpsCrew couldn't read the deploy branch to see that its pipeline reads the deploy secrets on the app's own server, and not the Git host's copies, with the old value.",
-      "Check that `git fetch` works here",
+      released
+        ? "Run it on the computer that made the move off the pipeline, which has a record of what is left at the Git host. Or reach the Git host from here: `git fetch` has to work"
+        : "Check that `git fetch` works here",
     );
   }
   throw refusal(
     reads === "none"
       ? "The deploy branch has no pipeline that reads the deploy secrets on the app's own server yet, and the Git host still has copies with the old value."
       : "The deploy branch's pipeline still reads the Git host's copies of the deploy secrets, so the next deploy would bring the old value back.",
-    `Run \`opscrew provision${await flagsOf(deps)}\`, merge its pull request and let the deploy pass`,
+    `Run \`opscrew provision${await flagsOf(deps)}\`, merge its pull request${released ? ", which removes that pipeline" : " and let the deploy pass"}`,
   );
 }
 

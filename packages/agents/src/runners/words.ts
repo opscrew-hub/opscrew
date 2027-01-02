@@ -35,7 +35,7 @@ export function planFile(plan: Pick<DeployPlan, "app" | "environment">): string 
  * environments are not read (drift's and verify's sync renderers). Prefer {@link planWhere}, which
  * also names `--env prod` beside other environments.
  */
-export function namedEnvironmentFlag(plan: DeployPlan): string {
+export function namedEnvironmentFlag(plan: Pick<DeployPlan, "environment">): string {
   const name = plan.environment?.name;
   return name === undefined ? "" : ` --env ${name}`;
 }
@@ -120,5 +120,6 @@ export function deployJobPlace(
 ): string {
   if (runner === "host") return `the runner machine ${machine}`;
   if (runner === "github") return pipelinePlace(cicd);
+  if (runner === "none") return "your own computer, with `opscrew release`";
   return `a runner on ${runner === "server" ? "the server" : "this computer"}`;
 }

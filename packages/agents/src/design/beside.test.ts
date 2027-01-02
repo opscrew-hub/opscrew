@@ -2,7 +2,12 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { AppRecord } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
-import { type Requirements, readArtifact, writeArtifact } from "@opscrew/plan-schema";
+import {
+  DeployPlanSchema,
+  type Requirements,
+  readArtifact,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { EDGE_READ_MARK } from "../provision/origin-tls";
 import { recordServerAddress } from "../shared";
@@ -111,6 +116,28 @@ describe("the first app's design beside other apps' websites (108)", () => {
     expect(deps.reporter.text()).toContain("keeps target.sharedWeb: cloudflare, as before");
 
     expect((await redesign(deps, [])).plan.target).not.toHaveProperty("sharedWeb");
+  });
+
+  it("refuses another app on the server of an app its user releases (123)", async () => {
+    const deps = await deployedBot();
+    const { plan } = await redesign(deps, []);
+    const environment = { deploySource: { from: "main" }, runner: "none", secrets: "server" };
+    const released = DeployPlanSchema.parse({ ...plan, environment });
+    await writeArtifact("plan", deps.paths.files.plan, released);
+    const before = await readFile(deps.paths.files.plan, "utf8");
+    const error = await redesign(deps, [site("public")]).then(
+      () => undefined,
+      (thrown: unknown) => thrown as Error & { code: string },
+    );
+    expect(error?.code).toBe("PHASE_PRECONDITION");
+    expect(error?.message).toContain(`This app's server also runs "blog"`);
+    expect(await readFile(deps.paths.files.plan, "utf8")).toBe(before);
+
+    await redesign(deps, undefined);
+    expect(deps.reporter.text()).toContain("this app must be alone there");
+    const alone = await redesign(deps, []);
+    expect(alone.plan.environment).toEqual(environment);
+    expect(alone.lines.join("\n")).toContain("Releases: from your own computer");
   });
 
   /** The bot gets a website of its own: it declares a port in place of its health check. */

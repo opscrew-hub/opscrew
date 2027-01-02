@@ -448,6 +448,14 @@ function sealsImage(plan: DeployPlan): boolean {
 }
 
 /**
+ * What the seal adds to the image of a plan that builds from a Dockerfile, for a build that is one
+ * with it (`opscrew release`, feature 123): none when the Dockerfile has it already.
+ */
+export function dockerfileSeal(plan: DeployPlan): string[] {
+  return sealsImage(plan) ? [...supercronicSeal(plan), ...keptFoldersSeal(plan)] : [];
+}
+
+/**
  * `generated-dockerfile` and `own-dockerfile` (and a plan without a builder yet). OpsCrew's own
  * Dockerfile already holds supercronic when the plan has cron jobs, and the SQLite folder; the
  * user's own one builds `build-<commit>` instead, and the seal adds them and the kept folder. With

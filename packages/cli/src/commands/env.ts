@@ -9,8 +9,9 @@ import {
   listEnvironments,
   pipelineBuilds,
   previewRunnerRefusal,
+  releaseSummary,
   removeEnvironment,
-  SERVER_SECRETS_LIMITS,
+  serverSecretsLimits,
   setEnvironment,
 } from "@opscrew/agents";
 import {
@@ -26,6 +27,7 @@ import {
   DeployProviderSchema,
   type EncryptedFileMount,
   readArtifact,
+  releasedByUser,
   requireWebProcess,
   secretsOnServer,
 } from "@opscrew/plan-schema";
@@ -244,7 +246,9 @@ export function environmentTable(environments: readonly EnvironmentSummary[]): s
         ? `promoted from ${env.from}`
         : env.ownSwarm
           ? `built on each push to ${env.branch}, live with \`opscrew provision\``
-          : `each push to ${env.branch}`,
+          : env.runner === "none"
+            ? `from ${env.branch}, with \`opscrew release\``
+            : `each push to ${env.branch}`,
       deployJobPlace(env.runner, env.runnerHost, env.cicd),
       env.deployed ? "yes" : "no",
     ]),
@@ -264,6 +268,8 @@ function settingLine(
 ): string {
   const environment = plan.environment;
   if (changed === "runner") {
+    const released = releaseSummary(plan);
+    if (released.length > 0) return released.join("\n");
     const place = deployJobPlace(
       environment?.runner ?? "github",
       environment?.runnerHost?.name,
@@ -281,7 +287,7 @@ function settingLine(
       ? `The ${name} environment follows ${plan.cicd.branch} once it is built from main again (\`opscrew env set ${name}${flag} --from main\`); until then only \`opscrew promote${flag} --to ${name}\` deploys it.`
       : `The ${name} environment is deployed only by \`opscrew promote${flag} --to ${name}\`, with the image ${source.source} runs.`;
   }
-  return `The ${name} environment is ${builtOnPush(plan.cicd.branch, isOwnSwarmPlan(plan))}.`;
+  return `The ${name} environment is ${builtOnPush(plan.cicd.branch, isOwnSwarmPlan(plan), releasedByUser(plan))}.`;
 }
 
 /** Warning printed whenever HTTP Basic Auth or Cloudflare Access is turned on. */
@@ -524,7 +530,7 @@ async function set(ctx: CliContext, name: string, flags: SetFlags) {
       ? []
       : [
           `The ${name} environment's deploy secrets stay on its own server, not at the Git host.`,
-          ...SERVER_SECRETS_LIMITS,
+          ...serverSecretsLimits(plan),
         ]),
     ...(hasEncryptedEnvFile
       ? [
@@ -575,8 +581,8 @@ function addRunnerOptions(command: Command): Command {
     .addOption(
       new Option(
         "--runner <where>",
-        "Where its deploy job runs: github (GitHub's machines, the default), server, local (this computer) or host (a runner machine of yours)",
-      ).choices(["github", "server", "local", "host"]),
+        "Where its deploy job runs: github (GitHub's machines, the default), server, local (this computer), host (a runner machine of yours) or none (no pipeline deploys: you release it from your own computer; `env set` takes it with --secrets server)",
+      ).choices(["github", "server", "local", "host", "none"]),
     )
     .option(
       "--runner-host <name>",
@@ -722,7 +728,7 @@ export function register(program: Command, ctx: CliContext): void {
     .addOption(
       new Option(
         "--secrets <where>",
-        "Where its deploy secrets are kept: server (on the app's own server, not at the Git host; needs --runner server)",
+        "Where its deploy secrets are kept: server (on the app's own server, not at the Git host; needs --runner server or none)",
       ).choices(["server"]),
     );
   addRunnerOptions(addAppOption(setting)).action((name: string, flags: SetFlags) =>

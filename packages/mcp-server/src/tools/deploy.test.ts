@@ -33,6 +33,7 @@ import {
   mailPlan,
   projectRunner,
   readyRemote,
+  releasedPlan,
   SERVER_IPV4,
   testKeyMaker,
   testPlan,
@@ -440,6 +441,34 @@ describe.skipIf(!findExecutable("git"))(
         "Next: once the branch is pushed, merge its pull request to deploy, then call opscrew_verify.",
       );
       expect(unpushed).not.toContain("nothing was committed");
+    });
+
+    it("opscrew_apply names the user's own release where no pipeline deploys the app (123)", async () => {
+      const outcomes = [
+        { applied: false, outputs: {}, branch: "main", base: "main", prUrl: PR_URL },
+        { applied: false, outputs: {}, branch: "main", base: "main", published: false },
+      ];
+      const h = await connect({
+        elicit: approveAll,
+        tools: {
+          runProvision: async (phase, options) =>
+            options?.planOnly === true
+              ? runProvision(phase, options)
+              : (outcomes.shift() ?? { applied: false, outputs: {} }),
+        },
+      });
+      const planHash = dataOf(await h.call("opscrew_plan")).planHash as string;
+      await writeArtifact("plan", path.join(h.root, "opscrew", "plan.yaml"), releasedPlan());
+
+      const open = textOf(await h.call("opscrew_apply", { planHash }));
+      expect(open).toContain("writes them on the app's server");
+      expect(open).not.toContain("stores the GitHub Actions secrets");
+      expect(open).toContain(
+        "Then: merge the pull request (that deploys nothing) and pull it, then ask the user to run `npx opscrew release` in a terminal, which no tool does, then call opscrew_verify.",
+      );
+      const merged = textOf(await h.call("opscrew_apply", { planHash }));
+      expect(merged).toContain("Then: ask the user to run `npx opscrew release` in a terminal");
+      expect(merged).not.toContain("merge");
     });
 
     it("refuses when the user declines and names the terminal command, never its --approve", async () => {

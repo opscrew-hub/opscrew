@@ -353,6 +353,11 @@ export function environmentQuestions(
           hint: "a server OpsCrew creates or your own; GitHub then never connects to it over SSH",
         },
         { value: "local", label: "On a runner on this computer", hint: "this computer only" },
+        {
+          value: "none",
+          label: "Nowhere: I release it from my own computer",
+          hint: "no pipeline deploys, and its deploy secrets stay on its server; one server with this app alone on it",
+        },
         ...(machines.length > 0
           ? [
               {
@@ -808,7 +813,7 @@ export async function addEnvironment(
   if (ask === undefined && proposal !== undefined) {
     const how =
       deploySource.from === "main"
-        ? `is ${builtOnPush(wanted ?? prodPlan.cicd.branch, isOwnSwarmPlan(prodPlan))}`
+        ? `is ${builtOnPush(wanted ?? prodPlan.cicd.branch, isOwnSwarmPlan(prodPlan), text(answers, "runner") === "none")}`
         : `is promoted from ${deploySource.source}`;
     const instead =
       deploySource.from === "main" && wanted !== proposal.branch
@@ -829,12 +834,18 @@ export async function addEnvironment(
     },
     { provider: requirements.provider, deploySource },
   );
+  // Without a pipeline a release reads the deploy secrets from the server (feature 123).
+  const environment = {
+    deploySource,
+    ...runner,
+    ...(runner.runner === "none" ? { secrets: "server" as const } : {}),
+  };
   // What the Git host can't have, and what it needs, before anything is asked, reached or written.
   const requireGitHost = (tunnel: boolean) =>
     requireEnvironmentsGitHost(deps, {
       requirements,
       like: prodPlan,
-      environment: { deploySource, ...runner },
+      environment,
       tunnel,
       setFlags: options.design?.setFlags,
       command: `opscrew env add ${name}${app}`,
@@ -845,7 +856,9 @@ export async function addEnvironment(
     await requireMachineFits(paths, runner, { provider: requirements.provider, arch: "amd64" });
   }
   const branch =
-    wanted === undefined ? undefined : await requireBranch(paths, gitClient(deps), wanted);
+    wanted === undefined
+      ? undefined
+      : await requireBranch(paths, gitClient(deps), wanted, runner.runner === "none");
   const cloudflareDomain =
     requirements.dnsProvider === "cloudflare" && requirements.domain !== undefined;
   const domain = requirements.domain === undefined ? {} : { domain: requirements.domain };
@@ -986,7 +999,7 @@ export async function addEnvironment(
   const design = await runDesign(deps, {
     ...options.design,
     ...(inspected !== undefined ? { ownServer: inspected } : {}),
-    environment: { deploySource, ...runner },
+    environment,
     ...(branch !== undefined ? { branch } : {}),
   }).catch(async (error: unknown) => {
     // Only the design shows that this computer can't build the image itself.

@@ -8,11 +8,13 @@ import { errorText, listText, OpsCrewError } from "@opscrew/core";
 import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import { isOwnSwarmPlan } from "@opscrew/iac-templates";
 import {
+  APP_SERVER,
   type DeployPlan,
   isManagedCloudProvider,
   onGitHub,
   onOneServer,
   readArtifact,
+  releasedByUser,
 } from "@opscrew/plan-schema";
 import { refuseBesideBenchmark } from "../benchmark/refusal";
 import type { PhaseDeps } from "../context";
@@ -27,8 +29,10 @@ import { runningDeploy } from "../shared/deploy-pause";
 import type { GitPlatformTarget } from "../shared/git-platform";
 import { hostDeploy } from "../shared/host-deploy";
 import { notOnManagedCloud } from "../shared/managed-cloud";
+import { runningRelease } from "../shared/release-lock";
 import { serverWords } from "../shared/server-address";
 import { deploysOnTheirOwn } from "../status/deploys";
+import { serverShell } from "../status/servers";
 import type { SnapshotServices } from "./types";
 
 /** What `opscrew snapshot` and `opscrew snapshot --server` refuse with, after what. */
@@ -165,6 +169,7 @@ export function requireNoRetarget({ plan }: Pick<SnapshotRun, "plan">, what: str
  * `opens`: `opscrew maintenance off`, the only way out of a closed app, so a service's move doesn't
  * stop it, nor GitHub when it can't say whether a deploy runs: `opens` is then called with the reason,
  * and the lock on each server keeps the two apart only while a step of either runs there.
+ * Where the user releases the app, its server says whether a release runs, and no Git host is asked.
  * A repository that isn't on GitHub is asked about at its own host ({@link hostDeploy}). Where that
  * can't be asked, `what` goes on, and `run.unseenDeploy` says so for its approval.
  */
@@ -184,7 +189,8 @@ export async function requireNoDeployOrMove(
       },
     );
   }
-  if (deploysOnTheirOwn(plan)) await requireNoDeploy(run, what, o);
+  if (releasedByUser(plan)) await requireNoRelease(run, what, o);
+  else if (deploysOnTheirOwn(plan)) await requireNoDeploy(run, what, o);
   await refuseBesideBenchmark(deps, plan, what, { services });
 }
 
@@ -209,6 +215,27 @@ export function unsureServersText(
 ): string {
   const either = run.unseenDeploy === undefined ? "" : " either";
   return `OpsCrew could not see on ${listText(servers.map(serverWords))} whether a deploy is at work there${either}. If one is, going on could leave the app or its data half changed: make sure that none runs first.`;
+}
+
+/** The part of {@link requireNoDeployOrMove} that asks the app's server (feature 123). */
+async function requireNoRelease(
+  { deps, plan, environment, services }: SnapshotRun,
+  what: string,
+  o: { opens?: (why: string) => void },
+): Promise<void> {
+  const running = await serverShell(deps, plan, APP_SERVER, services)
+    .then(({ docker }) => runningRelease(docker, plan))
+    .catch((error: unknown) => {
+      if (o.opens === undefined) throw error;
+      o.opens(deps.redactor.redact(errorText(error).replace(/\.$/, "")));
+      return undefined;
+    });
+  if (running === undefined) return;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `The server of ${environment} is at work on ${running}. OpsCrew does not ${what} meanwhile, so the two never race. ${NOTHING_CHANGED}`,
+    { hint: "Let it end, then try again." },
+  );
 }
 
 /** The part of {@link requireNoDeployOrMove} that asks the repository's host. */

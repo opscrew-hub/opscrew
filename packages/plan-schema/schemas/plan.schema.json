@@ -71,7 +71,7 @@
         "runner": {
           "default": "github",
           "type": "string",
-          "enum": ["github", "server", "local", "host"]
+          "enum": ["github", "server", "local", "host", "none"]
         },
         "runnerHost": {
           "type": "object",

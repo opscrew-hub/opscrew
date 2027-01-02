@@ -157,7 +157,8 @@ async function localMeshConnected(
 
 /**
  * The conditions of closing public SSH that are not met (FR-1815 / FR-5605): the environment's
- * deploys run on the server's own runner (or this computer's, when it is a device), and either:
+ * deploys run on the server's own runner (or this computer's, when it is a device, as its releases
+ * without a runner do), and either:
  * - in mesh mode (`network.mesh` without WireGuard, or when this computer is on the tailnet):
  *   this computer is connected to the tailnet (`tailscale status --json` -> `Running`), every
  *   server with a public address has a recorded tailnet address and is connected to the mesh;
@@ -178,7 +179,7 @@ async function missingConditions(
       condition: `the deploys run on ${pipelinePlace(plan.cicd)}, outside the private network, and reach the servers over public SSH`,
       fix: `Keep public SSH open while the repository is on ${displayName}, since OpsCrew installs no runner there, or move the repository to a Git host where it does (GitHub, GitLab, Forgejo or Gitea).`,
     });
-  } else if (runner !== "server" && runner !== "local") {
+  } else if (runner !== "server" && runner !== "local" && runner !== "none") {
     missing.push({
       condition:
         runner === "github"

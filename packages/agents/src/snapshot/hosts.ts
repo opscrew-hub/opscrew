@@ -15,6 +15,7 @@ import {
 } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
 import { computer, localShell, requireShell } from "../localhost/services";
+import { deployText } from "../shared/deploy-words";
 import { serverWords } from "../shared/server-address";
 import { serverShell } from "../status/servers";
 import { type SnapshotRun, snapshotTarget } from "./run";
@@ -178,7 +179,7 @@ export function hostFailure(
       {
         hint: mail
           ? `Run \`opscrew provision${flags}\`, then try again.`
-          : `Deploy the app again (push to ${plan.cicd.branch}, or run \`opscrew provision${flags}\`), then try again.`,
+          : `Deploy the app again (${deployText(plan, flags)}), then try again.`,
       },
     );
   }

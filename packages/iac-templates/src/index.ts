@@ -173,6 +173,50 @@ export {
   type SizedPythonRuntime,
 } from "./python/sizer";
 export { imageDigest } from "./registry";
+export {
+  RELEASE_BUSY_CODE,
+  RELEASE_LOCK,
+  RELEASE_SCRIPT,
+  releaseScriptPath,
+  renderReleaseScript,
+} from "./release";
+export {
+  BUILD_DISK_MB,
+  BUILD_MEMORY_MB,
+  BUILD_RESERVE_MB,
+  buildRepository,
+  buildTag,
+  loadImageCommand,
+  MIN_BUILD_MEMORY_MB,
+  NOT_SCANNED,
+  type ReleaseBuild,
+  releaseBuild,
+} from "./release/build";
+export { LOCAL_MARK, localImageBase, RELEASE_HOME } from "./release/local-image";
+export {
+  forgetPipelineKeyScript,
+  notePipelineKeyScript,
+  serverLoginsScript,
+} from "./release/pipeline-key";
+export {
+  noteDeployedScript,
+  RELEASE_ATTRIBUTES,
+  RELEASE_REF,
+  type ReleaseRun,
+  RUNNING_REF,
+  type RunKind,
+  releaseBusyScript,
+  releaseCleanScript,
+  releasedFileScript,
+  releaseFactsScript,
+  releaseFollowScript,
+  releaseRepository,
+  releaseRepositoryScript,
+  releaseSeenScript,
+  releaseStartScript,
+  releaseVersionsScript,
+  VALUES_END,
+} from "./release/run";
 export * from "./release-task";
 export * from "./render";
 export type { RubyBuiltApp } from "./ruby/dockerfile";
@@ -330,6 +374,7 @@ export {
   ENCRYPTED_ENV_NAMES_VAR,
   encryptedEnvNamesWriteCommand,
   fileBuildSecrets,
+  MIN_MASKED_LENGTH,
   readsFromEncryptedFile,
 } from "./workflow/encrypted-env";
 export { MAX_ENCRYPTED_FILE_BYTES } from "./workflow/encrypted-files";
@@ -361,6 +406,7 @@ export {
   PIPELINES,
 } from "./workflow/git-hosts";
 export { dockerIgnoreRules } from "./workflow/ignore";
+export { scanArchiveArgs } from "./workflow/image-scan";
 export {
   isOidcClusterKind,
   K8S_CI_FIELD_MANAGER,

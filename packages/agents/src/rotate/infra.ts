@@ -667,7 +667,7 @@ async function accessOnGitHub(
       ? undefined
       : await accessServer(deps, plan, services, command.again);
   return {
-    meanwhile: `${OLD_TOKEN_STOPS} kept away meanwhile. ${heldDeploysText({ github }, app !== undefined)} The app keeps answering.`,
+    meanwhile: `${OLD_TOKEN_STOPS} kept away meanwhile. ${heldDeploysText(plan, { github }, app !== undefined)} The app keeps answering.`,
     after:
       "Then the deploy's GitHub secrets get the new token (encrypted on this computer before upload), the deploys resume",
     step: "Giving the deploy's GitHub secrets the new Access token",
@@ -710,7 +710,7 @@ async function accessOnPlatform(
   );
   return {
     meanwhile: [
-      `${OLD_TOKEN_STOPS} kept away meanwhile. ${heldDeploysText(at)} The app keeps answering.`,
+      `${OLD_TOKEN_STOPS} kept away meanwhile. ${heldDeploysText(plan, at)} The app keeps answering.`,
       ...(unseen === undefined ? [] : [unseen]),
     ].join("\n"),
     after: [

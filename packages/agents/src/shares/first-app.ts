@@ -16,6 +16,7 @@ import {
   linuxGsmPortSpecs,
   publicAdminPortsOf,
   readOptionalArtifact,
+  releasedByUser,
   webProcessOf,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
@@ -198,6 +199,9 @@ async function sharingProblem(
   const previews = await sharedPreviewsOn(paths, paths.environment);
   if (previews !== undefined) {
     return `The previews of the ${previews.name} environment run on ${name}'s server, and they run pull requests' code.`;
+  }
+  if (releasedByUser(plan)) {
+    return `${name} is released from its owner's computer (environment.runner "none"), and for now it must be alone on its server: this app's pipeline deploys with the same login there, so it could change what ${name} runs.`;
   }
   if (plan.network?.publicSsh === false) {
     return `${name}'s server takes no public SSH (it was closed with \`opscrew secure --close-public-ssh\`), and this app's deploys reach it over public SSH.`;

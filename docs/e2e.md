@@ -5292,6 +5292,66 @@ on your computer. Use made-up values only. The settings are in
 Record the pass in [the coverage page](e2e-coverage.md#live-results). Cleanup: `opscrew destroy`
 removes the server; list the provider's servers afterwards to prove it. Delete the repository.
 
+## Releases without a pipeline
+
+Feature 123's pass (T12308), by hand, with [the guide](guide/releases-from-your-computer.md) open beside it.
+
+### Before the first run
+
+- **Servers:** two throwaway servers at Hetzner for about three hours: one with 4 GB (`cx23`) and one with
+  2 GB (`cpx12`). By the dated prices in `packages/providers/hetzner/src/static-prices.ts` both together are
+  about 0.03 EUR an hour, so about 0.10 EUR without VAT. Nothing else costs money.
+- **Repositories:** two **private** throwaway GitHub repositories with GitHub Actions, each with a copy of
+  `examples/nextjs-postgres`. Let its page also show an environment variable, `GREETING`, and put a made-up
+  value for it into `.env` before the first `provision`: step 8 changes it.
+- **This computer:** Docker running, and the tokens of Hetzner and GitHub set as for every pass. Use made-up
+  values only.
+
+Do steps 1 to 10 with the 4 GB server, then steps 1 to 5 with the 2 GB one.
+
+### The steps
+
+1. **An app with a pipeline.** Run `npx opscrew design`, set `target.serverType` in `opscrew/plan.yaml` (`cx23`
+   or `cpx12`) and run `npx opscrew env set prod --runner server`. Then `npx opscrew adapt` and
+   `npx opscrew provision`, and merge. The deploy job runs on the server's runner, and the app answers. Add a
+   row in the app and note it.
+2. **The move.** Note the deploy key's fingerprint (`ssh-keygen -lf` on its public half). Run
+   `npx opscrew env set prod --runner none --secrets server`, then `npx opscrew provision`. It asks for the
+   secrets on the server first, then for the runner's removal, the deletion at GitHub and the new deploy key,
+   in this order. Refuse the deletion once: it stops, says how the app is deployed now, and the next
+   `npx opscrew provision` goes on there.
+3. **Nothing is left.** Merge the pull request: it deletes the deploy workflow, and no deploy starts.
+   `gh secret list` shows no deploy secret, GitHub's settings list no runner, and the deploy key has another
+   fingerprint. The old one isn't in the deploy user's `~/.ssh/authorized_keys` on the server any more.
+   `npx opscrew verify` passes "The Git host can't change what runs on the server", and
+   `npx opscrew drift` is clean.
+4. **A release.** `git pull`, change a text on the page, commit, and run `npx opscrew release --plan-only`, then
+   `npx opscrew release`. The approval lists the new commits and files. With the 4 GB server it says that the
+   server builds, with the 2 GB one that this computer does. Note the minutes from the approval to the end. The
+   page shows the new text, and the row is still there.
+5. **The other place.** With the 4 GB server, release another commit with `--build computer`, and note the
+   minutes and the image's size. With the 2 GB one, run `npx opscrew release --build server`: it refuses, names
+   the memory that is free and the memory it needs, and changes nothing.
+6. **A lost connection.** Start another release and close the terminal while the server builds. Run
+   `npx opscrew release` again: it follows that release to its end and starts no second one.
+7. **A release that fails.** Commit a health route that answers 500 and release it. The command ends with an
+   error. The page still shows the version from before, and `npx opscrew status` shows that version as running
+   and the failed release below it. Put the route right again and release that.
+8. **A rollback and a changed value, with GitHub out of reach.** Point `github.com` and `api.github.com` at
+   `127.0.0.1` in this computer's hosts file. `npx opscrew rollback` starts the version before in seconds,
+   `npx opscrew values set GREETING --redeploy` gives the app the new value, and `npx opscrew release` and
+   `npx opscrew status` work too. Then take the two lines out of the hosts file again.
+9. **The image is gone.** On the server, run `docker image prune -a`. `npx opscrew rollback` refuses and names
+   `npx opscrew release <commit>`, which builds that version again.
+10. **The way back.** Run `npx opscrew env set prod --runner server` and `npx opscrew provision`. Take the
+    snapshot it advises and merge. The pipeline deploys, and the row is still there.
+
+### Cleanup and what stays
+
+Run `npx opscrew destroy` in both repositories, then delete them. List the servers at Hetzner afterwards to
+prove that both are gone: a stopped server still costs money. Record the pass, with the minutes of steps 4 and
+5, in [the coverage page](e2e-coverage.md#live-results).
+
 ## Load balancers of cloud providers
 
 Feature 126's pass (T12606), by hand. Once per provider with a load balancer; begin with the ones that

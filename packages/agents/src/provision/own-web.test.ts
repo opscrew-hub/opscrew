@@ -34,7 +34,7 @@ import {
   TUNNEL_CHANGES,
   tunnelOutputs,
 } from "../testing";
-import { ownWebFromCloudflare, ownWebSources, SWITCH_TO_FILTER_NOTE } from "./own";
+import { ownWebFromCloudflare, ownWebSources, switchToFilterNote } from "./own";
 import { runProvision } from "./run";
 import type { ProvisionServices } from "./types";
 
@@ -281,7 +281,7 @@ describe.skipIf(!findExecutable("git"))("runProvision: web ports of an own serve
     // First provision: DNS only, and the app runs (Caddy still listens on IPv6 80/443).
     const s = await setup({ plan: unproxied(ownPlan()) });
     await runProvision(s.deps, { services: s.services, hostKey: ED25519_FINGERPRINT });
-    expect(s.deps.reporter.text()).not.toContain(SWITCH_TO_FILTER_NOTE);
+    expect(s.deps.reporter.text()).not.toContain(switchToFilterNote(false));
     s.host.facts = {
       ...s.host.facts,
       // Docker runs, so its DOCKER-USER chain exists; no OpsCrew filter yet.
@@ -305,8 +305,8 @@ describe.skipIf(!findExecutable("git"))("runProvision: web ports of an own serve
     await runProvision(s.deps, { services: s.services, hostKey: ED25519_FINGERPRINT });
     const switched = s.host.applies.at(-1)?.plan.steps.find((step) => step.id === "web-filter");
     expect(switched?.state).toBe("change");
-    expect(s.deps.reporter.text()).toContain(SWITCH_TO_FILTER_NOTE);
-    expect(SWITCH_TO_FILTER_NOTE).toMatch(
+    expect(s.deps.reporter.text()).toContain(switchToFilterNote(false));
+    expect(switchToFilterNote(false)).toMatch(
       /stops answering on the server's IPv6 address only after the next deploy re-creates Caddy.*merge the deploy pull request, or re-run the deploy workflow now/,
     );
   });
@@ -315,6 +315,6 @@ describe.skipIf(!findExecutable("git"))("runProvision: web ports of an own serve
     const s = await setup();
     await runProvision(s.deps, { services: s.services, hostKey: ED25519_FINGERPRINT });
     expect(stepOf(s, "web-filter")?.state).toBe("change");
-    expect(s.deps.reporter.text()).not.toContain(SWITCH_TO_FILTER_NOTE);
+    expect(s.deps.reporter.text()).not.toContain(switchToFilterNote(false));
   });
 });

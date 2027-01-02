@@ -640,6 +640,30 @@ describe("runDesign for a server the user owns", () => {
     });
   });
 
+  it("refuses another app on the server of an app its user releases (123)", async () => {
+    const blog = { name: "blog", memoryMb: 256, tunnel: false };
+    const own = { name: "landing", memoryMb: 256, tunnel: false };
+    const environment = {
+      deploySource: { from: "main" },
+      runner: "none",
+      secrets: "server",
+    } as const;
+    const deps = await setup(ownRequirements());
+    const error = await runDesign(deps, {
+      environment,
+      ownServer: { facts: BIG, access: "public", apps: [blog, own] },
+    }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(OpsCrewError);
+    expect((error as OpsCrewError).message).toContain(`This app's server also runs "blog"`);
+    await expect(readFile(deps.paths.files.plan, "utf8")).rejects.toThrow();
+
+    const alone = await runDesign(await setup(ownRequirements()), {
+      environment,
+      ownServer: { facts: BIG, access: "public", apps: [own] },
+    });
+    expect(alone.plan.environment).toEqual(environment);
+  });
+
   describe("the shared-access warning (FR-3025)", () => {
     it("names each other OpsCrew app the server's inspection finds, never this app", async () => {
       const deps = await setup(ownRequirements());

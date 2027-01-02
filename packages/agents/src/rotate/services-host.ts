@@ -9,6 +9,9 @@
  *
  * On GitHub the repository variable `OPSCREW_DEPLOY_PAUSED` makes the workflow skip its deploy
  * besides; only the deploy of an image someone names by hand doesn't look at it.
+ *
+ * Where the user releases the app (`environment.runner: none`, feature 123), no Git host has a part:
+ * the secrets are in the server's own store, and the hold stops `opscrew release`.
  */
 import {
   durationText,
@@ -29,7 +32,13 @@ import {
   ROTATE_FINISHED,
   ROTATE_STATE,
 } from "@opscrew/iac-templates";
-import { APP_SERVER, type DeployPlan, onOneServer, secretsOnServer } from "@opscrew/plan-schema";
+import {
+  APP_SERVER,
+  type DeployPlan,
+  onOneServer,
+  releasedByUser,
+  secretsOnServer,
+} from "@opscrew/plan-schema";
 import { ServerBusyError } from "../benchmark/refusal";
 import type { PhaseDeps } from "../context";
 import { requireNoOtherPause, resumeDeploys, withDeploysPausedUntilDone } from "../move/deploys";
@@ -50,6 +59,7 @@ import { deployPauseOf, namedPauseHash, waitForDeploys } from "../shared/deploy-
 import { deployWaitMs } from "../shared/deploy-run";
 import { continued, reasonOf } from "../shared/errors";
 import { hostDeploy } from "../shared/host-deploy";
+import { waitForRelease } from "../shared/release-lock";
 import { serverWords } from "../shared/server-address";
 import { pollUntil } from "../shared/wait";
 import { requirePipelineStopsAtHold } from "./pipeline-hold";
@@ -144,6 +154,7 @@ export async function servicesHost(
   { github, platform }: RotationRepository,
   waits: Waits,
 ): Promise<ServicesHost> {
+  if (releasedByUser(plan)) return releasedHost(deps, plan, waits);
   if (platform !== undefined) return heldHost(deps, plan, platform, waits);
   if (github === undefined) throw new Error("A rotation on servers needs the repository's host.");
   const idle = (run: HeldRun, outcome: string) =>
@@ -323,6 +334,62 @@ async function heldHost(
   };
 }
 
+/** What the hold does where the user releases the app, in the approval. */
+const RELEASE_HELD = `OpsCrew waits until no release runs, then holds the app on its server (${HOLD_FILE} in its folder) until the end: a release that starts meanwhile stops there, changes nothing and says why.`;
+
+/** What is so when a release that began before the hold doesn't end. */
+const MAY_HAVE_READ =
+  "It may have read the secrets from before, so this run changed no service and no app.";
+
+/** Waits for a release on the app's server, which is the first of `run`'s. */
+async function waitForOwnRelease(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  waits: Waits,
+  run: HeldRun,
+  outcome: string,
+): Promise<void> {
+  const [app] = run.servers;
+  if (app === undefined) return;
+  await waitForRelease(deps, plan, app.remote, waits, { outcome, again: commandOf(run) });
+}
+
+/** No host: the secrets are in the store on the app's server, whose one approval covers them too. */
+function releasedHost(deps: PhaseDeps, plan: DeployPlan, waits: Waits): ServicesHost {
+  const idle = (run: HeldRun, outcome: string) =>
+    waitForOwnRelease(deps, plan, waits, run, outcome);
+  return {
+    name: "its deploy secrets",
+    holds: RELEASE_HELD,
+    stays: `releases stop at the app's hold on its server (${HOLD_FILE})`,
+    secretsText: () => {
+      throw new Error("No Git host keeps this app's deploy secrets.");
+    },
+    upload: "",
+    notes: [],
+    requireFree: async () => {},
+    requireNewest: async () => {},
+    limit: async () => {},
+    store: async (name) => {
+      throw new Error(`The app's server keeps ${name}: no Git host does.`);
+    },
+    settled: (run) => idle(run, MAY_HAVE_READ),
+    whileHeld: async (run, window) => {
+      const unchanged = "Nothing was changed.";
+      await idle(run, unchanged).catch(async (error: unknown) => {
+        await run.onUnchanged();
+        throw error;
+      });
+      await holdServers(deps, plan, run, async () => {
+        // One that looked at the hold just before it was taken.
+        await idle(run, unchanged);
+        await run.requireCurrent();
+      });
+      await window();
+    },
+  };
+}
+
 /**
  * Before the approval of a rotation under {@link withDeploysHeld}: refuses while something else
  * pauses the deploys (GitHub), or a pipeline that doesn't stop at the hold (any other host), and
@@ -334,6 +401,7 @@ export async function lookAtDeploys(
   { github, platform }: RotationRepository,
   { name, again, flags }: Pick<NamedRun, "name" | "again" | "flags">,
 ): Promise<string | undefined> {
+  if (releasedByUser(plan)) return undefined;
   if (platform !== undefined) {
     const host = platform.platform.displayName;
     await requirePipelineStopsAtHold(deps, plan, { host, again, flags });
@@ -350,7 +418,12 @@ export async function lookAtDeploys(
  * What {@link withDeploysHeld} does with the deploys, for the approval; `app`: it holds the app on
  * its server (a Portainer, whose deploy is a webhook, has none).
  */
-export function heldDeploysText({ platform }: RotationRepository, app = true): string {
+export function heldDeploysText(
+  plan: DeployPlan,
+  { platform }: RotationRepository,
+  app = true,
+): string {
+  if (releasedByUser(plan)) return RELEASE_HELD;
   if (platform !== undefined) {
     return `OpsCrew waits until no deploy runs, then holds the app on its server (${HOLD_FILE} in its folder) until the end: a deploy that starts meanwhile stops there, changes nothing and says why.`;
   }
@@ -413,7 +486,9 @@ export async function endLeftHold(
   run: Pick<NamedRun, "name" | "again">,
   services: Pick<ProvisionServices, "remote">,
 ): Promise<string | undefined> {
-  if (at.github === undefined && at.platform === undefined) return undefined;
+  if (at.github === undefined && at.platform === undefined && !releasedByUser(plan)) {
+    return undefined;
+  }
   // Without a server this computer knows, only GitHub's pause can be left.
   const app = onOneServer(plan.target.provider)
     ? await moveShell(deps, plan, services, APP_SERVER).catch(() => undefined)
@@ -501,6 +576,16 @@ export async function withDeploysHeld(
     await settled();
     await release();
   };
+
+  if (releasedByUser(plan)) {
+    const idle = (outcome: string) => waitForOwnRelease(deps, plan, waits, run, outcome);
+    await idle("Nothing was changed.");
+    await begins();
+    // One that looked at the hold just before it was taken.
+    await holdServers(deps, plan, run, () => idle("Nothing was changed."));
+    const kept = `The app stays held (${HOLD_FILE} in its folder), so releases stop there until \`${again}\` finishes.`;
+    return held(kept, () => idle(`It may have read the old secrets. ${kept}`));
+  }
 
   if (platform !== undefined) {
     const sleep = waits.sleep ?? realSleep;

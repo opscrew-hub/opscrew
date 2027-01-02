@@ -279,6 +279,11 @@ export class GitClient {
     await this.#run(["checkout", name]);
   }
 
+  /** Switches to local branch `name` begun anew at HEAD, for one whose commits HEAD has: a merged one. */
+  async restartBranch(name: string): Promise<void> {
+    await this.#run(["checkout", "-B", name]);
+  }
+
   /** Renames local branch `from` to `to` (refuses when `to` exists; never forced). */
   async renameBranch(from: string, to: string): Promise<void> {
     await this.#run(["branch", "-m", "--", from, to]);

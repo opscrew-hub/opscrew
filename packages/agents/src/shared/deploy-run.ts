@@ -14,6 +14,7 @@ import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { codeOf, hintOf, reasonOf } from "./errors";
+import { startWorkflow } from "./start-run";
 
 /** What a run that may have deployed, or did not, says of OpsCrew's record. */
 export const NOT_RECORDED = "OpsCrew did not record the image as running.";
@@ -110,8 +111,8 @@ export async function auditFinishedRun(
 }
 
 /**
- * Starts `input.workflowFile` on `input.ref` with `input.inputs` (audited as soon as GitHub accepts
- * it, before any wait), then follows its run, and returns it with the commit it runs on
+ * Starts `input.workflowFile` of `plan`'s environment on `input.ref` with `input.inputs`
+ * (audited as soon as GitHub accepts it, before any wait), then follows its run, and returns it with the commit it runs on
  * (`headSha`). A run left waiting for a required reviewer of its GitHub environment when the wait
  * ends is `waiting` (audited); the caller records it.
  * @throws OpsCrewError with GitHub's code and "Nothing was deployed." when GitHub definitely
@@ -120,7 +121,8 @@ export async function auditFinishedRun(
  * when it did not succeed (audited). {@link deployRunFailure} tells the three apart.
  */
 export async function dispatchAndFollow(
-  deps: Pick<PhaseDeps, "audit" | "reporter" | "redactor">,
+  deps: Pick<PhaseDeps, "audit" | "reporter" | "redactor" | "paths">,
+  plan: Pick<DeployPlan, "environment">,
   github: DispatchRepository,
   input: DispatchInput,
 ): Promise<{
@@ -136,7 +138,10 @@ export async function dispatchAndFollow(
   let dispatched: { runId: number; url: string };
   let accepted = false;
   try {
-    dispatched = await github.api.dispatchWorkflow(
+    dispatched = await startWorkflow(
+      deps,
+      plan,
+      github.api,
       owner,
       repo,
       workflowFile,
@@ -432,7 +437,7 @@ export async function followDeploy(
   github: DispatchRepository & JobsRepository,
   input: Omit<DispatchInput, "timeoutMs"> & DeployedTexts,
 ): ReturnType<typeof dispatchAndFollow> {
-  const run = await dispatchAndFollow(deps, github, {
+  const run = await dispatchAndFollow(deps, plan, github, {
     ...input,
     timeoutMs: deployWaitMs(plan),
   });

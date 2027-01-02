@@ -588,6 +588,23 @@ describe("sizeRules: the disk", () => {
 });
 
 describe("sizeRules: targets", () => {
+  it("never proposes deleting every unused image where no registry has them (123)", () => {
+    const own = ownPlan({ deployed: true });
+    const released = {
+      ...own,
+      environment: {
+        deploySource: { from: "main" as const },
+        runner: "none" as const,
+        secrets: "server" as const,
+      },
+    };
+    const app = server(reading({ disk: [39, 40] }));
+    const [disk] = sized(readingsOf(released, { servers: { app } }));
+    expect(JSON.stringify(disk)).toContain(`docker images localhost/opscrew/${own.app.name}`);
+    expect(JSON.stringify(disk)).toContain("keep the version before the running one");
+    expect(JSON.stringify(disk)).not.toContain("prune");
+  });
+
   it("reports a server the user owns short of memory, with what would fit, and no price", () => {
     const own = ownPlan({ deployed: true });
     const app = server(

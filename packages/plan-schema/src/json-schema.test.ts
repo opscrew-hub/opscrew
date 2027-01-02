@@ -117,7 +117,7 @@ describe("JSON Schema export", () => {
                 },
               ],
             },
-            runner: { enum: ["github", "server", "local", "host"], default: "github" },
+            runner: { enum: ["github", "server", "local", "host", "none"], default: "github" },
             runnerHost: {
               properties: {
                 name: { pattern: "^[a-z][a-z0-9-]{0,31}$" },

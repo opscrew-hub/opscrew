@@ -776,7 +776,7 @@ describe("opscrew maintenance off (107)", () => {
         throw new Error("GitHub answered 503.");
       },
     } as unknown as NonNullable<typeof w.services.github>;
-    const text = "OpsCrew couldn't ask GitHub whether a deploy runs (GitHub answered 503)";
+    const text = "OpsCrew couldn't see whether a deploy runs (GitHub answered 503)";
     expect((await caught(w.run("on", { services: { ...w.around, github } }))).message).toContain(
       "GitHub answered 503",
     );

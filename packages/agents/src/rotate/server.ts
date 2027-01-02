@@ -50,6 +50,7 @@ import {
   poolServers,
   postgresLogins,
   postgresPooler,
+  releasedByUser,
   secretsOnServer,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
@@ -63,6 +64,7 @@ import { dbEnvFiles, deploySecretPlace } from "../provision/secrets";
 import {
   type ApprovedStoreWrite,
   approveServerSecrets,
+  type CoveringApproval,
   requireMovedBack,
   type ServerSecretsServices,
 } from "../provision/server-secrets";
@@ -76,6 +78,7 @@ import {
 import { registerAppSecrets } from "../shared/app-secrets";
 import { APPROVAL_SECONDS } from "../shared/approvals";
 import { bringCreatedCopies } from "../shared/created-copies";
+import { deployText } from "../shared/deploy-words";
 import { codeOf, continued, hintOf } from "../shared/errors";
 import { holdWords } from "../shared/hold-unit";
 import { requireNoLeftPool } from "../shared/pool-record";
@@ -162,19 +165,23 @@ const ONLY_ON_GITHUB: Readonly<Record<string, (host: string) => string>> = {
 };
 
 /**
- * Stops the rotation of what exists only for a repository on GitHub, before anything changes, and
+ * Stops the rotation of what exists only for a repository on GitHub, or only for a deploy pipeline
+ * in an environment without one (feature 123), before anything changes, and
  * says why this one has none.
  * @throws OpsCrewError `PHASE_PRECONDITION`; `flags` are the hint's command's.
  */
 export function requireRotationOnGitHub(
-  plan: Pick<DeployPlan, "cicd" | "target" | "observability">,
+  plan: Pick<DeployPlan, "cicd" | "target" | "observability" | "environment">,
   what: RotationOf,
   flags: string,
 ): void {
   if (rotatesAtHost(plan, what)) return;
   const { displayName } = gitPlatformByCicdProvider(plan.cicd.provider);
+  const named = what.name ?? what.kind;
   const why =
-    ONLY_ON_GITHUB[what.name ?? what.kind]?.(displayName) ??
+    (releasedByUser(plan) && named !== "check-key"
+      ? `You release this environment yourself, and only a deploy pipeline uses \`${named}\`, so it has none.`
+      : ONLY_ON_GITHUB[named]?.(displayName)) ??
     `OpsCrew rotates this only for a repository on GitHub, and this one is on ${displayName}.`;
   throw new OpsCrewError("PHASE_PRECONDITION", `${why} Nothing was changed.`, {
     hint: `\`opscrew rotate${flags}\` lists every credential this environment has and its age. For a secret you made yourself, give the app a new one with \`opscrew values set <name>${flags}\`.`,
@@ -438,7 +445,7 @@ async function requireCurrentStarts(
           "PHASE_PRECONDITION",
           `${service.name} (${spec.title}) is not running on ${host.words}, so OpsCrew can't change its value. Nothing was changed.`,
           {
-            hint: `Start it with a deploy (push to ${plan.cicd.branch}, or run \`opscrew provision${flags}\`), then run \`${again}\` again.`,
+            hint: `Start it with a deploy (${deployText(plan, flags)}), then run \`${again}\` again.`,
           },
         );
       }
@@ -469,7 +476,7 @@ async function requireReadyServers(
   hosts: ReadonlyMap<string, RotateHost>,
   { again, flags }: { again: string; flags: string },
 ): Promise<void> {
-  const deploy = `Deploy the app (push to ${plan.cicd.branch}, or run \`opscrew provision${flags}\`), then run \`${again}\` again.`;
+  const deploy = `Deploy the app (${deployText(plan, flags)}), then run \`${again}\` again.`;
   for (const run of runs) {
     const host = hosts.get(run.server) as RotateHost;
     deps.reporter.step(`Checking that ${host.words} is ready for the rotation`);
@@ -560,7 +567,7 @@ async function readAppEnv(
         // A native game without a service has none to read, and no deploy writes one (093).
         hint: !readsAppEnv(plan)
           ? "This LinuxGSM game has no service whose login app.env holds, and OpsCrew writes nothing into the game's own config: change the value there."
-          : `Deploy the app (push to ${plan.cicd.branch}, or run \`opscrew provision${flags}\`), then run \`${again}\` again.`,
+          : `Deploy the app (${deployText(plan, flags)}), then run \`${again}\` again.`,
       },
     );
   }
@@ -636,7 +643,9 @@ async function storedSecrets(
           deps,
           plan,
           value,
-          "OpsCrew stopped before updating the Git host's deploy secrets so decrypted values are not stored there.",
+          releasedByUser(plan)
+            ? "OpsCrew stopped before updating the deploy secrets on the server, so decrypted values are not stored with them."
+            : "OpsCrew stopped before updating the Git host's deploy secrets so decrypted values are not stored there.",
           serverNames,
         )
       : value;
@@ -647,13 +656,19 @@ async function storedSecrets(
 /**
  * Has the write of a rotation's `secrets` on the app's server approved, for a plan that keeps them
  * there (`environment.secrets: server`): before the rotation changes anything. None for another plan.
+ * With `covered` it is only planned: the rotation's approval shows and covers it.
  */
 async function approveStore(
   deps: PhaseDeps,
   plan: DeployPlan,
   secrets: Readonly<Record<string, string>>,
   serverNames: ReadonlySet<string>,
-  input: { command: string; services: ServerSecretsServices | undefined },
+  input: {
+    command: string;
+    services: ServerSecretsServices | undefined;
+    /** The rotation's own approval covers it. */
+    covered?: true;
+  },
 ): Promise<ApprovedStoreWrite | undefined> {
   if (!secretsOnServer(plan)) return undefined;
   const { first } = await approveServerSecrets(deps, plan, {
@@ -662,6 +677,7 @@ async function approveStore(
     command: input.command,
     phase: "provision",
     services: input.services,
+    ...(input.covered === undefined ? {} : { covered: input.covered }),
   });
   return first;
 }
@@ -675,11 +691,11 @@ async function approveStore(
  * decrypted values on the server never reach the Git host or local disk (feature 116, SC-11602).
  */
 async function replaceSecrets(
-  { deps, plan, host, store, encryptedServerNames }: Rotation,
+  { deps, plan, host, store, approval, encryptedServerNames }: Rotation,
   secrets: Readonly<Record<string, string>>,
 ): Promise<void> {
   const sanitized = await storedSecrets(deps, plan, secrets, encryptedServerNames);
-  await store?.write();
+  await store?.write(approval);
   if (store === undefined) {
     await host.limit();
     for (const [name, value] of Object.entries(sanitized)) await host.store(name, value);
@@ -709,6 +725,8 @@ interface ServersRotation {
   encryptedServerNames?: ReadonlySet<string>;
   /** The approved write of the new (or, for an undo, the old) values on the app's server (122). */
   store?: ApprovedStoreWrite | undefined;
+  /** The rotation's approval, which covers {@link store} where the user releases the app (123). */
+  approval?: CoveringApproval;
   /** `opscrew rotate <names> [flags]`. */
   again: string;
 }
@@ -1334,7 +1352,11 @@ async function runRotation(
     plan,
     environment,
     flags,
-    services: options.github === undefined ? {} : { github: options.github.api },
+    services: {
+      ...(options.github === undefined ? {} : { github: options.github.api }),
+      // The look at the server's own lock, in the same shell as the rotation's.
+      ...(releasedByUser(plan) && options.remote !== undefined ? { remote: options.remote } : {}),
+    },
     ...(options.platform === undefined ? {} : { gitPlatform: options.platform }),
   };
   await requireNoDeployOrMove(look, "rotate credentials");
@@ -1396,8 +1418,9 @@ async function runRotation(
   const copyAppEnvs = new Map<string, string>();
   const encryptedServerNames = new Set<string>();
   if (runs.length > 0) {
-    const encStopped =
-      "OpsCrew stopped before pausing deploys or updating the Git host's deploy secrets so decrypted values are not stored there.";
+    const encStopped = releasedByUser(plan)
+      ? "OpsCrew stopped before updating the deploy secrets on the server, so decrypted values are not stored with them."
+      : "OpsCrew stopped before pausing deploys or updating the Git host's deploy secrets so decrypted values are not stored there.";
     const local = await readEncryptedEnvNames(deps, plan, encStopped);
     const held = begun ? "the rotation is done" : undefined;
     /** The names one server decrypted. A rotation that began holds the deploys, so it goes on. */
@@ -1518,16 +1541,46 @@ async function runRotation(
     },
   };
 
+  /**
+   * Has the rotation, or its undo, and the write of `secrets` on the app's server approved by
+   * `approve`, in one approval where the user releases the app; answers the hash of it.
+   */
+  const approved = async (
+    secrets: Readonly<Record<string, string>>,
+    command: string,
+    approve: typeof approveRotation,
+  ): Promise<string> => {
+    const to = { command, services: options };
+    const storeOf = (covered?: true) =>
+      approveStore(deps, plan, secrets, encryptedServerNames, {
+        ...to,
+        ...(covered === undefined ? {} : { covered }),
+      });
+    if (!releasedByUser(plan)) {
+      const { approvedAs } = await approve(deps, plan, input, hash, again);
+      rotation.store = await storeOf();
+      return approvedAs;
+    }
+    rotation.store = await storeOf(true);
+    rotation.approval = await approve(
+      deps,
+      plan,
+      { ...input, ...(rotation.store === undefined ? {} : { store: rotation.store }) },
+      hash,
+      again,
+    );
+    return rotation.approval.approvedAs;
+  };
+
   if (options.undo === true) {
-    const undo = await approveUndo(deps, plan, input, hash, again);
-    if (runs.length > 0) {
+    let undo: string;
+    if (runs.length === 0) {
+      undo = (await approveUndo(deps, plan, input, hash, again)).approvedAs;
+    } else {
       const old = await appFilesWith("old");
       const oldCopies = await copyEnvFilesWith("old");
       const oldSecrets = secretValues(plan, changed, old, oldCopies);
-      rotation.store = await approveStore(deps, plan, oldSecrets, encryptedServerNames, {
-        command: `${again} --undo`,
-        services: options,
-      });
+      undo = await approved(oldSecrets, `${again} --undo`, approveUndo);
       await host.whileHeld(rotation.held, () => undoOnServers(rotation, oldSecrets));
     }
     await dropPendingRotation(deps);
@@ -1537,13 +1590,10 @@ async function runRotation(
     return { hash: undo, copy: await refreshRecoveryCopy(deps, plan), values };
   }
 
-  await approveRotation(deps, plan, input, hash, again);
-  if (runs.length > 0) {
+  if (runs.length === 0) await approveRotation(deps, plan, input, hash, again);
+  else {
     const newSecrets = secretValues(plan, changed, envFiles, copyEnvFiles);
-    rotation.store = await approveStore(deps, plan, newSecrets, encryptedServerNames, {
-      command: again,
-      services: options,
-    });
+    await approved(newSecrets, again, approveRotation);
     rotation.pending = { ...pending, step: from === "planned" ? "started" : from };
     await keepPendingRotation(deps, rotation.pending);
     await host.whileHeld(rotation.held, () => rotateOnServers(rotation, newSecrets));

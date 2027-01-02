@@ -19,6 +19,7 @@ import {
   isServerlessProvider,
   linuxGsmOf,
   readArtifact,
+  releasedByUser,
   webProcessOf,
 } from "@opscrew/plan-schema";
 import { defaultTcpConnect, type TcpConnect } from "@opscrew/secops";
@@ -66,7 +67,7 @@ import {
   recordCertificateCheck,
 } from "../status/certificates";
 import { originRenewalChecks } from "../status/origin-renewal";
-import { hostCopiesCheck } from "../status/server-secrets";
+import { hostCopiesCheck, pipelineGoneCheck } from "../status/server-secrets";
 import { tuningChecks } from "../tuning";
 import { behindLoginLine } from "./access";
 import {
@@ -101,6 +102,7 @@ import {
 } from "./portainer";
 import { verifyPreviews } from "./previews";
 import { appProcessCheck, appRunsLine, companionProcessChecks } from "./process";
+import { checkLastRelease } from "./release-check";
 import { verifySite } from "./serverless";
 import { serverChecks } from "./servers";
 import { checkWorkflowMatches } from "./workflow";
@@ -303,6 +305,15 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
     };
   };
 
+  const lastRelease = releasedByUser(plan)
+    ? () =>
+        checkLastRelease(
+          () => deployShell(deps, plan, options.remote ? { remote: options.remote } : {}),
+          plan,
+          flag,
+        )
+    : undefined;
+
   let url: string | undefined;
   let route: string[] = [];
   let checked: CheckResult[];
@@ -344,7 +355,11 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
         decision: "allow",
       });
     }
-    const deploy = await checkDeployRun({ plan, deployRuns });
+    const deploy = await checkDeployRun({
+      plan,
+      deployRuns,
+      ...(lastRelease === undefined ? {} : { lastRelease }),
+    });
     checked = [...skippedSiteChecks(), processCheck, deploy.check];
     latestDeployAt = deploy.latestDeployAt;
   } else {
@@ -417,6 +432,7 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
           await deployShell(deps, plan, options.remote ? { remote: options.remote } : {}),
         ),
       deployRuns,
+      ...(lastRelease === undefined ? {} : { lastRelease }),
     });
     latestDeployAt = outcome.latestDeployAt;
     closed = outcome.closed;
@@ -562,6 +578,12 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
   // What the Git host still has of the deploy secrets the app's server keeps (feature 122).
   const hostCopies = await hostCopiesCheck(deps, plan, github);
   if (hostCopies !== undefined) checked.push(hostCopies);
+  // And whether it still has a part in what runs there, for an app its user releases (feature 123).
+  const gone = await pipelineGoneCheck(deps, plan, {
+    github,
+    ...(options.remote === undefined ? {} : { services: { remote: options.remote } }),
+  });
+  if (gone !== undefined) checked.push(gone);
   // The route reads as "your route"; addresses a public resolver gave (and other registered
   // names) are masked.
   const checks = checked.map((check) =>
@@ -754,7 +776,7 @@ interface GitHubContext {
 }
 
 /** GitHub repository (from the `origin` remote) and an API client when a token is available. */
-async function githubContext(deps: PhaseDeps, fetch: FetchLike): Promise<GitHubContext> {
+export async function githubContext(deps: PhaseDeps, fetch: FetchLike): Promise<GitHubContext> {
   const out: GitHubContext = {};
   try {
     const remote = await gitClient(deps).remoteUrl();

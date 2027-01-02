@@ -63,6 +63,9 @@ prod's deploys are paused: a push to main builds but doesn't deploy. When the fi
 Its next steps are `opscrew verify`, to check the live site, and `opscrew rollback --resume` once
 the fix is ready.
 
+Where you [release from your own computer](releases-from-your-computer.md#go-back-to-an-earlier-version), a
+rollback starts an image the server still has, and pauses nothing.
+
 ## Which versions you can go back to
 
 ```bash

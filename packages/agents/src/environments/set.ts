@@ -5,6 +5,7 @@ import {
   DeployPlanSchema,
   type EncryptedFileMount,
   readArtifact,
+  releasedByUser,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
@@ -14,8 +15,9 @@ import { promotesNothing } from "../shared/git-platform";
 import { gitClient } from "../shared/github";
 import { refuseMailServer } from "../shared/mail-server";
 import { refuseOnCloud } from "../shared/managed-cloud";
-import { requireBranch } from "./branches";
+import { followsBranch, requireBranch, requireBranchFree } from "./branches";
 import { refuseClusterPromotion } from "./cluster-promotion";
+import { requireNoDependents, requireNoOpenMove } from "./no-runner";
 import { type RunnerAnswer, withRunner } from "./runner";
 import { withDeploySource } from "./source";
 
@@ -79,7 +81,12 @@ export async function setEnvironment(
   );
   let plan = before;
   if (settings.branch !== undefined) {
-    const branch = await requireBranch(paths, gitClient(deps), settings.branch);
+    const branch = await requireBranch(
+      paths,
+      gitClient(deps),
+      settings.branch,
+      releasedByUser(before),
+    );
     plan = { ...plan, cicd: { ...plan.cicd, branch } };
   }
   if (settings.from !== undefined && settings.from !== "main") {
@@ -112,7 +119,15 @@ export async function setEnvironment(
     const { encryptedFiles: _prevFiles, ...restEnv } = plan.environment;
     plan = { ...plan, environment: restEnv };
   }
-  if (settings.runner !== undefined) plan = await withRunner(paths, plan, settings.runner);
+  if (settings.runner !== undefined) {
+    plan = await withRunner(paths, plan, settings.runner, settings.secrets);
+    await requireNoDependents(paths, plan, "Nothing was changed.");
+    if (!releasedByUser(before)) await requireNoOpenMove(paths, plan);
+    // With a pipeline again, each push to its branch deploys it: no other environment's then.
+    if (releasedByUser(before) && !releasedByUser(plan) && followsBranch(plan)) {
+      await requireBranchFree(paths, plan.cicd.branch);
+    }
+  }
   const added = settings.encryptedFiles?.add ?? [];
   if (typeof settings.encryptedEnvFile === "string" || added.length > 0) {
     const current = plan.environment ?? {

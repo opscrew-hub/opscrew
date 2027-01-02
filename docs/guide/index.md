@@ -96,6 +96,7 @@ catalogue. Its schema is
 - [When a push deploys your app](when-deploys-run.md)
 - [Deploys without downtime](zero-downtime.md)
 - [Self-hosted runners and runner machines: where the deploy job and the build run](runners.md)
+- [Release from your own computer, without a pipeline](releases-from-your-computer.md)
 - [The image supply chain](supply-chain.md)
 - [Keeping generated workflows up to date](workflow-updates.md)
 - [The reverse proxy: Caddy, nginx or OpenLiteSpeed, and your own rules](reverse-proxy.md)

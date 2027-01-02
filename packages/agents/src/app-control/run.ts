@@ -19,6 +19,7 @@ import {
   type DeployPlan,
   isManagedCloudTarget,
   readArtifact,
+  releasedByUser,
   webProcessOf,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
@@ -284,7 +285,7 @@ export async function controlApp(
         if (missing.length > 0) {
           throw new OpsCrewError(
             "PHASE_PRECONDITION",
-            `The app's containers on ${action.server} are gone (${listText(missing)}): run \`opscrew provision${flags}\` or push a commit to deploy them again. ${NOTHING_CHANGED}`,
+            `The app's containers on ${action.server} are gone (${listText(missing)}): ${releasedByUser(plan) ? `run \`opscrew release${flags}\`` : `run \`opscrew provision${flags}\` or push a commit`} to deploy them again. ${NOTHING_CHANGED}`,
           );
         }
       }

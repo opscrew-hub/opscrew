@@ -3,6 +3,7 @@ import {
   companionsOf,
   type DeployPlan,
   linuxGsmOf,
+  releasedByUser,
   storageFilesSnapshotOf,
   storageVolumeKey,
   storageVolumeSnapshotOf,
@@ -484,8 +485,8 @@ export function objectStorageSection(
     `  (\`${projectDir}/storage_key.json\`), never in this repository or in infrastructure state, and the app gets it`,
     "  as `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, with `AWS_REGION` and `AWS_ENDPOINT_URL_S3`.",
     "- **To replace it:** create a new key, delete the stored copy (or set `OPSCREW_STORAGE_ACCESS_KEY_ID` and",
-    `  \`OPSCREW_STORAGE_SECRET_ACCESS_KEY\` to it in scripts), run ${provision} to give it to the app, re-run the`,
-    "  deploy workflow, then revoke the old key in the provider's console.",
+    `  \`OPSCREW_STORAGE_SECRET_ACCESS_KEY\` to it in scripts), run ${provision} to give it to the app, ${releasedByUser(plan) ? "run" : "re-run the"}`,
+    `  ${releasedByUser(plan) ? `\`${opscrew(plan, "release --again", environments)}\`` : "deploy workflow"}, then revoke the old key in the provider's console.`,
     "",
   ];
 }

@@ -18,6 +18,7 @@ import {
   type PlanService,
   REDIS_PROTOCOL_KINDS,
   readArtifact,
+  releasedByUser,
   serverOfService,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
@@ -320,14 +321,18 @@ function revokeStep(
       : []),
     ...(unpublishing
       ? [
-          `opens the ${git.texts.changeRequestNoun} whose deploy stops publishing ${service.name} on its server's private address`,
+          `opens the ${git.texts.changeRequestNoun} whose ${releasedByUser(plan) ? "release" : "deploy"} stops publishing ${service.name} on its server's private address`,
         ]
       : []),
   ];
   if (parts.length === 0) return undefined;
   const when = unpublishing
-    ? "once that deploy has run"
-    : `from the next deploy (run ${posix.basename(plan.cicd.workflowPath)} in ${CICD_HOSTS[plan.cicd.provider].pipeline} to deploy now)`;
+    ? releasedByUser(plan)
+      ? `once it is merged and you have run \`opscrew release${flag}\``
+      : "once that deploy has run"
+    : releasedByUser(plan)
+      ? `once you run \`opscrew release --again${flag}\``
+      : `from the next deploy (run ${posix.basename(plan.cicd.workflowPath)} in ${CICD_HOSTS[plan.cicd.provider].pipeline} to deploy now)`;
   return `Run \`opscrew provision${flag}\`: it ${listText(parts)}. The change takes effect ${when}.`;
 }
 

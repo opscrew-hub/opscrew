@@ -221,6 +221,7 @@ describe("pins.ts", () => {
         "alpine",
         "beszel",
         "beszelAgent",
+        "buildkit",
         "busybox",
         "caddy",
         "caddyBuilder",

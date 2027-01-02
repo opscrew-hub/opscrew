@@ -54,6 +54,7 @@ import { isOwnSwarmPlan } from "../own/swarm";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { APPROVAL_SECONDS } from "../rollback/database";
 import { shortDigest } from "../rollback/versions";
+import { deployText } from "../shared/deploy-words";
 import { refuseMailDrill } from "../shared/mail-server";
 import { storageServerOf } from "../storage-server/provision";
 import { snapshotsAtCloud } from "./cloud";
@@ -162,7 +163,7 @@ async function probe(
       "PHASE_PRECONDITION",
       `The app's ${SNAPSHOT_SCRIPT} ${host.where} is from before restore drills, so OpsCrew can't run one there yet. ${NOTHING_CHANGED}`,
       {
-        hint: `Deploy the app again (push to ${run.plan.cicd.branch}, or run \`opscrew provision${run.flags}\`), which uploads the new one, then try again.`,
+        hint: `Deploy the app again (${deployText(run.plan, run.flags)}), which uploads the new one, then try again.`,
       },
     );
   }

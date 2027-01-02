@@ -6,6 +6,7 @@ import {
   changeAgentValues,
   changeAppValues,
   changePlatformAppValues,
+  changeReleasedValues,
   changeSteamLogin,
   changesAgentValues,
   changesSteamLogin,
@@ -31,6 +32,7 @@ import {
   readWorkflowPushPaths,
   recordedSecretValues,
   refreshFolderRecoveryCopy,
+  refreshRecoveryCopy,
   requireDecrypted,
   requireGitRepo,
   retryAfterValues,
@@ -52,10 +54,11 @@ import {
   toPosixRelative,
   upperFirst,
 } from "@opscrew/core";
-import { readArtifact } from "@opscrew/plan-schema";
+import { readArtifact, releasedByUser } from "@opscrew/plan-schema";
 import type { Command } from "commander";
 import type { CliContext } from "../context";
 import { type CliServices, createPhaseDeps, promptsOf, servicesOf } from "../deps";
+import { keepInCheckout } from "../ui/checkout";
 import { collect, runApprovalPlanOnly } from "../ui/deploy";
 import { type AppEnvFlags, addEnvOption, chooseEnvironment, givenFlags } from "../ui/environment";
 import { textTable } from "../ui/output";
@@ -351,6 +354,27 @@ async function change(
       (one === undefined ? {} : { [one]: await inputValueOf(ctx, one, flags, name, again) })
     );
   };
+  // The user releases the app (123): the store is on its server, and no Git host is asked.
+  if (releasedByUser(plan)) {
+    const values = await readValues();
+    const changed = await runApprovalPlanOnly(ctx, flags.planOnly, () =>
+      changeReleasedValues(deps, plan, checked, values, {
+        services: storeServices(services),
+        ...(flags.planOnly === true ? { planOnly: true } : {}),
+        ...(flags.approve === undefined ? {} : { approved: flags.approve }),
+      }),
+    );
+    if (changed === undefined || flags.planOnly === true) return;
+    await keepInCheckout(
+      ctx,
+      deps,
+      copyWillChange ? await refreshRecoveryCopy(deps, changed.plan) : undefined,
+      changed.planChanged ? [planPath] : [],
+      "since a release takes only committed files",
+    );
+    if (!copyWillChange) await refreshFolderRecoveryCopy(deps, changed.plan);
+    return;
+  }
   // FR-12100: check git, open PRs, deploy branch, and workflow paths BEFORE prompting for a secret.
   const git = await requireGitRepo(deps);
   if (usesDirectPlatformSecrets(plan.cicd.provider)) {
@@ -595,16 +619,13 @@ function addChangeOptions(command: Command): Command {
     )
     .option(
       "--redeploy",
-      "Start the environment's deploy workflow afterwards (or wait for the pull or merge request when needed)",
+      "Start the environment's deploy workflow afterwards (or wait for the pull or merge request when needed); where you release the app yourself, start the running version again with the new values",
     )
     .option(
       "--redeploy-now",
       "Start the environment's deploy workflow on its current branch right away, even when a pull or merge request is needed or open",
     )
-    .option(
-      "--yes",
-      "In a script: store them in GitHub and propose the plan's change without asking",
-    )
+    .option("--yes", "In a script: store them and propose the plan's change without asking")
     .option(
       "--approve <hash>",
       "In a script, for deploy secrets kept on the app's own server: apply the plan an earlier run showed, by its hash",

@@ -379,6 +379,21 @@ describe("resourceFlags", () => {
   });
 });
 
+describe("the disk's cleanup hint where the user releases the app (123)", () => {
+  it("names the local images and never the command that deletes the one to go back to", () => {
+    const base = testPlan();
+    const plan: DeployPlan = {
+      ...base,
+      environment: { deploySource: { from: "main" }, runner: "none", secrets: "server" },
+    };
+    const disk = { usedBytes: 96, freeBytes: 4 };
+    const [flag] = resourceFlags(plan, { server: { disk }, containers: [] } as never);
+    expect(flag?.fix).toContain(`docker images localhost/opscrew/${plan.app.name}\``);
+    expect(flag?.fix).toContain("keep the version before the running one");
+    expect(flag?.fix).not.toContain("prune");
+  });
+});
+
 describe("readResources in the user's Portainer", () => {
   /**
    * Phase deps with a recorded Portainer, and a client whose token's user cannot read the worker

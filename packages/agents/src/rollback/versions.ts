@@ -18,6 +18,7 @@ import {
   imageReference,
 } from "../promote/image";
 import { NOTHING_CHANGED, NOTHING as NOTHING_DEPLOYED } from "../promote/shared";
+import type { ImageReads } from "../promote/types";
 import { ghcrPackage } from "../shared/github";
 import { releaseText, type UncertainRelease } from "../shared/running-release";
 import type { LeftOutVersion, Version, VersionList, VersionsContext } from "./types";
@@ -417,7 +418,7 @@ export function chooseVersion(
  */
 export async function describeImage(
   deps: Pick<PhaseDeps, "redactor">,
-  image: AppImage,
+  image: AppImage<ImageReads>,
   digest: string,
 ): Promise<{ commit: string; message?: string; builtAt: string; runUrl: string } | undefined> {
   const provenance = (await imageFactsOf(image, digest))?.provenance;
@@ -474,8 +475,22 @@ export async function checkOldPlan(
     if (unreadable) return { unchecked: true, added: [] };
     throw error;
   }
-  const environment = paths.environment;
   const short = target.commit.slice(0, 7);
+  return { unchecked: false, added: addedToPlan(old, plan, paths.environment, short, command) };
+}
+
+/**
+ * The workers, cron jobs and variables `plan` has and `old`, of the earlier version `short`, hadn't, as
+ * lines for the approval.
+ * @throws OpsCrewError `PHASE_PRECONDITION` naming the services only `old` has.
+ */
+export function addedToPlan(
+  old: DeployPlan,
+  plan: DeployPlan,
+  environment: string,
+  short: string,
+  command: string,
+): string[] {
   const gone = addedSince(enabledNames(old.services), enabledNames(plan.services));
   if (gone.length > 0) {
     const one = gone.length === 1;
@@ -512,5 +527,5 @@ export async function checkOldPlan(
       `Variables added since ${short}, which the earlier image gets too: ${listText(variables)}.`,
     );
   }
-  return { unchecked: false, added: lines };
+  return lines;
 }

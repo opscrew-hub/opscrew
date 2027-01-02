@@ -6,12 +6,13 @@
 import type { DeploySecretsLook } from "@opscrew/connector-ssh-host";
 import type { CheckResult } from "@opscrew/contracts";
 import { errorText, listText } from "@opscrew/core";
-import { type DeployPlan, onGitHub, secretsOnServer } from "@opscrew/plan-schema";
+import { type DeployPlan, onGitHub, releasedByUser, secretsOnServer } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import type { HostDifference } from "../drift/host";
 import { commandFlags } from "../environments/choice";
 import type { AgentSource } from "../provision/agent";
 import { type GitPlatformSetup, setupGitPlatform } from "../provision/git-platform";
+import { protectionText, reachLeft, stillReachable } from "../provision/off-pipeline";
 import { placeText } from "../provision/secrets";
 import {
   lookAtServerSecrets,
@@ -19,7 +20,8 @@ import {
   recordedHostCopies,
   type ServerSecretsServices,
 } from "../provision/server-secrets";
-import { secretsLeftAtHost } from "../provision/server-secrets-move";
+import { type SecretHost, secretsLeftAtHost } from "../provision/server-secrets-move";
+import type { ProvisionServices } from "../provision/types";
 import { checkResult } from "../shared/check-results";
 import { keptStoreVersion } from "../shared/secret-dates";
 
@@ -55,15 +57,101 @@ export async function deploySecretsStatusLines(
       `Deploy secrets: ${look.state === "none" ? "meant to be on your server, which has none" : "on your server, but damaged or open to others there"}. ${provision} writes them.`,
     ];
   }
-  const left = (await recordedHostCopies(deps, plan)) ?? [];
+  const left = releasedByUser(plan) ? [] : ((await recordedHostCopies(deps, plan)) ?? []);
   return [
-    `Deploy secrets: on your server${look.time === undefined ? "" : `, written ${look.time}`}.${look.used === undefined ? " No deploy has read them yet." : ""}`,
+    `Deploy secrets: on your server${look.time === undefined ? "" : `, written ${look.time}`}.${look.used === undefined ? ` No ${releasedByUser(plan) ? "release" : "deploy"} has read them yet.` : ""}`,
     ...(left.length === 0
       ? []
       : [
           `  The Git host still has ${left.length === 1 ? "one" : left.length} of them from before. ${look.used === undefined ? `Once a deploy has read the server's, ${provision}` : provision} deletes ${left.length === 1 ? "it" : "them"} there.`,
         ]),
   ];
+}
+
+/**
+ * Whether the Git host still has a part in what runs on the app's server, for an app its user releases
+ * (feature 123, FR-12302); none for any other.
+ */
+export async function protectionStatusLines(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  services?: ServerSecretsServices,
+): Promise<string[]> {
+  if (!releasedByUser(plan)) return [];
+  const left = await stillReachable(deps, plan, services === undefined ? {} : { services });
+  return (await protectionText(deps, plan, left)).split("\n");
+}
+
+/** The repository's GitHub coordinates, and a client when this computer has a token. */
+type GitHubHere = { client?: unknown; repo?: { owner: string; repo: string } };
+
+/** The plan's Git host as the checks ask it, or why it can't be asked here. */
+async function hostHere(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  github: GitHubHere,
+  client?: GitPlatformSetup["client"],
+): Promise<AgentSource | string> {
+  if (!onGitHub(plan.cicd)) {
+    return setupGitPlatform(deps, plan, {
+      mayRefuse: true,
+      ...(client === undefined ? {} : { client }),
+    });
+  }
+  return github.client === undefined || github.repo === undefined
+    ? "no GitHub token or repository was found here."
+    : { api: github.client as never, ...github.repo };
+}
+
+/**
+ * Warns while the protection of an app its user releases isn't on yet, with what is missing: in `verify`
+ * and `secure`. `undefined` for any other app.
+ */
+export async function pipelineGoneCheck(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  input: {
+    github: GitHubHere;
+    client?: GitPlatformSetup["client"] | undefined;
+    services?: ProvisionServices;
+  },
+): Promise<CheckResult | undefined> {
+  if (!releasedByUser(plan)) return undefined;
+  const host = await hostHere(deps, plan, input.github, input.client).catch((error: unknown) =>
+    deps.redactor.redact(errorText(error)),
+  );
+  const left = await stillReachable(deps, plan, {
+    ...(input.services === undefined ? {} : { services: input.services }),
+    ...(typeof host === "string"
+      ? {}
+      : { host: { defaultBranch: plan.cicd.branch, ...host } as SecretHost }),
+  });
+  const missing = [
+    ...left,
+    ...(typeof host === "string"
+      ? [`OpsCrew couldn't ask the Git host for its secrets: ${host.replace(/\.$/, "")}`]
+      : []),
+  ];
+  const check = (status: CheckResult["status"], message: string, remediation?: string) =>
+    checkResult(
+      "pipeline-gone",
+      "The Git host can't change what runs on the server",
+      "high",
+      status,
+      message,
+      remediation === undefined ? {} : { remediation },
+    );
+  if (missing.length === 0) {
+    return check(
+      "pass",
+      "No pipeline deploys the app, and the Git host has no login to its server. Look at each commit before you release it: whoever takes over the Git host can still change the code.",
+    );
+  }
+  return check(
+    "warn",
+    `The protection isn't on yet, or OpsCrew couldn't see that it is: ${missing.join("; ")}.`,
+    `Run \`opscrew provision${await flagsOf(deps)}\`, which takes away what is left of the old pipeline, and merge its pull request.`,
+  );
 }
 
 /**
@@ -74,10 +162,11 @@ export async function deploySecretsStatusLines(
 export async function hostCopiesCheck(
   deps: PhaseDeps,
   plan: DeployPlan,
-  github: { client?: unknown; repo?: { owner: string; repo: string } },
+  github: GitHubHere,
   client?: GitPlatformSetup["client"],
 ): Promise<CheckResult | undefined> {
-  if (!secretsOnServer(plan)) return undefined;
+  // `pipelineGoneCheck` says it for an app its user releases.
+  if (!secretsOnServer(plan) || releasedByUser(plan)) return undefined;
   const result = (status: CheckResult["status"], message: string, remediation?: string) =>
     checkResult(
       "deploy-secrets-host",
@@ -95,18 +184,8 @@ export async function hostCopiesCheck(
       `Set the Git host's token on this computer, then run the command again. ${provision} deletes what is left there.`,
     );
   try {
-    let host: AgentSource;
-    if (onGitHub(plan.cicd)) {
-      if (github.client === undefined || github.repo === undefined) {
-        return unknown("no GitHub token or repository was found here.");
-      }
-      host = { api: github.client as never, ...github.repo };
-    } else {
-      host = await setupGitPlatform(deps, plan, {
-        mayRefuse: true,
-        ...(client === undefined ? {} : { client }),
-      });
-    }
+    const host = await hostHere(deps, plan, github, client);
+    if (typeof host === "string") return unknown(host);
     const { places, unread } = await secretsLeftAtHost(deps, plan, host);
     if (places.length > 0) {
       return result(
@@ -121,6 +200,30 @@ export async function hostCopiesCheck(
   } catch (error) {
     return unknown(deps.redactor.redact(errorText(error)));
   }
+}
+
+/**
+ * What came back, or was never taken away, of the pipeline of an app its user releases: a runner, a
+ * login at the Git host or the pipeline's file would let the Git host change what runs there again
+ * (feature 123). None for any other app.
+ */
+export async function pipelineDrift(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  services: ProvisionServices,
+  notes: string[],
+): Promise<HostDifference[]> {
+  const { left, unseen } = await reachLeft(deps, plan, { services });
+  if (unseen !== undefined) notes.push(`${unseen}.`);
+  if (left.length === 0) return [];
+  return [
+    {
+      area: "server",
+      title: "The Git host can't change what runs on the server",
+      detail: `The plan has no pipeline deploy the app, but ${left.join("; ")}. Provision takes away what is left, and merging its pull request the pipeline itself.`,
+      restoredByProvision: true,
+    },
+  ];
 }
 
 const LEFT_BESIDE =
@@ -160,7 +263,10 @@ export async function deploySecretsDrift(
     if (look.state === "none") {
       // A plan that turned it on and wasn't provisioned since has none yet.
       if (kept !== undefined) {
-        return difference("The set this computer wrote is gone, so the next deploy stops.", true);
+        return difference(
+          `The set this computer wrote is gone, so the next ${releasedByUser(plan) ? "release" : "deploy"} stops.`,
+          true,
+        );
       }
       return look.left === true ? difference(LEFT_BESIDE, true) : [];
     }

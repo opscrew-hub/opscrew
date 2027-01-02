@@ -17,6 +17,7 @@ import {
   previewEnvironmentOf,
   readOptionalArtifact,
   readOptionalDeployedPlan,
+  releasedByUser,
 } from "@opscrew/plan-schema";
 import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
@@ -386,6 +387,9 @@ function hostProblem(plan: DeployPlan, host: string): string | undefined {
   }
   if (isServerlessProvider(provider)) {
     return `${host} is a site without a server of its own.`;
+  }
+  if (releasedByUser(plan)) {
+    return `${host} is released from your own computer (environment.runner "none"), so that whoever takes over the Git host can't change what runs on its server, and previews run pull requests' code there.`;
   }
   if (provider === "own" && plan.target.shares !== undefined) {
     return `${host} runs on the server OpsCrew created for "${plan.target.shares.app}", whose server it shares, and previews never run beside another app.`;

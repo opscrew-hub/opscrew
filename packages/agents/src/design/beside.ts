@@ -11,6 +11,7 @@ import {
   DeployPlanSchema,
   isCloudTarget,
   type Requirements,
+  releasedByUser,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { readServerEdge } from "../provision/origin-tls";
@@ -19,6 +20,7 @@ import { type OtherApps, type OtherAppsServices, otherAppsOnServer } from "../sh
 import { firstAppSharedPorts } from "../shares/ports";
 import { servingAmong } from "../shares/serving";
 import { firstAppSharedWeb, proxiedWebsites } from "../shares/web";
+import { requireAloneOnServer } from "./no-runner";
 import { besidePortsText, requireSharedServing } from "./own";
 
 /** What {@link besideOtherApps} needs of the design around it. */
@@ -38,7 +40,8 @@ export interface BesideOtherAppsInput {
  * gets a website now, their way of serving and their reverse proxy. When the server can't be looked
  * at, what `previous` listed stays and design says so. On any other target, `plan` itself.
  * @throws OpsCrewError `PHASE_PRECONDITION` naming the app and the port when one is also `plan`'s
- * own, or when its website can't be served as theirs are; before anything is written.
+ * own, when its website can't be served as theirs are, or when `plan` has no runner and must be alone
+ * there; before anything is written.
  */
 export async function besideOtherApps(
   deps: PhaseDeps,
@@ -49,6 +52,13 @@ export async function besideOtherApps(
   if (previous === undefined || !isCloudTarget(plan.target)) return { plan, lines: [] };
   const services = input.services ?? {};
   const found = await otherAppsOnServer(deps, previous, { services });
+  if (found.reached) {
+    requireAloneOnServer(plan, [...found.apps.map((app) => app.app), ...found.unreadable]);
+  } else if (releasedByUser(plan)) {
+    deps.reporter.warn(
+      `OpsCrew couldn't look at the server for other apps (${found.reason}), and with environment.runner "none" this app must be alone there. Run \`opscrew design${input.flags}\` again once the server can be reached.`,
+    );
+  }
   const served =
     servesWeb(plan) && !servesWeb(previous)
       ? await firstOwnWebsite(deps, plan, { ...input, previous }, found)

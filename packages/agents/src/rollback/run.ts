@@ -10,6 +10,7 @@ import {
   isManagedCloudTarget,
   isServerlessProvider,
   readArtifact,
+  releasedByUser,
 } from "@opscrew/plan-schema";
 import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
@@ -78,8 +79,11 @@ export async function rollbackRun(deps: PhaseDeps, options: RollbackOptions): Pr
       },
     );
   }
-  // In a cluster OpsCrew rolls back itself, without the pipeline; only the pause is GitHub's.
-  if (plan.target.provider !== "kubernetes") {
+  // In a cluster OpsCrew rolls back itself, without the pipeline; only the pause is GitHub's. Where the
+  // user releases the app, the server has every version and no Git host takes part.
+  if (releasedByUser(plan)) {
+    // Nothing to ask of the Git host.
+  } else if (plan.target.provider !== "kubernetes") {
     requireOnGitHub(plan, "rollback");
   } else if (options.resume === true && !followsRuns(plan)) {
     throw new OpsCrewError(

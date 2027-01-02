@@ -18,6 +18,7 @@ import {
   isCloudProvider,
   isManagedCloudTarget,
   readDeployedPlan,
+  releasedByUser,
 } from "@opscrew/plan-schema";
 import { planUptimeTeardown, type UptimeStep } from "../check/uptime";
 import { cloudOfPlan } from "../clouds";
@@ -113,6 +114,7 @@ import {
   DRIFT_THEN_DESTROY,
   deploymentFiles,
   deploySecretsLeft,
+  deploysAfterDestroy,
   type GitHubTarget,
   nothingDeployed,
   onGitHub,
@@ -664,12 +666,12 @@ function remainingAfterDestroy(input: {
               ]),
         ]
       : [
-          containerImagesLeft(github, plan),
+          ...(releasedByUser(plan) ? [] : [containerImagesLeft(github, plan)]),
           ...zeroTrustLeft(plan),
           ...(files === undefined
             ? []
             : [
-                `The deployment files in the repository (${files.folder}/ and ${plan.cicd.workflowPath}). Pushes still build an image, but the deploy step fails until \`${files.provision}\` creates a new ${texts.noun} from these files.`,
+                `The deployment files in the repository (${files.folder}/${releasedByUser(plan) ? "" : ` and ${plan.cicd.workflowPath}`}). ${deploysAfterDestroy(plan)} until \`${files.provision}\` creates a new ${texts.noun} from these files.`,
               ]),
         ]),
     "The project's SSH deploy key on this computer, kept so a new deployment can reuse it.",

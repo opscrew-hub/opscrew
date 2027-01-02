@@ -3,16 +3,19 @@ import {
   type DeployPlan,
   EnvironmentSchema,
   readArtifact,
+  releasedByUser,
   resolveEnvironmentPaths,
 } from "@opscrew/plan-schema";
 import { refuseOnCloud } from "../shared/managed-cloud";
 import { requireBranchFree } from "./branches";
 import { requireNoClusterSource } from "./cluster-promotion";
+import { requirePipelineSource } from "./no-runner";
 
 /**
  * Stops when `environment` would be deployed with the releases of `source`, whose app a cloud
  * runs: their images are in that cloud's registry, and OpsCrew promotes none from there. Nor from
- * the user's Kubernetes cluster ({@link requireNoClusterSource}).
+ * the user's Kubernetes cluster ({@link requireNoClusterSource}), or from an environment its user
+ * releases ({@link requirePipelineSource}).
  */
 export function requireServerReleases(
   sourcePlan: DeployPlan,
@@ -25,6 +28,7 @@ export function requireServerReleases(
     `Deploy ${environment} from a branch of its own (--from main --branch <branch>).`,
   );
   requireNoClusterSource(sourcePlan, environment, source);
+  requirePipelineSource(sourcePlan, environment, source);
 }
 
 /** `plan.environment.deploySource`: built from main, or promoted from another environment. */
@@ -84,6 +88,8 @@ export async function withDeploySource(
   }
   if (canonicalJson(before) === canonicalJson(deploySource)) return plan;
   // Built from main again, it follows the branch its plan kept: no other environment's.
-  if (deploySource.from === "main") await requireBranchFree(own, plan.cicd.branch);
+  if (deploySource.from === "main") {
+    await requireBranchFree(own, plan.cicd.branch, releasedByUser(plan));
+  }
   return { ...plan, environment: EnvironmentSchema.parse({ ...plan.environment, deploySource }) };
 }

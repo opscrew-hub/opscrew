@@ -254,17 +254,10 @@ export async function setupThirdPartyEdge(
     dnsZoneName = zone.domain;
   }
 
-  let edgeRanges: string[] | undefined;
-  if (
-    edge.capabilities.originIpFiltering === "compact-cidrs" &&
-    connector?.getIpRanges !== undefined
-  ) {
-    const ranges = await connector.getIpRanges({
-      ...(services.edgeFetch === undefined ? {} : { fetch: services.edgeFetch }),
-      redactor: deps.redactor,
-    });
-    edgeRanges = [...ranges.ipv4, ...ranges.ipv6];
-  }
+  const edgeRanges = await edgeAddressRanges(id, {
+    fetch: services.edgeFetch,
+    redactor: deps.redactor,
+  });
   return {
     id,
     envVar,
@@ -274,6 +267,25 @@ export async function setupThirdPartyEdge(
     ...(dnsProvider === undefined ? {} : { dnsProvider }),
     ...(edgeRanges === undefined ? {} : { edgeRanges }),
   };
+}
+
+/**
+ * The public addresses the edge provider `id` reaches servers from, asked through its connector;
+ * `undefined` when they are no fixed list, or the provider has no connector that reads them.
+ */
+export async function edgeAddressRanges(
+  id: string,
+  o: { fetch: FetchLike | undefined; redactor: PhaseDeps["redactor"] },
+): Promise<string[] | undefined> {
+  const { capabilities, connector } = edgeProvider(id);
+  if (capabilities.originIpFiltering !== "compact-cidrs" || connector?.getIpRanges === undefined) {
+    return undefined;
+  }
+  const ranges = await connector.getIpRanges({
+    ...(o.fetch === undefined ? {} : { fetch: o.fetch }),
+    redactor: o.redactor,
+  });
+  return [...ranges.ipv4, ...ranges.ipv6];
 }
 
 /**

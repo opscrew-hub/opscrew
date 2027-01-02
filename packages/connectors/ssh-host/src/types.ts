@@ -984,6 +984,11 @@ export const DesiredHostSchema = z
      */
     mailServer: z.literal(true).optional(),
     /**
+     * The app's user releases it and no pipeline deploys it (`environment.runner: none`, feature 123):
+     * its record says so, and it needs the server to itself.
+     */
+    releasedByUser: z.literal(true).optional(),
+    /**
      * Plan-declared extra public TCP/UDP ports (`app.publicPorts`, feature 067) to open in ufw
      * as `<port>/<tcp|udp>` (marked with `opscrew-public-port`). Absent: none.
      */
@@ -1089,6 +1094,11 @@ export const DesiredHostSchema = z
      * 127). Absent: any `.sops` folder for this app's runner is removed.
      */
     sops: DesiredRunnerKeySchema.optional(),
+    /**
+     * Leaves the app's runner and its key as they are, in no step, without `runner`: a plan that takes
+     * the runner away does it in a host plan of its own, once the app can be deployed without it.
+     */
+    keepsRunner: z.literal(true).optional(),
     /**
      * A home app's address updater (DNS on Cloudflare), installed by the `dns-updater` step: its
      * timer keeps the app's A/AAAA records at this server's own address. Absent: an updater the app

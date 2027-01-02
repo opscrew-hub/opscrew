@@ -3622,6 +3622,7 @@ export function appRecord(input: {
   second?: SecondAppRecord | undefined;
   publicPorts?: readonly string[] | undefined;
   mailServer?: true | undefined;
+  releasedByUser?: true | undefined;
   /** A native game's LinuxGSM ports that aren't public; absent when none. */
   loopbackPorts?: readonly string[] | undefined;
   /** `false` for an app that serves no web; absent for one that does (its record is unchanged). */
@@ -3645,6 +3646,7 @@ export function appRecord(input: {
     ...secondAppFields(input.second),
     ...(publicPorts.length > 0 ? { publicPorts } : {}),
     ...(input.mailServer === true ? { mailServer: true } : {}),
+    ...(input.releasedByUser === true ? { releasedByUser: true } : {}),
     ...(loopbackPorts.length > 0 ? { loopbackPorts } : {}),
     ...(input.web === false ? { web: false as const } : {}),
   };
@@ -3714,6 +3716,8 @@ const AppRecordParams = z
     publicPorts: words(ServerFirewallPublicPortSchema).optional(),
     /** The app is a mail server, alone on its server; absent for every other app. */
     mailServer: z.literal(true).optional(),
+    /** Its user releases the app, which is then alone on its server; absent for every other app. */
+    releasedByUser: z.literal(true).optional(),
     /** A native game's LinuxGSM ports that aren't public (feature 094); absent when none. */
     loopbackPorts: words(ServerFirewallPublicPortSchema).optional(),
     /** `false`: the app serves no web (feature 094); absent: it does. */

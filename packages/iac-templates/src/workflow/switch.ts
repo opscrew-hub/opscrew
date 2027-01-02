@@ -32,6 +32,7 @@ import {
   poolerName,
   postgresPooler,
   publicAdminPortsOf,
+  releasedByUser,
   requireWebProcess,
   servicesOn,
   storageVolumeKey,
@@ -97,6 +98,7 @@ import {
 } from "../php/server";
 import { originCertificateFolder, usesSelfSignedOriginCertificate } from "../predicates";
 import { pythonKamalProxyFlags } from "../python/server";
+import { RELEASED_IMAGES, versionedImage, versionHex } from "../release/local-image";
 import { releaseGone, releaseLimitMinutes, releaseUnfinished } from "../release-task/limit";
 import { rubyKamalProxyFlags } from "../ruby/server";
 import {
@@ -162,7 +164,7 @@ import {
   forgetPreviousCreatedSet,
   restoreCreatedSet,
 } from "./created";
-import { sayHeld, sayNotDeployed, saysDeployed } from "./deployed-line";
+import { COMMIT_LABEL, sayHeld, sayNotDeployed, saysDeployed } from "./deployed-line";
 import {
   ENCRYPTED_ENV_NAMES_FILE,
   RESTORE_ENCRYPTED_ENV_NAMES,
@@ -1147,6 +1149,7 @@ function settingsHashLines(): string[] {
  * Skips writing if `date` does not produce a valid UTC timestamp and positive epoch seconds (fail closed).
  */
 function writeReleaseRecord(
+  plan: DeployPlan,
   o: ScriptOptions,
   options: { includeSettingsHash?: boolean } = {},
 ): string[] {
@@ -1162,8 +1165,8 @@ function writeReleaseRecord(
     '  _rel_ms="${_rel_sec}000"',
     '  _rel_digest="$(printf \'%s\' "$APP_IMAGE" | tr -d \'"\\134\\012\\015\')"',
     "  _rel_mig=null",
-    '  case "$APP_IMAGE" in *@sha256:*)',
-    `    _rel_schema="${SCHEMA_DIR}/\${APP_IMAGE##*@sha256:}"`,
+    `  case "$APP_IMAGE" in ${versionedImage(plan)})`,
+    `    _rel_schema="${SCHEMA_DIR}/${versionHex(plan, "APP_IMAGE")}"`,
     '    if [ -f "$_rel_schema" ]; then',
     '      _rel_mig_hex=""',
     "      if command -v sha256sum > /dev/null 2>&1; then",
@@ -1193,9 +1196,21 @@ function writeReleaseRecord(
  * each other's running or rollback images. Lists only the app's repository by image ID
  * (`docker images --no-trunc --format '{{.ID}}' <repo> | sort -u`), calls `docker rmi` without
  * `-f` (which also refuses any image tagged in another repository or used by a container), and
- * prints a warning instead of failing the deploy if any removal fails.
+ * prints a warning instead of failing the deploy if any removal fails. Where the app's user
+ * releases it (123) it also keeps the last released image of another commit than the running one: no
+ * registry has it, and after the same commit was released twice no `.env.previous` names it.
  */
-export function pruneAppImagesCommands(): string[] {
+export function pruneAppImagesCommands(plan?: Pick<DeployPlan, "environment">): string[] {
+  const label = (image: string) =>
+    `"$(docker image inspect --format '{{index .Config.Labels "${COMMIT_LABEL}"}}' ${image} 2> /dev/null || true)"`;
+  const keepOtherCommit = [
+    `  _cur_commit=${label('"$APP_IMAGE"')}`,
+    "  # Never one that failed or never started: the list has the images that were released, the last first.",
+    `  for _img_id in $(cat ${RELEASED_IMAGES} 2> /dev/null || true); do`,
+    `    _img_commit=${label('"$_img_id"')}`,
+    '    if [ -n "$_img_commit" ] && [ "$_img_commit" != "$_cur_commit" ]; then _keep_ids="${_keep_ids}${_img_id} "; break; fi',
+    "  done",
+  ];
   return [
     '_img_repo="${APP_IMAGE%%@*}"',
     'case "${_img_repo##*/}" in *:*) _img_repo="${_img_repo%:*}" ;; esac',
@@ -1213,6 +1228,7 @@ export function pruneAppImagesCommands(): string[] {
     '    _ref_id="$(docker image inspect --format \'{{.Id}}\' "$_ref" 2> /dev/null || true)"',
     '    if [ -n "$_ref_id" ]; then _keep_ids="${_keep_ids}${_ref_id} "; fi',
     "  done",
+    ...(plan !== undefined && releasedByUser(plan) ? keepOtherCommit : []),
     "  _prune_failed=0",
     '  _old_ids="$(docker images --no-trunc --format \'{{.ID}}\' "$_img_repo" 2> /dev/null | sort -u || true)"',
     "  for _img_id in $_old_ids; do",
@@ -1229,7 +1245,7 @@ export function pruneAppImagesCommands(): string[] {
 
 /** {@link pruneAppImagesCommands}, then the decrypted files of the versions whose image went (127). */
 function pruneVersions(plan: DeployPlan): string[] {
-  return [...pruneAppImagesCommands(), ...forgetFilesCommands(plan)];
+  return [...pruneAppImagesCommands(plan), ...forgetFilesCommands(plan)];
 }
 
 /**
@@ -3820,11 +3836,14 @@ export interface ScriptOptions {
   noRollbackStep?: boolean;
   /** Logs out of the registry the image (`$1`) names, which isn't always GitHub's. */
   imageRegistry?: boolean;
+  /** The image is only on this server (`environment.runner: none`): no registry to log out of. */
+  localImage?: boolean;
   /** A deploy job's script: it prints the `opscrew-deployed:` line when it puts nothing live. */
   deployedLine?: boolean;
 }
 
 function logout(o: ScriptOptions): string {
+  if (o.localImage === true) return ":";
   return o.imageRegistry === true ? IMAGE_REGISTRY_LOGOUT : LOGOUT;
 }
 
@@ -3967,8 +3986,8 @@ function approvalCheck(plan: DeployPlan, others: boolean, othersAt: number): str
   return [
     `rm -f ${DATABASE_CHANGED}`,
     "database=keep",
-    'target="${1##*@sha256:}"',
-    ...snapshotRunning(),
+    `target="${versionHex(plan, "1")}"`,
+    ...snapshotRunning(plan),
     'running="$(snapshot_running)"',
     `if [ "$MODE" = rollback ] && [ "\${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ] && [ -f ${file} ]; then`,
     ...readApproval(file).map((line) => `  ${line}`),
@@ -4642,7 +4661,7 @@ export function switchCommands(
           `public_network_ports ${publicNetwork}`,
         ]),
     ...activateCreatedSet(plan),
-    ...writeReleaseRecord(o, { includeSettingsHash: hasRemoteAppCopies(plan) }),
+    ...writeReleaseRecord(plan, o, { includeSettingsHash: hasRemoteAppCopies(plan) }),
     ...(o.preview === true
       ? []
       : canary
@@ -5456,7 +5475,7 @@ function databaseBack(
     `if [ -f ${DATABASE_CHANGED} ]; then`,
     `  marked=${field("target")}`,
     `  before=${field("APP_IMAGE")}`,
-    '  if [ "$marked" != "${1##*@sha256:}" ] || ! grep -qxF "APP_IMAGE=$before" .env.previous 2> /dev/null; then',
+    `  if [ "$marked" != "${versionHex(plan, "1")}" ] || ! grep -qxF "APP_IMAGE=$before" .env.previous 2> /dev/null; then`,
     `    rm -f ${DATABASE_CHANGED}`,
     "  fi",
     "fi",
@@ -5710,7 +5729,7 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
           closes,
         ).map((line) => `  ${line}`),
         "  _release_ran=false",
-        ...writeReleaseRecord({}, { includeSettingsHash: true }).map((line) => `  ${line}`),
+        ...writeReleaseRecord(plan, {}, { includeSettingsHash: true }).map((line) => `  ${line}`),
         ...pruneVersions(plan).map((line) => `  ${line}`),
         `  echo finished > ${START_OUTCOME}`,
         "  exit 0",
@@ -5806,7 +5825,7 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
     ),
     ...stayClosed(plan, server),
     "_release_ran=false",
-    ...writeReleaseRecord({}, { includeSettingsHash: true }),
+    ...writeReleaseRecord(plan, {}, { includeSettingsHash: true }),
     ...(canary
       ? ['if [ "$MODE" != canary ]; then', ...pruneVersions(plan).map((line) => `  ${line}`), "fi"]
       : pruneVersions(plan)),

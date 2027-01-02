@@ -109,6 +109,9 @@ designs it and returns its monthly cost. `opscrew_env_set` changes how it gets n
 `main` or another environment) and where its jobs run (`runner`, `runnerHost`, `build`). Nothing is
 promoted into the user's Kubernetes cluster or out of it: such an environment follows a branch of
 its own (`from: main` with `branch`).
+When the user doesn't want the Git host to be able to change what runs, pass `runner` `none` with
+`secrets` `server`: no pipeline deploys then, and merging deploys nothing. Each release, and each start
+again (`--again`), is the user's own `npx opscrew release` in a terminal; no tool does it.
 `opscrew_env_remove` removes an environment that is not deployed, only when the user asks. Every
 deploy, status, drift, secrets and design tool takes `environment`: once the app has several, always
 pass the one the user means (a call without it fails with the names), and in the terminal commands
