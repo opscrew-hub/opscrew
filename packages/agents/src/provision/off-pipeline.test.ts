@@ -3,15 +3,22 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { FakeZone } from "@opscrew/connector-cloudflare/testing";
-import { hostPlanHash, keyFingerprint } from "@opscrew/connector-ssh-host";
-import type { RemoteExec } from "@opscrew/contracts";
-import { exists, findExecutable, OpsCrewError } from "@opscrew/core";
+import { type HostPlan, hostPlanHash, keyFingerprint } from "@opscrew/connector-ssh-host";
+import type { GitPlatformDeployKey, RemoteExec } from "@opscrew/contracts";
+import { exists, findExecutable, NodeCommandRunner, OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { releaseScriptPath } from "@opscrew/iac-templates";
-import { CICD_HOSTS, type CicdProvider, type DeployPlan, readArtifact } from "@opscrew/plan-schema";
+import { releaseScriptPath, signedRunPath } from "@opscrew/iac-templates";
+import {
+  CICD_HOSTS,
+  type CicdProvider,
+  type DeployPlan,
+  readArtifact,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { ED25519_FINGERPRINT, ownProject } from "../drift/__fixtures__/own-project";
 import { setEnvironment } from "../environments/set";
+import { FakeSignedServer } from "../release/signed/__fixtures__/server";
 import { bareKey } from "../rotate/keys-files";
 import { FakeCloudRunnerHost } from "../runners/__fixtures__/cloud-host";
 import { RunnerHost } from "../runners/__fixtures__/own-host";
@@ -142,6 +149,22 @@ class Platform extends FakeGitPlatform {
   ) {
     this.requests.push(input);
     return super.createChangeRequest(remote, input);
+  }
+  override async getRepo(remote: { fullPath: string; host: string }) {
+    const repo = await super.getRepo(remote);
+    return { ...repo, sshUrl: `git@${remote.host}:${remote.fullPath}.git` };
+  }
+  deployKeyList: GitPlatformDeployKey[] = [];
+  async deployKeys() {
+    return this.deployKeyList;
+  }
+  async addReadKey(_remote: unknown, { title, publicKey }: { title: string; publicKey: string }) {
+    const key = { id: 1, title, key: publicKey, readOnly: true };
+    this.deployKeyList.push(key);
+    return key;
+  }
+  async removeDeployKey() {
+    this.deployKeyList = [];
   }
 }
 
@@ -530,3 +553,108 @@ describe.skipIf(!findExecutable("git"))("the way back to a pipeline (123, FR-123
     180_000,
   );
 });
+
+describe.skipIf(!findExecutable("git") || !findExecutable("ssh-keygen"))(
+  "signed releases after the move off the pipeline (123, FR-12314)",
+  () => {
+    /** An app leaving its pipeline, whose plan has a signing key that Git signs with here. */
+    const signing = async () => {
+      const w = await leaving("forgejo-actions");
+      const real = new NodeCommandRunner();
+      const key = join(w.root, ".git", "laptop");
+      await real.run("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", "", "-f", key]);
+      const line = (await readFile(`${key}.pub`, "utf8")).trim();
+      await w.gitIn("config", "gpg.format", "ssh");
+      await w.gitIn("config", "user.signingkey", `${key}.pub`);
+      const plan = await w.readPlan();
+      const keys = [{ name: "laptop", publicKey: line.split(" ").slice(0, 2).join(" ") }];
+      await writeArtifact("plan", w.deps.paths.files.plan, {
+        ...plan,
+        environment: { deploySource: { from: "main" }, ...plan.environment, signedReleases: { keys } },
+      });
+      const signed = new FakeSignedServer(() => w.deps.clock.now());
+      // Who can get on the server is what the steps before it left there.
+      const look = () => {
+        signed.runners = w.runner.facts.runners.map(({ name }) => `the runner ${name}`);
+        const [first = "", ...others] = (w.server.keys ?? []).map((key) => keyFingerprint(key));
+        signed.deployKey = first;
+        signed.otherKeys = others;
+      };
+      const { host, remote } = w.services as unknown as {
+        host: NonNullable<ProvisionServices["host"]>;
+        remote: AppServer["remote"];
+      };
+      Object.assign(w.deps, { terminal: real });
+      Object.assign(w.services, {
+        remote: (address: string, keyFile?: string): RemoteExec => {
+          const shell = remote(address, keyFile);
+          return {
+            ...shell,
+            run: (command, options) => {
+              look();
+              return /signed-releases[.]look|[/]looked/.test(command)
+                ? signed.remote.run(command, options)
+                : shell.run(command, options);
+            },
+          };
+        },
+        host: {
+          ...host,
+          apply: (to: RemoteExec, plan: HostPlan, options: never) =>
+            plan.steps[0]?.id === "signed-releases"
+              ? signed.host.apply(to, plan, options)
+              : host.apply(to, plan, options),
+        },
+      });
+      return { ...w, signed };
+    };
+    const SIGNED = /release what you sign/;
+
+    it("come last, once nothing of the pipeline is left, and go first when the plan drops them", async () => {
+      const w = await signing();
+      await w.provision(true);
+      expect(w.said()).toContain("The host plan that lets the app's server release what you sign");
+      expect(w.signed.applied).toEqual([]);
+
+      await w.provision();
+      const asked = w.asked();
+      const at = (title: RegExp) => asked.findIndex((one) => title.test(one));
+      for (const before of [RUNNER, SECRETS, KEY]) {
+        expect(at(before)).toBeGreaterThanOrEqual(0);
+        expect(at(SIGNED), asked.join("\n")).toBeGreaterThan(at(before));
+      }
+      expect(w.signed.installed?.program).toContain("opscrew-signed-release");
+      const plan = await w.readPlan();
+      expect(plan.deployment.signedReleases?.id).toBe(w.signed.installed?.deployment);
+      expect(w.platform.deployKeyList).toHaveLength(1);
+      // The approval is recorded once, and the repository has the script.
+      const hashes = plan.approvals.map(({ planHash }) => planHash);
+      const hash = hostPlanHash(w.signed.applied[0] as HostPlan);
+      expect(hashes.filter((one) => one === hash)).toHaveLength(1);
+      expect(await w.gitIn("show", `HEAD:${signedRunPath(plan)}`)).toContain("#!/bin/sh");
+
+      // Nothing changes when it runs again.
+      await w.provision();
+      expect(w.signed.applied).toHaveLength(1);
+      expect((await w.readPlan()).deployment.signedReleases).toEqual(plan.deployment.signedReleases);
+
+      // Dropped from the plan: off the server first, then out of the repository.
+      const { signedReleases: _dropped, ...environment } = plan.environment ?? {};
+      await writeArtifact("plan", w.deps.paths.files.plan, {
+        ...(await w.readPlan()),
+        environment: environment as DeployPlan["environment"],
+      });
+      w.asked();
+      await w.provision();
+      expect(w.asked()[0]).toMatch(/Stop releasing what is signed/);
+      expect(w.signed.installed).toBeUndefined();
+      expect(w.platform.deployKeyList).toEqual([]);
+      const after = await w.readPlan();
+      expect(after.deployment.signedReleases).toBeUndefined();
+      expect(after.approvals.map(({ planHash }) => planHash)).toContain(
+        hostPlanHash(w.signed.applied[1] as HostPlan),
+      );
+      await expect(w.gitIn("show", `HEAD:${signedRunPath(plan)}`)).rejects.toThrow();
+    }, 120_000);
+  },
+);
