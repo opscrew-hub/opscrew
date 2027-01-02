@@ -135,7 +135,7 @@ rotates the token without dropping in-flight traffic:
 2. Switches Bunny's Pull Zone Edge Rule to the new token.
 3. Narrows the server's reverse proxy and deploy secret to accept only the new token.
 
-If an interrupted rotation stops mid-flight, re-running `opscrew rotate edge-origin-token` resumes
+If an interrupted rotation stops mid-flight, re-running `opscrew rotate edge-origin-token` on the same computer resumes
 with the recorded token pair so live traffic is never dropped.
 
 ## Caching and probe blocking

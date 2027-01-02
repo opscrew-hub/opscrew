@@ -44,13 +44,30 @@ import { templateOf } from "./template";
 
 /**
  * The GitLab environment an app's environment deploys and rolls back in, and the scope of its
- * CI/CD variables (provision): `production` for the first app's prod, `<env>` for its other
- * environments, `<key>-production` and `<key>-<env>` for a further app ({@link
- * githubEnvironmentFor}), wherever its secrets live, so no two environments or apps share GitLab's
- * deploy history or protection rules. A rollback pipeline names it in its `target` input.
+ * CI/CD variables (provision), but for a preview environment's ({@link gitlabSecretsScope}):
+ * `production` for the first app's prod, `<env>` for its other environments, `<key>-production` and
+ * `<key>-<env>` for a further app ({@link githubEnvironmentFor}), wherever its secrets live, so no two
+ * environments or apps share GitLab's deploy history or protection rules. A rollback pipeline names it in its `target` input.
  */
 export function gitlabEnvironmentName(plan: DeployPlan): string {
   return githubEnvironmentFor(plan.app.key, plan.environment?.name);
+}
+
+/** The GitLab environment of a merge request's preview in `plan`'s preview environment. */
+const gitlabPreviewName = (plan: DeployPlan, mergeRequest: string): string =>
+  ["review", ...nameParts(plan), `mr-${mergeRequest}`].join("/");
+
+/**
+ * The environment scope of `plan`'s CI/CD variables: its environment, and for a preview environment
+ * every merge request's, as the preview jobs name theirs. GitLab gives a job only the variables whose
+ * scope matches its environment's name, with `*` as the wildcard
+ * (https://docs.gitlab.com/ci/environments/#limit-the-environment-scope-of-a-cicd-variable). That page
+ * doesn't say whether `*` also matches a `/`, so here it only ever stands for the number.
+ */
+export function gitlabSecretsScope(plan: DeployPlan): string {
+  return plan.environment?.previews === undefined
+    ? gitlabEnvironmentName(plan)
+    : gitlabPreviewName(plan, "*");
 }
 
 /**
@@ -506,7 +523,7 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
     const mrGuard =
       "$CI_MERGE_REQUEST_IID && $CI_MERGE_REQUEST_SOURCE_PROJECT_ID == $CI_PROJECT_ID";
     const previewSsh = sshPreamble(plan, sshPort, { files: true });
-    const reviewEnvironment = ["review", ...parts, "mr-$CI_MERGE_REQUEST_IID"].join("/");
+    const reviewEnvironment = gitlabPreviewName(plan, "$CI_MERGE_REQUEST_IID");
 
     pipeline[jobId("preview_up")] = {
       stage: "deploy",

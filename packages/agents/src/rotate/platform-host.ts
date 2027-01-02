@@ -11,7 +11,11 @@ import { PIPELINES } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { type GitPlatformSetup, warnIfUnmaskedSecret } from "../provision/git-platform";
-import { platformEnvironmentName } from "../provision/platform-environment";
+import {
+  mayProtectSecrets,
+  platformEnvironmentName,
+  platformSecretsScope,
+} from "../provision/platform-environment";
 import { DeployRunError, deployWaitMs } from "../shared/deploy-run";
 import { codeOf, hintOf, reasonOf } from "../shared/errors";
 import { hostDeploy } from "../shared/host-deploy";
@@ -19,13 +23,15 @@ import { versionBefore } from "../shared/host-version";
 
 /** The time between two reads of a run. */
 const READ_MS = 10_000;
+/** The pipelines looked at for a preview's: a merge request's isn't the deploy branch's. */
+const PREVIEW_RUNS = 100;
 /** How many reads in a row may fail, or say nothing, before OpsCrew stops following a run. */
 const MISSES = 6;
 
 /** A deploy to start and follow. */
 export interface PlatformProof {
-  /** The rotation's hash, for the audit. */
-  hash: string;
+  /** The rotation's hash, for the audit; a storage key's plans are the servers' own. */
+  hash?: string;
   /** The rotation's command, to run again. */
   again: string;
   /** What the deploy proves, after "the proof of". */
@@ -62,6 +68,11 @@ export interface PlatformHost {
   limit(): Promise<void>;
   /** Stores one secret, audited by its name. */
   store(name: string, value: string): Promise<void>;
+  /**
+   * Waits until no pipeline of a preview is queued or runs, which may still use the old key. A job
+   * that waits for a person's click doesn't count: it reads the new one when it starts.
+   */
+  previewsEnded(): Promise<void>;
   /** Starts a deploy and follows it. @throws DeployRunError unless it deployed. */
   prove(proof: PlatformProof): Promise<void>;
 }
@@ -77,12 +88,13 @@ export async function platformHost(
   const name = platform.displayName;
   const { branch, workflowPath } = plan.cicd;
   const { available, branchProtected } = await client.environmentCapability(remote, { branch });
-  const environment = available ? platformEnvironmentName(plan) : undefined;
+  const environment = available ? platformSecretsScope(plan) : undefined;
   const pipeline =
     client.ensurePipeline === undefined || environment === undefined
       ? undefined
       : { workflowFile: workflowPath, environment, branch };
   const access = gitPlatformWording(platform).pipelineAccess;
+  const guard = mayProtectSecrets(plan) ? branchProtected : false;
   return {
     name,
     repository: remote.fullPath,
@@ -129,7 +141,7 @@ export async function platformHost(
     store: async (secret, value) => {
       const stored = await client.setSecret(remote, secret, value, {
         ...(environment === undefined ? {} : { environment }),
-        ...(branchProtected === undefined ? {} : { protected: branchProtected }),
+        ...(branchProtected === undefined ? {} : { protected: guard }),
       });
       warnIfUnmaskedSecret(deps.reporter, name, secret, stored);
       await deps.audit.append({
@@ -141,8 +153,51 @@ export async function platformHost(
         detail: `${secret}${environment === undefined ? "" : ` (${environment})`}`,
       });
     },
+    previewsEnded: () => waitForPreviews(deps, plan, setup, sleep),
     prove: (proof) => proveByDeploy(deps, plan, setup, proof, sleep),
   };
+}
+
+/** A pipeline of a preview of `plan` that is queued or runs: its page. */
+async function runningPreview(
+  plan: DeployPlan,
+  { client, remote }: GitPlatformSetup,
+): Promise<string | undefined> {
+  const names = PIPELINES[plan.cicd.provider].previewJobs?.(plan);
+  const active = ({ status }: { status: string }) => status === "queued" || status === "running";
+  for (const run of await client.listPipelineRuns(remote, { limit: PREVIEW_RUNS })) {
+    if (!active(run)) continue;
+    const jobs = names === undefined ? undefined : await client.listPipelineJobs?.(remote, run.id);
+    if (jobs === undefined || jobs.some((job) => names?.includes(job.name) && active(job))) {
+      return run.url;
+    }
+  }
+  return undefined;
+}
+
+async function waitForPreviews(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  setup: GitPlatformSetup,
+  sleep: (ms: number) => Promise<void>,
+): Promise<void> {
+  const limit = deployWaitMs(plan);
+  let running: string | undefined;
+  for (let waited = 0; waited <= limit; waited += READ_MS) {
+    // One that read the old key right before the new one was stored may not be listed yet.
+    await sleep(READ_MS);
+    const before = running;
+    running = await runningPreview(plan, setup);
+    if (running === undefined) return;
+    if (before === undefined) {
+      deps.reporter.step(`Waiting for a preview's pipeline to end (${running})`);
+    }
+  }
+  throw new OpsCrewError(
+    "COMMAND_FAILED",
+    `A preview's pipeline still runs on ${setup.platform.displayName} after ${Math.round(limit / 60_000)} minutes (${running}), and may use the old key.`,
+    { hint: "Let it end, or cancel it there." },
+  );
 }
 
 /** Starts the deploy pipeline of `plan` and follows its run until it deployed. */
@@ -185,7 +240,7 @@ async function proveByDeploy(
     actor: "opscrew",
     action: "trigger pipeline",
     target: remote.fullPath,
-    detail: `${workflowPath} on ${branch}: the proof of ${proof.proves} (rotation ${proof.hash})`,
+    detail: `${workflowPath} on ${branch}: the proof of ${proof.proves}${proof.hash === undefined ? "" : ` (rotation ${proof.hash})`}`,
   });
   if (started === undefined) {
     throw new DeployRunError(

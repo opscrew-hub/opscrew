@@ -5,11 +5,12 @@ import { dirname, join } from "node:path";
 import { checkKeyLine, previewKeyLine } from "@opscrew/connector-ssh-host";
 import type { CommandResult, IacEngine, RemoteExec } from "@opscrew/contracts";
 import { exists, OpsCrewError, resolveProjectPaths, tfstateFile } from "@opscrew/core";
-import { CHECK_SECRETS, DEPLOY_SECRETS, deploySecretName } from "@opscrew/iac-templates";
+import { CHECK_SECRETS, DEPLOY_SECRETS, deploySecretName, PIPELINES } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
   DeployPlanSchema,
   readArtifact,
+  workflowPathFor,
   writeArtifact,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -883,8 +884,7 @@ describe("rotateSshKey: a deploy key the deploy does not use", () => {
 });
 
 describe("rotateSshKey: the preview key", () => {
-  async function previews() {
-    const plan = previewTestPlan();
+  async function previews(plan = previewTestPlan()) {
     const w = await world(plan, { environment: "preview" });
     await updateServerAddresses(w.deps.paths, () => ({
       schemaVersion: 1,
@@ -921,6 +921,121 @@ describe("rotateSshKey: the preview key", () => {
     expect((await readFile(w.deps.paths.files.previewKeyPub, "utf8")).trim()).toBe(
       w.preview.publicKeyOpenSsh,
     );
+  });
+
+  describe("on GitLab (#775)", () => {
+    async function onGitLab() {
+      const base = previewTestPlan();
+      const provider = "gitlab-ci";
+      const w = await previews(
+        DeployPlanSchema.parse({
+          ...base,
+          cicd: {
+            provider,
+            registry: "gitlab-registry",
+            branch: "main",
+            workflowPath: workflowPathFor(undefined, "preview", provider),
+            deployTags: { enabled: false },
+          },
+        }),
+      );
+      const host = new FakePipelines("gitlab");
+      const secret = deploySecretName(w.plan, DEPLOY_SECRETS.sshKey);
+      const [start = "", stop = ""] = PIPELINES[provider].previewJobs?.(w.plan) ?? [];
+      const looks: unknown[] = [];
+      let waited = 0;
+      const jobs = (up: FakePipelines["listed"][number]) => [
+        { name: start, status: up },
+        // It waits for a person's click, as GitLab's client says it.
+        { name: stop, status: "skipped" as const },
+      ];
+      host.jobs = jobs("success");
+      const guards: unknown[] = [];
+      const store = host.setSecret.bind(host);
+      Object.assign(host, {
+        environmentCapability: async () => ({
+          available: true,
+          protectedAvailable: true,
+          branchProtected: true,
+        }),
+        setSecret: async (...args: Parameters<typeof store>) => {
+          guards.push((args[3] as { protected?: boolean }).protected);
+          return store(...args);
+        },
+      });
+      const list = host.listPipelineRuns.bind(host);
+      host.listPipelineRuns = async (...args: unknown[]) => {
+        looks.push(args[1]);
+        return list();
+      };
+      const run = (which: SshKeyName = "preview-key") =>
+        rotateSshKey(w.deps, w.plan, which, {
+          platform: host.setup(),
+          remote: w.servers.remote,
+          sleep: async (ms) => {
+            waited += ms;
+          },
+        });
+      return { ...w, host, secret, guards, looks, jobs, run, waited: () => waited };
+    }
+
+    it("rotates it, proven by the preview server, and stores it where a merge request reads it", async () => {
+      const w = await onGitLab();
+      // Another pipeline of the repository runs, and this preview's waits for a click: no matter.
+      w.host.listed = ["running", "success"];
+      await w.run();
+      const fresh = (await readFile(w.deps.paths.files.previewKeyPub, "utf8")).trim();
+      const line = previewKeyLine(bareKey(fresh), REPOSITORY, w.plan.app.name);
+      expect(await w.servers.keys(APP)).toEqual([w.deploy.publicKeyOpenSsh, line]);
+      expect(w.host.secrets.get(w.secret)).toBe(
+        await readFile(w.deps.paths.files.previewKey, "utf8"),
+      );
+      // In the scope of the merge requests' own environments, where their jobs run.
+      expect(w.host.calls).toEqual([`secret review/preview/mr-*/${w.secret}`]);
+      // A merge request's branch isn't protected, though the deploy branch is.
+      expect(w.guards).toEqual([false]);
+      const details = (w.deps.approvalHandler as ScriptedApprovalHandler).requests[0]?.details;
+      expect(details).toContain(`GitLab's secret ${w.secret}`);
+      expect(details).toContain("no pipeline of a preview runs that may still use it");
+      expect(details).not.toContain("GitHub");
+    });
+
+    it("removes the old key only once no preview's pipeline runs, on any branch", async () => {
+      const w = await onGitLab();
+      w.host.listed = ["running"];
+      w.host.jobs = w.jobs("running");
+      const error = await failure(w.run());
+      expect(error.message).toContain("A preview's pipeline still runs on GitLab after");
+      expect(error.message).toContain("The new preview key is in place and works");
+      // Both keys open the server, so nothing of that pipeline fails.
+      expect(await w.servers.keys(APP)).toContain(w.oldLine);
+      expect(await w.servers.keys(APP)).toHaveLength(3);
+      expect(w.looks).toContainEqual({ limit: 100 });
+      expect(JSON.stringify(w.looks)).not.toContain("ref");
+      const before = w.waited();
+      w.host.jobs = w.jobs("queued");
+      const read = w.host.listPipelineJobs.bind(w.host);
+      let reads = 0;
+      w.host.listPipelineJobs = async () => {
+        reads += 1;
+        expect(await w.servers.keys(APP)).toContain(w.oldLine);
+        if (reads === 3) w.host.jobs = w.jobs("success");
+        return read();
+      };
+      await w.run();
+      expect(w.waited() - before).toBe(30_000);
+      expect(await w.servers.keys(APP)).not.toContain(w.oldLine);
+      expect(await w.servers.keys(APP)).toHaveLength(2);
+      // The second run had only the removal left: the secret was stored once.
+      expect(w.guards).toHaveLength(1);
+    });
+
+    it("names GitLab where the deploy key is asked for instead", async () => {
+      const w = await onGitLab();
+      const error = await failure(w.run("deploy-key"));
+      expect(error.message).toContain("GitLab holds the preview key in the preview environment");
+      expect(error.hint).toContain("opscrew rotate preview-key");
+    });
   });
 
   it("is refused outside a preview environment", async () => {

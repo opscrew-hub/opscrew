@@ -16,6 +16,7 @@ import {
   isActionsRun,
   isForbidden,
   isUserFacingError,
+  listText,
   OpsCrewError,
   readTextIfExists,
   shortAgeRecipient,
@@ -72,7 +73,12 @@ import { gitPlatformConnectorFor, requirePlanRemote } from "../shared/git-platfo
 import { trackedFiles } from "../shared/github";
 import { commitPaths, requireRunnablePipelines } from "../shared/pipeline-commit";
 import { recordStoredValues } from "../values/record";
-import { platformEnvironmentName } from "./platform-environment";
+import {
+  ensurePlatformEnvironment,
+  mayProtectSecrets,
+  platformEnvironmentName,
+  platformSecretsScope,
+} from "./platform-environment";
 import {
   DEPLOY_SETUP_BRANCH,
   type DeployBranch,
@@ -197,7 +203,7 @@ export async function setupGitPlatform(
 ): Promise<GitPlatformSetup> {
   const { platform, remote } = await requirePlanRemote(deps, plan);
   // Refuses an environment that would share the dashboard's jobs' own on Bitbucket.
-  const environment = platformEnvironmentName(plan);
+  const environment = platformSecretsScope(plan);
   // Azure DevOps Server has no Microsoft-hosted agents, so its pipeline runs on the user's pool (D14).
   if (
     gitPlatformPlanning(platform).ownPool === true &&
@@ -429,7 +435,7 @@ export async function setPlatformDeploySecrets(
       value,
       ...(envScope === undefined ? {} : { environment: envScope }),
     })),
-    placeOf: (other) => (envScope === undefined ? undefined : platformEnvironmentName(other)),
+    placeOf: (other) => (envScope === undefined ? undefined : platformSecretsScope(other)),
     state,
   });
   const wording = gitPlatformWording(setup.platform);
@@ -445,24 +451,22 @@ export async function setPlatformDeploySecrets(
   // The user's own agent pool (`cicd.pool`), which lets no pipeline in by itself.
   const pool =
     pipeline === undefined || setup.client.authorisePool === undefined ? undefined : plan.cicd.pool;
-  // Before each environment and app had its own (#126), an earlier OpsCrew stored prefixed
-  // secrets in one environment for all, on GitLab alone: those copies go once the approval below
-  // lists them. No other platform has the member, so no other's `production` is touched.
+  // Where an earlier OpsCrew stored these, on GitLab alone: before each environment and app had its
+  // own (#126), prefixed in one environment for all; and a preview environment's under its name,
+  // which no preview's job runs in (#775). Those copies go once the approval below lists them.
+  // No other platform has either, so no other's `production` is touched.
   const { formerEnvironment } = PIPELINES[plan.cicd.provider];
-  const leftovers: string[] = [];
-  if (
-    formerEnvironment !== undefined &&
-    envScope !== undefined &&
-    envScope !== formerEnvironment &&
-    pipeline === undefined
-  ) {
-    for (const name of names) {
-      const there = await setup.client.secretExists(setup.remote, name, {
-        environment: formerEnvironment,
-      });
-      if (there) leftovers.push(name);
+  const leftovers: { name: string; environment: string }[] = [];
+  if (envScope !== undefined && pipeline === undefined) {
+    for (const environment of new Set([formerEnvironment, platformEnvironmentName(plan)])) {
+      if (environment === undefined || environment === envScope) continue;
+      for (const name of names) {
+        const there = await setup.client.secretExists(setup.remote, name, { environment });
+        if (there) leftovers.push({ name, environment });
+      }
     }
   }
+  const formerText = listText([...new Set(leftovers.map(({ environment }) => environment))]);
   const variableNames = input.variableNames ?? [];
   const pipelineAccess = wording.pipelineAccess;
   const secretsNotice = wording.secretsNotice?.({
@@ -506,8 +510,8 @@ export async function setPlatformDeploySecrets(
       ...(leftovers.length === 0
         ? []
         : [
-            `Removes the copies an earlier OpsCrew stored in the environment ${formerEnvironment}:`,
-            ...leftovers.map((name) => `  ${name}`),
+            `Removes the copies an earlier OpsCrew stored in the environment ${formerText}:`,
+            ...leftovers.map(({ name }) => `  ${name}`),
           ]),
     ].join("\n"),
   });
@@ -528,13 +532,14 @@ export async function setPlatformDeploySecrets(
     await setup.client.ensurePipeline?.(setup.remote, pipeline);
     if (pool !== undefined) await allowPool(deps, setup, pipeline.workflowFile, pool);
   } else if (envScope !== undefined) {
-    await setup.client.ensureEnvironment(setup.remote, envScope);
+    await ensurePlatformEnvironment(setup, plan, envScope);
   }
   const created: string[] = [];
   const updated: string[] = [];
   const branchProtected = capability.branchProtected;
   const protect =
     input.protected === true &&
+    mayProtectSecrets(plan) &&
     (branchProtected !== undefined
       ? branchProtected
       : envScope !== undefined && capability.protectedAvailable);
@@ -559,8 +564,8 @@ export async function setPlatformDeploySecrets(
       `Branch ${branchLabel} is not protected on ${setup.platform.displayName}, so deploy variables were stored unprotected so pipelines on that branch can read them.`,
     );
   }
-  for (const name of leftovers) {
-    await setup.client.deleteSecret(setup.remote, name, { environment: formerEnvironment });
+  for (const { name, environment } of leftovers) {
+    await setup.client.deleteSecret(setup.remote, name, { environment });
   }
   await deps.audit.append({
     kind: "provider-call",
@@ -569,7 +574,7 @@ export async function setPlatformDeploySecrets(
     ...(input.phase !== undefined ? { phase: input.phase } : {}),
     target: setup.remote.fullPath,
     decision: "approved",
-    detail: `${created.length} created, ${updated.length} updated${envScope ? ` in ${envScope}` : ""}${leftovers.length > 0 ? `, ${leftovers.length} removed from ${formerEnvironment}` : ""}${setup.client.restrictPipelineVariables === undefined ? "" : ", pipeline variables turned off"}${pipeline === undefined ? "" : `, pipeline ${pipeline.workflowFile} registered for ${pipeline.branch}`}`,
+    detail: `${created.length} created, ${updated.length} updated${envScope ? ` in ${envScope}` : ""}${leftovers.length > 0 ? `, ${leftovers.length} removed from ${formerText}` : ""}${setup.client.restrictPipelineVariables === undefined ? "" : ", pipeline variables turned off"}${pipeline === undefined ? "" : `, pipeline ${pipeline.workflowFile} registered for ${pipeline.branch}`}`,
   });
   // Until a deploy has read the server's, those stored before stay, on record.
   const previous = onServer ? await readSecretsRecord(deps) : undefined;
@@ -601,7 +606,7 @@ export async function setPlatformDeploySecrets(
   );
   if (leftovers.length > 0) {
     deps.reporter.success(
-      `Removed ${leftovers.length} earlier ${leftovers.length === 1 ? "copy" : "copies"} of them from the environment ${formerEnvironment}.`,
+      `Removed ${leftovers.length} earlier ${leftovers.length === 1 ? "copy" : "copies"} of them from the environment ${formerText}.`,
     );
   }
   return { capability, created, updated };

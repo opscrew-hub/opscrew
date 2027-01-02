@@ -16,7 +16,7 @@ import { describe, expect, it } from "vitest";
 import { fakeUptimeAccount, provisionedUptime } from "../check/uptime.fakes";
 import { environmentPaths } from "../environments/paths";
 import { updateServerAddresses } from "../shared";
-import { accessTokenPauseHash } from "../shared/deploy-pause";
+import { namedPauseHash } from "../shared/deploy-pause";
 import { withBucket } from "../testing/storage";
 import { APP_BUCKET, BACKUPS_BUCKET, withCopies } from "./buckets.fakes";
 import { readMarks } from "./marks";
@@ -324,7 +324,11 @@ describe.skipIf(!findExecutable("git"))("prepareMove", () => {
         "Finish it with `opscrew restore --server 12345 --env staging`, then run",
       ],
       [
-        { reason: "rotation", since, hash: accessTokenPauseHash("staging", "shop-staging") },
+        {
+          reason: "rotation",
+          since,
+          hash: namedPauseHash("access-token", "staging", "shop-staging"),
+        },
         "`opscrew rotate access-token --env staging` ends it",
       ],
     ] as const) {

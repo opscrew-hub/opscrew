@@ -19,8 +19,15 @@ import {
 import { fakeFetch, fakeSecret } from "@opscrew/core/testing";
 import { EDGE_PROVIDERS } from "@opscrew/edge-providers";
 import { GIT_PLATFORMS, gitPlatform } from "@opscrew/git-platforms";
-import { gitlabEnvironmentName, stampMarker, usesSharedOriginHeader } from "@opscrew/iac-templates";
-import { CICD_PROVIDERS, DeployPlanSchema } from "@opscrew/plan-schema";
+import {
+  DEPLOY_SECRETS,
+  deploySecretName,
+  gitlabEnvironmentName,
+  renderWorkflowFiles,
+  stampMarker,
+  usesSharedOriginHeader,
+} from "@opscrew/iac-templates";
+import { CICD_PROVIDERS, DeployPlanSchema, workflowPathFor } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { FAKE_SOPS, FakeSops } from "../secrets/__fixtures__/fake-sops";
 import { provisionedFiles, writeLocal } from "../secrets/__fixtures__/world";
@@ -33,6 +40,7 @@ import {
   FakeEngine,
   FakeGitPlatform,
   fakeSharedCloudflare,
+  previewTestPlan,
   projectRunner,
   readyRemote,
   ScriptedApprovalHandler,
@@ -55,6 +63,7 @@ import {
   usesDirectPlatformSecrets,
 } from "./git-platform";
 import { followingPlans } from "./more-plans";
+import { platformSecretsScope } from "./platform-environment";
 import { DEPLOY_SETUP_BRANCH } from "./publish";
 import { deploymentRenderContext } from "./render";
 import { runProvision } from "./run";
@@ -88,6 +97,105 @@ function gitlabPlan() {
       workflowPath: undefined,
     },
   });
+}
+
+/** A GitLab variable as the API stores it. */
+type GitLabVariable = Record<string, unknown>;
+
+/** The GitLab API of `acme/shop`, with the variables it keeps by `<name>@<scope>`. */
+function fakeGitLab(
+  vars: Map<string, GitLabVariable>,
+  given: {
+    /** Each branch, and whether it is protected. */
+    branches: Record<string, boolean>;
+    environments: string[];
+  },
+) {
+  const written: Array<{ method: string; body: GitLabVariable }> = [];
+  /** Every change, in order: of variables by name and scope, and the environments it made. */
+  const changes: string[] = [];
+  const project = "/projects/acme%2Fshop";
+  const { fetch: others } = fakeFetch(
+    {
+      [`PUT ${project}`]: {
+        body: { id: 42, ci_pipeline_variables_minimum_override_role: "no_one_allowed" },
+      },
+      [`GET ${project}`]: {
+        body: {
+          id: 42,
+          path_with_namespace: "acme/shop",
+          default_branch: "main",
+          visibility: "private",
+          web_url: "https://gitlab.com/acme/shop",
+        },
+      },
+      [`GET ${project}/protected_environments`]: { status: 403, body: {} },
+      ...Object.fromEntries(
+        Object.entries(given.branches).map(([name, isProtected]) => [
+          `GET ${project}/repository/branches/${name}`,
+          { body: { name, protected: isProtected } },
+        ]),
+      ),
+      [`GET ${project}/environments`]: {
+        body: given.environments.map((name, at) => ({ id: at + 1, name })),
+      },
+    },
+    { base: "https://gitlab.com/api/v4" },
+  );
+  const answer = (status: number, body: unknown) =>
+    new Response(status === 204 ? null : JSON.stringify(body), { status });
+  const fetch: typeof others = async (input, init) => {
+    const url = new URL(String(input));
+    const method = (init?.method ?? "GET").toUpperCase();
+    const body = JSON.parse(String(init?.body ?? "{}")) as GitLabVariable;
+    if (method === "POST" && url.pathname.endsWith(`${project}/environments`)) {
+      changes.push(`environment ${String(body.name)}`);
+      return answer(201, { id: 9, name: body.name });
+    }
+    const [, path, key] =
+      /\/projects\/acme%2Fshop\/(variables)(?:\/([^/]+))?$/.exec(url.pathname) ?? [];
+    if (path === undefined) return others(input, init);
+    if (key === undefined) {
+      const at = `${String(body.key)}@${String(body.environment_scope ?? "*")}`;
+      vars.set(at, body);
+      written.push({ method, body });
+      changes.push(`store ${at}`);
+      return answer(201, body);
+    }
+    const at = `${decodeURIComponent(key)}@${url.searchParams.get("filter[environment_scope]") ?? "*"}`;
+    if (!vars.has(at)) return answer(404, { message: "404" });
+    if (method === "DELETE") {
+      vars.delete(at);
+      changes.push(`remove ${at}`);
+      return answer(204, undefined);
+    }
+    if (method === "PUT") {
+      vars.set(at, body);
+      written.push({ method, body });
+      changes.push(`store ${at}`);
+    }
+    return answer(200, { key });
+  };
+  /**
+   * The variables GitLab gives a job in `environment`, by name: those whose scope matches, a
+   * protected one only on a protected branch. Its `*` stops at a `/` here, as GitLab's docs don't say
+   * that it doesn't.
+   */
+  const jobVariables = (environment: string, onProtectedBranch: boolean): string[] =>
+    [...vars.values()]
+      .filter(({ environment_scope: scope, protected: guarded }) => {
+        const pattern = String(scope ?? "*")
+          .split("*")
+          .map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&"))
+          .join("[^/]*");
+        return (
+          (scope === "*" || new RegExp(`^${pattern}$`).test(environment)) &&
+          (guarded !== true || onProtectedBranch)
+        );
+      })
+      .map((variable) => String(variable.key))
+      .sort();
+  return { fetch, written, changes, jobVariables };
 }
 
 describe("git-platform agents integration (GitLab)", () => {
@@ -1857,6 +1965,81 @@ describe("Actions-style secret delivery on GitLab and Forgejo/Gitea (#126 C2)", 
     },
   );
 
+  it.each([undefined, "docs"])(
+    "stores a preview environment's variables where its merge requests' jobs read them, and moves those an earlier OpsCrew stored elsewhere (#775, app %s)",
+    async (key) => {
+      const preview = previewTestPlan();
+      const plan = DeployPlanSchema.parse({
+        ...preview,
+        app: { ...preview.app, ...(key === undefined ? {} : { key }) },
+        cicd: {
+          provider: "gitlab-ci",
+          registry: "gitlab-registry",
+          branch: "main",
+          workflowPath: workflowPathFor(key, "preview", "gitlab-ci"),
+          deployTags: { enabled: false },
+        },
+      });
+      const former = gitlabEnvironmentName(plan);
+      const secrets = {
+        [DEPLOY_SECRETS.host]: "198.51.100.10",
+        [DEPLOY_SECRETS.sshKey]: "the preview's key\n",
+      };
+      const names = Object.keys(secrets).map((name) => deploySecretName(plan, name));
+      const vars = new Map<string, GitLabVariable>(
+        names.map((name) => [`${name}@${former}`, { key: name, environment_scope: former }]),
+      );
+      const gitlab = fakeGitLab(vars, { branches: { main: true }, environments: [former] });
+      const handler = new ScriptedApprovalHandler(() => true);
+      const deps = await createTestPhaseDeps({
+        env: { GITLAB_TOKEN: fakeSecret("gitlab-token", "previews") },
+        runner: gitRunner("https://gitlab.com/acme/shop.git"),
+        fetch: gitlab.fetch,
+        approvalHandler: handler,
+      });
+      const ctx = await deploymentRenderContext(deps, {
+        plan,
+        requirements: undefined,
+        github: { owner: "acme", repo: "shop" },
+        deployPublicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey opscrew",
+        cloudflare: undefined,
+      });
+      const pipeline = renderWorkflowFiles(plan, ctx).map(({ content }) => content);
+      const environments = new Set(
+        [...pipeline.join("\n").matchAll(/name: "?(review\/[^"\n]+)/g)].map(([, name = ""]) =>
+          name.replace("$CI_MERGE_REQUEST_IID", "42"),
+        ),
+      );
+      expect(environments.size).toBe(1);
+      const [environment = ""] = environments;
+      // What an earlier OpsCrew stored, no preview's job gets.
+      expect(gitlab.jobVariables(environment, false)).toEqual([]);
+
+      const scope = platformSecretsScope(plan);
+      await setPlatformDeploySecrets(deps, await setupGitPlatform(deps, plan), plan, {
+        environment: scope,
+        branch: "main",
+        // Even asked for, and with the deploy branch protected: a merge request's isn't.
+        protected: true,
+        secrets,
+      });
+      expect(gitlab.jobVariables(environment, false)).toEqual([...names].sort());
+      expect(handler.requests.at(-1)?.details).toContain(
+        `Removes the copies an earlier OpsCrew stored in the environment ${former}:`,
+      );
+      // Each is in its new place before the first old one goes; no environment has a `*` in its name.
+      expect([...gitlab.changes].sort()).toEqual(
+        [
+          ...names.map((name) => `store ${name}@${scope}`),
+          ...names.map((name) => `remove ${name}@${former}`),
+        ].sort(),
+      );
+      expect(gitlab.changes.slice(0, 2).every((change) => change.startsWith("store "))).toBe(true);
+      // Another environment's jobs get none of them.
+      expect(gitlab.jobVariables("production", true)).toEqual([]);
+    },
+  );
+
   it("protects GitLab variables only on protected branches, turns existing protected variables unprotected on unprotected branches, and warns when a value cannot be masked", async () => {
     const token = fakeSecret("gitlab-token", "c2-unprotected");
     // Simulate an existing protected OPSCREW_STAGING_HOST variable on an unprotected `staging` branch.
@@ -1872,65 +2055,10 @@ describe("Actions-style secret delivery on GitLab and Forgejo/Gitea (#126 C2)", 
         },
       ],
     ]);
-    const writtenPayloads: Array<{ method: string; body: Record<string, unknown> }> = [];
-    const { fetch: baseFetch } = fakeFetch(
-      {
-        "PUT /projects/acme%2Fshop": {
-          body: { id: 42, ci_pipeline_variables_minimum_override_role: "no_one_allowed" },
-        },
-        "GET /projects/acme%2Fshop": {
-          body: {
-            id: 42,
-            path_with_namespace: "acme/shop",
-            default_branch: "main",
-            visibility: "private",
-            web_url: "https://gitlab.com/acme/shop",
-          },
-        },
-        "GET /projects/acme%2Fshop/protected_environments": { status: 403, body: {} },
-        "GET /projects/acme%2Fshop/repository/branches/staging": {
-          body: { name: "staging", protected: false },
-        },
-        "GET /projects/acme%2Fshop/repository/branches/main": {
-          body: { name: "main", protected: false },
-        },
-        "GET /projects/acme%2Fshop/environments": { body: [{ id: 2, name: "staging" }] },
-      },
-      { base: "https://gitlab.com/api/v4" },
-    );
-    const gitlabFetch: typeof baseFetch = async (input, init) => {
-      const url = String(input);
-      const method = (init?.method ?? "GET").toUpperCase();
-      if (method === "POST" && /\/projects\/acme%2Fshop\/variables(?:$|\?)/.test(url)) {
-        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
-        const scope = String(body.environment_scope ?? "*");
-        existingVars.set(`${String(body.key)}@${scope}`, body);
-        writtenPayloads.push({ method, body });
-        return new Response(JSON.stringify(body), { status: 201 });
-      }
-      const m = /\/projects\/acme%2Fshop\/variables\/([^/?]+)/.exec(url);
-      if (m) {
-        const key = decodeURIComponent(m[1] as string);
-        const scope = new URL(url).searchParams.get("filter[environment_scope]") ?? "*";
-        const scopedKey = `${key}@${scope}`;
-        if (method === "GET") {
-          return new Response(
-            JSON.stringify(existingVars.has(scopedKey) ? { key } : { message: "404" }),
-            { status: existingVars.has(scopedKey) ? 200 : 404 },
-          );
-        }
-        if (method === "PUT") {
-          if (!existingVars.has(scopedKey)) {
-            return new Response(JSON.stringify({ message: "404" }), { status: 404 });
-          }
-          const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
-          existingVars.set(scopedKey, body);
-          writtenPayloads.push({ method, body });
-          return new Response(JSON.stringify(body), { status: 200 });
-        }
-      }
-      return baseFetch(input, init);
-    };
+    const { fetch: gitlabFetch, written: writtenPayloads } = fakeGitLab(existingVars, {
+      branches: { main: false, staging: false },
+      environments: ["staging"],
+    });
 
     const base = gitlabPlan();
     const stagingPlan = DeployPlanSchema.parse({

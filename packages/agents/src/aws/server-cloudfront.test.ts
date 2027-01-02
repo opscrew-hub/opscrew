@@ -11,7 +11,7 @@ import { readEdgeOriginToken, writeEdgeOriginToken } from "../provision/edge-ori
 import { rotateEdgeOriginToken } from "../rotate/edge-origin-token";
 import { recordServerAddress } from "../shared";
 import { ensureDeployKey } from "../shared/ssh-keys";
-import { createTestPhaseDeps, ScriptedApprovalHandler } from "../testing";
+import { createTestPhaseDeps, FakeHold, ScriptedApprovalHandler } from "../testing";
 import { storeEc2ComposeDeploySecrets } from "./server";
 
 const tempDirs: string[] = [];
@@ -78,6 +78,7 @@ function ec2CloudFrontPlan(keepCloudflareDns = true) {
 }
 
 function fakeGitHub(stored: Record<string, string>): GitHubSetup {
+  let paused: string | undefined;
   return {
     owner: "acme",
     repo: "shop",
@@ -95,6 +96,14 @@ function fakeGitHub(stored: Record<string, string>): GitHubSetup {
           stored[name] = value;
         },
       ),
+      listWorkflowRuns: async () => [],
+      getRepoVariable: async () => paused,
+      setRepoVariable: async (_o: string, _r: string, _name: string, value: string) => {
+        paused = value;
+      },
+      deleteRepoVariable: async () => {
+        paused = undefined;
+      },
     } as unknown as GitHubSetup["api"],
   };
 }
@@ -241,9 +250,12 @@ describe("AWS ec2-compose + CloudFront origin token lifecycle & rotation (T3415)
     const timeline: string[] = [];
     const snippets: string[] = [];
 
+    const hold = new FakeHold();
     const remoteExec = (host: string): RemoteExec => ({
       host,
-      run: vi.fn(async (_cmd: string, opts?: { input?: string }) => {
+      run: vi.fn(async (cmd: string, opts?: { input?: string }) => {
+        const answer = hold.answer(cmd, opts?.input);
+        if (answer !== undefined) return answer;
         if (opts?.input) {
           snippets.push(opts.input);
           timeline.push(
@@ -268,8 +280,10 @@ describe("AWS ec2-compose + CloudFront origin token lifecycle & rotation (T3415)
       remote: remoteExec,
       putKvsKey,
       randomBytes: () => Buffer.from(newToken, "hex"),
+      sleep: async () => {},
     });
 
+    expect(hold.line).toBeUndefined();
     expect(result.rotated).toBe(true);
     // Strict zero-downtime ordering: host dual-accept -> KVS switch -> host narrow.
     expect(timeline).toEqual(["host:dual", "kvs:origin_verify", "host:narrow"]);

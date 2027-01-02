@@ -537,16 +537,48 @@ describe.each(HOSTS)("an app deployed from $name", (host) => {
     expect(m.events).toEqual(["rebuild"]);
   });
 
-  it("refuses to rotate credentials in the server's services, and says why and what works", () => {
-    let error: (Error & { hint?: string }) | undefined;
-    try {
-      requireRotationOnGitHub(planOn(host), "");
-    } catch (thrown) {
-      error = thrown as Error;
+  it("refuses to rotate what exists only for a repository on GitHub, and says why (#775)", () => {
+    // Only GitLab's pipeline runs previews.
+    const previews = planOn(host).cicd.provider === "gitlab-ci";
+    const refused = (what: { kind: string; name?: string }) => {
+      try {
+        requireRotationOnGitHub(planOn(host), what, "");
+      } catch (thrown) {
+        return thrown as Error & { hint?: string };
+      }
+      return undefined;
+    };
+    for (const what of [
+      { kind: "key", name: "check-key" },
+      { kind: "key", name: "unlock-key" },
+      ...(previews ? [] : [{ kind: "key", name: "preview-key" }]),
+      { kind: "data-key" },
+      { kind: "preview-token" },
+      { kind: "token", name: "github" },
+      { kind: "token", name: "ghcr" },
+      { kind: "token", name: "cloudflare-deploy" },
+      { kind: "token", name: "ntfy" },
+    ]) {
+      const error = refused(what);
+      expect(error?.message, JSON.stringify(what)).toContain(` is on ${host.name}`);
+      // Each has its own reason.
+      expect(error?.message).not.toContain("OpsCrew rotates this only");
+      expect(error?.message).toContain("Nothing was changed.");
+      expect(error?.hint).toContain("opscrew values set");
     }
-    expect(error?.message).toContain(`this one is on ${host.name}`);
-    expect(error?.message).toContain("Nothing was changed.");
-    expect(error?.hint).toContain("opscrew values set");
+    for (const what of [
+      { kind: "services" },
+      { kind: "key", name: "deploy-key" },
+      // Refused where the environment has no previews (`requireKey`).
+      ...(previews ? [{ kind: "key", name: "preview-key" }] : []),
+      { kind: "access-token" },
+      { kind: "edge-origin-token" },
+      { kind: "storage-links" },
+      { kind: "storage-sftp" },
+      { kind: "recovery-key" },
+    ]) {
+      expect(refused(what), JSON.stringify(what)).toBeUndefined();
+    }
   });
 
   it("names the image as its pipeline pushes it", async () => {

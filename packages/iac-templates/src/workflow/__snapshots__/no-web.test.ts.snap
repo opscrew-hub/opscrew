@@ -260,7 +260,7 @@ stages:
                         _hold="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'if [ -f /srv/apps/bot/.snapshots/.held ]; then echo held $(cat /srv/apps/bot/.snapshots/.held); fi' )"
                         case "$_hold" in
                           held*)
-                            { printf 'OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${_hold#held rotation }"; } >&2
+                            { printf 'OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${_hold#held rotation }"; } >&2
                             case "$_hold" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac
                             exit 1 ;;
                         esac
@@ -427,7 +427,7 @@ stages:
                           exec 7> .start.lock
                           flock 7
                         fi
-                        if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
+                        if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
                         if [ "\${2:-}" = rollback ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
                           echo '::error::A move to this server waits for the app'\\''s data (opscrew retarget), so the app never ran here and there is no version to roll back to. Nothing was changed. Roll back on the server the app moves from, or abort the move first.'
                           printf '%s\\n' 'opscrew-deployed: prod none waiting'
@@ -806,7 +806,7 @@ stages:
                         outcome=""
                         outcome="$(ssh $SSH_OPTS "deploy@$DEPLOY_HOST" sh -s -- "$IMAGE" < "$ROLLBACK_SCRIPT_TMP")" || true
                         case "\${MODE:-deploy}:$outcome" in
-                          *:held*) printf '::error::This run stopped before changing anything: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${outcome#held rotation }" ;;
+                          *:held*) printf '::error::This run stopped before changing anything: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${outcome#held rotation }" ;;
                           rollback:restored)
                             echo "The rollback failed: the earlier version did not pass its checks, so OpsCrew put back the version that ran before the rollback." >&2 ;;
                           rollback:unchanged)
@@ -985,7 +985,7 @@ stages:
                         _hold="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'if [ -f /srv/apps/bot/.snapshots/.held ]; then echo held $(cat /srv/apps/bot/.snapshots/.held); fi' )"
                         case "$_hold" in
                           held*)
-                            { printf 'OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${_hold#held rotation }"; } >&2
+                            { printf 'OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${_hold#held rotation }"; } >&2
                             case "$_hold" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac
                             exit 1 ;;
                         esac
@@ -1106,7 +1106,7 @@ stages:
                           exec 7> .start.lock
                           flock 7
                         fi
-                        if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
+                        if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
                         if [ "\${2:-}" = rollback ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
                           echo '::error::A move to this server waits for the app'\\''s data (opscrew retarget), so the app never ran here and there is no version to roll back to. Nothing was changed. Roll back on the server the app moves from, or abort the move first.'
                           printf '%s\\n' 'opscrew-deployed: prod none waiting'
@@ -1485,7 +1485,7 @@ stages:
                         outcome=""
                         outcome="$(ssh $SSH_OPTS "deploy@$DEPLOY_HOST" sh -s -- "$IMAGE" < "$ROLLBACK_SCRIPT_TMP")" || true
                         case "\${MODE:-deploy}:$outcome" in
-                          *:held*) printf '::error::This run stopped before changing anything: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${outcome#held rotation }" ;;
+                          *:held*) printf '::error::This run stopped before changing anything: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${outcome#held rotation }" ;;
                           rollback:restored)
                             echo "The rollback failed: the earlier version did not pass its checks, so OpsCrew put back the version that ran before the rollback." >&2 ;;
                           rollback:unchanged)
@@ -1815,7 +1815,7 @@ stages:
                         _hold="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'if [ -f /srv/apps/bot/.snapshots/.held ]; then echo held $(cat /srv/apps/bot/.snapshots/.held); fi' )"
                         case "$_hold" in
                           held*)
-                            { printf 'OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${_hold#held rotation }"; } >&2
+                            { printf 'OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${_hold#held rotation }"; } >&2
                             case "$_hold" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac
                             exit 1 ;;
                         esac
@@ -1982,7 +1982,7 @@ stages:
                           exec 7> .start.lock
                           flock 7
                         fi
-                        if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
+                        if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
                         if [ "\${2:-}" = rollback ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
                           echo '::error::A move to this server waits for the app'\\''s data (opscrew retarget), so the app never ran here and there is no version to roll back to. Nothing was changed. Roll back on the server the app moves from, or abort the move first.'
                           printf '%s\\n' 'opscrew-deployed: prod none waiting'
@@ -2317,7 +2317,7 @@ stages:
                         outcome=""
                         outcome="$(ssh $SSH_OPTS "deploy@$DEPLOY_HOST" sh -s -- "$IMAGE" < "$ROLLBACK_SCRIPT_TMP")" || true
                         case "\${MODE:-deploy}:$outcome" in
-                          *:held*) printf '::error::This run stopped before changing anything: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${outcome#held rotation }" ;;
+                          *:held*) printf '::error::This run stopped before changing anything: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${outcome#held rotation }" ;;
                           rollback:restored)
                             echo "The rollback failed: the earlier version did not pass its checks, so OpsCrew put back the version that ran before the rollback." >&2 ;;
                           rollback:unchanged)
@@ -2496,7 +2496,7 @@ stages:
                         _hold="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'if [ -f /srv/apps/bot/.snapshots/.held ]; then echo held $(cat /srv/apps/bot/.snapshots/.held); fi' )"
                         case "$_hold" in
                           held*)
-                            { printf 'OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${_hold#held rotation }"; } >&2
+                            { printf 'OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${_hold#held rotation }"; } >&2
                             case "$_hold" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac
                             exit 1 ;;
                         esac
@@ -2617,7 +2617,7 @@ stages:
                           exec 7> .start.lock
                           flock 7
                         fi
-                        if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
+                        if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
                         if [ "\${2:-}" = rollback ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
                           echo '::error::A move to this server waits for the app'\\''s data (opscrew retarget), so the app never ran here and there is no version to roll back to. Nothing was changed. Roll back on the server the app moves from, or abort the move first.'
                           printf '%s\\n' 'opscrew-deployed: prod none waiting'
@@ -2952,7 +2952,7 @@ stages:
                         outcome=""
                         outcome="$(ssh $SSH_OPTS "deploy@$DEPLOY_HOST" sh -s -- "$IMAGE" < "$ROLLBACK_SCRIPT_TMP")" || true
                         case "\${MODE:-deploy}:$outcome" in
-                          *:held*) printf '::error::This run stopped before changing anything: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${outcome#held rotation }" ;;
+                          *:held*) printf '::error::This run stopped before changing anything: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${outcome#held rotation }" ;;
                           rollback:restored)
                             echo "The rollback failed: the earlier version did not pass its checks, so OpsCrew put back the version that ran before the rollback." >&2 ;;
                           rollback:unchanged)
@@ -3183,7 +3183,7 @@ pipelines:
                     _hold="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'if [ -f /srv/apps/bot/.snapshots/.held ]; then echo held $(cat /srv/apps/bot/.snapshots/.held); fi' )"
                     case "$_hold" in
                       held*)
-                        { printf 'OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${_hold#held rotation }"; } >&2
+                        { printf 'OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${_hold#held rotation }"; } >&2
                         case "$_hold" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac
                         exit 1 ;;
                     esac
@@ -3354,7 +3354,7 @@ pipelines:
                       exec 7> .start.lock
                       flock 7
                     fi
-                    if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
+                    if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
                     if [ "\${2:-}" = rollback ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
                       echo '::error::A move to this server waits for the app'\\''s data (opscrew retarget), so the app never ran here and there is no version to roll back to. Nothing was changed. Roll back on the server the app moves from, or abort the move first.'
                       printf '%s\\n' 'opscrew-deployed: prod none waiting'
@@ -3760,7 +3760,7 @@ pipelines:
                     outcome=""
                     outcome="$(ssh $SSH_OPTS "deploy@$DEPLOY_HOST" sh -s -- "$IMAGE" < "$ROLLBACK_SCRIPT_TMP")" || true
                     case "\${MODE:-deploy}:$outcome" in
-                      *:held*) printf '::error::This run stopped before changing anything: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${outcome#held rotation }" ;;
+                      *:held*) printf '::error::This run stopped before changing anything: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${outcome#held rotation }" ;;
                       rollback:restored)
                         echo "The rollback failed: the earlier version did not pass its checks, so OpsCrew put back the version that ran before the rollback." >&2 ;;
                       rollback:unchanged)
@@ -3843,7 +3843,7 @@ pipelines:
               _hold="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'if [ -f /srv/apps/bot/.snapshots/.held ]; then echo held $(cat /srv/apps/bot/.snapshots/.held); fi' )"
               case "$_hold" in
                 held*)
-                  { printf 'OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${_hold#held rotation }"; } >&2
+                  { printf 'OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${_hold#held rotation }"; } >&2
                   case "$_hold" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac
                   exit 1 ;;
               esac
@@ -3968,7 +3968,7 @@ pipelines:
                 exec 7> .start.lock
                 flock 7
               fi
-              if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
+              if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
               if [ "\${2:-}" = rollback ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
                 echo '::error::A move to this server waits for the app'\\''s data (opscrew retarget), so the app never ran here and there is no version to roll back to. Nothing was changed. Roll back on the server the app moves from, or abort the move first.'
                 printf '%s\\n' 'opscrew-deployed: prod none waiting'
@@ -4374,7 +4374,7 @@ pipelines:
               outcome=""
               outcome="$(ssh $SSH_OPTS "deploy@$DEPLOY_HOST" sh -s -- "$IMAGE" < "$ROLLBACK_SCRIPT_TMP")" || true
               case "\${MODE:-deploy}:$outcome" in
-                *:held*) printf '::error::This run stopped before changing anything: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${outcome#held rotation }" ;;
+                *:held*) printf '::error::This run stopped before changing anything: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${outcome#held rotation }" ;;
                 rollback:restored)
                   echo "The rollback failed: the earlier version did not pass its checks, so OpsCrew put back the version that ran before the rollback." >&2 ;;
                 rollback:unchanged)
@@ -4554,7 +4554,7 @@ pipelines:
                     _hold="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'if [ -f /srv/apps/bot/.snapshots/.held ]; then echo held $(cat /srv/apps/bot/.snapshots/.held); fi' )"
                     case "$_hold" in
                       held*)
-                        { printf 'OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${_hold#held rotation }"; } >&2
+                        { printf 'OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${_hold#held rotation }"; } >&2
                         case "$_hold" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac
                         exit 1 ;;
                     esac
@@ -4725,7 +4725,7 @@ pipelines:
                       exec 7> .start.lock
                       flock 7
                     fi
-                    if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
+                    if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
                     if [ "\${2:-}" = rollback ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
                       echo '::error::A move to this server waits for the app'\\''s data (opscrew retarget), so the app never ran here and there is no version to roll back to. Nothing was changed. Roll back on the server the app moves from, or abort the move first.'
                       printf '%s\\n' 'opscrew-deployed: prod none waiting'
@@ -5087,7 +5087,7 @@ pipelines:
                     outcome=""
                     outcome="$(ssh $SSH_OPTS "deploy@$DEPLOY_HOST" sh -s -- "$IMAGE" < "$ROLLBACK_SCRIPT_TMP")" || true
                     case "\${MODE:-deploy}:$outcome" in
-                      *:held*) printf '::error::This run stopped before changing anything: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${outcome#held rotation }" ;;
+                      *:held*) printf '::error::This run stopped before changing anything: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${outcome#held rotation }" ;;
                       rollback:restored)
                         echo "The rollback failed: the earlier version did not pass its checks, so OpsCrew put back the version that ran before the rollback." >&2 ;;
                       rollback:unchanged)
@@ -5170,7 +5170,7 @@ pipelines:
               _hold="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'if [ -f /srv/apps/bot/.snapshots/.held ]; then echo held $(cat /srv/apps/bot/.snapshots/.held); fi' )"
               case "$_hold" in
                 held*)
-                  { printf 'OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${_hold#held rotation }"; } >&2
+                  { printf 'OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${_hold#held rotation }"; } >&2
                   case "$_hold" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac
                   exit 1 ;;
               esac
@@ -5295,7 +5295,7 @@ pipelines:
                 exec 7> .start.lock
                 flock 7
               fi
-              if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
+              if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
               if [ "\${2:-}" = rollback ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
                 echo '::error::A move to this server waits for the app'\\''s data (opscrew retarget), so the app never ran here and there is no version to roll back to. Nothing was changed. Roll back on the server the app moves from, or abort the move first.'
                 printf '%s\\n' 'opscrew-deployed: prod none waiting'
@@ -5657,7 +5657,7 @@ pipelines:
               outcome=""
               outcome="$(ssh $SSH_OPTS "deploy@$DEPLOY_HOST" sh -s -- "$IMAGE" < "$ROLLBACK_SCRIPT_TMP")" || true
               case "\${MODE:-deploy}:$outcome" in
-                *:held*) printf '::error::This run stopped before changing anything: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${outcome#held rotation }" ;;
+                *:held*) printf '::error::This run stopped before changing anything: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${outcome#held rotation }" ;;
                 rollback:restored)
                   echo "The rollback failed: the earlier version did not pass its checks, so OpsCrew put back the version that ran before the rollback." >&2 ;;
                 rollback:unchanged)
@@ -6089,7 +6089,7 @@ jobs:
           ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=10)
           hold="$(ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'if [ -f /srv/apps/bot/.snapshots/.held ]; then echo held $(cat /srv/apps/bot/.snapshots/.held); fi')"
           if [[ "$hold" == held* ]]; then
-            printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${hold#held rotation }"
+            printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${hold#held rotation }"
             case "$hold" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac | tee -a "$GITHUB_STEP_SUMMARY" || true
             exit 1
           fi
@@ -6271,7 +6271,7 @@ jobs:
             exec 7> .start.lock
             flock 7
           fi
-          if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
+          if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
           if [ "\${2:-}" = rollback ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
             echo '::error::A move to this server waits for the app'\\''s data (opscrew retarget), so the app never ran here and there is no version to roll back to. Nothing was changed. Roll back on the server the app moves from, or abort the move first.'
             printf '%s\\n' 'opscrew-deployed: prod none waiting'
@@ -6683,7 +6683,7 @@ jobs:
             outcome="$(ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- "$IMAGE" < "$RUNNER_TEMP/rollback.sh")"
           fi
           case "$MODE:$outcome" in
-            *:held*) printf '::error::This run stopped before changing anything: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${outcome#held rotation }" ;;
+            *:held*) printf '::error::This run stopped before changing anything: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${outcome#held rotation }" ;;
             rollback:restored)
               echo "::error::The rollback failed: the earlier version did not pass its checks, so OpsCrew put back the version that ran before the rollback." ;;
             rollback:unchanged)
@@ -7149,7 +7149,7 @@ jobs:
           ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=10)
           hold="$(ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'if [ -f /srv/apps/bot/.snapshots/.held ]; then echo held $(cat /srv/apps/bot/.snapshots/.held); fi')"
           if [[ "$hold" == held* ]]; then
-            printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${hold#held rotation }"
+            printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${hold#held rotation }"
             case "$hold" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac | tee -a "$GITHUB_STEP_SUMMARY" || true
             exit 1
           fi
@@ -7331,7 +7331,7 @@ jobs:
             exec 7> .start.lock
             flock 7
           fi
-          if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
+          if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
           if [ "\${2:-}" = rollback ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
             echo '::error::A move to this server waits for the app'\\''s data (opscrew retarget), so the app never ran here and there is no version to roll back to. Nothing was changed. Roll back on the server the app moves from, or abort the move first.'
             printf '%s\\n' 'opscrew-deployed: prod none waiting'
@@ -7699,7 +7699,7 @@ jobs:
             outcome="$(ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- "$IMAGE" < "$RUNNER_TEMP/rollback.sh")"
           fi
           case "$MODE:$outcome" in
-            *:held*) printf '::error::This run stopped before changing anything: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${outcome#held rotation }" ;;
+            *:held*) printf '::error::This run stopped before changing anything: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${outcome#held rotation }" ;;
             rollback:restored)
               echo "::error::The rollback failed: the earlier version did not pass its checks, so OpsCrew put back the version that ran before the rollback." ;;
             rollback:unchanged)
@@ -8188,7 +8188,7 @@ jobs:
           ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=10)
           hold="$(ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'if [ -f /srv/apps/bot/.snapshots/.held ]; then echo held $(cat /srv/apps/bot/.snapshots/.held); fi')"
           if [[ "$hold" == held* ]]; then
-            printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${hold#held rotation }"
+            printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${hold#held rotation }"
             case "$hold" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac | tee -a "$GITHUB_STEP_SUMMARY" || true
             exit 1
           fi
@@ -8370,7 +8370,7 @@ jobs:
             exec 7> .start.lock
             flock 7
           fi
-          if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
+          if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
           if [ "\${2:-}" = rollback ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
             echo '::error::A move to this server waits for the app'\\''s data (opscrew retarget), so the app never ran here and there is no version to roll back to. Nothing was changed. Roll back on the server the app moves from, or abort the move first.'
             printf '%s\\n' 'opscrew-deployed: prod none waiting'
@@ -8782,7 +8782,7 @@ jobs:
             outcome="$(ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- "$IMAGE" < "$RUNNER_TEMP/rollback.sh")"
           fi
           case "$MODE:$outcome" in
-            *:held*) printf '::error::This run stopped before changing anything: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${outcome#held rotation }" ;;
+            *:held*) printf '::error::This run stopped before changing anything: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${outcome#held rotation }" ;;
             rollback:restored)
               echo "::error::The rollback failed: the earlier version did not pass its checks, so OpsCrew put back the version that ran before the rollback." ;;
             rollback:unchanged)
@@ -9526,7 +9526,7 @@ jobs:
           ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=10)
           hold="$(ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'if [ -f /srv/apps/bot/.snapshots/.held ]; then echo held $(cat /srv/apps/bot/.snapshots/.held); fi')"
           if [[ "$hold" == held* ]]; then
-            printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${hold#held rotation }"
+            printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${hold#held rotation }"
             case "$hold" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac | tee -a "$GITHUB_STEP_SUMMARY" || true
             exit 1
           fi
@@ -9708,7 +9708,7 @@ jobs:
             exec 7> .start.lock
             flock 7
           fi
-          if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
+          if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
           if [ "\${2:-}" = rollback ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
             echo '::error::A move to this server waits for the app'\\''s data (opscrew retarget), so the app never ran here and there is no version to roll back to. Nothing was changed. Roll back on the server the app moves from, or abort the move first.'
             printf '%s\\n' 'opscrew-deployed: prod none waiting'
@@ -10076,7 +10076,7 @@ jobs:
             outcome="$(ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- "$IMAGE" < "$RUNNER_TEMP/rollback.sh")"
           fi
           case "$MODE:$outcome" in
-            *:held*) printf '::error::This run stopped before changing anything: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${outcome#held rotation }" ;;
+            *:held*) printf '::error::This run stopped before changing anything: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${outcome#held rotation }" ;;
             rollback:restored)
               echo "::error::The rollback failed: the earlier version did not pass its checks, so OpsCrew put back the version that ran before the rollback." ;;
             rollback:unchanged)
@@ -10578,7 +10578,7 @@ deploy:
       _hold="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'if [ -f /srv/apps/bot/.snapshots/.held ]; then echo held $(cat /srv/apps/bot/.snapshots/.held); fi' )"
       case "$_hold" in
         held*)
-          { printf 'OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${_hold#held rotation }"; } >&2
+          { printf 'OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${_hold#held rotation }"; } >&2
           case "$_hold" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac
           exit 1 ;;
       esac
@@ -10749,7 +10749,7 @@ deploy:
         exec 7> .start.lock
         flock 7
       fi
-      if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
+      if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
       if [ "\${2:-}" = rollback ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
         echo '::error::A move to this server waits for the app'\\''s data (opscrew retarget), so the app never ran here and there is no version to roll back to. Nothing was changed. Roll back on the server the app moves from, or abort the move first.'
         printf '%s\\n' 'opscrew-deployed: prod none waiting'
@@ -11115,7 +11115,7 @@ deploy:
       outcome=""
       outcome="$(ssh $SSH_OPTS "deploy@$DEPLOY_HOST" sh -s -- "$IMAGE" < "$ROLLBACK_SCRIPT_TMP")" || true
       case "\${MODE:-deploy}:$outcome" in
-        *:held*) printf '::error::This run stopped before changing anything: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${outcome#held rotation }" ;;
+        *:held*) printf '::error::This run stopped before changing anything: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${outcome#held rotation }" ;;
         rollback:restored)
           echo "The rollback failed: the earlier version did not pass its checks, so OpsCrew put back the version that ran before the rollback." >&2 ;;
         rollback:unchanged)
@@ -11207,7 +11207,7 @@ rollback:
       _hold="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'if [ -f /srv/apps/bot/.snapshots/.held ]; then echo held $(cat /srv/apps/bot/.snapshots/.held); fi' )"
       case "$_hold" in
         held*)
-          { printf 'OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${_hold#held rotation }"; } >&2
+          { printf 'OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${_hold#held rotation }"; } >&2
           case "$_hold" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac
           exit 1 ;;
       esac
@@ -11332,7 +11332,7 @@ rollback:
         exec 7> .start.lock
         flock 7
       fi
-      if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
+      if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
       if [ "\${2:-}" = rollback ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
         echo '::error::A move to this server waits for the app'\\''s data (opscrew retarget), so the app never ran here and there is no version to roll back to. Nothing was changed. Roll back on the server the app moves from, or abort the move first.'
         printf '%s\\n' 'opscrew-deployed: prod none waiting'
@@ -11698,7 +11698,7 @@ rollback:
       outcome=""
       outcome="$(ssh $SSH_OPTS "deploy@$DEPLOY_HOST" sh -s -- "$IMAGE" < "$ROLLBACK_SCRIPT_TMP")" || true
       case "\${MODE:-deploy}:$outcome" in
-        *:held*) printf '::error::This run stopped before changing anything: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${outcome#held rotation }" ;;
+        *:held*) printf '::error::This run stopped before changing anything: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${outcome#held rotation }" ;;
         rollback:restored)
           echo "The rollback failed: the earlier version did not pass its checks, so OpsCrew put back the version that ran before the rollback." >&2 ;;
         rollback:unchanged)
@@ -11961,7 +11961,7 @@ deploy:
       _hold="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'if [ -f /srv/apps/bot/.snapshots/.held ]; then echo held $(cat /srv/apps/bot/.snapshots/.held); fi' )"
       case "$_hold" in
         held*)
-          { printf 'OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${_hold#held rotation }"; } >&2
+          { printf 'OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${_hold#held rotation }"; } >&2
           case "$_hold" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac
           exit 1 ;;
       esac
@@ -12132,7 +12132,7 @@ deploy:
         exec 7> .start.lock
         flock 7
       fi
-      if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
+      if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
       if [ "\${2:-}" = rollback ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
         echo '::error::A move to this server waits for the app'\\''s data (opscrew retarget), so the app never ran here and there is no version to roll back to. Nothing was changed. Roll back on the server the app moves from, or abort the move first.'
         printf '%s\\n' 'opscrew-deployed: prod none waiting'
@@ -12454,7 +12454,7 @@ deploy:
       outcome=""
       outcome="$(ssh $SSH_OPTS "deploy@$DEPLOY_HOST" sh -s -- "$IMAGE" < "$ROLLBACK_SCRIPT_TMP")" || true
       case "\${MODE:-deploy}:$outcome" in
-        *:held*) printf '::error::This run stopped before changing anything: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${outcome#held rotation }" ;;
+        *:held*) printf '::error::This run stopped before changing anything: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${outcome#held rotation }" ;;
         rollback:restored)
           echo "The rollback failed: the earlier version did not pass its checks, so OpsCrew put back the version that ran before the rollback." >&2 ;;
         rollback:unchanged)
@@ -12546,7 +12546,7 @@ rollback:
       _hold="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'if [ -f /srv/apps/bot/.snapshots/.held ]; then echo held $(cat /srv/apps/bot/.snapshots/.held); fi' )"
       case "$_hold" in
         held*)
-          { printf 'OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${_hold#held rotation }"; } >&2
+          { printf 'OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${_hold#held rotation }"; } >&2
           case "$_hold" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac
           exit 1 ;;
       esac
@@ -12671,7 +12671,7 @@ rollback:
         exec 7> .start.lock
         flock 7
       fi
-      if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
+      if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${held#held rotation }" >&2; case "$held" in "held move "*) printf '%s\\n' 'opscrew-deployed: prod none waiting' ;; *) printf '%s\\n' 'opscrew-deployed: prod none held' ;; esac; exit 1; fi
       if [ "\${2:-}" = rollback ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
         echo '::error::A move to this server waits for the app'\\''s data (opscrew retarget), so the app never ran here and there is no version to roll back to. Nothing was changed. Roll back on the server the app moves from, or abort the move first.'
         printf '%s\\n' 'opscrew-deployed: prod none waiting'
@@ -12993,7 +12993,7 @@ rollback:
       outcome=""
       outcome="$(ssh $SSH_OPTS "deploy@$DEPLOY_HOST" sh -s -- "$IMAGE" < "$ROLLBACK_SCRIPT_TMP")" || true
       case "\${MODE:-deploy}:$outcome" in
-        *:held*) printf '::error::This run stopped before changing anything: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${outcome#held rotation }" ;;
+        *:held*) printf '::error::This run stopped before changing anything: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${outcome#held rotation }" ;;
         rollback:restored)
           echo "The rollback failed: the earlier version did not pass its checks, so OpsCrew put back the version that ran before the rollback." >&2 ;;
         rollback:unchanged)
@@ -13533,7 +13533,7 @@ if [ "\${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ] || [ "\${2:-deploy}" != rollback
   exec 7> .start.lock
   flock 7
 fi
-if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${held#held rotation }" >&2; exit 1; fi
+if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${held#held rotation }" >&2; exit 1; fi
 if [ "\${2:-}" = rollback ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
   echo '::error::A move to this server waits for the app'\\''s data (opscrew retarget), so the app never ran here and there is no version to roll back to. Nothing was changed. Roll back on the server the app moves from, or abort the move first.'
   exit 1
@@ -13840,7 +13840,7 @@ if [ "\${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ] || [ "\${2:-deploy}" != rollback
   exec 7> .start.lock
   flock 7
 fi
-if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with opscrew rotate <name>, its command, or put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${held#held rotation }" >&2; exit 1; fi
+if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.\\n' "\${held#held rotation }" >&2; exit 1; fi
 if [ "\${2:-}" = rollback ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
   echo '::error::A move to this server waits for the app'\\''s data (opscrew retarget), so the app never ran here and there is no version to roll back to. Nothing was changed. Roll back on the server the app moves from, or abort the move first.'
   exit 1

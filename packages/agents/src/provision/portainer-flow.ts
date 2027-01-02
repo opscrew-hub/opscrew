@@ -138,9 +138,9 @@ import {
 import { requireBasicAuthSecret } from "../shared/app-secrets";
 import { STACK_FOLLOWS, STACK_PLAN } from "../shared/apply-command";
 import {
-  accessTokenPauseHash,
   type DeployPause,
   deployPauseOf,
+  namedPauseOf,
   rotationPauseRefusal,
 } from "../shared/deploy-pause";
 import { checkDockerFor32Bit, PORTAINER_DOCKER_HINT } from "../shared/docker-32bit";
@@ -1495,7 +1495,7 @@ export async function provisionPortainer(
       unread ??= failureReason(error);
     }
     if (pause?.reason !== "rotation") return;
-    if (pause.hash === accessTokenPauseHash(environment, plan.app.name)) return;
+    if (namedPauseOf(pause.hash, environment, plan.app.name) !== undefined) return;
     const refusal = await rotationPauseRefusal(deps, {
       plan,
       environment: checkEnvironmentKey(plan),

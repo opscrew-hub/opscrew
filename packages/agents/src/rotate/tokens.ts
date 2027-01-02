@@ -19,7 +19,9 @@ import {
 } from "@opscrew/iac-templates";
 import { type CloudProvider, type DeployPlan, isCloudProvider } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
-import { usesUptimeWorker } from "../check/settings";
+import { otherPlans } from "../check/files";
+import { othersCheckInActions } from "../check/provision";
+import { checksInActions, usesUptimeWorker } from "../check/settings";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
@@ -46,6 +48,7 @@ import { credentialInventory, USER_TOKENS, type UserTokenEntry, userTokenValue }
 import { readCredentialsRecord, recordRotation, type UserTokenName } from "./record";
 import { tokenFirstSeen, tokenSeenAt } from "./record-tokens";
 import { replaceRegistryLogin } from "./registry-token";
+import { planUptimeToken } from "./uptime-token";
 
 /** What OpsCrew knows of one of the user's tokens; never its value. */
 export interface TokenExpiry {
@@ -63,14 +66,16 @@ export interface TokenExpiry {
 /**
  * A copy OpsCrew made of a user's token: a GitHub secret, Portainer's registry entry, the preview
  * gate's, or the token file of the address updater on a server at home, or of a certificate's
- * renewal (#599), or the secrets of a pipeline that isn't GitHub's.
+ * renewal (#599), the secrets of a pipeline that isn't GitHub's, or the environment's secret in the
+ * Cloudflare uptime Worker.
  */
 export type TokenCopy =
   | ({ kind: "github-secret" } & SecretPlace)
   | { kind: "portainer-registry" }
   | { kind: "preview-gate" }
   | { kind: "server-file" }
-  | { kind: "platform-secret" };
+  | { kind: "platform-secret" }
+  | { kind: "uptime-worker" };
 
 /** What {@link replaceToken} did. */
 export interface ReplacedToken {
@@ -331,9 +336,15 @@ async function tokenCopies(
       );
       return place === undefined ? [] : [{ kind: "github-secret", ...place }];
     }
-    // One repository secret, which every environment's check run reads.
+    // One repository secret, which every environment's check run reads, and a secret of each
+    // environment the uptime Worker checks.
     case "ntfy":
-      return [{ kind: "github-secret", name: CHECK_SECRETS.ntfyToken }];
+      return [
+        ...(checksInActions(plan) || (await othersCheckInActions(deps.paths, plan))
+          ? [{ kind: "github-secret" as const, name: CHECK_SECRETS.ntfyToken }]
+          : []),
+        ...(usesUptimeWorker(plan) ? [{ kind: "uptime-worker" as const }] : []),
+      ];
     // A public image has no registry entry; this computer logs in for each pull and keeps none.
     case "ghcr":
       if (hasPreviewGate(plan)) return [{ kind: "preview-gate" }];
@@ -373,6 +384,39 @@ async function knownHere(
   return !(elsewhere && (here === undefined || here < seen));
 }
 
+/**
+ * True when a rotation of this environment's own already put the token `value` in place: it was
+ * recorded no earlier than this computer first saw the token. One that only `provision` saw isn't.
+ */
+async function placedHere(
+  deps: Pick<PhaseDeps, "paths">,
+  name: UserTokenName,
+  value: string,
+): Promise<boolean> {
+  const seen = await tokenSeenAt(deps, name, value);
+  const { environments } = await readCredentialsRecord(deps);
+  const rotated = environments[deps.paths.environment]?.[name]?.rotatedAt;
+  return seen !== undefined && rotated !== undefined && rotated >= seen;
+}
+
+/**
+ * The commands that give the other apps' and environments' Workers the new ntfy token `value`: each
+ * keeps a copy of its own. Without those that were rotated since this computer first saw it.
+ */
+async function otherWorkers(deps: PhaseDeps, plan: DeployPlan, value: string): Promise<string[]> {
+  const since = await tokenSeenAt(deps, "ntfy", value);
+  const commands: string[] = [];
+  for (const other of await otherPlans(deps.paths, plan)) {
+    if (!usesUptimeWorker(other.plan) || other.plan.deployment.destroyedAt !== undefined) continue;
+    const { root, environment, app } = other.paths;
+    const record = await readCredentialsRecord({ paths: other.paths });
+    const rotated = record.environments[environment]?.ntfy?.rotatedAt;
+    if (since !== undefined && rotated !== undefined && rotated >= since) continue;
+    commands.push(`\`opscrew rotate ntfy${await commandFlags(root, environment, app)}\``);
+  }
+  return commands;
+}
+
 function copyText(name: UserTokenName, copy: TokenCopy): string {
   if (copy.kind === "portainer-registry") {
     return "  Portainer's registry entry for ghcr.io, by provision's stack plan, which shows its own hash";
@@ -382,6 +426,9 @@ function copyText(name: UserTokenName, copy: TokenCopy): string {
   }
   if (copy.kind === "platform-secret") {
     return "  the deploy pipeline's secrets, in a plan with its own hash, then proven by a deploy";
+  }
+  if (copy.kind === "uptime-worker") {
+    return "  the Cloudflare uptime Worker's secret of this environment, written again whole with the webhook's address, by its Cloudflare plan, which shows its own hash";
   }
   if (copy.kind === "server-file") {
     const what =
@@ -439,7 +486,11 @@ export async function replaceToken(
       { hint: setFirst },
     );
   }
-  if (await knownHere(deps, name, set.value)) {
+  const copies = await tokenCopies(deps, plan, name);
+  // `provision` records every token that is set, but leaves the Worker's copy of it as it is, so there
+  // only this environment's own rotation says that the token is in place.
+  const inWorker = copies.some((copy) => copy.kind === "uptime-worker");
+  if (await (inWorker ? placedHere : knownHere)(deps, name, set.value)) {
     throw new OpsCrewError(
       "INVALID_INPUT",
       `${variable} ${many ? "hold" : "holds"} the ${title} OpsCrew already knows, not ${many ? "new ones" : "a new one"}. Nothing was changed.`,
@@ -478,7 +529,6 @@ export async function replaceToken(
     }
   }
 
-  const copies = await tokenCopies(deps, plan, name);
   deps.reporter.info(
     copies.length === 0
       ? `OpsCrew made no copy of the ${title}: it reads ${it} from ${variable} on this computer.`
@@ -487,6 +537,10 @@ export async function replaceToken(
           ...copies.map((copy) => copyText(name, copy)),
         ].join("\n"),
   );
+  // Planned before the first copy changes, so that what stops it leaves them all as they are.
+  const worker = inWorker
+    ? await planUptimeToken(deps, plan, options.server ?? {}, again)
+    : undefined;
   const secrets = copies.flatMap((copy) => (copy.kind === "github-secret" ? [copy] : []));
   if (secrets.length > 0) {
     const github = await setupGitHub(
@@ -519,6 +573,7 @@ export async function replaceToken(
     });
     for (const place of places) await setSecretAt(deps, github, place, set.value);
   }
+  await worker?.apply();
   if (copies.some((copy) => copy.kind === "platform-secret")) {
     if (options.platform === undefined) throw new Error("the registry login needs its Git host");
     await replaceRegistryLogin(deps, plan, {
@@ -554,6 +609,7 @@ export async function replaceToken(
   }
 
   // One clock reading for both: another environment knows this token as the one put in place now.
+  const workers = name === "ntfy" ? await otherWorkers(deps, plan, set.value) : [];
   const now = deps.clock.now();
   const at = { ...deps, clock: { now: () => now } };
   await tokenFirstSeen(at, name, set.value);
@@ -565,9 +621,15 @@ export async function replaceToken(
   );
   // Another environment's copy of the old token stays until that environment's rotation.
   const when =
-    token.perEnvironment === true && copies.length > 0
-      ? ` once every other environment with a copy of it has the new one too (\`opscrew rotate ${name} --env <name>\`)`
-      : `: OpsCrew no longer uses ${it}`;
-  deps.reporter.info(`Delete the old ${title} ${onPage(page)}${when}.`);
+    workers.length > 0
+      ? ` once every other Cloudflare uptime Worker that posts with it has the new one too (run ${listText(workers)})`
+      : token.perEnvironment === true && copies.length > 0
+        ? ` once every other environment with a copy of it has the new one too (\`opscrew rotate ${name} --env <name>\`)`
+        : `: OpsCrew no longer uses ${it}`;
+  // The Worker may have had this very token since its first provision, which nothing here can tell.
+  const keep = inWorker
+    ? ` Keep the one in ${variable}: the Cloudflare uptime Worker uses it.`
+    : "";
+  deps.reporter.info(`Delete the old ${title} ${onPage(page)}${when}.${keep}`);
   return { name, copies, deletePage: page };
 }

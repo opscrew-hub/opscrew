@@ -44,7 +44,7 @@ import {
 } from "../shared/secret-dates";
 import { hasDeployment } from "../shared/server-address";
 import { type AgentGitHub, agentTokenPlaces } from "./agent";
-import { platformEnvironmentName } from "./platform-environment";
+import { platformSecretsScope } from "./platform-environment";
 import {
   placementChecked,
   readSecretsRecord,
@@ -223,7 +223,7 @@ function newServerSecrets(plan: DeployPlan): string[] {
 /** Where another Git host than GitHub keeps `plan`'s deploy secrets: Forgejo and Gitea per repository. */
 export function platformScope(plan: DeployPlan): string | undefined {
   return PIPELINES[plan.cicd.provider].secretsByEnvironment
-    ? platformEnvironmentName(plan)
+    ? platformSecretsScope(plan)
     : undefined;
 }
 
