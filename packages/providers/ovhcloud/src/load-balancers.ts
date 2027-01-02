@@ -126,6 +126,9 @@ export function ovhcloudLoadBalancerApi(
         );
       }
       const region = { region: location };
+      const encoded = (text: string) => Buffer.from(`${text.trim()}\n`).toString("base64");
+      // OVHcloud's own form of the key, which nobody has masked yet: an error could repeat it.
+      redactor.addLiteral(encoded(privateKey), "load balancer certificate key");
       // Names aren't unique there: what an earlier run made for this very certificate is known by
       // the label of its first secret.
       const label = sha256Hex(certificate.trim());
@@ -136,9 +139,6 @@ export function ovhcloudLoadBalancerApi(
       );
       const secret = async (secretType: "CERTIFICATE" | "PRIVATE", payload: string) => {
         const secretName = `${name}-${secretType === "PRIVATE" ? "key" : "certificate"}`;
-        const encoded = Buffer.from(`${payload.trim()}\n`).toString("base64");
-        // OVHcloud's own form of the key, which nobody has masked yet: an error could repeat it.
-        if (secretType === "PRIVATE") redactor.addLiteral(encoded, "load balancer certificate key");
         const made =
           secrets.find(({ currentState }) => currentState?.name === secretName) ??
           (await client.post(`${v2}/keyManager/secret`, keptSchema, {
@@ -146,7 +146,7 @@ export function ovhcloudLoadBalancerApi(
               location: region,
               name: secretName,
               secretType,
-              payload: encoded,
+              payload: encoded(payload),
               payloadContentType: "TEXT_PLAIN",
               metadata: { [CERTIFICATE_LABEL]: label },
             },

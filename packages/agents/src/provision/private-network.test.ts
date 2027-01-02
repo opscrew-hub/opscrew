@@ -27,6 +27,8 @@ const facts = vi.hoisted(() => ({
 const app = vi.hoisted(() => ({
   down: new Set<string>(),
   waited: [] as string[],
+  /** No SSH there. */
+  silent: new Set<string>(),
   /** The copies the autoscaler keeps stopped. */
   scaledIn: new Set<string>(),
 }));
@@ -53,12 +55,15 @@ vi.mock("../shared/servers", async (importOriginal) => ({
     login: {},
     remote: {
       host: name,
-      run: async (command: string) => ({
-        exitCode: 0,
-        stdout: command.startsWith("ip ") ? addresses.join("\n") : "",
-        stderr: "",
-        timedOut: false,
-      }),
+      run: async (command: string) => {
+        if (app.silent.has(name)) throw new Error("connection timed out");
+        return {
+          exitCode: 0,
+          stdout: command.startsWith("ip ") ? addresses.join("\n") : "",
+          stderr: "",
+          timedOut: false,
+        };
+      },
     },
   }),
 }));
@@ -321,6 +326,7 @@ describe("joinRun", () => {
     joinRefusal?: LoadBalancerApi["joinRefusal"],
   ) {
     app.down.clear();
+    app.silent.clear();
     app.waited = [];
     app.scaledIn.clear();
     const recorded: string[] = [];
@@ -392,6 +398,17 @@ describe("joinRun", () => {
     expect(calls).toEqual([]);
   });
 
+  it("refuses to shut down a server that it can't log in to", async () => {
+    const { join, calls } = await run();
+    app.down.add("web2");
+    app.silent.add("web2");
+    await expect(join.check()).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("can't log in to it over SSH now (connection timed out)"),
+    });
+    expect(calls).toEqual([]);
+  });
+
   it("doesn't wait for a copy that this run makes", async () => {
     const { join } = await run({ server: "app", after: [], joins: ["app", "web3"] });
     app.down.add("web3");
@@ -399,7 +416,7 @@ describe("joinRun", () => {
   });
 
   it("refuses to restart the main server too while a copy doesn't answer", async () => {
-    const { join } = await run({ server: "app", after: [] });
+    const { join } = await run({ server: "app", after: [], joins: ["app"] });
     app.down.add("web2");
     await expect(join.check()).rejects.toMatchObject({
       message: expect.stringContaining("doesn't answer on web2"),

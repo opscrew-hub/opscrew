@@ -239,11 +239,15 @@ describe("the certificate of an OVHcloud load balancer", () => {
     const payload = Buffer.from(`${KEY}\n`).toString("base64");
     const { balancers, redactor } = api({
       [`GET ${SECRETS}`]: [],
-      [`POST ${SECRETS}`]: (body: unknown) =>
-        Response.json({ message: `invalid: ${JSON.stringify(body)}` }, { status: 400 }),
+      // It takes the certificate and refuses the key.
+      [`POST ${SECRETS}`]: (body: Spec) =>
+        body.targetSpec.secretType === "PRIVATE"
+          ? Response.json({ message: `refused: ${JSON.stringify(body)}` }, { status: 400 })
+          : madeSecret(body),
     });
     const refused = await balancers.uploadCertificate?.(input).catch((error: Error) => error);
-    expect(String((refused as Error).message)).not.toContain(payload);
+    expect(String(refused)).toMatch(/refused: .*\[REDACTED:load balancer certificate key\]/);
+    expect(JSON.stringify([String(refused), refused])).not.toContain(payload);
     expect(redactor.redact(`payload ${payload}`)).not.toContain(payload);
   });
 

@@ -108,6 +108,7 @@ import {
   serverDataFolder,
   siteHosts,
 } from "../runtime";
+import { CANARY_FRONT_SERVICE, usesCanaryFront } from "../runtime/canary-front";
 import { companionFolderLines } from "../runtime/companion-folders";
 import {
   COMPANIONS_OLD,
@@ -154,6 +155,7 @@ import {
   rollbackProgress,
   WRITE_ENV_WITH_IDS,
 } from "./agent";
+import { canaryFrontLines } from "./canary-front";
 import {
   activateCreatedSet,
   createdWebServers,
@@ -1943,12 +1945,19 @@ function ensureLbPrivateIp(plan: DeployPlan, server: string): string[] {
  * operations never recreate it).
  */
 function ensureAppProxy(plan: DeployPlan): string[] {
+  const front = canaryFrontLines(
+    plan,
+    APP_SERVER,
+    tracksActiveCopies(plan) ? ACTIVE_COPIES_FILE : undefined,
+  );
   return [
     ...ensureLbPrivateIp(plan, APP_SERVER),
     ...ensureHealthGateDir(plan, APP_SERVER),
     `docker network inspect ${EDGE_PROJECT} > /dev/null 2>&1 || docker network create ${EDGE_PROJECT} > /dev/null`,
+    ...front.before,
     `docker compose up -d --no-deps ${APP_KAMAL_PROXY_SERVICE}`,
     ...balancerCheckRoute(plan, APP_SERVER),
+    ...front.after,
   ];
 }
 
@@ -2184,6 +2193,26 @@ function appProxyId(plan: DeployPlan, refusal: string): string[] {
 }
 
 /**
+ * Puts the rollout of this app's own service in `$to`, out of kamal-proxy's JSON without spaces in
+ * `$from`; empty without the service. Its proxy may serve others beside it: admin paths, and the
+ * path a load balancer asks (126), whose targets are no canary's. A rollout has no braces within.
+ */
+function ownRollout(plan: DeployPlan, from: string, to: string): string[] {
+  return [
+    `_own_key='"${plan.app.name}":{'`,
+    "_own_end='}'",
+    `_rollout_key='"rollout":'`,
+    `case "$${from}" in`,
+    '  *"$_own_key"*"$_rollout_key"*)',
+    `    ${to}="\${${from}#*"$_own_key"}"`,
+    `    ${to}="\${${to}%%"$_own_end"*}"`,
+    `    ${to}="\${${to}#*"$_rollout_key"}" ;;`,
+    `  *) ${to}='' ;;`,
+    "esac",
+  ];
+}
+
+/**
  * Refuses a deploy or canary start while a canary rollout is active on this app's `app-proxy`
  * (058), so a push never overwrites an in-flight rollout or leaves an orphan canary container
  * behind. Rendered only when `scaling.canary.enabled` is true.
@@ -2210,15 +2239,11 @@ function activeRolloutRefusal(plan: DeployPlan, o: ScriptOptions = {}): string[]
     `      echo ${shellQuote(`::error::OpsCrew received invalid JSON from kamal-proxy on ${APP_KAMAL_PROXY_SERVICE}, so it refused this deploy and changed nothing. Check \`${statusCmd}\` and try again.`)}`,
     "      exit 1 ;;",
     "  esac",
-    `  _rollout_key='"rollout":'`,
-    '  case "$_rollout_compact" in',
-    '    *"$_rollout_key"*)',
-    '      _rollout_part="${_rollout_compact#*"$_rollout_key"}"',
-    '      case "$_rollout_part" in',
-    `        *'"enabled":true'*|*'"targets":["'*)`,
-    `          echo ${shellQuote(`::error::A canary rollout is active for ${plan.app.name}, so OpsCrew refused this deploy and changed nothing. Finish it first with \`${promoteCmd}\` or cancel it with \`${abortCmd}\`, then deploy again.`)}`,
-    "          exit 1 ;;",
-    "      esac ;;",
+    ...ownRollout(plan, "_rollout_compact", "_rollout_part").map((line) => `  ${line}`),
+    '  case "$_rollout_part" in',
+    `    *'"enabled":true'*|*'"targets":["'*)`,
+    `      echo ${shellQuote(`::error::A canary rollout is active for ${plan.app.name}, so OpsCrew refused this deploy and changed nothing. Finish it first with \`${promoteCmd}\` or cancel it with \`${abortCmd}\`, then deploy again.`)}`,
+    "      exit 1 ;;",
     "  esac",
     "fi",
   ];
@@ -2282,10 +2307,13 @@ function canaryCleanup(plan: DeployPlan, image = ""): string[] {
     `  ${kamalProxy(`rollout disable ${app}`)} > /dev/null 2>&1 || true`,
     `  ${kamalProxy(`rollout remove ${app} --drain-timeout ${drainSecondsOf(plan)}s`)} > /dev/null 2>&1 || true`,
     `  _split="$(${kamalProxy("list --json")} 2> /dev/null | tr -d ' \\t\\r\\n')" || _split=''`,
-    '  case "$_split" in',
-    `    *'"rollout":'*'"enabled":true'* | *'"rollout":'*'"targets":["'*)`,
+    ...ownRollout(plan, "_split", "_split_own").map((line) => `  ${line}`),
+    '  case "$_split_own" in',
+    `    *'"enabled":true'* | *'"targets":["'*)`,
     "      _left='the canary container and its share of the visitors'",
     "      return 1 ;;",
+    "  esac",
+    '  case "$_split" in',
     "    '{'*'}') ;;",
     "    *)",
     `      _left=${shellQuote(noAnswer)}`,
@@ -2338,6 +2366,15 @@ function canaryStartLines(plan: DeployPlan, agent: boolean): string[] {
     `    echo ${shellQuote(`::error::${APP_KAMAL_PROXY_SERVICE} is not running for ${app}, so OpsCrew cannot start a canary rollout before the app is deployed at least once.`)}`,
     "    exit 1",
     "  fi",
+    // Without it nobody has the cookie that gives a visitor to the canary.
+    ...(usesCanaryFront(plan)
+      ? [
+          `  if [ -z "$(docker compose ps -q ${CANARY_FRONT_SERVICE} 2> /dev/null)" ]; then`,
+          `    echo ${shellQuote(`::error::${CANARY_FRONT_SERVICE}, which shares the load balancer's visitors out, is not running for ${app}, so OpsCrew cannot start a canary rollout yet. Deploy the app once, then start the canary again.`)}`,
+          "    exit 1",
+          "  fi",
+        ]
+      : []),
     `  echo canary > ${START_OUTCOME}`,
     `  printf '%s\\n' "$_canary_run" > ${CANARY_RUN_FILE}`,
     // This canary is promoted by itself: an earlier one's promotion says nothing of it.
@@ -5455,6 +5492,17 @@ function databaseBack(
 }
 
 /**
+ * True in the shell when `app-proxy` on the copy `server` isn't published on `binding`. With a
+ * provider's load balancer the same port is published on a second address as well, and `docker
+ * compose port` names only the lowest one, which is mostly the balancer's: then all are read (126).
+ */
+function copyProxyUnpublished(plan: DeployPlan, server: string, binding: string): string {
+  return loadBalancerPrivateBind(plan, server) === undefined
+    ? `[ "$(docker compose port ${APP_KAMAL_PROXY_SERVICE} 80 2> /dev/null)" != ${shellQuote(binding)} ]`
+    : `! docker port "$(docker compose ps -q ${APP_KAMAL_PROXY_SERVICE})" 80/tcp 2> /dev/null | grep -qxF ${shellQuote(binding)}`;
+}
+
+/**
  * Ensures the copy server's own `app-proxy` container is running and bound to its WireGuard
  * address on {@link APP_COPY_PROXY_PORT}, recreating it once if Docker started before WireGuard
  * was up (same resilience pattern as {@link portRepair}). `notPublished` says it didn't help, in
@@ -5476,19 +5524,23 @@ function ensureCopyAppProxy(plan: DeployPlan, server: string, notPublished?: str
       : lbBind?.deterministic === true
         ? ` || [ "$(docker compose port ${APP_KAMAL_PROXY_SERVICE} ${APP_COPY_HEALTH_GATE_CONTAINER_PORT} 2> /dev/null)" != ${shellQuote(gateBinding)} ]`
         : ` || [ "$(docker compose port ${APP_KAMAL_PROXY_SERVICE} ${APP_COPY_HEALTH_GATE_CONTAINER_PORT} 2> /dev/null)" != "\${OPSCREW_PRIVATE_IPV4}:${APP_COPY_HEALTH_GATE_PORT}" ]`;
+  const unpublished = copyProxyUnpublished(plan, server, binding);
+  const front = canaryFrontLines(plan, server);
   return [
     ...ensureLbPrivateIp(plan, server),
     ...ensureHealthGateDir(plan, server),
+    ...front.before,
     `docker compose up -d --no-deps ${APP_KAMAL_PROXY_SERVICE}`,
-    `if [ "$(docker compose port ${APP_KAMAL_PROXY_SERVICE} 80 2> /dev/null)" != ${shellQuote(binding)} ]${gateCheck}; then`,
+    `if ${unpublished}${gateCheck}; then`,
     `  echo ${shellQuote(recreated)}`,
     `  docker compose up -d --force-recreate --no-deps ${APP_KAMAL_PROXY_SERVICE}`,
-    `  if [ "$(docker compose port ${APP_KAMAL_PROXY_SERVICE} 80 2> /dev/null)" != ${shellQuote(binding)} ]${gateCheck}; then`,
+    `  if ${unpublished}${gateCheck}; then`,
     `    echo ${shellQuote(failed)}`,
     "    exit 1",
     "  fi",
     "fi",
     ...balancerCheckRoute(plan, server),
+    ...front.after,
   ];
 }
 
@@ -5561,7 +5613,12 @@ export function switchCopyApp(
 export function copyServerPrepullCommands(plan: DeployPlan, server: string): string[] {
   const isWebCopy = plan.app.servers?.includes(server) ?? false;
   const workers = processServices(plan, server);
-  const services = [...(isWebCopy ? ["app", APP_KAMAL_PROXY_SERVICE] : []), ...workers];
+  const fronted = usesCanaryFront(plan) && loadBalancerPrivateBind(plan, server) !== undefined;
+  const services = [
+    ...(isWebCopy ? ["app", APP_KAMAL_PROXY_SERVICE] : []),
+    ...(fronted ? [CANARY_FRONT_SERVICE] : []),
+    ...workers,
+  ];
   return [
     ...SCRIPT_ROOTS,
     "set -eu",
@@ -5604,8 +5661,16 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
   const hostArg = primaryHost === undefined ? "" : ` -H ${shellQuote(`Host: ${primaryHost}`)}`;
   const copyHealthCheck = isWebCopy
     ? [
-        `proxy_port="$(docker compose port ${APP_KAMAL_PROXY_SERVICE} 80 2> /dev/null || true)"`,
-        `if [ "$proxy_port" != ${shellQuote(`${wgIp}:${APP_COPY_PROXY_PORT}`)} ] || ! ${kamalProxy("list")} | grep -Fq ${shellQuote(plan.app.name)}; then`,
+        ...(loadBalancerPrivateBind(plan, server) === undefined
+          ? [
+              `proxy_port="$(docker compose port ${APP_KAMAL_PROXY_SERVICE} 80 2> /dev/null || true)"`,
+            ]
+          : []),
+        `if ${
+          loadBalancerPrivateBind(plan, server) === undefined
+            ? `[ "$proxy_port" != ${shellQuote(`${wgIp}:${APP_COPY_PROXY_PORT}`)} ]`
+            : copyProxyUnpublished(plan, server, `${wgIp}:${APP_COPY_PROXY_PORT}`)
+        } || ! ${kamalProxy("list")} | grep -Fq ${shellQuote(plan.app.name)}; then`,
         '  for id in $(docker compose ps -aq app); do keep_failed app "$id" health; done',
         `  echo ${shellQuote(`::error::The copy on the server ${server} switched its container, but its app-proxy is not serving ${plan.app.name} on ${wgIp}:${APP_COPY_PROXY_PORT}, so OpsCrew will roll back.`)}`,
         "  exit 1",

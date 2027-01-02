@@ -335,6 +335,23 @@ describe("deploy workflow canary mode and active-rollout guard (058)", () => {
       expect(reached.stdout).toContain("REACHED_PULL");
     });
 
+    it("looks at the app's own share only, whatever else its proxy serves (126)", () => {
+      const other = { targets: ["127.0.0.1:8081"], rollout: { enabled: false, targets: [] } };
+      const beside = (app: object) => ({
+        "opscrew-balancer-check": other,
+        ...app,
+        "shop-admin-stats": other,
+      });
+      const reached = deploy(beside(emptyRollout), [digest]);
+      expect(reached.status, reached.output).toBe(99);
+      const refused = deploy(beside(activeRollout), [digest]);
+      expect(refused.status, refused.output).toBe(1);
+      expect(refused.stdout).toContain("opscrew canary abort");
+      write(appFile(".canary.run"), `${RUN}\n`);
+      expect(cleanUp(beside(activeRollout)).stdout).toMatch(/^left: the canary container and its/);
+      expect(cleanUp(beside(emptyRollout)).stdout).toBe("cleaned");
+    });
+
     it("refuses a deploy when kamal-proxy can't say whether a rollout is active", () => {
       breaks("list");
       const refused = deploy(emptyRollout, [digest]);

@@ -365,24 +365,27 @@ describe("feature 033: scaling across servers (plan-schema)", () => {
     expect(doLb.security.httpAllowedFrom).toBe("edge");
     expect(doLb.scaling?.loadBalancer?.kind).toBe("provider");
 
-    // 1e. scaling.canary.enabled: true is refused together with scaling.loadBalancer.kind: "provider".
-    const canaryWithLb = DeployPlanSchema.safeParse({
-      ...doLb,
-      scaling: {
-        loadBalancer: { kind: "provider", size: "1" },
-        canary: { enabled: true },
-      },
-    });
-    expect(canaryWithLb.success).toBe(false);
-    if (!canaryWithLb.success) {
-      expect(
-        canaryWithLb.error.issues.some(
-          (i) =>
-            i.path.join(".") === "scaling.canary.enabled" &&
-            i.message.includes('scaling.loadBalancer.kind "provider"') &&
-            i.message.includes("kamal-rollout"),
-        ),
-      ).toBe(true);
+    // 1e. A canary works behind it (126), but where the balancer asks the app's own health path, a
+    // server leaves the load by that path, so it can't be every visitor's.
+    const canaryAt = (healthPath: string) =>
+      DeployPlanSchema.safeParse({
+        ...doLb,
+        app: { ...doLb.app, healthPath },
+        scaling: {
+          loadBalancer: { kind: "provider", size: "1" },
+          canary: { enabled: true },
+        },
+      });
+    for (const path of ["/health", "/api/health/", "/up.json"]) {
+      expect(canaryAt(path).error, path).toBeUndefined();
+    }
+    for (const path of ["/", "//", "/health?deep=1", "/h'x"]) {
+      expect(canaryAt(path).error?.issues, path).toEqual([
+        expect.objectContaining({
+          path: ["app", "healthPath"],
+          message: expect.stringContaining("must be a path of its own, such as /health"),
+        }),
+      ]);
     }
 
     // 2. Providers without a working managed LB module ("contabo", "kamatera") are refused naming those that have one.

@@ -179,8 +179,9 @@ const MINUTE = 60_000;
  * POSIX shell helpers shared by check, apply, and verify:
  * - reads `kamal-proxy list --json` via `docker compose exec -T app-proxy kamal-proxy list --json`
  *   without swallowing errors (`fail` on failure);
- * - splits the compact JSON into the service's active section (before `"rollout":`) and rollout
- *   section (from `"rollout":` onward) so active targets and rollout targets are never confused.
+ * - keeps the app's own service of it, and splits that into its active section (before `"rollout":`)
+ *   and rollout section (from `"rollout":` onward) so active targets and rollout targets are never
+ *   confused.
  */
 const CANARY_HELPERS = `fail() {
   printf 'opscrew: %s\\n' "$1" >&2
@@ -203,7 +204,18 @@ read_proxy_compact() {
     '{'*'}') ;;
     *) fail "kamal-proxy list --json returned invalid JSON on server $SERVER." ;;
   esac
-  printf '%s' "$_compact"
+  # The app's own service alone: others beside it (admin paths, the path a load balancer asks) have
+  # targets too. Its rollout comes last in it, and is the only part of it with braces.
+  _own_key='"'"$APP"'":{'
+  _own_end='}'
+  case "$_compact" in
+    *"$_own_key"*)
+      _compact="\${_compact#*"$_own_key"}"
+      _compact="\${_compact%%"$_own_end"*}"
+      printf '{%s%s}}}' "$_own_key" "$_compact"
+      ;;
+    *) printf '{}' ;;
+  esac
 }
 rollout_section() {
   _rk='"rollout":'

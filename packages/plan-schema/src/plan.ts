@@ -3836,6 +3836,11 @@ const DeployPlanFieldsSchema = z.strictObject({
            */
           healthGate: z.enum(["prepare", "active"]).optional(),
           /**
+           * The web servers have run the container that shares a canary's visitors out behind this
+           * balancer (126), so a deploy after canary rollouts are turned off takes it away.
+           */
+          canaryFront: z.literal(true).optional(),
+          /**
            * The run of this stage hasn't finished (126): it stopped after its infrastructure, before
            * the servers' own plans or its files, so the next run does the same stage again. Only
            * ever on this computer: a finished run takes it out before it commits the plan, and a

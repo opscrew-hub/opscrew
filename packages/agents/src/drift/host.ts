@@ -44,6 +44,7 @@ import {
 } from "@opscrew/core";
 import {
   APP_KAMAL_PROXY_SERVICE,
+  CANARY_FRONT_SERVICE,
   addressUpdaterName,
   DEPLOY_SECRETS,
   EDGE_DIR,
@@ -1187,6 +1188,15 @@ export function containerDifferences(
     out.push({
       ...ofContainers,
       detail: `The app's proxy (${APP_KAMAL_PROXY_SERVICE}) is not running on the server. ${REDEPLOY}`,
+    });
+  }
+  if (
+    status.missingCanaryFront === true &&
+    !stopped.some((name) => containerService(plan.app.name, name) === CANARY_FRONT_SERVICE)
+  ) {
+    out.push({
+      ...ofContainers,
+      detail: `The container that gives the load balancer's visitors their share of a canary (${CANARY_FRONT_SERVICE}) is not running on the server, so the load balancer sends nobody there. ${REDEPLOY}`,
     });
   }
   return out;

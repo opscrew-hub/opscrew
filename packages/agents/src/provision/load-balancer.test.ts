@@ -54,6 +54,7 @@ import {
 import { firstAppLook } from "../testing/other-apps";
 import type { LoadBalancerHttpsProbeInput } from "./load-balancer";
 import { runProvision } from "./run";
+import { recordExtraServers } from "./servers";
 import type { ProvisionServices } from "./types";
 
 const STRIPE = fakeSecret("stripe-live-key");
@@ -61,7 +62,7 @@ const HCLOUD = fakeSecret("hcloud-token");
 const DO_TOKEN = fakeSecret("digitalocean-token");
 const WG_KEY = (n: number) => `${String(n).repeat(42)}A=`;
 
-function lbPlan(options: {
+interface LbPlanOptions {
   kind: "provider" | "edge";
   provider?: CloudProvider;
   httpAllowedFrom?: "edge" | "any";
@@ -80,7 +81,9 @@ function lbPlan(options: {
   };
   /** A second copy beside web2. */
   web3?: boolean;
-}) {
+}
+
+function lbPlan(options: LbPlanOptions) {
   const provider = options.provider ?? "hetzner";
   const { samples } = cloudProvider(provider);
   const sampleTarget = {
@@ -279,7 +282,15 @@ function runningUpcloudServers(mainTf: string, tfvars: string) {
     return [{ name, expressions, address: `module.${name}.upcloud_server.this` }];
   });
   const server = (address: string) => ({ address, type: "upcloud_server", name: "this" });
-  const values = { hostname: "shop", firewall: false, user_data: "" };
+  const values = {
+    hostname: "shop",
+    firewall: false,
+    login: [{ keys: ["ssh-ed25519 AAAA shop"] }],
+    user_data: [
+      "# opscrew-server-firewall: the first step",
+      "type filter hook input priority filter; policy drop;",
+    ].join("\n"),
+  };
   return {
     format_version: "1.2",
     variables: Object.fromEntries(
@@ -313,6 +324,21 @@ const stateOf = (plan: DeployPlan) =>
   [APP_SERVER, ...(plan.servers ?? []).map(({ name }) => name)].flatMap(
     (name) => serverResourceAddress(plan, name) ?? [],
   );
+
+/** The outputs an earlier run left of the plan's other servers. */
+const extraOutputs = ({ servers = [] }: Pick<DeployPlan, "servers">) => ({
+  extra_servers: Object.fromEntries(
+    servers.map(({ name }, index) => [
+      name,
+      {
+        ipv4: `198.51.100.2${index}`,
+        ipv6: `2001:db8:2${index}::1`,
+        id: `10${index + 2}`,
+        name: `shop-${name}`,
+      },
+    ]),
+  ),
+});
 
 async function setupLbProvision(
   plan: ReturnType<typeof lbPlan>,
@@ -1033,6 +1059,7 @@ describe.skipIf(!findExecutable("git"))(
         lbPlan({ kind: "provider", provider: "linode", httpAllowedFrom: "edge" }),
       );
       await writeFakeState(ctx.deps.paths);
+      await recordExtraServers(ctx.deps, ctx.plan, extraOutputs(ctx.plan));
       Object.assign(ctx.engine, {
         stateResources: async () => stateOf(ctx.plan),
         output: async () => ctx.engine.outputs,
@@ -1127,6 +1154,7 @@ describe.skipIf(!findExecutable("git"))(
         lbPlan({ kind: "provider", provider: "upcloud", httpAllowedFrom: "edge" }),
       );
       await writeFakeState(ctx.deps.paths);
+      await recordExtraServers(ctx.deps, ctx.plan, extraOutputs(ctx.plan));
       const mains = () => ctx.snapshots.at(-1)?.mainTf ?? "";
       const plan = ctx.engine.plan.bind(ctx.engine);
       Object.assign(ctx.engine, {
@@ -1413,12 +1441,12 @@ async function balancedApp(
     approveImpl: approve,
     detectPublicIpv4: async () => "203.0.113.42",
     healthImpl: async (id) => {
-      const { deployment } = await readArtifact("plan", ctx.deps.paths.files.plan);
+      const { deployment, servers } = await readArtifact("plan", ctx.deps.paths.files.plan);
       const addresses = Object.values(deployment.loadBalancer?.serverPrivateIps ?? {});
       const allHealthy =
         (filters === 0 || (addresses.length > 0 && addresses.every((ip) => filtered().has(ip)))) &&
         deployed.includes("18090:80") &&
-        there.size > (plan.servers ?? []).length;
+        there.size > (servers ?? []).length;
       return {
         id,
         status: "running",
@@ -1437,6 +1465,7 @@ async function balancedApp(
     },
   });
   await writeFakeState(ctx.deps.paths);
+  await recordExtraServers(ctx.deps, plan, extraOutputs(plan));
   const { engine } = ctx;
   Object.assign(engine, { stateResources: async () => stateOf(plan) });
   const outputs = engine.outputs;
@@ -1444,6 +1473,10 @@ async function balancedApp(
   const planOnce = ctx.engine.plan.bind(ctx.engine);
   ctx.engine.plan = async (...args) => {
     const summary = await planOnce(...args);
+    // The plan that lifts a leaving server's delete protection: here it has none.
+    if (Object.keys(args[2]?.vars ?? {}).some((name) => name.endsWith("_delete_protection"))) {
+      return { ...summary, changes: [], hasDestroy: false };
+    }
     planned.set(summary.planHash, ctx.snapshots.at(-1)?.mainTf ?? "");
     return summary;
   };
@@ -1456,17 +1489,9 @@ async function balancedApp(
       Object.assign(outputs, {
         private_interfaces: macs,
         private_addresses: { app: "192.168.140.7", web2: "192.168.141.8", web3: "192.168.142.9" },
-        extra_servers: Object.fromEntries(
-          extras.map((name, index) => [
-            name,
-            {
-              ipv4: `198.51.100.2${index}`,
-              ipv6: `2001:db8:2${index}::1`,
-              id: `10${index + 2}`,
-              name: `shop-${name}`,
-            },
-          ]),
-        ),
+        ...extraOutputs({
+          servers: (plan.servers ?? []).filter(({ name }) => extras.includes(name)),
+        }),
       });
       there.clear();
       for (const name of ["shop", ...extras.map((extra) => `shop-${extra}`)]) there.add(name);
@@ -1698,10 +1723,9 @@ describe.skipIf(!findExecutable("git"))("a load balancer's runs that stop on the
     await drop();
     await untilActive(app);
     const { deployment } = await readArtifact("plan", app.deps.paths.files.plan);
-    expect(Object.keys(deployment.loadBalancer?.serverPrivateIps ?? {}).sort()).toEqual([
-      "app",
-      "web2",
-    ]);
+    expect(Object.keys(deployment.loadBalancer?.serverPrivateIps ?? {}).sort()).toEqual(
+      app.filters > 0 ? ["app", "web2"] : [],
+    );
     expect(Object.keys(deployment.privateNetwork?.servers ?? { app: "", web2: "" })).not.toContain(
       "web3",
     );
@@ -1722,38 +1746,46 @@ describe.skipIf(!findExecutable("git"))("a load balancer's runs that stop on the
     expect(app.main()).toMatch(/module\.load_balancer\.load_balancer_ipv4/);
   });
 
-  it.each(["hetzner", "digitalocean"] as const)(
-    "keeps the records 0.2.18 wrote at %s as they were",
-    async (id) => {
-      const deploymentLb = {
-        id: "8801",
-        certificateId: "cert-99",
-        certificateName: "shop-lb-origin",
-        ...(id === "hetzner"
-          ? { serverPrivateIps: { app: "10.10.1.10", web2: "10.10.1.11" }, size: "lb11" }
-          : { size: "1" }),
-        policy: "least_conn" as const,
-      };
-      const httpAllowedFrom = id === "hetzner" ? "any" : "edge";
-      for (const stage of ["prepare", "active"] as const) {
-        const ctx = await setupLbProvision(
-          lbPlan({
-            kind: "provider",
-            provider: id,
-            httpAllowedFrom,
-            deploymentLb: { ...deploymentLb, stage },
-          }),
-        );
-        await runProvision(ctx.deps, { services: ctx.services, push: false, secrets: false });
-        const { deployment } = await readArtifact("plan", ctx.deps.paths.files.plan);
-        expect(deployment.loadBalancer?.stage).toBe("active");
-        expect(deployment.loadBalancer?.unfinished).toBeUndefined();
-        expect(ctx.snapshots.at(-1)?.mainTf).toMatch(
-          /ipv4\s+=\s+module\.load_balancer\.load_balancer_ipv4/,
-        );
-      }
-    },
-  );
+  /** Both stages of a record as 0.2.18 wrote it, without any mark of a finished run. */
+  async function keepsOldRecord(
+    plan: Pick<LbPlanOptions, "provider" | "httpAllowedFrom">,
+    record: Pick<NonNullable<LbPlanOptions["deploymentLb"]>, "serverPrivateIps" | "size">,
+  ) {
+    for (const stage of ["prepare", "active"] as const) {
+      const ctx = await setupLbProvision(
+        lbPlan({
+          kind: "provider",
+          ...plan,
+          deploymentLb: {
+            id: "8801",
+            certificateId: "cert-99",
+            certificateName: "shop-lb-origin",
+            policy: "least_conn",
+            ...record,
+            stage,
+          },
+        }),
+      );
+      await runProvision(ctx.deps, { services: ctx.services, push: false, secrets: false });
+      const { deployment } = await readArtifact("plan", ctx.deps.paths.files.plan);
+      expect(deployment.loadBalancer?.stage).toBe("active");
+      expect(deployment.loadBalancer?.unfinished).toBeUndefined();
+      expect(ctx.snapshots.at(-1)?.mainTf).toMatch(
+        /ipv4\s+=\s+module\.load_balancer\.load_balancer_ipv4/,
+      );
+    }
+  }
+
+  it("keeps the records 0.2.18 wrote at a provider that checks the private addresses", async () => {
+    await keepsOldRecord(
+      { provider: "hetzner", httpAllowedFrom: "any" },
+      { serverPrivateIps: { app: "10.10.1.10", web2: "10.10.1.11" }, size: "lb11" },
+    );
+  });
+
+  it("keeps the records 0.2.18 wrote at a provider that has no addresses in them", async () => {
+    await keepsOldRecord({ provider: "digitalocean", httpAllowedFrom: "edge" }, { size: "1" });
+  });
 
   it("names the server whose private interface can't be told, not another one", async () => {
     const app = await balancedApp(
@@ -1788,14 +1820,15 @@ describe.skipIf(!findExecutable("git"))("a load balancer's runs that stop on the
       },
     );
     // The fake server never says that a filter is gone already, so a run may ask for one twice.
-    const removed = () =>
-      new Set(
-        app.serverHost.applies.flatMap(({ plan: { steps } }) =>
-          steps
-            .filter(({ id, params }) => id === "network-filter" && params.remove === true)
-            .map(({ params }) => params.address),
-        ),
-      ).size;
+    const removed = new Set<string>();
+    const host = app.serverHost.apply.bind(app.serverHost);
+    app.serverHost.apply = async (remote, plan, options) => {
+      const result = await host(remote, plan, options);
+      if (plan.steps.some(({ id, params }) => id === "network-filter" && params.remove === true)) {
+        removed.add(remote.host);
+      }
+      return result;
+    };
     let runs = 0;
     for (; runs < 30 && (await app.recorded()) !== undefined; runs += 1) {
       app.setNow(new Date(Date.UTC(2026, 11, 3, 12 + runs)));
@@ -1804,7 +1837,7 @@ describe.skipIf(!findExecutable("git"))("a load balancer's runs that stop on the
       });
     }
     expect(await app.recorded()).toBeUndefined();
-    expect(removed()).toBe(2);
+    expect([...removed].sort()).toEqual(["198.51.100.20", SERVER_IPV4]);
     expect(app.deletedCerts).toEqual(["cert-99"]);
   });
 

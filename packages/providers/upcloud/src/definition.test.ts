@@ -225,6 +225,12 @@ describe("UpCloud's cloud provider definition", () => {
       removal: { kind: "delete" },
       unavailable: expect.any(RegExp),
       serverLimit: expect.any(RegExp),
+      loadBalancer: {
+        pricesAsOf: "2027-01-02T00:00:00.000Z",
+        pricingSource: "https://upcloud.com/pricing/",
+        // Each with its floating address (3.47).
+        monthly: { "production-small": 33.47, "production-medium": 78.47 },
+      },
       volume: {
         perGbMonth: 0.2231,
         pricesAsOf: "2026-12-30T00:00:00.000Z",

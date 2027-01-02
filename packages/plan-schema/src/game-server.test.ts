@@ -1545,6 +1545,8 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
           if (key === "healthGate" && "rollbackAt" in node && "stage" in node) continue;
           // Feature 126: `deployment.loadBalancer.unfinished`, a stage whose run stopped.
           if (key === "unfinished" && "rollbackAt" in node && "stage" in node) continue;
+          // Feature 126: `deployment.loadBalancer.canaryFront`, a canary's container there.
+          if (key === "canaryFront" && "rollbackAt" in node && "stage" in node) continue;
           // Feature 126: `deployment.privateNetwork.joining`, a server whose restart didn't finish.
           if (key === "joining" && "servers" in node && "provider" in node) continue;
           // Feature 120 wave 2: `deployment.publicAdminPages` records provisioned public admin pages.

@@ -47,6 +47,7 @@ import {
   APP_COPY_PROXY_PORT,
   allocateLoadBalancerPrivateIps,
   balancerCheck,
+  mayHaveCanaryFront,
   type LoadBalancerStage,
   loadBalancerCertificateName,
   loadBalancerFacts,
@@ -305,6 +306,7 @@ export function recordedLoadBalancer(
     ...(interval !== undefined ? { healthCheckIntervalSeconds: interval } : {}),
     ...(rollbackAt !== undefined ? { rollbackAt } : {}),
     ...(healthGate !== undefined ? { healthGate } : {}),
+    ...(mayHaveCanaryFront(plan) ? { canaryFront: true as const } : {}),
     ...(stage !== "active" || healthGate === "prepare" ? { unfinished: true as const } : {}),
   };
 }

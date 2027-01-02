@@ -111,6 +111,7 @@ import {
   gameConsoleOf,
   renderGameAgentFiles,
 } from "./game-agent";
+import { CANARY_FRONT_SERVICE, canaryFrontService, usesCanaryFront } from "./canary-front";
 import {
   APP_COPY_HEALTH_GATE_CONTAINER_PORT,
   APP_COPY_HEALTH_GATE_PORT,
@@ -175,6 +176,12 @@ export {
   drillDataRoot,
   postgresDataFolder,
 } from "./data-root";
+export {
+  CANARY_FRONT_MEMORY_MB,
+  CANARY_FRONT_SERVICE,
+  mayHaveCanaryFront,
+  usesCanaryFront,
+} from "./canary-front";
 export {
   APP_COPY_HEALTH_GATE_CONTAINER_PORT,
   APP_COPY_HEALTH_GATE_PORT,
@@ -287,7 +294,11 @@ function checkedKamalProxy(plan: DeployPlan, check: "own" | "traffic") {
   const healthPath = webProcessOf(plan)?.healthPath ?? "/health";
   return kamalProxyWithGateBase(
     check === "own"
-      ? healthGatePerlScript({ healthPath })
+      ? healthGatePerlScript({
+          healthPath,
+          // What the balancer sends goes through the front, so its check does too (126, D6).
+          ...(usesCanaryFront(plan) ? { upstreamHost: CANARY_FRONT_SERVICE } : {}),
+        })
       : trafficCheckPerlScript({ healthPath, host: siteHosts(plan)[0] ?? "localhost" }),
   );
 }
@@ -466,20 +477,21 @@ export function renderCompose(
   };
   const lbBind = loadBalancerPrivateBind(plan, APP_SERVER, o.loadBalancerStage);
   const check = lbBind === undefined ? undefined : balancerCheck(plan);
+  const fronted = lbBind !== undefined && usesCanaryFront(plan);
+  const lbPorts =
+    lbBind === undefined
+      ? []
+      : [
+          ...(fronted ? [] : [`${lbBind.bindAddress}:${lbBind.port}:80`]),
+          ...(check === "own"
+            ? [
+                `${lbBind.bindAddress}:${APP_COPY_HEALTH_GATE_PORT}:${APP_COPY_HEALTH_GATE_CONTAINER_PORT}`,
+              ]
+            : []),
+        ];
   const kamalProxy: Record<string, unknown> = {
     ...(check === undefined ? kamalProxyBase() : checkedKamalProxy(plan, check)),
-    ...(lbBind === undefined
-      ? {}
-      : {
-          ports: [
-            `${lbBind.bindAddress}:${lbBind.port}:80`,
-            ...(check === "own"
-              ? [
-                  `${lbBind.bindAddress}:${APP_COPY_HEALTH_GATE_PORT}:${APP_COPY_HEALTH_GATE_CONTAINER_PORT}`,
-                ]
-              : []),
-          ],
-        }),
+    ...(lbPorts.length === 0 ? {} : { ports: lbPorts }),
     volumes: [
       "kamal-proxy-config:/home/kamal-proxy/.config/kamal-proxy",
       ...(check !== undefined ? [`./${HEALTH_GATE_DIR_REL}:${HEALTH_GATE_CONTAINER_DIR}:ro`] : []),
@@ -496,6 +508,7 @@ export function renderCompose(
     ...(native ? {} : { app }),
     ...(withCanary ? { canary: canaryServiceOf(app, canaryImage) } : {}),
     ...(needsAppProxy ? { [APP_KAMAL_PROXY_SERVICE]: kamalProxy } : {}),
+    ...(fronted ? { [CANARY_FRONT_SERVICE]: canaryFrontService(lbBind, kamalProxy) } : {}),
   };
   // A one-off container of the app's image, environment and network running `command`; only
   // `docker compose run <name>` starts it (the deploy runs `release` before the app is replaced).
@@ -685,16 +698,17 @@ export function renderServerCompose(
     }
     const lbBind = loadBalancerPrivateBind(plan, name, o.loadBalancerStage);
     const check = lbBind === undefined ? undefined : balancerCheck(plan);
+    const fronted = lbBind !== undefined && usesCanaryFront(plan);
     const proxyPorts = [
       ...(wgIp !== undefined ? [`${wgIp}:${APP_COPY_PROXY_PORT}:80`] : []),
-      ...(lbBind === undefined ? [] : [`${lbBind.bindAddress}:${lbBind.port}:80`]),
+      ...(lbBind === undefined || fronted ? [] : [`${lbBind.bindAddress}:${lbBind.port}:80`]),
       ...(lbBind !== undefined && check === "own"
         ? [
             `${lbBind.bindAddress}:${APP_COPY_HEALTH_GATE_PORT}:${APP_COPY_HEALTH_GATE_CONTAINER_PORT}`,
           ]
         : []),
     ];
-    services[APP_KAMAL_PROXY_SERVICE] = {
+    const kamalProxy = {
       ...(check === undefined ? kamalProxyBase() : checkedKamalProxy(plan, check)),
       ...(proxyPorts.length > 0 ? { ports: proxyPorts } : {}),
       volumes: [
@@ -706,6 +720,8 @@ export function renderServerCompose(
       ...memoryLimit(check === undefined ? KAMAL_PROXY_MEMORY_MB : HEALTH_GATE_MEMORY_MB),
       ...hardened({ noCapabilities: true, internal: true }),
     };
+    services[APP_KAMAL_PROXY_SERVICE] = kamalProxy;
+    if (fronted) services[CANARY_FRONT_SERVICE] = canaryFrontService(lbBind, kamalProxy);
     volumes.unshift("kamal-proxy-config");
   }
   if (hasWorkers) {

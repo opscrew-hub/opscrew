@@ -396,6 +396,22 @@ export function joinRun(deps: PhaseDeps, input: JoinRunInput): JoinRun {
     return read.stdout.includes(` ${privateIp}/`);
   };
 
+  /** A server OpsCrew can't log in to would be shut down without anyone to see how it came back. */
+  const requireLogin = async () => {
+    let why = "the server refused the command";
+    try {
+      const answer = await (await shell(turn.server)).run("true", { timeoutMs: 15_000 });
+      if (answer.exitCode === 0) return;
+    } catch (error) {
+      why = deps.redactor.redact(errorText(error));
+    }
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `Server ${turn.server} has to restart to join the private network, and OpsCrew can't log in to it over SSH now (${why}), so it did not restart it. Nothing was changed.`,
+      { hint: `Check in ${where} that the ${noun} is on, then run \`${command}\` again.` },
+    );
+  };
+
   return {
     async check() {
       const ready = async (name: string) => {
@@ -425,6 +441,7 @@ export function joinRun(deps: PhaseDeps, input: JoinRunInput): JoinRun {
           },
         );
       }
+      if (turn.resumed !== true) await requireLogin();
       if (turn.server === APP_SERVER && isDataEncrypted(plan) && !(await readDataKey(deps))) {
         throw new OpsCrewError(
           "PHASE_PRECONDITION",

@@ -223,6 +223,8 @@ export function healthGatePerlScript(
   options: {
     healthPath?: string;
     listenPort?: number;
+    /** Where the app answers: kamal-proxy beside the listener unless a container is named. */
+    upstreamHost?: string;
     upstreamPort?: number;
     outFile?: string;
     listenAddr?: string;
@@ -230,6 +232,7 @@ export function healthGatePerlScript(
 ): string {
   const healthPath = validateHealthGatePath(options.healthPath ?? "/health");
   const listenPort = options.listenPort ?? APP_COPY_HEALTH_GATE_CONTAINER_PORT;
+  const upstreamHost = options.upstreamHost ?? "127.0.0.1";
   const upstreamPort = options.upstreamPort ?? 80;
   const outFile = options.outFile ?? HEALTH_GATE_CONTAINER_OUT_FILE;
   const listenAddr = options.listenAddr ?? "0.0.0.0";
@@ -270,7 +273,7 @@ export function healthGatePerlScript(
     "        for my $line (split /\\r\\n/, $hdrs) {",
     '          if ($line =~ /^Host:\\s*([^\\r\\n]+)$/i) { $host = "Host: $1\\r\\n"; last; }',
     "        }",
-    `        my $up = IO::Socket::INET->new(PeerAddr => '127.0.0.1', PeerPort => ${upstreamPort}, Proto => 'tcp', Timeout => 3);`,
+    `        my $up = IO::Socket::INET->new(PeerAddr => '${upstreamHost}', PeerPort => ${upstreamPort}, Proto => 'tcp', Timeout => 3);`,
     "        if (!$up) {",
     '          w($c, "HTTP/1.1 503 Service Unavailable\\r\\nContent-Type: text/plain\\r\\nContent-Length: 12\\r\\nConnection: close\\r\\n\\r\\nunavailable\\n");',
     "        } else {",
