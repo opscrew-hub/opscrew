@@ -12,6 +12,7 @@ import { wrongTarget } from "../providers";
 import { renderCompose, renderEdgeSite, renderRuntimeFiles } from "../runtime";
 import { artefactsFolder, runtimeDir } from "../runtime-dir";
 import type { RenderedFile } from "../types";
+import { PIPELINE_FACTS, type PreviewHostFacts } from "../workflow/git-host-facts";
 import { planFilePath, RELEASE_DB_ENV, WORKER_DB_ENV } from "../workflow/shared";
 import { rollbackCommands, switchCommands } from "../workflow/switch";
 import {
@@ -88,9 +89,9 @@ export interface PreviewEnvTemplates {
 
 /** What a preview recipe needs besides the preview environment's plan. */
 export interface PreviewRecipeOptions {
-  /** The repository whose pull requests get previews, `<owner>/<repo>`. */
+  /** The repository whose pull requests get previews: `<owner>/<repo>`, or a GitLab project's path. */
   repository: string;
-  /** The image every preview runs, `ghcr.io/<owner>/<repo>[/<app key>]` (`ghcrImageFor`). */
+  /** The image every preview runs, without a tag or digest, as the Git host's pipeline pushes it. */
   imageName: string;
   env: PreviewEnvTemplates;
   /**
@@ -193,22 +194,33 @@ function withNumber(file: string, text: string): string {
   return filled;
 }
 
-/** `ghcr.io/<owner>/<repo>[/<key>]`, lower case: what the settings may hold. */
-const IMAGE_NAME = /^ghcr\.io(?:\/[a-z0-9][a-z0-9._-]*){2,3}$/;
-
-/** `<owner>/<repo>` as GitHub names them. */
-const REPOSITORY = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/;
+/** What previews are like on the plan's Git host; throws where OpsCrew offers none. */
+export function previewHostFacts(plan: Pick<DeployPlan, "cicd">): PreviewHostFacts {
+  const { previews } = PIPELINE_FACTS[plan.cicd.provider];
+  if (previews === undefined) {
+    throw wrongTarget(`There are no previews with cicd.provider ${plan.cicd.provider}.`);
+  }
+  return previews;
+}
 
 /**
  * `settings.env`, the bounds `opscrew-preview` reads (it sources the file): each value checked to
- * be digits or of `[a-z0-9._/-]` before it is written.
+ * be digits or of `[a-z0-9._/-]`, with `:` for a registry's port in the image's name alone, before
+ * it is written.
  */
-function settingsFile(plan: DeployPlan, previews: Previews, o: PreviewRecipeOptions): string {
-  if (!IMAGE_NAME.test(o.imageName)) {
-    throw wrongTarget(`The image name ${JSON.stringify(o.imageName)} is not a GHCR image's.`);
+function settingsFile(
+  plan: DeployPlan,
+  previews: Previews,
+  host: PreviewHostFacts,
+  o: PreviewRecipeOptions,
+): string {
+  if (!host.imageName.test(o.imageName)) {
+    throw wrongTarget(
+      `The image name ${JSON.stringify(o.imageName)} is not ${host.notIts.image}.`,
+    );
   }
-  if (!REPOSITORY.test(o.repository)) {
-    throw wrongTarget(`${JSON.stringify(o.repository)} is not a GitHub repository's name.`);
+  if (!host.repository.test(o.repository)) {
+    throw wrongTarget(`${JSON.stringify(o.repository)} is not ${host.notIts.repository}.`);
   }
   const settings: Record<string, string | number> = {
     APP: plan.app.name,
@@ -219,12 +231,13 @@ function settingsFile(plan: DeployPlan, previews: Previews, o: PreviewRecipeOpti
     SEED: typeof previews.seed === "string" ? 1 : 0,
   };
   for (const [name, value] of Object.entries(settings)) {
-    if (!/^[a-z0-9._/-]+$/.test(String(value))) {
+    const safe = name === "IMAGE_NAME" ? /^[a-z0-9.:_/-]+$/ : /^[a-z0-9._/-]+$/;
+    if (!safe.test(String(value))) {
       throw wrongTarget(`The preview setting ${name} can't be ${JSON.stringify(value)}.`);
     }
   }
   return [
-    `# The bounds of the previews of ${o.repository}'s pull requests, from ${planFilePath(plan)}:`,
+    `# The bounds of the previews of ${o.repository}'s ${host.request}s, from ${planFilePath(plan)}:`,
     "# opscrew-preview reads them. `opscrew provision` rewrites this file; a change is a new approval.",
     ...Object.entries(settings).map(([name, value]) => `${name}=${value}`),
     "",
@@ -253,17 +266,18 @@ function settingsFile(plan: DeployPlan, previews: Previews, o: PreviewRecipeOpti
 export function renderPreviewRecipe(plan: DeployPlan, o: PreviewRecipeOptions): RenderedFile[] {
   const { previews } = previewEnvironment(plan);
   checkEnv(o.env);
-  const settings = settingsFile(plan, previews, o);
+  const host = previewHostFacts(plan);
+  const settings = settingsFile(plan, previews, host, o);
   const template = previewTemplatePlan(plan);
   const seed = typeof previews.seed === "string" ? { seed: previews.seed } : {};
   const runtime = runtimeDir(template);
   // On another environment's server, the edge is the host's: its deploys and a preview's `up`
   // then put the same file in /srv/edge.
-  const { host } = o;
+  const server = o.host;
   const hostEdge =
-    host === undefined
+    server === undefined
       ? undefined
-      : renderEdgeCompose(host.plan, usesCloudflare(host.plan) ? host.cloudflareRanges : []);
+      : renderEdgeCompose(server.plan, usesCloudflare(server.plan) ? server.cloudflareRanges : []);
   const edgePath = `${runtime}/edge/compose.yaml`;
   const rendered = [
     renderCompose(template, seed),
@@ -308,6 +322,6 @@ export function renderPreviewRecipe(plan: DeployPlan, o: PreviewRecipeOptions): 
       content: withNumber(path, content),
       kind: "runtime" as const,
     })),
-    { path: `${dir}/bin/opscrew-preview`, content: previewScript(), kind: "runtime", mode: 0o755 },
+    { path: `${dir}/bin/opscrew-preview`, content: previewScript(host.login), kind: "runtime", mode: 0o755 },
   ];
 }

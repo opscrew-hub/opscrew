@@ -205,8 +205,9 @@ function registrySetup(plan: DeployPlan): string[] {
  * - after a deploy or a rollback, tags the image the server now runs `opscrew-<env>` and the one
  *   that ran before it `opscrew-<env>-previous`, keeping their digests, as the GitHub workflow does
  *   on GitHub Container Registry;
- * - when `plan.environment?.previews` is set, adds the preview up and down (`on_stop`) jobs gated
- *   to non-fork merge requests (`$CI_MERGE_REQUEST_SOURCE_PROJECT_ID == $CI_PROJECT_ID`) and
+ * - when `plan.environment?.previews` is set, has only the preview up and down (`on_stop`) jobs
+ *   instead (the environment has no app of its own, and its variables only a preview's jobs get:
+ *   {@link gitlabSecretsScope}), gated to non-fork merge requests (`$CI_MERGE_REQUEST_SOURCE_PROJECT_ID == $CI_PROJECT_ID`) and
  *   invoking the server's recipe-bound `opscrew-preview` standing approval (ADR 0026).
  */
 export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): RenderedFile {
@@ -498,25 +499,27 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
           stages: ["build", "deploy", "verify", "cleanup"],
         }
       : {}),
-    ...(linuxGsmOf(plan) !== undefined
-      ? {
-          [jobId("deploy")]: {
-            stage: "deploy",
-            ...sshMachine,
-            resource_group: deployJob.resource_group,
-            environment: deployJob.environment,
-            rules: deployRules,
-            ...(selfHosted ? {} : { before_script: ["apk add --no-cache openssh-client"] }),
-            script: server.checkLinuxGsm(sshDirLines),
-          },
-        }
-      : {
-          [jobId("build")]: buildJob,
-          [jobId("deploy")]: deployJob,
-          [jobId("verify")]: verifyJob,
-          [jobId("rollback")]: rollbackJob,
-          [jobId("label")]: labelJob,
-        }),
+    ...(previews
+      ? {}
+      : linuxGsmOf(plan) !== undefined
+        ? {
+            [jobId("deploy")]: {
+              stage: "deploy",
+              ...sshMachine,
+              resource_group: deployJob.resource_group,
+              environment: deployJob.environment,
+              rules: deployRules,
+              ...(selfHosted ? {} : { before_script: ["apk add --no-cache openssh-client"] }),
+              script: server.checkLinuxGsm(sshDirLines),
+            },
+          }
+        : {
+            [jobId("build")]: buildJob,
+            [jobId("deploy")]: deployJob,
+            [jobId("verify")]: verifyJob,
+            [jobId("rollback")]: rollbackJob,
+            [jobId("label")]: labelJob,
+          }),
   };
 
   if (previews) {
@@ -576,7 +579,10 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
       stage: "cleanup",
       image: IMAGES.alpine.ref,
       variables: { GIT_STRATEGY: "none" },
-      rules: [CLOUD_JOB_SKIP, { if: mrGuard, when: "manual" }],
+      // GitLab runs it when the merge request is closed or merged. Nobody has to run it before, so
+      // it may fail; and a preview that didn't start may have left something, so it needs no job.
+      needs: [],
+      rules: [CLOUD_JOB_SKIP, { if: mrGuard, when: "manual", allow_failure: true }],
       environment: {
         name: reviewEnvironment,
         action: "stop",

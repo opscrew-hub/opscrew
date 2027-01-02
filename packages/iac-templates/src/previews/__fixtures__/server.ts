@@ -86,14 +86,14 @@ export class PreviewServer {
 
   constructor(
     readonly plan: DeployPlan,
-    o: { real?: boolean } = {},
+    o: { real?: boolean; repository?: string; imageName?: string } = {},
   ) {
     this.work = mkdtempSync(join(tmpdir(), "opscrew-preview-")).replaceAll("\\", "/");
     this.app = plan.app.name;
     const dir = previewRecipeDir(plan);
     for (const file of renderPreviewRecipe(plan, {
-      repository: REPOSITORY,
-      imageName: IMAGE_NAME,
+      repository: o.repository ?? REPOSITORY,
+      imageName: o.imageName ?? IMAGE_NAME,
       env: envFor(previewTemplatePlan(plan)),
     })) {
       this.write(`${this.recipe}/${file.path.slice(dir.length + 1)}`, file.content, file.mode);
