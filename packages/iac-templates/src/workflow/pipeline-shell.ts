@@ -26,7 +26,6 @@ import { shellQuote } from "../runtime/services";
 import { runtimeDir } from "../runtime-dir";
 import { tunnelMode } from "../tunnel";
 import { agentConnectionLines, agentUploadLines, agentVariables, withRunId } from "./agent";
-import { composeTakeOver } from "./crypt-unlock";
 import { storedDeployValues } from "./deploy-values";
 import { COMMIT_LABEL, pipelineDeployedLines, sayNotDeployed, saysDeployed } from "./deployed-line";
 import {
@@ -62,17 +61,18 @@ import {
   runbookFilePath,
   SSH_KEEP_ALIVE,
   serviceEnvSecret,
+  uploadDir,
   WORKER_DB_ENV,
 } from "./shared";
 import { OFFSITE_ENV_FILE, OFFSITE_ENV_SECRET } from "./snapshot-script";
 import { snapshotParts } from "./snapshots";
 import {
-  appEnvWrite,
   CONTROLLERS_DIR,
   dockerConfig,
   type EdgeFiles,
   HELD_ROLLBACK,
   heldSaid,
+  KEEP_ENV,
   KEPT_START_SCRIPT,
   lastDeployRemoval,
   pausedProbe,
@@ -81,6 +81,7 @@ import {
   START_OUTCOME,
   switchCommands,
 } from "./switch";
+import { orUploadFailed, uploadPlace, uploadStart } from "./uploads";
 
 /** File recording the image and mode being deployed so the rollback step/after-script can restore on failure. */
 export const ROLLBACK_TARGET_FILE = ".opscrew-rollback.target";
@@ -263,7 +264,7 @@ function gameAgentLines(
   const [url, token] = linuxGsmOf(plan) === undefined ? gameAgentVariables(plan) : [];
   if (url === undefined) return { check: [], write: [] };
   const write = (read: { url: string; token: string }) =>
-    gameAgentUploadLines(plan, dir, on, read).map((line) => line.trim());
+    gameAgentUploadLines(plan, dir, on, read).map((line) => orUploadFailed(line.trim()));
   if (token === undefined) {
     return {
       check: gameAgentConnectionLines(url),
@@ -299,7 +300,7 @@ function serverAgentLines(
     check: token === undefined ? agentConnectionLines(url) : [],
     guard: [`safe_word ${runId} "\${${runId}:-}"`],
     write: agentUploadLines(dir, on, plan, { ...read, run: `$${runId}` }).map((line) =>
-      line.trim(),
+      orUploadFailed(line.trim()),
     ),
   };
 }
@@ -424,8 +425,8 @@ function originTlsWriteLines(
       '  *"-----BEGIN CERTIFICATE-----"*"PRIVATE KEY-----"*) ;;',
       `  *) echo "Missing or invalid ${originVar} (expected origin certificate and private key PEM)" >&2; exit 1 ;;`,
       "esac",
-      `printf '%s\\n' "$ORIGIN_TLS_CONTENT" | sed '/-BEGIN [A-Z ]*PRIVATE KEY-/,$d' | ${on(`umask 077 && mkdir -p ${tlsDir} && chmod 700 ${tlsDir} && cat > ${tlsDir}/origin.pem.new`)}`,
-      `printf '%s\\n' "$ORIGIN_TLS_CONTENT" | sed -n '/-BEGIN [A-Z ]*PRIVATE KEY-/,$p' | ${on(`umask 077 && cat > ${tlsDir}/origin.key.new`)}`,
+      `printf '%s\\n' "$ORIGIN_TLS_CONTENT" | sed '/-BEGIN [A-Z ]*PRIVATE KEY-/,$d' | ${on(`umask 077 && mkdir -p ${tlsDir} && chmod 700 ${tlsDir} && cat > ${tlsDir}/origin.pem.new`)} || upload_failed`,
+      `printf '%s\\n' "$ORIGIN_TLS_CONTENT" | sed -n '/-BEGIN [A-Z ]*PRIVATE KEY-/,$p' | ${on(`umask 077 && cat > ${tlsDir}/origin.key.new`)} || upload_failed`,
     ].join("\n"),
   ];
 }
@@ -448,7 +449,7 @@ function basicAuthWriteLines(
       `BASIC_AUTH_CONTENT="$(${read(authVar)})"`,
       "IFS=: read -r _ba_user _ba_hash <<OPSCREW_BA_EOF\n$BASIC_AUTH_CONTENT\nOPSCREW_BA_EOF",
       basicAuthShellCheck(`echo "${missing}" >&2; exit 1`),
-      `${render} | ${on(`umask 077 && mkdir -p ${tlsDir} && chmod 700 ${tlsDir} && cat > ${tlsDir}/${file}.new`)}`,
+      `${render} | ${on(`umask 077 && mkdir -p ${tlsDir} && chmod 700 ${tlsDir} && cat > ${tlsDir}/${file}.new`)} || upload_failed`,
       "unset BASIC_AUTH_CONTENT _ba_user _ba_hash",
     ].join("\n"),
   ];
@@ -614,24 +615,20 @@ export function serverSteps(
     return lines.length === 0 ? [] : [lines.join("\n")];
   };
   const putFiles = (image: string) => {
-    const lines = putEncryptedFilesLines(plan, targetDir, image, onTarget);
-    return lines.length === 0 ? [] : [`${onTarget(`mkdir -p ${targetDir}`)}\n${lines.join("\n")}`];
+    const lines = putEncryptedFilesLines(plan, targetDir, image, onTarget, orUploadFailed);
+    return lines.length === 0 ? [] : [lines.join("\n")];
   };
 
   const envWriteLines = envFiles.flatMap(({ file, variable }) => {
+    const write = onTarget(`umask 077 && cat > ${uploadDir(targetDir)}/${file}`);
     if (file !== "app.env") {
-      return [`(${read(variable)}) | ${onTarget(`umask 077 && cat > ${targetDir}/${file}`)}`];
+      return [orUploadFailed(`(${read(variable)}) | ${write}`)];
     }
-    if (!hasEncryptedEnv) {
-      return [
-        `(${read(variable)}) | ${onTarget(appEnvWrite(targetDir))}`,
-        ...encryptedEnvNamesRemoval(plan, targetDir).map(onTarget),
-      ];
-    }
-    const namesLine = encryptedEnvNamesWriteCommand(plan, targetDir, onTarget);
+    if (!hasEncryptedEnv) return [orUploadFailed(`(${read(variable)}) | ${write}`)];
+    const namesLine = encryptedEnvNamesWriteCommand(plan, uploadDir(targetDir), onTarget);
     return [
-      ...(namesLine === undefined ? [] : [namesLine]),
-      `printf '%s\\n' "$${joinedAppEnvVar}" | ${onTarget(appEnvWrite(targetDir))}`,
+      ...(namesLine === undefined ? [] : [orUploadFailed(namesLine)]),
+      orUploadFailed(`printf '%s\\n' "$${joinedAppEnvVar}" | ${write}`),
     ];
   });
   const agent = gameAgentLines(plan, targetDir, onTarget, read);
@@ -643,7 +640,7 @@ export function serverSteps(
   const savePreviousLine = onTarget(
     // An agent's upload writes the deploy user's ids into `.env` before the first deploy's image:
     // a `.env` without `APP_IMAGE=` holds no previous version.
-    `cd ${targetDir} && rm -f .env.previous && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi`,
+    `cd ${targetDir} && if grep -qs "^APP_IMAGE=" .env; then ${KEEP_ENV}; else rm -f .env.previous; fi`,
   );
   /** `$RUNNING_IMAGE`: the image the server runs now (empty before the first deploy). */
   const runningImageLine = `RUNNING_IMAGE="$( ${onTarget(`cat ${targetDir}/.env 2> /dev/null || true`)} | sed -n 's/^APP_IMAGE=//p')"`;
@@ -683,17 +680,25 @@ export function serverSteps(
         : `ssh $SSH_OPTS "deploy@$DEPLOY_HOST" ${startShell} -s -- ${args} < "$START_SCRIPT_TMP"`,
       `${onTarget(saveStartCmd)} < "$START_SCRIPT_TMP" || echo "Warning: The deploy succeeded, but OpsCrew could not save the kept start script (${KEPT_START_SCRIPT}) on the server. The next deploy will try again." >&2`,
     ].join("\n");
-  const upload = onServer
-    ? [
-        `mkdir -p ${shellQuote(targetDir)}`,
-        ...composeTakeOver(plan, targetDir, onLocal),
-        `cp -r ${uploadPaths.map(shellQuote).join(" ")} ${shellQuote(`${targetDir}/`)}`,
-      ]
-    : [
-        onSsh(`mkdir -p ${targetDir}`),
-        ...composeTakeOver(plan, targetDir, onSsh),
-        `scp -P ${sshPort} -i ${sshDir}/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${sshDir}/known_hosts ${SSH_KEEP_ALIVE} -r ${uploadPaths.map(shellQuote).join(" ")} "deploy@$DEPLOY_HOST:${targetDir}/"`,
-      ];
+  // The entries share one shell, as the guards' functions need too.
+  const uploadStarts = uploadStart({
+    dir: targetDir,
+    on: onTarget,
+    machine: "the app's server",
+    say: (message) => `printf '%s\\n' ${message} >&2`,
+    tls: `${EDGE_DIR}/tls/${plan.app.name}`,
+  }).join("\n");
+  const placed = [
+    uploadPlace(plan, targetDir, onTarget).join("\n"),
+    ...encryptedEnvNamesRemoval(plan, targetDir).map(onTarget),
+  ];
+  const upload = [
+    orUploadFailed(
+      onServer
+        ? `cp -r ${uploadPaths.map(shellQuote).join(" ")} ${shellQuote(`${uploadDir(targetDir)}/`)}`
+        : `scp -P ${sshPort} -i ${sshDir}/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${sshDir}/known_hosts ${SSH_KEEP_ALIVE} -r ${uploadPaths.map(shellQuote).join(" ")} "deploy@$DEPLOY_HOST:${uploadDir(targetDir)}/"`,
+    ),
+  ];
   const pullTarget = onServer
     ? `DOCKER_CONFIG=${targetDockerConfig} docker pull -q "$TARGET_IMAGE" > /dev/null`
     : `ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=${targetDockerConfig} docker pull -q '$TARGET_IMAGE' > /dev/null"`;
@@ -723,9 +728,11 @@ export function serverSteps(
               ...serverAgent.check,
               ...decryptForDeploy,
               ...pauseCheckLines,
+              uploadStarts,
               ...upload,
               ...envWriteLines,
               ...serverAgent.write,
+              ...placed,
             ]
           : []),
         ...(release.length > 0 ? [release.join("\n")] : []),
@@ -775,6 +782,7 @@ export function serverSteps(
         // Before the file that lets the rollback run: without this, it would act on the last deploy.
         onTarget(lastDeployRemoval(plan, targetDir)),
         `printf 'IMAGE=%s\\nMODE=%s\\n' ${targetImage} ${isRollback ? "rollback" : "deploy"} > ${ROLLBACK_TARGET_FILE}`,
+        uploadStarts,
         ...putFiles(targetImage),
         ...upload,
         ...envWriteLines,
@@ -782,6 +790,7 @@ export function serverSteps(
         ...serverAgent.write,
         ...originTlsLines,
         ...basicAuthLines,
+        ...placed,
         savePreviousLine,
         switchLine(args),
         `OUTCOME="$( ${onTarget(`cat ${targetDir}/${START_OUTCOME} 2> /dev/null || true`)})"`,

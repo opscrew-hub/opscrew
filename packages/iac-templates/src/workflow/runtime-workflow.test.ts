@@ -179,9 +179,9 @@ describe("renderWorkflow", () => {
       "${{ secrets.OPSCREW_SERVICE_MAIN_DB_ENV }}",
     );
     expect(upload?.run).toContain(
-      `printf '%s\\n' "\${OPSCREW_SERVICE_MAIN_DB_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop/main-db.env'`,
+      `printf '%s\\n' "\${OPSCREW_SERVICE_MAIN_DB_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop/.upload/main-db.env' || upload_failed`,
     );
-    expect(upload?.run).toContain("/srv/apps/shop/kafka.env");
+    expect(upload?.run).toContain("/srv/apps/shop/.upload/kafka.env");
     // A service turned off has none.
     expect(upload?.run).not.toContain("nats.env");
   });
@@ -213,7 +213,9 @@ describe("renderWorkflow", () => {
     const remote = (start?.run ?? "").split("\n").filter((line) => line.includes("ssh "));
     expect(remote).toHaveLength(4);
     expect(remote[0]).toContain("rm -f .env.previous");
-    expect(remote[0]).toContain("cp .env .env.previous");
+    expect(remote[0]).toContain(
+      "cp .env .env.previous.new && mv -f .env.previous.new .env.previous",
+    );
     expect(remote[0]).toMatch(/^previous="\$\(ssh /);
     expect(remote[1]).toContain("docker login ghcr.io");
     expect(remote[2]).toContain(`sh -s -- "$IMAGE" "$MODE" < "$RUNNER_TEMP/opscrew-start.sh"`);
@@ -280,7 +282,7 @@ describe("renderWorkflow", () => {
         "--scale",
       ].map((part) => remote.indexOf(part));
       // The switch writes .env last (a move's marker, before the release command, writes it too).
-      order.push(remote.lastIndexOf("> .env"));
+      order.push(remote.lastIndexOf("> .env.tmp"));
       expect(order.every((index) => index >= 0)).toBe(true);
       expect(order).toEqual([...order].sort((a, b) => a - b));
       // The command itself lives in compose.yaml, not in the workflow.

@@ -213,9 +213,10 @@ the moment just before the release:
   full already, before the app stops. With data on several servers, the app's own server is read only
   once the app has stopped: the rollback then puts the data on the others back and starts the app
   again. What an earlier copy left unfinished there is removed first
-  and doesn't count. A disk with no room
-  at all can still stop a deploy before that, when it sends its files. A deploy also takes longer by
-  the time the dump takes.
+  and doesn't count. In your Portainer it is the same, and the warning is in the log of the stack's
+  `snapshot` container. A disk with no room for the new version's own files
+  [stops the deploy](when-a-deploy-fails.md#the-servers-disk-is-full) before that. A deploy also
+  takes longer by the time the dump takes.
 - **Files on a storage server:** each release copies all of them, so they take their size once more on
   the storage volume for each version kept. The copy needs their size plus 1 GiB free, and 10% of the
   volume must stay free after it. Without that, the deploy goes ahead, and a rollback to that version

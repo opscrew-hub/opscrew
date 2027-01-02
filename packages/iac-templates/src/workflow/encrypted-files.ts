@@ -184,13 +184,15 @@ const PUT_FILES: readonly string[] = [
 /**
  * The lines that put `$_opscrew_files` in the set of the version `image` (a shell word) in the app's
  * folder `dir` on the machine `on` reaches. They come before the version's `compose.yaml`, which
- * needs them there. The values are only ever on standard input.
+ * needs them there. The values are only ever on standard input. `orStop` adds what the script does
+ * when they could not be put there.
  */
 export function putEncryptedFilesLines(
   plan: DeployPlan,
   dir: string,
   image: string,
   on: On,
+  orStop: (line: string) => string,
 ): string[] {
   if (encryptedFilesOf(plan).length === 0) return [];
   return [
@@ -200,7 +202,7 @@ export function putEncryptedFilesLines(
     "(put_files \"$1\") <<'OPSCREW_FILES'",
     "OPSCREW_PUT_FILES",
     `printf 'image %s\\n%send\\nOPSCREW_FILES\\n' ${image} "$_opscrew_files"`,
-    `} | ${on(`sh -s -- ${dir}`)}`,
+    orStop(`} | ${on(`sh -s -- ${dir}`)}`),
     "unset _opscrew_files",
   ];
 }

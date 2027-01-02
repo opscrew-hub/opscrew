@@ -13,9 +13,8 @@ import { APPS_DIR } from "../edge";
 import { IMAGES } from "../pins";
 import { CRYPT_MOVE_FILE, cryptMountPoint, UNLOCK_SCRIPT } from "../runtime/crypt-paths";
 import { shellQuote } from "../runtime/services";
-import type { On } from "./env-files";
 import { deploySecretName, provisionCommand } from "./shared";
-import { cryptDataPlaces } from "./switch";
+import { cryptDataPlaces, RESTORE_HELD } from "./switch";
 
 /** Step id of the deploy job's unlock step. */
 export const CRYPT_UNLOCK_STEP_ID = "unlock";
@@ -93,23 +92,38 @@ export function cryptUnlockStep(
 }
 
 /**
- * Before an encrypted plan's files are copied into the app's folder `dir`: the deploy user takes
- * over the `compose.yaml` that the move into the encrypted volume leaves there. It stays root's
- * until here, so that an older version's upload can't land over it (the SSH connector's
- * `crypt-move.ts`). While that move's record says that the data is on its way out, nothing is taken
- * over, and the deploy stops where its copy would land on the plain version's file: its own check of
- * the data was made before the move began. Empty without `dataEncryption`.
+ * The first lines of the step that puts an upload in place (`uploads.ts`), in the app's folder, in
+ * the same script, so that a move has next to no time to start between them and the files (that step
+ * looks once more at who owns `compose.yaml` right before it replaces it). They look again at what
+ * the job's own checks saw before the upload, and stop it with nothing changed.
+ *
+ * An encrypted plan's: the deploy user takes over the `compose.yaml` that the move into the
+ * encrypted volume leaves there. It stays root's until here, so that an older version's upload can't
+ * land over it (the SSH connector's `crypt-move.ts`). While that move's record says that the data is
+ * on its way out, nothing is taken over, and the deploy stops at the plain version's file.
+ *
+ * Another plan's: it stops while that move holds the app.
  */
-export function composeTakeOver(plan: DeployPlan, dir: string, on: On): string[] {
-  if (plan.dataEncryption === undefined) return [];
-  const file = `${dir}/compose.yaml`;
-  const out = `head -n 1 ${dir}/${CRYPT_MOVE_FILE} 2>/dev/null | grep -qxE "opscrew-crypt-move 1 out (copying|switching|switched)"`;
-  const mine = `[ -w ${file} ] && grep -qF "/crypt/${plan.app.name}/" ${file}`;
-  const stopped = `The data of this app is being moved out of the encrypted volume, so this deploy stopped and changed nothing. Run ${provisionCommand(plan)}: it finishes the move, or moves the data back in.`;
+export function composeGuard(plan: DeployPlan): string[] {
+  if (plan.dataEncryption === undefined) {
+    return [
+      `if grep -qs "^encryption " ${RESTORE_HELD}; then`,
+      `  echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2`,
+      "  exit 1",
+      "fi",
+    ];
+  }
   return [
-    on(
-      `if [ ! -f ${file} ]; then :; elif ${out}; then ${mine} || { echo "${stopped}" >&2; exit 1; }; elif [ ! -w ${file} ]; then cp ${file} ${file}.new && mv -f ${file}.new ${file}; fi`,
-    ),
+    "if [ ! -f compose.yaml ]; then :",
+    `elif head -n 1 ${CRYPT_MOVE_FILE} 2> /dev/null | grep -qxE "opscrew-crypt-move 1 out (copying|switching|switched)"; then`,
+    `  if [ ! -w compose.yaml ] || ! grep -qF "/crypt/${plan.app.name}/" compose.yaml; then`,
+    `    echo "The data of this app is being moved out of the encrypted volume, so this deploy stopped and changed nothing. Run ${provisionCommand(plan)}: it finishes the move, or moves the data back in." >&2`,
+    "    exit 1",
+    "  fi",
+    "elif [ ! -w compose.yaml ]; then",
+    "  cp compose.yaml compose.yaml.new || { rm -f compose.yaml.new; exit 1; }",
+    "  mv -f compose.yaml.new compose.yaml",
+    "fi",
   ];
 }
 

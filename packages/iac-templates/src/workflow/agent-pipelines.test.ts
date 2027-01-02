@@ -104,7 +104,7 @@ describe.each(["forgejo-actions", "gitea-actions"] as const)("the agent from %s 
     const { content } = workflowWithScripts(planOn(host), context("on"));
     expect(content).toContain(`${URL_NAME}: \${{ vars.${URL_NAME} }}`);
     expect(content).toContain(`${TOKEN_NAME}: \${{ secrets.${TOKEN_NAME} }}`);
-    expect(content).toContain("umask 077 && cat > /srv/apps/shop/agent.env");
+    expect(content).toContain("umask 077 && cat > /srv/apps/shop/.upload/agent.env");
     expect(content).toContain('env OPSCREW_RUN_ID="$GITHUB_RUN_ID" sh -s');
     expect(content).toContain("--force-recreate opscrew-agent-proxy opscrew-agent");
     expect(workflowWithScripts(planOn(host), context()).content).not.toMatch(
@@ -122,7 +122,7 @@ describe.each(PIPELINES)("the agent from %s (#667)", (provider) => {
       const start = script.indexOf("START_SCRIPT_TMP=");
       for (const part of [
         "opscrew/runtime/agent",
-        "umask 077 && cat > /srv/apps/shop/agent.env",
+        "umask 077 && cat > /srv/apps/shop/.upload/agent.env",
         "OPSCREW_DEPLOY_UID=%s",
         "> .deploy-progress",
         'grep -qs "^APP_IMAGE=" .env',
@@ -167,7 +167,7 @@ describe.each(PIPELINES)("the agent from %s (#667)", (provider) => {
       return script;
     };
     const app = native.app.name;
-    expect(check("on")).toContain(`umask 077 && cat > /srv/apps/${app}/agent.env`);
+    expect(check("on")).toContain(`umask 077 && cat > /srv/apps/${app}/.upload/agent.env`);
     // The agent's two alone: only their own `up`, whose failure warns.
     expect(check("on")).not.toMatch(/docker compose up -d(?! --no-deps)/);
     expect(check("on")).toContain("--force-recreate opscrew-agent-proxy opscrew-agent");
@@ -198,6 +198,8 @@ describe.each(PIPELINES)("the agent from %s (#667)", (provider) => {
           [
             "set -eu",
             "SSH_OPTS= DEPLOY_HOST=server",
+            "upload_failed() { exit 1; }",
+            'mkdir "$WORK/srv/apps/shop/.upload"',
             `ssh() { shift; echo "ssh $*" >> "$WORK/calls.log"; sh -c "$*"; }`,
             ...[...emptied, ...look, ...written].map((line) =>
               line.replaceAll("/srv/apps/", `${work}/srv/apps/`),
@@ -211,8 +213,8 @@ describe.each(PIPELINES)("the agent from %s (#667)", (provider) => {
         return {
           output: result.output,
           calls: readFileSync(`${work}/calls.log`, "utf8"),
-          file: readFileSync(`${app}/agent.env`, "utf8"),
-          mode: statSync(`${app}/agent.env`).mode & 0o777,
+          file: readFileSync(`${app}/.upload/agent.env`, "utf8"),
+          mode: statSync(`${app}/.upload/agent.env`).mode & 0o777,
           env: readFileSync(`${app}/.env`, "utf8"),
           progress: readFileSync(`${app}/.deploy-progress`, "utf8"),
         };
@@ -381,7 +383,7 @@ describe("what each host needs of its own (#667)", () => {
   it("writes on the server itself from a GitLab Runner there, with no ssh", () => {
     const plan = planOn("gitlab-ci", { name: "staging", runner: "server" });
     for (const script of uploads(plan, "on")) {
-      expect(script).toContain("| ( umask 077 && cat > /srv/apps/shop-staging/agent.env )");
+      expect(script).toContain("| ( umask 077 && cat > /srv/apps/shop-staging/.upload/agent.env )");
       expect(script).toContain('\nenv OPSCREW_RUN_ID="$CI_PIPELINE_ID" sh -s -- ');
       expect(script).not.toMatch(/^ssh |\| ssh /m);
     }

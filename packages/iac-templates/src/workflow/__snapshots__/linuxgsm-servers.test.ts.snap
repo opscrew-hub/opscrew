@@ -3,61 +3,61 @@
 exports[`today's renders stay byte for byte (093 D8) > a Docker app with extra servers 1`] = `
 "secrets: OPSCREW_HOST OPSCREW_SSH_PRIVATE_KEY OPSCREW_SSH_KNOWN_HOSTS OPSCREW_SERVER_DATA_HOST OPSCREW_SERVER_DATA_KNOWN_HOSTS OPSCREW_SERVER_BOX_2_HOST OPSCREW_SERVER_BOX_2_KNOWN_HOSTS OPSCREW_APP_ENV OPSCREW_SERVICE_DB_ENV OPSCREW_SERVICE_DOCS_ENV OPSCREW_SERVICE_ORDERS_ENV OPSCREW_SERVICE_CACHE_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
 .github/workflows/opscrew-deploy.yml sha256:df0ce1817fb2881afcf47c38e2486bbd35425d753606b4beeb965c555d3db2b4
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:577bf3bd8fb61e7f1660759a238c88344df78c88d5599a15b45d50d648e01371
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:c6e3c9f706290622f0b89dcda972be2087392cee53e9ff19bc68dec573c5dba4
-opscrew/deploy-steps/deploy-upload.sh sha256:d9a16bca6a8e2d97acc0050d6d1b6ce859cf69a1692434863ea8f305457046ee
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:450a0edba40a8c6d31e37a1470d1faa46b2b3b64aa2cd58b899e2e1602e2143d
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:4ea6f2f6039bf1a321daa7ce396db39a15e2f667794be2d530c912e44233190d
+opscrew/deploy-steps/deploy-upload.sh sha256:95d4571134d0fc2f994ee73d02dc0a2917550a518e252a6f3f4f323d62f72f37
 opscrew/deploy-steps/deploy-others.sh sha256:d4c00d55b43677ff1e9baceaaf17644e62d0c7ce5b9c4a5bc6489fd049250c69
-opscrew/deploy-steps/deploy-start.sh sha256:7359545c9610cdca255a0cbd0aa314c2e8c6fe30d40c0d483e02a5acb8c7bcb3
-opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:94eafe7a2a1e25f9bbc8b188e2966b57111317274fe2b0dcbe5464bb76c1d0f5
+opscrew/deploy-steps/deploy-start.sh sha256:c4465f63c88988370f53d5c2cacce404567c15523ba8e3a9d590ca4747f8c3c4
+opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:26d3a057df1cc72720a353171a91d4e2171b0068fc2a28dd14cb5d76df406bdd
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
 `;
 
 exports[`today's renders stay byte for byte (093 D8) > a Docker app with extra servers and public SSH closed 1`] = `
 "secrets: OPSCREW_SSH_PRIVATE_KEY OPSCREW_SERVER_DATA_KNOWN_HOSTS OPSCREW_SERVER_BOX_2_KNOWN_HOSTS OPSCREW_APP_ENV OPSCREW_SERVICE_DB_ENV OPSCREW_SERVICE_DOCS_ENV OPSCREW_SERVICE_ORDERS_ENV OPSCREW_SERVICE_CACHE_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
 .github/workflows/opscrew-deploy.yml sha256:cdf5dbac031e614dfc6d47cf0afb26d5ffd0c3938ac61e999a4e756f5b71c57c
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:577bf3bd8fb61e7f1660759a238c88344df78c88d5599a15b45d50d648e01371
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:c6e3c9f706290622f0b89dcda972be2087392cee53e9ff19bc68dec573c5dba4
-opscrew/deploy-steps/deploy-upload.sh sha256:640f26c5640f0952f1f254060ce919acd942fbdca10e77d67b33e13660d2bcff
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:450a0edba40a8c6d31e37a1470d1faa46b2b3b64aa2cd58b899e2e1602e2143d
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:4ea6f2f6039bf1a321daa7ce396db39a15e2f667794be2d530c912e44233190d
+opscrew/deploy-steps/deploy-upload.sh sha256:ad40bde891aa4fb5a465547440f340759f81dc15030cf165d9ba954153b15076
 opscrew/deploy-steps/deploy-others.sh sha256:49a54b1079f09294bb6f90ec7f0a965949bc931300cfc75110f53137162b60d6
-opscrew/deploy-steps/deploy-start.sh sha256:5d075d3afc5303488ae16d740bc4618133324e5b6e3ce6aa45f572754d539210
-opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:f4a6090eda44ba0e78a5511a93baf4084dafdc075277eadd01a60d7c71af2691
+opscrew/deploy-steps/deploy-start.sh sha256:0c1ffabfb714bf2f42e72bb704e8555c09fb8b431c2d752d63a3ddc2b6977a84
+opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:9d5f05b949fd57b97eeb629124ffee53aff947500c01d3e4c33c9fb36abe577b
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
 `;
 
 exports[`today's renders stay byte for byte (093 D8) > a Docker app with extra servers on Forgejo 1`] = `
 "secrets: OPSCREW_HOST OPSCREW_SSH_PRIVATE_KEY OPSCREW_SSH_KNOWN_HOSTS OPSCREW_SERVER_DATA_HOST OPSCREW_SERVER_DATA_KNOWN_HOSTS OPSCREW_SERVER_BOX_2_HOST OPSCREW_SERVER_BOX_2_KNOWN_HOSTS OPSCREW_REGISTRY_TOKEN OPSCREW_APP_ENV OPSCREW_SERVICE_DB_ENV OPSCREW_SERVICE_DOCS_ENV OPSCREW_SERVICE_ORDERS_ENV OPSCREW_SERVICE_CACHE_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
-.forgejo/workflows/opscrew-deploy.yml sha256:756bd6b3c922b802aaefc80f3e2e54471c4babc461da7bbf20a6e53e813ad474"
+.forgejo/workflows/opscrew-deploy.yml sha256:66f1b105a77d84e9450db1a2043199095ef5ef47b7306beda65c3e0dc0109e92"
 `;
 
 exports[`today's renders stay byte for byte (093 D8) > a Docker app with extra servers on the server's runner 1`] = `
 "secrets: OPSCREW_SSH_PRIVATE_KEY OPSCREW_SERVER_DATA_HOST OPSCREW_SERVER_DATA_KNOWN_HOSTS OPSCREW_SERVER_BOX_2_HOST OPSCREW_SERVER_BOX_2_KNOWN_HOSTS OPSCREW_APP_ENV OPSCREW_SERVICE_DB_ENV OPSCREW_SERVICE_DOCS_ENV OPSCREW_SERVICE_ORDERS_ENV OPSCREW_SERVICE_CACHE_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
 .github/workflows/opscrew-deploy.yml sha256:7eb7b049c5f55279fac9c6afaa4650d53bee3a0387d9e9eaa7fa247e338c7cd6
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:577bf3bd8fb61e7f1660759a238c88344df78c88d5599a15b45d50d648e01371
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:c6e3c9f706290622f0b89dcda972be2087392cee53e9ff19bc68dec573c5dba4
-opscrew/deploy-steps/deploy-upload.sh sha256:640f26c5640f0952f1f254060ce919acd942fbdca10e77d67b33e13660d2bcff
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:450a0edba40a8c6d31e37a1470d1faa46b2b3b64aa2cd58b899e2e1602e2143d
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:4ea6f2f6039bf1a321daa7ce396db39a15e2f667794be2d530c912e44233190d
+opscrew/deploy-steps/deploy-upload.sh sha256:ad40bde891aa4fb5a465547440f340759f81dc15030cf165d9ba954153b15076
 opscrew/deploy-steps/deploy-others.sh sha256:49a54b1079f09294bb6f90ec7f0a965949bc931300cfc75110f53137162b60d6
-opscrew/deploy-steps/deploy-start.sh sha256:5d075d3afc5303488ae16d740bc4618133324e5b6e3ce6aa45f572754d539210
-opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:f4a6090eda44ba0e78a5511a93baf4084dafdc075277eadd01a60d7c71af2691
+opscrew/deploy-steps/deploy-start.sh sha256:0c1ffabfb714bf2f42e72bb704e8555c09fb8b431c2d752d63a3ddc2b6977a84
+opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:9d5f05b949fd57b97eeb629124ffee53aff947500c01d3e4c33c9fb36abe577b
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
 `;
 
 exports[`today's renders stay byte for byte (093 D8) > a Docker game server 1`] = `
 "secrets: OPSCREW_HOST OPSCREW_SSH_PRIVATE_KEY OPSCREW_SSH_KNOWN_HOSTS OPSCREW_APP_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
-.github/workflows/opscrew-deploy.yml sha256:0e66493bc16928c611f7f42915501beb6892f416bfcc7bfb56c433f130795830
-opscrew/deploy-steps/deploy-upload.sh sha256:02a7c59c0a3ba2e19393a8bb76aa67def4cc21f5e249dc0aa87cd29f831fb70c
-opscrew/deploy-steps/deploy-start.sh sha256:bb57533c9cdd1f13e4af6433d63dc5628e44c4dc356b7f77d58b4a28a166aec6
+.github/workflows/opscrew-deploy.yml sha256:460d98f935ddcc8c9a48d2d92fc49556f2c7591310bbb9e147cba21ba1374ffd
+opscrew/deploy-steps/deploy-upload.sh sha256:b3721d7bdb44606d0b4f6af00394490794759c5455c40483c7e1c26e90a8aee8
+opscrew/deploy-steps/deploy-start.sh sha256:0e2823a687e296089063a9df3e3c8096b90a92a4803cb32e76a8e63cf5fde6d1
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
 `;
 
 exports[`today's renders stay byte for byte (093 D8) > a Docker game server with extra servers 1`] = `
 "secrets: OPSCREW_HOST OPSCREW_SSH_PRIVATE_KEY OPSCREW_SSH_KNOWN_HOSTS OPSCREW_SERVER_DATA_HOST OPSCREW_SERVER_DATA_KNOWN_HOSTS OPSCREW_SERVER_BOX_2_HOST OPSCREW_SERVER_BOX_2_KNOWN_HOSTS OPSCREW_APP_ENV OPSCREW_SERVICE_DB_ENV OPSCREW_SERVICE_DOCS_ENV OPSCREW_SERVICE_ORDERS_ENV OPSCREW_SERVICE_CACHE_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
 .github/workflows/opscrew-deploy.yml sha256:b96b1a3ffddbfb8e74626cf08d0b05f2abe2debd0774ed36a2aeed9ae24f2016
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:577bf3bd8fb61e7f1660759a238c88344df78c88d5599a15b45d50d648e01371
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:c6e3c9f706290622f0b89dcda972be2087392cee53e9ff19bc68dec573c5dba4
-opscrew/deploy-steps/deploy-upload.sh sha256:518b517d5dca940d43e02d9fb3b7930d2c77c006673cc757419542dfb0a9001a
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:450a0edba40a8c6d31e37a1470d1faa46b2b3b64aa2cd58b899e2e1602e2143d
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:4ea6f2f6039bf1a321daa7ce396db39a15e2f667794be2d530c912e44233190d
+opscrew/deploy-steps/deploy-upload.sh sha256:43c581c516b639b0a36d8480fde52701adfcb7b3a052743e025aa086002a78a2
 opscrew/deploy-steps/deploy-others.sh sha256:c603f0fbef40637e15e145d0b8636e450e3df45e6e4050836919875daa3a6b9e
-opscrew/deploy-steps/deploy-start.sh sha256:03be30d5574677063dd7f5db40a600711d5e11fc53fb3a6b39eee93099e27461
-opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:106e4effd7a24e9cc3784663f2c541e0b90e84ee7a92fe6306614df311959358
+opscrew/deploy-steps/deploy-start.sh sha256:5e5cf9c40c3c3c541d0268e708ec7b501af29018002d79bb7b542bd5ee5fffda
+opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:06a8c9e845ff1d450ed3043328a56f268db3a6608e2b9af254a393e24eb423e6
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
 `;
 
@@ -291,6 +291,7 @@ jobs:
 === opscrew/deploy-steps/deploy-upload.sh
 set -euo pipefail
 dir=/srv/apps/bot
+tls=/srv/edge/tls/bot
 hold="$(if [ -f "$dir"/.snapshots/.held ]; then echo held $(cat "$dir"/.snapshots/.held); fi)"
 if [[ "$hold" == held* ]]; then
   case "$hold" in "held rotation "*) printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate, or put the old values back with opscrew rotate --undo, then try again.\\n' "\${hold#held rotation }" ;; *) printf '::error::OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac
@@ -348,12 +349,16 @@ if [[ "\${MODE:-deploy}" != rollback ]]; then
       ;;
   esac
 fi
-mkdir -p "$dir"
-cp -r opscrew/runtime/compose.yaml "$dir"/
-printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | (rm -f "$dir"/.start.switched && umask 077 && { if [ -f "$dir"/app.env ]; then cp -p "$dir"/app.env "$dir"/app.env.previous; else rm -f "$dir"/app.env.previous; fi; } && cat > "$dir"/app.env)
-(rm -f "$dir"/.encrypted-env-names "$dir"/.encrypted-env-names.previous)
-printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}" | (umask 077 && cat > "$dir"/db.env)
-(umask 077 && cat > "$dir"/snapshot.sh.new && mv -f "$dir"/snapshot.sh.new "$dir"/snapshot.sh) <<'SNAPSHOT'
+upload_failed() {
+  _room="$( (set -- $(df -Pk "$dir" | tail -n 1); rm -rf "$dir"/.upload; rm -f "$tls"/*.new; if [ "\${4:-1024}" -lt 1024 ]; then echo full; fi) || true)"
+  if [ "$_room" = full ]; then printf '::error::%s\\n' 'The disk of the app'\\''s server is full, so OpsCrew could not put the new version'\\''s files there. The version that runs there keeps its files as they were. Free some space on it (docker system df shows what Docker uses; opscrew snapshot delete removes snapshots you no longer need) or give it a larger disk, then run the deploy again.'; else printf '::error::%s\\n' 'OpsCrew could not put the new version'\\''s files on the app'\\''s server; the reason is above. The version that runs there keeps its files as they were. Run the deploy again.'; fi
+  exit 1
+}
+(mkdir -p "$dir" && rm -rf "$dir"/.upload && umask 077 && mkdir "$dir"/.upload) || upload_failed
+cp -r opscrew/runtime/compose.yaml "$dir"/.upload/ || upload_failed
+printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | (umask 077 && cat > "$dir"/.upload/app.env) || upload_failed
+printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}" | (umask 077 && cat > "$dir"/.upload/db.env) || upload_failed
+(umask 077 && cat > "$dir"/.upload/snapshot.sh) <<'SNAPSHOT' || upload_failed
 # OpsCrew's snapshots of bot's data on the app's server, generated from opscrew/plan.yaml; each deploy uploads it.
 #   sh snapshot.sh take <manual|release|scheduled> [--skip <service>]... [--stop <service>]... [--id <id>] [--version sha256:<hex>]
 #   sh snapshot.sh restore <id> [--only <service>] [--no-wait <service>]...
@@ -1226,6 +1231,90 @@ exit "\${_rc:-1}"
     exit 1 ;;
 esac
 SNAPSHOT
+(sh -s -- "$dir") <<'PLACE' || upload_failed
+size_of() { echo $(($(wc -c < "$1"))); }
+cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
+reserve() {
+  _had="$(size_of "$2")"
+  _more=$(($(size_of "$1") - _had))
+  if [ "$_more" -le 0 ]; then return 0; fi
+  case "$2" in
+    *mask.re)
+      if [ "$_more" -lt 4 ]; then _more=4; fi
+      if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+    *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+  esac
+  cut_to "$2" "$_had"
+  return 1
+}
+write_over() { dd if="$1" of="$2" bs=65536 conv=notrunc 2> /dev/null && cut_to "$2" "$(size_of "$1")"; }
+put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
+up=.upload
+uploaded() { (cd "$up" && find . ! -type d) | sed "s,^\\./,,"; }
+mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
+give_back() { for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done; }
+own_compose() {
+  if [ ! -f compose.yaml ] || [ -w compose.yaml ]; then return 0; fi
+  echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+  return 1
+}
+place() {
+  set -eu
+  cd "$1"
+  if grep -qs "^encryption " .snapshots/.held; then
+    echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
+    exit 1
+  fi
+  if [ -f "$up/compose.yaml" ]; then own_compose "$1" || exit 1; fi
+  values=""
+  for f in .encrypted-env-names app.env; do
+    if [ ! -f "$up/$f" ]; then continue; fi
+    values="$values $f"
+    if [ -f "$f" ]; then cp -p "$f" "$up/$f.previous"; fi
+  done
+  (cd "$up" && find . -type d) | while IFS= read -r d; do mkdir -p "$d"; done
+  uploaded | while IFS= read -r f; do
+    if [ -d "$f" ]; then
+      echo "$1/$f is a folder on the server, where this version has a file. Remove that folder, then run the deploy again." >&2
+      exit 1
+    fi
+    if [ -f "$f" ] && cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; continue; fi
+    case "$f" in */*) at="\${f%/*}" ;; *.env | mask.re) at="$f" ;; *) at=. ;; esac
+    if [ -e "$at" ] && [ ! -w "$at" ]; then
+      echo "The deploy user can not write $1/$at. Give it back to that user, then run the deploy again." >&2
+      exit 1
+    fi
+    if [ -f "$f" ]; then chmod "$(mode_of "$f")" "$up/$f"; fi
+  done
+  longer=""
+  for new in "$up"/*.env "$up/mask.re"; do
+    f="\${new#"$up/"}"
+    if [ ! -f "$new" ] || [ ! -f "$f" ]; then continue; fi
+    had="$(size_of "$f")"
+    if ! reserve "$new" "$f"; then
+      give_back
+      exit 1
+    fi
+    longer="$longer $f:$had"
+  done
+  if [ -f "$up/compose.yaml" ]; then
+    { own_compose "$1" && mv -f "$up/compose.yaml" compose.yaml; } || { give_back; exit 1; }
+  fi
+  for f in $values; do
+    rm -f .start.switched
+    if [ -f "$up/$f.previous" ]; then mv -f "$up/$f.previous" "$f.previous"; elif [ ! -f "$f" ]; then rm -f "$f.previous"; fi
+  done
+  if [ -f "$up/.encrypted-env-names" ]; then mv -f "$up/.encrypted-env-names" .encrypted-env-names; fi
+  uploaded | while IFS= read -r f; do if [ ! -e "$f" ]; then mv -f "$up/$f" "$f"; fi; done
+  for new in "$up"/*.env "$up/mask.re"; do
+    if [ -f "$new" ]; then write_over "$new" "\${new#"$up/"}"; rm -f "$new"; fi
+  done
+  uploaded | while IFS= read -r f; do mv -f "$up/$f" "$f"; done
+  rm -rf "$up"
+}
+(place "$1")
+PLACE
+(rm -f "$dir"/.encrypted-env-names "$dir"/.encrypted-env-names.previous)
 
 === opscrew/deploy-steps/.gitattributes
 *.sh text eol=lf
@@ -1380,12 +1469,16 @@ if [[ "\${MODE:-deploy}" != rollback ]]; then
       ;;
   esac
 fi
-ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'mkdir -p /srv/apps/bot'
-scp -r "\${ssh_opts[@]}" opscrew/runtime/compose.yaml "deploy@\${HOST}:/srv/apps/bot/"
-printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
-ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -f /srv/apps/bot/.encrypted-env-names /srv/apps/bot/.encrypted-env-names.previous'
-printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/bot/db.env'
-ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/bot/snapshot.sh.new && mv -f /srv/apps/bot/snapshot.sh.new /srv/apps/bot/snapshot.sh' <<'SNAPSHOT'
+upload_failed() {
+  _room="$( ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'set -- $(df -Pk /srv/apps/bot | tail -n 1); rm -rf /srv/apps/bot/.upload; rm -f /srv/edge/tls/bot/*.new; if [ "\${4:-1024}" -lt 1024 ]; then echo full; fi' || true)"
+  if [ "$_room" = full ]; then printf '::error::%s\\n' 'The disk of the app'\\''s server is full, so OpsCrew could not put the new version'\\''s files there. The version that runs there keeps its files as they were. Free some space on it (docker system df shows what Docker uses; opscrew snapshot delete removes snapshots you no longer need) or give it a larger disk, then run the deploy again.'; else printf '::error::%s\\n' 'OpsCrew could not put the new version'\\''s files on the app'\\''s server; the reason is above. The version that runs there keeps its files as they were. Run the deploy again.'; fi
+  exit 1
+}
+ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'mkdir -p /srv/apps/bot && rm -rf /srv/apps/bot/.upload && umask 077 && mkdir /srv/apps/bot/.upload' || upload_failed
+scp -r "\${ssh_opts[@]}" opscrew/runtime/compose.yaml "deploy@\${HOST}:/srv/apps/bot/.upload/" || upload_failed
+printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/bot/.upload/app.env' || upload_failed
+printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/bot/.upload/db.env' || upload_failed
+ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/bot/.upload/snapshot.sh' <<'SNAPSHOT' || upload_failed
 # OpsCrew's snapshots of bot's data on the app's server, generated from opscrew/plan.yaml; each deploy uploads it.
 #   sh snapshot.sh take <manual|release|scheduled> [--skip <service>]... [--stop <service>]... [--id <id>] [--version sha256:<hex>]
 #   sh snapshot.sh restore <id> [--only <service>] [--no-wait <service>]...
@@ -2247,6 +2340,90 @@ exit "\${_rc:-1}"
     exit 1 ;;
 esac
 SNAPSHOT
+ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'sh -s -- /srv/apps/bot' <<'PLACE' || upload_failed
+size_of() { echo $(($(wc -c < "$1"))); }
+cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
+reserve() {
+  _had="$(size_of "$2")"
+  _more=$(($(size_of "$1") - _had))
+  if [ "$_more" -le 0 ]; then return 0; fi
+  case "$2" in
+    *mask.re)
+      if [ "$_more" -lt 4 ]; then _more=4; fi
+      if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+    *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+  esac
+  cut_to "$2" "$_had"
+  return 1
+}
+write_over() { dd if="$1" of="$2" bs=65536 conv=notrunc 2> /dev/null && cut_to "$2" "$(size_of "$1")"; }
+put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
+up=.upload
+uploaded() { (cd "$up" && find . ! -type d) | sed "s,^\\./,,"; }
+mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
+give_back() { for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done; }
+own_compose() {
+  if [ ! -f compose.yaml ] || [ -w compose.yaml ]; then return 0; fi
+  echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+  return 1
+}
+place() {
+  set -eu
+  cd "$1"
+  if grep -qs "^encryption " .snapshots/.held; then
+    echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
+    exit 1
+  fi
+  if [ -f "$up/compose.yaml" ]; then own_compose "$1" || exit 1; fi
+  values=""
+  for f in .encrypted-env-names app.env; do
+    if [ ! -f "$up/$f" ]; then continue; fi
+    values="$values $f"
+    if [ -f "$f" ]; then cp -p "$f" "$up/$f.previous"; fi
+  done
+  (cd "$up" && find . -type d) | while IFS= read -r d; do mkdir -p "$d"; done
+  uploaded | while IFS= read -r f; do
+    if [ -d "$f" ]; then
+      echo "$1/$f is a folder on the server, where this version has a file. Remove that folder, then run the deploy again." >&2
+      exit 1
+    fi
+    if [ -f "$f" ] && cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; continue; fi
+    case "$f" in */*) at="\${f%/*}" ;; *.env | mask.re) at="$f" ;; *) at=. ;; esac
+    if [ -e "$at" ] && [ ! -w "$at" ]; then
+      echo "The deploy user can not write $1/$at. Give it back to that user, then run the deploy again." >&2
+      exit 1
+    fi
+    if [ -f "$f" ]; then chmod "$(mode_of "$f")" "$up/$f"; fi
+  done
+  longer=""
+  for new in "$up"/*.env "$up/mask.re"; do
+    f="\${new#"$up/"}"
+    if [ ! -f "$new" ] || [ ! -f "$f" ]; then continue; fi
+    had="$(size_of "$f")"
+    if ! reserve "$new" "$f"; then
+      give_back
+      exit 1
+    fi
+    longer="$longer $f:$had"
+  done
+  if [ -f "$up/compose.yaml" ]; then
+    { own_compose "$1" && mv -f "$up/compose.yaml" compose.yaml; } || { give_back; exit 1; }
+  fi
+  for f in $values; do
+    rm -f .start.switched
+    if [ -f "$up/$f.previous" ]; then mv -f "$up/$f.previous" "$f.previous"; elif [ ! -f "$f" ]; then rm -f "$f.previous"; fi
+  done
+  if [ -f "$up/.encrypted-env-names" ]; then mv -f "$up/.encrypted-env-names" .encrypted-env-names; fi
+  uploaded | while IFS= read -r f; do if [ ! -e "$f" ]; then mv -f "$up/$f" "$f"; fi; done
+  for new in "$up"/*.env "$up/mask.re"; do
+    if [ -f "$new" ]; then write_over "$new" "\${new#"$up/"}"; rm -f "$new"; fi
+  done
+  uploaded | while IFS= read -r f; do mv -f "$up/$f" "$f"; done
+  rm -rf "$up"
+}
+(place "$1")
+PLACE
+ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -f /srv/apps/bot/.encrypted-env-names /srv/apps/bot/.encrypted-env-names.previous'
 
 === opscrew/deploy-steps/.gitattributes
 *.sh text eol=lf

@@ -326,7 +326,6 @@ export {
 export {
   ENCRYPTED_ENV_NAMES_FILE,
   ENCRYPTED_ENV_NAMES_VAR,
-  encryptedEnvNamesWrite,
   encryptedEnvNamesWriteCommand,
   fileBuildSecrets,
   readsFromEncryptedFile,
@@ -452,6 +451,7 @@ export {
   FAILED_DEPLOY_DIR,
   FAILED_LINES,
   IDLE_WORKERS_DIR,
+  KEEP_ENV,
   KEPT_START_SCRIPT,
   MOVE_COPIED,
   MOVE_COPIED_NOTICE_NO_WEB,

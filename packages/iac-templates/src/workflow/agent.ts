@@ -3,7 +3,7 @@ import type { DeployPlan } from "@opscrew/plan-schema";
 import { AGENT_PROXY_SERVICE, AGENT_SERVICE } from "../runtime/agent";
 import { agentSecretOf, agentVariablesOf, connectionLines } from "./agent-hosts";
 import type { DeployValue } from "./secret-store";
-import { ACTIVE_WORKERS_DIR, printfFormat, scaledWorkers } from "./shared";
+import { ACTIVE_WORKERS_DIR, INTO_ENV, printfFormat, scaledWorkers, uploadDir } from "./shared";
 
 /**
  * The deploy secret of OpsCrew's agent's token (ADR 0036, 5), before `deploySecretName`:
@@ -102,7 +102,7 @@ export const PROGRESS_EXIT = "progress_exit";
  * Writes `$APP_IMAGE` to `.env` in the app's folder with the deploy user's ids, which the agent's
  * Compose `user` requires: the switch's `.env` with the agent.
  */
-export const WRITE_ENV_WITH_IDS = `printf 'APP_IMAGE=%s\\nOPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n' "$APP_IMAGE" "$(id -u)" "$(id -g)" > .env`;
+export const WRITE_ENV_WITH_IDS = `printf 'APP_IMAGE=%s\\nOPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n' "$APP_IMAGE" "$(id -u)" "$(id -g)" ${INTO_ENV}`;
 
 /** The services Compose starts without being named, but not the agent's two (a word list in sh). */
 const OTHER_SERVICES = `$(docker compose config --services | grep -vxE '${AGENT_SERVICE}|${AGENT_PROXY_SERVICE}')`;
@@ -139,7 +139,7 @@ export const AGENT_VALUES: readonly DeployValue[] = [
 /**
  * The upload step's lines for the agent, `on` the app's machine (a command there, without single
  * quotes), in the app's folder `dir`:
- * - `agent.env` from the step's URL and token, on the command's stdin with `umask 077`, never in a
+ * - `agent.env`, in the upload's folder there, from the step's URL and token, on the command's stdin with `umask 077`, never in a
  *   command line or the log;
  * - the deploy user's ids in `.env` (`id -u`, `id -g` there), its other lines kept, before any
  *   Compose command of the deploy: the agent's Compose `user` requires them;
@@ -170,7 +170,7 @@ export function agentUploadLines(
     '{ { [ ! -e .env ] || sed "/^OPSCREW_DEPLOY_[UG]ID=/d" .env; } && printf "OPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n" "$(id -u)" "$(id -g)"; } > .env.ids && mv -f .env.ids .env';
   const progress = `printf "%s\\tupload\\trunning\\t%s\\n" "$run" "${NOW}" > ${PROGRESS_FILE}`;
   return [
-    `    printf '${AGENT_URL_VARIABLE}=%s\\n${AGENT_TOKEN_SECRET}=%s\\n' "${read.url}" "${read.token}" | ${on(`umask 077 && cat > ${dir}/${AGENT_ENV_FILE}`)}`,
+    `    printf '${AGENT_URL_VARIABLE}=%s\\n${AGENT_TOKEN_SECRET}=%s\\n' "${read.url}" "${read.token}" | ${on(`umask 077 && cat > ${uploadDir(dir)}/${AGENT_ENV_FILE}`)}`,
     `    printf '%s\\n' "${read.run}" | ${on(`cd ${dir} && IFS= read -r run && ${lists}${ids} && ${progress}`)}`,
   ];
 }

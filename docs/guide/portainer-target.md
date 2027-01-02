@@ -391,6 +391,11 @@ interview says the data matters, design proposes both.
   the host, which the stack has no access to. A snapshot by hand copies every service. For the same
   reason the plan refuses `storage.volumes[].snapshot: stopped` here (see
   [Folders a database writes to](snapshots.md#folders-a-database-writes-to)).
+- **Too little room for a snapshot before a release:** with less than 1 GiB or 10% free on the disk
+  that holds the `snapshots` volume, the release goes ahead without one, and a rollback can't
+  restore the data to that moment. The warning is in Portainer, in the log of the stack's `snapshot`
+  container: the deploy's own log can't show it. A copy that fails for any other reason stops the
+  release, and the running version stays.
 - **`npx opscrew restore <id>`** puts a snapshot back through Portainer's API. OpsCrew notes what it
   stops, for a restore or a snapshot, in the file `.stopped-by-opscrew` in the snapshots volume, so
   a later one starts it again if this one is cut short (see

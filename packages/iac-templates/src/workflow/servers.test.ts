@@ -159,10 +159,10 @@ describe("the deploy job with extra servers", () => {
     });
     const run = data.run ?? "";
     expect(run).toContain(
-      `scp "\${ssh_opts[@]}" opscrew/runtime/servers/data/compose.yaml "deploy@\${HOST}:/srv/apps/shop/compose.yaml"`,
+      `scp "\${ssh_opts[@]}" opscrew/runtime/servers/data/compose.yaml "deploy@\${HOST}:/srv/apps/shop/.upload/compose.yaml" || upload_failed`,
     );
-    expect(run).toContain("cat > /srv/apps/shop/db.env");
-    expect(run).toContain("cat > /srv/apps/shop/docs.env");
+    expect(run).toContain("cat > /srv/apps/shop/.upload/db.env");
+    expect(run).toContain("cat > /srv/apps/shop/.upload/docs.env");
     expect(run).not.toContain("orders.env");
     expect(run).toContain("docker compose pull\n");
     expect(run).toContain("docker compose up -d --wait --remove-orphans\n");
@@ -177,7 +177,7 @@ describe("the deploy job with extra servers", () => {
 
     const box = stepOf(plan, BOX).run ?? "";
     expect(box).toContain(
-      `scp -r "\${ssh_opts[@]}" opscrew/runtime/services/orders "deploy@\${HOST}:/srv/apps/shop/services/"`,
+      `scp -r "\${ssh_opts[@]}" opscrew/runtime/services/orders "deploy@\${HOST}:/srv/apps/shop/.upload/services/" || upload_failed`,
     );
     expect(box).toContain("if ! published orders 3306 10.200.4.3:3306; then");
   });

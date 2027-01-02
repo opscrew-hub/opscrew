@@ -31,6 +31,7 @@ import {
   SQLITE_VOLUME,
 } from "../runtime/components";
 import { composeLiteral, hardened, shellQuote } from "../runtime/services";
+import { planFilePath } from "../workflow/shared";
 import {
   DRAGONFLY_SAVE,
   databaseCount,
@@ -205,15 +206,37 @@ export function portainerSnapshotParts(plan: DeployPlan): PortainerSnapshotPart[
  * copy as `<file>.tmp`, renames it, then touches
  * `<name>.done`; `<name>.skipped` when SQLite's copy exits 3 (nothing to copy yet), and
  * `<name>.failed` (returning 1) when it failed, which any other tool's exit code 3 says too (#571).
+ *
+ * Before a release (`release`) a disk too full for a copy is no failure (#789): with too little room
+ * ({@link ROOM}) before the copy, when it failed or after it, `take` returns 2 and leaves no marker,
+ * which says so to {@link beforeRelease}'s finalizer. A full disk could take none.
  */
-function takeFunction(part: PortainerSnapshotPart): string[] {
+function takeFunction(part: PortainerSnapshotPart, release = false): string[] {
   const marker = (end: string) => `"$1"/${part.name}.${end}`;
   const dirs = part.file.includes("/") ? '"$1" "$1"/volumes' : '"$1"';
+  const markers = `${marker("done")} ${marker("failed")} ${marker("skipped")}`;
   return [
     "take() {",
-    `  mkdir -p ${dirs} && rm -f ${marker("done")} ${marker("failed")} ${marker("skipped")} || return 1`,
     `  t="$1"/${part.file}.tmp`,
+    ...(release
+      ? [
+          // What an earlier run left goes first: it may be what fills the disk.
+          `  rm -f ${markers} "$t" "$1"/${part.file}`,
+          "  room || return 2",
+          `  mkdir -p ${dirs} || { room && return 1; return 2; }`,
+        ]
+      : [`  mkdir -p ${dirs} && rm -f ${markers} || return 1`]),
     `  (umask 077 && ${part.copy}); r=$?`,
+    ...(release
+      ? [
+          "  if ! room; then",
+          // A copy that fills the disk makes those beside it fail too: they still see it full.
+          '    if [ "$r" != 0 ]; then sleep 5; fi',
+          '    rm -f "$t"',
+          "    return 2",
+          "  fi",
+        ]
+      : []),
     `  if [ "$r" = 0 ] && mv "$t" "$1"/${part.file}; then`,
     `    touch ${marker("done")}`,
     ...(part.kind === "sqlite"
@@ -227,6 +250,19 @@ function takeFunction(part: PortainerSnapshotPart): string[] {
     "}",
   ];
 }
+
+/**
+ * The shell function `room` (sh, in a part's own image and in busybox): whether the disk of the
+ * snapshots volume has the 1 GiB and the 10% free that a snapshot needs on a server too. A disk
+ * that can't be read counts as one with room, so that never lets a release go on without its copy.
+ */
+const ROOM = [
+  "room() {",
+  `  set -- $(df -Pk ${DIR} | tail -n 1)`,
+  '  [ -n "${4:-}" ] || return 0',
+  '  [ "$4" -ge 1048576 ] && [ $(( $4 * 10 )) -ge "$2" ]',
+  "}",
+];
 
 /**
  * The outgoing version before a release, as `$hex`, or an exit: none in a rollback (whose release
@@ -719,9 +755,12 @@ function drills(plan: DeployPlan): Record<string, object> {
  * `<hex>.partial`, `hex` the outgoing image's digest, then the one-off `snapshot`, which finishes
  * it once every part succeeded and keeps the newest `deploy.keepSnapshots`. A failed part stops
  * the deploy before the release command and the new version, and the previous version keeps
- * serving. The finalizer first refuses an image other than the one a rollback restored the data
- * for ({@link RESTORED_IMAGE_FILE}). Each deploy recreates them, the image in their environment
- * being new.
+ * serving. With too little room for it, the release goes on without the snapshot, as on a server
+ * (#789): the finalizer removes what the other parts copied and warns in its log, the one place the
+ * stack has for it, since the deploy workflow reads nothing of Portainer's. No service stops for
+ * these copies, so none can stay stopped. The finalizer first refuses an image other than the one a
+ * rollback restored the data for ({@link RESTORED_IMAGE_FILE}). Each deploy recreates them, the
+ * image in their environment being new.
  */
 function beforeRelease(
   plan: DeployPlan,
@@ -732,21 +771,43 @@ function beforeRelease(
   const services: Record<string, object> = {};
   const parts: Record<string, { condition: string }> = {};
   const environment = { OPSCREW_RELEASE: deploy.release, OPSCREW_APP_IMAGE: deploy.image };
+  const taken = `${DIR}/"$hex".partial`;
   for (const part of all) {
     const name = `snapshot-${part.name}`;
     services[name] = partContainer(part, backing, "no", environment, [
-      ...takeFunction(part),
+      ...ROOM,
+      ...takeFunction(part, true),
       ...OUTGOING,
-      `take ${DIR}/"$hex".partial`,
+      `take ${taken}; r=$?`,
+      'if [ "$r" = 2 ]; then',
+      `  echo ${shellQuote(`OpsCrew: too little free space to copy ${part.name}; the log of the container "snapshot" says more.`)} >&2`,
+      "  exit 0",
+      "fi",
+      'exit "$r"',
     ]);
     parts[name] = { condition: "service_completed_successfully" };
   }
+  const warning = `OpsCrew: WARNING: the disk that holds this stack's snapshots has less than 1 GiB or 10% free, so this release goes on without a snapshot of the data, and a rollback can't restore it to this moment. Free some space, or keep fewer snapshots (deploy.keepSnapshots in ${planFilePath(plan)}).`;
   services.snapshot = finalizer(
     [
+      ...ROOM,
       ...finalizerFunctions(all),
+      "without() {",
+      `  rm -rf ${taken}`,
+      `  echo ${shellQuote(warning)} >&2`,
+      "  exit 0",
+      "}",
       ...RESTORED_GUARD,
       ...OUTGOING,
-      `finish ${DIR}/"$hex".partial "$hex" release && prune release ${keepSnapshotsOf(plan)}`,
+      `for name in ${all.map((part) => part.name).join(" ")}; do`,
+      // Every part's container succeeded: one without a marker had no room.
+      `  if [ ! -e ${taken}/"$name".done ] && [ ! -e ${taken}/"$name".skipped ]; then without; fi`,
+      "done",
+      `if ! finish ${taken} "$hex" release; then`,
+      "  if room; then exit 1; fi",
+      "  without",
+      "fi",
+      `prune release ${keepSnapshotsOf(plan)}`,
     ],
     { restart: "no", environment, depends_on: parts },
   );

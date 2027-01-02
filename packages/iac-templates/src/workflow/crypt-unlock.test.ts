@@ -58,7 +58,7 @@ interface WorkflowJob {
 }
 
 /** In the line that takes `compose.yaml` over from root. */
-const TAKE_OVER = /\[ ! -w \S*\/compose\.yaml \]/;
+const TAKE_OVER = /cp compose\.yaml compose\.yaml\.new/;
 
 describe("deploy workflow unlock step (081, T8109)", () => {
   it("places one unlock step before start with only the data key secret and SSH connection env, never anywhere else in the YAML", () => {
@@ -117,7 +117,7 @@ describe("deploy workflow unlock step (081, T8109)", () => {
     expect(yamlText.match(new RegExp(`secrets\\.${secretName}\\b`, "g"))).toHaveLength(1);
   });
 
-  it("takes compose.yaml over from the move, after its checks and before the copy (#536)", async () => {
+  it("takes compose.yaml over from the move, after its checks and the upload, right before the files (#536, #789)", async () => {
     for (const environment of [undefined, { runner: "server" }]) {
       const upload = (plan: DeployPlan) => {
         const doc = parse(workflowWithScripts(plan, testContext()).content) as {
@@ -130,7 +130,10 @@ describe("deploy workflow unlock step (081, T8109)", () => {
       const at = lines.findIndex((line) => TAKE_OVER.test(line));
       expect(at).toBeGreaterThan(lines.findIndex((line) => line.includes("/.controllers/paused")));
       expect(at).toBeGreaterThan(lines.findIndex((line) => line.includes("/.snapshots/.held")));
-      expect(at).toBeLessThan(lines.findIndex((line) => /^(?:scp|cp) -r /.test(line)));
+      expect(at).toBeGreaterThan(lines.findLastIndex((line) => /^(?:scp|cp) -r /.test(line)));
+      const from = lines.findLastIndex((line, i) => i < at && line.includes("<<'PLACE'"));
+      expect(from).toBeGreaterThan(-1);
+      expect(at).toBeLessThan(lines.findIndex((line) => line.includes('mv -f "$up/')));
       expect(upload({ ...plan, dataEncryption: undefined }).join("\n")).not.toMatch(TAKE_OVER);
 
       const dir = mkdtempSync(join(tmpdir(), "opscrew-crypt-upload-"));
@@ -139,11 +142,17 @@ describe("deploy workflow unlock step (081, T8109)", () => {
         const file = join(dir, "compose.yaml");
         writeFileSync(join(dir, "ssh"), '#!/bin/sh\nfor last do :; done\nexec sh -c "$last"\n');
         chmodSync(join(dir, "ssh"), 0o755);
-        const line = (lines[at] ?? "").replaceAll("/srv/apps/shop", root);
+        const line = lines
+          .slice(from, lines.indexOf("PLACE", from) + 1)
+          .join("\n")
+          .replaceAll("/srv/apps/shop", root);
         const run = () =>
           runner.run(
             "bash",
-            ["-c", `set -euo pipefail; ssh_opts=(); HOST=x; dir=${root}\n${line}`],
+            [
+              "-c",
+              `set -euo pipefail; ssh_opts=(); HOST=x; dir=${root}; mkdir -p ${root}/.upload; upload_failed() { exit 1; }\n${line}`,
+            ],
             {
               env: { ...process.env, PATH: `${dir}:${process.env.PATH ?? ""}` },
             },
@@ -213,7 +222,7 @@ describe("deploy workflow unlock step (081, T8109)", () => {
       const plan = encryptedPlan();
       const text = lines(plan);
       expect(text).toMatch(TAKE_OVER);
-      expect(text.search(TAKE_OVER)).toBeLessThan(text.search(/^(?:scp .*|cp )-r /m));
+      expect(text.search(TAKE_OVER)).toBeGreaterThan(text.search(/^(?:scp .*|cp )-r /m));
       expect(lines({ ...plan, dataEncryption: undefined })).not.toMatch(TAKE_OVER);
     }
   });
@@ -401,7 +410,8 @@ describe("deploy workflow unlock step (081, T8109)", () => {
     const lines = renderWorkflowFiles(plain, testContext())
       .flatMap(({ content }) => content.split("\n"))
       .map((line) => line.trim());
-    expect(lines.join("\n")).not.toContain("^encryption ");
+    // Only the encrypted plan's scripts let it pass.
+    expect(lines.join("\n")).not.toContain('! grep -q "^encryption "');
     // Not snapshot.sh's checks, which only report the hold.
     const check =
       lines.find(

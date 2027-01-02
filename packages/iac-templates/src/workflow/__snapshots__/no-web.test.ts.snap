@@ -313,10 +313,98 @@ stages:
                         trap cleanup_logout EXIT
                         ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched /srv/apps/bot/app.env.previous'
                         printf 'IMAGE=%s\\nMODE=%s\\n' "$APP_IMAGE" deploy > .opscrew-rollback.target
-                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
-                        scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
-                        (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
-                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
+                        upload_failed() {
+                          _room="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'set -- $(df -Pk /srv/apps/bot | tail -n 1); rm -rf /srv/apps/bot/.upload; rm -f /srv/edge/tls/bot/*.new; if [ "\${4:-1024}" -lt 1024 ]; then echo full; fi' || true)"
+                          if [ "$_room" = full ]; then printf '%s\\n' 'The disk of the app'\\''s server is full, so OpsCrew could not put the new version'\\''s files there. The version that runs there keeps its files as they were. Free some space on it (docker system df shows what Docker uses; opscrew snapshot delete removes snapshots you no longer need) or give it a larger disk, then run the deploy again.' >&2; else printf '%s\\n' 'OpsCrew could not put the new version'\\''s files on the app'\\''s server; the reason is above. The version that runs there keeps its files as they were. Run the deploy again.' >&2; fi
+                          exit 1
+                        }
+                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot && rm -rf /srv/apps/bot/.upload && umask 077 && mkdir /srv/apps/bot/.upload' || upload_failed
+                        scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/.upload/" || upload_failed
+                        (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/bot/.upload/app.env' || upload_failed
+                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/bot' <<'PLACE' || upload_failed
+                        size_of() { echo $(($(wc -c < "$1"))); }
+                        cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
+                        reserve() {
+                          _had="$(size_of "$2")"
+                          _more=$(($(size_of "$1") - _had))
+                          if [ "$_more" -le 0 ]; then return 0; fi
+                          case "$2" in
+                            *mask.re)
+                              if [ "$_more" -lt 4 ]; then _more=4; fi
+                              if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+                            *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+                          esac
+                          cut_to "$2" "$_had"
+                          return 1
+                        }
+                        write_over() { dd if="$1" of="$2" bs=65536 conv=notrunc 2> /dev/null && cut_to "$2" "$(size_of "$1")"; }
+                        put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
+                        up=.upload
+                        uploaded() { (cd "$up" && find . ! -type d) | sed "s,^\\./,,"; }
+                        mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
+                        give_back() { for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done; }
+                        own_compose() {
+                          if [ ! -f compose.yaml ] || [ -w compose.yaml ]; then return 0; fi
+                          echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+                          return 1
+                        }
+                        place() {
+                          set -eu
+                          cd "$1"
+                          if grep -qs "^encryption " .snapshots/.held; then
+                            echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
+                            exit 1
+                          fi
+                          if [ -f "$up/compose.yaml" ]; then own_compose "$1" || exit 1; fi
+                          values=""
+                          for f in .encrypted-env-names app.env; do
+                            if [ ! -f "$up/$f" ]; then continue; fi
+                            values="$values $f"
+                            if [ -f "$f" ]; then cp -p "$f" "$up/$f.previous"; fi
+                          done
+                          (cd "$up" && find . -type d) | while IFS= read -r d; do mkdir -p "$d"; done
+                          uploaded | while IFS= read -r f; do
+                            if [ -d "$f" ]; then
+                              echo "$1/$f is a folder on the server, where this version has a file. Remove that folder, then run the deploy again." >&2
+                              exit 1
+                            fi
+                            if [ -f "$f" ] && cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; continue; fi
+                            case "$f" in */*) at="\${f%/*}" ;; *.env | mask.re) at="$f" ;; *) at=. ;; esac
+                            if [ -e "$at" ] && [ ! -w "$at" ]; then
+                              echo "The deploy user can not write $1/$at. Give it back to that user, then run the deploy again." >&2
+                              exit 1
+                            fi
+                            if [ -f "$f" ]; then chmod "$(mode_of "$f")" "$up/$f"; fi
+                          done
+                          longer=""
+                          for new in "$up"/*.env "$up/mask.re"; do
+                            f="\${new#"$up/"}"
+                            if [ ! -f "$new" ] || [ ! -f "$f" ]; then continue; fi
+                            had="$(size_of "$f")"
+                            if ! reserve "$new" "$f"; then
+                              give_back
+                              exit 1
+                            fi
+                            longer="$longer $f:$had"
+                          done
+                          if [ -f "$up/compose.yaml" ]; then
+                            { own_compose "$1" && mv -f "$up/compose.yaml" compose.yaml; } || { give_back; exit 1; }
+                          fi
+                          for f in $values; do
+                            rm -f .start.switched
+                            if [ -f "$up/$f.previous" ]; then mv -f "$up/$f.previous" "$f.previous"; elif [ ! -f "$f" ]; then rm -f "$f.previous"; fi
+                          done
+                          if [ -f "$up/.encrypted-env-names" ]; then mv -f "$up/.encrypted-env-names" .encrypted-env-names; fi
+                          uploaded | while IFS= read -r f; do if [ ! -e "$f" ]; then mv -f "$up/$f" "$f"; fi; done
+                          for new in "$up"/*.env "$up/mask.re"; do
+                            if [ -f "$new" ]; then write_over "$new" "\${new#"$up/"}"; rm -f "$new"; fi
+                          done
+                          uploaded | while IFS= read -r f; do mv -f "$up/$f" "$f"; done
+                          rm -rf "$up"
+                        }
+                        (place "$1")
+                        PLACE
+                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous.new && mv -f .env.previous.new .env.previous || exit 1; else rm -f .env.previous; fi'
                         START_SCRIPT_TMP="$(umask 077 && mktemp)"
                         cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"
                         #!/bin/sh
@@ -422,7 +510,7 @@ stages:
                           exec > .start.said.1 2> .start.said.2
                         fi
                         rm -f .start.said.1 .start.said.2
-                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
+                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env.tmp && mv -f .env.tmp .env || exit 1 && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
                         docker compose up -d --no-deps --remove-orphans app
                         id="$(docker compose ps -aq app | head -n 1)"
                         if [ -z "$id" ]; then
@@ -619,11 +707,28 @@ stages:
                           ) || true
                         }
                         edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
+                        size_of() { echo $(($(wc -c < "$1"))); }
+                        cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
+                        reserve() {
+                          _had="$(size_of "$2")"
+                          _more=$(($(size_of "$1") - _had))
+                          if [ "$_more" -le 0 ]; then return 0; fi
+                          case "$2" in
+                            *mask.re)
+                              if [ "$_more" -lt 4 ]; then _more=4; fi
+                              if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+                            *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+                          esac
+                          cut_to "$2" "$_had"
+                          return 1
+                        }
+                        write_over() { dd if="$1" of="$2" bs=65536 conv=notrunc 2> /dev/null && cut_to "$2" "$(size_of "$1")"; }
+                        put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
                         values=
                         if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi
                         restore_values() {
                           if [ -n "$values" ]; then
-                            cp -p app.env.previous app.env
+                            { { [ -f app.env ] && put_over app.env.previous app.env; } || mv -f app.env.previous app.env; }
                             [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
                           fi
                         }
@@ -640,7 +745,7 @@ stages:
                         export APP_IMAGE
                         restore_values
                         {
-                          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+                          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env.tmp && mv -f .env.tmp .env || exit 1
                           docker compose up -d --no-deps --remove-orphans app
                           id="$(docker compose ps -aq app | head -n 1)"
                           if [ -z "$id" ]; then
@@ -880,10 +985,98 @@ stages:
                         printf 'APP_IMAGE=%s\\nPREVIOUS_IMAGE=%s\\n' "$TARGET_IMAGE" "$RUNNING_IMAGE" > rollback.env
                         ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched /srv/apps/bot/app.env.previous'
                         printf 'IMAGE=%s\\nMODE=%s\\n' "$TARGET_IMAGE" rollback > .opscrew-rollback.target
-                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
-                        scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
-                        (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
-                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
+                        upload_failed() {
+                          _room="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'set -- $(df -Pk /srv/apps/bot | tail -n 1); rm -rf /srv/apps/bot/.upload; rm -f /srv/edge/tls/bot/*.new; if [ "\${4:-1024}" -lt 1024 ]; then echo full; fi' || true)"
+                          if [ "$_room" = full ]; then printf '%s\\n' 'The disk of the app'\\''s server is full, so OpsCrew could not put the new version'\\''s files there. The version that runs there keeps its files as they were. Free some space on it (docker system df shows what Docker uses; opscrew snapshot delete removes snapshots you no longer need) or give it a larger disk, then run the deploy again.' >&2; else printf '%s\\n' 'OpsCrew could not put the new version'\\''s files on the app'\\''s server; the reason is above. The version that runs there keeps its files as they were. Run the deploy again.' >&2; fi
+                          exit 1
+                        }
+                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot && rm -rf /srv/apps/bot/.upload && umask 077 && mkdir /srv/apps/bot/.upload' || upload_failed
+                        scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/.upload/" || upload_failed
+                        (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/bot/.upload/app.env' || upload_failed
+                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/bot' <<'PLACE' || upload_failed
+                        size_of() { echo $(($(wc -c < "$1"))); }
+                        cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
+                        reserve() {
+                          _had="$(size_of "$2")"
+                          _more=$(($(size_of "$1") - _had))
+                          if [ "$_more" -le 0 ]; then return 0; fi
+                          case "$2" in
+                            *mask.re)
+                              if [ "$_more" -lt 4 ]; then _more=4; fi
+                              if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+                            *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+                          esac
+                          cut_to "$2" "$_had"
+                          return 1
+                        }
+                        write_over() { dd if="$1" of="$2" bs=65536 conv=notrunc 2> /dev/null && cut_to "$2" "$(size_of "$1")"; }
+                        put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
+                        up=.upload
+                        uploaded() { (cd "$up" && find . ! -type d) | sed "s,^\\./,,"; }
+                        mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
+                        give_back() { for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done; }
+                        own_compose() {
+                          if [ ! -f compose.yaml ] || [ -w compose.yaml ]; then return 0; fi
+                          echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+                          return 1
+                        }
+                        place() {
+                          set -eu
+                          cd "$1"
+                          if grep -qs "^encryption " .snapshots/.held; then
+                            echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
+                            exit 1
+                          fi
+                          if [ -f "$up/compose.yaml" ]; then own_compose "$1" || exit 1; fi
+                          values=""
+                          for f in .encrypted-env-names app.env; do
+                            if [ ! -f "$up/$f" ]; then continue; fi
+                            values="$values $f"
+                            if [ -f "$f" ]; then cp -p "$f" "$up/$f.previous"; fi
+                          done
+                          (cd "$up" && find . -type d) | while IFS= read -r d; do mkdir -p "$d"; done
+                          uploaded | while IFS= read -r f; do
+                            if [ -d "$f" ]; then
+                              echo "$1/$f is a folder on the server, where this version has a file. Remove that folder, then run the deploy again." >&2
+                              exit 1
+                            fi
+                            if [ -f "$f" ] && cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; continue; fi
+                            case "$f" in */*) at="\${f%/*}" ;; *.env | mask.re) at="$f" ;; *) at=. ;; esac
+                            if [ -e "$at" ] && [ ! -w "$at" ]; then
+                              echo "The deploy user can not write $1/$at. Give it back to that user, then run the deploy again." >&2
+                              exit 1
+                            fi
+                            if [ -f "$f" ]; then chmod "$(mode_of "$f")" "$up/$f"; fi
+                          done
+                          longer=""
+                          for new in "$up"/*.env "$up/mask.re"; do
+                            f="\${new#"$up/"}"
+                            if [ ! -f "$new" ] || [ ! -f "$f" ]; then continue; fi
+                            had="$(size_of "$f")"
+                            if ! reserve "$new" "$f"; then
+                              give_back
+                              exit 1
+                            fi
+                            longer="$longer $f:$had"
+                          done
+                          if [ -f "$up/compose.yaml" ]; then
+                            { own_compose "$1" && mv -f "$up/compose.yaml" compose.yaml; } || { give_back; exit 1; }
+                          fi
+                          for f in $values; do
+                            rm -f .start.switched
+                            if [ -f "$up/$f.previous" ]; then mv -f "$up/$f.previous" "$f.previous"; elif [ ! -f "$f" ]; then rm -f "$f.previous"; fi
+                          done
+                          if [ -f "$up/.encrypted-env-names" ]; then mv -f "$up/.encrypted-env-names" .encrypted-env-names; fi
+                          uploaded | while IFS= read -r f; do if [ ! -e "$f" ]; then mv -f "$up/$f" "$f"; fi; done
+                          for new in "$up"/*.env "$up/mask.re"; do
+                            if [ -f "$new" ]; then write_over "$new" "\${new#"$up/"}"; rm -f "$new"; fi
+                          done
+                          uploaded | while IFS= read -r f; do mv -f "$up/$f" "$f"; done
+                          rm -rf "$up"
+                        }
+                        (place "$1")
+                        PLACE
+                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous.new && mv -f .env.previous.new .env.previous || exit 1; else rm -f .env.previous; fi'
                         START_SCRIPT_TMP="$(umask 077 && mktemp)"
                         cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"
                         #!/bin/sh
@@ -989,7 +1182,7 @@ stages:
                           exec > .start.said.1 2> .start.said.2
                         fi
                         rm -f .start.said.1 .start.said.2
-                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
+                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env.tmp && mv -f .env.tmp .env || exit 1 && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
                         docker compose up -d --no-deps --remove-orphans app
                         id="$(docker compose ps -aq app | head -n 1)"
                         if [ -z "$id" ]; then
@@ -1186,11 +1379,28 @@ stages:
                           ) || true
                         }
                         edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
+                        size_of() { echo $(($(wc -c < "$1"))); }
+                        cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
+                        reserve() {
+                          _had="$(size_of "$2")"
+                          _more=$(($(size_of "$1") - _had))
+                          if [ "$_more" -le 0 ]; then return 0; fi
+                          case "$2" in
+                            *mask.re)
+                              if [ "$_more" -lt 4 ]; then _more=4; fi
+                              if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+                            *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+                          esac
+                          cut_to "$2" "$_had"
+                          return 1
+                        }
+                        write_over() { dd if="$1" of="$2" bs=65536 conv=notrunc 2> /dev/null && cut_to "$2" "$(size_of "$1")"; }
+                        put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
                         values=
                         if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi
                         restore_values() {
                           if [ -n "$values" ]; then
-                            cp -p app.env.previous app.env
+                            { { [ -f app.env ] && put_over app.env.previous app.env; } || mv -f app.env.previous app.env; }
                             [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
                           fi
                         }
@@ -1207,7 +1417,7 @@ stages:
                         export APP_IMAGE
                         restore_values
                         {
-                          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+                          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env.tmp && mv -f .env.tmp .env || exit 1
                           docker compose up -d --no-deps --remove-orphans app
                           id="$(docker compose ps -aq app | head -n 1)"
                           if [ -z "$id" ]; then
@@ -1644,10 +1854,98 @@ stages:
                         trap cleanup_logout EXIT
                         ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched /srv/apps/bot/app.env.previous'
                         printf 'IMAGE=%s\\nMODE=%s\\n' "$APP_IMAGE" deploy > .opscrew-rollback.target
-                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
-                        scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
-                        (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
-                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
+                        upload_failed() {
+                          _room="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'set -- $(df -Pk /srv/apps/bot | tail -n 1); rm -rf /srv/apps/bot/.upload; rm -f /srv/edge/tls/bot/*.new; if [ "\${4:-1024}" -lt 1024 ]; then echo full; fi' || true)"
+                          if [ "$_room" = full ]; then printf '%s\\n' 'The disk of the app'\\''s server is full, so OpsCrew could not put the new version'\\''s files there. The version that runs there keeps its files as they were. Free some space on it (docker system df shows what Docker uses; opscrew snapshot delete removes snapshots you no longer need) or give it a larger disk, then run the deploy again.' >&2; else printf '%s\\n' 'OpsCrew could not put the new version'\\''s files on the app'\\''s server; the reason is above. The version that runs there keeps its files as they were. Run the deploy again.' >&2; fi
+                          exit 1
+                        }
+                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot && rm -rf /srv/apps/bot/.upload && umask 077 && mkdir /srv/apps/bot/.upload' || upload_failed
+                        scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/.upload/" || upload_failed
+                        (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/bot/.upload/app.env' || upload_failed
+                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/bot' <<'PLACE' || upload_failed
+                        size_of() { echo $(($(wc -c < "$1"))); }
+                        cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
+                        reserve() {
+                          _had="$(size_of "$2")"
+                          _more=$(($(size_of "$1") - _had))
+                          if [ "$_more" -le 0 ]; then return 0; fi
+                          case "$2" in
+                            *mask.re)
+                              if [ "$_more" -lt 4 ]; then _more=4; fi
+                              if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+                            *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+                          esac
+                          cut_to "$2" "$_had"
+                          return 1
+                        }
+                        write_over() { dd if="$1" of="$2" bs=65536 conv=notrunc 2> /dev/null && cut_to "$2" "$(size_of "$1")"; }
+                        put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
+                        up=.upload
+                        uploaded() { (cd "$up" && find . ! -type d) | sed "s,^\\./,,"; }
+                        mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
+                        give_back() { for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done; }
+                        own_compose() {
+                          if [ ! -f compose.yaml ] || [ -w compose.yaml ]; then return 0; fi
+                          echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+                          return 1
+                        }
+                        place() {
+                          set -eu
+                          cd "$1"
+                          if grep -qs "^encryption " .snapshots/.held; then
+                            echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
+                            exit 1
+                          fi
+                          if [ -f "$up/compose.yaml" ]; then own_compose "$1" || exit 1; fi
+                          values=""
+                          for f in .encrypted-env-names app.env; do
+                            if [ ! -f "$up/$f" ]; then continue; fi
+                            values="$values $f"
+                            if [ -f "$f" ]; then cp -p "$f" "$up/$f.previous"; fi
+                          done
+                          (cd "$up" && find . -type d) | while IFS= read -r d; do mkdir -p "$d"; done
+                          uploaded | while IFS= read -r f; do
+                            if [ -d "$f" ]; then
+                              echo "$1/$f is a folder on the server, where this version has a file. Remove that folder, then run the deploy again." >&2
+                              exit 1
+                            fi
+                            if [ -f "$f" ] && cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; continue; fi
+                            case "$f" in */*) at="\${f%/*}" ;; *.env | mask.re) at="$f" ;; *) at=. ;; esac
+                            if [ -e "$at" ] && [ ! -w "$at" ]; then
+                              echo "The deploy user can not write $1/$at. Give it back to that user, then run the deploy again." >&2
+                              exit 1
+                            fi
+                            if [ -f "$f" ]; then chmod "$(mode_of "$f")" "$up/$f"; fi
+                          done
+                          longer=""
+                          for new in "$up"/*.env "$up/mask.re"; do
+                            f="\${new#"$up/"}"
+                            if [ ! -f "$new" ] || [ ! -f "$f" ]; then continue; fi
+                            had="$(size_of "$f")"
+                            if ! reserve "$new" "$f"; then
+                              give_back
+                              exit 1
+                            fi
+                            longer="$longer $f:$had"
+                          done
+                          if [ -f "$up/compose.yaml" ]; then
+                            { own_compose "$1" && mv -f "$up/compose.yaml" compose.yaml; } || { give_back; exit 1; }
+                          fi
+                          for f in $values; do
+                            rm -f .start.switched
+                            if [ -f "$up/$f.previous" ]; then mv -f "$up/$f.previous" "$f.previous"; elif [ ! -f "$f" ]; then rm -f "$f.previous"; fi
+                          done
+                          if [ -f "$up/.encrypted-env-names" ]; then mv -f "$up/.encrypted-env-names" .encrypted-env-names; fi
+                          uploaded | while IFS= read -r f; do if [ ! -e "$f" ]; then mv -f "$up/$f" "$f"; fi; done
+                          for new in "$up"/*.env "$up/mask.re"; do
+                            if [ -f "$new" ]; then write_over "$new" "\${new#"$up/"}"; rm -f "$new"; fi
+                          done
+                          uploaded | while IFS= read -r f; do mv -f "$up/$f" "$f"; done
+                          rm -rf "$up"
+                        }
+                        (place "$1")
+                        PLACE
+                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous.new && mv -f .env.previous.new .env.previous || exit 1; else rm -f .env.previous; fi'
                         START_SCRIPT_TMP="$(umask 077 && mktemp)"
                         cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"
                         #!/bin/sh
@@ -1753,7 +2051,7 @@ stages:
                           exec > .start.said.1 2> .start.said.2
                         fi
                         rm -f .start.said.1 .start.said.2
-                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
+                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env.tmp && mv -f .env.tmp .env || exit 1 && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
                         docker compose up -d --no-deps --remove-orphans app
                         id="$(docker compose ps -aq app | head -n 1)"
                         if [ -z "$id" ]; then
@@ -1927,11 +2225,28 @@ stages:
                           ) || true
                         }
                         edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
+                        size_of() { echo $(($(wc -c < "$1"))); }
+                        cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
+                        reserve() {
+                          _had="$(size_of "$2")"
+                          _more=$(($(size_of "$1") - _had))
+                          if [ "$_more" -le 0 ]; then return 0; fi
+                          case "$2" in
+                            *mask.re)
+                              if [ "$_more" -lt 4 ]; then _more=4; fi
+                              if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+                            *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+                          esac
+                          cut_to "$2" "$_had"
+                          return 1
+                        }
+                        write_over() { dd if="$1" of="$2" bs=65536 conv=notrunc 2> /dev/null && cut_to "$2" "$(size_of "$1")"; }
+                        put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
                         values=
                         if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi
                         restore_values() {
                           if [ -n "$values" ]; then
-                            cp -p app.env.previous app.env
+                            { { [ -f app.env ] && put_over app.env.previous app.env; } || mv -f app.env.previous app.env; }
                             [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
                           fi
                         }
@@ -1948,7 +2263,7 @@ stages:
                         export APP_IMAGE
                         restore_values
                         {
-                          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+                          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env.tmp && mv -f .env.tmp .env || exit 1
                           docker compose up -d --no-deps --remove-orphans app
                           id="$(docker compose ps -aq app | head -n 1)"
                           if [ -z "$id" ]; then
@@ -2167,10 +2482,98 @@ stages:
                         printf 'APP_IMAGE=%s\\nPREVIOUS_IMAGE=%s\\n' "$TARGET_IMAGE" "$RUNNING_IMAGE" > rollback.env
                         ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched /srv/apps/bot/app.env.previous'
                         printf 'IMAGE=%s\\nMODE=%s\\n' "$TARGET_IMAGE" rollback > .opscrew-rollback.target
-                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
-                        scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
-                        (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
-                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
+                        upload_failed() {
+                          _room="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'set -- $(df -Pk /srv/apps/bot | tail -n 1); rm -rf /srv/apps/bot/.upload; rm -f /srv/edge/tls/bot/*.new; if [ "\${4:-1024}" -lt 1024 ]; then echo full; fi' || true)"
+                          if [ "$_room" = full ]; then printf '%s\\n' 'The disk of the app'\\''s server is full, so OpsCrew could not put the new version'\\''s files there. The version that runs there keeps its files as they were. Free some space on it (docker system df shows what Docker uses; opscrew snapshot delete removes snapshots you no longer need) or give it a larger disk, then run the deploy again.' >&2; else printf '%s\\n' 'OpsCrew could not put the new version'\\''s files on the app'\\''s server; the reason is above. The version that runs there keeps its files as they were. Run the deploy again.' >&2; fi
+                          exit 1
+                        }
+                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot && rm -rf /srv/apps/bot/.upload && umask 077 && mkdir /srv/apps/bot/.upload' || upload_failed
+                        scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/.upload/" || upload_failed
+                        (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/bot/.upload/app.env' || upload_failed
+                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/bot' <<'PLACE' || upload_failed
+                        size_of() { echo $(($(wc -c < "$1"))); }
+                        cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
+                        reserve() {
+                          _had="$(size_of "$2")"
+                          _more=$(($(size_of "$1") - _had))
+                          if [ "$_more" -le 0 ]; then return 0; fi
+                          case "$2" in
+                            *mask.re)
+                              if [ "$_more" -lt 4 ]; then _more=4; fi
+                              if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+                            *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+                          esac
+                          cut_to "$2" "$_had"
+                          return 1
+                        }
+                        write_over() { dd if="$1" of="$2" bs=65536 conv=notrunc 2> /dev/null && cut_to "$2" "$(size_of "$1")"; }
+                        put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
+                        up=.upload
+                        uploaded() { (cd "$up" && find . ! -type d) | sed "s,^\\./,,"; }
+                        mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
+                        give_back() { for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done; }
+                        own_compose() {
+                          if [ ! -f compose.yaml ] || [ -w compose.yaml ]; then return 0; fi
+                          echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+                          return 1
+                        }
+                        place() {
+                          set -eu
+                          cd "$1"
+                          if grep -qs "^encryption " .snapshots/.held; then
+                            echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
+                            exit 1
+                          fi
+                          if [ -f "$up/compose.yaml" ]; then own_compose "$1" || exit 1; fi
+                          values=""
+                          for f in .encrypted-env-names app.env; do
+                            if [ ! -f "$up/$f" ]; then continue; fi
+                            values="$values $f"
+                            if [ -f "$f" ]; then cp -p "$f" "$up/$f.previous"; fi
+                          done
+                          (cd "$up" && find . -type d) | while IFS= read -r d; do mkdir -p "$d"; done
+                          uploaded | while IFS= read -r f; do
+                            if [ -d "$f" ]; then
+                              echo "$1/$f is a folder on the server, where this version has a file. Remove that folder, then run the deploy again." >&2
+                              exit 1
+                            fi
+                            if [ -f "$f" ] && cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; continue; fi
+                            case "$f" in */*) at="\${f%/*}" ;; *.env | mask.re) at="$f" ;; *) at=. ;; esac
+                            if [ -e "$at" ] && [ ! -w "$at" ]; then
+                              echo "The deploy user can not write $1/$at. Give it back to that user, then run the deploy again." >&2
+                              exit 1
+                            fi
+                            if [ -f "$f" ]; then chmod "$(mode_of "$f")" "$up/$f"; fi
+                          done
+                          longer=""
+                          for new in "$up"/*.env "$up/mask.re"; do
+                            f="\${new#"$up/"}"
+                            if [ ! -f "$new" ] || [ ! -f "$f" ]; then continue; fi
+                            had="$(size_of "$f")"
+                            if ! reserve "$new" "$f"; then
+                              give_back
+                              exit 1
+                            fi
+                            longer="$longer $f:$had"
+                          done
+                          if [ -f "$up/compose.yaml" ]; then
+                            { own_compose "$1" && mv -f "$up/compose.yaml" compose.yaml; } || { give_back; exit 1; }
+                          fi
+                          for f in $values; do
+                            rm -f .start.switched
+                            if [ -f "$up/$f.previous" ]; then mv -f "$up/$f.previous" "$f.previous"; elif [ ! -f "$f" ]; then rm -f "$f.previous"; fi
+                          done
+                          if [ -f "$up/.encrypted-env-names" ]; then mv -f "$up/.encrypted-env-names" .encrypted-env-names; fi
+                          uploaded | while IFS= read -r f; do if [ ! -e "$f" ]; then mv -f "$up/$f" "$f"; fi; done
+                          for new in "$up"/*.env "$up/mask.re"; do
+                            if [ -f "$new" ]; then write_over "$new" "\${new#"$up/"}"; rm -f "$new"; fi
+                          done
+                          uploaded | while IFS= read -r f; do mv -f "$up/$f" "$f"; done
+                          rm -rf "$up"
+                        }
+                        (place "$1")
+                        PLACE
+                        ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous.new && mv -f .env.previous.new .env.previous || exit 1; else rm -f .env.previous; fi'
                         START_SCRIPT_TMP="$(umask 077 && mktemp)"
                         cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"
                         #!/bin/sh
@@ -2276,7 +2679,7 @@ stages:
                           exec > .start.said.1 2> .start.said.2
                         fi
                         rm -f .start.said.1 .start.said.2
-                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
+                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env.tmp && mv -f .env.tmp .env || exit 1 && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
                         docker compose up -d --no-deps --remove-orphans app
                         id="$(docker compose ps -aq app | head -n 1)"
                         if [ -z "$id" ]; then
@@ -2450,11 +2853,28 @@ stages:
                           ) || true
                         }
                         edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
+                        size_of() { echo $(($(wc -c < "$1"))); }
+                        cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
+                        reserve() {
+                          _had="$(size_of "$2")"
+                          _more=$(($(size_of "$1") - _had))
+                          if [ "$_more" -le 0 ]; then return 0; fi
+                          case "$2" in
+                            *mask.re)
+                              if [ "$_more" -lt 4 ]; then _more=4; fi
+                              if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+                            *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+                          esac
+                          cut_to "$2" "$_had"
+                          return 1
+                        }
+                        write_over() { dd if="$1" of="$2" bs=65536 conv=notrunc 2> /dev/null && cut_to "$2" "$(size_of "$1")"; }
+                        put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
                         values=
                         if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi
                         restore_values() {
                           if [ -n "$values" ]; then
-                            cp -p app.env.previous app.env
+                            { { [ -f app.env ] && put_over app.env.previous app.env; } || mv -f app.env.previous app.env; }
                             [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
                           fi
                         }
@@ -2471,7 +2891,7 @@ stages:
                         export APP_IMAGE
                         restore_values
                         {
-                          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+                          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env.tmp && mv -f .env.tmp .env || exit 1
                           docker compose up -d --no-deps --remove-orphans app
                           id="$(docker compose ps -aq app | head -n 1)"
                           if [ -z "$id" ]; then
@@ -2788,10 +3208,100 @@ pipelines:
                   - trap cleanup_logout EXIT
                   - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched /srv/apps/bot/app.env.previous'
                   - printf 'IMAGE=%s\\nMODE=%s\\n' "$APP_IMAGE" deploy > .opscrew-rollback.target
-                  - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
-                  - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
-                  - (printf '%s\\n' "\${OPSCREW_APP_ENV:-}") | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
-                  - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
+                  - |-
+                    upload_failed() {
+                      _room="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'set -- $(df -Pk /srv/apps/bot | tail -n 1); rm -rf /srv/apps/bot/.upload; rm -f /srv/edge/tls/bot/*.new; if [ "\${4:-1024}" -lt 1024 ]; then echo full; fi' || true)"
+                      if [ "$_room" = full ]; then printf '%s\\n' 'The disk of the app'\\''s server is full, so OpsCrew could not put the new version'\\''s files there. The version that runs there keeps its files as they were. Free some space on it (docker system df shows what Docker uses; opscrew snapshot delete removes snapshots you no longer need) or give it a larger disk, then run the deploy again.' >&2; else printf '%s\\n' 'OpsCrew could not put the new version'\\''s files on the app'\\''s server; the reason is above. The version that runs there keeps its files as they were. Run the deploy again.' >&2; fi
+                      exit 1
+                    }
+                    ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot && rm -rf /srv/apps/bot/.upload && umask 077 && mkdir /srv/apps/bot/.upload' || upload_failed
+                  - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/.upload/" || upload_failed
+                  - (printf '%s\\n' "\${OPSCREW_APP_ENV:-}") | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/bot/.upload/app.env' || upload_failed
+                  - |-
+                    ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/bot' <<'PLACE' || upload_failed
+                    size_of() { echo $(($(wc -c < "$1"))); }
+                    cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
+                    reserve() {
+                      _had="$(size_of "$2")"
+                      _more=$(($(size_of "$1") - _had))
+                      if [ "$_more" -le 0 ]; then return 0; fi
+                      case "$2" in
+                        *mask.re)
+                          if [ "$_more" -lt 4 ]; then _more=4; fi
+                          if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+                        *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+                      esac
+                      cut_to "$2" "$_had"
+                      return 1
+                    }
+                    write_over() { dd if="$1" of="$2" bs=65536 conv=notrunc 2> /dev/null && cut_to "$2" "$(size_of "$1")"; }
+                    put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
+                    up=.upload
+                    uploaded() { (cd "$up" && find . ! -type d) | sed "s,^\\./,,"; }
+                    mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
+                    give_back() { for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done; }
+                    own_compose() {
+                      if [ ! -f compose.yaml ] || [ -w compose.yaml ]; then return 0; fi
+                      echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+                      return 1
+                    }
+                    place() {
+                      set -eu
+                      cd "$1"
+                      if grep -qs "^encryption " .snapshots/.held; then
+                        echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
+                        exit 1
+                      fi
+                      if [ -f "$up/compose.yaml" ]; then own_compose "$1" || exit 1; fi
+                      values=""
+                      for f in .encrypted-env-names app.env; do
+                        if [ ! -f "$up/$f" ]; then continue; fi
+                        values="$values $f"
+                        if [ -f "$f" ]; then cp -p "$f" "$up/$f.previous"; fi
+                      done
+                      (cd "$up" && find . -type d) | while IFS= read -r d; do mkdir -p "$d"; done
+                      uploaded | while IFS= read -r f; do
+                        if [ -d "$f" ]; then
+                          echo "$1/$f is a folder on the server, where this version has a file. Remove that folder, then run the deploy again." >&2
+                          exit 1
+                        fi
+                        if [ -f "$f" ] && cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; continue; fi
+                        case "$f" in */*) at="\${f%/*}" ;; *.env | mask.re) at="$f" ;; *) at=. ;; esac
+                        if [ -e "$at" ] && [ ! -w "$at" ]; then
+                          echo "The deploy user can not write $1/$at. Give it back to that user, then run the deploy again." >&2
+                          exit 1
+                        fi
+                        if [ -f "$f" ]; then chmod "$(mode_of "$f")" "$up/$f"; fi
+                      done
+                      longer=""
+                      for new in "$up"/*.env "$up/mask.re"; do
+                        f="\${new#"$up/"}"
+                        if [ ! -f "$new" ] || [ ! -f "$f" ]; then continue; fi
+                        had="$(size_of "$f")"
+                        if ! reserve "$new" "$f"; then
+                          give_back
+                          exit 1
+                        fi
+                        longer="$longer $f:$had"
+                      done
+                      if [ -f "$up/compose.yaml" ]; then
+                        { own_compose "$1" && mv -f "$up/compose.yaml" compose.yaml; } || { give_back; exit 1; }
+                      fi
+                      for f in $values; do
+                        rm -f .start.switched
+                        if [ -f "$up/$f.previous" ]; then mv -f "$up/$f.previous" "$f.previous"; elif [ ! -f "$f" ]; then rm -f "$f.previous"; fi
+                      done
+                      if [ -f "$up/.encrypted-env-names" ]; then mv -f "$up/.encrypted-env-names" .encrypted-env-names; fi
+                      uploaded | while IFS= read -r f; do if [ ! -e "$f" ]; then mv -f "$up/$f" "$f"; fi; done
+                      for new in "$up"/*.env "$up/mask.re"; do
+                        if [ -f "$new" ]; then write_over "$new" "\${new#"$up/"}"; rm -f "$new"; fi
+                      done
+                      uploaded | while IFS= read -r f; do mv -f "$up/$f" "$f"; done
+                      rm -rf "$up"
+                    }
+                    (place "$1")
+                    PLACE
+                  - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous.new && mv -f .env.previous.new .env.previous || exit 1; else rm -f .env.previous; fi'
                   - |-
                     START_SCRIPT_TMP="$(umask 077 && mktemp)"
                     cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"
@@ -2898,7 +3408,7 @@ pipelines:
                       exec > .start.said.1 2> .start.said.2
                     fi
                     rm -f .start.said.1 .start.said.2
-                    printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
+                    printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env.tmp && mv -f .env.tmp .env || exit 1 && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
                     docker compose up -d --no-deps --remove-orphans app
                     id="$(docker compose ps -aq app | head -n 1)"
                     if [ -z "$id" ]; then
@@ -3122,11 +3632,28 @@ pipelines:
                       ) || true
                     }
                     edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
+                    size_of() { echo $(($(wc -c < "$1"))); }
+                    cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
+                    reserve() {
+                      _had="$(size_of "$2")"
+                      _more=$(($(size_of "$1") - _had))
+                      if [ "$_more" -le 0 ]; then return 0; fi
+                      case "$2" in
+                        *mask.re)
+                          if [ "$_more" -lt 4 ]; then _more=4; fi
+                          if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+                        *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+                      esac
+                      cut_to "$2" "$_had"
+                      return 1
+                    }
+                    write_over() { dd if="$1" of="$2" bs=65536 conv=notrunc 2> /dev/null && cut_to "$2" "$(size_of "$1")"; }
+                    put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
                     values=
                     if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi
                     restore_values() {
                       if [ -n "$values" ]; then
-                        cp -p app.env.previous app.env
+                        { { [ -f app.env ] && put_over app.env.previous app.env; } || mv -f app.env.previous app.env; }
                         [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
                       fi
                     }
@@ -3143,7 +3670,7 @@ pipelines:
                     export APP_IMAGE
                     restore_values
                     {
-                      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+                      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env.tmp && mv -f .env.tmp .env || exit 1
                       docker compose up -d --no-deps --remove-orphans app
                       id="$(docker compose ps -aq app | head -n 1)"
                       if [ -z "$id" ]; then
@@ -3287,10 +3814,100 @@ pipelines:
             - printf 'APP_IMAGE=%s\\nPREVIOUS_IMAGE=%s\\n' "$TARGET_IMAGE" "$RUNNING_IMAGE" > rollback.env
             - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched /srv/apps/bot/app.env.previous'
             - printf 'IMAGE=%s\\nMODE=%s\\n' "$TARGET_IMAGE" rollback > .opscrew-rollback.target
-            - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
-            - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
-            - (printf '%s\\n' "\${OPSCREW_APP_ENV:-}") | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
-            - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
+            - |-
+              upload_failed() {
+                _room="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'set -- $(df -Pk /srv/apps/bot | tail -n 1); rm -rf /srv/apps/bot/.upload; rm -f /srv/edge/tls/bot/*.new; if [ "\${4:-1024}" -lt 1024 ]; then echo full; fi' || true)"
+                if [ "$_room" = full ]; then printf '%s\\n' 'The disk of the app'\\''s server is full, so OpsCrew could not put the new version'\\''s files there. The version that runs there keeps its files as they were. Free some space on it (docker system df shows what Docker uses; opscrew snapshot delete removes snapshots you no longer need) or give it a larger disk, then run the deploy again.' >&2; else printf '%s\\n' 'OpsCrew could not put the new version'\\''s files on the app'\\''s server; the reason is above. The version that runs there keeps its files as they were. Run the deploy again.' >&2; fi
+                exit 1
+              }
+              ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot && rm -rf /srv/apps/bot/.upload && umask 077 && mkdir /srv/apps/bot/.upload' || upload_failed
+            - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/.upload/" || upload_failed
+            - (printf '%s\\n' "\${OPSCREW_APP_ENV:-}") | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/bot/.upload/app.env' || upload_failed
+            - |-
+              ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/bot' <<'PLACE' || upload_failed
+              size_of() { echo $(($(wc -c < "$1"))); }
+              cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
+              reserve() {
+                _had="$(size_of "$2")"
+                _more=$(($(size_of "$1") - _had))
+                if [ "$_more" -le 0 ]; then return 0; fi
+                case "$2" in
+                  *mask.re)
+                    if [ "$_more" -lt 4 ]; then _more=4; fi
+                    if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+                  *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+                esac
+                cut_to "$2" "$_had"
+                return 1
+              }
+              write_over() { dd if="$1" of="$2" bs=65536 conv=notrunc 2> /dev/null && cut_to "$2" "$(size_of "$1")"; }
+              put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
+              up=.upload
+              uploaded() { (cd "$up" && find . ! -type d) | sed "s,^\\./,,"; }
+              mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
+              give_back() { for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done; }
+              own_compose() {
+                if [ ! -f compose.yaml ] || [ -w compose.yaml ]; then return 0; fi
+                echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+                return 1
+              }
+              place() {
+                set -eu
+                cd "$1"
+                if grep -qs "^encryption " .snapshots/.held; then
+                  echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
+                  exit 1
+                fi
+                if [ -f "$up/compose.yaml" ]; then own_compose "$1" || exit 1; fi
+                values=""
+                for f in .encrypted-env-names app.env; do
+                  if [ ! -f "$up/$f" ]; then continue; fi
+                  values="$values $f"
+                  if [ -f "$f" ]; then cp -p "$f" "$up/$f.previous"; fi
+                done
+                (cd "$up" && find . -type d) | while IFS= read -r d; do mkdir -p "$d"; done
+                uploaded | while IFS= read -r f; do
+                  if [ -d "$f" ]; then
+                    echo "$1/$f is a folder on the server, where this version has a file. Remove that folder, then run the deploy again." >&2
+                    exit 1
+                  fi
+                  if [ -f "$f" ] && cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; continue; fi
+                  case "$f" in */*) at="\${f%/*}" ;; *.env | mask.re) at="$f" ;; *) at=. ;; esac
+                  if [ -e "$at" ] && [ ! -w "$at" ]; then
+                    echo "The deploy user can not write $1/$at. Give it back to that user, then run the deploy again." >&2
+                    exit 1
+                  fi
+                  if [ -f "$f" ]; then chmod "$(mode_of "$f")" "$up/$f"; fi
+                done
+                longer=""
+                for new in "$up"/*.env "$up/mask.re"; do
+                  f="\${new#"$up/"}"
+                  if [ ! -f "$new" ] || [ ! -f "$f" ]; then continue; fi
+                  had="$(size_of "$f")"
+                  if ! reserve "$new" "$f"; then
+                    give_back
+                    exit 1
+                  fi
+                  longer="$longer $f:$had"
+                done
+                if [ -f "$up/compose.yaml" ]; then
+                  { own_compose "$1" && mv -f "$up/compose.yaml" compose.yaml; } || { give_back; exit 1; }
+                fi
+                for f in $values; do
+                  rm -f .start.switched
+                  if [ -f "$up/$f.previous" ]; then mv -f "$up/$f.previous" "$f.previous"; elif [ ! -f "$f" ]; then rm -f "$f.previous"; fi
+                done
+                if [ -f "$up/.encrypted-env-names" ]; then mv -f "$up/.encrypted-env-names" .encrypted-env-names; fi
+                uploaded | while IFS= read -r f; do if [ ! -e "$f" ]; then mv -f "$up/$f" "$f"; fi; done
+                for new in "$up"/*.env "$up/mask.re"; do
+                  if [ -f "$new" ]; then write_over "$new" "\${new#"$up/"}"; rm -f "$new"; fi
+                done
+                uploaded | while IFS= read -r f; do mv -f "$up/$f" "$f"; done
+                rm -rf "$up"
+              }
+              (place "$1")
+              PLACE
+            - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous.new && mv -f .env.previous.new .env.previous || exit 1; else rm -f .env.previous; fi'
             - |-
               START_SCRIPT_TMP="$(umask 077 && mktemp)"
               cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"
@@ -3397,7 +4014,7 @@ pipelines:
                 exec > .start.said.1 2> .start.said.2
               fi
               rm -f .start.said.1 .start.said.2
-              printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
+              printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env.tmp && mv -f .env.tmp .env || exit 1 && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
               docker compose up -d --no-deps --remove-orphans app
               id="$(docker compose ps -aq app | head -n 1)"
               if [ -z "$id" ]; then
@@ -3621,11 +4238,28 @@ pipelines:
                 ) || true
               }
               edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
+              size_of() { echo $(($(wc -c < "$1"))); }
+              cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
+              reserve() {
+                _had="$(size_of "$2")"
+                _more=$(($(size_of "$1") - _had))
+                if [ "$_more" -le 0 ]; then return 0; fi
+                case "$2" in
+                  *mask.re)
+                    if [ "$_more" -lt 4 ]; then _more=4; fi
+                    if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+                  *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+                esac
+                cut_to "$2" "$_had"
+                return 1
+              }
+              write_over() { dd if="$1" of="$2" bs=65536 conv=notrunc 2> /dev/null && cut_to "$2" "$(size_of "$1")"; }
+              put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
               values=
               if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi
               restore_values() {
                 if [ -n "$values" ]; then
-                  cp -p app.env.previous app.env
+                  { { [ -f app.env ] && put_over app.env.previous app.env; } || mv -f app.env.previous app.env; }
                   [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
                 fi
               }
@@ -3642,7 +4276,7 @@ pipelines:
               export APP_IMAGE
               restore_values
               {
-                printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+                printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env.tmp && mv -f .env.tmp .env || exit 1
                 docker compose up -d --no-deps --remove-orphans app
                 id="$(docker compose ps -aq app | head -n 1)"
                 if [ -z "$id" ]; then
@@ -3929,10 +4563,100 @@ pipelines:
                   - trap cleanup_logout EXIT
                   - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched /srv/apps/bot/app.env.previous'
                   - printf 'IMAGE=%s\\nMODE=%s\\n' "$APP_IMAGE" deploy > .opscrew-rollback.target
-                  - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
-                  - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
-                  - (printf '%s\\n' "\${OPSCREW_APP_ENV:-}") | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
-                  - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
+                  - |-
+                    upload_failed() {
+                      _room="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'set -- $(df -Pk /srv/apps/bot | tail -n 1); rm -rf /srv/apps/bot/.upload; rm -f /srv/edge/tls/bot/*.new; if [ "\${4:-1024}" -lt 1024 ]; then echo full; fi' || true)"
+                      if [ "$_room" = full ]; then printf '%s\\n' 'The disk of the app'\\''s server is full, so OpsCrew could not put the new version'\\''s files there. The version that runs there keeps its files as they were. Free some space on it (docker system df shows what Docker uses; opscrew snapshot delete removes snapshots you no longer need) or give it a larger disk, then run the deploy again.' >&2; else printf '%s\\n' 'OpsCrew could not put the new version'\\''s files on the app'\\''s server; the reason is above. The version that runs there keeps its files as they were. Run the deploy again.' >&2; fi
+                      exit 1
+                    }
+                    ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot && rm -rf /srv/apps/bot/.upload && umask 077 && mkdir /srv/apps/bot/.upload' || upload_failed
+                  - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/.upload/" || upload_failed
+                  - (printf '%s\\n' "\${OPSCREW_APP_ENV:-}") | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/bot/.upload/app.env' || upload_failed
+                  - |-
+                    ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/bot' <<'PLACE' || upload_failed
+                    size_of() { echo $(($(wc -c < "$1"))); }
+                    cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
+                    reserve() {
+                      _had="$(size_of "$2")"
+                      _more=$(($(size_of "$1") - _had))
+                      if [ "$_more" -le 0 ]; then return 0; fi
+                      case "$2" in
+                        *mask.re)
+                          if [ "$_more" -lt 4 ]; then _more=4; fi
+                          if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+                        *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+                      esac
+                      cut_to "$2" "$_had"
+                      return 1
+                    }
+                    write_over() { dd if="$1" of="$2" bs=65536 conv=notrunc 2> /dev/null && cut_to "$2" "$(size_of "$1")"; }
+                    put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
+                    up=.upload
+                    uploaded() { (cd "$up" && find . ! -type d) | sed "s,^\\./,,"; }
+                    mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
+                    give_back() { for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done; }
+                    own_compose() {
+                      if [ ! -f compose.yaml ] || [ -w compose.yaml ]; then return 0; fi
+                      echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+                      return 1
+                    }
+                    place() {
+                      set -eu
+                      cd "$1"
+                      if grep -qs "^encryption " .snapshots/.held; then
+                        echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
+                        exit 1
+                      fi
+                      if [ -f "$up/compose.yaml" ]; then own_compose "$1" || exit 1; fi
+                      values=""
+                      for f in .encrypted-env-names app.env; do
+                        if [ ! -f "$up/$f" ]; then continue; fi
+                        values="$values $f"
+                        if [ -f "$f" ]; then cp -p "$f" "$up/$f.previous"; fi
+                      done
+                      (cd "$up" && find . -type d) | while IFS= read -r d; do mkdir -p "$d"; done
+                      uploaded | while IFS= read -r f; do
+                        if [ -d "$f" ]; then
+                          echo "$1/$f is a folder on the server, where this version has a file. Remove that folder, then run the deploy again." >&2
+                          exit 1
+                        fi
+                        if [ -f "$f" ] && cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; continue; fi
+                        case "$f" in */*) at="\${f%/*}" ;; *.env | mask.re) at="$f" ;; *) at=. ;; esac
+                        if [ -e "$at" ] && [ ! -w "$at" ]; then
+                          echo "The deploy user can not write $1/$at. Give it back to that user, then run the deploy again." >&2
+                          exit 1
+                        fi
+                        if [ -f "$f" ]; then chmod "$(mode_of "$f")" "$up/$f"; fi
+                      done
+                      longer=""
+                      for new in "$up"/*.env "$up/mask.re"; do
+                        f="\${new#"$up/"}"
+                        if [ ! -f "$new" ] || [ ! -f "$f" ]; then continue; fi
+                        had="$(size_of "$f")"
+                        if ! reserve "$new" "$f"; then
+                          give_back
+                          exit 1
+                        fi
+                        longer="$longer $f:$had"
+                      done
+                      if [ -f "$up/compose.yaml" ]; then
+                        { own_compose "$1" && mv -f "$up/compose.yaml" compose.yaml; } || { give_back; exit 1; }
+                      fi
+                      for f in $values; do
+                        rm -f .start.switched
+                        if [ -f "$up/$f.previous" ]; then mv -f "$up/$f.previous" "$f.previous"; elif [ ! -f "$f" ]; then rm -f "$f.previous"; fi
+                      done
+                      if [ -f "$up/.encrypted-env-names" ]; then mv -f "$up/.encrypted-env-names" .encrypted-env-names; fi
+                      uploaded | while IFS= read -r f; do if [ ! -e "$f" ]; then mv -f "$up/$f" "$f"; fi; done
+                      for new in "$up"/*.env "$up/mask.re"; do
+                        if [ -f "$new" ]; then write_over "$new" "\${new#"$up/"}"; rm -f "$new"; fi
+                      done
+                      uploaded | while IFS= read -r f; do mv -f "$up/$f" "$f"; done
+                      rm -rf "$up"
+                    }
+                    (place "$1")
+                    PLACE
+                  - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous.new && mv -f .env.previous.new .env.previous || exit 1; else rm -f .env.previous; fi'
                   - |-
                     START_SCRIPT_TMP="$(umask 077 && mktemp)"
                     cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"
@@ -4039,7 +4763,7 @@ pipelines:
                       exec > .start.said.1 2> .start.said.2
                     fi
                     rm -f .start.said.1 .start.said.2
-                    printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
+                    printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env.tmp && mv -f .env.tmp .env || exit 1 && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
                     docker compose up -d --no-deps --remove-orphans app
                     id="$(docker compose ps -aq app | head -n 1)"
                     if [ -z "$id" ]; then
@@ -4240,11 +4964,28 @@ pipelines:
                       ) || true
                     }
                     edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
+                    size_of() { echo $(($(wc -c < "$1"))); }
+                    cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
+                    reserve() {
+                      _had="$(size_of "$2")"
+                      _more=$(($(size_of "$1") - _had))
+                      if [ "$_more" -le 0 ]; then return 0; fi
+                      case "$2" in
+                        *mask.re)
+                          if [ "$_more" -lt 4 ]; then _more=4; fi
+                          if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+                        *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+                      esac
+                      cut_to "$2" "$_had"
+                      return 1
+                    }
+                    write_over() { dd if="$1" of="$2" bs=65536 conv=notrunc 2> /dev/null && cut_to "$2" "$(size_of "$1")"; }
+                    put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
                     values=
                     if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi
                     restore_values() {
                       if [ -n "$values" ]; then
-                        cp -p app.env.previous app.env
+                        { { [ -f app.env ] && put_over app.env.previous app.env; } || mv -f app.env.previous app.env; }
                         [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
                       fi
                     }
@@ -4261,7 +5002,7 @@ pipelines:
                     export APP_IMAGE
                     restore_values
                     {
-                      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+                      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env.tmp && mv -f .env.tmp .env || exit 1
                       docker compose up -d --no-deps --remove-orphans app
                       id="$(docker compose ps -aq app | head -n 1)"
                       if [ -z "$id" ]; then
@@ -4384,10 +5125,100 @@ pipelines:
             - printf 'APP_IMAGE=%s\\nPREVIOUS_IMAGE=%s\\n' "$TARGET_IMAGE" "$RUNNING_IMAGE" > rollback.env
             - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched /srv/apps/bot/app.env.previous'
             - printf 'IMAGE=%s\\nMODE=%s\\n' "$TARGET_IMAGE" rollback > .opscrew-rollback.target
-            - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
-            - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
-            - (printf '%s\\n' "\${OPSCREW_APP_ENV:-}") | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
-            - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
+            - |-
+              upload_failed() {
+                _room="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'set -- $(df -Pk /srv/apps/bot | tail -n 1); rm -rf /srv/apps/bot/.upload; rm -f /srv/edge/tls/bot/*.new; if [ "\${4:-1024}" -lt 1024 ]; then echo full; fi' || true)"
+                if [ "$_room" = full ]; then printf '%s\\n' 'The disk of the app'\\''s server is full, so OpsCrew could not put the new version'\\''s files there. The version that runs there keeps its files as they were. Free some space on it (docker system df shows what Docker uses; opscrew snapshot delete removes snapshots you no longer need) or give it a larger disk, then run the deploy again.' >&2; else printf '%s\\n' 'OpsCrew could not put the new version'\\''s files on the app'\\''s server; the reason is above. The version that runs there keeps its files as they were. Run the deploy again.' >&2; fi
+                exit 1
+              }
+              ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot && rm -rf /srv/apps/bot/.upload && umask 077 && mkdir /srv/apps/bot/.upload' || upload_failed
+            - scp -P 22 -i $OPSCREW_SSH_DIR/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$OPSCREW_SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/.upload/" || upload_failed
+            - (printf '%s\\n' "\${OPSCREW_APP_ENV:-}") | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/bot/.upload/app.env' || upload_failed
+            - |-
+              ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/bot' <<'PLACE' || upload_failed
+              size_of() { echo $(($(wc -c < "$1"))); }
+              cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
+              reserve() {
+                _had="$(size_of "$2")"
+                _more=$(($(size_of "$1") - _had))
+                if [ "$_more" -le 0 ]; then return 0; fi
+                case "$2" in
+                  *mask.re)
+                    if [ "$_more" -lt 4 ]; then _more=4; fi
+                    if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+                  *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+                esac
+                cut_to "$2" "$_had"
+                return 1
+              }
+              write_over() { dd if="$1" of="$2" bs=65536 conv=notrunc 2> /dev/null && cut_to "$2" "$(size_of "$1")"; }
+              put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
+              up=.upload
+              uploaded() { (cd "$up" && find . ! -type d) | sed "s,^\\./,,"; }
+              mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
+              give_back() { for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done; }
+              own_compose() {
+                if [ ! -f compose.yaml ] || [ -w compose.yaml ]; then return 0; fi
+                echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+                return 1
+              }
+              place() {
+                set -eu
+                cd "$1"
+                if grep -qs "^encryption " .snapshots/.held; then
+                  echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
+                  exit 1
+                fi
+                if [ -f "$up/compose.yaml" ]; then own_compose "$1" || exit 1; fi
+                values=""
+                for f in .encrypted-env-names app.env; do
+                  if [ ! -f "$up/$f" ]; then continue; fi
+                  values="$values $f"
+                  if [ -f "$f" ]; then cp -p "$f" "$up/$f.previous"; fi
+                done
+                (cd "$up" && find . -type d) | while IFS= read -r d; do mkdir -p "$d"; done
+                uploaded | while IFS= read -r f; do
+                  if [ -d "$f" ]; then
+                    echo "$1/$f is a folder on the server, where this version has a file. Remove that folder, then run the deploy again." >&2
+                    exit 1
+                  fi
+                  if [ -f "$f" ] && cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; continue; fi
+                  case "$f" in */*) at="\${f%/*}" ;; *.env | mask.re) at="$f" ;; *) at=. ;; esac
+                  if [ -e "$at" ] && [ ! -w "$at" ]; then
+                    echo "The deploy user can not write $1/$at. Give it back to that user, then run the deploy again." >&2
+                    exit 1
+                  fi
+                  if [ -f "$f" ]; then chmod "$(mode_of "$f")" "$up/$f"; fi
+                done
+                longer=""
+                for new in "$up"/*.env "$up/mask.re"; do
+                  f="\${new#"$up/"}"
+                  if [ ! -f "$new" ] || [ ! -f "$f" ]; then continue; fi
+                  had="$(size_of "$f")"
+                  if ! reserve "$new" "$f"; then
+                    give_back
+                    exit 1
+                  fi
+                  longer="$longer $f:$had"
+                done
+                if [ -f "$up/compose.yaml" ]; then
+                  { own_compose "$1" && mv -f "$up/compose.yaml" compose.yaml; } || { give_back; exit 1; }
+                fi
+                for f in $values; do
+                  rm -f .start.switched
+                  if [ -f "$up/$f.previous" ]; then mv -f "$up/$f.previous" "$f.previous"; elif [ ! -f "$f" ]; then rm -f "$f.previous"; fi
+                done
+                if [ -f "$up/.encrypted-env-names" ]; then mv -f "$up/.encrypted-env-names" .encrypted-env-names; fi
+                uploaded | while IFS= read -r f; do if [ ! -e "$f" ]; then mv -f "$up/$f" "$f"; fi; done
+                for new in "$up"/*.env "$up/mask.re"; do
+                  if [ -f "$new" ]; then write_over "$new" "\${new#"$up/"}"; rm -f "$new"; fi
+                done
+                uploaded | while IFS= read -r f; do mv -f "$up/$f" "$f"; done
+                rm -rf "$up"
+              }
+              (place "$1")
+              PLACE
+            - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous.new && mv -f .env.previous.new .env.previous || exit 1; else rm -f .env.previous; fi'
             - |-
               START_SCRIPT_TMP="$(umask 077 && mktemp)"
               cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"
@@ -4494,7 +5325,7 @@ pipelines:
                 exec > .start.said.1 2> .start.said.2
               fi
               rm -f .start.said.1 .start.said.2
-              printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
+              printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env.tmp && mv -f .env.tmp .env || exit 1 && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
               docker compose up -d --no-deps --remove-orphans app
               id="$(docker compose ps -aq app | head -n 1)"
               if [ -z "$id" ]; then
@@ -4695,11 +5526,28 @@ pipelines:
                 ) || true
               }
               edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
+              size_of() { echo $(($(wc -c < "$1"))); }
+              cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
+              reserve() {
+                _had="$(size_of "$2")"
+                _more=$(($(size_of "$1") - _had))
+                if [ "$_more" -le 0 ]; then return 0; fi
+                case "$2" in
+                  *mask.re)
+                    if [ "$_more" -lt 4 ]; then _more=4; fi
+                    if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+                  *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+                esac
+                cut_to "$2" "$_had"
+                return 1
+              }
+              write_over() { dd if="$1" of="$2" bs=65536 conv=notrunc 2> /dev/null && cut_to "$2" "$(size_of "$1")"; }
+              put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
               values=
               if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi
               restore_values() {
                 if [ -n "$values" ]; then
-                  cp -p app.env.previous app.env
+                  { { [ -f app.env ] && put_over app.env.previous app.env; } || mv -f app.env.previous app.env; }
                   [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
                 fi
               }
@@ -4716,7 +5564,7 @@ pipelines:
               export APP_IMAGE
               restore_values
               {
-                printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+                printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env.tmp && mv -f .env.tmp .env || exit 1
                 docker compose up -d --no-deps --remove-orphans app
                 id="$(docker compose ps -aq app | head -n 1)"
                 if [ -z "$id" ]; then
@@ -5238,10 +6086,98 @@ jobs:
                 ;;
             esac
           fi
-          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'mkdir -p /srv/apps/bot'
-          scp -r "\${ssh_opts[@]}" opscrew/runtime/compose.yaml "deploy@\${HOST}:/srv/apps/bot/"
-          printf '%s\\n' "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -rf /srv/apps/bot/.values.before && umask 077 && mkdir /srv/apps/bot/.values.before && for f in app.env mask.re; do if [ -f /srv/apps/bot/$f ]; then cp -p /srv/apps/bot/$f /srv/apps/bot/.values.before/ || exit 1; fi; done && cat > /srv/apps/bot/.values.before/run'
-          printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
+          upload_failed() {
+            _room="$( ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'set -- $(df -Pk /srv/apps/bot | tail -n 1); rm -rf /srv/apps/bot/.upload; rm -f /srv/edge/tls/bot/*.new; if [ "\${4:-1024}" -lt 1024 ]; then echo full; fi' || true)"
+            if [ "$_room" = full ]; then printf '::error::%s\\n' 'The disk of the app'\\''s server is full, so OpsCrew could not put the new version'\\''s files there. The version that runs there keeps its files as they were. Free some space on it (docker system df shows what Docker uses; opscrew snapshot delete removes snapshots you no longer need) or give it a larger disk, then run the deploy again.'; else printf '::error::%s\\n' 'OpsCrew could not put the new version'\\''s files on the app'\\''s server; the reason is above. The version that runs there keeps its files as they were. Run the deploy again.'; fi
+            exit 1
+          }
+          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'mkdir -p /srv/apps/bot && rm -rf /srv/apps/bot/.upload && umask 077 && mkdir /srv/apps/bot/.upload' || upload_failed
+          scp -r "\${ssh_opts[@]}" opscrew/runtime/compose.yaml "deploy@\${HOST}:/srv/apps/bot/.upload/" || upload_failed
+          printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/bot/.upload/app.env' || upload_failed
+          printf '%s\\n' "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -rf /srv/apps/bot/.values.before && umask 077 && mkdir /srv/apps/bot/.values.before && for f in app.env mask.re; do if [ -f /srv/apps/bot/$f ]; then cp -p /srv/apps/bot/$f /srv/apps/bot/.values.before/ || exit 1; fi; done && cat > /srv/apps/bot/.values.before/run' || upload_failed
+          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'sh -s -- /srv/apps/bot' <<'PLACE' || upload_failed
+          size_of() { echo $(($(wc -c < "$1"))); }
+          cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
+          reserve() {
+            _had="$(size_of "$2")"
+            _more=$(($(size_of "$1") - _had))
+            if [ "$_more" -le 0 ]; then return 0; fi
+            case "$2" in
+              *mask.re)
+                if [ "$_more" -lt 4 ]; then _more=4; fi
+                if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+              *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+            esac
+            cut_to "$2" "$_had"
+            return 1
+          }
+          write_over() { dd if="$1" of="$2" bs=65536 conv=notrunc 2> /dev/null && cut_to "$2" "$(size_of "$1")"; }
+          put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
+          up=.upload
+          uploaded() { (cd "$up" && find . ! -type d) | sed "s,^\\./,,"; }
+          mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
+          give_back() { for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done; }
+          own_compose() {
+            if [ ! -f compose.yaml ] || [ -w compose.yaml ]; then return 0; fi
+            echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+            return 1
+          }
+          place() {
+            set -eu
+            cd "$1"
+            if grep -qs "^encryption " .snapshots/.held; then
+              echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
+              exit 1
+            fi
+            if [ -f "$up/compose.yaml" ]; then own_compose "$1" || exit 1; fi
+            values=""
+            for f in .encrypted-env-names app.env; do
+              if [ ! -f "$up/$f" ]; then continue; fi
+              values="$values $f"
+              if [ -f "$f" ]; then cp -p "$f" "$up/$f.previous"; fi
+            done
+            (cd "$up" && find . -type d) | while IFS= read -r d; do mkdir -p "$d"; done
+            uploaded | while IFS= read -r f; do
+              if [ -d "$f" ]; then
+                echo "$1/$f is a folder on the server, where this version has a file. Remove that folder, then run the deploy again." >&2
+                exit 1
+              fi
+              if [ -f "$f" ] && cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; continue; fi
+              case "$f" in */*) at="\${f%/*}" ;; *.env | mask.re) at="$f" ;; *) at=. ;; esac
+              if [ -e "$at" ] && [ ! -w "$at" ]; then
+                echo "The deploy user can not write $1/$at. Give it back to that user, then run the deploy again." >&2
+                exit 1
+              fi
+              if [ -f "$f" ]; then chmod "$(mode_of "$f")" "$up/$f"; fi
+            done
+            longer=""
+            for new in "$up"/*.env "$up/mask.re"; do
+              f="\${new#"$up/"}"
+              if [ ! -f "$new" ] || [ ! -f "$f" ]; then continue; fi
+              had="$(size_of "$f")"
+              if ! reserve "$new" "$f"; then
+                give_back
+                exit 1
+              fi
+              longer="$longer $f:$had"
+            done
+            if [ -f "$up/compose.yaml" ]; then
+              { own_compose "$1" && mv -f "$up/compose.yaml" compose.yaml; } || { give_back; exit 1; }
+            fi
+            for f in $values; do
+              rm -f .start.switched
+              if [ -f "$up/$f.previous" ]; then mv -f "$up/$f.previous" "$f.previous"; elif [ ! -f "$f" ]; then rm -f "$f.previous"; fi
+            done
+            if [ -f "$up/.encrypted-env-names" ]; then mv -f "$up/.encrypted-env-names" .encrypted-env-names; fi
+            uploaded | while IFS= read -r f; do if [ ! -e "$f" ]; then mv -f "$up/$f" "$f"; fi; done
+            for new in "$up"/*.env "$up/mask.re"; do
+              if [ -f "$new" ]; then write_over "$new" "\${new#"$up/"}"; rm -f "$new"; fi
+            done
+            uploaded | while IFS= read -r f; do mv -f "$up/$f" "$f"; done
+            rm -rf "$up"
+          }
+          (place "$1")
+          PLACE
       - id: start
         name: Start the new version
         env:
@@ -5258,7 +6194,7 @@ jobs:
           fi
           echo "Deploying \${TAG:-the new image} as $IMAGE"
           ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=10)
-          previous="$(ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'cd /srv/apps/bot && rm -f .env.previous .database.changed && if [ -f .env ]; then cp .env .env.previous && sed -n "s/^APP_IMAGE=//p" .env; fi')"
+          previous="$(ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'cd /srv/apps/bot && rm -f .database.changed && if [ -f .env ]; then cp .env .env.previous.new && mv -f .env.previous.new .env.previous || exit 1 && sed -n "s/^APP_IMAGE=//p" .env; else rm -f .env.previous; fi')"
           if [[ "$previous" == opscrew-local/* ]]; then previous=; fi
           if [[ -n "$previous" && ! "$previous" =~ ^codeberg\\.org/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]]; then previous=unknown; fi
           echo "previous=$previous" >> "$GITHUB_OUTPUT"
@@ -5365,7 +6301,7 @@ jobs:
             exec > .start.said.1 2> .start.said.2
           fi
           rm -f .start.said.1 .start.said.2
-          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
+          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env.tmp && mv -f .env.tmp .env || exit 1 && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
           docker compose up -d --no-deps --remove-orphans app
           id="$(docker compose ps -aq app | head -n 1)"
           if [ -z "$id" ]; then
@@ -5530,13 +6466,31 @@ jobs:
           set -u
           if [ ! -d "$APPS_DIR"/bot/.values.before ]; then exit 4; fi
           cd "$APPS_DIR"/bot || exit 1
+          if [ ! -s .values.before/run ]; then exit 4; fi
           if [ -z "\${1:-}" ] || [ "$(cat .values.before/run 2> /dev/null)" != "$1" ]; then exit 3; fi
-          if [ -f .values.before/app.env ]; then cp -p .values.before/app.env app.env || exit 1; else rm -f app.env || exit 1; fi
+          size_of() { echo $(($(wc -c < "$1"))); }
+          cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
+          reserve() {
+            _had="$(size_of "$2")"
+            _more=$(($(size_of "$1") - _had))
+            if [ "$_more" -le 0 ]; then return 0; fi
+            case "$2" in
+              *mask.re)
+                if [ "$_more" -lt 4 ]; then _more=4; fi
+                if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+              *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+            esac
+            cut_to "$2" "$_had"
+            return 1
+          }
+          write_over() { dd if="$1" of="$2" bs=65536 conv=notrunc 2> /dev/null && cut_to "$2" "$(size_of "$1")"; }
+          put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
+          if [ -f .values.before/app.env ]; then { { [ -f app.env ] && put_over .values.before/app.env app.env; } || mv -f .values.before/app.env app.env; } || exit 1; else rm -f app.env || exit 1; fi
           if [ -f .values.before/mask.re ] && [ -f mask.re ]; then
-            mask="$(LC_ALL=C awk 'function add(v) { if (v != "" && !(v in seen)) { seen[v] = 1; items[++n] = v } } $0 != "[^\\\\s\\\\S]" { s = $0; if (substr(s, 1, 1) == "(") s = substr(s, 2, length(s) - 2); v = ""; for (i = 1; i <= length(s); i++) { c = substr(s, i, 1); if (c == "\\\\") { v = v c substr(s, i + 1, 1); i++ } else if (c == "|") { add(v); v = "" } else v = v c }; add(v) } END { for (i = 2; i <= n; i++) { v = items[i]; for (j = i - 1; j > 0 && length(items[j]) < length(v); j--) items[j + 1] = items[j]; items[j + 1] = v }; out = ""; for (i = 1; i <= n; i++) out = out (i > 1 ? "|" : "") items[i]; printf "%s", (n > 0 ? "(" out ")" : "[^\\\\s\\\\S]") }' .values.before/mask.re mask.re)" || exit 1
-            printf '%s' "$mask" > mask.re || exit 1
+            mask="$(LC_ALL=C awk '{ sub(/\\(\\?:\\|*\\)$/, "") } function add(v) { if (v != "" && !(v in seen)) { seen[v] = 1; items[++n] = v } } $0 != "[^\\\\s\\\\S]" { s = $0; if (substr(s, 1, 1) == "(") s = substr(s, 2, length(s) - 2); v = ""; for (i = 1; i <= length(s); i++) { c = substr(s, i, 1); if (c == "\\\\") { v = v c substr(s, i + 1, 1); i++ } else if (c == "|") { add(v); v = "" } else v = v c }; add(v) } END { for (i = 2; i <= n; i++) { v = items[i]; for (j = i - 1; j > 0 && length(items[j]) < length(v); j--) items[j + 1] = items[j]; items[j + 1] = v }; out = ""; for (i = 1; i <= n; i++) out = out (i > 1 ? "|" : "") items[i]; printf "%s", (n > 0 ? "(" out ")" : "[^\\\\s\\\\S]") }' .values.before/mask.re mask.re)" || exit 1
+            (umask 077; printf '%s' "$mask" > .values.before/mask.new) && put_over .values.before/mask.new mask.re || exit 1
           elif [ -f .values.before/mask.re ]; then
-            cp -p .values.before/mask.re mask.re || exit 1
+            mv -f .values.before/mask.re mask.re || exit 1
           fi
           rm -rf .values.before
           REMOTE
@@ -5575,11 +6529,28 @@ jobs:
             ) || true
           }
           edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
+          size_of() { echo $(($(wc -c < "$1"))); }
+          cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
+          reserve() {
+            _had="$(size_of "$2")"
+            _more=$(($(size_of "$1") - _had))
+            if [ "$_more" -le 0 ]; then return 0; fi
+            case "$2" in
+              *mask.re)
+                if [ "$_more" -lt 4 ]; then _more=4; fi
+                if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+              *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+            esac
+            cut_to "$2" "$_had"
+            return 1
+          }
+          write_over() { dd if="$1" of="$2" bs=65536 conv=notrunc 2> /dev/null && cut_to "$2" "$(size_of "$1")"; }
+          put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
           values=
           if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi
           restore_values() {
             if [ -n "$values" ]; then
-              cp -p app.env.previous app.env
+              { { [ -f app.env ] && put_over app.env.previous app.env; } || mv -f app.env.previous app.env; }
               [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
             fi
           }
@@ -5596,7 +6567,7 @@ jobs:
           export APP_IMAGE
           restore_values
           {
-            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env.tmp && mv -f .env.tmp .env || exit 1
             docker compose up -d --no-deps --remove-orphans app
             id="$(docker compose ps -aq app | head -n 1)"
             if [ -z "$id" ]; then
@@ -6175,10 +7146,98 @@ jobs:
                 ;;
             esac
           fi
-          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'mkdir -p /srv/apps/bot'
-          scp -r "\${ssh_opts[@]}" opscrew/runtime/compose.yaml "deploy@\${HOST}:/srv/apps/bot/"
-          printf '%s\\n' "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -rf /srv/apps/bot/.values.before && umask 077 && mkdir /srv/apps/bot/.values.before && for f in app.env mask.re; do if [ -f /srv/apps/bot/$f ]; then cp -p /srv/apps/bot/$f /srv/apps/bot/.values.before/ || exit 1; fi; done && cat > /srv/apps/bot/.values.before/run'
-          printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
+          upload_failed() {
+            _room="$( ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'set -- $(df -Pk /srv/apps/bot | tail -n 1); rm -rf /srv/apps/bot/.upload; rm -f /srv/edge/tls/bot/*.new; if [ "\${4:-1024}" -lt 1024 ]; then echo full; fi' || true)"
+            if [ "$_room" = full ]; then printf '::error::%s\\n' 'The disk of the app'\\''s server is full, so OpsCrew could not put the new version'\\''s files there. The version that runs there keeps its files as they were. Free some space on it (docker system df shows what Docker uses; opscrew snapshot delete removes snapshots you no longer need) or give it a larger disk, then run the deploy again.'; else printf '::error::%s\\n' 'OpsCrew could not put the new version'\\''s files on the app'\\''s server; the reason is above. The version that runs there keeps its files as they were. Run the deploy again.'; fi
+            exit 1
+          }
+          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'mkdir -p /srv/apps/bot && rm -rf /srv/apps/bot/.upload && umask 077 && mkdir /srv/apps/bot/.upload' || upload_failed
+          scp -r "\${ssh_opts[@]}" opscrew/runtime/compose.yaml "deploy@\${HOST}:/srv/apps/bot/.upload/" || upload_failed
+          printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/bot/.upload/app.env' || upload_failed
+          printf '%s\\n' "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -rf /srv/apps/bot/.values.before && umask 077 && mkdir /srv/apps/bot/.values.before && for f in app.env mask.re; do if [ -f /srv/apps/bot/$f ]; then cp -p /srv/apps/bot/$f /srv/apps/bot/.values.before/ || exit 1; fi; done && cat > /srv/apps/bot/.values.before/run' || upload_failed
+          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'sh -s -- /srv/apps/bot' <<'PLACE' || upload_failed
+          size_of() { echo $(($(wc -c < "$1"))); }
+          cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
+          reserve() {
+            _had="$(size_of "$2")"
+            _more=$(($(size_of "$1") - _had))
+            if [ "$_more" -le 0 ]; then return 0; fi
+            case "$2" in
+              *mask.re)
+                if [ "$_more" -lt 4 ]; then _more=4; fi
+                if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+              *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+            esac
+            cut_to "$2" "$_had"
+            return 1
+          }
+          write_over() { dd if="$1" of="$2" bs=65536 conv=notrunc 2> /dev/null && cut_to "$2" "$(size_of "$1")"; }
+          put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
+          up=.upload
+          uploaded() { (cd "$up" && find . ! -type d) | sed "s,^\\./,,"; }
+          mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
+          give_back() { for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done; }
+          own_compose() {
+            if [ ! -f compose.yaml ] || [ -w compose.yaml ]; then return 0; fi
+            echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+            return 1
+          }
+          place() {
+            set -eu
+            cd "$1"
+            if grep -qs "^encryption " .snapshots/.held; then
+              echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
+              exit 1
+            fi
+            if [ -f "$up/compose.yaml" ]; then own_compose "$1" || exit 1; fi
+            values=""
+            for f in .encrypted-env-names app.env; do
+              if [ ! -f "$up/$f" ]; then continue; fi
+              values="$values $f"
+              if [ -f "$f" ]; then cp -p "$f" "$up/$f.previous"; fi
+            done
+            (cd "$up" && find . -type d) | while IFS= read -r d; do mkdir -p "$d"; done
+            uploaded | while IFS= read -r f; do
+              if [ -d "$f" ]; then
+                echo "$1/$f is a folder on the server, where this version has a file. Remove that folder, then run the deploy again." >&2
+                exit 1
+              fi
+              if [ -f "$f" ] && cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; continue; fi
+              case "$f" in */*) at="\${f%/*}" ;; *.env | mask.re) at="$f" ;; *) at=. ;; esac
+              if [ -e "$at" ] && [ ! -w "$at" ]; then
+                echo "The deploy user can not write $1/$at. Give it back to that user, then run the deploy again." >&2
+                exit 1
+              fi
+              if [ -f "$f" ]; then chmod "$(mode_of "$f")" "$up/$f"; fi
+            done
+            longer=""
+            for new in "$up"/*.env "$up/mask.re"; do
+              f="\${new#"$up/"}"
+              if [ ! -f "$new" ] || [ ! -f "$f" ]; then continue; fi
+              had="$(size_of "$f")"
+              if ! reserve "$new" "$f"; then
+                give_back
+                exit 1
+              fi
+              longer="$longer $f:$had"
+            done
+            if [ -f "$up/compose.yaml" ]; then
+              { own_compose "$1" && mv -f "$up/compose.yaml" compose.yaml; } || { give_back; exit 1; }
+            fi
+            for f in $values; do
+              rm -f .start.switched
+              if [ -f "$up/$f.previous" ]; then mv -f "$up/$f.previous" "$f.previous"; elif [ ! -f "$f" ]; then rm -f "$f.previous"; fi
+            done
+            if [ -f "$up/.encrypted-env-names" ]; then mv -f "$up/.encrypted-env-names" .encrypted-env-names; fi
+            uploaded | while IFS= read -r f; do if [ ! -e "$f" ]; then mv -f "$up/$f" "$f"; fi; done
+            for new in "$up"/*.env "$up/mask.re"; do
+              if [ -f "$new" ]; then write_over "$new" "\${new#"$up/"}"; rm -f "$new"; fi
+            done
+            uploaded | while IFS= read -r f; do mv -f "$up/$f" "$f"; done
+            rm -rf "$up"
+          }
+          (place "$1")
+          PLACE
       - id: start
         name: Start the new version
         env:
@@ -6195,7 +7254,7 @@ jobs:
           fi
           echo "Deploying \${TAG:-the new image} as $IMAGE"
           ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=10)
-          previous="$(ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'cd /srv/apps/bot && rm -f .env.previous .database.changed && if [ -f .env ]; then cp .env .env.previous && sed -n "s/^APP_IMAGE=//p" .env; fi')"
+          previous="$(ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'cd /srv/apps/bot && rm -f .database.changed && if [ -f .env ]; then cp .env .env.previous.new && mv -f .env.previous.new .env.previous || exit 1 && sed -n "s/^APP_IMAGE=//p" .env; else rm -f .env.previous; fi')"
           if [[ "$previous" == opscrew-local/* ]]; then previous=; fi
           if [[ -n "$previous" && ! "$previous" =~ ^codeberg\\.org/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]]; then previous=unknown; fi
           echo "previous=$previous" >> "$GITHUB_OUTPUT"
@@ -6302,7 +7361,7 @@ jobs:
             exec > .start.said.1 2> .start.said.2
           fi
           rm -f .start.said.1 .start.said.2
-          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
+          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env.tmp && mv -f .env.tmp .env || exit 1 && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
           docker compose up -d --no-deps --remove-orphans app
           id="$(docker compose ps -aq app | head -n 1)"
           if [ -z "$id" ]; then
@@ -6444,13 +7503,31 @@ jobs:
           set -u
           if [ ! -d "$APPS_DIR"/bot/.values.before ]; then exit 4; fi
           cd "$APPS_DIR"/bot || exit 1
+          if [ ! -s .values.before/run ]; then exit 4; fi
           if [ -z "\${1:-}" ] || [ "$(cat .values.before/run 2> /dev/null)" != "$1" ]; then exit 3; fi
-          if [ -f .values.before/app.env ]; then cp -p .values.before/app.env app.env || exit 1; else rm -f app.env || exit 1; fi
+          size_of() { echo $(($(wc -c < "$1"))); }
+          cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
+          reserve() {
+            _had="$(size_of "$2")"
+            _more=$(($(size_of "$1") - _had))
+            if [ "$_more" -le 0 ]; then return 0; fi
+            case "$2" in
+              *mask.re)
+                if [ "$_more" -lt 4 ]; then _more=4; fi
+                if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+              *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+            esac
+            cut_to "$2" "$_had"
+            return 1
+          }
+          write_over() { dd if="$1" of="$2" bs=65536 conv=notrunc 2> /dev/null && cut_to "$2" "$(size_of "$1")"; }
+          put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
+          if [ -f .values.before/app.env ]; then { { [ -f app.env ] && put_over .values.before/app.env app.env; } || mv -f .values.before/app.env app.env; } || exit 1; else rm -f app.env || exit 1; fi
           if [ -f .values.before/mask.re ] && [ -f mask.re ]; then
-            mask="$(LC_ALL=C awk 'function add(v) { if (v != "" && !(v in seen)) { seen[v] = 1; items[++n] = v } } $0 != "[^\\\\s\\\\S]" { s = $0; if (substr(s, 1, 1) == "(") s = substr(s, 2, length(s) - 2); v = ""; for (i = 1; i <= length(s); i++) { c = substr(s, i, 1); if (c == "\\\\") { v = v c substr(s, i + 1, 1); i++ } else if (c == "|") { add(v); v = "" } else v = v c }; add(v) } END { for (i = 2; i <= n; i++) { v = items[i]; for (j = i - 1; j > 0 && length(items[j]) < length(v); j--) items[j + 1] = items[j]; items[j + 1] = v }; out = ""; for (i = 1; i <= n; i++) out = out (i > 1 ? "|" : "") items[i]; printf "%s", (n > 0 ? "(" out ")" : "[^\\\\s\\\\S]") }' .values.before/mask.re mask.re)" || exit 1
-            printf '%s' "$mask" > mask.re || exit 1
+            mask="$(LC_ALL=C awk '{ sub(/\\(\\?:\\|*\\)$/, "") } function add(v) { if (v != "" && !(v in seen)) { seen[v] = 1; items[++n] = v } } $0 != "[^\\\\s\\\\S]" { s = $0; if (substr(s, 1, 1) == "(") s = substr(s, 2, length(s) - 2); v = ""; for (i = 1; i <= length(s); i++) { c = substr(s, i, 1); if (c == "\\\\") { v = v c substr(s, i + 1, 1); i++ } else if (c == "|") { add(v); v = "" } else v = v c }; add(v) } END { for (i = 2; i <= n; i++) { v = items[i]; for (j = i - 1; j > 0 && length(items[j]) < length(v); j--) items[j + 1] = items[j]; items[j + 1] = v }; out = ""; for (i = 1; i <= n; i++) out = out (i > 1 ? "|" : "") items[i]; printf "%s", (n > 0 ? "(" out ")" : "[^\\\\s\\\\S]") }' .values.before/mask.re mask.re)" || exit 1
+            (umask 077; printf '%s' "$mask" > .values.before/mask.new) && put_over .values.before/mask.new mask.re || exit 1
           elif [ -f .values.before/mask.re ]; then
-            cp -p .values.before/mask.re mask.re || exit 1
+            mv -f .values.before/mask.re mask.re || exit 1
           fi
           rm -rf .values.before
           REMOTE
@@ -6489,11 +7566,28 @@ jobs:
             ) || true
           }
           edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
+          size_of() { echo $(($(wc -c < "$1"))); }
+          cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
+          reserve() {
+            _had="$(size_of "$2")"
+            _more=$(($(size_of "$1") - _had))
+            if [ "$_more" -le 0 ]; then return 0; fi
+            case "$2" in
+              *mask.re)
+                if [ "$_more" -lt 4 ]; then _more=4; fi
+                if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+              *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+            esac
+            cut_to "$2" "$_had"
+            return 1
+          }
+          write_over() { dd if="$1" of="$2" bs=65536 conv=notrunc 2> /dev/null && cut_to "$2" "$(size_of "$1")"; }
+          put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
           values=
           if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi
           restore_values() {
             if [ -n "$values" ]; then
-              cp -p app.env.previous app.env
+              { { [ -f app.env ] && put_over app.env.previous app.env; } || mv -f app.env.previous app.env; }
               [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
             fi
           }
@@ -6510,7 +7604,7 @@ jobs:
           export APP_IMAGE
           restore_values
           {
-            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env.tmp && mv -f .env.tmp .env || exit 1
             docker compose up -d --no-deps --remove-orphans app
             id="$(docker compose ps -aq app | head -n 1)"
             if [ -z "$id" ]; then
@@ -7091,10 +8185,98 @@ jobs:
                 ;;
             esac
           fi
-          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'mkdir -p /srv/apps/bot'
-          scp -r "\${ssh_opts[@]}" opscrew/runtime/compose.yaml "deploy@\${HOST}:/srv/apps/bot/"
-          printf '%s\\n' "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -rf /srv/apps/bot/.values.before && umask 077 && mkdir /srv/apps/bot/.values.before && for f in app.env mask.re; do if [ -f /srv/apps/bot/$f ]; then cp -p /srv/apps/bot/$f /srv/apps/bot/.values.before/ || exit 1; fi; done && cat > /srv/apps/bot/.values.before/run'
-          printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
+          upload_failed() {
+            _room="$( ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'set -- $(df -Pk /srv/apps/bot | tail -n 1); rm -rf /srv/apps/bot/.upload; rm -f /srv/edge/tls/bot/*.new; if [ "\${4:-1024}" -lt 1024 ]; then echo full; fi' || true)"
+            if [ "$_room" = full ]; then printf '::error::%s\\n' 'The disk of the app'\\''s server is full, so OpsCrew could not put the new version'\\''s files there. The version that runs there keeps its files as they were. Free some space on it (docker system df shows what Docker uses; opscrew snapshot delete removes snapshots you no longer need) or give it a larger disk, then run the deploy again.'; else printf '::error::%s\\n' 'OpsCrew could not put the new version'\\''s files on the app'\\''s server; the reason is above. The version that runs there keeps its files as they were. Run the deploy again.'; fi
+            exit 1
+          }
+          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'mkdir -p /srv/apps/bot && rm -rf /srv/apps/bot/.upload && umask 077 && mkdir /srv/apps/bot/.upload' || upload_failed
+          scp -r "\${ssh_opts[@]}" opscrew/runtime/compose.yaml "deploy@\${HOST}:/srv/apps/bot/.upload/" || upload_failed
+          printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/bot/.upload/app.env' || upload_failed
+          printf '%s\\n' "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -rf /srv/apps/bot/.values.before && umask 077 && mkdir /srv/apps/bot/.values.before && for f in app.env mask.re; do if [ -f /srv/apps/bot/$f ]; then cp -p /srv/apps/bot/$f /srv/apps/bot/.values.before/ || exit 1; fi; done && cat > /srv/apps/bot/.values.before/run' || upload_failed
+          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'sh -s -- /srv/apps/bot' <<'PLACE' || upload_failed
+          size_of() { echo $(($(wc -c < "$1"))); }
+          cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
+          reserve() {
+            _had="$(size_of "$2")"
+            _more=$(($(size_of "$1") - _had))
+            if [ "$_more" -le 0 ]; then return 0; fi
+            case "$2" in
+              *mask.re)
+                if [ "$_more" -lt 4 ]; then _more=4; fi
+                if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+              *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+            esac
+            cut_to "$2" "$_had"
+            return 1
+          }
+          write_over() { dd if="$1" of="$2" bs=65536 conv=notrunc 2> /dev/null && cut_to "$2" "$(size_of "$1")"; }
+          put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
+          up=.upload
+          uploaded() { (cd "$up" && find . ! -type d) | sed "s,^\\./,,"; }
+          mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
+          give_back() { for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done; }
+          own_compose() {
+            if [ ! -f compose.yaml ] || [ -w compose.yaml ]; then return 0; fi
+            echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+            return 1
+          }
+          place() {
+            set -eu
+            cd "$1"
+            if grep -qs "^encryption " .snapshots/.held; then
+              echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
+              exit 1
+            fi
+            if [ -f "$up/compose.yaml" ]; then own_compose "$1" || exit 1; fi
+            values=""
+            for f in .encrypted-env-names app.env; do
+              if [ ! -f "$up/$f" ]; then continue; fi
+              values="$values $f"
+              if [ -f "$f" ]; then cp -p "$f" "$up/$f.previous"; fi
+            done
+            (cd "$up" && find . -type d) | while IFS= read -r d; do mkdir -p "$d"; done
+            uploaded | while IFS= read -r f; do
+              if [ -d "$f" ]; then
+                echo "$1/$f is a folder on the server, where this version has a file. Remove that folder, then run the deploy again." >&2
+                exit 1
+              fi
+              if [ -f "$f" ] && cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; continue; fi
+              case "$f" in */*) at="\${f%/*}" ;; *.env | mask.re) at="$f" ;; *) at=. ;; esac
+              if [ -e "$at" ] && [ ! -w "$at" ]; then
+                echo "The deploy user can not write $1/$at. Give it back to that user, then run the deploy again." >&2
+                exit 1
+              fi
+              if [ -f "$f" ]; then chmod "$(mode_of "$f")" "$up/$f"; fi
+            done
+            longer=""
+            for new in "$up"/*.env "$up/mask.re"; do
+              f="\${new#"$up/"}"
+              if [ ! -f "$new" ] || [ ! -f "$f" ]; then continue; fi
+              had="$(size_of "$f")"
+              if ! reserve "$new" "$f"; then
+                give_back
+                exit 1
+              fi
+              longer="$longer $f:$had"
+            done
+            if [ -f "$up/compose.yaml" ]; then
+              { own_compose "$1" && mv -f "$up/compose.yaml" compose.yaml; } || { give_back; exit 1; }
+            fi
+            for f in $values; do
+              rm -f .start.switched
+              if [ -f "$up/$f.previous" ]; then mv -f "$up/$f.previous" "$f.previous"; elif [ ! -f "$f" ]; then rm -f "$f.previous"; fi
+            done
+            if [ -f "$up/.encrypted-env-names" ]; then mv -f "$up/.encrypted-env-names" .encrypted-env-names; fi
+            uploaded | while IFS= read -r f; do if [ ! -e "$f" ]; then mv -f "$up/$f" "$f"; fi; done
+            for new in "$up"/*.env "$up/mask.re"; do
+              if [ -f "$new" ]; then write_over "$new" "\${new#"$up/"}"; rm -f "$new"; fi
+            done
+            uploaded | while IFS= read -r f; do mv -f "$up/$f" "$f"; done
+            rm -rf "$up"
+          }
+          (place "$1")
+          PLACE
       - id: start
         name: Start the new version
         env:
@@ -7111,7 +8293,7 @@ jobs:
           fi
           echo "Deploying \${TAG:-the new image} as $IMAGE"
           ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=10)
-          previous="$(ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'cd /srv/apps/bot && rm -f .env.previous .database.changed && if [ -f .env ]; then cp .env .env.previous && sed -n "s/^APP_IMAGE=//p" .env; fi')"
+          previous="$(ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'cd /srv/apps/bot && rm -f .database.changed && if [ -f .env ]; then cp .env .env.previous.new && mv -f .env.previous.new .env.previous || exit 1 && sed -n "s/^APP_IMAGE=//p" .env; else rm -f .env.previous; fi')"
           if [[ "$previous" == opscrew-local/* ]]; then previous=; fi
           if [[ -n "$previous" && ! "$previous" =~ ^ghcr\\.io/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]]; then previous=unknown; fi
           echo "previous=$previous" >> "$GITHUB_OUTPUT"
@@ -7218,7 +8400,7 @@ jobs:
             exec > .start.said.1 2> .start.said.2
           fi
           rm -f .start.said.1 .start.said.2
-          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
+          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env.tmp && mv -f .env.tmp .env || exit 1 && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
           docker compose up -d --no-deps --remove-orphans app
           id="$(docker compose ps -aq app | head -n 1)"
           if [ -z "$id" ]; then
@@ -7383,13 +8565,31 @@ jobs:
           set -u
           if [ ! -d "$APPS_DIR"/bot/.values.before ]; then exit 4; fi
           cd "$APPS_DIR"/bot || exit 1
+          if [ ! -s .values.before/run ]; then exit 4; fi
           if [ -z "\${1:-}" ] || [ "$(cat .values.before/run 2> /dev/null)" != "$1" ]; then exit 3; fi
-          if [ -f .values.before/app.env ]; then cp -p .values.before/app.env app.env || exit 1; else rm -f app.env || exit 1; fi
+          size_of() { echo $(($(wc -c < "$1"))); }
+          cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
+          reserve() {
+            _had="$(size_of "$2")"
+            _more=$(($(size_of "$1") - _had))
+            if [ "$_more" -le 0 ]; then return 0; fi
+            case "$2" in
+              *mask.re)
+                if [ "$_more" -lt 4 ]; then _more=4; fi
+                if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+              *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+            esac
+            cut_to "$2" "$_had"
+            return 1
+          }
+          write_over() { dd if="$1" of="$2" bs=65536 conv=notrunc 2> /dev/null && cut_to "$2" "$(size_of "$1")"; }
+          put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
+          if [ -f .values.before/app.env ]; then { { [ -f app.env ] && put_over .values.before/app.env app.env; } || mv -f .values.before/app.env app.env; } || exit 1; else rm -f app.env || exit 1; fi
           if [ -f .values.before/mask.re ] && [ -f mask.re ]; then
-            mask="$(LC_ALL=C awk 'function add(v) { if (v != "" && !(v in seen)) { seen[v] = 1; items[++n] = v } } $0 != "[^\\\\s\\\\S]" { s = $0; if (substr(s, 1, 1) == "(") s = substr(s, 2, length(s) - 2); v = ""; for (i = 1; i <= length(s); i++) { c = substr(s, i, 1); if (c == "\\\\") { v = v c substr(s, i + 1, 1); i++ } else if (c == "|") { add(v); v = "" } else v = v c }; add(v) } END { for (i = 2; i <= n; i++) { v = items[i]; for (j = i - 1; j > 0 && length(items[j]) < length(v); j--) items[j + 1] = items[j]; items[j + 1] = v }; out = ""; for (i = 1; i <= n; i++) out = out (i > 1 ? "|" : "") items[i]; printf "%s", (n > 0 ? "(" out ")" : "[^\\\\s\\\\S]") }' .values.before/mask.re mask.re)" || exit 1
-            printf '%s' "$mask" > mask.re || exit 1
+            mask="$(LC_ALL=C awk '{ sub(/\\(\\?:\\|*\\)$/, "") } function add(v) { if (v != "" && !(v in seen)) { seen[v] = 1; items[++n] = v } } $0 != "[^\\\\s\\\\S]" { s = $0; if (substr(s, 1, 1) == "(") s = substr(s, 2, length(s) - 2); v = ""; for (i = 1; i <= length(s); i++) { c = substr(s, i, 1); if (c == "\\\\") { v = v c substr(s, i + 1, 1); i++ } else if (c == "|") { add(v); v = "" } else v = v c }; add(v) } END { for (i = 2; i <= n; i++) { v = items[i]; for (j = i - 1; j > 0 && length(items[j]) < length(v); j--) items[j + 1] = items[j]; items[j + 1] = v }; out = ""; for (i = 1; i <= n; i++) out = out (i > 1 ? "|" : "") items[i]; printf "%s", (n > 0 ? "(" out ")" : "[^\\\\s\\\\S]") }' .values.before/mask.re mask.re)" || exit 1
+            (umask 077; printf '%s' "$mask" > .values.before/mask.new) && put_over .values.before/mask.new mask.re || exit 1
           elif [ -f .values.before/mask.re ]; then
-            cp -p .values.before/mask.re mask.re || exit 1
+            mv -f .values.before/mask.re mask.re || exit 1
           fi
           rm -rf .values.before
           REMOTE
@@ -7428,11 +8628,28 @@ jobs:
             ) || true
           }
           edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
+          size_of() { echo $(($(wc -c < "$1"))); }
+          cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
+          reserve() {
+            _had="$(size_of "$2")"
+            _more=$(($(size_of "$1") - _had))
+            if [ "$_more" -le 0 ]; then return 0; fi
+            case "$2" in
+              *mask.re)
+                if [ "$_more" -lt 4 ]; then _more=4; fi
+                if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+              *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+            esac
+            cut_to "$2" "$_had"
+            return 1
+          }
+          write_over() { dd if="$1" of="$2" bs=65536 conv=notrunc 2> /dev/null && cut_to "$2" "$(size_of "$1")"; }
+          put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
           values=
           if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi
           restore_values() {
             if [ -n "$values" ]; then
-              cp -p app.env.previous app.env
+              { { [ -f app.env ] && put_over app.env.previous app.env; } || mv -f app.env.previous app.env; }
               [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
             fi
           }
@@ -7449,7 +8666,7 @@ jobs:
           export APP_IMAGE
           restore_values
           {
-            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env.tmp && mv -f .env.tmp .env || exit 1
             docker compose up -d --no-deps --remove-orphans app
             id="$(docker compose ps -aq app | head -n 1)"
             if [ -z "$id" ]; then
@@ -8306,10 +9523,98 @@ jobs:
                 ;;
             esac
           fi
-          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'mkdir -p /srv/apps/bot'
-          scp -r "\${ssh_opts[@]}" opscrew/runtime/compose.yaml "deploy@\${HOST}:/srv/apps/bot/"
-          printf '%s\\n' "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -rf /srv/apps/bot/.values.before && umask 077 && mkdir /srv/apps/bot/.values.before && for f in app.env mask.re; do if [ -f /srv/apps/bot/$f ]; then cp -p /srv/apps/bot/$f /srv/apps/bot/.values.before/ || exit 1; fi; done && cat > /srv/apps/bot/.values.before/run'
-          printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
+          upload_failed() {
+            _room="$( ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'set -- $(df -Pk /srv/apps/bot | tail -n 1); rm -rf /srv/apps/bot/.upload; rm -f /srv/edge/tls/bot/*.new; if [ "\${4:-1024}" -lt 1024 ]; then echo full; fi' || true)"
+            if [ "$_room" = full ]; then printf '::error::%s\\n' 'The disk of the app'\\''s server is full, so OpsCrew could not put the new version'\\''s files there. The version that runs there keeps its files as they were. Free some space on it (docker system df shows what Docker uses; opscrew snapshot delete removes snapshots you no longer need) or give it a larger disk, then run the deploy again.'; else printf '::error::%s\\n' 'OpsCrew could not put the new version'\\''s files on the app'\\''s server; the reason is above. The version that runs there keeps its files as they were. Run the deploy again.'; fi
+            exit 1
+          }
+          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'mkdir -p /srv/apps/bot && rm -rf /srv/apps/bot/.upload && umask 077 && mkdir /srv/apps/bot/.upload' || upload_failed
+          scp -r "\${ssh_opts[@]}" opscrew/runtime/compose.yaml "deploy@\${HOST}:/srv/apps/bot/.upload/" || upload_failed
+          printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/bot/.upload/app.env' || upload_failed
+          printf '%s\\n' "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -rf /srv/apps/bot/.values.before && umask 077 && mkdir /srv/apps/bot/.values.before && for f in app.env mask.re; do if [ -f /srv/apps/bot/$f ]; then cp -p /srv/apps/bot/$f /srv/apps/bot/.values.before/ || exit 1; fi; done && cat > /srv/apps/bot/.values.before/run' || upload_failed
+          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'sh -s -- /srv/apps/bot' <<'PLACE' || upload_failed
+          size_of() { echo $(($(wc -c < "$1"))); }
+          cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
+          reserve() {
+            _had="$(size_of "$2")"
+            _more=$(($(size_of "$1") - _had))
+            if [ "$_more" -le 0 ]; then return 0; fi
+            case "$2" in
+              *mask.re)
+                if [ "$_more" -lt 4 ]; then _more=4; fi
+                if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+              *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+            esac
+            cut_to "$2" "$_had"
+            return 1
+          }
+          write_over() { dd if="$1" of="$2" bs=65536 conv=notrunc 2> /dev/null && cut_to "$2" "$(size_of "$1")"; }
+          put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
+          up=.upload
+          uploaded() { (cd "$up" && find . ! -type d) | sed "s,^\\./,,"; }
+          mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
+          give_back() { for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done; }
+          own_compose() {
+            if [ ! -f compose.yaml ] || [ -w compose.yaml ]; then return 0; fi
+            echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+            return 1
+          }
+          place() {
+            set -eu
+            cd "$1"
+            if grep -qs "^encryption " .snapshots/.held; then
+              echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
+              exit 1
+            fi
+            if [ -f "$up/compose.yaml" ]; then own_compose "$1" || exit 1; fi
+            values=""
+            for f in .encrypted-env-names app.env; do
+              if [ ! -f "$up/$f" ]; then continue; fi
+              values="$values $f"
+              if [ -f "$f" ]; then cp -p "$f" "$up/$f.previous"; fi
+            done
+            (cd "$up" && find . -type d) | while IFS= read -r d; do mkdir -p "$d"; done
+            uploaded | while IFS= read -r f; do
+              if [ -d "$f" ]; then
+                echo "$1/$f is a folder on the server, where this version has a file. Remove that folder, then run the deploy again." >&2
+                exit 1
+              fi
+              if [ -f "$f" ] && cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; continue; fi
+              case "$f" in */*) at="\${f%/*}" ;; *.env | mask.re) at="$f" ;; *) at=. ;; esac
+              if [ -e "$at" ] && [ ! -w "$at" ]; then
+                echo "The deploy user can not write $1/$at. Give it back to that user, then run the deploy again." >&2
+                exit 1
+              fi
+              if [ -f "$f" ]; then chmod "$(mode_of "$f")" "$up/$f"; fi
+            done
+            longer=""
+            for new in "$up"/*.env "$up/mask.re"; do
+              f="\${new#"$up/"}"
+              if [ ! -f "$new" ] || [ ! -f "$f" ]; then continue; fi
+              had="$(size_of "$f")"
+              if ! reserve "$new" "$f"; then
+                give_back
+                exit 1
+              fi
+              longer="$longer $f:$had"
+            done
+            if [ -f "$up/compose.yaml" ]; then
+              { own_compose "$1" && mv -f "$up/compose.yaml" compose.yaml; } || { give_back; exit 1; }
+            fi
+            for f in $values; do
+              rm -f .start.switched
+              if [ -f "$up/$f.previous" ]; then mv -f "$up/$f.previous" "$f.previous"; elif [ ! -f "$f" ]; then rm -f "$f.previous"; fi
+            done
+            if [ -f "$up/.encrypted-env-names" ]; then mv -f "$up/.encrypted-env-names" .encrypted-env-names; fi
+            uploaded | while IFS= read -r f; do if [ ! -e "$f" ]; then mv -f "$up/$f" "$f"; fi; done
+            for new in "$up"/*.env "$up/mask.re"; do
+              if [ -f "$new" ]; then write_over "$new" "\${new#"$up/"}"; rm -f "$new"; fi
+            done
+            uploaded | while IFS= read -r f; do mv -f "$up/$f" "$f"; done
+            rm -rf "$up"
+          }
+          (place "$1")
+          PLACE
       - id: start
         name: Start the new version
         env:
@@ -8326,7 +9631,7 @@ jobs:
           fi
           echo "Deploying \${TAG:-the new image} as $IMAGE"
           ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=10)
-          previous="$(ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'cd /srv/apps/bot && rm -f .env.previous .database.changed && if [ -f .env ]; then cp .env .env.previous && sed -n "s/^APP_IMAGE=//p" .env; fi')"
+          previous="$(ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'cd /srv/apps/bot && rm -f .database.changed && if [ -f .env ]; then cp .env .env.previous.new && mv -f .env.previous.new .env.previous || exit 1 && sed -n "s/^APP_IMAGE=//p" .env; else rm -f .env.previous; fi')"
           if [[ "$previous" == opscrew-local/* ]]; then previous=; fi
           if [[ -n "$previous" && ! "$previous" =~ ^ghcr\\.io/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]]; then previous=unknown; fi
           echo "previous=$previous" >> "$GITHUB_OUTPUT"
@@ -8433,7 +9738,7 @@ jobs:
             exec > .start.said.1 2> .start.said.2
           fi
           rm -f .start.said.1 .start.said.2
-          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
+          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env.tmp && mv -f .env.tmp .env || exit 1 && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
           docker compose up -d --no-deps --remove-orphans app
           id="$(docker compose ps -aq app | head -n 1)"
           if [ -z "$id" ]; then
@@ -8575,13 +9880,31 @@ jobs:
           set -u
           if [ ! -d "$APPS_DIR"/bot/.values.before ]; then exit 4; fi
           cd "$APPS_DIR"/bot || exit 1
+          if [ ! -s .values.before/run ]; then exit 4; fi
           if [ -z "\${1:-}" ] || [ "$(cat .values.before/run 2> /dev/null)" != "$1" ]; then exit 3; fi
-          if [ -f .values.before/app.env ]; then cp -p .values.before/app.env app.env || exit 1; else rm -f app.env || exit 1; fi
+          size_of() { echo $(($(wc -c < "$1"))); }
+          cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
+          reserve() {
+            _had="$(size_of "$2")"
+            _more=$(($(size_of "$1") - _had))
+            if [ "$_more" -le 0 ]; then return 0; fi
+            case "$2" in
+              *mask.re)
+                if [ "$_more" -lt 4 ]; then _more=4; fi
+                if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+              *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+            esac
+            cut_to "$2" "$_had"
+            return 1
+          }
+          write_over() { dd if="$1" of="$2" bs=65536 conv=notrunc 2> /dev/null && cut_to "$2" "$(size_of "$1")"; }
+          put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
+          if [ -f .values.before/app.env ]; then { { [ -f app.env ] && put_over .values.before/app.env app.env; } || mv -f .values.before/app.env app.env; } || exit 1; else rm -f app.env || exit 1; fi
           if [ -f .values.before/mask.re ] && [ -f mask.re ]; then
-            mask="$(LC_ALL=C awk 'function add(v) { if (v != "" && !(v in seen)) { seen[v] = 1; items[++n] = v } } $0 != "[^\\\\s\\\\S]" { s = $0; if (substr(s, 1, 1) == "(") s = substr(s, 2, length(s) - 2); v = ""; for (i = 1; i <= length(s); i++) { c = substr(s, i, 1); if (c == "\\\\") { v = v c substr(s, i + 1, 1); i++ } else if (c == "|") { add(v); v = "" } else v = v c }; add(v) } END { for (i = 2; i <= n; i++) { v = items[i]; for (j = i - 1; j > 0 && length(items[j]) < length(v); j--) items[j + 1] = items[j]; items[j + 1] = v }; out = ""; for (i = 1; i <= n; i++) out = out (i > 1 ? "|" : "") items[i]; printf "%s", (n > 0 ? "(" out ")" : "[^\\\\s\\\\S]") }' .values.before/mask.re mask.re)" || exit 1
-            printf '%s' "$mask" > mask.re || exit 1
+            mask="$(LC_ALL=C awk '{ sub(/\\(\\?:\\|*\\)$/, "") } function add(v) { if (v != "" && !(v in seen)) { seen[v] = 1; items[++n] = v } } $0 != "[^\\\\s\\\\S]" { s = $0; if (substr(s, 1, 1) == "(") s = substr(s, 2, length(s) - 2); v = ""; for (i = 1; i <= length(s); i++) { c = substr(s, i, 1); if (c == "\\\\") { v = v c substr(s, i + 1, 1); i++ } else if (c == "|") { add(v); v = "" } else v = v c }; add(v) } END { for (i = 2; i <= n; i++) { v = items[i]; for (j = i - 1; j > 0 && length(items[j]) < length(v); j--) items[j + 1] = items[j]; items[j + 1] = v }; out = ""; for (i = 1; i <= n; i++) out = out (i > 1 ? "|" : "") items[i]; printf "%s", (n > 0 ? "(" out ")" : "[^\\\\s\\\\S]") }' .values.before/mask.re mask.re)" || exit 1
+            (umask 077; printf '%s' "$mask" > .values.before/mask.new) && put_over .values.before/mask.new mask.re || exit 1
           elif [ -f .values.before/mask.re ]; then
-            cp -p .values.before/mask.re mask.re || exit 1
+            mv -f .values.before/mask.re mask.re || exit 1
           fi
           rm -rf .values.before
           REMOTE
@@ -8620,11 +9943,28 @@ jobs:
             ) || true
           }
           edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
+          size_of() { echo $(($(wc -c < "$1"))); }
+          cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
+          reserve() {
+            _had="$(size_of "$2")"
+            _more=$(($(size_of "$1") - _had))
+            if [ "$_more" -le 0 ]; then return 0; fi
+            case "$2" in
+              *mask.re)
+                if [ "$_more" -lt 4 ]; then _more=4; fi
+                if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+              *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+            esac
+            cut_to "$2" "$_had"
+            return 1
+          }
+          write_over() { dd if="$1" of="$2" bs=65536 conv=notrunc 2> /dev/null && cut_to "$2" "$(size_of "$1")"; }
+          put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
           values=
           if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi
           restore_values() {
             if [ -n "$values" ]; then
-              cp -p app.env.previous app.env
+              { { [ -f app.env ] && put_over app.env.previous app.env; } || mv -f app.env.previous app.env; }
               [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
             fi
           }
@@ -8641,7 +9981,7 @@ jobs:
           export APP_IMAGE
           restore_values
           {
-            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env.tmp && mv -f .env.tmp .env || exit 1
             docker compose up -d --no-deps --remove-orphans app
             id="$(docker compose ps -aq app | head -n 1)"
             if [ -z "$id" ]; then
@@ -9231,10 +10571,100 @@ deploy:
     - trap cleanup_logout EXIT
     - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched /srv/apps/bot/app.env.previous'
     - printf 'IMAGE=%s\\nMODE=%s\\n' "$APP_IMAGE" deploy > .opscrew-rollback.target
-    - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
-    - scp -P 22 -i ~/.ssh/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
-    - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
-    - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
+    - |-
+      upload_failed() {
+        _room="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'set -- $(df -Pk /srv/apps/bot | tail -n 1); rm -rf /srv/apps/bot/.upload; rm -f /srv/edge/tls/bot/*.new; if [ "\${4:-1024}" -lt 1024 ]; then echo full; fi' || true)"
+        if [ "$_room" = full ]; then printf '%s\\n' 'The disk of the app'\\''s server is full, so OpsCrew could not put the new version'\\''s files there. The version that runs there keeps its files as they were. Free some space on it (docker system df shows what Docker uses; opscrew snapshot delete removes snapshots you no longer need) or give it a larger disk, then run the deploy again.' >&2; else printf '%s\\n' 'OpsCrew could not put the new version'\\''s files on the app'\\''s server; the reason is above. The version that runs there keeps its files as they were. Run the deploy again.' >&2; fi
+        exit 1
+      }
+      ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot && rm -rf /srv/apps/bot/.upload && umask 077 && mkdir /srv/apps/bot/.upload' || upload_failed
+    - scp -P 22 -i ~/.ssh/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/.upload/" || upload_failed
+    - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/bot/.upload/app.env' || upload_failed
+    - |-
+      ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/bot' <<'PLACE' || upload_failed
+      size_of() { echo $(($(wc -c < "$1"))); }
+      cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
+      reserve() {
+        _had="$(size_of "$2")"
+        _more=$(($(size_of "$1") - _had))
+        if [ "$_more" -le 0 ]; then return 0; fi
+        case "$2" in
+          *mask.re)
+            if [ "$_more" -lt 4 ]; then _more=4; fi
+            if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+          *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+        esac
+        cut_to "$2" "$_had"
+        return 1
+      }
+      write_over() { dd if="$1" of="$2" bs=65536 conv=notrunc 2> /dev/null && cut_to "$2" "$(size_of "$1")"; }
+      put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
+      up=.upload
+      uploaded() { (cd "$up" && find . ! -type d) | sed "s,^\\./,,"; }
+      mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
+      give_back() { for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done; }
+      own_compose() {
+        if [ ! -f compose.yaml ] || [ -w compose.yaml ]; then return 0; fi
+        echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+        return 1
+      }
+      place() {
+        set -eu
+        cd "$1"
+        if grep -qs "^encryption " .snapshots/.held; then
+          echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
+          exit 1
+        fi
+        if [ -f "$up/compose.yaml" ]; then own_compose "$1" || exit 1; fi
+        values=""
+        for f in .encrypted-env-names app.env; do
+          if [ ! -f "$up/$f" ]; then continue; fi
+          values="$values $f"
+          if [ -f "$f" ]; then cp -p "$f" "$up/$f.previous"; fi
+        done
+        (cd "$up" && find . -type d) | while IFS= read -r d; do mkdir -p "$d"; done
+        uploaded | while IFS= read -r f; do
+          if [ -d "$f" ]; then
+            echo "$1/$f is a folder on the server, where this version has a file. Remove that folder, then run the deploy again." >&2
+            exit 1
+          fi
+          if [ -f "$f" ] && cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; continue; fi
+          case "$f" in */*) at="\${f%/*}" ;; *.env | mask.re) at="$f" ;; *) at=. ;; esac
+          if [ -e "$at" ] && [ ! -w "$at" ]; then
+            echo "The deploy user can not write $1/$at. Give it back to that user, then run the deploy again." >&2
+            exit 1
+          fi
+          if [ -f "$f" ]; then chmod "$(mode_of "$f")" "$up/$f"; fi
+        done
+        longer=""
+        for new in "$up"/*.env "$up/mask.re"; do
+          f="\${new#"$up/"}"
+          if [ ! -f "$new" ] || [ ! -f "$f" ]; then continue; fi
+          had="$(size_of "$f")"
+          if ! reserve "$new" "$f"; then
+            give_back
+            exit 1
+          fi
+          longer="$longer $f:$had"
+        done
+        if [ -f "$up/compose.yaml" ]; then
+          { own_compose "$1" && mv -f "$up/compose.yaml" compose.yaml; } || { give_back; exit 1; }
+        fi
+        for f in $values; do
+          rm -f .start.switched
+          if [ -f "$up/$f.previous" ]; then mv -f "$up/$f.previous" "$f.previous"; elif [ ! -f "$f" ]; then rm -f "$f.previous"; fi
+        done
+        if [ -f "$up/.encrypted-env-names" ]; then mv -f "$up/.encrypted-env-names" .encrypted-env-names; fi
+        uploaded | while IFS= read -r f; do if [ ! -e "$f" ]; then mv -f "$up/$f" "$f"; fi; done
+        for new in "$up"/*.env "$up/mask.re"; do
+          if [ -f "$new" ]; then write_over "$new" "\${new#"$up/"}"; rm -f "$new"; fi
+        done
+        uploaded | while IFS= read -r f; do mv -f "$up/$f" "$f"; done
+        rm -rf "$up"
+      }
+      (place "$1")
+      PLACE
+    - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous.new && mv -f .env.previous.new .env.previous || exit 1; else rm -f .env.previous; fi'
     - |-
       START_SCRIPT_TMP="$(umask 077 && mktemp)"
       cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"
@@ -9341,7 +10771,7 @@ deploy:
         exec > .start.said.1 2> .start.said.2
       fi
       rm -f .start.said.1 .start.said.2
-      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
+      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env.tmp && mv -f .env.tmp .env || exit 1 && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
       docker compose up -d --no-deps --remove-orphans app
       id="$(docker compose ps -aq app | head -n 1)"
       if [ -z "$id" ]; then
@@ -9525,11 +10955,28 @@ deploy:
         ) || true
       }
       edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
+      size_of() { echo $(($(wc -c < "$1"))); }
+      cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
+      reserve() {
+        _had="$(size_of "$2")"
+        _more=$(($(size_of "$1") - _had))
+        if [ "$_more" -le 0 ]; then return 0; fi
+        case "$2" in
+          *mask.re)
+            if [ "$_more" -lt 4 ]; then _more=4; fi
+            if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+          *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+        esac
+        cut_to "$2" "$_had"
+        return 1
+      }
+      write_over() { dd if="$1" of="$2" bs=65536 conv=notrunc 2> /dev/null && cut_to "$2" "$(size_of "$1")"; }
+      put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
       values=
       if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi
       restore_values() {
         if [ -n "$values" ]; then
-          cp -p app.env.previous app.env
+          { { [ -f app.env ] && put_over app.env.previous app.env; } || mv -f app.env.previous app.env; }
           [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
         fi
       }
@@ -9546,7 +10993,7 @@ deploy:
       export APP_IMAGE
       restore_values
       {
-        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env.tmp && mv -f .env.tmp .env || exit 1
         docker compose up -d --no-deps --remove-orphans app
         id="$(docker compose ps -aq app | head -n 1)"
         if [ -z "$id" ]; then
@@ -9699,10 +11146,100 @@ rollback:
     - printf 'APP_IMAGE=%s\\nPREVIOUS_IMAGE=%s\\n' "$TARGET_IMAGE" "$RUNNING_IMAGE" > rollback.env
     - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched /srv/apps/bot/app.env.previous'
     - printf 'IMAGE=%s\\nMODE=%s\\n' "$TARGET_IMAGE" rollback > .opscrew-rollback.target
-    - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
-    - scp -P 22 -i ~/.ssh/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
-    - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
-    - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
+    - |-
+      upload_failed() {
+        _room="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'set -- $(df -Pk /srv/apps/bot | tail -n 1); rm -rf /srv/apps/bot/.upload; rm -f /srv/edge/tls/bot/*.new; if [ "\${4:-1024}" -lt 1024 ]; then echo full; fi' || true)"
+        if [ "$_room" = full ]; then printf '%s\\n' 'The disk of the app'\\''s server is full, so OpsCrew could not put the new version'\\''s files there. The version that runs there keeps its files as they were. Free some space on it (docker system df shows what Docker uses; opscrew snapshot delete removes snapshots you no longer need) or give it a larger disk, then run the deploy again.' >&2; else printf '%s\\n' 'OpsCrew could not put the new version'\\''s files on the app'\\''s server; the reason is above. The version that runs there keeps its files as they were. Run the deploy again.' >&2; fi
+        exit 1
+      }
+      ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot && rm -rf /srv/apps/bot/.upload && umask 077 && mkdir /srv/apps/bot/.upload' || upload_failed
+    - scp -P 22 -i ~/.ssh/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/.upload/" || upload_failed
+    - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/bot/.upload/app.env' || upload_failed
+    - |-
+      ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/bot' <<'PLACE' || upload_failed
+      size_of() { echo $(($(wc -c < "$1"))); }
+      cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
+      reserve() {
+        _had="$(size_of "$2")"
+        _more=$(($(size_of "$1") - _had))
+        if [ "$_more" -le 0 ]; then return 0; fi
+        case "$2" in
+          *mask.re)
+            if [ "$_more" -lt 4 ]; then _more=4; fi
+            if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+          *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+        esac
+        cut_to "$2" "$_had"
+        return 1
+      }
+      write_over() { dd if="$1" of="$2" bs=65536 conv=notrunc 2> /dev/null && cut_to "$2" "$(size_of "$1")"; }
+      put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
+      up=.upload
+      uploaded() { (cd "$up" && find . ! -type d) | sed "s,^\\./,,"; }
+      mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
+      give_back() { for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done; }
+      own_compose() {
+        if [ ! -f compose.yaml ] || [ -w compose.yaml ]; then return 0; fi
+        echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+        return 1
+      }
+      place() {
+        set -eu
+        cd "$1"
+        if grep -qs "^encryption " .snapshots/.held; then
+          echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
+          exit 1
+        fi
+        if [ -f "$up/compose.yaml" ]; then own_compose "$1" || exit 1; fi
+        values=""
+        for f in .encrypted-env-names app.env; do
+          if [ ! -f "$up/$f" ]; then continue; fi
+          values="$values $f"
+          if [ -f "$f" ]; then cp -p "$f" "$up/$f.previous"; fi
+        done
+        (cd "$up" && find . -type d) | while IFS= read -r d; do mkdir -p "$d"; done
+        uploaded | while IFS= read -r f; do
+          if [ -d "$f" ]; then
+            echo "$1/$f is a folder on the server, where this version has a file. Remove that folder, then run the deploy again." >&2
+            exit 1
+          fi
+          if [ -f "$f" ] && cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; continue; fi
+          case "$f" in */*) at="\${f%/*}" ;; *.env | mask.re) at="$f" ;; *) at=. ;; esac
+          if [ -e "$at" ] && [ ! -w "$at" ]; then
+            echo "The deploy user can not write $1/$at. Give it back to that user, then run the deploy again." >&2
+            exit 1
+          fi
+          if [ -f "$f" ]; then chmod "$(mode_of "$f")" "$up/$f"; fi
+        done
+        longer=""
+        for new in "$up"/*.env "$up/mask.re"; do
+          f="\${new#"$up/"}"
+          if [ ! -f "$new" ] || [ ! -f "$f" ]; then continue; fi
+          had="$(size_of "$f")"
+          if ! reserve "$new" "$f"; then
+            give_back
+            exit 1
+          fi
+          longer="$longer $f:$had"
+        done
+        if [ -f "$up/compose.yaml" ]; then
+          { own_compose "$1" && mv -f "$up/compose.yaml" compose.yaml; } || { give_back; exit 1; }
+        fi
+        for f in $values; do
+          rm -f .start.switched
+          if [ -f "$up/$f.previous" ]; then mv -f "$up/$f.previous" "$f.previous"; elif [ ! -f "$f" ]; then rm -f "$f.previous"; fi
+        done
+        if [ -f "$up/.encrypted-env-names" ]; then mv -f "$up/.encrypted-env-names" .encrypted-env-names; fi
+        uploaded | while IFS= read -r f; do if [ ! -e "$f" ]; then mv -f "$up/$f" "$f"; fi; done
+        for new in "$up"/*.env "$up/mask.re"; do
+          if [ -f "$new" ]; then write_over "$new" "\${new#"$up/"}"; rm -f "$new"; fi
+        done
+        uploaded | while IFS= read -r f; do mv -f "$up/$f" "$f"; done
+        rm -rf "$up"
+      }
+      (place "$1")
+      PLACE
+    - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous.new && mv -f .env.previous.new .env.previous || exit 1; else rm -f .env.previous; fi'
     - |-
       START_SCRIPT_TMP="$(umask 077 && mktemp)"
       cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"
@@ -9809,7 +11346,7 @@ rollback:
         exec > .start.said.1 2> .start.said.2
       fi
       rm -f .start.said.1 .start.said.2
-      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
+      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env.tmp && mv -f .env.tmp .env || exit 1 && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
       docker compose up -d --no-deps --remove-orphans app
       id="$(docker compose ps -aq app | head -n 1)"
       if [ -z "$id" ]; then
@@ -9993,11 +11530,28 @@ rollback:
         ) || true
       }
       edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
+      size_of() { echo $(($(wc -c < "$1"))); }
+      cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
+      reserve() {
+        _had="$(size_of "$2")"
+        _more=$(($(size_of "$1") - _had))
+        if [ "$_more" -le 0 ]; then return 0; fi
+        case "$2" in
+          *mask.re)
+            if [ "$_more" -lt 4 ]; then _more=4; fi
+            if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+          *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+        esac
+        cut_to "$2" "$_had"
+        return 1
+      }
+      write_over() { dd if="$1" of="$2" bs=65536 conv=notrunc 2> /dev/null && cut_to "$2" "$(size_of "$1")"; }
+      put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
       values=
       if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi
       restore_values() {
         if [ -n "$values" ]; then
-          cp -p app.env.previous app.env
+          { { [ -f app.env ] && put_over app.env.previous app.env; } || mv -f app.env.previous app.env; }
           [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
         fi
       }
@@ -10014,7 +11568,7 @@ rollback:
       export APP_IMAGE
       restore_values
       {
-        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env.tmp && mv -f .env.tmp .env || exit 1
         docker compose up -d --no-deps --remove-orphans app
         id="$(docker compose ps -aq app | head -n 1)"
         if [ -z "$id" ]; then
@@ -10384,10 +11938,100 @@ deploy:
     - trap cleanup_logout EXIT
     - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched /srv/apps/bot/app.env.previous'
     - printf 'IMAGE=%s\\nMODE=%s\\n' "$APP_IMAGE" deploy > .opscrew-rollback.target
-    - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
-    - scp -P 22 -i ~/.ssh/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
-    - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
-    - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
+    - |-
+      upload_failed() {
+        _room="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'set -- $(df -Pk /srv/apps/bot | tail -n 1); rm -rf /srv/apps/bot/.upload; rm -f /srv/edge/tls/bot/*.new; if [ "\${4:-1024}" -lt 1024 ]; then echo full; fi' || true)"
+        if [ "$_room" = full ]; then printf '%s\\n' 'The disk of the app'\\''s server is full, so OpsCrew could not put the new version'\\''s files there. The version that runs there keeps its files as they were. Free some space on it (docker system df shows what Docker uses; opscrew snapshot delete removes snapshots you no longer need) or give it a larger disk, then run the deploy again.' >&2; else printf '%s\\n' 'OpsCrew could not put the new version'\\''s files on the app'\\''s server; the reason is above. The version that runs there keeps its files as they were. Run the deploy again.' >&2; fi
+        exit 1
+      }
+      ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot && rm -rf /srv/apps/bot/.upload && umask 077 && mkdir /srv/apps/bot/.upload' || upload_failed
+    - scp -P 22 -i ~/.ssh/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/.upload/" || upload_failed
+    - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/bot/.upload/app.env' || upload_failed
+    - |-
+      ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/bot' <<'PLACE' || upload_failed
+      size_of() { echo $(($(wc -c < "$1"))); }
+      cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
+      reserve() {
+        _had="$(size_of "$2")"
+        _more=$(($(size_of "$1") - _had))
+        if [ "$_more" -le 0 ]; then return 0; fi
+        case "$2" in
+          *mask.re)
+            if [ "$_more" -lt 4 ]; then _more=4; fi
+            if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+          *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+        esac
+        cut_to "$2" "$_had"
+        return 1
+      }
+      write_over() { dd if="$1" of="$2" bs=65536 conv=notrunc 2> /dev/null && cut_to "$2" "$(size_of "$1")"; }
+      put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
+      up=.upload
+      uploaded() { (cd "$up" && find . ! -type d) | sed "s,^\\./,,"; }
+      mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
+      give_back() { for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done; }
+      own_compose() {
+        if [ ! -f compose.yaml ] || [ -w compose.yaml ]; then return 0; fi
+        echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+        return 1
+      }
+      place() {
+        set -eu
+        cd "$1"
+        if grep -qs "^encryption " .snapshots/.held; then
+          echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
+          exit 1
+        fi
+        if [ -f "$up/compose.yaml" ]; then own_compose "$1" || exit 1; fi
+        values=""
+        for f in .encrypted-env-names app.env; do
+          if [ ! -f "$up/$f" ]; then continue; fi
+          values="$values $f"
+          if [ -f "$f" ]; then cp -p "$f" "$up/$f.previous"; fi
+        done
+        (cd "$up" && find . -type d) | while IFS= read -r d; do mkdir -p "$d"; done
+        uploaded | while IFS= read -r f; do
+          if [ -d "$f" ]; then
+            echo "$1/$f is a folder on the server, where this version has a file. Remove that folder, then run the deploy again." >&2
+            exit 1
+          fi
+          if [ -f "$f" ] && cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; continue; fi
+          case "$f" in */*) at="\${f%/*}" ;; *.env | mask.re) at="$f" ;; *) at=. ;; esac
+          if [ -e "$at" ] && [ ! -w "$at" ]; then
+            echo "The deploy user can not write $1/$at. Give it back to that user, then run the deploy again." >&2
+            exit 1
+          fi
+          if [ -f "$f" ]; then chmod "$(mode_of "$f")" "$up/$f"; fi
+        done
+        longer=""
+        for new in "$up"/*.env "$up/mask.re"; do
+          f="\${new#"$up/"}"
+          if [ ! -f "$new" ] || [ ! -f "$f" ]; then continue; fi
+          had="$(size_of "$f")"
+          if ! reserve "$new" "$f"; then
+            give_back
+            exit 1
+          fi
+          longer="$longer $f:$had"
+        done
+        if [ -f "$up/compose.yaml" ]; then
+          { own_compose "$1" && mv -f "$up/compose.yaml" compose.yaml; } || { give_back; exit 1; }
+        fi
+        for f in $values; do
+          rm -f .start.switched
+          if [ -f "$up/$f.previous" ]; then mv -f "$up/$f.previous" "$f.previous"; elif [ ! -f "$f" ]; then rm -f "$f.previous"; fi
+        done
+        if [ -f "$up/.encrypted-env-names" ]; then mv -f "$up/.encrypted-env-names" .encrypted-env-names; fi
+        uploaded | while IFS= read -r f; do if [ ! -e "$f" ]; then mv -f "$up/$f" "$f"; fi; done
+        for new in "$up"/*.env "$up/mask.re"; do
+          if [ -f "$new" ]; then write_over "$new" "\${new#"$up/"}"; rm -f "$new"; fi
+        done
+        uploaded | while IFS= read -r f; do mv -f "$up/$f" "$f"; done
+        rm -rf "$up"
+      }
+      (place "$1")
+      PLACE
+    - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous.new && mv -f .env.previous.new .env.previous || exit 1; else rm -f .env.previous; fi'
     - |-
       START_SCRIPT_TMP="$(umask 077 && mktemp)"
       cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"
@@ -10494,7 +12138,7 @@ deploy:
         exec > .start.said.1 2> .start.said.2
       fi
       rm -f .start.said.1 .start.said.2
-      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
+      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env.tmp && mv -f .env.tmp .env || exit 1 && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
       docker compose up -d --no-deps --remove-orphans app
       id="$(docker compose ps -aq app | head -n 1)"
       if [ -z "$id" ]; then
@@ -10655,11 +12299,28 @@ deploy:
         ) || true
       }
       edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
+      size_of() { echo $(($(wc -c < "$1"))); }
+      cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
+      reserve() {
+        _had="$(size_of "$2")"
+        _more=$(($(size_of "$1") - _had))
+        if [ "$_more" -le 0 ]; then return 0; fi
+        case "$2" in
+          *mask.re)
+            if [ "$_more" -lt 4 ]; then _more=4; fi
+            if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+          *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+        esac
+        cut_to "$2" "$_had"
+        return 1
+      }
+      write_over() { dd if="$1" of="$2" bs=65536 conv=notrunc 2> /dev/null && cut_to "$2" "$(size_of "$1")"; }
+      put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
       values=
       if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi
       restore_values() {
         if [ -n "$values" ]; then
-          cp -p app.env.previous app.env
+          { { [ -f app.env ] && put_over app.env.previous app.env; } || mv -f app.env.previous app.env; }
           [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
         fi
       }
@@ -10676,7 +12337,7 @@ deploy:
       export APP_IMAGE
       restore_values
       {
-        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env.tmp && mv -f .env.tmp .env || exit 1
         docker compose up -d --no-deps --remove-orphans app
         id="$(docker compose ps -aq app | head -n 1)"
         if [ -z "$id" ]; then
@@ -10808,10 +12469,100 @@ rollback:
     - printf 'APP_IMAGE=%s\\nPREVIOUS_IMAGE=%s\\n' "$TARGET_IMAGE" "$RUNNING_IMAGE" > rollback.env
     - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched /srv/apps/bot/app.env.previous'
     - printf 'IMAGE=%s\\nMODE=%s\\n' "$TARGET_IMAGE" rollback > .opscrew-rollback.target
-    - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot'
-    - scp -P 22 -i ~/.ssh/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/"
-    - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
-    - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && rm -f .env.previous && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous; fi'
+    - |-
+      upload_failed() {
+        _room="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'set -- $(df -Pk /srv/apps/bot | tail -n 1); rm -rf /srv/apps/bot/.upload; rm -f /srv/edge/tls/bot/*.new; if [ "\${4:-1024}" -lt 1024 ]; then echo full; fi' || true)"
+        if [ "$_room" = full ]; then printf '%s\\n' 'The disk of the app'\\''s server is full, so OpsCrew could not put the new version'\\''s files there. The version that runs there keeps its files as they were. Free some space on it (docker system df shows what Docker uses; opscrew snapshot delete removes snapshots you no longer need) or give it a larger disk, then run the deploy again.' >&2; else printf '%s\\n' 'OpsCrew could not put the new version'\\''s files on the app'\\''s server; the reason is above. The version that runs there keeps its files as they were. Run the deploy again.' >&2; fi
+        exit 1
+      }
+      ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'mkdir -p /srv/apps/bot && rm -rf /srv/apps/bot/.upload && umask 077 && mkdir /srv/apps/bot/.upload' || upload_failed
+    - scp -P 22 -i ~/.ssh/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -r 'opscrew/runtime/compose.yaml' "deploy@$DEPLOY_HOST:/srv/apps/bot/.upload/" || upload_failed
+    - (if [ -f "\${OPSCREW_APP_ENV:-}" ]; then cat "\${OPSCREW_APP_ENV}"; else printf '%s\\n' "\${OPSCREW_APP_ENV:-}"; fi) | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && cat > /srv/apps/bot/.upload/app.env' || upload_failed
+    - |-
+      ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'sh -s -- /srv/apps/bot' <<'PLACE' || upload_failed
+      size_of() { echo $(($(wc -c < "$1"))); }
+      cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
+      reserve() {
+        _had="$(size_of "$2")"
+        _more=$(($(size_of "$1") - _had))
+        if [ "$_more" -le 0 ]; then return 0; fi
+        case "$2" in
+          *mask.re)
+            if [ "$_more" -lt 4 ]; then _more=4; fi
+            if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+          *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+        esac
+        cut_to "$2" "$_had"
+        return 1
+      }
+      write_over() { dd if="$1" of="$2" bs=65536 conv=notrunc 2> /dev/null && cut_to "$2" "$(size_of "$1")"; }
+      put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
+      up=.upload
+      uploaded() { (cd "$up" && find . ! -type d) | sed "s,^\\./,,"; }
+      mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
+      give_back() { for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done; }
+      own_compose() {
+        if [ ! -f compose.yaml ] || [ -w compose.yaml ]; then return 0; fi
+        echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+        return 1
+      }
+      place() {
+        set -eu
+        cd "$1"
+        if grep -qs "^encryption " .snapshots/.held; then
+          echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
+          exit 1
+        fi
+        if [ -f "$up/compose.yaml" ]; then own_compose "$1" || exit 1; fi
+        values=""
+        for f in .encrypted-env-names app.env; do
+          if [ ! -f "$up/$f" ]; then continue; fi
+          values="$values $f"
+          if [ -f "$f" ]; then cp -p "$f" "$up/$f.previous"; fi
+        done
+        (cd "$up" && find . -type d) | while IFS= read -r d; do mkdir -p "$d"; done
+        uploaded | while IFS= read -r f; do
+          if [ -d "$f" ]; then
+            echo "$1/$f is a folder on the server, where this version has a file. Remove that folder, then run the deploy again." >&2
+            exit 1
+          fi
+          if [ -f "$f" ] && cmp -s "$up/$f" "$f"; then rm -f "$up/$f"; continue; fi
+          case "$f" in */*) at="\${f%/*}" ;; *.env | mask.re) at="$f" ;; *) at=. ;; esac
+          if [ -e "$at" ] && [ ! -w "$at" ]; then
+            echo "The deploy user can not write $1/$at. Give it back to that user, then run the deploy again." >&2
+            exit 1
+          fi
+          if [ -f "$f" ]; then chmod "$(mode_of "$f")" "$up/$f"; fi
+        done
+        longer=""
+        for new in "$up"/*.env "$up/mask.re"; do
+          f="\${new#"$up/"}"
+          if [ ! -f "$new" ] || [ ! -f "$f" ]; then continue; fi
+          had="$(size_of "$f")"
+          if ! reserve "$new" "$f"; then
+            give_back
+            exit 1
+          fi
+          longer="$longer $f:$had"
+        done
+        if [ -f "$up/compose.yaml" ]; then
+          { own_compose "$1" && mv -f "$up/compose.yaml" compose.yaml; } || { give_back; exit 1; }
+        fi
+        for f in $values; do
+          rm -f .start.switched
+          if [ -f "$up/$f.previous" ]; then mv -f "$up/$f.previous" "$f.previous"; elif [ ! -f "$f" ]; then rm -f "$f.previous"; fi
+        done
+        if [ -f "$up/.encrypted-env-names" ]; then mv -f "$up/.encrypted-env-names" .encrypted-env-names; fi
+        uploaded | while IFS= read -r f; do if [ ! -e "$f" ]; then mv -f "$up/$f" "$f"; fi; done
+        for new in "$up"/*.env "$up/mask.re"; do
+          if [ -f "$new" ]; then write_over "$new" "\${new#"$up/"}"; rm -f "$new"; fi
+        done
+        uploaded | while IFS= read -r f; do mv -f "$up/$f" "$f"; done
+        rm -rf "$up"
+      }
+      (place "$1")
+      PLACE
+    - ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cd /srv/apps/bot && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous.new && mv -f .env.previous.new .env.previous || exit 1; else rm -f .env.previous; fi'
     - |-
       START_SCRIPT_TMP="$(umask 077 && mktemp)"
       cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"
@@ -10918,7 +12669,7 @@ rollback:
         exec > .start.said.1 2> .start.said.2
       fi
       rm -f .start.said.1 .start.said.2
-      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
+      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env.tmp && mv -f .env.tmp .env || exit 1 && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
       docker compose up -d --no-deps --remove-orphans app
       id="$(docker compose ps -aq app | head -n 1)"
       if [ -z "$id" ]; then
@@ -11079,11 +12830,28 @@ rollback:
         ) || true
       }
       edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
+      size_of() { echo $(($(wc -c < "$1"))); }
+      cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
+      reserve() {
+        _had="$(size_of "$2")"
+        _more=$(($(size_of "$1") - _had))
+        if [ "$_more" -le 0 ]; then return 0; fi
+        case "$2" in
+          *mask.re)
+            if [ "$_more" -lt 4 ]; then _more=4; fi
+            if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+          *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+        esac
+        cut_to "$2" "$_had"
+        return 1
+      }
+      write_over() { dd if="$1" of="$2" bs=65536 conv=notrunc 2> /dev/null && cut_to "$2" "$(size_of "$1")"; }
+      put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
       values=
       if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi
       restore_values() {
         if [ -n "$values" ]; then
-          cp -p app.env.previous app.env
+          { { [ -f app.env ] && put_over app.env.previous app.env; } || mv -f app.env.previous app.env; }
           [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
         fi
       }
@@ -11100,7 +12868,7 @@ rollback:
       export APP_IMAGE
       restore_values
       {
-        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env.tmp && mv -f .env.tmp .env || exit 1
         docker compose up -d --no-deps --remove-orphans app
         id="$(docker compose ps -aq app | head -n 1)"
         if [ -z "$id" ]; then
@@ -11572,11 +13340,28 @@ keep_failed() {
   ) || true
 }
 edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
+size_of() { echo $(($(wc -c < "$1"))); }
+cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
+reserve() {
+  _had="$(size_of "$2")"
+  _more=$(($(size_of "$1") - _had))
+  if [ "$_more" -le 0 ]; then return 0; fi
+  case "$2" in
+    *mask.re)
+      if [ "$_more" -lt 4 ]; then _more=4; fi
+      if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+    *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+  esac
+  cut_to "$2" "$_had"
+  return 1
+}
+write_over() { dd if="$1" of="$2" bs=65536 conv=notrunc 2> /dev/null && cut_to "$2" "$(size_of "$1")"; }
+put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
 values=
 if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi
 restore_values() {
   if [ -n "$values" ]; then
-    cp -p app.env.previous app.env
+    { { [ -f app.env ] && put_over app.env.previous app.env; } || mv -f app.env.previous app.env; }
     [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
   fi
 }
@@ -11593,7 +13378,7 @@ APP_IMAGE="$(sed -n 's/^APP_IMAGE=//p' .env.previous)"
 export APP_IMAGE
 restore_values
 {
-  printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+  printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env.tmp && mv -f .env.tmp .env || exit 1
   docker compose up -d --no-deps --remove-orphans app
   id="$(docker compose ps -aq app | head -n 1)"
   if [ -z "$id" ]; then
@@ -11744,7 +13529,7 @@ elif mkfifo -m 600 .start.said.1 .start.said.2 2> /dev/null; then
   exec > .start.said.1 2> .start.said.2
 fi
 rm -f .start.said.1 .start.said.2
-printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
+printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env.tmp && mv -f .env.tmp .env || exit 1 && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
 docker compose up -d --no-deps --remove-orphans app
 id="$(docker compose ps -aq app | head -n 1)"
 if [ -z "$id" ]; then
@@ -11883,11 +13668,28 @@ keep_failed() {
   ) || true
 }
 edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
+size_of() { echo $(($(wc -c < "$1"))); }
+cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
+reserve() {
+  _had="$(size_of "$2")"
+  _more=$(($(size_of "$1") - _had))
+  if [ "$_more" -le 0 ]; then return 0; fi
+  case "$2" in
+    *mask.re)
+      if [ "$_more" -lt 4 ]; then _more=4; fi
+      if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+    *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+  esac
+  cut_to "$2" "$_had"
+  return 1
+}
+write_over() { dd if="$1" of="$2" bs=65536 conv=notrunc 2> /dev/null && cut_to "$2" "$(size_of "$1")"; }
+put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
 values=
 if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi
 restore_values() {
   if [ -n "$values" ]; then
-    cp -p app.env.previous app.env
+    { { [ -f app.env ] && put_over app.env.previous app.env; } || mv -f app.env.previous app.env; }
     [ ! -f .start.switched ] || mv -n .names.before .encrypted-env-names 2> /dev/null || true
   fi
 }
@@ -11904,7 +13706,7 @@ APP_IMAGE="$(sed -n 's/^APP_IMAGE=//p' .env.previous)"
 export APP_IMAGE
 restore_values
 {
-  printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+  printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env.tmp && mv -f .env.tmp .env || exit 1
   docker compose up -d --no-deps --remove-orphans app
   id="$(docker compose ps -aq app | head -n 1)"
   if [ -z "$id" ]; then
@@ -12034,7 +13836,7 @@ elif mkfifo -m 600 .start.said.1 .start.said.2 2> /dev/null; then
   exec > .start.said.1 2> .start.said.2
 fi
 rm -f .start.said.1 .start.said.2
-printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
+printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env.tmp && mv -f .env.tmp .env || exit 1 && : > .start.switched && rm -rf .values.before && rm -f .names.before && { [ ! -f .encrypted-env-names ] || mv .encrypted-env-names .names.before; }
 docker compose up -d --no-deps --remove-orphans app
 id="$(docker compose ps -aq app | head -n 1)"
 if [ -z "$id" ]; then

@@ -25,6 +25,7 @@ import {
   serviceEnvSecret,
   WORKER_DB_ENV,
 } from "./shared";
+import { PUT_OVER } from "./uploads";
 
 /** The env files the upload writes next to compose.yaml, each from its deploy secret. */
 export interface EnvFile {
@@ -90,8 +91,8 @@ export function copyServerEnvFiles(plan: DeployPlan, server: string): EnvFile[] 
 /**
  * The masking file Grafana Alloy reads on `server`: on the app's server with Grafana Cloud on
  * (`observability.grafanaCloud.enabled`) or monitoring on, from {@link appEnvFiles}; on an extra
- * server with monitoring on, from the env files it receives (`envFiles`). It is `mask.re` in the
- * app's folder `dir`, written in place (Alloy follows the file, not a rename) on the stdin of a
+ * server with monitoring on, from the env files it receives (`envFiles`). It is `file` (`mask.re`)
+ * in the folder `dir`, written in place (Alloy follows the file, not a rename) on the stdin of a
  * command `on` the machine, owner-only as the env files, right after them. It holds every value of
  * those env files of 8 characters or more (each line of a multi-line value, as the redactor's
  * literals) except the host lists ({@link HOST_LIST_NAMES}), longest first (RE2's alternation takes
@@ -106,6 +107,7 @@ export function maskFileWrite(
   envFiles: readonly EnvFile[],
   dir: string,
   on: On,
+  file = "mask.re",
 ): string[] {
   const monitored = monitoringOf(plan) !== undefined;
   const grafanaCloud = server === APP_SERVER && plan.observability?.grafanaCloud?.enabled === true;
@@ -141,9 +143,12 @@ export function maskFileWrite(
     `done <<< ${values}`,
     "mask=\"$(printf '%s' \"$parts\" | sort -rn | cut -f2- | sed 's/[][\\.*+?(){}|^$]/\\\\&/g' | paste -sd '|' -)\"",
     'if [[ -n "$mask" ]]; then mask="($mask)"; else mask=\'[^\\s\\S]\'; fi',
-    `printf '%s' "$mask" | ${on(`umask 077 && cat > ${dir}/mask.re`)}`,
+    `printf '%s' "$mask" | ${on(`umask 077 && cat > ${dir}/${file}`)}`,
   ];
 }
+
+/** In the app's folder: a new masking file, before its text goes into `mask.re`. */
+export const NEW_MASK = ".mask.new";
 
 /**
  * The deploy's masking script ({@link maskFileWrite}) as a bash script that runs on `server` (the
@@ -151,12 +156,15 @@ export function maskFileWrite(
  * the server): {@link appEnvFiles} on the app's server, the env files of the services that run
  * there on an extra one. For a change of the app's settings outside the deploy (a service's move
  * between the app's servers, a credential rotation, a rollback that puts the app's earlier values
- * back). Empty where Alloy masks no log line.
+ * back). It gives `mask.re` there its new text once the disk has the room for it ({@link PUT_OVER}),
+ * so a full disk leaves the earlier one whole and the script fails; with `file`, it only writes that
+ * file. Empty where Alloy masks no log line.
  */
 export function maskFileScript(
   plan: DeployPlan,
   server: string = APP_SERVER,
   dir: string = appDir(plan),
+  file?: string,
 ): string {
   const envFiles =
     server === APP_SERVER
@@ -168,12 +176,17 @@ export function maskFileScript(
           ...serviceEnvFiles([...servicesRunningOn(plan, server), ...standbysOn(plan, server)]),
           ...(appCopyServers(plan).includes(server) ? copyServerEnvFiles(plan, server) : []),
         ];
-  const lines = maskFileWrite(plan, server, envFiles, dir, HERE);
+  const lines = maskFileWrite(plan, server, envFiles, dir, HERE, file ?? NEW_MASK);
   if (lines.length === 0) return "";
+  const [next, mask] = [`${dir}/${NEW_MASK}`, `${dir}/mask.re`];
   const script = [
     "set -euo pipefail",
+    ...(file === undefined ? [`trap 'rm -f ${next}' EXIT`, ...PUT_OVER] : []),
     ...envFiles.map((env) => `${env.secret}="$(cat ${dir}/${env.file})"`),
     ...lines,
+    ...(file === undefined
+      ? [`if [ -f ${mask} ]; then put_over ${next} ${mask}; else mv -f ${next} ${mask}; fi`]
+      : []),
   ];
   return `${script.join("\n")}\n`;
 }

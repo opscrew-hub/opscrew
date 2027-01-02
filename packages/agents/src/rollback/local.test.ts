@@ -100,7 +100,7 @@ async function localWorld(
           ? "login"
           : script.includes("docker logout")
             ? "logout"
-            : script.includes("cp .env .env.previous")
+            : script.includes("mv -f .env.previous.new .env.previous")
               ? "keep"
               : "switch back",
     );
@@ -213,7 +213,7 @@ describe("opscrew rollback on this computer", () => {
     expect(request.details).toContain("The release command does not run.");
     // `.env` kept as `.env.previous`, then the start script in its rollback mode, logged in to GHCR.
     expect(world.events).toEqual(["approve:promote", "keep", "login", "switch", "logout"]);
-    expect(world.scripts()[0]).toContain("cp .env .env.previous");
+    expect(world.scripts()[0]).toContain("mv -f .env.previous.new .env.previous");
     expect(world.scripts()[2]).toMatch(
       new RegExp(`^set -- ${literal(shellQuote(PREVIOUS))} rollback\n`),
     );

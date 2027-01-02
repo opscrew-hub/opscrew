@@ -163,7 +163,7 @@ import {
   RETIRE_ENCRYPTED_ENV_NAMES,
 } from "./encrypted-env";
 import { forgetFilesCommands, hiddenByFilesCheck } from "./encrypted-files";
-import { maskFileScript } from "./env-files";
+import { maskFileScript, NEW_MASK } from "./env-files";
 import { gameAgentRemoval, gameAgentRestart } from "./game-agent";
 import { TARGET_TIMEOUT_SECONDS } from "./kamal-proxy";
 import {
@@ -185,6 +185,7 @@ import {
   companionServices,
   environmentName,
   healthPath,
+  INTO_ENV,
   MOVE_COPIED,
   MOVE_HELD_TEST,
   MOVE_HOLD_SENTINEL,
@@ -228,6 +229,7 @@ import {
   storageSnapshotsDir,
   vectorStays,
 } from "./snapshots";
+import { PUT_OVER } from "./uploads";
 
 /**
  * The first lines of every script (contracts/localhost.md "The script roots"): the apps' and the
@@ -350,7 +352,7 @@ const CANARY_RUN_FILE = ".canary.run";
 /**
  * The marker of a switch in the app's folder: the start script leaves it once its switch wrote
  * `.env`, from when the app's containers may run the values `app.env` holds. Every write of
- * `app.env` removes it first ({@link appEnvWrite}, and this computer's `applyLocal`): on each of
+ * `app.env` removes it first (`uploads.ts`, and this computer's `applyLocal`): on each of
  * the app's servers, the upload of this run's values before any start. The app's start script
  * removes it as well once the deploy may go on, for a start with no write of `app.env` before it
  * (this computer's rollback). A rollout of new values with the image the app already runs
@@ -390,21 +392,13 @@ function markSwitched(
     : `${marked} && ${RETIRE_ENCRYPTED_ENV_NAMES}`;
 }
 
-/**
- * The command that writes `app.env` in the app's folder `dir` from its stdin, owner-only. The
- * `app.env` it replaces stays beside it as `app.env.previous`, also owner-only, and an earlier
- * one goes when there is none, so the rollback puts back the values the running containers have
- * ({@link valuesChanged}). The marker of the last switch goes first ({@link START_SWITCHED}): no
- * container runs the new values yet.
- */
-export function appEnvWrite(dir: string): string {
-  const path = `${dir}/app.env`;
-  return `rm -f ${dir}/${START_SWITCHED} && umask 077 && { if [ -f ${path} ]; then cp -p ${path} ${path}.previous; else rm -f ${path}.previous; fi; } && cat > ${path}`;
-}
+/** Keeps `.env`, the running version's, as `.env.previous` in the app's folder: whole, or not at all. */
+export const KEEP_ENV =
+  "cp .env .env.previous.new && mv -f .env.previous.new .env.previous || exit 1";
 
 /**
  * The command a pipeline runs before it changes anything in the app's folder `dir`: the kept values
- * of the last deploy ({@link appEnvWrite}, their names too) and its marker ({@link START_SWITCHED})
+ * of the last deploy (`uploads.ts`, their names too) and its marker ({@link START_SWITCHED})
  * go. A run that then fails before it writes `app.env` has no switch and no earlier values to its
  * name, so its rollback leaves the running version and its values alone. GitHub's, Forgejo's and
  * Gitea's jobs need none: there a step tells the rollback how far the run got ({@link keepValues}).
@@ -426,7 +420,7 @@ const KEPT_RUN = "run";
 /** What {@link valuesBackCommands} exits with when the kept copy is another run's: it changed nothing. */
 export const OTHER_RUN_VALUES = 3;
 
-/** What {@link valuesBackCommands} exits with when no copy is kept there: it changed nothing. */
+/** What {@link valuesBackCommands} exits with when no whole copy is kept there: it changed nothing. */
 export const NO_KEPT_VALUES = 4;
 
 /**
@@ -450,6 +444,8 @@ export function keepValues(dir: string, plan?: Pick<DeployPlan, "environment">):
  * only at a `|` no backslash escapes.
  */
 const MASK_UNION_AWK = [
+  // The room `reserve` took at the end (`uploads.ts`), when a machine died before it was used.
+  String.raw`{ sub(/\(\?:\|*\)$/, "") }`,
   'function add(v) { if (v != "" && !(v in seen)) { seen[v] = 1; items[++n] = v } }',
   String.raw`$0 != "[^\\s\\S]" { s = $0; if (substr(s, 1, 1) == "(") s = substr(s, 2, length(s) - 2); v = "";`,
   String.raw`for (i = 1; i <= length(s); i++) { c = substr(s, i, 1); if (c == "\\") { v = v c substr(s, i + 1, 1); i++ } else if (c == "|") { add(v); v = "" } else v = v c }; add(v) }`,
@@ -458,14 +454,23 @@ const MASK_UNION_AWK = [
 ].join(" ");
 
 /**
+ * Puts the file `from` back as `to` in the app's folder, with {@link PUT_OVER}: in the file that
+ * OpsCrew's agent for the dashboard reads, and on a full disk as another file of that name.
+ */
+function putBack(from: string, to: string): string {
+  return `{ { [ -f ${to} ] && put_over ${from} ${to}; } || mv -f ${from} ${to}; }`;
+}
+
+/**
  * The script (POSIX sh, `$1` = the run's id) that puts back, in the app's folder, the values a step
  * of that run kept before the start ({@link keepValues}): `app.env` byte for byte, with its mode and
  * owner (gone when there was none), and `mask.re` as the union of the kept one and the current one
  * (Alloy follows the file, so it is written in place), which also masks values that already run
  * there, such as a copy's services'. The run's own decrypted files go ({@link forgetFilesCommands}).
- * It then removes the kept copy. A copy another run kept, or one
- * never finished, stays as it is ({@link OTHER_RUN_VALUES}), and without one nothing changes
- * ({@link NO_KEPT_VALUES}); a copy it could not put back stays too. A canary or move-waiting start
+ * It then removes the kept copy. A copy another run kept stays as it is ({@link OTHER_RUN_VALUES}).
+ * Without one nothing changes ({@link NO_KEPT_VALUES}), nor with one never finished (a full disk):
+ * the run that began it stopped there, before its files were put in place. What it could not put back stays there. A full disk stops neither
+ * `app.env` nor the names, and leaves `mask.re` whole. A canary or move-waiting start
  * doesn't mark the switch, so it leaves its run's copy there: a later run that fails before its own
  * keep only warns that the copy is not its own, and changes nothing (accepted, #331's re-review).
  */
@@ -476,18 +481,20 @@ export function valuesBackCommands(plan: DeployPlan): string[] {
     "set -u",
     `if [ ! -d ${appFolder(plan)}/${kept} ]; then exit ${NO_KEPT_VALUES}; fi`,
     `cd ${appFolder(plan)} || exit 1`,
+    `if [ ! -s ${kept}/${KEPT_RUN} ]; then exit ${NO_KEPT_VALUES}; fi`,
     `if [ -z "\${1:-}" ] || [ "$(cat ${kept}/${KEPT_RUN} 2> /dev/null)" != "$1" ]; then exit ${OTHER_RUN_VALUES}; fi`,
-    `if [ -f ${kept}/app.env ]; then cp -p ${kept}/app.env app.env || exit 1; else rm -f app.env || exit 1; fi`,
+    ...PUT_OVER,
+    `if [ -f ${kept}/app.env ]; then ${putBack(`${kept}/app.env`, "app.env")} || exit 1; else rm -f app.env || exit 1; fi`,
     ...(plan.environment?.encryptedEnvFile === undefined
       ? []
       : [
-          `if [ -f ${kept}/${ENCRYPTED_ENV_NAMES_FILE} ]; then cp -p ${kept}/${ENCRYPTED_ENV_NAMES_FILE} ${ENCRYPTED_ENV_NAMES_FILE} || exit 1; else rm -f ${ENCRYPTED_ENV_NAMES_FILE} || exit 1; fi`,
+          `if [ -f ${kept}/${ENCRYPTED_ENV_NAMES_FILE} ]; then mv -f ${kept}/${ENCRYPTED_ENV_NAMES_FILE} ${ENCRYPTED_ENV_NAMES_FILE} || exit 1; else rm -f ${ENCRYPTED_ENV_NAMES_FILE} || exit 1; fi`,
         ]),
     `if [ -f ${kept}/mask.re ] && [ -f mask.re ]; then`,
     `  mask="$(LC_ALL=C awk ${shellQuote(MASK_UNION_AWK)} ${kept}/mask.re mask.re)" || exit 1`,
-    `  printf '%s' "$mask" > mask.re || exit 1`,
+    `  (umask 077; printf '%s' "$mask" > ${kept}/mask.new) && put_over ${kept}/mask.new mask.re || exit 1`,
     `elif [ -f ${kept}/mask.re ]; then`,
-    `  cp -p ${kept}/mask.re mask.re || exit 1`,
+    `  mv -f ${kept}/mask.re mask.re || exit 1`,
     "fi",
     ...forgetFilesCommands(plan),
     `rm -rf ${kept}`,
@@ -503,9 +510,10 @@ export function valuesBackCommands(plan: DeployPlan): string[] {
  * go back with them (116).
  */
 function valuesChanged(plan: DeployPlan, server: string, preview = false): string[] {
-  const mask = maskFileScript(plan, server, ".");
+  const mask = maskFileScript(plan, server, ".", NEW_MASK);
   const encNames = plan.environment?.encryptedEnvFile !== undefined;
   return [
+    ...PUT_OVER,
     "values=",
     "if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi",
     ...(encNames
@@ -517,14 +525,19 @@ function valuesChanged(plan: DeployPlan, server: string, preview = false): strin
     '  if [ -n "$values" ]; then',
     ...(encNames
       ? [
-          "    if [ -f app.env.previous ]; then cp -p app.env.previous app.env; fi",
-          `    if [ -f ${ENCRYPTED_ENV_NAMES_FILE}.previous ]; then cp -p ${ENCRYPTED_ENV_NAMES_FILE}.previous ${ENCRYPTED_ENV_NAMES_FILE}; else rm -f ${ENCRYPTED_ENV_NAMES_FILE}; fi`,
+          `    if [ -f app.env.previous ]; then ${putBack("app.env.previous", "app.env")}; fi`,
+          `    if [ -f ${ENCRYPTED_ENV_NAMES_FILE}.previous ]; then mv -f ${ENCRYPTED_ENV_NAMES_FILE}.previous ${ENCRYPTED_ENV_NAMES_FILE}; else rm -f ${ENCRYPTED_ENV_NAMES_FILE}; fi`,
         ]
       : [
-          "    cp -p app.env.previous app.env",
+          `    ${putBack("app.env.previous", "app.env")}`,
           ...(preview ? [] : [`    [ ! -f ${START_SWITCHED} ] || ${RESTORE_ENCRYPTED_ENV_NAMES}`]),
         ]),
-    ...(mask === "" ? [] : [`    bash -c ${shellQuote(mask)} >&2`]),
+    ...(mask === ""
+      ? []
+      : [
+          `    bash -c ${shellQuote(mask)} >&2`,
+          `    if [ -f mask.re ]; then put_over ${NEW_MASK} mask.re; rm -f ${NEW_MASK}; else mv -f ${NEW_MASK} mask.re; fi`,
+        ]),
     "  fi",
     "}",
   ];
@@ -592,7 +605,7 @@ export function writeEnvKeepingExisting(
         ]
       : []),
   ];
-  return `{ ${emitLines.join(" && ")} && { [ ! -e .env ] || sed '${dropPatterns}' .env; }; } > .env.tmp && mv -f .env.tmp .env`;
+  return `{ ${emitLines.join(" && ")} && { [ ! -e .env ] || sed '${dropPatterns}' .env; }; } ${INTO_ENV}`;
 }
 
 /**
@@ -600,7 +613,7 @@ export function writeEnvKeepingExisting(
  * when the server runs behind a dynamic-VPC managed load balancer (DigitalOcean) so plain
  * `docker compose ps/exec/logs` always have the variable without needing shell exports.
  */
-export const WRITE_ENV = "printf 'APP_IMAGE=%s\\n' \"$APP_IMAGE\" > .env";
+export const WRITE_ENV = `printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" ${INTO_ENV}`;
 
 function writeEnvFor(plan: DeployPlan, server: string, base: string = WRITE_ENV): string {
   const bind = loadBalancerPrivateBind(plan, server);
@@ -1417,7 +1430,8 @@ export function recordProcesses(services: readonly string[], scaled = false): st
       ? [`  if idle_worker "$service"; then echo "$service" >> ${IDLE_PROCESSES}; continue; fi`]
       : []),
     '  if [ -n "$(docker compose ps -q "$service")" ]; then echo "$service"; fi',
-    `done > ${PREVIOUS_PROCESSES}`,
+    `done > ${PREVIOUS_PROCESSES}.new`,
+    `mv -f ${PREVIOUS_PROCESSES}.new ${PREVIOUS_PROCESSES}`,
   ];
 }
 
@@ -3264,6 +3278,46 @@ function edgePublicNetwork(plan: DeployPlan): string[] {
   ];
 }
 
+/**
+ * `put <new> <live> [<change>]` (POSIX sh): a copy of `<new>` in the edge's folder in place of the
+ * file `<live>`, whole or not at all (#789): every app on the server is served from these, and a
+ * full disk would leave a file written in place cut short. The copy is made beside it under a name
+ * no proxy includes, changed there by the function `<change>` if one is named, and renamed. Each
+ * proxy mounts the folders `sites` and `tls`, so it sees the renamed file, and only the server's
+ * own `docker compose` reads the other files.
+ */
+const PUT_BESIDE: readonly string[] = [
+  "put() {",
+  '  if cp "$1" "$2.new" && { [ -z "${3:-}" ] || "$3" "$2.new"; } && mv -f "$2.new" "$2"; then return 0; fi',
+  '  rm -f "$2.new" "$2.new.upstreams"',
+  "  return 1",
+  "}",
+];
+
+/**
+ * Before the edge step changes anything: whether the disk has room for its files, once new and once
+ * for the copies it keeps of the earlier ones. The files belong together (a site names its
+ * certificate), so a disk that fills up between two of them would break the edge's next reload.
+ */
+function edgeRoom(
+  plan: DeployPlan,
+  more: readonly string[],
+  restoreRoute: readonly string[],
+): string[] {
+  const room = `${EDGE}/.room-${plan.app.name}`;
+  const files = ["edge", ...more].join(" ");
+  return [
+    `  rm -rf ${room}`,
+    `  if ! (umask 077 && mkdir -p ${room}/new ${room}/kept && cp -R ${files} ${room}/new/ && cp -R ${files} ${room}/kept/); then`,
+    `    rm -rf ${room}`,
+    ...restoreRoute.map((line) => `    ${line}`),
+    `    echo ${shellQuote("The server's disk is full, so its shared edge and this app's site stay as they were. Free some space on it (docker system df shows what Docker uses) or give it a larger disk, then run the deploy again.")}`,
+    "    exit 1",
+    "  fi",
+    `  rm -rf ${room}`,
+  ];
+}
+
 function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
   const hasWebSite = linuxGsmOf(plan) === undefined && webProcessOf(plan) !== undefined;
   const publicPages = publicAdminPortsOf(plan);
@@ -3352,7 +3406,7 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
   const stamp = (key: string, file: string) => `sed -n 's/^${key}: //p' ${file}`;
   /** Puts `previous` back as `file`, or removes `file` when it had none. */
   const restore = (previous: string, file: string) =>
-    `if [ -f ${previous} ]; then cp ${previous} ${file}; else rm -f ${file}; fi`;
+    `if [ -f ${previous} ]; then mv -f ${previous} ${file}; else rm -f ${file}; fi`;
   /**
    * The app's previous route, site, additions and TLS files back, indented by `pad`: restores the
    * route on this app's kamal-proxy to `$old` (if rolling had a previous container) BEFORE putting
@@ -3408,9 +3462,10 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
     ].map((line) => `${pad}${line}`);
   /** After a switch: the server's previous edge file back, which starts its proxy again. */
   const restoreEdge = (pad: string) =>
-    [`cp ${PREVIOUS_EDGE} ${EDGE}/compose.yaml`, "edge up -d --wait --remove-orphans || true"].map(
-      (line) => `${pad}${line}`,
-    );
+    [
+      `mv -f ${PREVIOUS_EDGE} ${EDGE}/compose.yaml`,
+      "edge up -d --wait --remove-orphans || true",
+    ].map((line) => `${pad}${line}`);
   const certbot =
     !local && proxy !== "caddy" && o.certbot !== undefined && o.certbot.hosts.length > 0;
   /** A one-off container of the edge's certbot service. */
@@ -3419,41 +3474,31 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
   const deployUser =
     proxy === "nginx" || (proxy === "openlitespeed" && !local)
       ? [
-          `  printf 'OPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n' "$(id -u)" "$(id -g)" > ${EDGE}/.env`,
+          `  printf 'OPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n' "$(id -u)" "$(id -g)" > ${EDGE}/.env.new`,
+          `  mv -f ${EDGE}/.env.new ${EDGE}/.env`,
         ]
       : [];
-  const filterUpstreams = edgeAutoscaleCopies(plan);
-  const installSiteFiles = (httpOnly: boolean) => {
-    const suffix = httpOnly ? `http.${ext}` : ext;
-    return [
-      ...(hasWebSite || proxy !== "openlitespeed"
-        ? [`    cp edge/sites/${app}.${suffix} ${site}`]
-        : []),
-      ...adminOlsVhosts.map(
-        (vhost) => `    cp edge/sites/${vhost}.${suffix} ${EDGE}/sites/${vhost}.vhconf`,
-      ),
-      ...(filterUpstreams ? [`    filter_active_upstreams ${site}`] : []),
-    ];
-  };
+  const filter = edgeAutoscaleCopies(plan) ? " filter_active_upstreams" : "";
+  /** The app's uploaded site files in place. */
+  const putSites = (suffix: string) => [
+    ...(hasWebSite || proxy !== "openlitespeed"
+      ? [`  put edge/sites/${app}.${suffix} ${site}${filter}`]
+      : []),
+    ...adminOlsVhosts.map(
+      (vhost) => `  put edge/sites/${vhost}.${suffix} ${EDGE}/sites/${vhost}.vhconf`,
+    ),
+  ];
   const installSite = certbot
     ? [
         `  if ${certbotRun(`--entrypoint test certbot -f ${certbotLive(app)}/fullchain.pem`)}; then`,
-        ...installSiteFiles(false),
+        ...putSites(ext).map((line) => `  ${line}`),
         "    first=0",
         "  else",
-        ...installSiteFiles(true),
+        ...putSites(`http.${ext}`).map((line) => `  ${line}`),
         "    first=1",
         "  fi",
       ]
-    : [
-        ...(hasWebSite || proxy !== "openlitespeed"
-          ? [`  cp edge/sites/${app}.${ext} ${site}`]
-          : []),
-        ...adminOlsVhosts.map(
-          (vhost) => `  cp edge/sites/${vhost}.${ext} ${EDGE}/sites/${vhost}.vhconf`,
-        ),
-        ...(filterUpstreams ? [`  filter_active_upstreams ${site}`] : []),
-      ];
+    : putSites(ext);
   let certificate: string[] = [];
   if (certbot && o.certbot !== undefined) {
     const hosts = o.certbot.hosts;
@@ -3487,11 +3532,7 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
       "    exit 1",
       "  fi",
       `  ${certbotRun(`--entrypoint sh certbot -c ${shellQuote(certbotRenewBefore(app))}`)}`,
-      ...(hasWebSite || proxy !== "openlitespeed" ? [`  cp edge/sites/${app}.${ext} ${site}`] : []),
-      ...adminOlsVhosts.map(
-        (vhost) => `  cp edge/sites/${vhost}.${ext} ${EDGE}/sites/${vhost}.vhconf`,
-      ),
-      ...(filterUpstreams ? [`  filter_active_upstreams ${site}`] : []),
+      ...putSites(ext),
       `  if ! ${RELOAD[proxy]}; then`,
       `    if [ -f ${PREVIOUS_EDGE} ]; then`,
       ...restoreFiles("      "),
@@ -3499,11 +3540,11 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
       `      ${sayFrom(plan, (from) => switchFailed(plan, from))}`,
       `    elif [ "$first" -eq 0 ] && [ -f ${PREVIOUS_SITE} ]; then`,
       ...restoreRoute.map((line) => `      ${line}`),
-      `      cp ${PREVIOUS_SITE} ${site}`,
+      `      mv -f ${PREVIOUS_SITE} ${site}`,
       `      ${RELOAD[proxy]} || true`,
       "    else",
       ...restoreRoute.map((line) => `      ${line}`),
-      `      cp edge/sites/${app}.http.${ext} ${site}`,
+      `      put edge/sites/${app}.http.${ext} ${site}`,
       `      ${RELOAD[proxy]} || true`,
       "    fi",
       `    echo ${shellQuote(tlsSiteFailed(plan))}`,
@@ -3516,6 +3557,8 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
     `mkdir -p ${EDGE}/sites ${EDGE}/tls`,
     "(",
     `  ${takeEdgeLock(plan)}`,
+    ...PUT_BESIDE.map((line) => `  ${line}`),
+    ...edgeRoom(plan, o.additions ? [`additions.${proxy}`] : [], restoreRoute),
     `  docker network inspect ${EDGE_PROJECT} > /dev/null 2>&1 || docker network create ${EDGE_PROJECT} > /dev/null`,
     ...(hasPublicNativeAdminPage(plan)
       ? [
@@ -3546,15 +3589,15 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
     `  if [ -n "$proxy" ] && [ "$proxy" != ${proxy} ]; then`,
     `    ${sayFrom(plan, (from) => switchNotice(plan, from))}`,
     `    cp ${EDGE}/compose.yaml ${PREVIOUS_EDGE}`,
-    `    cp ${edgeUpload} ${EDGE}/compose.yaml`,
+    `    put ${edgeUpload} ${EDGE}/compose.yaml`,
     '  elif [ "$uploaded" -gt "${current:-0}" ]; then',
-    `    cp ${edgeUpload} ${EDGE}/compose.yaml`,
+    `    put ${edgeUpload} ${EDGE}/compose.yaml`,
     `    echo "OpsCrew's shared edge on this server is now version $uploaded."`,
     // The same version with other content: how the server's apps are served changed (they all are
     // served the same way, the host plan refuses anything else), or Cloudflare's addresses did, so
     // this app's copy is the one.
     `  elif [ "$uploaded" -eq "\${current:-0}" ] && ! cmp -s ${edgeUpload} ${EDGE}/compose.yaml; then`,
-    `    cp ${edgeUpload} ${EDGE}/compose.yaml`,
+    `    put ${edgeUpload} ${EDGE}/compose.yaml`,
     `    echo "OpsCrew's shared edge on this server now has this app's settings (its ports, and the Cloudflare addresses it trusts)."`,
     '  elif [ "$uploaded" -lt "${current:-0}" ]; then',
     `    echo "The server's shared edge (version $current) is newer than this app's ($uploaded), so it stays."`,
@@ -3564,7 +3607,7 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
       : []),
     ...(caddyDnsModule(plan) !== undefined
       ? [
-          `  if [ -f edge/Dockerfile.caddy ]; then cp edge/Dockerfile.caddy ${EDGE}/Dockerfile.caddy; fi`,
+          `  if [ -f edge/Dockerfile.caddy ]; then put edge/Dockerfile.caddy ${EDGE}/Dockerfile.caddy; fi`,
         ]
       : []),
     // Each file the server has is kept as `<file>.previous` (a stale one goes when it has none),
@@ -3634,11 +3677,11 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
           `    rm -f ${PREVIOUS_SITE}.$f`,
           `    if [ -f ${EDGE}/sites/${app}.$f ]; then cp ${EDGE}/sites/${app}.$f ${PREVIOUS_SITE}.$f; fi`,
           "  done",
-          `  cp ${OPENLITESPEED_SITE_FILES.map((f) => `edge/sites/${app}.${f}`).join(" ")} ${EDGE}/sites/`,
+          `  for f in ${shared}; do put edge/sites/${app}.$f ${EDGE}/sites/${app}.$f; done`,
         ]),
     `  if [ -f ${additions} ]; then cp ${additions} ${PREVIOUS_ADDITIONS}; fi`,
     ...installSite,
-    o.additions ? `  cp additions.${proxy} ${additions}` : `  rm -f ${additions}`,
+    o.additions ? `  put additions.${proxy} ${additions}` : `  rm -f ${additions}`,
     ...(replacesCertificate ? [`  if [ -d ${marker} ]; then ${NEW_CERTIFICATE}=yes; fi`] : []),
     `  if ! edge up -d --wait --remove-orphans || ! ${replacesCertificate ? CADDY_RELOAD_FILES : RELOAD[proxy]}; then`,
     ...restoreFiles("    "),
@@ -5603,10 +5646,10 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
     ...(canary ? [...canaryPercentCheck(), ...closedCanaryRefusal(plan)] : []),
     ...(canary
       ? [
-          'if [ "$_ctrl_rb" != 1 ] && [ "$MODE" != canary ]; then rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi; fi',
+          `if [ "$_ctrl_rb" != 1 ] && [ "$MODE" != canary ]; then if [ -f .env ]; then ${KEEP_ENV}; else rm -f .env.previous; fi; fi`,
         ]
       : [
-          'if [ "$_ctrl_rb" != 1 ]; then rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi; fi',
+          `if [ "$_ctrl_rb" != 1 ]; then if [ -f .env ]; then ${KEEP_ENV}; else rm -f .env.previous; fi; fi`,
         ]),
     'export APP_IMAGE="$target"',
     'RUN_IMAGE="$target"',

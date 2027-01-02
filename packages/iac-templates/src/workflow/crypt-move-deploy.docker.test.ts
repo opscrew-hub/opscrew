@@ -73,6 +73,16 @@ function writeVersion(dir: string, plan: DeployPlan): void {
     join(dir, "upload.sh"),
     [...env, "export GITHUB_RUN_ID=1 GITHUB_STEP_SUMMARY=/tmp/summary", step.run, ""].join("\n"),
   );
+  // The upload's last part alone, as in a run that checked and sent its files before the move.
+  const lines = step.run.split("\n");
+  const from = lines.findIndex((line) => line.includes("<<'PLACE'"));
+  if (from < 0) throw new Error("The upload puts nothing in place.");
+  const place = lines.slice(from, lines.indexOf("PLACE", from) + 1);
+  const opts = lines.filter((line) => line.startsWith("ssh_opts=") || line.startsWith("dir="));
+  write(
+    join(dir, "place.sh"),
+    [...env, "upload_failed() { exit 1; }", ...opts, ...place, ""].join("\n"),
+  );
   write(join(dir, "start.sh"), `${switchCommands(plan, []).join("\n")}\n`);
 }
 
@@ -220,10 +230,22 @@ for way in ${WAYS.join(" ")}; do
   deploy "plain-$way" "after a take-back"
 
   must "the move in" move in
-  # The older version's files don't land any more, whatever its upload has checked already.
-  if as_deploy "cp /w/plain-$way/opscrew/runtime/compose.yaml /srv/apps/shop/" 2>/dev/null; then
-    echo "$way: the older compose.yaml went over the new one" >&2; exit 1
-  fi
+  # The older version's files don't land any more, whatever its upload has checked and sent already:
+  # for the move's hold, and without it for the file's owner.
+  sum="$(sha256sum /srv/apps/shop/compose.yaml)"
+  for guard in hold owner; do
+    as_deploy "mkdir -p /srv/apps/shop/.upload && cp /w/plain-$way/opscrew/runtime/compose.yaml /srv/apps/shop/.upload/"
+    if [ "$guard" = owner ]; then mv /srv/apps/shop/.snapshots/.held /tmp/held; fi
+    if as_deploy "cd /w/plain-$way && bash place.sh" > /tmp/place.log 2>&1; then
+      echo "$way: the older compose.yaml went over the new one" >&2; exit 1
+    fi
+    if [ "$guard" = owner ]; then mv /tmp/held /srv/apps/shop/.snapshots/.held; fi
+    [ "$sum" = "$(sha256sum /srv/apps/shop/compose.yaml)" ] || { echo "$way: compose.yaml changed" >&2; exit 1; }
+    case "$guard:$(cat /tmp/place.log)" in
+      hold:*"moved into its encrypted volume"* | owner:*"is not the deploy user's"*) echo "$way STOPPED by the $guard" ;;
+      *) cat /tmp/place.log >&2; exit 1 ;;
+    esac
+  done
   if upload "plain-$way"; then echo "$way: the older version's upload wasn't held" >&2; exit 1; fi
   echo "$way HELD $(cut -d ' ' -f 1 /srv/apps/shop/.snapshots/.held)"
   deploy "crypt-$way" "after the move in"
@@ -277,6 +299,8 @@ describe.skipIf(reason !== undefined)("the deploys around a move into the encryp
         WAYS.flatMap((way) =>
           [
             "DEPLOYED after a take-back: kept",
+            "STOPPED by the hold",
+            "STOPPED by the owner",
             "HELD encryption",
             "DEPLOYED after the move in: kept",
             "DEPLOYED once more: kept",

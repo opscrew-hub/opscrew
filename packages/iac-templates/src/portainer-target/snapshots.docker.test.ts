@@ -24,6 +24,9 @@
  * leftovers were removed; the container had no network, the service kept running untouched with its
  * data, and no log holds a password.
  *
+ * A release whose snapshots volume has less than 1 GiB (#789): each part and the finalizer, on their
+ * own images, end well, the finalizer's log warns, and nothing is left in the volume.
+ *
  * It pulls the pinned images and fetches age from GitHub, so it runs only with
  * OPSCREW_DOCKER_TESTS=1. It removes its containers and volumes, and the images it pulled.
  */
@@ -227,6 +230,72 @@ afterAll(() => {
   spawnSync("docker", ["volume", "rm", RESTORED_VOLUME]);
   for (const ref of pulled) spawnSync("docker", ["image", "rm", ref]);
 }, 300_000);
+
+describe.skipIf(reason !== undefined)("a release's snapshot on Docker with too little room", () => {
+  it("is left out with a warning", { timeout: 600_000 }, () => {
+    const name = `${PROJECT}-full`;
+    const volume = `${name}_snapshots`;
+    const images = [IMAGES.postgres.ref, IMAGES.valkey.ref, IMAGES.python.ref, IMAGES.busybox.ref];
+    for (const ref of images) {
+      if (spawnSync("docker", ["image", "inspect", ref]).status !== 0) pulled.push(ref);
+    }
+    const filled = fillPortainerStack(renderPortainerStack(plan(), testContext()).content, IMAGE);
+    const stack = parse(filled) as { services: Record<string, Service> };
+    const parts = ["snapshot-db", "snapshot-queue", "snapshot-sqlite", "snapshot"];
+    const services = Object.fromEntries(
+      parts.map((part) => {
+        const { depends_on: _, ...service } = stack.services[part] as Service;
+        return [part, service];
+      }),
+    );
+    const folder = mkdtempSync(join(tmpdir(), "opscrew-portainer-full-"));
+    const compose = (args: string[]) =>
+      spawnSync("docker", ["compose", "-p", name, ...args], {
+        cwd: folder,
+        encoding: "utf8",
+        timeout: 300_000,
+      });
+    try {
+      // A disk of 64 MB, which stays there while the container that holds it runs.
+      docker([
+        ...["volume", "create", "--driver", "local", "--opt", "type=tmpfs"],
+        ...["--opt", "device=tmpfs", "--opt", "o=size=64m", volume],
+      ]);
+      docker([
+        ...["run", "-d", "--name", `${name}-holder`, "-v", `${volume}:/snapshots`],
+        ...[IMAGES.busybox.ref, "sh", "-c"],
+        `echo ghcr.io/acme/shop@sha256:${"0a".repeat(32)} > /snapshots/.running; sleep 600`,
+      ]);
+      const volumes = {
+        snapshots: { external: true, name: volume },
+        db_data: {},
+        queue_data: {},
+        sqlite: {},
+      };
+      writeFileSync(
+        join(folder, "compose.yaml"),
+        stringify({ name, services, networks: { internal: {} }, volumes }),
+      );
+      const variables = ["DB_USER", "DB_NAME", "DB_PASSWORD", "SVC_QUEUE_PASSWORD"];
+      writeFileSync(join(folder, ".env"), variables.map((one) => `OPSCREW_${one}=app\n`).join(""));
+      for (const part of parts) {
+        const { status, stdout, stderr } = compose(["run", "--rm", "-T", "--no-deps", part]);
+        expect(status, `${part}: ${stdout}${stderr}`).toBe(0);
+        expect(stderr, part).toContain(
+          part === "snapshot"
+            ? "this release goes on without a snapshot of the data"
+            : `too little free space to copy ${part.slice("snapshot-".length)}`,
+        );
+      }
+      expect(docker(["exec", `${name}-holder`, "ls", "-A", "/snapshots"])).toBe(".running");
+    } finally {
+      compose(["down", "-v", "--remove-orphans", "-t", "1"]);
+      spawnSync("docker", ["rm", "-f", "-v", `${name}-holder`]);
+      spawnSync("docker", ["volume", "rm", volume]);
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+});
 
 describe.skipIf(reason !== undefined)(
   "Portainer's snapshots on Docker",

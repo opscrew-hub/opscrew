@@ -559,7 +559,7 @@ describe("when gameServer.agent is enabled", () => {
     const wf = workflowWithScripts(plan, testContext()).content;
     expect(wf).toContain(GAME_AGENT_URL_VARIABLE);
     expect(wf).toContain(GAME_AGENT_TOKEN_SECRET);
-    expect(wf).toContain(`umask 077 && cat > /srv/apps/shop/${GAME_AGENT_ENV_FILE}`);
+    expect(wf).toContain(`umask 077 && cat > /srv/apps/shop/.upload/${GAME_AGENT_ENV_FILE}`);
     expect(wf).toContain(
       "mkdir -p game-data/data game-data/data/world game-backups/worlds game-control/data",
     );

@@ -80,11 +80,6 @@ function scriptOf(
   return { run, end, body, script: `${body.join("\n")}\n` };
 }
 
-/** True when {@link moveLongRuns} moves `step`'s script to a file, where no expression may stay. */
-export function runsFromFile(step: readonly string[]): boolean {
-  return (scriptOf(step)?.script.length ?? 0) > MAX_RUN_LENGTH;
-}
-
 /**
  * Moves each `run: |` script of a job's `steps` (the step lines {@link run} and the job's steps
  * write: `- …` starts a step, `  key: …` is one of its keys, a script's lines are indented by four)
