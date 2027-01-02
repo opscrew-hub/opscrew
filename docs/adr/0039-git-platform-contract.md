@@ -58,6 +58,10 @@ strictly scoped to the fields that have live readers today.
   `GitPlatformClient.limitRepositorySecrets?` (makes and limits the place of secrets that belong to
   no environment) and `GitPlatformClient.authorisePool?` (lets one pipeline use the user's agent
   pool).
+- #799 adds the text of a change request, so that a push brings OpsCrew's part up to date and keeps
+  the user's: `GitPlatformDefinition.changeRequestText` (required: the longest text, how a line stays
+  invisible, and whether `<details>` folds) and `GitPlatformChangeRequest.body?`, the open one's whole
+  text, absent when the platform gave none or only its start.
 
 ## Amendment: three homes for a Git host's facts (2026-12-27, feature 119)
 
