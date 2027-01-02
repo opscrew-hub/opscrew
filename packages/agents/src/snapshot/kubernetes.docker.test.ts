@@ -169,10 +169,14 @@ describe.skipIf(SKIP !== undefined)("the snapshots of a database in a real clust
 
   beforeAll(async () => {
     cluster = await startK3s();
-    cluster.kubectl(
-      ["apply", "-f", "-"],
-      JSON.stringify({ apiVersion: "v1", kind: "List", items: PLACE }),
-    );
+    // The Pod is refused until its new namespace has its service account.
+    await until("the bucket's server", () => {
+      cluster.kubectl(
+        ["apply", "-f", "-"],
+        JSON.stringify({ apiVersion: "v1", kind: "List", items: PLACE }),
+      );
+      return true;
+    });
     deps = await createTestPhaseDeps({
       approvalHandler: new ScriptedApprovalHandler(() => true),
       runner: gitRemote(),
