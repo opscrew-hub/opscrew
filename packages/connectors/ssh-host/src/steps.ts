@@ -220,6 +220,7 @@ import {
   serverFirewallRulesFile,
 } from "./server-firewall";
 import { APT_FUNCTIONS, buildScript, type ScriptParams, shellQuote } from "./shell";
+import { signedReleasesStepScripts } from "./signed-releases";
 import {
   SSH_FIREWALL_FUNCTIONS,
   SSH_FIREWALL_RULES,
@@ -6529,6 +6530,8 @@ export function stepScripts(plan: HostPlan, step: HostStep): StepScripts {
       return steamGuardStepScripts(step);
     case "deploy-secrets":
       return deploySecretsStepScripts(step);
+    case "signed-releases":
+      return signedReleasesStepScripts(step);
     case "mailcow-install":
     case "mailcow-admin":
     case "mailcow-open":

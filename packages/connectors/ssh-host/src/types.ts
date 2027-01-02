@@ -28,7 +28,8 @@ export const HOST_PLAN_SCHEMA_VERSION = 1;
  * `planUptimeReport` (and removed by a teardown or an undo). `data-volume` is planned by
  * `planDataVolume` alone: a storage server's volume, or the user's folder for it (feature 076);
  * `storage` by `planStorage` alone: the storage server's SFTP login and storage edge, after it.
- * `deploy-secrets` is planned by `planDeploySecrets` alone (feature 122).
+ * `deploy-secrets` is planned by `planDeploySecrets` alone (feature 122), and `signed-releases` by
+ * `planSignedReleases` and `planSignedReleasesRemoval` (feature 123).
  */
 export const HOST_STEP_IDS = [
   "package-repair",
@@ -80,6 +81,7 @@ export const HOST_STEP_IDS = [
   "linuxgsm",
   "steam-login",
   "deploy-secrets",
+  "signed-releases",
   "mailcow-install",
   "mailcow-admin",
   "mailcow-open",

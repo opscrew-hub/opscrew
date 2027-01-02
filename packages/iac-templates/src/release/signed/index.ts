@@ -3,7 +3,7 @@
  * ADR 0048): the program (`program.ts`), the files the approved plan writes for it, the timer that starts
  * it, and the tag it takes for a release.
  */
-import { type DeployPlan, signingKeyBody } from "@opscrew/plan-schema";
+import { type DeployPlan, type SigningKey, signingKeyBody } from "@opscrew/plan-schema";
 import { BUILD_MEMORY_MB } from "../build";
 import { SIGNED_RELEASE_PROGRAM } from "./program";
 import { signedRunPath } from "./run";
@@ -42,6 +42,17 @@ function signedReleases(plan: DeployPlan) {
   return signed;
 }
 
+const lines = (all: readonly string[]) => `${all.join("\n")}\n`;
+
+/**
+ * Who may release, as OpenSSH's list of allowed signers. `git` is the namespace of Git's signatures: one
+ * that the key made for something else is no release.
+ */
+export const allowedSigners = (keys: readonly SigningKey[]): string =>
+  lines(
+    keys.map(({ name, publicKey }) => `${name} namespaces="git" ${signingKeyBody(publicKey)}`),
+  );
+
 /**
  * The files of {@link signedReleaseDir} that the approved plan writes, each by its name there. The read
  * key (`read_key`) is made on the server, and the last number (`number`) begins at 0 with each new
@@ -57,12 +68,8 @@ export function signedReleaseFiles(
   if (server.knownHosts.length === 0 || !server.knownHosts.every((line) => KNOWN_HOST.test(line))) {
     throw new Error("not a list of SSH host keys");
   }
-  const lines = (all: readonly string[]) => `${all.join("\n")}\n`;
   return {
-    // `git` is the namespace of Git's signatures: one that the key made for something else is no release.
-    allowed_signers: lines(
-      keys.map(({ name, publicKey }) => `${name} namespaces="git" ${signingKeyBody(publicKey)}`),
-    ),
+    allowed_signers: allowedSigners(keys),
     known_hosts: lines(server.knownHosts),
     settings: lines([
       `repository=${server.repository}`,
