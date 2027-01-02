@@ -444,6 +444,23 @@ describe.skipIf(!findExecutable("git"))("provision for a Kubernetes cluster", ()
     expect(file).toContain("persistentvolumeclaims");
   });
 
+  it.each([
+    ["with --plan-only", ["statefulsets"], true, /Run `opscrew provision` without --plan-only/],
+    ["when the login lacks more than a database's rights", ["secrets"], false, /Role/],
+  ])("leaves the rights' file alone %s", async (_when, deniedResources, planOnly, hint) => {
+    const { deps, services } = await kubernetesProject({
+      plan: testKubernetesPlan({ database: { sizeGb: 10 } }),
+      cluster: new FakeK8sCluster({ namespace: "shop-prod", deniedResources }),
+    });
+    const file = join(deps.paths.root, "opscrew/k8s/bootstrap-rbac.yaml");
+    await mkdir(join(file, ".."), { recursive: true });
+    await writeFile(file, "the user's own\n");
+    await expect(
+      runProvision(deps, { publicImage: true, planOnly, services }),
+    ).rejects.toMatchObject({ hint: expect.stringMatching(hint) });
+    expect(await readFile(file, "utf8")).toBe("the user's own\n");
+  });
+
   it("points the domain at the Ingress controller, in no committed file, once it has an address", async () => {
     const plan = onCloudflare();
     const make = (ingressAddress?: { ip: string }) =>

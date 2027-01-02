@@ -10,9 +10,10 @@ import {
   assertNamespaceRbac,
   assertNoGitOps,
   assertOwnResources,
+  checkNamespaceRbac,
   requiredRbacRules,
 } from "@opscrew/connector-kubernetes";
-import { OpsCrewError, writeFileAtomic } from "@opscrew/core";
+import { OpsCrewError, readTextIfExists, writeFileAtomic } from "@opscrew/core";
 import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import {
   k8sAppSecretName,
@@ -50,7 +51,7 @@ import {
   setPlatformDeploySecrets,
   setupGitPlatform,
 } from "./git-platform";
-import { appSetUp, onlyPlans, requireKnownValues, requireNewestValues } from "./known-values";
+import { appSetUp, onlyPlans, requireNewestValues } from "./known-values";
 import { type KubernetesOutcome, provisionKubernetes } from "./kubernetes";
 import {
   type ResolvedK8sClient,
@@ -70,6 +71,7 @@ import {
 import { type WorkflowLogin, workflowLogin } from "./kubernetes-login";
 import { dockerfileUid, renderAppManifests } from "./kubernetes-manifests";
 import { pullSecret } from "./kubernetes-registry";
+import { requireClusterValues } from "./kubernetes-values";
 import { follows } from "./plan-steps";
 import { platformSecretsScope } from "./platform-environment";
 import { workflowPushPaths } from "./push-paths";
@@ -158,7 +160,7 @@ export async function provisionKubernetesApp(
       : await setupCloudflare(deps, plan, services);
   ({ plan } = withLearnedZone(deps, plan, cloudflare, command));
   const resolved = await resolveK8sClient(deps, plan, services.kubernetes);
-  await checkNamespace(deps, plan, options, resolved);
+  await checkNamespace(deps, plan, options, resolved, command);
   await requireAppValues(deps, plan, options, { repository, resolved, command });
   const login = stores ? await pipelineLogin(deps, plan, options, resolved) : undefined;
   const pull = await pullSecret(deps, plan, {
@@ -338,26 +340,7 @@ async function requireAppValues(
   const { repository, resolved, command } = input;
   const mayRefuse = onlyPlans(options);
   const look = { again: command, planOnly: options.planOnly, mayRefuse };
-  const known = (await readKubernetesRecord(deps.paths)) !== undefined;
-  await requireKnownValues(deps, plan, {
-    ...look,
-    host: "your cluster",
-    ...(known && { known: true }),
-    // A database's Secret stays with its volume, also when the app is gone: new passwords wouldn't
-    // open what is in there.
-    there: async () => {
-      const names = [
-        k8sAppSecretName(plan),
-        ...kubernetesDatabases(plan).map((service) => k8sDatabaseName(plan, service)),
-      ];
-      for (const name of names) {
-        const secret = { apiVersion: "v1", kind: "Secret", name };
-        const { namespace } = kubernetesTarget(plan);
-        if ((await resolved.client.getResource(namespace, secret)) !== undefined) return true;
-      }
-      return false;
-    },
-  });
+  await requireClusterValues(deps, plan, resolved.client, look);
   const { github } = repository;
   if (github === undefined || options.secrets === false) return;
   await requireNewestValues(deps, plan, github, {
@@ -376,6 +359,7 @@ async function checkNamespace(
   plan: DeployPlan,
   options: ProvisionOptions,
   { client }: ResolvedK8sClient,
+  command: string,
 ): Promise<void> {
   const { namespace, hpa } = kubernetesTarget(plan);
   const databases = kubernetesDatabases(plan).length > 0;
@@ -388,12 +372,20 @@ async function checkNamespace(
       { bootstrapFile: bootstrap.path },
     );
   } catch (error) {
-    // The error names this file, which may be from before the plan had a database.
-    if (databases) {
-      await writeFileAtomic(join(deps.paths.root, bootstrap.path), bootstrap.content, {
-        mode: 0o644,
+    const withoutDatabases = requiredRbacRules({ includeMetrics: hpa !== undefined });
+    const rest = databases && (await checkNamespaceRbac(client, namespace, withoutDatabases));
+    if (rest === false || !rest.ok) throw error;
+    // Only the database's rights are missing. The error names this file, which may be older.
+    const file = join(deps.paths.root, bootstrap.path);
+    if ((await readTextIfExists(file)) === bootstrap.content) throw error;
+    if (options.planOnly === true) {
+      const { code, message, hint } = error as OpsCrewError;
+      throw new OpsCrewError(code, message, {
+        hint: `${bootstrap.path} here is from before the plan had a database. Run \`${command}\` without --plan-only: it stops here too, and writes the new one. ${hint}`,
+        cause: error,
       });
     }
+    await writeFileAtomic(file, bootstrap.content, { mode: 0o644 });
     throw error;
   }
   await assertNoGitOps(client, namespace);

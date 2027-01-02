@@ -239,21 +239,18 @@ describe("a database's volume", () => {
     // Their manifests are only what they change, so the database they leave out isn't a leftover.
     ["rotate", false],
     ["rollback", false],
-  ] as const)(
-    "is never in the prune list of %s (named as kept: %s)",
-    async (action, named) => {
-      const { client } = namespaceWith([claim(), statefulSet(), service, secret, web()]);
-      const planned = await planK8s(
-        client,
-        input({ action, manifests: action === "destroy" ? [] : [web()], secrets: [] }),
-      );
-      expect(names(planned.plan.prune)).not.toContain(`PersistentVolumeClaim/${DB}`);
-      expect(names(planned.plan.prune)).not.toContain(`Secret/${DB}`);
-      expect(names(planned.kept)).toEqual(
-        named ? [`PersistentVolumeClaim/${DB}`, `Secret/${DB}`] : [],
-      );
-    },
-  );
+  ] as const)("is never in the prune list of %s (named as kept: %s)", async (action, named) => {
+    const { client } = namespaceWith([claim(), statefulSet(), service, secret, web()]);
+    const planned = await planK8s(
+      client,
+      input({ action, manifests: action === "destroy" ? [] : [web()], secrets: [] }),
+    );
+    expect(names(planned.plan.prune)).not.toContain(`PersistentVolumeClaim/${DB}`);
+    expect(names(planned.plan.prune)).not.toContain(`Secret/${DB}`);
+    expect(names(planned.kept)).toEqual(
+      named ? [`PersistentVolumeClaim/${DB}`, `Secret/${DB}`] : [],
+    );
+  });
 
   it("can't be put into a plan's prune list by hand either", async () => {
     const { client, changes } = namespaceWith([claim()]);
@@ -462,7 +459,10 @@ describe("applyK8s with a database", () => {
         client,
         input({ manifests: [claim(), pod("new"), steps("new")], secrets: [] }),
       );
-      return { ...planned, apply: () => applyK8s(client, planned.plan, { approvedHash: planned.hash }) };
+      return {
+        ...planned,
+        apply: () => applyK8s(client, planned.plan, { approvedHash: planned.hash }),
+      };
     };
     const first = await again();
     cut = true;

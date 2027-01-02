@@ -812,23 +812,22 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
     );
   }
 
-  const prune: K8sResourceRef[] =
-    ADDS_ONLY.has(input.action)
-      ? []
-      : sortResourceRefs(
-          liveOwned
-            .filter((item) => {
-              if (item.kind === "Namespace") return false;
-              // A database's password stays with its volume: the data can't be read without it.
-              if (item.kind === "Secret" && isDatabaseResource(item)) return false;
-              return !isDesired(item);
-            })
-            .map((item) => ({
-              apiVersion: item.apiVersion,
-              kind: item.kind,
-              name: item.metadata.name,
-            })),
-        );
+  const prune: K8sResourceRef[] = ADDS_ONLY.has(input.action)
+    ? []
+    : sortResourceRefs(
+        liveOwned
+          .filter((item) => {
+            if (item.kind === "Namespace") return false;
+            // A database's password stays with its volume: the data can't be read without it.
+            if (item.kind === "Secret" && isDatabaseResource(item)) return false;
+            return !isDesired(item);
+          })
+          .map((item) => ({
+            apiVersion: item.apiVersion,
+            kind: item.kind,
+            name: item.metadata.name,
+          })),
+      );
 
   for (const ref of prune) {
     diffs.push({ ref, change: "delete", changedPaths: ["(deleted)"] });

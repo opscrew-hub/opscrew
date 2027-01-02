@@ -14,7 +14,7 @@ import {
   TEST_K8S_IMAGE,
   testKubernetesPlan,
 } from "../testing";
-import { provisionKubernetes } from "./kubernetes";
+import { provisionKubernetes, readKubernetesRecord, writeKubernetesRecord } from "./kubernetes";
 
 const TEST_VALUE_KEY = new Uint8Array(32).fill(0x33);
 const DATABASE_URL = [{ name: "DATABASE_URL", secret: true, source: "derived" as const }];
@@ -121,6 +121,24 @@ describe("provision with a database in the namespace", () => {
     expect(details).toContain("Whoever takes the pipeline over can delete the data");
     expect(details).toContain("turn on versioning in that bucket");
     expect(details).not.toContain("This restarts the database");
+  });
+
+  it("says that a new volume starts empty, and that another namespace's stays there", async () => {
+    const { deps, cluster, provision } = await setup();
+    const first = await provision(withDatabase({ sizeGb: 10 }));
+    expect(first.details).toContain("The volume of db is new: the database starts empty.");
+    expect(first.details).not.toContain("This computer last put the app");
+    expect((await provision(withDatabase({ sizeGb: 10 }))).details).not.toContain("starts empty");
+
+    const record = await readKubernetesRecord(deps.paths);
+    if (record === undefined) throw new Error("no record");
+    await writeKubernetesRecord(deps.paths, { ...record, namespace: "shop-old" });
+    for (const [key, { kind }] of cluster.objects) {
+      if (kind !== "Secret") cluster.objects.delete(key);
+    }
+    expect((await provision(withDatabase({ sizeGb: 10 }))).details).toContain(
+      'This computer last put the app in namespace "shop-old"',
+    );
   });
 
   it("says when the database restarts, and when its volume grows", async () => {

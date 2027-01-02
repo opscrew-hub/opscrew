@@ -436,6 +436,9 @@ function databaseNotes(planResult: PlanK8sResult, plan: DeployPlan): string[] {
         `This restarts the database ${service.name}: the app can't reach it until it runs again, usually within a minute. Its data stays.`,
       );
     }
+    if (planResult.plan.newVolumes?.includes(name) === true) {
+      notes.push(`The volume of ${service.name} is new: the database starts empty.`);
+    }
     const claim = of("PersistentVolumeClaim");
     const [before, after] = [claimSize(claim?.before), claimSize(claim?.after)];
     if (before !== undefined && after !== undefined && before !== after) {

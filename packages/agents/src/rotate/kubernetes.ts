@@ -20,10 +20,11 @@ import {
   injectSecretHashAnnotation,
   K8S_LABELS,
   k8sAppSecretName,
+  k8sDatabaseName,
   k8sTunnelSecretName,
   kubernetesTarget,
 } from "@opscrew/iac-templates";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, kubernetesDatabases } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { buildK8sSecrets } from "../provision/kubernetes";
@@ -36,6 +37,7 @@ import {
   writeKubernetesRecord,
 } from "../provision/kubernetes-client";
 import { renderAppManifests } from "../provision/kubernetes-manifests";
+import { requireClusterValues } from "../provision/kubernetes-values";
 import type { ProvisionServices } from "../provision/types";
 import { changeGenerated } from "../shared/app-secrets";
 import { PlanRefusedError } from "../shared/approvals";
@@ -178,6 +180,20 @@ async function resolveRotationTunnelToken(
   );
 }
 
+/** Refuses a rotation while a database of the plan isn't there: the app's pods would need it. */
+async function requireDatabases(plan: DeployPlan, client: K8sClient): Promise<void> {
+  const { namespace } = kubernetesTarget(plan);
+  for (const service of kubernetesDatabases(plan)) {
+    const name = k8sDatabaseName(plan, service);
+    if (await client.getResource(namespace, { apiVersion: "v1", kind: "Secret", name })) continue;
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The database "${service.name}" of the plan isn't in namespace "${namespace}" yet, and the app's pods would start with its address. Nothing was changed.`,
+      { hint: "Run `opscrew provision` first, then `opscrew rotate app` again." },
+    );
+  }
+}
+
 /**
  * `opscrew rotate` for Kubernetes targets (`FR-11109`, ADR 0046, T11111):
  * - Updates managed Kubernetes `Secret`s in memory over TLS (never writing plaintext secrets to
@@ -241,7 +257,16 @@ export async function rotateKubernetesSecrets(
     }
     aggregateHash = k8sSecretAggregateHash(valueKey, planSecrets);
   } else {
+    await requireDatabases(plan, client);
+    // The app's own are made anew here. A database keeps the passwords its volume was made with,
+    // so its Secret and the release's stay, and the app's variables need the ones they have.
+    await requireClusterValues(deps, plan, client, {
+      again: "opscrew rotate app",
+      planOnly: options.planOnly,
+      sets: generatedNames,
+    });
     const built = await buildK8sSecrets(deps, plan, valueKey, services, {
+      appOnly: true,
       ...(resolvedTunnelToken !== undefined && { tunnelToken: resolvedTunnelToken }),
     });
     planSecrets = built.planSecrets.map((s) => ({ ...s, values: { ...s.values } }));

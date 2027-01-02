@@ -10,6 +10,9 @@ import {
   assertPinnedImageDigest,
   injectSecretHashAnnotation,
   isPlaceholderImageDigest,
+  K8S_LABELS,
+  type K8sComponent,
+  type K8sObject,
   kubernetesTarget,
   PINNED_IMAGE_DIGEST_RE,
 } from "@opscrew/iac-templates";
@@ -100,6 +103,11 @@ function resolveTargetDigest(
   );
 }
 
+/** What a rollback leaves as it is: the databases and their copies, by their component. */
+const DATABASE_PARTS: readonly string[] = ["database", "snapshot"] satisfies K8sComponent[];
+const isDatabasePart = ({ metadata }: Pick<K8sObject, "metadata">): boolean =>
+  DATABASE_PARTS.includes(metadata.labels[K8S_LABELS.component] ?? "");
+
 /**
  * `opscrew rollback` for Kubernetes targets (`FR-11109`, ADR 0046, T11111):
  * - Builds a `K8sPlan` (`action: "rollback"`) pinned to the chosen previous image digest (never
@@ -170,11 +178,11 @@ export async function rollbackKubernetes(run: RollbackRun): Promise<RollbackResu
     image: targetImage,
     user: "running",
   });
+  // A database and its copies aren't the app's version: what the plan changed there waits for
+  // `provision`, whose approval says what it means for the data.
+  const own = bundle.manifests.filter((manifest) => !isDatabasePart(manifest));
   const secretHash = liveSecretHash(live);
-  const manifests =
-    secretHash === undefined
-      ? bundle.manifests
-      : injectSecretHashAnnotation(bundle.manifests, secretHash);
+  const manifests = secretHash === undefined ? own : injectSecretHashAnnotation(own, secretHash);
 
   deps.reporter.step(
     `Planning Kubernetes rollback of ${plan.app.name} in namespace "${target.namespace}"`,

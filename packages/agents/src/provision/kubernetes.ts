@@ -77,7 +77,12 @@ export async function buildK8sSecrets(
   plan: DeployPlan,
   valueKey: Uint8Array,
   services: ProvisionServices,
-  options: { tunnelToken?: string; pull?: K8sPlanSecretInput } = {},
+  options: {
+    tunnelToken?: string;
+    pull?: K8sPlanSecretInput;
+    /** Only what the app's own pods read: no database's Secret, nor the release's. */
+    appOnly?: true;
+  } = {},
 ): Promise<BuiltK8sSecrets> {
   const target = kubernetesTarget(plan);
   const appEnv = await buildAppEnvironment(deps, plan, services, plan.dns.domain);
@@ -118,6 +123,7 @@ export async function buildK8sSecrets(
 
   // What follows isn't in the hash: the app's running pods don't read it, so a new one restarts none.
   const aggregateHash = k8sSecretAggregateHash(valueKey, planSecrets);
+  if (options.appOnly === true) return { planSecrets, secretValues, aggregateHash };
   const generated = appEnv.values.services;
   for (const service of kubernetesDatabases(plan)) {
     const secret = k8sDatabaseSecret(plan, service, generated[service.name] ?? {});
@@ -258,7 +264,14 @@ export async function provisionKubernetes(
     valueKey,
     hpaEnabled: target.hpa !== undefined,
   });
-  for (const warning of [...manifests.warnings, ...planned.warnings]) {
+  const before = await readKubernetesRecord(deps.paths).catch(() => undefined);
+  const warnings = [...planned.warnings];
+  if (planned.plan.newVolumes !== undefined && before && before.namespace !== target.namespace) {
+    warnings.push(
+      `This computer last put the app in namespace "${before.namespace}". What a database has there stays there: the one in "${target.namespace}" starts empty.`,
+    );
+  }
+  for (const warning of [...manifests.warnings, ...warnings]) {
     deps.reporter.warn(deps.redactor.redact(warning));
   }
   if (planned.conflicts.length > 0) {
@@ -286,7 +299,7 @@ export async function provisionKubernetes(
   await saveK8sPlan(deps.paths, planned.plan, planned.hash);
   const details = deps.redactor.redact(
     [
-      describeK8sPlan(planned, plan),
+      describeK8sPlan({ ...planned, warnings }, plan),
       ...(input.pull === undefined ? [] : [input.pull.note]),
       ...(awaitingFirstImage ? [FIRST_DEPLOY_NOTE] : []),
     ].join("\n"),
@@ -350,7 +363,6 @@ export async function provisionKubernetes(
   });
 
   // 5. What this computer remembers of the cluster, never a secret.
-  const before = await readKubernetesRecord(deps.paths).catch(() => undefined);
   const { lastDeployedDigest, previousDigests = [], ...rest } = before ?? {};
   const previous = [
     ...(lastDeployedDigest === undefined ? [] : [lastDeployedDigest]),

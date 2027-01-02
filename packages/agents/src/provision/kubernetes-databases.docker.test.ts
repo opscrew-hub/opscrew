@@ -45,10 +45,13 @@ const APP = IMAGES.postgres.ref;
 const ASK = ["pg_isready", "-h", DATABASE, "-t", "5"];
 
 /** The app's plan: no web process, a release command that makes a table, and the database. */
-function appPlan(database: { sizeGb?: number; extensions?: string[] } | "none" = {}): DeployPlan {
+function appPlan(
+  database: { sizeGb?: number; extensions?: string[] } | "none" = {},
+  namespace = NAMESPACE,
+): DeployPlan {
   const own = { name: "POSTGRES_HOST_AUTH_METHOD", secret: false, source: "user" as const };
   const base = testKubernetesPlan({
-    namespace: NAMESPACE,
+    namespace,
     env: [
       own,
       ...(database === "none"
@@ -90,11 +93,16 @@ describe.skipIf(SKIP !== undefined)("a database in a real cluster", () => {
   let cluster: K3s;
   let deps: TestPhaseDeps;
 
-  const inPod = (pod: string, command: readonly string[], container?: string) =>
+  const inPod = (
+    pod: string,
+    command: readonly string[],
+    container?: string,
+    namespace = NAMESPACE,
+  ) =>
     cluster.try([
       "exec",
       "-n",
-      NAMESPACE,
+      namespace,
       pod,
       ...(container === undefined ? [] : ["-c", container]),
       "--",
@@ -125,9 +133,29 @@ describe.skipIf(SKIP !== undefined)("a database in a real cluster", () => {
   const databaseLog = () =>
     cluster.kubectl(["logs", POD, "-n", NAMESPACE, "-c", "database", "--tail=200"]);
 
-  const provision = async (plan: DeployPlan) => {
-    await writeArtifact("plan", deps.paths.files.plan, plan);
-    await provisionKubernetes(deps, plan, { image: APP });
+  const provision = async (plan: DeployPlan, by = deps) => {
+    await writeArtifact("plan", by.paths.files.plan, plan);
+    await provisionKubernetes(by, plan, { image: APP });
+  };
+  /** A computer with the app's repository, and a login for `namespace`, which enforces the profile. */
+  const computer = async (namespace: string): Promise<TestPhaseDeps> => {
+    const made = await createTestPhaseDeps({
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+    });
+    await writeFile(join(made.paths.root, "Dockerfile"), `FROM ${APP}\nUSER 70\n`);
+    const values = join(made.paths.root, ".env.values");
+    await writeFile(values, "POSTGRES_HOST_AUTH_METHOD=trust\n");
+    made.env.OPSCREW_APP_ENV_FILE = values;
+    const { content } = renderKubernetesBootstrapFile(appPlan({}, namespace));
+    cluster.kubectl(["apply", "-f", "-"], content);
+    cluster.kubectl([
+      "label",
+      "namespace",
+      namespace,
+      "pod-security.kubernetes.io/enforce=restricted",
+    ]);
+    Object.assign(made.env, cluster.environment(namespace, "opscrew-deployer"));
+    return made;
   };
   /** Applies the plan with its database's container changed, as a bad change to the plan would. */
   const applyBroken = async (change: Record<string, unknown>, wait: K8sWaitOptions) => {
@@ -163,19 +191,7 @@ describe.skipIf(SKIP !== undefined)("a database in a real cluster", () => {
 
   beforeAll(async () => {
     cluster = await startK3s();
-    deps = await createTestPhaseDeps({ approvalHandler: new ScriptedApprovalHandler(() => true) });
-    await writeFile(join(deps.paths.root, "Dockerfile"), `FROM ${APP}\nUSER 70\n`);
-    const values = join(deps.paths.root, ".env.values");
-    await writeFile(values, "POSTGRES_HOST_AUTH_METHOD=trust\n");
-    deps.env.OPSCREW_APP_ENV_FILE = values;
-    cluster.kubectl(["apply", "-f", "-"], renderKubernetesBootstrapFile(appPlan()).content);
-    cluster.kubectl([
-      "label",
-      "namespace",
-      NAMESPACE,
-      "pod-security.kubernetes.io/enforce=restricted",
-    ]);
-    Object.assign(deps.env, cluster.environment(NAMESPACE, "opscrew-deployer"));
+    deps = await computer(NAMESPACE);
   }, 10 * MINUTES);
   afterAll(() => cluster?.remove());
 
@@ -390,6 +406,30 @@ describe.skipIf(SKIP !== undefined)("a database in a real cluster", () => {
       await provision(appPlan({ extensions: ["vector"] }));
       expect(rows()).toBe("1,2,3,4");
       expect(claim().metadata.uid).toBe(volume);
+    },
+    15 * MINUTES,
+  );
+
+  it(
+    "starts a new one with pgvector as user 70 too, though that image has another by itself",
+    async () => {
+      const namespace = "shop-vector";
+      await provision(appPlan({ extensions: ["vector"] }, namespace), await computer(namespace));
+      const inDatabase = (script: string) =>
+        inPod(POD, ["sh", "-c", script], "database", namespace).out.trim();
+      expect(inDatabase('id -u; stat -c %u "$PGDATA"')).toBe("70\n70");
+      expect(
+        inPod(
+          "deployment/shop-web",
+          [
+            "sh",
+            "-c",
+            `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -Atqc "select '[1,2]'::vector <-> '[1,3]'"`,
+          ],
+          undefined,
+          namespace,
+        ).out.trim(),
+      ).toBe("1");
     },
     15 * MINUTES,
   );

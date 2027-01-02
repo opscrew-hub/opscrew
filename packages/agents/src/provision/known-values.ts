@@ -6,7 +6,7 @@
  * every road, {@link valueState}; the roads differ in what they can see ({@link Seen}):
  * {@link requireNewestValues} GitHub's date of each secret, {@link requireKnownValues} only that the
  * app is there (the other Git hosts), and {@link requireSameValues} the values themselves (a
- * Portainer, a hosting account, the user's own Swarm). {@link settle} then asks once, or stops.
+ * Portainer, a hosting account, the user's own Swarm, a Kubernetes cluster). {@link settle} then asks once, or stops.
  *
  * Nobody is left without a way on: in a terminal the user may confirm, by typing the app's name, that
  * the app gets this computer's values or new ones, told what that breaks. Not for a service whose
@@ -21,6 +21,8 @@ import {
   deploySecretName,
   deploySecretNamesFor,
   isBuildValue,
+  k8sAppSecretName,
+  k8sDatabaseName,
   onSwarm,
   portainerSecretVariables,
   portainerStackName,
@@ -162,6 +164,12 @@ function runningValues(
   const swarm = isOwnSwarmPlan(plan);
   /** Where the service `name` (the app: `app`) has its variables. */
   const placeOf = (name: string, server?: string) => {
+    if (target.provider === "kubernetes") {
+      const service = plan.services.find((one) => one.name === name);
+      const secret =
+        service === undefined ? k8sAppSecretName(plan) : k8sDatabaseName(plan, service);
+      return `the Secret ${secret} (\`kubectl get secret ${secret} -n ${target.namespace} --template='{{.data.NAME | base64decode}}'\` shows one: put its name for NAME)`;
+    }
     if (portainer) return `the stack ${stack} in Portainer`;
     if (swarm) return `\`docker service inspect ${stack}_${name}\` on the manager`;
     const on =
@@ -690,7 +698,7 @@ export async function keptGeneratedValues(
 
 /**
  * For a target where OpsCrew can compare the app's generated values with this computer's (an
- * account's settings file, a stack's fingerprints, a Swarm's services). Stops when the app has one
+ * account's settings file, a stack's fingerprints, a Swarm's services, a cluster's Secrets). Stops when the app has one
  * this computer doesn't know, or another one than it keeps: `again` would replace it. In a terminal
  * the user can confirm that, by typing the app's name, unless a service's data keeps its password.
  * @throws OpsCrewError `PHASE_PRECONDITION` or `APPROVAL_REFUSED`, naming the values, never showing
@@ -704,6 +712,8 @@ export async function requireSameValues(
     planOnly?: boolean | undefined;
     /** Where the app has them, in the messages: "on the hosting account". */
     where: string;
+    /** The app's own variables that need no look: the command sets them itself. */
+    sets?: readonly string[];
     /**
      * What the app has of `one`, compared with `kept`, this computer's value (`undefined`: none).
      */
@@ -714,7 +724,10 @@ export async function requireSameValues(
     copied?: false;
   },
 ): Promise<readonly string[]> {
-  const given = await givenNames(deps, input.fileInTerminal === true ? { terminalToo: true } : {});
+  const given = new Set([
+    ...(await givenNames(deps, input.fileInTerminal === true ? { terminalToo: true } : {})),
+    ...(input.sets ?? []),
+  ]);
   const keptOf = await keptGeneratedValues(deps, plan);
   const looked: Looked[] = [];
   const look = (one: GeneratedValue, name: string, group: keyof Values) => {
