@@ -50,7 +50,7 @@ export async function pipelineRuns(
   });
   const running = listed.find(({ status }) => status !== "completed");
   return {
-    ...(running === undefined ? {} : { running: running.url }),
+    ...(running === undefined ? {} : { running: running.htmlUrl }),
     ...commit(listed.find(({ conclusion }) => conclusion === "success")?.headSha),
   };
 }

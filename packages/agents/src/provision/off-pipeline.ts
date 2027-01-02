@@ -462,7 +462,7 @@ export async function stillReachable(
     return shell === undefined ? undefined : (await runnersOn(services, shell)).runners;
   });
   const places = await ask("whether the Git host has deploy secrets", async () => {
-    if (host === undefined) return (await recordedHostCopies(deps, plan)) ?? [];
+    if (host === undefined) return recordedHostCopies(deps, plan);
     const found = await secretsLeftAtHost(deps, plan, host);
     if (found.unread !== undefined) {
       unknown.push(`which secrets the GitHub environment ${found.unread} has`);

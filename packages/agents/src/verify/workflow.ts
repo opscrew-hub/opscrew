@@ -1,6 +1,6 @@
 import type { GitHubClient } from "@opscrew/connector-github";
 import type { CheckResult } from "@opscrew/contracts";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, releasedByUser } from "@opscrew/plan-schema";
 import { namedEnvironmentFlag } from "../runners/words";
 import { checkResult, checkRunningWorkflows, type RunningWorkflowGitHub } from "../shared";
 
@@ -29,6 +29,8 @@ export async function checkWorkflowMatches(
   input: CheckWorkflowMatchesInput,
 ): Promise<CheckResult | undefined> {
   const { root, plan, github } = input;
+  // No pipeline of the app to compare: one that is still there is said by `pipelineGoneCheck`.
+  if (releasedByUser(plan)) return undefined;
   const flag = input.flag ?? namedEnvironmentFlag(plan);
   let reader: RunningWorkflowGitHub | undefined;
   if (github?.repo !== undefined) {

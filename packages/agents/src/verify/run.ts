@@ -67,7 +67,7 @@ import {
   recordCertificateCheck,
 } from "../status/certificates";
 import { originRenewalChecks } from "../status/origin-renewal";
-import { hostCopiesCheck } from "../status/server-secrets";
+import { hostCopiesCheck, pipelineGoneCheck } from "../status/server-secrets";
 import { tuningChecks } from "../tuning";
 import { behindLoginLine } from "./access";
 import {
@@ -578,6 +578,12 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
   // What the Git host still has of the deploy secrets the app's server keeps (feature 122).
   const hostCopies = await hostCopiesCheck(deps, plan, github);
   if (hostCopies !== undefined) checked.push(hostCopies);
+  // And whether it still has a part in what runs there, for an app its user releases (feature 123).
+  const gone = await pipelineGoneCheck(deps, plan, {
+    github,
+    ...(options.remote === undefined ? {} : { services: { remote: options.remote } }),
+  });
+  if (gone !== undefined) checked.push(gone);
   // The route reads as "your route"; addresses a public resolver gave (and other registered
   // names) are masked.
   const checks = checked.map((check) =>
@@ -770,7 +776,7 @@ interface GitHubContext {
 }
 
 /** GitHub repository (from the `origin` remote) and an API client when a token is available. */
-async function githubContext(deps: PhaseDeps, fetch: FetchLike): Promise<GitHubContext> {
+export async function githubContext(deps: PhaseDeps, fetch: FetchLike): Promise<GitHubContext> {
   const out: GitHubContext = {};
   try {
     const remote = await gitClient(deps).remoteUrl();

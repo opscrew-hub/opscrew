@@ -321,7 +321,7 @@ async function extraServerFiles(
   const deployed = plan.deployment.firstDeployAt !== undefined;
   const app = plan.app.name;
   return [
-    ...runtimeFileDetails(own, app, expected, deployed).map((detail) => ({
+    ...runtimeFileDetails(own, app, expected, deployed, plan).map((detail) => ({
       area: "app" as const,
       title: "OpsCrew's runtime files of the app",
       detail,

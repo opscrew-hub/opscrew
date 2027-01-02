@@ -736,7 +736,7 @@ export function expectedRuntimeFiles(
   };
 }
 
-const redeploy = (plan: DeployPlan): string =>
+const redeploy = (plan: DeployPlan | undefined): string =>
   `${deployAgainText(plan)}: it copies OpsCrew's version to the server.`;
 
 /** Why each of the app's fixed runtime files matters, said when it is missing. */
@@ -769,6 +769,8 @@ export function runtimeFileDetails(
   app: string,
   expected: ExpectedRuntimeFiles,
   deployed: boolean,
+  /** The app's plan, which says what writes its files again; unset: its pipeline does. */
+  plan?: DeployPlan,
 ): string[] {
   const folder = appDirs(app).app;
   // No app folder at all is reported with the app's folders already.
@@ -1267,7 +1269,13 @@ export function hostDifferences(
     // Changes since OpsCrew's setup, from its record, whatever the step's state.
     for (const change of ufwSince) out.push({ area: "ufw", title: AREA_TITLES.ufw, ...change });
     if (step.id === "app-dirs" && app.runtimeFiles !== undefined) {
-      for (const detail of runtimeFileDetails(facts, app.name, app.runtimeFiles, app.deployed)) {
+      for (const detail of runtimeFileDetails(
+        facts,
+        app.name,
+        app.runtimeFiles,
+        app.deployed,
+        app.plan,
+      )) {
         out.push({ area: "app", title: RUNTIME_FILES_TITLE, detail, restoredByProvision: false });
       }
     }

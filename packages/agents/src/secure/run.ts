@@ -22,6 +22,7 @@ import {
   type DeployPlan,
   isServerlessProvider,
   readArtifact,
+  releasedByUser,
   type ServerlessProvider,
 } from "@opscrew/plan-schema";
 import {
@@ -72,7 +73,9 @@ import {
   readRenewalFailure,
 } from "../status/certificates";
 import { appDeployed } from "../status/run";
+import { pipelineGoneCheck } from "../status/server-secrets";
 import { verifyHosts } from "../verify/checks";
+import { githubContext } from "../verify/run";
 import { siteHost } from "../verify/serverless";
 import type { TxtResolver } from "./email-dns";
 import {
@@ -742,6 +745,12 @@ async function secure(deps: PhaseDeps, options: RunSecureOptions): Promise<Secur
     ];
   }
 
+  const shell = remote;
+  const gone = await pipelineGoneCheck(deps, plan, {
+    github: releasedByUser(plan) ? await githubContext(deps, deps.fetch) : {},
+    client: options.gitPlatform ?? undefined,
+    ...(shell === undefined ? {} : { services: { remote: () => shell } }),
+  });
   const settings = [
     ...(await settingsChecks(deps, plan, {
       ...(options.cloudflare !== undefined ? { cloudflare: options.cloudflare } : {}),
@@ -750,6 +759,8 @@ async function secure(deps: PhaseDeps, options: RunSecureOptions): Promise<Secur
     })),
     // A self-hosted runner: online, current, and never open to outside contributors (FR-1530).
     ...(await runnerChecks(deps, plan, options)),
+    // Whether the Git host has no part left in what runs there, for an app its user releases (123).
+    ...(gone === undefined ? [] : [gone]),
     // The private network's grants and public SSH (feature 018).
     ...networkListing(plan),
   ];

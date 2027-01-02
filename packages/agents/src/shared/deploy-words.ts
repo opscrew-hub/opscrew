@@ -14,8 +14,8 @@ export function deployText(plan: Pick<DeployPlan, "cicd" | "environment">, flags
 }
 
 /** What puts the running version's files and components on the server again, as a sentence's start. */
-export function deployAgainText(plan: DeployPlan): string {
-  return releasedByUser(plan)
+export function deployAgainText(plan: DeployPlan | undefined): string {
+  return plan !== undefined && releasedByUser(plan)
     ? `Run \`opscrew release --again${namedEnvironmentFlag(plan)}\``
     : "Re-run the latest run of the deploy workflow in GitHub Actions (or push a commit)";
 }

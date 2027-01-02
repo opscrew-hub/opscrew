@@ -35,7 +35,7 @@ export function planFile(plan: Pick<DeployPlan, "app" | "environment">): string 
  * environments are not read (drift's and verify's sync renderers). Prefer {@link planWhere}, which
  * also names `--env prod` beside other environments.
  */
-export function namedEnvironmentFlag(plan: DeployPlan): string {
+export function namedEnvironmentFlag(plan: Pick<DeployPlan, "environment">): string {
   const name = plan.environment?.name;
   return name === undefined ? "" : ` --env ${name}`;
 }
