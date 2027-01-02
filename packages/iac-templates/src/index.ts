@@ -130,6 +130,7 @@ export {
   keptServiceImage,
   type MovedServiceImage,
   type ServiceImageChanges,
+  sameMajorImage,
   serviceImageChanges,
   serviceImagesOf,
   withServiceImages,

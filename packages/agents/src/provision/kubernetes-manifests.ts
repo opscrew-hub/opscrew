@@ -17,6 +17,7 @@ import {
   type RenderedFile,
   type RenderedKubernetesBundle,
   renderKubernetesManifests,
+  sameMajorImage,
   serviceImageRef,
 } from "@opscrew/iac-templates";
 import { type DeployPlan, kubernetesDatabases, type PlanService } from "@opscrew/plan-schema";
@@ -152,6 +153,7 @@ export async function liveDatabase(
  * The image of each database in the namespace, by 124's rules ({@link keptServiceImage}): a newer one
  * in the committed manifest takes the place of OpsCrew's, and the one the cluster runs stays when it
  * is newer than both, or of another major version. `warnings` name a committed image that is left out.
+ * One the database never became ready with doesn't stay, or taking a broken change back would keep it.
  */
 async function databaseImages(
   deps: Pick<PhaseDeps, "paths">,
@@ -168,7 +170,10 @@ async function databaseImages(
     const wanted = committed === undefined ? ours : keptServiceImage(committed, ours);
     const live = await liveDatabase(client, plan, service);
     const running = live === undefined ? undefined : databaseImage(live);
-    const image = running === undefined ? wanted : keptServiceImage(running, wanted);
+    const image =
+      running === undefined || (neverTookOver(live) && sameMajorImage(running, wanted))
+        ? wanted
+        : keptServiceImage(running, wanted);
     images[service.name] = image;
     // The file keeps what the user wrote there, so nothing else would say that it isn't used.
     if (
@@ -182,6 +187,12 @@ async function databaseImages(
     }
   }
   return { images, warnings };
+}
+
+/** True while the Pod of a StatefulSet's last change hasn't been ready yet: Kubernetes counts it as its version only then. */
+function neverTookOver(set: K8sResource | undefined): boolean {
+  const { currentRevision, updateRevision } = (set?.status ?? {}) as Record<string, unknown>;
+  return currentRevision !== updateRevision;
 }
 
 /** The image in a StatefulSet's file; undefined when it can't be read. */

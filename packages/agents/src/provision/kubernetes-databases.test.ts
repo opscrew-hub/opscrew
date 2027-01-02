@@ -225,6 +225,20 @@ describe("the image of a database in the namespace", () => {
     expect(details).not.toContain("new image");
   });
 
+  it("goes back from one it never became ready with, but not to another major version", async () => {
+    for (const [broken, after] of [
+      [unknown("17.99-alpine"), OURS],
+      [unknown(OURS.split(/[:@]/)[1] ?? ""), OURS],
+      [unknown("16.4-alpine"), unknown("16.4-alpine")],
+    ] as const) {
+      const { cluster, now, provision } = await running(broken, OURS);
+      const set = cluster.get("apps/v1", "StatefulSet", "shop-db-db") as K8sResource;
+      cluster.put({ ...set, status: { ...(set.status as object), updateRevision: "broken" } });
+      await provision(plan);
+      expect(now()).toBe(after);
+    }
+  });
+
   it("is the newer one somebody wrote into the repository", async () => {
     const newer = unknown("17.99-alpine");
     const { now, provision } = await running(OURS, newer);
