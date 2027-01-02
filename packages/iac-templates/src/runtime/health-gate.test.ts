@@ -218,6 +218,7 @@ describe("feature 112 (T11202): health-check gate inside app-proxy", () => {
     expect(script).toContain("sysread");
     expect(script).toContain("syswrite");
     expect(script).toContain("(GET|HEAD)");
+    expect(script).toContain("X-Forwarded-Proto: https");
     expect(script).toContain("Connection: close");
     expect(script).toContain("503 Service Unavailable");
     expect(script).toContain("400 Bad Request");

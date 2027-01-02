@@ -218,7 +218,9 @@ const perlPattern = (path: string) => path.replaceAll(/[^A-Za-z0-9]/g, (char) =>
  * Minimal Perl HTTP health-gate listener using only Ubuntu Noble `perl-base` (`IO::Socket::INET`),
  * shipped inside `basecamp/kamal-proxy`. Never mixes buffered I/O with `sysread`, bounds every
  * connection to 5 seconds, checks {@link HEALTH_GATE_CONTAINER_OUT_FILE} on every request, and
- * proxies GET/HEAD requests to local `kamal-proxy` (`127.0.0.1:80`) with `Connection: close`.
+ * proxies GET/HEAD requests to local `kamal-proxy` (`127.0.0.1:80`) with `Connection: close`, as the
+ * HTTPS requests visitors send: an app that sends plain HTTP to HTTPS would answer a redirect, which
+ * a balancer counts as a failed check.
  */
 export function healthGatePerlScript(
   options: {
@@ -278,7 +280,7 @@ export function healthGatePerlScript(
     "        if (!$up) {",
     '          w($c, "HTTP/1.1 503 Service Unavailable\\r\\nContent-Type: text/plain\\r\\nContent-Length: 12\\r\\nConnection: close\\r\\n\\r\\nunavailable\\n");',
     "        } else {",
-    '          w($up, "$rl\\r\\n${host}Connection: close\\r\\n\\r\\n");',
+    '          w($up, "$rl\\r\\n${host}X-Forwarded-Proto: https\\r\\nConnection: close\\r\\n\\r\\n");',
     "          my $buf;",
     "          while (my $n = sysread($up, $buf, 8192)) {",
     "            last unless $n > 0;",
