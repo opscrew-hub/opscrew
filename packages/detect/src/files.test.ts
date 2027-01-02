@@ -101,6 +101,49 @@ describe("listProjectFiles", () => {
       files: [],
       truncated: false,
       bytes: 0,
+      foreignFolders: [],
     });
+  });
+
+  it("leaves out nested checkouts and the folders of editors and agents", async () => {
+    const root = await tree({
+      ".git/HEAD": "ref: refs/heads/main\n",
+      ".git/refs/heads/main": "",
+      ".gitignore": ".cursor/\n",
+      "app.js": "a",
+      "copy/.git": "gitdir: /gone/.git/worktrees/copy\n",
+      "copy/app.js": "a",
+      "odd/.git": "not a repository",
+      "odd/app.js": "a",
+      "kept/.git/HEAD": "ref: refs/heads/main\n",
+      "kept/.git/refs/heads/main": "",
+      "kept/app.js": "a",
+      ".cursor/mcp.json": "{}",
+      ".claude/settings.json": "{}",
+      ".claude/worktrees/other/.git": "gitdir: /gone/.git/worktrees/other\n",
+      ".claude/worktrees/other/app.js": "a",
+      "web/.vscode/launch.json": "{}",
+      "web/index.js": "a",
+    });
+    const tracked = new Set(["app.js", "kept/app.js"]);
+    const files = [".gitignore", "app.js", "kept/app.js", "odd/app.js", "web/index.js"];
+    const listed = await listProjectFiles(root, { tracked });
+    expect(listed.files).toEqual(files);
+    expect(listed.foreignFolders).toEqual([".claude", "copy", "web/.vscode"]);
+    expect(listed.toolFiles).toBeUndefined();
+
+    const withTools = await listProjectFiles(root, { tracked, toolFiles: true });
+    expect(withTools.files).toEqual(files);
+    expect(withTools.bytes).toBe(listed.bytes);
+    expect(withTools.toolFiles).toEqual([".claude/settings.json", "web/.vscode/launch.json"]);
+    expect(withTools.foreignFolders).toEqual([
+      ".claude",
+      ".claude/worktrees/other",
+      "copy",
+      "web/.vscode",
+    ]);
+    // The app's own files come first.
+    const limited = await listProjectFiles(root, { tracked, toolFiles: true, maxFiles: 6 });
+    expect(limited).toMatchObject({ files, toolFiles: [".claude/settings.json"], truncated: true });
   });
 });

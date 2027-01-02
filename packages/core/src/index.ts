@@ -37,6 +37,7 @@ export * from "./env";
 export * from "./errors";
 export * from "./exec";
 export * from "./finishes-alone";
+export * from "./foreign-folders";
 export * from "./git-safety";
 export * from "./holds";
 export * from "./http";

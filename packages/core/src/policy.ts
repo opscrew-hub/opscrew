@@ -1925,7 +1925,7 @@ export class DefaultToolPolicy implements ToolPolicy {
   constructor(options: DefaultToolPolicyOptions = {}) {
     this.#win = (options.platform ?? process.platform) === "win32";
     this.#realpath = options.realpath;
-    const read = options.openedFiles ?? readOpenedFiles;
+    const read = options.openedFiles ?? ((folder) => readOpenedFiles(folder, { nested: true }));
     // Read once, so that no edit of an agent changes the answer.
     const known = new Map<string, OpenedFiles>();
     this.#openedFiles = (root) => {

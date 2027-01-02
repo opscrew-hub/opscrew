@@ -37,6 +37,16 @@ export interface ScanContext {
   rootDir: string;
   /** Repo-relative POSIX paths to scan (ignored and oversized files already removed). */
   files: readonly string[];
+  /**
+   * Files in the folders of editors and coding agents: not the app's, so only the secret scan reads
+   * them. Those Git tracks, or every one where Git can't tell.
+   */
+  toolFiles?: readonly string[];
+  /**
+   * Folders that aren't the app's: checkouts of their own, and those of editors and coding agents.
+   * A scanner that walks the project by itself leaves out what it finds there.
+   */
+  foreignFolders?: readonly string[];
   /** Repo-relative POSIX paths tracked by git, when the project is a git repository. */
   gitTracked?: ReadonlySet<string>;
   readFile(relativePath: string): Promise<string>;

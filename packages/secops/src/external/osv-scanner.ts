@@ -1,4 +1,5 @@
 import type { Finding, ScanContext } from "@opscrew/contracts";
+import { inFolders } from "@opscrew/core";
 import {
   dependencyFinding,
   type OsvVulnerability,
@@ -26,6 +27,7 @@ function toFindings(context: ScanContext, report: unknown): Finding[] {
   for (const result of Array.isArray(results) ? results : []) {
     const sourcePath = asString(asRecord(asRecord(result)?.source)?.path);
     const file = sourcePath ? relativePath(context.rootDir, sourcePath) : "";
+    if (inFolders(context.foreignFolders ?? [], file)) continue;
     const packages = asRecord(result)?.packages;
     for (const entry of Array.isArray(packages) ? packages : []) {
       const record = asRecord(entry);
@@ -67,7 +69,8 @@ function toFindings(context: ScanContext, report: unknown): Finding[] {
 
 /**
  * osv-scanner (`osv-scanner scan source -r`, falling back to the v1 syntax). Needs the network, so
- * it is skipped in offline mode; when it runs, the OSV API scanner skips itself as superseded.
+ * it is skipped in offline mode; when it runs, the OSV API scanner skips itself as superseded. It
+ * finds the lockfiles itself, so those in folders that aren't the app's are dropped here.
  */
 export function createOsvScannerCli(options: ExternalScannerOptions = {}): ExternalScanner {
   return externalScanner(

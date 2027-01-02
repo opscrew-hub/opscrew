@@ -4,7 +4,12 @@ import { dirname, join } from "node:path";
 import { type ProjectFacts, RepoPathSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { makeFacts, nextPostgresFacts, staticSpaFacts } from "../testing";
-import { collectCodeChangeSignals, deriveCodeChanges, healthRouteFor } from "./code-changes";
+import {
+  collectCodeChangeSignals,
+  deriveCodeChanges,
+  healthRouteFor,
+  isSameChange,
+} from "./code-changes";
 
 async function project(files: Record<string, string>): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "opscrew-design-"));
@@ -68,6 +73,40 @@ describe("deriveCodeChanges", () => {
     ).toEqual(
       deriveCodeChanges(facts, "generated-dockerfile", scan, { files: ["src/app/page.tsx"] }),
     );
+  });
+
+  it("plans no change to files that aren't the app's (#804)", async () => {
+    const root = await project({
+      ".git/HEAD": "ref: refs/heads/main\n",
+      ".git/refs/heads/main": "",
+      "src/server.js": "app.listen(4001);\n",
+      "copy/.git": "gitdir: /gone/.git/worktrees/copy\n",
+      "copy/server.js": "app.listen(4001);\n",
+      ".cursor/server.js": "app.listen(4001);\n",
+    });
+    const facts = makeFacts();
+    const signals = await collectCodeChangeSignals(root, facts);
+    expect(signals.hardcodedPortFiles).toEqual(["src/server.js"]);
+    // A report written before the scan left the copy out, and a secret in an agent's settings.
+    const scan = {
+      findings: [
+        finding("secrets/url-credentials", "copy/server.js"),
+        finding("gitleaks/generic-api-key", ".claude/settings.local.json"),
+        finding("secrets/url-credentials", "src/server.js"),
+      ],
+    };
+    const changes = deriveCodeChanges(facts, "generated-dockerfile", scan, signals);
+    expect(changes.filter((c) => c.kind === "secret-removal").map((c) => c.path)).toEqual([
+      "src/server.js",
+    ]);
+    // It was the third one in a plan made before: what the user decided on it stays.
+    const [now] = changes.filter((c) => c.kind === "secret-removal");
+    if (now === undefined) throw new Error("no change");
+    const before = { ...now, id: "secret-removal-3", status: "skipped" as const };
+    expect(isSameChange(before, now)).toBe(true);
+    expect(isSameChange({ ...before, path: "src/db.js" }, now)).toBe(false);
+    const proxy = { ...now, kind: "trusted-proxy" as const };
+    expect(isSameChange({ ...proxy, id: "trusted-proxy-2" }, proxy)).toBe(false);
   });
 
   it("turns gitleaks findings into secret-removal changes, except in .env files", () => {

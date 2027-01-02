@@ -522,11 +522,11 @@ function plainFinding(file: string, encrypted: EncryptedFile): Finding | undefin
 }
 
 /**
- * Files to inspect: the project's files plus committed dotenv and package registry settings files
- * hidden by `.gitignore`.
+ * Files to inspect: the project's files, those of editors' and coding agents' folders, and committed
+ * dotenv and package registry settings files hidden by `.gitignore`.
  */
 function filesToScan(context: ScanContext): string[] {
-  const files = new Set(context.files);
+  const files = new Set([...context.files, ...(context.toolFiles ?? [])]);
   for (const file of context.gitTracked ?? []) {
     if (isEnvFile(file) || isNpmSettingsFile(file)) files.add(file);
   }
@@ -654,7 +654,7 @@ const READ_CONCURRENCY = 16;
  * files with values (git-tracked → critical `secrets/committed-env`; present but not ignored → high
  * `secrets/env-not-ignored`). When `opscrew-supabase` skips as not applicable, this scanner also
  * runs `scanSupabaseKeys` so leaked `service_role` JWTs and `sb_secret_` keys are still caught with
- * full client/server classification. Evidence is always masked with `maskSecret`.
+ * full client/server classification; so it does for the files of editors' and coding agents' folders. Evidence is always masked with `maskSecret`.
  */
 export function createSecretsScanner(): Scanner {
   return {
@@ -663,15 +663,19 @@ export function createSecretsScanner(): Scanner {
     isAvailable: async () => true,
     async scan(context) {
       const supabase = await discoverSupabaseCandidates(context);
-      const supabaseShape = supabase.applicable
-        ? undefined
-        : {
-            packages: supabase.packages,
-            nextPackages: supabase.nextPackages,
-            usesSupabase: supabase.usesSupabase,
-          };
+      const supabaseShape = {
+        packages: supabase.packages,
+        nextPackages: supabase.nextPackages,
+        usesSupabase: supabase.usesSupabase,
+      };
+      // `opscrew-supabase` reads only the app's own files.
+      const toolFiles = new Set(context.toolFiles);
       const results = await mapConcurrent(filesToScan(context), READ_CONCURRENCY, (file) =>
-        scanFile(context, file, supabaseShape),
+        scanFile(
+          context,
+          file,
+          supabase.applicable && !toolFiles.has(file) ? undefined : supabaseShape,
+        ),
       );
       return results.flat();
     },

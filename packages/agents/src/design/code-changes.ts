@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type Finding, SEVERITIES } from "@opscrew/contracts";
-import { plural, readOpenedFiles } from "@opscrew/core";
+import { inFolders, inToolFolder, plural, readOpenedFiles } from "@opscrew/core";
 import {
   DJANGO_SETTINGS,
   detectTrustedProxy,
@@ -39,6 +39,15 @@ import {
 export type CodeChange = DeployPlan["codeChanges"][number];
 
 /**
+ * Whether two plans mean one change. The number of a secret's or a port's change is only its place
+ * in the list, which moves when another file's goes, so the file alone tells those apart.
+ */
+export function isSameChange(a: CodeChange, b: CodeChange): boolean {
+  const numbered = a.kind === "secret-removal" || a.kind === "port-config";
+  return a.kind === b.kind && a.path === b.path && (numbered || a.id === b.id);
+}
+
+/**
  * Repository details that are not part of `ProjectFacts` but decide which code changes are
  * needed. Collected by {@link collectCodeChangeSignals}; every field is optional and a missing
  * field falls back to a conservative default.
@@ -46,6 +55,8 @@ export type CodeChange = DeployPlan["codeChanges"][number];
 export interface CodeChangeSignals {
   /** Repo-relative POSIX paths of the project's files. */
   files?: readonly string[];
+  /** The folders that aren't the app's (`listProjectFiles`): no finding there is a change to make. */
+  foreignFolders?: readonly string[];
   /**
    * The Next.js config file and whether it sets `output: "standalone"`. `tracingRoot` (whether it
    * sets `outputFileTracingRoot`) is only checked for an app in a monorepo folder.
@@ -217,9 +228,9 @@ export async function collectCodeChangeSignals(
   root: string,
   facts: ProjectFacts,
 ): Promise<CodeChangeSignals> {
-  const { files } = await listProjectFiles(root);
+  const { files, foreignFolders } = await listProjectFiles(root);
   const read = (file: string) => readFile(join(root, ...file.split("/")), "utf8").catch(() => "");
-  const signals: CodeChangeSignals = { files };
+  const signals: CodeChangeSignals = { files, foreignFolders };
 
   const next = nextDir(facts);
   if (next !== undefined) {
@@ -373,7 +384,8 @@ function hasEnvExample(facts: ProjectFacts, signals: CodeChangeSignals): boolean
  * `.env.example` (created when missing, or updated with missing detected variable names — never
  * values — when incomplete), Next.js standalone output (plus `outputFileTracingRoot` for an app
  * in a monorepo folder), and one `secret-removal` per source file with a hard-coded secret found
- * by the scan (`secrets/*`, `gitleaks/*`, `supabase/service-role-*`; `.env` files are excluded).
+ * by the scan (`secrets/*`, `gitleaks/*`, `supabase/service-role-*`; `.env` files are excluded, and
+ * files that aren't the app's: a checkout of its own, an editor's or a coding agent's folder).
  * Ids are stable: the kind, plus a number for kinds that can repeat (`port-config-1`,
  * `secret-removal-2`). All start `pending`. The Dockerfile change is derived only when OpsCrew's
  * Dockerfile builds the image (`builder` `generated-dockerfile`): Buildpacks, Railpack and the
@@ -578,6 +590,8 @@ export function deriveCodeChanges(
     const isSecret = SECRET_RULE_PREFIXES.some((prefix) => finding.ruleId.startsWith(prefix));
     if (!isSecret || finding.file === undefined || isDotenvFile(finding.file)) continue;
     if (!RepoPathSchema.safeParse(finding.file).success) continue;
+    if (inToolFolder(finding.file) || inFolders(signals.foreignFolders ?? [], finding.file))
+      continue;
     const titles = secretFiles.get(finding.file) ?? new Set<string>();
     titles.add(finding.title);
     secretFiles.set(finding.file, titles);

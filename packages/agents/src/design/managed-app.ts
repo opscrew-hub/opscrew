@@ -32,6 +32,7 @@ import {
   collectCodeChangeSignals,
   deriveCodeChanges,
   healthRouteFor,
+  isSameChange,
   readScanReport,
 } from "./code-changes";
 import { keptStreamingLine } from "./kept-edits";
@@ -270,9 +271,7 @@ function withStatuses(
 ): CodeChange[] {
   return changes.map((change) => {
     if (change.kind === "dockerfile" && !existsSync(join(root, change.path))) return change;
-    const before = earlier?.codeChanges.find(
-      ({ id, path }) => id === change.id && path === change.path,
-    );
+    const before = earlier?.codeChanges.find((one) => isSameChange(one, change));
     return before === undefined ? change : { ...change, status: before.status };
   });
 }

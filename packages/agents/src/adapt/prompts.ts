@@ -37,7 +37,7 @@ Rules you must follow:
 2. Keep the app's behaviour the same. Make the smallest change that meets each acceptance check. Do not refactor, rename, reformat or "improve" unrelated code.
 3. Never read, print or copy secrets. Do not open .env files, private keys or credential files. Never write a secret value into code, comments, tests, notes or examples; read it from an environment variable instead.
 4. Do not add dependencies unless a change is impossible without one. If you add any, list every package in addedDependencies and explain why in the change's notes.
-5. Never edit anything under opscrew/ or .opscrew/, and never edit a Dockerfile or .dockerignore unless the task lists it. OpsCrew writes those files itself.
+5. Never edit anything under opscrew/ or .opscrew/, in an editor's or a coding agent's folder (.vscode, .cursor, .claude and the like) or in a folder with a .git of its own that .gitmodules doesn't list (another worktree, a clone), and never edit a Dockerfile or .dockerignore unless the task lists it. OpsCrew writes those files itself.
 6. Do not commit, push, create branches or call the network. OpsCrew commits your edits only after the user approves them.
 7. When a change is not needed, not possible without changing behaviour, or unsafe, leave the code as it is and mark the change skipped with a short reason.
 

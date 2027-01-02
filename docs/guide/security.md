@@ -147,6 +147,29 @@ run's log. It never stops a deploy: a scan that can't run only leaves a warning.
 `opscrew/plan.yaml` turns it off. On Bitbucket the scan gets at most 768 MB of the Docker service's memory, so a very
 large image may end with that warning instead of a report.
 
+### Which folders are the app's
+
+`opscrew scan`, `analyze`, `design` and `adapt` read the same files: those in the project's folder that
+`.gitignore` doesn't name, without installed packages and build output. Two more kinds of folders
+aren't the app's:
+
+- **Another Git checkout inside the project.** A folder with a `.git` of its own, such as a
+  [worktree](https://git-scm.com/docs/git-worktree) that a coding agent made in `.claude/worktrees/`, or a clone
+  you keep for reference, is left out, as Git leaves it out. The scan names each one outside an
+  editor's or agent's folder; to check it, run the scan in that folder. These are read as before:
+  a [submodule](https://git-scm.com/docs/gitsubmodules) that `.gitmodules` lists, a folder whose files
+  the project's own Git tracks, and every folder when the project is in no Git repository.
+- **The folders of editors and coding agents**, at any depth: `.amazonq`, `.augment`, `.claude`, `.cline`,
+  `.codex`, `.continue`, `.cursor`, `.fleet`, `.gemini`, `.idea`, `.junie`, `.kiro`, `.opencode`, `.qwen`, `.roo`,
+  `.trae`, `.vs`, `.vscode`, `.windsurf` and `.zed`. No variable, framework, Dockerfile finding or code
+  change comes from them. The scan still looks for secrets in the files there that Git tracks, because
+  tokens end up in files such as `.claude/settings.local.json`. When Git can't tell which files
+  it tracks (no repository, or no `git` on this computer), it looks in every file there that
+  `.gitignore` doesn't name.
+
+Gitleaks, Trivy and OSV-Scanner walk the project by themselves; what they find in such folders is
+left out of the report in the same way.
+
 ### What the scan leaves out
 
 `opscrew scan` leaves out findings in test code, which never ships: files under `test/`, `tests/`,

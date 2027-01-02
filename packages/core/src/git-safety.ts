@@ -54,7 +54,7 @@ function present(file: string): boolean {
 }
 
 /** True when `dir` holds what Git takes for a repository's own folder. */
-function looksBare(dir: string): boolean {
+export function looksBare(dir: string): boolean {
   const links = ["refs", "commondir"].some((name) => present(path.join(dir, name)));
   return links && present(path.join(dir, "HEAD"));
 }
@@ -181,6 +181,29 @@ export function gitSync(
   },
 ): string {
   return gitBytesSync(args, options).toString("utf8");
+}
+
+/** Variables that point Git at another repository or index, or change how it reads a path. */
+const MISLEADING =
+  /^GIT_(?:DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|NAMESPACE|PREFIX|OBJECT_DIRECTORY|(?:LITERAL|GLOB|NOGLOB|ICASE)_PATHSPECS)$/i;
+
+/**
+ * What `git <args>` prints in `dir`, whatever repository or index the environment names;
+ * `undefined` when it fails.
+ */
+export function gitOutput(dir: string, ...args: readonly string[]): string | undefined {
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !MISLEADING.test(name)),
+  );
+  try {
+    return gitSync(["-C", dir, ...args], {
+      env,
+      timeout: 30_000,
+      maxBuffer: 256 * 1024 * 1024,
+    });
+  } catch {
+    return undefined;
+  }
 }
 
 /** {@link gitSync} for what isn't text. */

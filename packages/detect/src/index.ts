@@ -57,6 +57,7 @@ export { isExampleValue } from "./examples";
 export {
   type ListProjectFilesOptions,
   listProjectFiles,
+  MAX_FILE_BYTES,
   type ProjectFileList,
   SKIPPED_DIRECTORIES,
 } from "./files";
