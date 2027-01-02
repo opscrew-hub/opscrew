@@ -81,17 +81,19 @@ there. `npx opscrew status` and `npx opscrew verify` say when the move is comple
 
 Good to know:
 
-- **A secret that another app or environment still reads** stays at the Git host. OpsCrew lists it each time. It
-  goes when nothing else reads it.
+- **A secret that another app or environment still reads** stays at the Git host. OpsCrew names it during the
+  move, and the move is complete without it. Whoever takes over the Git host can still read that secret, though.
 - **OpsCrew asks the server which keys log in to it.** It says that the move is complete only when the
   pipeline's key isn't among them. A key that isn't from this computer is listed by its fingerprint.
 - **On GitLab, `.gitlab-ci.yml` stays.** GitLab runs only that file, and your other environments and apps need
   it. OpsCrew writes it again without this app's deploy. If you edited the file, OpsCrew asks before it replaces
-  it, and stops before any change when you say no.
+  it, and stops before any change when you say no. A file that is only yours stays as it is.
 - **The first release may not list what changed.** It can only when GitHub says which commit the running version
   was built from. On the other Git hosts OpsCrew says that it doesn't know.
-- **Bitbucket keeps every pipeline in one file.** If yours also has pipelines of the OpsCrew dashboard, the move
-  is refused. Turn those off first.
+- **On Bitbucket, the move deletes `bitbucket-pipelines.yml`.** Bitbucket runs only that file. If you edited it,
+  OpsCrew asks before any change, and stops when you say no. To keep your own pipelines, first take OpsCrew's
+  deploy out of the file, with every line that names OpsCrew, and commit that. If the file also has pipelines of
+  the OpsCrew dashboard, the move is refused: turn those off first.
 - **The check that the Git host runs** ([alerts](alerts.md)) stays when you use it. It has a key that only reads.
 
 ## Release a version
@@ -244,6 +246,9 @@ OpsCrew refuses these, says why, and changes nothing.
 For an app without a pipeline:
 
 - extra servers, copies of the app on other servers, and another app on the same server;
+- [canary releases](scaling.md#canary-and-percentage-rollouts-opscrew-canary), the
+  [automatic rollback on a crash loop](rollback.md#automatic-rollback-on-a-crash-loop), and
+  [autoscaling](scaling.md) of the app or its workers;
 - [previews](previews.md), and an environment that is promoted from or to another one;
 - [encrypted data](encryption-at-rest.md) and [encrypted files](encrypted-files.md) of the repository;
 - games that LinuxGSM runs, Docker Swarm, and [Portainer](portainer-target.md);
