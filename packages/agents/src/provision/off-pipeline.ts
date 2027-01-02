@@ -69,16 +69,20 @@ const heldKeyFile = (deps: Here) => join(deps.paths.projectHomeDir, HELD_KEY_FIL
 const flagsOf = ({ paths: { root, environment, app } }: Here) =>
   commandFlags(root, environment, app);
 
+/** The fingerprint of the deploy key the last pipeline had, or could open; absent when none is known. */
+export const heldKeyFingerprint = async (deps: Here): Promise<string | undefined> =>
+  (await readValidJson(heldKeyFile(deps), HeldKeySchema))?.fingerprint;
+
 /** True while the deploy key is still the one a pipeline of this environment had, or could open. */
 async function keyStillHeld(deps: Here): Promise<boolean> {
-  const held = await readValidJson(heldKeyFile(deps), HeldKeySchema);
+  const held = await heldKeyFingerprint(deps);
   const key = await readTextIfExists(deps.paths.files.deployKeyPub);
-  return held !== undefined && key !== undefined && keyFingerprint(key) === held.fingerprint;
+  return held !== undefined && key !== undefined && keyFingerprint(key) === held;
 }
 
 /** Whether a run of the move recorded the pipeline's key, which the key it made later differs from. */
 const heldKeyNoted = async (deps: Here): Promise<boolean> =>
-  (await readValidJson(heldKeyFile(deps), HeldKeySchema)) !== undefined;
+  (await heldKeyFingerprint(deps)) !== undefined;
 
 /** The environment has a pipeline (again), whose host gets the deploy key or can reach it. */
 export async function forgetHeldKey(deps: Here): Promise<void> {

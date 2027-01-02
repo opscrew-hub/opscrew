@@ -69,10 +69,14 @@ export * from "./publish";
 export * from "./reboot";
 export {
   type AgainOptions,
+  changeSigningKeys,
   isReleaseRequest,
   type ReleaseOptions,
   type ReleaseResult,
   releaseApp,
+  type SignedReleasesServices,
+  type SigningKeysChange,
+  type SigningKeysResult,
   startAgain,
 } from "./release";
 // `opscrew db promote` and `opscrew db replica rebuild` (057).

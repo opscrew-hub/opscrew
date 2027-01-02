@@ -73,6 +73,7 @@ import {
   removeCreatedServers,
   settleEmptiedPool,
 } from "../provision/pool-removal";
+import { removeReadKeys, withSignedReleasesRemoved } from "../release/signed";
 import {
   deleteRegistrations,
   lazyRepository,
@@ -1286,7 +1287,7 @@ export async function destroyOwnServer(
   // The extra servers the teardown deletes whose provider cancels them instead (FR-2609).
   const cancelling = cancelledServers(snapshots);
   // Without its record (deleted on the server) the plan names the app (T931).
-  const teardown =
+  const appTeardown =
     removeApp && facts !== undefined
       ? planTeardown(
           facts,
@@ -1312,6 +1313,10 @@ export async function destroyOwnServer(
           command,
         )
       : undefined;
+  const teardown =
+    appTeardown === undefined || session === undefined
+      ? appTeardown
+      : await withSignedReleasesRemoved(plan, appTeardown, session.remote);
   if (teardown !== undefined) {
     requireNoHostBlockers(teardown, `remove ${name} from your server`, command);
   }
@@ -1818,6 +1823,9 @@ export async function destroyOwnServer(
           : "The app is removed from your server and Cloudflare.",
       reach: "your server",
     });
+    if (plan.deployment.signedReleases !== undefined) {
+      await removeReadKeys(deps, plan, { phase: "provision", services }, { last: true });
+    }
     // The address DNS pointed at goes; the login and the confirmed host key stay (the server stays).
     // The extra servers OpsCrew deleted are forgotten.
     await forgetExtraCloudServers(deps, plan, snapshots);

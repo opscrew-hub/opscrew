@@ -1,4 +1,4 @@
-import { releaseApp, startAgain } from "@opscrew/agents";
+import { changeSigningKeys, releaseApp, startAgain } from "@opscrew/agents";
 import { OpsCrewError } from "@opscrew/core";
 import { readArtifact } from "@opscrew/plan-schema";
 import type { Command } from "commander";
@@ -27,6 +27,21 @@ interface ReleaseFlags extends AppEnvFlags {
   confirm?: string;
 }
 
+interface KeysFlags extends AppEnvFlags {
+  /** `--add <name>`: a key that may sign releases from now on, by the name it gets. */
+  add?: string;
+  /** `--key <file>`: the `.pub` file of the key to add. */
+  key?: string;
+  /** `--remove <name>`: a key that may no longer release. */
+  remove?: string;
+  /** `--off`: no signed releases any more. */
+  off?: boolean;
+  /** `--plan-only`: print the host plan and its SHA-256 hash without changing anything. */
+  planOnly?: boolean;
+  /** `--approve <hash>`: in a script, approve the host plan with this SHA-256 hash, once. */
+  approve?: string[];
+}
+
 /** Where `--build` says to build; undefined without it. */
 function buildPlace(value: string | undefined): "server" | "computer" | undefined {
   if (value === undefined || value === "server" || value === "computer") return value;
@@ -45,6 +60,8 @@ function buildMemory(value: string | undefined): number | undefined {
 export function register(program: Command, ctx: CliContext): void {
   const command = program
     .command("release")
+    // Options after a subcommand's name are the subcommand's (`release keys --approve <hash>`).
+    .enablePositionalOptions()
     .summary("Release a commit from this computer, for an environment no pipeline deploys")
     .description(
       [
@@ -159,5 +176,69 @@ export function register(program: Command, ctx: CliContext): void {
     const nextStep = `run \`opscrew status${flag}\` to see how the app runs.`;
     ctx.report?.addNextStep(nextStep);
     printNextSteps(ctx, [nextStep]);
+  });
+  registerKeys(command, ctx);
+}
+
+/** Registers `opscrew release keys` (feature 123, FR-12315). */
+function registerKeys(release: Command, ctx: CliContext): void {
+  const command = release
+    .command("keys")
+    .summary("Change who may sign the releases that the app's server picks up by itself")
+    .description(
+      [
+        "Change who may sign the releases that the app's server picks up by itself",
+        "(environment.signedReleases). Each key is a public key; the private one never leaves its",
+        "computer or security key.",
+        "",
+        "A change goes straight to the app's server, after your approval, and asks the Git host",
+        "nothing, so a stolen key is out at once. Without an option it brings the server in line with",
+        "opscrew/plan.yaml. The first key only goes into the plan; `opscrew provision` then sets the",
+        "signed releases up.",
+      ].join("\n"),
+    )
+    .option("--add <name>", "Let a key release, under this name, such as laptop")
+    .option("--key <file>", "The .pub file of the key to add (default: the key Git signs with here)")
+    .option("--remove <name>", "No longer let this key release")
+    .option("--off", "End the signed releases; `opscrew release` works on")
+    .option("--plan-only", "Show the host plan and its SHA-256 hash without changing anything")
+    .option(
+      "--approve <hash>",
+      "In a script: approve the host plan with this SHA-256 hash (it works once)",
+      collect,
+    );
+
+  addEnvOption(command).action(async (flags: KeysFlags) => {
+    const cmd = "opscrew release keys";
+    const hashes = checkApproveFlags("release keys", flags);
+    refusePlanOnlyWithApprove(flags.planOnly, hashes, cmd);
+    const [add, key, remove] = [flags.add?.trim(), flags.key?.trim(), flags.remove?.trim()];
+    if (key !== undefined && add === undefined) {
+      throw new OpsCrewError("INVALID_INPUT", "--key needs a name for the key it adds.", {
+        hint: `Run \`${cmd} --add <name> --key <file>\`.`,
+      });
+    }
+    const { app, name, flag } = await chooseEnvironment(ctx, flags, "release keys");
+    const deps = createPhaseDeps(ctx, {
+      ai: false,
+      app,
+      environment: name,
+      approveHashes: hashes,
+      ...(flags.planOnly === true ? { planOnly: true } : {}),
+    });
+    const result = await runApprovalPlanOnly(ctx, flags.planOnly, () =>
+      changeSigningKeys(deps, {
+        ...(add === undefined ? {} : { add: { name: add, file: key } }),
+        ...(remove === undefined ? {} : { remove }),
+        ...(flags.off === true ? { off: true } : {}),
+        ...(flags.planOnly === true ? { planOnly: true } : {}),
+      }),
+    );
+    if (result === undefined) return;
+    ctx.stdout(`${result.summary}\n`);
+    if (result.changed) ctx.report?.addChange(result.summary);
+    const steps = result.nextSteps.length > 0 ? result.nextSteps : [`run \`opscrew status${flag}\`.`];
+    for (const step of steps) ctx.report?.addNextStep(step);
+    printNextSteps(ctx, steps);
   });
 }

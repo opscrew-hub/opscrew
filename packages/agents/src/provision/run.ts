@@ -189,6 +189,12 @@ import {
 import { provisionOwnSwarmPreviews } from "../previews/swarm";
 import { readPendingPromotion, readPromotion } from "../promote/record";
 import { planProvider, providerProfile, vpsConnector } from "../providers";
+import {
+  endSignedReleasesFirst,
+  ensureSignedReleases,
+  removeSignedScript,
+  signedReleasesFollow,
+} from "../release/signed";
 import { promotionRecorded } from "../replica/stay-paused";
 import { ownHostPlans } from "../rotate/keys";
 import { readPendingStorageRotation } from "../rotate/storage";
@@ -254,7 +260,7 @@ import {
   generatedValuesFile,
   requireBasicAuthSecret,
 } from "../shared/app-secrets";
-import { PlanRefusedError } from "../shared/approvals";
+import { PlanRefusedError, withApprovals } from "../shared/approvals";
 import { partsFromBucket } from "../shared/cloud-bucket";
 import { deployedComputes } from "../shared/cloud-data";
 import {
@@ -2045,6 +2051,18 @@ async function provisionFlow(
   }
   for (const line of replicas.lines) deps.reporter.info(line);
 
+  // 3e-2. Signed releases (feature 123) that the plan no longer has: off the server before anything
+  // else of it changes, such as a runner that comes back.
+  if (commits && plan.environment?.signedReleases === undefined) {
+    const ended = await endSignedReleasesFirst(deps, plan, { services, phase, command });
+    plan = ended.plan;
+    if (ended.approval !== undefined) approvals.push(approvalEntry(ended.approval));
+    await writePlanIfChanged(
+      deps,
+      persisted({ ...plan, approvals: [...plan.approvals, ...approvals] }),
+    );
+  }
+
   // 3f. Managed cloud load balancer pre-plan gates & origin certificate upload (Feature 058 Wave A):
   // Each `opscrew provision` executes AT MOST ONE cutover stage (`prepare` -> deploy -> `active`,
   // or `rollback` -> deploy + DNS TTL -> `edge`).
@@ -2829,6 +2847,8 @@ async function provisionFlow(
           });
       if (taken !== undefined) follows(deps, later, taken);
     }
+    const signed = signedReleasesFollow(plan);
+    if (signed !== undefined) follows(deps, later, signed);
     /** The host plan of the app's server, when it has one. */
     let appHost: HostPlanOutcome | undefined;
     /** The controllers' host plans on a server OpsCrew created. */
@@ -4099,6 +4119,19 @@ async function provisionFlow(
           await runnerMachines();
         },
       })) ?? recoveryCopy;
+    // Last, and only where the server itself shows that none of it is left: the signed releases.
+    const signed = await ensureSignedReleases(deps, plan, {
+      services:
+        gitPlatform === undefined ? services : { ...services, gitPlatform: gitPlatform.client },
+      phase,
+      command,
+      host: "ask",
+      record: async (next) => {
+        plan = next;
+        await writePlanIfChanged(deps, persisted(plan));
+      },
+    });
+    plan = withApprovals(signed.plan, [signed]);
   } else if (!released) await forgetHeldKey(deps);
 
   // Where each service runs, once verify saw a deploy succeed and no move is under way.
@@ -4185,6 +4218,7 @@ async function provisionFlow(
       files.map((f) => f.path),
     )),
     ...releaseScript,
+    ...(await removeSignedScript(deps, plan)),
     // Out of home with the repository's last app there: the outside check's workflow goes.
     ...(await removeUnusedOutsideCheck(deps, plan)),
     // Without OpsCrew's agent, its committed script and proxy settings go.
