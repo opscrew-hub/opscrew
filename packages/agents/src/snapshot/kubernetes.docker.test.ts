@@ -267,11 +267,12 @@ describe.skipIf(SKIP !== undefined)("the snapshots of a database in a real clust
       offsiteSecret({
         OPSCREW_OFFSITE_SECRET_ACCESS_KEY: fakeSecret("aws-secret-access-key", "another"),
       });
-      const said = await failure(take());
-      expect(said).toContain("the copy of db could not be written to the private bucket theirs");
+      const said = await failure(take()).finally(() =>
+        offsiteSecret({ OPSCREW_OFFSITE_SECRET_ACCESS_KEY: KEY.secret }),
+      );
+      expect(said).toContain("the copy of db could not be written to your bucket theirs");
       expect(said).toContain("opscrew provision --rotate-storage-key");
       expect(objects()).toBe(before);
-      offsiteSecret({ OPSCREW_OFFSITE_SECRET_ACCESS_KEY: KEY.secret });
     },
     10 * MINUTES,
   );
