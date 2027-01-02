@@ -24,7 +24,7 @@ import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { type KubernetesServices, resolveK8sClient } from "../provision/kubernetes-client";
-import { DRILL_PROVES } from "../provision/kubernetes-drills";
+import { DRILL_PROVES, drillWaysOut } from "../provision/kubernetes-drills";
 import { dumpDrillLine, lastRan, overdueWarning } from "./drill";
 
 interface DrillJob extends K8sResource {
@@ -36,24 +36,45 @@ interface DrillJob extends K8sResource {
 
 /** When a Job of a CronJob was due: Kubernetes puts that minute at the end of its name. */
 const dueOf = ({ metadata }: K8sResource): number => Number(metadata.name.split("-").at(-1)) * 60;
+/** How far a Job's creation may be from that: the CronJob starts none later than ten minutes. */
+const CREATED_SECONDS = 15 * 60;
+
+/** Whether `cronJob` made the Job when it was due, and nobody by hand, whose runs say nothing of the schedule. */
+function isRunOf(cronJob: string, job: K8sResource): boolean {
+  const { name, ownerReferences, creationTimestamp } = job.metadata;
+  const created = Date.parse(String(creationTimestamp)) / 1000;
+  return (
+    name.startsWith(`${cronJob}-`) &&
+    /^\d+$/.test(name.slice(cronJob.length + 1)) &&
+    Array.isArray(ownerReferences) &&
+    ownerReferences.some(({ kind, name: owner }) => kind === "CronJob" && owner === cronJob) &&
+    Math.abs(created - dueOf(job)) <= CREATED_SECONDS
+  );
+}
 const isoOf = (seconds: number) => new Date(seconds * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
 
-/** The record of a drill whose pod left none: it never started, or its node went away with it. */
-function unsaid(job: DrillJob): DrillRecord | undefined {
+/**
+ * The record of a drill whose pod left none. Without a node in time (none of its `pods` has one) it was
+ * skipped; otherwise it failed: it never started there, or its node went away with it.
+ */
+function unsaid(job: DrillJob, pods: readonly K8sResource[]): DrillRecord | undefined {
   const end = job.status?.conditions?.find(
     ({ type, status }) => type === "Failed" && status === "True",
   );
   if (end === undefined) return undefined;
+  const placed = pods.some(({ spec }) => (spec as { nodeName?: string } | undefined)?.nodeName);
+  // The pod has a shorter limit of its own, so the Job's ends only one that never started.
+  const waited = end.reason === "DeadlineExceeded" && !placed;
   const at = Date.parse(end.lastTransitionTime ?? "") / 1000;
   return {
     end: isoOf(Number.isFinite(at) ? at : dueOf(job)),
     kind: "scheduled",
-    result: "failed",
+    result: waited ? "skipped" : "failed",
     start: isoOf(dueOf(job)),
     parts: [],
     tables: [],
     cleaned: false,
-    reason: "pod",
+    reason: waited ? "waited" : "pod",
   };
 }
 
@@ -95,19 +116,24 @@ export async function clusterDrillStatus(
     };
   }
   const jobs = ((await list("Job")) as DrillJob[])
-    .filter(({ metadata }) => metadata.name.startsWith(`${cronJob}-`))
+    .filter((job) => isRunOf(cronJob, job))
     .sort((a, b) => dueOf(a) - dueOf(b));
+  const podsOf = ({ metadata }: K8sResource) =>
+    client.listResources(namespace, "v1", "Pod", { labelSelector: `job-name=${metadata.name}` });
   const lines: string[] = [];
-  const warnings: string[] = [];
+  const warnings: string[] = await drillWaysOut(client, plan);
+  let shown = 0;
   for (const { service, container } of guards) {
     const records: DrillRecord[] = [];
     for (const job of jobs) {
       const log = await fetchJobPodLogs(client, namespace, job.metadata.name, 200, container);
-      const record = drillRecordsIn(log).at(-1) ?? (isJobActive(job) ? undefined : unsaid(job));
+      const said = drillRecordsIn(log).at(-1);
+      const record = said ?? (isJobActive(job) ? undefined : unsaid(job, await podsOf(job)));
       if (record !== undefined) records.push(record);
     }
     const last = records.at(-1);
     if (last !== undefined) {
+      shown += 1;
       const line = dumpDrillLine(service, last, "cluster");
       const bad = last.result !== "healthy" && last.result !== "skipped";
       (bad || last.removal === "failed" ? warnings : lines).push(line);
@@ -116,15 +142,17 @@ export async function clusterDrillStatus(
     const since = ran?.end ?? installed.metadata.creationTimestamp;
     if (typeof since !== "string") continue;
     const what =
-      ran === undefined ? `none of ${service} ran since` : `the last one of ${service} ended`;
+      ran !== undefined
+        ? `the last one of ${service} ended`
+        : records.length > 0
+          ? `none of the last ones of ${service} got past a skip, and the schedule is there since`
+          : `none of ${service} ran since`;
     const o = { target: "cluster" as const, flags: ` --key-file <path>${flags}` };
     const late = overdueWarning(deps, every, since, what, o);
     warnings.push(...late.map((text) => text.replace(/^Warning: /, "")));
   }
   lines.push(
-    lines.length + warnings.length === 0
-      ? `Restore drills: none yet; they run ${k8sDrillSlotText(every)}.`
-      : DRILL_PROVES,
+    shown === 0 ? `Restore drills: none yet; they run ${k8sDrillSlotText(every)}.` : DRILL_PROVES,
   );
   const redacted = (texts: string[]) => texts.map((text) => deps.redactor.redact(text));
   return {

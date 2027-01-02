@@ -1,7 +1,7 @@
 /**
  * What restore drills on a schedule mean for a plan of the app's namespace (feature 125, D9): what its
  * approval says of them, the key that may not go there beside them, and the network policies of others
- * that would let them out.
+ * that let them out.
  */
 import {
   type K8sClient,
@@ -10,6 +10,7 @@ import {
 } from "@opscrew/connector-kubernetes";
 import { ageKeyKind, ageRecipientOf, listText, OpsCrewError } from "@opscrew/core";
 import {
+  CUT_OFF_ADDRESSES,
   DRILL_LIMIT_SECONDS,
   drillScheduleHours,
   k8sDrillSchedule,
@@ -72,25 +73,52 @@ export async function assertNoCopiesKey(
   );
 }
 
-/** What warns that a network policy, not one of `manifests`, lets the drills' pods out. */
-export async function drillWayOutWarnings(
+type Named = { readonly kind: string; readonly metadata: { readonly name: string } };
+
+/** The network policies in the cluster, none of `ours`, that let the pods out which open the data. */
+async function lettingOut(client: K8sClient, plan: DeployPlan, ours: readonly Named[] = []) {
+  const { namespace } = kubernetesTarget(plan);
+  const names = await policiesLettingOut(client, namespace, selectorLabels(plan, "drill-load"));
+  const others = names.filter(
+    (name) =>
+      !ours.some(({ kind, metadata }) => kind === "NetworkPolicy" && metadata.name === name),
+  );
+  if (others.length === 0) return undefined;
+  const one = others.length === 1;
+  return {
+    policies: `network ${one ? "policy" : "policies"} ${listText(others)} in namespace "${namespace}"`,
+    one,
+    remedy: `Make ${one ? "its podSelector" : "their podSelectors"} leave out the pods with the label app.kubernetes.io/component=drill-load`,
+  };
+}
+
+/**
+ * Refuses a plan with scheduled drills while another network policy than those of `manifests` lets the
+ * pods out which open the data: the drill's own proof asks only a few addresses.
+ */
+export async function requireNoDrillWayOut(
   client: K8sClient,
   plan: DeployPlan,
-  manifests: readonly { readonly kind: string; readonly metadata: { readonly name: string } }[],
-): Promise<string[]> {
-  if (k8sDrillSchedule(plan) === undefined) return [];
-  const { namespace } = kubernetesTarget(plan);
-  const labels = selectorLabels(plan, "drill-load");
-  const ours = new Set(
-    manifests.flatMap(({ kind, metadata }) => (kind === "NetworkPolicy" ? [metadata.name] : [])),
+  manifests: readonly Named[],
+): Promise<void> {
+  if (k8sDrillSchedule(plan) === undefined) return;
+  const found = await lettingOut(client, plan, manifests);
+  if (found === undefined) return;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `The ${found.policies} would let the scheduled drills' pods reach something, and they must reach nothing when they open the app's data. Nothing was changed.`,
+    {
+      hint: `${found.remedy}, or turn the scheduled drills off with \`opscrew snapshot drill schedule off\`, then run the command again.`,
+    },
   );
-  const names = (await policiesLettingOut(client, namespace, labels)).filter(
-    (name) => !ours.has(name),
-  );
-  if (names.length === 0) return [];
-  const one = names.length === 1;
+}
+
+/** What warns of such a policy that came after the schedule. */
+export async function drillWaysOut(client: K8sClient, plan: DeployPlan): Promise<string[]> {
+  const found = await lettingOut(client, plan);
+  if (found === undefined) return [];
   return [
-    `The network ${one ? "policy" : "policies"} ${listText(names)} in namespace "${namespace}" ${one ? "lets" : "let"} the scheduled drills' pods reach something, so each drill will end before it opens the data. Make ${one ? "its podSelector" : "their podSelectors"} leave out the pods with the label app.kubernetes.io/component=drill-load.`,
+    `The ${found.policies} ${found.one ? "lets" : "let"} the scheduled restore drills' pods reach something, and a drill doesn't see that by itself. ${found.remedy}.`,
   ];
 }
 
@@ -137,6 +165,8 @@ export function drillScheduleNotes(
     `They keep the volume ${claim.metadata.name} of ${spec.resources.requests.storage}, which may cost money and is empty between drills. If its storage class keeps deleted volumes (reclaim policy Retain), its disk stays when the schedule goes: delete that yourself.`,
     "While a drill runs, no snapshot, restore, password change or other drill starts. One that finds another of them running waits for ten minutes, then is skipped.",
     "Their pods hold no login of the cluster. The one that loads the data must prove that it reaches nothing before it opens the dumps, and a cluster that doesn't enforce network policies ends each drill there. A pod beside it has the network for that proof, and sees no data.",
+    `For that proof it asks ${listText(Object.values(CUT_OFF_ADDRESSES))}, and nothing else. Without a login it can't see a network policy that someone adds later for another address: \`opscrew status\` warns of one, and provision refuses while there is one.`,
+    "When a drill's node goes away in the middle, its data stays on that volume until the next drill deletes it.",
   ];
 }
 

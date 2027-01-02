@@ -62,7 +62,7 @@ const VERSION = "OPSCREW_SNAPSHOT_VERSION";
 export const MOST_HOURS = 6;
 
 /** A dump's memory limit: the database's own client writes as it reads. */
-const DUMP_MEMORY_MB = 256;
+export const DUMP_MEMORY_MB = 256;
 
 /** The Pod's folder for the dumps, gone with the Pod. */
 const FOLDER = "/snapshot";

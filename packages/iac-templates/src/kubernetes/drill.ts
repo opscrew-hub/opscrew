@@ -132,7 +132,7 @@ export function checkScript(
   return [
     "umask 077",
     `need=$(($(wc -c < ${file}) / 1024))`,
-    roomFor(FOLDER, `the drill's copy of ${name}`),
+    roomFor(file, `the drill's copy of ${name}`),
     "random() { od -An -tx1 -N24 /dev/urandom | tr -d ' \\n'; }",
     // None of the app's passwords is here.
     ...secretVariables(plan, service).map(
@@ -153,7 +153,7 @@ export function checkScript(
     "took=$(($(date +%s) - began))",
     'if [ "$code" != 0 ]; then',
     // Its server may have given the room back by now, but it said so.
-    `  if grep -qi "no space left" /tmp/load.log /tmp/server.log || [ "$(df -Pk ${FOLDER} | awk 'END { print $4 }')" -le 65536 ]; then echo "${K8S_DRILL_RESULT} disk"; exit 1; fi`,
+    `  if grep -qi "no space left" /tmp/load.log /tmp/server.log || [ "$(df -Pk ${file} | awk 'END { print $4 }')" -le 65536 ]; then echo "${K8S_DRILL_RESULT} disk"; exit 1; fi`,
     `  echo "${K8S_DRILL_RESULT} broken $took"`,
     "  exit 0",
     "fi",

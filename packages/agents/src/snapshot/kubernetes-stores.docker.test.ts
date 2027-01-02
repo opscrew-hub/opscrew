@@ -20,6 +20,7 @@ import { rotateKubernetesDatabases } from "../rotate/kubernetes-databases";
 import { kubernetesStatusReport } from "../status/kubernetes";
 import { testKubernetesPlan } from "../testing";
 import { AGE, AppInK3s, copiedPlan, NAMESPACE, refusal } from "./__fixtures__/k3s-app";
+import { Scheduled } from "./__fixtures__/scheduled-drills";
 import { fakeRuns } from "./__fixtures__/world";
 import { drillSnapshot } from "./drill";
 import { restoreSnapshot, undoRestore } from "./restore";
@@ -373,6 +374,26 @@ describe.skipIf(SKIP !== undefined)("MySQL, MariaDB, MongoDB and Valkey in a rea
       const broken = await drill(BROKEN);
       expect(broken).toMatchObject({ outcome: "not-restored", parts: [], removal: "removed" });
       expect(app.owned("job,pod,secret,networkpolicy,pvc", ["drill", "drill-check"])).toEqual([]);
+      expect(counts()).toEqual(all(9));
+    },
+    30 * MINUTES,
+  );
+
+  it(
+    "are drilled on the schedule too, one after the other",
+    async () => {
+      const schedule = await Scheduled.on(app);
+      const records = await schedule.records(await schedule.begin());
+      expect(records).toMatchObject(
+        STORES.map(({ name, kind }) => ({
+          result: "healthy",
+          parts: [{ name }],
+          tables: kind === "valkey" ? [] : [{ service: name, count: 1 }],
+          removal: "removed",
+        })),
+      );
+      expect(await schedule.data()).toBe("");
+      await schedule.remove();
       expect(counts()).toEqual(all(9));
     },
     30 * MINUTES,

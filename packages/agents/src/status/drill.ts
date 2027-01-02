@@ -70,7 +70,8 @@ const REASONS: Record<string, string> = {
   unproved: "nothing could prove that its pod reaches nothing, so it opened no data",
   killed: "the cluster stopped its container, often for too little memory",
   alone: "its other pods never started beside it, often because the node has no room for them",
-  pod: "its pod never started, or went away with its node",
+  pod: "its pod never started, or went away with its node; what it had put on the drills' volume stays there until the next drill deletes it",
+  waited: "its pod found no node in time, because other work kept it waiting or no node had room",
   [DRILL_NO_DATABASE]: "it had no database to restore, so it restored nothing",
 };
 

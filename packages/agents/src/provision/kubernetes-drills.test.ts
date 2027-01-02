@@ -89,6 +89,9 @@ describe("provision with restore drills on a schedule", () => {
       "`opscrew restore --drill` with your key does",
       "of 26Gi, which may cost money",
       "a cluster that doesn't enforce network policies ends each drill there",
+      "it asks the place of the copies, the cluster's API server, the cluster's DNS and the app's own database, and nothing else",
+      "`opscrew status` warns of one, and provision refuses while there is one",
+      "its data stays on that volume until the next drill deletes it",
     ]) {
       expect(details).toContain(said);
     }
@@ -123,8 +126,8 @@ describe("provision with restore drills on a schedule", () => {
     expect(named("PersistentVolumeClaim/")).toEqual(["PersistentVolumeClaim/shop-db-db"]);
   });
 
-  it("warns of a network policy that would let the pod with the data out", async () => {
-    const { deps, cluster, provision } = await setup();
+  it("refuses while a network policy would let the pod with the data out", async () => {
+    const { cluster, named, provision } = await setup();
     const policy = (name: string, podSelector: object): K8sResource =>
       ({
         apiVersion: "networking.k8s.io/v1",
@@ -134,11 +137,22 @@ describe("provision with restore drills on a schedule", () => {
       }) as K8sResource;
     cluster.put(policy("theirs-all", {}));
     cluster.put(policy("theirs-web", { matchLabels: { app: "other" } }));
+    await expect(provision(WEEKLY)).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringMatching(
+        /^The network policy theirs-all in namespace "shop-prod" would let the scheduled drills' pods reach something.+Nothing was changed\.$/,
+      ),
+      hint: expect.stringContaining("app.kubernetes.io/component=drill-load"),
+    });
+    expect(named("shop")).toEqual([]);
+    // Without the schedule, or with theirs out of the way, it is no matter of ours.
+    await provision(planWith());
+    cluster.objects.delete(
+      [...cluster.objects.keys()].find((key) => key.includes("theirs-all")) ?? "",
+    );
     await provision(WEEKLY);
-    const text = deps.reporter.text();
-    expect(text).toContain("The network policy theirs-all in namespace");
-    expect(text).toContain("each drill will end before it opens the data");
-    expect(text).not.toContain("theirs-web");
+    // The app's own policies are in the cluster by now, and leave the pod out.
+    await provision(WEEKLY);
   });
 });
 

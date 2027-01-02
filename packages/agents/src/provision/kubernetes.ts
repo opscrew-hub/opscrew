@@ -42,7 +42,7 @@ import {
   saveK8sPlan,
   writeKubernetesRecord,
 } from "./kubernetes-client";
-import { assertNoCopiesKey, drillWayOutWarnings } from "./kubernetes-drills";
+import { assertNoCopiesKey, requireNoDrillWayOut } from "./kubernetes-drills";
 import { type AppManifests, renderAppManifests } from "./kubernetes-manifests";
 import { offsiteSecretNote } from "./kubernetes-offsite";
 import type { PullSecret } from "./kubernetes-registry";
@@ -382,15 +382,13 @@ export async function provisionKubernetes(
     hpaEnabled: target.hpa !== undefined,
   });
   const before = await readKubernetesRecord(deps.paths).catch(() => undefined);
-  const warnings = [
-    ...planned.warnings,
-    ...(await drillWayOutWarnings(client, plan, bundle.manifests)),
-  ];
+  const warnings = [...planned.warnings];
   if (planned.plan.newVolumes !== undefined && before && before.namespace !== target.namespace) {
     warnings.push(
       `This computer last put the app in namespace "${before.namespace}". What a database has there stays there: the one in "${target.namespace}" starts empty.`,
     );
   }
+  await requireNoDrillWayOut(client, plan, bundle.manifests);
   for (const warning of [...manifests.warnings, ...warnings]) {
     deps.reporter.warn(deps.redactor.redact(warning));
   }

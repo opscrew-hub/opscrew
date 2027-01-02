@@ -2,15 +2,17 @@
  * The CronJobs of restore drills on a schedule (feature 125, T12510). How they run is
  * `snapshot/drill-schedule-kubernetes.docker.test.ts` in `@opscrew/agents`.
  */
-import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import { type DeployPlan, DeployPlanSchema, KUBERNETES_DATABASE_KINDS } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { asKubernetesRuns, testPlan, testServices } from "../__fixtures__/plans";
 import { DRILL_LIMIT_SECONDS } from "../drill/record";
 import { IMAGES } from "../pins";
+import { clusterPlan, databaseOf } from "./__fixtures__/stores";
 import {
   type K8sObject,
   k8sDrillGuards,
   k8sDrillSlotText,
+  kubernetesDatabaseFacts,
   renderDrillSchedule,
   renderKubernetesManifests,
 } from "./index";
@@ -49,6 +51,7 @@ interface Container {
   volumeMounts: { name: string; mountPath: string; subPath?: string }[];
 }
 interface PodSpec {
+  activeDeadlineSeconds?: number;
   automountServiceAccountToken: boolean;
   serviceAccountName?: string;
   securityContext: Record<string, unknown>;
@@ -137,7 +140,13 @@ describe("restore drills on a schedule in the cluster", () => {
         startingDeadlineSeconds: 600,
       });
       expect(jobTemplate.spec.backoffLimit).toBe(0);
-      expect(jobTemplate.spec.activeDeadlineSeconds).toBe(DRILL_LIMIT_SECONDS + 600);
+      const dump = name === "-drill-dump";
+      const limit = jobTemplate.spec.activeDeadlineSeconds;
+      expect(limit).toBe(DRILL_LIMIT_SECONDS + (dump ? 1200 : 600));
+      // A dump's pod that began in time ends by its own limit, so its Job's only ends one that never did.
+      const own = podOf(name).activeDeadlineSeconds;
+      if (dump) expect(600 + (own ?? Number.NaN)).toBeLessThan(limit);
+      else expect(own).toBeUndefined();
       // A Job's name has its run's minute, and fits Kubernetes' 63 characters.
       expect(find(name).metadata.name.length).toBeLessThanOrEqual(52);
     }
@@ -212,6 +221,58 @@ describe("restore drills on a schedule in the cluster", () => {
     expect(guard).toContain('[ -f "$1" ] && [ ! -L "$1" ]');
     // Whatever it reads there goes through that.
     expect(guard).not.toMatch(/(cat|read|<) "?\$proof/);
+  });
+
+  it("show the pod that opens the data its run's folder and its server's own, never the volume", () => {
+    const [load] = podOf("-drill-load").containers;
+    expect(load?.volumeMounts.filter(({ name }) => name === "drill")).toEqual([
+      { name: "drill", mountPath: "/drill/run", subPath: "run" },
+      { name: "drill", mountPath: "/var/lib/postgresql/data", subPath: "pgdata-db" },
+    ]);
+    // The dump's pod makes that folder, as the user of the server.
+    expect(scriptOf("-drill-dump", "dump-db")).toContain(
+      "{ rm -rf /drill/pgdata-db && mkdir /drill/pgdata-db; } || exit 1",
+    );
+  });
+
+  it("take what the load may have written for a few known words", () => {
+    const guard = scriptOf("-drill-dump", "drill-db");
+    for (const file of ["stop", "id", "start", "cleaned", "db.end"]) {
+      expect(guard, file).toMatch(new RegExp(`line ${file} '[^']+'`));
+      expect(guard, file).not.toMatch(new RegExp(`(cat|read [a-z -]+<|<) ${file}\\b`));
+    }
+    expect(guard).toContain("[ -L db.dump ] || wc -c < db.dump");
+  });
+
+  it("delete every dump when a step of the dump's pod fails or is stopped", () => {
+    const two = DeployPlanSchema.parse({
+      ...PLAN,
+      services: PLAN.services.flatMap((service) =>
+        service.name === "db" ? [service, { ...service, name: "other" }] : [service],
+      ),
+      target: { ...PLAN.target, databaseVolumes: { db: { sizeGb: 20 }, other: { sizeGb: 5 } } },
+    });
+    const { initContainers = [] } = (
+      find("-drill-dump", renderDrillSchedule(two)).spec as unknown as CronSpec
+    ).jobTemplate.spec.template.spec;
+    const steps = initContainers.filter(({ name }) => /^(dump-|upload)/.test(name));
+    expect(steps.map(({ name }) => name)).toEqual(["dump-db", "dump-other", "upload"]);
+    for (const { command } of steps) {
+      expect(asKubernetesRuns(command[2] ?? "")).toContain("rm -f db.dump other.dump new\n");
+    }
+  });
+
+  it("say that the disk is full when the load finds too little room", () => {
+    const load = scriptOf("-drill-load", "load-db");
+    expect(load).toContain("3) said=disk");
+    expect(load).toContain("df -Pk /drill/run/db.dump");
+  });
+
+  it("begin only when they are due, before they clear anything", () => {
+    const begin = scriptOf("-drill-dump", "begin");
+    const due = begin.indexOf('[ "$late" -lt -120 ] || [ "$late" -gt 3000 ]');
+    expect(due).toBeGreaterThan(0);
+    expect(due).toBeLessThan(begin.indexOf("rm -rf"));
   });
 
   it("let nothing in or out of the pod that opens the data, and of no other", () => {
@@ -332,5 +393,34 @@ describe("restore drills on a schedule in the cluster", () => {
     expect(used("-drill-load")).toContain(images.db);
     expect(used("-drill-load")).not.toContain(IMAGES.postgres.ref);
     expect(used("-drill-dump")).not.toContain(IMAGES.postgres.ref);
+  });
+
+  it.each(KUBERNETES_DATABASE_KINDS)("drill %s by its own row", (kind) => {
+    const plain = clusterPlan(kind);
+    const plan = { ...plain, snapshots: { ...plain.snapshots, drills: { schedule: "daily" } } };
+    const all = renderDrillSchedule(plan as DeployPlan);
+    const service = databaseOf(plain);
+    const facts = kubernetesDatabaseFacts(service);
+    const pods = (name: string) =>
+      (find(name, all).spec as unknown as CronSpec).jobTemplate.spec.template.spec;
+    const load = pods("-drill-load").containers[0] as Container;
+    const script = asKubernetesRuns(load.command[2] ?? "");
+    const volume = load.volumeMounts.find(
+      ({ name, mountPath }) => name === "drill" && mountPath !== "/drill/run",
+    );
+    expect(volume?.subPath).toBe(`${facts.dataFolder}-db`);
+    const folder = `${volume?.mountPath}/${facts.dataFolder}`;
+    // Its data is on the scratch volume, and goes before the run ends.
+    expect(script + JSON.stringify(load.env)).toContain(folder);
+    expect(script).toContain(`rm -rf ${folder}`);
+    expect(script).toContain(facts.login());
+    expect(load.resources.limits.memory).toBe(
+      `${service.memoryMb + facts.loadMemoryMb(service)}Mi`,
+    );
+    const [dump] = (pods("-drill-dump").initContainers ?? []).filter(
+      ({ name }) => name === "dump-db",
+    );
+    const tmp = dump?.volumeMounts.find(({ mountPath }) => mountPath === "/tmp");
+    expect(pods("-drill-dump").volumes).toContainEqual({ name: tmp?.name, emptyDir: {} });
   });
 });

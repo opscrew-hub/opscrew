@@ -31,7 +31,16 @@ const installed = (createdAt: number) =>
 
 /** A namespace with the schedule and its runs, `days` ago each, with its log, or how it ended without. */
 async function world(
-  runs: { days: number; log?: string; ended?: string }[],
+  runs: {
+    days: number;
+    log?: string;
+    ended?: string;
+    /** Why its Job failed, and whether its pod had a node by then. */
+    reason?: string;
+    placed?: boolean;
+    /** Changes the Job's metadata from what its CronJob gives it. */
+    made?: object;
+  }[],
   { plan = PLAN, objects }: { plan?: DeployPlan; objects?: K8sResource[] } = {},
 ) {
   const deps = await createTestPhaseDeps();
@@ -43,29 +52,42 @@ async function world(
     liveObjects: objects ?? installed(now - 60 * DAY),
   });
   const labels = installed(now)[0]?.metadata.labels ?? {};
-  for (const { days, log, ended = "Complete" } of runs) {
+  for (const { days, log, ended = "Complete", reason, placed = false, made } of runs) {
     const at = now - days * DAY;
     const name = `shop-drill-dump-${Math.floor(at / 60_000)}`;
     cluster.put({
       apiVersion: "batch/v1",
       kind: "Job",
-      metadata: { name, labels },
+      metadata: {
+        name,
+        labels,
+        creationTimestamp: new Date(at).toISOString(),
+        ownerReferences: [{ apiVersion: "batch/v1", kind: "CronJob", name: "shop-drill-dump" }],
+        ...made,
+      },
       status:
         ended === "runs"
           ? { active: 1 }
           : {
               conditions: [
-                { type: ended, status: "True", lastTransitionTime: new Date(at).toISOString() },
+                {
+                  type: ended,
+                  status: "True",
+                  lastTransitionTime: new Date(at).toISOString(),
+                  reason,
+                },
               ],
             },
     } as unknown as K8sResource);
-    if (log === undefined) continue;
+    if (log === undefined && !placed) continue;
     cluster.put({
       apiVersion: "v1",
       kind: "Pod",
       metadata: { name: `${name}-x`, labels: { "job-name": name } },
+      spec: { nodeName: "one" },
       status: { phase: "Succeeded" },
     });
+    if (log === undefined) continue;
     const end = new Date(at + 60_000).toISOString().replace(/\.\d{3}Z$/, "Z");
     const start = new Date(at).toISOString().replace(/\.\d{3}Z$/, "Z");
     logs[`${name}-x/${container}`] = log.replace("END", end).replace("START", start);
@@ -120,11 +142,18 @@ describe("the scheduled drills of a cluster in `opscrew status`", () => {
     expect(warnings).toEqual([expect.stringContaining(text)]);
   });
 
-  it("warns of a pod that never started or went away with its node", async () => {
-    const { warnings } = await (await world([{ days: 1, ended: "Failed" }])).read();
-    expect(warnings).toEqual([
-      expect.stringContaining("failed: its pod never started, or went away with its node."),
-    ]);
+  it("warns of a pod that never started or went away with its node, and may have left its data", async () => {
+    for (const run of [
+      { reason: "BackoffLimitExceeded" },
+      { reason: "DeadlineExceeded", placed: true },
+    ]) {
+      const { warnings } = await (await world([{ days: 1, ended: "Failed", ...run }])).read();
+      expect(warnings).toEqual([
+        expect.stringMatching(
+          /failed: its pod never started, or went away with its node; what it had put on the drills' volume stays there until the next drill deletes it\.$/,
+        ),
+      ]);
+    }
     // One that still runs has nothing to say yet.
     const { lines } = await (
       await world([{ days: 0, ended: "runs" }], { objects: fresh() })
@@ -132,6 +161,49 @@ describe("the scheduled drills of a cluster in `opscrew status`", () => {
     expect(lines).toEqual([
       "Restore drills: none yet; they run weekly, on Thursdays at 03:30 UTC.",
     ]);
+  });
+
+  it("calls one whose pod found no node in time skipped", async () => {
+    const run = { days: 1, ended: "Failed", reason: "DeadlineExceeded" };
+    const { lines, warnings } = await (await world([run])).read();
+    expect(lines[0]).toContain("skipped: its pod found no node in time");
+    // None of them ran for two weeks.
+    expect(warnings).toEqual([
+      expect.stringContaining(
+        "none of the last ones of db got past a skip, and the schedule is there since",
+      ),
+    ]);
+  });
+
+  it.each([
+    ["has no CronJob above it", { ownerReferences: undefined }],
+    ["has another one's name", { name: "shop-drill-dump-again" }],
+    ["was made long after it was due", { creationTimestamp: new Date(0).toISOString() }],
+  ])("counts no run that %s", async (_why, made) => {
+    const { lines } = await (await world([{ days: 1, log: HEALTHY, made }])).read();
+    expect(lines[0]).toContain("none yet");
+  });
+
+  it("warns of a network policy that lets the pod with the data out", async () => {
+    const { client, read } = await world([{ days: 1, log: HEALTHY }], {
+      objects: [
+        ...installed(Date.now() - DAY),
+        {
+          apiVersion: "networking.k8s.io/v1",
+          kind: "NetworkPolicy",
+          metadata: { name: "theirs-all" },
+          spec: { podSelector: {}, policyTypes: ["Egress"], egress: [{}] },
+        } as K8sResource,
+      ],
+    });
+    expect(client).toBeDefined();
+    const { lines, warnings } = await read();
+    expect(warnings).toEqual([
+      expect.stringContaining(
+        'The network policy theirs-all in namespace "shop-prod" lets the scheduled restore drills\' pods reach something',
+      ),
+    ]);
+    expect(lines[0]).toContain("the dump restored");
   });
 
   it("says so when the data of one could not be removed", async () => {

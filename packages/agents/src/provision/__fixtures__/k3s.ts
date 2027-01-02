@@ -63,6 +63,14 @@ export class K3s {
     docker(["exec", "--detach", this.name, "kubectl", ...args]);
   }
 
+  /** Keeps what a container says from now on, also once its pod is gone, and returns a read of it. */
+  keepLog(namespace: string, pod: string, container: string): () => string {
+    const file = `/tmp/${pod}.log`;
+    const logs = `kubectl logs --follow -n ${namespace} ${pod} -c ${container} > ${file} 2>&1`;
+    docker(["exec", "--detach", this.name, "sh", "-c", logs]);
+    return () => docker(["exec", this.name, "cat", file]).out;
+  }
+
   json<T>(args: readonly string[]): T {
     return JSON.parse(this.kubectl([...args, "-o", "json"])) as T;
   }
