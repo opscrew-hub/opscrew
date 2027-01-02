@@ -16,7 +16,10 @@ import {
   holdReasonCase,
   holdTest,
   moveWaitingTest,
+  NAMED_ROTATIONS,
   NOT_DEPLOYED_REASONS,
+  namedHoldId,
+  namedHoldOf,
   otherHoldTest,
   parseHold,
   restoreHoldText,
@@ -273,6 +276,18 @@ describe("who holds the app", () => {
     }
     expect(describeHold(parseHold("encryption 1")).end).toMatch(/^Merge the pull request/);
     expect(describeHold(parseHold("encryption locked")).end).toContain("opscrew unlock");
+    for (const name of NAMED_ROTATIONS) {
+      // With the run that took it, or without one, it goes forward only: no `--undo`.
+      for (const run of [undefined, "0123456789abcdef"]) {
+        const id = namedHoldId(name, run);
+        expect(describeHold(parseHold(holdLine("rotation", id)), " --env staging")).toEqual({
+          who: "A credential rotation",
+          end: `Finish it${name === "edge-origin-token" ? " on the computer that began it" : ""} with \`opscrew rotate ${name} --env staging\`. Then try again.`,
+        });
+        expect(namedHoldOf(id)).toEqual(run === undefined ? { name } : { name, run });
+      }
+    }
+    expect(namedHoldOf(HASH)).toBeUndefined();
     // No command of this version shows it, so none is named.
     expect(describeHold(parseHold("x")).end).toBe(
       "Update OpsCrew, then try again: a newer version says what holds the app and how to end it.",

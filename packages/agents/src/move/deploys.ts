@@ -13,9 +13,9 @@ import { followsBranch } from "../environments/branches";
 import type { GitHubSetup } from "../provision/credentials";
 import type { ProvisionServices } from "../provision/types";
 import {
-  accessTokenPauseHash,
   clearDeployPause,
   deployPauseOf,
+  namedPauseOf,
   pauseForWindow,
   pinnedText,
   promoteWindowText,
@@ -98,6 +98,8 @@ export async function withDeploysPausedUntilDone<T>(
   rotation: {
     command: string;
     hash: string;
+    /** The run, where its pause says which one it is. */
+    run?: string;
     restore?: { server: string };
     ready?: () => Promise<void>;
   },
@@ -107,6 +109,7 @@ export async function withDeploysPausedUntilDone<T>(
     reason: "rotation",
     since: deps.clock.now().toISOString(),
     hash: rotation.hash,
+    ...(rotation.run === undefined ? {} : { run: rotation.run }),
     ...(rotation.restore === undefined ? {} : { restore: rotation.restore }),
   });
   try {
@@ -154,7 +157,7 @@ export async function requireNoOtherPause(
       "PHASE_PRECONDITION",
       `The deploys of ${key} are paused since ${pause.since} for ${await rotationWindowText(deps, plan, flags, pause.hash, pause.restore)}, so this rotation can't begin. Nothing was changed.`,
       {
-        hint: `${pause.hash === accessTokenPauseHash(deps.paths.environment, plan.app.name) ? "Finish" : "Finish or undo"} that rotation first, then run \`${again}\` again.`,
+        hint: `${namedPauseOf(pause.hash, deps.paths.environment, plan.app.name) === undefined ? "Finish or undo" : "Finish"} that rotation first, then run \`${again}\` again.`,
       },
     );
   }

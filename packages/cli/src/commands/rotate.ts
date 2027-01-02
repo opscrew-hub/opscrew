@@ -24,6 +24,7 @@ import {
   publishPlatformRotation,
   publishRotatedKey,
   pushStorageEnvAndRedeploy,
+  pushStorageEnvToPlatform,
   type RefreshRecoveryResult,
   type RotateServicesOptions,
   type RotationRepository,
@@ -35,6 +36,7 @@ import {
   requireNewestValues,
   requireNoUnmigratedRuntimeSwitch,
   requireRotationOnGitHub,
+  requireStorageProof,
   rotateAccessToken,
   rotateAutoscaleControllerToken,
   rotateBeszel,
@@ -89,13 +91,14 @@ import {
 import type { Command } from "commander";
 import { checkConfirmName, FlagConfirmation, hashListed } from "../approval";
 import type { CliContext } from "../context";
-import { type CliServices, createPhaseDeps, servicesOf } from "../deps";
+import { type CliServices, createPhaseDeps, promptsOf, servicesOf } from "../deps";
 import { quietReporter } from "../reporter";
 import { collect, refusePlanOnlyWithApprove, runApprovalPlanOnly } from "../ui/deploy";
 import { type AppEnvFlags, addEnvOption, chooseEnvironment, givenFlags } from "../ui/environment";
 import { printNextSteps } from "../ui/output";
 import { cancelled } from "../ui/prompts";
 import { askKeyOut, userPath } from "../ui/recovery";
+import { checkWebhookPrompt } from "./provision";
 import { printConnection, printQr } from "./vpn";
 
 interface RotateFlags extends AppEnvFlags {
@@ -404,16 +407,15 @@ type Repository = {
     }
 );
 
-/** Whether OpsCrew rotates what `request` names for the repository of `plan`. */
-const rotatesHere = (plan: DeployPlan, request: Request): boolean =>
-  rotatesAtHost(plan, {
-    kind: request.kind,
-    ...(request.kind === "key"
-      ? { name: request.which }
-      : request.kind === "token"
-        ? { name: request.name }
-        : {}),
-  });
+/** What `request` rotates, for {@link rotatesAtHost}. */
+const rotationOf = (request: Request) => ({
+  kind: request.kind,
+  ...(request.kind === "key"
+    ? { name: request.which }
+    : request.kind === "token"
+      ? { name: request.name }
+      : {}),
+});
 
 /**
  * The repository of `plan`, with the deploy branch chosen before anything changes (a branch check
@@ -429,7 +431,7 @@ async function repositoryOf(
 ): Promise<Repository | undefined> {
   if (plan.target.provider === "localhost" && plan.environment?.runner !== "local")
     return undefined;
-  if (!rotatesHere(plan, request)) requireRotationOnGitHub(plan, flag);
+  requireRotationOnGitHub(plan, rotationOf(request), flag);
   const git = await requireGitRepo(deps);
   const provision = servicesOf(ctx).provision ?? {};
   if (!onGitHub(plan.cicd)) {
@@ -827,7 +829,7 @@ async function rotate(
     others = inventory
       .filter((c) => rotates(c) && !together(c) && c.kind !== "app-secret")
       // Another Git host's repository can't have every one rotated.
-      .filter((c) => rotatesHere(plan, requestOf(c.name, flag)))
+      .filter((c) => rotatesAtHost(plan, rotationOf(requestOf(c.name, flag))))
       .map((c) => `\`opscrew rotate ${c.name}${flag}\``);
     if (names.length === 0) {
       ctx.stdout(`${plan.app.name} has no services or app secrets to rotate in ${name}.\n`);
@@ -898,15 +900,31 @@ async function rotate(
    * when GitHub got the app's settings, which it stores anew, after this computer last stored them.
    */
   const deploysGo = (again: string) => async () => {
-    const repository = { ...github(), api: await following() };
-    await requireDeploysGo(deps, plan, repository, again);
-    await requireNewestValues(deps, plan, repository, { again });
+    if (repository?.platform !== undefined) {
+      return requireStorageProof(deps, plan, repository.platform, again);
+    }
+    const at = { ...github(), api: await following() };
+    await requireDeploysGo(deps, plan, at, again);
+    await requireNewestValues(deps, plan, at, { again });
   };
   const remote = provision.remote === undefined ? {} : { remote: provision.remote };
   const waits = {
     ...(provision.sleep === undefined ? {} : { sleep: provision.sleep }),
     ...(provision.now === undefined ? {} : { now: provision.now }),
   };
+  /** Gives the app a storage server's new key and follows the deploy that proves it. */
+  const pushStorage = async (updates: Record<string, string>, command: string, detail: string) =>
+    repository?.platform === undefined
+      ? pushStorageEnvAndRedeploy(deps, plan, { ...github(), api: await following() }, updates, {
+          command,
+          detail,
+          services: provision,
+        })
+      : pushStorageEnvToPlatform(deps, plan, repository.platform, updates, {
+          command,
+          services: provision,
+          ...(provision.sleep === undefined ? {} : { sleep: provision.sleep }),
+        });
   const engine = provision.engine === undefined ? {} : { services: { engine: provision.engine } };
   let copy: RefreshRecoveryResult | undefined;
   switch (request.kind) {
@@ -973,7 +991,8 @@ async function rotate(
     case "access-token":
       copy = (
         await rotateAccessToken(deps, plan, {
-          github: github(),
+          ...host(),
+          ...remote,
           ...waits,
           ...engine,
           approveHashes: hashes,
@@ -992,7 +1011,8 @@ async function rotate(
     case "edge-origin-token":
       copy = (
         await rotateEdgeOriginToken(deps, plan, {
-          github: github(),
+          ...host(),
+          ...waits,
           ...engine,
           ...(provision.remote === undefined ? {} : { remote: provision.remote }),
           ...(provision.host === undefined ? {} : { host: provision.host }),
@@ -1038,23 +1058,12 @@ async function rotate(
           ...(flags.planOnly === true ? { planOnly: true } : {}),
           command: `opscrew rotate storage-links${givenFlags(flags)}`,
           checkDeploys: deploysGo(`opscrew rotate storage-links${givenFlags(flags)}`),
-          deploy: async (next) => {
-            const api = await following();
-            return pushStorageEnvAndRedeploy(
-              deps,
-              plan,
-              { ...github(), api },
-              {
-                STORAGE_SIGNING_KEY_ID: next.keyId,
-                STORAGE_SIGNING_SECRET: next.secret,
-              },
-              {
-                command: `opscrew rotate storage-links${givenFlags(flags)}`,
-                detail: `rotate storage-links (${next.keyId})`,
-                services: provision,
-              },
-            );
-          },
+          deploy: (next) =>
+            pushStorage(
+              { STORAGE_SIGNING_KEY_ID: next.keyId, STORAGE_SIGNING_SECRET: next.secret },
+              `opscrew rotate storage-links${givenFlags(flags)}`,
+              `rotate storage-links (${next.keyId})`,
+            ),
         })
       ).copy;
       break;
@@ -1066,17 +1075,10 @@ async function rotate(
           command: `opscrew rotate storage-sftp${givenFlags(flags)}`,
           checkDeploys: deploysGo(`opscrew rotate storage-sftp${givenFlags(flags)}`),
           deploy: async (next) => {
-            const api = await following();
-            await pushStorageEnvAndRedeploy(
-              deps,
-              plan,
-              { ...github(), api },
+            await pushStorage(
               { STORAGE_SFTP_PRIVATE_KEY: next.sftpPrivateKey },
-              {
-                command: `opscrew rotate storage-sftp${givenFlags(flags)}`,
-                detail: "rotate storage-sftp",
-                services: provision,
-              },
+              `opscrew rotate storage-sftp${givenFlags(flags)}`,
+              "rotate storage-sftp",
             );
           },
         })
@@ -1089,8 +1091,9 @@ async function rotate(
           ? {}
           : { github: provision.github }),
         ...(repository?.platform === undefined ? {} : { platform: repository.platform }),
-        // The address updater's token goes to a server at home through its host plan.
-        server: provision,
+        // The address updater's token goes to a server at home through its host plan, and ntfy's
+        // to the uptime Worker with the webhook's address.
+        server: { askCheckWebhook: checkWebhookPrompt(promptsOf(ctx)), ...provision },
       });
       break;
   }

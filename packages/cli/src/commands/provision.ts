@@ -162,7 +162,7 @@ export function pagesVerificationPrompt(
  * The scheduled check's webhook address, asked with hidden input (it is a secret); cancelling
  * leaves it unset, which provision says.
  */
-function checkWebhookPrompt(
+export function checkWebhookPrompt(
   prompts: UiPrompts,
 ): NonNullable<ProvisionOptions["services"]>["askCheckWebhook"] {
   return async ({ prompt }) => {

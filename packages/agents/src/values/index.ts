@@ -53,7 +53,7 @@ import {
   requireNewestStore,
   requireNewestValues,
 } from "../provision/known-values";
-import { platformEnvironmentName } from "../provision/platform-environment";
+import { platformSecretsScope } from "../provision/platform-environment";
 import {
   copyEnvSecrets,
   deleteSecretAt,
@@ -989,7 +989,7 @@ export async function changePlatformAppValues(
       workflowPaths: undefined,
     });
   const capability = await setup.client.environmentCapability(setup.remote, { branch });
-  const envScope = capability.available ? platformEnvironmentName(plan) : undefined;
+  const envScope = capability.available ? platformSecretsScope(plan) : undefined;
   const wording = gitPlatformWording(setup.platform);
   // Where OpsCrew registers the pipeline (Azure DevOps): only it may use the secrets.
   const pipeline =

@@ -10,6 +10,7 @@ import { posix } from "node:path";
 import type { GitHubClient } from "@opscrew/connector-github";
 import { keyFingerprint } from "@opscrew/connector-ssh-host";
 import { canonicalJson, isUserFacingError, listText, OpsCrewError, sha256Hex } from "@opscrew/core";
+import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import {
   CHECK_SECRETS,
   CHECK_WORKFLOW_FILE,
@@ -95,8 +96,9 @@ export interface OwnHostPlanInput {
 }
 
 /**
- * What a key's rotation reaches besides this computer's files: the repository on GitHub, or for the
- * deploy key on another Git host whose deploys prove it (`rotatesOnPlatform`), and the servers.
+ * What a key's rotation reaches besides this computer's files: the repository on GitHub, or on
+ * another Git host for the preview key, and for the deploy key where its deploys prove it
+ * (`rotatesOnPlatform`), and the servers.
  */
 export type SshKeyServices = SshKeyReach &
   (
@@ -206,6 +208,7 @@ function onlyHere(plan: DeployPlan, which: SshKeyName): boolean {
 /** Refuses, before anything is made, a key the environment does not have. */
 function requireKey(deps: PhaseDeps, plan: DeployPlan, which: SshKeyName, again: string): void {
   const preview = plan.environment?.previews !== undefined;
+  const host = gitPlatformByCicdProvider(plan.cicd.provider).displayName;
   const refuse = (message: string, hint: string) =>
     new OpsCrewError("INVALID_INPUT", `${message} Nothing was changed.`, { hint });
   if (
@@ -231,8 +234,8 @@ function requireKey(deps: PhaseDeps, plan: DeployPlan, which: SshKeyName, again:
   }
   if (which === "deploy-key" && preview) {
     throw refuse(
-      `GitHub holds the preview key in the preview environment ${deps.paths.environment}, not its deploy key, so no deploy can prove a new one.`,
-      `Rotate the key GitHub holds there with \`${again.replace("deploy-key", "preview-key")}\`.`,
+      `${host} holds the preview key in the preview environment ${deps.paths.environment}, not its deploy key, so no deploy can prove a new one.`,
+      `Rotate the key ${host} holds there with \`${again.replace("deploy-key", "preview-key")}\`.`,
     );
   }
   if (which === "unlock-key" && plan.dataEncryption === undefined) {
@@ -355,7 +358,7 @@ async function approve(
             : `2. ${secretText(secret, repository, host)} is replaced with its private half${host === undefined ? ", encrypted on this computer before upload and never shown" : ", sent over HTTPS and never shown"}.`,
           ...(secret === undefined ? [] : (host?.notes ?? []).map((note) => `   ${note}`)),
           `3. ${proofText(plan, which, branch)}`,
-          "4. Only once that passed is the old key removed from each server, and the new one takes its place on this computer.",
+          `4. Only once that passed${which === "preview-key" && host !== undefined ? ", and no pipeline of a preview runs that may still use it," : ""} is the old key removed from each server, and the new one takes its place on this computer.`,
           `If a step fails before the old key goes, both keys keep working, and \`${again}\` goes on from where it stopped.`,
         ]
       : [
@@ -565,8 +568,8 @@ export async function rotateSshKey(
     );
   }
   const name = NAMES[which];
-  // Off GitHub only the deploy key has a proof.
-  if (services.platform !== undefined && which !== "deploy-key") onlyGitHub(services);
+  // Off GitHub only these two have a proof.
+  if (which !== "deploy-key" && which !== "preview-key") onlyGitHub(services);
   const host =
     services.platform === undefined
       ? undefined
@@ -644,8 +647,10 @@ export async function rotateSshKey(
       if (secret !== undefined && host === undefined) {
         await setSecretAt(deps, onlyGitHub(services), secret, next.privateKeyOpenSsh);
       } else if (secret !== undefined && host !== undefined) {
-        // A run queued since would look for the file the new one replaces.
-        await host.requireNoDeploy(again, `This run changed nothing in ${host.name}.`);
+        // A run queued since would look for the file the new one replaces; no deploy uses a preview's.
+        if (which === "deploy-key") {
+          await host.requireNoDeploy(again, `This run changed nothing in ${host.name}.`);
+        }
         await host.limit();
         deps.reporter.step(`Replacing ${secretText(secret, repository, host)}`);
         await host.store(secret.name, next.privateKeyOpenSsh);
@@ -690,6 +695,7 @@ export async function rotateSshKey(
     );
   }
   try {
+    if (which === "preview-key") await host?.previewsEnded();
     await removeEverywhere(deps, which, { holders, stage, repository, services, ownHostPlan });
   } catch (error) {
     throw continued(error, {

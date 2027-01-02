@@ -40,9 +40,9 @@ runs these from another computer they trust, with `--env <name>` for each enviro
      every copy OpsCrew made takes the new token from step 1;
    - `npx opscrew rotate recovery-key --key-out <file>` when the age key was on that computer. Commits
      from before stay readable with the old key, which is why the passwords are rotated too.
-   For a repository on another Git host than GitHub, services, `app` and most other names work on servers.
-   `deploy-key` and `registry-token` need Forgejo 16.0 or Gitea 1.26 there. A few stop before any change:
-   https://docs.opscrew.dev/credential-rotation/ lists them. A deploy that starts during such a rotation
+   For a repository on another Git host than GitHub, every credential the app has rotates.
+   `deploy-key`, `registry-token` and the `storage-` names need Forgejo 16.0 or Gitea 1.26 there. What exists
+   only with GitHub stops before any change: https://docs.opscrew.dev/credential-rotation/ lists it. A deploy that starts during such a rotation
    fails at the app's hold; the user runs it again afterwards.
 4. **Check:** `opscrew_status` no longer lists the device, and `opscrew_credentials` shows the new dates.
 
@@ -79,8 +79,9 @@ Several services and the app's own secrets rotate together in one plan
 `app:<NAME>` (the app's own secrets, on every target, a site through its GitHub secrets and a
 deploy; `npx opscrew rotate app --drop-previous` drops Laravel's or Better Auth's previous value
 once no data encrypted with it remains, after the user types the app's name), `deploy-key`,
-`check-key`, `preview-key`, `preview-token` (GitHub's token at the preview gate in the user's
-Portainer; terminal only), `access-token`, `tunnel-token` (terminal only), `state-passphrase`,
+`check-key`, `preview-key` (GitHub and GitLab, which run previews), `preview-token` (GitHub's token at
+the preview gate in the user's Portainer; terminal only), `access-token`, `edge-origin-token` (behind
+Bunny.net or Gcore; one that stopped is finished on the computer that began it), `tunnel-token` (terminal only), `state-passphrase`,
 `monitoring`, `portainer`, `beszel`, and `recovery-key` (`--key-out <file>` for the new age key;
 never read that file).
 

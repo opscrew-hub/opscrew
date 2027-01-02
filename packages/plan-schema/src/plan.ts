@@ -4405,6 +4405,12 @@ function checkCicd(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
         `can't be used with cicd.provider "${provider}" yet: the preview workflow works only on GitHub and GitLab, not on ${host.platform}; remove environment.previews`,
       );
     }
+    if (host.refuses.includes("dataEncryption") && plan.dataEncryption !== undefined) {
+      issue(
+        ["dataEncryption"],
+        `can't be used with cicd.provider "${provider}": the deploy and the scheduled unlock use GitHub environment secrets, and this repository is on ${host.platform}; keep the repository on GitHub, or remove dataEncryption`,
+      );
+    }
   }
   if (isManagedCloudTarget(plan.target) && skips) {
     ctx.addIssue({

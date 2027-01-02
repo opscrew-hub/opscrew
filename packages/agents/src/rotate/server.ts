@@ -45,7 +45,6 @@ import {
   hasRemoteAppCopies,
   linuxGsmOf,
   linuxGsmRconToken,
-  onGitHub,
   onOneServer,
   type PlanService,
   poolServers,
@@ -88,7 +87,7 @@ import { serverShell } from "../status/servers";
 import { recordAppEnvText } from "../values/record";
 import { passwordKey } from "../vpn/grants";
 import { appSecretNames, appSuccessNote, isAppName, newAppValues, withAppEnv } from "./app-values";
-import { registryLoginOf, rotatesAtHost, rotatesOnPlatform } from "./on-platform";
+import { type RotationOf, rotatesAtHost } from "./on-platform";
 import { rotateOwnSwarmServices } from "./own-swarm";
 import {
   approveRotation,
@@ -137,34 +136,49 @@ import {
   unfinishedRotation,
 } from "./values-pending";
 
+const noEncryption = (host: string) =>
+  `OpsCrew encrypts an app's data at rest only for a repository on GitHub, whose scheduled run unlocks it after a restart. This one is on ${host}, so it has no such key.`;
+
+/** Why a repository on `host`, which isn't GitHub, has no such credential (#775). */
+const ONLY_ON_GITHUB: Readonly<Record<string, (host: string) => string>> = {
+  "check-key": (host) =>
+    `Only the scheduled check in GitHub Actions logs in with a check key. This repository is on ${host}, so it has none.`,
+  "preview-key": (host) =>
+    `A preview key belongs to a preview environment. This repository is on ${host}, where OpsCrew runs no previews, so it has none.`,
+  "data-key": noEncryption,
+  "unlock-key": noEncryption,
+  "preview-token": (host) =>
+    `A preview token belongs to previews on a Docker Swarm in a Portainer, which OpsCrew deploys to only from GitHub. This repository is on ${host}, so it has none.`,
+  github: (host) =>
+    `OpsCrew uses a GitHub token only for a repository on GitHub, and this one is on ${host}.`,
+  ghcr: (host) =>
+    `\`ghcr\` is the token a Portainer, or a preview environment in one, pulls a private image with, and OpsCrew deploys there only from GitHub. This repository is on ${host}. If its pipeline pushes to GitHub Container Registry, that login is \`registry-token\`.`,
+  "cloudflare-deploy": (host) =>
+    `OpsCrew deploys to Cloudflare's hosting only from a repository on GitHub, and this one is on ${host}.`,
+  ntfy: (host) =>
+    `The scheduled check holds ntfy's token in GitHub Actions or in the Cloudflare uptime Worker. This repository is on ${host}, and this environment doesn't use the Worker, so nothing holds one.`,
+  "registry-token": (host) =>
+    `The deploy pipeline on ${host} logs in to this app's registry by itself, so OpsCrew keeps no login of it.`,
+};
+
 /**
- * Stops the rotation of a credential that only works for a repository on GitHub, before anything
- * changes: one proven by a deploy OpsCrew can't follow elsewhere, or that stores more at GitHub than
- * the deploy secrets.
+ * Stops the rotation of what exists only for a repository on GitHub, before anything changes, and
+ * says why this one has none.
  * @throws OpsCrewError `PHASE_PRECONDITION`; `flags` are the hint's command's.
  */
 export function requireRotationOnGitHub(
-  plan: Pick<DeployPlan, "cicd" | "target">,
+  plan: Pick<DeployPlan, "cicd" | "target" | "observability">,
+  what: RotationOf,
   flags: string,
 ): void {
-  if (onGitHub(plan.cicd)) return;
+  if (rotatesAtHost(plan, what)) return;
   const { displayName } = gitPlatformByCicdProvider(plan.cicd.provider);
-  const works = [
-    ...(rotatesAtHost(plan, { kind: "services" })
-      ? ["the app's services", "its own secrets (app)"]
-      : []),
-    ...(rotatesOnPlatform(plan) ? ["deploy-key"] : []),
-    ...(registryLoginOf(plan) === undefined ? [] : ["registry-token"]),
-    "your own tokens",
-    "what needs nothing of the repository (such as recovery-key)",
-  ];
-  throw new OpsCrewError(
-    "PHASE_PRECONDITION",
-    `OpsCrew rotates this only for a repository on GitHub so far, and this one is on ${displayName}. Nothing was changed.`,
-    {
-      hint: `There it rotates ${listText(works)}. \`opscrew rotate${flags}\` lists every credential and its age. For a secret you made yourself, give the app a new one with \`opscrew values set <name>${flags}\`.`,
-    },
-  );
+  const why =
+    ONLY_ON_GITHUB[what.name ?? what.kind]?.(displayName) ??
+    `OpsCrew rotates this only for a repository on GitHub, and this one is on ${displayName}.`;
+  throw new OpsCrewError("PHASE_PRECONDITION", `${why} Nothing was changed.`, {
+    hint: `\`opscrew rotate${flags}\` lists every credential this environment has and its age. For a secret you made yourself, give the app a new one with \`opscrew values set <name>${flags}\`.`,
+  });
 }
 
 /** What {@link rotateServices} reaches besides this computer. */

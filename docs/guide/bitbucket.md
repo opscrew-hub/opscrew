@@ -334,8 +334,8 @@ terminal.
   only for a repository on GitHub.
 - **`opscrew rotate <name>`** works for the app's services, its own secrets and most other names, and
   keeps deploys away with a hold on the servers. `deploy-key` and `registry-token` (with a registry of
-  your own) are proven by a deploy OpsCrew starts and follows. A few names stop before anything
-  happens. See
+  your own) are proven by a deploy OpsCrew starts and follows. What exists only with GitHub stops
+  before anything happens. See
   [what differs from GitHub](credential-rotation.md#a-repository-on-gitlab-forgejo-gitea-azure-devops-or-bitbucket).
 - **The check from outside a [server at home](home-hosting.md):** `opscrew verify` skips it and says
   how to check with your phone.

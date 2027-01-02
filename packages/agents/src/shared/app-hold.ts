@@ -18,15 +18,19 @@ import {
   HOLD_FILE,
   holdLine,
   holdTest,
+  type NamedRotation,
+  namedHoldOf,
   OpsCrewError,
   parseHold,
   replaceNames,
   sha256Hex,
 } from "@opscrew/core";
+import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import { appDir, shellQuote } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
 import { benchmarkRunning, ServerBusyError } from "../benchmark/refusal";
 import type { PhaseDeps } from "../context";
+import { commandFlags } from "../environments/choice";
 import { failureDetail } from "../move/app-env";
 import type { MoveShell } from "../move/shells";
 import { closedRefusal } from "./closed";
@@ -223,12 +227,42 @@ export async function heldSince(
   plan: DeployPlan,
   holder: Holder,
 ): Promise<string | undefined> {
+  const line = await readHold(shell, plan, ours(holder), holder.again);
+  const mine = lineOf(holder, "");
+  return line.startsWith(mine) ? line.slice(mine.length) : undefined;
+}
+
+/**
+ * The hold of the rotation `name` on `shell`'s server, whichever run took it: that run's id where the
+ * hold says one (read-only); `undefined` without such a hold, or without the app's folder there.
+ * @throws OpsCrewError as {@link heldSince} does.
+ */
+export async function heldByNamed(
+  shell: MoveShell,
+  plan: DeployPlan,
+  name: NamedRotation,
+  again: string,
+): Promise<{ run?: string } | undefined> {
+  const line = shellQuote(holdLine("rotation", name));
+  const hold = parseHold(await readHold(shell, plan, `${line} | ${line}:*`, again));
+  const found = hold.by === "rotation" ? namedHoldOf(hold.id) : undefined;
+  if (found?.name !== name) return undefined;
+  return found.run === undefined ? {} : { run: found.run };
+}
+
+/** The first line of the hold on `shell`'s server when it matches the sh `case` `pattern`, else "". */
+async function readHold(
+  shell: MoveShell,
+  plan: DeployPlan,
+  pattern: string,
+  again: string,
+): Promise<string> {
   const read = await shell.remote.run("sh -s", {
     input: [
       "# opscrew: read the app's hold",
       `cd ${appDir(plan)} 2> /dev/null || { [ ! -d ${appDir(plan)} ]; exit; }`,
       `if ${holdTest()}; then`,
-      `  case "$(head -n 1 ${HOLD_FILE})" in ${ours(holder)}) head -n 1 ${HOLD_FILE} ;; esac`,
+      `  case "$(head -n 1 ${HOLD_FILE})" in ${pattern}) head -n 1 ${HOLD_FILE} ;; esac`,
       "fi",
       "",
     ].join("\n"),
@@ -238,12 +272,45 @@ export async function heldSince(
     throw new OpsCrewError(
       "COMMAND_FAILED",
       `Could not read on ${serverWords(shell.name)} whether something holds the app`,
-      { hint: `Check that the server answers, then run \`${holder.again}\` again.` },
+      { hint: `Check that the server answers, then run \`${again}\` again.` },
     );
   }
-  const line = read.stdout.trim();
-  const mine = lineOf(holder, "");
-  return line.startsWith(mine) ? line.slice(mine.length) : undefined;
+  return read.stdout.trim();
+}
+
+/**
+ * Before a hold's approval: refuses while the app has no folder on `shell`'s server yet, which its
+ * first deploy makes and a hold needs (read-only).
+ * @throws OpsCrewError `PHASE_PRECONDITION` without one, `COMMAND_FAILED` when the server can't say.
+ */
+export async function requireAppFolder(
+  deps: Pick<PhaseDeps, "paths">,
+  shell: MoveShell,
+  plan: DeployPlan,
+  again: string,
+): Promise<void> {
+  const read = await shell.remote.run("sh -s", {
+    input: `# opscrew: look for the app's folder\n[ -d ${appDir(plan)} ] || echo none\n`,
+    timeoutMs: 60_000,
+  });
+  if (read.exitCode !== 0 || read.timedOut === true) {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      `Could not look for the app's folder on ${serverWords(shell.name)}. Nothing was changed.`,
+      { hint: `Check that the server answers, then run \`${again}\` again.` },
+    );
+  }
+  if (read.stdout.trim() !== "none") return;
+  const { root, environment, app } = deps.paths;
+  const provision = `opscrew provision${await commandFlags(root, environment, app)}`;
+  const noun = gitPlatformByCicdProvider(plan.cicd.provider).texts.changeRequestNoun;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${plan.app.name} was never deployed: it has no folder on ${serverWords(shell.name)} yet, and this rotation keeps deploys away there. Nothing was changed.`,
+    {
+      hint: `Deploy the app first: run \`${provision}\`, merge its ${noun} and let the deploy end. Then run \`${again}\` again.`,
+    },
+  );
 }
 
 /** The longest run id a stopped marker takes. */

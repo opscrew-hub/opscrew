@@ -20,7 +20,7 @@ import {
   keepPendingRotation,
   type PendingRotation,
 } from "../rotate/values-pending";
-import { accessTokenPauseHash } from "../shared/deploy-pause";
+import { namedPauseHash } from "../shared/deploy-pause";
 import {
   clearPoolRecord,
   type PoolRecord,
@@ -595,12 +595,14 @@ describe("while a credential rotation is unfinished", () => {
   });
 
   it("goes on for one that never began, or that changes nothing of the copies'", async () => {
-    const token = { ...PAUSED, hash: accessTokenPauseHash("prod", "shop") };
+    const token = { ...PAUSED, hash: namedPauseHash("access-token", "prod", "shop") };
+    const edge = { ...PAUSED, hash: namedPauseHash("edge-origin-token", "prod", "shop") };
     const others: Parameters<typeof world>[0][] = [
       { rotation: { step: "planned" } },
       { rotation: { hash: ADDON_ROTATION_HASH, names: ["monitoring"] } },
       { rotation: { target: "portainer" } },
       { paused: token },
+      { paused: edge },
       { paused: { reason: "rollback", since: PAUSED.since, image: "sha256:1", commit: "1" } },
     ];
     for (const options of others) {

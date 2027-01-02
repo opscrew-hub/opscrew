@@ -170,8 +170,10 @@ describe("deployShortfalls", () => {
     }),
   );
 
-  it("has each plan on GitHub, Forgejo and Gitea, and all but the several servers elsewhere", () => {
-    expect(cases).toHaveLength(everywhere.length * hosts.length - 3);
+  it("has each plan on GitHub, and elsewhere all but encrypted data and, on three, several servers", () => {
+    const encrypted = cases.filter(([name]) => name === "encrypted data");
+    expect(encrypted.map(([, host]) => host)).toEqual(["github-actions"]);
+    expect(cases).toHaveLength(everywhere.length * hosts.length - 3 - (hosts.length - 1));
   });
 
   it.each(cases)("finds none in what OpsCrew renders: %s on %s", (_name, _host, moved) => {

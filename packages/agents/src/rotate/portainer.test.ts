@@ -31,7 +31,7 @@ import { portainerStacksFor } from "../provision/portainer-flow";
 import { runProvision } from "../provision/run";
 import type { ProvisionServices } from "../provision/types";
 import { generatedValuesFile } from "../shared/app-secrets";
-import { accessTokenPauseHash } from "../shared/deploy-pause";
+import { namedPauseHash } from "../shared/deploy-pause";
 import { recordPortainerConnection } from "../shared/server-record";
 import { markedDocker, STOPPED } from "../snapshot/__fixtures__/portainer";
 import { SH_AVAILABLE } from "../snapshot/__fixtures__/server";
@@ -997,7 +997,7 @@ describe.skipIf(!findExecutable("git"))("rotatePortainerServices", () => {
     const pause = {
       reason: "rotation",
       since: "2026-11-08T09:00:00Z",
-      hash: accessTokenPauseHash("prod", "shop"),
+      hash: namedPauseHash("access-token", "prod", "shop"),
     };
     w.github.variables.set(DEPLOY_PAUSED_VARIABLE, JSON.stringify({ "shop/prod": pause }));
     expect(await provisionWith(w, stripe)).toMatchObject({ stackApplied: true });

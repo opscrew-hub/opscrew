@@ -19,7 +19,12 @@ import {
 import { deployJobName } from "./deploy-job";
 import { normalizeHost, renderForgejoOrGiteaWorkflow } from "./forgejo-gitea";
 import { type GitHostFacts, PIPELINE_FACTS } from "./git-host-facts";
-import { gitlabEnvironmentName, gitlabJobId, renderGitLabPipeline } from "./gitlab";
+import {
+  gitlabEnvironmentName,
+  gitlabJobId,
+  gitlabSecretsScope,
+  renderGitLabPipeline,
+} from "./gitlab";
 
 /** GitHub's own renderers, which a host whose workflow is GitHub's adapted needs too. */
 export interface GitHubRenderers {
@@ -76,6 +81,11 @@ export interface GitHostPipeline extends GitHostFacts {
   /** The deployment environment of an app's environment; where the platform has none, its name. */
   environmentName(plan: DeployPlan): string;
   /**
+   * Where the platform keeps the deploy secrets of an app's environment, when that isn't its
+   * {@link environmentName}: the scope of the environments its jobs make by themselves.
+   */
+  secretsScope?(plan: DeployPlan): string;
+  /**
    * What a Forgejo or Gitea instance's run record (`GET /api/v1/repos/{owner}/{repo}/actions/runs/{id}`,
    * where the id is `GITHUB_RUN_ID`) holds of a run, as jq reads it: the event, the repository,
    * the commit and the ref's branch. Absent elsewhere.
@@ -83,6 +93,8 @@ export interface GitHostPipeline extends GitHostFacts {
   forgeRunRecord?: ForgeRunRecord;
   /** The deploy job; absent where a run that skipped a job is no success. */
   deployJob?: DeployJobFacts;
+  /** The jobs that use a preview environment's key, by their names; absent without previews there. */
+  previewJobs?(plan: DeployPlan): readonly string[];
   /**
    * Since when a deploy stops at the app's hold (`HOLD_FILE`) before it writes the app's new settings
    * to the server; an earlier pipeline leaves them there for the version that runs (#775). Absent
@@ -124,6 +136,7 @@ export const PIPELINES: Readonly<Record<CicdProvider, GitHostPipeline>> = {
   "gitlab-ci": {
     ...PIPELINE_FACTS["gitlab-ci"],
     deployJob: { name: (plan) => gitlabJobId(plan, "deploy") },
+    previewJobs: (plan) => ["preview_up", "preview_down"].map((id) => gitlabJobId(plan, id)),
     checksHoldSince: { template: "gitlab-deploy", revision: 29 },
     render: (plan, ctx) => [renderGitLabPipeline(plan, ctx)],
     image: (plan, repository) => {
@@ -135,6 +148,7 @@ export const PIPELINES: Readonly<Record<CicdProvider, GitHostPipeline>> = {
       return `${host}/${slug(repository)}${keySuffix(plan)}`.toLowerCase();
     },
     environmentName: (plan) => gitlabEnvironmentName(plan),
+    secretsScope: (plan) => gitlabSecretsScope(plan),
   },
   "forgejo-actions": {
     ...PIPELINE_FACTS["forgejo-actions"],

@@ -56,7 +56,9 @@ export function requireCheckSettingsPlace(
  * GitHub Actions (`actions`, also when unset) or by the uptime Worker in the Cloudflare account of
  * the app's zone (`cloudflare`).
  */
-export function checkRunner(plan: DeployPlan): NonNullable<CheckSettings["runner"]> {
+export function checkRunner(
+  plan: Pick<DeployPlan, "observability">,
+): NonNullable<CheckSettings["runner"]> {
   return plan.observability?.check?.runner ?? "actions";
 }
 
@@ -107,7 +109,7 @@ export function checkLeftOut(plan: DeployPlan): string | undefined {
 }
 
 /** True when `plan`'s environment has the check on in the Cloudflare uptime Worker. */
-export function usesUptimeWorker(plan: DeployPlan): boolean {
+export function usesUptimeWorker(plan: Pick<DeployPlan, "observability">): boolean {
   return plan.observability?.check?.enabled === true && checkRunner(plan) === "cloudflare";
 }
 

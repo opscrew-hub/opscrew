@@ -507,7 +507,7 @@ describe.skipIf(!shWorks())("snapshot.sh", { timeout: 300_000 }, () => {
       const manual = snap(["take", "manual"]);
       expect(manual.status).toBe(1);
       expect(manual.stderr).toContain(
-        `OpsCrew took no snapshot: a credential rotation holds the app (the rotation of the plan ${"c".repeat(64)})`,
+        `OpsCrew took no snapshot: a credential rotation holds the app (the rotation ${"c".repeat(64)})`,
       );
       expect(snapshots().filter((name) => !name.startsWith("."))).toEqual([]);
 
@@ -2305,7 +2305,7 @@ describe("the deploy's upload of snapshot.sh", () => {
       upload.indexOf("mkdir -p /srv/apps/shop"),
     );
     expect(upload).toContain(
-      `case "$hold" in "held rotation "*) printf '${HELD_STOP}a credential rotation holds the app (the rotation of the plan %s)`,
+      `case "$hold" in "held rotation "*) printf '${HELD_STOP}a credential rotation holds the app (the rotation %s)`,
     );
     expect(upload).toContain(`*) printf '${HELD_STOP}a restore holds the app (.snapshots/.held`);
     expect(one.split("hold=")).toHaveLength(2);
