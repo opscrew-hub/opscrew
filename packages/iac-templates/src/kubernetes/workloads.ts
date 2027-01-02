@@ -316,6 +316,16 @@ export function containerSecurityContext(capAdd?: readonly string[]): Record<str
   };
 }
 
+/**
+ * A container's `command` that runs `script`. Kubernetes writes `$$` in one as `$`, which would cut the
+ * quotes of SQL (`DO $$`) and a shell's own number short, so each is written twice.
+ */
+export const shellCommand = (script: string): string[] => [
+  "sh",
+  "-c",
+  script.replaceAll("$$", () => "$$$$"),
+];
+
 /** Derives deterministic, explicit `resources.requests` and `resources.limits` from `memoryMb`. */
 export function containerResources(memoryMb: number): K8sContainerResources {
   if (!Number.isFinite(memoryMb) || memoryMb <= 0) {

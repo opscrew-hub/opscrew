@@ -284,16 +284,15 @@ async function load(
   return loginsLoadNotes(log);
 }
 
-/** `wait` that ends with an error once the user stops the command. */
-function stoppable(wait: K8sWaitOptions | undefined, signal: AbortSignal | undefined) {
-  if (signal === undefined) return wait;
+/** `wait` that ends with the error of `check` once the user stopped the command. */
+function stoppable(wait: K8sWaitOptions | undefined, check: () => void): K8sWaitOptions {
   const sleep = wait?.sleep ?? realSleep;
   return {
     ...wait,
-    sleep: async (ms: number) => {
+    sleep: async (ms) => {
       // In short steps: a long wait would hold back the stop.
       for (let left = ms; ; left -= 500) {
-        if (signal.aborted) throw new OpsCrewError("COMMAND_FAILED", "You stopped the restore.");
+        check();
         if (left <= 0) return;
         await sleep(Math.min(left, 500));
       }
@@ -392,14 +391,23 @@ export async function restoreInCluster(
   let saved = "";
   let notes: string[];
   try {
-    const halting = stoppable(wait, stopping?.signal);
+    const check = () => {
+      if (stopping?.signal.aborted !== true) return;
+      throw new OpsCrewError("COMMAND_FAILED", "You stopped the restore.", {
+        hint: `\`${again}\` starts it from the beginning.`,
+      });
+    };
+    const halting = stoppable(wait, check);
     deps.reporter.step("Stopping the app");
     await stopWorkloads(client, namespace, ownerOf(run), data.workloads, halting);
+    check();
     deps.reporter.step("Taking a snapshot of the data as it is now");
     saved = (await snapshotNow(run, client, { keepOld: true, again, wait: halting })).id;
     await updateK8sHold(client, namespace, hold, { held: marker("copy", saved) });
+    check();
     deps.reporter.step(`Restoring the snapshot ${id} in your cluster`);
     notes = await load({ ...restore, wait: halting }, opened);
+    check();
     await updateK8sHold(client, namespace, hold, { phase: "loaded" });
   } catch (error) {
     throw await backAfter(restore, error);

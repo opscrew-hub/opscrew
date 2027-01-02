@@ -622,6 +622,40 @@ describe("Kubernetes CLI commands (T11112)", () => {
     },
   );
 
+  it("deploys nothing while a restore holds the app, and says how that ends", async () => {
+    const { project: temp, env, cluster } = await setupKubernetesProject();
+    cluster.put({
+      apiVersion: "v1",
+      kind: "ConfigMap",
+      metadata: {
+        name: "shop-hold",
+        namespace: "shop-prod",
+        labels: {
+          "app.kubernetes.io/managed-by": "opscrew",
+          "opscrew.dev/app": "shop",
+          "opscrew.dev/env": "prod",
+          "opscrew.dev/component": "hold",
+        },
+      },
+      data: { held: "restore" },
+    });
+    for (const mode of ["deploy", "rollback"]) {
+      const ctx = makeCtx(temp, env, cluster);
+      const code = await run(
+        ctx,
+        ...["k8s", "ci-deploy", "--namespace", "shop-prod", "--app", "shop", "--env", "prod"],
+        ...["--image", TEST_K8S_IMAGE_CI, "--mode", mode, "--force-image-only"],
+        ...["--workloads", "Deployment/shop-web=web"],
+        ...["--release-job", "opscrew/k8s/release-job.yaml"],
+      );
+      expect(code).toBe(1);
+      expect(ctx.errors).toContain("so nothing was deployed");
+      expect(ctx.errors).toContain("opscrew restore --undo");
+    }
+    expect(cluster.patchCalls).toEqual([]);
+    expect([...cluster.objects.values()].map(({ kind }) => kind)).toEqual(["ConfigMap"]);
+  });
+
   it("runs no release command and changes no image while a workload isn't the app's own", async () => {
     const { project: temp, env, cluster } = await setupKubernetesProject();
     const theirs = {
