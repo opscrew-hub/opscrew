@@ -1,7 +1,6 @@
 # Proposal: scheduled restore drills in a Kubernetes cluster (125, wave 3)
 
-Waves 1 and 2 need no amendment. This text isn't in force until the founder approves it. It is a minor version of the
-constitution.
+**Approved by the founder on 2027-01-02**, in force as constitution 1.20.0. Waves 1 and 2 needed no amendment.
 
 ## Wording to add to Principle I
 
