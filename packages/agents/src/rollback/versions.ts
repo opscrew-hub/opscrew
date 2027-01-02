@@ -18,6 +18,7 @@ import {
   imageReference,
 } from "../promote/image";
 import { NOTHING_CHANGED, NOTHING as NOTHING_DEPLOYED } from "../promote/shared";
+import type { ImageReads } from "../promote/types";
 import { ghcrPackage } from "../shared/github";
 import { releaseText, type UncertainRelease } from "../shared/running-release";
 import type { LeftOutVersion, Version, VersionList, VersionsContext } from "./types";
@@ -417,7 +418,7 @@ export function chooseVersion(
  */
 export async function describeImage(
   deps: Pick<PhaseDeps, "redactor">,
-  image: AppImage,
+  image: AppImage<ImageReads>,
   digest: string,
 ): Promise<{ commit: string; message?: string; builtAt: string; runUrl: string } | undefined> {
   const provenance = (await imageFactsOf(image, digest))?.provenance;
