@@ -259,6 +259,55 @@ function recordingEngine(
   return { engine: base, snapshots };
 }
 
+/** What a plan of `mainTf` says of UpCloud's two running servers, whose firewall is their own. */
+function runningUpcloudServers(mainTf: string, tfvars: string) {
+  const modules = mainTf.split(/^module "/m).slice(1);
+  const calls = modules.flatMap((text) => {
+    const name = text.slice(0, text.indexOf('"'));
+    if (!/^server(_web2)?$/.test(name)) return [];
+    const value = (argument: string) =>
+      new RegExp(`^  ${argument} += (.+)$`, "m").exec(text)?.[1] ?? "";
+    const constant = (argument: string) =>
+      value(argument) === ""
+        ? {}
+        : { [argument]: { constant_value: JSON.parse(value(argument)) as unknown } };
+    const expressions = {
+      ...constant("web"),
+      ...constant("wireguard_port"),
+      ...constant("load_balancer_cidr"),
+    };
+    return [{ name, expressions, address: `module.${name}.upcloud_server.this` }];
+  });
+  const server = (address: string) => ({ address, type: "upcloud_server", name: "this" });
+  const values = { hostname: "shop", firewall: false, user_data: "" };
+  return {
+    format_version: "1.2",
+    variables: Object.fromEntries(
+      Object.entries(JSON.parse(tfvars) as Record<string, unknown>).map(([name, value]) => [
+        name,
+        { value },
+      ]),
+    ),
+    configuration: {
+      root_module: {
+        module_calls: Object.fromEntries(calls.map(({ name, expressions }) => [name, { expressions }])),
+      },
+    },
+    planned_values: {
+      root_module: {
+        child_modules: calls.map(({ name, address }) => ({
+          address: `module.${name}`,
+          resources: [{ ...server(address), mode: "managed", values }],
+        })),
+      },
+    },
+    resource_changes: calls.map(({ address }) => ({
+      ...server(address),
+      change: { actions: ["no-op"], before: values, after: values },
+    })),
+  };
+}
+
 /** The addresses of the plan's servers in the infrastructure's state. */
 const stateOf = (plan: DeployPlan) =>
   [APP_SERVER, ...(plan.servers ?? []).map(({ name }) => name)].flatMap(
@@ -309,6 +358,7 @@ async function setupLbProvision(
       SCW_SECRET_KEY: fakeToken("{{hex:32}}", "lb-scw"),
       SCW_DEFAULT_PROJECT_ID: "11111111-2222-4333-8444-777777777777",
       LINODE_TOKEN: fakeToken("{{hex:64}}", "lb-linode"),
+      UPCLOUD_TOKEN: fakeToken("{{hex:32}}", "lb-upcloud"),
       OVH_ENDPOINT: "ovh-eu",
       OVH_CLIENT_ID: fakeToken("{{hex:16}}", "lb-ovh-id"),
       OVH_CLIENT_SECRET: fakeToken("{{hex:32}}", "lb-ovh"),
@@ -1067,6 +1117,126 @@ describe.skipIf(!findExecutable("git"))(
       ]) {
         expect(text).not.toContain(body);
       }
+    });
+
+    it("shuts UpCloud's running servers down one a run, and has each back before its own firewall changes (126)", async () => {
+      const ctx = await setupLbProvision(
+        lbPlan({ kind: "provider", provider: "upcloud", httpAllowedFrom: "edge" }),
+      );
+      await writeFakeState(ctx.deps.paths);
+      const mains = () => ctx.snapshots.at(-1)?.mainTf ?? "";
+      const plan = ctx.engine.plan.bind(ctx.engine);
+      Object.assign(ctx.engine, {
+        stateResources: async () => stateOf(ctx.plan),
+        plan: async (...args: Parameters<typeof plan>) => {
+          const summary = await plan(...args);
+          const { mainTf = "", tfvars = "{}" } = ctx.snapshots.at(-1) ?? {};
+          return { ...summary, planJson: runningUpcloudServers(mainTf, tfvars) };
+        },
+      });
+      const off = new Set<string>();
+      const power: string[] = [];
+      const server = (name: string) => ({ id: name, name, status: "running" }) as AppServer;
+      const { services, serverHost } = ctx;
+      services.provider = {
+        configured: true,
+        verify: async () => ({ ok: true, message: "ok" }),
+        servers: {
+          findAppServers: async (_app: string, names: readonly string[] = []) => names.map(server),
+          powerOff: async (id: string) => {
+            power.push(`off ${id}`);
+            off.add(id === "shop" ? SERVER_IPV4 : "198.51.100.20");
+          },
+          powerOn: async (id: string) => {
+            power.push(`on ${id}`);
+            off.delete(id === "shop" ? SERVER_IPV4 : "198.51.100.20");
+          },
+        } as unknown as ServerSnapshotApi,
+      };
+      services.remote = (host) => {
+        const remote = readyRemote(host);
+        return {
+          ...remote,
+          run: async (command, options) => {
+            if (off.has(host)) throw new Error(`${host} is off`);
+            return command.includes("# opscrew-host: privilege")
+              ? { exitCode: 0, stdout: "sudo\n", stderr: "" }
+              : remote.run(command, options);
+          },
+        };
+      };
+      // What each server's own firewall lets in: at first the web ports are open to everyone.
+      const firewalls = new Map<string, Record<string, unknown>>();
+      const apply = serverHost.apply.bind(serverHost);
+      const order: string[] = [];
+      Object.assign(serverHost, {
+        readNetworks: async ({ host }: { host: string }) =>
+          firewalls.get(host) ?? {
+            schemaVersion: 1,
+            ssh: ["0.0.0.0/0", "::/0"],
+            web: ["0.0.0.0/0"],
+          },
+        apply: async (...args: Parameters<typeof apply>) => {
+          const [remote, { steps }] = args;
+          for (const { id, params } of steps) {
+            order.push(`${id} ${remote.host}`);
+            if (id !== "server-firewall") continue;
+            const list = (name: string) => String(params[name] ?? "").split(" ").filter(Boolean);
+            const { wireguardPort, balancerSource } = params;
+            firewalls.set(remote.host, {
+              schemaVersion: 1,
+              ssh: list("ssh"),
+              web: list("web"),
+              ...(wireguardPort === undefined ? {} : { wireguardPort }),
+              ...(balancerSource === undefined ? {} : { balancerSource }),
+            });
+          }
+          return apply(...args);
+        },
+      });
+      const run = async () => {
+        order.length = 0;
+        await runProvision(ctx.deps, { services, push: false, secrets: false });
+        return (await readArtifact("plan", ctx.deps.paths.files.plan)).deployment;
+      };
+      const balancer = () => [...firewalls.values()].map(({ balancerSource }) => balancerSource);
+
+      // Two runs: the copy, then the main server, each in the network and with its address set up.
+      expect((await run()).privateNetwork?.servers).toEqual({ web2: "10.126.1.201" });
+      expect(power).toEqual(["off shop-web2", "on shop-web2"]);
+      expect(mains().match(/private_interface += \{/g)).toHaveLength(1);
+      expect(mains()).not.toContain('module "load_balancer"');
+      expect(order.filter((one) => /^(server-firewall|private-interface) /.test(one))).toEqual([
+        `server-firewall ${SERVER_IPV4}`,
+        "server-firewall 198.51.100.20",
+        "private-interface 198.51.100.20",
+      ]);
+      const joined = { app: "10.126.1.200", web2: "10.126.1.201" };
+      expect((await run()).privateNetwork?.servers).toEqual(joined);
+      expect(power.slice(2)).toEqual(["off shop", "on shop"]);
+      expect(order).toContain(`private-interface ${SERVER_IPV4}`);
+      const stop = ctx.handler.requests.find(({ details }) =>
+        details.includes('"app" joins it, which'),
+      );
+      expect(stop?.details).toContain("so the app is offline until it is back");
+      expect(stop?.details).toContain("it never forces it off");
+      expect(balancer()).toEqual([undefined, undefined]);
+      expect(ctx.uploadedCerts).toEqual([]);
+
+      // Then the balancer, whose network each server lets in, and the traffic. Nothing restarts.
+      expect((await run()).loadBalancer).toMatchObject({
+        id: "8801",
+        stage: "prepare",
+        certificateId: "cert-99",
+      });
+      expect(mains()).toContain('source = "../modules/upcloud-load-balancer"');
+      expect(balancer()).toEqual(["10.126.1.0/24", "10.126.1.0/24"]);
+      expect((await run()).loadBalancer?.stage).toBe("active");
+      expect(power).toHaveLength(4);
+      expect(ctx.uploadedCerts).toHaveLength(1);
+      expect(Object.keys(ctx.snapshots.at(-1)?.env ?? {})).not.toContain(
+        "TF_VAR_lb_certificate_key",
+      );
     });
 
     it("refuses Terraform where the state would hold the certificate's key (FR-12612)", async () => {

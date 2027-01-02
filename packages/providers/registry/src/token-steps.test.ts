@@ -26,7 +26,7 @@ const GOLDEN_INIT_FIX: Readonly<Record<string, string>> = {
   scaleway:
     "Create a Scaleway API key with InstancesFullAccess and BlockStorageFullAccess on your project at https://console.scaleway.com/iam/api-keys, then export SCW_ACCESS_KEY, SCW_SECRET_KEY and SCW_DEFAULT_PROJECT_ID.",
   upcloud:
-    "In UpCloud's control panel (https://hub.upcloud.com/), open Account → API tokens and create a token, then set UPCLOUD_TOKEN to it. A token acts with the rights of the account that made it and can't be limited to some resources, so make it as a sub-account limited to servers and storage, with an expiry of 90 days or less. UpCloud's page for API tokens: https://hub.upcloud.com/account/api-tokens.",
+    "In UpCloud's control panel (https://hub.upcloud.com/), open Account → API tokens and create a token, then set UPCLOUD_TOKEN to it. A token acts with the rights of the account that made it and can't be limited to some resources, so make it as a sub-account limited to servers and storage (and, for an app with a load balancer, load balancers and networks), with an expiry of 90 days or less. UpCloud's page for API tokens: https://hub.upcloud.com/account/api-tokens.",
   ionos:
     'In IONOS\'s Data Center Designer, open the Token Manager (https://docs.ionos.com/cloud/set-up-ionos-cloud/management/identity-access-management/token-manager) and generate a token, best as a sub-user whose group has only the "Create Data Center", "Create Snapshot" and "Reserve IP" privileges, then set IONOS_TOKEN to it. A token can\'t be limited: it acts as the user who made it, so make it as a sub-user, and give it at most 90 days. IONOS Cloud sells to businesses only.',
   netcup:

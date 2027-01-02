@@ -589,6 +589,7 @@ describe("UpCloud's cloud provider definition", () => {
       '    web_sources    = var.web ? join(" ", var.http_allowed_cidrs) : ""',
       '    wireguard_port = var.wireguard_port == null ? "" : tostring(var.wireguard_port)',
       '    mesh_ssh_port  = var.mesh_ssh_port == null ? "" : tostring(var.mesh_ssh_port)',
+      '    balancer_cidr  = var.load_balancer_cidr == null ? "" : var.load_balancer_cidr',
       // biome-ignore lint/suspicious/noTemplateCurlyInString: HCL interpolation, not JavaScript.
       '  cloud_config = templatefile("${path.module}/cloud-init.yaml.tftpl", {',
       "    ssh_public_key  = var.ssh_public_key",
@@ -736,7 +737,7 @@ describe("UpCloud's cloud provider definition", () => {
 
   it("outputs what the root module reads from every server module, the server's UUID as its id", () => {
     const outputs = definition.terraform.module.files["outputs.tf"] ?? "";
-    for (const name of ["ipv4_address", "ipv6_address", "server_id", "server_name", "ssh_key_id"]) {
+    for (const name of ["ipv4_address", "ipv6_address", "server_id", "server_name", "ssh_key_id", "private_mac"]) {
       expect(outputs).toContain(`output "${name}" {`);
     }
     expect(block('output "server_id" {', outputs)).toContain(
@@ -1447,6 +1448,11 @@ describe("the module's variables", () => {
         [{ wireguard_port: 0 }, PORT],
         [{ wireguard_port: 65536 }, PORT],
         [{ wireguard_port: 51820.5 }, PORT],
+        [{ load_balancer_cidr: "10.126.1.0/24" }, undefined],
+        [
+          { load_balancer_cidr: "10.126.1.0/24 accept" },
+          "load_balancer_cidr must be an address range",
+        ],
         [{ mesh_ssh_port: 22 }, undefined],
         [{ mesh_ssh_port: 0 }, MESH],
         [{ mesh_ssh_port: 22.5 }, MESH],
