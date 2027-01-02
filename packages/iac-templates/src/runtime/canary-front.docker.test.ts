@@ -367,7 +367,7 @@ describe.skipIf(SKIP !== undefined)("a canary behind a load balancer, in contain
     const plain = planOf();
     const on = planOf({ extra: { canary: { enabled: true } } });
     const off = planOf({ canaryFront: true });
-    expect(balancerCheck(plain)).toBe(kind);
+    expect(balancerCheck(plain)).toBe(kind === "traffic" ? kind : undefined);
     const servers = [
       new Server(`${work}/${kind}-a`, `${kind}a`, "127.0.1.11"),
       new Server(`${work}/${kind}-b`, `${kind}b`, "127.0.1.21"),

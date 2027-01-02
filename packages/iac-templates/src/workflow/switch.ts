@@ -5473,6 +5473,17 @@ function databaseBack(
 }
 
 /**
+ * True in the shell when `app-proxy` on the copy `server` isn't published on `binding`. With a
+ * provider's load balancer the same port is published on a second address as well, and `docker
+ * compose port` names only the lowest one, which is mostly the balancer's: then all are read (126).
+ */
+function copyProxyUnpublished(plan: DeployPlan, server: string, binding: string): string {
+  return loadBalancerPrivateBind(plan, server) === undefined
+    ? `[ "$(docker compose port ${APP_KAMAL_PROXY_SERVICE} 80 2> /dev/null)" != ${shellQuote(binding)} ]`
+    : `! docker port "$(docker compose ps -q ${APP_KAMAL_PROXY_SERVICE})" 80/tcp 2> /dev/null | grep -qxF ${shellQuote(binding)}`;
+}
+
+/**
  * Ensures the copy server's own `app-proxy` container is running and bound to its WireGuard
  * address on {@link APP_COPY_PROXY_PORT}, recreating it once if Docker started before WireGuard
  * was up (same resilience pattern as {@link portRepair}). `notPublished` says it didn't help, in
@@ -5494,16 +5505,17 @@ function ensureCopyAppProxy(plan: DeployPlan, server: string, notPublished?: str
       : lbBind?.deterministic === true
         ? ` || [ "$(docker compose port ${APP_KAMAL_PROXY_SERVICE} ${APP_COPY_HEALTH_GATE_CONTAINER_PORT} 2> /dev/null)" != ${shellQuote(gateBinding)} ]`
         : ` || [ "$(docker compose port ${APP_KAMAL_PROXY_SERVICE} ${APP_COPY_HEALTH_GATE_CONTAINER_PORT} 2> /dev/null)" != "\${OPSCREW_PRIVATE_IPV4}:${APP_COPY_HEALTH_GATE_PORT}" ]`;
+  const unpublished = copyProxyUnpublished(plan, server, binding);
   const front = canaryFrontLines(plan, server);
   return [
     ...ensureLbPrivateIp(plan, server),
     ...ensureHealthGateDir(plan, server),
     ...front.before,
     `docker compose up -d --no-deps ${APP_KAMAL_PROXY_SERVICE}`,
-    `if [ "$(docker compose port ${APP_KAMAL_PROXY_SERVICE} 80 2> /dev/null)" != ${shellQuote(binding)} ]${gateCheck}; then`,
+    `if ${unpublished}${gateCheck}; then`,
     `  echo ${shellQuote(recreated)}`,
     `  docker compose up -d --force-recreate --no-deps ${APP_KAMAL_PROXY_SERVICE}`,
-    `  if [ "$(docker compose port ${APP_KAMAL_PROXY_SERVICE} 80 2> /dev/null)" != ${shellQuote(binding)} ]${gateCheck}; then`,
+    `  if ${unpublished}${gateCheck}; then`,
     `    echo ${shellQuote(failed)}`,
     "    exit 1",
     "  fi",
@@ -5630,8 +5642,16 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
   const hostArg = primaryHost === undefined ? "" : ` -H ${shellQuote(`Host: ${primaryHost}`)}`;
   const copyHealthCheck = isWebCopy
     ? [
-        `proxy_port="$(docker compose port ${APP_KAMAL_PROXY_SERVICE} 80 2> /dev/null || true)"`,
-        `if [ "$proxy_port" != ${shellQuote(`${wgIp}:${APP_COPY_PROXY_PORT}`)} ] || ! ${kamalProxy("list")} | grep -Fq ${shellQuote(plan.app.name)}; then`,
+        ...(loadBalancerPrivateBind(plan, server) === undefined
+          ? [
+              `proxy_port="$(docker compose port ${APP_KAMAL_PROXY_SERVICE} 80 2> /dev/null || true)"`,
+            ]
+          : []),
+        `if ${
+          loadBalancerPrivateBind(plan, server) === undefined
+            ? `[ "$proxy_port" != ${shellQuote(`${wgIp}:${APP_COPY_PROXY_PORT}`)} ]`
+            : copyProxyUnpublished(plan, server, `${wgIp}:${APP_COPY_PROXY_PORT}`)
+        } || ! ${kamalProxy("list")} | grep -Fq ${shellQuote(plan.app.name)}; then`,
         '  for id in $(docker compose ps -aq app); do keep_failed app "$id" health; done',
         `  echo ${shellQuote(`::error::The copy on the server ${server} switched its container, but its app-proxy is not serving ${plan.app.name} on ${wgIp}:${APP_COPY_PROXY_PORT}, so OpsCrew will roll back.`)}`,
         "  exit 1",

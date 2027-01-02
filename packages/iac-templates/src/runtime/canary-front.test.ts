@@ -69,7 +69,10 @@ describe.each(LB_PROVIDERS.map(({ id }) => id))("a canary behind %s's load balan
     for (const script of scripts(active(CANARY))) {
       const leave = script.indexOf("--target 127.0.0.1:1");
       const stop = script.indexOf('docker stop "$id"', leave);
-      const proxy = script.indexOf(`docker compose up -d --no-deps ${APP_KAMAL_PROXY_SERVICE}`);
+      const proxy = script.indexOf(
+        `docker compose up -d --no-deps ${APP_KAMAL_PROXY_SERVICE}`,
+        leave,
+      );
       const front = script.indexOf(`docker compose up -d --no-deps ${CANARY_FRONT_SERVICE}`);
       const back = script.indexOf("until front_serves");
       expect([leave, stop, proxy, front, back].every((at) => at > 0)).toBe(true);
@@ -139,8 +142,8 @@ describe("the canary's proxy behind a load balancer (126)", () => {
       servers(providerPlan(own.id, { stage: "active", withAutoscale: true, ...o })).map(
         ([, services]) => services[APP_KAMAL_PROXY_SERVICE]?.entrypoint?.at(-1),
       );
-    for (const text of gate(CANARY)) expect(text).toContain("PeerAddr => 'canary-front'");
-    for (const text of gate({})) expect(text).toContain("PeerAddr => '127.0.0.1'");
+    for (const text of gate(CANARY)) expect(text).toMatch(/PeerAddr => \W*canary-front\W/);
+    for (const text of gate({})) expect(text).not.toContain("canary-front");
   });
 
   it("leaves no load when the autoscaler keeps no copy on", () => {

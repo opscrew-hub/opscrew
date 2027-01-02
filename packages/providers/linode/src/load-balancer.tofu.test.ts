@@ -119,6 +119,11 @@ function answered({ type, address, values }: PlannedResource): Record<string, un
       ipv6: app ? "2001:db8::7/128" : "2001:db8::8/128",
       private_ip_address: own[0] ?? "",
       status: "running",
+      backups: [],
+      capabilities: [],
+      locks: [],
+      shared_ipv4: [],
+      specs: [],
     };
   }
   return type === "linode_nodebalancer" ? { ipv4: "203.0.113.20", ipv6: "2001:db8::20" } : {};
