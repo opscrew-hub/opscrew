@@ -20,9 +20,11 @@ import {
   selfSignedClientCertificate,
 } from "@opscrew/core";
 import { fakeSecret, fakeToken } from "@opscrew/core/testing";
+import { serverResourceAddress } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type CloudProvider,
+  type DeployPlan,
   DeployPlanSchema,
   readArtifact,
   writeArtifact,
@@ -257,6 +259,12 @@ function recordingEngine(
   return { engine: base, snapshots };
 }
 
+/** The addresses of the plan's servers in the infrastructure's state. */
+const stateOf = (plan: DeployPlan) =>
+  [APP_SERVER, ...(plan.servers ?? []).map(({ name }) => name)].flatMap(
+    (name) => serverResourceAddress(plan, name) ?? [],
+  );
+
 async function setupLbProvision(
   plan: ReturnType<typeof lbPlan>,
   options: {
@@ -365,6 +373,7 @@ async function setupLbProvision(
   };
   return {
     ...project,
+    plan,
     deps,
     engine,
     snapshots,
@@ -974,6 +983,7 @@ describe.skipIf(!findExecutable("git"))(
         lbPlan({ kind: "provider", provider: "linode", httpAllowedFrom: "edge" }),
       );
       await writeFakeState(ctx.deps.paths);
+      Object.assign(ctx.engine, { stateResources: async () => stateOf(ctx.plan) });
       const power: string[] = [];
       const up = new Set<string>();
       const server = (name: string) => ({ id: name, name, status: "running" }) as AppServer;
@@ -1251,7 +1261,9 @@ async function balancedApp(
     },
   });
   await writeFakeState(ctx.deps.paths);
-  const outputs = ctx.engine.outputs;
+  const { engine } = ctx;
+  Object.assign(engine, { stateResources: async () => stateOf(plan) });
+  const outputs = engine.outputs;
   const planOnce = ctx.engine.plan.bind(ctx.engine);
   ctx.engine.plan = async (...args) => {
     const summary = await planOnce(...args);
@@ -1310,6 +1322,14 @@ async function balancedApp(
           : remote.run(command, options),
     };
   };
+  // Git's own lock: no commit works while it is there.
+  const lockFile = join(ctx.root, ".git", "index.lock");
+  const lock = () => writeFile(lockFile, "");
+  const unlock = () =>
+    rm(lockFile).then(
+      () => true,
+      () => false,
+    );
   const recorded = async () =>
     (await readArtifact("plan", ctx.deps.paths.files.plan)).deployment.loadBalancer;
   /** One run; what it published is deployed. */
@@ -1332,7 +1352,7 @@ async function balancedApp(
     }
     return result;
   };
-  return { ...ctx, run, recorded, there, macs, main: () => applied, filtered };
+  return { ...ctx, run, recorded, lock, unlock, there, macs, main: () => applied, filtered };
 }
 
 /** One approval, told apart from the same one in another run or stage. */
@@ -1353,6 +1373,7 @@ async function untilActive(
       (e: unknown) => e,
     );
     if (error !== undefined) {
+      if (await app.unlock()) continue;
       if (!(error instanceof OpsCrewError) || error.code !== "APPROVAL_REFUSED") throw error;
       stopped.push(error.message);
       continue;
@@ -1431,26 +1452,29 @@ describe.skipIf(!findExecutable("git"))("a load balancer's runs that stop on the
           (step === "network-filter" && params.interface === LB_PRIVATE_INTERFACE),
       );
       if (own !== undefined) once(`${own.id} ${String(own.params.address)}`);
-      return host(remote, plan, options);
+      const result = await host(remote, plan, options);
+      // Then everything worked but the commit, so its files never reach the deploy.
+      if (app.filtered().size === 2 && !failed.has("the commit")) {
+        failed.add("the commit");
+        await app.lock();
+      }
+      return result;
     };
-    // The commit of the first finished run fails too: its files never reach the deploy.
-    await writeFile(join(app.root, ".git", "index.lock"), "");
-    const locked = await app
-      .run()
-      .catch((error: unknown) => error)
-      .finally(() => rm(join(app.root, ".git", "index.lock"), { force: true }));
-    expect(locked).toBeInstanceOf(Error);
     await untilActive(app);
     expect(app.filtered().size).toBe(2);
   });
 
   it("prepares again when the files of a prepared balancer couldn't be published", async () => {
     const app = await balancedApp(lbPlan({ kind: "provider" }));
-    const hook = join(app.root, ".git", "hooks", "pre-commit");
-    await mkdir(join(app.root, ".git", "hooks"), { recursive: true });
-    await writeFile(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    const host = app.serverHost.apply.bind(app.serverHost);
+    app.serverHost.apply = async (...args) => {
+      const result = await host(...args);
+      if (app.filtered().size === 2) await app.lock();
+      return result;
+    };
     await expect(app.run()).rejects.toThrow();
-    await rm(hook);
+    app.serverHost.apply = host;
+    expect(await app.unlock()).toBe(true);
     expect(await app.recorded()).toMatchObject({ stage: "prepare", unfinished: true });
     await app.run();
     expect(app.healthCalls).toEqual([]);
