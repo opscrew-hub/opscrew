@@ -6,6 +6,7 @@ import type { AuditInput, PhaseName } from "@opscrew/contracts";
 import {
   formatMoney,
   isUserFacingError,
+  listText,
   OpsCrewError,
   readTextIfExists,
   writeFileAtomic,
@@ -74,6 +75,7 @@ import {
   readyNewServer,
   sameRenderedCopy,
   serverOfProvider,
+  serverWords,
   startBilling,
   withOneTime,
   writeRenderedFiles,
@@ -339,6 +341,11 @@ export async function createStep(session: MoveSession): Promise<RetargetResult |
             ...(balancer === undefined
               ? []
               : [
+                  ...(bounds === undefined || bounds.givenUp.length === 0
+                    ? []
+                    : [
+                        `It takes ${listText(bounds.givenUp.map(serverWords))}, which you gave up, out of the load balancer and its network where ${bounds.givenUp.length === 1 ? "it is" : "they are"} still in them.`,
+                      ]),
                   `It also puts the new ${fresh.noun} behind the load balancer in the lost one's place. The load balancer sends it visitors only once the app is healthy there, and nothing changes for your other servers behind it.${serves ? ` ${domain} stays at the load balancer.` : ""}`,
                 ]),
             ...(rootSwitches(session.plan) && !edgeMove(session.plan) && !serves

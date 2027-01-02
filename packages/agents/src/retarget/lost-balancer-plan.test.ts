@@ -5,14 +5,23 @@
 import type { ResourceChange } from "@opscrew/contracts";
 import { CLOUD_PROVIDERS } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
-import { type BalancerBounds, balancerChange, isBalancerSetting } from "./lost-balancer";
+import {
+  type BalancerBounds,
+  balancerChange,
+  isBalancerSetting,
+  leavesBalancer,
+} from "./lost-balancer";
 import { newServerHealthy } from "./lost-balancer-steps";
 
 const BOUNDS: BalancerBounds = {
   serves: true,
   serving: ["web2", "web3"],
   servingIds: new Set(["5002", "5003"]),
+  unnamed: 0,
   lostId: "5001",
+  givenUp: [],
+  givenUpIds: new Set(),
+  givenUpUnnamed: 0,
 };
 
 interface Detail {
@@ -123,6 +132,39 @@ describe("the plan for a new server behind the load balancer", () => {
       "it changes the load balancer: allowed_cidrs, firewall",
     );
     expect(list([5001, 5002, 5003], [5009, 5002], prepared, sources)).toContain("targets");
+  });
+
+  describe("with another server given up too", () => {
+    const bounds = { ...BOUNDS, givenUp: ["web4"], givenUpIds: new Set(["5004", "10.10.1.13"]) };
+
+    it("may delete what the balancer and the network still have of it, and nothing else", () => {
+      for (const address of [
+        'module.load_balancer.example_target.servers["web4"]',
+        'module.private_network.example_address.servers["web4"]',
+      ]) {
+        expect(asked(address, "delete", {}, bounds)).toBe(true);
+        expect(leavesBalancer("web4", { address, action: "delete" })).toBe(true);
+        expect(asked(address, "replace", {}, bounds)).not.toBe(true);
+        expect(asked(address.replace("web4", "web2"), "delete", {}, bounds)).not.toBe(true);
+      }
+    });
+
+    it("may take it out of the one list, by its id or its address", () => {
+      expect(list([5001, 5002, 5003, 5004], [5009, 5002, 5003], bounds)).toBe(true);
+      expect(list([5001, 5002, 5003, 5004], "unknown", bounds)).toBe(true);
+      const addresses = ["10.10.1.10", "10.10.1.11", "10.10.1.13"];
+      expect(list(addresses, addresses.slice(0, 2), bounds)).toBe(true);
+      expect(list(addresses, addresses.slice(1, 2), bounds)).toContain("targets");
+      expect(list([5001, 5002, 5003, 5004], [5009, 5002], bounds)).toContain("targets");
+    });
+
+    it("lets one leave under an unknown id only when every serving server's is known", () => {
+      const nameless = { ...bounds, givenUpIds: new Set<string>(), givenUpUnnamed: 1 };
+      expect(list([5001, 5002, 5003, 4711], [5009, 5002, 5003], nameless)).toBe(true);
+      expect(list([5001, 5002, 5003, 4711, 4712], [5009, 5002, 5003], nameless)).not.toBe(true);
+      const unsure = { ...nameless, unnamed: 1 };
+      expect(list([5001, 5002, 5003, 4711], [5009, 5002, 5003], unsure)).toContain("targets");
+    });
   });
 
   describe("while no visitor uses the balancer yet", () => {

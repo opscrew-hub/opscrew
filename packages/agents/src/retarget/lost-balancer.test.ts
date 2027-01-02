@@ -4,6 +4,7 @@
  * the plan that makes the new server leaves theirs alone.
  */
 import { findExecutable } from "@opscrew/core";
+import { BALANCER_CHECK_PATH } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { SH_AVAILABLE } from "../snapshot/__fixtures__/server";
 import { APP, NEW_SERVERS, OLD_IPV4 } from "../testing";
@@ -20,6 +21,7 @@ import {
   WEB3_IPV4,
 } from "./__fixtures__/lost-balancer";
 import { NEWEST } from "./__fixtures__/lost-copies";
+import type { RetargetResult } from "./types";
 
 const git = findExecutable("git");
 const NEW = NEW_SERVERS.hetzner.ipv4;
@@ -123,6 +125,8 @@ describe.skipIf(!git || !SH_AVAILABLE)("a lost server behind its provider's load
     expect(await w.settle({ ...w.lose })).toMatchObject({ step: "switched", done: true });
     expectServed(w);
     expectReplaced(w);
+    // Its record says that every server has the gate, whose port the check then asks.
+    expect(w.probes.at(-1)).toContain(" 18091/");
     expect((await planOf(w)).scaling?.autoscale).toBeDefined();
     const done = await finish(w);
     expect(done.done).toBe(true);
@@ -250,8 +254,10 @@ describe.skipIf(!git || !SH_AVAILABLE)("stopped after any step, the same command
     const hashes: string[] = [];
     const said: string[] = [];
     for (let run = 0; run < 14; run++) {
-      const result = await w.move(options).catch((error: Error & { hint?: string }) => error);
-      const hash =
+      const result: RetargetResult | (Error & { hint?: string }) = await w
+        .move(options)
+        .catch((error: Error & { hint?: string }) => error);
+      const hash: string | undefined =
         result instanceof Error
           ? /--approve ([\da-f]{64})/.exec(result.hint ?? "")?.[1]
           : result.pendingPlanHash;
@@ -273,6 +279,52 @@ describe.skipIf(!git || !SH_AVAILABLE)("stopped after any step, the same command
     expect(new Set(hashes).size).toBe(hashes.length);
     expectServed(w);
     expectReplaced(w);
+  });
+});
+
+describe.skipIf(!git || !SH_AVAILABLE)("another web server is lost too, and was given up", () => {
+  const ofItsOwn: BalancedWorldOptions["around"] = (...ids) => [
+    ...swapped(...ids),
+    { address: 'module.load_balancer.example_target.servers["worker1"]', action: "delete" },
+    { address: 'module.private_network.example_nic.servers["worker1"]', action: "delete" },
+  ];
+  const inOneList: BalancedWorldOptions["around"] = (added, lost) => [
+    {
+      address: "module.load_balancer.digitalocean_loadbalancer.app",
+      action: "update",
+      before: { droplet_ids: [lost, "5002", "5004"] },
+      after: { droplet_ids: [added, "5002"] },
+    },
+  ];
+
+  it.each<[string, BalancedWorldOptions]>([
+    ["a target of its own, by id", { provider: "hetzner", around: ofItsOwn }],
+    ["a target of its own, by name", { provider: "upcloud", around: ofItsOwn, targetsBy: "name" }],
+    ["an entry in the one list", { provider: "digitalocean", around: inOneList }],
+  ])("the move takes it out of the balancer with the lost one: %s", async (_what, options) => {
+    const w = await world({ worker: options.provider, ...options });
+    await w.giveUpWorker();
+    expect(await w.settle({ ...w.lose })).toMatchObject({ step: "switched", done: true });
+    expectServed(w);
+    expectReplaced(w);
+    // Asked as the provider's check asks: where that has no port of its own, on OpsCrew's path.
+    const path = options.provider === "upcloud" ? BALANCER_CHECK_PATH : w.plan.app.healthPath;
+    expect(w.probes.at(-1)).toBe(`${w.newServer.ipv4} 18090${path}`);
+    const [create] = w.requests("iac-apply");
+    expect(create?.details).toContain("It takes server worker1, which you gave up, out of");
+    if (options.around === ofItsOwn) {
+      expect(create).toMatchObject({ allowDestroy: true, confirmPhrase: APP });
+      expect(create?.details).toContain('example_target.servers["worker1"]');
+    }
+  });
+
+  it("brings the app back when those two were its only web servers", async () => {
+    const w = await world({ copies: {}, worker: "hetzner", around: ofItsOwn });
+    await w.giveUpWorker();
+    expect(await w.settle({ ...w.lose })).toMatchObject({ step: "switched", done: true });
+    expect(w.got.at(-1)).toBeDefined();
+    expect([...w.targets.keys()]).toEqual([NEW_SERVERS.hetzner.id]);
+    expect(await finish(w)).toMatchObject({ done: true });
   });
 });
 
@@ -309,6 +361,9 @@ describe.skipIf(!git || !SH_AVAILABLE)("the plan that makes the new server", () 
     expect(w.engine.applied).toEqual([]);
     expect(w.requests("iac-apply")).toEqual([]);
     expect(w.got).not.toContain(undefined);
+    // Nobody is sent to a console to delete what serves the visitors.
+    expect(said).toContain("Delete nothing at your provider");
+    expect(said).not.toContain("delete it there");
   });
 
   it("may swap the lost server in the one list, known or not yet", async () => {
@@ -353,9 +408,22 @@ describe.skipIf(!git || !SH_AVAILABLE)("it is refused with nothing changed", () 
     w.hosts.fail = (host) => (host === WEB2_IPV4 ? new Error("connection timed out") : undefined);
     const said = await broken(w, { ...w.lose });
     expect(said).toContain("OpsCrew can't tell which version of shop runs on web2");
+    expect(said).toContain("take it out of opscrew/plan.yaml");
     expect(said).toContain("opscrew provision --server-lost web2");
     w.hosts.fail = undefined;
     await expectUntouched(w, before);
+  });
+
+  it("while a canary runs on another server", async () => {
+    const w = await world();
+    const before = await snapshot(w);
+    w.canaries.add(WEB2_IPV4);
+    const said = await broken(w, { ...w.lose });
+    expect(said).toContain("A canary of shop runs on web2");
+    expect(said).toContain("opscrew canary abort");
+    await expectUntouched(w, before);
+    w.canaries.clear();
+    expect(await w.settle({ ...w.lose })).toMatchObject({ done: true });
   });
 
   it("when the server isn't lost at all", async () => {

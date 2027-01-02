@@ -14,6 +14,7 @@ import {
   networkFileHashes,
   networkFilterFileHashes,
   networkUfwRules,
+  PRIVATE_INTERFACE_FILE,
 } from "@opscrew/connector-ssh-host";
 import type { LoadBalancerHealth, ResourceChange } from "@opscrew/contracts";
 import { APP_COPY_HEALTH_GATE_PORT, APP_COPY_PROXY_PORT } from "@opscrew/iac-templates";
@@ -26,7 +27,7 @@ export const WEB2_IPV4 = "203.0.113.52";
 export const WEB3_IPV4 = "203.0.113.53";
 export const BALANCER = "lb-42";
 /** The ids of the other servers at their provider. */
-const IDS: Readonly<Record<string, string>> = { web2: "5002", web3: "5003" };
+const IDS: Readonly<Record<string, string>> = { web2: "5002", web3: "5003", worker1: "5004" };
 
 /** The image a deploy of `digit`s pushed. */
 export const release = (digit: string): string =>
@@ -41,6 +42,8 @@ export interface BalancedWorldOptions extends Omit<CopiesWorldOptions, "from"> {
   allowedFrom?: DeployPlan["security"]["httpAllowedFrom"];
   /** `id`: the balancer isn't made yet; `kind`: the plan turns it off. */
   without?: "id" | "kind";
+  /** How the provider names a target (default: by the server's id). */
+  targetsBy?: "id" | "name";
   /** What the plan that makes the new server does around the balancer (default: {@link swapped}). */
   around?: (added: string, lost: string) => Around[];
 }
@@ -131,11 +134,14 @@ export async function balancedWorld(options: BalancedWorldOptions = {}) {
     allowedFrom = "any",
     without,
     around = swapped,
+    targetsBy = "id",
     change,
     copies = { web2: WEB2_IPV4 },
     ...rest
   } = options;
-  const servers = ["app", ...Object.keys(copies)];
+  // `worker1`, when it is there, was a web server too, and is lost with the app's own.
+  const gone = rest.worker === undefined ? [] : ["worker1"];
+  const servers = ["app", ...Object.keys(copies), ...gone];
   const w = await copiesWorld({
     dns: "cloudflare",
     ...rest,
@@ -203,6 +209,10 @@ export async function balancedWorld(options: BalancedWorldOptions = {}) {
     [lost, ""],
     ...Object.entries(copies).map(([name, ip]) => [IDS[name] ?? name, ip] as const),
   ]);
+  for (const name of gone) targets.set(IDS[name] ?? name, "");
+  /** The server's name in the plan, by its id at the provider. */
+  const nameOf = (id: string) =>
+    Object.keys(IDS).find((name) => IDS[name] === id) ?? "app";
   /** What the provider says is healthy though the server says no, or the other way round. */
   const says: { unhealthy: Set<string> } = { unhealthy: new Set() };
   const answers = (ip: string): boolean => ip !== "" && w.hosts.hosts.get(ip)?.app === true;
@@ -226,8 +236,11 @@ export async function balancedWorld(options: BalancedWorldOptions = {}) {
   // The plans' changes around the balancer, and what the applied ones leave.
   const extras = () => ({
     load_balancer_id: BALANCER,
+    private_interfaces: { app: "02:00:00:00:00:0a" },
     extra_servers: Object.fromEntries(
-      Object.entries(copies).map(([name, ipv4]) => [name, { ipv4, id: IDS[name], name }]),
+      [...Object.entries(copies), ...gone.map((name) => [name, "203.0.113.54"] as const)]
+        .filter(([name]) => targets.has(IDS[name] ?? name))
+        .map(([name, ipv4]) => [name, { ipv4, id: IDS[name], name }]),
     ),
   });
   w.engine.tamper = (effect) => {
@@ -248,17 +261,20 @@ export async function balancedWorld(options: BalancedWorldOptions = {}) {
     const result = await apply.apply(w.engine, args);
     if (!result.ok || w.engine.state.servers.server?.id !== added.id) return result;
     targets.delete(lost);
+    for (const name of gone) targets.delete(IDS[name] ?? name);
     targets.set(added.id, added.ipv4);
     return { ...result, outputs: { ...result.outputs, ...extras() } };
   };
   w.engine.output = async (...args) => ({ ...(await output.apply(w.engine, args)), ...extras() });
 
   // A server keeps its network, so a run that follows another finds it in place.
+  const interfaces = new Set<string>();
   const applyHost = w.net.adapter.apply.bind(w.net.adapter);
   w.net.adapter.apply = async (shell, plan, applyOptions) => {
     const result = await applyHost(shell, plan, applyOptions);
     for (const step of plan.steps.filter(({ state }) => state === "change")) {
       const { host } = shell;
+      if (step.id === "private-interface") interfaces.add(host);
       w.net.facts[host] = afterNetworkStep(w.net.facts[host] ?? cloudFacts(), step);
     }
     return result;
@@ -266,7 +282,9 @@ export async function balancedWorld(options: BalancedWorldOptions = {}) {
 
   /** What a server says it runs when that isn't what the last deploy left there. */
   const releases = new Map<string, { image: string; finishedAtMs: number }>();
-  /** Each question of a health check on a server itself, as `<address> <port>`. */
+  /** The servers where a canary runs, by address. */
+  const canaries = new Set<string>();
+  /** Each question of a health check on a server itself, as `<address> <port><path>`. */
   const probes: string[] = [];
   const { remote } = w.services;
   w.services.remote = (ip) => {
@@ -284,8 +302,16 @@ export async function balancedWorld(options: BalancedWorldOptions = {}) {
           const stdout = `image=${ran.image}\nrunning=${ran.image}\nrelease=${JSON.stringify(record)}\n`;
           return { exitCode: 0, stdout, stderr: "" };
         }
+        if (`${command}${runOptions?.input ?? ""}`.includes(PRIVATE_INTERFACE_FILE)) {
+          const stdout = interfaces.has(ip) ? "state=in-place\n" : "state=change\n";
+          return { exitCode: 0, stdout, stderr: "" };
+        }
+        if (command.includes("canary=%s") && canaries.has(ip)) {
+          const result = await shell.run(command, runOptions);
+          return { ...result, stdout: `${result.stdout}canary=c0ffee\n` };
+        }
         if (port === undefined) return shell.run(command, runOptions);
-        probes.push(`${ip} ${port}`);
+        probes.push(`${ip} ${new RegExp(`${port}/[^" ]*`).exec(command)?.[0]}`);
         return { exitCode: 0, stdout: answers(ip) ? "200\n" : "0000\n", stderr: "" };
       },
     };
@@ -295,7 +321,7 @@ export async function balancedWorld(options: BalancedWorldOptions = {}) {
       if (id !== BALANCER) throw new Error(`no load balancer ${id}`);
       const ready = new Set(healthy());
       const each = [...targets].map(([targetId, ip]) => ({
-        targetId,
+        targetId: targetsBy === "name" ? nameOf(targetId) : targetId,
         healthy: ready.has(ip),
         status: ready.has(ip) ? ("healthy" as const) : ("unhealthy" as const),
       }));
@@ -335,6 +361,7 @@ export async function balancedWorld(options: BalancedWorldOptions = {}) {
     ids: Object.fromEntries(Object.keys(copies).map((name) => [name, IDS[name] ?? name])),
     says,
     releases,
+    canaries,
     got,
     probes,
     redeployed,

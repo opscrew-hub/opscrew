@@ -145,9 +145,10 @@ export async function lostWorld(options: LostWorldOptions = {}) {
         },
       };
   const copies = options.copies ?? {};
+  const copiesRun = Object.keys(copies).length > 0;
   const { edge: _edge, ...beside } = placed.target as Record<string, unknown>;
   const copied: PlanWithoutNetwork =
-    options.copies === undefined
+    !copiesRun
       ? placed
       : {
           ...placed,
@@ -161,7 +162,7 @@ export async function lostWorld(options: LostWorldOptions = {}) {
           ],
         };
   const changed = options.change?.(copied) ?? copied;
-  const { plan, privateKeys } = promoted || options.copies !== undefined
+  const { plan, privateKeys } = promoted || copiesRun
     ? networked(changed, { app: { udpPortsInUse: [], wireguardInterfaces: [] } })
     : { plan: DeployPlanSchema.parse(changed), privateKeys: {} };
   await writeArtifact("plan", h.paths.files.plan, plan);
@@ -175,7 +176,7 @@ export async function lostWorld(options: LostWorldOptions = {}) {
   await updateServerAddresses(h.paths, (current) => ({
     ...current,
     deployment: address,
-    ...(promoted || worker || options.copies !== undefined
+    ...(promoted || worker || copiesRun
       ? {
           servers: {
             ...Object.fromEntries(Object.entries(copies).map(([name, ipv4]) => [name, { ipv4 }])),

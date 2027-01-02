@@ -20,6 +20,7 @@ import {
 import { z } from "zod";
 import { isServerResource, lostServerId } from "./lost-provider";
 import { type MoveSession, stateOutputs } from "./session";
+import { givenUpServers } from "./shared-key";
 
 /** Where the balancer OpsCrew made stands: made but not serving, serving, or being turned off. */
 export type BalancerStage = "prepare" | "active" | "rollback";
@@ -63,10 +64,18 @@ export interface BalancerBounds {
   serves: boolean;
   /** The web servers that go on serving, by name. */
   serving: readonly string[];
-  /** Their ids at the provider, as far as the state has them. */
+  /** Their ids at the provider and private addresses, as far as OpsCrew has them. */
   servingIds: ReadonlySet<string>;
+  /** How many of them have no id in the state. */
+  unnamed: number;
   /** The lost server's id there, when OpsCrew knows it. */
   lostId: string | undefined;
+  /** The servers the user gave up as well (`provision --server-lost <name>`), by name. */
+  givenUp: readonly string[];
+  /** Their ids and private addresses. */
+  givenUpIds: ReadonlySet<string>;
+  /** How many of those OpsCrew has neither of. */
+  givenUpUnnamed: number;
 }
 
 const ExtraIdsSchema = z.record(
@@ -79,19 +88,23 @@ export async function balancerBounds(session: MoveSession): Promise<BalancerBoun
   const { plan, deps } = session;
   if (boundLocation(plan) === undefined) return undefined;
   const serving = webServers(plan).filter((name) => name !== APP_SERVER);
+  const givenUp = await givenUpServers(session);
   const extra = ExtraIdsSchema.safeParse((await stateOutputs(session)).extra_servers);
+  const { loadBalancer, privateNetwork } = plan.deployment;
+  const idOf = (name: string) => (extra.success ? extra.data[name]?.id : undefined);
+  const known = (name: string): string[] =>
+    [idOf(name), loadBalancer?.serverPrivateIps?.[name], privateNetwork?.servers[name]].filter(
+      (each) => each !== undefined,
+    );
   return {
     serves: balancerServes(plan),
     serving,
-    servingIds: new Set(
-      extra.success
-        ? serving.flatMap((name) => {
-            const id = extra.data[name]?.id;
-            return id === undefined ? [] : [id];
-          })
-        : [],
-    ),
+    servingIds: new Set(serving.flatMap(known)),
+    unnamed: serving.filter((name) => idOf(name) === undefined).length,
     lostId: await lostServerId(deps),
+    givenUp,
+    givenUpIds: new Set(givenUp.flatMap(known)),
+    givenUpUnnamed: givenUp.filter((name) => known(name).length === 0).length,
   };
 }
 
@@ -123,6 +136,7 @@ function attributesOf(planJson: unknown, address: string) {
 
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 const BALANCER = "module.load_balancer.";
+const NETWORK = "module.private_network.";
 /** A range of addresses that may reach the balancer, such as `192.0.2.0/24`: no target. */
 const isRange = (value: unknown): boolean => typeof value === "string" && value.includes("/");
 const isId = (value: unknown): value is string | number =>
@@ -130,8 +144,9 @@ const isId = (value: unknown): value is string | number =>
 
 /**
  * Whether a balancer's one list of targets may go from `before` to `after` (undefined: known only
- * after the apply, as the new server's id is). Only the lost server may leave it. A provider's list
- * is the plan's web servers, so one that isn't known yet drops no server OpsCrew knows.
+ * after the apply, as the new server's id is). Only the lost server and those given up may leave it.
+ * A provider's list is the plan's web servers, so one that isn't known yet drops no server OpsCrew
+ * knows.
  */
 function listKeepsServing(
   before: readonly unknown[],
@@ -141,14 +156,14 @@ function listKeepsServing(
   if (!before.every(isId) || after?.every(isId) === false) return false;
   const staying = new Set(after?.filter(isId).map(String));
   const gone = before.map(String).filter((each) => !staying.has(each));
-  const others = gone.filter((each) => each !== bounds.lostId);
-  if (after !== undefined) {
-    if (others.some((each) => bounds.servingIds.has(each))) return false;
-    return others.length <= (bounds.lostId === undefined ? 1 : 0);
-  }
+  const others = gone.filter((each) => each !== bounds.lostId && !bounds.givenUpIds.has(each));
+  /** The servers that may leave it under an id OpsCrew doesn't know. */
+  const nameless = bounds.givenUpUnnamed + (bounds.lostId === undefined ? 1 : 0);
   const strangers = others.filter((each) => !bounds.servingIds.has(each));
-  const unnamed = bounds.serving.length - bounds.servingIds.size;
-  return strangers.length <= unnamed + (bounds.lostId === undefined ? 1 : 0);
+  if (after === undefined) return strangers.length <= bounds.unnamed + nameless;
+  if (strangers.length < others.length) return false;
+  // One of them could be a serving server that the state has no id of.
+  return strangers.length <= (bounds.unnamed > 0 ? 0 : nameless);
 }
 
 /** What an in-place change of the balancer or its network may not touch, by attribute. */
@@ -185,6 +200,15 @@ const LASTING =
 export const isBalancerSetting = ({ type }: Pick<ResourceChange, "type">): boolean =>
   !LASTING.test(type);
 
+/** What a plan takes away around the balancer of the server `name`, which the user gave up. */
+export const leavesBalancer = (
+  name: string,
+  { action, address }: Pick<ResourceChange, "action" | "address">,
+): boolean =>
+  action === "delete" &&
+  (address.startsWith(BALANCER) || address.startsWith(NETWORK)) &&
+  serverOfResource(address) === name;
+
 /** The server a resource made per server is for: `module.load_balancer.<type>.<name>["<server>"]`. */
 const serverOfResource = (address: string): string | undefined =>
   /\["([^"]+)"\]$/.exec(address)?.[1];
@@ -207,9 +231,10 @@ export function balancerChange(
     return `${serving} serves your visitors now`;
   }
   const balancer = address.startsWith(BALANCER);
-  if (!balancer && !address.startsWith("module.private_network.")) return undefined;
+  if (!balancer && !address.startsWith(NETWORK)) return undefined;
   const server = serverOfResource(address);
   if (server === APP_SERVER) return true;
+  if (server !== undefined && bounds.givenUp.includes(server) && action === "delete") return true;
   if (server !== undefined) return `it belongs to ${server}, which serves your visitors now`;
   const what = balancer ? "the load balancer" : "the private network behind the load balancer";
   // Some providers replace a rule to change it, as when this computer's address is another one.
