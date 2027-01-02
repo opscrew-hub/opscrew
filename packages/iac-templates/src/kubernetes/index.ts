@@ -8,6 +8,8 @@ import { planFilePath } from "../workflow/shared";
 import {
   K8S_DATABASE_LABEL,
   KUBERNETES_DATABASES,
+  type KubernetesDatabaseImages,
+  k8sDatabaseFile,
   k8sDatabaseSecret,
   renderKubernetesDatabases,
 } from "./databases";
@@ -15,6 +17,12 @@ import { assertHpaContainerRequests, renderHpa } from "./hpa";
 import { renderCloudflaredDeployment, renderIngress } from "./ingress";
 import { k8sDatabaseName } from "./names";
 import { NETWORK_POLICY_CNI_WARNING, renderNetworkPolicy } from "./network";
+import {
+  type DatabasePasswords,
+  k8sPasswordsName,
+  k8sPasswordsSecret,
+  renderPasswordsJob,
+} from "./passwords";
 import {
   k8sReleaseJobName,
   k8sReleaseSecretName,
@@ -67,6 +75,10 @@ import {
 } from "./workloads";
 
 export {
+  type DatabasePasswords,
+  k8sPasswordsName,
+  k8sPasswordsSecret,
+  renderPasswordsJob,
   assertHpaContainerRequests,
   assertPinnedImageDigest,
   commonLabels,
@@ -85,8 +97,10 @@ export {
   type K8sObject,
   type K8sObjectMeta,
   KUBERNETES_DATABASES,
+  type KubernetesDatabaseImages,
   type KubernetesSnapshotKind,
   k8sAppSecretName,
+  k8sDatabaseFile,
   k8sDatabaseName,
   k8sDatabaseSecret,
   k8sManifestDir,
@@ -258,6 +272,8 @@ export interface RenderKubernetesOptions {
   readonly releaseRunId?: string;
   /** Leaves the databases in the namespace and their snapshots out: only the app's own workloads. */
   readonly appOnly?: boolean;
+  /** The image of each database there, where it isn't the one OpsCrew pins (`keptServiceImage`). */
+  readonly databaseImages?: KubernetesDatabaseImages;
 }
 
 /** Complete output of {@link renderKubernetesManifests}. */
@@ -413,17 +429,13 @@ export function renderKubernetesManifests(
   }
 
   // 3. The databases in the namespace, each with a NetworkPolicy of its own whatever the app's is.
-  const databases = options.appOnly === true ? [] : renderKubernetesDatabases(plan);
+  const databases =
+    options.appOnly === true ? [] : renderKubernetesDatabases(plan, options.databaseImages);
   for (const { service, objects } of databases) {
     secretNames.add(k8sDatabaseName(plan, service));
     for (const object of objects) {
       rawManifests.push(object);
-      files.push(
-        toYamlFile(
-          `${dir}/db-${sanitizeK8sName(service.name)}-${object.kind.toLowerCase()}.yaml`,
-          object,
-        ),
-      );
+      files.push(toYamlFile(k8sDatabaseFile(plan, service, object.kind), object));
     }
   }
   const releaseSecret = k8sReleaseSecretName(plan);
@@ -467,13 +479,14 @@ export function renderKubernetesManifests(
   // 8. The databases' snapshots: on a schedule, and before a release.
   const offsiteSecret = k8sOffsiteSecretName(plan);
   if (offsiteSecret !== undefined) secretNames.add(offsiteSecret);
-  const scheduled = options.appOnly === true ? undefined : renderSnapshotCronJob(plan);
+  const scheduled =
+    options.appOnly === true ? undefined : renderSnapshotCronJob(plan, options.databaseImages);
   if (scheduled !== undefined) {
     rawManifests.push(scheduled);
     files.push(toYamlFile(`${dir}/snapshot-cronjob.yaml`, scheduled));
   }
   const snapshotJob = releaseTakesKubernetesSnapshot(plan)
-    ? renderSnapshotJob(plan, "release")
+    ? renderSnapshotJob(plan, "release", options.databaseImages)
     : undefined;
   if (snapshotJob !== undefined) {
     files.push(toYamlFile(`${dir}/snapshot-job.yaml`, snapshotJob));

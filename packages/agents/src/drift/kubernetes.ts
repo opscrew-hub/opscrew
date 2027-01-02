@@ -4,7 +4,12 @@ import { readTextIfExists } from "@opscrew/core";
 import { injectSecretHashAnnotation, kubernetesTarget } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { keptText, resolveK8sClient } from "../provision/kubernetes-client";
+import {
+  databaseImageChanges,
+  keptDatabaseImageText,
+  keptText,
+  resolveK8sClient,
+} from "../provision/kubernetes-client";
 import {
   dockerfileUid,
   liveSecretHash,
@@ -42,11 +47,15 @@ export async function kubernetesDrift(
     () => "dockerfile" as const,
     () => "running" as const,
   );
-  const { bundle, files, live, awaitingFirstImage } = await renderAppManifests(deps, plan, {
-    client,
-    services: k8sServices,
-    user,
-  });
+  const { bundle, files, live, awaitingFirstImage, imageWarnings } = await renderAppManifests(
+    deps,
+    plan,
+    {
+      client,
+      services: k8sServices,
+      user,
+    },
+  );
   const changedFiles: string[] = [];
   const createdFiles: string[] = [];
   for (const file of files) {
@@ -195,8 +204,15 @@ export async function kubernetesDrift(
     changedFiles.length === 0 &&
     createdFiles.length === 0;
 
+  const images = databaseImageChanges(planResult.diffs, plan);
   const notes = [
     ...k8sDrift.warnings,
+    ...images.moved.map(
+      ({ title, service, from, to }) =>
+        `${title} ${service} runs ${from === to ? "an older build of " : ""}${from}; this release of OpsCrew has ${to}. \`opscrew provision\` moves it, and it restarts once.`,
+    ),
+    ...images.kept.map((kept) => keptDatabaseImageText(kept, plan)),
+    ...imageWarnings,
     // Nothing to put right: provision keeps it on purpose.
     ...(planResult.kept.length > 0
       ? [

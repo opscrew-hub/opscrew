@@ -13,14 +13,26 @@ import { assertNoGitOps } from "./gitops";
 import {
   type K8sPlan,
   type K8sPlanAction,
+  type K8sPlanSecret,
   k8sPlanHash,
   k8sSecretFingerprints,
   parseK8sPlan,
 } from "./hash";
 import { assertOwnResources, type K8sResourceOwner, ownerLabels, ownerSelector } from "./ownership";
-import { buildImageOnlyPatch, managedContainerImageNames, stripContainerImages } from "./plan";
+import {
+  buildImageOnlyPatch,
+  managedContainerImageNames,
+  type SeenSecrets,
+  secretVersion,
+  stripContainerImages,
+} from "./plan";
 import { assertNamespaceRbac, type RbacRuleRequirement, requiredRbacRules } from "./rbac";
-import { assertNoOtherRelease, runReleaseJob } from "./release-job";
+import {
+  assertNoDatabaseJob,
+  assertNoOtherRelease,
+  runPasswordsJob,
+  runReleaseJob,
+} from "./release-job";
 import {
   K8sApiError,
   type K8sClient,
@@ -67,6 +79,11 @@ export interface ApplyK8sOptions {
    * image doesn't exist until its first deploy.
    */
   readonly awaitingImage?: ReadonlySet<string>;
+  /**
+   * What the plan saw of its Secrets (`PlanK8sResult.seen`). Each is looked at again right before it
+   * is written, and one that changed since stops the run: another computer may have rotated it.
+   */
+  readonly seen?: SeenSecrets;
   /** Called once every check passed, right before the first change to the cluster. */
   readonly onFirstChange?: () => void;
 }
@@ -209,7 +226,8 @@ function verifyAndRegisterSecrets(
       }
     }
   }
-  if (plan.secrets.length === 0) return;
+  const all = [...plan.secrets, ...(plan.passwords === undefined ? [] : [plan.passwords.secret])];
+  if (all.length === 0) return;
 
   if (valueKey === undefined) {
     throw new OpsCrewError(
@@ -219,7 +237,7 @@ function verifyAndRegisterSecrets(
     );
   }
 
-  for (const planned of plan.secrets) {
+  for (const planned of all) {
     const provided = secrets?.[planned.name];
     if (provided === undefined) {
       throw new OpsCrewError(
@@ -254,6 +272,31 @@ function verifyAndRegisterSecrets(
   }
 }
 
+/** A Secret that changed since the plan saw it; `state` says what this run did so far. */
+function secretChanged(namespace: string, name: string, state: string, cause?: unknown) {
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `Secret "${name}" in namespace "${namespace}" changed after this was planned: another computer or a person wrote it. OpsCrew would have put older values back. ${state}`,
+    {
+      hint: "Find out who changed it, then run the command again: it compares the values first and says what to do.",
+      cause,
+    },
+  );
+}
+
+/** Stops when one of the plan's Secrets isn't the one the plan saw any more. */
+async function assertSeen(
+  client: K8sClient,
+  { namespace, secrets }: K8sPlan,
+  seen: SeenSecrets,
+  state: string,
+): Promise<void> {
+  for (const { name } of secrets) {
+    const live = await client.getResource(namespace, { apiVersion: "v1", kind: "Secret", name });
+    if (secretVersion(live) !== seen[name]) throw secretChanged(namespace, name, state);
+  }
+}
+
 /**
  * Executes a hash-approved {@link K8sPlan} against `client`:
  * 1. Validates `plan` schema and checks `k8sPlanHash(plan) === approvedHash`.
@@ -262,7 +305,8 @@ function verifyAndRegisterSecrets(
  * 4. Verifies secret HMAC-SHA-256 fingerprints in memory (zero plaintext in plan or logs).
  * 5. Re-verifies namespace RBAC (refusing over-privileged credentials) and GitOps absence, that
  *    every resource it writes is this app's own, and that no other release `Job` of it runs.
- * 6. Upserts managed `Secret`s in memory over TLS.
+ * 6. With `passwords`, runs the `Job` that changes them in the databases, from a Secret that goes
+ *    after it. Then upserts managed `Secret`s in memory over TLS, unless one changed since `seen`.
  * 7. Applies the objects of the app's databases, StatefulSets last, and waits until each is ready,
  *    then runs
  *    `releaseJob` to completion (stopping with redacted logs on failure BEFORE touching workloads).
@@ -366,7 +410,7 @@ export async function applyK8s(
   }
   await assertSameVolumes(client, valid.namespace, valid, valid.deleteVolumes ?? []);
   await assertOwnResources(client, valid.namespace, valid, [
-    ...valid.secrets.map(({ name }) => ({ apiVersion: "v1", kind: "Secret", name })),
+    ...[...valid.secrets, valid.passwords?.secret ?? []].flat().map(({ name }) => ({ apiVersion: "v1", kind: "Secret", name })),
     ...valid.manifests.map(({ apiVersion, kind, metadata }) => ({
       apiVersion,
       kind,
@@ -376,6 +420,11 @@ export async function applyK8s(
   if (valid.releaseJob !== undefined) {
     await assertNoOtherRelease(client, valid.namespace, valid.releaseJob);
   }
+  if (valid.passwords !== undefined) {
+    await assertNoDatabaseJob(client, valid.namespace, valid.passwords.job);
+  }
+  const { seen } = options;
+  if (seen !== undefined) await assertSeen(client, valid, seen, "Nothing was changed.");
   let begun = false;
   const changing = () => {
     if (!begun) options.onFirstChange?.();
@@ -383,8 +432,7 @@ export async function applyK8s(
   };
 
   // 6. Upsert managed Secrets in memory over TLS (base64 data never logged or returned).
-  const secretsApplied: string[] = [];
-  for (const plannedSecret of valid.secrets) {
+  const upsert = async (plannedSecret: K8sPlanSecret, version?: string) => {
     const plain = options.secrets?.[plannedSecret.name] ?? {};
     const encodedData: Record<string, string> = {};
     for (const key of plannedSecret.keys) {
@@ -397,6 +445,8 @@ export async function applyK8s(
       metadata: {
         name: plannedSecret.name,
         namespace: valid.namespace,
+        // The API then refuses a Secret that changed in this very moment.
+        ...(version ? { resourceVersion: version } : {}),
         labels: {
           ...ownerLabels(valid),
           ...(plannedSecret.labels ?? {}),
@@ -405,12 +455,45 @@ export async function applyK8s(
       data: encodedData,
     };
     changing();
-    await client.applyManifest(valid.namespace, secretResource, {
-      fieldManager: OPSCREW_FIELD_MANAGER,
-      force: true,
-    });
-    secretsApplied.push(plannedSecret.name);
+    try {
+      await client.applyManifest(valid.namespace, secretResource, {
+        fieldManager: OPSCREW_FIELD_MANAGER,
+        force: true,
+      });
+    } catch (error) {
+      if (!version || !(error instanceof K8sApiError && error.status === 409)) throw error;
+      throw secretChanged(valid.namespace, plannedSecret.name, "It was not written.", error);
+    }
+  };
+  const passwordsRef = { apiVersion: "v1", kind: "Secret", name: valid.passwords?.secret.name };
+  const dropPasswords = async () => {
+    const { name } = passwordsRef;
+    if (name !== undefined) {
+      await client.deleteResource(valid.namespace, { ...passwordsRef, name });
+    }
+  };
+  if (valid.passwords !== undefined) {
+    const { job, secret } = valid.passwords;
+    await upsert(secret);
+    try {
+      await runPasswordsJob(client, valid.namespace, job, options.wait);
+      if (seen !== undefined) {
+        const now = "The database has its new passwords, and no Secret was written.";
+        await assertSeen(client, valid, seen, now);
+      }
+    } catch (error) {
+      // The next run writes it again.
+      await dropPasswords().catch(() => undefined);
+      throw error;
+    }
   }
+  const secretsApplied: string[] = [];
+  for (const planned of valid.secrets) {
+    await upsert(planned, seen?.[planned.name]);
+    secretsApplied.push(planned.name);
+  }
+  // It has nothing any more that the Secrets above don't have: one that stays here goes at the end.
+  await dropPasswords().catch(() => undefined);
 
   // Applies one planned manifest with force=false (fails closed on unexpected 409 conflicts). A
   // rollback also takes the image back where the deploy workflow set it.
@@ -525,6 +608,7 @@ export async function applyK8s(
     (gone ? deletedVolumes : leavingVolumes).push(volume.name);
   }
   for (const ref of valid.prune.filter(isPassword)) await prune(ref);
+  await dropPasswords();
 
   return {
     planHash: actualHash,

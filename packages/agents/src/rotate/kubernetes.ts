@@ -7,7 +7,9 @@ import {
   type K8sPlanSecretInput,
   type K8sResource,
   k8sSecretAggregateHash,
+  type PlanK8sResult,
   planK8s,
+  type SeenSecrets,
 } from "@opscrew/connector-kubernetes";
 import { exists, OpsCrewError } from "@opscrew/core";
 import {
@@ -17,6 +19,7 @@ import {
   k8sDatabaseName,
   k8sTunnelSecretName,
   kubernetesTarget,
+  type RenderedKubernetesBundle,
 } from "@opscrew/iac-templates";
 import { type DeployPlan, kubernetesDatabases } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
@@ -41,6 +44,7 @@ import {
   readPendingK8sRotation,
   writePendingK8sRotation,
 } from "./kubernetes-pending";
+import { readPendingRotation, unfinishedRotation } from "./values-pending";
 
 export { k8sPendingRotateFile } from "./kubernetes-pending";
 
@@ -138,6 +142,43 @@ async function resolveRotationTunnelToken(
   );
 }
 
+/** The app's web and worker Deployments with the hash of their new values, which replaces their pods. */
+export function rolledDeployments(
+  bundle: RenderedKubernetesBundle,
+  secretHash: string,
+): K8sResource[] {
+  const deployments = bundle.manifests.filter(({ apiVersion, kind, metadata }) => {
+    const component = metadata.labels[K8S_LABELS.component];
+    return (
+      apiVersion === "apps/v1" &&
+      kind === "Deployment" &&
+      (component === "web" || component === "worker")
+    );
+  });
+  return injectSecretHashAnnotation(deployments, secretHash) as unknown as K8sResource[];
+}
+
+/** Stops a rotation that would change fields another manager set; `again` runs it once more. */
+export function refuseConflicts(
+  deps: Pick<PhaseDeps, "redactor">,
+  { conflicts }: Pick<PlanK8sResult, "conflicts">,
+  namespace: string,
+  again: string,
+): void {
+  if (conflicts.length === 0) return;
+  const detail = conflicts
+    .map(
+      (c) =>
+        `${c.ref.kind}/${c.ref.name}${c.fields.length > 0 ? ` (${c.fields.join(", ")})` : ""}: ${c.message}`,
+    )
+    .join("; ");
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `Secret rotation stopped because of field-manager conflicts in namespace "${namespace}": ${deps.redactor.redact(detail)}. Nothing was changed.`,
+    { hint: `Resolve the conflicting edits in the namespace and run \`${again}\` again.` },
+  );
+}
+
 /** Refuses a rotation while a database of the plan isn't there: the app's pods would need it. */
 async function requireDatabases(plan: DeployPlan, client: K8sClient, flags: string): Promise<void> {
   const { namespace } = kubernetesTarget(plan);
@@ -180,6 +221,8 @@ export async function rotateKubernetesSecrets(
   const { root, environment, app } = deps.paths;
   const flags = await commandFlags(root, environment, app);
 
+  const unfinished = await readPendingRotation(deps);
+  if (unfinished !== undefined) throw unfinishedRotation(unfinished, environment, flags);
   deps.reporter.step(`Planning Kubernetes secret rotation in namespace "${target.namespace}"`);
   const { client, contextName } = await resolveK8sClient(deps, plan, k8sServices);
 
@@ -195,6 +238,7 @@ export async function rotateKubernetesSecrets(
   let planSecrets: K8sPlanSecretInput[];
   let secretValues: Record<string, Record<string, string>>;
   let aggregateHash: string;
+  let compared: SeenSecrets = {};
 
   if (options.appSecrets !== undefined) {
     const name = k8sAppSecretName(plan);
@@ -222,7 +266,7 @@ export async function rotateKubernetesSecrets(
     await requireDatabases(plan, client, flags);
     // The app's own are made anew here. A database keeps the passwords its volume was made with,
     // so its Secret and the release's stay, and the app's variables need the ones they have.
-    await requireClusterValues(deps, plan, client, {
+    compared = await requireClusterValues(deps, plan, client, {
       again: `opscrew rotate app${flags}`,
       copies: `opscrew provision${flags}`,
       planOnly: options.planOnly,
@@ -280,42 +324,20 @@ export async function rotateKubernetesSecrets(
     services: k8sServices,
     user: "running",
   });
-  const workloadDeployments = bundle.manifests.filter((obj) => {
-    const comp = obj.metadata.labels[K8S_LABELS.component];
-    return (
-      obj.apiVersion === "apps/v1" &&
-      obj.kind === "Deployment" &&
-      (comp === "web" || comp === "worker")
-    );
-  });
-  const bumpedDeployments = injectSecretHashAnnotation(workloadDeployments, aggregateHash);
+  const bumpedDeployments = rolledDeployments(bundle, aggregateHash);
 
   const planResult = await planK8s(client, {
     action: "rotate",
     app: plan.app.name,
     environment: deps.paths.environment,
     namespace: target.namespace,
-    manifests: bumpedDeployments as unknown as readonly K8sResource[],
+    manifests: bumpedDeployments,
     secrets: planSecrets,
     valueKey,
     hpaEnabled: target.hpa !== undefined,
   });
 
-  if (planResult.conflicts.length > 0) {
-    const detail = planResult.conflicts
-      .map(
-        (c) =>
-          `${c.ref.kind}/${c.ref.name}${c.fields.length > 0 ? ` (${c.fields.join(", ")})` : ""}: ${c.message}`,
-      )
-      .join("; ");
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `Secret rotation stopped because of field-manager conflicts in namespace "${target.namespace}": ${deps.redactor.redact(detail)}. Nothing was changed.`,
-      {
-        hint: `Resolve the conflicting edits in the namespace and run \`opscrew rotate app${flags}\` again.`,
-      },
-    );
-  }
+  refuseConflicts(deps, planResult, target.namespace, `opscrew rotate app${flags}`);
 
   if (options.approveHash !== undefined && options.approveHash.toLowerCase() !== planResult.hash) {
     throw new OpsCrewError(
@@ -382,6 +404,7 @@ export async function rotateKubernetesSecrets(
     approvedHash: planResult.hash,
     secrets: secretValues,
     valueKey,
+    seen: { ...planResult.seen, ...compared },
     ...(awaitingFirstImage && {
       awaitingImage: new Set(bumpedDeployments.map(({ metadata }) => metadata.name)),
     }),

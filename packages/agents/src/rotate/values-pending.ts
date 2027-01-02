@@ -53,10 +53,10 @@ const PendingRotationSchema = RotationValuesSchema.extend({
   step: z.enum(["planned", "started", "switched"]),
   /**
    * Where it runs when not on the servers: the user's Portainer, this computer (T2507) or the
-   * user's own Docker Swarm (T11305), whose rotation keeps its own progress here, or a server-less
-   * site's GitHub secrets (T2509).
+   * user's own Docker Swarm (T11305), whose rotation keeps its own progress here, a server-less
+   * site's GitHub secrets (T2509), or the user's cluster (T12506).
    */
-  target: z.enum(["portainer", "localhost", "own-swarm", "site"]).optional(),
+  target: z.enum(["portainer", "localhost", "own-swarm", "site", "kubernetes"]).optional(),
   /** The version of OpsCrew it began with; absent in one from before OpsCrew noted it (#775). */
   version: z.string().optional(),
   /** The hash of the stack plan the rotation's approval covers, bound into `hash`. */
@@ -175,6 +175,7 @@ export const TARGET_WORDS: Readonly<Record<RotationTarget, string>> = {
   localhost: "on this computer",
   "own-swarm": "on your Docker Swarm",
   site: "in the site's GitHub secrets",
+  kubernetes: "in your cluster",
 };
 
 /** True when `a` and `b` name the same credentials, in any order. */

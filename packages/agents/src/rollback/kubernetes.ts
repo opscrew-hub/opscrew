@@ -1,6 +1,5 @@
 import {
   applyK8s,
-  K8sApiError,
   type K8sClient,
   type K8sResource,
   observeNamespaceStatus,
@@ -12,7 +11,6 @@ import {
   assertPinnedImageDigest,
   injectSecretHashAnnotation,
   isPlaceholderImageDigest,
-  k8sDatabaseName,
   kubernetesTarget,
   PINNED_IMAGE_DIGEST_RE,
 } from "@opscrew/iac-templates";
@@ -28,7 +26,11 @@ import {
   saveK8sPlan,
   writeKubernetesRecord,
 } from "../provision/kubernetes-client";
-import { liveSecretHash, renderAppManifests } from "../provision/kubernetes-manifests";
+import {
+  liveDatabase,
+  liveSecretHash,
+  renderAppManifests,
+} from "../provision/kubernetes-manifests";
 import { PlanRefusedError } from "../shared/approvals";
 import { deployPauseOf } from "../shared/deploy-pause";
 import { codeOf } from "../shared/errors";
@@ -117,17 +119,9 @@ function resolveTargetDigest(
  * they start, and one the plan just got has never been there.
  */
 async function withLiveDatabases(plan: DeployPlan, client: K8sClient): Promise<DeployPlan> {
-  const { namespace } = kubernetesTarget(plan);
   const gone = new Set<string>();
   for (const service of kubernetesDatabases(plan)) {
-    const name = k8sDatabaseName(plan, service);
-    const ref = { apiVersion: "apps/v1", kind: "StatefulSet", name };
-    const live = await client.getResource(namespace, ref).catch((error: unknown) => {
-      // Rights from before the plan had a database don't show one: then OpsCrew made none.
-      if (error instanceof K8sApiError && error.status === 403) return undefined;
-      throw error;
-    });
-    if (live === undefined) gone.add(service.name);
+    if ((await liveDatabase(client, plan, service)) === undefined) gone.add(service.name);
   }
   return { ...plan, services: plan.services.filter(({ name }) => !gone.has(name)) };
 }

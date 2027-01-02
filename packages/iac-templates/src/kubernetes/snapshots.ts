@@ -12,7 +12,6 @@ import {
   snapshotOffsiteOf,
   snapshotScheduleOf,
 } from "@opscrew/plan-schema";
-import { serviceImageRef } from "../catalog";
 import { offsiteExpires } from "../infra/storage";
 import {
   aboutPart,
@@ -30,7 +29,11 @@ import {
 import { IMAGES } from "../pins";
 import { shellQuote } from "../runtime/services";
 import { onlineCopy, type SnapshotPart, scheduleHours, snapshotParts } from "../workflow/snapshots";
-import { kubernetesDatabaseFacts } from "./databases";
+import {
+  databaseImageOf,
+  type KubernetesDatabaseImages,
+  kubernetesDatabaseFacts,
+} from "./databases";
 import { k8sDatabaseName, k8sWorkloadName, sanitizeK8sName } from "./names";
 import {
   commonLabels,
@@ -133,6 +136,7 @@ function uploadScript(
   plan: DeployPlan,
   { databases, offsite }: { databases: readonly DatabaseCopy[]; offsite: SnapshotOffsite },
   kind: KubernetesSnapshotKind,
+  images: KubernetesDatabaseImages,
 ): string {
   const root = offsiteRoot(plan, offsite);
   const failed = (what: string) =>
@@ -158,7 +162,7 @@ function uploadScript(
     aboutStart({ id: '"$id"', kind, version: `"$${VERSION}"` }),
     ...databases.flatMap(({ service, part }, index) => [
       ...(index > 0 ? ["printf ,"] : []),
-      aboutPart({ ...part, image: serviceImageRef(service) }, FOLDER),
+      aboutPart({ ...part, image: databaseImageOf(service, images) }, FOLDER),
     ]),
     "printf ']}\\n'",
     "} > /tmp/about.json || exit 1",
@@ -182,6 +186,7 @@ function jobSpec(
   plan: DeployPlan,
   kind: KubernetesSnapshotKind,
   deadlineSeconds: number,
+  images: KubernetesDatabaseImages,
 ): Record<string, unknown> | undefined {
   const copies = copiesOf(plan);
   const secret = k8sOffsiteSecretName(plan);
@@ -221,7 +226,7 @@ function jobSpec(
           ...(waitForDatabases(plan).initContainers ?? []),
           ...databases.map((copy, i) => ({
             name: `dump-${sanitizeK8sName(copy.service.name)}`,
-            image: serviceImageRef(copy.service),
+            image: databaseImageOf(copy.service, images),
             command: ["sh", "-c", dumpScript(plan, copy)],
             env: [{ name: "ROOM_KB", value: String(copy.sizeGb * 1024 * 1024) }],
             envFrom: [{ secretRef: { name: k8sDatabaseName(plan, copy.service) } }],
@@ -234,7 +239,7 @@ function jobSpec(
           {
             name: "upload",
             image: IMAGES.rclone.ref,
-            command: ["sh", "-c", uploadScript(plan, copies, kind)],
+            command: ["sh", "-c", uploadScript(plan, copies, kind, images)],
             env: [
               { name: "HOME", value: "/tmp" },
               { name: VERSION, value: "" },
@@ -274,9 +279,10 @@ function jobSpec(
 export function renderSnapshotJob(
   plan: DeployPlan,
   kind: Exclude<KubernetesSnapshotKind, "scheduled">,
+  images: KubernetesDatabaseImages = {},
 ): K8sObject | undefined {
   const minutes = kind === "release" ? RELEASE_SNAPSHOT_MINUTES : MOST_HOURS * 60;
-  const spec = jobSpec(plan, kind, minutes * 60);
+  const spec = jobSpec(plan, kind, minutes * 60, images);
   if (spec === undefined) return undefined;
   return {
     apiVersion: "batch/v1",
@@ -322,11 +328,14 @@ export function snapshotCron(every: string): string {
 }
 
 /** The CronJob of the plan's `snapshots.schedule`; undefined without one. */
-export function renderSnapshotCronJob(plan: DeployPlan): K8sObject | undefined {
+export function renderSnapshotCronJob(
+  plan: DeployPlan,
+  images: KubernetesDatabaseImages = {},
+): K8sObject | undefined {
   const schedule = snapshotScheduleOf(plan);
   if (schedule === undefined) return undefined;
   const seconds = scheduleHours(schedule.every) * 3600;
-  const spec = jobSpec(plan, "scheduled", Math.min(MOST_HOURS * 3600, seconds));
+  const spec = jobSpec(plan, "scheduled", Math.min(MOST_HOURS * 3600, seconds), images);
   if (spec === undefined) return undefined;
   const labels = commonLabels(plan, "snapshot");
   return {

@@ -92,6 +92,11 @@ export interface PlanK8sInput {
   readonly notOwn?: "refuse" | "report";
   /** With `destroy`: also the databases' volumes, with all their data, and their Secrets. */
   readonly deleteData?: boolean;
+  /**
+   * With `rotate`: the Job that changes the databases' passwords before any of `secrets` is written,
+   * and the one-time Secret only it reads.
+   */
+  readonly passwords?: { readonly job: K8sResource; readonly secret: K8sPlanSecretInput };
 }
 
 /** Diff summary for one resource in {@link PlanK8sResult}. */
@@ -136,7 +141,16 @@ export interface PlanK8sResult {
   /** Volumes of the app's databases, and their Secrets, that the plan has no place for: they stay. */
   readonly kept: readonly K8sResourceRef[];
   readonly metricsAvailable?: boolean;
+  /** The version of each of the plan's Secrets in the namespace, for {@link ApplyK8sOptions.seen}. */
+  readonly seen: SeenSecrets;
 }
+
+/** What a plan saw of its Secrets, by name: the version of each, or `undefined` for none. */
+export type SeenSecrets = Readonly<Record<string, string | undefined>>;
+
+/** The version of a live Secret, which every change of it makes another. */
+export const secretVersion = (live: K8sResource | undefined): string | undefined =>
+  live === undefined ? undefined : (live.metadata.resourceVersion ?? "");
 
 const CONTAINER_KEY_RE = /^k:\{"name":"((?:[^"\\]|\\.)*)"\}$/;
 
@@ -508,7 +522,7 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
   }
 
   // Register all secret values before any API call so nothing can leak into errors/diagnostics.
-  for (const secret of input.secrets ?? []) {
+  for (const secret of [...(input.secrets ?? []), input.passwords?.secret ?? []].flat()) {
     for (const [key, val] of Object.entries(secret.values)) {
       client.registerSecret(val, `${secret.name}.${key}`);
     }
@@ -541,24 +555,28 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
 
   // 4. Build keyed HMAC-SHA-256 secret metadata (NEVER plaintext or unkeyed SHA-256).
   const inputSecrets = input.secrets ?? [];
-  if (inputSecrets.length > 0 && input.valueKey === undefined) {
+  if (
+    (inputSecrets.length > 0 || input.passwords !== undefined) &&
+    input.valueKey === undefined
+  ) {
     throw new OpsCrewError(
       "INVALID_INPUT",
       "A local valueKey (>= 16 bytes) is required to compute keyed HMAC-SHA-256 secret fingerprints for K8sPlan.",
     );
   }
+  const planned = (sec: K8sPlanSecretInput): K8sPlanSecret => {
+    const valueFingerprints = k8sSecretFingerprints(input.valueKey as Uint8Array, sec.values);
+    return {
+      name: sec.name,
+      type: sec.type ?? "Opaque",
+      ...(sec.labels !== undefined && { labels: { ...sec.labels } }),
+      keys: Object.keys(valueFingerprints).sort(),
+      valueFingerprints,
+    };
+  };
   const planSecrets: K8sPlanSecret[] = [...inputSecrets]
     .sort((a, b) => a.name.localeCompare(b.name))
-    .map((sec) => {
-      const valueFingerprints = k8sSecretFingerprints(input.valueKey as Uint8Array, sec.values);
-      return {
-        name: sec.name,
-        type: sec.type ?? "Opaque",
-        ...(sec.labels !== undefined && { labels: { ...sec.labels } }),
-        keys: Object.keys(valueFingerprints).sort(),
-        valueFingerprints,
-      };
-    });
+    .map(planned);
 
   // 5. Validate, normalize namespace, strip CI-owned images (routine) or take them back (rollback), and SSA dry-run.
   const sortedInput = sortManifests(
@@ -576,8 +594,19 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
   const conflicts: K8sFieldConflict[] = [];
   const preservedCiImages: PreservedCiImage[] = [];
   const notOwn: K8sResourceRef[] = [];
+  const seen: Record<string, string | undefined> = {};
   for (const { name } of planSecrets) {
     const ref: K8sResourceRef = { apiVersion: "v1", kind: "Secret", name };
+    const live = await client.getResource(input.namespace, ref);
+    if (live !== undefined && !isOwnResource(live, input)) notOwn.push(ref);
+    seen[name] = secretVersion(live);
+  }
+  if (input.passwords !== undefined) {
+    const ref: K8sResourceRef = {
+      apiVersion: "v1",
+      kind: "Secret",
+      name: input.passwords.secret.name,
+    };
     const live = await client.getResource(input.namespace, ref);
     if (live !== undefined && !isOwnResource(live, input)) notOwn.push(ref);
   }
@@ -871,16 +900,13 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
   }
 
   // 7. Build canonical K8sPlan and compute its SHA-256 hash.
-  const normalizedReleaseJob =
-    input.releaseJob !== undefined
-      ? {
-          ...structuredClone(input.releaseJob),
-          metadata: {
-            ...structuredClone(input.releaseJob.metadata),
-            namespace: input.releaseJob.metadata.namespace ?? input.namespace,
-          },
-        }
-      : undefined;
+  const inNamespace = (job: K8sResource): K8sResource => ({
+    ...structuredClone(job),
+    metadata: {
+      ...structuredClone(job.metadata),
+      namespace: job.metadata.namespace ?? input.namespace,
+    },
+  });
 
   const plan = parseK8sPlan({
     schemaVersion: K8S_PLAN_SCHEMA_VERSION,
@@ -890,7 +916,7 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
     clusterServer: client.clusterServer,
     clusterCaSha256: client.clusterCaSha256,
     namespace: input.namespace,
-    ...(normalizedReleaseJob !== undefined && { releaseJob: normalizedReleaseJob }),
+    ...(input.releaseJob !== undefined && { releaseJob: inNamespace(input.releaseJob) }),
     manifests: sortManifests(boundManifests),
     secrets: planSecrets,
     prune,
@@ -898,6 +924,12 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
       newVolumes: newVolumes.map(({ metadata }) => metadata.name).sort(),
     }),
     ...(deleteVolumes.length > 0 && { deleteVolumes }),
+    ...(input.passwords !== undefined && {
+      passwords: {
+        job: inNamespace(input.passwords.job),
+        secret: planned(input.passwords.secret),
+      },
+    }),
   });
 
   const hash = k8sPlanHash(plan);

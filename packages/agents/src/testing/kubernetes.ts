@@ -7,6 +7,8 @@ import {
   type K8sConnectionConfig,
   type K8sResource,
   type K8sTransport,
+  type K8sTransportRequest,
+  type K8sTransportResponse,
   OPSCREW_CI_FIELD_MANAGER,
   OPSCREW_FIELD_MANAGER,
 } from "@opscrew/connector-kubernetes";
@@ -239,6 +241,10 @@ export class FakeK8sCluster {
     body: K8sResource;
   }> = [];
   readonly deleteCalls: Array<{ path: string }> = [];
+  /** A test's own answer to a request, before the cluster's: `undefined` leaves it to the cluster. */
+  answer: ((request: K8sTransportRequest) => K8sTransportResponse | undefined) | undefined;
+  /** How many versions of a Secret were written. */
+  private versions = 0;
   /** How many volumes it made, for their uids. */
   private made = 0;
   readonly logRequests: Array<{
@@ -332,6 +338,8 @@ export class FakeK8sCluster {
       clusterServer: this.clusterServer,
       clusterCaSha256: this.clusterCaSha256,
       request: async (req) => {
+        const own = this.answer?.(req);
+        if (own !== undefined) return own;
         if (req.path === "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews") {
           const parsed = JSON.parse(req.body ?? "{}") as {
             spec?: {
@@ -526,6 +534,15 @@ export class FakeK8sCluster {
           }
 
           const merged = this.mergePatch(existing, body, manager, force);
+          // Only a Secret's version is looked at; one in the patch must be the live one.
+          if (body.kind === "Secret" && !dryRun) {
+            const sent = body.metadata.resourceVersion;
+            if (sent !== undefined && sent !== existing?.metadata.resourceVersion) {
+              const message = "Operation cannot be fulfilled: the object has been modified";
+              return { status: 409, headers: {}, body: JSON.stringify({ message }) };
+            }
+            merged.metadata.resourceVersion = String(++this.versions);
+          }
           if (!dryRun) {
             this.put(merged);
           }

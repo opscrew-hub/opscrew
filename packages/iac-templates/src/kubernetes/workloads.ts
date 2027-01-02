@@ -24,7 +24,8 @@ export type K8sComponent =
   | "release"
   | "tunnel"
   | "database"
-  | "snapshot";
+  | "snapshot"
+  | "passwords";
 
 /** Standard Kubernetes label keys stamped on every OpsCrew-managed resource. */
 export const K8S_LABELS = {

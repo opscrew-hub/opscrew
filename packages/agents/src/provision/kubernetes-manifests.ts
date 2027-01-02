@@ -1,5 +1,7 @@
 import { join } from "node:path";
 import {
+  databaseImage,
+  K8sApiError,
   type K8sClient,
   type K8sResource,
   OPSCREW_SECRET_HASH_ANNOTATION,
@@ -8,11 +10,17 @@ import { OpsCrewError, readTextIfExists } from "@opscrew/core";
 import { dockerfileUser } from "@opscrew/detect";
 import {
   isPlaceholderImageDigest,
+  k8sDatabaseFile,
+  k8sDatabaseName,
+  keptServiceImage,
+  kubernetesTarget,
   type RenderedFile,
   type RenderedKubernetesBundle,
   renderKubernetesManifests,
+  serviceImageRef,
 } from "@opscrew/iac-templates";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, kubernetesDatabases, type PlanService } from "@opscrew/plan-schema";
+import { parse } from "yaml";
 import type { PhaseDeps } from "../context";
 import { renderKubernetesBootstrapFile } from "../design/kubernetes";
 import {
@@ -34,6 +42,10 @@ export interface AppManifests {
   /** The app's Deployment in the cluster, when it has one. */
   readonly live: K8sResource | undefined;
   readonly warnings: readonly string[];
+  /** Those of the databases' images a committed file names and the cluster doesn't get. */
+  readonly imageWarnings: readonly string[];
+  /** The image of each database there, and of every job beside it, by the database's name. */
+  readonly databaseImages: Readonly<Record<string, string>>;
 }
 
 const record = (value: unknown): Record<string, unknown> | undefined =>
@@ -122,6 +134,65 @@ export async function asCommitted(
   );
 }
 
+/** The database's StatefulSet in the cluster; undefined without one, or for a login that may not see it. */
+export async function liveDatabase(
+  client: K8sClient,
+  plan: DeployPlan,
+  service: PlanService,
+): Promise<K8sResource | undefined> {
+  const ref = { apiVersion: "apps/v1", kind: "StatefulSet", name: k8sDatabaseName(plan, service) };
+  return client.getResource(kubernetesTarget(plan).namespace, ref).catch((error: unknown) => {
+    // Rights from before the plan had a database don't show one: then OpsCrew made none.
+    if (error instanceof K8sApiError && error.status === 403) return undefined;
+    throw error;
+  });
+}
+
+/**
+ * The image of each database in the namespace, by 124's rules ({@link keptServiceImage}): a newer one
+ * in the committed manifest takes the place of OpsCrew's, and the one the cluster runs stays when it
+ * is newer than both, or of another major version. `warnings` name a committed image that is left out.
+ */
+async function databaseImages(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
+  client: K8sClient,
+): Promise<{ images: Record<string, string>; warnings: string[] }> {
+  const images: Record<string, string> = {};
+  const warnings: string[] = [];
+  for (const service of kubernetesDatabases(plan)) {
+    const path = k8sDatabaseFile(plan, service, "StatefulSet");
+    const text = await readTextIfExists(join(deps.paths.root, path));
+    const committed = text === undefined ? undefined : imageIn(text);
+    const ours = serviceImageRef(service);
+    const wanted = committed === undefined ? ours : keptServiceImage(committed, ours);
+    const live = await liveDatabase(client, plan, service);
+    const running = live === undefined ? undefined : databaseImage(live);
+    const image = running === undefined ? wanted : keptServiceImage(running, wanted);
+    images[service.name] = image;
+    // The file keeps what the user wrote there, so nothing else would say that it isn't used.
+    if (
+      committed !== undefined &&
+      committed !== image &&
+      keptServiceImage(committed, image) === committed
+    ) {
+      warnings.push(
+        `${path} names ${committed} for ${service.name}, but the cluster runs ${image}, which stays: OpsCrew never changes a database's major version by itself, nor takes a build it can't compare. Write ${image} there, so the file says what runs.`,
+      );
+    }
+  }
+  return { images, warnings };
+}
+
+/** The image in a StatefulSet's file; undefined when it can't be read. */
+function imageIn(text: string): string | undefined {
+  try {
+    return databaseImage(parse(text) as K8sResource);
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Renders the app's workloads for the image {@link resolveKubernetesImage} finds. `user`:
  * `dockerfile` takes the user from the app's Dockerfile and refuses one its pods couldn't start
@@ -150,8 +221,10 @@ export async function renderAppManifests(
   });
   const awaitingFirstImage = isPlaceholderImageDigest(image);
   const runAsUser = own === undefined ? liveUser(live) : own.uid;
+  const databases = input.appOnly === true ? undefined : await databaseImages(deps, plan, client);
   const bundle = renderKubernetesManifests(plan, {
     image,
+    ...(databases !== undefined && { databaseImages: databases.images }),
     releaseRunId: releaseRunIdFromImage(image),
     ...(awaitingFirstImage && { awaitingFirstImage: true }),
     ...(runAsUser !== undefined && { runAsUser }),
@@ -176,6 +249,12 @@ export async function renderAppManifests(
     bundle,
     files,
     live,
-    warnings: [...bundle.warnings, ...(own?.warning === undefined ? [] : [own.warning])],
+    imageWarnings: databases?.warnings ?? [],
+    databaseImages: databases?.images ?? {},
+    warnings: [
+      ...bundle.warnings,
+      ...(databases?.warnings ?? []),
+      ...(own?.warning === undefined ? [] : [own.warning]),
+    ],
   };
 }

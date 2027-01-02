@@ -3,7 +3,12 @@
  * any change (#580, feature 125): a second computer would otherwise replace them, and a database
  * keeps the passwords its volume was made with, so new ones lock the app out.
  */
-import type { K8sClient, K8sResource } from "@opscrew/connector-kubernetes";
+import {
+  type K8sClient,
+  type K8sResource,
+  type SeenSecrets,
+  secretVersion,
+} from "@opscrew/connector-kubernetes";
 import { listText, OpsCrewError } from "@opscrew/core";
 import {
   appVariables,
@@ -26,7 +31,7 @@ import { readKubernetesRecord } from "./kubernetes-client";
 type Values = Readonly<Record<string, string>>;
 
 /** The values of a Secret, decoded in memory only. */
-const decoded = (secret: K8sResource | undefined): Values | undefined =>
+export const decodedSecret = (secret: K8sResource | undefined): Values | undefined =>
   secret === undefined
     ? undefined
     : Object.fromEntries(
@@ -80,6 +85,7 @@ async function cutRotation(
  * own Secret says what its passwords are; the app's and the release's logins say it only for a
  * volume whose Secret is gone, and are written again otherwise. In a terminal the user can confirm that for the app's own, by the app's name, and never for a
  * database's.
+ * Returns the version of each Secret it compared, for the write to find out whether it changed since.
  * @throws OpsCrewError `PHASE_PRECONDITION` or `APPROVAL_REFUSED`, naming the values, never showing
  * one.
  */
@@ -95,13 +101,17 @@ export async function requireClusterValues(
     /** The app's own variables the command makes anew itself. */
     sets?: readonly string[];
   },
-): Promise<void> {
+): Promise<SeenSecrets> {
   const { namespace } = kubernetesTarget(plan);
-  const get = (kind: string, name: string) =>
-    client.getResource(namespace, { apiVersion: "v1", kind, name });
-  const app = decoded(await get("Secret", k8sAppSecretName(plan)));
+  const seen: Record<string, string | undefined> = {};
+  const get = async (kind: string, name: string) => {
+    const live = await client.getResource(namespace, { apiVersion: "v1", kind, name });
+    if (kind === "Secret") seen[name] = secretVersion(live);
+    return live;
+  };
+  const app = decodedSecret(await get("Secret", k8sAppSecretName(plan)));
   const releaseName = k8sReleaseSecretName(plan);
-  const release = releaseName === undefined ? undefined : decoded(await get("Secret", releaseName));
+  const release = releaseName === undefined ? undefined : decodedSecret(await get("Secret", releaseName));
   const keptOf = await keptGeneratedValues(deps, plan);
   const sets = new Set(input.sets ?? []);
   const cut = await cutRotation(deps, plan, app, (variable) => keptOf({ variable }));
@@ -119,7 +129,7 @@ export async function requireClusterValues(
   const volumes = new Set<string>();
   for (const service of kubernetesDatabases(plan)) {
     const name = k8sDatabaseName(plan, service);
-    const live = decoded(await get("Secret", name));
+    const live = decodedSecret(await get("Secret", name));
     databases.set(service.name, live);
     const known = secretVariables(plan, service).every(
       ({ secret }) => keptOf({ service: service.name, secret }) !== undefined,
@@ -181,4 +191,5 @@ export async function requireClusterValues(
     seen: ({ variable, service = "", secret = "" }: GeneratedValue, kept) =>
       variable === undefined ? password(service, secret, kept) : ownValue(variable, kept),
   });
+  return seen;
 }
