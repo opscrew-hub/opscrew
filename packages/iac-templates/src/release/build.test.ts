@@ -362,6 +362,8 @@ describe.skipIf(!POSIX)("the server's shell", () => {
         '  case "$*" in',
         `    *Created*" ${id("1")}") return 1 ;;`,
         "    *Created*) echo 2027-01-02T03:04:05Z ;;",
+        "    *Labels*hostile*) cat label ;;",
+        `    *hostile*) echo "${id("5")}" ;;`,
         // A GitHub workflow's image has no label with its commit.
         `    *Labels*registry*) echo "${id("1")} " ;;`,
         `    *registry*) echo "${id("1")}" ;;`,
@@ -380,7 +382,7 @@ describe.skipIf(!POSIX)("the server's shell", () => {
       };
       const starts = (release: ReleaseRun, digit: string) => {
         const script = releaseStartScript(plan, release);
-        const before = script.slice(script.indexOf("_ran="), script.indexOf("\n(\n"));
+        const before = script.slice(script.indexOf("is_commit()"), script.indexOf("\n(\n"));
         const after = script.slice(
           script.indexOf('if [ -s "$run/image" ]; then'),
           script.indexOf("cd / && rm -rf"),
@@ -424,6 +426,22 @@ describe.skipIf(!POSIX)("the server's shell", () => {
       expect(since.join("\n")).not.toMatch(/^(?:files|script)=/m);
       starts({ ...run({ id: id("4") }), commit: two }, "4");
       expect(versions()).toContain(`files=${two}`);
+
+      // A label is its builder's own text, and dash's echo makes lines of its "\\n" (finding 31).
+      const history = join(folder, ".opscrew-release/history");
+      const kept = readFileSync(history, "utf8");
+      const forged = `1 release ${id("9")} ${one}`;
+      for (const label of [`${old}\\n${forged}`, `${old}\n${forged}`, "HEAD", "a".repeat(41)]) {
+        writeFileSync(join(folder, "label"), `${label}\n`);
+        writeFileSync(join(folder, ".env"), "APP_IMAGE=hostile.example/shop@sha256:x\n");
+        expect(shell([releaseFactsScript(plan)])).toMatch(/^running=\nstarted=/m);
+        writeFileSync(history, kept);
+        starts({ ...run({ id: id("6") }), commit: two }, "6");
+        const added = readFileSync(history, "utf8").slice(kept.length);
+        expect(added.replace(/^\d{10} /gm, "")).toBe(
+          `before ${id("5")} -\nrelease ${id("6")} ${two}\n`,
+        );
+      }
     });
   });
 });

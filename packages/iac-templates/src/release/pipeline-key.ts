@@ -35,7 +35,7 @@ export const forgetPipelineKeyScript = (plan: DeployPlan): string => `rm -f ${no
 export function serverLoginsScript(plan: DeployPlan): string {
   return [
     "set -eu",
-    `if [ -e ${noteOf(plan)} ]; then echo "pipeline=$(head -n 1 ${noteOf(plan)})"; fi`,
+    `if [ -e ${noteOf(plan)} ]; then printf '%s\\n' "pipeline=$(head -n 1 ${noteOf(plan)})"; fi`,
     'for keys in "$HOME/.ssh/authorized_keys" "$HOME/.ssh/authorized_keys2"; do',
     `  if [ -e "$keys" ]; then sed -e '/^[[:space:]]*$/d' -e '/^[[:space:]]*#/d' -e 's/^/login=/' "$keys"; fi`,
     "done",
