@@ -40,8 +40,11 @@ const object = (kind: string, name: string, component: string, rest: object = {}
     },
   }) as K8sResource;
 
-/** A namespace that keeps its objects and takes merge patches as Kubernetes does. */
-function namespace(live: readonly K8sResource[]) {
+/**
+ * A namespace that keeps its objects and takes merge patches as Kubernetes does. `busy` is how often it
+ * writes to an object itself just before its fields get another owner.
+ */
+function namespace(live: readonly K8sResource[], { busy = 0 } = {}) {
   const objects = new Map(live.map((each) => [`${each.kind} ${each.metadata.name}`, each]));
   const merge = (into: Record<string, unknown>, patch: Record<string, unknown>) => {
     for (const [key, value] of Object.entries(patch)) {
@@ -84,6 +87,8 @@ function namespace(live: readonly K8sResource[]) {
       };
       if (uid !== undefined && uid !== found.metadata.uid)
         return answer(409, { reason: "Conflict" });
+      const { managedFields } = (sent.metadata ?? {}) as { managedFields?: unknown };
+      if (managedFields !== undefined && busy-- > 0) return answer(409, { reason: "Conflict" });
       if (method === "DELETE") {
         objects.delete(key);
         return answer(200, {});
@@ -129,25 +134,29 @@ describe("the app's pods while it is held", () => {
     operation,
     fieldsV1: { "f:spec": spec },
   });
-  const app = () =>
-    namespace([
-      object("Deployment", "shop-web", "web", {
-        spec: { replicas: 3 },
-        metadata: {
-          managedFields: [fields("opscrew", "Apply", { "f:replicas": {}, "f:template": {} })],
-        },
-      }),
-      object("Deployment", "shop-worker", "worker", { spec: { replicas: 0 } }),
-      object("Deployment", "shop-tunnel", "tunnel", { spec: { replicas: 1 } }),
-      object("CronJob", "shop-nightly", "cron", { spec: { schedule: "0 0 * * *" } }),
-      object("CronJob", "shop-off", "cron", { spec: { suspend: true } }),
-      object("Pod", "shop-db-db-0", "database", { status: { phase: "Running" } }),
-      object("Pod", "shop-done", "cron", { status: { phase: "Succeeded" } }),
-    ]);
+  const app = (options = {}) =>
+    namespace(
+      [
+        object("Deployment", "shop-web", "web", {
+          spec: { replicas: 3 },
+          metadata: {
+            managedFields: [fields("opscrew", "Apply", { "f:replicas": {}, "f:template": {} })],
+          },
+        }),
+        object("Deployment", "shop-worker", "worker", { spec: { replicas: 0 } }),
+        object("Deployment", "shop-tunnel", "tunnel", { spec: { replicas: 1 } }),
+        object("CronJob", "shop-nightly", "cron", { spec: { schedule: "0 0 * * *" } }),
+        object("CronJob", "shop-off", "cron", { spec: { suspend: true } }),
+        object("Pod", "shop-db-db-0", "database", { status: { phase: "Running" } }),
+        object("Pod", "shop-done", "cron", { status: { phase: "Succeeded" } }),
+      ],
+      options,
+    );
   const spec = (objects: Map<string, K8sResource>, key: string) => objects.get(key)?.spec;
 
   it("stop, without the database's and the tunnel's, and start as they were", async () => {
-    const { client, objects } = app();
+    // The cluster writes a Deployment's status while its pods start.
+    const { client, objects } = app({ busy: 3 });
     const before = await runningWorkloads(client, NAMESPACE, OWNER);
     expect(before).toEqual([
       { kind: "Deployment", name: "shop-web", replicas: 3, owned: true },

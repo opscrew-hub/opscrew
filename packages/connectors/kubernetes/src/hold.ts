@@ -283,6 +283,9 @@ export async function stopWorkloads(
   }
 }
 
+/** How often the number of pods is given back: the cluster writes to a Deployment that starts. */
+const OWNER_TRIES = 10;
+
 /**
  * Starts `workloads` as they ran before. OpsCrew's own apply gets the number of pods back, or a later
  * plan that changes it would find someone else's.
@@ -296,29 +299,32 @@ export async function startWorkloads(
     const ref = refOf(workload);
     const spec =
       workload.kind === "Deployment" ? { replicas: workload.replicas } : { suspend: null };
-    const live = await mergePatch(client, namespace, ref, { spec });
-    const managedFields = (live.metadata.managedFields ?? [])
-      .filter(({ manager }) => manager !== OPSCREW_HOLD_FIELD_MANAGER)
-      .map((entry) =>
-        workload.owned === true && isOwnApply(entry)
-          ? {
-              ...entry,
-              fieldsV1: {
-                ...entry.fieldsV1,
-                "f:spec": { ...specFields(entry), "f:replicas": {} },
-              },
-            }
-          : entry,
-      );
-    const { resourceVersion } = live.metadata;
-    if (managedFields.length === 0) continue;
-    try {
-      await mergePatch(client, namespace, ref, {
-        metadata: { resourceVersion, managedFields },
-      });
-    } catch (error) {
-      // It changed meanwhile, such as its status: the app runs, and only whose field it is stays open.
-      if (!(error instanceof K8sApiError && error.status === 409)) throw error;
+    for (let tries = 1; tries <= OWNER_TRIES; tries++) {
+      const live = await mergePatch(client, namespace, ref, { spec });
+      const managedFields = (live.metadata.managedFields ?? [])
+        .filter(({ manager }) => manager !== OPSCREW_HOLD_FIELD_MANAGER)
+        .map((entry) =>
+          workload.owned === true && isOwnApply(entry)
+            ? {
+                ...entry,
+                fieldsV1: {
+                  ...entry.fieldsV1,
+                  "f:spec": { ...specFields(entry), "f:replicas": {} },
+                },
+              }
+            : entry,
+        );
+      const { resourceVersion } = live.metadata;
+      if (managedFields.length === 0) break;
+      try {
+        await mergePatch(client, namespace, ref, {
+          metadata: { resourceVersion, managedFields },
+        });
+        break;
+      } catch (error) {
+        // The cluster wrote its status meanwhile, as it does when pods start.
+        if (!(error instanceof K8sApiError && error.status === 409)) throw error;
+      }
     }
   }
 }
