@@ -20,7 +20,9 @@ a cluster. "Unconfirmed" marks what no page read here settles.
   ([StatefulSets](https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/)).
 - Namespace rights: `apps/statefulsets` and `persistentvolumeclaims`, beside what 111 has.
 - A Pod template that never becomes Ready stalls the rollout, and reverting the template is not
-  enough: the broken Pod must be deleted too (same page, "Forced rollback"). That needs `delete` on Pods.
+  enough: the broken Pod must be deleted too (same page, "Forced rollback"). The page says this of the default
+  policy `OrderedReady`. With `Parallel` the controller doesn't wait for the broken Pod, so OpsCrew needs no
+  right to delete Pods. The container test has to prove it.
 - OpsCrew writes the probes, backups, restore and major upgrades itself. One replica means downtime on
   every restart and no failover.
 
