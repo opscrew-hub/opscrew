@@ -1813,7 +1813,7 @@ describe.skipIf(!findExecutable("git"))("a load balancer's runs that stop on the
     // The balancer is turned off before the next run.
     await writeArtifact("plan", app.deps.paths.files.plan, {
       ...stopped,
-      scaling: { ...stopped.scaling, loadBalancer: { kind: "edge" } },
+      scaling: { ...stopped.scaling, loadBalancer: { kind: "edge", policy: "round_robin" } },
     });
     servers.powerOn = async (server) => {
       power.push(server);
