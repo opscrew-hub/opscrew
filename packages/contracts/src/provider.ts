@@ -541,6 +541,12 @@ export interface ProviderLoadBalancerCall {
    */
   certificateName: string;
   /**
+   * The provider's id of that certificate once it is uploaded (never its key), for a provider
+   * whose listener names the certificate by id. Absent before the upload: with `certificate:
+   * "after-balancer"` the module then makes the balancer without its HTTPS listener.
+   */
+  certificateId?: string;
+  /**
    * Stable provider-private IPv4 per web server name (Hetzner `10.10.1.10+`), preserved across
    * scale-in/copy removal so removing a middle copy never renumbers remaining servers.
    */
@@ -553,6 +559,33 @@ export interface ProviderLoadBalancerCall {
    * never committed to git) so Run 2's direct HTTPS origin probe succeeds before `"active"` drops it.
    */
   includeProbeCidrs?: boolean;
+}
+
+/** Inputs of a provider's private network module call in the root module (126). */
+export interface ProviderPrivateNetworkCall {
+  /** The servers in the network: their name in the plan, Terraform module name and address. */
+  servers: readonly { name: string; module: string; privateIp: string }[];
+}
+
+/** The servers' private network behind a managed load balancer, a module of its own (126). */
+export interface ProviderPrivateNetworkModuleSpec {
+  /** Its folder name under the vendored modules. */
+  name: string;
+  files: Readonly<Record<string, string>>;
+  /** The network the servers' addresses are in, for example `10.126.1.0/24`. */
+  range: string;
+  /** Renders the `module "private_network"` HCL arguments. */
+  arguments(call: ProviderPrivateNetworkCall): readonly (readonly [string, string])[];
+  /**
+   * Arguments of a joined server's own module, for a provider whose server resource holds its
+   * interfaces. Absent when the network module attaches the servers itself.
+   */
+  serverArguments?(call: { privateIp: string }): readonly (readonly [string, string])[];
+  /**
+   * The HCL expression of the MAC address of a joined server's private interface, given its server
+   * module's name. Present exactly when the declaration says `join.interface: "host-plan"`.
+   */
+  macAddress?(module: string): string;
 }
 
 /** Vendored managed load balancer module and root wiring metadata for a cloud provider. */
@@ -569,7 +602,20 @@ export interface ProviderLoadBalancerModuleSpec {
   privateNetwork?: {
     loadBalancerIp: string;
     serverIp(index: number): string;
+    /**
+     * Where the balancer's requests and checks come from, when it isn't `loadBalancerIp` alone: an
+     * IPv4 network that only the balancer's own machines get addresses in. The servers' filter
+     * lets in only this.
+     */
+    trafficFrom?: string;
   };
+  /**
+   * The servers' private network as a module of its own, `module "private_network"`, for a
+   * provider where the servers stay in it after the balancer is turned off (126, FR-12613). Absent
+   * when the balancer's module holds the network (Hetzner) or the provider has one by default
+   * (DigitalOcean).
+   */
+  network?: ProviderPrivateNetworkModuleSpec;
   /**
    * Optional HCL argument passed to each web server module so the server's cloud firewall admits
    * HTTP traffic on `targetPort` ONLY from the managed load balancer (e.g. DigitalOcean's `load_balancer_uids`).
@@ -607,6 +653,36 @@ export interface ProviderLoadBalancerDeclaration {
    * `security.httpAllowedFrom: "any"` is set explicitly.
    */
   sourceFiltering: boolean;
+  /**
+   * The port its health check can ask (126, D2): `own`, a port of the check's own (OpsCrew's gate
+   * on 18091), or only the `traffic` port that visitors' requests use.
+   */
+  checkPort: "own" | "traffic";
+  /** What joining the provider's private network does to a running server (126, D12). */
+  join: {
+    /**
+     * `none`; `reboot`: OpsCrew restarts the server after it has the address; `stop`: the server
+     * has to be off while it gets its interface. With a restart, `opscrew provision` joins one
+     * server at a time before it makes the balancer (FR-12605).
+     */
+    restart: "none" | "reboot" | "stop";
+    /** Who configures the new interface in a running server: the provider, or a host plan. */
+    interface: "automatic" | "host-plan";
+    /** The server can't leave the network again; the approval says so. */
+    permanent?: boolean;
+  };
+  /**
+   * Where the key of the origin certificate goes (126, D5), which is never on a server: `api`,
+   * uploaded before the balancer; `after-balancer`, uploaded once the balancer exists, since the
+   * certificate belongs to it; `state`, only inside the balancer's own resource, so the state holds
+   * it and the plan needs OpenTofu, which encrypts the state (FR-12612).
+   */
+  certificate: "api" | "after-balancer" | "state";
+  /**
+   * True when a failed machine of the balancer's own is replaced by a new one instead of a standby
+   * that is already running, so visitors see a short gap; design says so (FR-12604).
+   */
+  failoverGap?: boolean;
 }
 
 /**

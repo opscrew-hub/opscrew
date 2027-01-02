@@ -3838,6 +3838,18 @@ const DeployPlanFieldsSchema = z.strictObject({
         })
         .optional(),
       /**
+       * The servers in the provider's private network behind a managed load balancer, a network of
+       * its own there (126): each server's address, recorded once it has joined. They stay in it
+       * after the balancer is turned off, so none restarts (FR-12613). Absent for a provider whose
+       * balancer brings its network, or none needed to join one.
+       */
+      privateNetwork: z
+        .strictObject({
+          provider: CloudProviderSchema,
+          servers: z.record(z.string(), z.ipv4()),
+        })
+        .optional(),
+      /**
        * Where each service ran after the last successful deploy: service name → `app` or an extra
        * server's name. Design compares it with `services[].server` to find a move.
        */

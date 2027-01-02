@@ -148,6 +148,7 @@ export const AREA_TITLES: Readonly<Record<HostStepId, string>> = {
   ufw: "Firewall (ufw)",
   "ssh-firewall": "SSH firewall (nftables table inet opscrew)",
   "server-firewall": "Server's own firewall (nftables table inet opscrew-firewall)",
+  "private-interface": "The provider's private network (the interface's settings)",
   "web-filter": "Web filter (only Cloudflare reaches ports 80 and 443)",
   network: "The private network (WireGuard)",
   "admin-ports": "The game's admin pages (only granted devices, in ufw)",
@@ -1021,6 +1022,7 @@ function stepDetails(
     case "admin-ports":
     case "public-ssh":
     case "server-firewall":
+    case "private-interface":
     case "grant":
       return [];
     case "tailscale-mesh":

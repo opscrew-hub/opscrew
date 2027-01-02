@@ -1046,6 +1046,8 @@ export async function recordTeardown(
     publicAdminPages: _publicAdminPages,
     // No firewall is left that opens the web ports to anyone.
     webPortsOpenTo: _web,
+    // Nor a server in the provider's private network (126).
+    privateNetwork: _privateNetwork,
     ...kept
   } = plan.deployment;
   const recorded = approvals.flatMap((record) =>

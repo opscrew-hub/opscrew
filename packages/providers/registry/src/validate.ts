@@ -28,6 +28,9 @@ function fn<T>() {
 }
 
 type Definition = CloudProviderDefinition;
+type PrivateNetwork = NonNullable<
+  NonNullable<Definition["terraform"]["loadBalancerModule"]>["network"]
+>;
 const regex = z.instanceof(RegExp);
 const lines = z.array(z.string());
 
@@ -236,6 +239,17 @@ const terraform = z.object({
         .object({
           loadBalancerIp: z.string().min(1),
           serverIp: fn<(index: number) => string>(),
+          trafficFrom: z.cidrv4().optional(),
+        })
+        .optional(),
+      network: z
+        .object({
+          name: sideModuleName,
+          files: sideModuleFiles,
+          range: z.cidrv4(),
+          arguments: fn<PrivateNetwork["arguments"]>(),
+          serverArguments: fn<NonNullable<PrivateNetwork["serverArguments"]>>().optional(),
+          macAddress: fn<NonNullable<PrivateNetwork["macAddress"]>>().optional(),
         })
         .optional(),
       serverFirewallArg: z.tuple([z.string().min(1), z.string().min(1)]).optional(),
@@ -558,6 +572,7 @@ function checkDeclaration(
     [["terraform", "loadBalancerModule"], definition.terraform.loadBalancerModule],
     [["offering", "loadBalancer"], definition.offering.loadBalancer],
   ]);
+  checkPrivateNetwork(declared, definition, ctx);
   checkParity("volume", declared.volume !== undefined, ctx, [
     [["terraform", "volumeModule"], definition.terraform.volumeModule],
     [["offering", "volume"], definition.offering.volume],
@@ -624,6 +639,48 @@ function checkParity(
         ? `is required when declaration.json declares ${capability}`
         : `requires declaration.json to declare ${capability}`,
     });
+  }
+}
+
+/**
+ * The private network behind a provider's balancer against how its declaration says servers join
+ * it (126, D12): a step of OpsCrew's own (a restart, an interface to configure) needs the network
+ * as a module of its own, and a host plan needs the interface's MAC address.
+ */
+function checkPrivateNetwork(
+  { loadBalancer }: CloudProviderDeclaration,
+  { terraform: { loadBalancerModule } }: Definition,
+  ctx: z.RefinementCtx,
+): void {
+  if (loadBalancer === undefined || loadBalancerModule === undefined) return;
+  const { join } = loadBalancer;
+  const { network, privateNetwork } = loadBalancerModule;
+  const path = ["terraform", "loadBalancerModule"];
+  const issue = (field: readonly string[], message: string) =>
+    ctx.addIssue({ code: "custom", path: [...path, ...field], message });
+  const hostPlan = join.interface === "host-plan";
+  if (network === undefined) {
+    if (join.restart !== "none" || hostPlan) {
+      issue(
+        ["network"],
+        "is required when declaration.json says that joining restarts a server or takes a host plan",
+      );
+    }
+    return;
+  }
+  if (privateNetwork === undefined) {
+    issue(
+      ["privateNetwork"],
+      "is required with network, whose servers get their addresses from it",
+    );
+  }
+  if (hostPlan !== (network.macAddress !== undefined)) {
+    issue(
+      ["network", "macAddress"],
+      hostPlan
+        ? 'is required when declaration.json says join.interface "host-plan"'
+        : 'requires declaration.json to say join.interface "host-plan"',
+    );
   }
 }
 

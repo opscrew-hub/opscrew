@@ -16,6 +16,7 @@ import {
 } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import { type ManagedLoadBalancerRoot, managedLoadBalancerRoot } from "../load-balancer";
+import { type PrivateNetworkRoot, privateNetworkRoot } from "../load-balancer/private-network";
 import {
   certificateLaterHosts,
   thirdPartyEdgeId,
@@ -485,6 +486,7 @@ function mainTf(
   checkKey: boolean,
   edgeRoots: readonly ThirdPartyEdgeEntry[],
   lbRoot: ManagedLoadBalancerRoot | undefined,
+  privateNetwork: PrivateNetworkRoot | undefined,
   storage: StorageServerRoot | undefined,
   cryptVol: ReturnType<typeof appCryptVolume>,
 ): string {
@@ -523,6 +525,7 @@ function mainTf(
               : {}),
           }),
           ...lbFirewallArg,
+          ...(privateNetwork?.serverArguments(server.slot) ?? []),
           ...(publicPorts.length > 0 ? [["public_ports", "var.public_ports"] as const] : []),
           ...(old ? previousWireguardArgument(plan) : wireguardArgument(plan, APP_SERVER)),
           ...meshSshArgument(plan, server.provider),
@@ -549,9 +552,11 @@ function mainTf(
               ? { serverFirewallExtraArgs: lbRoot.serverFirewallExtraArgs }
               : {}),
           },
+      privateNetwork?.serverArguments,
     ),
   );
   lines.push(...sharedMoves(shape.extras, shape.shared));
+  if (privateNetwork !== undefined) lines.push(...privateNetwork.main);
   if (lbRoot !== undefined) {
     lines.push(...lbRoot.main);
   }
@@ -741,6 +746,7 @@ function outputsTf(
   pieces: TunnelPieces | undefined,
   edgeRoots: readonly ThirdPartyEdgeEntry[],
   lbRoot: ManagedLoadBalancerRoot | undefined,
+  privateNetwork: PrivateNetworkRoot | undefined,
   storage: StorageServerRoot | undefined,
   cryptVol: ReturnType<typeof appCryptVolume>,
 ): string {
@@ -775,6 +781,7 @@ function outputsTf(
     ...wantedFirewallsOutput(shape),
     ...wantedBackupsOutput(shape),
     ...(lbRoot?.outputs ?? []),
+    ...(privateNetwork?.outputs ?? []),
     ...(previewsCertificatePack(plan)?.outputs ?? []),
     ...adminPageUrlsOutput(plan),
     ...(pieces?.outputs ?? []),
@@ -789,6 +796,12 @@ function cloudRoot(plan: DeployPlan, ctx: RenderContext): RootFiles {
   const shape = rootShape(plan, ctx);
   const pieces = tunnelPieces(plan, ctx);
   const lbRoot = managedLoadBalancerRoot(plan, ctx);
+  const privateNetwork = privateNetworkRoot(plan, ctx, (name, provider) =>
+    name === APP_SERVER
+      ? shape.servers.find(({ target }) => target.provider === provider)?.slot
+      : shape.extras.find((extra) => extra.name === name && extra.target.provider === provider)
+          ?.module,
+  );
   const storage = storageServerRoot(plan, shape.extras);
   const appServer = shape.servers.find((s) => s.slot !== "server_previous");
   const cryptVol = appCryptVolume(plan, appServer);
@@ -824,12 +837,23 @@ function cloudRoot(plan: DeployPlan, ctx: RenderContext): RootFiles {
       ...(zone !== undefined ? [CLOUDFLARE_PROVIDER] : []),
       ...edgeRoots.map((entry) => entry.def.terraform.provider),
     ]),
-    main: mainTf(plan, shape, ctx, pieces, checkKey, edgeRoots, lbRoot, storage, cryptVol),
+    main: mainTf(
+      plan,
+      shape,
+      ctx,
+      pieces,
+      checkKey,
+      edgeRoots,
+      lbRoot,
+      privateNetwork,
+      storage,
+      cryptVol,
+    ),
     variables: variablesTf(
       plan,
       variables(plan, shape, pieces, checkKey, edgeRoots, lbRoot, storage, cryptVol),
     ),
-    outputs: outputsTf(plan, shape, pieces, edgeRoots, lbRoot, storage, cryptVol),
+    outputs: outputsTf(plan, shape, pieces, edgeRoots, lbRoot, privateNetwork, storage, cryptVol),
     tfvars: {
       ...values,
       ...(zone !== undefined ? zoneTfvars(plan, ctx, zone) : {}),
@@ -842,6 +866,7 @@ function cloudRoot(plan: DeployPlan, ctx: RenderContext): RootFiles {
       ...(zone !== undefined ? ["cloudflare-dns"] : []),
       ...edgeModuleNames,
       ...(lbRoot !== undefined ? [lbRoot.moduleName] : []),
+      ...(privateNetwork !== undefined ? [privateNetwork.moduleName] : []),
       ...(cryptVol !== undefined ? [cryptVol.spec.name] : []),
       ...(storage?.modules ?? []),
       ...(pieces?.modules ?? []),

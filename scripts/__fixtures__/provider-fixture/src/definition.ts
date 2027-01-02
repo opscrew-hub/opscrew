@@ -12,11 +12,15 @@ import {
   fixtureCloudConnector,
 } from "./connector";
 import declaration from "../declaration.json";
+import { LOAD_BALANCER_MODULE_FILES } from "./generated/load-balancer-module";
 import { MODULE_FILES } from "./generated/module";
+import { PRIVATE_NETWORK_MODULE_FILES } from "./generated/private-network-module";
 import {
   BACKUP_PERCENT,
+  LOAD_BALANCER_MONTHLY,
   SNAPSHOT_PER_GB_HOUR,
   SNAPSHOT_PER_GB_MONTH,
+  STATIC_PRICES_AS_OF,
   STATIC_SIZE,
 } from "./static-prices";
 
@@ -117,6 +121,11 @@ export const definition: BuiltInCloudProviderDefinition = {
     removal: { kind: "delete" },
     unavailable: /out of stock|(?<!service )unavailable/i,
     serverLimit: /server limit/i,
+    loadBalancer: {
+      pricesAsOf: STATIC_PRICES_AS_OF,
+      pricingSource: PRICING_URL,
+      monthly: LOAD_BALANCER_MONTHLY,
+    },
   },
   terraform: {
     provider: { name: "fixturecloud", source: "opscrew-fixtures/fixturecloud", version: "~> 1.0" },
@@ -129,6 +138,31 @@ export const definition: BuiltInCloudProviderDefinition = {
     mirroredAttributes: {},
     lifecycleIgnored: ["image", "ssh_keys", "user_data"],
     module: { name: "fixturecloud-server", files: MODULE_FILES },
+    loadBalancerModule: {
+      name: "fixturecloud-load-balancer",
+      files: LOAD_BALANCER_MODULE_FILES,
+      privateNetwork: {
+        loadBalancerIp: "10.126.1.2",
+        serverIp: (index) => `10.126.1.${10 + index}`,
+      },
+      network: {
+        name: "fixturecloud-private-network",
+        files: PRIVATE_NETWORK_MODULE_FILES,
+        range: "10.126.1.0/24",
+        arguments: () => [["app_name", "var.app_name"]],
+        serverArguments: ({ privateIp }) => [["private_ip", JSON.stringify(privateIp)]],
+        macAddress: (module) => `module.${module}.private_mac`,
+      },
+      arguments: (call) => [
+        ["app_name", "var.app_name"],
+        ["size", JSON.stringify(call.size)],
+        ["network_id", "module.private_network.network_id"],
+        ["server_ips", JSON.stringify(Object.values(call.serverPrivateIps ?? {}))],
+        ["target_port", String(call.targetPort)],
+        ["health_path", JSON.stringify(call.healthPath)],
+        ["certificate_name", JSON.stringify(call.certificateName)],
+      ],
+    },
     credentialsComment: `Token from the ${FIXTURECLOUD_TOKEN_ENV} environment variable (never stored in files or state).`,
     deleteProtectionVariable: true,
     descriptions: {

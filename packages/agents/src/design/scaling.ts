@@ -402,6 +402,16 @@ export function loadBalancerDesignLines(
   lines.push(
     `Managed load balancer routing (${name}): requests flow from the load balancer straight to each web server's \`app-proxy:18090\`, skipping the front server's reverse proxy (so \`scaling.canary.enabled\`, \`security.basicAuth\`, front-server proxy additions, and front-server \`www\` redirects are not on the request path).`,
   );
+  if (cap.failoverGap === true) {
+    lines.push(
+      `If the load balancer's own machine fails (${name}): ${name} puts another in its place by itself, and the app doesn't answer for the short time that takes. ${name} does not say how long it is.`,
+    );
+  }
+  if (cap.join.restart !== "none") {
+    lines.push(
+      `Joining ${name}'s private network restarts a server that already runs, so turning the load balancer on for a running app takes one more \`opscrew provision\` per server, each with its own approval: the copies first, "${APP_SERVER}" last, which takes the app offline for a few minutes. Servers made for a new app restart nothing.${cap.join.permanent === true ? ` ${name} can't take the private address away again.` : ""}`,
+    );
+  }
   lines.push(
     `What still stops if server "${APP_SERVER}" fails: deploys, scheduled jobs (cron and single workers), scaling${plan.scaling.autoscale !== undefined ? ` (stopped kept copies start themselves after 10 minutes without word from "${APP_SERVER}", then scaling waits until "${APP_SERVER}" returns)` : ""}${plan.scaling.crashLoopRollback !== undefined ? ", automatic crash-loop rollback" : ""}, and any backing service placed on "${APP_SERVER}". A database standby is promoted by hand (\`opscrew db promote\`).`,
   );

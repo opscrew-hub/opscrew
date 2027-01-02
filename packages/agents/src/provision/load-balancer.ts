@@ -45,7 +45,9 @@ import {
   APP_COPY_HEALTH_GATE_PORT,
   APP_COPY_PROXY_PORT,
   allocateLoadBalancerPrivateIps,
+  type LoadBalancerStage,
   loadBalancerCertificateName,
+  loadBalancerFacts,
   siteHosts,
   usesManagedLoadBalancer,
   usesProviderBalancerGate,
@@ -65,7 +67,7 @@ import { readOriginTlsValues } from "./origin-tls";
 import { type ServerHostPlansInput, serverForNetwork } from "./servers";
 import type { ProvisionServices } from "./types";
 
-export type LoadBalancerStage = "prepare" | "active" | "rollback" | "edge";
+export type { LoadBalancerStage };
 export type LoadBalancerHealthGateStage = "prepare" | "active";
 export type RecordedLoadBalancer = NonNullable<DeployPlan["deployment"]["loadBalancer"]>;
 
@@ -108,6 +110,8 @@ export interface LoadBalancerCertResult {
  * - `"rollback"` when leaving an active OR prepared managed LB (`kind !== "provider"` while
  *   `recorded.id` is set and `stage` is `"active"` or `"prepare"`), so Compose unbinds `:18090`
  *   before the follow-up `"edge"` run destroys the LB and private network;
+ * - `"prepare"` a second time where the certificate belongs to the balancer (126, D5) and isn't
+ *   uploaded yet: the first run made the balancer, this one its HTTPS;
  * - `"edge"` when no managed LB is configured, only a certificate was uploaded before the LB was
  *   created, or on the follow-up run after `"rollback"`.
  */
@@ -118,6 +122,7 @@ export function loadBalancerStageForRun(plan: DeployPlan): LoadBalancerStage {
       recorded?.id !== undefined &&
       (recorded.stage === "prepare" || recorded.stage === "active")
     ) {
+      if (recorded.stage === "prepare" && certificateWaits(plan, recorded)) return "prepare";
       return "active";
     }
     return "prepare";
@@ -126,6 +131,25 @@ export function loadBalancerStageForRun(plan: DeployPlan): LoadBalancerStage {
     return "rollback";
   }
   return "edge";
+}
+
+/** True where the certificate belongs to the balancer, and `recorded` has none uploaded yet. */
+function certificateWaits(plan: DeployPlan, recorded: RecordedLoadBalancer | undefined): boolean {
+  return (
+    loadBalancerFacts(plan.target.provider)?.certificate === "after-balancer" &&
+    recorded?.certificateId === undefined
+  );
+}
+
+/**
+ * True when this run uploads the certificate through the provider's API (or finds it uploaded):
+ * before the balancer, or once it exists where the certificate belongs to it (126, D5). False
+ * where the certificate goes in the state, and for a run that only makes the balancer.
+ */
+export function uploadsCertificate(plan: DeployPlan): boolean {
+  const placement = loadBalancerFacts(plan.target.provider)?.certificate;
+  if (placement === "state") return false;
+  return placement !== "after-balancer" || plan.deployment.loadBalancer?.id !== undefined;
 }
 
 /**
@@ -299,12 +323,14 @@ export async function ensureLoadBalancerOriginCertificate(
     );
   }
   const certFingerprint = fingerprintSha256(certPem);
+  const loadBalancerId = certificateWaits(plan, recorded) ? recorded?.id : undefined;
   const certPlan = {
     kind: "load-balancer-certificate",
     provider: plan.target.provider,
     name,
     hostnames,
     certificateSha256: certFingerprint,
+    ...(loadBalancerId !== undefined ? { loadBalancerId } : {}),
   };
   const planHash = sha256Hex(canonicalJson(certPlan));
   const details = [
@@ -343,6 +369,7 @@ export async function ensureLoadBalancerOriginCertificate(
     certificate: certPem,
     privateKey: keyPem,
     labels: { managed_by: "opscrew", app: plan.app.name },
+    ...(loadBalancerId !== undefined ? { loadBalancerId } : {}),
   });
   await deps.audit.append({
     kind: "provider-call",
@@ -971,7 +998,8 @@ export async function applyLoadBalancerPrivateFilters(
   if (!isCloudProvider(plan.target.provider)) return [];
   const mod = cloudProvider(plan.target.provider).terraform.loadBalancerModule;
   if (mod?.privateNetwork === undefined) return [];
-  const lbPrivateIp = mod.privateNetwork.loadBalancerIp;
+  // A balancer of several machines gets its addresses from a range only they are in (126).
+  const lbPrivateIp = mod.privateNetwork.trafficFrom ?? mod.privateNetwork.loadBalancerIp;
   const outcomes: HostPlanOutcome[] = [];
   const targets =
     mode === "install"
@@ -1040,9 +1068,14 @@ export function loadBalancerApprovalNote(
   if (stage === "active" && healthGate === "prepare") {
     return `Managed load balancer health-gate upgrade run 1 of 2 (prepare): keeps the live load balancer checking port ${APP_COPY_PROXY_PORT} while opening port ${APP_COPY_HEALTH_GATE_PORT} on web server firewalls and pushing Compose files that start the health gate inside app-proxy. Re-run provision after the deploy finishes to switch the load balancer health check to port ${APP_COPY_HEALTH_GATE_PORT} and install the autoscaler.`;
   }
+  const threeRuns = loadBalancerFacts(provider ?? "")?.certificate === "after-balancer";
   if (stage === "prepare") {
     const lines = [
-      "Managed load balancer cutover run 1 of 2 (prepare): creates the load balancer and private-network/firewall attachments while DNS stays on the front server, then pushes Compose files that publish port 18090. Re-run provision after the deploy finishes to verify health and cut over DNS.",
+      threeRuns
+        ? cert === undefined
+          ? "Managed load balancer cutover run 1 of 3 (prepare): creates the load balancer and private-network/firewall attachments while DNS stays on the front server, then pushes Compose files that publish port 18090. It has no HTTPS yet: the certificate belongs to this load balancer, so the next run uploads it."
+          : "Managed load balancer cutover run 2 of 3 (prepare): gives the load balancer its HTTPS with the uploaded certificate while DNS stays on the front server. Re-run provision after the deploy finishes to verify health and cut over DNS."
+        : "Managed load balancer cutover run 1 of 2 (prepare): creates the load balancer and private-network/firewall attachments while DNS stays on the front server, then pushes Compose files that publish port 18090. Re-run provision after the deploy finishes to verify health and cut over DNS.",
     ];
     if (cert !== undefined) {
       lines.push(
@@ -1061,7 +1094,7 @@ export function loadBalancerApprovalNote(
     return lines.join("\n");
   }
   if (stage === "active") {
-    return "Managed load balancer cutover run 2 of 2 (active): moves DNS records to the verified managed load balancer, retires front-server-only balancing, and removes any temporary prepare probe CIDR.";
+    return `Managed load balancer cutover run ${threeRuns ? "3 of 3" : "2 of 2"} (active): moves DNS records to the verified managed load balancer, retires front-server-only balancing, and removes any temporary prepare probe CIDR.`;
   }
   if (stage === "rollback") {
     return "Managed load balancer removal run 1 of 2 (rollback): restores DNS and front-server edge balancing while keeping the load balancer alive during DNS propagation, and pushes Compose without port 18090. Re-run provision after the deploy finishes and 5 minutes elapse to destroy the idle load balancer.";
@@ -1091,7 +1124,15 @@ export function loadBalancerNextStepNote(
   stage: LoadBalancerStage,
   command: string,
   healthGate?: LoadBalancerHealthGateStage,
+  plan?: DeployPlan,
 ): string | undefined {
+  if (
+    stage === "prepare" &&
+    plan !== undefined &&
+    certificateWaits(plan, plan.deployment.loadBalancer)
+  ) {
+    return `The load balancer exists, without HTTPS yet (DNS is still on the front server). Run \`${command}\` again to upload its certificate; the run after that verifies it and cuts over DNS.`;
+  }
   if (stage === "active" && healthGate === "prepare") {
     return `Health-check gate prepare complete (the live load balancer still checks port ${APP_COPY_PROXY_PORT}). Once the deploy workflow finishes publishing port ${APP_COPY_HEALTH_GATE_PORT} on every web server, run \`${command}\` again to verify port ${APP_COPY_HEALTH_GATE_PORT}, switch the load balancer health check, and install the autoscaler.`;
   }

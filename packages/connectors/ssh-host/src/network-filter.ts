@@ -78,7 +78,10 @@ export function networkFilterChain(iface: string): string {
 /** Who may open one port published on the private address. */
 export interface NetworkFilterRule {
   port: number;
-  /** The private addresses that may open it (the app's server, granted devices). */
+  /**
+   * The private addresses that may open it (the app's server, granted devices), or an IPv4 network
+   * that only such addresses are in (a load balancer's own machines, feature 126).
+   */
   sources: string[];
   /**
    * For an admin page's port (feature 120), the page's name and the devices granted it: the plan's
@@ -99,7 +102,7 @@ export const NetworkFilterParamsSchema = z
     rules: z.array(
       z.strictObject({
         port: z.int().min(1).max(65535),
-        sources: z.array(Ipv4AddressSchema),
+        sources: z.array(z.union([Ipv4AddressSchema, z.cidrv4()])),
         page: z.strictObject({ name: z.string(), devices: z.array(z.string()) }).optional(),
       }),
     ),
@@ -168,7 +171,10 @@ export function networkFilterRuleSpecs(params: NetworkFilterParams): string[] {
   const ports = sortedRules(params.rules).flatMap((rule) => {
     const match = `-p tcp -m conntrack --ctstate NEW --ctorigdst ${params.address} --ctorigdstport ${rule.port} --ctdir ORIGINAL`;
     return [
-      ...rule.sources.map((source) => `${inIface}-s ${source}/32 ${match} -j ACCEPT`),
+      ...rule.sources.map(
+        (source) =>
+          `${inIface}-s ${source.includes("/") ? source : `${source}/32`} ${match} -j ACCEPT`,
+      ),
       `${match} -j DROP`,
     ];
   });

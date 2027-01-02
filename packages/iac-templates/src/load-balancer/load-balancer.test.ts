@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
 import { findExecutable, NodeCommandRunner } from "@opscrew/core";
 import { APP_SERVER, type CloudProvider, DeployPlanSchema } from "@opscrew/plan-schema";
 import { CLOUD_PROVIDERS, cloudProvider } from "@opscrew/providers";
@@ -484,7 +485,7 @@ const NETWORK_ERROR =
   /failed to query available provider packages|dial tcp|no such host|i\/o timeout|connection (?:refused|reset)|network is unreachable|TLS handshake|context deadline exceeded|could not connect/i;
 
 describe.skipIf(!tofuBin)(
-  "Feature 058 Wave A: tofu validate on rendered Hetzner and DigitalOcean load balancer roots",
+  "Feature 058 Wave A: tofu validate on every provider's rendered load balancer root",
   () => {
     for (const provider of CLOUD_PROVIDERS.filter(
       (p) => p.terraform.loadBalancerModule !== undefined,
@@ -493,6 +494,8 @@ describe.skipIf(!tofuBin)(
         it(`validates ${provider} root at stage "${stage}" with tofu validate & fmt`, {
           timeout: 120_000,
         }, async (test) => {
+          const size = CLOUD_PROVIDER_DECLARATIONS.find(({ id }) => id === provider)?.loadBalancer
+            ?.defaultSize;
           const plan = scaledPlan(
             provider,
             stage === "rollback"
@@ -500,14 +503,14 @@ describe.skipIf(!tofuBin)(
               : {
                   kind: "provider",
                   policy: "least_conn",
-                  size: provider === "hetzner" ? "lb11" : "1",
+                  size,
                 },
             stage === "prepare"
               ? undefined
               : {
                   id: "8801",
                   stage: stage === "rollback" ? "active" : stage,
-                  size: provider === "hetzner" ? "lb11" : "1",
+                  size,
                   policy: "least_conn",
                 },
           );

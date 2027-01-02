@@ -54,6 +54,12 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (Omit<
       currency: "EUR",
       minHealthIntervalSeconds: 3,
       sourceFiltering: false,
+      checkPort: "own",
+      join: {
+        restart: "none",
+        interface: "automatic",
+      },
+      certificate: "api",
     },
     controllerToken: {
       envVars: ["OPSCREW_CONTROLLER_HCLOUD_TOKEN"],
@@ -90,6 +96,12 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (Omit<
       currency: "USD",
       minHealthIntervalSeconds: 3,
       sourceFiltering: true,
+      checkPort: "own",
+      join: {
+        restart: "none",
+        interface: "automatic",
+      },
+      certificate: "api",
     },
     controllerToken: {
       envVars: ["OPSCREW_CONTROLLER_DIGITALOCEAN_TOKEN"],

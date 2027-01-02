@@ -1,0 +1,473 @@
+/**
+ * The app's servers in the provider's private network behind a managed load balancer (feature 126,
+ * D12), for a provider whose declaration says that joining it takes more than the infrastructure
+ * plan:
+ *
+ * - Where joining restarts a running server, `opscrew provision` has one more stage before the
+ *   balancer, `join`: one server a run, the copies first and `app` last, each behind the run's own
+ *   approved plan, which says what stops and for how long. The next server waits for a run that
+ *   finds every other one healthy. A server made from now on is in the network from the start, so
+ *   a new app restarts nothing.
+ * - Where the provider leaves the new interface to the server, one host plan per server sets its
+ *   address up ({@link applyPrivateInterfaces}), and undoes itself unless OpsCrew reaches the
+ *   server again over its public address.
+ *
+ * Which servers joined is in the plan (`deployment.privateNetwork`): they stay in the network when
+ * the balancer is turned off (FR-12613).
+ */
+import {
+  planPrivateInterface,
+  privateInterfaceCheck,
+  probePrivilege,
+  readPrivateInterface,
+} from "@opscrew/connector-ssh-host";
+import {
+  type ApprovalRecord,
+  type AppServer,
+  CLOUD_PROVIDER_DECLARATIONS,
+  type PhaseName,
+  type RemoteExec,
+  type ServerSnapshotApi,
+} from "@opscrew/contracts";
+import { canonicalJson, errorText, listText, OpsCrewError, sha256Hex } from "@opscrew/core";
+import {
+  appDir,
+  existingServersToJoin,
+  IMAGES,
+  PRIVATE_INTERFACES_OUTPUT,
+  privateNetworkModule,
+  privateNetworkServers,
+} from "@opscrew/iac-templates";
+import { APP_SERVER, type DeployPlan, isCloudProvider, webServers } from "@opscrew/plan-schema";
+import { z } from "zod";
+import type { PhaseDeps } from "../context";
+import { isDataEncrypted, runUnlockScript } from "../crypt";
+import { destroyTexts } from "../destroy/texts";
+import { planProvider, providerProfile, vpsConnector } from "../providers";
+import { isAppReady, waitAppReady } from "../retarget/server-ops";
+import { approveAndApplyHostPlan, type HostPlanOutcome } from "../shared";
+import { cloudServerName, loginShell } from "../shared/servers";
+import { pollUntil } from "../shared/wait";
+import { readDataKey } from "./data-encryption";
+import type { LoadBalancerStage } from "./load-balancer";
+import { extraServerOutputs, type ServerHostPlansInput, serverForNetwork } from "./servers";
+import type { ProvisionServices } from "./types";
+
+/** One running server's turn to join the private network, which restarts it. */
+export interface JoinTurn {
+  server: string;
+  /** The running servers whose turn comes after, in order. */
+  after: readonly string[];
+  /** What this run puts in the network: this server, and the web servers it makes. */
+  joins: readonly string[];
+  privateIp: string;
+  restart: "reboot" | "stop";
+}
+
+const facts = (plan: DeployPlan) =>
+  CLOUD_PROVIDER_DECLARATIONS.find(({ id }) => id === plan.target.provider)?.loadBalancer?.join;
+
+/**
+ * The server whose turn it is in this run, or undefined when none has to restart. `readOutputs`
+ * reads the infrastructure's before this run (undefined without a state here): only servers that
+ * exist restart, the others join when they are made.
+ * @throws OpsCrewError `PHASE_PRECONDITION` for a running server that should join behind a balancer
+ * that already works, which would restart it while it takes traffic.
+ */
+export async function joinTurn(
+  plan: DeployPlan,
+  readOutputs: () => Promise<Record<string, unknown> | undefined>,
+): Promise<JoinTurn | undefined> {
+  const join = facts(plan);
+  if (join === undefined || join.restart === "none") return undefined;
+  const outputs = await readOutputs();
+  const extra = outputs === undefined ? undefined : extraServerOutputs(outputs);
+  const existing =
+    extra === undefined
+      ? undefined
+      : [...(plan.deployment.lastApplyAt !== undefined ? [APP_SERVER] : []), ...Object.keys(extra)];
+  const [server, ...after] = existingServersToJoin(plan, existing);
+  if (server === undefined) return undefined;
+  if (plan.deployment.loadBalancer?.id !== undefined) {
+    const { displayName } = providerProfile(planProvider(plan));
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `Server ${server} already runs and isn't in the private network behind the load balancer. Joining it restarts the server at ${displayName}, so OpsCrew does that only before the load balancer takes traffic. Nothing was changed.`,
+      {
+        hint: "Give the app's copy a new server instead (it joins when it is made), or turn the load balancer off first and on again with this server.",
+      },
+    );
+  }
+  const running = new Set([server, ...after]);
+  const joins = [server, ...webServers(plan).filter((name) => !running.has(name))];
+  const privateIp = privateNetworkServers(plan, "join", joins)?.servers[server];
+  if (privateIp === undefined) {
+    throw new OpsCrewError("INTERNAL", `Server ${server} has no private address to join with.`);
+  }
+  return { server, after, joins, privateIp, restart: join.restart };
+}
+
+/** What the approval says of a server's turn. */
+export function joinApprovalNote(plan: DeployPlan, turn: JoinTurn): string {
+  const { displayName, serverNoun: noun } = providerProfile(planProvider(plan));
+  const app = turn.server === APP_SERVER;
+  const services = plan.services.some((service) => service.enabled);
+  return [
+    `Private network for the load balancer: the running ${noun} "${turn.server}" joins it, which ${displayName} only does with a restart.`,
+    `- What stops: ${
+      app
+        ? `the app's main ${noun}${services ? ", with its database and other services" : ""}, so the app is offline until it is back`
+        : `the app's copy on "${turn.server}". The other servers keep answering`
+    }. OpsCrew shuts it down gracefully and starts it again; it never forces it off. Usually a few minutes.`,
+    "- OpsCrew then waits until the app on it is healthy again.",
+    ...(facts(plan)?.permanent === true
+      ? [`- ${displayName} can't take this private address away again: it stays on the ${noun}.`]
+      : []),
+    turn.after.length === 0
+      ? "- It is the last one: the next run creates the load balancer."
+      : `- After it, one run each and each with its own approval: ${listText([...turn.after])}. The load balancer comes after them.`,
+  ].join("\n");
+}
+
+/** Printed after a server joined. */
+export function joinNextStepNote(turn: JoinTurn, command: string): string {
+  return turn.after.length === 0
+    ? `Server ${turn.server} is in the private network and healthy, as the last one. Run \`${command}\` again to create the load balancer.`
+    : `Server ${turn.server} is in the private network and healthy. Run \`${command}\` again for the next one (${turn.after[0]}).`;
+}
+
+/** `plan` with the servers of `stage` recorded in the provider's private network. */
+export function withJoined(
+  plan: DeployPlan,
+  stage: LoadBalancerStage,
+  joins: readonly string[] = [],
+): DeployPlan {
+  const placed = privateNetworkServers(plan, stage, joins);
+  if (placed === undefined) return plan;
+  return { ...plan, deployment: { ...plan.deployment, privateNetwork: placed } };
+}
+
+/** {@link JoinRun}'s input. */
+export interface JoinRunInput {
+  plan: DeployPlan;
+  turn: JoinTurn;
+  services: ProvisionServices;
+  command: string;
+  phase: PhaseName;
+}
+
+const SSH_WAIT_MS = 5 * 60_000;
+
+/** One server's restart around the infrastructure plan that puts it in the private network. */
+export interface JoinRun {
+  /**
+   * Before anything changes: every other web server answers when this one does, so the app stays
+   * up while a copy restarts; an encrypted app's key is on this computer; the server is found.
+   */
+  check(): Promise<void>;
+  /** Right before the apply: shuts the server down where it has to be off to join. */
+  beforeApply(): Promise<void>;
+  /** After the apply, also one that failed: starts a server {@link beforeApply} shut down. */
+  start(): Promise<void>;
+  /**
+   * Restarts the server where that is what connects it, unless it has its address already. A run
+   * that applied nothing (`applied: false`, one before it stopped halfway) asks for it on its own.
+   */
+  restart(applied: boolean): Promise<ApprovalRecord | undefined>;
+  /** Waits until the app on the server is healthy, unless it wasn't before. */
+  healthy(): Promise<void>;
+}
+
+export function joinRun(deps: PhaseDeps, input: JoinRunInput): JoinRun {
+  const { plan, turn, services, command, phase } = input;
+  const { provider } = plan.target;
+  if (!isCloudProvider(provider)) throw new Error(`${provider} creates no servers`);
+  const { noun, console: where } = destroyTexts(provider);
+  const waits = {
+    ...(services.sleep !== undefined ? { sleep: services.sleep } : {}),
+    ...(services.now !== undefined ? { now: services.now } : {}),
+  };
+  const shell = async (name: string): Promise<RemoteExec> =>
+    (await loginShell(deps, plan, name, services)).remote;
+  let api: ServerSnapshotApi | undefined;
+  let server: AppServer | undefined;
+  let wasReady = false;
+  let off = false;
+
+  const audit = (action: string, detail: string) =>
+    deps.audit.append({
+      kind: "provider-call",
+      actor: "opscrew",
+      action,
+      phase,
+      target: `${provider} server ${server?.id ?? turn.server}`,
+      decision: "approved",
+      detail: deps.redactor.redact(detail),
+    });
+  const powered = () => {
+    if (api === undefined || server === undefined) throw new Error("check() comes first");
+    return { api, id: server.id, name: server.name };
+  };
+  const stop = async () => {
+    const { api, id, name } = powered();
+    deps.reporter.step(`Shutting the ${noun} ${name} down gracefully (up to 5 minutes)`);
+    await audit("shut down server", `${name}, to join the private network`);
+    // Set first: a shutdown that is reported late still gets its start.
+    off = true;
+    await api.powerOff(id);
+  };
+  const start = async () => {
+    if (!off) return;
+    const { api, id, name } = powered();
+    deps.reporter.step(`Starting the ${noun} ${name} again`);
+    try {
+      await api.powerOn(id);
+    } catch (error) {
+      await audit("start server", `${name}: failed`);
+      throw new OpsCrewError(
+        "PROVIDER_ERROR",
+        deps.redactor.redact(
+          `OpsCrew shut the ${noun} ${name} down, but could not start it again: ${errorText(error)}. It may be off${turn.server === APP_SERVER ? ", so the app is offline" : ""}.`,
+        ),
+        { hint: `Start the ${noun} in ${where}, then run \`${command}\` again.` },
+      );
+    }
+    off = false;
+    await audit("start server", `${name}: started`);
+  };
+  /** SSH answers again, and an encrypted app's data is open. */
+  const back = async () => {
+    deps.reporter.step(`Waiting until the ${noun} ${turn.server} answers over SSH again`);
+    const remote = await pollUntil(
+      async () => {
+        try {
+          const one = await shell(turn.server);
+          return (await one.run("true", { timeoutMs: 15_000 })).exitCode === 0 ? one : undefined;
+        } catch {
+          return undefined;
+        }
+      },
+      { timeoutMs: SSH_WAIT_MS, intervalMs: 5_000, ...waits },
+    );
+    if (remote === undefined) {
+      throw new OpsCrewError(
+        "COMMAND_FAILED",
+        `The ${noun} ${turn.server} was started again, but it did not answer over SSH within 5 minutes.`,
+        { hint: `Check the ${noun} in ${where}, then run \`${command}\` again.` },
+      );
+    }
+    const key =
+      turn.server === APP_SERVER && isDataEncrypted(plan) ? await readDataKey(deps) : undefined;
+    if (key !== undefined) {
+      deps.reporter.step("Unlocking the encrypted data");
+      await runUnlockScript(deps, {
+        remote,
+        app: plan.app.name,
+        key: key.key,
+        keyId: key.keyId,
+        source: "user",
+      });
+    }
+  };
+  /** True when the server's own network has the private address. */
+  const hasAddress = async (): Promise<boolean> => {
+    const remote = await shell(turn.server);
+    const read = await remote.run("ip -4 -o addr show", { timeoutMs: 30_000 });
+    if (read.exitCode !== 0) return false;
+    return read.stdout.includes(` ${turn.privateIp}/`);
+  };
+
+  return {
+    async check() {
+      const ready = async (name: string) => {
+        try {
+          return await isAppReady(await shell(name), plan);
+        } catch {
+          return false;
+        }
+      };
+      wasReady = await ready(turn.server);
+      const down: string[] = [];
+      for (const name of webServers(plan)) {
+        if (name !== turn.server && !(await ready(name))) down.push(name);
+      }
+      if (wasReady && turn.server !== APP_SERVER && down.length > 0) {
+        throw new OpsCrewError(
+          "PHASE_PRECONDITION",
+          `Server ${turn.server} has to restart to join the private network, and the app doesn't answer on ${listText(down)} now, so OpsCrew did not restart it. Nothing was changed.`,
+          {
+            hint: `Bring the app back there first (\`opscrew status\` shows why it doesn't answer), then run \`${command}\` again.`,
+          },
+        );
+      }
+      if (turn.server === APP_SERVER && isDataEncrypted(plan) && !(await readDataKey(deps))) {
+        throw new OpsCrewError(
+          "PHASE_PRECONDITION",
+          "The app's server has to restart to join the private network, and the key that unlocks its encrypted data isn't on this computer. Nothing was changed.",
+          {
+            hint: `Run \`opscrew secrets restore\` to restore the key from the recovery copy, then run \`${command}\` again.`,
+          },
+        );
+      }
+      const snapshots = services.provider?.servers ?? vpsConnector(provider, deps).servers;
+      const name = turn.server === APP_SERVER ? plan.app.name : cloudServerName(plan, turn.server);
+      const found = (await snapshots?.findAppServers(plan.app.name, [name]))?.filter(
+        (one) => one.name === name,
+      );
+      if (snapshots === undefined || found?.[0] === undefined || found.length > 1) {
+        throw new OpsCrewError(
+          "PHASE_PRECONDITION",
+          `OpsCrew could not find the one ${noun} named ${name} to restart. Nothing was changed.`,
+          { hint: `Check the ${noun}s in ${where}, then run \`${command}\` again.` },
+        );
+      }
+      api = snapshots;
+      server = found[0];
+    },
+    async beforeApply() {
+      if (turn.restart === "stop") await stop();
+    },
+    start,
+    async restart(applied) {
+      if (turn.restart === "stop") {
+        if (applied) await back();
+        return undefined;
+      }
+      if (await hasAddress()) return undefined;
+      let approval: ApprovalRecord | undefined;
+      if (!applied) {
+        const { id, name } = powered();
+        const planHash = sha256Hex(
+          canonicalJson({
+            action: "private-network-restart",
+            app: plan.app.name,
+            provider,
+            serverId: id,
+            server: name,
+            privateIp: turn.privateIp,
+          }),
+        );
+        approval = await deps.approvals.request({
+          kind: "remote-exec",
+          title: `Restart the ${noun} ${name} to finish joining the private network`,
+          details: `${joinApprovalNote(plan, turn)}\nPlan hash: ${planHash}`,
+          planHash,
+        });
+        if (!approval.approved) {
+          throw new OpsCrewError(
+            "APPROVAL_REFUSED",
+            `The ${noun} ${name} was not restarted, so it is not connected to the private network yet.`,
+            { hint: `Run \`${command}\` again when a restart suits you.` },
+          );
+        }
+        await deps.approvals.assertApprovedRemoteExec(planHash);
+      }
+      try {
+        await stop();
+      } finally {
+        await start();
+      }
+      await back();
+      if (!(await hasAddress())) {
+        throw new OpsCrewError(
+          "COMMAND_FAILED",
+          `The ${noun} ${turn.server} restarted, but it has no address in the private network, so OpsCrew stopped before the next one.`,
+          { hint: `Check the ${noun}'s network in ${where}, then run \`${command}\` again.` },
+        );
+      }
+      return approval;
+    },
+    async healthy() {
+      if (!wasReady) {
+        deps.reporter.warn(
+          `The app didn't answer on ${turn.server} before it joined the private network, so OpsCrew did not wait for it after.`,
+        );
+        return;
+      }
+      deps.reporter.step(`Checking that the app answers on ${turn.server} (up to 5 minutes)`);
+      await waitAppReady(await shell(turn.server), plan, {
+        redact: deps.redactor.redact,
+        folder: appDir(plan),
+        app: plan.app.name,
+        command,
+        ...waits,
+      });
+    },
+  };
+}
+
+/** The `private_interfaces` output: each joined server's MAC address there. */
+const InterfacesSchema = z.record(
+  z.string(),
+  z.string().regex(/^[0-9a-f]{2}(?::[0-9a-f]{2}){5}$/i),
+);
+
+/** True where the provider leaves the private interface to the server. */
+export function setsUpInterface(plan: DeployPlan): boolean {
+  return facts(plan)?.interface === "host-plan";
+}
+
+/**
+ * Sets the private interface up on each of `servers` (its private address by name) by a host plan
+ * of its own, approved by its hash, for a provider that leaves it to the server; nothing for any
+ * other. `outputs` are the infrastructure's after the apply, with each interface's MAC address.
+ */
+export async function applyPrivateInterfaces(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  servers: Readonly<Record<string, string>>,
+  outputs: Record<string, unknown>,
+  input: Pick<
+    ServerHostPlansInput,
+    "plan" | "services" | "ownRun" | "extraOwn" | "command" | "phase" | "planOnly"
+  >,
+): Promise<HostPlanOutcome[]> {
+  if (!setsUpInterface(plan)) return [];
+  const prefix = privateNetworkModule(plan.target.provider)?.range.split("/")[1];
+  const macs = InterfacesSchema.safeParse(outputs[PRIVATE_INTERFACES_OUTPUT]);
+  const outcomes: HostPlanOutcome[] = [];
+  for (const [name, privateIp] of Object.entries(servers)) {
+    const mac = macs.success ? macs.data[name] : undefined;
+    if (mac === undefined || prefix === undefined) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `The infrastructure state doesn't say which network interface of server ${name} is the private one, so OpsCrew did not set it up.`,
+        { hint: `Run \`${input.command}\` again: it reads the servers from the provider again.` },
+      );
+    }
+    const server = await serverForNetwork(deps, input, name);
+    const planned = (inPlace: boolean) =>
+      planPrivateInterface(
+        server.facts,
+        { app: plan.app.name, mac, address: `${privateIp}/${prefix}`, inPlace },
+        input.command,
+      );
+    const privilege = await probePrivilege(server.remote);
+    const inPlace =
+      privilege !== "none" &&
+      privilege !== "sudo-password" &&
+      (await readPrivateInterface(
+        server.remote,
+        privilege,
+        privateInterfaceCheck(planned(false)),
+        IMAGES.caddy.ref,
+      ));
+    outcomes.push(
+      await approveAndApplyHostPlan(deps, {
+        plan: planned(inPlace),
+        remote: server.remote,
+        apply: server.apply,
+        verifyLogin: server.verifyLogin,
+        secrets: async () => ({}),
+        title: `Set up the private network on server ${name}`,
+        server: `server ${name}`,
+        planOf: `server ${name}`,
+        upToDate: `Server ${name}'s private network is already set up.`,
+        ...(input.planOnly === true ? { planOnly: true } : {}),
+        command: input.command,
+        phase: input.phase,
+      }),
+    );
+  }
+  return outcomes;
+}

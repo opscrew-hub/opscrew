@@ -19,7 +19,8 @@ import { cloudProvider } from "@opscrew/providers";
 import { APP_COPY_PROXY_PORT } from "../edge";
 import { besideInfraDir, moduleBlock, output, type VariableSpec } from "../infra/hcl";
 import { APP_COPY_HEALTH_GATE_PORT, usesProviderBalancerGate } from "../runtime/health-gate";
-import type { RenderContext, RenderedFile } from "../types";
+import type { LoadBalancerStage, RenderContext, RenderedFile } from "../types";
+import { existingServersToJoin, joinedServers } from "./join";
 
 /** Baseline monthly cost shown in `opscrew design` before approving a managed load balancer. */
 export interface ManagedLoadBalancerCost {
@@ -60,16 +61,18 @@ export function usesManagedLoadBalancer(plan: Pick<DeployPlan, "scaling">): bool
 /**
  * Resolves the effective cutover stage for `plan`, defaulting safely to `"prepare"` when a managed
  * load balancer does not exist yet (never jumping straight to `"active"` in one plan) and to
- * `"rollback"` when removing an active managed load balancer.
+ * `"rollback"` when removing an active managed load balancer. `"join"` while running servers still
+ * have to join the provider's private network with a restart (126).
  */
 export function effectiveLoadBalancerStage(
-  plan: Pick<DeployPlan, "scaling" | "deployment">,
+  plan: Pick<DeployPlan, "scaling" | "deployment" | "target" | "app">,
   override?: RenderContext["loadBalancerStage"],
-): "prepare" | "active" | "rollback" | "edge" {
+): LoadBalancerStage {
   if (override !== undefined) return override;
   const recorded = plan.deployment.loadBalancer;
   if (usesManagedLoadBalancer(plan)) {
-    return recorded?.id !== undefined && recorded.stage === "active" ? "active" : "prepare";
+    if (recorded?.id !== undefined) return recorded.stage === "active" ? "active" : "prepare";
+    return existingServersToJoin(plan).length > 0 ? "join" : "prepare";
   }
   if (recorded?.id !== undefined) {
     return recorded.stage === "rollback" ? "edge" : "rollback";
@@ -84,7 +87,7 @@ export function effectiveLoadBalancerStage(
  * balancing across copies until DNS switches (and again before the LB is removed).
  */
 export function managedLoadBalancerActive(
-  plan: Pick<DeployPlan, "scaling" | "deployment">,
+  plan: Pick<DeployPlan, "scaling" | "deployment" | "target" | "app">,
   stage?: RenderContext["loadBalancerStage"],
 ): boolean {
   return effectiveLoadBalancerStage(plan, stage) === "active";
@@ -109,10 +112,18 @@ export function allocateLoadBalancerPrivateIps(
   if (!isCloudProvider(plan.target.provider)) return undefined;
   const mod = cloudProvider(plan.target.provider).terraform.loadBalancerModule;
   if (mod?.privateNetwork === undefined) return undefined;
-  const recorded = plan.deployment.loadBalancer?.serverPrivateIps ?? {};
+  const joined = joinedServers(plan, plan.target.provider);
+  const recorded: Readonly<Record<string, string>> = {
+    ...joined,
+    ...plan.deployment.loadBalancer?.serverPrivateIps,
+  };
   const webs = webServers(plan);
   const out: Record<string, string> = {};
-  const used = new Set<string>([mod.privateNetwork.loadBalancerIp]);
+  // A server that serves the web no more keeps its address in the network it stays in (126).
+  const used = new Set<string>([
+    mod.privateNetwork.loadBalancerIp,
+    ...Object.entries(joined).flatMap(([name, ip]) => (webs.includes(name) ? [] : [ip])),
+  ]);
   for (const name of webs) {
     const existing = recorded[name];
     if (existing !== undefined && !used.has(existing)) {
@@ -148,7 +159,7 @@ export function loadBalancerPrivateBind(
   stage?: RenderContext["loadBalancerStage"],
 ): LoadBalancerPrivateBind | undefined {
   const effective = effectiveLoadBalancerStage(plan, stage);
-  if (effective === "edge" || effective === "rollback") return undefined;
+  if (effective !== "prepare" && effective !== "active") return undefined;
   if (!isCloudProvider(plan.target.provider)) return undefined;
   const webs = webServers(plan);
   if (!webs.includes(serverName)) return undefined;
@@ -225,7 +236,8 @@ export function renderManagedLoadBalancerFiles(
   plan: DeployPlan,
   stage?: RenderContext["loadBalancerStage"],
 ): RenderedFile[] {
-  if (effectiveLoadBalancerStage(plan, stage) === "edge") return [];
+  const effective = effectiveLoadBalancerStage(plan, stage);
+  if (effective === "edge" || effective === "join") return [];
   if (!isCloudProvider(plan.target.provider)) return [];
   const modulesDir = besideInfraDir(plan, "modules");
 
@@ -328,7 +340,7 @@ export function managedLoadBalancerRoot(
   ctx: RenderContext,
 ): ManagedLoadBalancerRoot | undefined {
   const stage = effectiveLoadBalancerStage(plan, ctx.loadBalancerStage);
-  if (stage === "edge") return undefined;
+  if (stage === "edge" || stage === "join") return undefined;
 
   if (!isCloudProvider(plan.target.provider)) {
     throw new OpsCrewError(
@@ -392,7 +404,10 @@ export function managedLoadBalancerRoot(
   const hasIpv6 = mod.hasIpv6Output === true;
   const includeProbeCidrs =
     stage === "prepare" && cap.sourceFiltering === true && plan.security.httpAllowedFrom !== "any";
-  const withGate = loadBalancerHealthPortActive(plan, ctx.loadBalancerHealthGate);
+  // A balancer that can only check the traffic port gets no port of the check's own (126, D2).
+  const ownCheckPort = cap.checkPort === "own";
+  const withGate = ownCheckPort && loadBalancerHealthPortActive(plan, ctx.loadBalancerHealthGate);
+  const certificateId = recorded?.certificateId;
 
   return {
     kind: "provider",
@@ -416,6 +431,7 @@ export function managedLoadBalancerRoot(
           healthIntervalSeconds: interval,
           domains,
           certificateName,
+          ...(certificateId !== undefined ? { certificateId } : {}),
           ...(serverPrivateIps !== undefined ? { serverPrivateIps } : {}),
           targetPort: APP_COPY_PROXY_PORT,
           ...(includeProbeCidrs ? { includeProbeCidrs: true } : {}),
@@ -449,7 +465,7 @@ export function managedLoadBalancerRoot(
         }
       : {}),
     ...(mod.serverFirewallArg !== undefined ? { serverFirewallArg: mod.serverFirewallArg } : {}),
-    ...(mod.serverFirewallArg !== undefined && usesProviderBalancerGate(plan)
+    ...(mod.serverFirewallArg !== undefined && ownCheckPort && usesProviderBalancerGate(plan)
       ? {
           serverFirewallExtraArgs: [
             ["load_balancer_health_port", String(APP_COPY_HEALTH_GATE_PORT)],

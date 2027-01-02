@@ -1,4 +1,7 @@
-import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
+import {
+  CLOUD_PROVIDER_DECLARATIONS,
+  type ProviderLoadBalancerDeclaration,
+} from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import { definition as contabo } from "@opscrew/provider-contabo";
 import { definition as hetzner } from "@opscrew/provider-hetzner";
@@ -437,6 +440,70 @@ describe("validateCloudProvider", () => {
     expect(failure({ ...hetzner, terraform: withoutLbModule })).toContain(
       "terraform.loadBalancerModule: is required when declaration.json declares loadBalancer.",
     );
+  });
+
+  describe("the private network behind a balancer (126)", () => {
+    const joining = (join: Partial<ProviderLoadBalancerDeclaration["join"]>) =>
+      CLOUD_PROVIDER_DECLARATIONS.map((declared) =>
+        declared.id === hetzner.id && declared.loadBalancer !== undefined
+          ? {
+              ...declared,
+              loadBalancer: {
+                ...declared.loadBalancer,
+                join: { ...declared.loadBalancer.join, ...join },
+              },
+            }
+          : declared,
+      );
+    const network = {
+      name: "hetzner-private-network",
+      files: { "main.tf": "x", "variables.tf": "x", "outputs.tf": "x", "versions.tf": "x" },
+      range: "10.0.0.0/24",
+      arguments: () => [],
+    };
+    const withNetwork = (edit: Record<string, unknown> = {}, lb: Record<string, unknown> = {}) => ({
+      ...hetzner,
+      terraform: {
+        ...terraform,
+        loadBalancerModule: {
+          ...terraform.loadBalancerModule,
+          network: { ...network, ...edit },
+          ...lb,
+        },
+      },
+    });
+
+    it("is accepted as a module of its own", () => {
+      const own = withNetwork();
+      expect(validateCloudProvider(own, joining({}))).toBe(own);
+    });
+
+    it("is required when joining restarts a server or takes a host plan", () => {
+      for (const join of [{ restart: "stop" }, { interface: "host-plan" }] as const) {
+        expect(failure(hetzner, joining(join))).toContain(
+          "terraform.loadBalancerModule.network: is required when declaration.json says that joining restarts a server or takes a host plan",
+        );
+      }
+    });
+
+    it("wants the interface's MAC address exactly for a host plan", () => {
+      expect(failure(withNetwork(), joining({ interface: "host-plan" }))).toContain(
+        'terraform.loadBalancerModule.network.macAddress: is required when declaration.json says join.interface "host-plan"',
+      );
+      expect(failure(withNetwork({ macAddress: () => "x" }), joining({}))).toContain(
+        'terraform.loadBalancerModule.network.macAddress: requires declaration.json to say join.interface "host-plan"',
+      );
+    });
+
+    it("wants the servers' addresses, and an IPv4 network for the balancer's own", () => {
+      expect(failure(withNetwork({}, { privateNetwork: undefined }), joining({}))).toContain(
+        "terraform.loadBalancerModule.privateNetwork: is required with network",
+      );
+      const privateNetwork = { loadBalancerIp: "10.0.0.2", serverIp: () => "10.0.0.10" };
+      expect(
+        failure(withNetwork({}, { privateNetwork: { ...privateNetwork, trafficFrom: "any" } })),
+      ).toContain("terraform.loadBalancerModule.privateNetwork.trafficFrom");
+    });
   });
 
   describe("an attached volume (ADR 0029 D16)", () => {

@@ -570,6 +570,7 @@ interface PlacementFields extends StorageServerFields {
       }
     | undefined;
   environment?: { name?: string | undefined; previews?: unknown } | undefined;
+  infra?: { engine?: string | undefined; stateEncryption?: boolean | undefined } | undefined;
   network?: Network;
   move?: Move;
   retarget?: unknown;
@@ -980,6 +981,21 @@ export function checkPlacement(plan: PlacementFields, ctx: z.RefinementCtx): voi
             ["security", "httpAllowedFrom"],
             `must be "any" with a managed load balancer on "${plan.target.provider}": ${plan.target.provider}'s load balancer cannot filter public source IP addresses, so its public address can be reached directly around Cloudflare (bypassing Cloudflare's proxy and WAF); set security.httpAllowedFrom to "any" explicitly to accept this, ${filteringHint}or use scaling.loadBalancer.kind "edge"`,
           );
+        }
+        if (cap.certificate === "state") {
+          const why = `with a managed load balancer on "${plan.target.provider}": the key of its certificate is kept in the infrastructure state there, and only OpenTofu encrypts that`;
+          if (plan.infra?.engine === "terraform") {
+            issue(
+              ["infra", "engine"],
+              `must be "tofu" ${why}; set infra.engine to "tofu", or use scaling.loadBalancer.kind "edge"`,
+            );
+          }
+          if (plan.infra?.stateEncryption === false) {
+            issue(
+              ["infra", "stateEncryption"],
+              `must be true ${why}; remove it, or use scaling.loadBalancer.kind "edge"`,
+            );
+          }
         }
         if (lb?.size !== undefined && !cap.sizes.includes(lb.size)) {
           const valid = cap.sizes.join(", ");

@@ -77,3 +77,9 @@ variable "ssh_key_id" {
   type        = string
   default     = null
 }
+
+variable "private_ip" {
+  description = "The server's address in the app's private network behind a load balancer; null for none."
+  type        = string
+  default     = null
+}

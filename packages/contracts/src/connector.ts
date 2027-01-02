@@ -385,6 +385,11 @@ export interface LoadBalancerApi {
     certificate: string;
     privateKey: string;
     labels?: Record<string, string>;
+    /**
+     * The load balancer the certificate is for, at a provider where it belongs to one (its
+     * declaration's `certificate: after-balancer`).
+     */
+    loadBalancerId?: string;
   }): Promise<LoadBalancerCertificate>;
   /** Deletes an uploaded certificate by provider id or name; returns false when already absent. */
   deleteCertificate?(idOrName: string): Promise<boolean>;

@@ -46,6 +46,8 @@ const ALLOWED = [
 ];
 /** The tests whose snapshots hold Alloy's masking stages, run in iac-templates with `-u`. */
 const SNAPSHOT_TESTS = ["src/addons/alloy.test.ts", "src/addons/addons.test.ts"];
+/** Renders the managed load balancer of every provider that declares one (126, SC-12601). */
+const BALANCER_TEST = "src/load-balancer/every-provider.test.ts";
 const ALLOY_SNAPSHOT = "packages/iac-templates/src/addons/__snapshots__/alloy.test.ts.snap";
 /** Shared Markdown the fixture may change only inside `<!-- opscrew:generated … -->` blocks. */
 const BLOCKS_ONLY = [
@@ -225,6 +227,18 @@ async function smoke() {
     "pnpm",
     ["--filter", "opscrew", "exec", "vitest", "run", "src/provider-entry-points.test.ts"],
     wt,
+  );
+  const balancers = run("pnpm", [...snapshots, BALANCER_TEST], wt);
+  check(
+    balancers.status === 0 && `${balancers.stdout}`.includes("passed"),
+    "the managed load balancer's rendering, for every provider with one",
+  );
+  check(
+    readFileSync(
+      join(wt, "packages", "contracts", "src", "generated", "cloud-providers.ts"),
+      "utf8",
+    ).includes(`"${ID}-lb"`),
+    `${ID}'s load balancer is declared by its package alone`,
   );
   step("pnpm --filter opscrew build", "pnpm", ["--filter", "opscrew", "build"], wt);
 

@@ -34,6 +34,7 @@ import {
   KAMAL_PROXY_MEMORY_MB,
   loadBalancerCertificateName,
   makesIpv6Network,
+  PRIVATE_INTERFACES_OUTPUT,
   previewRecipeDir,
   proxyingEdge,
   renderBackups,
@@ -440,6 +441,7 @@ import {
   loadBalancerNextStepNote,
   loadBalancerStageForRun,
   recordedLoadBalancer,
+  uploadsCertificate,
   verifyLoadBalancerGateReady,
   verifyLoadBalancerHealthy,
   verifyReadyToDestroyLoadBalancer,
@@ -540,6 +542,15 @@ import {
   postgresTargetCommitted,
   stagePostgres,
 } from "./postgres-rebuild-stage";
+import {
+  applyPrivateInterfaces,
+  joinApprovalNote,
+  joinNextStepNote,
+  joinRun,
+  joinTurn,
+  setsUpInterface,
+  withJoined,
+} from "./private-network";
 import { promotionNotRecorded, publishPromotionDuringMove } from "./promotion";
 import {
   pinnedAddressNote,
@@ -2031,10 +2042,40 @@ async function provisionFlow(
   // Each `opscrew provision` executes AT MOST ONE cutover stage (`prepare` -> deploy -> `active`,
   // or `rollback` -> deploy + DNS TTL -> `edge`).
   const previousLb = plan.deployment.loadBalancer;
-  const lbStage = !ownServer && !previews ? loadBalancerStageForRun(plan) : undefined;
+  const lbCutover = !ownServer && !previews ? loadBalancerStageForRun(plan) : undefined;
+  // Before the balancer, a running server that can't join its private network without a restart
+  // joins it, one a run (126, FR-12605).
+  const lbOutputsBefore = () =>
+    infrastructureOutputs(deps, plan, { engine: async () => engine, engineEnv });
+  const joining =
+    lbCutover === "prepare" || lbCutover === "active"
+      ? await joinTurn(plan, lbOutputsBefore)
+      : undefined;
+  const joinStep =
+    joining === undefined
+      ? undefined
+      : joinRun(deps, { plan, turn: joining, services, command, phase });
+  await joinStep?.check();
+  const lbStage = joining === undefined ? lbCutover : "join";
   const lbHealthGate =
     !ownServer && !previews ? loadBalancerHealthGateStageForRun(plan) : undefined;
   const lbManaged = lbStage !== undefined && (lbStage !== "edge" || previousLb !== undefined);
+  if (commits && lbStage === "active" && setsUpInterface(plan)) {
+    // One that undid itself in the run before, without which no target answers.
+    const outputs = await lbOutputsBefore();
+    if (outputs?.[PRIVATE_INTERFACES_OUTPUT] !== undefined) {
+      const again = await applyPrivateInterfaces(
+        deps,
+        plan,
+        plan.deployment.privateNetwork?.servers ?? {},
+        outputs,
+        { plan, services, ownRun, extraOwn, command, phase },
+      );
+      for (const { approval } of again) {
+        if (approval !== undefined) approvals.push(approvalEntry(approval));
+      }
+    }
+  }
   if (lbStage === "active" && previousLb?.stage === "prepare") {
     const lbOutputs =
       (await infrastructureOutputs(deps, plan, { engine: async () => engine, engineEnv })) ??
@@ -2049,7 +2090,12 @@ async function provisionFlow(
     await verifyReadyToDestroyLoadBalancer(deps, plan, previousLb, services, command);
   }
   let lbCert: LoadBalancerCertResult | undefined;
-  if (lbStage !== undefined && usesManagedLoadBalancer(plan)) {
+  if (
+    lbStage !== undefined &&
+    lbStage !== "join" &&
+    usesManagedLoadBalancer(plan) &&
+    uploadsCertificate(plan)
+  ) {
     lbCert = await ensureLoadBalancerOriginCertificate(deps, plan, services, {
       command,
       phase,
@@ -2155,6 +2201,7 @@ async function provisionFlow(
       serverAgent: agent.serverAgent,
       hadGameAgent,
       ...(lbContextStage !== undefined ? { loadBalancerStage: lbContextStage } : {}),
+      ...(joining !== undefined ? { privateNetworkJoin: joining.joins } : {}),
       ...(lbHealthGate !== undefined ? { loadBalancerHealthGate: lbHealthGate } : {}),
     })),
     ...(pinnedTarget !== undefined ? { pinnedTarget } : {}),
@@ -2289,14 +2336,16 @@ async function provisionFlow(
   const lbStageNote =
     lbStage === undefined || !lbManaged
       ? undefined
-      : loadBalancerApprovalNote(
-          lbStage,
-          lbCert,
-          lbProbeCidr,
-          previousLb,
-          plan.target.provider,
-          lbHealthGate,
-        );
+      : joining !== undefined
+        ? joinApprovalNote(plan, joining)
+        : loadBalancerApprovalNote(
+            lbStage,
+            lbCert,
+            lbProbeCidr,
+            previousLb,
+            plan.target.provider,
+            lbHealthGate,
+          );
   const publicPortWarnings = previews ? [] : publicPortsWarnings(plan);
   for (const warning of publicPortWarnings) deps.reporter.warn(warning);
   const adminPageNotes = previews ? [] : adminPageApprovalNotes(plan);
@@ -2626,6 +2675,7 @@ async function provisionFlow(
           command: rerun,
         });
         await markApplyStarted(deps, plan, saved);
+        await joinStep?.beforeApply();
       },
       // The servers the apply cancelled and the infra apply approval: recorded immediately after
       // apply succeeds so a subsequent firewall host-plan failure never loses the approval record.
@@ -2654,6 +2704,8 @@ async function provisionFlow(
     }
     const stop = first.stopped(error);
     throw certificateAdded ? afterCertificate(stop) : stop;
+  } finally {
+    await joinStep?.start();
   }
   // A plan that asked for no approval (`--plan-only`, or nothing to change) said nothing of it yet.
   if (ownDns !== undefined && !ownDnsSaid) deps.reporter.warn(ownDns);
@@ -3131,7 +3183,16 @@ async function provisionFlow(
       await writePlanIfChanged(deps, persisted(withoutFilledCaps(plan, uncapped)));
     }
     let lbCertDeletePlanHash: string | undefined;
-    if (lbStage === "prepare") {
+    if (joining !== undefined) {
+      const next = joining.after[0];
+      follows(deps, later, {
+        plan:
+          next === undefined
+            ? "the load balancer"
+            : `server ${next} joining the private network, then the load balancer`,
+        why: `Each running server joins the private network in a run of its own, because that restarts it: run \`${command}\` again after this plan is applied.`,
+      });
+    } else if (lbStage === "prepare") {
       follows(deps, later, {
         plan: "the switch of the traffic to the load balancer",
         why: "Managed load balancer cutover run 2 (health gate + DNS cutover) follows on a later `opscrew provision` after this prepare plan is applied and the deploy publishes port 18090.",
@@ -3257,7 +3318,25 @@ async function provisionFlow(
   // `active`, `rollback`, or `edge` removal + deleting the uploaded provider certificate).
   // Public balancer IPv4 stays in OpenTofu outputs (never persisted in `opscrew/plan.yaml`).
   let lbServerPrivateIps: Record<string, string> = previousLb?.serverPrivateIps ?? {};
-  if (lbStage !== undefined && lbManaged) {
+  if (joining !== undefined && joinStep !== undefined) {
+    const outputs = await currentOutputs(applied, engine, dir, engineEnv);
+    await recordExtraServers(deps, plan, outputs);
+    const restarted = await joinStep.restart(applied.applied);
+    if (restarted !== undefined) approvals.push(approvalEntry(restarted));
+    const interfaces = await applyPrivateInterfaces(
+      deps,
+      plan,
+      { [joining.server]: joining.privateIp },
+      outputs,
+      { plan, services, ownRun, extraOwn, command, phase },
+    );
+    for (const { approval } of interfaces) {
+      if (approval !== undefined) approvals.push(approvalEntry(approval));
+    }
+    await joinStep.healthy();
+    plan = withJoined(plan, "join", joining.joins);
+    await writePlanIfChanged(deps, persisted(plan));
+  } else if (lbStage !== undefined && lbManaged) {
     if (lbStage === "edge" && previousLb !== undefined) {
       const certDel = await deleteLoadBalancerOriginCertificate(deps, plan, previousLb, services, {
         command,
@@ -3285,13 +3364,16 @@ async function provisionFlow(
           certificateName:
             lbCert?.certificateName ??
             previousLb?.certificateName ??
-            (usesManagedLoadBalancer(plan) ? loadBalancerCertificateName(plan) : undefined),
+            (usesManagedLoadBalancer(plan) && uploadsCertificate(plan)
+              ? loadBalancerCertificateName(plan)
+              : undefined),
           certificateSha256: lbCert?.certificateSha256 ?? previousLb?.certificateSha256,
           serverPrivateIps: lbServerPrivateIps,
           rollbackAt: lbStage === "rollback" ? deps.clock.now().toISOString() : undefined,
           healthGate: lbHealthGate,
         }),
       );
+      plan = withJoined(plan, lbStage);
       await writePlanIfChanged(deps, persisted(plan));
     }
   }
@@ -3622,6 +3704,18 @@ async function provisionFlow(
     command,
     services,
   });
+  // The balancer's private network on each server that leaves its interface to OpsCrew (126, D12),
+  // before the filter on its address and before a deploy publishes a port on it.
+  const interfacePlans =
+    lbStage === "prepare" || lbStage === "active"
+      ? await applyPrivateInterfaces(
+          deps,
+          plan,
+          lbServerPrivateIps,
+          await currentOutputs(applied, engine, dir, engineEnv),
+          { ...serverPlansInput, plan, planOnly: false },
+        )
+      : [];
   const lbFilterPlans =
     lbStage === "prepare" || lbStage === "active"
       ? await applyLoadBalancerPrivateFilters(deps, plan, "install", lbServerPrivateIps, {
@@ -3666,6 +3760,7 @@ async function provisionFlow(
     ...baseServerPlans,
     ...tuningPlans,
     ...storageServerResult.outcomes,
+    ...interfacePlans,
     ...lbFilterPlans,
     ...(await monitoringHostPlans(deps, plan, { ...serverPlansInput, planOnly: false })),
   ];
@@ -4229,8 +4324,10 @@ async function provisionFlow(
       services,
     );
   }
-  if (lbStage !== undefined && lbManaged) {
-    const nextStep = loadBalancerNextStepNote(lbStage, command, lbHealthGate);
+  if (joining !== undefined) {
+    deps.reporter.info(joinNextStepNote(joining, command));
+  } else if (lbStage !== undefined && lbManaged) {
+    const nextStep = loadBalancerNextStepNote(lbStage, command, lbHealthGate, plan);
     if (nextStep !== undefined) deps.reporter.info(nextStep);
   }
   return {
