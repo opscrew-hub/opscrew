@@ -87,6 +87,7 @@ export function refuseUnsupportedLost(plan: DeployPlan, name: string, flags: str
     );
   }
   refuseLostForGood(plan, flags);
+  refuseUnsettledBalancer(plan);
   if (plan.network?.publicSsh === false) {
     throw refused(
       "Public SSH is closed on your servers, and the new server must reach them before it joins the app's private network. The lost server can't open it any more.",
@@ -175,7 +176,6 @@ export function refuseLostForGood(plan: DeployPlan, flags: string): void {
       onward(),
     );
   }
-  refuseUnsettledBalancer(plan);
 }
 
 /**
