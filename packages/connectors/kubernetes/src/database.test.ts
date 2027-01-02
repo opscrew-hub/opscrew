@@ -260,6 +260,20 @@ describe("a database's volume", () => {
     );
   });
 
+  it("keeps what belongs to a Job, such as a restore drill's policy, until a destroy", async () => {
+    const policy = object("networking.k8s.io/v1", "NetworkPolicy", "shop-drill", { spec: {} });
+    policy.metadata.ownerReferences = [
+      { apiVersion: "batch/v1", kind: "Job", name: "shop-drill-fetch", uid: "1" },
+    ];
+    const { client } = namespaceWith([policy, web()]);
+    const pruned = async (more: Partial<PlanK8sInput>) =>
+      names((await planK8s(client, input({ secrets: [], ...more }))).plan.prune);
+    expect(await pruned({ manifests: [web()] })).toEqual([]);
+    expect(await pruned({ action: "destroy", manifests: [] })).toContain(
+      "NetworkPolicy/shop-drill",
+    );
+  });
+
   it("can't be put into a plan's prune list by hand either", async () => {
     const { client, changes } = namespaceWith([claim()]);
     const { plan } = await planK8s(client, input({ manifests: [web()], secrets: [] }));

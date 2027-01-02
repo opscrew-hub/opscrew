@@ -225,6 +225,7 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "snapshot/drill.ts": { elsewhere: 3 },
   "snapshot/offsite.ts": { elsewhere: 1 },
   "snapshot/restore-checks.ts": { elsewhere: 1 },
+  "snapshot/drill-kubernetes.ts": { elsewhere: 2 },
   "snapshot/restore-kubernetes.ts": { elsewhere: 1 },
   "snapshot/restore-mail-server.ts": { elsewhere: 1 },
   "snapshot/server.ts": { elsewhere: 2 },

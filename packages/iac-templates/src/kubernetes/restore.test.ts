@@ -4,7 +4,7 @@
  */
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { testPlan, testServices } from "../__fixtures__/plans";
+import { asKubernetesRuns, testPlan, testServices } from "../__fixtures__/plans";
 import { IMAGES } from "../pins";
 import { renderKubernetesManifests, renderRestoreEndJob, renderRestoreJob } from "./index";
 
@@ -66,7 +66,9 @@ const containersOf = (job: { spec?: unknown }) => {
   return [...initContainers, ...containers];
 };
 const scriptOf = (job: { spec?: unknown }, name: string) =>
-  containersOf(job).find((container) => container.name === name)?.command[2] ?? "";
+  asKubernetesRuns(
+    containersOf(job).find((container) => container.name === name)?.command[2] ?? "",
+  );
 
 describe("the Jobs of a restore in the cluster", () => {
   it("try once, end by themselves, go soon, and may reach the database", () => {
@@ -154,14 +156,10 @@ describe("the Jobs of a restore in the cluster", () => {
     expect(script).not.toContain("cat /tmp/load.log");
   });
 
-  it("give the shell each `$$` of their SQL, which Kubernetes writes as one `$`", () => {
-    const expanded = (script: string) =>
-      script.replace(/\$(\$|\([A-Za-z_][A-Za-z0-9_]*\))/g, (all, next) =>
-        next === "$" ? "$" : all,
-      );
+  it("give the shell their SQL whole, `$$` and `$(...)` included", () => {
     for (const script of [scriptOf(load(), "load-db"), scriptOf(end("before"), "end-db")]) {
-      expect(expanded(script).match(/DO \$\$/g)?.length).toBeGreaterThan(0);
-      expect(expanded(script)).not.toMatch(/(DO|END) \$(?!\$)/);
+      expect(script).toMatch(/DO \$\$ BEGIN/);
+      expect(script).not.toMatch(/(DO|END) \$(?!\$[^$])/);
     }
   });
 

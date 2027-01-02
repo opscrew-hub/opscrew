@@ -9,7 +9,6 @@ import type { K8sClient, K8sManagedFieldEntry, K8sResource } from "@opscrew/conn
 import { ageEncrypt } from "@opscrew/core/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { MINUTES, until } from "../provision/__fixtures__/k3s";
-import { resolveK8sClient } from "../provision/kubernetes";
 import { AGE, AppInK3s, KEY, NAMESPACE, refusal } from "./__fixtures__/k3s-app";
 import { fakeRuns } from "./__fixtures__/world";
 import { restoreSnapshot, undoRestore } from "./restore";
@@ -36,38 +35,14 @@ describe.skipIf(SKIP !== undefined)("a restore of a database in a real cluster",
   const runsWith = (orders: string) => until(`${orders} orders`, () => count() === orders);
   /** What a restore may leave in the namespace: its hold, Jobs and Secret, and data set aside. */
   const left = () => [
-    ...["hold", "restore"].flatMap((component) =>
-      app.cluster
-        .json<{ items: K8sResource[] }>([
-          ...["get", "configmap,secret,job", "-n", NAMESPACE],
-          ...["-l", `app.kubernetes.io/component=${component}`],
-        ])
-        .items.map(({ kind, metadata }) => `${kind} ${metadata.name}`),
-    ),
+    ...app.owned("configmap,secret,job", ["hold", "restore"]),
     ...app
-      .asApp(
+      .inDatabase(
         "select datname from pg_database where datname not in ('app', 'postgres') and not datistemplate",
       )
       .split("\n")
       .filter(Boolean),
   ];
-  /** The cluster's API until the call that `last` picks, which and after which nothing answers. */
-  const cutAt = async (last: RegExp): Promise<K8sClient> => {
-    const { client } = await resolveK8sClient(app.deps, app.plan);
-    let gone = false;
-    return new Proxy(client, {
-      get(target, key) {
-        const value: unknown = Reflect.get(target, key);
-        if (typeof value !== "function" || key === "redact") return value;
-        return (...args: unknown[]) => {
-          gone ||= last.test(JSON.stringify(args));
-          if (gone) return Promise.reject(new Error("this computer is gone"));
-          return Reflect.apply(value, target, args) as unknown;
-        };
-      },
-    });
-  };
-
   beforeAll(async () => {
     app = await AppInK3s.start();
     ({ id } = await takeSnapshot(app.deps, { services: { github } }));
@@ -108,6 +83,7 @@ describe.skipIf(SKIP !== undefined)("a restore of a database in a real cluster",
   it(
     "puts the data from before back when the copy doesn't load",
     async () => {
+      await runsWith("20000");
       const whole = await app.opened(`${id}/db.dump.age`);
       const half = whole.subarray(0, Math.floor(whole.length / 2));
       const broken = "20260101T000000Z";
@@ -140,7 +116,7 @@ describe.skipIf(SKIP !== undefined)("a restore of a database in a real cluster",
   ])(
     "is ended by --undo when it was cut %s",
     async (_when, last, orders) => {
-      await refusal(restore(id, await cutAt(last)));
+      await refusal(restore(id, await app.cutAt(last)));
       expect(left().join("\n")).toContain("ConfigMap shop-hold");
       // Nothing else may change the app meanwhile.
       expect(await refusal(app.provision())).toContain("A restore holds shop (prod)");

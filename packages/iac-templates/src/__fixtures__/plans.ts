@@ -325,3 +325,10 @@ export function testCloudflareAccount(
     ...overrides,
   };
 }
+
+/** What a container runs of a manifest's command or argument: Kubernetes' own `$(NAME)` and `$$`. */
+export function asKubernetesRuns(text: string, env: Readonly<Record<string, string>> = {}): string {
+  return text.replace(/\$(\$|\([^)]*\))/g, (all, next: string) =>
+    next === "$" ? "$" : (env[next.slice(1, -1)] ?? all),
+  );
+}

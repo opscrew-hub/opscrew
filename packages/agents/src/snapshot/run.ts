@@ -6,7 +6,7 @@
 import { githubConnector } from "@opscrew/connector-github";
 import { errorText, listText, OpsCrewError } from "@opscrew/core";
 import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
-import { isOwnSwarmPlan, kubernetesTarget } from "@opscrew/iac-templates";
+import { isOwnSwarmPlan } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
   isManagedCloudProvider,
@@ -88,16 +88,10 @@ function clusterRefusal(
       `\`opscrew status${flags}\` shows how the app is doing there.`,
     );
   }
-  if (kubernetesDatabases(plan).length === 0) {
-    return refuse(
-      `${where}, and OpsCrew runs no database there, so it has no data to snapshot.`,
-      "Back up and restore the app's external database where its provider keeps it.",
-    );
-  }
-  if (need !== "drill") return undefined;
+  if (kubernetesDatabases(plan).length > 0) return undefined;
   return refuse(
-    `${where}, where OpsCrew can't drill a restore yet.`,
-    `Each copy is the database's own dump, encrypted to the recovery copy's age key. \`opscrew snapshot list${flags}\` shows them; \`age --decrypt\` opens one.`,
+    `${where}, and OpsCrew runs no database there, so it has no data to snapshot.`,
+    "Back up and restore the app's external database where its provider keeps it.",
   );
 }
 

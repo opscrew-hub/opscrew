@@ -27,6 +27,8 @@ export type K8sComponent =
   | "snapshot"
   | "passwords"
   | "restore"
+  | "drill"
+  | "drill-check"
   | "hold";
 
 /** Standard Kubernetes label keys stamped on every OpsCrew-managed resource. */
@@ -318,13 +320,14 @@ export function containerSecurityContext(capAdd?: readonly string[]): Record<str
 }
 
 /**
- * A container's `command` that runs `script`. Kubernetes writes `$$` in one as `$`, which would cut the
- * quotes of SQL (`DO $$`) and a shell's own number short, so each is written twice.
+ * A container's `command` that runs `script`. Kubernetes puts its own variables into a command: it reads
+ * `$(NAME)` as one and `$$` as `$`, also the `$$` around a block of SQL. With each `$` written twice, the
+ * shell gets `script` as it is.
  */
 export const shellCommand = (script: string): string[] => [
   "sh",
   "-c",
-  script.replaceAll("$$", () => "$$$$"),
+  script.replaceAll("$", () => "$$"),
 ];
 
 /** Derives deterministic, explicit `resources.requests` and `resources.limits` from `memoryMb`. */

@@ -142,6 +142,8 @@ export interface DrillSnapshotOptions extends Omit<DrillRequest, "id"> {
    * removes the server first; `release` ends that. Without it, a stopped run leaves the server.
    */
   stop?: () => { readonly signal: AbortSignal; readonly release: () => void };
+  /** The user's age key, for the encrypted snapshots of a Kubernetes cluster. It stays here. */
+  identity?: string;
   services?: SnapshotServices;
 }
 

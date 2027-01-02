@@ -5,7 +5,7 @@
 import { fakeSecret } from "@opscrew/core/testing";
 import { DeployPlanSchema, type PlanService } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { testPlan, testServices } from "../__fixtures__/plans";
+import { asKubernetesRuns, testPlan, testServices } from "../__fixtures__/plans";
 import { serviceSecrets } from "../catalog";
 import { k8sDatabaseName, k8sPasswordsSecret, renderPasswordsJob } from "./index";
 
@@ -69,11 +69,10 @@ describe("the Job that changes a database's passwords", () => {
     const image = `postgres:17.99-alpine@sha256:${"ab".repeat(32)}`;
     const { container } = jobOf({ db: image });
     expect(container.image).toBe(image);
-    const script = container.command.at(-1) ?? "";
+    const script = asKubernetesRuns(container.command.at(-1) ?? "");
     expect(script).toContain(`-h ${k8sDatabaseName(plan, service)} `);
     expect(script.match(/ALTER ROLE/g)).toHaveLength(container.env.length / 2);
     expect(script.match(/^BEGIN;$/gm)).toHaveLength(1);
-    // Kubernetes writes each `$$` of a command as one `$`, which would end the SQL's quotes.
-    expect(script.match(/\$+/g)?.filter((run) => run.length > 1)).toEqual(["$$$$", "$$$$"]);
+    expect(script).toContain("DO $$ BEGIN");
   });
 });

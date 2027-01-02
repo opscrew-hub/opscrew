@@ -15,7 +15,7 @@ import { drillCommandText } from "./drill-core";
 import type { DrillReport } from "./types";
 
 /** Where a drill ran: research R27's rows. */
-export type DrillTarget = "server" | "swarm" | "computer" | "portainer" | "hosting";
+export type DrillTarget = "server" | "swarm" | "computer" | "portainer" | "hosting" | "cluster";
 
 /** What to do on a server or this computer about a copy that could not be made or started. */
 const LOOK_AT_IT = (flags: string, id: string | undefined) =>
@@ -44,6 +44,10 @@ export const DRILL_TARGET_WORDS: Record<
     notRemoved: (flags: string) => string;
     /** What to do after a copy that could not be made or started: the drill of `id` again. */
     failedHint: (flags: string, id: string | undefined) => string;
+    /** Only its databases are restored, and no app starts on them. */
+    databasesOnly?: true;
+    /** That its copy wasn't cut off from the network, where that isn't OpsCrew's own doing. */
+    notCutOff?: string;
   }
 > = {
   server: {
@@ -60,6 +64,7 @@ export const DRILL_TARGET_WORDS: Record<
     notRemoved: (flags) =>
       `its copy could not be removed: the next \`${drillCommandText(flags)}\` removes it first`,
     failedHint: FIX_IT,
+    databasesOnly: true,
   },
   computer: {
     proves: (app, health) =>
@@ -83,6 +88,17 @@ export const DRILL_TARGET_WORDS: Record<
     logged: (flags) => `\`opscrew logs${flags}\` shows the agent's lines`,
     notRemoved: () => "the drill database could not be emptied: the next drill empties it first",
     failedHint: FIX_IT,
+  },
+  cluster: {
+    proves: () =>
+      "each database's dump loads into a throwaway server in your cluster that could reach nothing, and holds its tables; the app itself wasn't started",
+    logged: () => "the audit log on the computer that ran it has each drill's line",
+    notRemoved: (flags) =>
+      `its copy could not be removed: run \`${drillCommandText(flags, { remove: true })}\``,
+    failedHint: FIX_IT,
+    databasesOnly: true,
+    notCutOff:
+      "The drill ended before it opened the data: its pod could still reach the place of the copies after a minute. Your cluster doesn't enforce network policies, or a policy of yours lets that pod out. So the snapshot wasn't tested. Turn the enforcement on (your cluster's network plugin says how), then run the drill again.",
   },
 };
 
@@ -145,7 +161,8 @@ export function drillSummary(record: DrillRecord, o: DrillWords): string {
   const reason = record.reason ?? "";
   switch (record.result) {
     case "healthy": {
-      if (o.target === "swarm") return `${snapshot} restored, and its databases hold their tables.`;
+      if (DRILL_TARGET_WORDS[o.target ?? "server"].databasesOnly === true)
+        return `${snapshot} restored, and its databases hold their tables.`;
       const state = record.health?.state === "healthy" ? "became healthy" : "started";
       return `${snapshot} restored, and the app ${state} on it${healthWords(record.health)}, with no internet and without your production .env.`;
     }
@@ -173,7 +190,10 @@ export function drillSummary(record: DrillRecord, o: DrillWords): string {
         case "gone":
           return `That snapshot's version of the app is gone: its image is not on the machine, and its login could not pull it. Run \`${drillCommandText(o.flags, { ...id, allowOtherVersion: true })}\` to drill the snapshot with today's version.${o.guessedImage === undefined ? "" : ` OpsCrew looked for ${o.guessedImage}: if your GitLab's registry has another address, set cicd.registryHost in the plan to it instead, then run the drill again.`}`;
         case "network":
-          return "The copy's network was not cut off from the internet, or one of its ports was published, so OpsCrew removed it at once, before any data went in.";
+          return (
+            DRILL_TARGET_WORDS[o.target ?? "server"].notCutOff ??
+            "The copy's network was not cut off from the internet, or one of its ports was published, so OpsCrew removed it at once, before any data went in."
+          );
         case "timeout":
           return `The drill ran past its ${DRILL_LIMIT_SECONDS / 60}-minute limit, so OpsCrew stopped it and removed the copy.`;
         case "leftovers":

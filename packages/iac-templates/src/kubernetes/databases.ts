@@ -46,6 +46,8 @@ export const K8S_DATABASE_LABEL = "opscrew.dev/database";
 
 /** What a cluster needs to know of a database besides its entry in the catalog. */
 interface KubernetesDatabase {
+  /** What its image starts by itself, for a server beside the one of the app. */
+  start: readonly string[];
   /** The user and group it runs as. They own its files, so a later image must keep them. */
   user: { runAsUser: number; runAsGroup: number };
   /** The folder of its data in the volume, which it makes itself and so owns. */
@@ -135,6 +137,7 @@ const POSTGRES_SWAP: DatabaseSwap = {
 /** The databases OpsCrew runs in a cluster, each proven there by a container test. */
 export const KUBERNETES_DATABASES: Readonly<Record<KubernetesDatabaseKind, KubernetesDatabase>> = {
   postgres: {
+    start: ["docker-entrypoint.sh", "postgres"],
     // `postgres` in the Alpine images. The Debian one (pgvector) calls 999 that, and runs as any
     // user: with 70 for all three, an extension that changes the image finds the files its own.
     user: { runAsUser: 70, runAsGroup: 70 },
@@ -179,7 +182,7 @@ export function kubernetesDatabaseFacts(service: PlanService): KubernetesDatabas
 }
 
 /** The environment of a database's containers that is no secret; the rest is in its Secret. */
-function plainEnvironment(plan: DeployPlan, service: PlanService, data: string) {
+export function databaseEnvironment(plan: DeployPlan, service: PlanService, data: string) {
   const secret = new Set(secretVariables(plan, service).map(({ variable }) => variable));
   const all = {
     ...serviceSpec(service.kind).environment(renderContext(plan, service, () => "")),
@@ -281,7 +284,7 @@ function renderDatabase(
   const nodeArch = facts.onlyOn?.(service);
   const shared = {
     image: databaseImageOf(service, images),
-    env: plainEnvironment(plan, service, `${mountPath}/${facts.dataFolder}`),
+    env: databaseEnvironment(plan, service, `${mountPath}/${facts.dataFolder}`),
     envFrom: [{ secretRef: { name } }],
     // The end of its log then says in the Pod's status why it stopped.
     terminationMessagePolicy: "FallbackToLogsOnError",

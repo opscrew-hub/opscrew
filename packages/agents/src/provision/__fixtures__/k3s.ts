@@ -95,8 +95,11 @@ export class K3s {
   }
 }
 
-/** Starts a cluster and waits until its node and its default storage class are there. */
-export async function startK3s(): Promise<K3s> {
+/**
+ * Starts a cluster and waits until its node and its default storage class are there. Without
+ * `enforcesPolicies` it takes network policies and does nothing with them, as many clusters do.
+ */
+export async function startK3s({ enforcesPolicies = true } = {}): Promise<K3s> {
   const name = `opscrew-k3s-${randomBytes(4).toString("hex")}`;
   const cluster = new K3s(name);
   const started = docker([
@@ -114,6 +117,7 @@ export async function startK3s(): Promise<K3s> {
     "--disable=traefik",
     "--disable=servicelb",
     "--disable=metrics-server",
+    ...(enforcesPolicies ? [] : ["--disable-network-policy"]),
   ]);
   if (started.code !== 0) throw new Error(`k3s didn't start: ${started.err}`);
   try {
