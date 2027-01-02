@@ -379,7 +379,7 @@ async function appEnvWith(plan: DeployPlan, values: Generated, dotenv: string): 
 }
 
 /**
- * `plan`'s staging environment, deployed: its servers (the app's, and `data`) running each
+ * `plan`'s environment, deployed: its servers (the app's, and `data`) running each
  * service on the catalog's start command, the app's settings with the values this computer keeps,
  * and GitHub. Approvals answer `answer` (all approved by default).
  */
@@ -389,7 +389,7 @@ async function world(
 ): Promise<World> {
   const handler = new ScriptedApprovalHandler(answer ?? (() => true));
   const deps = await createTestPhaseDeps({
-    environment: "staging",
+    ...(plan.environment === undefined ? {} : { environment: plan.environment.name }),
     approvalHandler: handler,
     runner: gitRemote(),
     clock: { now: () => NOW },
@@ -861,10 +861,14 @@ describe("rotateServices at a Git host without a pause of its own (#775)", () =>
       "forgejo-actions": { registry: "forgejo-registry" },
       "gitea-actions": { registry: "gitea-registry" },
       "azure-pipelines": { registry: "acr", registryHost: "acmeshop.azurecr.io" },
-      "bitbucket-pipelines": { registry: "docker-hub", registryHost: "docker.io" },
+      "bitbucket-pipelines": { registry: "docker-hub", registryHost: "docker.io/acme" },
     };
+    // Bitbucket's one pipeline file deploys production alone, whose secrets have no prefix.
+    const { environment, ...production } = base;
+    const prefix = id === "bitbucket" ? "OPSCREW_" : "OPSCREW_STAGING_";
     const plan = DeployPlanSchema.parse({
-      ...base,
+      ...production,
+      ...(id === "bitbucket" ? {} : { environment }),
       cicd: {
         ...base.cicd,
         provider,
@@ -888,7 +892,7 @@ describe("rotateServices at a Git host without a pause of its own (#775)", () =>
       const names = ["APP_ENV", "SERVICE_DB_ENV", "SERVICE_CACHE_ENV"];
       await writeFile(
         w.deps.paths.files.deploySecrets,
-        JSON.stringify({ repo: "acme/shop", names: names.map((n) => `OPSCREW_STAGING_${n}`) }),
+        JSON.stringify({ repo: "acme/shop", names: names.map((n) => `${prefix}${n}`) }),
       );
     }
     const run = (more: Partial<RotateServicesOptions> = {}) =>
@@ -901,14 +905,14 @@ describe("rotateServices at a Git host without a pause of its own (#775)", () =>
         sleep: async () => {},
         ...more,
       });
-    const stored = (name: string) => host.secrets.get(`OPSCREW_STAGING_${name}`);
-    return { w, host, store, run, stored, name: host.setup().platform.displayName };
+    const stored = (name: string) => host.secrets.get(`${prefix}${name}`);
+    return { w, prefix, host, store, run, stored, name: host.setup().platform.displayName };
   }
   /** The changes in the log, without what each host does besides and where it keeps a secret. */
   const changes = (w: World) =>
     w.log
       .filter((line) => line !== "restrict" && !line.startsWith("pipeline "))
-      .map((line) => line.replace(/^secret .*OPSCREW_STAGING_/, "secret "));
+      .map((line) => line.replace(/^secret .*OPSCREW_(STAGING_)?/, "secret "));
   const run1 = (status: string) => [
     { id: 1, status: status as "success", url: "https://git.example.com/1", ref: "main" },
   ];
@@ -916,7 +920,7 @@ describe("rotateServices at a Git host without a pause of its own (#775)", () =>
   it.each(HOSTS)(
     "holds the app from before %s's secrets change until the server is done",
     async (...at) => {
-      const { w, run, stored, name } = await hosted(at);
+      const { w, prefix, run, stored, name } = await hosted(at);
       const result = await run();
       expect(changes(w)).toEqual([
         "app hold",
@@ -935,7 +939,7 @@ describe("rotateServices at a Git host without a pause of its own (#775)", () =>
       const [request] = w.handler.requests;
       expect(request?.planHash).toBe(result.hash);
       expect(request?.details).toContain("the app is held on each server this changes");
-      expect(request?.details).toContain(`${name}'s secrets OPSCREW_STAGING_APP_ENV and`);
+      expect(request?.details).toContain(`${name}'s secrets ${prefix}APP_ENV and`);
       expect(request?.details).not.toContain("GitHub");
       expectNoValue(w, [w.old.dbPassword as string, fresh]);
     },

@@ -94,8 +94,8 @@ make sure yourself that no deploy runs.
 | `network`, `device:<name>`, `tunnel-token`, `state-passphrase`, `portainer`, `monitoring`, `beszel`, `controller-token`, `recovery-key`, and your own tokens that OpsCrew keeps no copy of at the Git host | Every host. |
 
 **What stops before anything changes:** `deploy-key` on Forgejo, Gitea and Bitbucket,
-`registry-token` on Bitbucket, services and app secrets in your Portainer or of a site without a server,
-and on all five hosts
+`registry-token` on the same three (GitLab's own registry needs no such token), services and app
+secrets in your Portainer or of a site without a server, and on all five hosts
 `access-token`, `edge-origin-token`, `data-key`, `unlock-key`, `storage-links`, `storage-sftp`, and
 what is there only with GitHub (`check-key`, `preview-key`, `preview-token`, `github`, `ghcr`, `ntfy`,
 `cloudflare-deploy`). For one of the app's own secrets, `npx opscrew values set <name>` stores a new

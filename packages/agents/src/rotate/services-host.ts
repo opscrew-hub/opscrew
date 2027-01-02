@@ -201,7 +201,12 @@ async function heldHost(
       });
     },
     limit: () => host.limit(),
-    store: (secret, value) => host.store(deploySecretName(plan, secret), value),
+    store: async (secret, value) => {
+      if (deploySecretPlace(plan, secret).on === "server") {
+        throw new Error(`The app's server keeps ${secret}: it never goes to the Git host.`);
+      }
+      await host.store(deploySecretName(plan, secret), value);
+    },
     settled: async (run) => {
       // One that read the old secrets may not be listed yet.
       await sleep(LOOK_MS);
