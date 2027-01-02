@@ -195,7 +195,7 @@ describe("OVHcloud's cloud provider definition", () => {
       billing: { model: "hourly", counts: "second", setupFee: false },
       // Each with its gateway (2.00) and its public address (1.97).
       loadBalancer: {
-        pricesAsOf: "2027-01-01T00:00:00.000Z",
+        pricesAsOf: "2027-01-02T00:00:00.000Z",
         pricingSource: "https://www.ovhcloud.com/en-ie/public-cloud/prices/",
         monthly: { SMALL: 9.97, MEDIUM: 18.97, LARGE: 43.97, XL: 153.97 },
       },

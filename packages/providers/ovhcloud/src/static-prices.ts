@@ -70,10 +70,10 @@ export const STATIC_VOLUME_PRICING_SOURCE = "https://www.ovhcloud.com/en-ie/publ
  * Dated static published prices of a Public Cloud Load Balancer (net EUR a month, excl. VAT), each
  * with the gateway (S) and the floating IP its public address needs.
  *
- * Source: OVHcloud's public catalogue for the IE subsidiary, read 2027-01-01: sizes S 6.00, M 15.00,
+ * Source: OVHcloud's public catalogue for the IE subsidiary, read 2027-01-02: sizes S 6.00, M 15.00,
  * L 40.00 and XL 150.00, plus the gateway's 2.00 and the floating IP's 1.97.
  */
-export const STATIC_LB_PRICES_AS_OF = "2027-01-01T00:00:00.000Z";
+export const STATIC_LB_PRICES_AS_OF = "2027-01-02T00:00:00.000Z";
 export const STATIC_LB_PRICING_SOURCE = "https://www.ovhcloud.com/en-ie/public-cloud/prices/";
 export const STATIC_LB_PRICES_EUR: Readonly<Record<string, number>> = {
   SMALL: 9.97,

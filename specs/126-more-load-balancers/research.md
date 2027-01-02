@@ -417,6 +417,40 @@ Every resource these modules need is documented at the version pinned today, so 
 (v2.33.2), `scaleway_lb*`, `scaleway_instance_private_nic` (v2.49.0), `ovh_cloud_loadbalancer*`, `ovh_cloud_network_private_vrack*`, `ovh_cloud_gateway`,
 `ovh_cloud_floating_ip`, `ovh_cloud_key_manager_secret` (v2.25.0), `linode_nodebalancer*` (v4.10.0), `upcloud_loadbalancer*` (v5.49.0).
 
+### R22. What building Scaleway and OVHcloud added (T12602)
+
+Read on 2027-01-02. "Recorded" means: seen by running the pinned Terraform provider against a local stand-in.
+
+- **OVHcloud, one network or two.** A public address needs a gateway in the balancer's network [OV-6]. In the servers' own
+  network that gateway would be a second way out for every server, so the balancer has a network of its own
+  (`10.126.2.0/24`) and only its members' subnet is the servers' (`10.126.1.0/24`). The API says of `gatewayIp`:
+  "When omitted, the subnet has no gateway." [T-1]
+- **OVHcloud, telling the balancer apart.** The balancer's machines take addresses from the subnet's allocation pool, and no
+  single one is promised. The pool is the upper half of the servers' network and OpsCrew gives servers addresses from the
+  lower half, so the servers' firewalls admit the upper half.
+- **OVHcloud, the certificate.** The listener takes the Key Manager container's `container_ref` [T-2]. OVHcloud's published
+  API model doesn't list that field. A postcondition stops the plan before any change when it is missing.
+- **OVHcloud, the vRack.** New projects get one by themselves; an older project needs one ordered, free, and the project
+  added to it [J-3].
+- **OVHcloud, no volumes (recorded).** Version 2.25 reads a server without extra volumes back as `null`, so
+  `volume_ids = []` ends in "Provider produced inconsistent result after apply". The module now sends `null`.
+- **OVHcloud, in place (recorded).** A second network and a second security-group rule update the server and the group in
+  place. Turning the balancer off deletes only the balancer's own resources.
+- **Scaleway, the server.** The interface is `scaleway_instance_private_nic`, a resource of its own; the server's block in
+  the root doesn't change at all.
+- **Scaleway, the key's permissions.** `LoadBalancersFullAccess`, `VPCFullAccess`, `PrivateNetworksFullAccess`,
+  `IPAMFullAccess` [T-3]. The website refused the fetch; its source was read.
+- **Scaleway, the API.** Certificates and server checks by the types of Scaleway's own SDK [T-4].
+
+**Not shown by any document, so for a live test:** that OVHcloud's balancer takes the certificate and key as two plain-text
+PEM secrets, that a security group covers an interface added to a running server, how many addresses one Scaleway ACL rule
+takes (Cloudflare has 15 IPv4 ranges), what the standby machine's check reports there, and how long a replacement takes.
+
+- [T-1] https://eu.api.ovh.com/v2/publicCloud.json (OVHcloud's published API model)
+- [T-2] https://github.com/ovh/terraform-provider-ovh/blob/v2.25.0/docs/resources/cloud_loadbalancer_listener.md
+- [T-3] https://github.com/scaleway/docs-content (`permission-sets.mdx`)
+- [T-4] https://github.com/scaleway/scaleway-sdk-go (`api/lb/v1/lb_sdk.go`)
+
 ### Sources of part 4
 
 - [J-1] https://github.com/scaleway/docs-content/blob/main/pages/vpc/faq.mdx

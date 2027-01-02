@@ -185,10 +185,10 @@ export function staticScalewayOffers(location?: string): ComputeOffer[] {
  * Dated static published prices for Scaleway Load Balancers (net EUR a month, the same in every
  * zone), each with the flexible IPv4 address it needs (0.005 EUR an hour).
  *
- * Source: Scaleway's public product catalogue (`product_types=load_balancer`), read 2027-01-01:
+ * Source: Scaleway's public product catalogue (`product_types=load_balancer`), read 2027-01-02:
  * LB-S 0.0274, LB-GP-M 0.0575 and LB-GP-L 0.1027 EUR an hour x 730 hours, plus 3.65 EUR.
  */
-export const STATIC_LB_PRICES_AS_OF = "2027-01-01T00:00:00.000Z";
+export const STATIC_LB_PRICES_AS_OF = "2027-01-02T00:00:00.000Z";
 export const STATIC_LB_PRICING_SOURCE = "https://www.scaleway.com/en/pricing/network/";
 export const STATIC_LB_PRICES_EUR: Readonly<Record<string, number>> = {
   "LB-S": 23.65,

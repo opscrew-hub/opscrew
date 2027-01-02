@@ -236,6 +236,14 @@ price line in `plan.cost` before you approve any plan):
   - **DigitalOcean:** `$12/mo` per node for sizes `"1"` through `"6"` (`$12`–`$72/mo`, published
     rates as of 2026-12-30, excl. tax, from
     https://docs.digitalocean.com/products/networking/load-balancers/details/pricing/).
+  - **Scaleway:** `LB-S` €23.65/mo, `LB-GP-M` €45.63/mo, `LB-GP-L` €78.62/mo, each with the public
+    IPv4 address it needs (€3.65 of it; from Scaleway's public product catalogue, read 2027-01-02,
+    excl. VAT).
+  - **OVHcloud:** `SMALL` €9.97/mo, `MEDIUM` €18.97/mo, `LARGE` €43.97/mo, `XL` €153.97/mo, each
+    with the gateway and the floating IP its public address needs (€3.97 of it; from OVHcloud's
+    public catalogue for Ireland, read 2027-01-02, excl. VAT).
+
+  [Scaleway and OVHcloud](#scaleway-and-ovhcloud) below says what differs there.
 - **Refused clearly elsewhere:** All web copies must be on the same provider, `dns.provider` must
   be `cloudflare` with `dns.domain` set and `dns.proxied: true` (so Cloudflare terminates public
   TLS and OpsCrew uploads a Cloudflare Origin CA certificate to the load balancer), the server must
@@ -252,13 +260,15 @@ price line in `plan.cost` before you approve any plan):
     `TF_VAR_lb_probe_cidrs` (disclosed in the prepare approval note and never committed to git;
     override with `OPSCREW_LB_PROBE_IPV4`) so Run 2's direct HTTPS origin probe succeeds, and Run 2
     (`active`) drops that `/32` automatically when DNS cuts over.
+  - **Scaleway and OVHcloud (filtered to Cloudflare IPv4):** the same, with the load balancer's own
+    list of allowed addresses.
   - **Hetzner Cloud (no public LB source filtering — requires `security.httpAllowedFrom: any`):**
     Hetzner Cloud load balancers cannot filter public inbound source IP addresses (Hetzner Cloud
     Firewalls attach only to servers, not load balancers). That means **Hetzner's load balancer
     public address can be reached directly around Cloudflare**, bypassing Cloudflare's proxy and
     WAF. OpsCrew refuses `scaling.loadBalancer.kind: provider` on Hetzner unless you explicitly set
-    `security.httpAllowedFrom: any` in `opscrew/plan.yaml` to accept this; use DigitalOcean if you
-    require Cloudflare-only source filtering on a managed load balancer, or keep `kind: edge`.
+    `security.httpAllowedFrom: any` in `opscrew/plan.yaml` to accept this; use another provider above
+    if you require Cloudflare-only source filtering on a managed load balancer, or keep `kind: edge`.
 - **Front-server reverse proxy is skipped (no canary rollouts or HTTP Basic Auth):** Behind a
   managed load balancer, requests flow directly from the load balancer to each web server's
   `app-proxy:18090` over the private network and never pass through the front server's Caddy,
@@ -303,7 +313,8 @@ price line in `plan.cost` before you approve any plan):
        (hash-approved and recorded immediately; `--plan-only` prints the certificate plan and hash
        and stops before `tofu plan` until the certificate is uploaded), creates the load balancer
        and private-network/firewall attachments while DNS and front-server edge balancing stay on
-       `app`, installs Hetzner's `lb-private` `DOCKER-USER` filter on every web server, and pushes
+       `app`, installs the `lb-private` `DOCKER-USER` filter on every web server (on DigitalOcean the
+       cloud firewall does this), and pushes
        Compose files publishing port `18090`.
      - **Wait for your deploy workflow** to finish binding `app-proxy` on port `18090` on every web
        server.
@@ -321,7 +332,7 @@ price line in `plan.cost` before you approve any plan):
        TTL (5 minutes) to elapse.
      - **Run 2 (`edge`):** verifies the 5-minute drain window has elapsed and port `18090` is no
        longer bound on any web server, destroys the idle load balancer (with destroy confirmation),
-       removes Hetzner's `lb-private` filter, and deletes the uploaded origin certificate from your
+       removes the `lb-private` filter, and deletes the uploaded origin certificate from your
        provider.
 
 - **What still stops if `app` fails:** Moving visitors behind a managed load balancer keeps web
@@ -334,10 +345,10 @@ price line in `plan.cost` before you approve any plan):
   while `app` is down are not built yet.
 - **Autoscaling kept servers behind a managed load balancer:** `scaling.loadBalancer.kind: provider`
   works together with kept-server web autoscaling (`scaling.autoscale` with `poolMode: kept`) on
-  Hetzner and DigitalOcean, with **no provider API key on any server** and no OpenTofu state drift:
+  every provider above, with **no provider API key on any server** and no OpenTofu state drift:
   - **Health-check gate (`:18091`):** every web server's `app-proxy` runs a small second listener
-    on port `18091` (restricted to the load balancer by Hetzner's `DOCKER-USER` filter or
-    DigitalOcean's cloud firewall) that passes the app's own health check while the copy is in and
+    on port `18091` (restricted to the load balancer by the `DOCKER-USER` filter or, on
+    DigitalOcean, its cloud firewall) that passes the app's own health check while the copy is in and
     answers `503` while it is out. Visitor traffic stays on port `18090`.
   - **Safe in and out:** a copy opens its gate only after passing its health check. Before scaling
     in, its gate closes first, the autoscaler waits for the balancer's checks
@@ -352,21 +363,51 @@ price line in `plan.cost` before you approve any plan):
     copies and honors its usual cooldown before scaling in.
   - **Still refused:** servers on demand (`poolMode: on-demand`) behind a provider's load balancer,
     canary rollouts, and apps on a shared server (`target.shares`).
-  - **Not yet proved on a live provider balancer:** what Hetzner and DigitalOcean do with open
+  - **Not yet proved on a live provider balancer:** what each provider does with open
     connections (including WebSockets) when a target fails its health check, and what each provider
     does when every target is unhealthy, await a live balancer test.
 
 ```yaml
 security:
   httpAllowedFrom: any  # required on Hetzner (Hetzner LBs cannot filter public sources);
-                        # DigitalOcean supports default "edge" (Cloudflare-only LB firewall)
+                        # the others support the default "edge" (Cloudflare only)
 
 scaling:
   loadBalancer:
-    kind: provider    # "edge" ($0 default) or "provider" (Hetzner, DigitalOcean)
+    kind: provider    # "edge" ($0 default) or "provider"
     size: lb11        # optional provider size (refused for "edge")
     policy: least_conn
 ```
+
+### Scaleway and OVHcloud
+
+- **One more private network.** OpsCrew makes a private network for the app's servers
+  (`10.126.1.0/24`) and gives each web server a second network interface there. No server restarts,
+  and its public address stays. The network must be free of other uses, and every web server has to be
+  in the load balancer's region. When you go back to `kind: edge`, the load balancer goes and the
+  servers stay in the network, so nothing restarts then either; the network itself is free.
+- **On every web server,** the `DOCKER-USER` filter lets only the load balancer's addresses reach
+  ports `18090` and `18091`.
+- **Scaleway: three runs to turn it on.** A certificate belongs to one load balancer there, so the
+  first `opscrew provision` makes the load balancer, the second uploads the certificate through
+  Scaleway's API (its key is in no OpenTofu state) and opens port 443, and the third moves your domain
+  after your deploy workflow has run. Until the second, the load balancer answers nothing.
+- **Scaleway: a short gap when its machine fails.** A load balancer of these sizes is one machine.
+  When it fails, Scaleway starts a replacement that takes over the address; your site doesn't answer
+  until then. Scaleway doesn't say how long that takes.
+- **Scaleway: what the key needs.** Give your API key `LoadBalancersFullAccess`, `VPCFullAccess`,
+  `PrivateNetworksFullAccess` and `IPAMFullAccess` on the project as well.
+- **OVHcloud: OpsCrew sets up the new interface.** OVHcloud leaves that to you, so once the first
+  run has attached it, OpsCrew writes one network file on each web server, in a plan you approve by
+  its hash, one server at a time. It names the interface by its hardware address and gives it no
+  default route and no DNS server. OpsCrew then connects again over the server's public address; if
+  it can't within two minutes, the server takes the file back by itself.
+- **OVHcloud: the project needs a vRack.** New Public Cloud projects get one by themselves. For an
+  older one, order a vRack (free) in the OVHcloud control panel and add the project to it.
+- **OVHcloud: where the certificate is.** OpsCrew puts it in OVHcloud's Key Manager through the API,
+  and OpenTofu knows only its id.
+- **Not yet proved on a live account:** OpsCrew's tests run the real OpenTofu providers and recorded
+  answers, never these two providers' own load balancers.
 
 ## Canary and percentage rollouts (`opscrew canary`)
 
@@ -530,7 +571,7 @@ When a `promote` stopped before every server was done, or before its deploy fini
 
 When your app already runs stateless web copies in `app.servers` behind the front server's edge
 load balancer (`scaling.loadBalancer.kind: edge`) or a managed provider load balancer
-(`scaling.loadBalancer.kind: provider` on Hetzner or DigitalOcean), you can opt into OpsCrew's
+(`scaling.loadBalancer.kind: provider`), you can opt into OpsCrew's
 bounded autoscaling controller (`scaling.autoscale` in `opscrew/plan.yaml`).
 
 > **Version 1 saves no money:** Version 1 starts and stops app containers on the copy servers you
