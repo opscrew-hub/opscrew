@@ -4,6 +4,7 @@
  * didn't succeed. The app's server says all of it; no Git host is asked, and none shows it.
  */
 import { errorText, isUserFacingError, OpsCrewError } from "@opscrew/core";
+import { localImageBase } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
@@ -61,12 +62,17 @@ function lastRunLines(run: LastRun | undefined, flag: string): string[] {
   ];
 }
 
-function runningLine(facts: ReleaseFacts, version: ReleasedVersion): string {
+function runningLine(plan: DeployPlan, facts: ReleaseFacts, version: ReleasedVersion): string {
   const { started } = facts;
   if (started?.id === version.id) {
     return `  Running: ${versionWords(version)}, ${HOW[started.what]} ${formatUtc(started.at)}`;
   }
-  return `  Running: ${versionWords(version)}${started === undefined ? ", deployed by its pipeline before your first release" : ""}`;
+  if (started === undefined) {
+    return `  Running: ${versionWords(version)}, deployed by its pipeline before your first release`;
+  }
+  // Back to a pipeline and off it again: the last start noted there is an older one.
+  const pipelines = !facts.image.startsWith(localImageBase(plan));
+  return `  Running: ${versionWords(version)}${pipelines ? ", deployed by its pipeline" : ""}`;
 }
 
 /** Reads it as the deploy user, read-only. A server that can't be read is a line that says why. */
@@ -120,7 +126,7 @@ export async function releasedDeploys(
     const previous = previousOf(list);
     return {
       lines: [
-        runningLine(facts, running),
+        runningLine(plan, facts, running),
         previous === undefined
           ? "  Before it: none kept"
           : `  Before it: ${versionWords(previous)}${previous.builtAt === undefined ? ", whose image is gone, so a rollback can't start it" : ""}`,

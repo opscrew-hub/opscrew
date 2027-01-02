@@ -102,6 +102,10 @@ describe("the deploys in status where the user releases the app (123)", () => {
     const before = await w.report();
     expect(before.text).toContain("deployed by its pipeline before your first release");
     expect(before.text).toContain("Before it: none kept");
+    // Off its pipeline for the second time: what the first time left there isn't how this one started.
+    w.fakes.facts.started = `${AT} release ${versionId("b")}`;
+    w.fakes.facts.image = "registry.example/shop@sha256:x";
+    expect((await w.report()).text).toMatch(/deployed by its pipeline$/m);
     w.fakes.facts.image = "";
     w.fakes.versions = [];
     expect((await w.report()).text).toContain("Running: nothing was released yet.");

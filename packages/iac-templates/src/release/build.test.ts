@@ -362,7 +362,9 @@ describe.skipIf(!POSIX)("the server's shell", () => {
         '  case "$*" in',
         `    *Created*" ${id("1")}") return 1 ;;`,
         "    *Created*) echo 2027-01-02T03:04:05Z ;;",
-        `    *registry*) echo "${id("1")} ${old}" ;;`,
+        // A GitHub workflow's image has no label with its commit.
+        `    *Labels*registry*) echo "${id("1")} " ;;`,
+        `    *registry*) echo "${id("1")}" ;;`,
         '    *) _last="${*##*sha256-}"; echo "sha256:$_last" ;;',
         "  esac",
         "}",
@@ -392,9 +394,11 @@ describe.skipIf(!POSIX)("the server's shell", () => {
           .split("\n")
           .slice(0, -1);
 
-      writeFileSync(join(folder, ".env"), "APP_IMAGE=registry.example.com/shop@sha256:x\n");
+      const pipelines = "registry.example.com/shop@sha256:x";
+      writeFileSync(join(folder, ".env"), `APP_IMAGE=${pipelines}\n`);
+      shell([noteDeployedScript(plan, pipelines, old)]);
       // Nothing was released yet, so nothing says whose files run.
-      expect(versions()).toEqual([`running=${id("1")} ${old}`]);
+      expect(versions()).toEqual([`running=${id("1")}`]);
       starts({ ...run({ id: id("2") }), commit: one }, "2");
       starts({ ...run({ id: id("3") }), commit: two }, "3");
       const back: ReleaseRun["start"] = { what: "rollback", commit: one };
@@ -402,9 +406,9 @@ describe.skipIf(!POSIX)("the server's shell", () => {
       const sum = spawnSync("sha256sum", { input: "echo two\n", encoding: "utf8" }).stdout;
       // The version gone back to keeps its place, so the next one back is the one before it.
       expect(versions().map((line) => line.replace(/ \d{10} /, " "))).toEqual([
+        `running=${id("2")}`,
         `files=${two}`,
         `script=${sum.slice(0, 64)}`,
-        `running=${id("2")}`,
         `version=${id("3")} release ${two} 2027-01-02T03:04:05Z Two`,
         `version=${id("2")} release ${one} 2027-01-02T03:04:05Z One | and a half`,
         `version=${id("1")} before ${old} - A pipeline's`,
@@ -412,6 +416,14 @@ describe.skipIf(!POSIX)("the server's shell", () => {
       expect(shell([releasedFileScript(plan, one, "opscrew/runtime/release.sh")])).toBe(
         "echo one\n",
       );
+
+      // A pipeline deployed since: the files kept here are an older version's, not the running one's.
+      writeFileSync(join(folder, ".env"), `APP_IMAGE=${pipelines}\n`);
+      const since = versions();
+      expect(since[0]).toBe(`running=${id("1")}`);
+      expect(since.join("\n")).not.toMatch(/^(?:files|script)=/m);
+      starts({ ...run({ id: id("4") }), commit: two }, "4");
+      expect(versions()).toContain(`files=${two}`);
     });
   });
 });
@@ -475,7 +487,9 @@ describe("a release's run on the server", () => {
     expect(script).toContain("The server no longer has that version'\\''s image, so nothing");
     // The deployment files that run now, not the earlier version's.
     expect(script).toContain(`git read-tree ${COMMIT} && `);
-    expect(script).toContain(`'%s\\n' ${"a".repeat(40)} > /srv/apps/shop/.opscrew-release/run/commit`);
+    expect(script).toContain(
+      `'%s\\n' ${"a".repeat(40)} > /srv/apps/shop/.opscrew-release/run/commit`,
+    );
     expect(script).toContain("'%s\\n' rollback > /srv/apps/shop/.opscrew-release/run/what");
     expect(releaseStartScript(plan, { ...run({ id }), start: { what: "again" } })).toContain(
       'release.sh\' deploy "$IMAGE_ID"',

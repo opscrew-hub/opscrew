@@ -127,11 +127,11 @@ export function releaseFactsScript(plan: DeployPlan): string {
 }
 
 /**
- * Prints what a rollback or another start can go by: `files`, the commit whose deployment files run, and
- * `script`, the SHA-256 of its release script, both absent before the first release; `running`, the
- * running image's id; then a line `version=<id> <time> <kind> <commit or -> <built, or - when the image
- * is gone> <the commit's first line>` for each version, the newest start first, each once by its newest
- * release.
+ * Prints what a rollback or another start can go by: `running`, the running image's id; `files`, the
+ * commit whose deployment files it runs with, and `script`, the SHA-256 of its release script, both
+ * absent while the last start noted here isn't the running version's, such as a pipeline's since; then
+ * a line `version=<id> <time> <kind> <commit or -> <built, or - when the image is gone> <the commit's
+ * first line>` for each version, the newest start first, each once by its newest release.
  */
 export function releaseVersionsScript(plan: DeployPlan): string {
   const git = `git --git-dir=${releaseRepository(plan)}`;
@@ -139,12 +139,13 @@ export function releaseVersionsScript(plan: DeployPlan): string {
   return [
     "set -u",
     "export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_NO_REPLACE_OBJECTS=1",
-    `if ${git} cat-file -e ${shellQuote(script)} 2> /dev/null; then`,
+    `image="$(sed -n 's/^APP_IMAGE=//p' ${appDir(plan)}/.env 2> /dev/null | head -n 1)"`,
+    "running=",
+    `if [ -n "$image" ]; then running="$(docker image inspect --format '{{.Id}}' "$image" 2> /dev/null || true)"; echo "running=$running"; fi`,
+    `if [ -n "$running" ] && [ "$(tail -n 1 ${appDir(plan)}/${HISTORY} 2> /dev/null | cut -d ' ' -f 3)" = "$running" ] && ${git} cat-file -e ${shellQuote(script)} 2> /dev/null; then`,
     `  echo "files=$(${git} rev-parse --verify --quiet ${RUNNING_REF})"`,
     `  echo "script=$(${git} show ${shellQuote(script)} | sha256sum | cut -d ' ' -f 1)"`,
     "fi",
-    `image="$(sed -n 's/^APP_IMAGE=//p' ${appDir(plan)}/.env 2> /dev/null | head -n 1)"`,
-    `if [ -n "$image" ]; then echo "running=$(docker image inspect --format '{{.Id}}' "$image" 2> /dev/null || true)"; fi`,
     // By its newest release: a version that was only gone back to keeps its place.
     `awk 'NF >= 4 { kept = ($2 == "release" || $2 == "before") ? NR : 0; if (kept || !($3 in at)) { at[$3] = NR; line[$3] = $0 } } END { for (id in at) print at[id], line[id] }' ${appDir(plan)}/${HISTORY} 2> /dev/null | sort -rn | cut -d ' ' -f 2- | while read -r time kind id commit _; do`,
     '  case "$id" in sha256:*) ;; *) continue ;; esac',
@@ -226,9 +227,12 @@ export function commitFilesLines(repository: string, commit: string): string[] {
 /** Notes in `$_ran` the version that runs before the run starts another: its id and its commit or `-`. */
 function runsBeforeLines(plan: DeployPlan): string[] {
   return [
-    `_ran="$(sed -n 's/^APP_IMAGE=//p' ${appDir(plan)}/.env 2> /dev/null | head -n 1)"`,
-    `if [ -n "$_ran" ]; then _ran="$(docker image inspect --format '{{.Id}} {{index .Config.Labels "${COMMIT_LABEL}"}}' "$_ran" 2> /dev/null || true)"; fi`,
-    'case "$_ran" in sha256:*" "?*) ;; sha256:*) _ran="${_ran%% *} -" ;; *) _ran= ;; esac',
+    "_ran=",
+    `_was="$(sed -n 's/^APP_IMAGE=//p' ${appDir(plan)}/.env 2> /dev/null | head -n 1)"`,
+    `if [ -n "$_was" ]; then _ran="$(docker image inspect --format '{{.Id}} {{index .Config.Labels "${COMMIT_LABEL}"}}' "$_was" 2> /dev/null || true)"; fi`,
+    "_commit=-",
+    `if read -r _noted _of 2> /dev/null < ${appDir(plan)}/${DEPLOYED} && [ "$_noted" = "$_was" ]; then _commit="$_of"; fi`,
+    'case "$_ran" in sha256:*" "?*) ;; sha256:*) _ran="${_ran%% *} $_commit" ;; *) _ran= ;; esac',
   ];
 }
 
