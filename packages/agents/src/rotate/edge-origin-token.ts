@@ -84,9 +84,9 @@ import type { RotationEngineOptions } from "./infra";
 import { platformHost, platformSecretsText } from "./platform-host";
 import { assertValuesCurrent, recordRotation } from "./record";
 import {
-  endLeftHold,
   heldDeploysText,
   leftHold,
+  leftHoldEnded,
   lookAtDeploys,
   withDeploysHeld,
 } from "./services-host";
@@ -206,10 +206,10 @@ export async function rotateEdgeOriginToken(
   const shell = options.remote === undefined ? {} : { remote: options.remote };
   const named = { name: "edge-origin-token", again: command } as const;
   if (!usesSharedOriginHeader(plan)) {
-    const ended = await endLeftHold(deps, plan, options, named, shell);
+    const ended = await leftHoldEnded(deps, plan, options, named, shell);
     throw new OpsCrewError(
       "INVALID_INPUT",
-      `This environment does not use a shared-header edge provider, so there is no edge-origin-token to rotate. ${ended ?? "Nothing was changed."}`,
+      `This environment does not use a shared-header edge provider, so there is no edge-origin-token to rotate. ${ended}`,
     );
   }
   const isAwsEc2CloudFront = hasCloudFront(plan.target);

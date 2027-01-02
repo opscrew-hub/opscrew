@@ -1045,10 +1045,10 @@ describe("rotateAccessToken", () => {
   });
 
   it.each([
-    ["runs when it begins", (_w: World) => true, ["github pause", "github resume"]],
+    ["runs when it begins", (_w: World): boolean => true, ["github pause", "github resume"]],
     [
       "starts between the pause and the hold",
-      (w: World) => w.hold.line !== undefined,
+      (w: World): boolean => w.hold.line !== undefined,
       ["github pause", "app hold", "app release", "github resume"],
     ],
   ] as const)(
@@ -1248,6 +1248,16 @@ describe("rotateAccessToken", () => {
     expect(error.message).toContain("has no Cloudflare Access service token");
     expect(error.message).toContain("OpsCrew ended that, and changed nothing else.");
     expect(hold.line).toBeUndefined();
+
+    // A server that doesn't answer hides neither the reason nor that a hold may be left.
+    hold.line = "rotation access-token";
+    hold.answer = () => ({ exitCode: 255, stdout: "", stderr: "no route to host" });
+    const unread = await failure(
+      rotateAccessToken(w.deps, open, { ...rest, platform: host.setup() }),
+    );
+    expect(unread.message).toContain("has no Cloudflare Access service token");
+    expect(unread.message).toContain("Nothing was changed. If an earlier run");
+    expect(unread.message).toContain("could not look for one now");
     expect(engine.applied).toHaveLength(1);
   });
 

@@ -12,6 +12,7 @@
  */
 import {
   durationText,
+  errorMessage,
   HOLD_FILE,
   listText,
   type NamedRotation,
@@ -413,6 +414,19 @@ export async function endLeftHold(
   if (left === undefined) return undefined;
   await left.end();
   return "An earlier run of this rotation still kept the app's deploys away. OpsCrew ended that, and changed nothing else.";
+}
+
+/**
+ * {@link endLeftHold} for the refusal of a credential the environment hasn't: what OpsCrew did or
+ * didn't change. A server that doesn't answer never hides why the credential can't be rotated.
+ */
+export async function leftHoldEnded(...args: Parameters<typeof endLeftHold>): Promise<string> {
+  try {
+    return (await endLeftHold(...args)) ?? "Nothing was changed.";
+  } catch (error) {
+    const reason = errorMessage(error).replace(/\.$/, "");
+    return `Nothing was changed. If an earlier run of this rotation stopped, run this command again later to end its hold on the app's deploys; OpsCrew could not look for one now: ${reason}.`;
+  }
 }
 
 /** A rotation of what the deploys read at the Git host, and no server's values. */

@@ -126,7 +126,13 @@ import {
 import { platformHost, platformSecretsText } from "./platform-host";
 import { previewGateConnectors } from "./previews";
 import { assertValuesCurrent, credentialsRecordFile, recordRotation } from "./record";
-import { endLeftHold, heldDeploysText, lookAtDeploys, withDeploysHeld } from "./services-host";
+import {
+  endLeftHold,
+  heldDeploysText,
+  leftHoldEnded,
+  lookAtDeploys,
+  withDeploysHeld,
+} from "./services-host";
 
 /** The engine a rotation plans with. */
 export interface RotationEngineOptions {
@@ -739,10 +745,10 @@ export async function rotateAccessToken(
   const address = accessTokenAddress(plan);
   if (address === undefined) {
     const named = { name: "access-token", again } as const;
-    const ended = await endLeftHold(deps, plan, services, named, services);
+    const ended = await leftHoldEnded(deps, plan, services, named, services);
     throw new OpsCrewError(
       "INVALID_INPUT",
-      `${environment} has no Cloudflare Access service token: its deploy reaches no server or webhook through Access. ${ended ?? "Nothing was changed."}`,
+      `${environment} has no Cloudflare Access service token: its deploy reaches no server or webhook through Access. ${ended}`,
       { hint: `\`opscrew rotate${flags}\` lists what can be rotated.` },
     );
   }
