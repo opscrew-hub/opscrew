@@ -141,7 +141,7 @@ import { removeDeploymentRecords, removeNamesBeforeEdge, withoutNames } from "./
 import { destroyKubernetes } from "./kubernetes";
 import { mailDnsRemovalText, planMailDnsRemoval, removeMailDns, withoutMailDns } from "./mail-dns";
 import { leaveSharedMonitoring, requireNoMonitoringSenders } from "./monitoring";
-import { deletesItsServer, destroyOwnServer, offsiteCopiesStay } from "./own";
+import { deletesItsData, destroyOwnServer, offsiteCopiesStay } from "./own";
 import { destroyOwnSwarm } from "./own-swarm";
 import { destroyCommands, poolScriptLine, removePoolOnly } from "./pool";
 import { destroyPortainer } from "./portainer";
@@ -766,7 +766,7 @@ async function destroyDeployment(
     ["own", "portainer"].includes(plan.target.provider) &&
     options.deleteData !== true &&
     options.moved !== true &&
-    !deletesItsServer(plan);
+    !deletesItsData(plan);
   if (dataStays) {
     const rotation = await readPendingRotation(deps);
     if (rotation !== undefined && rotationBegan(rotation)) {

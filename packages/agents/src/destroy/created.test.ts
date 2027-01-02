@@ -44,7 +44,7 @@ import {
   publicOutputs,
   ScriptedApprovalHandler,
 } from "../testing";
-import { createdDataLoss, previewsRemovalIntro } from "./own";
+import { createdDataLoss, deletesItsData, previewsRemovalIntro } from "./own";
 import { runDestroy } from "./run";
 import { confirmsRemovalByEmail, destroyConfirmPrompt } from "./texts";
 import type { DestroyOptions, DestroyPreview, DestroyServices } from "./types";
@@ -357,6 +357,12 @@ describe.skipIf(!findExecutable("git"))("opscrew destroy of an own server OpsCre
     });
     await destroy(p).run;
     expect(p.events).toContain("engine destroy");
+  });
+
+  it("is, when a database is on the user's own extra server, where it stays", () => {
+    expect(deletesItsData(createdPlan(ownPlan({ proxied: false }), CREATED))).toBe(true);
+    const split = createdPlan(nativeServersPlan({ host: "own", game: "mcserver" }).plan, CREATED);
+    expect(deletesItsData(split)).toBe(false);
   });
 
   it("finishes a run stopped after the VM's deletion without reaching the deleted VM", async () => {
