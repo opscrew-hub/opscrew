@@ -1177,9 +1177,9 @@ describe("feature 112 (T11203): autoscale.sh behind a provider load balancer (in
         AUTOSCALE_PROVIDER_LB_SCRIPT_VERSION,
       ],
     }).toEqual({
-      web: "WEBHASH",
-      workers: "WORKERSHASH",
-      pool: "POOLHASH",
+      web: "39e8f76625552d778e68ca48df80119f0d8dd61d2af443c7fc7d93022120db7f",
+      workers: "af1f9c220da03cb437dd88fde7f42d543359e27205eef3d84e0eb4211fc61e0c",
+      pool: "5c870e38902526a663e24817402c61ff8015eef3ae11cdeb195b5fc07990b4e1",
       versions: [21, 22, 23, 24],
     });
     expect(renderAutoscaleScript({ providerLb: true })).toContain(
