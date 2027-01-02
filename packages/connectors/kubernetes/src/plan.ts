@@ -939,6 +939,7 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
     preservedCiImages,
     hasDestroy: plan.prune.length > 0 || plan.action === "destroy",
     kept,
+    seen,
     ...(metricsAvailable !== undefined && { metricsAvailable }),
   };
 }

@@ -3,23 +3,27 @@
  * own workloads are in `../kubernetes/ops.test.ts`.
  */
 import type { NamespaceStatusSnapshot, ObservedDatabase } from "@opscrew/connector-kubernetes";
+import { ensureStateDir, generateAgeIdentity } from "@opscrew/core";
+import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { testKubernetesPlan } from "../testing";
-import { formatKubernetesStatusLines } from "./kubernetes";
+import { writeRecord } from "../secrets/store";
+import { createTestPhaseDeps, FakeK8sCluster, testKubernetesPlan } from "../testing";
+import { copyKeyLines, formatKubernetesStatusLines } from "./kubernetes";
+import { kubernetesHealth } from "./kubernetes-health";
 
 const plan = testKubernetesPlan({ database: { sizeGb: 10 }, deployed: true });
+const empty: NamespaceStatusSnapshot = {
+  namespace: "shop-prod",
+  app: "shop",
+  environment: "prod",
+  deployments: [],
+  pods: [],
+  hpas: [],
+  cronJobs: [],
+  warningEvents: [],
+};
 const said = (databases: ObservedDatabase[] | undefined, given = plan) => {
-  const snapshot: NamespaceStatusSnapshot = {
-    namespace: "shop-prod",
-    app: "shop",
-    environment: "prod",
-    deployments: [],
-    pods: [],
-    hpas: [],
-    cronJobs: [],
-    warningEvents: [],
-    ...(databases !== undefined && { databases }),
-  };
+  const snapshot = { ...empty, ...(databases !== undefined && { databases }) };
   return formatKubernetesStatusLines(given, snapshot).join("\n");
 };
 const ready: ObservedDatabase = {
@@ -74,5 +78,44 @@ describe("a database in `opscrew status`", () => {
     const without = testKubernetesPlan({ deployed: true });
     expect(said(undefined, without)).not.toContain("Databases");
     expect(said([], without)).not.toContain("Databases");
+  });
+});
+
+describe("an app a restore holds", () => {
+  it("is named as held, with how that ends, and not as down", () => {
+    const held = { ...empty, databases: [ready], held: true as const };
+    const text = formatKubernetesStatusLines(plan, held).join("\n");
+    expect(text).toContain("! A restore is replacing the app's data: its pods are stopped");
+    expect(text).toContain("`opscrew restore --undo` ends it.");
+    const { problems } = kubernetesHealth(held);
+    expect(problems).toEqual([expect.stringContaining("A restore is replacing the app's data")]);
+  });
+});
+
+describe("the key of the cluster's snapshots", () => {
+  it("is named when it isn't the recovery copy's any more", async () => {
+    const copied = DeployPlanSchema.parse({
+      ...plan,
+      snapshots: { offsite: { provider: "hetzner", bucket: "shop-backups", region: "fsn1" } },
+    });
+    const [old, current] = [generateAgeIdentity().recipient, generateAgeIdentity().recipient];
+    const deps = await createTestPhaseDeps();
+    await ensureStateDir(deps.paths);
+    const cluster = new FakeK8sCluster({ namespace: "shop-prod" });
+    cluster.put({
+      apiVersion: "v1",
+      kind: "Secret",
+      metadata: { name: "shop-offsite" },
+      data: { OPSCREW_OFFSITE_RECIPIENT: Buffer.from(old).toString("base64") },
+    });
+    const lines = () => copyKeyLines(deps, copied, cluster.createClient(), " --env staging");
+
+    await writeRecord(deps.paths, { recipients: [old] });
+    expect(await lines()).toEqual([]);
+    await writeRecord(deps.paths, { recipients: [current] });
+    const [line = ""] = await lines();
+    expect(line).toContain("Warning: the cluster encrypts the app's snapshots to the age key");
+    expect(line).toContain("`opscrew provision --env staging`");
+    expect(line).toContain("the snapshots made until then open only with it");
   });
 });

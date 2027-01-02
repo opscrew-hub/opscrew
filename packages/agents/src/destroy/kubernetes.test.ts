@@ -217,6 +217,20 @@ describe("destroy with a database in the namespace", () => {
     expect([has("PersistentVolumeClaim"), has("Secret")]).toEqual([false, false]);
   });
 
+  it("asks nothing while a restore holds the app", async () => {
+    const { has, destroy, cluster, handler } = await withDatabase();
+    const labels = cluster.get("apps/v1", "StatefulSet", DB)?.metadata.labels;
+    cluster.put({
+      apiVersion: "v1",
+      kind: "ConfigMap",
+      metadata: { name: "shop-hold", labels: { ...labels, "opscrew.dev/component": "hold" } },
+      data: { held: "restore" },
+    });
+    await expect(destroy({ deleteData: true })).rejects.toThrow("A restore holds shop (prod)");
+    expect(handler.requests).toEqual([]);
+    expect(has("PersistentVolumeClaim")).toBe(true);
+  });
+
   it("deletes nothing when the name isn't typed", async () => {
     const { has, destroy, cluster } = await withDatabase();
     await expect(destroy({ deleteData: true, confirm: async () => false })).rejects.toThrow(

@@ -95,7 +95,8 @@ export const BOOTSTRAP_ROLE_RULES: readonly K8sPolicyRule[] = [
 
 /**
  * What the role also needs for a database in the namespace (feature 125), only when the plan has
- * one: whoever holds these rights can delete its data.
+ * one: whoever holds these rights can delete its data. OpsCrew itself deletes a volume only with
+ * `opscrew destroy --delete-data`, after the app's name was typed, and a restore drill its own copy.
  */
 export const DATABASE_ROLE_RULES: readonly K8sPolicyRule[] = [
   {
@@ -364,6 +365,8 @@ export function renderBootstrapRbac(input: BootstrapRbacInput): string {
           "#",
           "# Includes StatefulSets and volumes, for the app's database in this namespace. The deploy",
           "# pipeline has the same rights, so whoever takes it over can delete the database's data.",
+          "# OpsCrew itself deletes a volume only when you run `opscrew destroy --delete-data` and type the",
+          "# app's name, or when a restore drill ends, which deletes the copy it made.",
         ]
       : []),
   ].join("\n");
