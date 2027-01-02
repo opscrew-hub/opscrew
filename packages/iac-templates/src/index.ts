@@ -178,7 +178,30 @@ export {
   releaseScriptPath,
   renderReleaseScript,
 } from "./release";
+export {
+  BUILD_DISK_MB,
+  BUILD_MEMORY_MB,
+  BUILD_RESERVE_MB,
+  buildTag,
+  loadImageCommand,
+  MIN_BUILD_MEMORY_MB,
+  NOT_SCANNED,
+  type ReleaseBuild,
+  releaseBuild,
+} from "./release/build";
 export { LOCAL_MARK, localImageBase } from "./release/local-image";
+export {
+  RELEASE_HOME,
+  RELEASE_REF,
+  type ReleaseRun,
+  releaseFactsScript,
+  releaseFollowScript,
+  releaseRepository,
+  releaseRepositoryScript,
+  releaseSeenScript,
+  releaseStartScript,
+  VALUES_END,
+} from "./release/run";
 export * from "./release-task";
 export * from "./render";
 export type { RubyBuiltApp } from "./ruby/dockerfile";
@@ -367,6 +390,7 @@ export {
   PIPELINES,
 } from "./workflow/git-hosts";
 export { dockerIgnoreRules } from "./workflow/ignore";
+export { scanArchiveArgs } from "./workflow/image-scan";
 export {
   isOidcClusterKind,
   K8S_CI_FIELD_MANAGER,

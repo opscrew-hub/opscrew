@@ -70,6 +70,7 @@ export {
   type JsRuntimeConfigInput,
   scanJsImage,
 } from "./js-runtime";
+export { SUPPORTED_LOCKFILES } from "./lockfiles";
 export {
   checkPhpRuntimeConfig,
   type PhpRuntimeConfigInput,

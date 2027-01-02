@@ -20,7 +20,11 @@ export interface NoRunnerFields {
     readonly swarm?: boolean | undefined;
     readonly shares?: { readonly app: string } | undefined;
   };
-  readonly app: { readonly build?: { readonly builder: string } | undefined };
+  readonly app: {
+    readonly build?:
+      | { readonly builder: string; readonly githubToken?: boolean | undefined }
+      | undefined;
+  };
   readonly servers?: readonly unknown[] | undefined;
   readonly scaling?:
     | {
@@ -108,6 +112,11 @@ export function noRunnerRefusals(plan: NoRunnerFields): string[] {
   } else if (!DOCKERFILE_BUILDERS.includes(builder)) {
     reasons.push(
       `can't be "none" with app.build.builder "${builder}" yet: a release builds the image from a Dockerfile with your computer's Docker; set app.build.builder to "own-dockerfile" and add a Dockerfile, or ${KEEP_PIPELINE}`,
+    );
+  }
+  if (plan.app.build?.githubToken === true) {
+    reasons.push(
+      `can't be "none" with app.build.githubToken: GitHub gives that token to a workflow's run only; take the packages from a registry your build can read with a secret of its own (an app.env entry with buildSecret), or ${KEEP_PIPELINE}`,
     );
   }
   if (environment?.previews !== undefined) {

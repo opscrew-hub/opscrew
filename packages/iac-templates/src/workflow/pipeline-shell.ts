@@ -27,7 +27,7 @@ import { shellQuote } from "../runtime/services";
 import { runtimeDir } from "../runtime-dir";
 import { tunnelMode } from "../tunnel";
 import { agentConnectionLines, agentUploadLines, agentVariables, withRunId } from "./agent";
-import { storedDeployValues } from "./deploy-values";
+import { deployJobValues } from "./deploy-values";
 import {
   COMMIT_LABEL,
   pipelineDeployedLines,
@@ -336,6 +336,59 @@ function runtimeUploadPaths(
   ];
 }
 
+/** A set of build values: the shell's test that there are any, and the commands that print them. */
+export interface BuildValues {
+  has: string;
+  print: string;
+}
+
+/**
+ * Adds the `NAME=value` lines of `env` to `"$@"` as build arguments, and those of `secrets` as
+ * BuildKit's secret mounts, through files in `$BUILD_SECRETS_DIR`. BuildKit's own settings stop it.
+ */
+export function buildValueLines(env: BuildValues, secrets?: BuildValues): string[] {
+  return [
+    `if ${env.has}; then`,
+    `  (umask 077 && (${env.print}) > "$BUILD_SECRETS_DIR/_env")`,
+    '  while IFS= read -r line || [ -n "$line" ]; do',
+    '    case "$line" in',
+    '      "" | "#"*) continue ;;',
+    "      *=*)",
+    '        arg_key="${line%%=*}"',
+    '        case "$arg_key" in',
+    '          "" | [0-9]* | *[!A-Za-z0-9_]*) echo "Invalid build arg name: $arg_key" >&2; exit 1 ;;',
+    `          BUILDKIT_*) echo "The build argument $arg_key is one of the build tool's own settings, so nothing was built. Remove it from the build's values." >&2; exit 1 ;;`,
+    "        esac",
+    '        set -- "$@" --build-arg "$line"',
+    "        ;;",
+    "    esac",
+    '  done < "$BUILD_SECRETS_DIR/_env"',
+    "fi",
+    ...(secrets === undefined
+      ? []
+      : [
+          `if ${secrets.has}; then`,
+          `  (umask 077 && (${secrets.print}) > "$BUILD_SECRETS_DIR/_secrets")`,
+          '  while IFS= read -r line || [ -n "$line" ]; do',
+          '    case "$line" in',
+          '      "" | "#"*) continue ;;',
+          "      *=*)",
+          '        secret_key="${line%%=*}"',
+          '        secret_val="${line#*=}"',
+          '        case "$secret_key" in',
+          '          "" | [0-9]* | *[!A-Za-z0-9_]*) echo "Invalid build secret name: $secret_key" >&2; exit 1 ;;',
+          "        esac",
+          '        (umask 077 && printf \'%s\' "$secret_val" > "$BUILD_SECRETS_DIR/$secret_key")',
+          '        chmod 600 "$BUILD_SECRETS_DIR/$secret_key"',
+          '        set -- "$@" --secret "id=$secret_key,src=$BUILD_SECRETS_DIR/$secret_key"',
+          "        ;;",
+          "    esac",
+          '  done < "$BUILD_SECRETS_DIR/_secrets"',
+          "fi",
+        ]),
+  ];
+}
+
 /**
  * The image's build, tagged `imageTag`: `OPSCREW_BUILD_ENV`'s lines as build arguments and
  * `OPSCREW_BUILD_SECRETS`' as BuildKit secret mounts, from files that are removed on exit, when
@@ -366,44 +419,12 @@ export function dockerBuildLines(
     `cleanup_build_secrets() { rm -rf "$BUILD_SECRETS_DIR";${onExit === undefined ? "" : ` ${onExit};`} }`,
     "trap cleanup_build_secrets EXIT",
     "set --",
-    `if [ -n "\${${buildEnvVar}:-}" ]; then`,
-    `  (umask 077 && (${readVar(buildEnvVar, files)}) > "$BUILD_SECRETS_DIR/_env")`,
-    '  while IFS= read -r line || [ -n "$line" ]; do',
-    '    case "$line" in',
-    '      "" | "#"*) continue ;;',
-    "      *=*)",
-    '        arg_key="${line%%=*}"',
-    '        case "$arg_key" in',
-    '          "" | [0-9]* | *[!A-Za-z0-9_]*) echo "Invalid build arg name: $arg_key" >&2; exit 1 ;;',
-    `          BUILDKIT_*) echo "The build argument $arg_key is one of the build tool's own settings, so nothing was built. Remove it from the build's values." >&2; exit 1 ;;`,
-    "        esac",
-    '        set -- "$@" --build-arg "$line"',
-    "        ;;",
-    "    esac",
-    '  done < "$BUILD_SECRETS_DIR/_env"',
-    "fi",
-    ...(readsSecrets
-      ? [
-          `if [ -n "\${${buildSecretsVar}:-}" ]; then`,
-          `  (umask 077 && (${readVar(buildSecretsVar, files)}) > "$BUILD_SECRETS_DIR/_secrets")`,
-          '  while IFS= read -r line || [ -n "$line" ]; do',
-          '    case "$line" in',
-          '      "" | "#"*) continue ;;',
-          "      *=*)",
-          '        secret_key="${line%%=*}"',
-          '        secret_val="${line#*=}"',
-          '        case "$secret_key" in',
-          '          "" | [0-9]* | *[!A-Za-z0-9_]*) echo "Invalid build secret name: $secret_key" >&2; exit 1 ;;',
-          "        esac",
-          '        (umask 077 && printf \'%s\' "$secret_val" > "$BUILD_SECRETS_DIR/$secret_key")',
-          '        chmod 600 "$BUILD_SECRETS_DIR/$secret_key"',
-          '        set -- "$@" --secret "id=$secret_key,src=$BUILD_SECRETS_DIR/$secret_key"',
-          "        ;;",
-          "    esac",
-          '  done < "$BUILD_SECRETS_DIR/_secrets"',
-          "fi",
-        ]
-      : []),
+    ...buildValueLines(
+      { has: `[ -n "\${${buildEnvVar}:-}" ]`, print: readVar(buildEnvVar, files) },
+      readsSecrets
+        ? { has: `[ -n "\${${buildSecretsVar}:-}" ]`, print: readVar(buildSecretsVar, files) }
+        : undefined,
+    ),
     ...encryptedBuildLines(plan, { stored: '[ -e "$BUILD_SECRETS_DIR/$_opscrew_name" ]' }),
     ...rebuildWhenFileChanged(plan),
     `docker build --pull -f ${shellQuote(dockerfile)} "$@"${commit === undefined ? "" : ` --label "${COMMIT_LABEL}=${commit}"`} -t "${imageTag}" ${shellQuote(context)}`,
@@ -596,7 +617,7 @@ export function serverSteps(
   const onSsh = (cmd: string) => `ssh $SSH_OPTS "deploy@$DEPLOY_HOST" '${cmd}'`;
   const onTarget = onServer ? onLocal : onSsh;
 
-  const stored = storedValues(plan, storedDeployValues(plan, ctx));
+  const stored = storedValues(plan, deployJobValues(plan, ctx));
   const takeStored = stored === undefined ? [] : [stored.take];
   const read = (name: string) => stored?.read(name) ?? readVar(name, o.files);
   const hasEncryptedEnv = plan.environment?.encryptedEnvFile !== undefined;

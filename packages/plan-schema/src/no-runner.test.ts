@@ -140,6 +140,17 @@ describe("what the first version can't release from the user's computer (123)", 
     expect(found).toContain('app.build.builder to "own-dockerfile"');
   });
 
+  it("refuses a build that reads the token GitHub gives a workflow", async () => {
+    const plan = await released();
+    const build = { builder: "own-dockerfile", githubToken: true };
+    const [found, ...more] = decided({ ...plan, app: { ...plan.app, build } });
+    expect(more).toEqual([]);
+    expect(found).toContain("app.build.githubToken");
+    expect(found).toContain("buildSecret");
+    const off = { ...build, githubToken: false };
+    expect(decided({ ...plan, app: { ...plan.app, build: off } })).toEqual([]);
+  });
+
   it("refuses files encrypted in the repository", async () => {
     for (const edit of [
       { encryptedEnvFile: "secrets.env" },

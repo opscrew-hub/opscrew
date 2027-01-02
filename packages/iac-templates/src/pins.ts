@@ -96,6 +96,10 @@ export const IMAGES = {
   trivy: {
     ref: "aquasec/trivy:0.75.0@sha256:af6acf9a6b85dfe389a1941505c0ce9efef52a4719635e1a962f022a3d855daa",
   },
+  /** Builds a release's image on its server, within a memory limit (read from Docker Hub 2027-01-02). */
+  buildkit: {
+    ref: "moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c",
+  },
   curl: {
     ref: "curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93",
   },
