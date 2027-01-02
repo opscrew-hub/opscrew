@@ -40,6 +40,7 @@ import {
 } from "../provision/portainer-flow";
 import type { ProvisionServices } from "../provision/types";
 import type { AppEnvironment } from "../shared/app-env";
+import { deployPauseOf } from "../shared/deploy-pause";
 import { gitClient } from "../shared/github";
 import { portainerClientFor } from "../shared/portainer-stacks";
 import { hidePortainerAddress } from "../shared/server-address";
@@ -397,14 +398,25 @@ export async function rotatePortainerServices(
             },
           );
         };
-        return withDeploysPausedUntilDone(
-          deps,
-          github,
-          plan,
-          provision,
-          options.undo === true ? rotation : { ...rotation, ready },
-          fn,
-        );
+        let began = false;
+        try {
+          return await withDeploysPausedUntilDone(
+            deps,
+            github,
+            plan,
+            provision,
+            options.undo === true ? rotation : { ...rotation, ready },
+            () => {
+              began = true;
+              return fn();
+            },
+          );
+        } catch (error) {
+          // With its pause gone too, nothing of it is left; one that stayed is its alone.
+          const paused = () => deployPauseOf(github, plan).catch(() => "unknown");
+          if (!began && (await paused()) === undefined) await rotation.onUnchanged?.();
+          throw error;
+        }
       },
       async startCommand(service) {
         const container = await containerOf(service);

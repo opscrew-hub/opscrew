@@ -762,7 +762,7 @@ describe.skipIf(!findExecutable("git"))("rotatePortainerServices", () => {
     const otherVersion = await failure(w.rotate(["db", "cache"]));
     expect(otherVersion.message).toContain("still runs on a start command from before");
     expect(otherVersion.hint).toBe(
-      "Put the plan back as it was when the rotation began and use the same version of OpsCrew, then run `opscrew rotate db cache` to finish it or `opscrew rotate db cache --undo` to put the old values back.",
+      "Put the plan back as it was when the rotation began, then run `opscrew rotate db cache` to finish it or `opscrew rotate db cache --undo` to put the old values back.",
     );
     w.docker.stale.clear();
     w.docker.running.delete("db");
@@ -873,7 +873,8 @@ describe.skipIf(!findExecutable("git"))("rotatePortainerServices", () => {
       }
       return true;
     });
-    deployed.value = "what the deploy left";
+    const stripe = fakeSecret("stripe-live-key", "given elsewhere");
+    deployed.value = stripe;
     const mutations = w.portainer.mutations().length;
     const error = await failure(w.rotate(["db"]));
     expect(error.code).toBe("PHASE_PRECONDITION");
@@ -881,8 +882,19 @@ describe.skipIf(!findExecutable("git"))("rotatePortainerServices", () => {
     expect(error.hint).toContain("`opscrew rotate db` again");
     expect(w.docker.execs).toEqual([]);
     expect(w.portainer.mutations()).toHaveLength(mutations);
-    // Nothing began, so the deploys go on.
+    // Nothing began: the deploys go on, and the rotation is only planned.
     expect(w.github.variables.get(DEPLOY_PAUSED_VARIABLE)).toBeUndefined();
+    const kept = JSON.parse(await readFile(pendingRotationFile(w.deps), "utf8"));
+    expect(kept.step).toBe("planned");
+
+    // This computer gets the value the app got elsewhere.
+    const env = join(w.root, "production.env");
+    await writeFile(env, (await readFile(env, "utf8")).replace(STRIPE, stripe));
+    const result = await w.rotate(["db"]);
+    const [first, second] = rotationRequests(w).map(({ planHash }) => planHash);
+    expect(second).toBe(result.hash);
+    expect(second).not.toBe(first);
+    expect(stackValue(w, "STRIPE_SECRET_KEY")).toBe(stripe);
   });
 
   it("applies the stack plan only under the approval bound to its hash", async () => {
@@ -1453,7 +1465,7 @@ describe.skipIf(!findExecutable("git"))("rotatePortainerServices on a Docker Swa
         // Nor does the hint for another version of OpsCrew offer it.
         w.docker.stale.add("cache");
         expect((await failure(w.rotate(["db", "cache"]))).hint).toBe(
-          "Put the plan back as it was when the rotation began and use the same version of OpsCrew, then run `opscrew rotate db cache` to finish it.",
+          "Put the plan back as it was when the rotation began, then run `opscrew rotate db cache` to finish it.",
         );
         w.docker.stale.clear();
         await w.rotate(["db", "cache"]);

@@ -57,6 +57,8 @@ const PendingRotationSchema = RotationValuesSchema.extend({
    * site's GitHub secrets (T2509).
    */
   target: z.enum(["portainer", "localhost", "own-swarm", "site"]).optional(),
+  /** The version of OpsCrew it began with; absent in one from before OpsCrew noted it (#775). */
+  version: z.string().optional(),
   /** The hash of the stack plan the rotation's approval covers, bound into `hash`. */
   stackPlanHash: z
     .string()
@@ -178,6 +180,33 @@ export const TARGET_WORDS: Readonly<Record<RotationTarget, string>> = {
 /** True when `a` and `b` name the same credentials, in any order. */
 export function sameNames(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && [...a].sort().join(" ") === [...b].sort().join(" ");
+}
+
+/** The last version of OpsCrew that noted no version in an unfinished rotation. */
+const LAST_UNNOTED = "0.2.18";
+
+/**
+ * How to go on with the unfinished rotation that began with another plan (`files`, in words) or
+ * version of OpsCrew and got to `step`: from "switched" on, it can no longer be undone.
+ */
+export async function asItBegan(
+  deps: Pick<PhaseDeps, "paths" | "redactor" | "version">,
+  again: string,
+  step: PendingRotation["step"],
+  files = "the plan",
+): Promise<string> {
+  const version = (await readPendingRotation(deps))?.version;
+  const same = version === deps.version;
+  const command = same
+    ? again
+    : again.replace(/^opscrew /, `npx opscrew@${version ?? LAST_UNNOTED} `);
+  const undo = step === "switched" ? "" : ` or \`${command} --undo\` to put the old values back`;
+  const which = same
+    ? ""
+    : version === undefined
+      ? ` It began with OpsCrew ${LAST_UNNOTED} or an older version: if this one stops the same way, use the one you had then.`
+      : ` It began with OpsCrew ${version}, and only that version can finish it.`;
+  return `Put ${files} back as it was when the rotation began, then run \`${command}\` to finish it${undo}.${which}`;
 }
 
 /** `opscrew rotate <names><flags>`: the command that rotates `names`, or goes on with it. */
