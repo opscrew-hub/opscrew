@@ -420,7 +420,7 @@ const KEPT_RUN = "run";
 /** What {@link valuesBackCommands} exits with when the kept copy is another run's: it changed nothing. */
 export const OTHER_RUN_VALUES = 3;
 
-/** What {@link valuesBackCommands} exits with when no copy is kept there: it changed nothing. */
+/** What {@link valuesBackCommands} exits with when no whole copy is kept there: it changed nothing. */
 export const NO_KEPT_VALUES = 4;
 
 /**
@@ -465,9 +465,9 @@ function putBack(from: string, to: string): string {
  * owner (gone when there was none), and `mask.re` as the union of the kept one and the current one
  * (Alloy follows the file, so it is written in place), which also masks values that already run
  * there, such as a copy's services'. The run's own decrypted files go ({@link forgetFilesCommands}).
- * It then removes the kept copy. A copy another run kept, or one
- * never finished, stays as it is ({@link OTHER_RUN_VALUES}), and without one nothing changes
- * ({@link NO_KEPT_VALUES}); what it could not put back stays there. A full disk stops neither
+ * It then removes the kept copy. A copy another run kept stays as it is ({@link OTHER_RUN_VALUES}).
+ * Without one nothing changes ({@link NO_KEPT_VALUES}), nor with one never finished (a full disk):
+ * the run that began it stopped there, before its files were put in place. What it could not put back stays there. A full disk stops neither
  * `app.env` nor the names, and leaves `mask.re` whole. A canary or move-waiting start
  * doesn't mark the switch, so it leaves its run's copy there: a later run that fails before its own
  * keep only warns that the copy is not its own, and changes nothing (accepted, #331's re-review).
@@ -479,6 +479,7 @@ export function valuesBackCommands(plan: DeployPlan): string[] {
     "set -u",
     `if [ ! -d ${appFolder(plan)}/${kept} ]; then exit ${NO_KEPT_VALUES}; fi`,
     `cd ${appFolder(plan)} || exit 1`,
+    `if [ ! -s ${kept}/${KEPT_RUN} ]; then exit ${NO_KEPT_VALUES}; fi`,
     `if [ -z "\${1:-}" ] || [ "$(cat ${kept}/${KEPT_RUN} 2> /dev/null)" != "$1" ]; then exit ${OTHER_RUN_VALUES}; fi`,
     ...PUT_OVER,
     `if [ -f ${kept}/app.env ]; then ${putBack(`${kept}/app.env`, "app.env")} || exit 1; else rm -f app.env || exit 1; fi`,

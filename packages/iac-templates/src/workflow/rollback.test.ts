@@ -2202,6 +2202,20 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
       expect(existsSync(appFile(".values.before"))).toBe(false);
     });
 
+    it("says nothing of another run's values when the disk filled up while this run kept them (#789)", () => {
+      const guarded = scripts(withMonitoring(plan));
+      writeFileSync(appFile("app.env"), "GREETING=hello");
+      mkdirSync(appFile(".values.before"), { recursive: true });
+      writeFileSync(appFile(".values.before/app.env"), "GREETI");
+      for (const record of [undefined, ""]) {
+        if (record !== undefined) writeFileSync(appFile(".values.before/run"), record);
+        const back = run(guarded.rollback, { STARTED: "skipped", UPLOAD: "failure" });
+        expect(back.status).toBe(1);
+        expect(back.output).toBe("");
+        expect(read("app.env")).toBe("GREETING=hello");
+      }
+    });
+
     it("puts back only the values its own run kept, when a step before the start failed (T7718)", () => {
       const guarded = scripts(withMonitoring(plan));
       const values = "GREETING=hello-from-before";
