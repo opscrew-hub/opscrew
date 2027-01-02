@@ -1158,6 +1158,31 @@ describe("rotateAccessToken", () => {
     },
   );
 
+  it.each(["github", "forgejo"] as const)(
+    "asks nothing before the app's first deploy, which makes the folder the hold is in (%s)",
+    async (id) => {
+      const { engine } = replaced();
+      const { w, run } =
+        id === "forgejo"
+          ? await onPlatform(id, tunnelOn("forgejo-actions", "github"), engine)
+          : await world(ownPlan({ access: "tunnel", deployed: true }), engine).then((at) => ({
+              w: at,
+              run: () => rotateAccessToken(at.deps, at.plan, services(at)),
+            }));
+      w.hold.folder = false;
+      const error = await failure(run());
+      expect(error.code).toBe("PHASE_PRECONDITION");
+      expect(error.message).toContain("shop was never deployed");
+      expect(error.message).toContain("Nothing was changed.");
+      expect(error.hint).toMatch(
+        /^Deploy the app first: run `opscrew provision`.*`opscrew rotate access-token` again\.$/,
+      );
+      expect(w.log).toEqual([]);
+      expect(w.handler.requests).toEqual([]);
+      expect(engine.applied).toEqual([]);
+    },
+  );
+
   it("keeps the hold when the host refuses a secret, and goes on under it when run again", async () => {
     const { engine } = replaced();
     const plan = tunnelOn("forgejo-actions", "github");

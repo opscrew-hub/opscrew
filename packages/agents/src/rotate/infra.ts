@@ -68,7 +68,7 @@ import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { requireNoUnmigratedRuntimeSwitch } from "../game-migrate/guard";
-import { moveShell } from "../move/shells";
+import { type MoveShell, moveShell } from "../move/shells";
 import { VPS_PROVIDERS } from "../providers";
 import { cloudflareTokenMissing, type GitHubSetup } from "../provision/credentials";
 import type { GitPlatformSetup } from "../provision/git-platform";
@@ -94,6 +94,7 @@ import {
 import type { ProvisionServices, SavedPlan } from "../provision/types";
 import { discardSaved, isDnsRecordCountMove } from "../retarget/plans";
 import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy";
+import { requireAppFolder } from "../shared/app-hold";
 import { PlanRefusedError, requestApproval } from "../shared/approvals";
 import {
   type EngineFactory,
@@ -660,7 +661,9 @@ async function accessOnGitHub(
   await lookAtDeploys(deps, plan, { github }, run);
   // A Portainer's deploy is its webhook's: no server of the app's has a hold to look at.
   const app =
-    plan.target.provider === "portainer" ? undefined : await accessServer(deps, plan, services);
+    plan.target.provider === "portainer"
+      ? undefined
+      : await accessServer(deps, plan, services, command.again);
   return {
     meanwhile: `${OLD_TOKEN_STOPS} kept away meanwhile. ${heldDeploysText({ github }, app !== undefined)} The app keeps answering.`,
     after:
@@ -673,9 +676,17 @@ async function accessOnGitHub(
   };
 }
 
-/** The app's server, whose hold a deploy looks at. */
-const accessServer = (deps: PhaseDeps, plan: DeployPlan, { remote }: AccessTokenServices) =>
-  moveShell(deps, plan, remote === undefined ? {} : { remote }, APP_SERVER);
+/** The app's server, whose hold a deploy looks at: refuses before the app's first deploy. */
+async function accessServer(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  { remote }: AccessTokenServices,
+  again: string,
+): Promise<MoveShell> {
+  const app = await moveShell(deps, plan, remote === undefined ? {} : { remote }, APP_SERVER);
+  await requireAppFolder(deps, app, plan, again);
+  return app;
+}
 
 /** On another Git host: the deploys stopped by the app's hold on its server. */
 async function accessOnPlatform(
@@ -690,7 +701,7 @@ async function accessOnPlatform(
   const host = await platformHost(deps, plan, setup, services.sleep);
   const at = { platform: setup };
   const unseen = await lookAtDeploys(deps, plan, at, named);
-  const app = await accessServer(deps, plan, services);
+  const app = await accessServer(deps, plan, services, command.again);
   const secrets = platformSecretsText(
     host,
     names.map((name) => deploySecretName(plan, name)),

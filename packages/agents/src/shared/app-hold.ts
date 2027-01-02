@@ -23,10 +23,12 @@ import {
   replaceNames,
   sha256Hex,
 } from "@opscrew/core";
+import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import { appDir, shellQuote } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
 import { benchmarkRunning, ServerBusyError } from "../benchmark/refusal";
 import type { PhaseDeps } from "../context";
+import { commandFlags } from "../environments/choice";
 import { failureDetail } from "../move/app-env";
 import type { MoveShell } from "../move/shells";
 import { closedRefusal } from "./closed";
@@ -244,6 +246,41 @@ export async function heldSince(
   const line = read.stdout.trim();
   const mine = lineOf(holder, "");
   return line.startsWith(mine) ? line.slice(mine.length) : undefined;
+}
+
+/**
+ * Before a hold's approval: refuses while the app has no folder on `shell`'s server yet, which its
+ * first deploy makes and a hold needs (read-only).
+ * @throws OpsCrewError `PHASE_PRECONDITION` without one, `COMMAND_FAILED` when the server can't say.
+ */
+export async function requireAppFolder(
+  deps: Pick<PhaseDeps, "paths">,
+  shell: MoveShell,
+  plan: DeployPlan,
+  again: string,
+): Promise<void> {
+  const read = await shell.remote.run("sh -s", {
+    input: `# opscrew: look for the app's folder\n[ -d ${appDir(plan)} ] || echo none\n`,
+    timeoutMs: 60_000,
+  });
+  if (read.exitCode !== 0 || read.timedOut === true) {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      `Could not look for the app's folder on ${serverWords(shell.name)}. Nothing was changed.`,
+      { hint: `Check that the server answers, then run \`${again}\` again.` },
+    );
+  }
+  if (read.stdout.trim() !== "none") return;
+  const { root, environment, app } = deps.paths;
+  const provision = `opscrew provision${await commandFlags(root, environment, app)}`;
+  const noun = gitPlatformByCicdProvider(plan.cicd.provider).texts.changeRequestNoun;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${plan.app.name} was never deployed: it has no folder on ${serverWords(shell.name)} yet, and this rotation keeps deploys away there. Nothing was changed.`,
+    {
+      hint: `Deploy the app first: run \`${provision}\`, merge its ${noun} and let the deploy end. Then run \`${again}\` again.`,
+    },
+  );
 }
 
 /** The longest run id a stopped marker takes. */

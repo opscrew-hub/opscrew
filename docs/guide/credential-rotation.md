@@ -101,6 +101,8 @@ its server the same way, from before the first change until the secrets have the
 only go forward: a run that stopped keeps the hold, and the same command finishes it. For
 `edge-origin-token` that has to be on the computer that began it, which alone has the new token; on
 another one the command stops before it changes anything and says what to do if that computer is lost.
+The hold is a file in the app's folder on the server, which the first deploy makes: before that, both
+stop without changing anything and ask you to deploy first.
 An app behind a
 tunnel that GitLab deploys from the server itself keeps no access token at GitLab, so there nothing
 waits. `edge-origin-token` exists only on Forgejo and Gitea, since the other three don't deploy an app

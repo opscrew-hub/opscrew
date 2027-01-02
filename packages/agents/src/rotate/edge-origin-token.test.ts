@@ -522,6 +522,22 @@ describe("third-party edge setup and zero-downtime edge-origin-token rotation (0
       expect(hold.line).toBe("rotation access-token");
     });
 
+    it("asks nothing before the app's first deploy, which makes the folder the hold is in", async () => {
+      const { deps, bunny, hold, run } = await onHost("forgejo");
+      hold.folder = false;
+      await expect(run()).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining("was never deployed"),
+        hint: expect.stringMatching(
+          /^Deploy the app first: run `opscrew provision`, merge its pull request .*`opscrew rotate edge-origin-token` again\.$/,
+        ),
+      });
+      expect(bunny.events).toEqual([]);
+      expect((deps.approvalHandler as ScriptedApprovalHandler).requests).toEqual([]);
+      expect(await readEdgeOriginToken(deps)).toEqual({ current: oldToken });
+      expect(existsSync(nextEdgeOriginTokenFile(deps))).toBe(false);
+    });
+
     it("changes nothing while something else holds the app", async () => {
       const { deps, bunny, hold, run } = await onHost("gitea");
       hold.line = `rotation ${"a".repeat(64)}`;

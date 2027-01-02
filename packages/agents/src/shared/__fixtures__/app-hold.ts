@@ -9,6 +9,8 @@ const ok = (stdout = ""): CommandResult => ({ exitCode: 0, stdout, stderr: "" })
 export class FakeHold {
   /** The hold's line (`""` is a restore's), unless nothing holds the app. */
   line: string | undefined;
+  /** The app has its folder there, which its first deploy makes. */
+  folder = true;
   /** The app counts as stopped (`.stopped`), by this marker's text. */
   stopped: string | undefined;
   /** The app's services that run there, as Docker says. */
@@ -28,6 +30,7 @@ export class FakeHold {
       const mine = /in '([^']+)'/.exec(input)?.[1] ?? "?";
       return ok(this.line?.startsWith(mine) === true ? `${this.line}\n` : "");
     }
+    if (input.includes("look for the app's folder")) return ok(this.folder ? "" : "none\n");
     if (input.includes("take the app's hold")) return this.take(input);
     if (input.includes("release the app's hold")) return this.release(input);
     return `${input}${command}`.includes("app-control.read") ? ok(this.reading()) : undefined;

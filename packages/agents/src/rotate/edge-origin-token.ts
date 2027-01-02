@@ -75,6 +75,7 @@ import {
 } from "../provision/server-secrets";
 import type { ProvisionServices } from "../provision/types";
 import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy";
+import { requireAppFolder } from "../shared/app-hold";
 import { generatedValuesFile } from "../shared/app-secrets";
 import { requestApproval } from "../shared/approvals";
 import { infrastructureOutputs } from "../shared/engine";
@@ -292,6 +293,7 @@ export async function rotateEdgeOriginToken(
     github === undefined && platform === undefined
       ? undefined
       : await moveShell(deps, plan, shell, APP_SERVER);
+  if (app !== undefined) await requireAppFolder(deps, app, plan, command);
   const left = app === undefined ? undefined : await leftHold(deps, plan, options, named, app);
   if (left !== undefined && existing.previous === undefined && !staged.begun) {
     throw new OpsCrewError(

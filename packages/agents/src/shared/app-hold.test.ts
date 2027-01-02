@@ -13,6 +13,7 @@ import {
   type Holder,
   heldSince,
   releaseHold,
+  requireAppFolder,
   stoppedBy,
   takeHold,
 } from "./app-hold";
@@ -85,6 +86,32 @@ describe.skipIf(!SH_AVAILABLE)("an operation's hold of the app", () => {
     await releaseHold(deps, s.shell, plan, promotion);
     expect(s.held()).toBeUndefined();
     await releaseHold(deps, s.shell, plan, promotion);
+  });
+
+  it("needs the app's folder, which its first deploy makes (#775)", async () => {
+    const at = { paths: { root: tmpdir(), environment: "prod" } } as Parameters<
+      typeof requireAppFolder
+    >[0];
+    const seen: string[] = [];
+    const test = (there: boolean, silent = false) => {
+      const s = server();
+      s.state.silent = silent;
+      const { run } = s.shell.remote;
+      const remote = {
+        ...s.shell.remote,
+        run: async (command: string, options?: { input?: string }) => {
+          const input = options?.input ?? "";
+          seen.push(input);
+          // The server's own folder of the app, or none.
+          return run(command, { input: there ? input.replace(/-d \S+/, "-d .") : input });
+        },
+      } as typeof s.shell.remote;
+      return requireAppFolder(at, { ...s.shell, remote }, plan, "opscrew rotate access-token");
+    };
+    await test(true);
+    await expect(test(false)).rejects.toThrow("shop was never deployed");
+    await expect(test(true, true)).rejects.toThrow("Could not look for the app's folder");
+    expect(seen[0]).toContain("[ -d /srv/apps/shop ]");
   });
 
   it("is one rotation's by its whole hash, as its rotate.sh writes it (#775)", async () => {
