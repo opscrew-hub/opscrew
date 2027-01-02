@@ -44,7 +44,9 @@ never on Windows.
   - **Owns:** `packages/agents/src/{status,drift,logs,rotate,rollback,destroy}/kubernetes*.ts`, with tests.
   - **Depends:** T12503.
   - **Accept:** FR-12506, FR-12511, FR-12512, D6's rotation, D10, D11. A rotation stopped at each step goes on or is undone.
-    A Pod on a lost node is reported and never force-deleted.
+    A Pod on a lost node is reported and never force-deleted. From #797's review: `destroy` and `drift` name the kept volume
+    and Secret, `destroy` no longer calls the database external, and the texts that point to `logs` and `status` are true.
+    The role has `delete` on volumes only because `destroy --delete-data` and the drill need it.
   - **Effort:** xhigh.
 
 ## Wave 2: the other databases
