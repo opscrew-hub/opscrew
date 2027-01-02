@@ -81,6 +81,29 @@ variable "public_ports" {
   }
 }
 
+variable "private_interface" {
+  description = "The server's interface in the app's private network behind a load balancer: the network's and the subnet's id, the network's region and the server's address; null for none."
+  type = object({
+    network_id = string
+    subnet_id  = string
+    location   = string
+    ip         = string
+  })
+  default = null
+}
+
+variable "load_balancer_cidr" {
+  description = "Addresses of the app's load balancer in the private network, which reach app-proxy on TCP 18090; null without a load balancer."
+  type        = string
+  default     = null
+}
+
+variable "load_balancer_health_port" {
+  description = "Further TCP port of the load balancer's health check (18091 with the health gate), for load_balancer_cidr only."
+  type        = number
+  default     = null
+}
+
 variable "volume_ids" {
   description = "Additional OVHcloud block storage volume IDs attached to this instance."
   type        = list(string)

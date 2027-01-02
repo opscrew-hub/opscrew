@@ -298,32 +298,38 @@ describe.skipIf(!findExecutable("git"))("a move from AWS to a server (feature 10
     },
   );
 
-  it("goes on or back from every cut of the window and the switch", {
-    timeout: 240_000,
-  }, async () => {
-    const whole = await ready();
-    whole.kill.seen.length = 0;
-    expect(await run(whole)).toMatchObject({ done: true });
-    const changes = [...whole.kill.seen];
-    expect(changes).toContain("stopApp");
-    for (const [i, change] of changes.entries()) {
-      for (const after of cutsOf(i, change)) {
-        const back = (i + Number(after)) % 2 === 0;
-        const where = `cut ${after ? "after" : "before"} ${change} (${i + 1} of ${changes.length}), then ${back ? "--abort" : "again"}`;
-        const h = await ready();
-        h.kill.seen.length = 0;
-        Object.assign(h.kill, { at: i + 1, after });
-        await run(h).catch(() => undefined);
-        expect(h.kill.dead, where).toBe(true);
-        revive(h);
-        const result = await (back ? abort(h) : run(h)).catch((e: Error) => e.message);
-        expect(result, where).toMatchObject({ done: true });
-        expect(h.clashes, where).toEqual([]);
-        if (back) atCloud(h, where);
-        else atServer(h, where);
+  // In two parts: together they come close to the time limit on GitHub's runners.
+  it.each([0, 1])(
+    "goes on or back from every cut of the window and the switch, part %i",
+    {
+      timeout: 240_000,
+    },
+    async (part) => {
+      const whole = await ready();
+      whole.kill.seen.length = 0;
+      expect(await run(whole)).toMatchObject({ done: true });
+      const changes = [...whole.kill.seen];
+      expect(changes).toContain("stopApp");
+      for (const [i, change] of changes.entries()) {
+        if (i % 2 !== part) continue;
+        for (const after of cutsOf(i, change)) {
+          const back = (i + Number(after)) % 2 === 0;
+          const where = `cut ${after ? "after" : "before"} ${change} (${i + 1} of ${changes.length}), then ${back ? "--abort" : "again"}`;
+          const h = await ready();
+          h.kill.seen.length = 0;
+          Object.assign(h.kill, { at: i + 1, after });
+          await run(h).catch(() => undefined);
+          expect(h.kill.dead, where).toBe(true);
+          revive(h);
+          const result = await (back ? abort(h) : run(h)).catch((e: Error) => e.message);
+          expect(result, where).toMatchObject({ done: true });
+          expect(h.clashes, where).toEqual([]);
+          if (back) atCloud(h, where);
+          else atServer(h, where);
+        }
       }
-    }
-  });
+    },
+  );
 
   it("ends from every cut of --abort and --finish", { timeout: 240_000 }, async () => {
     for (const [act, ended] of [

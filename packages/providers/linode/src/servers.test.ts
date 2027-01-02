@@ -145,7 +145,11 @@ describe("linodeServerApi", () => {
 
     await api.rebuild("123456", "private/77777");
     await api.powerOff("123456");
+    await api.powerOff("123456");
     await api.powerOn("123456");
+    await api.powerOn("123456");
+    // A server that is off or on already is left alone.
+    expect(calls.filter((call) => /(?:shutdown|boot)$/.test(call))).toHaveLength(2);
     await api.deleteSnapshot("private/77777");
     expect(calls).toContain("POST /v4/linode/instances/123456/shutdown");
     expect(calls).toContain("POST /v4/linode/instances/123456/boot");

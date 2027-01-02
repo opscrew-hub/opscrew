@@ -851,6 +851,9 @@ export const MAX_PREVIEW_VALUES_BYTES = 64 * 1024;
 /** Seconds before the server undoes an SSH or firewall change on its own. */
 export const DEFAULT_DEAD_MAN_SECONDS = 180;
 
+/** The longest a private interface's settings stay without a proven new login (feature 126). */
+export const PRIVATE_INTERFACE_DEAD_MAN_SECONDS = 120;
+
 /** First line of OpsCrew's sshd drop-in. */
 export const SSHD_HEADER =
   "# Managed by OpsCrew. `opscrew destroy --undo-host` puts the previous setting back.";

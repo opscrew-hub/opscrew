@@ -31,6 +31,9 @@ describe("Hetzner's declaration", () => {
         currency: "EUR",
         minHealthIntervalSeconds: 3,
         sourceFiltering: false,
+        checkPort: "own",
+        join: { restart: "none", interface: "automatic" },
+        certificate: "api",
       },
       controllerToken: {
         envVars: ["OPSCREW_CONTROLLER_HCLOUD_TOKEN"],

@@ -47,6 +47,9 @@ describe("DigitalOcean's declaration", () => {
         currency: "USD",
         minHealthIntervalSeconds: 3,
         sourceFiltering: true,
+        checkPort: "own",
+        join: { restart: "none", interface: "automatic" },
+        certificate: "api",
       },
       volume: {
         minGb: 1,

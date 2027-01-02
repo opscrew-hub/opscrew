@@ -22,8 +22,8 @@
 - **D4. The Pod.** Image, user and group, data folder, grace period, probes, memory and writable folders
   come from one table in `packages/iac-templates/src/kubernetes/databases.ts`, filled from the catalog's
   facts. Memory request equals limit. `fsGroupChangePolicy: OnRootMismatch`. A read-only root where the
-  container test passes with it. PostgreSQL's grace period is 120 seconds. Whether the runtime honours the
-  image's stop signal is settled by the container test, with a `preStop` if it doesn't.
+  container test passes with it. PostgreSQL's and Valkey's grace period is 120
+  seconds, MySQL's, MariaDB's and MongoDB's 300. Whether the runtime honours the image's stop signal is settled by the container test, with a `preStop` if it doesn't.
 - **D5. No PodDisruptionBudget.** One that blocks would stop the user's node upgrades. A drain restarts
   the database on another node, or leaves it Pending when its volume is tied to the old one. `status` says
   which.
@@ -31,6 +31,17 @@
   of ADR 0037 are created by the same scripts, from a ConfigMap. Rotation is a Job that changes the
   password inside the database, then the Secret, then the app's rollout. The old one works until then, as
   on a server. The user's etcd encryption is disclosed as in 111.
+  - **No new password crosses the Pods' network in the clear.** The user's computer works out what the
+    server stores and the Job sends that: PostgreSQL's SCRAM verifier, MongoDB's stored credentials,
+    Valkey's SHA-256. MySQL's and MariaDB's Job requires TLS; MySQL's client doesn't check the server's
+    certificate, so that protects against listening only. Valkey's own logins, the app's too, always send
+    the password as it is. The guide says both.
+  - **MongoDB:** no command takes ready-made credentials, and `updateUser` would send the password. So the
+    Job writes the user's one document in `admin.system.users`, although MongoDB advises its user commands
+    for that. It first checks that the document has the form this pinned version writes and refuses any
+    other, replaces the credentials of every mechanism, matches on the ones it read, writes with majority
+    and then proves over new connections that the new password works and the old one doesn't. The image is
+    pinned, so a changed form fails our container test first.
 - **D7. Snapshots are Jobs.** The CronJob's Pod has two steps that share an `emptyDir`: the dump with the
   database's own image, then encryption and upload with the images OpsCrew already pins for Portainer. It
   reuses the dump commands, file layout, manifest and retention of `offsite.ts` and

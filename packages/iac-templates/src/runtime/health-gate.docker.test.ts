@@ -114,6 +114,7 @@ const APP_SCRIPT = [
   'const http = require("node:http");',
   'process.on("SIGTERM", () => process.exit(0));',
   "http.createServer((req, res) => {",
+  '  if (process.env.HTTPS_ONLY && req.url !== "/up" && req.headers["x-forwarded-proto"] !== "https") { res.writeHead(301, { location: "https://shop.example.com" + req.url }); res.end(); return; }',
   '  if (req.url === "/api/health") { res.writeHead(200); res.end("healthy"); }',
   '  else { res.writeHead(200); res.end("served"); }',
   "}).listen(3000);",
@@ -229,6 +230,13 @@ describe.skipIf(SKIP !== undefined)("feature 112 (T11202): health-gate container
             mem_limit: "64m",
             networks: ["internal"],
           },
+          strict: {
+            image: IMAGES.nodeAlpine.ref,
+            command: ["node", "-e", APP_SCRIPT],
+            environment: { HTTPS_ONLY: "1" },
+            mem_limit: "64m",
+            networks: ["internal"],
+          },
           outsider: {
             image: IMAGES.busybox.ref,
             command: ["sleep", "300"],
@@ -250,21 +258,23 @@ describe.skipIf(SKIP !== undefined)("feature 112 (T11202): health-gate container
       const container = compose("ps", "-q", "proxy");
       expect(container).not.toBe("");
 
-      await until("kamal-proxy deploy", async () => {
-        compose(
-          "exec",
-          "-T",
-          "proxy",
-          "kamal-proxy",
-          "deploy",
-          "shop",
-          "--target",
-          "app:3000",
-          "--health-check-path",
-          "/api/health",
-        );
-        return true;
-      });
+      const serve = (target: string, healthPath: string) =>
+        until("kamal-proxy deploy", async () => {
+          compose(
+            "exec",
+            "-T",
+            "proxy",
+            "kamal-proxy",
+            "deploy",
+            "shop",
+            "--target",
+            `${target}:3000`,
+            "--health-check-path",
+            healthPath,
+          );
+          return true;
+        });
+      await serve("app", "/api/health");
 
       // PID 1 remains kamal-proxy.
       const pid1 = docker(["exec", container, "sh", "-c", "tr '\\0' ' ' < /proc/1/cmdline"]);
@@ -278,6 +288,15 @@ describe.skipIf(SKIP !== undefined)("feature 112 (T11202): health-gate container
       expect(inRes.body).toBe("healthy");
       const otherPathRes = await get(gatePort, "/orders", "shop.example.com");
       expect(otherPathRes.status).toBe(404);
+
+      // An app that sends plain HTTP to HTTPS is healthy too: a balancer takes no redirect for a 200.
+      await serve("strict", "/up");
+      expect((await get(proxyPort, "/api/health", "shop.example.com")).status).toBe(301);
+      expect(await get(gatePort, "/api/health", "shop.example.com")).toEqual({
+        status: 200,
+        body: "healthy",
+      });
+      await serve("app", "/api/health");
 
       // 2. Out under steady load through a health-polling mock LB (SC-11202, L7):
       //    Start a steady stream of requests across [copy (proxyPort), standby]. Write gate/out,

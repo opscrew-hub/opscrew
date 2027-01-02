@@ -54,6 +54,12 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (Omit<
       currency: "EUR",
       minHealthIntervalSeconds: 3,
       sourceFiltering: false,
+      checkPort: "own",
+      join: {
+        restart: "none",
+        interface: "automatic",
+      },
+      certificate: "api",
     },
     controllerToken: {
       envVars: ["OPSCREW_CONTROLLER_HCLOUD_TOKEN"],
@@ -90,6 +96,12 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (Omit<
       currency: "USD",
       minHealthIntervalSeconds: 3,
       sourceFiltering: true,
+      checkPort: "own",
+      join: {
+        restart: "none",
+        interface: "automatic",
+      },
+      certificate: "api",
     },
     controllerToken: {
       envVars: ["OPSCREW_CONTROLLER_DIGITALOCEAN_TOKEN"],
@@ -127,6 +139,20 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (Omit<
       commands: ["ovhcloud", "openstack"],
       configDirs: [],
     },
+    loadBalancer: {
+      defaultSize: "SMALL",
+      sizes: ["SMALL", "MEDIUM", "LARGE", "XL"],
+      priceKey: "ovhcloud-lb",
+      currency: "EUR",
+      minHealthIntervalSeconds: 5,
+      sourceFiltering: true,
+      checkPort: "own",
+      join: {
+        restart: "none",
+        interface: "host-plan",
+      },
+      certificate: "api",
+    },
     controllerToken: {
       envVars: ["OPSCREW_CONTROLLER_OVH_CLIENT_ID", "OPSCREW_CONTROLLER_OVH_CLIENT_SECRET", "OPSCREW_CONTROLLER_OVH_PROJECT_ID"],
     },
@@ -162,6 +188,21 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (Omit<
     agentPolicy: {
       commands: ["linode-cli"],
       configDirs: [],
+    },
+    loadBalancer: {
+      defaultSize: "common",
+      sizes: ["common"],
+      priceKey: "linode-nodebalancer",
+      currency: "USD",
+      minHealthIntervalSeconds: 6,
+      sourceFiltering: true,
+      checkPort: "traffic",
+      join: {
+        restart: "reboot",
+        interface: "automatic",
+        permanent: true,
+      },
+      certificate: "state",
     },
     controllerToken: {
       envVars: ["OPSCREW_CONTROLLER_LINODE_TOKEN"],
@@ -210,6 +251,21 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (Omit<
       commands: ["scw"],
       configDirs: ["scw"],
     },
+    loadBalancer: {
+      defaultSize: "LB-S",
+      sizes: ["LB-S", "LB-GP-M", "LB-GP-L"],
+      priceKey: "scaleway-lb",
+      currency: "EUR",
+      minHealthIntervalSeconds: 3,
+      sourceFiltering: true,
+      checkPort: "own",
+      join: {
+        restart: "none",
+        interface: "automatic",
+      },
+      certificate: "after-balancer",
+      failoverGap: true,
+    },
     controllerToken: {
       envVars: ["OPSCREW_CONTROLLER_SCW_SECRET_KEY", "OPSCREW_CONTROLLER_SCW_PROJECT_ID"],
     },
@@ -237,6 +293,20 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (Omit<
     agentPolicy: {
       commands: ["upctl"],
       configDirs: ["upctl.yaml"],
+    },
+    loadBalancer: {
+      defaultSize: "production-small",
+      sizes: ["production-small", "production-medium"],
+      priceKey: "upcloud-lb",
+      currency: "EUR",
+      minHealthIntervalSeconds: 5,
+      sourceFiltering: true,
+      checkPort: "traffic",
+      join: {
+        restart: "stop",
+        interface: "host-plan",
+      },
+      certificate: "api",
     },
     volume: {
       minGb: 1,

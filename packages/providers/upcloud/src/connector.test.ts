@@ -44,7 +44,10 @@ describe("upcloudConnector", () => {
       envVars: ["UPCLOUD_TOKEN"],
       description:
         "An UpCloud API token as UPCLOUD_TOKEN, made in UpCloud's control panel under Account → API tokens. A token can't be limited to some resources: it acts with the rights of the account that made it.",
-      scopes: ["a sub-account limited to servers and storage", "an expiry of 90 days or less"],
+      scopes: [
+        "a sub-account limited to servers and storage (and, for an app with a load balancer, load balancers and networks)",
+        "an expiry of 90 days or less",
+      ],
       createUrl: "https://hub.upcloud.com/account/api-tokens",
     });
   });

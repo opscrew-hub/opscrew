@@ -90,6 +90,28 @@ const ScalewayAvailabilityResponseSchema = z.object({
   ),
 });
 
+/** A load balancer's state (`ready` once it works). */
+const ScalewayLoadBalancerSchema = z.object({ id: z.string(), status: z.string() });
+
+/** One backend server's last health check (`unknown` until the first one). */
+const ScalewayBackendStatsSchema = z.object({
+  ip: z.string(),
+  last_health_check_status: z.string(),
+});
+export type ScalewayBackendStats = z.infer<typeof ScalewayBackendStatsSchema>;
+
+/** A load balancer's certificate; its key is never in an answer. */
+const ScalewayLbCertificateSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  status: z.string(),
+  /** SHA-1. */
+  fingerprint: z.string().optional(),
+  /** Why a certificate was refused. */
+  status_details: z.string().nullish(),
+});
+export type ScalewayLbCertificate = z.infer<typeof ScalewayLbCertificateSchema>;
+
 const ScalewayRetailPriceSchema = z.object({
   currency_code: z.string(),
   units: z.number(),
@@ -173,7 +195,12 @@ function backoffMs(attempt: number): number {
   return 500 * 2 ** attempt;
 }
 
-/** Typed HTTP client for Scaleway Instance API v1 and Product Catalog API v2alpha1. */
+/** A resource of the Load Balancer API in `zone`. */
+function lbPath(zone: string, kind: "lbs" | "certificates", id: string): string {
+  return `/lb/v1/zones/${encodeURIComponent(zone)}/${kind}/${encodeURIComponent(id)}`;
+}
+
+/** Typed HTTP client for Scaleway Instance API v1, Load Balancer API v1 and Product Catalog API v2alpha1. */
 export class ScalewayClient {
   readonly projectId: string | undefined;
   private readonly secretKey: string | undefined;
@@ -402,6 +429,73 @@ export class ScalewayClient {
       `/instance/v1/zones/${encodeURIComponent(zone)}/snapshots/${encodeURIComponent(id)}`,
       undefined,
       { ignoreNotFound: true },
+    );
+  }
+
+  async getLoadBalancer(zone: string, id: string): Promise<{ id: string; status: string }> {
+    return this.requestJson("GET", lbPath(zone, "lbs", id), ScalewayLoadBalancerSchema);
+  }
+
+  /** Each backend server's last health check, as the load balancer's own machines report it. */
+  async listBackendStats(zone: string, id: string): Promise<ScalewayBackendStats[]> {
+    return this.paginateLb(
+      `${lbPath(zone, "lbs", id)}/backend-stats`,
+      "backend_servers_stats",
+      ScalewayBackendStatsSchema,
+    );
+  }
+
+  async listLoadBalancerCertificates(zone: string, id: string): Promise<ScalewayLbCertificate[]> {
+    return this.paginateLb(
+      `${lbPath(zone, "lbs", id)}/certificates`,
+      "certificates",
+      ScalewayLbCertificateSchema,
+    );
+  }
+
+  async getLoadBalancerCertificate(zone: string, id: string): Promise<ScalewayLbCertificate> {
+    return this.requestJson("GET", lbPath(zone, "certificates", id), ScalewayLbCertificateSchema);
+  }
+
+  /** Uploads a custom certificate to one load balancer; `certificate_chain` holds its key too. */
+  async createLoadBalancerCertificate(
+    zone: string,
+    id: string,
+    input: { name: string; certificate_chain: string },
+  ): Promise<ScalewayLbCertificate> {
+    this.redactor.addLiteral(input.certificate_chain, "load balancer certificate");
+    return this.requestJson(
+      "POST",
+      `${lbPath(zone, "lbs", id)}/certificates`,
+      ScalewayLbCertificateSchema,
+      { name: input.name, custom_certificate: { certificate_chain: input.certificate_chain } },
+    );
+  }
+
+  /** False when it was gone already. */
+  async deleteLoadBalancerCertificate(zone: string, id: string): Promise<boolean> {
+    const response = await this.send("DELETE", lbPath(zone, "certificates", id), undefined, {
+      ignoreNotFound: true,
+    });
+    return response.status !== 404;
+  }
+
+  private async paginateLb<T extends z.ZodTypeAny>(
+    path: string,
+    listKey: string,
+    itemSchema: T,
+  ): Promise<z.infer<T>[]> {
+    const out: z.infer<T>[] = [];
+    const envelope = z.object({ [listKey]: z.array(itemSchema), total_count: z.number() });
+    for (let page = 1; page <= this.maxPages; page += 1) {
+      const result = await this.requestJson("GET", `${path}?page=${page}&page_size=100`, envelope);
+      const items = (result[listKey] ?? []) as z.infer<T>[];
+      out.push(...items);
+      if (items.length === 0 || out.length >= Number(result.total_count)) return out;
+    }
+    throw new OpsCrewError(
+      "PROVIDER_ERROR",
+      `Scaleway pagination reached the limit of ${this.maxPages} pages for GET ${path}.`,
     );
   }
 

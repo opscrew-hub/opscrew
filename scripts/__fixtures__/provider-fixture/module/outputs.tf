@@ -22,3 +22,8 @@ output "ssh_key_id" {
   description = "Id of the deploy key, for the app's other servers on FixtureCloud."
   value       = local.ssh_key_id
 }
+
+output "private_mac" {
+  description = "MAC address of the server's private interface; null for none."
+  value       = fixturecloud_server.this.private_mac
+}

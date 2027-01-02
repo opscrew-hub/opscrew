@@ -185,3 +185,13 @@ export function staticLinodeOffers(location?: string): ComputeOffer[] {
 export const STATIC_VOLUME_PER_GB_MONTH_USD = 0.1;
 export const STATIC_VOLUME_PRICES_AS_OF = "2026-12-30T00:00:00.000Z";
 export const STATIC_VOLUME_PRICING_SOURCE = "https://www.linode.com/pricing/";
+
+/**
+ * Dated static published price of a NodeBalancer (USD a month, excl. tax), by type.
+ *
+ * Source: https://www.akamai.com/cloud/pricing/nodebalancers read 2027-01-02 ($10/month, $0.015/h).
+ */
+export const STATIC_LOAD_BALANCER_MONTHLY_USD: Readonly<Record<string, number>> = { common: 10 };
+export const STATIC_LOAD_BALANCER_PRICES_AS_OF = "2027-01-02T00:00:00.000Z";
+export const STATIC_LOAD_BALANCER_PRICING_SOURCE =
+  "https://www.akamai.com/cloud/pricing/nodebalancers";

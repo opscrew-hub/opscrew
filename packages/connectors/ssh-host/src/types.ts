@@ -40,6 +40,7 @@ export const HOST_STEP_IDS = [
   "ufw",
   "ssh-firewall",
   "server-firewall",
+  "private-interface",
   "web-filter",
   "network",
   "network-filter",

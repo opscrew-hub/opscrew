@@ -209,12 +209,15 @@ export function linodeServerApi(
       await waitForInstanceStatus(serverId, "running", REBUILD_TIMEOUT_MS);
     },
 
+    // Both do nothing for a server that is that already, as after a run that stopped in between.
     async powerOff(serverId: string): Promise<void> {
+      if ((await client.getInstance(serverId)).status === "offline") return;
       await client.shutdownInstance(serverId);
       await waitForInstanceStatus(serverId, "offline", POWER_TIMEOUT_MS);
     },
 
     async powerOn(serverId: string): Promise<void> {
+      if ((await client.getInstance(serverId)).status === "running") return;
       await client.bootInstance(serverId);
       await waitForInstanceStatus(serverId, "running", POWER_TIMEOUT_MS);
     },
