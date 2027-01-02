@@ -949,6 +949,14 @@ describe("the check of an app in the user's cluster", () => {
     expect(Object.values(report.env).join(" ")).not.toContain("K8S");
   });
 
+  it("names the plan's databases, so one that is gone is missed", () => {
+    const plan = withCheck(withWorker(kubernetesTestPlan({ database: { sizeGb: 10 } })));
+    const job = parse(workflowOf(renderCheck({ plans: [plan], repo: PUBLIC }))).jobs[
+      `pods-${plan.app.name}`
+    ];
+    expect(job.steps.at(-2).run).toContain(` --database ${plan.services[0]?.name} --out `);
+  });
+
   it.each(["eks", "gke", "aks"] as const)("trades GitHub's token for %s's", (clusterKind) => {
     const plan = withCheck(withWorker(kubernetesTestPlan({ clusterKind })));
     const jobs = parse(workflowOf(renderCheck({ plans: [plan], repo: PUBLIC }))).jobs;

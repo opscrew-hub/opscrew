@@ -86,7 +86,8 @@ export function formatKubernetesStatusLines(
   if (snapshot.held === true && plan.app.healthCheck === undefined) lines.push(`  ! ${HELD_TEXT}`);
   if (snapshot.deployments.length > 0) {
     if (plan.app.healthCheck !== undefined) {
-      const { facts, problems } = kubernetesHealth(snapshot);
+      const names = kubernetesDatabases(plan).map(({ name }) => name);
+      const { facts, problems } = kubernetesHealth(snapshot, names);
       lines.push(
         `  Health: ${problems.length === 0 ? "good" : "not good"}. The app has no web process, so OpsCrew judges it by its ready pods and the last run of its CronJobs, not by an address.`,
         ...problems.map((problem) => `    ! ${problem}`),

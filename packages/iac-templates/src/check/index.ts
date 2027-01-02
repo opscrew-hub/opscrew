@@ -531,6 +531,7 @@ function podsJob(
     `--namespace ${shellQuote(namespace)}`,
     `--app ${shellQuote(plan.app.name)}`,
     `--env ${shellQuote(environmentName(plan))}`,
+    ...kubernetesDatabases(plan).map(({ name }) => `--database ${shellQuote(name)}`),
     `--out "$RUNNER_TEMP/${PODS_FILE}"`,
   ].join(" ");
   return job({
