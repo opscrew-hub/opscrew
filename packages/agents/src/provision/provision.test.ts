@@ -15,6 +15,7 @@ import {
   writeArtifact,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { parse, stringify } from "yaml";
 import { environmentPaths } from "../environments";
 import { networked } from "../network/__fixtures__/plans";
 import { keepPendingRotation } from "../rotate/values-pending";
@@ -57,6 +58,7 @@ import {
 } from "../testing/created-servers";
 import { withCreatedCopies } from "../testing/on-demand";
 import { firstAppLook, noOtherApps } from "../testing/other-apps";
+import { readAppValues } from "../values/record";
 import { staleServerFirewallPlanJson } from "./__fixtures__/stale-server-firewall";
 import { followingPlans, laterTexts, notCheckedTexts } from "./more-plans";
 import { pendingPlans } from "./pending-plans";
@@ -206,6 +208,30 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
     await git(root, "commit", "-qm", "game", "Dockerfile");
     expect(await planned()).toEqual(before);
     expect(deps.reporter.text().split("everybody can look up")).toHaveLength(2);
+  });
+
+  it("says that a mapping written into plan.yaml by hand replaces the user's value, and stores the service's (#803)", async () => {
+    const base = testPlan();
+    const env = [...base.app.env, { name: "DB_USER", secret: false, source: "user" as const }];
+    const { deps, services, root, github } = await setup({
+      plan: DeployPlanSchema.parse({ ...base, app: { ...base.app, env } }),
+    });
+    await writeFile(join(root, "production.env"), `STRIPE_SECRET_KEY=${STRIPE}\nDB_USER=mine\n`);
+    await runProvision(deps, { services });
+    expect((await readAppValues(deps))?.app.DB_USER).toBe("mine");
+    expect(deps.reporter.text()).not.toContain("DB_USER now comes from");
+
+    const file = deps.paths.files.plan;
+    const raw = parse(await readFile(file, "utf8"));
+    raw.services[0].variables = { user: "DB_USER" };
+    await writeFile(file, stringify(raw));
+    github.openPulls.set(DEPLOY_SETUP_BRANCH, OPEN_PULL);
+    await runProvision(deps, { services });
+    const { name } = raw.services[0];
+    expect(deps.reporter.text()).toContain(`DB_USER now comes from the service ${name}`);
+    const stored = (await readAppValues(deps))?.app.DB_USER;
+    expect(stored).toBeTruthy();
+    expect(stored).not.toBe("mine");
   });
 
   it("renders, plans, applies, waits, stores secrets, commits, pushes and opens a pull request", async () => {

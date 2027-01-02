@@ -177,6 +177,67 @@ export function serviceVariableEntries(service: {
   return out;
 }
 
+/** The fields only a PostgreSQL's standby has a value for (`services[].replica`). */
+const REPLICA_FIELDS: ReadonlySet<ServiceVariableField> = new Set([
+  "replicaUrl",
+  "replicaHost",
+  "replicaPort",
+]);
+
+/** A service as {@link mappedServiceVariables} reads it. */
+type MappingService = {
+  readonly name: string;
+  readonly enabled?: boolean | undefined;
+  readonly replica?: unknown;
+  readonly variables?: ServiceVariables | undefined;
+};
+
+/** The service and the field of its `variables` that give a variable its value. */
+export interface MappedServiceVariable {
+  service: string;
+  field: ServiceVariableField;
+  /** True when the value holds a password: the URLs and the password itself. */
+  secret: boolean;
+}
+
+/**
+ * The names the running services' `variables` fill, each with its service and field. A mapped
+ * replica field counts only once the service has its standby: until then nothing fills the name.
+ */
+export function mappedServiceVariables(
+  services: readonly MappingService[],
+): Map<string, MappedServiceVariable> {
+  const mapped = new Map<string, MappedServiceVariable>();
+  for (const service of services) {
+    if (service.enabled === false) continue;
+    for (const [field, name] of serviceVariableEntries(service)) {
+      if (REPLICA_FIELDS.has(field) && service.replica === undefined) continue;
+      if (mapped.has(name)) continue;
+      const secret = !PUBLIC_SERVICE_VARIABLE_FIELDS.has(field);
+      mapped.set(name, { service: service.name, field, secret });
+    }
+  }
+  return mapped;
+}
+
+/**
+ * `env` with each of the user's entries a running service's `variables` names made `derived`: the
+ * mapping owns the name (#803). Such an entry only says the app reads it (detection lists what
+ * `.env.example` and the code name), so the service's value is the one the app gets. It stays
+ * secret, and becomes so for a value that holds a password. `env` itself without one.
+ */
+export function withServiceOwnedNames<
+  V extends { name: string; secret: boolean; source: "user" | "generated" | "derived" },
+>(env: V[], services: readonly MappingService[]): V[] {
+  const mapped = mappedServiceVariables(services);
+  if (!env.some(({ name, source }) => source === "user" && mapped.has(name))) return env;
+  return env.map((variable) => {
+    const by = variable.source === "user" ? mapped.get(variable.name) : undefined;
+    if (by === undefined) return variable;
+    return { name: variable.name, secret: variable.secret || by.secret, source: "derived" } as V;
+  });
+}
+
 /** Returns all explicit variable names declared on `service` (`variable` + all `variables.*`). */
 export function serviceVariableNames(service: {
   readonly variable?: string | undefined;
@@ -188,18 +249,28 @@ export function serviceVariableNames(service: {
   return [...names];
 }
 
-/** Returns the set of non-secret mapped variable names across all enabled services in `owner`. */
+/**
+ * Returns the set of non-secret mapped variable names across all enabled services in `owner`. A
+ * name whose `app.env` entry is still the user's (a replica field's, before there is a standby) is
+ * not one: its value is theirs, secret or not.
+ */
 export function publicServiceVariableNames(owner: {
+  readonly app?: {
+    readonly env: ReadonlyArray<{ readonly name: string; readonly source: string }>;
+  };
   readonly services: ReadonlyArray<{
     readonly enabled?: boolean | undefined;
     readonly variables?: ServiceVariables | undefined;
   }>;
 }): Set<string> {
   const out = new Set<string>();
+  const own = new Set(
+    owner.app?.env.filter(({ source }) => source === "user").map(({ name }) => name),
+  );
   for (const service of owner.services) {
     if (service.enabled === false) continue;
     for (const [field, name] of serviceVariableEntries(service)) {
-      if (PUBLIC_SERVICE_VARIABLE_FIELDS.has(field)) out.add(name);
+      if (PUBLIC_SERVICE_VARIABLE_FIELDS.has(field) && !own.has(name)) out.add(name);
     }
   }
   return out;
@@ -237,7 +308,7 @@ export function checkServiceEntryVariables(
 /**
  * Validates that no two enabled services map the same environment variable name (across `variable`
  * and `variables.*`), and that a service's own `variable` does not collide with any field in its
- * own `variables`.
+ * own `variables` but `url`, which holds the same address.
  */
 export function checkServiceVariablesUnique(
   services: ReadonlyArray<{
@@ -267,6 +338,7 @@ export function checkServiceVariablesUnique(
     }
     for (const [field, envName] of serviceVariableEntries(service)) {
       if (service.variable === envName) {
+        if (field === "url") continue;
         ctx.addIssue({
           code: "custom",
           path: ["services", i, "variables", field],

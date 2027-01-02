@@ -468,6 +468,40 @@ describe("createOpscrewMcpServer", () => {
     expect(await readFile(path.join(dir, "opscrew", "plan.yaml"), "utf8")).toBe(plan);
   });
 
+  it("opscrew_select_design plans a name .env.example lists and declared.yaml maps, and both design tools refuse one app.env declares too (#803)", async () => {
+    const dir = await fixture("nextjs-postgres");
+    await writeFile(path.join(dir, ".env.example"), "DB_USER=app\n");
+    const mapping =
+      "services:\n  - kind: postgres\n    name: db\n    variables: { user: DB_USER }\n";
+    await mkdir(path.join(dir, "opscrew"), { recursive: true });
+    const declared = path.join(dir, "opscrew", "declared.yaml");
+    await writeFile(declared, `schemaVersion: 1\n${mapping}`);
+    const h = await connect(dir);
+    await h.call("opscrew_save_requirements", {
+      answers: { ...ANSWERS, budgetMonthly: "30 EUR", dataCriticality: "critical" },
+    });
+    const { recommendedId } = dataOf(await h.call("opscrew_design_options"));
+    const result = await h.call("opscrew_select_design", { optionId: recommendedId });
+    expect(textOf(result)).not.toContain("failed unexpectedly");
+    expect(result.isError).toBeFalsy();
+    const file = path.join(dir, "opscrew", "plan.yaml");
+    expect(await readFile(file, "utf8")).toMatch(
+      /- name: DB_USER\n\s+secret: false\n\s+source: derived\n/,
+    );
+
+    await writeFile(declared, `schemaVersion: 1\napp:\n  env:\n    - name: DB_USER\n${mapping}`);
+    for (const refused of [
+      await h.call("opscrew_design_options"),
+      await h.call("opscrew_select_design", { optionId: recommendedId }),
+    ]) {
+      expect(refused.isError).toBe(true);
+      const { error } = dataOf(refused);
+      expect(error.code).toBe("INVALID_INPUT");
+      expect(error.message).toContain("app.env in opscrew/declared.yaml (line 4)");
+      expect(error.hint).toContain("Remove DB_USER from app.env in opscrew/declared.yaml");
+    }
+  });
+
   it("opscrew_select_design and opscrew_status show and keep the build, deploy and supply-chain settings of plan.yaml", async () => {
     const dir = await fixture("nextjs-postgres");
     const h = await connect(dir);

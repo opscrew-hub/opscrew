@@ -274,45 +274,16 @@ describe("ServiceVariablesSchema and services[].variables (Feature 071)", () => 
     }
   });
 
-  it("refuses mapped variable colliding with a non-derived app.env entry (user or generated), while allowing derived", async () => {
+  /** A plan whose database maps `variables`, with the entries `env` in `app.env`. */
+  async function mapping(
+    variables: Record<string, string>,
+    env: Record<string, unknown>[],
+    service: Record<string, unknown> = {},
+  ) {
     const base = await basePlan();
-    for (const source of ["user", "generated"] as const) {
-      const clash = DeployPlanSchema.safeParse({
-        ...base,
-        app: {
-          ...base.app,
-          env: [{ name: "DB_POSTGRESDB_HOST", secret: false, source }],
-        },
-        services: [
-          {
-            name: "primary",
-            kind: "postgres",
-            version: "17",
-            memoryMb: 256,
-            enabled: true,
-            options: {},
-            variables: { host: "DB_POSTGRESDB_HOST" },
-            reason: "Primary",
-            licence: "PostgreSQL",
-          },
-        ],
-      });
-      expect(clash.success, source).toBe(false);
-      if (!clash.success) {
-        const issue = clash.error.issues.find(
-          (i) => i.path.join(".") === "services.0.variables.host",
-        );
-        expect(issue?.message).toContain("primary");
-        expect(issue?.message).toContain("DB_POSTGRESDB_HOST");
-      }
-    }
-
-    const derivedOk = DeployPlanSchema.safeParse({
+    return DeployPlanSchema.safeParse({
       ...base,
-      app: {
-        ...base.app,
-        env: [{ name: "DB_POSTGRESDB_HOST", secret: false, source: "derived" }],
-      },
+      app: { ...base.app, env },
       services: [
         {
           name: "primary",
@@ -321,12 +292,61 @@ describe("ServiceVariablesSchema and services[].variables (Feature 071)", () => 
           memoryMb: 256,
           enabled: true,
           options: {},
-          variables: { host: "DB_POSTGRESDB_HOST" },
+          variables,
           reason: "Primary",
           licence: "PostgreSQL",
+          ...service,
         },
       ],
     });
-    expect(derivedOk.success).toBe(true);
+  }
+
+  it("makes the user's app.env entry of a mapped name the service's (#803)", async () => {
+    const plan = await mapping({ user: "DB_USER", password: "DB_CREDS" }, [
+      { name: "DB_USER", secret: false, source: "user", optional: true },
+      { name: "DB_CREDS", secret: false, source: "user" },
+      { name: "LOG_LEVEL", secret: false, source: "user", optional: true },
+    ]);
+    expect(plan.data?.app.env).toEqual([
+      { name: "DB_USER", secret: false, source: "derived" },
+      // A password is a secret, whatever the entry said.
+      { name: "DB_CREDS", secret: true, source: "derived" },
+      { name: "LOG_LEVEL", secret: false, source: "user", optional: true },
+    ]);
+  });
+
+  it("keeps the user's entry while nothing fills the mapped name: a service turned off, a replica field without a standby", async () => {
+    const env = [{ name: "DB_READ_HOST", secret: true, source: "user" }];
+    const off = await mapping({ host: "DB_READ_HOST" }, env, { enabled: false });
+    expect(off.data?.app.env).toEqual(env);
+    const single = await mapping({ replicaHost: "DB_READ_HOST" }, env);
+    expect(single.data?.app.env).toEqual(env);
+    expect(publicServiceVariableNames(single.data as never).has("DB_READ_HOST")).toBe(false);
+  });
+
+  it("refuses a mapped name OpsCrew generates or the image's build reads, and leaves a derived one as it is", async () => {
+    for (const [entry, why] of [
+      [{ secret: true, source: "generated" }, "generates itself"],
+      [{ secret: false, source: "user", buildArg: true }, "buildArg"],
+      [{ secret: true, source: "user", buildSecret: true }, "buildSecret"],
+    ] as const) {
+      const clash = await mapping({ host: "DB_POSTGRESDB_HOST" }, [
+        { name: "DB_POSTGRESDB_HOST", ...entry },
+      ]);
+      const issue = clash.error?.issues.find(
+        (i) => i.path.join(".") === "services.0.variables.host",
+      );
+      expect(issue?.message, why).toContain(why);
+      expect(issue?.message).toContain("primary");
+      expect(issue?.message).toContain("DB_POSTGRESDB_HOST");
+    }
+    const entry = { name: "DB_POSTGRESDB_HOST", secret: false, source: "derived" };
+    const derived = await mapping({ host: "DB_POSTGRESDB_HOST" }, [entry]);
+    expect(derived.data?.app.env).toEqual([entry]);
+  });
+
+  it("accepts url on the service's own variable, which holds the same address", async () => {
+    const plan = await mapping({ url: "DATABASE_URL" }, [], { variable: "DATABASE_URL" });
+    expect(plan.success).toBe(true);
   });
 });
