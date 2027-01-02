@@ -32,6 +32,7 @@ import { IMAGES } from "../pins";
 import { renderCompose, renderEdgeSite, renderRuntimeFiles } from "../runtime";
 import { withBuild } from "../workflow/__fixtures__/plans";
 import { skipReason, write } from "../workflow/__fixtures__/sh";
+import { snapshotScript } from "../workflow/snapshot-script";
 import { RELEASE_BUSY_CODE, releaseScriptPath, renderReleaseScript } from "./index";
 import { LOCAL_MARK, localImageBase } from "./local-image";
 
@@ -127,6 +128,10 @@ describe.skipIf(reason !== undefined)("release.sh on a server", () => {
       }
       const password = randomBytes(16).toString("hex");
       root(SETUP, `POSTGRES_PASSWORD=${password}\n`);
+      root(
+        `cat > ${APP}/snapshot.sh && chown deploy:deploy ${APP}/snapshot.sh`,
+        `${snapshotScript(plan).join("\n")}\n`,
+      );
 
       const dir = mkdtempSync(join(tmpdir(), `opscrew-release-${RUN}-`));
       dirs.push(dir);
