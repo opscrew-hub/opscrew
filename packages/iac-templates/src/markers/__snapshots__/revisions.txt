@@ -59,13 +59,13 @@ github-encrypted-env:.github/workflows/opscrew-deploy.yml gha-deploy@30 sha256:e
 github-encrypted-env:opscrew/deploy-steps/deploy-upload.sh deploy-steps@36 sha256:8b4f4d78343bcebc8dd634297a5852582f336e45974cbb5e959e1c22e0be4729
 github-encrypted-env:opscrew/deploy-steps/deploy-start.sh deploy-steps@36 sha256:17c41da24f97ba25c9411bef224f061808eb4064d0822bf53df7cb5b55e0910d
 github-encrypted-env:opscrew/deploy-steps/.gitattributes deploy-steps@36 sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e
-github-encrypted-env:opscrew/deploy-steps/read-encrypted.mjs encrypted-reader@1 sha256:fcb21d639df29b7f07bcf216edfa0c8bce742b9c291f81e59130c03b5a5a3045
+github-encrypted-env:opscrew/deploy-steps/read-encrypted.mjs encrypted-reader@2 sha256:152fc3a15e791b2aed53c700528e16ad0496632b77417786b24ee08833ec8d2d
 gitlab-encrypted-env:.gitlab-ci.yml gitlab-deploy@29 sha256:9acca42158b23c4b4e00fb07dbfc6fc1b8ab16d9085610aab364024d57c082ce
-gitlab-encrypted-env:opscrew/deploy-steps/read-encrypted.mjs encrypted-reader@1 sha256:fcb21d639df29b7f07bcf216edfa0c8bce742b9c291f81e59130c03b5a5a3045
+gitlab-encrypted-env:opscrew/deploy-steps/read-encrypted.mjs encrypted-reader@2 sha256:152fc3a15e791b2aed53c700528e16ad0496632b77417786b24ee08833ec8d2d
 forgejo-encrypted-env:.forgejo/workflows/opscrew-deploy.yml forgejo-gitea-deploy@36 sha256:d768792663e64601dc8fd3c57c75f6b08625cc3c6f04559c6f4e093610eb1477
-forgejo-encrypted-env:opscrew/deploy-steps/read-encrypted.mjs encrypted-reader@1 sha256:fcb21d639df29b7f07bcf216edfa0c8bce742b9c291f81e59130c03b5a5a3045
+forgejo-encrypted-env:opscrew/deploy-steps/read-encrypted.mjs encrypted-reader@2 sha256:152fc3a15e791b2aed53c700528e16ad0496632b77417786b24ee08833ec8d2d
 gitea-encrypted-env:.gitea/workflows/opscrew-deploy.yml forgejo-gitea-deploy@36 sha256:84ec0cc33fb398ddb8e17cc2dc07ffe592779f3f25a298141da1d69c6646963f
-gitea-encrypted-env:opscrew/deploy-steps/read-encrypted.mjs encrypted-reader@1 sha256:fcb21d639df29b7f07bcf216edfa0c8bce742b9c291f81e59130c03b5a5a3045
+gitea-encrypted-env:opscrew/deploy-steps/read-encrypted.mjs encrypted-reader@2 sha256:152fc3a15e791b2aed53c700528e16ad0496632b77417786b24ee08833ec8d2d
 azure-pipelines:.azure-pipelines/opscrew-deploy.yml azure-pipelines-deploy@30 sha256:8d2168997b068c9ebeed57eecf93b4ba68105c71ee1e7a61eaa03f43df379156
 bitbucket:bitbucket-pipelines.yml bitbucket-deploy@29 sha256:cb40178d4b512d1cef2a48d0e9c57d9f80e40adaf4f64c06ea7b1993455d360e
 gitlab-separate-logins:.gitlab-ci.yml gitlab-deploy@29 sha256:194187504b72745d1c6be61eed194634aa96bf865fb6df8956d9825c3d0d1ae8
