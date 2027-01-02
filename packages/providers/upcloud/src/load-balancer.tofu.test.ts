@@ -141,7 +141,7 @@ const details = (uuid: string, interfaces: Interface[]) => ({
           type: one.type,
           mac: one.mac_address,
           network: one.network ?? "",
-          ip_addresses: { ip_address: [{ family: "IPv4", address: one.ip_address }] },
+          ip_addresses: { ip_address: [{ family: "IPv4", floating: "no", address: one.ip_address }] },
           source_ip_filtering: "yes",
           bootable: "no",
         })),

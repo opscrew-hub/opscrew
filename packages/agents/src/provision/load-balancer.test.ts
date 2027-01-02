@@ -61,7 +61,7 @@ const HCLOUD = fakeSecret("hcloud-token");
 const DO_TOKEN = fakeSecret("digitalocean-token");
 const WG_KEY = (n: number) => `${String(n).repeat(42)}A=`;
 
-function lbPlan(options: {
+interface LbPlanOptions {
   kind: "provider" | "edge";
   provider?: CloudProvider;
   httpAllowedFrom?: "edge" | "any";
@@ -80,7 +80,9 @@ function lbPlan(options: {
   };
   /** A second copy beside web2. */
   web3?: boolean;
-}) {
+}
+
+function lbPlan(options: LbPlanOptions) {
   const provider = options.provider ?? "hetzner";
   const { samples } = cloudProvider(provider);
   const sampleTarget = {
@@ -1722,38 +1724,46 @@ describe.skipIf(!findExecutable("git"))("a load balancer's runs that stop on the
     expect(app.main()).toMatch(/module\.load_balancer\.load_balancer_ipv4/);
   });
 
-  it.each(["hetzner", "digitalocean"] as const)(
-    "keeps the records 0.2.18 wrote at %s as they were",
-    async (id) => {
-      const deploymentLb = {
-        id: "8801",
-        certificateId: "cert-99",
-        certificateName: "shop-lb-origin",
-        ...(id === "hetzner"
-          ? { serverPrivateIps: { app: "10.10.1.10", web2: "10.10.1.11" }, size: "lb11" }
-          : { size: "1" }),
-        policy: "least_conn" as const,
-      };
-      const httpAllowedFrom = id === "hetzner" ? "any" : "edge";
-      for (const stage of ["prepare", "active"] as const) {
-        const ctx = await setupLbProvision(
-          lbPlan({
-            kind: "provider",
-            provider: id,
-            httpAllowedFrom,
-            deploymentLb: { ...deploymentLb, stage },
-          }),
-        );
-        await runProvision(ctx.deps, { services: ctx.services, push: false, secrets: false });
-        const { deployment } = await readArtifact("plan", ctx.deps.paths.files.plan);
-        expect(deployment.loadBalancer?.stage).toBe("active");
-        expect(deployment.loadBalancer?.unfinished).toBeUndefined();
-        expect(ctx.snapshots.at(-1)?.mainTf).toMatch(
-          /ipv4\s+=\s+module\.load_balancer\.load_balancer_ipv4/,
-        );
-      }
-    },
-  );
+  /** Both stages of a record as 0.2.18 wrote it, without any mark of a finished run. */
+  async function keepsOldRecord(
+    plan: Pick<LbPlanOptions, "provider" | "httpAllowedFrom">,
+    record: Pick<NonNullable<LbPlanOptions["deploymentLb"]>, "serverPrivateIps" | "size">,
+  ) {
+    for (const stage of ["prepare", "active"] as const) {
+      const ctx = await setupLbProvision(
+        lbPlan({
+          kind: "provider",
+          ...plan,
+          deploymentLb: {
+            id: "8801",
+            certificateId: "cert-99",
+            certificateName: "shop-lb-origin",
+            policy: "least_conn",
+            ...record,
+            stage,
+          },
+        }),
+      );
+      await runProvision(ctx.deps, { services: ctx.services, push: false, secrets: false });
+      const { deployment } = await readArtifact("plan", ctx.deps.paths.files.plan);
+      expect(deployment.loadBalancer?.stage).toBe("active");
+      expect(deployment.loadBalancer?.unfinished).toBeUndefined();
+      expect(ctx.snapshots.at(-1)?.mainTf).toMatch(
+        /ipv4\s+=\s+module\.load_balancer\.load_balancer_ipv4/,
+      );
+    }
+  }
+
+  it("keeps the records 0.2.18 wrote at a provider that checks the private addresses", async () => {
+    await keepsOldRecord(
+      { provider: "hetzner", httpAllowedFrom: "any" },
+      { serverPrivateIps: { app: "10.10.1.10", web2: "10.10.1.11" }, size: "lb11" },
+    );
+  });
+
+  it("keeps the records 0.2.18 wrote at a provider that has no addresses in them", async () => {
+    await keepsOldRecord({ provider: "digitalocean", httpAllowedFrom: "edge" }, { size: "1" });
+  });
 
   it("names the server whose private interface can't be told, not another one", async () => {
     const app = await balancedApp(
