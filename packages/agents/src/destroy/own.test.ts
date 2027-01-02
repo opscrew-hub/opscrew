@@ -11,7 +11,12 @@ import {
   snapshotScheduleTag,
   uptimeReportInstance,
 } from "@opscrew/connector-ssh-host";
-import type { ApprovalRequest, RemoteExec, ResourceChange } from "@opscrew/contracts";
+import type {
+  ApprovalRequest,
+  GitPlatformClient,
+  RemoteExec,
+  ResourceChange,
+} from "@opscrew/contracts";
 import { findExecutable, OpsCrewError } from "@opscrew/core";
 import {
   GAME_AGENT_AUDIT_LOG_FILE,
@@ -34,6 +39,8 @@ import {
   ownProject,
   provisionOwn,
 } from "../drift/__fixtures__/own-project";
+import { FakeSignedServer, readKey } from "../release/signed/__fixtures__/server";
+import { readKeyTitle } from "../release/signed/setup";
 import { keepPendingRotation, readPendingRotation } from "../rotate/values-pending";
 import { hostPlanFile, readOwnServer, readServerAddresses } from "../shared";
 import { readPoolRecord, writePoolRecord } from "../shared/pool-record";
@@ -361,6 +368,44 @@ describe.skipIf(!findExecutable("git"))("runDestroy on a server the user owns", 
       "its scheduled snapshots in the deploy user's crontab",
     );
     expect(s.host.facts.snapshotSchedules).toEqual(["shop-admin"]);
+  });
+
+  it("takes the signed releases off before the app, and their key off the Git host (123)", async () => {
+    const s = await deployed();
+    const file = s.deps.paths.files.plan;
+    const plan = await readArtifact("plan", file);
+    const signedReleases = { id: "abcdefgh12345678" };
+    const recorded = { ...plan, deployment: { ...plan.deployment, signedReleases } };
+    await writeArtifact("plan", file, recorded);
+    const server = new FakeSignedServer(() => s.deps.clock.now());
+    const text = "x\n";
+    server.installed = {
+      ...{ deployment: signedReleases.id, fresh: true, program: text, service: text, timer: text },
+      ...{ allowedSigners: text, knownHosts: text, settings: text, buildValues: "" },
+    };
+    const key = (id: number, title: string) => ({ id, title, key: readKey("1"), readOnly: true });
+    const removed: number[] = [];
+    const gitPlatform = {
+      deployKeys: async () => [key(1, readKeyTitle(plan)), key(2, "the user's own")],
+      removeDeployKey: async (_remote: unknown, id: number) => void removed.push(id),
+    } as unknown as GitPlatformClient;
+    await runDestroy(s.deps, {
+      services: {
+        ...services(s),
+        gitPlatform,
+        own: { ...s.services.own, remote: () => server.remote },
+      },
+      confirm: async () => true,
+    });
+    const teardown = s.host.applies.at(-1)?.plan;
+    expect(teardown?.purpose).toBe("teardown");
+    expect(teardown?.steps[0]).toMatchObject({
+      id: "signed-releases",
+      state: "change",
+      params: { app: "shop", remove: true },
+    });
+    expect(removed).toEqual([1]);
+    expect((await readArtifact("plan", file)).deployment.signedReleases).toBeUndefined();
   });
 
   it("ties the crontab tag the teardown removes to the line the deploy writes", () => {
