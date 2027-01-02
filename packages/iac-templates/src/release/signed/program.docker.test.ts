@@ -1033,7 +1033,8 @@ perl -e 'printf "$ARGV[0] refs/tags/release-of-the-monorepo/v%06d\\n", $_ for 1 
     const run = spawnSync(command, args, { encoding: "utf8", timeout: 60_000 });
     expect(run.status, run.stderr).toBe(1);
     expect(run.stderr).toMatch(/Release 1 failed\. It took longer than \d+ minutes/);
-    expect(w.root("pgrep -u deploy || true")).toBe("");
+    // Nobody here waits for a process whose parent ended, as systemd does: one that is through stays listed.
+    expect(w.root("ps -u deploy -o stat=,args= | grep -v '^Z' || true")).toBe("");
     w.root(`rm ${APP}/hold`);
     w.works(2);
   });
