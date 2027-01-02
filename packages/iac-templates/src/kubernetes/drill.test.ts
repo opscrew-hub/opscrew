@@ -128,7 +128,7 @@ describe("a restore drill in the cluster", () => {
     if (service === undefined) throw new Error("no service");
     const postgis = DeployPlanSchema.parse({
       ...PLAN,
-      services: [{ ...service, extensions: ["postgis"] }],
+      services: [{ ...service, options: { ...service.options, extensions: ["postgis"] } }],
     });
     const images = { db: `postgis/postgis:17@sha256:${"b".repeat(64)}` };
     const mixed = renderKubernetesDrill(postgis, { run: "r1", files: FILES, images });

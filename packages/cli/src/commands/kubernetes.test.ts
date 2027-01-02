@@ -107,6 +107,23 @@ function makeCtx(
   return ctx;
 }
 
+/** The hold of a restore that goes on. */
+const HOLD = {
+  apiVersion: "v1",
+  kind: "ConfigMap",
+  metadata: {
+    name: "shop-hold",
+    namespace: "shop-prod",
+    labels: {
+      "app.kubernetes.io/managed-by": "opscrew",
+      "opscrew.dev/app": "shop",
+      "opscrew.dev/env": "prod",
+      "opscrew.dev/component": "hold",
+    },
+  },
+  data: { held: "restore" },
+};
+
 describe("Kubernetes CLI commands (T11112)", () => {
   it("routes provision --plan-only and --approve <hash>, then status, logs, drift, rollback, rotate, and destroy", async () => {
     const secretVal = fakeSecret("stripe-live-key", "k8s-cli");
@@ -651,13 +668,14 @@ describe("Kubernetes CLI commands (T11112)", () => {
         path.join(temp.root, "snapshot-job.yaml"),
         JSON.stringify(renderSnapshotJob(plan, "release")),
       );
-      const deploy = async (mode: string, image: string) => {
+      const deploy = async (mode: string, image: string, ...more: string[]) => {
         const ctx = makeCtx(temp, env, cluster);
         const code = await run(
           ctx,
           ...["k8s", "ci-deploy", "--namespace", "shop-prod", "--app", "shop", "--env", "prod"],
           ...["--image", image, "--mode", mode, "--force-image-only"],
           ...["--workloads", "Deployment/shop-web=web", "--snapshot-job", "snapshot-job.yaml"],
+          ...more,
         );
         return { code, text: `${ctx.output}${ctx.errors}` };
       };
@@ -678,6 +696,27 @@ describe("Kubernetes CLI commands (T11112)", () => {
         expect(code, text).toBe(0);
         expect(text).toContain("Took the snapshot 20261106T190000Z before the release.");
         expect(cluster.patchCalls.length).toBeGreaterThan(before);
+
+        // A restore that began while the snapshot was taken: its data gets no release command.
+        const open = cluster.createTransport.bind(cluster);
+        cluster.createTransport = () => {
+          const transport = open();
+          return {
+            ...transport,
+            request: async (req) => {
+              if (req.method === "POST" && req.path.endsWith("/jobs")) cluster.put(HOLD);
+              return transport.request(req);
+            },
+          };
+        };
+        const ran = jobs().length;
+        const patches = cluster.patchCalls.length;
+        const release = ["--release-job", "snapshot-job.yaml"];
+        const held = await deploy("deploy", TEST_K8S_IMAGE_PREV, ...release);
+        expect(held.code).toBe(1);
+        expect(held.text).toContain("so nothing was deployed");
+        expect(jobs()).toHaveLength(ran + 1);
+        expect(cluster.patchCalls.length).toBe(patches);
       } else {
         expect(code).toBe(2);
         expect(text).toContain("the dump of db failed");
@@ -689,21 +728,7 @@ describe("Kubernetes CLI commands (T11112)", () => {
 
   it("deploys nothing while a restore holds the app, and says how that ends", async () => {
     const { project: temp, env, cluster } = await setupKubernetesProject();
-    cluster.put({
-      apiVersion: "v1",
-      kind: "ConfigMap",
-      metadata: {
-        name: "shop-hold",
-        namespace: "shop-prod",
-        labels: {
-          "app.kubernetes.io/managed-by": "opscrew",
-          "opscrew.dev/app": "shop",
-          "opscrew.dev/env": "prod",
-          "opscrew.dev/component": "hold",
-        },
-      },
-      data: { held: "restore" },
-    });
+    cluster.put(HOLD);
     for (const mode of ["deploy", "rollback"]) {
       const ctx = makeCtx(temp, env, cluster);
       const code = await run(

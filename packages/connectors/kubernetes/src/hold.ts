@@ -94,7 +94,7 @@ export async function assertNotHeld(
     "PHASE_PRECONDITION",
     `A restore holds ${owner.app} (${owner.environment}) in namespace "${namespace}" while it replaces the app's data, so ${what}.`,
     {
-      hint: "Wait until it has ended, then try again. If it was cut off, `opscrew restore --undo` ends it.",
+      hint: `Wait until it has ended, then try again. If it was cut off, \`opscrew restore --undo --env ${owner.environment}\` ends it (with \`--app <key>\` for a further app).`,
     },
   );
 }
@@ -217,8 +217,16 @@ const specFields = (entry: K8sManagedFieldEntry): Record<string, unknown> =>
 const isOwnApply = ({ manager, operation }: K8sManagedFieldEntry): boolean =>
   manager === OPSCREW_FIELD_MANAGER && operation === "Apply";
 
-/** What goes on while the app is held: its databases, and a tunnel, which has nothing to do with data. */
-const GOES_ON: readonly (string | undefined)[] = [OPSCREW_DATABASE_COMPONENT, "tunnel"];
+/**
+ * What goes on while the app is held: its databases, and what has nothing to do with their data, a tunnel
+ * and a restore drill.
+ */
+const GOES_ON: readonly (string | undefined)[] = [
+  OPSCREW_DATABASE_COMPONENT,
+  "tunnel",
+  "drill",
+  "drill-check",
+];
 const goesOn = ({ metadata }: K8sResource): boolean =>
   GOES_ON.includes(metadata.labels?.[OPSCREW_COMPONENT_LABEL]);
 

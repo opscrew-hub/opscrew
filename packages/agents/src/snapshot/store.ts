@@ -63,6 +63,8 @@ const ServiceEntrySchema = z.union([
     size: z.number().int().nonnegative(),
     image: z.string().min(1).optional(),
     generation: z.int().min(1).optional(),
+    /** How many KiB a database's data took when it was copied, in a cluster. */
+    dataKb: z.number().int().nonnegative().optional(),
     /** Storage-files part metadata (076 plan.md 12.): file count, total bytes, archive SHA-256. */
     files: z.number().int().nonnegative().optional(),
     bytes: z.number().int().nonnegative().optional(),

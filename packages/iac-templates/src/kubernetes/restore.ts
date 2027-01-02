@@ -11,13 +11,17 @@ import {
   type PlanService,
   type SnapshotOffsite,
 } from "@opscrew/plan-schema";
-import { serviceImageRef } from "../catalog";
 import { LOGINS_LOAD_NOTE } from "../catalog/postgres-logins";
 import { AGE_BINARY, OFFSITE_MEMORY_MB, offsitePlace, offsiteRoot } from "../offsite";
 import { IMAGES } from "../pins";
 import { shellQuote } from "../runtime/services";
 import { databaseCount, partRestore } from "../workflow/snapshots";
-import { kubernetesDatabaseFacts } from "./databases";
+import {
+  databaseImageOf,
+  type KubernetesDatabaseImages,
+  kubernetesDatabaseFacts,
+  setAsideName,
+} from "./databases";
 import { k8sDatabaseName, k8sWorkloadName, sanitizeK8sName } from "./names";
 import {
   ageForNode,
@@ -62,6 +66,8 @@ export interface RestoreFile {
   replaces: number;
   /** Its size once opened, as the snapshot's record has it. */
   size: number;
+  /** How many KiB the data took in the database it was copied from, when the record says it. */
+  dataKb?: number;
 }
 
 /** Ends the script with OpsCrew's own words for it: the CLI shows what the log says last. */
@@ -106,7 +112,11 @@ export const saidOf = (log: string) => {
 };
 
 /** The load of one database: room for both, the app's data aside, the snapshot's in its place. */
-function loadScript(plan: DeployPlan, { service, part }: DatabaseCopy): string {
+function loadScript(
+  plan: DeployPlan,
+  { service, part }: DatabaseCopy,
+  { run, dataKb }: { run: string; dataKb: number | undefined },
+): string {
   const host = k8sDatabaseName(plan, service);
   const { restore } = kubernetesDatabaseFacts(service);
   const here = { ...part, name: host };
@@ -121,15 +131,22 @@ function loadScript(plan: DeployPlan, { service, part }: DatabaseCopy): string {
     `${loginOf(service)} || exit 1`,
     `room="$(${restore.room(host)})" || ${failed(`${name} could not say how much room its volume has; the reason is above.`)}`,
     "free=${room% *} used=${room#* }",
-    // A dump is compressed: its data may take a few times as much.
-    `dump=$(($(wc -c < ${FOLDER}/${name}) / 1024 * 3))`,
-    '[ "$dump" -le "$used" ] || used=$dump',
+    ...(dataKb === undefined
+      ? [
+          // A dump is compressed: its data may take a few times as much.
+          `dump=$(($(wc -c < ${FOLDER}/${name}) / 1024 * 3))`,
+          '[ "$dump" -le "$used" ] || used=$dump',
+        ]
+      : [`used=${dataKb}`]),
     // The data, as much again for the server's own log of it up to 1 GiB, and some for the rest.
     "more=$used",
     '[ "$more" -le 1048576 ] || more=1048576',
     "need=$((used + more + 65536))",
     `[ "$free" -ge "$need" ] || { echo "OpsCrew: the volume of ${name} has $((free / 1024)) MiB free, and the restore needs about $((need / 1024)) MiB, since the data from before stays there until the snapshot's is whole. Give ${name} a bigger volume (target.databaseVolumes.${name}.sizeGb in the plan) and run opscrew provision." >&2; exit 1; }`,
-    `${restore.aside(host)} || ${failed(`the data of ${name} could not be set aside; the reason is above.`)}`,
+    // The look before the app stopped found none: this one is for the time between.
+    `left="$(${restore.left(host)})" || ${failed(`${name} could not say whether an earlier restore left data; the reason is above.`)}`,
+    `[ -z "$left" ] || ${failed(`${name} still has data an earlier restore set aside.`)}`,
+    `${restore.aside(host, setAsideName(run))} || ${failed(`the data of ${name} could not be set aside; the reason is above.`)}`,
     `(${load}) > /dev/null 2> /tmp/load.log`,
     "code=$?",
     saidOf("/tmp/load.log"),
@@ -184,10 +201,14 @@ const databaseContainer = (
   service: PlanService,
   name: string,
   script: string,
-  o: { env?: { name: string; value: string }[]; folder?: boolean } = {},
+  o: {
+    images: KubernetesDatabaseImages;
+    env?: { name: string; value: string }[];
+    folder?: boolean;
+  },
 ) => ({
   name: `${name}-${sanitizeK8sName(service.name)}`,
-  image: serviceImageRef(service),
+  image: databaseImageOf(service, o.images),
   command: shellCommand(script),
   ...(o.env === undefined ? {} : { env: o.env }),
   envFrom: [{ secretRef: { name: k8sDatabaseName(plan, service) } }],
@@ -241,14 +262,27 @@ export const fetchVolumes = (key: string) => [
  */
 export function renderRestoreJob(
   plan: DeployPlan,
-  { run, files }: { run: string; files: readonly RestoreFile[] },
+  {
+    run,
+    files,
+    images = {},
+  }: { run: string; files: readonly RestoreFile[]; images?: KubernetesDatabaseImages },
 ): K8sObject {
   const metadata = jobMetadata(plan, "restore", run);
   const databases = (copiesOf(plan)?.databases ?? []).filter(({ service }) =>
     files.some((file) => file.service === service.name),
   );
   const loads = databases.map((copy) =>
-    databaseContainer(plan, copy.service, "load", loadScript(plan, copy), { folder: true }),
+    databaseContainer(
+      plan,
+      copy.service,
+      "load",
+      loadScript(plan, copy, {
+        run,
+        dataKb: files.find(({ service }) => service === copy.service.name)?.dataKb,
+      }),
+      { images, folder: true },
+    ),
   );
   const last = loads.pop();
   if (last === undefined) throw new Error("The restore has no database.");
@@ -280,7 +314,39 @@ export function renderRestoreJob(
   };
 }
 
-/** How long the end of a restore may take. */
+/** What a line of the look's log starts with that names data an earlier restore set aside. */
+const SET_ASIDE_RESULT = "opscrew-set-aside";
+
+/** The Job that looks, before the restore `run` stops the app, for data an earlier one left in `service`. */
+export function renderRestoreLookJob(
+  plan: DeployPlan,
+  service: PlanService,
+  o: { run: string; images?: KubernetesDatabaseImages },
+): K8sObject {
+  const { restore } = kubernetesDatabaseFacts(service);
+  const look = [
+    "umask 077",
+    `${loginOf(service)} || exit 1`,
+    `left="$(${restore.left(k8sDatabaseName(plan, service))})" || ${failed(`${service.name} could not say whether an earlier restore left data; the reason is above.`)}`,
+    `for one in $left; do echo "${SET_ASIDE_RESULT} $one"; done`,
+  ].join("\n");
+  return {
+    apiVersion: "batch/v1",
+    kind: "Job",
+    metadata: jobMetadata(plan, `look-${sanitizeK8sName(service.name, 15)}`, o.run),
+    spec: jobSpec(plan, END_MINUTES * 60, [service], {
+      ...waitForDatabases(plan),
+      containers: [databaseContainer(plan, service, "look", look, { images: o.images ?? {} })],
+      volumes: [{ name: "tmp", emptyDir: {} }],
+    }),
+  };
+}
+
+/** The names of the data a restore left aside, by the `log` of a look. */
+export const setAsideIn = (log: string): string[] =>
+  [...log.matchAll(new RegExp(`^${SET_ASIDE_RESULT} (\\S+)$`, "gm"))].map(([, name = ""]) => name);
+
+/** How long the end of a restore may take, and the look before one. */
 const END_MINUTES = 15;
 
 /**
@@ -294,6 +360,7 @@ export function renderRestoreEndJob(
     run: string;
     keep: "before" | "snapshot";
     addresses: ReadonlyMap<string, string>;
+    images?: KubernetesDatabaseImages;
   },
 ): K8sObject {
   const services = kubernetesDatabases(plan).filter(({ name }) => o.addresses.has(name));
@@ -301,6 +368,7 @@ export function renderRestoreEndJob(
     const { restore } = kubernetesDatabaseFacts(service);
     const { name } = service;
     const host = '"$DATABASE_HOST"';
+    const aside = setAsideName(o.run);
     const script = [
       "umask 077",
       `${loginOf(service)} || exit 1`,
@@ -311,11 +379,12 @@ export function renderRestoreEndJob(
       "  sleep 2",
       "done",
       o.keep === "before"
-        ? `${restore.back(host)} || ${failed(`the data of ${name} from before could not be put back; the reason is above.`)}`
-        : `${restore.done(host)} || ${failed(`the data of ${name} from before could not be deleted; the reason is above.`)}`,
+        ? `${restore.back(host, aside)} || ${failed(`the data of ${name} from before could not be put back; the reason is above.`)}`
+        : `${restore.done(host, aside)} || ${failed(`the data of ${name} from before could not be deleted; the reason is above.`)}`,
       `echo "${name}: done"`,
     ].join("\n");
     return databaseContainer(plan, service, "end", script, {
+      images: o.images ?? {},
       env: [{ name: "DATABASE_HOST", value: o.addresses.get(name) as string }],
     });
   });

@@ -248,7 +248,9 @@ export function renderKubernetesDrill(
     // The others belong to it and go with it, so it outlives every check.
     DRILL_LIMIT_SECONDS * (databases.length + 1),
     // The volume may stay on the node it was made on, and the checks go where it is.
-    databases.map(({ service }) => kubernetesDatabaseFacts(service).onlyOn?.(service)).find(Boolean),
+    databases
+      .map(({ service }) => kubernetesDatabaseFacts(service).onlyOn?.(service))
+      .find(Boolean),
   );
   const proof = { name: "drill", mountPath: `/${PROOF}`, subPath: PROOF };
   const lives = copies.databases.map(({ service }) => ({
@@ -275,9 +277,7 @@ export function renderKubernetesDrill(
           {
             name: "control",
             image: IMAGES.rclone.ref,
-            command: shellCommand(
-              controlScript(`/${PROOF}/${name}`, `/${PROOF}/${COPIES}`, lives),
-            ),
+            command: shellCommand(controlScript(`/${PROOF}/${name}`, `/${PROOF}/${COPIES}`, lives)),
             resources: containerResources(32),
             securityContext: jobSecurity(HELPER_USER),
             volumeMounts: [proof],

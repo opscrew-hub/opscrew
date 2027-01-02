@@ -15,7 +15,7 @@ import { ageDecryptStream, generateAgeIdentity } from "@opscrew/core";
 import { commonLabels } from "@opscrew/iac-templates";
 import { describe, expect, it } from "vitest";
 import { TEST_K8S_IMAGE, TEST_K8S_IMAGE_PREV } from "../testing";
-import { about, failure, ID, said, shown, world } from "./__fixtures__/cluster";
+import { about, failure, ID, logOf, said, shown, world } from "./__fixtures__/cluster";
 import { restoreSnapshot, undoRestore } from "./restore";
 import { takeSnapshot } from "./take";
 
@@ -24,9 +24,21 @@ const MUTATES = ["POST", "PATCH", "DELETE"];
 
 /** A running app with a copy in the bucket. Its cluster dies at the write `dies`, when given. */
 async function running(
-  o: { dies?: number; fails?: (job: string) => boolean; version?: string; approve?: boolean } = {},
+  o: {
+    dies?: number;
+    fails?: (job: string) => boolean;
+    version?: string;
+    approve?: boolean;
+    /** What an earlier restore left in the database. */
+    left?: string;
+  } = {},
 ) {
-  const made = await world({ approve: o.approve !== false });
+  const made = await world({
+    approve: o.approve !== false,
+    ...(o.left === undefined
+      ? {}
+      : { cluster: { releaseJobLogs: `opscrew-set-aside ${o.left}\n${logOf(about())}` } }),
+  });
   const { plan, cluster, bucket, deps } = made;
   const key = generateAgeIdentity();
   const record = {
@@ -143,16 +155,17 @@ const AS_BEFORE = {
 const jobs = (steps: readonly string[]) =>
   steps
     .filter((step) => step.startsWith("create Job"))
-    .map((step) => /shop-(snapshot|restore|back|done)-/.exec(step)?.[1]);
+    .map((step) => /shop-(look|snapshot|restore|back|done)-/.exec(step)?.[1]);
 
 describe("opscrew restore in a cluster", () => {
   it("holds and stops the app, takes a snapshot, loads the copy, and starts the app again", async () => {
     const { restore, steps, now, deps, approvals } = await running();
     const restored = await restore();
     expect(restored).toMatchObject({ id: ID, services: [{ name: "db" }] });
-    expect(jobs(steps)).toEqual(["snapshot", "restore", "done"]);
+    expect(jobs(steps)).toEqual(["look", "snapshot", "restore", "done"]);
     const at = (step: string) => steps.findIndex((each) => each.includes(step));
     const order = [
+      "Job shop-look-db",
       "ConfigMap",
       "replicas 0",
       "Job shop-snapshot",
@@ -205,8 +218,8 @@ describe("opscrew restore in a cluster", () => {
   });
 
   it.each([
-    ["the snapshot before it", "shop-snapshot-", ["snapshot", "back"]],
-    ["the load", "shop-restore-", ["snapshot", "restore", "back"]],
+    ["the snapshot before it", "shop-snapshot-", ["look", "snapshot", "back"]],
+    ["the load", "shop-restore-", ["look", "snapshot", "restore", "back"]],
   ])("puts the app back on its data when %s fails", async (_what, name, ran) => {
     const { restore, steps, now } = await running({ fails: (job) => job.startsWith(name) });
     const error = await failure(restore());
@@ -220,6 +233,8 @@ describe("opscrew restore in a cluster", () => {
     const error = await failure(broken.restore());
     expect(said(error)).toContain("could not put the app back as it was");
     expect(said(error)).toContain("opscrew restore --undo");
+    // A database on a full volume needs room before it can start again.
+    expect(said(error)).toContain("kubectl patch pvc shop-db-db -n shop-prod");
     expect(broken.now()).toMatchObject({ replicas: 0, holds: 1, keys: 0 });
   });
 
@@ -266,6 +281,20 @@ describe("opscrew restore in a cluster", () => {
     }
     expect(writes).toBeGreaterThan(8);
     expect([...outcomes].sort()).toEqual(["before", "snapshot"]);
+  });
+
+  it("leaves the app alone while an earlier restore's data is still there, and says how to go on", async () => {
+    const name = "opscrew_before_20270101t000000z";
+    const { restore, steps, now } = await running({ left: name });
+    const text = said(await failure(restore()));
+    expect(text).toContain(name);
+    const exec = "kubectl exec -n shop-prod shop-db-db-0 -c database --";
+    expect(text).toContain(`${exec} pg_dump -U app -Fc ${name} > ${name}.dump`);
+    expect(text).toContain(`${exec} dropdb -U app ${name}`);
+    expect(text).toContain(`opscrew restore ${ID} --from offsite`);
+    expect(jobs(steps)).toEqual(["look"]);
+    expect(steps.some((step) => step.startsWith("replicas"))).toBe(false);
+    expect(now()).toEqual(AS_BEFORE);
   });
 
   it("refuses before it changes anything", async () => {

@@ -87,16 +87,26 @@ export interface DatabaseSwap {
   answers: (host: string) => string;
   /** Prints, in KiB, what its volume has free and what the app's data takes: `<free> <used>`. */
   room: (host: string) => string;
-  /** Sets the app's data aside, with an empty database in its place. Never over data aside. */
-  aside: (host: string) => string;
-  /** Puts the data that is aside back over whatever is in its place; nothing when none is. */
-  back: (host: string) => string;
-  /** Deletes the data that is aside; nothing when none is. */
-  done: (host: string) => string;
+  /** Prints the name of any data a restore set aside, one on a line. */
+  left: (host: string) => string;
+  /** Sets the app's data aside as `name`, with an empty database in its place. */
+  aside: (host: string, name: string) => string;
+  /** Puts the data that is aside as `name` back over whatever is in its place; nothing when none is. */
+  back: (host: string, name: string) => string;
+  /** Deletes the data that is aside as `name`; nothing when none is. */
+  done: (host: string, name: string) => string;
+  /** What the user runs in the database's own container to save data that is aside, and to delete it. */
+  byHand: (name: string) => { save: string; drop: string };
 }
 
-/** The app's PostgreSQL database while a restore loads another one in its place. */
-const POSTGRES_ASIDE = "opscrew_before_restore";
+const SET_ASIDE = "opscrew_before_";
+
+/**
+ * What the app's data is called while the restore `run` loads another in its place. Each restore has a
+ * name of its own, so it never puts back or deletes what an earlier one left.
+ */
+export const setAsideName = (run: string): string =>
+  `${SET_ASIDE}${run.toLowerCase().replace(/[^a-z0-9]/g, "")}`;
 
 /** psql as the superuser on the server's own database `postgres`, each of `sql` by itself. */
 const psqlEach = (host: string, sql: readonly string[], flags = "") =>
@@ -115,27 +125,34 @@ const POSTGRES_SWAP: DatabaseSwap = {
       ],
       " -At",
     ),
-  aside: (host) =>
+  left: (host) =>
+    psqlEach(
+      host,
+      [`SELECT datname FROM pg_database WHERE starts_with(datname, '${SET_ASIDE}') ORDER BY 1`],
+      " -At",
+    ),
+  aside: (host, name) =>
     psqlEach(
       host,
       [
         "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'app'",
-        `ALTER DATABASE app RENAME TO ${POSTGRES_ASIDE}`,
+        `ALTER DATABASE app RENAME TO ${name}`,
         "CREATE DATABASE app TEMPLATE template0",
       ],
       " -o /dev/null",
     ),
-  back: (host) =>
-    `there="$(${psqlEach(host, [`SELECT count(*) FROM pg_database WHERE datname = '${POSTGRES_ASIDE}'`], " -At")})" && { [ "$there" = 0 ] || ${psqlEach(host, ["DROP DATABASE IF EXISTS app WITH (FORCE)", `ALTER DATABASE ${POSTGRES_ASIDE} RENAME TO app`])}; } && ${loginsLoadLeft(host)}`,
-  done: (host) =>
+  back: (host, name) =>
+    `there="$(${psqlEach(host, [`SELECT count(*) FROM pg_database WHERE datname = '${name}'`], " -At")})" && { [ "$there" = 0 ] || ${psqlEach(host, ["DROP DATABASE IF EXISTS app WITH (FORCE)", `ALTER DATABASE ${name} RENAME TO app`])}; } && ${loginsLoadLeft(host)}`,
+  done: (host, name) =>
     // Only with the app's own there: a swap cut between its two steps has all of the data aside.
     `there="$(${psqlEach(host, ["SELECT count(*) FROM pg_database WHERE datname = 'app'"], " -At")})" && [ "$there" = 1 ] && ${psqlEach(
       host,
-      [
-        "SET client_min_messages = warning",
-        `DROP DATABASE IF EXISTS ${POSTGRES_ASIDE} WITH (FORCE)`,
-      ],
+      ["SET client_min_messages = warning", `DROP DATABASE IF EXISTS ${name} WITH (FORCE)`],
     )}`,
+  byHand: (name) => ({
+    save: `pg_dump -U app -Fc ${name}`,
+    drop: `dropdb -U app ${name}`,
+  }),
 };
 
 /** The databases OpsCrew runs in a cluster, each proven there by a container test. */

@@ -6,7 +6,14 @@ import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { asKubernetesRuns, testPlan, testServices } from "../__fixtures__/plans";
 import { IMAGES } from "../pins";
-import { renderKubernetesManifests, renderRestoreEndJob, renderRestoreJob } from "./index";
+import {
+  renderKubernetesManifests,
+  renderRestoreEndJob,
+  renderRestoreJob,
+  renderRestoreLookJob,
+  setAsideIn,
+  setAsideName,
+} from "./index";
 
 const base = testPlan({ postgres: false, domain: "shop.example.com" });
 const PLAN: DeployPlan = DeployPlanSchema.parse({
@@ -58,6 +65,11 @@ interface Spec {
 }
 
 const load = () => renderRestoreJob(PLAN, { run: "r1", files: FILES });
+const look = () => {
+  const [service] = PLAN.services;
+  if (service === undefined) throw new Error("no service");
+  return renderRestoreLookJob(PLAN, service, { run: "r1" });
+};
 const end = (keep: "before" | "snapshot") =>
   renderRestoreEndJob(PLAN, { run: "r1", keep, addresses: new Map([["db", "10.42.0.7"]]) });
 const specOf = (job: { spec?: unknown }) => job.spec as Spec;
@@ -72,7 +84,7 @@ const scriptOf = (job: { spec?: unknown }, name: string) =>
 
 describe("the Jobs of a restore in the cluster", () => {
   it("try once, end by themselves, go soon, and may reach the database", () => {
-    const names = [load(), end("before"), end("snapshot")].map((job) => {
+    const names = [look(), load(), end("before"), end("snapshot")].map((job) => {
       const { backoffLimit, activeDeadlineSeconds, ttlSecondsAfterFinished, template } =
         specOf(job);
       expect(backoffLimit).toBe(0);
@@ -81,7 +93,7 @@ describe("the Jobs of a restore in the cluster", () => {
       expect(template.metadata.labels["app.kubernetes.io/component"]).toBe("restore");
       return job.metadata.name;
     });
-    expect(new Set(names).size).toBe(3);
+    expect(new Set(names).size).toBe(4);
     const { manifests } = renderKubernetesManifests(PLAN, {
       image: `ghcr.io/acme/shop@sha256:${"a".repeat(64)}`,
     });
@@ -111,7 +123,7 @@ describe("the Jobs of a restore in the cluster", () => {
   });
 
   it("meet the restricted Pod Security profile on a read-only disk", () => {
-    for (const job of [load(), end("before"), end("snapshot")]) {
+    for (const job of [look(), load(), end("before"), end("snapshot")]) {
       const { spec } = specOf(job).template;
       expect(spec.automountServiceAccountToken).toBe(false);
       expect(spec.securityContext).toMatchObject({
@@ -154,6 +166,60 @@ describe("the Jobs of a restore in the cluster", () => {
     // The load's own errors may quote rows: only their first words get to the log.
     expect(script).toContain("2> /tmp/load.log");
     expect(script).not.toContain("cat /tmp/load.log");
+  });
+
+  it("call the data aside by the restore's own id, and never touch another's", () => {
+    const name = setAsideName("20270102T141500Z");
+    expect(name).toBe("opscrew_before_20270102t141500z");
+    const run = "20270102T141500Z";
+    const addresses = new Map([["db", "10.42.0.7"]]);
+    const scripts = [
+      scriptOf(renderRestoreJob(PLAN, { run, files: FILES }), "load-db"),
+      ...(["before", "snapshot"] as const).map((keep) =>
+        scriptOf(renderRestoreEndJob(PLAN, { run, keep, addresses }), "end-db"),
+      ),
+    ];
+    for (const script of scripts) {
+      expect(script).toContain(name);
+      expect(script.match(/opscrew_before_\w+/g)?.every((each) => each === name)).toBe(true);
+    }
+    // The load looks once more, before it sets anything aside.
+    const [first = ""] = scripts;
+    expect(first.indexOf("still has data an earlier restore")).toBeGreaterThan(0);
+    expect(first.indexOf("still has data an earlier restore")).toBeLessThan(
+      first.indexOf("RENAME TO"),
+    );
+  });
+
+  it("only look for data an earlier restore left, before one stops the app", () => {
+    const script = scriptOf(look(), "look-db");
+    expect(script).not.toMatch(/ALTER|DROP|CREATE/);
+    expect(setAsideIn("noise\nopscrew-set-aside opscrew_before_a\nend\n")).toEqual([
+      "opscrew_before_a",
+    ]);
+    expect(setAsideIn("nothing\n")).toEqual([]);
+  });
+
+  it("ask for the room the data took where it was copied, when the record says it", () => {
+    const [file] = FILES;
+    if (file === undefined) throw new Error("no file");
+    const sized = renderRestoreJob(PLAN, { run: "r1", files: [{ ...file, dataKb: 7_340_032 }] });
+    expect(scriptOf(sized, "load-db")).toContain("\nused=7340032\n");
+    expect(scriptOf(load(), "load-db")).toContain("/ 1024 * 3))");
+  });
+
+  it("run the image the database runs", () => {
+    const images = { db: `postgres:17@sha256:${"c".repeat(64)}` };
+    const [service] = PLAN.services;
+    if (service === undefined) throw new Error("no service");
+    const addresses = new Map([["db", "10.42.0.7"]]);
+    for (const job of [
+      renderRestoreLookJob(PLAN, service, { run: "r1", images }),
+      renderRestoreJob(PLAN, { run: "r1", files: FILES, images }),
+      renderRestoreEndJob(PLAN, { run: "r1", keep: "before", addresses, images }),
+    ]) {
+      expect(containersOf(job).at(-1)?.image).toBe(images.db);
+    }
   });
 
   it("give the shell their SQL whole, `$$` and `$(...)` included", () => {

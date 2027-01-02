@@ -18,6 +18,9 @@ const SKIP =
   process.env.OPSCREW_DOCKER_TESTS !== "1" ? "set OPSCREW_DOCKER_TESTS=1 to run it" : undefined;
 if (SKIP !== undefined) console.warn(`Skipping the restores in a Kubernetes cluster: ${SKIP}.`);
 
+/** A snapshot whose copy is cut in half. */
+const BROKEN = "20260101T000000Z";
+
 describe.skipIf(SKIP !== undefined)("a restore of a database in a real cluster", () => {
   let app: AppInK3s;
   /** The snapshot with the 20000 orders. */
@@ -86,28 +89,62 @@ describe.skipIf(SKIP !== undefined)("a restore of a database in a real cluster",
       await runsWith("20000");
       const whole = await app.opened(`${id}/db.dump.age`);
       const half = whole.subarray(0, Math.floor(whole.length / 2));
-      const broken = "20260101T000000Z";
       const record = JSON.parse((await app.opened(`${id}/about.json.age`)).toString()) as {
         services: object[];
       };
       const about = {
         ...record,
-        id: broken,
+        id: BROKEN,
         services: record.services.map((service) => ({ ...service, size: half.length })),
       };
-      app.putObject(`${broken}/db.dump.age`, ageEncrypt(half, [AGE.recipient]));
+      app.putObject(`${BROKEN}/db.dump.age`, ageEncrypt(half, [AGE.recipient]));
       app.putObject(
-        `${broken}/about.json.age`,
+        `${BROKEN}/about.json.age`,
         ageEncrypt(Buffer.from(JSON.stringify(about)), [AGE.recipient]),
       );
       app.asApp("delete from orders where id > 7");
-      const said = await refusal(restore(broken));
+      const said = await refusal(restore(BROKEN));
       expect(said).toContain("the snapshot's data could not be loaded into db");
       expect(said).toContain("The app runs again on the data it had before the restore.");
       await runsWith("7");
       expect(left()).toEqual([]);
     },
     15 * MINUTES,
+  );
+
+  it(
+    "never puts an old restore's data back over the app's",
+    async () => {
+      app.asApp("delete from orders where id > 9");
+      await refusal(restore(id, await app.cutAt(/phase[\\":]+loaded/)));
+      const name = app.inDatabase(
+        "select datname from pg_database where starts_with(datname, 'opscrew_before_')",
+      );
+      expect(name).toMatch(/^opscrew_before_\w+$/);
+      // Somebody ends the hold by hand, and the app goes on with the snapshot's data.
+      const inNamespace = ["-n", NAMESPACE];
+      app.cluster.kubectl(["delete", "configmap", "shop-hold", ...inNamespace]);
+      app.cluster.kubectl(["scale", "deployment/shop-web", "--replicas=1", ...inNamespace]);
+      await runsWith("20000");
+      app.asApp("insert into orders values (20001, 'new')");
+
+      const said = await refusal(restore(id));
+      expect(said).toContain(`the data an earlier restore set aside (${name})`);
+      await runsWith("20001");
+      const [save = "", drop = ""] = [...said.matchAll(/`kubectl ([^`]+)`/g)].map(
+        ([, command = ""]) => command.split(" > ")[0],
+      );
+      // Both printed commands do what they say, in the database's own container.
+      expect(app.cluster.kubectl([...save.split(" "), "--schema-only"])).toMatch(/^PGDMP/);
+      app.cluster.kubectl(drop.split(" "));
+
+      const broken = await refusal(restore(BROKEN));
+      expect(broken).toContain("The app runs again on the data it had before the restore.");
+      await runsWith("20001");
+      app.asApp("delete from orders where id = 20001");
+      expect(left()).toEqual([]);
+    },
+    20 * MINUTES,
   );
 
   it.each([
