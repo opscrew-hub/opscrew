@@ -27,10 +27,12 @@ import type {
   ApprovalDecision,
   ApprovalHandler,
   ApprovalRequest,
+  CommandRunner,
   RemoteExec,
 } from "@opscrew/contracts";
 import { type ProjectPaths, Redactor, resolveProjectPaths } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
+import { type HoldCheckFacts, PIPELINES } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { setMailServerEnabledForTests } from "@opscrew/plan-schema/testing";
 import { afterEach, describe, expect, it } from "vitest";
@@ -398,7 +400,19 @@ describe.skipIf(GIT === undefined)("opscrew rotate's dispatch", () => {
         return { exitCode: 1, stdout: "", stderr: "the fake server stops here" };
       },
     });
+    // The pipeline on the branch that deploys, as this version of OpsCrew writes it.
+    const { template, revision } = PIPELINES["gitlab-ci"].checksHoldSince as HoldCheckFacts;
+    const pipeline = `# opscrew: generator=0.2.18 template=${template}@${revision} digest=sha256:${"0".repeat(64)}\n`;
+    const local = new FakeSops().runner(new DeployRunner());
+    const runner: CommandRunner = {
+      run: async (command, args, options) => {
+        if (args.includes("fetch")) return { exitCode: 0, stdout: "", stderr: "" };
+        if (args.includes("show")) return { exitCode: 0, stdout: pipeline, stderr: "" };
+        return local.run(command, args, options);
+      },
+    };
     const services: CliServices = {
+      runner,
       provision: {
         gitPlatform: host.client,
         remote,

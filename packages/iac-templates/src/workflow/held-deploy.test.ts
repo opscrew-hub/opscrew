@@ -28,7 +28,7 @@ const onCi = (plan: DeployPlan, cicd: Record<string, unknown>): DeployPlan =>
   DeployPlanSchema.parse({ ...plan, cicd: { ...plan.cicd, workflowPath: undefined, ...cicd } });
 /** A native game with a database beside it, whose deploy uploads that one's files. */
 const nativeGame = () => {
-  const { scheduler: _, ...plan } = noWebProcessPlan();
+  const plan = noWebProcessPlan();
   return DeployPlanSchema.parse({
     ...plan,
     app: { ...plan.app, name: "shop" },
