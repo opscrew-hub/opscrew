@@ -727,7 +727,7 @@ describe("feature 033: scaling across servers (plan-schema)", () => {
     });
   });
 
-  it("refuses scaling.autoscale for undeclared copy, stateful copy, an unmeasured metric, servers on demand without a pool, on-demand behind a provider LB, canary behind a provider LB, shared server, or app/env mismatch", async () => {
+  it("refuses scaling.autoscale for undeclared copy, stateful copy, an unmeasured metric, servers on demand without a pool, on-demand behind a provider LB, shared server, or app/env mismatch", async () => {
     const plan = await basePlan();
     const multiCopy = {
       ...plan,
@@ -838,7 +838,7 @@ describe("feature 033: scaling across servers (plan-schema)", () => {
       ),
     ).toBe(true);
 
-    // FR-11207: canary releases stay refused behind a provider's balancer with kept autoscaling.
+    // Canary releases work behind a provider's balancer with kept autoscaling too (126, FR-12607).
     const canaryBehindProviderLb = DeployPlanSchema.safeParse({
       ...multiCopy,
       dns: { provider: "cloudflare", domain: "shop.example.com", proxied: true, www: false },
@@ -849,12 +849,7 @@ describe("feature 033: scaling across servers (plan-schema)", () => {
         autoscale: validAutoscale,
       },
     });
-    expect(canaryBehindProviderLb.success).toBe(false);
-    expect(
-      canaryBehindProviderLb.error?.issues.some(
-        (i) => i.path.join(".") === "scaling.canary.enabled" && /provider/i.test(i.message),
-      ),
-    ).toBe(true);
+    expect(canaryBehindProviderLb.error?.issues).toBeUndefined();
 
     // FR-11207: an app on a shared server stays refused for autoscaling.
     const sharedServer = DeployPlanSchema.safeParse({
