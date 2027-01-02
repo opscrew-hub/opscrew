@@ -16,9 +16,9 @@ export * from "./bug-report";
 export * from "./credentials";
 export {
   AGE_IDENTITY_LINE,
+  type AgeHeader,
   type AgeKeyKind,
   ageDecryptStream,
-  type AgeHeader,
   ageHeaderFor,
   ageIdentities,
   ageKeyKind,

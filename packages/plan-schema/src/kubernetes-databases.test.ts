@@ -1,7 +1,12 @@
 // Feature 125 (T12501): a database in the app's namespace, in the plan.
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { DeployPlanSchema, kubernetesDatabases, readArtifact } from "./index";
+import {
+  DeployPlanSchema,
+  kubernetesDatabases,
+  readArtifact,
+  releaseSnapshotMinutes,
+} from "./index";
 
 const PLAN_FIXTURE = path.resolve(import.meta.dirname, "__fixtures__/plan.yaml");
 
@@ -48,6 +53,35 @@ const problems = async (overrides?: Overrides) =>
   DeployPlanSchema.safeParse(await dbPlan(overrides)).error?.issues.map(
     ({ path: at, message }) => `${at.join(".")} ${message}`,
   ) ?? [];
+
+describe("the release command's minutes beside a snapshot before the release", () => {
+  const most = async (deploy: object, target: object = {}) => {
+    const plan = { snapshots: { offsite: OFFSITE }, deploy, target };
+    return (await problems(plan)).map((line) =>
+      line.replace(/^deploy\.releaseTimeoutMinutes /, ""),
+    );
+  };
+
+  it("are an hour fewer, which the snapshot may take of the deploy job", async () => {
+    expect(await most({ snapshots: true, releaseTimeoutMinutes: 240 })).toEqual([]);
+    expect(await most({ releaseTimeoutMinutes: 300 })).toEqual([]);
+    expect(await most({ snapshots: true, releaseTimeoutMinutes: 241 })).toEqual([
+      "can be at most 240 with GitHub Actions, whose jobs end after 6 hours, 60 minutes of them for the snapshot before the release; lower it, and run a longer migration in steps",
+    ]);
+  });
+
+  it("stay 45 where the login lasts an hour: the snapshot has 45 on a login of its own", async () => {
+    const eks = { clusterKind: "eks" };
+    expect(await most({ snapshots: true, releaseTimeoutMinutes: 45 }, eks)).toEqual([]);
+    expect(await most({ snapshots: true, releaseTimeoutMinutes: 46 }, eks)).toHaveLength(1);
+    const minutes = (clusterKind: string, snapshots?: boolean) =>
+      releaseSnapshotMinutes({
+        target: { provider: "kubernetes", clusterKind },
+        deploy: { snapshots },
+      });
+    expect([minutes("eks", true), minutes("k3s", true), minutes("k3s")]).toEqual([45, 60, 0]);
+  });
+});
 
 describe("a database in the app's namespace", () => {
   it("is accepted with its volume, on the cluster's default class or a named one", async () => {

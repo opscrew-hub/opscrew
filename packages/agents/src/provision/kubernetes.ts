@@ -1,5 +1,6 @@
 import {
   applyK8s,
+  assertNotHeld,
   type K8sClient,
   type K8sPlanSecretInput,
   type K8sResource,
@@ -236,9 +237,17 @@ async function holdsAlready(
   );
 }
 
+/** The snapshot before this run starts another version of the app: its words, and how to take it. */
+interface ReleaseSnapshot {
+  /** What the approval says of it: that it is taken, or why not. */
+  note: string;
+  /** Takes it; absent when none is taken. */
+  take?: () => Promise<void>;
+}
+
 /**
- * With `deploy.snapshots: true`, the snapshot before this run starts another version of the app. One
- * that fails stops the run with nothing applied.
+ * With `deploy.snapshots: true`, what becomes of the snapshot before this run starts another version of
+ * the app; undefined when it starts none. One that fails stops the run with nothing applied.
  */
 async function releaseSnapshot(
   deps: PhaseDeps,
@@ -252,11 +261,11 @@ async function releaseSnapshot(
     command: string;
     wait: K8sWaitOptions | undefined;
   },
-): Promise<void> {
+): Promise<ReleaseSnapshot | undefined> {
   const { client, secrets, image, previous } = input;
   const job = input.bundle.snapshotJob as unknown as K8sResource | undefined;
-  if (job === undefined || image === undefined) return;
-  if (previous === undefined || previous === image) return;
+  if (job === undefined || image === undefined) return undefined;
+  if (previous === undefined || previous === image) return undefined;
   const { namespace } = kubernetesTarget(plan);
   const needs = [
     ...kubernetesDatabases(plan).map((service) => k8sDatabaseName(plan, service)),
@@ -264,21 +273,27 @@ async function releaseSnapshot(
   ].flat();
   for (const name of needs) {
     if (await holdsAlready(client, namespace, name, secrets.secretValues[name] ?? {})) continue;
-    deps.reporter.warn(
-      `No snapshot is taken before this release: what it needs (the Secret ${name}) only comes into the namespace, or changes, with this run.`,
-    );
-    return;
+    return {
+      note: `No snapshot is taken before this release: what it needs (the Secret ${name}) only comes into the namespace, or changes, with this run. To have one, bring the new image with a later run.`,
+    };
   }
-  deps.reporter.step("Taking a snapshot before the release");
-  const taken = await snapshotBeforeClusterRelease(client, {
-    namespace,
-    job,
-    image,
-    previous,
-    again: `run \`${input.command}\` again`,
-    wait: input.wait,
-  });
-  if (taken !== undefined) deps.reporter.info(deps.redactor.redact(taken));
+  const take = async () => {
+    deps.reporter.step("Taking a snapshot before the release");
+    const taken = await snapshotBeforeClusterRelease(client, {
+      namespace,
+      job,
+      image,
+      previous,
+      again: `run \`${input.command}\` again`,
+      say: (line) => deps.reporter.info(deps.redactor.redact(line)),
+      wait: input.wait,
+    });
+    if (taken !== undefined) deps.reporter.info(deps.redactor.redact(taken));
+  };
+  return {
+    note: "OpsCrew takes a snapshot of the databases before this release. If it fails, nothing is applied.",
+    take,
+  };
 }
 
 /** What the plan says before the app's first image exists. */
@@ -311,6 +326,10 @@ export async function provisionKubernetes(
   }
   const { client, contextName } =
     input.resolved ?? (await resolveK8sClient(deps, plan, k8sServices));
+  await assertNotHeld(client, target.namespace, {
+    app: plan.app.name,
+    environment: deps.paths.environment,
+  });
 
   // 1. The manifests, without secrets or anything made from them.
   const manifests = await renderAppManifests(deps, plan, {
@@ -383,6 +402,15 @@ export async function provisionKubernetes(
     );
   }
 
+  const snapshot = await releaseSnapshot(deps, plan, {
+    client,
+    bundle,
+    secrets,
+    image,
+    previous: deployedImage(manifests.live),
+    command,
+    wait: k8sServices?.wait,
+  });
   await saveK8sPlan(deps.paths, planned.plan, planned.hash);
   const details = deps.redactor.redact(
     [
@@ -390,6 +418,7 @@ export async function provisionKubernetes(
       ...(input.pull === undefined ? [] : [input.pull.note]),
       ...(offsiteSecret === undefined ? [] : [offsiteSecretNote(plan, offsiteSecret)]),
       ...(awaitingFirstImage ? [FIRST_DEPLOY_NOTE] : []),
+      ...(snapshot === undefined ? [] : [snapshot.note]),
     ].join("\n"),
   );
   deps.reporter.info(details);
@@ -428,15 +457,7 @@ export async function provisionKubernetes(
     });
   }
   await deps.approvals.assertApprovedK8sPlan(planned.hash, { allowDestroy: planned.hasDestroy });
-  await releaseSnapshot(deps, plan, {
-    client,
-    bundle,
-    secrets,
-    image,
-    previous: deployedImage(manifests.live),
-    command,
-    wait: k8sServices?.wait,
-  });
+  await snapshot?.take?.();
   deps.reporter.step(`Applying Kubernetes manifests to namespace "${target.namespace}"`);
   const applied = await applyK8s(client, planned.plan, {
     approvedHash: planned.hash,

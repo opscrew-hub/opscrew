@@ -22,6 +22,7 @@ import {
   serviceSecrets,
   serviceSpec,
 } from "../catalog";
+import { loginsLoadLeft } from "../catalog/postgres-logins";
 import { shellQuote } from "../runtime/services";
 import { environmentName } from "../workflow/shared";
 import type { ServiceInitStep } from "../workflow/switch";
@@ -65,7 +66,67 @@ interface KubernetesDatabase {
    * or none, and nothing when the new ones already work.
    */
   passwords: (host: string, variables: readonly string[]) => string;
+  /** Prints, with the login of {@link DATABASES} set, how many KiB the app's data at `host` takes. */
+  size: (host: string) => string;
+  /** How a restore swaps its data. */
+  restore: DatabaseSwap;
 }
+
+/**
+ * How a restore keeps a database's data from before until the snapshot's is whole. Each is sh with
+ * the login of {@link DATABASES} set, against the server at `host`.
+ */
+export interface DatabaseSwap {
+  /** Passes once the server takes logins. */
+  answers: (host: string) => string;
+  /** Prints, in KiB, what its volume has free and what the app's data takes: `<free> <used>`. */
+  room: (host: string) => string;
+  /** Sets the app's data aside, with an empty database in its place. Never over data aside. */
+  aside: (host: string) => string;
+  /** Puts the data that is aside back over whatever is in its place; nothing when none is. */
+  back: (host: string) => string;
+  /** Deletes the data that is aside; nothing when none is. */
+  done: (host: string) => string;
+}
+
+/** The app's PostgreSQL database while a restore loads another one in its place. */
+const POSTGRES_ASIDE = "opscrew_before_restore";
+
+/** psql as the superuser on the server's own database `postgres`, each of `sql` by itself. */
+const psqlEach = (host: string, sql: readonly string[], flags = "") =>
+  `psql -X -q${flags} -h ${host} -U app -d postgres -v ON_ERROR_STOP=1 ${sql.map((one) => `-c ${shellQuote(one)}`).join(" ")}`;
+
+const POSTGRES_SWAP: DatabaseSwap = {
+  answers: (host) => psqlEach(host, ["SELECT 1"]),
+  // The server asks for its own disk: no other Pod has the volume.
+  room: (host) =>
+    psqlEach(
+      host,
+      [
+        "CREATE TEMP TABLE room (line text)",
+        `COPY room FROM PROGRAM 'df -Pk "$PGDATA" | tail -n 1'`,
+        "SELECT split_part(regexp_replace(line, ' +', ' ', 'g'), ' ', 4) || ' ' || pg_database_size('app') / 1024 FROM room",
+      ],
+      " -At",
+    ),
+  aside: (host) =>
+    psqlEach(
+      host,
+      [
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'app'",
+        `ALTER DATABASE app RENAME TO ${POSTGRES_ASIDE}`,
+        "CREATE DATABASE app TEMPLATE template0",
+      ],
+      " -o /dev/null",
+    ),
+  back: (host) =>
+    `there="$(${psqlEach(host, [`SELECT count(*) FROM pg_database WHERE datname = '${POSTGRES_ASIDE}'`], " -At")})" && { [ "$there" = 0 ] || ${psqlEach(host, ["DROP DATABASE IF EXISTS app WITH (FORCE)", `ALTER DATABASE ${POSTGRES_ASIDE} RENAME TO app`])}; } && ${loginsLoadLeft(host)}`,
+  done: (host) =>
+    psqlEach(host, [
+      "SET client_min_messages = warning",
+      `DROP DATABASE IF EXISTS ${POSTGRES_ASIDE} WITH (FORCE)`,
+    ]),
+};
 
 /** The databases OpsCrew runs in a cluster, each proven there by a container test. */
 export const KUBERNETES_DATABASES: Readonly<Record<KubernetesDatabaseKind, KubernetesDatabase>> = {
@@ -83,11 +144,21 @@ export const KUBERNETES_DATABASES: Readonly<Record<KubernetesDatabaseKind, Kuber
     stopGraceSeconds: 120,
     onlyOn: (service) => (postgresImageVariant(service) === "postgis" ? "amd64" : undefined),
     passwords: networkPasswords,
+    size: (host) => psqlEach(host, ["SELECT pg_database_size('app') / 1024"], " -At"),
+    restore: POSTGRES_SWAP,
   },
 };
 
 /** The app's own pods, which alone reach a database. */
-const APP_COMPONENTS: readonly K8sComponent[] = ["web", "worker", "cron", "release", "snapshot", "passwords"];
+const APP_COMPONENTS: readonly K8sComponent[] = [
+  "web",
+  "worker",
+  "cron",
+  "release",
+  "snapshot",
+  "restore",
+  "passwords",
+];
 
 const SETUP_FOLDER = "/opscrew";
 const SETUP_SCRIPT = "setup.sh";

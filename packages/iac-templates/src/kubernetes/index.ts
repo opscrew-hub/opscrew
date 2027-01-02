@@ -30,10 +30,17 @@ import {
   renderReleaseJob,
 } from "./release";
 import {
+  k8sHoldName,
+  RESTORE_KEY,
+  type RestoreFile,
+  renderRestoreEndJob,
+  renderRestoreJob,
+  restoreHeaderKey,
+} from "./restore";
+import {
   K8S_SNAPSHOT_RESULT,
   type KubernetesSnapshotKind,
   k8sOffsiteSecretName,
-  RELEASE_SNAPSHOT_MINUTES,
   releaseTakesKubernetesSnapshot,
   renderSnapshotCronJob,
   renderSnapshotJob,
@@ -103,6 +110,7 @@ export {
   k8sDatabaseFile,
   k8sDatabaseName,
   k8sDatabaseSecret,
+  k8sHoldName,
   k8sManifestDir,
   k8sOffsiteSecretName,
   k8sRegistrySecretName,
@@ -114,8 +122,9 @@ export {
   NETWORK_POLICY_CNI_WARNING,
   PINNED_IMAGE_DIGEST_RE,
   podSecurityContext,
-  RELEASE_SNAPSHOT_MINUTES,
+  RESTORE_KEY,
   type ReleaseJobRenderOptions,
+  type RestoreFile,
   releaseTakesKubernetesSnapshot,
   renderCloudflaredDeployment,
   renderCronJobs,
@@ -125,11 +134,14 @@ export {
   renderNetworkPolicy,
   renderPodDisruptionBudget,
   renderReleaseJob,
+  renderRestoreEndJob,
+  renderRestoreJob,
   renderSnapshotCronJob,
   renderSnapshotJob,
   renderWebDeployment,
   renderWebService,
   renderWorkerDeployments,
+  restoreHeaderKey,
   sanitizeK8sName,
   selectorLabels,
   snapshotCron,
@@ -486,7 +498,7 @@ export function renderKubernetesManifests(
     files.push(toYamlFile(`${dir}/snapshot-cronjob.yaml`, scheduled));
   }
   const snapshotJob = releaseTakesKubernetesSnapshot(plan)
-    ? renderSnapshotJob(plan, "release", options.databaseImages)
+    ? renderSnapshotJob(plan, "release", { images: options.databaseImages ?? {} })
     : undefined;
   if (snapshotJob !== undefined) {
     files.push(toYamlFile(`${dir}/snapshot-job.yaml`, snapshotJob));

@@ -18,6 +18,7 @@ import {
   k8sSecretFingerprints,
   parseK8sPlan,
 } from "./hash";
+import { assertNotHeld } from "./hold";
 import { assertOwnResources, type K8sResourceOwner, ownerLabels, ownerSelector } from "./ownership";
 import {
   buildImageOnlyPatch,
@@ -377,7 +378,7 @@ export async function applyK8s(
   // 4. Secret verification & registration.
   verifyAndRegisterSecrets(client, valid, options.secrets, options.valueKey);
 
-  // 5. Re-verify RBAC and GitOps absence right before mutation.
+  // 5. Re-verify RBAC, GitOps absence and that no restore holds the app right before mutation.
   await assertNamespaceRbac(
     client,
     valid.namespace,
@@ -389,6 +390,7 @@ export async function applyK8s(
       }),
   );
   await assertNoGitOps(client, valid.namespace);
+  await assertNotHeld(client, valid.namespace, valid);
   for (const volume of valid.manifests.filter(isVolumeClaim)) {
     const { apiVersion, kind, metadata } = volume;
     const ref = { apiVersion, kind, name: metadata.name };

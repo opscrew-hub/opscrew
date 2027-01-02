@@ -5,7 +5,7 @@
  * (`offsite.done`), and the copies only the off-server bucket still holds, their server gone (read
  * from this computer). Read-only.
  */
-import { isUserFacingError, listText, OpsCrewError } from "@opscrew/core";
+import { errorText, isUserFacingError, listText, OpsCrewError } from "@opscrew/core";
 import { MAILCOW_SETTINGS_PART } from "@opscrew/iac-templates";
 import { APP_SERVER, snapshotOffsiteOf } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
@@ -16,6 +16,7 @@ import { serverWords } from "../shared/server-address";
 import { listCloudSnapshots, snapshotsAtCloud } from "./cloud";
 import { forgetUnneededGenerations } from "./generations";
 import { dataHosts, hostFailure, READ_TIMEOUT_MS, type ScriptHost, scriptCommand } from "./hosts";
+import type { NewestCopy } from "./kubernetes";
 import { type PortainerPlace, portainerListing, portainerPlace } from "./portainer";
 import { cloudProviders, providerSnapshots, serverApi } from "./provider";
 import {
@@ -246,20 +247,16 @@ async function bucketEntries(
   };
 }
 
-/**
- * The newest copy of a cluster's snapshot by its id, for `status`: no key opens it here. Undefined
- * without one, and when this computer can't read the place.
- */
-export async function newestClusterCopy(run: SnapshotRun): Promise<SnapshotEntry | undefined> {
+/** The newest copy of a cluster's snapshot by its id, for `status`: no key opens it here. */
+export async function newestClusterCopy(run: SnapshotRun): Promise<NewestCopy> {
   try {
     const bucket = await offsiteBucket(run, {}, `opscrew status${run.flags}`);
-    if (bucket === undefined) return undefined;
-    return clusterEntries(bucket, [...bucketCopies(await bucketObjects(run, bucket)).keys()])
-      .sort(newestFirst)
-      .at(0);
+    if (bucket === undefined) return { newest: undefined };
+    const copies = [...bucketCopies(await bucketObjects(run, bucket)).keys()];
+    return { newest: clusterEntries(bucket, copies).sort(newestFirst).at(0) };
   } catch (error) {
     if (!isUserFacingError(error)) throw error;
-    return undefined;
+    return { unread: errorText(error) };
   }
 }
 

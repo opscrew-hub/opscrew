@@ -1,0 +1,336 @@
+/**
+ * A restore of the databases in the app's namespace (feature 125, D8), as two Jobs:
+ * - the load fetches the snapshot's files, opens them with a key made for this restore alone, sets the
+ *   app's data aside and loads the files in its place;
+ * - the end puts the data that is aside back, or deletes it once the app may have the new one.
+ * The app is down meanwhile, and until the end the data from before is whole on the same volume.
+ */
+import {
+  type DeployPlan,
+  kubernetesDatabases,
+  type PlanService,
+  type SnapshotOffsite,
+} from "@opscrew/plan-schema";
+import { serviceImageRef } from "../catalog";
+import { LOGINS_LOAD_NOTE } from "../catalog/postgres-logins";
+import { AGE_BINARY, OFFSITE_MEMORY_MB, offsitePlace, offsiteRoot } from "../offsite";
+import { IMAGES } from "../pins";
+import { shellQuote } from "../runtime/services";
+import { databaseCount, partRestore } from "../workflow/snapshots";
+import { kubernetesDatabaseFacts } from "./databases";
+import { k8sDatabaseName, k8sWorkloadName, sanitizeK8sName } from "./names";
+import {
+  ageForNode,
+  copiesOf,
+  type DatabaseCopy,
+  DUMP_MEMORY_MB,
+  jobSecurity,
+  k8sOffsiteSecretName,
+  loginOf,
+  MOST_HOURS,
+  offsiteEnvironment,
+  roomFor,
+} from "./snapshots";
+import {
+  commonLabels,
+  containerResources,
+  HELPER_USER,
+  type K8sObject,
+  kubernetesTarget,
+  podSecurityContext,
+  selectorLabels,
+  waitForDatabases,
+} from "./workloads";
+
+/** The Pod's folder for the opened dumps, gone with the Pod. */
+const FOLDER = "/restore";
+/** Where the Secret of the one-time key and the new headers is mounted. */
+const KEY_FOLDER = "/key";
+/** The one-time age identity in that Secret. */
+export const RESTORE_KEY = "identity";
+/** The Secret's entry with the new header of `service`'s file. */
+export const restoreHeaderKey = (service: string): string => `${service}.header`;
+
+/** One file of a snapshot a Job in the cluster opens. */
+export interface RestoreFile {
+  /** The database it is of. */
+  service: string;
+  /** Its object, below the copies' root. */
+  object: string;
+  /** How many bytes of it the new header takes the place of. */
+  replaces: number;
+  /** Its size once opened, as the snapshot's record has it. */
+  size: number;
+}
+
+/** Ends the script with OpsCrew's own words for it: the CLI shows what the log says last. */
+const failed = (why: string) => `{ echo ${shellQuote(`OpsCrew: ${why}`)} >&2; exit 1; }`;
+
+/**
+ * What fetches `files` into `folder`, each opened as it arrives. Its data comes from the bucket and its
+ * header from the Secret at {@link KEY_FOLDER}, so the Pod can open these files and no other.
+ */
+export function fetchScript(
+  plan: DeployPlan,
+  offsite: SnapshotOffsite,
+  files: readonly RestoreFile[],
+  folder: string,
+): string {
+  const place = offsitePlace(plan, offsite);
+  return [
+    "set -o pipefail",
+    "umask 027",
+    `cd ${folder} || exit 1`,
+    `need=${Math.ceil(files.reduce((sum, { size }) => sum + size, 0) / 1024)}`,
+    roomFor(folder, "the snapshot's files"),
+    ...ageForNode(),
+    "age_ready || exit 1",
+    ...files.flatMap(({ service, object, replaces, size }) => {
+      const file = shellQuote(service);
+      return [
+        `{ cat ${shellQuote(`${KEY_FOLDER}/${restoreHeaderKey(service)}`)} && rclone cat --offset ${replaces} ${shellQuote(`${offsiteRoot(plan, offsite)}/${object}`)}; } | (ulimit -f ${Math.ceil(size / 512) + 1} && ${AGE_BINARY} -d -i ${KEY_FOLDER}/${RESTORE_KEY} > ${file}) || ${failed(`the copy of ${service} could not be read from ${place}, or has changed there; the reason is above.`)}`,
+        `[ "$(wc -c < ${file})" -eq ${size} ] || ${failed(`the copy of ${service} in ${place} isn't as big as its record says.`)}`,
+      ];
+    }),
+  ].join("\n");
+}
+
+/**
+ * What of a load's messages the log may have: the notes of {@link LOGINS_LOAD_NOTE}, and the first lines
+ * of errors with every quoted part left out. The rest may quote the app's rows.
+ */
+const saidOf = (log: string) => {
+  const note = `grep -E ${shellQuote(LOGINS_LOAD_NOTE)}`;
+  return `{ ${note} ${log}; grep -E '^(PostgreSQL |ERROR|FATAL|[a-z_]+:[^ ]* (error|ERROR|FATAL):)' ${log} | ${note} -v | sed -e 's/"[^"]*"/(...)/g' -e 's/".*$/(...)/' | head -n 5; } >&2`;
+};
+
+/** The load of one database: room for both, the app's data aside, the snapshot's in its place. */
+function loadScript(plan: DeployPlan, { service, part }: DatabaseCopy): string {
+  const host = k8sDatabaseName(plan, service);
+  const { restore } = kubernetesDatabaseFacts(service);
+  const here = { ...part, name: host };
+  const load = partRestore(here).load?.(`${FOLDER}/${service.name}`);
+  const count = databaseCount(here);
+  if (load === undefined || count === undefined) {
+    throw new Error(`${service.name} can't be restored while it runs.`);
+  }
+  const { name } = service;
+  return [
+    "umask 077",
+    `${loginOf(service)} || exit 1`,
+    `room="$(${restore.room(host)})" || ${failed(`${name} could not say how much room its volume has; the reason is above.`)}`,
+    "free=${room% *} used=${room#* }",
+    // A dump is compressed: its data may take a few times as much.
+    `dump=$(($(wc -c < ${FOLDER}/${name}) / 1024 * 3))`,
+    '[ "$dump" -le "$used" ] || used=$dump',
+    // The data, as much again for the server's own log of it up to 1 GiB, and some for the rest.
+    "more=$used",
+    '[ "$more" -le 1048576 ] || more=1048576',
+    "need=$((used + more + 65536))",
+    `[ "$free" -ge "$need" ] || { echo "OpsCrew: the volume of ${name} has $((free / 1024)) MiB free, and the restore needs about $((need / 1024)) MiB, since the data from before stays there until the snapshot's is whole. Give ${name} a bigger volume (target.databaseVolumes.${name}.sizeGb in the plan) and run opscrew provision." >&2; exit 1; }`,
+    `${restore.aside(host)} || ${failed(`the data of ${name} could not be set aside; the reason is above.`)}`,
+    `(${load}) > /dev/null 2> /tmp/load.log`,
+    "code=$?",
+    saidOf("/tmp/load.log"),
+    `[ "$code" = 0 ] || ${failed(`the snapshot's data could not be loaded into ${name}; the reason is above.`)}`,
+    `count="$(${count})" || ${failed(`${name} doesn't answer with the snapshot's data; the reason is above.`)}`,
+    `echo "${name}: the snapshot's data is loaded ($count tables or collections)"`,
+  ].join("\n");
+}
+
+/** The metadata of the Job of the run `run` that does `what`. */
+const jobMetadata = (plan: DeployPlan, what: string, run: string) => {
+  const suffix = `-${what}-${sanitizeK8sName(run, 20)}`;
+  return {
+    name: `${sanitizeK8sName(plan.app.name, 63 - suffix.length)}${suffix}`,
+    namespace: kubernetesTarget(plan).namespace,
+    labels: commonLabels(plan, "restore"),
+  };
+};
+
+/** What both Jobs are: one try, which ends, and goes some minutes after it ended. */
+const jobSpec = (
+  plan: DeployPlan,
+  deadlineSeconds: number,
+  services: readonly PlanService[],
+  spec: Record<string, unknown>,
+) => {
+  const arch = services.map((service) => kubernetesDatabaseFacts(service).onlyOn?.(service));
+  const only = arch.find((one) => one !== undefined);
+  return {
+    backoffLimit: 0,
+    activeDeadlineSeconds: deadlineSeconds,
+    ttlSecondsAfterFinished: 600,
+    template: {
+      metadata: {
+        labels: { ...commonLabels(plan, "restore"), ...selectorLabels(plan, "restore") },
+      },
+      spec: {
+        restartPolicy: "Never",
+        automountServiceAccountToken: false,
+        enableServiceLinks: false,
+        securityContext: { ...podSecurityContext(), fsGroup: HELPER_USER.runAsGroup },
+        ...(only === undefined ? {} : { nodeSelector: { "kubernetes.io/arch": only } }),
+        ...spec,
+      },
+    },
+  };
+};
+
+/** The container of `service`'s own image that runs `script` with its passwords. */
+const databaseContainer = (
+  plan: DeployPlan,
+  service: PlanService,
+  name: string,
+  script: string,
+  o: { env?: { name: string; value: string }[]; folder?: boolean } = {},
+) => ({
+  name: `${name}-${sanitizeK8sName(service.name)}`,
+  image: serviceImageRef(service),
+  command: ["sh", "-c", script],
+  ...(o.env === undefined ? {} : { env: o.env }),
+  envFrom: [{ secretRef: { name: k8sDatabaseName(plan, service) } }],
+  resources: containerResources(DUMP_MEMORY_MB),
+  securityContext: jobSecurity(kubernetesDatabaseFacts(service).user),
+  volumeMounts: [
+    ...(o.folder === true ? [{ name: "restore", mountPath: FOLDER }] : []),
+    { name: "tmp", mountPath: "/tmp" },
+  ],
+});
+
+/** The container that fetches `files` into the volume `restore` at `folder`. */
+export function fetchContainer(
+  plan: DeployPlan,
+  files: readonly RestoreFile[],
+  folder: string = FOLDER,
+): Record<string, unknown> {
+  const copies = copiesOf(plan);
+  const secret = k8sOffsiteSecretName(plan);
+  if (copies === undefined || secret === undefined) {
+    throw new Error("The plan doesn't say where the copies are.");
+  }
+  return {
+    name: "fetch",
+    image: IMAGES.rclone.ref,
+    command: ["sh", "-c", fetchScript(plan, copies.offsite, files, folder)],
+    env: offsiteEnvironment(copies.offsite, secret),
+    resources: containerResources(OFFSITE_MEMORY_MB),
+    securityContext: jobSecurity(HELPER_USER),
+    volumeMounts: [
+      { name: "restore", mountPath: folder },
+      { name: "key", mountPath: KEY_FOLDER, readOnly: true },
+      { name: "tools", mountPath: "/tools" },
+      { name: "tmp", mountPath: "/tmp" },
+    ],
+  };
+}
+
+/** The volumes of {@link fetchContainer} besides `restore`; the Secret `key` may come after the Pod. */
+export const fetchVolumes = (key: string) => [
+  { name: "key", secret: { secretName: key, defaultMode: 0o440 } },
+  { name: "tools", emptyDir: {} },
+  { name: "tmp", emptyDir: {} },
+];
+
+/**
+ * The Job that loads `files` of a snapshot into their databases, for the run `run`. It opens them with
+ * the one-time key in the Secret of its own name. When it fails, the data from before is aside or still in
+ * its place: {@link renderRestoreEndJob} puts it back.
+ */
+export function renderRestoreJob(
+  plan: DeployPlan,
+  { run, files }: { run: string; files: readonly RestoreFile[] },
+): K8sObject {
+  const metadata = jobMetadata(plan, "restore", run);
+  const databases = (copiesOf(plan)?.databases ?? []).filter(({ service }) =>
+    files.some((file) => file.service === service.name),
+  );
+  const loads = databases.map((copy) =>
+    databaseContainer(plan, copy.service, "load", loadScript(plan, copy), { folder: true }),
+  );
+  const last = loads.pop();
+  if (last === undefined) throw new Error("The restore has no database.");
+  const bytes = files.reduce((sum, { size }) => sum + size, 0);
+  return {
+    apiVersion: "batch/v1",
+    kind: "Job",
+    metadata,
+    spec: jobSpec(
+      plan,
+      MOST_HOURS * 3600,
+      databases.map(({ service }) => service),
+      {
+        initContainers: [
+          ...(waitForDatabases(plan).initContainers ?? []),
+          fetchContainer(plan, files),
+          ...loads,
+        ],
+        containers: [last],
+        volumes: [
+          {
+            name: "restore",
+            emptyDir: { sizeLimit: `${Math.ceil(bytes / 1024 ** 2) + 64}Mi` },
+          },
+          ...fetchVolumes(metadata.name),
+        ],
+      },
+    ),
+  };
+}
+
+/** How long the end of a restore may take. */
+const END_MINUTES = 15;
+
+/**
+ * The Job that ends the restore `run`. It gives the app its data from before (`keep` `before`) or keeps
+ * the snapshot's and deletes what is aside. Running it again changes nothing. `addresses` has each
+ * database's Pod: one that restarted halfway isn't ready until this is done, so its Service has no address.
+ */
+export function renderRestoreEndJob(
+  plan: DeployPlan,
+  o: {
+    run: string;
+    keep: "before" | "snapshot";
+    addresses: ReadonlyMap<string, string>;
+  },
+): K8sObject {
+  const services = kubernetesDatabases(plan).filter(({ name }) => o.addresses.has(name));
+  const ends = services.map((service) => {
+    const { restore } = kubernetesDatabaseFacts(service);
+    const { name } = service;
+    const host = '"$DATABASE_HOST"';
+    const script = [
+      "umask 077",
+      `${loginOf(service)} || exit 1`,
+      "tries=0",
+      `until ${restore.answers(host)} > /dev/null 2> /tmp/answer; do`,
+      "  tries=$((tries + 1))",
+      `  [ "$tries" -lt 90 ] || { cat /tmp/answer >&2; echo "OpsCrew: ${name} doesn't answer." >&2; exit 1; }`,
+      "  sleep 2",
+      "done",
+      o.keep === "before"
+        ? `${restore.back(host)} || ${failed(`the data of ${name} from before could not be put back; the reason is above.`)}`
+        : `${restore.done(host)} || ${failed(`the data of ${name} from before could not be deleted; the reason is above.`)}`,
+      `echo "${name}: done"`,
+    ].join("\n");
+    return databaseContainer(plan, service, "end", script, {
+      env: [{ name: "DATABASE_HOST", value: o.addresses.get(name) as string }],
+    });
+  });
+  const last = ends.pop();
+  if (last === undefined) throw new Error("The restore has no database.");
+  return {
+    apiVersion: "batch/v1",
+    kind: "Job",
+    metadata: jobMetadata(plan, o.keep === "before" ? "back" : "done", o.run),
+    spec: jobSpec(plan, END_MINUTES * 60, services, {
+      ...(ends.length === 0 ? {} : { initContainers: ends }),
+      containers: [last],
+      volumes: [{ name: "tmp", emptyDir: {} }],
+    }),
+  };
+}
+
+/** The name of the ConfigMap that says the app is held: what the pipeline reads before it deploys. */
+export const k8sHoldName = (plan: Pick<DeployPlan, "app">): string =>
+  k8sWorkloadName(plan.app.name, "hold");

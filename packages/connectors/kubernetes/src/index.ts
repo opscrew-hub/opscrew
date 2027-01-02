@@ -64,6 +64,20 @@ export {
   sortResourceRefs,
 } from "./hash";
 export {
+  assertNotHeld,
+  endK8sHold,
+  type HeldWorkload,
+  type K8sHold,
+  OPSCREW_HOLD_COMPONENT,
+  OPSCREW_HOLD_FIELD_MANAGER,
+  readK8sHold,
+  runningWorkloads,
+  startWorkloads,
+  stopWorkloads,
+  takeK8sHold,
+  updateK8sHold,
+} from "./hold";
+export {
   computeCaSha256,
   inspectTokenExpiry,
   K8S_ENV_CA_DATA,
@@ -146,6 +160,7 @@ export {
   K8sReleaseJobError,
   type ReleaseJobResult,
   type ReleaseJobWaitOptions,
+  restoreJobWords,
   runReleaseJob,
   runSnapshotJob,
   snapshotJobWords,

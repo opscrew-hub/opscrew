@@ -1,6 +1,6 @@
 /*
  * The snapshot commands on an app whose database runs in the user's cluster (feature 125, T12503).
- * What the Job does in a real cluster is `kubernetes-snapshots.docker.test.ts` and, for its scripts,
+ * What the Job does in a real cluster is `kubernetes.docker.test.ts` and, for its scripts,
  * iac-templates' own tests.
  */
 import { generateAgeIdentity, OpsCrewError } from "@opscrew/core";
@@ -207,6 +207,7 @@ describe("the snapshot before a release in a cluster", () => {
       image: TEST_K8S_IMAGE,
       previous,
       again: "deploy again",
+      say: () => undefined,
       wait: made.services.kubernetes.wait,
     });
     return { ...made, line };
@@ -319,9 +320,9 @@ describe("opscrew status of a cluster's snapshots", () => {
       metadata: { name: `${job}-pod`, namespace: "shop-prod", labels: { "job-name": job } },
     }) as never;
   const lines = async ({ deps, plan, services }: Awaited<ReturnType<typeof world>>) =>
-    (await kubernetesStatusReport(deps, plan, { services: { kubernetes: services.kubernetes } })).lines.filter((line) =>
-      /snapshot/i.test(line),
-    );
+    (
+      await kubernetesStatusReport(deps, plan, { services: { kubernetes: services.kubernetes } })
+    ).lines.filter((line) => /snapshot/i.test(line));
 
   it("says when none is taken, and the newest by the Jobs' logs or the bucket", async () => {
     expect((await lines(await world({ plan: clusterPlan() })))[0]).toContain("Snapshots: off");
@@ -329,9 +330,28 @@ describe("opscrew status of a cluster's snapshots", () => {
     expect(await lines(made)).toEqual(["Snapshots: none yet; `opscrew snapshot` takes one."]);
     made.bucket.put("20261101T190000Z/about.json.age", "{}", RECIPIENT);
     expect((await lines(made))[0]).toContain("Last snapshot: 20261101T190000Z: encrypted");
+    made.bucket.put(`${ID}/about.json.age`, "{}", RECIPIENT);
     made.cluster.put(ended(made.plan, "one", "Complete", "2026-11-06T19:01:00Z"));
     made.cluster.put(pod("one"));
     expect((await lines(made))[0]).toContain(`Last snapshot: ${ID}: by hand`);
+    // Deleted since, though its Job's log is still there.
+    made.bucket.objects.delete(`${ID}/about.json.age`);
+    expect((await lines(made))[0]).toContain("Last snapshot: 20261101T190000Z: encrypted");
+  });
+
+  it("says that it can't look at the copies, and why, never that there are none", async () => {
+    const made = await world();
+    for (const name of Object.keys(OFFSITE_ENV)) delete made.deps.env[name];
+    const [first, second] = await lines(made);
+    expect(first).toBe(
+      "Snapshots: none in the last day; whether there are older ones isn't known here.",
+    );
+    expect(second).toMatch(/^This computer can't look at the snapshots in .*shop-backups.*: ./);
+    made.cluster.put(ended(made.plan, "one", "Complete", "2026-11-06T19:01:00Z"));
+    made.cluster.put(pod("one"));
+    const known = await lines(made);
+    expect(known[0]).toContain(`Last snapshot: ${ID}: by hand`);
+    expect(known[1]).toBe(second);
   });
 
   it("warns of a later one that failed, with its reason", async () => {

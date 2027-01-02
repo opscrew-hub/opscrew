@@ -40,7 +40,7 @@ export interface K8sObjectMeta {
   labels?: Record<string, string>;
   annotations?: Record<string, string>;
   /** What made the object, such as the Job of a pod. */
-  ownerReferences?: { uid?: string }[];
+  ownerReferences?: { apiVersion?: string; kind?: string; name?: string; uid?: string }[];
   managedFields?: K8sManagedFieldEntry[];
 }
 

@@ -1,11 +1,10 @@
 import {
   DEPLOY_REST_MINUTES,
   type DeployPlan,
-  isKubernetesTarget,
   mostJobMinutes,
   releaseLimitMinutes,
+  releaseSnapshotMinutes,
 } from "@opscrew/plan-schema";
-import { RELEASE_SNAPSHOT_MINUTES, releaseTakesKubernetesSnapshot } from "../kubernetes";
 import { linuxgsmInstallSeconds } from "../runtime/healthcheck";
 
 /** A deploy job's limit where the plan's own waits fit in it. */
@@ -27,10 +26,7 @@ const MIN_AFTER_SCRIPT_MINUTES = 5;
 export function deployJobMinutes(plan: DeployPlan): number | undefined {
   const install = linuxgsmInstallSeconds(plan) / 60;
   const release = plan.app.releaseCommand === undefined ? 0 : releaseLimitMinutes(plan);
-  const snapshot =
-    isKubernetesTarget(plan.target) && releaseTakesKubernetesSnapshot(plan)
-      ? RELEASE_SNAPSHOT_MINUTES
-      : 0;
+  const snapshot = releaseSnapshotMinutes(plan);
   if (install === 0 && release === 0 && snapshot === 0) return undefined;
   // The time LinuxGSM's game gets in all holds its health check's.
   const health = install > 0 ? 0 : (plan.deploy.healthTimeoutSeconds ?? 0) / 60;
@@ -64,7 +60,8 @@ export function gitlabJobTimeouts(
   const install = Math.ceil(linuxgsmInstallSeconds(plan) / 60);
   const release = isDeploy && plan.app.releaseCommand !== undefined ? releaseLimitMinutes(plan) : 0;
   const health = install > 0 ? 0 : Math.ceil((plan.deploy.healthTimeoutSeconds ?? 60) / 60);
-  const scriptFloor = release + install + health + 15;
+  const snapshot = isDeploy ? releaseSnapshotMinutes(plan) : 0;
+  const scriptFloor = release + snapshot + install + health + 15;
   const afterMinutes = Math.max(
     MIN_AFTER_SCRIPT_MINUTES,
     Math.min(rollbackWaitMinutes(plan), jobLimit - scriptFloor),

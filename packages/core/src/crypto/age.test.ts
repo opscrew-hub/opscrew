@@ -782,9 +782,9 @@ describe("an age file's header for another key", () => {
     await expect(decrypt(again, identity)).rejects.toThrow("cannot open the encrypted file");
     const other = ageEncrypt(Buffer.from("another"), [VECTOR.recipient]);
     const { replaces } = ageHeaderFor(other, identity, key.recipient);
-    await expect(
-      decrypt(withHeader(other, { ...made, replaces }), key.identity),
-    ).rejects.toThrow("cut short or was changed");
+    await expect(decrypt(withHeader(other, { ...made, replaces }), key.identity)).rejects.toThrow(
+      "cut short or was changed",
+    );
     // A new one each time.
     expect(ageHeaderFor(file, identity, key.recipient).header).not.toBe(made.header);
   });

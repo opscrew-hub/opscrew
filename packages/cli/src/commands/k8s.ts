@@ -9,6 +9,7 @@ import {
   applyCiImageUpdate,
   assertNamespaceRbac,
   assertNoGitOps,
+  assertNotHeld,
   assertOwnResources,
   type ClusterTokenSource,
   cloudClusterLogin,
@@ -264,8 +265,8 @@ function registerCheck(k8s: Command, ctx: CliContext): void {
 /**
  * `opscrew k8s ci-deploy` (ADR 0046, FR-11110, B2):
  * Runs inside GitHub Actions / GitLab CI with namespace-scoped credentials (OIDC or SA token):
- * 1. Re-verifies single-namespace RBAC, absence of Argo CD / Flux markers and that OpsCrew made
- *    the workloads for this app and environment.
+ * 1. Re-verifies single-namespace RBAC, absence of Argo CD / Flux markers, that OpsCrew made
+ *    the workloads for this app and environment, and that no restore holds the app.
  * 2. Reads the currently deployed image digest for `previous_image=...` output.
  * 3. In `deploy` mode with `--snapshot-job`, takes the snapshot of the databases first, unless the
  *    image stays the same or is the app's first. One that fails stops the deploy.
@@ -335,11 +336,12 @@ export function register(program: Command, ctx: CliContext): void {
 
       const owner = { app: flags.app, environment: flags.env };
 
-      // 1. Re-verify single-namespace RBAC, GitOps absence and whose workloads these are before any
-      //    mutation, the release command's too.
+      // 1. Re-verify single-namespace RBAC, GitOps absence, whose workloads these are and that no
+      //    restore holds the app before any mutation, the release command's too.
       await assertNamespaceRbac(client, flags.namespace);
       await assertNoGitOps(client, flags.namespace);
       await assertOwnResources(client, flags.namespace, owner, workloads);
+      await assertNotHeld(client, flags.namespace, owner, "nothing was deployed");
 
       // 2. Capture the previously deployed image digest from the primary Deployment.
       const primary = workloads.find((w) => w.kind === "Deployment") ?? workloads[0];
@@ -373,6 +375,7 @@ export function register(program: Command, ctx: CliContext): void {
           image,
           previous: previousImage === "" ? undefined : previousImage,
           again: "deploy again",
+          say: (line) => ctx.stdout(ctx.redactor.redact(`${line}\n`)),
           wait,
         });
         if (taken !== undefined) {
@@ -397,6 +400,9 @@ export function register(program: Command, ctx: CliContext): void {
         );
         await relogin();
       }
+
+      // A restore may have begun while the Jobs ran.
+      await assertNotHeld(client, flags.namespace, owner, "the app's pods were not changed");
 
       // 5. Patch ONLY containers[].image for each listed workload via fieldManager=opscrew-ci.
       for (const workload of workloads) {

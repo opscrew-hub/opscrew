@@ -301,7 +301,12 @@ describe.skipIf(SKIP !== undefined)("the snapshots of a database in a real clust
 
   it.each([
     ["the dump is bigger than its limit", "8", undefined, "the dump of db doesn't fit"],
-    ["the disk is full", undefined, { medium: "Memory", sizeLimit: "256Ki" }, "node is full"],
+    [
+      "it would leave the node's disk too little room",
+      undefined,
+      { medium: "Memory", sizeLimit: "512Mi" },
+      "1 GiB and 10% of the disk must stay free",
+    ],
   ])(
     "stops a release before it when %s, with the reason",
     async (_when, room, emptyDir, reason) => {
@@ -330,6 +335,7 @@ describe.skipIf(SKIP !== undefined)("the snapshots of a database in a real clust
         image: APP.replace(/[0-9a-f]{64}$/, (room ?? "9").repeat(64)),
         previous: APP,
         again: "deploy again",
+        say: () => undefined,
       });
       const said = await failure(release);
       expect(said).toContain(reason);

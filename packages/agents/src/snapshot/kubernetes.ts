@@ -11,6 +11,7 @@ import {
   type K8sWaitOptions,
   OPSCREW_COMPONENT_LABEL,
   ownerSelector,
+  type ReleaseJobWaitOptions,
   runSnapshotJob,
   snapshotJobWords,
 } from "@opscrew/connector-kubernetes";
@@ -67,7 +68,7 @@ async function runSnapshot(
   namespace: string,
   job: K8sResource,
   words: JobWords,
-  wait: K8sWaitOptions | undefined,
+  wait: ReleaseJobWaitOptions | undefined,
 ): Promise<{ about: About; warnings: string[] }> {
   const { jobName, log } = await runSnapshotJob(client, namespace, job, words, wait);
   const about = snapshotInLog(log);
@@ -92,12 +93,14 @@ export interface ReleaseSnapshotInput {
   previous: string | undefined;
   /** What takes the release again: `deploy again`. */
   again: string;
+  /** Says `line` while the release waits for a snapshot that runs already. */
+  say: (line: string) => void;
   wait?: K8sWaitOptions | undefined;
 }
 
 /**
- * The snapshot before a release in the cluster, of the data the version before works with. Returns
- * the line that says what it took, and nothing when the release changes no version or is the first.
+ * The snapshot before a release in the cluster, of the data the version before works with. One that
+ * runs already, such as the schedule's, is waited for, within this one's own minutes. Returns the line that says what it took, and nothing when the release changes no version or is the first.
  * @throws OpsCrewError when it fails, which stops the release before anything changed.
  */
 export async function snapshotBeforeClusterRelease(
@@ -114,7 +117,13 @@ export async function snapshotBeforeClusterRelease(
       again,
       "To release without one, set deploy.snapshots to false in opscrew/plan.yaml and run `opscrew provision`.",
     ),
-    input.wait,
+    {
+      ...input.wait,
+      waitForOther: (other) =>
+        input.say(
+          `Another snapshot of the app's databases is being taken (Job ${other}): the release waits for it, then takes its own.`,
+        ),
+    },
   );
   return [`Took the snapshot ${about.id} before the release.`, ...warnings].join(" ");
 }
@@ -199,10 +208,15 @@ export function placeText(plan: DeployPlan): string {
   return offsite === undefined ? "nowhere" : `in ${offsitePlace(plan, offsite)}`;
 }
 
+/** The newest copy at the place they go to, or why this computer can't look there. */
+export type NewestCopy =
+  | { readonly newest: SnapshotEntry | undefined; readonly unread?: undefined }
+  | { readonly unread: string };
+
 /** What `status` says of a cluster's snapshots. */
 export interface ClusterSnapshotStatus {
   lines: string[];
-  /** The newest one the cluster's Jobs or the copies' place know; absent without one. */
+  /** The newest one known; absent without one. */
   last?: SnapshotEntry;
 }
 
@@ -223,14 +237,14 @@ function ended(job: SnapshotJob): { at: number; well: boolean } | undefined {
 }
 
 /**
- * The newest snapshot of a cluster's databases and, when a later one failed, why (D7). The Jobs of
- * the last day say it in their logs; an older one's time is its id at the place the copies go to,
- * which `newestCopy` reads. Read-only.
+ * The newest snapshot of a cluster's databases and, when a later one failed, why (D7). `newestCopy`
+ * says which one the place of the copies has; the log of its Job, while that is there, says what it
+ * holds. When this computer can't read that place, the newest Job that ended well has to do. Read-only.
  */
 export async function clusterSnapshotStatus(
   run: Pick<SnapshotRun, "deps" | "plan" | "environment" | "flags">,
   client: K8sClient,
-  newestCopy: () => Promise<SnapshotEntry | undefined>,
+  newestCopy: () => Promise<NewestCopy>,
 ): Promise<ClusterSnapshotStatus> {
   const { deps, plan, environment, flags } = run;
   if (kubernetesDatabases(plan).length === 0) return { lines: [] };
@@ -252,19 +266,26 @@ export async function clusterSnapshotStatus(
       return end === undefined ? [] : [{ name: job.metadata.name, ...end }];
     })
     .sort((a, b) => b.at - a.at);
-  let last: SnapshotEntry | undefined;
-  for (const { name } of past.filter(({ well }) => well)) {
-    const about = snapshotInLog(await fetchJobPodLogs(client, namespace, name));
-    if (about === undefined) continue;
-    last = { ...entryOf(about), where: placeText(plan), onlyCopy: true };
-    break;
+  const copy = await newestCopy();
+  let last = copy.unread === undefined ? copy.newest : undefined;
+  if (last !== undefined || copy.unread !== undefined) {
+    for (const { name } of past.filter(({ well }) => well)) {
+      const about = snapshotInLog(await fetchJobPodLogs(client, namespace, name));
+      if (about === undefined || (last !== undefined && about.id !== last.id)) continue;
+      last = { ...entryOf(about), where: placeText(plan), onlyCopy: true };
+      break;
+    }
   }
-  last ??= await newestCopy();
   const failed = past[0]?.well === false ? past[0] : undefined;
   const lines = [
-    last === undefined
-      ? `Snapshots: none yet; \`opscrew snapshot${flags}\` takes one.`
-      : `Last snapshot: ${snapshotListLines([last])[0]}.`,
+    last !== undefined
+      ? `Last snapshot: ${snapshotListLines([last])[0]}.`
+      : copy.unread === undefined
+        ? `Snapshots: none yet; \`opscrew snapshot${flags}\` takes one.`
+        : "Snapshots: none in the last day; whether there are older ones isn't known here.",
+    ...(copy.unread === undefined
+      ? []
+      : [`This computer can't look at the snapshots ${placeText(plan)}: ${copy.unread}`]),
   ];
   if (failed !== undefined) {
     const log = await fetchJobPodLogs(client, namespace, failed.name);

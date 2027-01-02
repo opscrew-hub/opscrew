@@ -5,9 +5,11 @@
  * cluster, and the key that opens one is never there.
  */
 import {
+  DATABASE_KINDS,
   type DeployPlan,
   kubernetesDatabases,
   type PlanService,
+  releaseSnapshotMinutes,
   type SnapshotOffsite,
   snapshotOffsiteOf,
   snapshotScheduleOf,
@@ -28,7 +30,13 @@ import {
 } from "../offsite";
 import { IMAGES } from "../pins";
 import { shellQuote } from "../runtime/services";
-import { onlineCopy, type SnapshotPart, scheduleHours, snapshotParts } from "../workflow/snapshots";
+import {
+  DATABASES,
+  onlineCopy,
+  type SnapshotPart,
+  scheduleHours,
+  snapshotParts,
+} from "../workflow/snapshots";
 import {
   databaseImageOf,
   type KubernetesDatabaseImages,
@@ -57,18 +65,15 @@ export const K8S_SNAPSHOT_RESULT = "opscrew-snapshot";
 const VERSION = "OPSCREW_SNAPSHOT_VERSION";
 
 /** How long a snapshot may take at most. One on a schedule also ends before the next is due. */
-const MOST_HOURS = 6;
-
-/** How long the one before a release may take: the release waits for it. */
-export const RELEASE_SNAPSHOT_MINUTES = 60;
+export const MOST_HOURS = 6;
 
 /** A dump's memory limit: the database's own client writes as it reads. */
-const DUMP_MEMORY_MB = 256;
+export const DUMP_MEMORY_MB = 256;
 
 /** The Pod's folder for the dumps, gone with the Pod. */
 const FOLDER = "/snapshot";
 
-interface DatabaseCopy {
+export interface DatabaseCopy {
   service: PlanService;
   part: SnapshotPart;
   /** The size of its volume, which its dump may not pass. */
@@ -76,7 +81,7 @@ interface DatabaseCopy {
 }
 
 /** What a snapshot of the cluster's databases copies, and to where; undefined without a place. */
-function copiesOf(
+export function copiesOf(
   plan: DeployPlan,
 ): { databases: DatabaseCopy[]; offsite: SnapshotOffsite } | undefined {
   const offsite = snapshotOffsiteOf(plan);
@@ -105,25 +110,41 @@ export function releaseTakesKubernetesSnapshot(plan: DeployPlan): boolean {
   return plan.deploy.snapshots === true && copiesOf(plan) !== undefined;
 }
 
-/** What a dump's container runs. A full disk and a dump that is too big each have their words. */
+/**
+ * Stops unless the node's disk has `$need` KiB for `what` in `folder`, and as much left beside it as a
+ * server's snapshots leave: the live database may be on that disk too.
+ */
+export const roomFor = (folder: string, what: string): string =>
+  `df -Pk ${folder} | awk -v need="$need" 'END { keep = $2 / 10; if (keep < 1048576) keep = 1048576; exit !($4 - need >= keep) }' || { echo "OpsCrew: ${what} needs up to $(((need + 1023) / 1024)) MiB on the disk of the cluster's node, where 1 GiB and 10% of the disk must stay free beside it. Free some space there, or give the node a bigger disk." >&2; exit 1; }`;
+
+/** The login of `service`'s image, from its Secret's variables. */
+export function loginOf({ kind }: PlanService): string {
+  const database = DATABASE_KINDS.find((one) => one === kind);
+  if (database === undefined) throw new Error(`OpsCrew runs no ${kind} in a cluster.`);
+  return DATABASES[database].login;
+}
+
+/** What a dump's container runs. A dump there is no room for, and one too big, each have their words. */
 function dumpScript(plan: DeployPlan, { service, part }: DatabaseCopy): string {
-  const copy = onlineCopy(part, '"$t"', k8sDatabaseName(plan, service));
+  const host = k8sDatabaseName(plan, service);
+  const copy = onlineCopy(part, '"$t"', host);
   if (copy === undefined) throw new Error(`${service.name} can't be copied while it runs.`);
   const { name } = service;
+  const { size } = kubernetesDatabaseFacts(service);
   return [
     "umask 027",
     `cd ${FOLDER} || exit 1`,
     // The snapshot's id is when its first dump began.
     "[ -f id ] || date -u +%Y%m%dT%H%M%SZ > id",
     `t=${FOLDER}/${part.file}`,
+    `${loginOf(service)} || exit 1`,
+    `need="$(${size(host)})" || { echo "OpsCrew: ${name} could not say how large it is; the reason is above." >&2; exit 1; }`,
+    roomFor(FOLDER, `the dump of ${name}`),
     // In blocks of 512 bytes. What writes past it ends at once.
     `(ulimit -f $((ROOM_KB * 2)) && ${copy}) && exit 0`,
     'size=$(wc -c < "$t" 2> /dev/null || echo 0)',
-    `set -- $(df -Pk ${FOLDER} | tail -n 1)`,
     'if [ "$size" -ge $((ROOM_KB * 1024)) ]; then',
     `  echo "OpsCrew: the dump of ${name} doesn't fit: it got to $((ROOM_KB / 1024)) MiB, the size of the database's volume. Give ${name} a bigger volume (target.databaseVolumes.${name}.sizeGb in the plan) and run opscrew provision." >&2`,
-    'elif [ "${4:-10240}" -lt 10240 ]; then',
-    `  echo "OpsCrew: the disk of the cluster's node is full, so the dump of ${name} didn't fit. Free some space there." >&2`,
     "else",
     `  echo "OpsCrew: the dump of ${name} failed; the reason is above." >&2`,
     "fi",
@@ -131,20 +152,9 @@ function dumpScript(plan: DeployPlan, { service, part }: DatabaseCopy): string {
   ].join("\n");
 }
 
-/** What the upload's container runs: each dump encrypted into its place, and the record last. */
-function uploadScript(
-  plan: DeployPlan,
-  { databases, offsite }: { databases: readonly DatabaseCopy[]; offsite: SnapshotOffsite },
-  kind: KubernetesSnapshotKind,
-  images: KubernetesDatabaseImages,
-): string {
-  const root = offsiteRoot(plan, offsite);
-  const failed = (what: string) =>
-    `|| { echo ${shellQuote(`OpsCrew: ${what} could not be written to ${offsitePlace(plan, offsite)}; the reason is above. If its key changed, run opscrew provision --rotate-storage-key.`)} >&2; exit 1; }`;
+/** {@link ageFunctions} for the processor of the node the Pod is on. */
+export function ageForNode(): string[] {
   return [
-    "set -o pipefail",
-    "umask 077",
-    `cd ${FOLDER} || exit 1`,
     'case "$(uname -m)" in',
     "x86_64)",
     ...ageFunctions("amd64"),
@@ -156,6 +166,46 @@ function uploadScript(
     'echo "OpsCrew: age has no build for this node\'s processor ($(uname -m))." >&2; exit 1',
     ";;",
     "esac",
+  ];
+}
+
+/** rclone's settings for the place of the copies, its login from the Secret `secret`. */
+export function offsiteEnvironment(offsite: SnapshotOffsite, secret: string) {
+  return [
+    { name: "HOME", value: "/tmp" },
+    ...Object.entries(rcloneSettings(offsite)).map(([name, value]) => ({ name, value })),
+    ...Object.entries(offsiteLogin(offsite)).map(([name, key]) => fromSecret(name, secret, key)),
+  ];
+}
+
+const fromSecret = (name: string, secret: string, key: string) => ({
+  name,
+  valueFrom: { secretKeyRef: { name: secret, key } },
+});
+
+/** What a container of a Job on the database runs as: `user`, with nothing to write to but volumes. */
+export const jobSecurity = (user: { runAsUser: number; runAsGroup: number }) => ({
+  ...containerSecurityContext(),
+  ...user,
+  readOnlyRootFilesystem: true,
+});
+
+/** What the upload's container runs: each dump encrypted into its place, and the record last. */
+function uploadScript(
+  plan: DeployPlan,
+  { databases, offsite }: { databases: readonly DatabaseCopy[]; offsite: SnapshotOffsite },
+  kind: KubernetesSnapshotKind,
+  keepOld: boolean,
+  images: KubernetesDatabaseImages,
+): string {
+  const root = offsiteRoot(plan, offsite);
+  const failed = (what: string) =>
+    `|| { echo ${shellQuote(`OpsCrew: ${what} could not be written to ${offsitePlace(plan, offsite)}; the reason is above. If its key changed, run opscrew provision --rotate-storage-key.`)} >&2; exit 1; }`;
+  return [
+    "set -o pipefail",
+    "umask 077",
+    `cd ${FOLDER} || exit 1`,
+    ...ageForNode(),
     ...putFunction(root),
     "id=$(cat id)",
     "{",
@@ -172,7 +222,8 @@ function uploadScript(
     ),
     `put /tmp/about.json "$id"/about.json.age ${failed("the snapshot's record")}`,
     `echo "${K8S_SNAPSHOT_RESULT} $(cat /tmp/about.json)"`,
-    ...(offsiteExpires(offsite.provider)
+    // Before a restore, the copy it puts back may be the next to go.
+    ...(keepOld || offsiteExpires(offsite.provider)
       ? []
       : [
           `${offsiteRetention(offsite, root)} || echo "OpsCrew: the copies older than ${offsite.days} days could not be deleted; the next snapshot tries again." >&2`,
@@ -186,7 +237,7 @@ function jobSpec(
   plan: DeployPlan,
   kind: KubernetesSnapshotKind,
   deadlineSeconds: number,
-  images: KubernetesDatabaseImages,
+  { images = {}, keepOld = false }: { images?: KubernetesDatabaseImages; keepOld?: boolean } = {},
 ): Record<string, unknown> | undefined {
   const copies = copiesOf(plan);
   const secret = k8sOffsiteSecretName(plan);
@@ -196,21 +247,13 @@ function jobSpec(
   const arch = facts
     .map(({ onlyOn }, i) => onlyOn?.(databases[i]?.service as PlanService))
     .find((only) => only !== undefined);
-  const fromSecret = (name: string, key: string) => ({
-    name,
-    valueFrom: { secretKeyRef: { name: secret, key } },
-  });
-  const secured = (user: { runAsUser: number; runAsGroup: number }) => ({
-    ...containerSecurityContext(),
-    ...user,
-    readOnlyRootFilesystem: true,
-  });
   const { recipient } = PORTAINER_OFFSITE_VARIABLES;
   return {
     // Nobody looks at a scheduled one while it runs; the others say at once what is wrong.
     backoffLimit: kind === "scheduled" ? 2 : 0,
     activeDeadlineSeconds: deadlineSeconds,
-    ttlSecondsAfterFinished: 86400,
+    // A schedule keeps its last three that failed, whose reason `status` gives.
+    ...(kind === "scheduled" ? {} : { ttlSecondsAfterFinished: 86400 }),
     template: {
       metadata: {
         labels: { ...commonLabels(plan, "snapshot"), ...selectorLabels(plan, "snapshot") },
@@ -231,7 +274,7 @@ function jobSpec(
             env: [{ name: "ROOM_KB", value: String(copy.sizeGb * 1024 * 1024) }],
             envFrom: [{ secretRef: { name: k8sDatabaseName(plan, copy.service) } }],
             resources: containerResources(DUMP_MEMORY_MB),
-            securityContext: secured((facts[i] as (typeof facts)[number]).user),
+            securityContext: jobSecurity((facts[i] as (typeof facts)[number]).user),
             volumeMounts: [{ name: "snapshot", mountPath: FOLDER }],
           })),
         ],
@@ -239,16 +282,14 @@ function jobSpec(
           {
             name: "upload",
             image: IMAGES.rclone.ref,
-            command: ["sh", "-c", uploadScript(plan, copies, kind, images)],
+            command: ["sh", "-c", uploadScript(plan, copies, kind, keepOld, images)],
             env: [
-              { name: "HOME", value: "/tmp" },
               { name: VERSION, value: "" },
-              ...Object.entries(rcloneSettings(offsite)).map(([name, value]) => ({ name, value })),
-              ...Object.entries(offsiteLogin(offsite)).map(([name, key]) => fromSecret(name, key)),
-              fromSecret(recipient, recipient),
+              ...offsiteEnvironment(offsite, secret),
+              fromSecret(recipient, secret, recipient),
             ],
             resources: containerResources(OFFSITE_MEMORY_MB),
-            securityContext: secured(HELPER_USER),
+            securityContext: jobSecurity(HELPER_USER),
             volumeMounts: [
               { name: "snapshot", mountPath: FOLDER },
               { name: "tools", mountPath: "/tools" },
@@ -274,15 +315,15 @@ function jobSpec(
 
 /**
  * The Job of one snapshot, by hand or before a release; {@link snapshotJobFor} makes one run of it.
- * Undefined when the plan copies nothing.
+ * With `keepOld` it deletes no copy that is past its days. Undefined when the plan copies nothing.
  */
 export function renderSnapshotJob(
   plan: DeployPlan,
   kind: Exclude<KubernetesSnapshotKind, "scheduled">,
-  images: KubernetesDatabaseImages = {},
+  o: { images?: KubernetesDatabaseImages; keepOld?: boolean } = {},
 ): K8sObject | undefined {
-  const minutes = kind === "release" ? RELEASE_SNAPSHOT_MINUTES : MOST_HOURS * 60;
-  const spec = jobSpec(plan, kind, minutes * 60, images);
+  const minutes = kind === "release" ? releaseSnapshotMinutes(plan) : MOST_HOURS * 60;
+  const spec = jobSpec(plan, kind, minutes * 60, o);
   if (spec === undefined) return undefined;
   return {
     apiVersion: "batch/v1",
@@ -335,7 +376,7 @@ export function renderSnapshotCronJob(
   const schedule = snapshotScheduleOf(plan);
   if (schedule === undefined) return undefined;
   const seconds = scheduleHours(schedule.every) * 3600;
-  const spec = jobSpec(plan, "scheduled", Math.min(MOST_HOURS * 3600, seconds), images);
+  const spec = jobSpec(plan, "scheduled", Math.min(MOST_HOURS * 3600, seconds), { images });
   if (spec === undefined) return undefined;
   const labels = commonLabels(plan, "snapshot");
   return {
