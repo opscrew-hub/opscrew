@@ -1723,10 +1723,9 @@ describe.skipIf(!findExecutable("git"))("a load balancer's runs that stop on the
     await drop();
     await untilActive(app);
     const { deployment } = await readArtifact("plan", app.deps.paths.files.plan);
-    expect(Object.keys(deployment.loadBalancer?.serverPrivateIps ?? {}).sort()).toEqual([
-      "app",
-      "web2",
-    ]);
+    expect(Object.keys(deployment.loadBalancer?.serverPrivateIps ?? {}).sort()).toEqual(
+      app.filters > 0 ? ["app", "web2"] : [],
+    );
     expect(Object.keys(deployment.privateNetwork?.servers ?? { app: "", web2: "" })).not.toContain(
       "web3",
     );
