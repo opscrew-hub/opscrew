@@ -312,6 +312,26 @@ describe.skipIf(!findExecutable("git"))("updateWorkflows on a server with GitHub
     expect(await readFile(join(project.root, workflowPath(provisioned)), "utf8")).toBe(workflow);
   });
 
+  it("never advises skipping the run on an open first setup, whose merge is the first deploy", async () => {
+    const project = await serverProject();
+    const first = await project.provisionDeps();
+    await runProvision(first.deps, { services: first.services });
+    const [pull] = project.github.pulls;
+    const url = "https://github.com/acme/shop/pull/7";
+    project.github.openPulls.set("opscrew/deploy-setup", { ...pull, number: 7, url });
+    await editPlan(first.deps.paths.files.plan, (plan) => ({
+      ...plan,
+      cicd: { ...plan.cicd, skipPaths: ["docs/**"] },
+    }));
+    const { deps } = await project.updateDeps(() => true);
+    const result = await updateWorkflows(deps, { services: { github: project.github } });
+    expect(result.prUrl).toBe(url);
+    expect(deps.reporter.text()).not.toContain("[skip ci]");
+    const [update] = project.github.pullUpdates;
+    expect(update?.body).toContain("This pull request adds the deployment setup");
+    expect(update?.body).not.toContain("[skip ci]");
+  });
+
   it("writes no record on a plan-only run", async () => {
     const project = await serverProject();
     const { deps, services } = await project.provisionDeps();

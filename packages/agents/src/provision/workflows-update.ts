@@ -88,7 +88,7 @@ async function proposal(
   plan: DeployPlan,
   facts: BranchFacts,
   paused: PauseLookup,
-): Promise<Proposal> {
+): Promise<{ text: Proposal; sameCode: boolean }> {
   const app = plan.app.name;
   const file = planFile(plan);
   const subject = `the pipeline files for ${app}`;
@@ -98,7 +98,7 @@ async function proposal(
     deployedByPush(plan) &&
     (await paused(plan)) === "none" &&
     (await pausedMerge(deps, { plan, facts, flag, paused: "none" })) === undefined;
-  return branchProposal(deps, plan, facts, {
+  const text = await branchProposal(deps, plan, facts, {
     flag,
     paused,
     own: {
@@ -118,6 +118,7 @@ async function proposal(
         }
       : {}),
   });
+  return { text, sameCode };
 }
 
 /**
@@ -225,6 +226,7 @@ export async function updateWorkflows(
   });
   if (written.length === 0) return { written: [] };
   const paths = written.map((f) => f.path);
+  let sameCode = false;
   const published = await commitAndPropose(deps, {
     git,
     github,
@@ -235,15 +237,16 @@ export async function updateWorkflows(
     what: "the pipeline files",
     push: true,
     phase: "workflows",
-    describe: (facts, paused) => proposal(deps, plan, facts, paused),
+    describe: async (facts, paused) => {
+      const proposed = await proposal(deps, plan, facts, paused);
+      sameCode = proposed.sameCode;
+      return proposed.text;
+    },
   });
   if (previews) {
     deps.reporter.info(previewsMergeNote(plan, published));
-  } else if (
-    published.prUrl !== undefined &&
-    deployedByPush(plan) &&
-    (published.paused ?? "none") === "none"
-  ) {
+  } else if (published.prUrl !== undefined && chosen.pullRequest === undefined && sameCode) {
+    // One that was open holds more than these files, such as the app's first deploy.
     deps.reporter.info(
       `Merging ${published.prUrl} deploys the same code once. To skip that run, put [skip ci] in the merge commit's message.`,
     );
