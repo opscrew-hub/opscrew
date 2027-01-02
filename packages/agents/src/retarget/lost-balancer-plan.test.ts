@@ -3,8 +3,9 @@
  * FR-12611): the new server's target in the lost one's place, and nothing the others serve through.
  */
 import type { ResourceChange } from "@opscrew/contracts";
+import { CLOUD_PROVIDERS } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
-import { type BalancerBounds, balancerChange } from "./lost-balancer";
+import { type BalancerBounds, balancerChange, isBalancerSetting } from "./lost-balancer";
 import { newServerHealthy } from "./lost-balancer-steps";
 
 const BOUNDS: BalancerBounds = {
@@ -122,6 +123,58 @@ describe("the plan for a new server behind the load balancer", () => {
       "it changes the load balancer: allowed_cidrs, firewall",
     );
     expect(list([5001, 5002, 5003], [5009, 5002], prepared, sources)).toContain("targets");
+  });
+
+  describe("while no visitor uses the balancer yet", () => {
+    const prepared = { ...BOUNDS, serves: false };
+    const does = (address: string, action: ResourceChange["action"], bounds = prepared) =>
+      asked(`module.load_balancer.${address}`, action, {}, bounds);
+    // Its name follows the addresses it lets in, so another one replaces it.
+    const RULE = "upcloud_loadbalancer_frontend_rule.allowed";
+
+    it.each(["create", "update", "replace", "delete"] as const)("may %s a rule of it", (action) => {
+      expect(does(RULE, action)).toBe(true);
+    });
+
+    it("may not once it serves", () => {
+      expect(does(RULE, "replace", BOUNDS)).toContain("which your other servers use");
+    });
+
+    it.each(["create", "replace", "delete"] as const)(
+      "may not %s the balancer, its targets or its network",
+      (action) => {
+        for (const address of [
+          "upcloud_loadbalancer.this",
+          "upcloud_loadbalancer_backend.web",
+          'upcloud_loadbalancer_static_backend_member.web["web2"]',
+          "upcloud_floating_ip_address.this",
+        ]) {
+          expect(does(address, action), address).not.toBe(true);
+        }
+        expect(
+          asked("module.private_network.upcloud_network.this", action, {}, prepared),
+        ).toContain("the private network behind the load balancer");
+      },
+    );
+
+    it("knows the settings of every provider's balancer", () => {
+      const settings = CLOUD_PROVIDERS.flatMap(({ terraform }) =>
+        Object.values(terraform.loadBalancerModule?.files ?? {}).flatMap((file) =>
+          [...file.matchAll(/^resource "([^"]+)"/gm)].map(([, type = ""]) => type),
+        ),
+      ).filter((type) => isBalancerSetting({ type }));
+      // A type listed here by mistake could be made anew: the rest holds servers or addresses.
+      expect(settings.sort()).toEqual([
+        "hcloud_load_balancer_service",
+        "linode_firewall",
+        "linode_nodebalancer_config",
+        "ovh_cloud_loadbalancer_listener",
+        "scaleway_lb_frontend",
+        "upcloud_loadbalancer_frontend",
+        "upcloud_loadbalancer_frontend_rule",
+        "upcloud_loadbalancer_frontend_tls_config",
+      ]);
+    });
   });
 
   describe("with its servers in one list", () => {

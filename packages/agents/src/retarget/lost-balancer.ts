@@ -173,6 +173,18 @@ function touched(change: ResourceChange, planJson: unknown, bounds: BalancerBoun
   });
 }
 
+/**
+ * What stays as it is at every stage, by the last words of its type: the balancer itself, what holds
+ * its targets, and its network with its addresses. The rest of it is settings: a listener, a rule,
+ * a firewall, a check.
+ */
+const LASTING =
+  /_(?:[a-z]*balancer|lb|backend|pool|target|member|node|network|subnet|vrack|gateway|ip|ip_address)s?$/;
+
+/** True for a setting of the balancer, which may be made anew while no visitor uses it. */
+export const isBalancerSetting = ({ type }: Pick<ResourceChange, "type">): boolean =>
+  !LASTING.test(type);
+
 /** The server a resource made per server is for: `module.load_balancer.<type>.<name>["<server>"]`. */
 const serverOfResource = (address: string): string | undefined =>
   /\["([^"]+)"\]$/.exec(address)?.[1];
@@ -200,6 +212,8 @@ export function balancerChange(
   if (server === APP_SERVER) return true;
   if (server !== undefined) return `it belongs to ${server}, which serves your visitors now`;
   const what = balancer ? "the load balancer" : "the private network behind the load balancer";
+  // Some providers replace a rule to change it, as when this computer's address is another one.
+  if (balancer && !bounds.serves && isBalancerSetting(change)) return true;
   if (action !== "update") return `it is part of ${what}, which your other servers use`;
   const names = touched(change, planJson, bounds);
   return names.length === 0 ? true : `it changes ${what}: ${names.join(", ")}`;

@@ -172,6 +172,17 @@ describe.skipIf(!git || !SH_AVAILABLE)("a lost server behind its provider's load
     expect([...given]).toEqual(['["192.0.2.44/32"]']);
   });
 
+  it("goes on when a rule of a prepared balancer is replaced for this computer's new address", async () => {
+    const rule = "module.load_balancer.upcloud_loadbalancer_frontend_rule.allowed";
+    const w = await world({
+      stage: "prepare",
+      around: (...ids) => [...swapped(...ids), { address: rule, action: "replace" }],
+    });
+    expect(await w.settle({ ...w.lose })).toMatchObject({ step: "switched", done: true });
+    expect(w.engine.dnsServer()?.ipv4).toBe(NEW);
+    expectGated(w.events);
+  });
+
   it("waits until the balancer calls the new server healthy, and goes on with the same command", async () => {
     const w = await world();
     w.says.unhealthy.add(NEW_SERVERS.hetzner.id);

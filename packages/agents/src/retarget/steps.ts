@@ -333,7 +333,7 @@ export async function createStep(session: MoveSession): Promise<RetargetResult |
             `This creates the new ${fresh.noun} on ${fresh.name} in place of ${old}, which is lost. Nothing on ${old} is asked or changed.`,
             ...(leaves
               ? [
-                  `What it deletes is only what ${old} left at ${placeWords(move.from.target)}, such as its firewall and its SSH key. No server, volume or snapshot is deleted there.`,
+                  `What it deletes is only what ${old} left at ${placeWords(move.from.target)}, such as its firewall and its SSH key${balancer === undefined || serves ? "" : ", and settings of the load balancer that are made anew, which ${domain} doesn't lead to now"}. No server, volume or snapshot is deleted there.`,
                 ]
               : []),
             ...(balancer === undefined
