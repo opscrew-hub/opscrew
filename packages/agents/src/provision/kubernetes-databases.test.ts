@@ -241,10 +241,14 @@ describe("the image of a database in the namespace", () => {
 
   it("goes back from the very first one too, unless another major version may have run", async () => {
     const other = unknown("16.4-alpine");
-    const pod = (status: object) => ({
+    const pod = (status: Record<string, unknown>): K8sResource => ({
       apiVersion: "v1",
       kind: "Pod",
-      metadata: { name: "shop-db-db-0", labels: { "controller-revision-hash": "first" } },
+      metadata: {
+        name: "shop-db-db-0",
+        namespace: "shop-prod",
+        labels: { "controller-revision-hash": "first" },
+      },
       status,
     });
     const waiting = pod({ phase: "Pending", containerStatuses: [{ restartCount: 0 }] });
@@ -263,7 +267,8 @@ describe("the image of a database in the namespace", () => {
       cluster.put({ ...set, status: { currentRevision: "first", updateRevision: "first" } });
       const volume = cluster.get("v1", "PersistentVolumeClaim", "shop-db-db") as K8sResource;
       expect(volume.metadata.annotations).toEqual({ "opscrew.dev/ready-image": OURS });
-      const annotations = readyWith === undefined ? {} : { "opscrew.dev/ready-image": readyWith };
+      const annotations: Record<string, string> =
+        readyWith === undefined ? {} : { "opscrew.dev/ready-image": readyWith };
       cluster.put({ ...volume, metadata: { ...volume.metadata, annotations } });
       cluster.put(its);
       await provision(plan);
