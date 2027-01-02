@@ -9,7 +9,8 @@
  * - the timer alone releases a signed tag to a running new version, and is there after a restart;
  * - a key is replaced while the Git host is off: what the old one signs is refused, the new one releases;
  * - turned off, nothing of it is left on either side, and `opscrew release` works;
- * - turned on again, it is another deployment from number 0, where no tag of before counts.
+ * - turned on again, it is another deployment from number 0, where no tag of before counts;
+ * - `opscrew release --sign` and `opscrew rollback --sign` sign what that server takes, and follow it.
  *
  * Runs only on Linux with OPSCREW_DOCKER_TESTS=1. It removes its containers with their volumes, its
  * network and its image.
@@ -37,6 +38,7 @@ import {
   writeArtifact,
 } from "@opscrew/plan-schema";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { rollback } from "../../rollback";
 import { ensureDeployKey } from "../../shared";
 import {
   releasedPlan,
@@ -45,7 +47,9 @@ import {
   testPlan,
 } from "../../testing";
 import { releaseApp } from "../run";
+import { checkSignedReleases } from "./check";
 import { changeSigningKeys } from "./keys";
+import { releaseSigned } from "./release";
 import { ensureSignedReleases, readKeyTitle, type SignedReleasesServices } from "./setup";
 
 const RUN = process.env.OPSCREW_DOCKER_TESTS === "1" && process.platform === "linux";
@@ -262,7 +266,10 @@ async function setUp() {
     await project.remove();
     await rm(keys, { recursive: true, force: true });
   };
-  return { ...project, remove, deps, plan, host, services, token, push, signWith, keyFile };
+  return {
+    ...project,
+    ...{ remove, deps, plan, host, services, token, push, signWith, keyFile, ssh, sshUrl },
+  };
 }
 const readPlan = () => readArtifact("plan", w.deps.paths.files.plan);
 const savePlan = (plan: DeployPlan) => writeArtifact("plan", w.deps.paths.files.plan, plan);
@@ -534,5 +541,31 @@ describe.skipIf(!RUN)("signed releases on a server with systemd (123)", () => {
     serves("v4");
     // And the same again changes nothing.
     expect((await install()).approval).toBeUndefined();
+  }, 1_200_000);
+
+  it("takes what the commands sign, a release and a rollback, and they follow it", async () => {
+    await w.folder.git(["remote", "set-url", "--push", "origin", w.sshUrl]);
+    await w.folder.git(["config", "core.sshCommand", w.ssh]);
+    const v4 = await w.folder.git(["rev-parse", "HEAD"]);
+    const v5 = await commitOf("v5");
+    const released = await releaseSigned(w.deps);
+    expect(released, said()).toMatchObject({ number: 5, commit: v5, waiting: false });
+    serves("v5");
+    expect(said()).toContain("The server: Release 5 is under way.");
+
+    const back = await rollback(w.deps, { sign: true });
+    expect(back, said()).toMatchObject({
+      status: "deployed",
+      target: { commit: v4 },
+      signedRelease: 6,
+    });
+    serves("v4");
+    expect(await recorded("releases", / 6 released /)).toContain(` rollback ${v4} token `);
+    expect(said()).toContain("The server still has the image of that version");
+    expect(await checkSignedReleases(w.deps, await readPlan())).toEqual({
+      changed: [],
+      ways: [],
+      left: false,
+    });
   }, 1_200_000);
 });
