@@ -171,6 +171,14 @@ export {
   type SizedPythonRuntime,
 } from "./python/sizer";
 export { imageDigest } from "./registry";
+export {
+  RELEASE_BUSY_CODE,
+  RELEASE_LOCK,
+  RELEASE_SCRIPT,
+  releaseScriptPath,
+  renderReleaseScript,
+} from "./release";
+export { LOCAL_MARK, localImageBase } from "./release/local-image";
 export * from "./release-task";
 export * from "./render";
 export type { RubyBuiltApp } from "./ruby/dockerfile";

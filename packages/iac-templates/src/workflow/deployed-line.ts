@@ -1,6 +1,7 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are shell syntax, not JavaScript templates.
 import { holdReasonCase, type NotDeployedReason } from "@opscrew/core";
 import { appCopyServers, type DeployPlan, isCloudTarget, linuxGsmOf } from "@opscrew/plan-schema";
+import { versionHex } from "../release/local-image";
 import { shellQuote } from "../runtime/services";
 import { CANARY_INPUTS, canaryOnServer, environmentName, imageOutput, run } from "./shared";
 
@@ -106,7 +107,7 @@ export function pipelineDeployedLines(
     `  case "$DEPLOYED_COMMIT" in ${hex}) DEPLOYED_COMMIT=- ;; esac`,
     '  if [ "${#DEPLOYED_COMMIT}" -ne 40 ]; then DEPLOYED_COMMIT=-; fi',
     `  DEPLOYED_DIGEST=${o.image}`,
-    '  DEPLOYED_DIGEST="${DEPLOYED_DIGEST##*@sha256:}"',
+    `  DEPLOYED_DIGEST="${versionHex(plan, "DEPLOYED_DIGEST")}"`,
     `  case "$DEPLOYED_DIGEST" in ${hex}) DEPLOYED_DIGEST=- ;; esac`,
     '  if [ "${#DEPLOYED_DIGEST}" -eq 64 ]; then DEPLOYED_DIGEST="sha256:$DEPLOYED_DIGEST"; else DEPLOYED_DIGEST=-; fi',
     `  echo "${PREFIX} ${environmentName(plan)} $DEPLOYED_COMMIT $DEPLOYED_DIGEST"`,

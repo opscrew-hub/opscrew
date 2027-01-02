@@ -5,6 +5,7 @@ import {
   type Migrations,
   type MigrationTool,
 } from "@opscrew/plan-schema";
+import { versionedImage, versionHex } from "../release/local-image";
 import { oneOffShell } from "../runtime/components";
 import { shellQuote } from "../runtime/services";
 import { planFilePath, printfFormat, RELEASE_LOG, runbookFilePath, serverLogNote } from "./shared";
@@ -121,8 +122,8 @@ export function migrationRecord(plan: DeployPlan): string[] {
   if (migrations === undefined) return [];
   const record = `${SCHEMA_DIR}/"$schema_hex"`;
   return [
-    'case "$1" in *@sha256:*)',
-    '  schema_hex="${1##*@sha256:}"',
+    `case "$1" in ${versionedImage(plan)})`,
+    `  schema_hex="${versionHex(plan, "1")}"`,
     "  schema_status=1",
     `  if schema_out="$(${releaseRun(plan, shellQuote(migrations.status))} < /dev/null 2>> ${RELEASE_LOG})"; then`,
     `    (umask 077 && mkdir -p ${SCHEMA_DIR} && printf '%s\\n' "$schema_out" | awk ${shellQuote(NORMALIZE[migrations.tool])} > ${record}) && schema_status=0 || schema_status=$?`,

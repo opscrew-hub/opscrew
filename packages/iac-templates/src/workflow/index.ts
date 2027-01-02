@@ -19,6 +19,7 @@ import {
   isServerlessTarget,
   linuxGsmOf,
   type PlanService,
+  releasedByUser,
   servicesOn,
   snapshotOffsiteOf,
   webProcessOf,
@@ -47,6 +48,7 @@ import { usesManagedLoadBalancer } from "../load-balancer";
 import { ACTIONS, type PinArch, TOOLS, toolDownloadUrl } from "../pins";
 import { originCertificateFolder, usesSharedOriginHeader } from "../predicates";
 import { previousValueVariables } from "../previous-values";
+import { renderReleaseScript } from "../release";
 import {
   AWS_CLOUDFRONT_ORIGIN_HEADER,
   certbotHosts,
@@ -2964,11 +2966,15 @@ function renderGitHubWorkflowFiles(
   return renderVpsFiles(plan, ctx, true);
 }
 
-/** The deploy workflow and every repository script it runs. */
+/**
+ * The deploy workflow and every repository script it runs; with `environment.runner: none` no
+ * pipeline deploys, and the release script is in its place ({@link renderReleaseScript}).
+ */
 export function renderWorkflowFiles(
   plan: DeployPlan,
   ctx: RuntimeContext,
 ): [RenderedFile, ...RenderedFile[]] {
+  if (releasedByUser(plan)) return [renderReleaseScript(plan, ctx)];
   if (linuxGsmOf(plan) !== undefined) checkGameServerAgent(plan);
   const files = PIPELINES[plan.cicd.provider].render(plan, ctx, {
     deploy: renderGitHubWorkflowFiles,

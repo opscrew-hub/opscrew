@@ -96,6 +96,7 @@ import {
 } from "../php/server";
 import { originCertificateFolder, usesSelfSignedOriginCertificate } from "../predicates";
 import { pythonKamalProxyFlags } from "../python/server";
+import { versionedImage, versionHex } from "../release/local-image";
 import { releaseGone, releaseLimitMinutes, releaseUnfinished } from "../release-task/limit";
 import { rubyKamalProxyFlags } from "../ruby/server";
 import {
@@ -1110,6 +1111,7 @@ function settingsHashLines(): string[] {
  * Skips writing if `date` does not produce a valid UTC timestamp and positive epoch seconds (fail closed).
  */
 function writeReleaseRecord(
+  plan: DeployPlan,
   o: ScriptOptions,
   options: { includeSettingsHash?: boolean } = {},
 ): string[] {
@@ -1125,8 +1127,8 @@ function writeReleaseRecord(
     '  _rel_ms="${_rel_sec}000"',
     '  _rel_digest="$(printf \'%s\' "$APP_IMAGE" | tr -d \'"\\134\\012\\015\')"',
     "  _rel_mig=null",
-    '  case "$APP_IMAGE" in *@sha256:*)',
-    `    _rel_schema="${SCHEMA_DIR}/\${APP_IMAGE##*@sha256:}"`,
+    `  case "$APP_IMAGE" in ${versionedImage(plan)})`,
+    `    _rel_schema="${SCHEMA_DIR}/${versionHex(plan, "APP_IMAGE")}"`,
     '    if [ -f "$_rel_schema" ]; then',
     '      _rel_mig_hex=""',
     "      if command -v sha256sum > /dev/null 2>&1; then",
@@ -3738,11 +3740,14 @@ export interface ScriptOptions {
   noRollbackStep?: boolean;
   /** Logs out of the registry the image (`$1`) names, which isn't always GitHub's. */
   imageRegistry?: boolean;
+  /** The image is only on this server (`environment.runner: none`): no registry to log out of. */
+  localImage?: boolean;
   /** A deploy job's script: it prints the `opscrew-deployed:` line when it puts nothing live. */
   deployedLine?: boolean;
 }
 
 function logout(o: ScriptOptions): string {
+  if (o.localImage === true) return ":";
   return o.imageRegistry === true ? IMAGE_REGISTRY_LOGOUT : LOGOUT;
 }
 
@@ -3885,8 +3890,8 @@ function approvalCheck(plan: DeployPlan, others: boolean, othersAt: number): str
   return [
     `rm -f ${DATABASE_CHANGED}`,
     "database=keep",
-    'target="${1##*@sha256:}"',
-    ...snapshotRunning(),
+    `target="${versionHex(plan, "1")}"`,
+    ...snapshotRunning(plan),
     'running="$(snapshot_running)"',
     `if [ "$MODE" = rollback ] && [ "\${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ] && [ -f ${file} ]; then`,
     ...readApproval(file).map((line) => `  ${line}`),
@@ -4560,7 +4565,7 @@ export function switchCommands(
           `public_network_ports ${publicNetwork}`,
         ]),
     ...activateCreatedSet(plan),
-    ...writeReleaseRecord(o, { includeSettingsHash: hasRemoteAppCopies(plan) }),
+    ...writeReleaseRecord(plan, o, { includeSettingsHash: hasRemoteAppCopies(plan) }),
     ...(o.preview === true
       ? []
       : canary
@@ -5374,7 +5379,7 @@ function databaseBack(
     `if [ -f ${DATABASE_CHANGED} ]; then`,
     `  marked=${field("target")}`,
     `  before=${field("APP_IMAGE")}`,
-    '  if [ "$marked" != "${1##*@sha256:}" ] || ! grep -qxF "APP_IMAGE=$before" .env.previous 2> /dev/null; then',
+    `  if [ "$marked" != "${versionHex(plan, "1")}" ] || ! grep -qxF "APP_IMAGE=$before" .env.previous 2> /dev/null; then`,
     `    rm -f ${DATABASE_CHANGED}`,
     "  fi",
     "fi",
@@ -5599,7 +5604,7 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
           closes,
         ).map((line) => `  ${line}`),
         "  _release_ran=false",
-        ...writeReleaseRecord({}, { includeSettingsHash: true }).map((line) => `  ${line}`),
+        ...writeReleaseRecord(plan, {}, { includeSettingsHash: true }).map((line) => `  ${line}`),
         ...pruneVersions(plan).map((line) => `  ${line}`),
         `  echo finished > ${START_OUTCOME}`,
         "  exit 0",
@@ -5695,7 +5700,7 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
     ),
     ...stayClosed(plan, server),
     "_release_ran=false",
-    ...writeReleaseRecord({}, { includeSettingsHash: true }),
+    ...writeReleaseRecord(plan, {}, { includeSettingsHash: true }),
     ...(canary
       ? ['if [ "$MODE" != canary ]; then', ...pruneVersions(plan).map((line) => `  ${line}`), "fi"]
       : pruneVersions(plan)),
