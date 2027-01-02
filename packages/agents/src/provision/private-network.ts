@@ -260,7 +260,12 @@ export interface JoinRun {
   resume(): Promise<void>;
   /** Right before the apply: shuts the server down where it has to be off to join. */
   beforeApply(): Promise<void>;
-  /** After the apply, also one that failed: starts a server {@link beforeApply} shut down. */
+  /**
+   * Right after an apply that worked: starts a server {@link beforeApply} shut down and waits until
+   * it answers, because the run updates the servers' own firewalls over SSH next.
+   */
+  afterApply(): Promise<void>;
+  /** When the apply failed or stopped: starts a server that is still off. */
   start(): Promise<void>;
   /**
    * Restarts the server where that is what connects it, unless it has its address already. A run
@@ -464,12 +469,14 @@ export function joinRun(deps: PhaseDeps, input: JoinRunInput): JoinRun {
     async beforeApply() {
       if (turn.restart === "stop") await stop();
     },
+    async afterApply() {
+      if (!off) return;
+      await start();
+      await back();
+    },
     start,
     async restart(applied, outputs) {
-      if (turn.restart === "stop") {
-        if (applied) await back();
-        return undefined;
-      }
+      if (turn.restart === "stop") return undefined;
       const privateIp = turn.privateIp ?? assignedAddresses(outputs)[turn.server];
       if (privateIp === undefined) {
         throw new OpsCrewError(
