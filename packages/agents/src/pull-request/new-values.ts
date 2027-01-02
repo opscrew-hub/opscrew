@@ -70,10 +70,14 @@ export function valuesPlace(paths: Pick<ProjectPaths, "app" | "environment">): s
  * The line of a commit that carries the recovery copy: `OpsCrew-New-Values: prod: A, B`, or `none`
  * when no value changed since the last one; `undefined` when OpsCrew can't tell.
  */
-export async function newValuesLine(deps: Pick<PhaseDeps, "paths">): Promise<string | undefined> {
+export async function newValuesLine(
+  deps: Pick<PhaseDeps, "paths" | "redactor">,
+): Promise<string | undefined> {
   const pending = await readPending(deps);
   if (pending?.incomplete === true) return undefined;
   const names = pending?.names ?? [];
+  // A name that looks like a secret stays out, so the line can't name them all.
+  if (names.some((name) => deps.redactor.redact(name) !== name)) return undefined;
   return `${PREFIX}: ${valuesPlace(deps.paths)}: ${names.length === 0 ? "none" : names.join(", ")}`;
 }
 
@@ -85,16 +89,30 @@ export interface NewValues {
   unnamed: boolean;
 }
 
+/** A commit's message, and the environments (as its lines name them) whose recovery copy it changes. */
+export interface CopyCommit {
+  message: string;
+  copies: readonly string[];
+}
+
 const LINE = new RegExp(`^${PREFIX}: ([a-z0-9][a-z0-9_/-]{0,120}): (.*)$`, "gm");
 
-/** Collects the lines of `commits`, the oldest first; `copy` when one changes a recovery copy. */
-export function readNewValues(commits: readonly { message: string; copy: boolean }[]): NewValues {
+/**
+ * Collects the lines of `commits`, the oldest first. A line counts only for a recovery copy its
+ * commit changes: without one, no new value is in the pull request.
+ */
+export function readNewValues(commits: readonly CopyCommit[]): NewValues {
   const named = new Map<string, string[]>();
   let unnamed = false;
-  for (const { message, copy } of commits) {
-    const lines = [...message.replaceAll("\r", "").matchAll(LINE)];
-    if (copy && lines.length === 0) unnamed = true;
-    for (const [, place, list] of lines as unknown as [string, string, string][]) {
+  for (const { message, copies } of commits) {
+    const lines = [...message.replaceAll("\r", "").matchAll(LINE)] as unknown as [
+      string,
+      string,
+      string,
+    ][];
+    if (copies.some((copy) => !lines.some(([, place]) => place === copy))) unnamed = true;
+    for (const [, place, list] of lines) {
+      if (!copies.includes(place)) continue;
       const names = list.split(",").map((name) => name.trim());
       const known = names.filter((name) => name !== "none" && NAME.test(name));
       if (known.length > 0) {

@@ -8,8 +8,7 @@ import { parseMarker, serviceImageChanges, serviceImagesOf } from "@opscrew/iac-
 import { type CredentialsRecord, type DeployPlan, parseArtifact } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import type { MovedImage } from "../shared/files";
-import { isAnyRecoveryCopy } from "./files";
-import { type NewValues, readNewValues, valuesPlace } from "./new-values";
+import { type CopyCommit, type NewValues, readNewValues, valuesPlace } from "./new-values";
 
 type GitDeps = Pick<PhaseDeps, "paths" | "runner">;
 
@@ -44,6 +43,8 @@ export interface BranchFacts {
   /** The credentials rotated, by their names in `opscrew rotate`, by environment. */
   rotated: ReadonlyMap<string, readonly string[]>;
   newValues: NewValues;
+  /** The branch's own commits; none when they are only about to be made. */
+  commits: readonly string[];
   /** The OpsCrew versions that wrote the changed files before and now, when they differ. */
   version?: { was: string; is: string };
   /** Whether this run's commit alone changes all of it. */
@@ -115,10 +116,18 @@ async function movedImages(
 
 /** A plan's folder: of an app (`apps/<key>/`), of an environment (`environments/<name>/`). */
 const PLAN_FILE = /^opscrew\/(?:apps\/([^/]+)\/)?(?:environments\/([^/]+)\/)?plan\.yaml$/;
+const COPY_FILE = /^opscrew\/(?:apps\/([^/]+)\/)?(?:environments\/([^/]+)\/)?secrets\.sops\.json$/;
 const CREDENTIALS_FILE = /^opscrew\/(?:apps\/([^/]+)\/)?credentials\.yaml$/;
 
 const placeOf = (app: string | undefined, environment = "prod") =>
   valuesPlace({ ...(app === undefined ? {} : { app }), environment });
+
+/** The environments whose recovery copies are among `paths`. */
+const copiesIn = (paths: readonly string[]): string[] =>
+  paths.flatMap((path) => {
+    const copy = COPY_FILE.exec(path);
+    return copy === null ? [] : [placeOf(copy[1], copy[2])];
+  });
 
 /** An artefact's text parsed, and whether it was there and readable. */
 function planSide(text: string | undefined, file: string): PlanSide {
@@ -190,26 +199,26 @@ async function versionAt(
   return [...counts].sort(([, a], [, b]) => b - a)[0]?.[0];
 }
 
-/** The commits after `from` up to HEAD, the oldest first, and whether each has a recovery copy. */
+/** The commits after `from` up to HEAD, the oldest first. */
 async function commitsSince(
   deps: GitDeps,
   from: string,
-): Promise<{ message: string; copy: boolean }[]> {
+): Promise<(CopyCommit & { sha: string })[]> {
   const out = await gitOutput(deps, [
     "log",
     "--reverse",
     "--no-merges",
     "--relative",
     "--name-only",
-    "--format=%x1e%B%x1f",
+    "--format=%x1e%H%x1f%B%x1f",
     `${from}..HEAD`,
   ]);
   return out
     .split("\x1e")
     .slice(1)
     .map((commit) => {
-      const [message = "", files = ""] = commit.split("\x1f");
-      return { message, copy: files.split("\n").some((path) => isAnyRecoveryCopy(path.trim())) };
+      const [sha = "", message = "", files = ""] = commit.split("\x1f");
+      return { sha, message, copies: copiesIn(files.split("\n").map((path) => path.trim())) };
     });
 }
 
@@ -249,9 +258,8 @@ export async function stagedFacts(
   return {
     changes,
     ...(await contentFacts(deps, changes, "HEAD", "")),
-    newValues: readNewValues([
-      { message, copy: changes.some(({ path }) => isAnyRecoveryCopy(path)) },
-    ]),
+    newValues: readNewValues([{ message, copies: copiesIn(changes.map(({ path }) => path)) }]),
+    commits: [],
     onlyThisRun: true,
   };
 }
@@ -269,6 +277,7 @@ export async function branchFacts(
   const from = (await gitOutput(deps, ["merge-base", base, "HEAD"])).trim();
   const changes = await changesOf(deps, [from, "HEAD"]);
   const own = new Set(committed);
+  const commits = await commitsSince(deps, from);
   const both = changes
     .filter(({ path, added }) => !added && /\.(?:ya?ml|sh|[cm]?js)$|file$/i.test(path))
     .map(({ path }) => path)
@@ -280,7 +289,8 @@ export async function branchFacts(
   return {
     changes,
     ...(await contentFacts(deps, changes, from, "HEAD")),
-    newValues: readNewValues(await commitsSince(deps, from)),
+    newValues: readNewValues(commits),
+    commits: commits.map(({ sha }) => sha),
     ...(was !== undefined && is !== undefined && was !== is ? { version: { was, is } } : {}),
     onlyThisRun: changes.every(({ path }) => own.has(path)),
   };

@@ -185,7 +185,8 @@ function changeLines(input: DescribeInput, room: Room): Changes {
   const whys: string[] = [];
   let records = false;
   let unknown = false;
-  const addedAt = new Map<string, readonly string[]>();
+  // The variables the plan adds or removes are named above, whatever became of their values.
+  const saidAt = new Map<string, readonly string[]>();
   for (const one of plans) {
     const { words, why } = wordsOf(one, room, redact);
     const where = (line: string) =>
@@ -193,7 +194,7 @@ function changeLines(input: DescribeInput, room: Room): Changes {
     if (why !== undefined) whys.push(where(why));
     unknown ||= why !== undefined;
     if (words === undefined) continue;
-    addedAt.set(one.place, words.added);
+    saidAt.set(one.place, [...words.added, ...words.removed]);
     lines.push(...words.variables.map(where));
     settings.push(...words.settings.map(where));
     records ||= words.records;
@@ -201,8 +202,7 @@ function changeLines(input: DescribeInput, room: Room): Changes {
   const at = (environment: string) => (environment === place ? "" : ` in ${code(environment)}`);
   const names = (list: readonly string[]) => capped(list.map(code), room.names);
   for (const [environment, all] of facts.newValues.named) {
-    // A variable the plan adds is named above.
-    const known = all.filter((name) => !addedAt.get(environment)?.includes(name));
+    const known = all.filter((name) => !saidAt.get(environment)?.includes(name));
     if (known.length > 0) lines.push(`**New values${at(environment)} for:** ${names(known)}`);
   }
   for (const [environment, all] of facts.rotated) {
@@ -309,8 +309,9 @@ export function changeSubject(
   const [one, ...more] = facts.plans;
   const words = one === undefined ? undefined : wordsOf(one, FULL, (text) => text).words;
   const added = words?.added ?? [];
+  const said = [...added, ...(words?.removed ?? [])];
   const values = [...facts.newValues.named].flatMap(([at, names]) =>
-    at === place ? names.filter((name) => !added.includes(name)) : names,
+    at === place ? names.filter((name) => !said.includes(name)) : names,
   );
   const plain =
     more.length === 0 &&

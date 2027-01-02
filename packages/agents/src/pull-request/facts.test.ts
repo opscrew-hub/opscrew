@@ -89,6 +89,20 @@ describe.skipIf(!findExecutable("git"))("branchFacts", () => {
     expect((await branchFacts(r.deps, "main", [])).newValues.unnamed).toBe(true);
   });
 
+  it("says when a commit names one environment's new values and changes another's copy too", async () => {
+    const r = await repository();
+    await r.git("checkout", "-q", "-b", "work");
+    const both = {
+      "opscrew/secrets.sops.json": "1",
+      "opscrew/environments/staging/secrets.sops.json": "1",
+    };
+    await r.commit(both, "both\n\nOpsCrew-New-Values: prod: A");
+    const { newValues, commits } = await branchFacts(r.deps, "main", []);
+    expect(Object.fromEntries(newValues.named)).toEqual({ prod: ["A"] });
+    expect(newValues.unnamed).toBe(true);
+    expect(commits).toEqual([(await r.git("rev-parse", "HEAD")).trim()]);
+  });
+
   it("reads which OpsCrew wrote the files before and now", async () => {
     const r = await repository();
     const file = (version: string, text: string) =>

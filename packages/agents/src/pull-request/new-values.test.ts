@@ -37,11 +37,11 @@ describe("the names of new values, until a commit has them", () => {
 
   it("collects the lines of a branch's commits, by environment", () => {
     const found = readNewValues([
-      { message: "one\n\nOpsCrew-New-Values: prod: A, B", copy: true },
-      { message: "two\r\n\r\nOpsCrew-New-Values: prod: B, C\r\n", copy: true },
-      { message: "three\n\nOpsCrew-New-Values: admin/staging: X", copy: true },
-      { message: "four\n\nOpsCrew-New-Values: prod: none", copy: true },
-      { message: "mine", copy: false },
+      { message: "one\n\nOpsCrew-New-Values: prod: A, B", copies: ["prod"] },
+      { message: "two\r\n\r\nOpsCrew-New-Values: prod: B, C\r\n", copies: ["prod"] },
+      { message: "three\n\nOpsCrew-New-Values: admin/staging: X", copies: ["admin/staging"] },
+      { message: "four\n\nOpsCrew-New-Values: prod: none", copies: ["prod"] },
+      { message: "mine", copies: [] },
     ]);
     expect(Object.fromEntries(found.named)).toEqual({
       prod: ["A", "B", "C"],
@@ -51,15 +51,38 @@ describe("the names of new values, until a commit has them", () => {
   });
 
   it("says when a commit changes the copy without naming what is new in it", () => {
-    expect(readNewValues([{ message: "older OpsCrew", copy: true }])).toEqual({
+    expect(readNewValues([{ message: "older OpsCrew", copies: ["prod"] }])).toEqual({
       named: new Map(),
       unnamed: true,
     });
   });
 
+  it("says it of one environment's copy when the commit names only another's", () => {
+    const message = "both\n\nOpsCrew-New-Values: prod: A";
+    const found = readNewValues([{ message, copies: ["prod", "staging"] }]);
+    expect(Object.fromEntries(found.named)).toEqual({ prod: ["A"] });
+    expect(found.unnamed).toBe(true);
+  });
+
+  it("names nothing for a commit without the copy, which holds the values", () => {
+    const message = "no copy\n\nOpsCrew-New-Values: prod: A";
+    expect(readNewValues([{ message, copies: [] }])).toEqual({ named: new Map(), unnamed: false });
+  });
+
+  it("leaves the line out when a name looks like a secret", async () => {
+    const deps = await createTestPhaseDeps();
+    deps.redactor.addLiteral("ODDLY_NAMED_VARIABLE", "test");
+    await noteNewValues(
+      deps,
+      { app: {}, build: {} },
+      { app: { ODDLY_NAMED_VARIABLE: "1" }, build: {} },
+    );
+    expect(await newValuesLine(deps)).toBeUndefined();
+  });
+
   it("takes only names from a line somebody wrote by hand", () => {
     const { named } = readNewValues([
-      { message: "x\n\nOpsCrew-New-Values: prod: A, <b>, @team, [x](https://x)", copy: true },
+      { message: "x\n\nOpsCrew-New-Values: prod: A, <b>, @team, [x](https://x)", copies: ["prod"] },
     ]);
     expect(Object.fromEntries(named)).toEqual({ prod: ["A"] });
   });

@@ -28,6 +28,7 @@ function facts(
         : [{ file: PLAN, place: "prod", was: was ?? { state: "read", plan }, is }],
     rotated: new Map(),
     newValues: { named: new Map(), unnamed: false },
+    commits: [],
     onlyThisRun: true,
     ...rest,
   };
@@ -67,6 +68,19 @@ describe("describeChanges", () => {
       ].join("\n"),
     );
     expect(title(changed)).toBe("add 2 environment variables for shop");
+  });
+
+  it("doesn't name new values of a variable that goes", () => {
+    const changed = facts({
+      was: read(withVariables("OLD_TOKEN")),
+      is: read(plan),
+      paths: [PLAN, COPY],
+      newValues: { named: new Map([["prod", ["OLD_TOKEN"]]]), unnamed: false },
+    });
+    const [body] = describeChanges(input(changed));
+    expect(body).toContain("- **Environment variables removed:** `OLD_TOKEN`");
+    expect(body).not.toContain("New values");
+    expect(title(changed)).toBe("remove 1 environment variable for shop");
   });
 
   it("names new values of variables the app has already, and another environment's", () => {
