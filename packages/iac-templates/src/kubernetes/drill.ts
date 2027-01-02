@@ -41,8 +41,10 @@ export type KubernetesDrillEnd =
   | { end: "loaded"; seconds: number; tables?: number }
   /** The snapshot didn't load. */
   | { end: "broken"; seconds: number }
-  /** The Pod isn't cut off from the network, or the scratch volume is full. */
-  | { end: "network" | "disk" };
+  /** The Pod isn't cut off from the network. */
+  | { end: "network" }
+  /** The scratch volume is full. */
+  | { end: "disk" };
 
 /** What a check's `log` says of its end. */
 export function kubernetesDrillEnd(log: string): KubernetesDrillEnd | undefined {
