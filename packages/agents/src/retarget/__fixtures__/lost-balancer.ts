@@ -249,6 +249,8 @@ export async function balancedWorld(options: BalancedWorldOptions = {}) {
     for (const { address, action, before, after, unknown } of around(added.id, lost)) {
       const [, , type = "", name = ""] = address.split(".");
       effect.changes.push({ address, action, type, name, provider });
+      // As the engine says of any plan that deletes, which its approval has to allow.
+      if (action === "delete" || action === "replace") effect.clears = true;
       json.resource_changes.push({
         address,
         type,
