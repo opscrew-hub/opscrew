@@ -862,6 +862,29 @@ describe.skipIf(!findExecutable("git"))("rotatePortainerServices", () => {
     expect(stackValue(w, "STRIPE_SECRET_KEY")).toBe(STRIPE);
   });
 
+  it("stops when a deploy changed the stack while the approval was open, then asks for the new plan (#775)", async () => {
+    const deployed: { value?: string } = {};
+    const w = await world((request) => {
+      if (request.kind === "remote-exec" && deployed.value !== undefined) {
+        const app = appStack(w);
+        const pair = app?.Env.find(({ name }) => name === "STRIPE_SECRET_KEY");
+        if (pair !== undefined) pair.value = deployed.value;
+        deployed.value = undefined;
+      }
+      return true;
+    });
+    deployed.value = "what the deploy left";
+    const mutations = w.portainer.mutations().length;
+    const error = await failure(w.rotate(["db"]));
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    expect(error.message).toContain("changed since the stack plan you approved");
+    expect(error.hint).toContain("`opscrew rotate db` again");
+    expect(w.docker.execs).toEqual([]);
+    expect(w.portainer.mutations()).toHaveLength(mutations);
+    // Nothing began, so the deploys go on.
+    expect(w.github.variables.get(DEPLOY_PAUSED_VARIABLE)).toBeUndefined();
+  });
+
   it("applies the stack plan only under the approval bound to its hash", async () => {
     const w = await world();
     const request = w.deps.approvals.request.bind(w.deps.approvals);

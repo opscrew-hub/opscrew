@@ -206,6 +206,8 @@ export async function rotatePortainerServices(
   /** A stack plan the rotation's approval covers, planned before it, with its round on a Swarm. */
   type Prepared = { setup: PortainerStacksSetup; planned: PlannedStacks; round?: SwitchRound };
   let prepared: { stacks: Prepared[]; bound: string } | undefined;
+  /** Whether the stack plans shown before the approval are still those of the stack as it runs now. */
+  let stillAsPlanned = async (): Promise<boolean> => true;
   let dataNode: string | undefined;
   /** On a Docker Swarm, the node the services' data and containers stay on. */
   const swarmNode = async (): Promise<string> => {
@@ -341,21 +343,32 @@ export async function rotatePortainerServices(
           const planned = await setup.stacks.plan(setup.outputs);
           return { setup, planned, ...(round === undefined ? {} : { round }) };
         };
-        if (swarm !== true) {
-          const only = await planFor();
-          const { hash } = only.planned;
-          prepared = { stacks: [only], bound: boundHash(identity, hash) };
-          return { hash, what: `Its stack plan's hash: ${plannedText(only.planned)}.` };
-        }
-        const stacks: Prepared[] = [];
-        for (const round of switchRounds(plan, values, "new", 0, dropped).slice(switched)) {
-          deps.reporter.step(`Planning the stack for ${round.what}`);
-          stacks.push(await planFor(round));
-        }
-        const hash = sha256Hex(canonicalJson(stacks.map(({ planned }) => planned.hash)));
+        const planAll = async (): Promise<{ stacks: Prepared[]; hash: string }> => {
+          if (swarm !== true) {
+            const only = await planFor();
+            return { stacks: [only], hash: only.planned.hash };
+          }
+          const stacks: Prepared[] = [];
+          for (const round of switchRounds(plan, values, "new", 0, dropped).slice(switched)) {
+            deps.reporter.step(`Planning the stack for ${round.what}`);
+            stacks.push(await planFor(round));
+          }
+          return {
+            stacks,
+            hash: sha256Hex(canonicalJson(stacks.map((each) => each.planned.hash))),
+          };
+        };
+        const { stacks, hash } = await planAll();
         prepared = { stacks, bound: boundHash(identity, hash) };
+        stillAsPlanned = async () => (await planAll()).hash === hash;
         const said = stacks.map(({ planned }) => plannedText(planned)).join(", ");
-        return { hash, what: `The stack plans' hashes, in that order: ${said}.` };
+        return {
+          hash,
+          what:
+            swarm === true
+              ? `The stack plans' hashes, in that order: ${said}.`
+              : `Its stack plan's hash: ${said}.`,
+        };
       },
       async switchedTo(values) {
         const sides = await serviceSides(deps, plan, values, "new");
@@ -370,13 +383,26 @@ export async function rotatePortainerServices(
       async locked(fn, rotation) {
         // Deploys stay paused after a failure, until the rotation or its undo is run to its end.
         const github = await setupGitHub(deps, gitClient(deps), provision);
-        const ready = () => requireReleaseAtRest(watch());
+        // A deploy may have changed the stack while the approval was open: its plan would put what
+        // ran before back. From here on none can.
+        const ready = async () => {
+          if (swarm === true) await requireReleaseAtRest(watch());
+          deps.reporter.step("Reading the app's stacks again, now that no deploy runs");
+          if (await stillAsPlanned()) return;
+          throw new OpsCrewError(
+            "PHASE_PRECONDITION",
+            "The app's stacks in your Portainer changed since the stack plan you approved, most likely in a deploy, so OpsCrew did not apply it. Nothing was changed.",
+            {
+              hint: `Run \`${rotation.command}\` again: it shows the new stack plan and asks for its approval.`,
+            },
+          );
+        };
         return withDeploysPausedUntilDone(
           deps,
           github,
           plan,
           provision,
-          swarm === true && options.undo !== true ? { ...rotation, ready } : rotation,
+          options.undo === true ? rotation : { ...rotation, ready },
           fn,
         );
       },
