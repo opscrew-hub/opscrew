@@ -84,6 +84,7 @@ import { readableDeployPause, requireDeploysRun } from "../shared/deploy-pause";
 import { deployWaitMs } from "../shared/deploy-run";
 import { firstBootPackages } from "../shared/encrypted-files";
 import { codeOf, hintOf, reasonOf } from "../shared/errors";
+import { startWorkflow } from "../shared/start-run";
 import { moveProvider } from "../shared/vps-target";
 import { readWorkflowScripts } from "../shared/workflow-scripts";
 import { recordStoredValues } from "../values/record";
@@ -1157,7 +1158,10 @@ export async function dispatchAndWaitDeployWorkflow(
   let run: Awaited<ReturnType<typeof githubApi.waitForWorkflowRun>>;
   try {
     // Recorded as soon as GitHub accepts the dispatch, before any wait for its run.
-    const { runId } = await githubApi.dispatchWorkflow(
+    const { runId } = await startWorkflow(
+      deps,
+      plan,
+      githubApi,
       owner,
       repo,
       workflowFile,

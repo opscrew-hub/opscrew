@@ -34,6 +34,7 @@ import {
   readableDeployPause,
   rotationWindowText,
 } from "../shared/deploy-pause";
+import { startWorkflow } from "../shared/start-run";
 import type { CloudflareSetup, GitHubSetup } from "./credentials";
 import type { DependabotStep } from "./dependabot";
 import type { PlanAndApplyResult } from "./plan-apply";
@@ -504,7 +505,7 @@ async function deployPromotedFiles(
   const branch = plan.cicd.branch;
   const { owner, repo } = github;
   try {
-    await github.api.dispatchWorkflow(owner, repo, workflow, branch, {}, () =>
+    await startWorkflow(deps, plan, github.api, owner, repo, workflow, branch, {}, () =>
       deps.audit.append({
         kind: "provider-call",
         actor: "opscrew",

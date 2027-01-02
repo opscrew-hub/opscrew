@@ -22,6 +22,7 @@ import { environmentDeployed } from "../environments/list";
 import { codeOf } from "../shared/errors";
 import { trackedFiles } from "../shared/github";
 import { type OwnHome, updateServerAddresses } from "../shared/server-record";
+import { startCheckWorkflow } from "../shared/start-run";
 import { type HomeForwardsInput, homeForwards } from "./forwards";
 
 /** One port's result: `unfinished` is a run that didn't end in time, never a port failure. */
@@ -77,7 +78,8 @@ export async function runOutsideCheck(
   let accepted = false;
   let dispatched: { runId: number; url: string };
   try {
-    dispatched = await github.api.dispatchWorkflow(
+    dispatched = await startCheckWorkflow(
+      github.api,
       owner,
       repo,
       OUTSIDE_CHECK_WORKFLOW_FILE,

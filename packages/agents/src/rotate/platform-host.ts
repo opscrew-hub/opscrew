@@ -20,6 +20,7 @@ import { DeployRunError, deployWaitMs } from "../shared/deploy-run";
 import { codeOf, hintOf, reasonOf } from "../shared/errors";
 import { hostDeploy } from "../shared/host-deploy";
 import { versionBefore } from "../shared/host-version";
+import { startPipeline } from "../shared/start-run";
 
 /** The time between two reads of a run. */
 const READ_MS = 10_000;
@@ -216,25 +217,23 @@ async function proveByDeploy(
   const { again, waits } = proof;
   const found = `Look for the run on ${displayName}; once none runs, run \`${again}\` again.`;
   deps.reporter.step(`Starting ${workflowPath} on ${branch}: the proof of ${proof.proves}`);
-  const started = await client
-    .triggerPipeline(remote, {
-      ref: branch,
-      workflowFile: workflowPath,
-      ...(environmentInput === undefined
-        ? {}
-        : { inputs: { [environmentInput]: platformEnvironmentName(plan) } }),
-    })
-    .catch((error: unknown) => {
-      throw new DeployRunError(
-        { kind: "unknown" },
-        codeOf(error),
-        deps.redactor.redact(
-          `OpsCrew can't tell whether ${displayName} started ${target}'s deploy: ${reasonOf(error)}. So ${waits}.`,
-        ),
-        `${hintOf(error)}${found}`,
-        error,
-      );
-    });
+  const started = await startPipeline(deps, plan, client, remote, {
+    ref: branch,
+    workflowFile: workflowPath,
+    ...(environmentInput === undefined
+      ? {}
+      : { inputs: { [environmentInput]: platformEnvironmentName(plan) } }),
+  }).catch((error: unknown) => {
+    throw new DeployRunError(
+      { kind: "unknown" },
+      codeOf(error),
+      deps.redactor.redact(
+        `OpsCrew can't tell whether ${displayName} started ${target}'s deploy: ${reasonOf(error)}. So ${waits}.`,
+      ),
+      `${hintOf(error)}${found}`,
+      error,
+    );
+  });
   await deps.audit.append({
     kind: "provider-call",
     actor: "opscrew",

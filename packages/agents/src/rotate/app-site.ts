@@ -65,6 +65,7 @@ import { requestApproval } from "../shared/approvals";
 import { type DispatchRepository, followDeploy } from "../shared/deploy-run";
 import { continued } from "../shared/errors";
 import type { DatedRepository } from "../shared/secret-dates";
+import { startPipeline } from "../shared/start-run";
 import {
   type AppValues,
   appConsequence,
@@ -407,7 +408,7 @@ async function platformHost(
     deploy: async ({ words, hash, inputs }) => {
       const { workflowPath } = plan.cicd;
       deps.reporter.step(`Starting ${workflowPath} on ${branch}, which ${words.deploys}`);
-      const run = await client.triggerPipeline(remote, {
+      const run = await startPipeline(deps, plan, client, remote, {
         ref: branch,
         workflowFile: workflowPath,
         ...(Object.keys(inputs).length > 0 ? { inputs } : {}),

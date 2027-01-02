@@ -63,6 +63,7 @@ import {
 } from "../shared";
 import { generatedValuesFile } from "../shared/app-secrets";
 import { type OwnServerDeps, readOwnServerRecord } from "../shared/own-server";
+import { startWorkflow } from "../shared/start-run";
 import type { CloudflareSetup, GitHubSetup } from "./credentials";
 import {
   previewZoneNames,
@@ -964,7 +965,7 @@ export async function deployRenewedCertificate(
     });
   };
   try {
-    await github.api.dispatchWorkflow(owner, repo, workflow, branch, {}, onAccepted);
+    await startWorkflow(deps, plan, github.api, owner, repo, workflow, branch, {}, onAccepted);
   } catch (error) {
     if (!isUserFacingError(error)) throw error;
     deps.reporter.warn(
