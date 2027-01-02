@@ -1,4 +1,12 @@
 import { durationText, isPlanHash, OpsCrewError, realSleep } from "@opscrew/core";
+import {
+  isDatabaseResource,
+  isStatefulSet,
+  isVolumeClaim,
+  needsDatabaseRights,
+  volumeProblem,
+  waitForStatefulSet,
+} from "./database";
 import { assertNoGitOps } from "./gitops";
 import {
   type K8sPlan,
@@ -9,7 +17,7 @@ import {
 } from "./hash";
 import { assertOwnResources, type K8sResourceOwner, ownerLabels, ownerSelector } from "./ownership";
 import { buildImageOnlyPatch, managedContainerImageNames, stripContainerImages } from "./plan";
-import { assertNamespaceRbac, type RbacRuleRequirement } from "./rbac";
+import { assertNamespaceRbac, type RbacRuleRequirement, requiredRbacRules } from "./rbac";
 import { assertNoOtherRelease, runReleaseJob } from "./release-job";
 import {
   K8sApiError,
@@ -48,9 +56,9 @@ export interface ApplyK8sOptions {
   readonly secrets?: Readonly<Record<string, Readonly<Record<string, string>>>>;
   /** Local value key used to verify `plan.secrets[].valueFingerprints` before any API write. */
   readonly valueKey?: Uint8Array;
-  /** Optional custom RBAC rule subset (defaults to full R1.2 rules). */
+  /** Optional custom RBAC rule subset (defaults to the full rules, with a database's if it has one). */
   readonly requiredRbacRules?: readonly RbacRuleRequirement[];
-  /** Wait/poll controls for release Jobs and Deployment rollouts. */
+  /** Wait/poll controls for databases, release Jobs and Deployment rollouts. */
   readonly wait?: K8sWaitOptions;
   /**
    * Deployments whose rollout isn't waited for: their pods can't start yet, since the app's first
@@ -249,7 +257,8 @@ function verifyAndRegisterSecrets(
  * 5. Re-verifies namespace RBAC (refusing over-privileged credentials) and GitOps absence, that
  *    every resource it writes is this app's own, and that no other release `Job` of it runs.
  * 6. Upserts managed `Secret`s in memory over TLS.
- * 7. Runs `releaseJob` to completion (stopping with redacted logs on failure BEFORE touching workloads).
+ * 7. Applies the objects of the app's databases and waits until each is ready, then runs
+ *    `releaseJob` to completion (stopping with redacted logs on failure BEFORE touching workloads).
  * 8. Applies `plan.manifests[]` via SSA (`fieldManager=opscrew`, `force=false`), failing closed
  *    on 409 if another manager changed ownership since plan time. A `rollback` takes
  *    `containers[].image` back from `opscrew-ci` with `force=true`, once a dry-run without that
@@ -317,8 +326,23 @@ export async function applyK8s(
   verifyAndRegisterSecrets(client, valid, options.secrets, options.valueKey);
 
   // 5. Re-verify RBAC and GitOps absence right before mutation.
-  await assertNamespaceRbac(client, valid.namespace, options.requiredRbacRules);
+  await assertNamespaceRbac(
+    client,
+    valid.namespace,
+    options.requiredRbacRules ??
+      requiredRbacRules({ databases: needsDatabaseRights([...valid.manifests, ...valid.prune]) }),
+  );
   await assertNoGitOps(client, valid.namespace);
+  for (const volume of valid.manifests.filter(isVolumeClaim)) {
+    const { apiVersion, kind, metadata } = volume;
+    const ref = { apiVersion, kind, name: metadata.name };
+    const live = await client.getResource(valid.namespace, ref);
+    const problem =
+      live === undefined ? undefined : volumeProblem(live, volume, (text) => client.redact(text));
+    if (problem !== undefined) {
+      throw new OpsCrewError("PHASE_PRECONDITION", problem.message, { hint: problem.hint });
+    }
+  }
   await assertOwnResources(client, valid.namespace, valid, [
     ...valid.secrets.map(({ name }) => ({ apiVersion: "v1", kind: "Secret", name })),
     ...valid.manifests.map(({ apiVersion, kind, metadata }) => ({
@@ -366,20 +390,12 @@ export async function applyK8s(
     secretsApplied.push(plannedSecret.name);
   }
 
-  // 7. Run release Job to completion BEFORE touching any Deployment or CronJob.
-  let releaseJobCompleted: string | undefined;
-  if (valid.releaseJob !== undefined) {
-    changing();
-    const jobRes = await runReleaseJob(client, valid.namespace, valid.releaseJob, options.wait);
-    releaseJobCompleted = jobRes.jobName;
-  }
-
-  // 8. Apply all planned manifests with force=false (fails closed on unexpected 409 conflicts). A
+  // Applies one planned manifest with force=false (fails closed on unexpected 409 conflicts). A
   // rollback also takes the image back where the deploy workflow set it.
   const reclaimedImages: K8sResourceRef[] = [];
   const applied: K8sResourceRef[] = [];
   const deploymentsToWait: string[] = [];
-  for (const manifest of valid.manifests) {
+  const applyPlanned = async (manifest: K8sResource) => {
     const ref: K8sResourceRef = {
       apiVersion: manifest.apiVersion,
       kind: manifest.kind,
@@ -424,6 +440,25 @@ export async function applyK8s(
     if (manifest.apiVersion === "apps/v1" && manifest.kind === "Deployment") {
       deploymentsToWait.push(manifest.metadata.name);
     }
+  };
+
+  // 7. The databases first, as the release command needs them, then the release Job to completion
+  // BEFORE touching any Deployment or CronJob.
+  const databases = valid.manifests.filter(isDatabaseResource);
+  for (const manifest of databases) await applyPlanned(manifest);
+  for (const { metadata } of databases.filter(isStatefulSet)) {
+    await waitForStatefulSet(client, valid.namespace, metadata.name, options.wait);
+  }
+  let releaseJobCompleted: string | undefined;
+  if (valid.releaseJob !== undefined) {
+    changing();
+    const jobRes = await runReleaseJob(client, valid.namespace, valid.releaseJob, options.wait);
+    releaseJobCompleted = jobRes.jobName;
+  }
+
+  // 8. Everything else.
+  for (const manifest of valid.manifests) {
+    if (!isDatabaseResource(manifest)) await applyPlanned(manifest);
   }
 
   // 9. Wait for Deployment rollouts.

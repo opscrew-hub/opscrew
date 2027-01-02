@@ -86,6 +86,9 @@ export const K8sResourceRefSchema = z
   })
   .refine((ref) => ref.kind !== "Namespace", {
     message: "OpsCrew never prunes or deletes a Namespace resource",
+  })
+  .refine((ref) => ref.kind !== "PersistentVolumeClaim", {
+    message: "OpsCrew never prunes a database's volume",
   });
 
 export const K8sManifestSchema: z.ZodType<K8sResource> = z

@@ -1,4 +1,16 @@
 import { canonicalJson, OpsCrewError } from "@opscrew/core";
+import {
+  isDatabaseResource,
+  isStatefulSet,
+  isVolumeClaim,
+  keptDatabaseResources,
+  listVolumes,
+  needsDatabaseRights,
+  OPSCREW_DATABASE_LABEL,
+  volumeGrowthError,
+  volumeProblem,
+  withLiveClass,
+} from "./database";
 import { assertNoGitOps } from "./gitops";
 import {
   K8S_PLAN_SCHEMA_VERSION,
@@ -23,12 +35,16 @@ import {
   OPSCREW_FIELD_MANAGER,
 } from "./types";
 
-/** Resource kinds tracked for OpsCrew-owned pruning inside the target namespace. */
+/**
+ * Resource kinds tracked for OpsCrew-owned pruning inside the target namespace. Never a database's
+ * volume: the plan's schema refuses one.
+ */
 export const PRUNABLE_RESOURCE_KINDS: readonly {
   readonly apiVersion: string;
   readonly kind: string;
 }[] = [
   { apiVersion: "apps/v1", kind: "Deployment" },
+  { apiVersion: "apps/v1", kind: "StatefulSet" },
   { apiVersion: "v1", kind: "Service" },
   { apiVersion: "networking.k8s.io/v1", kind: "Ingress" },
   { apiVersion: "batch/v1", kind: "CronJob" },
@@ -60,7 +76,7 @@ export interface PlanK8sInput {
   readonly valueKey?: Uint8Array;
   /** When true, probes `metrics.k8s.io/v1beta1` in the namespace and warns if unavailable. */
   readonly hpaEnabled?: boolean;
-  /** Optional custom RBAC rule subset (defaults to full R1.2 rules). */
+  /** Optional custom RBAC rule subset (defaults to the full rules, with a database's if it has one). */
   readonly requiredRbacRules?: readonly RbacRuleRequirement[];
   /**
    * A resource of the plan that exists without OpsCrew's labels for this app stops the plan before
@@ -108,6 +124,8 @@ export interface PlanK8sResult {
   readonly warnings: readonly string[];
   readonly preservedCiImages: readonly PreservedCiImage[];
   readonly hasDestroy: boolean;
+  /** Volumes of the app's databases, and their Secrets, that the plan has no place for: they stay. */
+  readonly kept: readonly K8sResourceRef[];
   readonly metricsAvailable?: boolean;
 }
 
@@ -312,14 +330,15 @@ export async function probeMetricsServer(
 
 /**
  * Lists all resources in `namespace` carrying OpsCrew's ownership labels
- * (`app.kubernetes.io/managed-by=opscrew,opscrew.dev/app=<app>,opscrew.dev/env=<env>`).
+ * (`app.kubernetes.io/managed-by=opscrew,opscrew.dev/app=<app>,opscrew.dev/env=<env>`). A login
+ * without a database's rights can't list StatefulSets: `onUnseen` is told.
  */
 export async function listOpsCrewResources(
   client: K8sClient,
   namespace: string,
   app: string,
   environment: string,
-  options?: { includeJobs?: boolean },
+  options?: { includeJobs?: boolean; onUnseen?: () => void },
 ): Promise<K8sResource[]> {
   const selector = ownerSelector({ app, environment });
   const kinds = options?.includeJobs
@@ -335,6 +354,10 @@ export async function listOpsCrewResources(
       found.push(...items);
     } catch (error) {
       if (error instanceof K8sApiError && error.status === 404) continue;
+      if (error instanceof K8sApiError && error.status === 403 && kind === "StatefulSet") {
+        options?.onUnseen?.();
+        continue;
+      }
       throw error;
     }
   }
@@ -436,7 +459,7 @@ export function referencedSecretNames(manifests: readonly K8sResource[]): Set<st
 
   for (const manifest of manifests) {
     const spec = asRecord(manifest.spec);
-    if (manifest.kind === "Deployment" || manifest.kind === "Job") {
+    if (manifest.kind === "Deployment" || manifest.kind === "Job" || isStatefulSet(manifest)) {
       scanPodSpec(asRecord(asRecord(spec?.template)?.spec));
     } else if (manifest.kind === "CronJob") {
       scanPodSpec(asRecord(asRecord(asRecord(asRecord(spec?.jobTemplate)?.spec)?.template)?.spec));
@@ -466,7 +489,7 @@ export function referencedSecretNames(manifests: readonly K8sResource[]): Set<st
  * 6. Refuses resources and Secrets that exist without OpsCrew's labels for this app: applying them
  *    would take over someone else's, and a later destroy would delete them.
  * 7. Lists OpsCrew-labeled resources in `namespace` to compute deterministic `prune[]` (never
- *    including `Namespace`).
+ *    including `Namespace`, nor a database's volume and Secret, which `kept` names instead).
  * 8. Returns the canonical `K8sPlan`, `k8sPlanHash`, diffs, conflicts, and warnings.
  */
 export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<PlanK8sResult> {
@@ -483,7 +506,11 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
 
   // 1. RBAC pre-flight (refuses over-privileged credentials in every mode).
   const rbacRules =
-    input.requiredRbacRules ?? requiredRbacRules({ includeMetrics: input.hpaEnabled === true });
+    input.requiredRbacRules ??
+    requiredRbacRules({
+      includeMetrics: input.hpaEnabled === true,
+      databases: needsDatabaseRights(input.manifests),
+    });
   const rbacResult = await assertNamespaceRbac(client, input.namespace, rbacRules);
 
   // 2. GitOps conflict check.
@@ -545,7 +572,10 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
     if (live !== undefined && !isOwnResource(live, input)) notOwn.push(ref);
   }
 
-  for (const manifest of sortedInput) {
+  /** The databases whose volume the plan makes new. */
+  const newVolumes: string[] = [];
+  for (const rendered of sortedInput) {
+    let manifest = rendered;
     if (manifest.metadata.namespace !== input.namespace) {
       throw new OpsCrewError(
         "INVALID_INPUT",
@@ -572,6 +602,22 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
       notOwn.push(ref);
       boundManifests.push(manifest);
       continue;
+    }
+    if (isVolumeClaim(manifest)) {
+      if (live === undefined) {
+        newVolumes.push(manifest.metadata.labels?.[OPSCREW_DATABASE_LABEL] ?? "");
+      } else {
+        const problem = volumeProblem(live, manifest, (text) => client.redact(text));
+        if (problem !== undefined) {
+          if (input.notOwn !== "report") {
+            throw new OpsCrewError("PHASE_PRECONDITION", problem.message, { hint: problem.hint });
+          }
+          conflicts.push({ ref, message: problem.message, fields: problem.fields });
+          boundManifests.push(manifest);
+          continue;
+        }
+        manifest = withLiveClass(live, manifest);
+      }
     }
     const ciOwned = managedContainerImageNames(live, OPSCREW_CI_FIELD_MANAGER);
 
@@ -678,7 +724,11 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
             .filter((f): f is string => typeof f === "string"),
         });
       } else {
-        throw error;
+        const growth =
+          isVolumeClaim(manifest) && live !== undefined
+            ? volumeGrowthError(error, live, manifest)
+            : undefined;
+        throw growth ?? error;
       }
     }
 
@@ -711,13 +761,40 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
     }
   }
 
+  let unseenDatabases = false;
   const liveOwned = await listOpsCrewResources(
     client,
     input.namespace,
     input.app,
     input.environment,
-    { includeJobs: input.action === "destroy" },
+    {
+      includeJobs: input.action === "destroy",
+      onUnseen: () => {
+        unseenDatabases = true;
+      },
+    },
   );
+  const volumes = await listVolumes(client, input.namespace, ownerSelector(input));
+  const isDesired = (item: K8sResource) =>
+    desiredKeys.has(`${item.apiVersion}|${item.kind}|${item.metadata.name}`);
+  const kept = keptDatabaseResources(volumes, liveOwned, isDesired);
+  for (const database of newVolumes) {
+    const secret = liveOwned.find(
+      (item) =>
+        item.kind === "Secret" &&
+        isDatabaseResource(item) &&
+        item.metadata.labels?.[OPSCREW_DATABASE_LABEL] === database,
+    );
+    if (secret === undefined) continue;
+    warnings.push(
+      `The database "${database}" has a Secret in namespace "${input.namespace}" but no volume, so it starts with a new, empty one. If it held data, someone deleted its volume: don't approve this before you know why.`,
+    );
+  }
+  if (unseenDatabases && liveOwned.some((i) => i.kind === "Service" && isDatabaseResource(i))) {
+    warnings.push(
+      `A database of the app may still run in namespace "${input.namespace}", but OpsCrew's login there may not see it, so it stays. Stop it with your admin context: kubectl delete statefulset -n ${input.namespace} -l ${ownerSelector(input)}. Its volume stays.`,
+    );
+  }
 
   const prune: K8sResourceRef[] =
     input.action === "rollback" || input.action === "rotate"
@@ -726,8 +803,9 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
           liveOwned
             .filter((item) => {
               if (item.kind === "Namespace") return false;
-              const key = `${item.apiVersion}|${item.kind}|${item.metadata.name}`;
-              return !desiredKeys.has(key);
+              // A database's password stays with its volume: the data can't be read without it.
+              if (item.kind === "Secret" && isDatabaseResource(item)) return false;
+              return !isDesired(item);
             })
             .map((item) => ({
               apiVersion: item.apiVersion,
@@ -775,6 +853,7 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
     warnings,
     preservedCiImages,
     hasDestroy: plan.prune.length > 0 || plan.action === "destroy",
+    kept,
     ...(metricsAvailable !== undefined && { metricsAvailable }),
   };
 }

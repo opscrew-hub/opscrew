@@ -93,6 +93,23 @@ export const BOOTSTRAP_ROLE_RULES: readonly K8sPolicyRule[] = [
   },
 ] as const;
 
+/**
+ * What the role also needs for a database in the namespace (feature 125), only when the plan has
+ * one: whoever holds these rights can delete its data.
+ */
+export const DATABASE_ROLE_RULES: readonly K8sPolicyRule[] = [
+  {
+    apiGroups: ["apps"],
+    resources: ["statefulsets"],
+    verbs: ["get", "list", "watch", "create", "patch", "delete"],
+  },
+  {
+    apiGroups: [""],
+    resources: ["persistentvolumeclaims"],
+    verbs: ["get", "list", "watch", "create", "patch", "delete"],
+  },
+] as const;
+
 /** Cluster-wide over-privilege probes (`namespace: ""` means "all namespaces" in Kubernetes). */
 export const OVER_PRIVILEGE_PROBES: readonly (RbacRuleRequirement & { readonly label: string })[] =
   [
@@ -157,6 +174,8 @@ export interface BootstrapRbacInput {
   readonly extraSubjects?: readonly BootstrapRbacSubject[];
   /** The file's path in the repository, for the command its header names. */
   readonly path?: string;
+  /** The plan has a database in the namespace: adds {@link DATABASE_ROLE_RULES}. */
+  readonly databases?: boolean;
 }
 
 /** One detected cluster-wide over-privilege finding. */
@@ -205,13 +224,15 @@ export function expandPolicyRules(rules: readonly K8sPolicyRule[]): RbacRuleRequ
  * Returns the required namespace RBAC tuples for an operation.
  * - Full deploy/plan/apply: all R1.2 rules (excluding `metrics.k8s.io` unless `includeMetrics` is true).
  * - Read-only (`status`/`logs`/`drift`): only `get`/`list`/`watch` verbs.
+ * - With a database in the namespace (`databases`): {@link DATABASE_ROLE_RULES} too.
  */
 export function requiredRbacRules(
-  options: { readOnly?: boolean; includeMetrics?: boolean } = {},
+  options: { readOnly?: boolean; includeMetrics?: boolean; databases?: boolean } = {},
 ): RbacRuleRequirement[] {
-  const filtered = BOOTSTRAP_ROLE_RULES.filter(
-    (rule) => options.includeMetrics === true || !rule.apiGroups.includes("metrics.k8s.io"),
-  );
+  const filtered = [
+    ...BOOTSTRAP_ROLE_RULES,
+    ...(options.databases === true ? DATABASE_ROLE_RULES : []),
+  ].filter((rule) => options.includeMetrics === true || !rule.apiGroups.includes("metrics.k8s.io"));
   const expanded = expandPolicyRules(filtered);
   if (options.readOnly !== true) return expanded;
   const readVerbs = new Set(["get", "list", "watch"]);
@@ -282,11 +303,13 @@ export function renderBootstrapRbac(input: BootstrapRbacInput): string {
       namespace: input.namespace,
       labels,
     },
-    rules: BOOTSTRAP_ROLE_RULES.map((rule) => ({
-      apiGroups: [...rule.apiGroups],
-      resources: [...rule.resources],
-      verbs: [...rule.verbs],
-    })),
+    rules: [...BOOTSTRAP_ROLE_RULES, ...(input.databases === true ? DATABASE_ROLE_RULES : [])].map(
+      (rule) => ({
+        apiGroups: [...rule.apiGroups],
+        resources: [...rule.resources],
+        verbs: [...rule.verbs],
+      }),
+    ),
   });
 
   const subjects: Record<string, unknown>[] = [
@@ -336,6 +359,13 @@ export function renderBootstrapRbac(input: BootstrapRbacInput): string {
     `#   kubectl create token ${saName} -n ${input.namespace} --duration=2160h`,
     "#",
     "# Intentionally grants NO ClusterRole, NO roles/rolebindings, NO serviceaccounts/token.",
+    ...(input.databases === true
+      ? [
+          "#",
+          "# Includes StatefulSets and volumes, for the app's database in this namespace. The deploy",
+          "# pipeline has the same rights, so whoever takes it over can delete the database's data.",
+        ]
+      : []),
   ].join("\n");
 
   const body = docs.map((doc) => stringifyYaml(doc, { lineWidth: 100 }).trimEnd()).join("\n---\n");
@@ -513,12 +543,14 @@ export async function checkNamespaceRbac(
 /**
  * Runs {@link checkNamespaceRbac} and throws `OpsCrewError("PHASE_PRECONDITION", ...)` if the
  * credential is cluster-wide over-privileged (refused in EVERY mode, local and CI) or lacks any
- * required permission in `namespace`.
+ * required permission in `namespace`. A login that lacks only a database's rights was set up before
+ * the plan had one: the error names the command that adds them (`bootstrapFile`).
  */
 export async function assertNamespaceRbac(
   client: K8sClient,
   namespace: string,
   requiredRules: readonly RbacRuleRequirement[] = REQUIRED_NAMESPACE_RULES,
+  options: { readonly bootstrapFile?: string } = {},
 ): Promise<RbacCheckResult> {
   const result = await checkNamespaceRbac(client, namespace, requiredRules);
 
@@ -535,6 +567,16 @@ export async function assertNamespaceRbac(
 
   if (result.missingRules.length > 0) {
     const listed = result.missingRules.map(formatRbacRule).join(", ");
+    const forDatabase = new Set(expandPolicyRules(DATABASE_ROLE_RULES).map(formatRbacRule));
+    if (result.missingRules.every((rule) => forDatabase.has(formatRbacRule(rule)))) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `OpsCrew's login in namespace "${namespace}" may not run a database there yet. It lacks: ${listed}. Nothing was changed.`,
+        {
+          hint: `Apply the role again with your admin context, then repeat the command: kubectl apply -f ${options.bootstrapFile ?? "opscrew/k8s/bootstrap-rbac.yaml"}. It adds rights in this namespace only.`,
+        },
+      );
+    }
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `Kubernetes credential lacks required RBAC permissions in namespace "${namespace}": ${listed}.`,

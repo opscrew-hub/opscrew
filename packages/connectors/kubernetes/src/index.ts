@@ -24,6 +24,13 @@ export {
   type K8sCloudLogin,
 } from "./cloud-login";
 export {
+  isDatabaseResource,
+  K8S_VOLUME_CLAIM,
+  OPSCREW_DATABASE_COMPONENT,
+  OPSCREW_DATABASE_LABEL,
+  waitForStatefulSet,
+} from "./database";
+export {
   ARGOCD_FIELD_MANAGERS,
   assertNoGitOps,
   detectGitOps,
@@ -111,6 +118,7 @@ export {
   type BootstrapRbacInput,
   type BootstrapRbacSubject,
   checkNamespaceRbac,
+  DATABASE_ROLE_RULES,
   DEFAULT_DEPLOYER_ROLE,
   DEFAULT_DEPLOYER_ROLE_BINDING,
   DEFAULT_DEPLOYER_SERVICE_ACCOUNT,

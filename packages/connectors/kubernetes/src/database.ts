@@ -1,0 +1,281 @@
+/**
+ * A database OpsCrew runs in the app's namespace (feature 125): what keeps its volume safe, and the
+ * wait for its StatefulSet. Nothing here deletes or replaces a volume.
+ */
+import { durationText, OpsCrewError, realSleep } from "@opscrew/core";
+import type { K8sWaitOptions } from "./apply";
+import {
+  K8sApiError,
+  type K8sClient,
+  type K8sResource,
+  type K8sResourceRef,
+  OPSCREW_COMPONENT_LABEL,
+} from "./types";
+
+/** The `opscrew.dev/component` of everything that belongs to a database in the cluster. */
+export const OPSCREW_DATABASE_COMPONENT = "database";
+/** Which database of the plan (the service's name) an object belongs to. */
+export const OPSCREW_DATABASE_LABEL = "opscrew.dev/database";
+
+const STATEFUL_SET = { apiVersion: "apps/v1", kind: "StatefulSet" } as const;
+/** A database's volume, as the namespace asks for it. */
+export const K8S_VOLUME_CLAIM = { apiVersion: "v1", kind: "PersistentVolumeClaim" } as const;
+
+const isKind =
+  (wanted: { readonly apiVersion: string; readonly kind: string }) =>
+  ({ apiVersion, kind }: { readonly apiVersion: string; readonly kind: string }): boolean =>
+    apiVersion === wanted.apiVersion && kind === wanted.kind;
+export const isStatefulSet = isKind(STATEFUL_SET);
+export const isVolumeClaim = isKind(K8S_VOLUME_CLAIM);
+
+/** True for an object of a database: its volume, StatefulSet, Service, settings, policy or Secret. */
+export const isDatabaseResource = ({ metadata }: Pick<K8sResource, "metadata">): boolean =>
+  metadata.labels?.[OPSCREW_COMPONENT_LABEL] === OPSCREW_DATABASE_COMPONENT;
+
+/** True when a change needs the rights of a database: it writes or deletes one's objects. */
+export const needsDatabaseRights = (
+  resources: readonly { readonly apiVersion: string; readonly kind: string }[],
+): boolean => resources.some((resource) => isStatefulSet(resource) || isVolumeClaim(resource));
+
+const BINARY = ["Ki", "Mi", "Gi", "Ti", "Pi", "Ei"];
+const DECIMAL = ["k", "M", "G", "T", "P", "E"];
+
+/** The bytes of a Kubernetes quantity such as `10Gi`, or undefined for one OpsCrew can't read. */
+function quantityBytes(quantity: unknown): number | undefined {
+  const match = /^(\d+(?:\.\d+)?)([A-Za-z]{0,2})$/.exec(String(quantity ?? ""));
+  if (match === null) return undefined;
+  const unit = match[2] ?? "";
+  const value = Number(match[1]);
+  if (unit === "") return value;
+  if (BINARY.includes(unit)) return value * 1024 ** (BINARY.indexOf(unit) + 1);
+  return DECIMAL.includes(unit) ? value * 1000 ** (DECIMAL.indexOf(unit) + 1) : undefined;
+}
+
+interface ClaimSpec {
+  storageClassName?: string;
+  resources?: { requests?: { storage?: string } };
+}
+const claimSpec = (claim: K8sResource) => (claim.spec ?? {}) as ClaimSpec;
+const claimSize = (claim: K8sResource) => claimSpec(claim).resources?.requests?.storage;
+
+/** Why a volume can't become what the plan says, or undefined. */
+export interface VolumeProblem {
+  readonly message: string;
+  readonly hint: string;
+  readonly fields: readonly string[];
+}
+
+/** What of `wanted` the live volume can't take: another class, a smaller size, or a delete begun. */
+export function volumeProblem(
+  live: K8sResource,
+  wanted: K8sResource,
+  redact: (text: string) => string = (text) => text,
+): VolumeProblem | undefined {
+  const { name } = live.metadata;
+  const namespace = live.metadata.namespace ?? wanted.metadata.namespace;
+  if (live.metadata.deletionTimestamp !== undefined) {
+    return {
+      message: `The volume "${name}" is being deleted: someone asked the cluster for that, and it goes once no Pod uses it. Nothing was changed.`,
+      hint: `OpsCrew didn't ask for it. Copy the data out before the database's Pod stops, and look at the volume with \`kubectl get pvc ${name} -n ${namespace} -o yaml\`. A delete can't be taken back.`,
+      fields: ["metadata.deletionTimestamp"],
+    };
+  }
+  const liveClass = claimSpec(live).storageClassName;
+  const wantedClass = claimSpec(wanted).storageClassName;
+  if (wantedClass !== undefined && liveClass !== undefined && wantedClass !== liveClass) {
+    return {
+      message: `The volume "${name}" is on the storage class "${redact(liveClass)}", and the plan says "${wantedClass}". A volume can't change its class, and OpsCrew never replaces one. Nothing was changed.`,
+      hint: `Set storageClassName back to ${redact(liveClass)} in target.databaseVolumes of plan.yaml.`,
+      fields: ["spec.storageClassName"],
+    };
+  }
+  const liveSize = quantityBytes(claimSize(live));
+  const wantedSize = quantityBytes(claimSize(wanted));
+  if (liveSize !== undefined && wantedSize !== undefined && wantedSize < liveSize) {
+    return {
+      message: `The volume "${name}" has ${claimSize(live)}, and the plan says ${claimSize(wanted)}. A volume can't shrink, and OpsCrew never replaces one. Nothing was changed.`,
+      hint: `Set sizeGb in target.databaseVolumes of plan.yaml to at least ${Math.ceil(liveSize / 1024 ** 3)}.`,
+      fields: ["spec.resources.requests.storage"],
+    };
+  }
+  return undefined;
+}
+
+/** `wanted` with the class its live volume has, when the plan leaves the class to the cluster. */
+export function withLiveClass(live: K8sResource, wanted: K8sResource): K8sResource {
+  const { storageClassName } = claimSpec(live);
+  if (storageClassName === undefined || claimSpec(wanted).storageClassName !== undefined) {
+    return wanted;
+  }
+  return { ...wanted, spec: { ...wanted.spec, storageClassName } };
+}
+
+/** The refusal to grow a volume, in plain words, for the cluster's own; undefined for another error. */
+export function volumeGrowthError(
+  error: unknown,
+  live: K8sResource,
+  wanted: K8sResource,
+): OpsCrewError | undefined {
+  if (!(error instanceof K8sApiError) || (error.status !== 403 && error.status !== 422)) {
+    return undefined;
+  }
+  if (claimSize(live) === claimSize(wanted)) return undefined;
+  const { name } = live.metadata;
+  const gib = Math.ceil((quantityBytes(claimSize(live)) ?? 0) / 1024 ** 3);
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `The cluster won't grow the volume "${name}" from ${claimSize(live)} to ${claimSize(wanted)}: ${error.message} Nothing was changed.`,
+    {
+      hint: `A volume grows only where its storage class allows it (allowVolumeExpansion, which the cluster's admin sets). Ask for that, or set sizeGb back to ${gib} in target.databaseVolumes of plan.yaml.`,
+      cause: error,
+    },
+  );
+}
+
+/** The app's volumes in the namespace; none where OpsCrew's login may not list them. */
+export async function listVolumes(
+  client: K8sClient,
+  namespace: string,
+  labelSelector: string,
+): Promise<K8sResource[]> {
+  try {
+    const { apiVersion, kind } = K8S_VOLUME_CLAIM;
+    return await client.listResources(namespace, apiVersion, kind, { labelSelector });
+  } catch (error) {
+    if (error instanceof K8sApiError && (error.status === 403 || error.status === 404)) return [];
+    throw error;
+  }
+}
+
+/** How long a Pod may keep the same problem before the wait gives up on it. */
+const STUCK_MS = 2 * 60_000;
+const DEFAULT_TIMEOUT_MS = 10 * 60_000;
+const DEFAULT_INTERVAL_MS = 2_000;
+
+interface ContainerStatus {
+  name?: string;
+  ready?: boolean;
+  image?: string;
+  state?: { waiting?: { reason?: string; message?: string } };
+  lastState?: { terminated?: { exitCode?: number; reason?: string } };
+}
+
+/** What is wrong with a database's Pod. `stuck`: waiting longer won't help. */
+function podProblem(pod: K8sResource): { text: string; stuck: boolean } | undefined {
+  const status = (pod.status ?? {}) as {
+    conditions?: { type?: string; status?: string; message?: string }[];
+    initContainerStatuses?: ContainerStatus[];
+    containerStatuses?: ContainerStatus[];
+  };
+  for (const container of [
+    ...(status.initContainerStatuses ?? []),
+    ...(status.containerStatuses ?? []),
+  ]) {
+    const waiting = container.state?.waiting;
+    const why = waiting?.message === undefined ? "" : ` (${waiting.message})`;
+    switch (waiting?.reason) {
+      case "ErrImagePull":
+      case "ImagePullBackOff":
+      case "InvalidImageName":
+        return { text: `its image ${container.image} can't be pulled${why}`, stuck: true };
+      case "CreateContainerConfigError":
+      case "CreateContainerError":
+      case "RunContainerError":
+        return { text: `its container "${container.name}" can't start${why}`, stuck: true };
+      case "CrashLoopBackOff": {
+        const last = container.lastState?.terminated;
+        const exit =
+          last === undefined
+            ? ""
+            : last.reason === "OOMKilled"
+              ? ", as it needs more memory than the plan gives it"
+              : `, last with exit code ${last.exitCode}`;
+        return { text: `its container "${container.name}" keeps stopping${exit}`, stuck: true };
+      }
+    }
+  }
+  const unscheduled = status.conditions?.find(
+    (condition) => condition.type === "PodScheduled" && condition.status === "False",
+  );
+  if (unscheduled !== undefined) {
+    return {
+      text: `no node can take its Pod (${unscheduled.message ?? "the cluster gives no reason"})`,
+      stuck: false,
+    };
+  }
+  const notReady = status.containerStatuses?.find((container) => container.ready === false);
+  return notReady === undefined
+    ? undefined
+    : { text: `its container "${notReady.name}" runs but isn't ready`, stuck: false };
+}
+
+/**
+ * Waits until a database's StatefulSet runs the version just applied and its one Pod is ready. A Pod
+ * that can't start ends the wait after two minutes, with what is wrong with it.
+ */
+export async function waitForStatefulSet(
+  client: K8sClient,
+  namespace: string,
+  name: string,
+  options: K8sWaitOptions = {},
+): Promise<void> {
+  const now = options.now ?? Date.now;
+  const sleep = options.sleep ?? realSleep;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const startedAt = now();
+  let problem: { text: string; stuck: boolean } | undefined;
+  let stuckSince: number | undefined;
+
+  for (;;) {
+    const set = await client.getResource(namespace, { ...STATEFUL_SET, name });
+    const status = (set?.status ?? {}) as Record<string, unknown>;
+    const observed = Number(status.observedGeneration ?? 0) >= (set?.metadata.generation ?? 1);
+    if (
+      set !== undefined &&
+      observed &&
+      Number(status.readyReplicas ?? 0) >= 1 &&
+      Number(status.updatedReplicas ?? 0) >= 1 &&
+      status.currentRevision === status.updateRevision
+    ) {
+      return;
+    }
+    // Until the Pod is of this version, what it says is about the one before.
+    const pod = observed
+      ? await client.getResource(namespace, { apiVersion: "v1", kind: "Pod", name: `${name}-0` })
+      : undefined;
+    const current =
+      pod?.metadata.labels?.["controller-revision-hash"] === status.updateRevision
+        ? pod
+        : undefined;
+    problem = current === undefined ? undefined : podProblem(current);
+    stuckSince = problem?.stuck === true ? (stuckSince ?? now()) : undefined;
+
+    const waited = now() - startedAt;
+    const stuck = stuckSince !== undefined && now() - stuckSince >= STUCK_MS;
+    if (stuck || waited >= timeoutMs) {
+      const why = problem === undefined ? "its Pod isn't ready" : client.redact(problem.text);
+      throw new OpsCrewError(
+        "COMMAND_FAILED",
+        `The database "${name}" in namespace "${namespace}" didn't start within ${durationText(waited)}: ${why}. Its volume is untouched.`,
+        {
+          hint: "If the last change to the plan broke it, take that change back and run `opscrew provision` again: the cluster then replaces the Pod, on the same volume. Otherwise see `opscrew status` and `opscrew logs`.",
+        },
+      );
+    }
+    await sleep(options.intervalMs ?? DEFAULT_INTERVAL_MS);
+  }
+}
+
+/** What stays in the namespace though the plan has no place for it: volumes and their passwords. */
+export function keptDatabaseResources(
+  volumes: readonly K8sResource[],
+  owned: readonly K8sResource[],
+  isWanted: (resource: K8sResource) => boolean,
+): K8sResourceRef[] {
+  return [
+    ...volumes,
+    ...owned.filter((resource) => resource.kind === "Secret" && isDatabaseResource(resource)),
+  ]
+    .filter((resource) => !isWanted(resource))
+    .map(({ apiVersion, kind, metadata: { name } }) => ({ apiVersion, kind, name }));
+}
