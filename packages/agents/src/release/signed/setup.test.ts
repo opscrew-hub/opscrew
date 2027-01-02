@@ -320,16 +320,13 @@ describe("setting up signed releases (123)", () => {
 
   it("plans the same with --plan-only as the run that applies it, and changes nothing", async () => {
     const w = await world();
-    const planned = await ensureSignedReleases(w.deps, w.plan, {
-      ...w.input,
-      planOnly: true,
-    }).catch((error: { code: string }) => error);
+    const planned = await ensureSignedReleases(w.deps, w.plan, { ...w.input, planOnly: true });
+    expect(planned.plan).toBe(w.plan);
     expect(w.server.applied).toEqual([]);
     expect(w.host.keys).toEqual([]);
     expect(w.recorded).toEqual([]);
     const applied = await ensureSignedReleases(w.deps, w.plan, w.input);
-    if ("hash" in planned) expect(applied.hash).toBe(planned.hash);
-    else expect(planned).toMatchObject({ code: expect.stringMatching(/APPROVAL|PLAN_ONLY/) });
+    expect(applied.hash).toBe(planned.hash);
   }, 60_000);
 
   it("is refused while the server has a runner, another key or a wrong clock, and asks nothing", async () => {
