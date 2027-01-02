@@ -990,7 +990,8 @@ describe("rotateSshKey: the preview key", () => {
       expect(w.host.secrets.get(w.secret)).toBe(
         await readFile(w.deps.paths.files.previewKey, "utf8"),
       );
-      expect(w.host.calls).toEqual([expect.stringMatching(new RegExp(`^secret .*${w.secret}$`))]);
+      // In the scope of the merge requests' own environments, where their jobs run.
+      expect(w.host.calls).toEqual([`secret review/preview/mr-*/${w.secret}`]);
       // A merge request's branch isn't protected, though the deploy branch is.
       expect(w.guards).toEqual([false]);
       const details = (w.deps.approvalHandler as ScriptedApprovalHandler).requests[0]?.details;

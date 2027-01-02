@@ -11,7 +11,11 @@ import { PIPELINES } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { type GitPlatformSetup, warnIfUnmaskedSecret } from "../provision/git-platform";
-import { platformEnvironmentName } from "../provision/platform-environment";
+import {
+  mayProtectSecrets,
+  platformEnvironmentName,
+  platformSecretsScope,
+} from "../provision/platform-environment";
 import { DeployRunError, deployWaitMs } from "../shared/deploy-run";
 import { codeOf, hintOf, reasonOf } from "../shared/errors";
 import { hostDeploy } from "../shared/host-deploy";
@@ -84,14 +88,13 @@ export async function platformHost(
   const name = platform.displayName;
   const { branch, workflowPath } = plan.cicd;
   const { available, branchProtected } = await client.environmentCapability(remote, { branch });
-  const environment = available ? platformEnvironmentName(plan) : undefined;
+  const environment = available ? platformSecretsScope(plan) : undefined;
   const pipeline =
     client.ensurePipeline === undefined || environment === undefined
       ? undefined
       : { workflowFile: workflowPath, environment, branch };
   const access = gitPlatformWording(platform).pipelineAccess;
-  // A preview's pipeline runs on a merge request's branch, which reads no protected variable.
-  const guard = plan.environment?.previews === undefined ? branchProtected : false;
+  const guard = mayProtectSecrets(plan) ? branchProtected : false;
   return {
     name,
     repository: remote.fullPath,

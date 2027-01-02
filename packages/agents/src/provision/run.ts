@@ -511,7 +511,7 @@ import {
 import { plannedImports } from "./plan-json";
 import { planAfterInfrastructure } from "./plan-only";
 import { follows, planStep, type Unplanned } from "./plan-steps";
-import { platformEnvironmentName } from "./platform-environment";
+import { platformSecretsScope } from "./platform-environment";
 import { poolDeletionFile } from "./pool-from-here";
 import { preparePool } from "./pool-install";
 import {
@@ -3867,7 +3867,7 @@ async function provisionFlow(
           await setPlatformDeploySecrets(deps, gitPlatform, plan, {
             secrets: previewSecrets,
             variableNames: build,
-            environment: platformEnvironmentName(plan),
+            environment: platformSecretsScope(plan),
             branch: plan.cicd.branch,
             phase,
             about,
@@ -3958,7 +3958,7 @@ async function provisionFlow(
           await setPlatformDeploySecrets(deps, gitPlatform, plan, {
             secrets: platformSecrets,
             variableNames: environment.names,
-            environment: platformEnvironmentName(plan),
+            environment: platformSecretsScope(plan),
             branch: plan.cicd.branch,
             protected: true,
             phase,

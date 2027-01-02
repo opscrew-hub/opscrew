@@ -219,6 +219,33 @@ describe("PIPELINES", () => {
     }
   });
 
+  it("keeps a preview environment's secrets where its jobs run, and every other's in its environment (#775)", () => {
+    const environment = {
+      name: "preview",
+      deploySource: { from: "main" as const },
+      runner: "github" as const,
+      previews: { cap: 3, lifetimeDays: 7, domain: "preview.example.com", seed: null },
+    };
+    const { secretsScope, environmentName } = PIPELINES["gitlab-ci"];
+    for (const key of [undefined, "docs"]) {
+      const plan = planOn("gitlab-ci", {}, key);
+      expect(secretsScope?.(plan)).toBe(environmentName(plan));
+      const preview = { ...plan, environment };
+      const text = renderWorkflowFiles(preview, context())
+        .map(({ content }) => content)
+        .join("\n");
+      const names = [...text.matchAll(/name: "?(review\/[^"\n]+)/g)].map(([, name = ""]) => name);
+      // `preview_up` and `preview_down`. The `*` stands for the number alone.
+      expect(names).toHaveLength(2);
+      for (const name of names) {
+        expect(name.replace("$CI_MERGE_REQUEST_IID", "*")).toBe(secretsScope?.(preview));
+      }
+    }
+    for (const provider of CICD_PROVIDERS.filter((other) => other !== "gitlab-ci")) {
+      expect(PIPELINES[provider].secretsScope, provider).toBeUndefined();
+    }
+  });
+
   it("says what is true of one host or two", () => {
     const having = (member: keyof (typeof PIPELINES)[CicdProvider]) =>
       CICD_PROVIDERS.filter((provider) => PIPELINES[provider][member] === true);

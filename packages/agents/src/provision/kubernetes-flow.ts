@@ -62,7 +62,7 @@ import { type WorkflowLogin, workflowLogin } from "./kubernetes-login";
 import { dockerfileUid, renderAppManifests } from "./kubernetes-manifests";
 import { pullSecret } from "./kubernetes-registry";
 import { follows } from "./plan-steps";
-import { platformEnvironmentName } from "./platform-environment";
+import { platformSecretsScope } from "./platform-environment";
 import { workflowPushPaths } from "./push-paths";
 import { deploymentFiles, deploymentRenderContext } from "./render";
 import {
@@ -519,7 +519,7 @@ async function publishPipeline(
       }
       await setPlatformDeploySecrets(deps, platform, plan, {
         secrets,
-        environment: platformEnvironmentName(plan),
+        environment: platformSecretsScope(plan),
         branch: plan.cicd.branch,
         protected: true,
         phase,

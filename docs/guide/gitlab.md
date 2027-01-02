@@ -108,6 +108,14 @@ request with the new pipeline files before you push anything else: until then th
 still runs, and its deploy no longer finds the removed copies, so it stops at the SSH login and
 changes nothing.
 
+A preview environment's variables are scoped to its merge requests' environments instead,
+`review/<env>/mr-*` (`review/<app>/<env>/mr-*` for a further app), and aren't protected, because a
+merge request's pipeline runs on an unprotected branch. **If you set up merge-request previews with
+OpsCrew 0.2.18 or older, run `npx opscrew provision --env <env>` once for that environment.** Until
+then its variables are scoped to `<env>`, where no preview's job can read them, so no preview starts.
+This provision stores them in the right scope and then removes the old copies, once you approve the
+list it shows.
+
 `opscrew provision` also sets the project's **Settings > CI/CD > Variables > Minimum role to use
 pipeline variables** to **No one allowed** (listed in the same approval). A pipeline variable
 would override every other variable, GitLab's own too, and OpsCrew's pipelines take inputs
