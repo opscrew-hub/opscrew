@@ -59,16 +59,17 @@ function api(answers: Record<string, unknown>) {
     if (answer === undefined) return Response.json({ message: "Not found" }, { status: 404 });
     return answer instanceof Response ? answer : Response.json(answer);
   };
+  const redactor = new Redactor();
   const client = new OvhcloudClient({
     credentials: CREDENTIALS,
-    redactor: new Redactor(),
+    redactor,
     fetch,
     now: () => 0,
   });
   const sleep = async (ms: number) => {
     waits.push(ms);
   };
-  return { calls, waits, balancers: ovhcloudLoadBalancerApi(client, sleep) };
+  return { calls, waits, redactor, balancers: ovhcloudLoadBalancerApi(client, sleep, redactor) };
 }
 
 const member = (address: string, operatingStatus: string | null) => ({
@@ -232,6 +233,18 @@ describe("the certificate of an OVHcloud load balancer", () => {
     const refused = await balancers.uploadCertificate?.(input).catch((error: Error) => error);
     expect(String(refused)).toMatch(/did not take the secret "shop-lb-origin-certificate"/);
     expect(JSON.stringify(refused)).not.toContain(KEY);
+  });
+
+  it("masks the key's base64 form when OVHcloud repeats the request in its error", async () => {
+    const payload = Buffer.from(`${KEY}\n`).toString("base64");
+    const { balancers, redactor } = api({
+      [`GET ${SECRETS}`]: [],
+      [`POST ${SECRETS}`]: (body: unknown) =>
+        Response.json({ message: `invalid: ${JSON.stringify(body)}` }, { status: 400 }),
+    });
+    const refused = await balancers.uploadCertificate?.(input).catch((error: Error) => error);
+    expect(String((refused as Error).message)).not.toContain(payload);
+    expect(redactor.redact(`payload ${payload}`)).not.toContain(payload);
   });
 
   it("is deleted with its secrets, and gone already is fine", async () => {

@@ -1,4 +1,4 @@
-import type { LoadBalancerApi } from "@opscrew/contracts";
+import type { LoadBalancerApi, ProviderRedactor } from "@opscrew/contracts";
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import { z } from "zod";
 import { type OvhcloudClient, OvhcloudStatusError } from "./client";
@@ -53,6 +53,7 @@ const CONTROL_PANEL_HINT =
 export function ovhcloudLoadBalancerApi(
   client: OvhcloudClient,
   sleep: (ms: number) => Promise<void>,
+  redactor: Pick<ProviderRedactor, "addLiteral">,
 ): LoadBalancerApi {
   const v2 = client.projectPath("v2");
 
@@ -135,6 +136,9 @@ export function ovhcloudLoadBalancerApi(
       );
       const secret = async (secretType: "CERTIFICATE" | "PRIVATE", payload: string) => {
         const secretName = `${name}-${secretType === "PRIVATE" ? "key" : "certificate"}`;
+        const encoded = Buffer.from(`${payload.trim()}\n`).toString("base64");
+        // OVHcloud's own form of the key, which nobody has masked yet: an error could repeat it.
+        if (secretType === "PRIVATE") redactor.addLiteral(encoded, "load balancer certificate key");
         const made =
           secrets.find(({ currentState }) => currentState?.name === secretName) ??
           (await client.post(`${v2}/keyManager/secret`, keptSchema, {
@@ -142,7 +146,7 @@ export function ovhcloudLoadBalancerApi(
               location: region,
               name: secretName,
               secretType,
-              payload: Buffer.from(`${payload.trim()}\n`).toString("base64"),
+              payload: encoded,
               payloadContentType: "TEXT_PLAIN",
               metadata: { [CERTIFICATE_LABEL]: label },
             },
