@@ -1506,7 +1506,7 @@ async function balancedApp(
       const extras = ["web2", "web3"].filter((name) => applied.includes(`"server_${name}"`));
       const addresses = { app: "192.168.140.7", web2: "192.168.141.8", web3: "192.168.142.9" };
       const asked =
-        /output "private_addresses" \{[^]*?\n\}/.exec(
+        /output "private_addresses" \{[\s\S]*?\n\}/.exec(
           await readFile(join(dir, "outputs.tf"), "utf8"),
         )?.[0] ?? "";
       Object.assign(outputs, {

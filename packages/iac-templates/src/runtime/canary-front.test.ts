@@ -203,7 +203,7 @@ describe.skipIf(!shWorks())("how a server leaves its load balancer and comes bac
     write(join(work, "app/compose.yaml"), `    labels:\n      ${CANARY_FRONT_LABEL}: "new"\n`);
     const { before, after } = canaryFrontLines(plan, "web2");
     const done = runSh(
-      ["set -eu", 'cd "$WORK/app"', ...before, "echo changed >> \"$WORK/calls\"", ...after],
+      ["set -eu", 'cd "$WORK/app"', ...before, 'echo changed >> "$WORK/calls"', ...after],
       [],
       { WORK: work.replaceAll("\\", "/"), OPSCREW_PRIVATE_IPV4: "10.110.0.3" },
     );
@@ -251,22 +251,25 @@ describe.skipIf(!shWorks())("how a server leaves its load balancer and comes bac
     expect(calls.at(-1)).toBe(`sleep ${counted}`);
   });
 
-  it.each(KINDS)("makes a front without its port again, and waits until it serves (%s)", (_, id) => {
-    // Out of the load because of it: there is nothing to leave.
-    const fine = run(id);
-    expect(fine.output).not.toContain("without its port");
-    expect(fine.calls.join("\n")).not.toContain("--force-recreate");
-    const late = run(id, { port: "late" });
-    expect(late.status, late.output).toBe(0);
-    expect(late.output).toContain("::warning::canary-front on the server web2");
-    expect(late.calls.filter((c) => c.includes("--force-recreate"))).toHaveLength(1);
-    expect(late.calls.at(-1)).toBe(`sleep ${late.counted}`);
-    const never = run(id, { port: "never" });
-    expect(never.status).toBe(1);
-    expect(never.output).toContain("does not answer its load balancer");
-    // A copy the autoscaler keeps stopped answers nothing, and that is no failure.
-    const stopped = run(id, { port: "late", serves: false });
-    expect(stopped.status, stopped.output).toBe(0);
-    expect(stopped.calls).not.toContain(`sleep ${stopped.counted}`);
-  });
+  it.each(KINDS)(
+    "makes a front without its port again, and waits until it serves (%s)",
+    (_, id) => {
+      // Out of the load because of it: there is nothing to leave.
+      const fine = run(id);
+      expect(fine.output).not.toContain("without its port");
+      expect(fine.calls.join("\n")).not.toContain("--force-recreate");
+      const late = run(id, { port: "late" });
+      expect(late.status, late.output).toBe(0);
+      expect(late.output).toContain("::warning::canary-front on the server web2");
+      expect(late.calls.filter((c) => c.includes("--force-recreate"))).toHaveLength(1);
+      expect(late.calls.at(-1)).toBe(`sleep ${late.counted}`);
+      const never = run(id, { port: "never" });
+      expect(never.status).toBe(1);
+      expect(never.output).toContain("does not answer its load balancer");
+      // A copy the autoscaler keeps stopped answers nothing, and that is no failure.
+      const stopped = run(id, { port: "late", serves: false });
+      expect(stopped.status, stopped.output).toBe(0);
+      expect(stopped.calls).not.toContain(`sleep ${stopped.counted}`);
+    },
+  );
 });

@@ -168,7 +168,9 @@ describe("the rendered checks", () => {
       `case "$*" in *service=app-proxy*) echo p1 ;; exec*) echo '${list}' ;; esac`;
     expect(sh(WAITS, proxy('{"shop": {"rollout": {"enabled": true, "targets": []}}}'))).toBe(true);
     expect(sh(WAITS, proxy('{"shop": {"rollout": {"targets": ["canary:80"]}}}'))).toBe(true);
-    expect(sh(WAITS, proxy('{"shop": {"rollout": {"enabled": false, "targets": []}}}'))).toBe(false);
+    expect(sh(WAITS, proxy('{"shop": {"rollout": {"enabled": false, "targets": []}}}'))).toBe(
+      false,
+    );
     expect(sh(WAITS, proxy('{"shop": {}}'))).toBe(false);
   });
 
