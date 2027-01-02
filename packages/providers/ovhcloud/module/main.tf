@@ -102,7 +102,8 @@ resource "ovh_cloud_instance" "this" {
   # Always set: without it OVHcloud puts the server on the project's default group, which lets
   # every connection in.
   security_group_ids = [ovh_cloud_security_group.this.id]
-  volume_ids         = var.volume_ids
+  # Null without volumes: the provider reads none back as null, and refuses an empty list for it.
+  volume_ids = length(var.volume_ids) == 0 ? null : var.volume_ids
 
   # A public interface, with the addresses OVHcloud assigns.
   networks = [{ auto_assign_public_ip = true }]
