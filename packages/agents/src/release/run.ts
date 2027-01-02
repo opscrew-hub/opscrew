@@ -12,6 +12,7 @@ import {
   RELEASE_REF,
   type ReleaseRun,
   releaseRepository,
+  releaseReceiveCommand,
   releaseRepositoryScript,
 } from "@opscrew/iac-templates";
 import { type DeployPlan, parseArtifact, releasedByUser } from "@opscrew/plan-schema";
@@ -387,7 +388,10 @@ export async function releaseApp(
       commit,
       repositoryUrl(server.reach, plan),
       RELEASE_REF,
-      server.ssh.slice(0, -1).map((word) => word.replaceAll("\\", "/")),
+      {
+        ssh: server.ssh.slice(0, -1).map((word) => word.replaceAll("\\", "/")),
+        receive: releaseReceiveCommand(plan),
+      },
     );
 
     // The build may have taken long: what was approved must still be what happens.

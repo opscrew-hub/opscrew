@@ -17,23 +17,9 @@ import { COMMIT_LABEL } from "../workflow/deployed-line";
 import { removeBuildLines, serverBuildLines } from "./build";
 import { RELEASE_BUSY_CODE, releaseScriptPath } from "./index";
 import { LOCAL_MARK, localImageBase, RELEASE_HOME, RELEASED_IMAGES } from "./local-image";
+import { HISTORY, REPOSITORY_LINES, RUNNING_REF } from "./repository";
 
-/** The ref the released commit is pushed to. */
-export const RELEASE_REF = "refs/opscrew/release";
-
-/**
- * The ref of the commit whose deployment files the app runs with. A rollback and a start with changed
- * values take their files from it, so neither needs the commit on the user's computer.
- */
-export const RUNNING_REF = "refs/opscrew/running";
-
-/**
- * In the app's folder, a line for each start that succeeded: its time, what it was ({@link RunKind}, or
- * `before` for the version from before the first release), the image's id, and its commit or `-`.
- */
-export const HISTORY = `${RELEASE_HOME}/history`;
-
-/** How many lines of it stay. */
+/** How many lines of {@link HISTORY} stay. */
 const HISTORY_LINES = 200;
 
 /** What a run does: releases a commit, goes back to an earlier image, or starts the running one again. */
@@ -167,7 +153,15 @@ export function releasedFileScript(plan: DeployPlan, commit: string, path: strin
   ].join("\n");
 }
 
-/** Makes the bare repository on the server, which runs no hook and reads no one's Git settings. */
+/** The server's side of a push to {@link releaseRepository}: while no release runs, as every writer there. */
+export function releaseReceiveCommand(plan: DeployPlan): string {
+  return `flock -n ${home(plan)}/lock git-receive-pack`;
+}
+
+/**
+ * Makes the bare repository on the server, which runs no hook and reads no one's Git settings. Exit code
+ * {@link RELEASE_BUSY_CODE} while a release runs.
+ */
 export function releaseRepositoryScript(plan: DeployPlan, objectFormat: "sha1" | "sha256"): string {
   const repo = releaseRepository(plan);
   return [
@@ -175,12 +169,14 @@ export function releaseRepositoryScript(plan: DeployPlan, objectFormat: "sha1" |
     "umask 077",
     "export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null",
     `mkdir -p ${home(plan)}`,
-    `if ! git --git-dir=${repo} rev-parse --git-dir > /dev/null 2>&1; then`,
-    `  rm -rf ${repo}`,
-    `  git init --quiet --bare --template= --object-format=${objectFormat} ${repo}`,
+    `exec 5>> ${home(plan)}/lock`,
+    `if ! flock -n 5; then echo "Another release is running on the server, so this one changed nothing." >&2; exit ${RELEASE_BUSY_CODE}; fi`,
+    `export GIT_DIR=${repo}`,
+    "if ! git rev-parse --git-dir > /dev/null 2>&1; then",
+    '  rm -rf "$GIT_DIR"',
+    `  git init --quiet --bare --template= --object-format=${objectFormat}`,
     "fi",
-    // A clone with part of its history can release too.
-    `git --git-dir=${repo} config receive.shallowUpdate true`,
+    ...REPOSITORY_LINES,
     "",
   ].join("\n");
 }
@@ -254,10 +250,12 @@ export interface RunSteps {
   starting: string;
   /** What `release.sh` does with it: `deploy` or `rollback`. */
   mode: string;
+  /** A signed tag started it: its order is its number's. */
+  signed?: true;
 }
 
 /** After a run that succeeded: the commit whose files run, and the version in {@link HISTORY}. */
-function historyLines(plan: DeployPlan, run: RunWords): string[] {
+function historyLines(plan: DeployPlan, run: RunWords, signed: boolean): string[] {
   const history = `${appDir(plan)}/${HISTORY}`;
   return [
     `git --git-dir=${releaseRepository(plan)} update-ref ${RUNNING_REF} ${run.commit} || echo "The server could not note which commit's files run. Release again before you roll back."`,
@@ -268,7 +266,7 @@ function historyLines(plan: DeployPlan, run: RunWords): string[] {
     `    cat ${history} 2> /dev/null`,
     // The version a pipeline deployed has no line yet, and is one to go back to.
     `    if [ -n "$_ran" ] && ! grep -qsF " \${_ran%% *} " ${history}; then echo "$_now before $_ran"; fi`,
-    `    echo "$_now ${run.what} $_id ${run.built}"`,
+    `    echo "$_now ${run.what} $_id ${run.built} $_start${signed ? " signed" : ""}"`,
     `  } | tail -n ${HISTORY_LINES} > ${history}.new && mv -f ${history}.new ${history}`,
     ")",
   ];
@@ -278,7 +276,7 @@ function historyLines(plan: DeployPlan, run: RunWords): string[] {
  * After a run: notes the image `$run/image` names as released, for the cleanup of later releases, or
  * removes it when the run failed, unless the app runs it or an earlier release of it succeeded.
  */
-function imageLines(plan: DeployPlan, run: RunWords): string[] {
+function imageLines(plan: DeployPlan, run: RunWords, signed: boolean): string[] {
   const envs = ["/.env", "/.env.previous"].map((file) => `${appDir(plan)}${file}`).join(" ");
   const released = `${appDir(plan)}/${RELEASED_IMAGES}`;
   return [
@@ -287,7 +285,7 @@ function imageLines(plan: DeployPlan, run: RunWords): string[] {
     `  _id="sha256:\${_image##*${LOCAL_MARK}}"`,
     '  if [ "$_code" -eq 0 ]; then',
     `    (umask 077 && { echo "$_id"; grep -vxF "$_id" ${released} 2> /dev/null; } | head -n 100 > ${released}.new && mv -f ${released}.new ${released})`,
-    ...historyLines(plan, run).map((line) => `    ${line}`),
+    ...historyLines(plan, run, signed).map((line) => `    ${line}`),
     `  elif ! grep -qsxF "APP_IMAGE=$_image" ${envs} && ! grep -qsxF "$_id" ${released}; then`,
     '    docker image rm "$_image" > /dev/null 2>&1 || true',
     "  fi",
@@ -326,6 +324,7 @@ export function runLines(plan: DeployPlan, run: RunWords, steps: RunSteps): stri
     `run=${home(plan)}/run`,
     'files="$run/files"',
     "set +e",
+    '_start="$(date +%s)"',
     // What a run that was cut off left.
     ...removeBuildLines(plan),
     ...runsBeforeLines(plan),
@@ -333,7 +332,7 @@ export function runLines(plan: DeployPlan, run: RunWords, steps: RunSteps): stri
     ...body,
     ")",
     "_code=$?",
-    ...imageLines(plan, run),
+    ...imageLines(plan, run, steps.signed === true),
     ...(steps.builds ? removeBuildLines(plan) : []),
     `cd / && rm -rf ${PASSING.map((name) => `"$run/${name}"`).join(" ")}`,
     `(umask 077 && printf '%s\\n' "$_code" > "$run/result.new" && mv -f "$run/result.new" "$run/result")`,
