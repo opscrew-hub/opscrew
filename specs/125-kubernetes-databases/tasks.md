@@ -44,7 +44,9 @@ never on Windows.
   - **Owns:** `packages/agents/src/{status,drift,logs,rotate,rollback,destroy}/kubernetes*.ts`, with tests.
   - **Depends:** T12503.
   - **Accept:** FR-12506, FR-12511, FR-12512, D6's rotation, D10, D11. A rotation stopped at each step goes on or is undone.
-    A Pod on a lost node is reported and never force-deleted.
+    A Pod on a lost node is reported and never force-deleted. From #797's review: `destroy` and `drift` name the kept volume
+    and Secret, `destroy` no longer calls the database external, and the texts that point to `logs` and `status` are true.
+    The role has `delete` on volumes only because `destroy --delete-data` and the drill need it.
   - **Effort:** xhigh.
 
 ## Wave 2: the other databases
@@ -64,6 +66,20 @@ never on Windows.
   - **Effort:** high.
 - [ ] T12509 A live check on a managed cluster (in the founder's queue: it costs money)
 
-## Wave 3: drills on a schedule (after the founder's words)
+## Wave 3: drills on a schedule
 
-Its task is written once `constitution-proposal.md` is approved. Nothing of it is built before.
+The founder approved the words in the constitution on 2027-01-02 (1.20.0). It goes into the same pull request.
+
+- [ ] T12510 Drills on a schedule
+  - **Owns:** the drill's renderer and phases from wave 2, `packages/agents/src/{status,secure,drift}/**` (the cluster's part),
+    `docs/guide/**`, `docs/adr/0034-*.md` (a note that clusters follow it), with tests.
+  - **Depends:** T12508.
+  - **Accept:** D9's schedule. A manifest plan approved by hash installs, changes and removes it, and a plan without it renders as
+    before. Each bound of the constitution has a test: the Pods have no service account token and no rights in the cluster; no key
+    that opens the copies is in the cluster, and the plan is refused if one would be; the drill proves that it reaches no network
+    before it opens the data, and where the cluster doesn't enforce that, it stops, deletes the dump and says so; `status` shows it.
+    The dump and the throwaway database are gone after success, failure, a time limit and a node that disappears, and the next run
+    clears what an earlier one left. It never runs beside a snapshot, a restore or another drill. `status` shows the last drill and
+    its age, and `secure` warns when one failed or is late. k3s tests: a drill that passes, a broken dump, a cluster without network
+    policies, and a full scratch volume.
+  - **Effort:** xhigh.

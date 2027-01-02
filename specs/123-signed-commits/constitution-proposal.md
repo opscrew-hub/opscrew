@@ -1,7 +1,6 @@
 # Proposal: signed releases in the constitution (123, wave 2)
 
-Wave 1 needs no amendment. This text is for wave 2 and isn't in force until the founder approves it. Version 1.19.0
-would become 1.20.0.
+**Approved by the founder on 2027-01-02**, in force as constitution 1.20.0. Wave 1 needed no amendment.
 
 ## Wording to add to Principle I
 
