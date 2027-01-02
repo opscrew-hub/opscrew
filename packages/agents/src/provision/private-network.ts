@@ -48,6 +48,7 @@ import {
   privateNetworkModule,
   privateNetworkServers,
   serversExist,
+  usesManagedLoadBalancer,
 } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan, isCloudProvider, webServers } from "@opscrew/plan-schema";
 import { z } from "zod";
@@ -56,7 +57,7 @@ import { isDataEncrypted, runUnlockScript } from "../crypt";
 import { destroyTexts } from "../destroy/texts";
 import { planProvider, providerProfile, vpsConnector } from "../providers";
 import { isAppReady, waitAppReady } from "../retarget/server-ops";
-import { copyIntent, planScalesCopies, readAutoscalerLog } from "../scaling/copies";
+import { scaledInCopies } from "../scaling/copies";
 import { approveAndApplyHostPlan, type HostPlanOutcome } from "../shared";
 import { cloudServerName, loginShell } from "../shared/servers";
 import { pollUntil } from "../shared/wait";
@@ -73,8 +74,10 @@ export interface JoinTurn {
   after: readonly string[];
   /** What this run puts in the network: this server, and the web servers it makes. */
   joins: readonly string[];
-  /** A run before this one stopped while it restarted the server, whose app was healthy before. */
+  /** A run before this one stopped while it restarted the server. */
   resumed?: true;
+  /** The balancer was turned off since: only the server that run left halfway still joins. */
+  last?: true;
   /** Its private address; absent where the provider chooses it, which says so after the apply. */
   privateIp?: string;
   restart: "reboot" | "stop";
@@ -84,7 +87,9 @@ const facts = (plan: DeployPlan) =>
   CLOUD_PROVIDER_DECLARATIONS.find(({ id }) => id === plan.target.provider)?.loadBalancer?.join;
 
 /**
- * The server whose turn it is in this run, or undefined when none has to restart. `readOutputs`
+ * The server whose turn it is in this run, or undefined when none has to restart. A server that a
+ * run before this one left halfway gets its turn even without a balancer: nothing else would start
+ * it again, and its private address may stand in the infrastructure already. `readOutputs`
  * reads the infrastructure's before this run (undefined without a state here): only servers that
  * exist restart, the others join when they are made.
  * @throws OpsCrewError `PHASE_PRECONDITION` for a running server that should join behind a balancer
@@ -96,6 +101,9 @@ export async function joinTurn(
 ): Promise<JoinTurn | undefined> {
   const join = facts(plan);
   if (join === undefined || join.restart === "none") return undefined;
+  const { joining } = plan.deployment.privateNetwork ?? {};
+  const wanted = usesManagedLoadBalancer(plan);
+  if (!wanted && joining === undefined) return undefined;
   const outputs = await readOutputs();
   const extra = outputs === undefined ? undefined : extraServerOutputs(outputs);
   const existing =
@@ -103,11 +111,12 @@ export async function joinTurn(
       ? undefined
       : [...(serversExist(plan) ? [APP_SERVER] : []), ...Object.keys(extra)];
   const left = existingServersToJoin(plan, existing);
-  const { joining } = plan.deployment.privateNetwork ?? {};
   const resumed = joining !== undefined && left.includes(joining);
-  const [server, ...after] = resumed ? [joining, ...left.filter((name) => name !== joining)] : left;
+  if (!wanted && !resumed) return undefined;
+  const others = wanted ? left.filter((name) => name !== joining) : [];
+  const [server, ...after] = resumed ? [joining, ...others] : left;
   if (server === undefined) return undefined;
-  if (plan.deployment.loadBalancer?.id !== undefined) {
+  if (wanted && plan.deployment.loadBalancer?.id !== undefined) {
     const { displayName } = providerProfile(planProvider(plan));
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
@@ -118,7 +127,8 @@ export async function joinTurn(
     );
   }
   const running = new Set([server, ...after]);
-  const joins = [server, ...webServers(plan).filter((name) => !running.has(name))];
+  const made = wanted ? webServers(plan).filter((name) => !running.has(name)) : [];
+  const joins = [server, ...made];
   const privateIp = privateNetworkServers(plan, "join", joins)?.servers[server];
   if (privateIp === undefined && assignedNetwork(plan.target.provider) === undefined) {
     throw new OpsCrewError("INTERNAL", `Server ${server} has no private address to join with.`);
@@ -128,6 +138,7 @@ export async function joinTurn(
     after,
     joins,
     ...(resumed ? { resumed } : {}),
+    ...(wanted ? {} : { last: true as const }),
     ...(privateIp === undefined ? {} : { privateIp }),
     restart: join.restart,
   };
@@ -149,14 +160,19 @@ export function joinApprovalNote(plan: DeployPlan, turn: JoinTurn): string {
     ...(facts(plan)?.permanent === true
       ? [`- ${displayName} can't take this private address away again: it stays on the ${noun}.`]
       : []),
-    turn.after.length === 0
-      ? "- It is the last one: the next run creates the load balancer."
-      : `- After it, one run each and each with its own approval: ${listText([...turn.after])}. The load balancer comes after them.`,
+    turn.last === true
+      ? "- The load balancer is turned off, so no other server joins. A run before this one stopped while this server joined, and this run finishes that."
+      : turn.after.length === 0
+        ? "- It is the last one: the next run creates the load balancer."
+        : `- After it, one run each and each with its own approval: ${listText([...turn.after])}. The load balancer comes after them.`,
   ].join("\n");
 }
 
 /** Printed after a server joined. */
 export function joinNextStepNote(turn: JoinTurn, command: string): string {
+  if (turn.last === true) {
+    return `Server ${turn.server} is back, and in the private network that a stopped run had started to put it in. The load balancer is turned off, so no other server joins.`;
+  }
   return turn.after.length === 0
     ? `Server ${turn.server} is in the private network and healthy, as the last one. Run \`${command}\` again to create the load balancer.`
     : `Server ${turn.server} is in the private network and healthy. Run \`${command}\` again for the next one (${turn.after[0]}).`;
@@ -223,7 +239,7 @@ export function withAssigned(
   };
 }
 
-/** `plan` with the turn of a server whose app is healthy, until {@link withJoined} ends it. */
+/** `plan` with the turn of a server that restarts now, until {@link withJoined} ends it. */
 export function withJoining(plan: DeployPlan, { server }: JoinTurn): DeployPlan {
   const { provider } = plan.target;
   if (!isCloudProvider(provider)) return plan;
@@ -238,7 +254,10 @@ export function withJoining(plan: DeployPlan, { server }: JoinTurn): DeployPlan 
 export interface JoinRunInput {
   plan: DeployPlan;
   turn: JoinTurn;
-  /** Records {@link withJoining}, right before a server whose app is healthy is shut down. */
+  /**
+   * Records {@link withJoining}, right before a server is shut down whose app is healthy or kept
+   * stopped by the autoscaler.
+   */
   record?: () => Promise<void>;
   services: ProvisionServices;
   command: string;
@@ -273,23 +292,6 @@ export interface JoinRun {
   restart(applied: boolean, outputs: Record<string, unknown>): Promise<ApprovalRecord | undefined>;
   /** Waits until the app on the server is healthy, unless it wasn't before. */
   healthy(): Promise<void>;
-}
-
-/** The copies of the app that the autoscaler keeps stopped on purpose; none when it can't be read. */
-async function scaledInCopies(
-  deps: PhaseDeps,
-  plan: DeployPlan,
-  services: ProvisionServices,
-): Promise<string[]> {
-  if (!planScalesCopies(plan)) return [];
-  try {
-    const { docker } = await serverShell(deps, plan, APP_SERVER, services);
-    const log = await readAutoscalerLog(deps, plan, docker);
-    return webServers(plan).filter((name) => copyIntent(plan, log, "app", name) === "stopped");
-  } catch (error) {
-    if (!isUserFacingError(error)) throw error;
-    return [];
-  }
 }
 
 export function joinRun(deps: PhaseDeps, input: JoinRunInput): JoinRun {
@@ -328,7 +330,7 @@ export function joinRun(deps: PhaseDeps, input: JoinRunInput): JoinRun {
     const { api, id, name } = powered();
     deps.reporter.step(`Shutting the ${noun} ${name} down gracefully (up to 5 minutes)`);
     await audit("shut down server", `${name}, to join the private network`);
-    if (wasReady) await record?.();
+    if (wasReady || scaledIn) await record?.();
     // Set first: a shutdown that is reported late still gets its start.
     off = true;
     await api.powerOff(id);

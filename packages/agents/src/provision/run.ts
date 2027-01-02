@@ -450,6 +450,7 @@ import {
   preparesAgainNote,
   recordedLoadBalancer,
   removedLoadBalancer,
+  replacedRuleNotes,
   uploadsCertificate,
   verifyLoadBalancerGateReady,
   verifyLoadBalancerHealthy,
@@ -2087,10 +2088,7 @@ async function provisionFlow(
       deps.reporter.info(preparesAgainNote(changes));
     }
   }
-  const joining =
-    lbCutover === "prepare" || lbCutover === "active"
-      ? await joinTurn(plan, lbOutputsBefore)
-      : undefined;
+  const joining = lbCutover === undefined ? undefined : await joinTurn(plan, lbOutputsBefore);
   const joinStep =
     joining === undefined
       ? undefined
@@ -2680,6 +2678,7 @@ async function provisionFlow(
           ...(await lostNotes(saved)),
           ...first.hooks.approvalNotes(saved),
           ...edgeApprovalNotes(plan, saved.changes, left),
+          ...replacedRuleNotes(saved.changes),
           ...(ownDns === undefined ? [] : [ownDns]),
           ...newEdge,
           ...seen,
@@ -3259,7 +3258,7 @@ async function provisionFlow(
       await writePlanIfChanged(deps, persisted(withoutFilledCaps(plan, uncapped)));
     }
     let lbCertDeletePlanHash: string | undefined;
-    if (joining !== undefined) {
+    if (joining !== undefined && joining.last !== true) {
       const next = joining.after[0];
       follows(deps, later, {
         plan:

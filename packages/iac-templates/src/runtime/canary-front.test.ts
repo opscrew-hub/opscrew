@@ -81,6 +81,9 @@ describe.each(LB_PROVIDERS.map(({ id }) => id))(
         expect([leave, stop, proxy, front, back]).toEqual(
           [leave, stop, proxy, front, back].toSorted((a, b) => a - b),
         );
+        // #671: from before it leaves, a lost connection can't stop it in between.
+        const guard = script.lastIndexOf("mkfifo", leave);
+        expect(script.slice(guard, leave)).toContain("exec > .start.said.1 2> .start.said.2");
         expect(script).toContain(
           traffic
             ? "deploy opscrew-balancer-check --target 127.0.0.1:1"

@@ -32,6 +32,7 @@ import {
   type LoadBalancerApi,
   type LoadBalancerHealth,
   type PhaseName,
+  type ResourceChange,
   type ServerSnapshotApi,
 } from "@opscrew/contracts";
 import {
@@ -64,6 +65,7 @@ import {
 import { cloudProvider } from "@opscrew/providers";
 import type { PhaseDeps } from "../context";
 import { vpsConnector } from "../providers";
+import { scaledInCopies } from "../scaling/copies";
 import { approveAndApplyHostPlan, type HostPlanOutcome } from "../shared";
 import { cloudServerName, loginShell } from "../shared/servers";
 import { readOriginTlsValues } from "./origin-tls";
@@ -825,9 +827,50 @@ export async function probeLoadBalancerHttps(input: LoadBalancerHttpsProbeInput)
 }
 
 /**
+ * What a balancer may call the copies that the autoscaler keeps stopped: a provider names a target by
+ * the server's id, its private address (with the port or without) or the name OpsCrew gave it. A
+ * target that none of them fits is waited for like any other.
+ */
+async function stoppedTargets(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  recorded: RecordedLoadBalancer | undefined,
+  services: ProvisionServices,
+): Promise<ReadonlySet<string>> {
+  const stopped = await scaledInCopies(deps, plan, services);
+  if (stopped.length === 0) return new Set();
+  const { provider } = plan.target;
+  const servers =
+    services.provider !== undefined || !isCloudProvider(provider)
+      ? services.provider?.servers
+      : vpsConnector(provider, deps).servers;
+  const atProvider = new Map(stopped.map((name) => [cloudServerName(plan, name), name]));
+  const found = (await servers?.findAppServers(plan.app.name, [...atProvider.keys()])) ?? [];
+  const addresses = {
+    ...plan.deployment.privateNetwork?.servers,
+    ...recorded?.serverPrivateIps,
+  };
+  return new Set([
+    ...stopped.flatMap((name) => {
+      const address = addresses[name];
+      return address === undefined
+        ? [name]
+        : [
+            name,
+            address,
+            `${address}:${APP_COPY_PROXY_PORT}`,
+            `${address}:${APP_COPY_HEALTH_GATE_PORT}`,
+          ];
+    }),
+    ...found.flatMap(({ id, name }) => (atProvider.has(name) ? [id] : [])),
+  ]);
+}
+
+/**
  * Health gate before `"active"` DNS cutover:
  * 1. Polls the provider's LB health API through `"unknown"` startup states up to a bounded
- *    timeout (failing immediately on explicit `"unhealthy"` targets or timeout).
+ *    timeout (failing immediately on explicit `"unhealthy"` targets or timeout), without waiting
+ *    for a copy that the autoscaler keeps stopped.
  * 2. Runs a direct HTTPS origin probe (`https://<lbIpv4><healthPath>` with `Host` + SNI and
  *    pinned Cloudflare Origin CA certificate) for BOTH Hetzner and DigitalOcean, requiring 3
  *    consecutive `2xx` responses before moving DNS.
@@ -866,18 +909,23 @@ export async function verifyLoadBalancerHealthy(
 
   deps.reporter.step("Checking managed load balancer target health before DNS cutover");
   let health: LoadBalancerHealth;
+  /** What the targets of the copies that the autoscaler keeps stopped are called; read once. */
+  let stopped: ReadonlySet<string> | undefined;
   while (true) {
     health = await api.health(loadBalancerId);
     if (health.allHealthy) break;
-    const explicitUnhealthy = health.targets.filter(
+    stopped ??= await stoppedTargets(deps, plan, recorded, services);
+    const waited = health.targets.filter(({ targetId }) => stopped?.has(targetId) !== true);
+    const skipped = waited.length < health.targets.length;
+    if (skipped && waited.length > 0 && waited.every(({ healthy }) => healthy)) break;
+    const explicitUnhealthy = waited.filter(
       (t) => !t.healthy && t.status.toLowerCase() !== "unknown",
     );
     const waitingOnUnknown =
       explicitUnhealthy.length === 0 &&
-      (health.targets.length === 0 ||
-        health.targets.some((t) => t.status.toLowerCase() === "unknown"));
+      (health.targets.length === 0 || waited.some((t) => t.status.toLowerCase() === "unknown"));
     if (!waitingOnUnknown || now() >= deadline) {
-      const unhealthy = health.targets.filter((t) => !t.healthy);
+      const unhealthy = waited.filter((t) => !t.healthy);
       const detail =
         health.targets.length === 0
           ? `no targets reported (load balancer status: ${health.status})`
@@ -892,8 +940,11 @@ export async function verifyLoadBalancerHealthy(
     }
     await sleep(Math.min(pollMs, Math.max(0, deadline - now())));
   }
+  const left = health.targets.filter(({ targetId }) => stopped?.has(targetId) === true).length;
   deps.reporter.success(
-    `Managed load balancer ${loadBalancerId} reports all ${plural(health.targets.length, "target")} healthy.`,
+    left === 0
+      ? `Managed load balancer ${loadBalancerId} reports all ${plural(health.targets.length, "target")} healthy.`
+      : `Managed load balancer ${loadBalancerId} reports ${plural(health.targets.length - left, "target")} healthy; OpsCrew didn't wait for ${left === 1 ? "the copy" : `the ${left} copies`} that the autoscaler keeps stopped.`,
   );
 
   if (lbIpv4 === undefined || lbIpv4 === "") {
@@ -1276,6 +1327,24 @@ export function loadBalancerApprovalNote(
     return lines.join("\n");
   }
   return undefined;
+}
+
+/**
+ * Why a plan that only replaces rules inside the load balancer asks for the app's name all the same:
+ * its provider changes a rule by making a new one and deleting the old one.
+ */
+export function replacedRuleNotes(
+  changes: readonly Pick<ResourceChange, "action" | "address" | "type">[],
+): string[] {
+  const destroys = changes.filter(({ action }) => action === "delete" || action === "replace");
+  const rules = destroys.filter(
+    ({ action, address, type }) =>
+      action === "replace" && address.startsWith("module.load_balancer.") && type.endsWith("_rule"),
+  );
+  if (rules.length === 0 || rules.length < destroys.length) return [];
+  return [
+    `The only thing this plan deletes is the load balancer's old rule about which addresses may reach it: the provider changes a rule by making the new one first and then deleting the old one. That counts as a deletion, so the approval asks for the app's name. No server, address, certificate or data goes.`,
+  ];
 }
 
 /** Plain-English next-step message printed after a `prepare` or `rollback` run completes. */
