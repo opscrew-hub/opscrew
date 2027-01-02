@@ -1,0 +1,85 @@
+// Feature 123: `opscrew release` on the command line (T12304, FR-12303).
+import { ReleaseFakes, releasedPlan, releaseProject } from "@opscrew/agents/testing";
+import { releaseScriptPath } from "@opscrew/iac-templates";
+import { afterEach, describe, expect, it } from "vitest";
+import { withServices } from "../deps";
+import { createTestContext } from "../test-context";
+import { run } from "../ui/__fixtures__/harness";
+
+const made: (() => Promise<void>)[] = [];
+afterEach(async () => {
+  for (const remove of made.splice(0)) await remove();
+});
+
+async function project() {
+  const plan = releasedPlan();
+  const fakes = new ReleaseFakes(plan);
+  const { version } = createTestContext();
+  const world = await releaseProject(plan, { runner: fakes, version });
+  made.push(world.remove);
+  /** Runs `opscrew release` as a script does. */
+  const release = async (...args: string[]) => {
+    const ctx = withServices(
+      createTestContext({ cwd: world.folder.root, env: world.deps.env, isInteractive: false }),
+      { runner: fakes, fetch: world.deps.fetch },
+    );
+    const code = await run(ctx, "release", ...args);
+    return { code, output: ctx.output, errors: ctx.errors };
+  };
+  return { ...world, plan, fakes, release };
+}
+
+const hashOf = (output: string) => /Plan hash: ([0-9a-f]{64})/.exec(output)?.[1] ?? "";
+
+describe("opscrew release on the command line (123)", () => {
+  it("shows the plan with --plan-only, and releases with its hash in a script", async () => {
+    const w = await project();
+    const planned = await w.release("--plan-only");
+    expect(planned.code, planned.errors).toBe(0);
+    expect(planned.output).toContain(w.first);
+    expect(w.fakes.started).toEqual([]);
+    const hash = hashOf(planned.output);
+
+    const unapproved = await w.release("--yes");
+    expect(unapproved.code).not.toBe(0);
+    expect(w.fakes.started).toEqual([]);
+
+    const released = await w.release("--approve", hash);
+    expect(released.code, released.errors).toBe(0);
+    expect(released.output).toContain("was released to prod");
+    expect(released.output).toContain("opscrew status");
+    expect(w.fakes.started).toHaveLength(1);
+  });
+
+  it("needs --confirm beside --approve for deployment files OpsCrew didn't write", async () => {
+    const w = await project();
+    const path = releaseScriptPath(w.plan);
+    const script = await w.folder.git(["show", `HEAD:${path}`]);
+    await w.folder.commit("Mine", { [path]: `${script}\n# mine\n` });
+    const hash = hashOf((await w.release("--plan-only")).output);
+    const refused = await w.release("--approve", hash);
+    expect(refused.code).not.toBe(0);
+    expect(refused.output + refused.errors).toContain("--confirm shop");
+    expect(refused.output).toContain("+# mine");
+    expect((await w.release("--approve", hash, "--confirm", "other")).code).not.toBe(0);
+    expect(w.fakes.started).toEqual([]);
+    const released = await w.release("--approve", hash, "--confirm", "shop");
+    expect(released.code, released.errors).toBe(0);
+    expect(w.fakes.started).toHaveLength(1);
+  });
+
+  it("refuses what can't be meant before it asks the server", async () => {
+    const w = await project();
+    for (const [args, says] of [
+      [["--build", "cloud"], "--build takes"],
+      [["--build-memory", "2GB"], "whole number of megabytes"],
+      [["--build", "computer", "--build-memory", "1024"], "--build-memory limits a build"],
+      [["--plan-only", "--approve", "a".repeat(64)], "either --plan-only or --approve"],
+    ] as const) {
+      const { code, errors } = await w.release(...args);
+      expect(code, errors).toBe(2);
+      expect(errors).toContain(says);
+    }
+    expect(w.fakes.scripts).toEqual([]);
+  });
+});
