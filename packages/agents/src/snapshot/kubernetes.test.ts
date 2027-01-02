@@ -319,7 +319,7 @@ describe("opscrew status of a cluster's snapshots", () => {
       metadata: { name: `${job}-pod`, namespace: "shop-prod", labels: { "job-name": job } },
     }) as never;
   const lines = async ({ deps, plan, services }: Awaited<ReturnType<typeof world>>) =>
-    (await kubernetesStatusReport(deps, plan, { services })).lines.filter((line) =>
+    (await kubernetesStatusReport(deps, plan, { services: { kubernetes: services.kubernetes } })).lines.filter((line) =>
       /snapshot/i.test(line),
     );
 

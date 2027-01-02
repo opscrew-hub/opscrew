@@ -188,7 +188,7 @@ describe.skipIf(SKIP !== undefined)("the snapshots of a database in a real clust
     ]);
     Object.assign(deps.env, cluster.environment(NAMESPACE, "opscrew-deployer"));
     await writeArtifact("plan", deps.paths.files.plan, plan);
-    await provisionKubernetes(deps, plan, { image: APP, offsite: async () => SECRET });
+    await provisionKubernetes(deps, plan, { image: APP }, { offsite: async () => SECRET });
     asApp(
       "insert into orders select g, md5(g::text) || md5((g * 7)::text) from generate_series(1, 20000) g",
     );

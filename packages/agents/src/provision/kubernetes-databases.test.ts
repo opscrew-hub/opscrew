@@ -218,17 +218,21 @@ describe("the snapshot before provision releases another image", () => {
           : "OpsCrew: the dump of db failed; the reason is above.\n",
     });
     const provision = (image: string, given: object) =>
-      provisionKubernetes(deps, plan, {
-        offsite: async () => given as Record<string, string>,
-        services: {
-          kubernetes: {
-            client: cluster.createClient(deps.redactor),
-            image,
-            randomBytes: () => TEST_VALUE_KEY,
-            wait: { intervalMs: 1, timeoutMs: 5_000 },
+      provisionKubernetes(
+        deps,
+        plan,
+        {
+          services: {
+            kubernetes: {
+              client: cluster.createClient(deps.redactor),
+              image,
+              randomBytes: () => TEST_VALUE_KEY,
+              wait: { intervalMs: 1, timeoutMs: 5_000 },
+            },
           },
         },
-      });
+        { offsite: async () => given as Record<string, string> },
+      );
     await provision(TEST_K8S_IMAGE_PREV, offsite);
     // The first image has no data before it.
     const jobs = () => [...cluster.objects.values()].filter(({ kind }) => kind === "Job");
