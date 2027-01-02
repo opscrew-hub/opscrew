@@ -54,18 +54,18 @@ export const K8S_SNAPSHOT_RESULT = "opscrew-snapshot";
 const VERSION = "OPSCREW_SNAPSHOT_VERSION";
 
 /** How long a snapshot may take at most. One on a schedule also ends before the next is due. */
-const MOST_HOURS = 6;
+export const MOST_HOURS = 6;
 
 /** How long the one before a release may take: the release waits for it. */
 export const RELEASE_SNAPSHOT_MINUTES = 60;
 
 /** A dump's memory limit: the database's own client writes as it reads. */
-const DUMP_MEMORY_MB = 256;
+export const DUMP_MEMORY_MB = 256;
 
 /** The Pod's folder for the dumps, gone with the Pod. */
 const FOLDER = "/snapshot";
 
-interface DatabaseCopy {
+export interface DatabaseCopy {
   service: PlanService;
   part: SnapshotPart;
   /** The size of its volume, which its dump may not pass. */
@@ -73,7 +73,7 @@ interface DatabaseCopy {
 }
 
 /** What a snapshot of the cluster's databases copies, and to where; undefined without a place. */
-function copiesOf(
+export function copiesOf(
   plan: DeployPlan,
 ): { databases: DatabaseCopy[]; offsite: SnapshotOffsite } | undefined {
   const offsite = snapshotOffsiteOf(plan);
@@ -128,19 +128,9 @@ function dumpScript(plan: DeployPlan, { service, part }: DatabaseCopy): string {
   ].join("\n");
 }
 
-/** What the upload's container runs: each dump encrypted into its place, and the record last. */
-function uploadScript(
-  plan: DeployPlan,
-  { databases, offsite }: { databases: readonly DatabaseCopy[]; offsite: SnapshotOffsite },
-  kind: KubernetesSnapshotKind,
-): string {
-  const root = offsiteRoot(plan, offsite);
-  const failed = (what: string) =>
-    `|| { echo ${shellQuote(`OpsCrew: ${what} could not be written to ${offsitePlace(plan, offsite)}; the reason is above. If its key changed, run opscrew provision --rotate-storage-key.`)} >&2; exit 1; }`;
+/** {@link ageFunctions} for the processor of the node the Pod is on. */
+export function ageForNode(): string[] {
   return [
-    "set -o pipefail",
-    "umask 077",
-    `cd ${FOLDER} || exit 1`,
     'case "$(uname -m)" in',
     "x86_64)",
     ...ageFunctions("amd64"),
@@ -152,6 +142,45 @@ function uploadScript(
     'echo "OpsCrew: age has no build for this node\'s processor ($(uname -m))." >&2; exit 1',
     ";;",
     "esac",
+  ];
+}
+
+/** rclone's settings for the place of the copies, its login from the Secret `secret`. */
+export function offsiteEnvironment(offsite: SnapshotOffsite, secret: string) {
+  return [
+    { name: "HOME", value: "/tmp" },
+    ...Object.entries(rcloneSettings(offsite)).map(([name, value]) => ({ name, value })),
+    ...Object.entries(offsiteLogin(offsite)).map(([name, key]) => fromSecret(name, secret, key)),
+  ];
+}
+
+const fromSecret = (name: string, secret: string, key: string) => ({
+  name,
+  valueFrom: { secretKeyRef: { name: secret, key } },
+});
+
+/** What a container of a Job on the database runs as: `user`, with nothing to write to but volumes. */
+export const jobSecurity = (user: { runAsUser: number; runAsGroup: number }) => ({
+  ...containerSecurityContext(),
+  ...user,
+  readOnlyRootFilesystem: true,
+});
+
+/** What the upload's container runs: each dump encrypted into its place, and the record last. */
+function uploadScript(
+  plan: DeployPlan,
+  { databases, offsite }: { databases: readonly DatabaseCopy[]; offsite: SnapshotOffsite },
+  kind: KubernetesSnapshotKind,
+  keepOld: boolean,
+): string {
+  const root = offsiteRoot(plan, offsite);
+  const failed = (what: string) =>
+    `|| { echo ${shellQuote(`OpsCrew: ${what} could not be written to ${offsitePlace(plan, offsite)}; the reason is above. If its key changed, run opscrew provision --rotate-storage-key.`)} >&2; exit 1; }`;
+  return [
+    "set -o pipefail",
+    "umask 077",
+    `cd ${FOLDER} || exit 1`,
+    ...ageForNode(),
     ...putFunction(root),
     "id=$(cat id)",
     "{",
@@ -168,7 +197,8 @@ function uploadScript(
     ),
     `put /tmp/about.json "$id"/about.json.age ${failed("the snapshot's record")}`,
     `echo "${K8S_SNAPSHOT_RESULT} $(cat /tmp/about.json)"`,
-    ...(offsiteExpires(offsite.provider)
+    // Before a restore, the copy it puts back may be the next to go.
+    ...(keepOld || offsiteExpires(offsite.provider)
       ? []
       : [
           `${offsiteRetention(offsite, root)} || echo "OpsCrew: the copies older than ${offsite.days} days could not be deleted; the next snapshot tries again." >&2`,
@@ -182,6 +212,7 @@ function jobSpec(
   plan: DeployPlan,
   kind: KubernetesSnapshotKind,
   deadlineSeconds: number,
+  keepOld = false,
 ): Record<string, unknown> | undefined {
   const copies = copiesOf(plan);
   const secret = k8sOffsiteSecretName(plan);
@@ -191,15 +222,6 @@ function jobSpec(
   const arch = facts
     .map(({ onlyOn }, i) => onlyOn?.(databases[i]?.service as PlanService))
     .find((only) => only !== undefined);
-  const fromSecret = (name: string, key: string) => ({
-    name,
-    valueFrom: { secretKeyRef: { name: secret, key } },
-  });
-  const secured = (user: { runAsUser: number; runAsGroup: number }) => ({
-    ...containerSecurityContext(),
-    ...user,
-    readOnlyRootFilesystem: true,
-  });
   const { recipient } = PORTAINER_OFFSITE_VARIABLES;
   return {
     // Nobody looks at a scheduled one while it runs; the others say at once what is wrong.
@@ -226,7 +248,7 @@ function jobSpec(
             env: [{ name: "ROOM_KB", value: String(copy.sizeGb * 1024 * 1024) }],
             envFrom: [{ secretRef: { name: k8sDatabaseName(plan, copy.service) } }],
             resources: containerResources(DUMP_MEMORY_MB),
-            securityContext: secured((facts[i] as (typeof facts)[number]).user),
+            securityContext: jobSecurity((facts[i] as (typeof facts)[number]).user),
             volumeMounts: [{ name: "snapshot", mountPath: FOLDER }],
           })),
         ],
@@ -234,16 +256,14 @@ function jobSpec(
           {
             name: "upload",
             image: IMAGES.rclone.ref,
-            command: ["sh", "-c", uploadScript(plan, copies, kind)],
+            command: ["sh", "-c", uploadScript(plan, copies, kind, keepOld)],
             env: [
-              { name: "HOME", value: "/tmp" },
               { name: VERSION, value: "" },
-              ...Object.entries(rcloneSettings(offsite)).map(([name, value]) => ({ name, value })),
-              ...Object.entries(offsiteLogin(offsite)).map(([name, key]) => fromSecret(name, key)),
-              fromSecret(recipient, recipient),
+              ...offsiteEnvironment(offsite, secret),
+              fromSecret(recipient, secret, recipient),
             ],
             resources: containerResources(OFFSITE_MEMORY_MB),
-            securityContext: secured(HELPER_USER),
+            securityContext: jobSecurity(HELPER_USER),
             volumeMounts: [
               { name: "snapshot", mountPath: FOLDER },
               { name: "tools", mountPath: "/tools" },
@@ -269,14 +289,15 @@ function jobSpec(
 
 /**
  * The Job of one snapshot, by hand or before a release; {@link snapshotJobFor} makes one run of it.
- * Undefined when the plan copies nothing.
+ * With `keepOld` it deletes no copy that is past its days. Undefined when the plan copies nothing.
  */
 export function renderSnapshotJob(
   plan: DeployPlan,
   kind: Exclude<KubernetesSnapshotKind, "scheduled">,
+  o: { keepOld?: boolean } = {},
 ): K8sObject | undefined {
   const minutes = kind === "release" ? RELEASE_SNAPSHOT_MINUTES : MOST_HOURS * 60;
-  const spec = jobSpec(plan, kind, minutes * 60);
+  const spec = jobSpec(plan, kind, minutes * 60, o.keepOld);
   if (spec === undefined) return undefined;
   return {
     apiVersion: "batch/v1",
