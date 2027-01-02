@@ -5,14 +5,14 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { FakeZone } from "@opscrew/connector-cloudflare/testing";
 import { type AppRecord, HostFactsSchema, LB_PRIVATE_INTERFACE } from "@opscrew/connector-ssh-host";
-import type { LoadBalancerHealth } from "@opscrew/contracts";
+import type { LoadBalancerApi, LoadBalancerHealth } from "@opscrew/contracts";
 import {
   findExecutable,
   generateP256,
   OpsCrewError,
   selfSignedClientCertificate,
 } from "@opscrew/core";
-import { fakeSecret } from "@opscrew/core/testing";
+import { fakeSecret, fakeToken } from "@opscrew/core/testing";
 import {
   APP_SERVER,
   type CloudProvider,
@@ -20,6 +20,7 @@ import {
   readArtifact,
   writeArtifact,
 } from "@opscrew/plan-schema";
+import { cloudProvider } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import { generatedValuesFile, recordGeneratedEntries } from "../shared/app-secrets";
 import {
@@ -66,6 +67,15 @@ function lbPlan(options: {
   };
 }) {
   const provider = options.provider ?? "hetzner";
+  const { samples } = cloudProvider(provider);
+  const sampleTarget = {
+    provider,
+    mode: "vps-compose" as const,
+    location: samples.location,
+    serverType: samples.serverType,
+    backups: false,
+  };
+  const other = provider !== "hetzner" && provider !== "digitalocean";
   const base = testPlan({ domain: "shop.example.com", deployed: true });
   const defaultHttpAllowed =
     options.httpAllowedFrom ??
@@ -83,7 +93,9 @@ function lbPlan(options: {
             edge: "caddy",
           },
         }
-      : {}),
+      : other
+        ? { target: { ...sampleTarget, edge: "caddy" } }
+        : {}),
     dns: { ...base.dns, provider: "cloudflare", proxied: true },
     security: {
       ...base.security,
@@ -93,8 +105,9 @@ function lbPlan(options: {
     servers: [
       {
         name: "web2",
-        target:
-          provider === "digitalocean"
+        target: other
+          ? sampleTarget
+          : provider === "digitalocean"
             ? {
                 provider: "digitalocean",
                 mode: "vps-compose",
@@ -117,7 +130,7 @@ function lbPlan(options: {
           ? {
               kind: "provider",
               policy: "least_conn",
-              size: provider === "digitalocean" ? "1" : "lb11",
+              ...(other ? {} : { size: provider === "digitalocean" ? "1" : "lb11" }),
             }
           : { kind: "edge", policy: "least_conn" },
     },
@@ -158,6 +171,7 @@ function recordingEngine(
     server_name: "shop",
     url: "https://shop.example.com",
     load_balancer_id: "8801",
+    private_interfaces: { app: "fa:16:3e:00:00:01", web2: "fa:16:3e:00:00:02" },
     load_balancer_ipv4: "198.51.100.88",
     load_balancer_ipv6: "2001:db8:88::1",
     extra_servers: {
@@ -256,7 +270,7 @@ async function setupLbProvision(
   );
   const zone = new FakeZone();
   const healthCalls: string[] = [];
-  const uploadedCerts: Array<{ name: string; certificate: string; privateKey: string }> = [];
+  const uploadedCerts: Array<Parameters<NonNullable<LoadBalancerApi["uploadCertificate"]>>[0]> = [];
   const deletedCerts: string[] = [];
   const probeCalls: LoadBalancerHttpsProbeInput[] = [];
   let currentNow = options.now ?? new Date("2026-12-03T12:00:00.000Z");
@@ -268,6 +282,13 @@ async function setupLbProvision(
       OPSCREW_HOME: join(project.root, ".home-opscrew"),
       HCLOUD_TOKEN: HCLOUD,
       DIGITALOCEAN_TOKEN: DO_TOKEN,
+      SCW_ACCESS_KEY: fakeToken("SCW{{upper:17}}", "lb"),
+      SCW_SECRET_KEY: fakeToken("{{hex:32}}", "lb-scw"),
+      SCW_DEFAULT_PROJECT_ID: "11111111-2222-4333-8444-777777777777",
+      OVH_ENDPOINT: "ovh-eu",
+      OVH_CLIENT_ID: fakeToken("{{hex:16}}", "lb-ovh-id"),
+      OVH_CLIENT_SECRET: fakeToken("{{hex:32}}", "lb-ovh"),
+      OVH_CLOUD_PROJECT_SERVICE: fakeToken("{{hex:32}}", "lb-ovh-project"),
       CLOUDFLARE_API_TOKEN: fakeSecret("cloudflare-token"),
       OPSCREW_APP_ENV_FILE: "production.env",
     },
@@ -297,11 +318,7 @@ async function setupLbProvision(
         };
       },
       uploadCertificate: async (input) => {
-        uploadedCerts.push({
-          name: input.name,
-          certificate: input.certificate,
-          privateKey: input.privateKey,
-        });
+        uploadedCerts.push(input);
         return { id: "cert-99", name: input.name };
       },
       deleteCertificate: async (idOrName) => {
@@ -840,6 +857,100 @@ describe.skipIf(!findExecutable("git"))(
       expect(ctx.snapshots[1]?.env.TF_VAR_lb_probe_cidrs).toBeUndefined();
       expect(ctx.snapshots[1]?.mainTf).toMatch(/allowed_cidrs\s+=\s+var\.http_allowed_cidrs/);
       expect(ctx.snapshots[1]?.mainTf).not.toContain("lb_probe_cidrs");
+    });
+
+    it("uploads Scaleway's certificate in a run of its own, once the balancer it belongs to exists (126)", async () => {
+      const ctx = await setupLbProvision(
+        lbPlan({ kind: "provider", provider: "scaleway", httpAllowedFrom: "edge" }),
+      );
+      const run = () =>
+        runProvision(ctx.deps, { services: ctx.services, push: false, secrets: false });
+
+      // Run 1: the balancer, the servers' private network and no certificate, so no HTTPS yet.
+      await run();
+      expect(ctx.uploadedCerts).toEqual([]);
+      expect(ctx.snapshots[0]?.mainTf).toContain('source = "../modules/scaleway-private-network"');
+      expect(ctx.snapshots[0]?.mainTf).toMatch(/certificate_id\s+=\s+null/);
+      const first = await readArtifact("plan", ctx.deps.paths.files.plan);
+      expect(first.deployment.loadBalancer).toMatchObject({ id: "8801", stage: "prepare" });
+      expect(first.deployment.loadBalancer?.certificateId).toBeUndefined();
+      expect(first.deployment.privateNetwork).toEqual({
+        provider: "scaleway",
+        servers: { app: "10.126.1.10", web2: "10.126.1.11" },
+      });
+
+      // Run 2: the certificate, for that balancer, and its HTTPS. The traffic stays.
+      await run();
+      expect(ctx.uploadedCerts).toEqual([
+        expect.objectContaining({ name: "shop-lb-origin", loadBalancerId: "8801" }),
+      ]);
+      expect(ctx.healthCalls).toEqual([]);
+      expect(ctx.snapshots[1]?.mainTf).toMatch(/certificate_id\s+=\s+"cert-99"/);
+      expect(ctx.snapshots[1]?.mainTf).toMatch(/ipv4\s+=\s+module\.server\.ipv4_address/);
+
+      // Run 3: every server healthy and HTTPS proven, then the traffic.
+      await run();
+      expect(ctx.uploadedCerts).toHaveLength(1);
+      expect(ctx.healthCalls).toEqual(["8801"]);
+      expect(ctx.probeCalls).toHaveLength(1);
+      expect(ctx.snapshots[2]?.mainTf).toMatch(
+        /ipv4\s+=\s+module\.load_balancer\.load_balancer_ipv4/,
+      );
+      const last = await readArtifact("plan", ctx.deps.paths.files.plan);
+      expect(last.deployment.loadBalancer?.stage).toBe("active");
+      for (const text of [
+        ...ctx.handler.requests.map(({ details }) => details),
+        ...ctx.snapshots.map(({ mainTf, tfvars }) => `${mainTf}${tfvars}`),
+      ]) {
+        expect(text).not.toContain("PRIVATE KEY");
+      }
+    });
+
+    it("sets up each OVHcloud server's private interface with an approval of its own, before its filter (126)", async () => {
+      const ctx = await setupLbProvision(
+        lbPlan({ kind: "provider", provider: "ovhcloud", httpAllowedFrom: "edge" }),
+      );
+      const run = () =>
+        runProvision(ctx.deps, { services: ctx.services, push: false, secrets: false });
+      await run();
+      const main = ctx.snapshots[0]?.mainTf ?? "";
+      expect(main).toContain('source = "../modules/ovhcloud-private-network"');
+      expect(main).toMatch(/private_interface\s+=\s+\{[^}]*"10\.126\.1\.11"/);
+      expect(main).toMatch(/load_balancer_cidr\s+=\s+"10\.126\.1\.128\/25"/);
+      expect(ctx.uploadedCerts).toEqual([expect.objectContaining({ location: "GRA11" })]);
+
+      const steps = ctx.serverHost.applies.flatMap(({ plan, options }) =>
+        plan.steps
+          .filter(
+            ({ id, params }) =>
+              id === "private-interface" ||
+              (id === "network-filter" && params.interface === LB_PRIVATE_INTERFACE),
+          )
+          .map(({ id, params }) => ({ id, params, hash: options.approvedHash })),
+      );
+      expect(steps.map(({ id }) => id)).toEqual([
+        "private-interface",
+        "private-interface",
+        "network-filter",
+        "network-filter",
+      ]);
+      expect(steps.slice(0, 2).map(({ params }) => params)).toEqual([
+        { mac: "fa:16:3e:00:00:01", address: "10.126.1.10/24" },
+        { mac: "fa:16:3e:00:00:02", address: "10.126.1.11/24" },
+      ]);
+      expect(steps.slice(2).every(({ params }) => params.rules === "18090=10.126.1.128/25")).toBe(
+        true,
+      );
+      expect(new Set(steps.map(({ hash }) => hash)).size).toBe(4);
+
+      await run();
+      expect((await readArtifact("plan", ctx.deps.paths.files.plan)).deployment).toMatchObject({
+        loadBalancer: { stage: "active" },
+        privateNetwork: {
+          provider: "ovhcloud",
+          servers: { app: "10.126.1.10", web2: "10.126.1.11" },
+        },
+      });
     });
 
     it("requires a dedicated hash-bound approval before deleting an orphaned origin certificate when the edge OpenTofu plan has zero changes (Constitution I)", async () => {

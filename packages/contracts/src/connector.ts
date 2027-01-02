@@ -385,6 +385,8 @@ export interface LoadBalancerApi {
     certificate: string;
     privateKey: string;
     labels?: Record<string, string>;
+    /** The location of the app's servers, at a provider that keeps certificates by region. */
+    location?: string;
     /**
      * The load balancer the certificate is for, at a provider where it belongs to one (its
      * declaration's `certificate: after-balancer`).

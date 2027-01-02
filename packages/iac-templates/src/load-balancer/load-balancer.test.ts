@@ -514,6 +514,15 @@ describe.skipIf(!tofuBin)(
                   policy: "least_conn",
                 },
           );
+          // The servers a balancer of an app's own network left there, as the prepare run records.
+          const network = cloudProvider(provider).terraform.loadBalancerModule;
+          const ips = network?.network === undefined ? undefined : network.privateNetwork;
+          if (stage !== "prepare" && ips !== undefined) {
+            plan.deployment.privateNetwork = {
+              provider,
+              servers: { [APP_SERVER]: ips.serverIp(0), web2: ips.serverIp(1) },
+            };
+          }
           const ctx = testContext({
             cloudflare: testCloudflare(),
             cloudflareRanges: ["173.245.48.0/20", "2400:cb00::/32"],
@@ -547,7 +556,7 @@ describe.skipIf(!tofuBin)(
             expect(validate.exitCode, validate.stdout + validate.stderr).toBe(0);
             const fmt = await runner.run(
               tofuBin as string,
-              ["fmt", "-check", "-recursive", "-no-color", ".."],
+              ["fmt", "-check", "-diff", "-recursive", "-no-color", ".."],
               { cwd },
             );
             expect(fmt.exitCode, fmt.stdout + fmt.stderr).toBe(0);

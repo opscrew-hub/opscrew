@@ -74,6 +74,7 @@ export function privateNetworkRoot(
   });
   if (spec === undefined || servers.length === 0) return undefined;
   const { macAddress } = spec;
+  const width = Math.max(...servers.map(({ name }) => JSON.stringify(name).length));
   return {
     provider,
     moduleName: spec.name,
@@ -94,7 +95,8 @@ export function privateNetworkRoot(
             `output "${PRIVATE_INTERFACES_OUTPUT}" {`,
             "  value = {",
             ...servers.map(
-              ({ name, module }) => `    ${JSON.stringify(name)} = ${macAddress(module)}`,
+              ({ name, module }) =>
+                `    ${JSON.stringify(name).padEnd(width)} = ${macAddress(module)}`,
             ),
             "  }",
             "}",

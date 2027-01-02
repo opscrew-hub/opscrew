@@ -106,4 +106,24 @@ describe.each(WITH_BALANCER)("the managed load balancer of $id", ({ id, loadBala
       Object.values(servers).filter((ip) => ip !== undefined && main.includes(`"${ip}"`)).length;
     expect(addresses(off.main)).toBe(addresses(on.main));
   });
+
+  it("changes the servers only by the arguments its module declares for them", () => {
+    const declared = new Set(
+      [
+        ...(spec.network?.serverArguments?.({ privateIp: "10.0.0.1" }) ?? []),
+        ...(spec.serverFirewallArg === undefined ? [] : [spec.serverFirewallArg]),
+      ].map(([name]) => name),
+    );
+    const servers = (main: string) =>
+      [...main.matchAll(/module "(server[^"]*)" \{\n([\s\S]*?)\n\}/g)].map(([, name, body]) => ({
+        name,
+        args: (body ?? "")
+          .split("\n")
+          .map((line) => line.trim().replace(/\s+=\s+/, " = "))
+          .filter((line) => !declared.has(line.split(" = ")[0] ?? "")),
+      }));
+    const without = servers(render(planOf(id, "edge"), "edge").main);
+    expect(without).toHaveLength(2);
+    expect(servers(render(planOf(id, "provider"), "prepare").main)).toEqual(without);
+  });
 });

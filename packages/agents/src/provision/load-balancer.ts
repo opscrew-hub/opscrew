@@ -369,6 +369,7 @@ export async function ensureLoadBalancerOriginCertificate(
     certificate: certPem,
     privateKey: keyPem,
     labels: { managed_by: "opscrew", app: plan.app.name },
+    ...(plan.target.location !== undefined ? { location: plan.target.location } : {}),
     ...(loadBalancerId !== undefined ? { loadBalancerId } : {}),
   });
   await deps.audit.append({
