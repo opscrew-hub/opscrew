@@ -193,6 +193,9 @@ describe.skipIf(SKIP !== undefined)("a drill in a cluster that enforces no netwo
       const report = await drillIn(app, { client: watched });
       expect(report).toMatchObject({ outcome: "failed", tables: [], removal: "removed" });
       expect(report.summary).toContain("Your cluster doesn't enforce network policies");
+      expect(app.deps.reporter.text()).toContain(
+        "could still reach the cluster's API server, the place of the copies",
+      );
       expect(opened).toEqual([expect.stringContaining("PodInitializing")]);
       expect(leftIn(app)).toEqual([]);
     },

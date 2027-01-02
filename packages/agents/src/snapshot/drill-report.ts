@@ -98,7 +98,7 @@ export const DRILL_TARGET_WORDS: Record<
     failedHint: FIX_IT,
     databasesOnly: true,
     notCutOff:
-      "The drill ended before it opened the data: its pod could still reach the place of the copies after a minute. Your cluster doesn't enforce network policies, or a policy of yours lets that pod out. So the snapshot wasn't tested. Turn the enforcement on (your cluster's network plugin says how), then run the drill again.",
+      "The drill ended before it opened the data: its pod could still reach something on the network after a minute. Your cluster doesn't enforce network policies, or a policy of yours lets that pod out. So the snapshot wasn't tested. Turn the enforcement on (your cluster's network plugin says how), then run the drill again.",
   },
 };
 
@@ -194,6 +194,8 @@ export function drillSummary(record: DrillRecord, o: DrillWords): string {
             DRILL_TARGET_WORDS[o.target ?? "server"].notCutOff ??
             "The copy's network was not cut off from the internet, or one of its ports was published, so OpsCrew removed it at once, before any data went in."
           );
+        case "unproved":
+          return "The drill ended before it opened the data: nothing could prove that its pod reaches nothing. The pod beside it, which has the network, didn't start on the same node or reached no address either. So the snapshot wasn't tested. Look at whether the cluster has room for one more small pod, then run the drill again.";
         case "timeout":
           return `The drill ran past its ${DRILL_LIMIT_SECONDS / 60}-minute limit, so OpsCrew stopped it and removed the copy.`;
         case "leftovers":

@@ -81,6 +81,7 @@ describe("a restore drill in the cluster", () => {
     const labels = (job: { spec?: unknown }) => specOf(job).template.metadata.labels;
     expect(meets(labels(check.job))).toBe(true);
     expect(meets(labels(drill.fetch))).toBe(false);
+    expect(meets(labels(check.control))).toBe(false);
 
     // Policies add up, so none of the app's own may choose the check's pods.
     const { manifests } = renderKubernetesManifests(PLAN, {
@@ -99,12 +100,45 @@ describe("a restore drill in the cluster", () => {
 
   it("opens the data only after the pod was refused, and only where the key isn't", () => {
     expect(containersOf(check.job).map(({ name }) => name)).toEqual(["cut-off", "check"]);
-    expect(scriptOf(drill.fetch, "fetch")).toMatch(/nc -z -w 5 .*\n.*> \/drill\/outside/);
-    expect(scriptOf(check.job, "cut-off")).toContain("read -r at port < /drill/outside");
+    const fetch = scriptOf(drill.fetch, "fetch");
+    expect(fetch).toContain("mkdir -p /drill/proof/db");
+    expect(fetch).toContain("> /drill/proof/copies");
+    expect(scriptOf(check.job, "cut-off")).toContain("cd /proof/db ");
     const all = JSON.stringify(check.job);
     for (const secret of ["secretKeyRef", "secretRef", '"secret"'])
       expect(all).not.toContain(secret);
     expect(JSON.stringify(drill.fetch)).toContain(`"secretName":"${drill.fetch.metadata.name}"`);
+  });
+
+  it("proves it beside a pod on the same node that has the network and not the data", () => {
+    const [control] = containersOf(check.control);
+    const proof = { name: "drill", mountPath: "/proof", subPath: "proof" };
+    expect(control?.volumeMounts).toEqual([proof]);
+    expect(containersOf(check.job)[0]?.volumeMounts).toEqual([proof]);
+    expect(JSON.stringify(specOf(check.control).template.spec)).toContain(
+      `"matchLabels":{"job-name":"${check.job.metadata.name}"}},"topologyKey":"kubernetes.io/hostname"`,
+    );
+    const script = scriptOf(check.control, "control");
+    expect(script).toContain("cat /proof/copies");
+    expect(script).toContain("getent ahostsv4 shop-db-db ");
+  });
+
+  it("fetches on the processor its checks need, and uses the image each database runs", () => {
+    const [service] = PLAN.services;
+    if (service === undefined) throw new Error("no service");
+    const postgis = DeployPlanSchema.parse({
+      ...PLAN,
+      services: [{ ...service, extensions: ["postgis"] }],
+    });
+    const images = { db: `postgis/postgis:17@sha256:${"b".repeat(64)}` };
+    const mixed = renderKubernetesDrill(postgis, { run: "r1", files: FILES, images });
+    for (const job of [mixed.fetch, ...mixed.checks.map((each) => each.job)]) {
+      expect(specOf(job).template.spec).toMatchObject({
+        nodeSelector: { "kubernetes.io/arch": "amd64" },
+      });
+    }
+    const made = mixed.checks[0];
+    expect(made && containersOf(made.job).at(-1)?.image).toBe(images.db);
   });
 
   it("restores into a server of its own, with passwords made in the pod", () => {
@@ -127,7 +161,7 @@ describe("a restore drill in the cluster", () => {
       storageClassName: "fast",
       resources: { requests: { storage: "22Gi" } },
     });
-    for (const job of [drill.fetch, check.job]) {
+    for (const job of [drill.fetch, check.job, check.control]) {
       const claims = specOf(job).template.spec.volumes.filter(
         (volume) => "persistentVolumeClaim" in volume,
       );
@@ -138,7 +172,7 @@ describe("a restore drill in the cluster", () => {
   });
 
   it("ends by itself, tries once, and meets the restricted Pod Security profile", () => {
-    for (const job of [drill.fetch, check.job]) {
+    for (const job of [drill.fetch, check.job, check.control]) {
       const { backoffLimit, activeDeadlineSeconds, ttlSecondsAfterFinished, template } =
         specOf(job);
       expect(backoffLimit).toBe(0);
@@ -182,7 +216,8 @@ describe("the end a check's log says", () => {
     ["before\nopscrew-drill loaded 12 42\nafter", { end: "loaded", seconds: 12, tables: 42 }],
     ["opscrew-drill loaded 3", { end: "loaded", seconds: 3 }],
     ["opscrew-drill broken 7", { end: "broken", seconds: 7 }],
-    ["opscrew-drill network", { end: "network" }],
+    ["opscrew-cut-off copies api", { end: "network", reached: ["copies", "api"] }],
+    ["opscrew-cut-off", { end: "network", reached: [] }],
     ["opscrew-drill disk", { end: "disk" }],
     ["opscrew-drill gone", undefined],
     ["the log of a pod that never ran", undefined],

@@ -151,6 +151,20 @@ export async function liveDatabase(
   });
 }
 
+/** The image each of the plan's databases runs now, for a job beside it: its tools must fit the server. */
+export async function runningDatabaseImages(
+  client: K8sClient,
+  plan: DeployPlan,
+): Promise<Record<string, string>> {
+  const images: Record<string, string> = {};
+  for (const service of kubernetesDatabases(plan)) {
+    const live = await liveDatabase(client, plan, service);
+    const image = live === undefined ? undefined : databaseImage(live);
+    if (image !== undefined) images[service.name] = image;
+  }
+  return images;
+}
+
 /**
  * The image of each database in the namespace, by 124's rules ({@link keptServiceImage}): a newer one
  * in the committed manifest takes the place of OpsCrew's, and the one the cluster runs stays when it

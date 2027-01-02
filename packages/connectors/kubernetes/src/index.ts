@@ -33,6 +33,7 @@ export {
   waitForStatefulSet,
 } from "./database";
 export { databaseImage, type ObservedDatabase } from "./database-status";
+export { policiesLettingOut } from "./egress";
 export {
   ARGOCD_FIELD_MANAGERS,
   assertNoGitOps,

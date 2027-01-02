@@ -3,18 +3,25 @@
  * - the fetch has the network and no database. It puts the snapshot's files, opened with a key made for
  *   this drill alone, onto a scratch volume;
  * - one check per database has that volume and a database server of its own on it, and a policy that lets
- *   nothing in or out. Before it opens the files it must find itself cut off from where the fetch was.
+ *   nothing in or out. Before it opens the files it must prove that it is cut off ({@link cutOffScript});
+ * - its control has the network and only the folder the two prove it in.
  */
 import type { DeployPlan } from "@opscrew/plan-schema";
-import { dataDirs, secretVariables, serviceImageRef, serviceSpec } from "../catalog";
+import { dataDirs, secretVariables, serviceSpec } from "../catalog";
 import { drillName } from "../drill";
 import { DRILL_LIMIT_SECONDS } from "../drill/record";
 import { offsitePlace } from "../offsite";
 import { IMAGES } from "../pins";
 import { shellQuote } from "../runtime/services";
 import { databaseCount, partRestore } from "../workflow/snapshots";
-import { databaseEnvironment, kubernetesDatabaseFacts } from "./databases";
-import { sanitizeK8sName } from "./names";
+import { type CutOffAddress, controlScript, cutOffScript, stillReached } from "./cut-off";
+import {
+  databaseEnvironment,
+  databaseImageOf,
+  type KubernetesDatabaseImages,
+  kubernetesDatabaseFacts,
+} from "./databases";
+import { k8sDatabaseName, sanitizeK8sName } from "./names";
 import { failed, fetchContainer, fetchVolumes, type RestoreFile, saidOf } from "./restore";
 import { copiesOf, type DatabaseCopy, jobSecurity, loginOf, roomFor } from "./snapshots";
 import {
@@ -30,8 +37,9 @@ import {
 
 /** The scratch volume's folder in the Pods. */
 const FOLDER = "/drill";
-/** The address of the place of the copies, as the fetch reached it. */
-const OUTSIDE = `${FOLDER}/outside`;
+/** The scratch volume's folder that the check's Pod shares with its control, and where the copies are. */
+const PROOF = "proof";
+const COPIES = "copies";
 /** What the line of a check's log starts with that says how the database did. */
 export const K8S_DRILL_RESULT = "opscrew-drill";
 
@@ -41,19 +49,20 @@ export type KubernetesDrillEnd =
   | { end: "loaded"; seconds: number; tables?: number }
   /** The snapshot didn't load. */
   | { end: "broken"; seconds: number }
-  /** The Pod isn't cut off from the network. */
-  | { end: "network" }
+  /** The Pod still reached `reached`, or with none of them nothing could prove that it is cut off. */
+  | { end: "network"; reached: CutOffAddress[] }
   /** The scratch volume is full. */
   | { end: "disk" };
 
 /** What a check's `log` says of its end. */
 export function kubernetesDrillEnd(log: string): KubernetesDrillEnd | undefined {
+  const reached = stillReached(log);
+  if (reached !== undefined) return { end: "network", reached };
   const [, end, seconds, tables] =
-    new RegExp(
-      `^${K8S_DRILL_RESULT} (loaded|broken|network|disk)(?: (\\d+))?(?: (\\d+))?$`,
-      "m",
-    ).exec(log) ?? [];
-  if (end === "network" || end === "disk") return { end };
+    new RegExp(`^${K8S_DRILL_RESULT} (loaded|broken|disk)(?: (\\d+))?(?: (\\d+))?$`, "m").exec(
+      log,
+    ) ?? [];
+  if (end === "disk") return { end };
   if (end === "broken") return { end, seconds: Number(seconds) };
   if (end !== "loaded") return undefined;
   return {
@@ -71,12 +80,12 @@ export interface KubernetesDrill {
   claim: K8sObject;
   /** The Job with the network; its one-time key is in the Secret of its own name. */
   fetch: K8sObject;
-  /** One Job per database, by the database's name. */
-  checks: { service: string; job: K8sObject }[];
+  /** One Job per database, by the database's name, with its control: that one is made first. */
+  checks: { service: string; job: K8sObject; control: K8sObject }[];
 }
 
-/** After the fetch: the place it was at, by its address, so a Pod without a name server can look too. */
-const outsideScript = (place: string) =>
+/** After the fetch: the place it was at, by its address, for the proof of {@link cutOffScript}. */
+const outsideScript = (place: string, services: readonly string[]) =>
   [
     'to="${RCLONE_CONFIG_OFFSITE_ENDPOINT:-}"',
     'if [ -n "$to" ]; then',
@@ -89,24 +98,10 @@ const outsideScript = (place: string) =>
     "fi",
     `at="$(getent ahostsv4 "$to" | awk '{ print $1; exit }')"`,
     `[ -n "$at" ] || at="$(getent hosts "$to" | awk '{ print $1; exit }')"`,
-    `nc -z -w 5 "$at" "$port" || ${failed(`the drill could not note where ${place} is, which its next pod must not reach.`)}`,
-    `echo "$at $port" > ${OUTSIDE}`,
+    `[ -n "$at" ] || ${failed(`the drill could not note where ${place} is, which its next pod must not reach.`)}`,
+    `mkdir -p ${services.map((name) => `${FOLDER}/${PROOF}/${name}`).join(" ")}`,
+    `echo "$at $port" > ${FOLDER}/${PROOF}/${COPIES}`,
   ].join("\n");
-
-/**
- * Passes once the Pod can't reach what the fetch reached. A cluster may apply a policy to a new Pod only
- * a while after it started, so it looks for a minute, and wants to be refused three times in a row.
- */
-const CUT_OFF = [
-  `read -r at port < ${OUTSIDE} || exit 1`,
-  "shut=0 looks=0",
-  'while [ "$shut" -lt 3 ]; do',
-  '  if nc -z -w 3 "$at" "$port" 2> /dev/null; then shut=0; else shut=$((shut + 1)); fi',
-  "  looks=$((looks + 1))",
-  `  if [ "$looks" -ge 60 ] && [ "$shut" -lt 3 ]; then echo "${K8S_DRILL_RESULT} network"; exit 1; fi`,
-  "  sleep 1",
-  "done",
-].join("\n");
 
 /** What a check's container runs: a server of its own, the load, and the count of ADR 0034. */
 function checkScript(plan: DeployPlan, { service, part }: DatabaseCopy): string {
@@ -143,7 +138,8 @@ function checkScript(plan: DeployPlan, { service, part }: DatabaseCopy): string 
     saidOf("/tmp/load.log"),
     "took=$(($(date +%s) - began))",
     'if [ "$code" != 0 ]; then',
-    `  [ "$(df -Pk ${FOLDER} | awk 'END { print $4 }')" -gt 65536 ] || { echo "${K8S_DRILL_RESULT} disk"; exit 1; }`,
+    // Its server may have given the room back by now, but it said so.
+    `  if grep -qi "no space left" /tmp/load.log /tmp/server.log || [ "$(df -Pk ${FOLDER} | awk 'END { print $4 }')" -le 65536 ]; then echo "${K8S_DRILL_RESULT} disk"; exit 1; fi`,
     `  echo "${K8S_DRILL_RESULT} broken $took"`,
     "  exit 0",
     "fi",
@@ -152,10 +148,17 @@ function checkScript(plan: DeployPlan, { service, part }: DatabaseCopy): string 
   ].join("\n");
 }
 
+/** What a database's objects and folders in a drill are called after. */
+const nameOf = ({ service }: DatabaseCopy) => sanitizeK8sName(service.name, 20);
+
 /** The parts of a drill of `files` that has the id `run`, each named after the app's drill. */
 export function renderKubernetesDrill(
   plan: DeployPlan,
-  { run, files }: { run: string; files: readonly RestoreFile[] },
+  {
+    run,
+    files,
+    images = {},
+  }: { run: string; files: readonly RestoreFile[]; images?: KubernetesDatabaseImages },
 ): KubernetesDrill {
   const copies = copiesOf(plan);
   const databases = (copies?.databases ?? []).filter(({ service }) =>
@@ -201,7 +204,7 @@ export function renderKubernetesDrill(
     spec: Record<string, unknown>,
     lifetime: number,
     onlyOn?: string,
-  ) =>
+  ): K8sObject =>
     object(
       "batch/v1",
       "Job",
@@ -234,7 +237,7 @@ export function renderKubernetesDrill(
       containers: [
         fetchContainer(plan, files, {
           folder: FOLDER,
-          after: outsideScript(offsitePlace(plan, copies.offsite)),
+          after: outsideScript(offsitePlace(plan, copies.offsite), databases.map(nameOf)),
         }),
       ],
       volumes: [
@@ -244,30 +247,69 @@ export function renderKubernetesDrill(
     },
     // The others belong to it and go with it, so it outlives every check.
     DRILL_LIMIT_SECONDS * (databases.length + 1),
+    // The volume may stay on the node it was made on, and the checks go where it is.
+    databases.map(({ service }) => kubernetesDatabaseFacts(service).onlyOn?.(service)).find(Boolean),
   );
+  const proof = { name: "drill", mountPath: `/${PROOF}`, subPath: PROOF };
+  const lives = copies.databases.map(({ service }) => ({
+    host: k8sDatabaseName(plan, service),
+    port: serviceSpec(service.kind).port,
+  }));
+  const controlOf = (name: string, check: K8sObject) =>
+    job(
+      `control-${name}`,
+      "drill",
+      {
+        // On the node of the check's Pod: that one's view of the network is the question.
+        affinity: {
+          podAffinity: {
+            requiredDuringSchedulingIgnoredDuringExecution: [
+              {
+                labelSelector: { matchLabels: { "job-name": check.metadata.name } },
+                topologyKey: "kubernetes.io/hostname",
+              },
+            ],
+          },
+        },
+        containers: [
+          {
+            name: "control",
+            image: IMAGES.rclone.ref,
+            command: shellCommand(
+              controlScript(`/${PROOF}/${name}`, `/${PROOF}/${COPIES}`, lives),
+            ),
+            resources: containerResources(32),
+            securityContext: jobSecurity(HELPER_USER),
+            volumeMounts: [proof],
+          },
+        ],
+        volumes: [volume("drill")],
+      },
+      600,
+    );
   const checks = databases.map((database) => {
     const { service } = database;
     const facts = kubernetesDatabaseFacts(service);
     const [dataDir] = dataDirs(serviceSpec(service.kind));
     if (dataDir === undefined) throw new Error(`${service.name} keeps no data.`);
     const [, mountPath] = dataDir;
-    const name = sanitizeK8sName(service.name, 20);
+    const name = nameOf(database);
     const scratch = facts.writable.map((path, i) => ({ name: `scratch-${i}`, mountPath: path }));
     const spec = {
       initContainers: [
         {
           name: "cut-off",
           image: IMAGES.rclone.ref,
-          command: shellCommand(CUT_OFF),
+          command: shellCommand(cutOffScript(`/${PROOF}/${name}`)),
           resources: containerResources(32),
           securityContext: jobSecurity(HELPER_USER),
-          volumeMounts: [{ name: "drill", mountPath: FOLDER, readOnly: true }],
+          volumeMounts: [proof],
         },
       ],
       containers: [
         {
           name: "check",
-          image: serviceImageRef(service),
+          image: databaseImageOf(service, images),
           command: shellCommand(checkScript(plan, database)),
           env: databaseEnvironment(plan, service, `${mountPath}/${facts.dataFolder}-${name}`),
           resources: containerResources(service.memoryMb),
@@ -282,10 +324,8 @@ export function renderKubernetesDrill(
       ],
       volumes: [volume("drill"), ...scratch.map(({ name }) => ({ name, emptyDir: {} }))],
     };
-    return {
-      service: service.name,
-      job: job(`check-${name}`, "drill-check", spec, 600, facts.onlyOn?.(service)),
-    };
+    const check = job(`check-${name}`, "drill-check", spec, 600, facts.onlyOn?.(service));
+    return { service: service.name, job: check, control: controlOf(name, check) };
   });
 
   return {

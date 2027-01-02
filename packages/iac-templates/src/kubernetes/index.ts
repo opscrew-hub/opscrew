@@ -5,6 +5,7 @@ import { stringify } from "yaml";
 import type { RenderedFile } from "../types";
 import { PIPELINE_FACTS } from "../workflow/git-host-facts";
 import { planFilePath } from "../workflow/shared";
+import { CUT_OFF_ADDRESSES, type CutOffAddress } from "./cut-off";
 import {
   K8S_DATABASE_LABEL,
   KUBERNETES_DATABASES,
@@ -94,6 +95,8 @@ export {
   commonLabels,
   containerResources,
   containerSecurityContext,
+  CUT_OFF_ADDRESSES,
+  type CutOffAddress,
   type DatabasePasswords,
   DEFAULT_K8S_MEMORY_MB,
   databasesIn,
