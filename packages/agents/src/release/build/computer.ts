@@ -37,7 +37,7 @@ async function inside(folder: string, path: string): Promise<string | undefined>
  * mounts of single steps, so they are in no layer, and reach Docker through its environment only.
  */
 export async function buildOnComputer(
-  deps: Pick<PhaseDeps, "runner" | "env" | "reporter">,
+  deps: Pick<PhaseDeps, "runner" | "env" | "reporter" | "redactor">,
   plan: DeployPlan,
   commits: Commits,
   run: { id: string; commit: string },
@@ -72,7 +72,10 @@ export async function buildOnComputer(
     deps.runner.run("docker", args, {
       env: { ...deps.env, ...env },
       timeoutMs: 6 * HOUR_MS,
-      ...(shown ? { onLine: (line: string) => deps.reporter.info(harmless(line)) } : {}),
+      // A build can print the secrets it gets.
+      ...(shown
+        ? { onLine: (line: string) => deps.reporter.info(harmless(deps.redactor.redact(line))) }
+        : {}),
     });
   const failed = (what: string, detail: string, hint: string) =>
     new OpsCrewError("COMMAND_FAILED", `${what}${detail === "" ? "" : `: ${detail}`}. ${NOTHING}`, {

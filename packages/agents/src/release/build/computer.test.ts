@@ -98,7 +98,9 @@ describe("a release built on this computer (123)", () => {
     });
     const secret = fakeSecret("gitlab-token");
     const w = await world({ plan, env: { VITE_API_URL: "https://api", DOCKER_HOST: secret } });
+    w.fakes.buildLog = [`#7 0.1 The token is ${secret}.`];
     await releaseApp(w.deps, ON_COMPUTER);
+    expect(w.deps.reporter.text()).toContain("#7 0.1 The token is ");
     const build = w.build();
     expect(after(build?.args ?? [], "--build-arg")).toEqual(["VITE_API_URL=https://api"]);
     expect(after(build?.args ?? [], "--secret")).toEqual([

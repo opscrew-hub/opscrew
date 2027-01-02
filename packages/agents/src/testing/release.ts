@@ -207,6 +207,8 @@ export class ReleaseFakes implements CommandRunner, StreamRunner {
   loaded: Buffer | undefined;
   /** Runs before each command on the server. */
   before: (script: string) => void = () => {};
+  /** What a build on this computer prints. */
+  buildLog: string[] = [];
   /** Runs while the image is built on this computer. */
   onBuild: (args: string[]) => Promise<void> = async () => {};
   readonly #real = new NodeCommandRunner();
@@ -307,7 +309,10 @@ export class ReleaseFakes implements CommandRunner, StreamRunner {
     if (what === "buildx" && how === "inspect") {
       return ok(`Name: default\nDriver: docker\n\nNodes:\nPlatforms: ${this.platforms}\n`);
     }
-    if (what === "buildx" && how === "build") await this.onBuild(args);
+    if (what === "buildx" && how === "build") {
+      await this.onBuild(args);
+      for (const line of this.buildLog) options.onLine?.(line, "stderr");
+    }
     if (what === "image" && how === "inspect") return ok(`${this.image[this.named.computer]}\n`);
     if (what === "save") {
       await writeFile(args[2] ?? "", savedImage(this.image.config, this.image.manifest));
