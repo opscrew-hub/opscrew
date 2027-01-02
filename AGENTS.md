@@ -148,6 +148,9 @@ checkout.
   plan installed, the scheduled check and the deploy may only open that app's own encrypted volume
   with its key, sent on standard input, mount it, start that app, and record the attempt with no
   key in it. The key never goes on the server's disk.
+  For features 123 and 125 (approved 2027-01-02), Principle I also permits a signed-release program on
+  an app's server, which deploys only what a key in its hash-approved plan signed, and a scheduled
+  restore drill in a Kubernetes namespace that first proves its copy reaches no network.
 - Secrets never go into prompts, logs, audit entries, reports, generated files or fixtures.
 - Mutations go through typed adapters or the IaC engine, never ad-hoc shell commands.
 

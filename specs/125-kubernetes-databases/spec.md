@@ -50,7 +50,7 @@ with the same approval by hash as everything else there.
   key never leaves their computer.
 - **FR-12510 (restore drills):** `opscrew snapshot drill` restores a copy into a throwaway database that
   can reach nothing, checks it, and removes it. It first proves that it is cut off, and stops otherwise.
-  Drills on a schedule wait for the founder's words (`constitution-proposal.md`).
+  Drills on a schedule are wave 3, within constitution 1.20.0's bounds (`constitution-proposal.md`).
 - **FR-12511 (day to day):** `status`, `logs`, `drift`, `rotate`, `rollback` and the scheduled check know
   the database. A lost node is reported with what to check. OpsCrew never force-deletes the Pod, since two
   writers can destroy the data.

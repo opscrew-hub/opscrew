@@ -1,7 +1,7 @@
 # Implementation plan: The server deploys only commits the user signed (123)
 
-**Decided** (the founder, 2027-01-01): D1, D2 and D3 as recommended. Wave 2 waits for the founder's approval of
-the exact words of the constitution's amendment ([constitution-proposal.md](constitution-proposal.md)).
+**Decided** (the founder, 2027-01-01): D1, D2 and D3 as recommended. On 2027-01-02 the founder approved the exact words
+of the constitution's amendment ([constitution-proposal.md](constitution-proposal.md)), in force as 1.20.0, so wave 2 may be built.
 
 ## The design in short
 
@@ -54,7 +54,7 @@ a small root-owned program that starts the same release from a signed tag.
 1. 122.
 2. The rendered script with a local image, tested against today's deploy in containers on Linux.
 3. Wave 1 ([tasks.md](tasks.md)): the build's limit, `release`, `rollback`, the move off the runner, the refusals.
-4. The amendment, once the founder approves it. Then wave 2 with an ADR, and a review of its own by someone who tries to break it.
+4. Wave 2 (the amendment is in force) with an ADR, and a review of its own by someone who tries to break it.
 
 ## Shared files
 
@@ -64,7 +64,7 @@ keys in `GitPlatformClient`. No dependency; `git` and the SSH client come from t
 ## Constitution check
 
 - **I:** each release of wave 1 is approved by hash and applied over SSH. Wave 2's program acts without OpsCrew's approval for
-  each release, so it needs the amendment.
+  each release, within the bounds that constitution 1.20.0 sets for it.
 - **II:** the script and the plan are in the repository. Without OpsCrew the user still has `git tag -s`.
 - **IV:** secrets go from the store to files and build mounts, never to the host.
 - **X:** wave 2 is the only new long-lived program.

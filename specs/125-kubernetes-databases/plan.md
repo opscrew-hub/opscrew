@@ -1,6 +1,7 @@
 # Implementation plan: Databases inside the user's Kubernetes cluster (125)
 
-**Status:** decided by the lead on 2027-01-02, from `research.md`. D9's schedule waits for the founder.
+**Status:** decided by the lead on 2027-01-02, from `research.md`. The founder approved D9's schedule the same day
+(constitution 1.20.0).
 
 ## Decisions
 
@@ -58,7 +59,7 @@
   started in this version, and the report says so.
   - **On a schedule** no private key may be in the cluster. The snapshot's Pod would leave its dump on the
     scratch claim, and a second CronJob would check it and delete it. That repeats a change without asking,
-    and Principle I doesn't name clusters for it: see `constitution-proposal.md`.
+    within the bounds Principle I sets since 1.20.0 (`constitution-proposal.md`).
 - **D10. Updates and drift.** The image follows 124's rules, with the live StatefulSet as the other side.
   The approval lists the restart. The pipeline never touches the StatefulSet.
 - **D11. `destroy`** keeps the claim and the database's Secret and names both, unless `--delete-data`.
@@ -71,7 +72,7 @@ provider's or a database's id outside its table.
 ## Order
 
 One pull request. Wave 1 is PostgreSQL from design to drill. Wave 2 is the other databases, as rows and
-their container tests. Wave 3 is the scheduled drill, after the founder's words.
+their container tests. Wave 3 is the scheduled drill.
 
 ## Risks
 
