@@ -11,8 +11,10 @@ import { testPlan } from "../testing";
 import {
   HeldByOtherError,
   type Holder,
+  heldByNamed,
   heldSince,
   releaseHold,
+  requireAppFolder,
   stoppedBy,
   takeHold,
 } from "./app-hold";
@@ -85,6 +87,61 @@ describe.skipIf(!SH_AVAILABLE)("an operation's hold of the app", () => {
     await releaseHold(deps, s.shell, plan, promotion);
     expect(s.held()).toBeUndefined();
     await releaseHold(deps, s.shell, plan, promotion);
+  });
+
+  it("is read with the run that took it, for a rotation with a name (#775)", async () => {
+    const s = server();
+    const read = (name: "edge-origin-token" | "access-token" = "edge-origin-token") =>
+      heldByNamed(s.shell, plan, name, `opscrew rotate ${name}`);
+    expect(await read()).toBeUndefined();
+    const run = (id: string): Holder => ({
+      by: "rotation",
+      what: `edge-origin-token:${id}`,
+      again: "opscrew rotate edge-origin-token",
+    });
+    await takeHold(deps, s.shell, plan, run("aa11"), { since: "", flags: "" });
+    expect(s.held()).toBe("rotation edge-origin-token:aa11\n");
+    expect(await read()).toEqual({ run: "aa11" });
+    expect(await read("access-token")).toBeUndefined();
+    // Another run of it neither takes nor ends it.
+    const error = await takeHold(deps, s.shell, plan, run("bb22"), { since: "", flags: "" }).catch(
+      (thrown: unknown) => thrown as HeldByOtherError,
+    );
+    expect(error).toMatchObject({
+      hint: "Finish it on the computer that began it with `opscrew rotate edge-origin-token`. Then try again.",
+    });
+    await releaseHold(deps, s.shell, plan, run("bb22"));
+    expect(await read()).toEqual({ run: "aa11" });
+    await releaseHold(deps, s.shell, plan, run("aa11"));
+    // One that doesn't say its run.
+    s.write(".snapshots/.held", "rotation edge-origin-token\n");
+    expect(await read()).toEqual({});
+  });
+
+  it("needs the app's folder, which its first deploy makes (#775)", async () => {
+    const at = { paths: { root: tmpdir(), environment: "prod" } } as Parameters<
+      typeof requireAppFolder
+    >[0];
+    const seen: string[] = [];
+    const test = (there: boolean, silent = false) => {
+      const s = server();
+      s.state.silent = silent;
+      const { run } = s.shell.remote;
+      const remote = {
+        ...s.shell.remote,
+        run: async (command: string, options?: { input?: string }) => {
+          const input = options?.input ?? "";
+          seen.push(input);
+          // The server's own folder of the app, or none.
+          return run(command, { input: there ? input.replace(/-d \S+/, "-d .") : input });
+        },
+      } as typeof s.shell.remote;
+      return requireAppFolder(at, { ...s.shell, remote }, plan, "opscrew rotate access-token");
+    };
+    await test(true);
+    await expect(test(false)).rejects.toThrow("shop was never deployed");
+    await expect(test(true, true)).rejects.toThrow("Could not look for the app's folder");
+    expect(seen[0]).toContain("[ -d /srv/apps/shop ]");
   });
 
   it("is one rotation's by its whole hash, as its rotate.sh writes it (#775)", async () => {

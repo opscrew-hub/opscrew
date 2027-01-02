@@ -2070,11 +2070,14 @@ function encryptionSaid(plan: DeployPlan, prefix: string, end: string): string {
   return `"held encryption locked") ${said(`${prefix}${locked}`)}${end} ;; "held encryption "*) ${said(`${prefix}${why}`)}${end} ;; `;
 }
 
-/** What a rotation's hold says, its `%s` the plan's hash. */
+/**
+ * What a rotation's hold says, its `%s` the plan's hash or the credential's name. True for both: one
+ * with a name has no undo.
+ */
 function rotationHolds(plan: DeployPlan): string {
   // The hold doesn't say which credential, as the plan's hash is all the server needs.
   const command = opscrew(plan, "rotate <name>");
-  return `a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: on the computer that began it, finish it with ${command}, its command, or put the old values back with ${command} --undo, then try again.`;
+  return `a credential rotation holds the app (the rotation %s), so a credential may be changed only in part: on the computer that began it, finish it with ${command}, its command, or where it can be undone put the old values back with ${command} --undo, then try again.`;
 }
 
 /** The printf of a rotation's hold, after `prefix`; `variable` holds {@link heldProbe}'s line. */

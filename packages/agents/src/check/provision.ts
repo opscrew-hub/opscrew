@@ -65,7 +65,7 @@ export async function deploySetupCheck(
 }
 
 /** True when another app's or environment's plan than `plan` has the check on in GitHub Actions. */
-async function othersCheckInActions(
+export async function othersCheckInActions(
   paths: Pick<ProjectPaths, "root" | "homeDir">,
   plan: DeployPlan,
 ): Promise<boolean> {

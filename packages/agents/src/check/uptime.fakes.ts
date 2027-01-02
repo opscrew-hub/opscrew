@@ -134,13 +134,14 @@ export function uptimePlan(
  * The Worker as `plan`'s provision leaves it in `client`'s account for `github` (default
  * acme/shop): provisioned (with the address {@link WEBHOOK_URL}) by a run of its own on `deps`'
  * project, so this computer records the entry too, and its server's report set up on a
- * {@link FakeReportServer} of its own. Its approvals are not `deps`'.
+ * {@link FakeReportServer} of its own, unless `server` is given. Its approvals are not `deps`'.
  */
 export async function provisionedUptime(
   deps: Pick<PhaseDeps, "paths" | "env">,
   plan: DeployPlan,
   client: CloudflareClient,
   github: { owner: string; repo: string } = { owner: "acme", repo: "shop" },
+  server: FakeReportServer = new FakeReportServer(),
 ): Promise<void> {
   const own = await createTestPhaseDeps({
     root: deps.paths.root,
@@ -151,7 +152,7 @@ export async function provisionedUptime(
   const step = await planProvisionUptime(own, {
     plan,
     github: async () => github,
-    services: { sharedCloudflare: client, ...reportServices(new FakeReportServer()) },
+    services: { sharedCloudflare: client, ...reportServices(server) },
     command: "opscrew provision",
     ask: false,
   });

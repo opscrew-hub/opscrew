@@ -45,7 +45,8 @@ to commit them.
 
 While a deploy, a move or a snapshot runs, a rotation is refused, and they refuse a rotation in
 turn. On servers and in your Portainer, a rotation of services pauses the app's deploys in GitHub
-until it ends, and on servers it holds the app there too; on this computer and on your own Docker
+until it ends, and on servers it holds the app there too, as a rotation of `access-token` or
+`edge-origin-token` does; on this computer and on your own Docker
 Swarm it only holds the app's deploys there. A
 repository on another Git host: see
 [below](#a-repository-on-gitlab-forgejo-gitea-azure-devops-or-bitbucket).
@@ -68,7 +69,7 @@ it lists the other credentials, to rotate one by one.
 
 ### A repository on GitLab, Forgejo, Gitea, Azure DevOps or Bitbucket
 
-Everything on this page works there as on GitHub, with these differences.
+Every credential such an app can have rotates there as on GitHub, with these differences.
 
 **Services, `app`, `app:<NAME>`, `--all` and `grant:<device>/<service>`** rotate for an app on
 servers, wherever its deploy secrets are (at the Git host or
@@ -95,26 +96,59 @@ stops before any change when it is that old: run `npx opscrew provision`, merge 
 rotate. While a rotation runs, start a new deploy instead of retrying one from before that update: a
 retry runs the old pipeline.
 
+**`access-token` and `edge-origin-token`** change a secret the deploys read, so they hold the app on
+its server the same way, from before the first change until the secrets have the new token alone. They
+only go forward: a run that stopped keeps the hold, and the same command finishes it. For
+`edge-origin-token` that has to be on the computer that began it, which alone has the new token; on
+another one the command stops before it changes anything and says what to do if that computer is lost.
+The hold is a file in the app's folder on the server, which the first deploy makes: before that, both
+stop without changing anything and ask you to deploy first. So both also need the server to answer. If
+the Access token leaked while it is down, see [Cloudflare's tokens](#cloudflares-tokens).
+An app behind a
+tunnel that GitLab deploys from the server itself keeps no access token at GitLab, so there nothing
+waits. `edge-origin-token` exists only on Forgejo and Gitea, since the other three don't deploy an app
+behind such an edge.
+
+**`preview-key`** rotates on GitLab, which [runs previews](previews.md) too. The preview server's own
+answer over SSH proves the new key, and the old one goes only once no preview's pipeline that may have
+read it is waiting or running.
+
+**`storage-links` and `storage-sftp`** (Forgejo and Gitea, the two that deploy an app with a storage
+server) need a deploy to give the app its new key, so nothing holds the app. OpsCrew stores the new key
+only while no deploy runs, starts one and follows it, and takes the old key away only once that one
+passed and no other runs. Until then the old key works, and the same command goes on from where it
+stopped.
+
 **Names that need more of the Git host:**
 
 | Name | Where it works |
 |---|---|
 | `deploy-key` | Every host, proven by a deploy OpsCrew starts and follows to its end. Forgejo has to be 16.0 or newer, Gitea 1.26 or newer. |
+| `storage-links`, `storage-sftp` | Forgejo and Gitea, proven the same way (the same versions). |
 | `registry-token` | The same way, on [Azure DevOps](azure-devops.md#a-new-deploy-key-or-registry-token), Bitbucket (with a registry of your own), and Forgejo and Gitea (the same versions). GitLab's own registry needs no such token. |
 | `app:<NAME>` of a bare-metal LinuxGSM game's [RCON password](game-server-agent.md#the-rcon-password) | Every host. It starts the pipeline and doesn't wait for its end, so check that it passes. |
+| `preview-key` | GitLab. Forgejo, Gitea, Azure DevOps and Bitbucket run no previews. |
+| `ntfy` | Every host, when [the Cloudflare Worker checks the app](alerts.md#in-your-cloudflare-account-instead-of-github-actions). See [below](#your-own-tokens). |
 | `network`, `device:<name>`, `tunnel-token`, `state-passphrase`, `portainer`, `monitoring`, `beszel`, `controller-token`, `recovery-key`, and your own tokens that OpsCrew keeps no copy of at the Git host | Every host. |
 
 A deploy proves a new key or token only when its deploy job ran and passed. On GitLab, Forgejo, Gitea
 and Bitbucket OpsCrew reads that job's own result, since a run that skipped it can still count as
-passed. An older Forgejo or Gitea can't say it, so there both names stop before anything changes, with
+passed. An older Forgejo or Gitea can't say it, so there these names stop before anything changes, with
 the version you need.
 
-**What stops before anything changes:** services and app secrets in your Portainer or of a site without
-a server, and on all five hosts
-`access-token`, `edge-origin-token`, `data-key`, `unlock-key`, `storage-links`, `storage-sftp`, and
-what is there only with GitHub (`check-key`, `preview-key`, `preview-token`, `github`, `ghcr`, `ntfy`,
-`cloudflare-deploy`). For one of the app's own secrets, `npx opscrew values set <name>` stores a new
-value.
+**What exists only with GitHub** stops before anything changes, and the message says why:
+
+| Name | Why a repository elsewhere has none |
+|---|---|
+| `check-key` | Only the scheduled check in GitHub Actions logs in with it. |
+| `data-key`, `unlock-key` | OpsCrew [encrypts data at rest](encryption-at-rest.md) only with GitHub Actions, whose scheduled run unlocks it after a restart. A plan that asks for it elsewhere is refused. |
+| `preview-token` | It belongs to previews on a Docker Swarm in your Portainer, which OpsCrew deploys to only from GitHub. |
+| `cloudflare-deploy` | OpsCrew deploys to Cloudflare's hosting only from GitHub. |
+| `github` | OpsCrew uses a GitHub token only for a repository there. |
+| `ghcr` | A Portainer pulls a private image with it, and OpsCrew deploys there only from GitHub. A Bitbucket pipeline that pushes to GitHub's container registry logs in with [`registry-token`](#your-own-tokens). |
+
+Services and app secrets in your Portainer, or of a site without a server, aren't in this list:
+OpsCrew deploys such an app only from GitHub.
 
 ## What each name rotates
 
@@ -339,6 +373,15 @@ clear the terminal once it is scanned. See [Your devices on the private network]
 | `access-token` | The [Cloudflare](https://www.cloudflare.com/) Access service token the deploy reaches your server (or Portainer's webhook) through. An infrastructure plan replaces it, approved by its hash with the app's name typed (in a script, `--confirm <app>` with `--approve <hash>`). Then the deploy's GitHub secrets follow, with deploys paused. |
 | `tunnel-token` | The Cloudflare Tunnel's token. Cloudflare takes a new secret in place, and the running connectors stay connected. Then each connector restarts with the new token: with one connector, what the tunnel serves pauses for a few seconds; with two, not at all. |
 
+`access-token` needs the app's server to answer. **If the token leaked while the server is down,** turn
+it off at Cloudflare first: in the [Cloudflare dashboard](https://dash.cloudflare.com/), go to **Zero
+Trust > Access controls > Service credentials > Service Tokens**, select the three dots of
+`OpsCrew deploy (<app>)`, then **Disable token > Disable**
+([Cloudflare's steps](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/#turn-a-service-token-on-or-off)).
+From then on it lets nobody in, and the app's deploys fail at Access too. Visitors aren't affected.
+Once the server answers, run `npx opscrew rotate access-token`: it makes a new token and deletes that
+one. Don't delete it yourself, because the rotation's plan replaces it.
+
 ### The state passphrase
 
 `state-passphrase` is the passphrase that encrypts the infrastructure state. OpenTofu reads every
@@ -414,6 +457,13 @@ is replaced the same way. OpsCrew checks only its format: whether it may write i
 next renewal. With Bunny DNS or Gcore DNS the server has
 [another key](bunny.md#the-servers-certificate), which `opscrew rotate` doesn't list: set the new one in
 `OPSCREW_BUNNY_ACME_KEY` or `OPSCREW_GCORE_ACME_TOKEN` and run `npx opscrew provision`.
+
+`ntfy` is the token of your ntfy topic's webhook for the [scheduled check](alerts.md). In GitHub Actions
+it is a repository secret. When the Cloudflare Worker checks the environment, on any Git host, the
+Worker keeps it in one secret with the webhook's address, and Cloudflare never gives a secret back. So
+set `OPSCREW_CHECK_WEBHOOK` to the address too (in a terminal OpsCrew asks for it); you approve the
+Worker's plan by its hash. Each environment the Worker checks has its own copy, so after one is replaced
+OpsCrew names the others that may still use the old token: rotate those too before you delete it.
 
 `registry-token` is the login of your container registry on
 [Azure DevOps](azure-devops.md#a-new-deploy-key-or-registry-token) and Bitbucket, which the pipeline

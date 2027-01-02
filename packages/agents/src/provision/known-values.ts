@@ -55,7 +55,7 @@ import { hasDeployment } from "../shared/server-address";
 import { readAppValues } from "../values/record";
 import type { GitHubSetup } from "./credentials";
 import type { GitPlatformSetup } from "./git-platform";
-import { platformEnvironmentName } from "./platform-environment";
+import { platformSecretsScope } from "./platform-environment";
 import { deploySecretPlace, placeText, readSecretsRecord, type SecretPlace } from "./secrets";
 import {
   acceptServerSecrets,
@@ -878,7 +878,7 @@ async function gitHostHasValues(
     return client.secretExists(
       remote,
       deploySecretName(plan, DEPLOY_SECRETS.appEnv),
-      scoped ? { environment: platformEnvironmentName(plan) } : {},
+      scoped ? { environment: platformSecretsScope(plan) } : {},
     );
   }
   return false;

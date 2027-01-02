@@ -428,7 +428,38 @@ export function holdReasonCase(held: string, say: (reason: NotDeployedReason) =>
   return `case "$${held}" in ${own.join("")}*) ${say(unknown)} ;; esac`;
 }
 
-/** What {@link HOLD_FILE} says while `by` with this id holds the app (a rotation: its plan's hash). */
+/**
+ * The rotations that hold the app under their credential's name, not their plan's hash: what they
+ * replace isn't on the server, and they only go forward, with no `--undo` (#775).
+ */
+export const NAMED_ROTATIONS = ["access-token", "edge-origin-token"] as const;
+export type NamedRotation = (typeof NAMED_ROTATIONS)[number];
+
+/**
+ * The id of a named rotation's hold: its name, and with `run` the run that took it, so that only the
+ * computer that knows that run goes on under it.
+ */
+export function namedHoldId(name: NamedRotation, run?: string): string {
+  return run === undefined ? name : `${name}:${run}`;
+}
+
+/** The named rotation whose hold has this `id` ({@link namedHoldId}), and its run where it says one. */
+export function namedHoldOf(id: string): { name: NamedRotation; run?: string } | undefined {
+  const name = NAMED_ROTATIONS.find((one) => id === one || id.startsWith(`${one}:`));
+  if (name === undefined) return undefined;
+  return id === name ? { name } : { name, run: id.slice(name.length + 1) };
+}
+
+/**
+ * Where each is finished, after a verb: nothing where any computer can go on, and the one that
+ * began where only it may know the value in use.
+ */
+export const FINISH_NAMED_ROTATION: Readonly<Record<NamedRotation, string>> = {
+  "access-token": "",
+  "edge-origin-token": " on the computer that began it",
+};
+
+/** What {@link HOLD_FILE} says while `by` with this id holds the app (a rotation: its plan's hash, or {@link namedHoldId}). */
 export function holdLine(by: "rotation" | "move" | "promotion" | "encryption", id: string): string {
   if (!HOLD_ID.test(id)) throw new Error("A hold's id has only letters, digits and . _ : -");
   return `${by} ${id}`;
@@ -461,7 +492,14 @@ export function describeHold(
         end: `${first} \`sh snapshot.sh resume\` in the app's folder on its server as the deploy user (where that folder has no snapshot.sh, remove \`${HOLD_FILE}\` in it instead)${start}, then try again.`,
       };
     }
-    case "rotation":
+    case "rotation": {
+      const named = namedHoldOf(hold.id)?.name;
+      if (named !== undefined) {
+        return {
+          who: "A credential rotation",
+          end: `Finish it${FINISH_NAMED_ROTATION[named]} with \`opscrew rotate ${named}${flags}\`. Then try again.`,
+        };
+      }
       return {
         who: "A credential rotation",
         end:
@@ -469,6 +507,7 @@ export function describeHold(
             ? `On the computer that began it, finish it with \`opscrew rotate <name>${flags}\`, its command, or put the old values back with \`opscrew rotate <name>${flags} --undo\`. Then try again.`
             : `Finish it with \`${o.rotation}\`, or put the old values back with \`${o.rotation} --undo\`. Then try again.`,
       };
+    }
     case "move":
       return {
         who: "A move of the app",

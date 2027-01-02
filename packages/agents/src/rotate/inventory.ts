@@ -29,8 +29,10 @@ import {
   linuxGsmOf,
   type MailServer,
   monitoringOf,
+  onGitHub,
   type PlanService,
 } from "@opscrew/plan-schema";
+import { checksInActions, repositoryCheckSettings, usesUptimeWorker } from "../check/settings";
 import type { PhaseDeps } from "../context";
 import { UPDATER_TOKEN_VAR } from "../home/token";
 import { previewGateTokenFile } from "../previews/gate-tokens";
@@ -251,7 +253,11 @@ export const USER_TOKENS: readonly UserTokenEntry[] = [
       plan.target.provider === "cloudflare-workers" ||
       tunnelTokenUsed(plan),
   },
-  { name: "github", vars: ["GITHUB_TOKEN", "GH_TOKEN"], uses: () => true },
+  {
+    name: "github",
+    vars: ["GITHUB_TOKEN", "GH_TOKEN"],
+    uses: (plan) => onGitHub(plan.cicd),
+  },
   {
     name: "cloudflare-deploy",
     vars: ["OPSCREW_CLOUDFLARE_DEPLOY_TOKEN"],
@@ -270,8 +276,10 @@ export const USER_TOKENS: readonly UserTokenEntry[] = [
   {
     name: "ntfy",
     vars: ["OPSCREW_CHECK_NTFY_TOKEN"],
+    // No other check than these two posts to it.
     uses: (plan) =>
-      plan.observability?.check?.enabled === true && plan.observability.check.webhook === "ntfy",
+      (checksInActions(plan) || usesUptimeWorker(plan)) &&
+      plan.observability?.check?.webhook === "ntfy",
     optional: true,
   },
   // A server at home's address updater, whose token only the server holds.
@@ -434,8 +442,7 @@ export async function credentialInventory(
     {
       name: "preview-key",
       file: paths.files.previewKey,
-      changes:
-        "The new key is added to the preview server and to GitHub, and the old one removed once the preview server's check with the new one passed.",
+      changes: `The new key is added to the preview server and to ${gitPlatformByCicdProvider(plan.cicd.provider).displayName}, and the old one removed once the preview server's check with the new one passed.`,
     },
     ...(plan.dataEncryption === undefined
       ? []
@@ -512,8 +519,7 @@ export async function credentialInventory(
       name: "access-token",
       kind: "cloudflare-token",
       rotation: { mode: "replace" },
-      changes:
-        "An approved infrastructure plan replaces the Cloudflare Access service token the deploy reaches the server through, and the deploy's GitHub secrets follow.",
+      changes: `An approved infrastructure plan replaces the Cloudflare Access service token the deploy reaches the server through, and the deploy's secrets on ${gitPlatformByCicdProvider(plan.cicd.provider).displayName} follow.`,
     });
   }
   if (tunnelTokenUsed(plan)) {
@@ -645,8 +651,9 @@ export async function credentialInventory(
   }
 
   const tokens: Credential[] = [];
+  const withWebhook = await withWorkerWebhook(paths, plan);
   for (const token of USER_TOKENS) {
-    if (!token.uses(plan)) continue;
+    if (!token.uses(withWebhook)) continue;
     const found = userTokenValue(deps.env, token);
     const value = "value" in found ? found.value : undefined;
     if (value === undefined && token.optional) continue;
@@ -660,6 +667,19 @@ export async function credentialInventory(
     });
   }
   return [...dated, ...poolToken, ...tokens];
+}
+
+/**
+ * `plan` with the repository's webhook when the uptime Worker checks it: the Worker keeps the
+ * webhook's token for each environment, and only the first app's prod plan names the webhook.
+ */
+async function withWorkerWebhook(paths: PhaseDeps["paths"], plan: DeployPlan): Promise<DeployPlan> {
+  const check = plan.observability?.check;
+  if (check === undefined || !usesUptimeWorker(plan)) return plan;
+  const webhook = (await repositoryCheckSettings(paths, plan))?.webhook;
+  return webhook === undefined
+    ? plan
+    : { ...plan, observability: { ...plan.observability, check: { ...check, webhook } } };
 }
 
 function entryDate(entry: CredentialEntry | undefined): CredentialDate | undefined {

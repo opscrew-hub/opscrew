@@ -215,19 +215,22 @@ describe("CI/CD provider and registry validation (042)", () => {
       { provider: "gitlab-ci", registry: "gitlab-registry" },
       { provider: "forgejo-actions", registry: "forgejo-registry" },
       { provider: "gitea-actions", registry: "gitea-registry" },
+      {
+        provider: "azure-pipelines",
+        registry: "acr",
+        registryHost: "acmeshop.azurecr.io",
+      },
+      { provider: "bitbucket-pipelines", registry: "bitbucket-packages" },
     ] as const;
     for (const overrides of cases) {
       // Valid under github-actions, refused specifically by checkCicd under non-GitHub providers.
       const gh = DeployPlanSchema.safeParse(basePlan(overrides));
       expect(gh.success, JSON.stringify(gh.error?.issues)).toBe(true);
-      for (const { provider, registry } of providers) {
+      for (const host of providers) {
         const parsed = DeployPlanSchema.safeParse(
-          basePlan({
-            ...overrides,
-            cicd: { provider, registry, branch: "main" },
-          }),
+          basePlan({ ...overrides, cicd: { ...host, branch: "main" } }),
         );
-        expect(parsed.success).toBe(false);
+        expect(parsed.success, host.provider).toBe(false);
         expect(
           parsed.error?.issues.some((i) =>
             i.message.includes("supported only for cloud server and own-server targets"),

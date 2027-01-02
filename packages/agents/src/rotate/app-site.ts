@@ -45,7 +45,7 @@ import { type RunningReads, runningInputs } from "../promote/running";
 import { type GitPlatformSetup, warnIfUnmaskedSecret } from "../provision/git-platform";
 import { moveInProgress, requireNoCloudflareMove } from "../provision/guard";
 import { requireNewestValues } from "../provision/known-values";
-import { platformEnvironmentName } from "../provision/platform-environment";
+import { platformEnvironmentName, platformSecretsScope } from "../provision/platform-environment";
 import {
   deploySecretPlace,
   forgetSecretAt,
@@ -367,7 +367,7 @@ async function platformHost(
   const branch = workflowBranch(plan, setup.defaultBranch);
   // As `provision` stores them, so the pipeline reads the new value where it read the old.
   const { available, branchProtected } = await client.environmentCapability(remote, { branch });
-  const scope = available ? { environment: platformEnvironmentName(plan) } : {};
+  const scope = available ? { environment: platformSecretsScope(plan) } : {};
   const where = "environment" in scope ? ` (${scope.environment})` : "";
   return {
     name: displayName,

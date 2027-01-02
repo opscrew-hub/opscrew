@@ -116,13 +116,21 @@ describe.skipIf(!shWorks()).each(HOSTS)("a held app's pipeline on %s", (_name, c
     ["the deploy on the server itself", true, (s: ServerSteps) => toServer(s, "deploy")],
   ] as const)("%s writes nothing", (_what, onServer, lines) => {
     const plan = onCi(serverPlan(), cicd);
-    const held = run(lines(steps(plan, onServer)), `rotation ${HASH}\n`, onServer);
-    expect(held.status, held.output).toBe(1);
-    expect(held.output).toContain(
-      `OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan ${HASH})`,
-    );
-    expect(held.output).toContain("opscrew-deployed: prod none held");
-    expect(held).toMatchObject({ changed: [], appEnv: "OLD=1\n", uploads: false, touched: false });
+    for (const id of [HASH, "edge-origin-token"]) {
+      const held = run(lines(steps(plan, onServer)), `rotation ${id}\n`, onServer);
+      expect(held.status, held.output).toBe(1);
+      // A rotation with a name has no undo, which the sentence leaves open.
+      expect(held.output).toContain(
+        `OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation ${id}), so a credential may be changed only in part: on the computer that began it, finish it with opscrew rotate <name>, its command, or where it can be undone put the old values back with opscrew rotate <name> --undo, then try again.`,
+      );
+      expect(held.output).toContain("opscrew-deployed: prod none held");
+      expect(held).toMatchObject({
+        changed: [],
+        appEnv: "OLD=1\n",
+        uploads: false,
+        touched: false,
+      });
+    }
   });
 
   it("the check of a native game with a database writes nothing", () => {
