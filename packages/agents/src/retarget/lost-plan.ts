@@ -9,7 +9,7 @@ import type { SavedPlan } from "../provision";
 import { planStop } from "../shared";
 import { moveProvider } from "../shared/vps-target";
 import { listedAgain, lookById } from "./lost";
-import { type BalancerBounds, balancerChange } from "./lost-balancer";
+import { type BalancerBounds, balancerChange, servesUnrecorded } from "./lost-balancer";
 import {
   askProvider,
   forgetGivenUp,
@@ -96,6 +96,14 @@ export function lostPlanCheck(
       : hint,
   });
   return (saved) => {
+    if (bounds !== undefined && servesUnrecorded(saved.planJson, bounds)) {
+      const { dns, deployment } = session.plan;
+      throw planStop(
+        `${dns.domain} already leads to the load balancer, and your other servers serve your visitors behind it: an earlier \`opscrew provision\` moved the domain and stopped before it recorded that. The plan for the new server would take the domain away from them, so OpsCrew stopped. Nothing was changed.`,
+        [],
+        `In opscrew/plan.yaml, under \`deployment\` and \`loadBalancer\`, change \`stage: ${deployment.loadBalancer?.stage}\` to \`stage: active\`. Then run \`${RUN_COMMAND}\` again: the domain stays at the load balancer.`,
+      );
+    }
     balanced(saved);
     bounded(saved);
     if (!made) requireServerCreated(session, saved.changes);

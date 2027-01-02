@@ -62,6 +62,8 @@ export function boundLocation(
 export interface BalancerBounds {
   /** The domain's records lead to the balancer, so nothing may change them. */
   serves: boolean;
+  /** The balancer's public IPv4 address, from the state. */
+  address: string | undefined;
   /** The web servers that go on serving, by name. */
   serving: readonly string[];
   /** Their ids at the provider and private addresses, as far as OpsCrew has them. */
@@ -89,7 +91,8 @@ export async function balancerBounds(session: MoveSession): Promise<BalancerBoun
   if (boundLocation(plan) === undefined) return undefined;
   const serving = webServers(plan).filter((name) => name !== APP_SERVER);
   const givenUp = await givenUpServers(session);
-  const extra = ExtraIdsSchema.safeParse((await stateOutputs(session)).extra_servers);
+  const outputs = await stateOutputs(session);
+  const extra = ExtraIdsSchema.safeParse(outputs.extra_servers);
   const { loadBalancer, privateNetwork } = plan.deployment;
   const idOf = (name: string) => (extra.success ? extra.data[name]?.id : undefined);
   const known = (name: string): string[] =>
@@ -98,6 +101,7 @@ export async function balancerBounds(session: MoveSession): Promise<BalancerBoun
     );
   return {
     serves: balancerServes(plan),
+    address: z.string().optional().catch(undefined).parse(outputs.load_balancer_ipv4),
     serving,
     servingIds: new Set(serving.flatMap(known)),
     unnamed: serving.filter((name) => idOf(name) === undefined).length,
@@ -120,6 +124,24 @@ const PlanJsonSchema = z.looseObject({
     }),
   ),
 });
+
+/**
+ * True when the domain's records lead to the balancer although the plan file doesn't say that it
+ * serves: `provision` records that only after the whole apply, so one that moved the domain and then
+ * failed leaves it unsaid.
+ */
+export function servesUnrecorded(planJson: unknown, { serves, address }: BalancerBounds): boolean {
+  if (serves || address === undefined) return false;
+  const parsed = PlanJsonSchema.safeParse(planJson);
+  return (
+    parsed.success &&
+    parsed.data.resource_changes.some(
+      ({ address: resource, change }) =>
+        resource.startsWith("module.dns.") &&
+        Object.values(change.before ?? {}).some((value) => [value].flat().includes(address)),
+    )
+  );
+}
 
 type Attributes = Record<string, unknown>;
 

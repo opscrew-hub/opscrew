@@ -27,6 +27,8 @@ export const WEB2_IPV4 = "203.0.113.52";
 export const WEB3_IPV4 = "203.0.113.53";
 export const BALANCER = "lb-42";
 /** The ids of the other servers at their provider. */
+/** The balancer's public address in its provider's state. */
+export const BALANCER_IPV4 = "198.51.100.42";
 const IDS: Readonly<Record<string, string>> = { web2: "5002", web3: "5003", worker1: "5004" };
 
 /** The image a deploy of `digit`s pushed. */
@@ -236,6 +238,7 @@ export async function balancedWorld(options: BalancedWorldOptions = {}) {
   // The plans' changes around the balancer, and what the applied ones leave.
   const extras = () => ({
     load_balancer_id: BALANCER,
+    load_balancer_ipv4: BALANCER_IPV4,
     private_interfaces: { app: "02:00:00:00:00:0a" },
     extra_servers: Object.fromEntries(
       [...Object.entries(copies), ...gone.map((name) => [name, "203.0.113.54"] as const)]

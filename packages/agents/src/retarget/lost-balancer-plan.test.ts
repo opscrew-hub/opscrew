@@ -10,11 +10,13 @@ import {
   balancerChange,
   isBalancerSetting,
   leavesBalancer,
+  servesUnrecorded,
 } from "./lost-balancer";
 import { newServerHealthy } from "./lost-balancer-steps";
 
 const BOUNDS: BalancerBounds = {
   serves: true,
+  address: "198.51.100.42",
   serving: ["web2", "web3"],
   servingIds: new Set(["5002", "5003"]),
   unnamed: 0,
@@ -66,6 +68,29 @@ const list = (
     },
     bounds,
   );
+
+describe("a domain that leads to the load balancer though the plan file doesn't say so", () => {
+  const idle = { ...BOUNDS, serves: false };
+  const plan = (address: string, before: Record<string, unknown> | null) => ({
+    resource_changes: [{ address, change: { before, after: { content: "203.0.113.9" } } }],
+  });
+
+  it("is seen from its record, whatever its provider calls the value", () => {
+    for (const before of [{ content: idle.address }, { type: "A", records: [idle.address] }]) {
+      expect(servesUnrecorded(plan("module.dns.example_record.a", before), idle)).toBe(true);
+      expect(servesUnrecorded(plan("module.dns.example_record.a", before), BOUNDS)).toBe(false);
+    }
+  });
+
+  it("is nothing else: another address, a new record, another resource, or no known address", () => {
+    const leads = { content: idle.address };
+    const record = "module.dns.example_record.a";
+    expect(servesUnrecorded(plan(record, { content: "203.0.113.8" }), idle)).toBe(false);
+    expect(servesUnrecorded(plan(record, null), idle)).toBe(false);
+    expect(servesUnrecorded(plan("module.load_balancer.example.this", leads), idle)).toBe(false);
+    expect(servesUnrecorded(plan(record, leads), { ...idle, address: undefined })).toBe(false);
+  });
+});
 
 describe("the plan for a new server behind the load balancer", () => {
   it("says nothing of what has nothing to do with it", () => {

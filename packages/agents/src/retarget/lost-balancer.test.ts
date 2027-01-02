@@ -3,6 +3,7 @@
  * SC-12604): the other servers go on serving while it is replaced, with one release throughout, and
  * the plan that makes the new server leaves theirs alone.
  */
+import { readFile, writeFile } from "node:fs/promises";
 import { findExecutable } from "@opscrew/core";
 import { BALANCER_CHECK_PATH } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -12,6 +13,7 @@ import { crashAfter, crashOn, expectGated, trail } from "./__fixtures__/assert";
 import { broken, expectUntouched, finish, planOf, snapshot } from "./__fixtures__/lost";
 import {
   type Around,
+  BALANCER_IPV4,
   type BalancedWorld,
   type BalancedWorldOptions,
   balancedWorld,
@@ -161,6 +163,41 @@ describe.skipIf(!git || !SH_AVAILABLE)("a lost server behind its provider's load
       expect(await finish(w)).toMatchObject({ done: true });
     },
   );
+
+  it("stops where the domain already leads to the balancer, and keeps it there once the plan says so", async () => {
+    // A cutover that moved the domain and then failed: only its end records the stage.
+    let recorded = false;
+    const w = await world({
+      stage: "prepare",
+      around: (...ids) => [
+        ...swapped(...ids),
+        ...(recorded
+          ? []
+          : [
+              {
+                address: "module.dns.cloudflare_dns_record.app",
+                action: "update" as const,
+                before: { content: BALANCER_IPV4 },
+                after: { content: NEW },
+              },
+            ]),
+      ],
+    });
+    const said = await broken(w, { ...w.lose });
+    expect(said).toContain("already leads to the load balancer");
+    expect(said).toContain("change `stage: prepare` to `stage: active`");
+    expect(w.engine.applied).toEqual([]);
+    expect(w.requests("iac-apply")).toEqual([]);
+
+    const { plan } = w.paths.files;
+    const text = await readFile(plan, "utf8");
+    expect(text.match(/stage: prepare/g)).toHaveLength(1);
+    await writeFile(plan, text.replace("stage: prepare", "stage: active"));
+    recorded = true;
+    expect(await w.settle()).toMatchObject({ step: "switched", done: true });
+    expectServed(w);
+    expectReplaced(w);
+  });
 
   it("keeps letting this computer check a balancer that is prepared", async () => {
     const w = await world({ provider: "digitalocean", stage: "prepare", allowedFrom: "edge" });
