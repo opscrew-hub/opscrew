@@ -70,7 +70,7 @@ const APP = `/srv/apps/${plan.app.name}`;
 
 /** What `opscrew provision` leaves on a server, and an sshd for the deploy user. */
 const SETUP = `set -eu
-apk add -q --no-cache dash git curl flock setsid util-linux-misc coreutils procps openssh-server
+apk add -q --no-cache dash git curl flock util-linux-misc coreutils procps openssh-server
 ln -sf "$(command -v dash)" /bin/sh
 adduser -D -s /bin/sh deploy
 addgroup deploy docker
