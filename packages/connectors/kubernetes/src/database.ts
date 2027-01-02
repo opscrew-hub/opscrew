@@ -28,6 +28,9 @@ export const OPSCREW_DATABASE_LABEL = "opscrew.dev/database";
  */
 export const OPSCREW_SET_ASIDE_ANNOTATION = "opscrew.dev/set-aside";
 
+/** On a database's volume: the last image the database was ready with on it. */
+export const OPSCREW_READY_IMAGE_ANNOTATION = "opscrew.dev/ready-image";
+
 const STATEFUL_SET = { apiVersion: "apps/v1", kind: "StatefulSet" } as const;
 /** A database's volume, as the namespace asks for it. */
 export const K8S_VOLUME_CLAIM = { apiVersion: "v1", kind: "PersistentVolumeClaim" } as const;

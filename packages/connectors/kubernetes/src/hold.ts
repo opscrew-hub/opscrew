@@ -8,6 +8,7 @@ import type { K8sWaitOptions } from "./apply";
 import {
   K8S_VOLUME_CLAIM,
   OPSCREW_DATABASE_COMPONENT,
+  OPSCREW_READY_IMAGE_ANNOTATION,
   OPSCREW_SET_ASIDE_ANNOTATION,
 } from "./database";
 import { type K8sResourceOwner, ownerSelector } from "./ownership";
@@ -181,6 +182,20 @@ export async function markSetAside(
       metadata: { annotations },
     },
   );
+}
+
+/** Writes on the volume of the database `name` that it was ready with `image`. */
+export async function markReadyImage(
+  client: K8sClient,
+  namespace: string,
+  name: string,
+  image: string,
+): Promise<void> {
+  const ref = { ...K8S_VOLUME_CLAIM, name };
+  const volume = await client.getResource(namespace, ref);
+  if (volume?.metadata.annotations?.[OPSCREW_READY_IMAGE_ANNOTATION] === image) return;
+  const annotations = { [OPSCREW_READY_IMAGE_ANNOTATION]: image };
+  if (volume !== undefined) await mergePatch(client, namespace, ref, { metadata: { annotations } });
 }
 
 /** Ends the hold, unless another one took its place. */

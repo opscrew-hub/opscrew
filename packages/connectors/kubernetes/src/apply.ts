@@ -9,6 +9,7 @@ import {
   volumeProblem,
   waitForStatefulSet,
 } from "./database";
+import { databaseImage } from "./database-status";
 import { assertNoGitOps } from "./gitops";
 import {
   type K8sPlan,
@@ -18,7 +19,7 @@ import {
   k8sSecretFingerprints,
   parseK8sPlan,
 } from "./hash";
-import { assertNotHeld } from "./hold";
+import { assertNotHeld, markReadyImage } from "./hold";
 import { assertOwnResources, type K8sResourceOwner, ownerLabels, ownerSelector } from "./ownership";
 import {
   buildImageOnlyPatch,
@@ -561,8 +562,11 @@ export async function applyK8s(
     await applyPlanned(manifest);
   }
   for (const manifest of sets) await applyPlanned(manifest);
-  for (const { metadata } of sets) {
-    await waitForStatefulSet(client, valid.namespace, metadata.name, options.wait);
+  for (const set of sets) {
+    const { name } = set.metadata;
+    await waitForStatefulSet(client, valid.namespace, name, options.wait);
+    const image = databaseImage(set);
+    if (image !== undefined) await markReadyImage(client, valid.namespace, name, image);
   }
   let releaseJobCompleted: string | undefined;
   if (valid.releaseJob !== undefined) {
