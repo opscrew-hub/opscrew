@@ -33,6 +33,7 @@ const RepoSchema = z.object({
   default_branch: z.string().min(1),
   private: z.boolean(),
   html_url: z.string().min(1),
+  ssh_url: z.string().optional(),
   empty: z.boolean().optional(),
 });
 const PullSchema = z.object({
@@ -140,6 +141,7 @@ function toRepoInfo(repo: z.infer<typeof RepoSchema>): GitPlatformRepoInfo {
     private: repo.private,
     visibility: repo.private ? "private" : "public",
     webUrl: repo.html_url,
+    ...(repo.ssh_url ? { sshUrl: repo.ssh_url } : {}),
   };
 }
 

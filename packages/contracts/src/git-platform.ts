@@ -56,6 +56,8 @@ export interface GitPlatformRepoInfo {
   private: boolean;
   visibility?: "public" | "private" | "internal";
   webUrl: string;
+  /** Where Git reaches it over SSH, as the platform says it; absent when it doesn't. */
+  sshUrl?: string;
 }
 
 /** A pull request (GitHub) or merge request (GitLab). */

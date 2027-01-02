@@ -239,6 +239,8 @@ export interface RepoInfo {
    * only `false` means they are off.
    */
   hasIssues?: boolean;
+  /** Where Git reaches it over SSH, when GitHub says. */
+  sshUrl?: string;
   /** Its name as GitHub writes it now (also after a rename), its numeric ids and its age. */
   identity?: RepoIdentity;
 }
@@ -340,6 +342,7 @@ const RepoSchema = z.looseObject({
   default_branch: z.string(),
   private: z.boolean(),
   has_issues: z.boolean().optional(),
+  ssh_url: z.string().optional(),
   permissions: z.looseObject({ push: z.boolean().optional() }).optional(),
   full_name: z.string().optional(),
   id: z.int().positive().optional(),
@@ -937,6 +940,7 @@ export class GitHubClient {
       private: data.private,
       canPush: data.permissions?.push ?? false,
       ...(data.has_issues === undefined ? {} : { hasIssues: data.has_issues }),
+      ...(data.ssh_url === undefined ? {} : { sshUrl: data.ssh_url }),
       ...(known ? { identity: { fullName, id, ownerId, createdAt } } : {}),
     };
   }

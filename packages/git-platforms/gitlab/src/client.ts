@@ -25,6 +25,7 @@ const ProjectSchema = z.looseObject({
   default_branch: z.string().nullable().optional(),
   visibility: z.enum(["public", "internal", "private"]).optional(),
   web_url: z.string(),
+  ssh_url_to_repo: z.string().optional(),
   empty_repo: z.boolean().optional(),
 });
 const NamespaceSchema = z.looseObject({ id: z.number() });
@@ -135,6 +136,7 @@ function toRepoInfo(project: z.infer<typeof ProjectSchema>): GitPlatformRepoInfo
     private: visibility !== undefined && visibility !== "public",
     ...(visibility === undefined ? {} : { visibility }),
     webUrl: project.web_url,
+    ...(project.ssh_url_to_repo ? { sshUrl: project.ssh_url_to_repo } : {}),
   };
 }
 

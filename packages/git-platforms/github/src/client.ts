@@ -85,6 +85,7 @@ export class GitHubPlatformClient implements GitPlatformClient {
       private: repo.private,
       visibility: repo.private ? "private" : "public",
       webUrl: `https://${remote.host}/${remote.fullPath}`,
+      ...(repo.sshUrl === undefined ? {} : { sshUrl: repo.sshUrl }),
     };
   }
 
