@@ -148,8 +148,16 @@ export async function recordPrivateAddress(
   const stage = balancerStage(plan);
   if (stage === undefined && plan.deployment.privateNetwork === undefined) return;
   const next = withJoined(plan, stage ?? "edge", outputs);
-  const before = JSON.stringify(plan.deployment.privateNetwork);
-  if (JSON.stringify(next.deployment.privateNetwork) !== before) await savePlan(session, next);
+  const network = next.deployment.privateNetwork;
+  if (network === undefined) return;
+  // A join that stopped halfway is over for a server that is gone, and goes on for another one.
+  const { joining = plan.deployment.privateNetwork?.joining, ...placed } = network;
+  const privateNetwork = {
+    ...placed,
+    ...(joining === undefined || joining === APP_SERVER ? {} : { joining }),
+  };
+  if (JSON.stringify(privateNetwork) === JSON.stringify(plan.deployment.privateNetwork)) return;
+  await savePlan(session, { ...next, deployment: { ...next.deployment, privateNetwork } });
 }
 
 /** One host plan of the new server, approved by its hash, as the move's others are. */
