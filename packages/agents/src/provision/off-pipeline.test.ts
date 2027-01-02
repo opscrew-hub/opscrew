@@ -15,7 +15,7 @@ import { setEnvironment } from "../environments/set";
 import { bareKey } from "../rotate/keys-files";
 import { FakeCloudRunnerHost } from "../runners/__fixtures__/cloud-host";
 import { RunnerHost } from "../runners/__fixtures__/own-host";
-import { pipelineGoneCheck, protectionStatusLines } from "../status/server-secrets";
+import { pipelineDrift, pipelineGoneCheck, protectionStatusLines } from "../status/server-secrets";
 import {
   createProject,
   createTestPhaseDeps,
@@ -290,7 +290,9 @@ const reported = async (w: World) => {
     services: w.services,
   });
   const lines = await protectionStatusLines(w.deps, plan, w.services);
-  return { check, status: lines.join("\n") };
+  const notes: string[] = [];
+  const drift = await pipelineDrift(w.deps, plan, w.services, notes);
+  return { check, status: lines.join("\n"), drift, notes };
 };
 
 const RUNNER = /runner/i;
@@ -357,6 +359,8 @@ describe.skipIf(!findExecutable("git"))("the move off the pipeline (123, FR-1230
       expect(during.status).toContain("so a push still starts it");
       expect(during.check).toMatchObject({ id: "pipeline-gone", status: "warn" });
       expect(during.check?.message).toContain("The protection isn't on yet");
+      expect(during.drift).toMatchObject([{ area: "server", restoredByProvision: true }]);
+      expect(during.drift[0]?.detail).toContain("so a push still starts it");
       expect(await exists(join(w.root, (await w.readPlan()).cicd.workflowPath))).toBe(true);
 
       delete w.refuse.title;
@@ -372,6 +376,7 @@ describe.skipIf(!findExecutable("git"))("the move off the pipeline (123, FR-1230
       const done = await reported(w);
       expect(done.status).toContain("No pipeline deploys prod");
       expect(done.check).toMatchObject({ id: "pipeline-gone", status: "pass" });
+      expect(done).toMatchObject({ drift: [], notes: [] });
     },
     120_000,
   );

@@ -31,7 +31,7 @@ import { stateHoldsNothing } from "../shared/infra-state";
 import { editedPipelineFiles, pipelineProblem } from "../shared/pipeline-set";
 import { leftPoolLine, unreadPoolLine } from "../shared/pool-record";
 import { appDeployed } from "../status/run";
-import { deploySecretsDrift } from "../status/server-secrets";
+import { deploySecretsDrift, pipelineDrift } from "../status/server-secrets";
 import { storageVolumeDrift } from "../storage-server/status";
 import { tuningDrift } from "../tuning";
 import { adoptionDrift } from "./adopted";
@@ -347,6 +347,8 @@ async function driftOf(
     services.remote === undefined ? undefined : { remote: services.remote },
     notes,
   );
+  // What is left of its old pipeline, when its user releases it (feature 123).
+  storeDiffs.push(...(await pipelineDrift(deps, plan, services, notes)));
   if (storeDiffs.length > 0) {
     host = { ...host, differences: [...(host?.differences ?? []), ...storeDiffs] };
   }

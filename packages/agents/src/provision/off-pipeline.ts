@@ -468,9 +468,19 @@ export interface ReachInput {
 export async function stillReachable(
   deps: PhaseDeps,
   plan: DeployPlan,
-  { services, host }: ReachInput,
+  input: ReachInput,
 ): Promise<string[]> {
-  if (!releasedByUser(plan)) return [];
+  const { left, unseen } = await reachLeft(deps, plan, input);
+  return unseen === undefined ? left : [...left, unseen];
+}
+
+/** {@link stillReachable}, with what OpsCrew couldn't see apart. */
+export async function reachLeft(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  { services, host }: ReachInput,
+): Promise<{ left: string[]; unseen?: string }> {
+  if (!releasedByUser(plan)) return { left: [] };
   const unknown: string[] = [];
   /** What `read` says; a read that fails or says nothing is one thing OpsCrew couldn't see. */
   const ask = async <T>(what: string, read: () => Promise<T | undefined>) => {
@@ -500,7 +510,7 @@ export async function stillReachable(
     (await keyStillHeld(deps)) ||
     (!(await heldKeyNoted(deps)) &&
       (names.length > 0 || (places ?? []).length > 0 || file === true));
-  return [
+  const left = [
     ...(names.length === 0
       ? []
       : [
@@ -511,8 +521,11 @@ export async function stillReachable(
       : [`the Git host still has deploy secrets: ${listText(places ?? [])}`]),
     ...(held ? ["the deploy key is still the one the old pipeline had or could open"] : []),
     ...(file === true ? [`${workflowPath} is still on ${branch}, so a push still starts it`] : []),
-    ...(unknown.length === 0 ? [] : [`OpsCrew couldn't see ${orText(unknown)}`]),
   ];
+  return {
+    left,
+    ...(unknown.length === 0 ? {} : { unseen: `OpsCrew couldn't see ${orText(unknown)}` }),
+  };
 }
 
 /** What {@link stillReachable} answers, as a text: whether the Git host's protection is on. */

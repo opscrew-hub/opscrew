@@ -12,7 +12,7 @@ import type { HostDifference } from "../drift/host";
 import { commandFlags } from "../environments/choice";
 import type { AgentSource } from "../provision/agent";
 import { type GitPlatformSetup, setupGitPlatform } from "../provision/git-platform";
-import { protectionText, stillReachable } from "../provision/off-pipeline";
+import { protectionText, reachLeft, stillReachable } from "../provision/off-pipeline";
 import { placeText } from "../provision/secrets";
 import {
   lookAtServerSecrets,
@@ -200,6 +200,30 @@ export async function hostCopiesCheck(
   } catch (error) {
     return unknown(deps.redactor.redact(errorText(error)));
   }
+}
+
+/**
+ * What came back, or was never taken away, of the pipeline of an app its user releases: a runner, a
+ * login at the Git host or the pipeline's file would let the Git host change what runs there again
+ * (feature 123). None for any other app.
+ */
+export async function pipelineDrift(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  services: ProvisionServices,
+  notes: string[],
+): Promise<HostDifference[]> {
+  const { left, unseen } = await reachLeft(deps, plan, { services });
+  if (unseen !== undefined) notes.push(`${unseen}.`);
+  if (left.length === 0) return [];
+  return [
+    {
+      area: "server",
+      title: "The Git host can't change what runs on the server",
+      detail: `The plan has no pipeline deploy the app, but ${left.join("; ")}. Provision takes away what is left, and merging its pull request the pipeline's file.`,
+      restoredByProvision: true,
+    },
+  ];
 }
 
 const LEFT_BESIDE =

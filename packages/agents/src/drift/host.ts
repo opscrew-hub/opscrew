@@ -66,6 +66,7 @@ import {
   APP_SERVER,
   type DeployPlan,
   linuxGsmOf,
+  releasedByUser,
   replicasOn,
   servicesOn,
 } from "@opscrew/plan-schema";
@@ -773,6 +774,7 @@ export function runtimeFileDetails(
   plan?: DeployPlan,
 ): string[] {
   const folder = appDirs(app).app;
+  const released = plan !== undefined && releasedByUser(plan);
   // No app folder at all is reported with the app's folders already.
   if (facts.dirs.find((dir) => dir.path === folder)?.kind !== "dir") return [];
   const out: string[] = [];
@@ -800,13 +802,13 @@ export function runtimeFileDetails(
     }
     if (wanted !== undefined && file.sha256 !== wanted) {
       out.push(
-        `${path} differs from what OpsCrew renders from opscrew/plan.yaml now: it was edited on the server, or the deploy workflow has not copied the current version yet. ${redeploy(plan)}`,
+        `${path} differs from what OpsCrew renders from opscrew/plan.yaml now: it was edited on the server, or ${released ? "no release has" : "the deploy workflow has not"} copied the current version yet. ${redeploy(plan)}`,
       );
     }
     if (secret && file.name !== ".env") {
       if (file.owner !== "deploy") {
         out.push(
-          `${path} is owned by ${file.owner ?? "?"}:${file.group ?? "?"}, so the deploy workflow (which logs in as deploy) may not be able to replace it. Run \`chown deploy:deploy ${path}\` as root on the server.`,
+          `${path} is owned by ${file.owner ?? "?"}:${file.group ?? "?"}, so ${released ? "a release" : "the deploy workflow"} (which logs in as deploy) may not be able to replace it. Run \`chown deploy:deploy ${path}\` as root on the server.`,
         );
       }
       if (!/^0?[0-7]00$/.test(file.mode ?? "")) {
@@ -1124,8 +1126,9 @@ export function containerDifferences(
       ? [
           {
             ...ofContainers,
-            detail:
-              "No container of the app exists on the server; the deploy workflow starts them on its next run.",
+            detail: releasedByUser(plan)
+              ? `No container of the app exists on the server. ${redeploy(plan)}`
+              : "No container of the app exists on the server; the deploy workflow starts them on its next run.",
           },
         ]
       : [];
