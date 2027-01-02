@@ -15,6 +15,7 @@ export * from "./crypt";
 export { readDeclared, withDeclaredFacts } from "./declared";
 export * from "./design";
 export { requireMailServerAvailable } from "./design/mail-server";
+export { releaseSummary } from "./design/no-runner";
 export { noWebCheckOf } from "./design/plan";
 export * from "./destroy";
 export * from "./dns";

@@ -644,6 +644,19 @@ describe("addEnvironment", () => {
     expect(await exists(staging.paths.files.requirements)).toBe(false);
   });
 
+  it("keeps the deploy secrets of a new environment without a runner on its server (123)", async () => {
+    const { staging } = await prodApp();
+    const promoted = await failure(
+      addEnvironment(staging, { answers: { from: "prod", runner: "none" } }),
+    );
+    expect(promoted.message).toContain("staging environment is promoted from prod");
+    const { design } = await addEnvironment(staging, {
+      answers: { from: "main", branch: "develop", runner: "none" },
+      design: { catalog: euCatalog() },
+    });
+    expect(design.plan.environment).toMatchObject({ runner: "none", secrets: "server" });
+  });
+
   it("designs this computer as the environment's target, without prod's domain", async () => {
     const { staging } = await prodApp();
     const { design } = await addEnvironment(staging, {

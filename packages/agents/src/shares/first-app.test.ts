@@ -155,6 +155,13 @@ describe("firstApp", () => {
     expect(error?.hint).toMatch(/opscrew retarget --finish/);
   });
 
+  it("refuses an app its user releases, which must be alone on its server (123)", async () => {
+    const plan = testPlan({ deployed: true, domain: "shop.example.com" });
+    const environment = { runner: "none", secrets: "server" };
+    const project = await withPlan(DeployPlanSchema.parse({ ...plan, environment }));
+    await refuses(project, /^"shop" is released from its owner's computer/);
+  });
+
   it("refuses a server whose public SSH is closed", async () => {
     const plan = closedPlan(withLaptop(testPlan({ deployed: true, domain: "shop.example.com" })));
     const project = await withPlan(plan);

@@ -1,0 +1,134 @@
+// Feature 123: an environment its user releases, set with `opscrew env set` (T12301, FR-12301).
+import { mkdir, readFile } from "node:fs/promises";
+import { dirname } from "node:path";
+import { OpsCrewError } from "@opscrew/core";
+import {
+  type DeployPlan,
+  DeployPlanSchema,
+  readArtifact,
+  writeArtifact,
+} from "@opscrew/plan-schema";
+import { describe, expect, it } from "vitest";
+import { deployJobPlace } from "../runners/words";
+import {
+  createTestPhaseDeps,
+  HOST_ENV,
+  hostTestPlan,
+  sharedPreviewTestPlan,
+  testPlan,
+} from "../testing";
+import { setEnvironment } from "./set";
+
+const NONE = { runner: { runner: "none" }, secrets: "server" } as const;
+
+async function failure(promise: Promise<unknown>): Promise<OpsCrewError> {
+  const error = await promise.then(
+    () => undefined,
+    (thrown: unknown) => thrown,
+  );
+  expect(error).toBeInstanceOf(OpsCrewError);
+  return error as OpsCrewError;
+}
+
+/** A project whose environment `name` has `plan`. */
+async function withPlan(
+  plan: DeployPlan = testPlan({ domain: "shop.example.com" }),
+  name = "prod",
+) {
+  const deps = await createTestPhaseDeps({ environment: name });
+  await writeArtifact("plan", deps.paths.files.plan, plan);
+  return deps;
+}
+
+/** `name` of the app of `beside`, with `plan`. */
+async function another(beside: { paths: { root: string } }, name: string, plan: DeployPlan) {
+  const deps = await createTestPhaseDeps({ root: beside.paths.root, environment: name });
+  await mkdir(dirname(deps.paths.files.plan), { recursive: true });
+  await writeArtifact("plan", deps.paths.files.plan, plan);
+  return deps;
+}
+
+/** `plan` as staging's, promoted from prod. */
+function promoted(plan: DeployPlan): DeployPlan {
+  return DeployPlanSchema.parse({
+    ...plan,
+    app: { ...plan.app, name: `${plan.app.name}-staging` },
+    environment: { name: "staging", deploySource: { from: "promote", source: "prod" } },
+  });
+}
+
+describe("setEnvironment --runner none (123)", () => {
+  it("sets it in one go with the deploy secrets, and takes a runner again later", async () => {
+    const deps = await withPlan();
+    await setEnvironment(deps, NONE);
+    const { environment } = await readArtifact("plan", deps.paths.files.plan);
+    expect(environment).toMatchObject({ runner: "none", secrets: "server" });
+    expect(environment).not.toHaveProperty("build");
+    await setEnvironment(deps, { runner: { runner: "server" } });
+    const back = await readArtifact("plan", deps.paths.files.plan);
+    expect(back.environment).toMatchObject({ runner: "server", secrets: "server" });
+  });
+
+  it("refuses it without the deploy secrets on the server, and a plan it can't go with", async () => {
+    const plan = testPlan({ domain: "shop.example.com" });
+    const deps = await withPlan();
+    const before = await readFile(deps.paths.files.plan, "utf8");
+    const alone = await failure(setEnvironment(deps, { runner: { runner: "none" } }));
+    expect(alone.code).toBe("INVALID_INPUT");
+    expect(alone.message).toContain("--runner none --secrets server");
+    expect(alone.message).toMatch(/Nothing was changed\.$/);
+    expect(await readFile(deps.paths.files.plan, "utf8")).toBe(before);
+
+    const tags = { enabled: true, release: false };
+    const tagged = await withPlan(
+      DeployPlanSchema.parse({ ...plan, cicd: { ...plan.cicd, deployTags: tags } }),
+    );
+    expect((await failure(setEnvironment(tagged, NONE))).message).toContain(
+      "cicd.deployTags.enabled must be false",
+    );
+    const built = { runner: { runner: "none", build: "runner" }, secrets: "server" } as const;
+    expect((await failure(setEnvironment(deps, built))).message).toContain(
+      "your own computer builds the image",
+    );
+  });
+
+  it("refuses an environment others are promoted from, and a promotion from it", async () => {
+    const deps = await withPlan();
+    const plan = await readArtifact("plan", deps.paths.files.plan);
+    const staging = await another(deps, "staging", promoted(plan));
+    const refused = await failure(setEnvironment(deps, NONE));
+    expect(refused.message).toContain("staging is promoted from prod");
+    expect(refused.hint).toContain("opscrew env set staging --from main --branch <branch>");
+    expect(await readArtifact("plan", deps.paths.files.plan)).toEqual(plan);
+    const itself = await failure(setEnvironment(staging, NONE));
+    expect(itself.message).toContain("staging environment is promoted from prod");
+
+    await writeArtifact(
+      "plan",
+      staging.paths.files.plan,
+      DeployPlanSchema.parse({
+        ...promoted(plan),
+        cicd: { ...plan.cicd, branch: "develop" },
+        environment: { name: "staging" },
+      }),
+    );
+    await setEnvironment(deps, NONE);
+    const back = await failure(setEnvironment(staging, { from: "prod" }));
+    expect(back.message).toContain("prod is released from your own computer");
+    expect(back.hint).toContain("--from main --branch <branch>");
+  });
+
+  it("refuses an environment whose server runs the previews", async () => {
+    const dev = await withPlan(hostTestPlan(), HOST_ENV);
+    await another(dev, "preview", sharedPreviewTestPlan());
+    const refused = await failure(setEnvironment(dev, NONE));
+    expect(refused.message).toContain(
+      "The previews of the preview environment run on dev's server",
+    );
+    expect(refused.hint).toContain("opscrew env remove preview");
+  });
+
+  it("names the user's own computer as the place it deploys from", () => {
+    expect(deployJobPlace("none", undefined)).toBe("your own computer, with `opscrew release`");
+  });
+});

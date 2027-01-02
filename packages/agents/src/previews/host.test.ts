@@ -292,6 +292,15 @@ describe("shareableHost", () => {
       'dev runs on the server OpsCrew created for "inventory", whose server it shares, and previews never run beside another app.',
     ],
     [
+      "an environment its user releases (123)",
+      DeployPlanSchema.parse({
+        ...hostTestPlan(),
+        environment: { ...hostTestPlan().environment, runner: "none", secrets: "server" },
+      }),
+      HOST_ENV,
+      'dev is released from your own computer (environment.runner "none")',
+    ],
+    [
       "nginx",
       DeployPlanSchema.parse({
         ...hostTestPlan(),

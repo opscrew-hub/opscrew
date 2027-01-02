@@ -170,7 +170,11 @@ export {
   consentToSharedSecrets,
   isSharedSecretsConsent,
 } from "./secrets-consent";
-export { SERVER_SECRETS_LIMITS, type ServerSecretsServices } from "./server-secrets";
+export {
+  SERVER_SECRETS_LIMITS,
+  type ServerSecretsServices,
+  serverSecretsLimits,
+} from "./server-secrets";
 export { isRemovalLiftRequest, removalConfirmPhrase } from "./servers";
 export { describeStackPlan, ROUTE_CHANGE_NOTE } from "./stack-plan";
 export {

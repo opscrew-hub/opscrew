@@ -20,6 +20,7 @@ import {
   likelyCloudflareZone,
   ownMachineField,
   type Requirements,
+  releasedByUser,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
@@ -269,7 +270,7 @@ function summary(input: SummaryInput, planFile: string): string[] {
 
 /**
  * `plan` served from home: `target.home` with `ipv4`, and the deploys on the server's runner
- * unless the plan has a runner machine (`runner: host`) or its Git host is one OpsCrew installs no
+ * unless the plan has a runner machine (`runner: host`), its user releases it (`runner: none`) or its Git host is one OpsCrew installs no
  * runner for: there the user's own agent pool or runner deploys (`cicd.pool`, `cicd.runnerLabels`).
  * @throws OpsCrewError `INVALID_INPUT` naming the field when the plan can't go with a server at
  * home (extra servers, a private network, no domain), before anything is written.
@@ -286,7 +287,7 @@ export function homePlan(
     ...plan,
     target: { ...target, home: { ipv4: home.ipv4 }, edge },
     environment:
-      field !== undefined || environment?.runner === "host"
+      field !== undefined || environment?.runner === "host" || releasedByUser(plan)
         ? environment
         : { ...environment, runner: "server" },
   });

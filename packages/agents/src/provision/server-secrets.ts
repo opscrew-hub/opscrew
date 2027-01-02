@@ -25,6 +25,7 @@ import {
   APP_SERVER,
   type DeployPlan,
   isCloudProvider,
+  releasedByUser,
   secretsOnServer,
 } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
@@ -57,13 +58,30 @@ import { readSecretsRecord } from "./secrets";
 import { platformScope } from "./shared-secrets";
 import type { ProvisionServices } from "./types";
 
+/** The limit that goes with the server's runner ({@link serverSecretsLimits}). */
+const RUNNER_LIMIT =
+  "It doesn't stop whoever can change what the server's runner runs, such as anyone who can push to the deployed branch: their job can read the same secrets on the server.";
+
 /** What keeping the deploy secrets on the app's server does and doesn't do, before the user chooses. */
 export const SERVER_SECRETS_LIMITS: readonly string[] = [
   "It stops anyone from reading the app's secrets in the Git host's storage, backups or settings.",
-  "It doesn't stop whoever can change what the server's runner runs, such as anyone who can push to the deployed branch: their job can read the same secrets on the server.",
+  RUNNER_LIMIT,
   "It doesn't keep them from another app on the same server: OpsCrew deploys every app there with the login deploy, so another app's deploy key, runner or repository can read them too.",
   "It doesn't undo what was at the Git host before: whoever read a secret there still knows it until you replace it.",
 ];
+
+/**
+ * {@link SERVER_SECRETS_LIMITS} as `plan`'s environment has them: without a runner (feature 123) no
+ * job can read the secrets there, but what its user releases can.
+ */
+export function serverSecretsLimits(plan: Pick<DeployPlan, "environment">): readonly string[] {
+  if (!releasedByUser(plan)) return SERVER_SECRETS_LIMITS;
+  return SERVER_SECRETS_LIMITS.map((limit) =>
+    limit === RUNNER_LIMIT
+      ? "It doesn't stop the code you release from reading them: each release runs on the server with these secrets."
+      : limit,
+  );
+}
 
 /** Where the Git host is asked which secrets it has, by their names. */
 export type ServerSecretsSource =
@@ -413,7 +431,7 @@ async function approveWrite(
     intro: [
       ...(write.intro ?? []),
       "The deploy secrets stay on the app's own server; the plan below names them without their values.",
-      ...SERVER_SECRETS_LIMITS,
+      ...serverSecretsLimits(plan),
     ],
     server: "the server",
     planOf: "the app's deploy secrets",

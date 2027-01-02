@@ -120,5 +120,6 @@ export function deployJobPlace(
 ): string {
   if (runner === "host") return `the runner machine ${machine}`;
   if (runner === "github") return pipelinePlace(cicd);
+  if (runner === "none") return "your own computer, with `opscrew release`";
   return `a runner on ${runner === "server" ? "the server" : "this computer"}`;
 }

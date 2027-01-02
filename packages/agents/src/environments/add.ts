@@ -353,6 +353,11 @@ export function environmentQuestions(
           hint: "a server OpsCrew creates or your own; GitHub then never connects to it over SSH",
         },
         { value: "local", label: "On a runner on this computer", hint: "this computer only" },
+        {
+          value: "none",
+          label: "Nowhere: I release it from my own computer",
+          hint: "no pipeline deploys, and its deploy secrets stay on its server; one server with this app alone on it",
+        },
         ...(machines.length > 0
           ? [
               {
@@ -829,12 +834,18 @@ export async function addEnvironment(
     },
     { provider: requirements.provider, deploySource },
   );
+  // Without a pipeline a release reads the deploy secrets from the server (feature 123).
+  const environment = {
+    deploySource,
+    ...runner,
+    ...(runner.runner === "none" ? { secrets: "server" as const } : {}),
+  };
   // What the Git host can't have, and what it needs, before anything is asked, reached or written.
   const requireGitHost = (tunnel: boolean) =>
     requireEnvironmentsGitHost(deps, {
       requirements,
       like: prodPlan,
-      environment: { deploySource, ...runner },
+      environment,
       tunnel,
       setFlags: options.design?.setFlags,
       command: `opscrew env add ${name}${app}`,
@@ -986,7 +997,7 @@ export async function addEnvironment(
   const design = await runDesign(deps, {
     ...options.design,
     ...(inspected !== undefined ? { ownServer: inspected } : {}),
-    environment: { deploySource, ...runner },
+    environment,
     ...(branch !== undefined ? { branch } : {}),
   }).catch(async (error: unknown) => {
     // Only the design shows that this computer can't build the image itself.

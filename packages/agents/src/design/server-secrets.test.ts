@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { SERVER_SECRETS_LIMITS } from "../provision/server-secrets";
 import { encryptedEnvSummary } from "./encrypted-env";
+import { releaseSummary } from "./no-runner";
 import { serverSecretsSummary } from "./server-secrets";
 
 const environment = { deploySource: { from: "main" as const }, runner: "server" as const };
@@ -12,6 +13,15 @@ describe("the design summary of deploy secrets on the app's server (122)", () =>
     for (const limit of SERVER_SECRETS_LIMITS) expect(lines).toContain(limit);
     expect(serverSecretsSummary({ environment })).toEqual([]);
     expect(serverSecretsSummary({})).toEqual([]);
+  });
+
+  it("says of an environment without a runner what stands in place of the runner's limit (123)", () => {
+    const none = { ...environment, runner: "none" as const, secrets: "server" as const };
+    const lines = serverSecretsSummary({ environment: none }).join("\n");
+    expect(lines).toContain("It doesn't stop the code you release from reading them");
+    expect(lines).not.toContain("the server's runner");
+    expect(releaseSummary({ environment: none }).join("\n")).toContain("No pipeline deploys");
+    expect(releaseSummary({ environment })).toEqual([]);
   });
 
   it("no longer says that the Git host holds the values OpsCrew makes", () => {

@@ -16,6 +16,7 @@ import { refuseMailServer } from "../shared/mail-server";
 import { refuseOnCloud } from "../shared/managed-cloud";
 import { requireBranch } from "./branches";
 import { refuseClusterPromotion } from "./cluster-promotion";
+import { requireNoDependents } from "./no-runner";
 import { type RunnerAnswer, withRunner } from "./runner";
 import { withDeploySource } from "./source";
 
@@ -112,7 +113,10 @@ export async function setEnvironment(
     const { encryptedFiles: _prevFiles, ...restEnv } = plan.environment;
     plan = { ...plan, environment: restEnv };
   }
-  if (settings.runner !== undefined) plan = await withRunner(paths, plan, settings.runner);
+  if (settings.runner !== undefined) {
+    plan = await withRunner(paths, plan, settings.runner, settings.secrets);
+    await requireNoDependents(paths, plan, "Nothing was changed.");
+  }
   const added = settings.encryptedFiles?.add ?? [];
   if (typeof settings.encryptedEnvFile === "string" || added.length > 0) {
     const current = plan.environment ?? {

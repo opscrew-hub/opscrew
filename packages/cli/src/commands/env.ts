@@ -9,8 +9,9 @@ import {
   listEnvironments,
   pipelineBuilds,
   previewRunnerRefusal,
+  releaseSummary,
   removeEnvironment,
-  SERVER_SECRETS_LIMITS,
+  serverSecretsLimits,
   setEnvironment,
 } from "@opscrew/agents";
 import {
@@ -264,6 +265,8 @@ function settingLine(
 ): string {
   const environment = plan.environment;
   if (changed === "runner") {
+    const released = releaseSummary(plan);
+    if (released.length > 0) return released.join("\n");
     const place = deployJobPlace(
       environment?.runner ?? "github",
       environment?.runnerHost?.name,
@@ -524,7 +527,7 @@ async function set(ctx: CliContext, name: string, flags: SetFlags) {
       ? []
       : [
           `The ${name} environment's deploy secrets stay on its own server, not at the Git host.`,
-          ...SERVER_SECRETS_LIMITS,
+          ...serverSecretsLimits(plan),
         ]),
     ...(hasEncryptedEnvFile
       ? [
@@ -575,8 +578,8 @@ function addRunnerOptions(command: Command): Command {
     .addOption(
       new Option(
         "--runner <where>",
-        "Where its deploy job runs: github (GitHub's machines, the default), server, local (this computer) or host (a runner machine of yours)",
-      ).choices(["github", "server", "local", "host"]),
+        "Where its deploy job runs: github (GitHub's machines, the default), server, local (this computer), host (a runner machine of yours) or none (no pipeline deploys: you release it from your own computer; `env set` takes it with --secrets server)",
+      ).choices(["github", "server", "local", "host", "none"]),
     )
     .option(
       "--runner-host <name>",
@@ -722,7 +725,7 @@ export function register(program: Command, ctx: CliContext): void {
     .addOption(
       new Option(
         "--secrets <where>",
-        "Where its deploy secrets are kept: server (on the app's own server, not at the Git host; needs --runner server)",
+        "Where its deploy secrets are kept: server (on the app's own server, not at the Git host; needs --runner server or none)",
       ).choices(["server"]),
     );
   addRunnerOptions(addAppOption(setting)).action((name: string, flags: SetFlags) =>
