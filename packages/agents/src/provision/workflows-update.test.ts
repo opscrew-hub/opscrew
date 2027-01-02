@@ -327,9 +327,10 @@ describe.skipIf(!findExecutable("git"))("updateWorkflows on a server with GitHub
     const result = await updateWorkflows(deps, { services: { github: project.github } });
     expect(result.prUrl).toBe(url);
     expect(deps.reporter.text()).not.toContain("[skip ci]");
-    const [update] = project.github.pullUpdates;
-    expect(update?.body).toContain("This pull request adds the deployment setup");
-    expect(update?.body).not.toContain("[skip ci]");
+    // The setup's own text still says it all: the new list is in the workflow it adds.
+    expect(pull?.body).toContain("This pull request adds the deployment setup");
+    expect(deps.reporter.text()).toContain("whose title and text already say what it changes");
+    expect(project.github.pullUpdates).toEqual([]);
   });
 
   it("writes no record on a plan-only run", async () => {
