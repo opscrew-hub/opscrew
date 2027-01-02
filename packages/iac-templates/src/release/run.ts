@@ -459,7 +459,8 @@ export function releaseBusyScript(plan: DeployPlan): string {
     "set -u",
     `if [ -e ${dir}/lock ] && ! flock -n ${dir}/lock true; then`,
     `  commit="$(head -n 1 ${dir}/run/commit 2> /dev/null || true)"`,
-    `  printf "release=%s\\n" "\${commit:--}"`,
+    // In double quotes: the shell of a rotation takes this script in single ones.
+    '  printf "%s\\n" "release=${commit:--}"',
     "else echo release=none; fi",
     "",
   ].join("\n");

@@ -190,7 +190,8 @@ npx opscrew rollback --list
 Nothing is built, so it is quick. Nothing is paused afterwards either, since no push deploys.
 
 The server keeps the image that runs and the one before it. **`docker image prune -a` on the server deletes the
-one a rollback needs.** When the image is gone, release that commit again:
+one a rollback needs.** After your first release that one is the pipeline's. Docker 28 and older, also when it
+was updated since, deletes that one even without `-a`. When the image is gone, release that commit again:
 
 ```bash
 npx opscrew release 3f2a1c9

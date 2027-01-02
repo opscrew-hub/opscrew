@@ -5322,7 +5322,8 @@ Do steps 1 to 10 with the 4 GB server, then steps 1 to 5 with the 2 GB one.
    `npx opscrew provision` goes on there.
 3. **Nothing is left.** Merge the pull request: it deletes the deploy workflow, and no deploy starts.
    `gh secret list` shows no deploy secret, GitHub's settings list no runner, and the deploy key has another
-   fingerprint. `npx opscrew verify` passes "The Git host can't change what runs on the server", and
+   fingerprint. The old one isn't in the deploy user's `~/.ssh/authorized_keys` on the server any more.
+   `npx opscrew verify` passes "The Git host can't change what runs on the server", and
    `npx opscrew drift` is clean.
 4. **A release.** `git pull`, change a text on the page, commit, and run `npx opscrew release --plan-only`, then
    `npx opscrew release`. The approval lists the new commits and files. With the 4 GB server it says that the
