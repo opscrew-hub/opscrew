@@ -18,6 +18,11 @@ a small root-owned program that starts the same release from a signed tag.
   bots, replays, mixed-up environments and rollbacks (research R5).
 - **D3, built on the server** (the founder, 2027-01-01), as an exception to 102's FR-10218 for `runner: none` only, with a builder
   that has a memory limit. An image from the host's build would undo the feature (research R2).
+- **D3a, or on the user's computer** (2027-01-01). Risk 1 said that these builds join the first version if common apps don't
+  fit on small servers, and they don't (research R9). `release` chooses by the server's free memory, and the user can say which.
+  The image travels as `docker save` into `docker load` over the pinned SSH login, and both sides compare its id. The build runs for
+  the server's architecture; where that differs from the computer's, `release` says that it is slow. The protection is the
+  same: the Git host commands neither machine.
 - **D4, the script:** a new renderer wraps `serverSteps` and `dockerBuildLines` into `opscrew/runtime/release.sh` (each
   environment's own folder outside prod), with a variant for an image that is only local. It runs as `deploy`, so files keep
   their owners.
@@ -48,7 +53,7 @@ a small root-owned program that starts the same release from a signed tag.
 
 1. 122.
 2. The rendered script with a local image, tested against today's deploy in containers on Linux.
-3. Wave 1: the build's limit, `release`, `rollback`, the move off the runner, the refusals.
+3. Wave 1 ([tasks.md](tasks.md)): the build's limit, `release`, `rollback`, the move off the runner, the refusals.
 4. The amendment, once the founder approves it. Then wave 2 with an ADR, and a review of its own by someone who tries to break it.
 
 ## Shared files
@@ -66,9 +71,7 @@ keys in `GitPlatformClient`. No dependency; `git` and the SSH client come from t
 
 ## Risks, the largest first
 
-1. **Small servers can't build.** Six tiny example apps needed 384 to 448 MB, and a server
-   with 2 GB has about 448 MB free beside a running app. An app of a usual size is measured before the build's limit is
-   set; if common apps don't fit, builds on the user's computer move into the first version.
+1. **Small servers can't build** (measured, research R9): a usual app needs about 2 GB free. So D3a.
 2. **Commands that rely on a pipeline** (research R3). One that is missed would fail halfway. A test lists every caller.
 3. **Something else as `deploy`.** FR-12302's check has to find each way in, the user's own runners included, which it can
    only find by looking for known services.
