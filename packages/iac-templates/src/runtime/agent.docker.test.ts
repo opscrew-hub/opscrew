@@ -493,6 +493,8 @@ describe.skipIf(reason !== undefined)("OpsCrew's agent on Docker", { timeout: 60
     writeProject(plan);
     writeFileSync(`${dir}/app.env`, `SECRET_KEY_BASE=${APP_SECRET}\n`);
     writeFileSync(`${dir}/db.env`, `POSTGRES_USER=app\nPOSTGRES_PASSWORD=${DB_PASSWORD}\n`);
+    // The start script opens its output's file before any `up`; Docker makes a folder of a missing one.
+    writeFileSync(`${dir}/.deploy-output`, "");
 
     uploadEnv = {
       OPSCREW_AGENT_URL: `wss://host.docker.internal:${port}${URL_PATH}`,
