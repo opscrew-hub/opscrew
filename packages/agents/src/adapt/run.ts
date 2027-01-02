@@ -1121,7 +1121,7 @@ async function pushAndOpen(ctx: PushContext): Promise<AdaptResult> {
         update: (number, text) =>
           github.updatePullRequest({ owner: repo.owner, repo: repo.repo, number, ...text }),
       },
-      { title: PULL_REQUEST_TITLE, body },
+      { title: PULL_REQUEST_TITLE, body, app: plan.app.name },
     );
     if (request === undefined) return done(`pushed ${branch}`);
     result.pullRequest = request;

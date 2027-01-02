@@ -10,11 +10,17 @@ import type {
 } from "@opscrew/contracts";
 import { isUserFacingError } from "@opscrew/core";
 import type { PhaseDeps } from "../context";
+import { reasonOf } from "../shared/errors";
 import { sameText, withOwnPart } from "./merge-text";
+import { isOwnTitle } from "./old-text";
 
 /** A pull request's title and OpsCrew's part of its text. */
 export interface ProposedText {
   title: string;
+  /** The app's name, which OpsCrew's own titles and older texts have in them. */
+  app: string;
+  /** The paths the pull request changes, by which an older text's list is told from the user's. */
+  paths?: readonly string[];
   body: string;
   /** Shorter forms of {@link body}, the longest first, for a host with less room. */
   shorter?: readonly string[];
@@ -35,6 +41,8 @@ export interface RequestPlace {
   phase?: PhaseName;
   /** The page to open one by hand, when the user says no. */
   byHand?: string;
+  /** The open one when the command chose its branch, for when the host no longer answers. */
+  known?: { number: number; url: string } | undefined;
   /** The open one from `head`. */
   find: () => Promise<OpenRequest | undefined>;
   create: (input: { title: string; body: string }) => Promise<{ number: number; url: string }>;
@@ -51,10 +59,6 @@ export interface RequestOutcome {
   /** False when the user said no. */
   approved: boolean;
 }
-
-/** How titles of OpsCrew's begin; any other one is the user's and stays. */
-const OWN_TITLE =
-  /^(?:OpsCrew: |Rotate the recovery copy's key$|Add OpsCrew deployment setup for )/;
 
 /** What ends a text that had to be cut. */
 const CUT =
@@ -89,9 +93,10 @@ function fitting(
   text: GitPlatformChangeRequestText,
 ): Written[] {
   const parts = [proposed.body, ...(proposed.shorter ?? [])];
+  const own = { app: proposed.app, paths: proposed.paths ?? [] };
   const write = (part: string): Written => ({
     part,
-    whole: withOwnPart(open, part, text.comments),
+    whole: withOwnPart(open, part, text.comments, own),
   });
   const all = parts
     .map(write)
@@ -135,14 +140,15 @@ async function send<T>(
   throw new Error("No text to send.");
 }
 
-type Deps = Pick<PhaseDeps, "approvals" | "audit" | "reporter">;
+type Deps = Pick<PhaseDeps, "approvals" | "audit" | "redactor" | "reporter">;
 
 /**
- * Opens the pull request of `place.head`, or brings the open one up to date with `describe`'s text
+ * Opens the pull request of `place.head`, or brings the open one up to date with `proposed`
  * (`undefined`: nobody can tell what the branch changes, so the open one keeps its text; a new one
- * gets `otherwise`'s). The open one is read again right before, so nothing the user wrote meanwhile
- * is lost; one whose whole text the host doesn't give is never written over. When title and text
- * already say it, nothing is asked or sent.
+ * gets `otherwise`'s). The branch is pushed by then, so an open one whose text can't be read or
+ * written only gets a warning. It is read right before the approval and again after it, so nothing
+ * the user wrote meanwhile is lost; one whose whole text the host doesn't give is never written
+ * over. When title and text already say it, nothing is asked or sent.
  */
 export async function proposeChangeRequest(
   deps: Deps,
@@ -150,11 +156,33 @@ export async function proposeChangeRequest(
   proposed: ProposedText | undefined,
   otherwise?: () => Promise<ProposedText>,
 ): Promise<RequestOutcome> {
-  const open = await place.find();
+  let open: OpenRequest | undefined;
+  try {
+    open = await place.find();
+  } catch (error) {
+    if (place.known === undefined) throw error;
+    deps.reporter.warn(notUpdated(deps, place, place.known.url, error));
+    return { request: place.known, created: false, approved: true };
+  }
   return open === undefined
     ? openRequest(deps, place, proposed ?? (await otherwise?.()))
     : updateRequest(deps, place, open, proposed);
 }
+
+/** That an open one keeps what it says. */
+const keptText = (place: RequestPlace, url: string) =>
+  `Pushed to the open ${place.noun} ${url}; its title and body stay as they were.`;
+
+/** {@link keptText} because the host didn't answer, or refused. */
+const notUpdated = (
+  deps: Pick<Deps, "redactor">,
+  place: RequestPlace,
+  url: string,
+  error: unknown,
+) =>
+  deps.redactor.redact(
+    `${keptText(place, url)} OpsCrew couldn't bring them up to date (${reasonOf(error)}), so the text may not name everything the ${place.noun} changes now.`,
+  );
 
 const audited = (
   deps: Deps,
@@ -198,6 +226,39 @@ async function openRequest(
   return { request, created: true, approved: true };
 }
 
+/** What an open pull request is to say, or that it says it already, or why it stays. */
+type Update =
+  | { state: "same" }
+  | { state: "stays"; why: string }
+  | { state: "changes"; title: string; texts: [Written, ...Written[]] };
+
+/** What bringing `open` up to date with `proposed` takes. */
+function updateOf(place: RequestPlace, open: OpenRequest, proposed: ProposedText): Update {
+  const { noun } = place;
+  if (open.body === undefined) {
+    return {
+      state: "stays",
+      why: `OpsCrew couldn't read its whole text, and writing a new one could delete words of yours, so the text may not name everything the ${noun} changes now.`,
+    };
+  }
+  const { body: now } = open;
+  const [first, ...shorter] = fitting(proposed, now, place.text);
+  if (first === undefined) {
+    return {
+      state: "stays",
+      why: `What is written there already leaves no room for what the ${noun} changes now.`,
+    };
+  }
+  // A title the user gave it stays.
+  const title =
+    open.title === undefined || open.title === "" || isOwnTitle(open.title, proposed.app)
+      ? proposed.title
+      : open.title;
+  return title === (open.title ?? title) && sameText(first.whole, now)
+    ? { state: "same" }
+    : { state: "changes", title, texts: [first, ...shorter] };
+}
+
 async function updateRequest(
   deps: Deps,
   place: RequestPlace,
@@ -205,48 +266,50 @@ async function updateRequest(
   proposed: ProposedText | undefined,
 ): Promise<RequestOutcome> {
   const { noun } = place;
-  const kept = `Pushed to the open ${noun} ${open.url}; its title and body stay as they were.`;
+  const kept = keptText(place, open.url);
   const unchanged = { request: open, created: false, approved: true };
   if (proposed === undefined) {
     deps.reporter.warn(kept);
     return unchanged;
   }
-  if (open.body === undefined) {
-    deps.reporter.warn(
-      `${kept} OpsCrew couldn't read its whole text, and writing a new one could delete words of yours, so the text may not name everything the ${noun} changes now.`,
-    );
+  /** Reports an update there is nothing to send for. */
+  const settled = (update: Exclude<Update, { state: "changes" }>) => {
+    if (update.state === "stays") deps.reporter.warn(`${kept} ${update.why}`);
+    else
+      deps.reporter.success(
+        `Pushed to the open ${noun} ${open.url}, whose title and text already say what it changes.`,
+      );
     return unchanged;
-  }
-  const { body: now } = open;
-  const texts = fitting(proposed, now, place.text);
-  if (texts.length === 0) {
-    deps.reporter.warn(
-      `${kept} What is written there already leaves no room for what the ${noun} changes now.`,
-    );
-    return unchanged;
-  }
-  // A title the user gave it stays.
-  const title =
-    open.title === undefined || open.title === "" || OWN_TITLE.test(open.title)
-      ? proposed.title
-      : open.title;
-  const [first] = texts as [Written, ...Written[]];
-  if (title === (open.title ?? title) && texts.some(({ whole }) => sameText(whole, now))) {
-    deps.reporter.success(
-      `Pushed to the open ${noun} ${open.url}, whose title and text already say what it changes.`,
-    );
-    return unchanged;
-  }
+  };
+  const asked = updateOf(place, open, proposed);
+  if (asked.state !== "changes") return settled(asked);
   const approval = await deps.approvals.request({
     kind: "pull-request",
-    title: `Update the open ${noun} ${open.url} to "${title}"`,
-    details: first.part,
+    title: `Update the open ${noun} ${open.url} to "${asked.title}"`,
+    details: asked.texts[0].part,
   });
   if (!approval.approved) {
     deps.reporter.warn(kept);
     return { request: open, created: false, approved: false };
   }
-  const request = await send(deps, texts, (body) => place.update(open.number, { title, body }));
+  let request: { number: number; url: string };
+  try {
+    // What the user wrote or ticked while the question waited stays too.
+    const latest = await place.find();
+    if (latest === undefined || latest.number !== open.number) {
+      deps.reporter.warn(
+        `Pushed, but the ${noun} ${open.url} is no longer open, so its title and body stay as they were.`,
+      );
+      return { created: false, approved: true };
+    }
+    const update = updateOf(place, latest, proposed);
+    if (update.state !== "changes") return settled(update);
+    const { title, texts } = update;
+    request = await send(deps, texts, (body) => place.update(open.number, { title, body }));
+  } catch (error) {
+    deps.reporter.warn(notUpdated(deps, place, open.url, error));
+    return unchanged;
+  }
   await audited(deps, place, "pull-request-update", request);
   deps.reporter.success(`Pushed to the open ${noun} ${open.url} and updated its title and body.`);
   return { request, created: false, approved: true };

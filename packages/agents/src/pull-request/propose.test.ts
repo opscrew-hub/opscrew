@@ -16,9 +16,15 @@ async function world(
     text?: GitPlatformChangeRequestText;
     approve?: boolean;
     max?: number;
+    /** What happens while the approval waits. */
+    meanwhile?: (world: { open: OpenRequest | undefined }) => void;
   } = {},
 ) {
-  const handler = new ScriptedApprovalHandler(() => o.approve !== false);
+  const host = { open: o.open };
+  const handler = new ScriptedApprovalHandler(() => {
+    o.meanwhile?.(host);
+    return o.approve !== false;
+  });
   const deps = await createTestPhaseDeps({ approvalHandler: handler });
   const sent: { title: string; body: string; update: boolean }[] = [];
   const tries: number[] = [];
@@ -35,7 +41,7 @@ async function world(
     base: "main",
     noun: "pull request",
     text: o.text ?? HTML,
-    find: async () => o.open,
+    find: async () => host.open,
     create: take(false),
     update: (_number, input) => take(true)(input),
   };
@@ -46,6 +52,7 @@ describe("proposeChangeRequest", () => {
   it("opens one with OpsCrew's part between markers, and asks with the part alone", async () => {
     const w = await world();
     const outcome = await proposeChangeRequest(w.deps, w.place, {
+      app: "shop",
       title: "OpsCrew: add A",
       body: "**What changes**\n- A",
     });
@@ -60,9 +67,9 @@ describe("proposeChangeRequest", () => {
   });
 
   it("sends nothing when the user says no", async () => {
-    for (const open of [undefined, { number: 7, url: URL, title: "OpsCrew: old", body: "" }]) {
+    for (const open of [undefined, { number: 7, url: URL, title: "OpsCrew: the runtime for shop", body: "" }]) {
       const w = await world({ approve: false, ...(open ? { open } : {}) });
-      const outcome = await proposeChangeRequest(w.deps, w.place, { title: "T", body: "B" });
+      const outcome = await proposeChangeRequest(w.deps, w.place, { app: "shop", title: "T", body: "B" });
       expect(outcome).toMatchObject({ created: false, approved: false });
       expect(w.sent).toEqual([]);
     }
@@ -70,18 +77,18 @@ describe("proposeChangeRequest", () => {
 
   it("asks and sends nothing when title and text already say it", async () => {
     const first = await world();
-    await proposeChangeRequest(first.deps, first.place, { title: "OpsCrew: a", body: "B" });
+    await proposeChangeRequest(first.deps, first.place, { app: "shop", title: "OpsCrew: update the deployment of shop", body: "B" });
     const body = (first.sent[0]?.body ?? "").replaceAll("\n", "\r\n");
-    const w = await world({ open: { number: 7, url: URL, title: "OpsCrew: a", body } });
-    const outcome = await proposeChangeRequest(w.deps, w.place, { title: "OpsCrew: a", body: "B" });
+    const w = await world({ open: { number: 7, url: URL, title: "OpsCrew: update the deployment of shop", body } });
+    const outcome = await proposeChangeRequest(w.deps, w.place, { app: "shop", title: "OpsCrew: update the deployment of shop", body: "B" });
     expect(outcome.request?.url).toBe(URL);
     expect(w.handler.requests).toEqual([]);
     expect(w.sent).toEqual([]);
   });
 
   it("never writes over a text the host didn't give whole, and names the pull request", async () => {
-    const w = await world({ open: { number: 7, url: URL, title: "OpsCrew: a" } });
-    await proposeChangeRequest(w.deps, w.place, { title: "OpsCrew: b", body: "B" });
+    const w = await world({ open: { number: 7, url: URL, title: "OpsCrew: update the deployment of shop" } });
+    await proposeChangeRequest(w.deps, w.place, { app: "shop", title: "OpsCrew: b", body: "B" });
     expect(w.sent).toEqual([]);
     expect(w.handler.requests).toEqual([]);
     expect(w.deps.reporter.text()).toContain(
@@ -91,12 +98,12 @@ describe("proposeChangeRequest", () => {
 
   it("keeps a title the user gave it", async () => {
     const w = await world({ open: { number: 7, url: URL, title: "Sign-in", body: "" } });
-    await proposeChangeRequest(w.deps, w.place, { title: "OpsCrew: b", body: "B" });
+    await proposeChangeRequest(w.deps, w.place, { app: "shop", title: "OpsCrew: b", body: "B" });
     expect(w.sent[0]?.title).toBe("Sign-in");
   });
 
   it("takes the longest form that fits beside the user's own words", async () => {
-    const proposed = { title: "T", body: long("a", 900), shorter: [long("b", 100), "- c"] };
+    const proposed = { app: "shop", title: "T", body: long("a", 900), shorter: [long("b", 100), "- c"] };
     const text: GitPlatformChangeRequestText = { maxLength: 4000, comments: "html", folds: false };
     const roomy = await world({ text });
     await proposeChangeRequest(roomy.deps, roomy.place, proposed);
@@ -111,7 +118,7 @@ describe("proposeChangeRequest", () => {
   it("cuts after a line, and says so, when even the shortest doesn't fit", async () => {
     const text: GitPlatformChangeRequestText = { maxLength: 1000, comments: "html", folds: false };
     const w = await world({ text });
-    await proposeChangeRequest(w.deps, w.place, { title: "T", body: long("a", 400) });
+    await proposeChangeRequest(w.deps, w.place, { app: "shop", title: "T", body: long("a", 400) });
     const body = w.sent[0]?.body ?? "";
     expect(body.length).toBeLessThanOrEqual(1000);
     expect(body).toMatch(/\n- a \d+\n\n\*This text is cut here/);
@@ -121,13 +128,14 @@ describe("proposeChangeRequest", () => {
   it("leaves a text alone that has no room for OpsCrew's", async () => {
     const text: GitPlatformChangeRequestText = { maxLength: 1000, comments: "html", folds: false };
     const w = await world({ text, open: { number: 7, url: URL, body: "x".repeat(990) } });
-    await proposeChangeRequest(w.deps, w.place, { title: "T", body: "- a" });
+    await proposeChangeRequest(w.deps, w.place, { app: "shop", title: "T", body: "- a" });
     expect(w.sent).toEqual([]);
     expect(w.deps.reporter.text()).toContain("leaves no room");
   });
 
   it("sends a shorter form once, then the shortest, when the host refuses it as too long", async () => {
     const proposed = {
+      app: "shop",
       title: "T",
       body: long("a", 400),
       shorter: [long("b", 200), long("c", 100), "- d"],
@@ -148,20 +156,114 @@ describe("proposeChangeRequest", () => {
       calls++;
       throw new OpsCrewError("COMMAND_FAILED", "GitHub answered 403: forbidden.");
     };
-    const proposed = { title: "T", body: long("a", 40), shorter: ["- b"] };
+    const proposed = { app: "shop", title: "T", body: long("a", 40), shorter: ["- b"] };
     await expect(proposeChangeRequest(w.deps, w.place, proposed)).rejects.toThrow("403");
     expect(calls).toBe(1);
   });
 
   it("keeps an open one's text when nobody can tell what changes, and describes the commit in a new one", async () => {
     const w = await world({ open: { number: 7, url: URL, body: "old" } });
-    await proposeChangeRequest(w.deps, w.place, undefined, async () => ({ title: "T", body: "B" }));
+    await proposeChangeRequest(w.deps, w.place, undefined, async () => ({ app: "shop", title: "T", body: "B" }));
     expect(w.sent).toEqual([]);
     const fresh = await world();
     await proposeChangeRequest(fresh.deps, fresh.place, undefined, async () => ({
+      app: "shop",
       title: "T",
       body: "this commit",
     }));
     expect(fresh.sent[0]?.body).toContain("this commit");
+  });
+
+  it("keeps what the user writes, ticks and retitles while the question waits", async () => {
+    const first = await world();
+    const part = { app: "shop", title: "OpsCrew: the runtime for shop", body: "- [ ] the pins" };
+    await proposeChangeRequest(first.deps, first.place, part);
+    const body = first.sent[0]?.body ?? "";
+    const open = { number: 7, url: URL, title: part.title, body };
+    const w = await world({
+      open,
+      meanwhile: (host) => {
+        host.open = {
+          ...open,
+          title: "Not before Monday",
+          body: `Ada has a question.\n\n${body.replace("[ ]", "[x]")}`,
+        };
+      },
+    });
+    await proposeChangeRequest(w.deps, w.place, { ...part, body: "- [ ] the pins\n- new" });
+    expect(w.sent).toHaveLength(1);
+    expect(w.sent[0]?.title).toBe("Not before Monday");
+    expect(w.sent[0]?.body).toContain("Ada has a question.");
+    expect(w.sent[0]?.body).toContain("- [x] the pins\n- new");
+  });
+
+  it("sends nothing to one that was merged while the question waited", async () => {
+    const w = await world({
+      open: { number: 7, url: URL, title: "OpsCrew: the runtime for shop", body: "" },
+      meanwhile: (host) => {
+        host.open = undefined;
+      },
+    });
+    const outcome = await proposeChangeRequest(w.deps, w.place, {
+      app: "shop",
+      title: "T",
+      body: "B",
+    });
+    expect(outcome).toEqual({ created: false, approved: true });
+    expect(w.sent).toEqual([]);
+    expect(w.deps.reporter.text()).toContain("is no longer open");
+  });
+
+  it("only warns when an open one can't be read or updated, since the branch is pushed", async () => {
+    const open = { number: 7, url: URL, title: "OpsCrew: the runtime for shop", body: "" };
+    const down = async () => {
+      throw new OpsCrewError("COMMAND_FAILED", "GitHub answered 502.");
+    };
+    const proposed = { app: "shop", title: "T", body: "B" };
+    const refused = await world({ open });
+    refused.place.update = down;
+    const unread = await world({ open });
+    unread.place.find = down;
+    unread.place.known = { number: 7, url: URL };
+    for (const w of [refused, unread]) {
+      const outcome = await proposeChangeRequest(w.deps, w.place, proposed);
+      expect(outcome).toMatchObject({ created: false, approved: true, request: { url: URL } });
+      expect(w.deps.reporter.lines.filter(({ level }) => level === "warn")).toEqual([
+        {
+          level: "warn",
+          message: `Pushed to the open pull request ${URL}; its title and body stay as they were. OpsCrew couldn't bring them up to date (GitHub answered 502), so the text may not name everything the pull request changes now.`,
+        },
+      ]);
+      expect(w.deps.audit.entries).toEqual([]);
+    }
+    // Nobody knows of an open one: whether to open one is a question for the user.
+    unread.place.known = undefined;
+    await expect(proposeChangeRequest(unread.deps, unread.place, proposed)).rejects.toThrow("502");
+  });
+
+  it("writes a note that is new although a shorter text says the rest already", async () => {
+    const proposed = {
+      app: "shop",
+      title: "OpsCrew: the runtime for shop",
+      body: "- a\n\n**Before merging:** a note",
+      shorter: ["- a"],
+    };
+    const first = await world();
+    await proposeChangeRequest(first.deps, first.place, { ...proposed, body: "- a", shorter: [] });
+    const body = first.sent[0]?.body ?? "";
+    const w = await world({ open: { number: 7, url: URL, title: proposed.title, body } });
+    await proposeChangeRequest(w.deps, w.place, proposed);
+    expect(w.sent[0]?.body).toContain("**Before merging:** a note");
+  });
+
+  it("keeps a title that was OpsCrew's until somebody changed it", async () => {
+    const title = "OpsCrew: update the deployment of shop, with the new sign-in";
+    const w = await world({ open: { number: 7, url: URL, title, body: "" } });
+    await proposeChangeRequest(w.deps, w.place, {
+      app: "shop",
+      title: "OpsCrew: the runtime for shop",
+      body: "B",
+    });
+    expect(w.sent[0]?.title).toBe(title);
   });
 });
