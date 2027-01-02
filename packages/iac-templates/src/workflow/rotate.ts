@@ -98,6 +98,9 @@ export const ROTATE_STATE = `${ROTATE_DIR}/state`;
 /** The hash of the last rotation that finished on the server. */
 export const ROTATE_FINISHED = `${ROTATE_DIR}/finished`;
 
+/** The hash of the last rotation that began to drop old values there (step 6): no undo from then on. */
+export const ROTATE_DROPPING = `${ROTATE_DIR}/dropping`;
+
 /** The app's env file in its folder on the app's server, as the deploy writes it. */
 const APP_ENV = "app.env";
 
@@ -613,7 +616,11 @@ export function renderRotateScript(
    * Step 6's first unit, before any `finish`: once it is done, an old value may be gone, so undo is
    * refused and a failure offers only to go on.
    */
-  const limit = push({ step: 6, what: "starting to drop the old values", lines: [] });
+  const limit = push({
+    step: 6,
+    what: "starting to drop the old values",
+    lines: [`printf '%s\\n' "$rot_hash" > ${ROTATE_DROPPING}`],
+  });
   steps.forEach((step, i) => {
     for (const command of step.finish) {
       push({

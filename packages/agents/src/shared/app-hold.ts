@@ -136,8 +136,8 @@ export async function takeHold(
     stopped?: boolean;
     /** What an app closed for maintenance (feature 107) stops, in words: no new hold is taken then. */
     refuseClosed?: string;
-    /** The sh test, in the app's folder, that refuses a new hold with these words. */
-    refuseNew?: { test: string; message: string; hint: string };
+    /** The sh test, in the app's folder, that refuses a new hold with these words (`kept`: its own too). */
+    refuseNew?: { test: string; message: string; hint: string; kept?: true };
   },
 ): Promise<HoldTaken> {
   /** One file written in one step. */
@@ -147,6 +147,8 @@ export async function takeHold(
     `mv -f "$tmp" ${file}`,
     `sync -f ${file} 2> /dev/null || true`,
   ];
+  const refuses =
+    o.refuseNew === undefined ? [] : [`  if ${o.refuseNew.test}; then echo refused; exit 76; fi`];
   const result = await underLock(
     deps,
     shell,
@@ -156,13 +158,12 @@ export async function takeHold(
       `if ${holdTest()}; then`,
       `  held=$(head -n 1 ${HOLD_FILE})`,
       `  case "$held" in ${ours(holder)}) said=ours ;; *) printf 'held %s\\n' "$held"; exit 76 ;; esac`,
+      ...(o.refuseNew?.kept === true ? refuses : []),
       "else",
       ...(o.refuseClosed === undefined
         ? []
         : [`  if ${closedTest()}; then echo closed; exit 76; fi`]),
-      ...(o.refuseNew === undefined
-        ? []
-        : [`  if ${o.refuseNew.test}; then echo refused; exit 76; fi`]),
+      ...refuses,
       ...[
         `mkdir -p "$(dirname ${HOLD_FILE})"`,
         ...write(HOLD_FILE, lineOf(holder, o.since)),

@@ -33,7 +33,7 @@ export class FakeHold {
     return `${input}${command}`.includes("app-control.read") ? ok(this.reading()) : undefined;
   }
 
-  /** Whether a script's test refuses a new hold (`takeHold`'s `refuseNew`). */
+  /** Whether a script's test refuses a hold (`takeHold`'s `refuseNew`). */
   refusesNew: (script: string) => boolean = () => false;
 
   private take(script: string): CommandResult {
@@ -46,7 +46,9 @@ export class FakeHold {
     if (this.line !== undefined && !ours) {
       return { exitCode: 76, stdout: `held ${this.line}\n`, stderr: "" };
     }
-    if (!ours && this.refusesNew(script)) return { exitCode: 76, stdout: "refused\n", stderr: "" };
+    // Before the script's `else`, the test also asks about its own hold.
+    const asks = !ours || (script.split("\nelse\n")[0] ?? "").includes("echo refused");
+    if (asks && this.refusesNew(script)) return { exitCode: 76, stdout: "refused\n", stderr: "" };
     this.stopped ??= /'(\{"stoppedAt"[^']+)'/.exec(script)?.[1];
     if (ours) return ok("ours\n");
     this.line = line;

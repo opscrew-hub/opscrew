@@ -121,13 +121,13 @@ class FakeServer {
   /** What the program that brings those copies to them says. */
   brings: CommandResult | Error = ok("The copy on web-9 runs this release now.\n");
   /** The next run of an action fails this way. */
-  readonly fail = new Map<string, { exitCode: number; stderr: string }>();
+  readonly fail = new Map<string, { exitCode: number; stderr: string; drops?: true }>();
   /** What the read-only look at what a rotation needs there finds: nothing missing by default. */
   needs: CommandResult = ok();
   private script = "";
   private approval: string | undefined;
   /** The rotation's state on this server. */
-  state: "none" | "begun" | "finished" = "none";
+  state: "none" | "begun" | "dropping" | "finished" = "none";
   /** The app's hold there, which `rotate.sh` takes, goes on under and ends too. */
   readonly hold: FakeHold;
   /** It doesn't answer over SSH when asked for the hold. */
@@ -140,9 +140,13 @@ class FakeServer {
     private readonly log: string[],
   ) {
     this.hold = new FakeHold((step) => log.push(`${name} ${step}`));
-    this.hold.refusesNew = (script) =>
-      script.includes("echo refused") &&
-      this.state === (script.includes("/finished") ? "finished" : "begun");
+    this.hold.refusesNew = (script) => {
+      const test = /if (.*); then echo refused/.exec(script)?.[1] ?? "";
+      const forward = this.state === "dropping" || this.state === "finished";
+      if (test.startsWith("grep -qsx")) return forward;
+      const began = this.state === "begun" || this.state === "dropping";
+      return test !== "" && began && !(test.includes("&& ! grep -qsx") && forward);
+    };
   }
 
   remote = (host: string): RemoteExec => ({
@@ -161,6 +165,9 @@ class FakeServer {
       if (this.silent) return { exitCode: 255, stdout: "", stderr: "timed out" };
       const answer = this.hold.answer(command, input);
       if (answer !== undefined) return answer;
+      if (input.includes("read how far the rotation got")) {
+        return ok(this.state === "dropping" || this.state === "finished" ? "forward\n" : "");
+      }
     }
     const starts = /^for s in ([^;\n]*); do/.exec(command);
     if (starts?.[1] !== undefined) {
@@ -251,13 +258,13 @@ class FakeServer {
     if (failure !== undefined) {
       this.fail.delete(action);
       if (action !== "undo") {
-        this.state = "begun";
+        this.state = failure.drops === true ? "dropping" : "begun";
         this.hold.line = mine;
       }
       return { exitCode: failure.exitCode, stdout: "", stderr: failure.stderr };
     }
     if (action === "undo") {
-      if (this.state === "finished") {
+      if (this.state === "finished" || this.state === "dropping") {
         return {
           exitCode: 1,
           stdout: "",
@@ -865,12 +872,14 @@ const markerOf = (template: string, revision: number) =>
 /** The repository's pipeline on the branch that deploys: as this version writes it, until changed. */
 function withPipeline(w: World, provider: HostRow[1]) {
   const since = PIPELINES[provider].checksHoldSince;
-  const repo: { pipeline: string | undefined } = {
+  const repo: { pipeline: string | undefined; fetchFails?: boolean } = {
     pipeline: since === undefined ? undefined : markerOf(since.template, since.revision),
   };
   const git = w.deps.runner;
   w.deps.runner = new ScriptedRunner((command, args) => {
-    if (args.includes("fetch")) return ok();
+    if (args.includes("fetch")) {
+      return repo.fetchFails === true ? { exitCode: 128, stdout: "", stderr: "denied" } : ok();
+    }
     if (!args.includes("show")) return git.run(command, args);
     return repo.pipeline === undefined
       ? { exitCode: 128, stdout: "", stderr: "fatal: path does not exist" }
@@ -1225,8 +1234,14 @@ describe("rotateServices at a Git host without a pause of its own (#775)", () =>
         const error = await failure(run());
         expect(error.message).toContain(says);
         expect(error.message).toContain("Nothing was changed.");
-        expect(error.hint).toContain("Run `opscrew provision");
+        expect(error.hint).toMatch(/^Run `opscrew provision/);
         expect(error.hint).toContain("run `opscrew rotate db` again");
+      }
+      // Whatever it read then may not be what is there now.
+      repo.fetchFails = true;
+      for (const pipeline of [markerOf(since.template, since.revision - 1), undefined]) {
+        repo.pipeline = pipeline;
+        expect((await failure(run())).hint).toMatch(/^`git fetch origin \S+` failed/);
       }
       expect(w.log).toEqual([]);
       expect(w.handler.requests).toEqual([]);
@@ -1348,7 +1363,7 @@ describe("a deploy that tries to write while the app is held (#775)", () => {
     const error = await failure(a.run());
     a.secrets().set = set;
     a.setBusy(false);
-    expect(error.message).toContain("no server was changed");
+    expect(error.message).toContain("this run changed no server");
     expect(a.w.servers.app.runs).toEqual([]);
   }
 
@@ -1377,6 +1392,25 @@ describe("a deploy that tries to write while the app is held (#775)", () => {
       expect((await generated(a.w)).dbPassword).toBe(a.w.old.dbPassword);
     });
 
+    it("refuses an undo before a secret changes once the old values are being dropped", async () => {
+      const a = await at(host);
+      a.w.servers.app.fail.set("rotate", { exitCode: 1, stderr: "stopped at step 6", drops: true });
+      await failure(a.run());
+      const stored = new Map(a.secrets());
+      // With the hold of the run before, and after someone removed it.
+      for (const line of [a.w.servers.app.hold.line, undefined]) {
+        a.w.servers.app.hold.line = line;
+        const error = await failure(a.run({ undo: true }));
+        expect(error.message).toContain("can't be undone. Nothing was changed.");
+        expect(error.hint).toBe("It only goes forward: run `opscrew rotate db` to finish it.");
+        expect(new Map(a.secrets())).toEqual(stored);
+      }
+      await a.run();
+      await expectWorks(a.w);
+      expect((await generated(a.w)).dbPassword).not.toBe(a.w.old.dbPassword);
+      expect(a.stored()).toBe(a.w.servers.app.appEnv);
+    });
+
     it("goes forward on the new values after an undo that didn't reach the server", async () => {
       const a = await at(host);
       a.w.servers.app.fail.set("rotate", { exitCode: 1, stderr: "stopped at step 3 of 6" });
@@ -1393,6 +1427,25 @@ describe("a deploy that tries to write while the app is held (#775)", () => {
 });
 
 describe("rotateServices when a step fails", () => {
+  it("goes forward when the app's server finished unnoted and another server's hold is gone", async () => {
+    const w = await world(splitStagingPlan());
+    w.servers.data.fail.set("finish", { exitCode: 1, stderr: "out of disk space", drops: true });
+    await failure(w.run(["db", "cache"]));
+    // As if the process had died before it noted that the app's server finished.
+    const file = pendingRotationFile(w.deps);
+    await writeFile(
+      file,
+      JSON.stringify({ ...JSON.parse(await readFile(file, "utf8")), step: "started" }),
+    );
+    w.servers.data.hold.line = undefined;
+    const error = await failure(w.run(["db", "cache"], { undo: true }));
+    expect(error.hint).toContain("only goes forward");
+    await w.run(["db", "cache"]);
+    expect(await pending(w)).toBeUndefined();
+    expect(w.servers.app.hold.line).toBeUndefined();
+    expect(w.servers.data.hold.line).toBeUndefined();
+  });
+
   it("keeps the values when GitHub refuses a secret, changes no server, and goes on when run again", async () => {
     const w = await world(splitStagingPlan());
     w.github.failSecret = "OPSCREW_STAGING_SERVICE_DB_ENV";
@@ -1450,8 +1503,19 @@ describe("rotateServices when a step fails", () => {
     const otherVersion = await failure(w.run(["db", "cache"]));
     expect(otherVersion.message).toContain("still runs on a start command from before");
     expect(otherVersion.hint).toBe(
-      "Put opscrew/ back as it was when the rotation began and use the same version of OpsCrew, then run `opscrew rotate db cache` again.",
+      "Put opscrew/ back as it was when the rotation began, then run `opscrew rotate db cache` to finish it or `opscrew rotate db cache --undo` to put the old values back.",
     );
+    // OpsCrew notes the version a rotation begins with; 0.2.18 and older did not.
+    const file = pendingRotationFile(w.deps);
+    const noted = await readFile(file, "utf8");
+    for (const version of ["0.3.1", undefined]) {
+      await writeFile(file, JSON.stringify({ ...JSON.parse(noted), version }));
+      const command = `npx opscrew@${version ?? "0.2.18"} rotate db cache`;
+      expect((await failure(w.run(["db", "cache"]))).hint).toContain(
+        `then run \`${command}\` to finish it or \`${command} --undo\` to put the old values back. It began with OpsCrew ${version ?? "0.2.18 or an older version"}`,
+      );
+    }
+    await writeFile(file, noted);
     w.servers.app.starts.set("cache", start);
 
     await w.run(["db", "cache"]);

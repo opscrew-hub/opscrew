@@ -102,6 +102,10 @@ describe.skipIf(!SH_AVAILABLE)("an operation's hold of the app", () => {
     s.write("finished", "");
     // The test refuses only a new hold.
     expect(await takeHold(deps, s.shell, plan, rotation, refuseNew)).toBe("ours");
+    // Unless it asks about its own too.
+    const kept = { ...options, refuseNew: { ...gone, kept: true as const } };
+    await expect(takeHold(deps, s.shell, plan, rotation, kept)).rejects.toThrow("finished");
+    expect(s.held()).toBe(`rotation ${rotation.what}\n`);
 
     const other = { ...rotation, what: "ab".repeat(31) };
     const refusal = await takeHold(deps, s.shell, plan, other, options).catch((e: unknown) => e);

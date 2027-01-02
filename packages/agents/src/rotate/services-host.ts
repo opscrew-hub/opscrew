@@ -12,8 +12,10 @@
  */
 import { durationText, HOLD_FILE, listText, OpsCrewError, realSleep } from "@opscrew/core";
 import {
+  appDir,
   DEPLOY_PAUSED_VARIABLE,
   deploySecretName,
+  ROTATE_DROPPING,
   ROTATE_FINISHED,
   ROTATE_STATE,
 } from "@opscrew/iac-templates";
@@ -47,6 +49,8 @@ export interface HeldRun {
   again: string;
   flags: string;
   undo: boolean;
+  /** An earlier run of it changed something. */
+  began: boolean;
   /** The app's server finished: it runs on the new values, and the rotation only goes forward. */
   switched: boolean;
   /** The servers it changes, the app's own first. */
@@ -143,7 +147,8 @@ export async function servicesHost(
       setSecretAt(deps, github, deploySecretPlace(plan, name), value, undefined, {
         fromServer: true,
       }),
-    settled: (run) => idle(run, "no server was changed: it may have read the secrets from before."),
+    settled: (run) =>
+      idle(run, "this run changed no server: it may have read the secrets from before."),
     whileHeld: async (run, window) => {
       let unchanged = false;
       const ready = () =>
@@ -252,7 +257,7 @@ async function heldHost(
     settled: async (run) => {
       // One that read the old secrets may not be listed yet.
       await sleep(LOOK_MS);
-      await idle(run, "It may have read the secrets from before, so no server was changed.");
+      await idle(run, "It may have read the secrets from before, so this run changed no server.");
     },
     whileHeld: async (run, window) => {
       const unchanged = "Nothing was changed.";
@@ -286,12 +291,13 @@ async function holdServers(
   const holder: Holder = { by: "rotation", what: hash, again: commandOf(run) };
   const mine: MoveShell[] = [];
   let earlier = false;
+  let { switched } = run;
   deps.reporter.step(`Holding ${plan.app.name}, so no deploy changes it meanwhile`);
   try {
     for (const shell of run.servers) {
       // Until it answers: one that fails halfway may hold already.
       mine.push(shell);
-      const refuseNew = refusalOf(run, shell.name);
+      const refuseNew = refusalOf({ ...run, switched }, shell.name);
       const taken = await takeHold(deps, shell, plan, holder, {
         since: "",
         flags,
@@ -304,16 +310,20 @@ async function holdServers(
       if (taken === "ours") {
         mine.pop();
         earlier = true;
-        continue;
+      } else {
+        await deps.audit.append({
+          kind: "remote-exec",
+          actor: "opscrew",
+          action: "hold the app for a credential rotation",
+          target: `${deps.paths.environment} server ${shell.name}`,
+          decision: "approved",
+          detail: `rotation ${hash}`,
+        });
       }
-      await deps.audit.append({
-        kind: "remote-exec",
-        actor: "opscrew",
-        action: "hold the app for a credential rotation",
-        target: `${deps.paths.environment} server ${shell.name}`,
-        decision: "approved",
-        detail: `rotation ${hash}`,
-      });
+      // It may have got further there than this computer noted: the other servers then only follow.
+      if (shell.name === APP_SERVER && run.began && !undo && !switched && run.servers.length > 1) {
+        switched = await onlyForward(shell, plan, run);
+      }
     }
     await ready();
   } catch (error) {
@@ -338,25 +348,46 @@ async function holdServers(
   }
 }
 
-/** What stops a new hold on `server`: the rotation is past the point where `run` may begin there. */
+/** The sh test, in the app's folder, of whether the rotation `hash` can no longer be undone there. */
+const forwardTest = (hash: string): string =>
+  `grep -qsx ${hash} ${ROTATE_DROPPING} ${ROTATE_FINISHED}`;
+
+/** Whether the app's server began to drop the old values, or finished: the rotation only goes forward. */
+async function onlyForward(shell: MoveShell, plan: DeployPlan, run: HeldRun): Promise<boolean> {
+  const read = await shell.remote.run("sh -s", {
+    input: `# opscrew: read how far the rotation got\ncd ${appDir(plan)}\nif ${forwardTest(run.hash)}; then echo forward; fi\n`,
+    timeoutMs: 60_000,
+  });
+  if (read.exitCode === 0 && read.timedOut !== true) return read.stdout.trim() === "forward";
+  throw new OpsCrewError(
+    "COMMAND_FAILED",
+    `Could not read on ${serverWords(shell.name)} how far the rotation got`,
+    { hint: `Check that the server answers, then run \`${commandOf(run)}\` again.` },
+  );
+}
+
+/** What stops a hold on `server`: the rotation is past the point where `run` may go on there. */
 function refusalOf(
   { hash, again, undo, switched }: HeldRun,
   server: string,
-): { test: string; message: string; hint: string } | undefined {
+): NonNullable<Parameters<typeof takeHold>[4]["refuseNew"]> | undefined {
   const where = serverWords(server);
-  // Every deploy since then had the new secrets, and going on is the only way left.
-  if (switched) return undefined;
-  if (!undo) {
+  if (undo) {
+    if (server !== APP_SERVER) return undefined;
+    // Asked before the first secret changes, also when an earlier run's hold is still there.
     return {
-      test: `grep -qs '^${hash} ' ${ROTATE_STATE}`,
-      message: `This rotation's hold on ${where} (${HOLD_FILE} in the app's folder) is gone, so a deploy may have changed the app since the rotation stopped. Nothing more was changed.`,
-      hint: `Put the old values back with \`${again} --undo\`, then rotate again.`,
+      test: forwardTest(hash),
+      message: `This rotation dropped old values on ${where} or began to, so it can't be undone. Nothing was changed.`,
+      hint: `It only goes forward: run \`${again}\` to finish it.`,
+      kept: true,
     };
   }
-  if (server !== APP_SERVER) return undefined;
+  // Every deploy since then had the new secrets, and going on is the only way left.
+  if (switched) return undefined;
+  const began = `grep -qs '^${hash} ' ${ROTATE_STATE}`;
   return {
-    test: `[ "$(cat ${ROTATE_FINISHED} 2> /dev/null)" = ${hash} ]`,
-    message: `This rotation finished on ${where}, and its old values no longer work, so it can't be undone. Nothing was changed.`,
-    hint: `It only goes forward: run \`${again}\` to finish it.`,
+    test: server === APP_SERVER ? `${began} && ! ${forwardTest(hash)}` : began,
+    message: `This rotation's hold on ${where} (${HOLD_FILE} in the app's folder) is gone, so a deploy may have changed the app since the rotation stopped. Nothing more was changed.`,
+    hint: `Put the old values back with \`${again} --undo\`, then rotate again.`,
   };
 }

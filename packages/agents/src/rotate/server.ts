@@ -123,6 +123,7 @@ import {
 } from "./values";
 import {
   ADDON_ROTATION_HASH,
+  asItBegan,
   beganElsewhere,
   dropPendingRotation,
   forgetPlannedRotation,
@@ -385,11 +386,6 @@ export async function startStates(
   return states;
 }
 
-/** How to go on with a rotation that began with another plan or version of OpsCrew. */
-function asItBegan(again: string): string {
-  return `Put opscrew/ back as it was when the rotation began and use the same version of OpsCrew, then run \`${again}\` again.`;
-}
-
 /**
  * Refuses, before any change, a rotated service that does not run on its server while the
  * rotation has not `begun` (one that began goes on, and its switch starts the service again;
@@ -402,9 +398,10 @@ async function requireCurrentStarts(
   plan: DeployPlan,
   runs: readonly ServerRun[],
   hosts: ReadonlyMap<string, RotateHost>,
-  rotation: { again: string; flags: string; begun: boolean },
+  rotation: { again: string; flags: string; step: PendingRotation["step"] | undefined },
 ): Promise<void> {
-  const { again, flags, begun } = rotation;
+  const { again, flags, step } = rotation;
+  const begun = step !== undefined;
   for (const run of runs) {
     // A standby's step changes only its env file: nothing in its container is read or changed.
     const services = [
@@ -438,7 +435,7 @@ async function requireCurrentStarts(
         {
           // Provision refuses while a rotation is unfinished.
           hint: begun
-            ? asItBegan(again)
+            ? await asItBegan(deps, again, step, "opscrew/")
             : `Run \`opscrew provision${flags}\` and let its deploy finish, which starts ${service.name} on its new start command, then run \`${again}\` again.`,
         },
       );
@@ -1362,7 +1359,11 @@ async function runRotation(
   const hosts = new Map<string, RotateHost>();
   for (const run of runs) hosts.set(run.server, await rotateHost(deps, plan, run.server, options));
   if (options.undo !== true) {
-    await requireCurrentStarts(deps, plan, runs, hosts, { again, flags, begun });
+    await requireCurrentStarts(deps, plan, runs, hosts, {
+      again,
+      flags,
+      step: begun ? reused?.step : undefined,
+    });
   }
   // One that began finds its own state and hold there, which its rotate.sh goes on from.
   if (options.undo !== true && !begun && readsAppEnv(plan)) {
@@ -1450,12 +1451,17 @@ async function runRotation(
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `The rotation of ${listText(named)} began under another plan (the plan, its servers or the version of OpsCrew changed since), and its servers hold that rotation's state. Nothing was changed.`,
-      { hint: asItBegan(again) },
+      { hint: await asItBegan(deps, again, reused.step, "opscrew/") },
     );
   }
   const from = reused?.step ?? "planned";
   // Kept before the approval, so a run approved by the hash shown reuses the same values.
-  const pending: PendingRotation = { ...values, hash, step: from };
+  const pending: PendingRotation = {
+    ...values,
+    hash,
+    step: from,
+    version: from === "planned" ? deps.version : reused?.version,
+  };
   await keepPendingRotation(deps, pending);
   const rotation: Rotation = {
     deps,
@@ -1475,6 +1481,7 @@ async function runRotation(
       again,
       flags,
       undo: options.undo === true,
+      began: from !== "planned",
       switched: from === "switched",
       servers: [...hosts.values()].map(({ shell }) => shell),
       unseen: look.unseenDeploy !== undefined,
