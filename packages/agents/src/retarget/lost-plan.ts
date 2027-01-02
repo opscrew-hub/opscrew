@@ -63,11 +63,20 @@ export function lostPlanCheck(
   const from = moveOf(session).from.target;
   const created = isCloudProvider(from.provider);
   const where = isCloudProvider(from.provider) ? destroyTexts(from.provider).console : "";
+  // What serves the visitors now is never to be looked for in a console, let alone deleted there.
+  const balanced = planBounded({
+    lead: "The plan for the new server would also change what your other servers serve your visitors through, so OpsCrew stopped. Nothing was changed.",
+    change: (c, planJson) => {
+      const around = bounds === undefined ? undefined : balancerChange(c, planJson, bounds);
+      return around ?? true;
+    },
+    move: () => true,
+    hint: `Delete nothing at your provider: your app needs it. opscrew/plan.yaml says something else of the load balancer, the domain or another server than the last \`opscrew provision\` applied. Put that back, then run \`${RUN_COMMAND}\` again, and change it after the move's \`--finish\`. ${hint}`,
+  });
   const bounded = planBounded({
     lead: "The plan for the new server would also change, replace or delete what may still exist, so OpsCrew stopped. Nothing was changed.",
     change: (c, planJson) => {
-      const around = bounds === undefined ? undefined : balancerChange(c, planJson, bounds);
-      if (around !== undefined) return around;
+      if (bounds !== undefined && balancerChange(c, planJson, bounds) === true) return true;
       if (c.action === "create") return true;
       const own = c.address.startsWith(APP_MODULE);
       // A server there before the new one is made could only be the lost one.
@@ -87,6 +96,7 @@ export function lostPlanCheck(
       : hint,
   });
   return (saved) => {
+    balanced(saved);
     bounded(saved);
     if (!made) requireServerCreated(session, saved.changes);
   };
