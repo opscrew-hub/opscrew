@@ -1012,6 +1012,9 @@ npx opscrew retarget --to <the same provider> --server-lost app
   they don't all run the same one, the approval says which the new server starts with.
 - **What was on the lost server:** a part of your app that needs its database or cache gives errors until
   it runs again on the new server. Then your other servers are deployed once more, to use it there.
+- **Another web server lost too?** [Give it up](split-placement.md#when-an-extra-server-is-lost) first, then run
+  this: the same plan takes it out of the load balancer.
+- **While a canary runs,** the move is refused: run `npx opscrew canary abort` first.
 - **When the load balancer was only being turned on,** or off, your domain still led to the lost server,
   so the move changes the DNS records as it does without a load balancer.
 
