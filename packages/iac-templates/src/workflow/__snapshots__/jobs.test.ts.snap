@@ -612,13 +612,20 @@ jobs:
           set -u
           if [ ! -d "$APPS_DIR"/shop/.values.before ]; then exit 4; fi
           cd "$APPS_DIR"/shop || exit 1
+          if [ ! -s .values.before/run ]; then exit 4; fi
           if [ -z "\${1:-}" ] || [ "$(cat .values.before/run 2> /dev/null)" != "$1" ]; then exit 3; fi
           size_of() { echo $(($(wc -c < "$1"))); }
           cut_to() { dd if=/dev/null of="$1" bs=1 seek="$2" 2> /dev/null; }
           reserve() {
             _had="$(size_of "$2")"
             _more=$(($(size_of "$1") - _had))
-            if [ "$_more" -le 0 ] || head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi
+            if [ "$_more" -le 0 ]; then return 0; fi
+            case "$2" in
+              *mask.re)
+                if [ "$_more" -lt 4 ]; then _more=4; fi
+                if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+              *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+            esac
             cut_to "$2" "$_had"
             return 1
           }
@@ -683,7 +690,13 @@ jobs:
           reserve() {
             _had="$(size_of "$2")"
             _more=$(($(size_of "$1") - _had))
-            if [ "$_more" -le 0 ] || head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi
+            if [ "$_more" -le 0 ]; then return 0; fi
+            case "$2" in
+              *mask.re)
+                if [ "$_more" -lt 4 ]; then _more=4; fi
+                if _fill="$(head -c $((_more - 4)) /dev/zero | tr "\\000" "|")" && printf "%s" "(?:$_fill)" >> "$2"; then return 0; fi ;;
+              *) if head -c "$_more" /dev/zero | tr "\\000" "\\n" >> "$2"; then return 0; fi ;;
+            esac
             cut_to "$2" "$_had"
             return 1
           }
