@@ -721,13 +721,15 @@ npx opscrew env set staging --branch staging                   # on each push to
 npx opscrew env set staging --runner host --runner-host home   # its deploy job on your runner machine
 npx opscrew env set staging --runner host --build runner       # and its image built there too
 npx opscrew env set staging --runner github                    # back to GitHub's machines
+npx opscrew env set staging --runner none --secrets server     # no pipeline: you release it yourself
 ```
 
 Each change is written to the environment's plan and checked like the answers of `env add` (a
 runner machine's CPU against the server's, for example). Nothing else changes until
 `npx opscrew provision --env staging`, which shows the workflow change, and the runner machine's
 host plan, before it asks. `--runner-host` and `--build` go with `--runner`; without `--build`, an
-environment that builds on its runner keeps doing so when the new runner can build.
+environment that builds on its runner keeps doing so when the new runner can build. With `--runner none`
+no push deploys: [you release each version](releases-from-your-computer.md).
 
 ## Removing an environment
 

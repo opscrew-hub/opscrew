@@ -25,6 +25,10 @@ plan):
 - [CAA records and the zone's minimum TLS version](tls-and-caa.md);
 - your own [proxy rules](reverse-proxy.md#your-own-rules), checked before they go live.
 
+**Between your Git host and your server:** whoever can change the pipeline can change what runs. To stop that,
+[release from your own computer](releases-from-your-computer.md), or at least keep the
+[deploy secrets on your server](server-secrets.md).
+
 **For the app's services:** every database and cache OpsCrew runs gets a generated password,
 [Valkey](https://valkey.io/) included, and every service is reachable only from the app's own containers. A service on a
 [server of its own](split-placement.md) answers only the app's servers, over the app's private

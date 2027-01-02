@@ -241,6 +241,9 @@ After [a rollback](rollback.md) the last line says since when the deploys are pa
 that the environment runs another image than the pinned one. When GitHub can't be read, `status`
 shows the last rollback this computer recorded instead.
 
+Where [you release the app yourself](releases-from-your-computer.md#see-what-runs), only the server is asked, and
+`status` also shows the last release when it failed.
+
 ### The scheduled check
 
 When the [scheduled check](alerts.md) is on, `status` also reads its state from GitHub:

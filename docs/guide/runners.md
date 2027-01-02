@@ -3,7 +3,8 @@
 This page describes GitHub's runners; [GitLab, Forgejo, and Gitea
 runners](#gitlab-forgejo-and-gitea-runners) says what differs there.
 
-Each environment's deploy job can run in one of four places. By default the image is built on
+Each environment's deploy job can run in one of four places, or nowhere: you can also
+[release from your own computer, without a pipeline](releases-from-your-computer.md). By default the image is built on
 [GitHub](https://github.com/)'s machines; an environment can also build it on its own runner (see
 [Builds on your own hardware](#builds-on-your-own-hardware)).
 
@@ -13,6 +14,7 @@ Each environment's deploy job can run in one of four places. By default the imag
 | `server` | on a runner OpsCrew installs on the server itself | a server OpsCrew creates ([any cloud provider](index.md#where-your-app-runs)) or [one you already have](own-server.md) |
 | `local` | on a runner on your computer, while you run it | an environment [on your computer](localhost.md) |
 | `host` | on a [runner machine](#runner-machines) of yours: a home server, a spare PC or a VM, which reaches your server over SSH | a server OpsCrew creates or one you already have |
+| `none` | nowhere: [you release each version yourself](releases-from-your-computer.md), and the Git host can't change what runs | a server OpsCrew creates or one you already have |
 
 Choose it when you add an environment (`npx opscrew env add staging --runner server`), change it
 with `npx opscrew env set staging --runner <where>`, then run `npx opscrew provision --env staging`,
