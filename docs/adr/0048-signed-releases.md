@@ -114,19 +114,33 @@ Those that give a server a key for one repository that only reads, added through
   with what the plan saw. A clock that nobody keeps right, a key that can only run one command, and where sshd takes keys that OpsCrew
   can't see are named in the plan.
 - **A change of the keys is never refused for that,** and asks the Git host nothing: the repository's address and the host's SSH key
-  come from the server's own files. A stolen key has to go at once, also when the host is off or is the thief's. The plan then says what
+  are the approved ones in the plan. A stolen key has to go at once, also when the host is off or is the thief's. The plan then says what
   isn't in order.
 - **A test signature first.** Git itself signs a tag on this computer, in a throwaway repository with the project's own settings, and it
   is checked with the settings that the server uses. An installation needs one by a key of the plan. A key of another person's
   can't be tried here, so the approval names it.
-- **The deployment's id is recorded in the plan** (`deployment.signedReleases.id`) before the server has anything. So another
-  computer can sign for it, and a setting that somebody deleted from the plan is still taken off the server. Every installation has a new
+- **The plan records the deployment** (`deployment.signedReleases`: its id, the repository's address and the host's SSH keys) before the
+  server has anything. So another computer can sign for it, `drift` and `secure` see when the server's files aren't what was approved, and
+  a setting that somebody deleted from the plan is still taken off the server. Every installation has a new
   id and starts at number 0: a second period on the same server, and a server that was built anew, too.
 - **The number comes last.** An installation that stops anywhere leaves a program that releases nothing, and the next run goes on.
 - **The Git host's half is found by its title.** The read key is added once the server has made it, and the key of a server before it
   goes. When the host can't remove a key, its private half is gone already, and the next run tries again.
 - **Ending it comes first in a provision** whose plan has the setting no more, before a runner could come back, and first when the app
   is removed.
+
+### D9. Signing one, and following it
+
+- **The same list and approval as `opscrew release`,** also bound to the number, the deployment's id and the keys. Then the user's own
+  Git signs the tag. The command checks it with the server's settings before it pushes it, and the audit log has it before the push.
+- **The next number** is above the last one the server tried and every number at the Git host and here. A tag more than 1,000 above the
+  others counts for nothing there: whoever can push one could otherwise use up the numbers.
+- **It is followed by its number and its commit.** The tag's id isn't one of a kind: text after the signature gives the same signed release
+  another id.
+- **A push that failed keeps the tag** on the computer, and the same command pushes it again without a new signature while it is good.
+- **Without a way to the server** the command lists what changed since the last signed release it has, signs, pushes, and says where to look.
+- **A rollback** names a commit like any release. The server starts the image it still has of it, or builds it again, and the database stays
+  as it is: a tag that could restore a snapshot would make a stolen key able to throw data away without a login.
 
 ## Consequences
 
