@@ -34,6 +34,13 @@ export function isSwarmAutoscaleOnly(plan: {
   return Object.entries(obj).every(([k, v]) => k === "swarmAutoscale" || v === undefined);
 }
 
+/**
+ * The path a provider's load balancer asks on the port its visitors use, where it can't check another
+ * one (126, D2). It is OpsCrew's own: kamal-proxy answers it, and an app behind such a balancer never
+ * gets a request for it.
+ */
+export const BALANCER_CHECK_PATH = "/.opscrew/balancer-check";
+
 /** A device's name on an app's network (`network.devices[].name`). */
 export const DeviceNameSchema = z
   .string()
@@ -994,6 +1001,23 @@ export function checkPlacement(plan: PlacementFields, ctx: z.RefinementCtx): voi
             issue(
               ["infra", "stateEncryption"],
               `must be true ${why}; remove it, or use scaling.loadBalancer.kind "edge"`,
+            );
+          }
+        }
+        const healthPath = plan.app.healthPath;
+        if (cap.checkPort === "traffic" && healthPath !== undefined) {
+          if (`${healthPath}/`.startsWith(`${BALANCER_CHECK_PATH}/`)) {
+            issue(
+              ["app", "healthPath"],
+              `is a path OpsCrew keeps for the load balancer's own check on "${plan.target.provider}", so the app never gets a request for it; give the app's health check another path`,
+            );
+          } else if (
+            plan.scaling.autoscale === undefined &&
+            !/^\/[A-Za-z0-9._~/-]*$/.test(healthPath)
+          ) {
+            issue(
+              ["app", "healthPath"],
+              `can hold only letters, digits and . _ ~ / - with a managed load balancer on "${plan.target.provider}", whose check OpsCrew answers for the app; use a path without a query`,
             );
           }
         }

@@ -45,12 +45,12 @@ import {
   APP_COPY_HEALTH_GATE_PORT,
   APP_COPY_PROXY_PORT,
   allocateLoadBalancerPrivateIps,
+  balancerCheck,
   type LoadBalancerStage,
   loadBalancerCertificateName,
   loadBalancerFacts,
   siteHosts,
   usesManagedLoadBalancer,
-  usesProviderBalancerGate,
 } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
@@ -154,7 +154,8 @@ export function uploadsCertificate(plan: DeployPlan): boolean {
 
 /**
  * Health-check gate cutover stage for `plan` (Feature 112, L8):
- * - `undefined` when the plan does not combine a provider LB with kept-server web autoscaling;
+ * - `undefined` when the plan does not combine a provider LB with kept-server web autoscaling, and
+ *   where the balancer checks the visitors' port (126, D2), which has the gate from the start;
  * - `"prepare"` when adding autoscaling to an ALREADY-ACTIVE provider LB whose gate has not yet
  *   been published by a deploy (keeps the live LB probing `:18090` while firewalls and Compose
  *   publish `:18091`, preventing any downtime);
@@ -164,7 +165,7 @@ export function uploadsCertificate(plan: DeployPlan): boolean {
 export function loadBalancerHealthGateStageForRun(
   plan: DeployPlan,
 ): LoadBalancerHealthGateStage | undefined {
-  if (!usesProviderBalancerGate(plan)) return undefined;
+  if (balancerCheck(plan) !== "own") return undefined;
   const recorded = plan.deployment.loadBalancer;
   if (recorded?.stage === "active" && recorded.healthGate !== "active") {
     return recorded.healthGate === "prepare" ? "active" : "prepare";
@@ -223,9 +224,8 @@ export function recordedLoadBalancer(
       ? details.serverPrivateIps
       : prev?.serverPrivateIps;
   const rollbackAt = stage === "rollback" ? (details.rollbackAt ?? prev?.rollbackAt) : undefined;
-  const healthGate = usesProviderBalancerGate(plan)
-    ? (details.healthGate ?? prev?.healthGate)
-    : undefined;
+  const healthGate =
+    balancerCheck(plan) === "own" ? (details.healthGate ?? prev?.healthGate) : undefined;
   return {
     ...(hasId ? { id: resolvedId } : {}),
     stage,
@@ -1031,9 +1031,7 @@ export async function applyLoadBalancerPrivateFilters(
                 address,
                 loadBalancerIp: lbPrivateIp,
                 port: APP_COPY_PROXY_PORT,
-                ...(usesProviderBalancerGate(plan)
-                  ? { healthPort: APP_COPY_HEALTH_GATE_PORT }
-                  : {}),
+                ...(balancerCheck(plan) === "own" ? { healthPort: APP_COPY_HEALTH_GATE_PORT } : {}),
               },
               input.command,
             );

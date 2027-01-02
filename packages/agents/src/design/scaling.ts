@@ -7,6 +7,7 @@ import {
 import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
 import { listText, OpsCrewError } from "@opscrew/core";
 import {
+  balancerCheck,
   KAMAL_PROXY_MEMORY_MB,
   managedLoadBalancerCost,
   swarmAutoscaleDisclosure,
@@ -16,6 +17,7 @@ import {
   APP_SERVER,
   appCopies,
   appCopyServers,
+  BALANCER_CHECK_PATH,
   type CostEstimate,
   CostEstimateSchema,
   createdCopies,
@@ -488,7 +490,7 @@ export function autoscaleDesignLines(
  * copy-control credential lives and what it reaches. Empty on single-server plans (SC-11504).
  */
 export function crashLoopDesignLines(
-  plan: Pick<DeployPlan, "app" | "scaling"> & Partial<Pick<DeployPlan, "processes">>,
+  plan: Pick<DeployPlan, "app" | "scaling" | "target"> & Partial<Pick<DeployPlan, "processes">>,
 ): string[] {
   const policy = plan.scaling?.crashLoopRollback;
   if (policy === undefined) return [];
@@ -496,7 +498,7 @@ export function crashLoopDesignLines(
   if (copies.length === 0) return [];
   const allServers = [APP_SERVER, ...copies];
   const lbMode = usesProviderBalancerGate(plan)
-    ? "the provider load balancer health gate (:18091)"
+    ? `the provider load balancer health gate (${balancerCheck(plan) === "own" ? ":18091" : BALANCER_CHECK_PATH})`
     : "the front reverse proxy's active-copies list";
   const created = createdCopies(plan);
   return [

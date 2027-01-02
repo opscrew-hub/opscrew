@@ -114,11 +114,13 @@ import {
 import {
   APP_COPY_HEALTH_GATE_CONTAINER_PORT,
   APP_COPY_HEALTH_GATE_PORT,
+  balancerCheck,
   HEALTH_GATE_CONTAINER_DIR,
   HEALTH_GATE_DIR_REL,
   HEALTH_GATE_MEMORY_MB,
+  healthGatePerlScript,
   kamalProxyWithGateBase,
-  usesProviderBalancerGate,
+  trafficCheckPerlScript,
 } from "./health-gate";
 import { appHealthcheck } from "./healthcheck";
 import { servicesRunningOn } from "./move";
@@ -176,6 +178,7 @@ export {
 export {
   APP_COPY_HEALTH_GATE_CONTAINER_PORT,
   APP_COPY_HEALTH_GATE_PORT,
+  balancerCheck,
   HEALTH_GATE_CONTAINER_DIR,
   HEALTH_GATE_CONTAINER_OUT_FILE,
   HEALTH_GATE_DIR_REL,
@@ -277,6 +280,16 @@ export function siteHosts(plan: DeployPlan): string[] {
   const domain = plan.dns.domain;
   if (!domain) return [];
   return plan.dns.www ? [domain, `www.${domain}`] : [domain];
+}
+
+/** kamal-proxy with the listener that answers the load balancer's check beside it ({@link balancerCheck}). */
+function checkedKamalProxy(plan: DeployPlan, check: "own" | "traffic") {
+  const healthPath = webProcessOf(plan)?.healthPath ?? "/health";
+  return kamalProxyWithGateBase(
+    check === "own"
+      ? healthGatePerlScript({ healthPath })
+      : trafficCheckPerlScript({ healthPath, host: siteHosts(plan)[0] ?? "localhost" }),
+  );
 }
 
 /**
@@ -452,15 +465,15 @@ export function renderCompose(
     ...(Object.keys(backing.dependsOn).length > 0 ? { depends_on: backing.dependsOn } : {}),
   };
   const lbBind = loadBalancerPrivateBind(plan, APP_SERVER, o.loadBalancerStage);
-  const withGate = lbBind !== undefined && usesProviderBalancerGate(plan);
+  const check = lbBind === undefined ? undefined : balancerCheck(plan);
   const kamalProxy: Record<string, unknown> = {
-    ...(withGate ? kamalProxyWithGateBase(web?.healthPath ?? "/health") : kamalProxyBase()),
+    ...(check === undefined ? kamalProxyBase() : checkedKamalProxy(plan, check)),
     ...(lbBind === undefined
       ? {}
       : {
           ports: [
             `${lbBind.bindAddress}:${lbBind.port}:80`,
-            ...(withGate
+            ...(check === "own"
               ? [
                   `${lbBind.bindAddress}:${APP_COPY_HEALTH_GATE_PORT}:${APP_COPY_HEALTH_GATE_CONTAINER_PORT}`,
                 ]
@@ -469,9 +482,9 @@ export function renderCompose(
         }),
     volumes: [
       "kamal-proxy-config:/home/kamal-proxy/.config/kamal-proxy",
-      ...(withGate ? [`./${HEALTH_GATE_DIR_REL}:${HEALTH_GATE_CONTAINER_DIR}:ro`] : []),
+      ...(check !== undefined ? [`./${HEALTH_GATE_DIR_REL}:${HEALTH_GATE_CONTAINER_DIR}:ro`] : []),
     ],
-    ...memoryLimit(withGate ? HEALTH_GATE_MEMORY_MB : KAMAL_PROXY_MEMORY_MB),
+    ...memoryLimit(check === undefined ? KAMAL_PROXY_MEMORY_MB : HEALTH_GATE_MEMORY_MB),
     ...hardened({ noCapabilities: true }),
     networks: {
       internal: {},
@@ -671,24 +684,26 @@ export function renderServerCompose(
       services.canary = canaryServiceOf(services.app as Record<string, unknown>, canaryImage);
     }
     const lbBind = loadBalancerPrivateBind(plan, name, o.loadBalancerStage);
-    const withGate = lbBind !== undefined && usesProviderBalancerGate(plan);
+    const check = lbBind === undefined ? undefined : balancerCheck(plan);
     const proxyPorts = [
       ...(wgIp !== undefined ? [`${wgIp}:${APP_COPY_PROXY_PORT}:80`] : []),
       ...(lbBind === undefined ? [] : [`${lbBind.bindAddress}:${lbBind.port}:80`]),
-      ...(withGate
+      ...(check === "own"
         ? [
             `${lbBind.bindAddress}:${APP_COPY_HEALTH_GATE_PORT}:${APP_COPY_HEALTH_GATE_CONTAINER_PORT}`,
           ]
         : []),
     ];
     services[APP_KAMAL_PROXY_SERVICE] = {
-      ...(withGate ? kamalProxyWithGateBase(web?.healthPath ?? "/health") : kamalProxyBase()),
+      ...(check === undefined ? kamalProxyBase() : checkedKamalProxy(plan, check)),
       ...(proxyPorts.length > 0 ? { ports: proxyPorts } : {}),
       volumes: [
         "kamal-proxy-config:/home/kamal-proxy/.config/kamal-proxy",
-        ...(withGate ? [`./${HEALTH_GATE_DIR_REL}:${HEALTH_GATE_CONTAINER_DIR}:ro`] : []),
+        ...(check !== undefined
+          ? [`./${HEALTH_GATE_DIR_REL}:${HEALTH_GATE_CONTAINER_DIR}:ro`]
+          : []),
       ],
-      ...memoryLimit(withGate ? HEALTH_GATE_MEMORY_MB : KAMAL_PROXY_MEMORY_MB),
+      ...memoryLimit(check === undefined ? KAMAL_PROXY_MEMORY_MB : HEALTH_GATE_MEMORY_MB),
       ...hardened({ noCapabilities: true, internal: true }),
     };
     volumes.unshift("kamal-proxy-config");

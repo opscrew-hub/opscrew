@@ -87,6 +87,7 @@ import { OPENLITESPEED_SITE_FILES } from "../edge/openlitespeed";
 import { elixirKamalProxyFlags } from "../elixir/server";
 import { jsKamalProxyFlags } from "../js/server";
 import { loadBalancerPrivateBind, usesManagedLoadBalancer } from "../load-balancer";
+import { loadBalancerFacts } from "../load-balancer/join";
 import {
   drainSecondsOf,
   PHP_DEPLOY_TIMEOUT_SECONDS,
@@ -124,6 +125,9 @@ import { GAME_AGENT_SERVICE } from "../runtime/game-agent";
 import {
   APP_COPY_HEALTH_GATE_CONTAINER_PORT,
   APP_COPY_HEALTH_GATE_PORT,
+  BALANCER_CHECK_DEPLOY,
+  BALANCER_CHECK_SERVICE,
+  balancerCheck,
   HEALTH_GATE_DIR_REL,
   usesProviderBalancerGate,
 } from "../runtime/health-gate";
@@ -811,10 +815,41 @@ function tracksActiveCopies(plan: DeployPlan): boolean {
 
 /** Ensures `.controllers/gate` exists and is readable by `app-proxy` (non-root) before Compose starts it. */
 function ensureHealthGateDir(plan: DeployPlan, server: string): string[] {
-  if (!usesProviderBalancerGate(plan) || loadBalancerPrivateBind(plan, server) === undefined) {
+  if (balancerCheck(plan) === undefined || loadBalancerPrivateBind(plan, server) === undefined) {
     return [];
   }
   return [`mkdir -p ${HEALTH_GATE_DIR_REL} && chmod 755 ${HEALTH_GATE_DIR_REL}`];
+}
+
+/**
+ * Puts the load balancer's check on the visitors' port in the app's kamal-proxy, where the provider
+ * can check no other (126, D2), before the app's first release there: the path then answers 503. On
+ * the way back from such a load balancer it takes the path out again.
+ */
+function balancerCheckRoute(plan: DeployPlan, server: string): string[] {
+  const answers = [
+    "_lb_tries=0",
+    `until ${kamalProxy("list")} > /dev/null 2>&1 || [ "$_lb_tries" -ge 15 ]; do`,
+    "  _lb_tries=$((_lb_tries + 1))",
+    "  sleep 1",
+    "done",
+  ];
+  if (loadBalancerPrivateBind(plan, server) === undefined) {
+    const left =
+      plan.deployment.loadBalancer !== undefined &&
+      loadBalancerFacts(plan.target.provider)?.checkPort === "traffic";
+    return left
+      ? [...answers, `${kamalProxy(`remove ${BALANCER_CHECK_SERVICE}`)} > /dev/null 2>&1 || true`]
+      : [];
+  }
+  if (balancerCheck(plan) !== "traffic") return [];
+  return [
+    ...answers,
+    `if ! ${kamalProxy(BALANCER_CHECK_DEPLOY)}; then`,
+    `  echo ${shellQuote(`::error::OpsCrew could not set up the load balancer's health check in ${APP_KAMAL_PROXY_SERVICE} on the server ${server}, so the deploy stopped before it changed the app. \`docker compose logs ${APP_KAMAL_PROXY_SERVICE}\` on that server says why; then deploy again.`)}`,
+    "  exit 1",
+    "fi",
+  ];
 }
 
 /**
@@ -1913,6 +1948,7 @@ function ensureAppProxy(plan: DeployPlan): string[] {
     ...ensureHealthGateDir(plan, APP_SERVER),
     `docker network inspect ${EDGE_PROJECT} > /dev/null 2>&1 || docker network create ${EDGE_PROJECT} > /dev/null`,
     `docker compose up -d --no-deps ${APP_KAMAL_PROXY_SERVICE}`,
+    ...balancerCheckRoute(plan, APP_SERVER),
   ];
 }
 
@@ -5428,7 +5464,7 @@ function ensureCopyAppProxy(plan: DeployPlan, server: string, notPublished?: str
   const wgIp = privateAddress(plan, server);
   const binding = `${wgIp}:${APP_COPY_PROXY_PORT}`;
   const lbBind = loadBalancerPrivateBind(plan, server);
-  const withGate = lbBind !== undefined && usesProviderBalancerGate(plan);
+  const withGate = lbBind !== undefined && balancerCheck(plan) === "own";
   const gateBinding = withGate ? `${lbBind.bindAddress}:${APP_COPY_HEALTH_GATE_PORT}` : undefined;
   const recreated = `::warning::The ${APP_KAMAL_PROXY_SERVICE} service on the server ${server} was running without its port ${binding} on the private network (Docker starts it so when the network was not up yet), so OpsCrew recreated it.`;
   const failed =
@@ -5452,6 +5488,7 @@ function ensureCopyAppProxy(plan: DeployPlan, server: string, notPublished?: str
     "    exit 1",
     "  fi",
     "fi",
+    ...balancerCheckRoute(plan, server),
   ];
 }
 

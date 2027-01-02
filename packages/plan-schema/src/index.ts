@@ -270,6 +270,7 @@ export {
   type AppCopyFields,
   appCopies,
   appCopyServers,
+  BALANCER_CHECK_PATH,
   createdCopies,
   DeviceNameSchema,
   GRANTABLE_KINDS,

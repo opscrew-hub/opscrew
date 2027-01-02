@@ -50,6 +50,8 @@ const LB_PROVIDERS = CLOUD_PROVIDER_DECLARATIONS.flatMap((decl) =>
         },
       ],
 );
+/** The ones whose balancer checks a port of its own; `traffic-check.test.ts` has the others. */
+const OWN_PORT = LB_PROVIDERS.filter(({ lb }) => lb.checkPort === "own");
 
 function providerPlan(
   provider: CloudProvider,
@@ -133,8 +135,8 @@ function providerPlan(
 
 describe("feature 112 (T11202): health-check gate inside app-proxy", () => {
   it("renders the gate listener inside app-proxy on every provider with a managed LB only when provider LB + kept autoscale are combined (FR-11202, D2)", () => {
-    expect(LB_PROVIDERS.length).toBeGreaterThanOrEqual(2);
-    for (const entry of LB_PROVIDERS) {
+    expect(OWN_PORT.length).toBeGreaterThanOrEqual(2);
+    for (const entry of OWN_PORT) {
       const { id: provider, def } = entry;
       const plan = providerPlan(provider, { withAutoscale: true, stage: "active" });
       expect(usesProviderBalancerGate(plan)).toBe(true);
@@ -223,7 +225,7 @@ describe("feature 112 (T11202): health-check gate inside app-proxy", () => {
   });
 
   it("renders byte-identical Compose, root Terraform, and workflows for plans without provider LB + autoscale (SC-11203)", () => {
-    for (const def of LB_PROVIDERS) {
+    for (const def of OWN_PORT) {
       const lbOnly = providerPlan(def.id, { withAutoscale: false, stage: "active" });
       expect(usesProviderBalancerGate(lbOnly)).toBe(false);
 
@@ -319,7 +321,7 @@ describe("feature 112 (T11202): health-check gate inside app-proxy", () => {
     }
 
     // Entrypoint wraps Perl in a shell restart loop while keeping kamal-proxy PID 1 (L1).
-    const firstLb = LB_PROVIDERS[0];
+    const firstLb = OWN_PORT[0];
     expect(firstLb).toBeDefined();
     if (!firstLb) return;
     const plan = providerPlan(firstLb.id, { withAutoscale: true, stage: "active" });
@@ -338,9 +340,11 @@ describe("feature 112 (T11202): health-check gate inside app-proxy", () => {
     for (const entry of LB_PROVIDERS) {
       // Each setting that says how many failed checks take a server out, under any provider's name.
       const retriesIn = (tf: string) =>
-        [...tf.matchAll(/\b(?:\w*retries(?:_down)?|unhealthy_threshold)\s*=\s*(\d+)/g)].map(
-          ([, count]) => Number(count),
-        );
+        [
+          ...tf.matchAll(
+            /\b(?:\w*retries(?:_down)?|unhealthy_threshold|check_attempts)\s*=\s*(\d+)/g,
+          ),
+        ].map(([, count]) => Number(count));
       const generatedMain = entry.def.terraform.loadBalancerModule?.files["main.tf"] ?? "";
       const generated = retriesIn(generatedMain);
       expect(generated, `${entry.id} generated loadBalancerModule main.tf`).not.toEqual([]);
@@ -379,7 +383,7 @@ describe("feature 112 (T11202): health-check gate inside app-proxy", () => {
   });
 
   it("keeps module.load_balancer on :18090 during healthGate prepare while opening firewalls and Compose :18091 (L8)", () => {
-    for (const entry of LB_PROVIDERS) {
+    for (const entry of OWN_PORT) {
       const plan = providerPlan(entry.id, { withAutoscale: true, stage: "active" });
       expect(loadBalancerHealthPortActive(plan, "prepare")).toBe(false);
       expect(loadBalancerHealthPortActive(plan, "active")).toBe(true);

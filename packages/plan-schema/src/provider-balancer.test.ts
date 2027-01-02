@@ -2,7 +2,7 @@
 // provider's declaration alone. Kamatera has none, so the test gives it a made-up one.
 import { readFile } from "node:fs/promises";
 import { describe, expect, it, vi } from "vitest";
-import { DeployPlanSchema, parseArtifact } from "./index";
+import { BALANCER_CHECK_PATH, DeployPlanSchema, parseArtifact } from "./index";
 
 vi.mock("@opscrew/contracts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@opscrew/contracts")>();
@@ -66,6 +66,22 @@ describe("a provider's managed load balancer, from its declaration alone (126)",
     ]);
     expect(messages(await plan({ infra: { stateEncryption: false } }))).toEqual([
       expect.stringMatching(/^infra\.stateEncryption: must be true with a managed load balancer/),
+    ]);
+  });
+
+  it("keeps the check's own path from the app where it is on the visitors' port (D2)", async () => {
+    const healthPath = async (path: string) => {
+      const base = await plan();
+      return messages({ ...base, app: { ...(base as { app: object }).app, healthPath: path } });
+    };
+    expect(await healthPath("/health")).toEqual([]);
+    for (const path of [BALANCER_CHECK_PATH, `${BALANCER_CHECK_PATH}/app`]) {
+      expect(await healthPath(path)).toEqual([
+        expect.stringMatching(/^app\.healthPath: is a path OpsCrew keeps for the load balancer/),
+      ]);
+    }
+    expect(await healthPath("/health?deep=1")).toEqual([
+      expect.stringMatching(/^app\.healthPath: can hold only letters/),
     ]);
   });
 

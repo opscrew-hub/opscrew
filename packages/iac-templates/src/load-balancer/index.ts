@@ -10,6 +10,7 @@ import { CLOUD_PROVIDER_DECLARATIONS, type Currency } from "@opscrew/contracts";
 import { OpsCrewError, orText } from "@opscrew/core";
 import {
   APP_SERVER,
+  BALANCER_CHECK_PATH,
   type DeployPlan,
   isCloudProvider,
   requireWebProcess,
@@ -18,7 +19,7 @@ import {
 import { cloudProvider } from "@opscrew/providers";
 import { APP_COPY_PROXY_PORT } from "../edge";
 import { besideInfraDir, moduleBlock, output, type VariableSpec } from "../infra/hcl";
-import { APP_COPY_HEALTH_GATE_PORT, usesProviderBalancerGate } from "../runtime/health-gate";
+import { APP_COPY_HEALTH_GATE_PORT, balancerCheck } from "../runtime/health-gate";
 import type { LoadBalancerStage, RenderContext, RenderedFile } from "../types";
 import { existingServersToJoin, joinedServers } from "./join";
 
@@ -320,7 +321,7 @@ export function loadBalancerHealthPortActive(
   plan: DeployPlan,
   override?: RenderContext["loadBalancerHealthGate"],
 ): boolean {
-  if (!usesProviderBalancerGate(plan)) return false;
+  if (balancerCheck(plan) !== "own") return false;
   const gateStage = override ?? plan.deployment.loadBalancer?.healthGate;
   return gateStage !== "prepare";
 }
@@ -394,6 +395,7 @@ export function managedLoadBalancerRoot(
   const policy =
     (lb?.kind === "provider" ? lb.policy : undefined) ?? recorded?.policy ?? "round_robin";
   const interval = loadBalancerHealthIntervalSeconds(plan);
+  const web = requireWebProcess(plan, "the managed load balancer");
 
   const webServerModules = webServers(plan).map((name) => ({
     name,
@@ -404,9 +406,7 @@ export function managedLoadBalancerRoot(
   const hasIpv6 = mod.hasIpv6Output === true;
   const includeProbeCidrs =
     stage === "prepare" && cap.sourceFiltering === true && plan.security.httpAllowedFrom !== "any";
-  // A balancer that can only check the traffic port gets no port of the check's own (126, D2).
-  const ownCheckPort = cap.checkPort === "own";
-  const withGate = ownCheckPort && loadBalancerHealthPortActive(plan, ctx.loadBalancerHealthGate);
+  const withGate = loadBalancerHealthPortActive(plan, ctx.loadBalancerHealthGate);
   const certificateId = recorded?.certificateId;
 
   return {
@@ -427,7 +427,8 @@ export function managedLoadBalancerRoot(
           webServerModules,
           policy,
           size,
-          healthPath: requireWebProcess(plan, "the managed load balancer").healthPath,
+          // Where it can check only the visitors' port, the path is OpsCrew's own there (126, D2).
+          healthPath: cap.checkPort === "traffic" ? BALANCER_CHECK_PATH : web.healthPath,
           healthIntervalSeconds: interval,
           domains,
           certificateName,
@@ -465,7 +466,7 @@ export function managedLoadBalancerRoot(
         }
       : {}),
     ...(mod.serverFirewallArg !== undefined ? { serverFirewallArg: mod.serverFirewallArg } : {}),
-    ...(mod.serverFirewallArg !== undefined && ownCheckPort && usesProviderBalancerGate(plan)
+    ...(mod.serverFirewallArg !== undefined && balancerCheck(plan) === "own"
       ? {
           serverFirewallExtraArgs: [
             ["load_balancer_health_port", String(APP_COPY_HEALTH_GATE_PORT)],

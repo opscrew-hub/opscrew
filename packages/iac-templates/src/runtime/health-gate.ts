@@ -12,9 +12,14 @@
  * `kamal-proxy` (`127.0.0.1:80`) so the app's own health endpoint decides. While
  * `.controllers/gate/out` exists ("out"), it immediately answers `503 Service Unavailable` so the
  * provider's balancer drains the copy while `:18090` keeps serving open requests.
+ *
+ * A balancer that can check only the port its visitors use (126, D2) gets the same answer on that
+ * port: a second service in the same kamal-proxy sends one path, `BALANCER_CHECK_PATH`, to a
+ * listener that only the container itself reaches ({@link trafficCheckPerlScript}).
  */
+import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { BALANCER_CHECK_PATH, type DeployPlan } from "@opscrew/plan-schema";
 import { IMAGES } from "../pins";
 import { composeLiteral, shellQuote } from "./services";
 
@@ -85,6 +90,130 @@ export function usesProviderBalancerGate(plan: Pick<DeployPlan, "scaling">): boo
 }
 
 /**
+ * Where the provider's balancer of `plan` asks whether a server may take requests, when it isn't the
+ * app's health path itself: on the gate's `own` port, only with a controller that opens and closes
+ * the gate; or on a path of the `traffic` port (126, D2), always, since such a balancer can't name
+ * the app's hostname in its check.
+ */
+export function balancerCheck(
+  plan: Pick<DeployPlan, "scaling" | "target">,
+): "own" | "traffic" | undefined {
+  if (plan.scaling?.loadBalancer?.kind !== "provider") return undefined;
+  const declared = CLOUD_PROVIDER_DECLARATIONS.find(({ id }) => id === plan.target.provider);
+  if (declared?.loadBalancer?.checkPort === "traffic") return "traffic";
+  return usesProviderBalancerGate(plan) ? "own" : undefined;
+}
+
+/** kamal-proxy's service for {@link BALANCER_CHECK_PATH}; each app has a kamal-proxy of its own. */
+export const BALANCER_CHECK_SERVICE = "opscrew-balancer-check";
+
+/** What kamal-proxy itself asks the listener before it sends the path there; no request gets here. */
+const LISTENER_READY_PATH = "/up";
+
+/**
+ * The words that register {@link BALANCER_CHECK_PATH} in the app's kamal-proxy. Without a hostname:
+ * kamal-proxy looks at the services of one hostname only, so a path bound to the app's would take
+ * every other request of that hostname away from the app. The checks name the server's address or
+ * nothing, and no service has that hostname.
+ */
+export const BALANCER_CHECK_DEPLOY = [
+  `deploy ${BALANCER_CHECK_SERVICE}`,
+  `--target 127.0.0.1:${APP_COPY_HEALTH_GATE_CONTAINER_PORT}`,
+  `--path-prefix ${BALANCER_CHECK_PATH}`,
+  "--strip-path-prefix=false",
+  `--health-check-path ${LISTENER_READY_PATH}`,
+  "--deploy-timeout 10s --drain-timeout 1s --target-timeout 10s",
+].join(" ");
+
+/** Writes all of `$d` to `$fh`. */
+const PERL_WRITE = [
+  "sub w {",
+  "  my ($fh, $d) = @_;",
+  "  my $o = 0;",
+  "  while ($o < length($d)) {",
+  "    my $n = syswrite($fh, $d, length($d) - $o, $o);",
+  "    last unless defined($n) && $n > 0;",
+  "    $o += $n;",
+  "  }",
+  "}",
+];
+
+/**
+ * The listener behind {@link BALANCER_CHECK_PATH} (126, D2), on the container's own address only. It
+ * answers 200 when the gate is open and the app's health path answers 2xx through kamal-proxy, and
+ * the same 503 for everything else: a closed gate, an app that isn't healthy or isn't there yet, and
+ * any other request. Visitors share the port, so a request that came through a proxy (kamal-proxy
+ * adds the sender's address to those already in `X-Forwarded-For`) gets the 503 before the gate or
+ * the app is asked: it learns nothing and keeps the app from no work.
+ */
+export function trafficCheckPerlScript(options: {
+  healthPath: string;
+  /** The hostname the app's own health check is asked with. */
+  host: string;
+  upstreamPort?: number;
+  outFile?: string;
+}): string {
+  const healthPath = validateHealthGatePath(options.healthPath);
+  if (!/^[A-Za-z0-9.-]+$/.test(options.host)) {
+    throw new OpsCrewError("INVALID_INPUT", `"${options.host}" is not a hostname.`);
+  }
+  const answer = (status: string, body: string) =>
+    `"HTTP/1.1 ${status}\\r\\nContent-Type: text/plain\\r\\nContent-Length: ${body.length + 1}\\r\\nCache-Control: no-store\\r\\nConnection: close\\r\\n\\r\\n${body}\\n"`;
+  return [
+    "use strict;",
+    "use warnings;",
+    "use IO::Socket::INET;",
+    "$SIG{PIPE} = 'IGNORE';",
+    `my $out = '${options.outFile ?? HEALTH_GATE_CONTAINER_OUT_FILE}';`,
+    ...PERL_WRITE,
+    "sub healthy {",
+    `  my $up = IO::Socket::INET->new(PeerAddr => '127.0.0.1', PeerPort => ${options.upstreamPort ?? 80}, Proto => 'tcp', Timeout => 3) or return 0;`,
+    `  w($up, "GET ${healthPath} HTTP/1.1\\r\\nHost: ${options.host}\\r\\nConnection: close\\r\\n\\r\\n");`,
+    "  my $head = '';",
+    "  while (length($head) < 12) {",
+    "    my $n = sysread($up, my $chunk, 4096);",
+    "    last unless defined($n) && $n > 0;",
+    "    $head .= $chunk;",
+    "  }",
+    "  close $up;",
+    "  return $head =~ /^HTTP\\/1\\.[01] 2\\d\\d/ ? 1 : 0;",
+    "}",
+    `my $srv = IO::Socket::INET->new(LocalAddr => '127.0.0.1', LocalPort => ${APP_COPY_HEALTH_GATE_CONTAINER_PORT}, Proto => 'tcp', Listen => 64, ReuseAddr => 1) or die "gate bind failed: $!\\n";`,
+    "while (1) {",
+    "  my $c = $srv->accept;",
+    "  if (!defined $c) {",
+    "    select(undef, undef, undef, 0.1);",
+    "    next;",
+    "  }",
+    "  eval {",
+    '    local $SIG{ALRM} = sub { die "timeout\\n" };',
+    "    alarm(5);",
+    "    my $req = '';",
+    "    while (length($req) < 65536) {",
+    "      my $n = sysread($c, my $chunk, 4096);",
+    "      last unless defined($n) && $n > 0;",
+    "      $req .= $chunk;",
+    '      last if index($req, "\\r\\n\\r\\n") >= 0;',
+    "    }",
+    "    my $ok = 0;",
+    `    if ($req =~ /^GET ${perlPattern(LISTENER_READY_PATH)} HTTP/) {`,
+    "      $ok = 1;",
+    `    } elsif ($req =~ /^(?:GET|HEAD) ${perlPattern(BALANCER_CHECK_PATH)} HTTP/ && $req !~ /^X-Forwarded-For:[^\\r\\n]*,/im && !-e $out) {`,
+    "      $ok = eval { healthy() } ? 1 : 0;",
+    "    }",
+    `    w($c, $ok ? ${answer("200 OK", "ok")} : ${answer("503 Service Unavailable", "no")});`,
+    "    alarm(0);",
+    "  };",
+    "  alarm(0);",
+    "  close $c;",
+    "}",
+  ].join("\n");
+}
+
+/** `path` in a Perl pattern between slashes. */
+const perlPattern = (path: string) => path.replaceAll(/[^A-Za-z0-9]/g, (char) => `\\${char}`);
+
+/**
  * Minimal Perl HTTP health-gate listener using only Ubuntu Noble `perl-base` (`IO::Socket::INET`),
  * shipped inside `basecamp/kamal-proxy`. Never mixes buffered I/O with `sysread`, bounds every
  * connection to 5 seconds, checks {@link HEALTH_GATE_CONTAINER_OUT_FILE} on every request, and
@@ -111,15 +240,7 @@ export function healthGatePerlScript(
     "$SIG{PIPE} = 'IGNORE';",
     `my $out = '${outFile}';`,
     `my $hp = '${healthPath}';`,
-    "sub w {",
-    "  my ($fh, $d) = @_;",
-    "  my $o = 0;",
-    "  while ($o < length($d)) {",
-    "    my $n = syswrite($fh, $d, length($d) - $o, $o);",
-    "    last unless defined($n) && $n > 0;",
-    "    $o += $n;",
-    "  }",
-    "}",
+    ...PERL_WRITE,
     `my $srv = IO::Socket::INET->new(LocalAddr => '${listenAddr}', LocalPort => ${listenPort}, Proto => 'tcp', Listen => 16, ReuseAddr => 1) or die "gate bind failed: $!\\n";`,
     "while (1) {",
     "  my $c = $srv->accept;",
@@ -181,7 +302,7 @@ const KAMAL_PROXY_LOG_FILTER = 's/"query":"[^"].*$/"query":"<opscrew:query>"}/';
  * draining on SIGTERM stays intact). A lightweight subshell restart loop restarts the gate
  * listener if it ever exits unexpectedly.
  */
-export function kamalProxyWithGateBase(healthPath = "/health"): {
+export function kamalProxyWithGateBase(listener = healthGatePerlScript()): {
   image: string;
   restart: "unless-stopped";
   entrypoint: string[];
@@ -190,7 +311,7 @@ export function kamalProxyWithGateBase(healthPath = "/health"): {
     "fifo=/tmp/opscrew-kamal-proxy.log",
     'rm -f "$fifo" && mkfifo -m 600 "$fifo" || exit 1',
     `LC_ALL=C stdbuf -oL sed -E ${shellQuote(KAMAL_PROXY_LOG_FILTER)} < "$fifo" &`,
-    `(while true; do perl -e ${shellQuote(healthGatePerlScript({ healthPath }))}; sleep 1; done) &`,
+    `(while true; do perl -e ${shellQuote(listener)}; sleep 1; done) &`,
     'exec kamal-proxy run > "$fifo"',
   ].join("\n");
   return {
