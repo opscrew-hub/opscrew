@@ -14,6 +14,7 @@ import {
   type K8sHold,
   type K8sResource,
   type K8sWaitOptions,
+  markSetAside,
   OPSCREW_COMPONENT_LABEL,
   OPSCREW_DATABASE_COMPONENT,
   OPSCREW_DATABASE_LABEL,
@@ -54,6 +55,7 @@ import {
   restoreHeaderKey,
   type SnapshotPart,
   setAsideIn,
+  setAsideName,
   snapshotParts,
 } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan, kubernetesDatabases } from "@opscrew/plan-schema";
@@ -234,6 +236,19 @@ async function endData(restore: Restore, keep: "before" | "snapshot"): Promise<v
   });
   const words = restoreJobWords(`run \`${undoCommand(run)}\``);
   await runSnapshotJob(client, namespace, job as K8sResource, words, wait);
+  await markVolumes(restore, undefined);
+}
+
+/** Writes on the volumes that they may hold data set aside as `name`, which a teardown then says. */
+async function markVolumes(
+  { run, client, namespace, data }: Restore,
+  name: string | undefined,
+): Promise<void> {
+  const held = data.databases.split(",");
+  for (const service of kubernetesDatabases(run.plan)) {
+    if (!held.includes(service.name)) continue;
+    await markSetAside(client, namespace, k8sDatabaseName(run.plan, service), name);
+  }
 }
 
 /** Gives the app its data from before, starts it and ends the hold. Running it again is the same. */
@@ -298,6 +313,7 @@ async function load(
   const images = await runningDatabaseImages(client, run.plan);
   const job = renderRestoreJob(run.plan, { run: data.run, files, images }) as K8sResource;
   const words = restoreJobWords("run the restore again");
+  await markVolumes(restore, setAsideName(data.run));
   const { log } = await runSnapshotJob(client, namespace, job, words, {
     ...wait,
     created: async (made) => {

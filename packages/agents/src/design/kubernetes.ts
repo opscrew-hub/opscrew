@@ -30,7 +30,7 @@ import {
 import type { PhaseDeps } from "../context";
 import { type KubernetesConnection, readKubernetesConnection } from "../kubernetes/record";
 import { type KubernetesServices, resolveK8sClient } from "../provision/kubernetes-client";
-import { type Components, selfHostedServices } from "./components";
+import { type Components, clusterDatabase, selfHostedServices } from "./components";
 import { noServerCost, OWN_SERVER_LOCATION } from "./own";
 
 /** Id of the single design option for an existing Kubernetes cluster. */
@@ -234,7 +234,7 @@ export function onKubernetes(facts: ProjectFacts, requirements: Requirements): R
   const answers = requirements.keepExternalServices;
   const services = selfHostedServices(facts, answers);
   const refused =
-    services.find(({ kind }) => answers[kind] === false && !isKubernetesDatabaseKind(kind))?.kind ??
+    services.find(({ kind }) => answers[kind] === false && !clusterDatabase(kind, facts))?.kind ??
     (facts.objectStorage !== undefined && answers.s3 === false ? "s3" : undefined);
   if (refused !== undefined) {
     throw misfit(
@@ -262,7 +262,12 @@ export function kubernetesServiceLines(
     ({ kind }) => answered.keepExternalServices[kind] !== false,
   );
   if (outside.length === 0) return [];
-  const offered = outside.filter(({ kind }) => isKubernetesDatabaseKind(kind));
+  const offered = outside.flatMap(({ kind, title }) => {
+    const runs = clusterDatabase(kind, facts);
+    if (runs === undefined) return [];
+    const name = serviceSpec(runs).title;
+    return [{ kind, title: name === title ? title : `${name} for the app's ${title}` }];
+  });
   return [
     `The app uses ${listText(outside.map(({ title }) => title))}, which OpsCrew doesn't run in your cluster with this plan: use a hosted one, or one you already run, and set its address in the app's production environment before \`opscrew provision\`.`,
     ...offered.map(

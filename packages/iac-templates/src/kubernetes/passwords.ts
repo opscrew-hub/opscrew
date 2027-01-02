@@ -1,7 +1,8 @@
 /**
  * New passwords for the databases in the namespace (feature 125, D6). Nothing runs in a database's own
  * Pod, which would need a right OpsCrew doesn't ask for: a Job with the database's image changes them
- * over the network, from a Secret only it reads and that is deleted after it.
+ * over the network, from a Secret only it reads. Both are deleted once the namespace's own Secrets
+ * have the new ones. Until then they stay, since no other object there has both sets.
  */
 import type { DeployPlan, PlanService } from "@opscrew/plan-schema";
 import { secretVariables } from "../catalog";
@@ -32,9 +33,12 @@ const PASSWORDS_MINUTES = 10;
 export const k8sPasswordsName = (plan: DeployPlan): string =>
   k8sWorkloadName(plan.app.name, "passwords");
 
-/** A key of the one-time Secret: whose variable it is, and whether the database has it or gets it. */
-const keyOf = (service: PlanService, variable: string, side: "FROM" | "TO") =>
-  `${service.name}.${side}_${variable}`;
+/** What the Job reads of each variable: the password it has, the one it gets, and that as it is sent. */
+const FORMS = ["FROM", "TO", "SET"] as const;
+
+/** A key of the one-time Secret: whose variable it is, in one of {@link FORMS}. */
+const keyOf = (service: PlanService, variable: string, form: (typeof FORMS)[number]) =>
+  `${service.name}.${form}_${variable}`;
 
 /** A database whose passwords change, with its generated secrets before and after, by name. */
 export interface DatabasePasswords {
@@ -47,16 +51,25 @@ export interface DatabasePasswords {
 export function k8sPasswordsSecret(
   plan: DeployPlan,
   databases: readonly DatabasePasswords[],
-): { name: string; values: Record<string, string> } {
+): { name: string; labels: Record<string, string>; values: Record<string, string> } {
   const values: Record<string, string> = {};
   for (const { service, from, to } of databases) {
-    for (const [side, secrets] of [["FROM", from] as const, ["TO", to] as const]) {
-      const held = k8sDatabaseSecret(plan, service, secrets).values;
-      for (const [name, value] of Object.entries(held)) values[keyOf(service, name, side)] = value;
+    const { stored } = kubernetesDatabaseFacts(service);
+    for (const [name, value] of Object.entries(k8sDatabaseSecret(plan, service, from).values)) {
+      values[keyOf(service, name, "FROM")] = value;
+    }
+    for (const [name, value] of Object.entries(k8sDatabaseSecret(plan, service, to).values)) {
+      values[keyOf(service, name, "TO")] = value;
+      values[keyOf(service, name, "SET")] = stored(value);
     }
   }
-  return { name: k8sPasswordsName(plan), values };
+  return { name: k8sPasswordsName(plan), labels: commonLabels(plan, "passwords"), values };
 }
+
+/** The databases whose passwords the one-time Secret with `keys` changes. */
+export const databasesIn = (keys: readonly string[]): string[] => [
+  ...new Set(keys.map((key) => key.slice(0, key.lastIndexOf(".")))),
+];
 
 /** The Job that gives each of `services` its new passwords, in the image it runs (`images`). */
 export function renderPasswordsJob(
@@ -79,7 +92,6 @@ export function renderPasswordsJob(
     spec: {
       backoffLimit: 0,
       activeDeadlineSeconds: PASSWORDS_MINUTES * 60,
-      ttlSecondsAfterFinished: 86400,
       template: {
         metadata: {
           labels: { ...commonLabels(plan, "passwords"), ...selectorLabels(plan, "passwords") },
@@ -99,9 +111,9 @@ export function renderPasswordsJob(
               image: databaseImageOf(service, images),
               command: shellCommand(passwords(k8sDatabaseName(plan, service), variables)),
               env: variables.flatMap((variable) =>
-                (["FROM", "TO"] as const).map((side) => ({
-                  name: `${side}_${variable}`,
-                  valueFrom: { secretKeyRef: { name, key: keyOf(service, variable, side) } },
+                FORMS.map((form) => ({
+                  name: `${form}_${variable}`,
+                  valueFrom: { secretKeyRef: { name, key: keyOf(service, variable, form) } },
                 })),
               ),
               resources: containerResources(clientMemoryMb),

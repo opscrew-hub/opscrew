@@ -2,6 +2,7 @@
 import { postgresImageVariant } from "@opscrew/plan-schema";
 import { networkPasswords } from "../../catalog";
 import { loginsLoadLeft } from "../../catalog/postgres-logins";
+import { scramVerifier } from "../../catalog/scram";
 import { shellQuote } from "../../runtime/services";
 import { DATABASES, databaseCount } from "../../workflow/snapshots";
 import { loadOf } from "./shared";
@@ -74,6 +75,7 @@ export const POSTGRES: KubernetesDatabase = {
   loadMemoryMb: () => 256,
   login: () => DATABASES.postgres.login,
   passwords: networkPasswords,
+  stored: scramVerifier,
   size: (host) => psqlEach(host, ["SELECT pg_database_size('app') / 1024"], " -At"),
   load: loadOf,
   count: (part, host) => databaseCount(part, host) as string,

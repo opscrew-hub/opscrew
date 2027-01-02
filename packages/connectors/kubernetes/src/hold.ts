@@ -5,7 +5,12 @@
  */
 import { type AppHold, durationText, OpsCrewError, parseHold, realSleep } from "@opscrew/core";
 import type { K8sWaitOptions } from "./apply";
-import { OPSCREW_DATABASE_COMPONENT } from "./database";
+import {
+  K8S_VOLUME_CLAIM,
+  OPSCREW_DATABASE_COMPONENT,
+  OPSCREW_READY_IMAGE_ANNOTATION,
+  OPSCREW_SET_ASIDE_ANNOTATION,
+} from "./database";
 import { type K8sResourceOwner, ownerSelector } from "./ownership";
 import {
   K8sApiError,
@@ -156,6 +161,41 @@ export async function updateK8sHold(
 ): Promise<void> {
   const ref = { ...CONFIG_MAP, name: hold.name };
   await mergePatch(client, namespace, ref, { metadata: { uid: hold.uid }, data });
+}
+
+/**
+ * Writes on a database's volume (`claim`) that it may hold data set aside under the name `data`;
+ * without one, that it doesn't any more.
+ */
+export async function markSetAside(
+  client: K8sClient,
+  namespace: string,
+  claim: string,
+  data: string | undefined,
+): Promise<void> {
+  const annotations = { [OPSCREW_SET_ASIDE_ANNOTATION]: data ?? null };
+  await mergePatch(
+    client,
+    namespace,
+    { ...K8S_VOLUME_CLAIM, name: claim },
+    {
+      metadata: { annotations },
+    },
+  );
+}
+
+/** Writes on the volume of the database `name` that it was ready with `image`. */
+export async function markReadyImage(
+  client: K8sClient,
+  namespace: string,
+  name: string,
+  image: string,
+): Promise<void> {
+  const ref = { ...K8S_VOLUME_CLAIM, name };
+  const volume = await client.getResource(namespace, ref);
+  if (volume?.metadata.annotations?.[OPSCREW_READY_IMAGE_ANNOTATION] === image) return;
+  const annotations = { [OPSCREW_READY_IMAGE_ANNOTATION]: image };
+  if (volume !== undefined) await mergePatch(client, namespace, ref, { metadata: { annotations } });
 }
 
 /** Ends the hold, unless another one took its place. */

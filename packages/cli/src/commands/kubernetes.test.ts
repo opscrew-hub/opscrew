@@ -152,7 +152,8 @@ describe("Kubernetes CLI commands (T11112)", () => {
     expect(cluster.get("apps/v1", "Deployment", "shop-web")).toBeUndefined();
 
     // 2. provision --approve <hash> --yes applies under k8s-apply
-    const applyCtx = makeCtx(temp, env, cluster, { image: TEST_K8S_IMAGE_PREV });
+    const github = new FakeGitHub();
+    const applyCtx = makeCtx(temp, env, cluster, { image: TEST_K8S_IMAGE_PREV, github });
     expect(
       await run(
         applyCtx,
@@ -248,7 +249,9 @@ describe("Kubernetes CLI commands (T11112)", () => {
     const rotHash = rotPlanCtx.output.match(/([0-9a-f]{64})/)?.[1];
     expect(rotHash).toMatch(/^[0-9a-f]{64}$/);
 
-    const rotApplyCtx = makeCtx(temp, env, cluster);
+    // The pull request of the provision above is still open.
+    github.openPull = { number: 7, url: "https://github.com/acme/shop/pull/7" };
+    const rotApplyCtx = makeCtx(temp, env, cluster, { github });
     expect(
       await run(rotApplyCtx, "rotate", "app", "--approve", rotHash ?? ""),
       rotApplyCtx.errors,
@@ -295,12 +298,14 @@ describe("Kubernetes CLI commands (T11112)", () => {
     });
     const hashIn = (text: string) => text.match(/([0-9a-f]{64})/)?.[1] ?? "";
     const database = () => cluster.get("v1", "Secret", "shop-db-db")?.data;
+    const github = new FakeGitHub();
     const planned = makeCtx(temp, env, cluster);
     const provision = ["provision", "--public-image", "--yes"];
     expect(await run(planned, ...provision, "--plan-only"), planned.errors).toBe(0);
     const approve = planned.output.match(/--approve ([0-9a-f]{64})/)?.[1] ?? "";
-    const made = makeCtx(temp, env, cluster);
+    const made = makeCtx(temp, env, cluster, { github });
     expect(await run(made, ...provision, "--approve", approve), made.errors).toBe(0);
+    github.openPull = { number: 7, url: "https://github.com/acme/shop/pull/7" };
 
     const list = makeCtx(temp, env, cluster);
     expect(await run(list, "rotate"), list.errors).toBe(0);
@@ -310,9 +315,11 @@ describe("Kubernetes CLI commands (T11112)", () => {
     const look = makeCtx(temp, env, cluster);
     expect(await run(look, "rotate", "db", "--plan-only"), look.errors).toBe(0);
     expect(database()).toEqual(before);
-    const turn = makeCtx(temp, env, cluster);
+    const turn = makeCtx(temp, env, cluster, { github });
     const hash = hashIn(look.output);
-    expect(await run(turn, "rotate", "db", "--approve", hash), turn.errors).toBe(0);
+    expect(await run(turn, "rotate", "db", "--approve", hash, "--yes"), turn.errors).toBe(0);
+    // As for a server: the rotation's record and the recovery copy go to the repository.
+    expect(turn.output.match(/Pull request: /g)).toHaveLength(1);
     expect(database()).not.toEqual(before);
     expect(Object.keys(database() as object)).toEqual(Object.keys(before as object));
     for (const value of Object.values(database() as Record<string, string>)) {
@@ -772,9 +779,9 @@ describe("Kubernetes CLI commands (T11112)", () => {
 
   it("reads the pods for the scheduled check with the workflow's own login", async () => {
     const { project: temp, env, cluster } = await setupKubernetesProject();
-    const check = async () => {
+    const check = async (...more: string[]) => {
       const ctx = makeCtx(temp, env, cluster);
-      const flags = ["--namespace", "shop-prod", "--app", "shop", "--env", "prod"];
+      const flags = ["--namespace", "shop-prod", "--app", "shop", "--env", "prod", ...more];
       expect(await run(ctx, "k8s", "check", ...flags, "--out", "pods.json"), ctx.errors).toBe(0);
       return JSON.parse(await readFile(path.join(temp.root, "pods.json"), "utf8"));
     };
@@ -796,6 +803,10 @@ describe("Kubernetes CLI commands (T11112)", () => {
       status: { observedGeneration: 1, updatedReplicas: 1, readyReplicas: 1 },
     });
     expect(await check()).toEqual({ version: 1, problems: [] });
+    const missing = await check("--database", "db", "--database", "cache");
+    expect(missing.problems).toEqual([
+      expect.stringContaining("The databases db and cache aren't"),
+    ]);
   });
 
   it("takes an image of the user's own with --image, and never the placeholder's digest (B1)", async () => {

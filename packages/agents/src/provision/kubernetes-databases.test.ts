@@ -239,6 +239,43 @@ describe("the image of a database in the namespace", () => {
     }
   });
 
+  it("goes back from the very first one too, unless another major version may have run", async () => {
+    const other = unknown("16.4-alpine");
+    const pod = (status: Record<string, unknown>): K8sResource => ({
+      apiVersion: "v1",
+      kind: "Pod",
+      metadata: {
+        name: "shop-db-db-0",
+        namespace: "shop-prod",
+        labels: { "controller-revision-hash": "first" },
+      },
+      status,
+    });
+    const waiting = pod({ phase: "Pending", containerStatuses: [{ restartCount: 0 }] });
+    const crashing = pod({ phase: "Running", containerStatuses: [{ restartCount: 3 }] });
+    for (const [broken, its, readyWith, after] of [
+      // Each with no Pod ready and no version before it.
+      [unknown("17.99-alpine"), crashing, undefined, OURS],
+      [other, waiting, undefined, OURS],
+      [other, crashing, undefined, other],
+      // It was ready before, or the data is of an older major version than OpsCrew's image.
+      [unknown("17.99-alpine"), waiting, unknown("17.99-alpine"), unknown("17.99-alpine")],
+      [unknown("16.9-alpine"), waiting, other, other],
+    ] as const) {
+      const { cluster, now, provision } = await running(broken, OURS);
+      const set = cluster.get("apps/v1", "StatefulSet", "shop-db-db") as K8sResource;
+      cluster.put({ ...set, status: { currentRevision: "first", updateRevision: "first" } });
+      const volume = cluster.get("v1", "PersistentVolumeClaim", "shop-db-db") as K8sResource;
+      expect(volume.metadata.annotations).toEqual({ "opscrew.dev/ready-image": OURS });
+      const annotations: Record<string, string> =
+        readyWith === undefined ? {} : { "opscrew.dev/ready-image": readyWith };
+      cluster.put({ ...volume, metadata: { ...volume.metadata, annotations } });
+      cluster.put(its);
+      await provision(plan);
+      expect(now()).toBe(after);
+    }
+  });
+
   it("is the newer one somebody wrote into the repository", async () => {
     const newer = unknown("17.99-alpine");
     const { now, provision } = await running(OURS, newer);

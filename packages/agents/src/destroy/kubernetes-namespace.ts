@@ -1,4 +1,5 @@
 import {
+  K8S_VOLUME_CLAIM,
   type K8sClient,
   OPSCREW_APP_LABEL,
   OPSCREW_ENV_LABEL,
@@ -10,7 +11,7 @@ import { kubernetesTarget } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { otherPlans } from "../check/files";
 import type { PhaseDeps } from "../context";
-import { keptText, readKubernetesRecord } from "../provision/kubernetes-client";
+import { keptText, readKubernetesRecord, setAsideText } from "../provision/kubernetes-client";
 
 /** The kinds that show an app of OpsCrew's in a namespace: every app has at least one of them. */
 const APP_KINDS = [
@@ -57,17 +58,19 @@ export async function namespaceUsers(
 
 /**
  * What a teardown keeps of the app's databases (feature 125, D11): each volume and its Secret, and
- * how they go. `kept`: `planK8s`' list of them.
+ * how they go. `kept` and `setAside`: `planK8s`' lists of them.
  */
 export function databasesLeft(
   plan: DeployPlan,
-  kept: PlanK8sResult["kept"],
+  { kept, setAside }: Pick<PlanK8sResult, "kept" | "setAside">,
   flag: string,
 ): string[] {
   if (kept.length === 0) return [];
   const { namespace } = kubernetesTarget(plan);
+  const several = kept.filter(({ kind }) => kind === K8S_VOLUME_CLAIM.kind).length > 1;
   return [
-    `In the namespace "${namespace}": ${keptText(kept)} \`opscrew provision${flag}\` starts ${kept.length > 2 ? "the databases" : "the database"} on ${kept.length > 2 ? "them" : "it"} again. To delete the data for good, run \`opscrew destroy${flag} --delete-data\`.`,
+    `In the namespace "${namespace}": ${keptText(kept)} \`opscrew provision${flag}\` starts ${several ? "the databases" : "the database"} on ${several ? "them" : "it"} again. To delete the data for good, run \`opscrew destroy${flag} --delete-data\`.`,
+    ...setAsideText(setAside),
   ];
 }
 

@@ -39,6 +39,8 @@ import type { UptimeStep } from "../check/uptime";
 import type { PhaseDeps } from "../context";
 import { renderKubernetesBootstrapFile } from "../design/kubernetes";
 import { commandFlags } from "../environments/choice";
+import { assertNoLeftRotation } from "../rotate/kubernetes-left";
+import { readPendingRotation, unfinishedRotation } from "../rotate/values-pending";
 import { approvalEntry, type PlanApproval } from "../shared";
 import { approveAndWriteRenderedFiles, requireDashboardPart } from "../shared/files";
 import { provisionedPlanSha256 } from "../shared/provisioned-plan";
@@ -147,11 +149,16 @@ export async function provisionKubernetesApp(
   const planOnly = options.planOnly === true;
   const stores = options.secrets !== false;
   const { root, environment: envName, app } = deps.paths;
-  const command = `opscrew provision${await commandFlags(root, envName, app)}`;
+  const flags = await commandFlags(root, envName, app);
+  const command = `opscrew provision${flags}`;
   let plan = input.plan;
   const { namespace } = kubernetesTarget(plan);
 
   // 1. The checks, before any change.
+  const replacing =
+    "and provision would give the app values the rotation is replacing. Nothing was changed.";
+  const rotation = await readPendingRotation(deps);
+  if (rotation !== undefined) throw unfinishedRotation(rotation, envName, flags, replacing);
   requireKubernetesSupport(plan);
   await requireOwnRoot(deps, plan);
   await dockerfileUid(deps, plan);
@@ -170,6 +177,7 @@ export async function provisionKubernetesApp(
   requireR2Cloudflare(plan, cloudflare);
   const resolved = await resolveK8sClient(deps, plan, services.kubernetes);
   await checkNamespace(deps, plan, options, resolved, command);
+  await assertNoLeftRotation(resolved.client, plan, envName, flags, replacing);
   const seen = await requireAppValues(deps, plan, options, { repository, resolved, command });
   const asked = await offsitePreflight(deps, plan, services, {
     command,

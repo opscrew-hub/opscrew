@@ -2,6 +2,7 @@
  * Valkey in a cluster. All it holds is in memory. It has numbered databases, of which the app gets the
  * sixteen a server has by default; a restore moves those, at once and as one change, to sixteen others.
  */
+import { createHash } from "node:crypto";
 import { serviceSpec } from "../../catalog";
 import { catalogCommand, refused } from "./shared";
 import { type DatabaseSwap, type KubernetesDatabase, SET_ASIDE } from "./types";
@@ -76,17 +77,21 @@ export const VALKEY: KubernetesDatabase = {
   // The copy in a server of its own, while it is sent.
   loadMemoryMb: ({ memoryMb }) => memoryMb + 64,
   login: () => 'export REDISCLI_AUTH="$VALKEY_PASSWORD"',
+  // A login of Valkey's sends the password as it is: the app's own do so every time they connect.
   passwords: (host) => {
     const answers = (side: string) =>
       `[ "$(printf 'AUTH default %s\\n' "$${side}_VALKEY_PASSWORD" | ${cli(host)} 2>&1)" = OK ]`;
     return [
       `if ! ${answers("TO")}; then`,
       `  ${answers("FROM")} || ${refused(`${host} takes neither the old nor the new password. Nothing was changed in it.`)}`,
-      `  printf 'AUTH default %s\\nACL SETUSER default resetpass >%s\\nACL SAVE\\n' "$FROM_VALKEY_PASSWORD" "$TO_VALKEY_PASSWORD" | ${cli(host)} > /dev/null`,
+      `  printf 'AUTH default %s\\nACL SETUSER default resetpass %s\\n' "$FROM_VALKEY_PASSWORD" "$SET_VALKEY_PASSWORD" | ${cli(host)} > /dev/null`,
       `  ${answers("TO")} || ${refused(`${host} did not take the new password.`)}`,
       "fi",
+      // Also when it had the new one already: a try before this may have ended between the two.
+      `[ "$(printf 'AUTH default %s\\nACL SAVE\\n' "$TO_VALKEY_PASSWORD" | ${cli(host)} | grep -cx OK)" = 2 ] || ${refused(`${host} has the new password, but could not keep it for a restart.`)}`,
     ].join("\n");
   },
+  stored: (password) => `#${createHash("sha256").update(password).digest("hex")}`,
   size: (host) =>
     `${cli(host)} INFO memory | tr -d '\\r' | awk -F: '$1 == "used_memory" { printf "%.0f\\n", $2 / 1024 + 1; found = 1 } END { exit !found }'`,
   load: (_part, host, file) => {

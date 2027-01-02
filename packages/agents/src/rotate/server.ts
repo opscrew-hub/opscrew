@@ -128,6 +128,7 @@ import {
   forgetPlannedRotation,
   keepPendingRotation,
   nothingToUndo,
+  OLD_VALUES_ENDED,
   type PendingRotation,
   type RotationValues,
   readPendingRotation,
@@ -1554,7 +1555,7 @@ async function runRotation(
       ? `Made new values for ${listText(named)} in ${environment} on this computer: ${named.length === 1 ? "it is" : "they are"} off and start with them.`
       : native
         ? `Rotated the credentials of ${listText(named)} in ${environment}: app.env on the game's server has the new values, and the old ones no longer work.${appSuccessNote(values.app)} Copy the new values into the game's or the plugin's config, then restart the game: it can't log in with the old ones.`
-        : `Rotated the credentials of ${listText(named)} in ${environment}: the app runs on the new values, and the old ones no longer work.${appSuccessNote(values.app)}`,
+        : `Rotated the credentials of ${listText(named)} in ${environment}: the app runs on the new values, and ${OLD_VALUES_ENDED}${appSuccessNote(values.app)}`,
   );
   return { hash, copy: await refreshRecoveryCopy(deps, plan), values };
 }

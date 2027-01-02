@@ -2,12 +2,100 @@
  * MongoDB in a cluster. It can't rename a database, so what a restore sets aside is a copy, made and put
  * back with its own tools.
  */
+import { createHash, createHmac, pbkdf2Sync } from "node:crypto";
 import { serviceSpec } from "../../catalog";
 import { DATABASES, databaseCount, mongoCopy } from "../../workflow/snapshots";
 import { catalogCommand, loadOf, piped, refused } from "./shared";
 import { type DatabaseSwap, type KubernetesDatabase, SET_ASIDE, WHOLE } from "./types";
 
 const PORT = serviceSpec("mongodb").port;
+
+/** SCRAM as MongoDB keeps it of a user (`credentials` in `admin.system.users`), with its own settings. */
+const MECHANISMS = {
+  "SCRAM-SHA-1": {
+    hash: "sha1",
+    bytes: 20,
+    salt: 16,
+    iterations: 10_000,
+    // What its clients take for the password.
+    of: (password: string) => createHash("md5").update(`app:mongo:${password}`).digest("hex"),
+  },
+  "SCRAM-SHA-256": {
+    hash: "sha256",
+    bytes: 32,
+    salt: 28,
+    iterations: 15_000,
+    of: (password: string) => password,
+  },
+} as const;
+
+/**
+ * What MongoDB keeps of `password` for each of {@link MECHANISMS}, as JSON. The salts come from the
+ * password, which OpsCrew made at random, so a plan made again for the same one has the same hash.
+ */
+function scramCredentials(password: string): string {
+  const credentials = Object.entries(MECHANISMS).map(([name, mechanism]) => {
+    const { hash, bytes, iterations, of } = mechanism;
+    const mac = (key: string | Buffer, text: string) => createHmac(hash, key).update(text).digest();
+    const salt = createHmac("sha256", password)
+      .update(`opscrew ${name} salt`)
+      .digest()
+      .subarray(0, mechanism.salt);
+    const salted = pbkdf2Sync(of(password), salt, iterations, bytes, hash);
+    const storedKey = createHash(hash).update(mac(salted, "Client Key")).digest("base64");
+    return [
+      name,
+      {
+        iterationCount: iterations,
+        salt: salt.toString("base64"),
+        storedKey,
+        serverKey: mac(salted, "Server Key").toString("base64"),
+      },
+    ];
+  });
+  return JSON.stringify(Object.fromEntries(credentials));
+}
+
+/** How long each of a mechanism's values is in base64. */
+const base64Length = (bytes: number) => Math.ceil(bytes / 3) * 4;
+const LENGTHS = Object.entries(MECHANISMS)
+  .map(
+    ([name, { bytes, salt }]) => `"${name}": [${base64Length(salt)}, ${base64Length(bytes)}]`,
+  )
+  .join(", ");
+
+/**
+ * What changes the password (JavaScript of mongosh, without a single quote). `updateUser` would send it
+ * over the Pods' network, which isn't encrypted, and MongoDB has no command that takes a hash. So this
+ * writes what the server keeps, which MongoDB advises against: it does so only when the document has
+ * exactly the form of the version OpsCrew pins, and with one write to it.
+ */
+const CHANGE = [
+  'const { FROM_MONGO_INITDB_ROOT_PASSWORD: from, TO_MONGO_INITDB_ROOT_PASSWORD: to } = process.env;',
+  "const next = JSON.parse(process.env.SET_MONGO_INITDB_ROOT_PASSWORD);",
+  `const fresh = () => connect("mongodb://" + process.env.OPSCREW_HOST + ":${PORT}/admin?directConnection=true");`,
+  "const logsIn = (pwd, mechanism) => { const db = fresh(); try { db.auth({ user: \"app\", pwd, ...(mechanism ? { mechanism } : {}) }); return db; } catch (error) { if (error.codeName === \"AuthenticationFailed\" || error.code === 18) return undefined; throw error; } };",
+  "const said = (text) => { print(\"OpsCrew: \" + text); quit(1); };",
+  `const lengths = { ${LENGTHS} };`,
+  "const same = (value, names) => typeof value === \"object\" && value !== null && Object.keys(value).sort().join() === names.join();",
+  "const known = (user) => same(user, [\"_id\", \"credentials\", \"db\", \"roles\", \"user\", \"userId\"]) && user.credentials[\"SCRAM-SHA-256\"] !== undefined && Object.entries(user.credentials).every(([name, one]) => lengths[name] !== undefined && same(one, [\"iterationCount\", \"salt\", \"serverKey\", \"storedKey\"]) && one.iterationCount >= 5000 && one.iterationCount <= 1000000 && one.salt.length === lengths[name][0] && one.storedKey.length === lengths[name][1] && one.serverKey.length === lengths[name][1]);",
+  "let admin = logsIn(to);",
+  "if (!admin) {",
+  "admin = logsIn(from);",
+  'if (!admin) said(process.env.OPSCREW_HOST + " takes neither the old nor the new password: another rotation may have changed it. Nothing was changed in it.");',
+  'const version = admin.getCollection("system.version").findOne({ _id: "authSchema" });',
+  'const users = admin.getCollection("system.users").find({ user: "app", db: "admin" }).toArray();',
+  'if (version?.currentVersion !== 5 || users.length !== 1 || !known(users[0])) said("this MongoDB keeps its logins in a form OpsCrew does not know, so it did not change the password. The old one still works.");',
+  "const credentials = Object.fromEntries(Object.keys(users[0].credentials).map((name) => [name, next[name]]));",
+  'const { matchedCount } = admin.getCollection("system.users").updateOne({ _id: users[0]._id, credentials: users[0].credentials }, { $set: { credentials } }, { writeConcern: { w: "majority", wtimeout: 60000 } });',
+  'if (matchedCount !== 1) said("the login changed while OpsCrew looked at it, so it did not change the password.");',
+  "admin = logsIn(to);",
+  'if (!admin) said("the new password does not log in.");',
+  "}",
+  'const { credentials: kept } = admin.getCollection("system.users").findOne({ user: "app", db: "admin" });',
+  'for (const name of Object.keys(kept)) if (!logsIn(to, name)) said("the new password does not log in with " + name + ".");',
+  `for (const name of Object.keys(lengths)) if (logsIn(from, name)) said("the old password still logs in with " + name + ".");`,
+].join(" ");
 
 /**
  * mongosh at `host`, a shell word, that runs `script` (JavaScript without a single quote) with the
@@ -82,11 +170,8 @@ export const MONGODB: KubernetesDatabase = {
   loadMemoryMb: () => 384,
   login: () => DATABASES.mongodb.login,
   passwords: (host) =>
-    `${mongosh(
-      host,
-      'if (old) { of("admin").changeUserPassword("app", process.env.TO_MONGO_INITDB_ROOT_PASSWORD); connect("mongodb://" + process.env.OPSCREW_HOST + ":27017/admin?directConnection=true").auth("app", process.env.TO_MONGO_INITDB_ROOT_PASSWORD); }',
-      'let old = false; try { c.auth("app", process.env.TO_MONGO_INITDB_ROOT_PASSWORD); } catch { old = true; c.auth("app", process.env.FROM_MONGO_INITDB_ROOT_PASSWORD); }',
-    )} > /dev/null || ${refused(`the password of ${host} did not change, or the new one doesn't log in; the reason is above.`)}`,
+    `OPSCREW_HOST=${host} HOME=/tmp mongosh --quiet --nodb --eval '${CHANGE}' >&2 || ${refused(`the password of ${host} did not change everywhere; the reason is above.`)}`,
+  stored: scramCredentials,
   size: (host) =>
     mongosh(
       host,

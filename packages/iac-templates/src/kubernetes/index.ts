@@ -28,6 +28,7 @@ import { k8sDatabaseName } from "./names";
 import { NETWORK_POLICY_CNI_WARNING, renderNetworkPolicy } from "./network";
 import {
   type DatabasePasswords,
+  databasesIn,
   k8sPasswordsName,
   k8sPasswordsSecret,
   renderPasswordsJob,
@@ -102,6 +103,7 @@ export {
   containerSecurityContext,
   type DatabasePasswords,
   DEFAULT_K8S_MEMORY_MB,
+  databasesIn,
   firstDeployImage,
   isPlaceholderImageDigest,
   K8S_DATABASE_LABEL,

@@ -50,8 +50,7 @@ interface Store {
   up: RegExp;
 }
 
-const ids = (from: number, to: number) =>
-  Array.from({ length: to - from + 1 }, (_, i) => from + i);
+const ids = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
 
 const sqlStore = (
   kind: "mysql" | "mariadb",
@@ -104,7 +103,8 @@ const STORES: readonly Store[] = [
     options: { replicaSet: true },
     variable: "MONGODB_URL",
     port: 27017,
-    add: (from, to) => mongo(`orders.insertMany(${JSON.stringify(ids(from, to))}.map((_id) => ({ _id })));`),
+    add: (from, to) =>
+      mongo(`orders.insertMany(${JSON.stringify(ids(from, to))}.map((_id) => ({ _id })));`),
     trim: (rows) => mongo(`orders.deleteMany({ _id: { $gt: ${rows} } });`),
     count: mongo("print(orders.countDocuments());"),
     up: /Waiting for connections/,
@@ -286,7 +286,12 @@ describe.skipIf(SKIP !== undefined)("MySQL, MariaDB, MongoDB and Valkey in a rea
   it(
     "leave a drained node, and come back with their rows",
     async () => {
-      const node = app.cluster.kubectl(["get", "nodes", "-o", "jsonpath={.items[0].metadata.name}"]);
+      const node = app.cluster.kubectl([
+        "get",
+        "nodes",
+        "-o",
+        "jsonpath={.items[0].metadata.name}",
+      ]);
       app.cluster.kubectl([
         ...["drain", node, "--ignore-daemonsets", "--delete-emptydir-data"],
         ...["--pod-selector=opscrew.dev/database", "--timeout=300s"],
@@ -420,7 +425,9 @@ describe.skipIf(SKIP !== undefined)("MySQL, MariaDB, MongoDB and Valkey in a rea
       const own = NAMES.map((name) => `shop-db-${name}`).sort();
       await destroyKubernetes(app.deps, plan, { services: { github: null } });
       await until("the databases to go", () =>
-        STORES.every((store) => app.cluster.try(["get", "pod", pod(store), "-n", NAMESPACE]).code !== 0),
+        STORES.every(
+          (store) => app.cluster.try(["get", "pod", pod(store), "-n", NAMESPACE]).code !== 0,
+        ),
       );
       expect(volumes()).toEqual(own);
       await app.provision();

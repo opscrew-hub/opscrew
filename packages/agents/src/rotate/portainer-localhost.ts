@@ -54,6 +54,7 @@ import {
   forgetPlannedRotation,
   keepPendingRotation,
   nothingToUndo,
+  OLD_VALUES_ENDED,
   type PendingRotation,
   type RotationValues,
   readPendingRotation,
@@ -1021,7 +1022,7 @@ async function runRotation(
   await completePendingRotation(deps, plan, pending);
   await audit(deps, target, pending, hash, "rotation finished", "approved");
   deps.reporter.success(
-    `Rotated the generated secrets of ${listText(pending.names)} ${target.where}: the app runs on the new values, and the old ones no longer work.${appSuccessNote(pending.app)}`,
+    `Rotated the generated secrets of ${listText(pending.names)} ${target.where}: the app runs on the new values, and ${OLD_VALUES_ENDED}${appSuccessNote(pending.app)}`,
   );
   return { hash, copy: await refreshRecoveryCopy(deps, plan) };
 }

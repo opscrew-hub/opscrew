@@ -1,6 +1,6 @@
 /**
  * A database OpsCrew runs in the app's namespace (feature 125): what keeps its volume safe, and the
- * wait for its StatefulSet. Nothing here deletes or replaces a volume.
+ * wait for its StatefulSet. Nothing here replaces a volume, and only {@link deleteVolume} deletes one.
  */
 import { durationText, listText, OpsCrewError, realSleep } from "@opscrew/core";
 import type { K8sWaitOptions } from "./apply";
@@ -22,6 +22,14 @@ import {
 export const OPSCREW_DATABASE_COMPONENT = "database";
 /** Which database of the plan (the service's name) an object belongs to. */
 export const OPSCREW_DATABASE_LABEL = "opscrew.dev/database";
+/**
+ * On a database's volume while it may hold data that a restore set aside: the name of that data. It
+ * stays when the hold is lost, and only the volume's own end takes it away.
+ */
+export const OPSCREW_SET_ASIDE_ANNOTATION = "opscrew.dev/set-aside";
+
+/** On a database's volume: the last image the database was ready with on it. */
+export const OPSCREW_READY_IMAGE_ANNOTATION = "opscrew.dev/ready-image";
 
 const STATEFUL_SET = { apiVersion: "apps/v1", kind: "StatefulSet" } as const;
 /** A database's volume, as the namespace asks for it. */
@@ -281,6 +289,15 @@ export function newVolumeWarning(
   const one = others.length === 1;
   return `The database ${listText(made.map(database))} starts empty. Namespace "${namespace}" has ${one ? "another database volume" : "other database volumes"} of OpsCrew's: ${listText(others.map(owner))}. If you renamed the app, its environment or the database, the data is in ${one ? "that one" : "one of those"} and doesn't come along: don't approve this, and take the old name back in plan.yaml.`;
 }
+
+/** The volumes that may hold data a restore set aside, each with that data's name. */
+export const setAsideOn = (
+  volumes: readonly K8sResource[],
+): { readonly volume: string; readonly data: string }[] =>
+  volumes.flatMap(({ metadata: { name, annotations } }) => {
+    const data = annotations?.[OPSCREW_SET_ASIDE_ANNOTATION];
+    return data === undefined ? [] : [{ volume: name, data }];
+  });
 
 /** What stays in the namespace though the plan has no place for it: volumes and their passwords. */
 export function keptDatabaseResources(

@@ -9,6 +9,7 @@ import {
   volumeProblem,
   waitForStatefulSet,
 } from "./database";
+import { databaseImage } from "./database-status";
 import { assertNoGitOps } from "./gitops";
 import {
   type K8sPlan,
@@ -18,7 +19,7 @@ import {
   k8sSecretFingerprints,
   parseK8sPlan,
 } from "./hash";
-import { assertNotHeld } from "./hold";
+import { assertNotHeld, markReadyImage } from "./hold";
 import { assertOwnResources, type K8sResourceOwner, ownerLabels, ownerSelector } from "./ownership";
 import {
   buildImageOnlyPatch,
@@ -285,10 +286,11 @@ function secretChanged(namespace: string, name: string, state: string, cause?: u
   );
 }
 
-/** Stops when one of the plan's Secrets isn't the one the plan saw any more. */
+/** Stops when one of `secrets` isn't the one the plan saw any more. */
 async function assertSeen(
   client: K8sClient,
-  { namespace, secrets }: K8sPlan,
+  namespace: string,
+  secrets: readonly K8sPlanSecret[],
   seen: SeenSecrets,
   state: string,
 ): Promise<void> {
@@ -306,8 +308,9 @@ async function assertSeen(
  * 4. Verifies secret HMAC-SHA-256 fingerprints in memory (zero plaintext in plan or logs).
  * 5. Re-verifies namespace RBAC (refusing over-privileged credentials) and GitOps absence, that
  *    every resource it writes is this app's own, and that no other release `Job` of it runs.
- * 6. With `passwords`, runs the `Job` that changes them in the databases, from a Secret that goes
- *    after it. Then upserts managed `Secret`s in memory over TLS, unless one changed since `seen`.
+ * 6. With `passwords`, runs the `Job` that changes them in the databases, from a Secret that belongs
+ *    to it. Then upserts managed `Secret`s in memory over TLS, unless one changed since `seen`, and
+ *    deletes the Job with its Secret; a run that stops before keeps both.
  * 7. Applies the objects of the app's databases, StatefulSets last, and waits until each is ready,
  *    then runs
  *    `releaseJob` to completion (stopping with redacted logs on failure BEFORE touching workloads).
@@ -428,7 +431,10 @@ export async function applyK8s(
     await assertNoDatabaseJob(client, valid.namespace, valid.passwords.job);
   }
   const { seen } = options;
-  if (seen !== undefined) await assertSeen(client, valid, seen, "Nothing was changed.");
+  if (seen !== undefined) {
+    const all = [...valid.secrets, ...(valid.passwords ? [valid.passwords.secret] : [])];
+    await assertSeen(client, valid.namespace, all, seen, "Nothing was changed.");
+  }
   let begun = false;
   const changing = () => {
     if (!begun) options.onFirstChange?.();
@@ -436,21 +442,23 @@ export async function applyK8s(
   };
 
   // 6. Upsert managed Secrets in memory over TLS (base64 data never logged or returned).
-  const upsert = async (plannedSecret: K8sPlanSecret, version?: string) => {
+  const secretResource = (
+    plannedSecret: K8sPlanSecret,
+    metadata: Partial<K8sResource["metadata"]>,
+  ): K8sResource => {
     const plain = options.secrets?.[plannedSecret.name] ?? {};
     const encodedData: Record<string, string> = {};
     for (const key of plannedSecret.keys) {
       encodedData[key] = Buffer.from(plain[key] ?? "", "utf8").toString("base64");
     }
-    const secretResource: K8sResource = {
+    return {
       apiVersion: "v1",
       kind: "Secret",
       type: plannedSecret.type,
       metadata: {
         name: plannedSecret.name,
         namespace: valid.namespace,
-        // The API then refuses a Secret that changed in this very moment.
-        ...(version ? { resourceVersion: version } : {}),
+        ...metadata,
         labels: {
           ...ownerLabels(valid),
           ...(plannedSecret.labels ?? {}),
@@ -458,9 +466,13 @@ export async function applyK8s(
       },
       data: encodedData,
     };
+  };
+  const upsert = async (plannedSecret: K8sPlanSecret, version?: string) => {
+    // With the version, the API refuses a Secret that changed in this very moment.
+    const resource = secretResource(plannedSecret, version ? { resourceVersion: version } : {});
     changing();
     try {
-      await client.applyManifest(valid.namespace, secretResource, {
+      await client.applyManifest(valid.namespace, resource, {
         fieldManager: OPSCREW_FIELD_MANAGER,
         force: true,
       });
@@ -469,26 +481,34 @@ export async function applyK8s(
       throw secretChanged(valid.namespace, plannedSecret.name, "It was not written.", error);
     }
   };
-  const passwordsRef = { apiVersion: "v1", kind: "Secret", name: valid.passwords?.secret.name };
+  const dropSecret = async ({ name }: K8sPlanSecret) => {
+    await client.deleteResource(valid.namespace, { apiVersion: "v1", kind: "Secret", name });
+  };
   const dropPasswords = async () => {
-    const { name } = passwordsRef;
-    if (name !== undefined) {
-      await client.deleteResource(valid.namespace, { ...passwordsRef, name });
-    }
+    if (valid.passwords === undefined) return;
+    const { job, secret } = valid.passwords;
+    await dropSecret(secret);
+    await client.deleteResource(
+      valid.namespace,
+      { apiVersion: "batch/v1", kind: "Job", name: job.metadata.name },
+      { propagationPolicy: "Background" },
+    );
   };
   if (valid.passwords !== undefined) {
     const { job, secret } = valid.passwords;
-    await upsert(secret);
-    try {
-      await runPasswordsJob(client, valid.namespace, job, options.wait);
-      if (seen !== undefined) {
-        const now = "The database has its new passwords, and no Secret was written.";
-        await assertSeen(client, valid, seen, now);
-      }
-    } catch (error) {
-      // The next run writes it again.
-      await dropPasswords().catch(() => undefined);
-      throw error;
+    await runPasswordsJob(client, valid.namespace, job, {
+      ...options.wait,
+      // Only one computer can make the Job, and its Pod changes nothing before it has this Secret.
+      created: async ({ apiVersion, kind, metadata: { name, uid = "" } }) => {
+        await dropSecret(secret);
+        const owned = { ownerReferences: [{ apiVersion, kind, name, uid }] };
+        changing();
+        await client.createResource(valid.namespace, secretResource(secret, owned));
+      },
+    });
+    if (seen !== undefined) {
+      const now = "The database has its new passwords, and no Secret was written.";
+      await assertSeen(client, valid.namespace, valid.secrets, seen, now);
     }
   }
   const secretsApplied: string[] = [];
@@ -496,7 +516,7 @@ export async function applyK8s(
     await upsert(planned, seen?.[planned.name]);
     secretsApplied.push(planned.name);
   }
-  // It has nothing any more that the Secrets above don't have: one that stays here goes at the end.
+  // Nothing is in it any more that the Secrets above don't have. What stays here goes at the end.
   await dropPasswords().catch(() => undefined);
 
   // Applies one planned manifest with force=false (fails closed on unexpected 409 conflicts). A
@@ -561,8 +581,11 @@ export async function applyK8s(
     await applyPlanned(manifest);
   }
   for (const manifest of sets) await applyPlanned(manifest);
-  for (const { metadata } of sets) {
-    await waitForStatefulSet(client, valid.namespace, metadata.name, options.wait);
+  for (const set of sets) {
+    const { name } = set.metadata;
+    await waitForStatefulSet(client, valid.namespace, name, options.wait);
+    const image = databaseImage(set);
+    if (image !== undefined) await markReadyImage(client, valid.namespace, name, image);
   }
   let releaseJobCompleted: string | undefined;
   if (valid.releaseJob !== undefined) {

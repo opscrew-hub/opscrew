@@ -1,9 +1,11 @@
 import { join } from "node:path";
 import {
   databaseImage,
+  K8S_VOLUME_CLAIM,
   K8sApiError,
   type K8sClient,
   type K8sResource,
+  OPSCREW_READY_IMAGE_ANNOTATION,
   OPSCREW_SECRET_HASH_ANNOTATION,
 } from "@opscrew/connector-kubernetes";
 import { OpsCrewError, readTextIfExists } from "@opscrew/core";
@@ -167,7 +169,9 @@ export async function runningDatabaseImages(
  * The image of each database in the namespace, by 124's rules ({@link keptServiceImage}): a newer one
  * in the committed manifest takes the place of OpsCrew's, and the one the cluster runs stays when it
  * is newer than both, or of another major version. `warnings` name a committed image that is left out.
- * One the database never became ready with doesn't stay, or taking a broken change back would keep it.
+ * One the database never became ready with doesn't stay, or taking a broken change back would keep it:
+ * the last one it was ready with counts then. Another major version may have changed the data once it
+ * ran, so that one stays unless it never did.
  */
 async function databaseImages(
   deps: Pick<PhaseDeps, "paths">,
@@ -184,10 +188,13 @@ async function databaseImages(
     const wanted = committed === undefined ? ours : keptServiceImage(committed, ours);
     const live = await liveDatabase(client, plan, service);
     const running = live === undefined ? undefined : databaseImage(live);
-    const image =
-      running === undefined || (neverTookOver(live) && sameMajorImage(running, wanted))
-        ? wanted
-        : keptServiceImage(running, wanted);
+    let image = wanted;
+    if (live !== undefined && running !== undefined) {
+      const { readyWith, state } = await imageUse(client, kubernetesTarget(plan).namespace, live);
+      const before = readyWith === undefined ? wanted : keptServiceImage(readyWith, wanted);
+      const back = state === "unused" || (state === "ran" && sameMajorImage(running, before));
+      image = back ? before : keptServiceImage(running, wanted);
+    }
     images[service.name] = image;
     // The file keeps what the user wrote there, so nothing else would say that it isn't used.
     if (
@@ -203,10 +210,41 @@ async function databaseImages(
   return { images, warnings };
 }
 
-/** True while the Pod of a StatefulSet's last change hasn't been ready yet: Kubernetes counts it as its version only then. */
-function neverTookOver(set: K8sResource | undefined): boolean {
-  const { currentRevision, updateRevision } = (set?.status ?? {}) as Record<string, unknown>;
-  return currentRevision !== updateRevision;
+/**
+ * How far a database got with the image of `set`: `ready`, `ran` (it may have, without ever being
+ * ready) or `unused` (its container never started). `readyWith`: the last one it was ready with.
+ * Kubernetes tells the version before a change only while there was one: of a new StatefulSet both
+ * revisions are the same, ready or not.
+ */
+async function imageUse(
+  client: K8sClient,
+  namespace: string,
+  set: K8sResource,
+): Promise<{ readyWith?: string; state: "ready" | "ran" | "unused" }> {
+  const { name } = set.metadata;
+  const status = (set.status ?? {}) as Record<string, unknown>;
+  const { currentRevision, updateRevision, readyReplicas } = status;
+  const volume = await client.getResource(namespace, { ...K8S_VOLUME_CLAIM, name });
+  const readyWith = volume?.metadata.annotations?.[OPSCREW_READY_IMAGE_ANNOTATION];
+  const known = readyWith === undefined ? {} : { readyWith };
+  const first = currentRevision === updateRevision;
+  if (first && (Number(readyReplicas ?? 0) > 0 || readyWith === databaseImage(set))) {
+    return { ...known, state: "ready" };
+  }
+  const pod = await client.getResource(namespace, {
+    apiVersion: "v1",
+    kind: "Pod",
+    name: `${name}-0`,
+  });
+  const { phase, containerStatuses = [] } = (pod?.status ?? {}) as {
+    phase?: string;
+    containerStatuses?: { restartCount?: number }[];
+  };
+  const unused =
+    phase === "Pending" &&
+    pod?.metadata.labels?.["controller-revision-hash"] === updateRevision &&
+    containerStatuses.every(({ restartCount = 0 }) => restartCount === 0);
+  return { ...known, state: unused ? "unused" : "ran" };
 }
 
 /** The image in a StatefulSet's file; undefined when it can't be read. */

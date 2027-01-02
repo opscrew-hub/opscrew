@@ -8,18 +8,12 @@
  */
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import {
-  type DeployPlan,
-  DeployPlanSchema,
-  KUBERNETES_DATABASE_KINDS,
-  type KubernetesDatabaseKind,
-  type PlanService,
-} from "@opscrew/plan-schema";
+import { KUBERNETES_DATABASE_KINDS, type KubernetesDatabaseKind } from "@opscrew/plan-schema";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { docker } from "../__fixtures__/docker";
-import { testPlan } from "../__fixtures__/plans";
-import { dataDirs, secretVariables, serviceSpec } from "../catalog";
+import { secretVariables } from "../catalog";
 import { skipReason } from "../workflow/__fixtures__/sh";
+import { clusterPlan, databaseOf } from "./__fixtures__/stores";
 import { K8S_DRILL_RESULT } from "./drill";
 import {
   k8sDatabaseName,
@@ -38,41 +32,6 @@ const reason = skipReason();
 if (reason) console.warn(`[iac-templates] skipping the databases of a cluster: ${reason}`);
 
 const MINUTES = 60_000;
-const OPTIONS: Partial<Record<KubernetesDatabaseKind, object>> = {
-  postgres: { logins: "separate" },
-  mongodb: { replicaSet: true },
-  valkey: { mode: "queue" },
-};
-
-const planOf = (kind: KubernetesDatabaseKind): DeployPlan => {
-  const { defaultVersion, memory } = serviceSpec(kind);
-  const base = testPlan({ postgres: false, domain: "shop.example.com" });
-  return DeployPlanSchema.parse({
-    ...base,
-    services: [
-      {
-        name: "db",
-        kind,
-        version: defaultVersion,
-        memoryMb: memory.minimumMb,
-        enabled: true,
-        options: OPTIONS[kind] ?? {},
-        reason: "The app uses it.",
-        licence: "Its own",
-      },
-    ],
-    externalServices: [],
-    snapshots: { offsite: { provider: "r2", bucket: "shop-prod-backups", days: 30 } },
-    target: {
-      provider: "kubernetes",
-      mode: "kubernetes",
-      namespace: "shop-prod",
-      clusterKind: "k3s",
-      databaseVolumes: { db: { sizeGb: 20 } },
-    },
-  });
-};
-
 interface Container {
   name: string;
   image: string;
@@ -172,8 +131,8 @@ const ROWS = 3000;
 describe.skipIf(reason !== undefined).each(KUBERNETES_DATABASE_KINDS.map((kind) => ({ kind })))(
   "$kind in a cluster",
   ({ kind }) => {
-    const plan = planOf(kind);
-    const service = plan.services[0] as PlanService;
+    const plan = clusterPlan(kind);
+    const service = databaseOf(plan);
     const facts = kubernetesDatabaseFacts(service);
     const host = k8sDatabaseName(plan, service);
     const content = CONTENT[kind];
@@ -185,7 +144,9 @@ describe.skipIf(reason !== undefined).each(KUBERNETES_DATABASE_KINDS.map((kind) 
       }));
     const passwords = madeUp();
     const secrets = passwords.flatMap(({ variable, value }) => ["-e", `${variable}=${value}`]);
-    const manifests = renderKubernetesManifests(plan, { image: "ghcr.io/acme/shop:v1" }).manifests;
+    const manifests = renderKubernetesManifests(plan, {
+      image: `ghcr.io/acme/shop@sha256:${"a".repeat(64)}`,
+    }).manifests;
     const set = manifests.find(({ kind: one }) => one === "StatefulSet");
 
     /** What the cluster gives a container: its user, a read-only disk, no capability, its memory. */
@@ -459,6 +420,7 @@ describe.skipIf(reason !== undefined).each(KUBERNETES_DATABASE_KINDS.map((kind) 
           const env = [
             ...from.map(({ variable, value }) => `FROM_${variable}=${value}`),
             ...to.map(({ variable, value }) => `TO_${variable}=${value}`),
+            ...to.map(({ variable, value }) => `SET_${variable}=${facts.stored(value)}`),
           ];
           const script = facts.passwords(
             host,
@@ -480,10 +442,35 @@ describe.skipIf(reason !== undefined).each(KUBERNETES_DATABASE_KINDS.map((kind) 
           );
         };
         expect(rotate(wrong, next).ok).toBe(false);
+        if (kind === "mongodb") {
+          // A form of the server's own record that OpsCrew doesn't know: it leaves it alone.
+          const record = (change: string) =>
+            inside(
+              `mongosh --quiet --nodb --eval 'const c = connect("mongodb://127.0.0.1:27017/admin?directConnection=true"); c.auth("app", process.env.MONGO_INITDB_ROOT_PASSWORD); c.system.users.updateOne({ user: "app" }, ${change});'`,
+            );
+          for (const [change, back] of [
+            ["{ $set: { later: 1 } }", "{ $unset: { later: 1 } }"],
+            [
+              '{ $set: { "credentials.SCRAM-SHA-512": {} } }',
+              '{ $unset: { "credentials.SCRAM-SHA-512": 1 } }',
+            ],
+          ] as const) {
+            record(change);
+            expect(rotate(passwords, next)).toMatchObject({
+              ok: false,
+              said: expect.stringContaining("keeps its logins in a form OpsCrew does not know"),
+            });
+            // The old password still works.
+            record(back);
+          }
+        }
         expect(rotate(passwords, next)).toMatchObject({ ok: true });
         // The old ones are gone, so a second try finds the new ones in place.
         expect(rotate(passwords, next)).toMatchObject({ ok: true });
         expect(rotate(passwords, wrong).ok).toBe(false);
+        // An undo is the same with the sides swapped.
+        expect(rotate(next, passwords)).toMatchObject({ ok: true });
+        expect(rotate(passwords, next)).toMatchObject({ ok: true });
         for (const { value } of next) expect(log()).not.toContain(value);
       },
       10 * MINUTES,

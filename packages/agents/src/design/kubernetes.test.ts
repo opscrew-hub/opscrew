@@ -159,6 +159,31 @@ describe("the options for the user's Kubernetes cluster", () => {
 });
 
 describe("a design for the user's Kubernetes cluster", () => {
+  it("runs Valkey in the namespace for the app's Redis when the user wants it there", async () => {
+    const facts = nextPostgresFacts();
+    const [postgres] = facts.services;
+    const withRedis = {
+      ...facts,
+      services: [{ ...postgres, kind: "redis", evidence: ["dependency:bullmq"] }],
+    } as ProjectFacts;
+    const outside = await previewDesignOptions(await setup({ facts: withRedis }), cluster());
+    expect(outside.lines.join("\n")).toMatch(
+      /can run Valkey for the app's Redis in the namespace instead: .*keepExternalServices\.redis: false/,
+    );
+    const { plan } = await runDesign(
+      await setup({
+        facts: withRedis,
+        requirements: answers({ keepExternalServices: { redis: false } }),
+      }),
+      cluster(),
+    );
+    expect(plan.services).toEqual([expect.objectContaining({ kind: "valkey", enabled: true })]);
+    const [service] = plan.services;
+    expect(plan.target).toMatchObject({
+      databaseVolumes: { [service?.name as string]: { sizeGb: expect.any(Number) } },
+    });
+  });
+
   it("writes a valid plan and the file that creates OpsCrew's login", async () => {
     const deps = await setup({ facts: nextPostgresFacts() });
     const { plan, lines } = await runDesign(deps, cluster());
@@ -515,16 +540,29 @@ describe("what stops a design for the user's Kubernetes cluster", () => {
     expect(error.message).toContain("A Cloudflare tunnel needs a domain");
   });
 
+  it("another engine than Valkey for the app's Redis", async () => {
+    const facts = nextPostgresFacts();
+    const [postgres] = facts.services;
+    const redis = { ...postgres, kind: "redis", evidence: ["compose-image:dragonfly"] };
+    const deps = await setup({
+      facts: { ...facts, services: [redis] } as ProjectFacts,
+      requirements: answers({ keepExternalServices: { redis: false } }),
+    });
+    expect((await refusal(runDesign(deps, cluster()))).message).toContain(
+      "OpsCrew runs no redis there",
+    );
+  });
+
   it("a service OpsCrew can't run there", async () => {
     const facts = nextPostgresFacts();
     const [postgres] = facts.services;
     const deps = await setup({
-      facts: { ...facts, services: [{ ...postgres, kind: "mysql" }] } as ProjectFacts,
-      requirements: answers({ keepExternalServices: { mysql: false } }),
+      facts: { ...facts, services: [{ ...postgres, kind: "amqp" }] } as ProjectFacts,
+      requirements: answers({ keepExternalServices: { amqp: false } }),
     });
     const error = await refusal(runDesign(deps, cluster()));
-    expect(error.message).toContain("OpsCrew runs no mysql there");
-    expect(error.hint).toContain("keepExternalServices.mysql: true");
+    expect(error.message).toContain("OpsCrew runs no amqp there");
+    expect(error.hint).toContain("keepExternalServices.amqp: true");
   });
 
   it("an app deployed on a server, or in the cluster when a server is asked for", async () => {

@@ -134,7 +134,7 @@ describe("a database in the app's namespace", () => {
         service: { kind: "rabbitmq", name: "queue", version: "4.1", options: {} },
         target: { databaseVolumes: undefined },
       },
-      /^services\.0 .*self-hosted databases of kind postgres only, not rabbitmq/,
+      /^services\.0 .*self-hosted databases of kind postgres, mysql, mariadb, mongodb, valkey only, not rabbitmq/,
     ],
   ])("is refused with %s", async (_what, overrides, expected) => {
     expect(await problems(overrides)).toEqual([expect.stringMatching(expected)]);

@@ -10,6 +10,7 @@ import {
   newVolumeWarning,
   OPSCREW_DATABASE_COMPONENT,
   OPSCREW_DATABASE_LABEL,
+  setAsideOn,
   volumeGrowthError,
   volumeProblem,
   withLiveClass,
@@ -28,6 +29,7 @@ import {
 } from "./hash";
 import { isOwnResource, notOwnError, ownerSelector } from "./ownership";
 import { assertNamespaceRbac, type RbacRuleRequirement, requiredRbacRules } from "./rbac";
+import { OPSCREW_PASSWORDS_COMPONENT } from "./release-job";
 import {
   K8S_NAMESPACE_PATTERN,
   K8sApiError,
@@ -140,6 +142,8 @@ export interface PlanK8sResult {
   readonly hasDestroy: boolean;
   /** Volumes of the app's databases, and their Secrets, that the plan has no place for: they stay. */
   readonly kept: readonly K8sResourceRef[];
+  /** The app's volumes that may hold data a restore set aside, with that data's name. */
+  readonly setAside: ReturnType<typeof setAsideOn>;
   readonly metricsAvailable?: boolean;
   /** The version of each of the plan's Secrets in the namespace, for {@link ApplyK8sOptions.seen}. */
   readonly seen: SeenSecrets;
@@ -610,6 +614,7 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
     };
     const live = await client.getResource(input.namespace, ref);
     if (live !== undefined && !isOwnResource(live, input)) notOwn.push(ref);
+    seen[ref.name] = secretVersion(live);
   }
 
   /** The volumes the plan makes new. */
@@ -875,6 +880,13 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
             if (item.kind === "Namespace") return false;
             // A database's password stays with its volume: the data can't be read without it.
             if (item.kind === "Secret" && isDatabaseResource(item) && !deleteData) return false;
+            // Nor do the passwords of an unfinished rotation: the database may take only those.
+            if (
+              item.metadata.labels?.[OPSCREW_COMPONENT_LABEL] === OPSCREW_PASSWORDS_COMPONENT &&
+              !deleteData
+            ) {
+              return false;
+            }
             return !isDesired(item);
           })
           .map((item) => ({
@@ -943,6 +955,7 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
     preservedCiImages,
     hasDestroy: plan.prune.length > 0 || plan.action === "destroy",
     kept,
+    setAside: setAsideOn(ownVolumes),
     seen,
     ...(metricsAvailable !== undefined && { metricsAvailable }),
   };

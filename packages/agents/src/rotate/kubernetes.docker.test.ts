@@ -167,9 +167,14 @@ describe.skipIf(SKIP !== undefined)("day to day with a database in a real cluste
     async () => {
       const before = urlIn("shop-env");
       await expect(cutRotation()).rejects.toThrow(/only partly in place/);
-      // The database has the new ones already.
+      // The database has the new ones already; its Job's Secret stays, and belongs to the Job.
       expect(query("select 1", before).code).not.toBe(0);
+      const owner = ["get", "secret", "shop-passwords", "-n", NAMESPACE, "-o"];
+      expect(cluster.kubectl([...owner, "jsonpath={.metadata.ownerReferences[*].kind}"])).toBe(
+        "Job",
+      );
       await rotate({ undo: true });
+      expect(has("secret", "shop-passwords")).toBe(false);
       expect(urlIn("shop-env")).toBe(before);
       await appReads("1");
     },

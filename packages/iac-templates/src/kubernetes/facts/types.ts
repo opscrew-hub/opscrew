@@ -36,10 +36,17 @@ export interface KubernetesDatabase {
   login: () => string;
   /**
    * What the Job of `opscrew rotate` runs: the passwords of `variables` changed in the database at
-   * `host`, from `FROM_<variable>` to `TO_<variable>` of its environment. Nothing changes when the
-   * new ones already work.
+   * `host`, from `FROM_<variable>` to `TO_<variable>` of its environment, of which it sends
+   * `SET_<variable>`, the {@link stored} form. It changes nothing when the new ones already work, and
+   * can go on from wherever it stopped. The Pods' network isn't encrypted, so it sends no password as
+   * it is, unless the app's own logins do so too.
    */
   passwords: (host: string, variables: readonly string[]) => string;
+  /**
+   * What the database takes in a password's place, made on the user's computer: what it keeps of it, or
+   * the password itself where the script encrypts its connection.
+   */
+  stored: (password: string) => string;
   /** Prints, with {@link login}, how many KiB the app's data at `host` takes. */
   size: (host: string) => string;
   /** Puts the copy `file` of `part` in place of the app's data at `host`. */

@@ -112,7 +112,7 @@ describe("the Jobs of a restore in the cluster", () => {
     const key = specOf(job).template.spec.volumes.find(({ name }) => name === "key");
     expect(key?.secret?.secretName).toBe(job.metadata.name);
     expect(fetch?.volumeMounts.find(({ name }) => name === "key")?.readOnly).toBe(true);
-    expect(loads?.volumeMounts.map(({ name }) => name)).toEqual(["restore", "tmp"]);
+    expect(loads?.volumeMounts.map(({ name }) => name)).toEqual(["restore", "tmp-db"]);
     expect(loads?.envFrom).toEqual([{ secretRef: { name: "shop-db-db" } }]);
     expect(fetch?.envFrom).toBeUndefined();
     for (const { env = [] } of containersOf(job)) {

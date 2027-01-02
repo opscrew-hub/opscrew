@@ -26,7 +26,9 @@ import {
   readKubernetesRecord,
   resolveK8sClient,
   saveK8sPlan,
+  setAsideText,
 } from "../provision/kubernetes-client";
+import { leftRotation, leftRotationText } from "../rotate/kubernetes-left";
 import { planWhere } from "../runners/words";
 import { hasDeployment, hasState } from "../shared";
 import { refusalReason } from "../shared/approvals";
@@ -150,13 +152,17 @@ const leaving = ({ prune, deleteVolumes = [] }: K8sPlan): K8sResourceRef[] => [
 ];
 
 /** What goes for good with the databases' volumes, and which copies stay. */
-function dataLoss(plan: DeployPlan, { deleteVolumes = [] }: K8sPlan): string | undefined {
+function dataLoss(
+  plan: DeployPlan,
+  { plan: { deleteVolumes = [] }, setAside }: Pick<PlanK8sResult, "plan" | "setAside">,
+): string | undefined {
   if (deleteVolumes.length === 0) return undefined;
   const { namespace } = kubernetesTarget(plan);
   const one = deleteVolumes.length === 1;
   const offsite = snapshotOffsiteOf(plan);
   return [
-    `This deletes ${one ? "the volume" : "the volumes"} ${listText(deleteVolumes.map(({ name }) => `"${name}"`))} in namespace "${namespace}", with all the data of ${one ? "its database" : "their databases"}, and ${one ? "its" : "their"} passwords.`,
+    `This deletes ${one ? "the volume" : "the volumes"} ${listText(deleteVolumes.map(({ name, uid }) => `"${name}" (uid ${uid})`))} in namespace "${namespace}", with all the data of ${one ? "its database" : "their databases"}, and ${one ? "its" : "their"} passwords.`,
+    ...setAsideText(setAside),
     `Where the storage class says so, ${one ? "the disk goes" : "the disks go"} with it at once, and nobody can bring it back (\`kubectl get storageclass\` shows it under RECLAIMPOLICY).`,
     offsite === undefined
       ? "The plan keeps no copy of the data anywhere else."
@@ -202,7 +208,8 @@ export async function destroyKubernetes(
     `Planning Kubernetes teardown in namespace "${namespace}" (OpsCrew-labeled resources only)`,
   );
   const { client } = await resolveK8sClient(deps, plan, services.kubernetes);
-  await assertNotHeld(client, namespace, { app: appName, environment: deps.paths.environment });
+  const owner = { app: appName, environment: deps.paths.environment };
+  await assertNotHeld(client, namespace, owner);
   const planned = await planK8s(client, {
     action: "destroy",
     app: appName,
@@ -214,7 +221,7 @@ export async function destroyKubernetes(
   });
   const { prune } = planned.plan;
   const goes = leaving(planned.plan);
-  const dataWarning = dataLoss(plan, planned.plan);
+  const dataWarning = dataLoss(plan, planned);
   const { flag } = await planWhere(deps.paths.root, plan);
   // Defense-in-depth: guarantee Namespace is never in the prune list.
   if (prune.some((ref) => ref.kind === "Namespace")) {
@@ -224,10 +231,14 @@ export async function destroyKubernetes(
     );
   }
   const files = await deploymentFiles(deps, plan);
-  const left = [
-    ...databasesLeft(plan, planned.kept, flag),
-    ...(await namespaceLeft(deps, plan, client, planned.kept.length > 0)),
+  const rotation =
+    options.deleteData === true ? undefined : await leftRotation(client, plan, owner.environment);
+  const passwords = rotation && leftRotationText(plan, rotation, flag);
+  const kept = [
+    ...databasesLeft(plan, planned, flag),
+    ...(passwords === undefined ? [] : [`${passwords.said}. ${passwords.hint}`]),
   ];
+  const left = [...kept, ...(await namespaceLeft(deps, plan, client, planned.kept.length > 0))];
   if (options.deleteData === true && dataWarning === undefined) {
     for (const warning of planned.warnings) deps.reporter.warn(deps.redactor.redact(warning));
     deps.reporter.info(
@@ -267,7 +278,7 @@ export async function destroyKubernetes(
     confirmPrompt: `Type "${appName}" to delete ${plural(goes.length, "OpsCrew-managed resource")} in namespace "${namespace}"${dataWarning === undefined ? "" : ", with the data of its databases,"}${edge === undefined ? "" : ` and the app's ${words.what}`} (the Namespace itself and user-owned resources will NOT be deleted):`,
   };
   if (dataWarning !== undefined) deps.reporter.warn(dataWarning);
-  else for (const line of databasesLeft(plan, planned.kept, flag)) deps.reporter.info(line);
+  else for (const line of kept) deps.reporter.info(line);
   const confirmed = options.confirm === undefined || (await options.confirm(preview));
   if (options.planOnly === true) throw new StoppedAfterPlanning();
   if (!confirmed) {
@@ -303,6 +314,8 @@ export async function destroyKubernetes(
         ...pauseNotes,
       ]);
     }
+    // The record goes before the cluster's part, which looks for itself too late for it.
+    await assertNotHeld(client, namespace, owner, "nothing was deleted");
     if (edge !== undefined && removal !== undefined && !removal.tunnel) {
       deletedAtCloudflare = await applyCloudflareRemoval(edge.session, removal, services.sleep);
     }

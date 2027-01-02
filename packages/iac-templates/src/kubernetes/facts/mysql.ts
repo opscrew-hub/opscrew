@@ -16,6 +16,8 @@ interface Family {
   /** Stops its own scheduled events, which would change the copy too, also after a restart. */
   eventsOff: string;
   eventsOn: string;
+  /** Makes its client refuse a connection that isn't encrypted. */
+  encrypted: string;
 }
 
 /** What it keeps on its volume besides its tables, in KiB: its log, at the size it has by default. */
@@ -77,14 +79,19 @@ const ACCOUNTS: Readonly<Record<string, readonly string[]>> = {
   ROOT_PASSWORD: ["'root'@'localhost'", "'root'@'%%'"],
 };
 
-/** One statement with every new password, logged in with root's new one when it works already. */
+/**
+ * One statement with every new password, logged in with root's new one when it works already. Should it
+ * stop between two accounts, root's old one still logs in and it runs again. A login sends the password,
+ * and so does the statement: neither goes out but over TLS, which each server sets up by itself.
+ */
 const passwordsOf =
-  (kind: Family["kind"]) =>
+  ({ kind, encrypted }: Family) =>
   (host: string, variables: readonly string[]): string => {
     const prefix = `${kind.toUpperCase()}_`;
     const root = `${prefix}ROOT_PASSWORD`;
+    const client = `${kind} ${encrypted} --connect-timeout=10`;
     const look = (user: string, variable: string) =>
-      `MYSQL_PWD="$${variable}" ${kind} --connect-timeout=10 -h ${host} -u ${user} -e 'SELECT 1' > /dev/null`;
+      `MYSQL_PWD="$${variable}" ${client} -h ${host} -u ${user} -e 'SELECT 1' > /dev/null`;
     const accounts = variables
       .flatMap((variable) =>
         (ACCOUNTS[variable.slice(prefix.length)] ?? []).map((account) => ({ account, variable })),
@@ -95,7 +102,7 @@ const passwordsOf =
       `elif ${look("root", `FROM_${root}`)}; then export MYSQL_PWD="$FROM_${root}"`,
       `else ${refused(`${host} takes neither the old nor the new password; its answer is above. Nothing was changed in it.`)}; fi`,
       // On stdin: an argument shows in the node's list of processes.
-      `printf "ALTER USER ${accounts.map(({ account }) => `${account} IDENTIFIED BY '%s'`).join(", ")};\\n" ${accounts.map(({ variable }) => `"$TO_${variable}"`).join(" ")} | ${kind} --connect-timeout=10 -h ${host} -u root || ${refused(`${host} kept its old passwords, or has only some of the new ones; the reason is above.`)}`,
+      `printf "ALTER USER ${accounts.map(({ account }) => `${account} IDENTIFIED BY '%s'`).join(", ")};\\n" ${accounts.map(({ variable }) => `"$SET_${variable}"`).join(" ")} | ${client} -h ${host} -u root || ${refused(`${host} kept its old passwords, or has only some of the new ones; the reason is above.`)}`,
       // MySQL keeps a login that worked once, and lets a driver without TLS in only after that (#547).
       ...variables.map((variable) => {
         const user = variable === root ? "root" : "app";
@@ -114,7 +121,9 @@ const rowOf = (family: Family): Omit<KubernetesDatabase, "command" | "writable" 
   clientMemoryMb: 64,
   loadMemoryMb: () => 256,
   login: () => DATABASES[family.kind].login,
-  passwords: passwordsOf(family.kind),
+  passwords: passwordsOf(family),
+  // Its connection is encrypted.
+  stored: (password) => password,
   size: (host) => ask(family.kind, host, dataSize(family.fresh)),
   load: loadOf,
   count: (part, host) => databaseCount(part, host) as string,
@@ -128,6 +137,7 @@ export const MYSQL: KubernetesDatabase = {
     fresh: "SET SESSION information_schema_stats_expiry = 0; ",
     eventsOff: "SET PERSIST event_scheduler = OFF",
     eventsOn: "RESET PERSIST IF EXISTS event_scheduler; SET GLOBAL event_scheduler = DEFAULT",
+    encrypted: "--ssl-mode=REQUIRED",
   }),
   command: ({ service, folder }) => [
     "docker-entrypoint.sh",
@@ -149,6 +159,7 @@ export const MARIADB: KubernetesDatabase = {
     fresh: "",
     eventsOff: "SET GLOBAL event_scheduler = OFF",
     eventsOn: "SET GLOBAL event_scheduler = DEFAULT",
+    encrypted: "--ssl --ssl-verify-server-cert",
   }),
   command: ({ folder }) => ["docker-entrypoint.sh", "mariadbd", `--datadir=${folder}`],
   writable: ["/run/mysqld", "/tmp"],

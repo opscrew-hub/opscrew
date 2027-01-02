@@ -48,11 +48,11 @@ import {
 import { renderAppManifests } from "../provision/kubernetes-manifests";
 import { decodedSecret, requireClusterValues } from "../provision/kubernetes-values";
 import type { ProvisionServices } from "../provision/types";
-import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy";
 import { restoreCommand } from "../secrets/store";
 import { PlanRefusedError } from "../shared/approvals";
 import { continued } from "../shared/errors";
-import { refuseConflicts, rolledDeployments } from "./kubernetes";
+import { recoveryCopyText, refuseConflicts, rolledDeployments } from "./kubernetes";
+import { assertNoLeftRotation } from "./kubernetes-left";
 import { assertValuesCurrent } from "./record";
 import { completePendingRotation, newRotationValues, serviceSides, swapAppRecord } from "./values";
 import {
@@ -61,6 +61,7 @@ import {
   forgetPlannedRotation,
   keepPendingRotation,
   nothingToUndo,
+  OLD_VALUES_ENDED,
   type PendingRotation,
   readPendingRotation,
   rotateCommand,
@@ -85,8 +86,6 @@ export interface RotateKubernetesDatabasesResult {
   applied: boolean;
   /** The old passwords are back. */
   undone?: true;
-  /** The recovery copy with the new passwords, for the caller's pull request. */
-  copy?: RefreshRecoveryResult;
 }
 
 const SIDE_WORDS: Readonly<Record<keyof ValuePair, { passwords: string; title: string }>> = {
@@ -226,18 +225,20 @@ async function secretsWith(
 
 /** What the approval says besides the cluster's plan. */
 function steps(
+  plan: DeployPlan,
   services: readonly PlanService[],
   side: keyof ValuePair,
   again: string,
-  namespace: string,
 ): string[] {
+  const { namespace } = kubernetesTarget(plan);
   const names = listText(services.map(({ name }) => name));
   const { passwords } = SIDE_WORDS[side];
   return [
     `${services.map((service) => `${serviceSpec(service.kind).title} ${service.name}`).join(", ")}: the ${passwords} come in three steps.`,
-    `1. A Job in namespace "${namespace}" logs in to ${names} and sets the ${passwords}, all of a database's at once. If it fails, the database keeps the ones it has. It reads them from a Secret of its own, which is deleted after it.`,
+    `1. A Job in namespace "${namespace}" logs in to ${names} and sets the ${passwords}, all of a database's at once. If it fails, the database keeps the ones it has. It reads them from a Secret of its own; both are deleted after step 2, and stay if it stops before.`,
     `2. The namespace's Secrets get the ${passwords}.`,
     "3. The app's pods are replaced one after another and start with them.",
+    ...(side === "new" ? [`Then ${recoveryCopyText(plan)}`] : []),
     "From step 1 until a pod is replaced, usually a minute or two, it keeps the connections it has and can't open a new one. So don't deploy meanwhile; a scheduled job or a snapshot that starts then fails, and works the next time.",
     side === "new"
       ? `If it stops halfway, both sets of passwords stay on this computer: \`${again}\` goes on, and \`${again} --undo\` puts the old ones back.`
@@ -285,8 +286,18 @@ export async function rotateKubernetesDatabases(
 
   const { client, contextName } = await resolveK8sClient(deps, plan, k8sServices);
   await assertNotHeld(client, namespace, { app: plan.app.name, environment });
+  const noOther = (ours?: readonly string[]) =>
+    assertNoLeftRotation(
+      client,
+      plan,
+      environment,
+      flags,
+      "so OpsCrew starts no other one. Nothing was changed.",
+      ours,
+    );
   let compared: SeenSecrets = {};
   if (began === undefined) {
+    await noOther();
     await assertValuesCurrent(deps);
     compared = await requireClusterValues(deps, plan, client, {
       again,
@@ -317,6 +328,8 @@ export async function rotateKubernetesDatabases(
       },
     );
   }
+  const oneTime = k8sPasswordsSecret(plan, passwords);
+  if (began !== undefined) await noOther(Object.values(oneTime.values));
   await requireRunning(
     deps,
     plan,
@@ -338,7 +351,6 @@ export async function rotateKubernetesDatabases(
     valueKey,
     provision,
   );
-  const oneTime = k8sPasswordsSecret(plan, passwords);
   const { bundle, awaitingFirstImage, databaseImages } = await renderAppManifests(deps, plan, {
     client,
     services: k8sServices,
@@ -381,7 +393,7 @@ export async function rotateKubernetesDatabases(
   // Kept before the approval, so a run approved by the hash shown has the same values.
   await keepPendingRotation(deps, pending);
   const details = deps.redactor.redact(
-    [...steps(services, side, again, namespace), describeK8sPlan(planned, plan)].join("\n"),
+    [...steps(plan, services, side, again), describeK8sPlan(planned, plan)].join("\n"),
   );
   deps.reporter.info(details);
   const approval = await deps.approvals.request({
@@ -463,7 +475,7 @@ export async function rotateKubernetesDatabases(
   await completePendingRotation(deps, plan, values);
   await audit("rotation finished", "approved");
   deps.reporter.success(
-    `Changed the passwords of ${listText(named)}: the app's pods run on the new ones, and the old ones no longer work.`,
+    `Changed the passwords of ${listText(named)}: the app's pods run on the new ones, and ${OLD_VALUES_ENDED}`,
   );
-  return { planHash: hash, applied: true, copy: await refreshRecoveryCopy(deps, plan) };
+  return { planHash: hash, applied: true };
 }

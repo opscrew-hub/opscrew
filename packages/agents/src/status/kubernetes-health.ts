@@ -4,6 +4,7 @@ import {
   type NamespaceStatusSnapshot,
   observeNamespaceStatus,
 } from "@opscrew/connector-kubernetes";
+import { listText } from "@opscrew/core";
 import { isPlaceholderImageDigest } from "@opscrew/iac-templates";
 
 /** What an app's pods and scheduled jobs say about its health, without asking its address. */
@@ -29,13 +30,15 @@ export function awaitsFirstImage(snapshot: Pick<NamespaceStatusSnapshot, "deploy
 
 /**
  * Judges an app in a cluster by what runs there: every Deployment has its pods ready, the last
- * finished run of each scheduled job succeeded, and each of its databases is ready.
+ * finished run of each scheduled job succeeded, and each of its databases is ready. `planned`: the
+ * plan's databases, since one that is gone, or that the login may not see, reports nothing itself.
  */
 export function kubernetesHealth(
   snapshot: Pick<
     NamespaceStatusSnapshot,
     "namespace" | "deployments" | "pods" | "cronJobs" | "databases" | "held"
   >,
+  planned: readonly string[] = [],
 ): KubernetesHealth {
   const databases = (snapshot.databases ?? []).filter(({ state }) => state !== "kept");
   const facts = databases
@@ -44,6 +47,15 @@ export function kubernetesHealth(
   const problems = databases
     .filter(({ problem }) => problem !== undefined)
     .map(({ database, problem }) => `The database ${database} needs a look: ${problem?.text}.`);
+  const missing = planned.filter((name) => !databases.some(({ database }) => database === name));
+  if (missing.length > 0) {
+    const one = missing.length === 1;
+    problems.push(
+      snapshot.databases === undefined
+        ? `OpsCrew's login may not see the ${one ? "database" : "databases"} ${listText(missing)}, so nothing says whether ${one ? "it runs" : "they run"}. \`opscrew provision\` says what the cluster's admin has to run.`
+        : `The ${one ? "database" : "databases"} ${listText(missing)} ${one ? "isn't" : "aren't"} in the namespace "${snapshot.namespace}". \`opscrew provision\` starts ${one ? "it" : "them"}.`,
+    );
+  }
   if (snapshot.held === true) {
     // It stopped the pods itself, so they say nothing about the app.
     problems.push(HELD_TEXT);
@@ -104,13 +116,20 @@ const HEALTH_PAUSE_MS = 30_000;
  */
 export async function readKubernetesHealth(
   client: K8sClient,
-  app: { readonly namespace: string; readonly app: string; readonly environment: string },
+  app: {
+    readonly namespace: string;
+    readonly app: string;
+    readonly environment: string;
+    /** The names of the plan's databases in the namespace. */
+    readonly databases: readonly string[];
+  },
   wait: Pick<K8sWaitOptions, "sleep"> = {},
 ): Promise<KubernetesHealth> {
   const sleep = wait.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
   for (let left = HEALTH_TRIES - 1; ; left -= 1) {
     try {
-      const health = kubernetesHealth(await observeNamespaceStatus(client, app.namespace, app));
+      const snapshot = await observeNamespaceStatus(client, app.namespace, app);
+      const health = kubernetesHealth(snapshot, app.databases);
       if (health.problems.length === 0 || left === 0) return health;
     } catch (error) {
       if (left === 0) throw error;

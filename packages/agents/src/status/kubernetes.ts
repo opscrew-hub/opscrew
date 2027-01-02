@@ -3,7 +3,7 @@ import {
   type NamespaceStatusSnapshot,
   observeNamespaceStatus,
 } from "@opscrew/connector-kubernetes";
-import { errorText, isUserFacingError, shortAgeRecipient } from "@opscrew/core";
+import { errorText, isUserFacingError, listText, shortAgeRecipient } from "@opscrew/core";
 import {
   k8sOffsiteSecretName,
   kubernetesTarget,
@@ -14,6 +14,8 @@ import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { resolveK8sClient } from "../provision/kubernetes-client";
 import { decodedSecret } from "../provision/kubernetes-values";
+import { leftRotation, leftRotationText } from "../rotate/kubernetes-left";
+import { readPendingRotation, rotateCommand, rotationBegan } from "../rotate/values-pending";
 import { knownRecipients } from "../secrets/store";
 import { hasDeployment } from "../shared";
 import { clusterSnapshotStatus } from "../snapshot/kubernetes";
@@ -84,7 +86,8 @@ export function formatKubernetesStatusLines(
   if (snapshot.held === true && plan.app.healthCheck === undefined) lines.push(`  ! ${HELD_TEXT}`);
   if (snapshot.deployments.length > 0) {
     if (plan.app.healthCheck !== undefined) {
-      const { facts, problems } = kubernetesHealth(snapshot);
+      const names = kubernetesDatabases(plan).map(({ name }) => name);
+      const { facts, problems } = kubernetesHealth(snapshot, names);
       lines.push(
         `  Health: ${problems.length === 0 ? "good" : "not good"}. The app has no web process, so OpsCrew judges it by its ready pods and the last run of its CronJobs, not by an address.`,
         ...problems.map((problem) => `    ! ${problem}`),
@@ -213,6 +216,26 @@ export async function copyKeyLines(
   ];
 }
 
+/** That a rotation of a database's password is unfinished: this computer's, or another's. */
+export async function rotationLines(
+  deps: Pick<PhaseDeps, "paths" | "redactor">,
+  plan: DeployPlan,
+  client: K8sClient,
+  flags: string,
+): Promise<string[]> {
+  const ours = await readPendingRotation(deps);
+  if (ours !== undefined && rotationBegan(ours)) {
+    const command = rotateCommand(ours.names, flags);
+    return [
+      `Warning: the rotation of ${listText(ours.names)} is unfinished, and the app's pods may not be able to log in. \`${command}\` finishes it, and \`${command} --undo\` puts the old values back.`,
+    ];
+  }
+  const left = await leftRotation(client, plan, deps.paths.environment);
+  if (left === undefined) return [];
+  const { said, hint } = leftRotationText(plan, left, flags);
+  return [`Warning: ${said}. ${hint}`];
+}
+
 /**
  * Read-only Kubernetes namespace status report for `opscrew status` and MCP `opscrew_status`
  * (`FR-11109`). Reports Deployments, Pods (with waiting/terminated reasons), databases with their
@@ -251,7 +274,11 @@ export async function kubernetesStatusReport(
       services: {},
     };
     const copies = await clusterSnapshotStatus(run, client, () => newestClusterCopy(run));
-    lines.push(...copies.lines, ...(await copyKeyLines(deps, plan, client, run.flags)));
+    lines.push(
+      ...copies.lines,
+      ...(await copyKeyLines(deps, plan, client, run.flags)),
+      ...(await rotationLines(deps, plan, client, run.flags)),
+    );
     if (!hasDeployment(plan) || awaitsFirstImage(snapshot)) return { lines, kubernetes: snapshot };
     const image = snapshot.deployments
       .map(({ containerImages }) => containerImages.web)

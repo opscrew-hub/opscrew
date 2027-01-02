@@ -39,6 +39,7 @@ import { type Command, Option } from "commander";
 import { parse as parseYaml } from "yaml";
 import type { CliContext } from "../context";
 import { servicesOf } from "../deps";
+import { collect } from "../ui/deploy";
 
 interface CiDeployFlags {
   namespace: string;
@@ -218,6 +219,7 @@ interface CheckFlags {
   namespace: string;
   app: string;
   env: string;
+  database: string[];
   out?: string;
   login?: K8sCloudLogin;
 }
@@ -241,13 +243,24 @@ function registerCheck(k8s: Command, ctx: CliContext): void {
     .requiredOption("--namespace <namespace>", "The app's namespace")
     .requiredOption("--app <name>", "Application name")
     .requiredOption("--env <environment>", "Environment name")
+    .option(
+      "--database <name>",
+      "A database that must run in the namespace; give it once for each",
+      collect,
+      [],
+    )
     .option("--out <file>", "Write what was found to this file, as JSON")
     .addOption(loginOption())
     .action(async (flags: CheckFlags) => {
       const client = await resolveCiK8sClient(ctx, flags.login);
       const health = await readKubernetesHealth(
         client,
-        { namespace: flags.namespace, app: flags.app, environment: flags.env },
+        {
+          namespace: flags.namespace,
+          app: flags.app,
+          environment: flags.env,
+          databases: flags.database,
+        },
         servicesOf(ctx).provision?.kubernetes?.wait,
       );
       const lines = [...health.problems, ...health.facts].map((l) => ctx.redactor.redact(l));

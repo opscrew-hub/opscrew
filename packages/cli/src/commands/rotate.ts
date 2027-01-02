@@ -29,6 +29,7 @@ import {
   type RotateServicesOptions,
   type RotationRepository,
   readPendingRotation,
+  refreshRecoveryCopy,
   refuseCloudRotation,
   replaceToken,
   requireDeploysGo,
@@ -743,30 +744,47 @@ async function rotateInCluster(
     );
   }
   const approveHash = hashes[0] === undefined ? {} : { approveHash: hashes[0] };
+  const again = `opscrew rotate ${all ? "--all" : names.join(" ")}${flag}`;
+  // An undo leaves the values the repository's recovery copy has.
+  const proposes = !planOnly && !undo;
+  const repository = proposes
+    ? await repositoryOf(ctx, deps, plan, request, { flag, names, again })
+    : undefined;
+  // What would stop the recovery copy's update stops the rotation before any change.
+  if (proposes) await settleRecoveryKeys(deps);
   let changed = false;
+  const propose = async () => {
+    if (changed && proposes) {
+      await publish(ctx, deps, repository, await refreshRecoveryCopy(deps, plan));
+    }
+  };
   if (databases.length > 0) {
-    // What would stop the recovery copy's update stops the rotation before any change.
-    if (!planOnly) await settleRecoveryKeys(deps);
-    const { applied, copy } = await rotateKubernetesDatabases(deps, plan, databases, {
+    const rotated = await rotateKubernetesDatabases(deps, plan, databases, {
       undo,
       ...approveHash,
       services: provision,
     });
-    changed = applied;
-    if (!undo || copy?.changed === true) await publish(ctx, deps, undefined, copy);
+    changed = rotated.applied;
   }
   if (app) {
-    const rotated = await rotateKubernetesSecrets(deps, plan, {
-      ...approveHash,
-      services: provision,
-    });
-    changed ||= rotated.applied;
-    ctx.stdout(
-      rotated.applied
-        ? `Rotated ${listText(rotated.secretsRotated)} in namespace "${namespace}" and rolled ${listText(rotated.rolledDeployments)} (plan ${rotated.planHash}).\n`
-        : `Managed Secrets in namespace "${namespace}" already match (plan ${rotated.planHash}); nothing changed.\n`,
-    );
+    try {
+      const rotated = await rotateKubernetesSecrets(deps, plan, {
+        ...approveHash,
+        services: provision,
+      });
+      changed ||= rotated.applied;
+      ctx.stdout(
+        rotated.applied
+          ? `Rotated ${listText(rotated.secretsRotated)} in namespace "${namespace}" and rolled ${listText(rotated.rolledDeployments)} (plan ${rotated.planHash}).\n`
+          : `Managed Secrets in namespace "${namespace}" already match (plan ${rotated.planHash}); nothing changed.\n`,
+      );
+    } catch (error) {
+      // The databases have their new passwords all the same.
+      await propose();
+      throw error;
+    }
   }
+  await propose();
   if (!changed) return;
   printNextSteps(ctx, [
     `run \`opscrew status${flag}\` to verify the RollingUpdate completed cleanly.`,

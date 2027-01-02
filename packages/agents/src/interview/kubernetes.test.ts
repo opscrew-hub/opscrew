@@ -392,12 +392,24 @@ describe("a Kubernetes cluster you already run", () => {
       }),
     ]);
     expect(asked({ postgres: false })[0]?.default).toBe(false);
+    const redis = makeFacts({
+      services: [{ kind: "redis", confidence: "high", evidence: ["dependency:ioredis"] }],
+    } as never);
+    expect(
+      buildComponentQuestions(redis, { ...defaults, provider: "kubernetes" } as never),
+    ).toEqual([
+      expect.objectContaining({
+        id: "keepExternalServices.redis",
+        prompt: "Keep the app's Redis outside the cluster?",
+        help: expect.stringContaining("No lets OpsCrew run Valkey in the app's namespace"),
+      }),
+    ]);
     const deps = await project();
     const error = await refusal(
-      runInterview(deps, { answers: { ...BASE, "keepExternalServices.mysql": false } }),
+      runInterview(deps, { answers: { ...BASE, "keepExternalServices.amqp": false } }),
     );
     expect(error.message).toContain(
-      "keepExternalServices.mysql: in your Kubernetes cluster OpsCrew runs only PostgreSQL",
+      "keepExternalServices.amqp: in your Kubernetes cluster OpsCrew runs only PostgreSQL, MySQL, MariaDB, MongoDB and Valkey",
     );
     const inside = await runInterview(await project(), {
       answers: { ...BASE, "keepExternalServices.postgres": false },

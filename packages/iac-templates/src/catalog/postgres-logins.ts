@@ -439,7 +439,9 @@ const LOGIN_OF: Readonly<Record<string, string>> = {
  * The passwords of `variables` changed over TCP to `host`, in one transaction: wherever it stops,
  * the database has all the old ones or all the new ones. Sh with the database's own client, and each
  * password in its environment as `FROM_<variable>` and `TO_<variable>`, the superuser's always. That
- * one logs in with the new password first, so a second run changes nothing.
+ * one logs in with the new password first, so a second run changes nothing. Only `SET_<variable>`
+ * goes over the network, what PostgreSQL keeps of the new one ({@link scramVerifier}): a login
+ * sends no password either.
  */
 export function networkPasswords(host: string, variables: readonly string[]): string {
   const look = (login: string, variable: string) =>
@@ -447,7 +449,7 @@ export function networkPasswords(host: string, variables: readonly string[]): st
   const change = transaction([
     ...POSTGRES_LOGGING_OFF,
     ...variables.flatMap((name) => [
-      `\\getenv password TO_${name}`,
+      `\\getenv password SET_${name}`,
       `ALTER ROLE ${LOGIN_OF[name]} PASSWORD :'password';`,
     ]),
   ]);
@@ -455,7 +457,7 @@ export function networkPasswords(host: string, variables: readonly string[]): st
     "export PGCONNECT_TIMEOUT=10",
     `if ${look(SUPERUSER, "TO_POSTGRES_PASSWORD")} 2>&1; then export PGPASSWORD="$TO_POSTGRES_PASSWORD"`,
     `elif ${look(SUPERUSER, "FROM_POSTGRES_PASSWORD")}; then export PGPASSWORD="$FROM_POSTGRES_PASSWORD"`,
-    `else echo "OpsCrew: ${host} takes neither the old nor the new password; its answer is above. Nothing was changed in it." >&2; exit 1; fi`,
+    `else echo "OpsCrew: ${host} takes neither the old nor the new password: another rotation may have changed it. Its answer is above, and nothing was changed in it." >&2; exit 1; fi`,
     `${unlimited(change, host)} || { echo "OpsCrew: ${host} kept its old passwords; the reason is above." >&2; exit 1; }`,
     ...variables.map(
       (name) =>
