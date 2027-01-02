@@ -209,6 +209,24 @@ describe.skipIf(!shWorks())("putting an upload in place", () => {
     },
   );
 
+  // Root can write everything.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "gives the room back when a move takes compose.yaml over after the checks (#789)",
+    () => {
+      fakeBin(work, {
+        tr: '#!/bin/sh\nchmod 444 compose.yaml\nexec /usr/bin/tr "$@"',
+      });
+      write(join(app, ".start.switched"), "");
+      const before = all();
+      const { status, output } = put(NEW);
+      expect(status).toBe(1);
+      expect(output).toContain("/compose.yaml is not the deploy user's");
+      const after = all();
+      for (const name of Object.keys(after)) if (name.startsWith(".upload/")) delete after[name];
+      expect(after).toEqual(before);
+    },
+  );
+
   it("names a folder that is where the version has a file, and changes nothing", () => {
     mkdirSync(join(app, "new.sh"));
     const { status, output } = put(NEW);

@@ -6,7 +6,7 @@ exports[`Ruby apps without a Ruby runtime render as before feature 085 (SC-8501)
   ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
   "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
   "opscrew/deploy-steps/deploy-start.sh": "2191432e4283a8b48b12724cc321d57c20f47ca6eede823ee67527178db457a9 644",
-  "opscrew/deploy-steps/deploy-upload.sh": "f12839436d1133acbd1ba4b663baae82751a819842e13c7f6a397aa48a6fb2ad 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "1ca5450eb17c4246ad3ce411f01d21c70cd67efa5256ce66344bba6ecf9a552a 644",
   "opscrew/runtime/compose.yaml": "4abe7b4b95884ea47135a2c0d0827243643618b7446300fe012682edce1d768e",
   "opscrew/runtime/edge/sites/shop.caddy": "7b51a72b077628b336ee75e47a6e6398bbc2c77267e5e845d5da9cdcdb80df70",
 }
@@ -18,7 +18,7 @@ exports[`Ruby apps without a Ruby runtime render as before feature 085 (SC-8501)
   ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
   "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
   "opscrew/deploy-steps/deploy-start.sh": "f2444fa2745e4e523be900648661359fad435d9f02a612adff004ae569700f1b 644",
-  "opscrew/deploy-steps/deploy-upload.sh": "f836078392eade2f8444c237e242fddd35f2d0260aace2e4f2ae54e4b4c1ca7f 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "9cdbe2e90751eb9c90996c33ef132d1805e0a59c072579ce716cae0a568c6c89 644",
   "opscrew/runtime/compose.yaml": "396f99749ec15b18fc4d438fb3095c1963861f27989adb556f0b079578c88427",
   "opscrew/runtime/edge/sites/shop.caddy": "7b51a72b077628b336ee75e47a6e6398bbc2c77267e5e845d5da9cdcdb80df70",
 }
@@ -30,7 +30,7 @@ exports[`Ruby apps without a Ruby runtime render as before feature 085 (SC-8501)
   ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
   "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
   "opscrew/deploy-steps/deploy-start.sh": "75b1fb733a1a65a34166978050948c743db50a469d613fa3671cf0477199c16a 644",
-  "opscrew/deploy-steps/deploy-upload.sh": "5e6de311cb2ad69aaf6dea96a756296c59bc69e10dd1c62f66b96342bbcf016d 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "ea09eb491a9ace897f8b01a08c5bf2c3bf90c47c7ff441cd5e4342fd66ac7af6 644",
   "opscrew/runtime/compose.yaml": "7044db1fc8e1817f78c4c187b618dd6a33483645d884ce4b1ba235445ce98b17",
   "opscrew/runtime/edge/sites/shop.caddy": "7b51a72b077628b336ee75e47a6e6398bbc2c77267e5e845d5da9cdcdb80df70",
 }
@@ -50,7 +50,7 @@ exports[`Ruby apps without a Ruby runtime render as before feature 085 (SC-8501)
   ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
   "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
   "opscrew/deploy-steps/deploy-start.sh": "df0f6566b1d43e9633e2a7e101a954bda6edd4e8291105ee5099ccb478135a41 644",
-  "opscrew/deploy-steps/deploy-upload.sh": "8a5617c825a40befe49dddb83742c9adfe39c65e0cb89294121467b463cb83e3 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "540c90fd7831c548d9095f413160f019b0f744d665b71a196015735d7fcd518c 644",
   "opscrew/runtime/compose.yaml": "e6aaa8adbcd85f9b437b4de22c488559c12b7ab9c8aef5a047ec3d054ff2aa8b",
   "opscrew/runtime/crontab": "e705dddb6fe535955f23b106dade9a6212489088e0d4822c84b90636b67be269",
   "opscrew/runtime/edge/sites/shop.caddy": "7b51a72b077628b336ee75e47a6e6398bbc2c77267e5e845d5da9cdcdb80df70",
@@ -63,7 +63,7 @@ exports[`Ruby apps without a Ruby runtime render as before feature 085 (SC-8501)
   ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
   "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
   "opscrew/deploy-steps/deploy-start.sh": "f1e701d1f11bc02aeaeaf69c2bf90c048d68215f58c6fa87bc0961fed7ceb511 644",
-  "opscrew/deploy-steps/deploy-upload.sh": "b8d038e527c4e6dbb6ca439ce1b61e7fb3dfacd2c0e98749a95eda7db49f67cc 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "5500e63805efda6dc992889d52a535989e3a3bc278e27c91709058cc29b3e398 644",
   "opscrew/runtime/compose.yaml": "2d0b1389f26943f18a35d13bc82693a4bee6aa9596857c8b003e00fd256d49cc",
   "opscrew/runtime/edge/sites/shop.caddy": "7b51a72b077628b336ee75e47a6e6398bbc2c77267e5e845d5da9cdcdb80df70",
 }
@@ -75,7 +75,7 @@ exports[`Ruby apps without a Ruby runtime render as before feature 085 (SC-8501)
   ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
   "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
   "opscrew/deploy-steps/deploy-start.sh": "302f0ebf4c15b55a817f5cbafa8f3c7911e8e55562d84938b0084dbcf1417b11 644",
-  "opscrew/deploy-steps/deploy-upload.sh": "5e6de311cb2ad69aaf6dea96a756296c59bc69e10dd1c62f66b96342bbcf016d 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "ea09eb491a9ace897f8b01a08c5bf2c3bf90c47c7ff441cd5e4342fd66ac7af6 644",
   "opscrew/runtime/compose.yaml": "63301c440487326495d4c2e5bb2771e01f2d5bae665918a9403eb2c7f33ad29c",
   "opscrew/runtime/edge/sites/shop.caddy": "7b51a72b077628b336ee75e47a6e6398bbc2c77267e5e845d5da9cdcdb80df70",
 }
@@ -87,7 +87,7 @@ exports[`Ruby apps without a Ruby runtime render as before feature 085 (SC-8501)
   ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
   "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
   "opscrew/deploy-steps/deploy-start.sh": "db56b46b3db810a68551ac73a45a6c5375c5c0cca663ec8dafd21e49e628522d 644",
-  "opscrew/deploy-steps/deploy-upload.sh": "f836078392eade2f8444c237e242fddd35f2d0260aace2e4f2ae54e4b4c1ca7f 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "9cdbe2e90751eb9c90996c33ef132d1805e0a59c072579ce716cae0a568c6c89 644",
   "opscrew/runtime/compose.yaml": "3e128b451a338b6b487a8313fb6c316923b9102e8ea67e200b89b827e2cdd6b4",
   "opscrew/runtime/edge/sites/shop.caddy": "7b51a72b077628b336ee75e47a6e6398bbc2c77267e5e845d5da9cdcdb80df70",
 }
@@ -99,7 +99,7 @@ exports[`Ruby apps without a Ruby runtime render as before feature 085 (SC-8501)
   ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
   "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
   "opscrew/deploy-steps/deploy-start.sh": "fbbfaf4aff6c17cd7246a7547fa1066cedb66c0686de7ae239f0d50bea09aa30 644",
-  "opscrew/deploy-steps/deploy-upload.sh": "f836078392eade2f8444c237e242fddd35f2d0260aace2e4f2ae54e4b4c1ca7f 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "9cdbe2e90751eb9c90996c33ef132d1805e0a59c072579ce716cae0a568c6c89 644",
   "opscrew/runtime/compose.yaml": "e8185553902e847f60c667645302039b99e3857e0fd4bae978d4b4eefa0a9f2a",
   "opscrew/runtime/edge/sites/shop.caddy": "7b51a72b077628b336ee75e47a6e6398bbc2c77267e5e845d5da9cdcdb80df70",
 }

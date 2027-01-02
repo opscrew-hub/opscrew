@@ -2202,6 +2202,30 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
       expect(existsSync(appFile(".values.before"))).toBe(false);
     });
 
+    it("keeps every value masked when a masking file still has the room taken for a longer one (#789)", () => {
+      const guarded = scripts(withMonitoring(plan));
+      const nothing = "[^\\s\\S]";
+      for (const [kept, current, both] of [
+        [
+          "(second-old-value|first-old)(?:|||)",
+          "(hello-from-the-new-run|third-new)(?:)",
+          "(hello-from-the-new-run|second-old-value|first-old|third-new)",
+        ],
+        // A value's own characters are escaped, so they stay.
+        ["(a-value\\(\\?:\\|\\))", `${nothing}(?:||)`, "(a-value\\(\\?:\\|\\))"],
+        [`${nothing}(?:|)`, `${nothing}(?:)`, nothing],
+      ] as const) {
+        writeFileSync(appFile("app.env"), "GREETING=hello-from-before");
+        writeFileSync(appFile("mask.re"), kept);
+        const written = run(guarded.upload, { OPSCREW_APP_ENV: "GREETING=hello-from-the-new-run" });
+        expect(written.status, written.output).toBe(0);
+        writeFileSync(appFile("mask.re"), current);
+        const back = run(guarded.rollback, { STARTED: "skipped", UPLOAD: "failure" });
+        expect(back.output).toBe(`${PUT_BACK}\n`);
+        expect(read("mask.re")).toBe(both);
+      }
+    });
+
     it("says nothing of another run's values when the disk filled up while this run kept them (#789)", () => {
       const guarded = scripts(withMonitoring(plan));
       writeFileSync(appFile("app.env"), "GREETING=hello");
