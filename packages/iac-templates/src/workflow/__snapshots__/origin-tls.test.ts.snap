@@ -1635,6 +1635,12 @@ put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
 up=.upload
 uploaded() { (cd "$up" && find . ! -type d) | sed "s,^\\./,,"; }
 mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
+give_back() { for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done; }
+own_compose() {
+  if [ ! -f compose.yaml ] || [ -w compose.yaml ]; then return 0; fi
+  echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+  return 1
+}
 place() {
   set -eu
   cd "$1"
@@ -1642,10 +1648,7 @@ place() {
     echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
     exit 1
   fi
-  if [ -f "$up/compose.yaml" ] && [ -f compose.yaml ] && [ ! -w compose.yaml ]; then
-    echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
-    exit 1
-  fi
+  if [ -f "$up/compose.yaml" ]; then own_compose "$1" || exit 1; fi
   values=""
   for f in .encrypted-env-names app.env; do
     if [ ! -f "$up/$f" ]; then continue; fi
@@ -1672,11 +1675,14 @@ place() {
     if [ ! -f "$new" ] || [ ! -f "$f" ]; then continue; fi
     had="$(size_of "$f")"
     if ! reserve "$new" "$f"; then
-      for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done
+      give_back
       exit 1
     fi
     longer="$longer $f:$had"
   done
+  if [ -f "$up/compose.yaml" ]; then
+    { own_compose "$1" && mv -f "$up/compose.yaml" compose.yaml; } || { give_back; exit 1; }
+  fi
   for f in $values; do
     rm -f .start.switched
     if [ -f "$up/$f.previous" ]; then mv -f "$up/$f.previous" "$f.previous"; elif [ ! -f "$f" ]; then rm -f "$f.previous"; fi

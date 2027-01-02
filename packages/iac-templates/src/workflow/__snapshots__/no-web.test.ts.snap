@@ -342,6 +342,12 @@ stages:
                         up=.upload
                         uploaded() { (cd "$up" && find . ! -type d) | sed "s,^\\./,,"; }
                         mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
+                        give_back() { for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done; }
+                        own_compose() {
+                          if [ ! -f compose.yaml ] || [ -w compose.yaml ]; then return 0; fi
+                          echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+                          return 1
+                        }
                         place() {
                           set -eu
                           cd "$1"
@@ -349,10 +355,7 @@ stages:
                             echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
                             exit 1
                           fi
-                          if [ -f "$up/compose.yaml" ] && [ -f compose.yaml ] && [ ! -w compose.yaml ]; then
-                            echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
-                            exit 1
-                          fi
+                          if [ -f "$up/compose.yaml" ]; then own_compose "$1" || exit 1; fi
                           values=""
                           for f in .encrypted-env-names app.env; do
                             if [ ! -f "$up/$f" ]; then continue; fi
@@ -379,11 +382,14 @@ stages:
                             if [ ! -f "$new" ] || [ ! -f "$f" ]; then continue; fi
                             had="$(size_of "$f")"
                             if ! reserve "$new" "$f"; then
-                              for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done
+                              give_back
                               exit 1
                             fi
                             longer="$longer $f:$had"
                           done
+                          if [ -f "$up/compose.yaml" ]; then
+                            { own_compose "$1" && mv -f "$up/compose.yaml" compose.yaml; } || { give_back; exit 1; }
+                          fi
                           for f in $values; do
                             rm -f .start.switched
                             if [ -f "$up/$f.previous" ]; then mv -f "$up/$f.previous" "$f.previous"; elif [ ! -f "$f" ]; then rm -f "$f.previous"; fi
@@ -1008,6 +1014,12 @@ stages:
                         up=.upload
                         uploaded() { (cd "$up" && find . ! -type d) | sed "s,^\\./,,"; }
                         mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
+                        give_back() { for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done; }
+                        own_compose() {
+                          if [ ! -f compose.yaml ] || [ -w compose.yaml ]; then return 0; fi
+                          echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+                          return 1
+                        }
                         place() {
                           set -eu
                           cd "$1"
@@ -1015,10 +1027,7 @@ stages:
                             echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
                             exit 1
                           fi
-                          if [ -f "$up/compose.yaml" ] && [ -f compose.yaml ] && [ ! -w compose.yaml ]; then
-                            echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
-                            exit 1
-                          fi
+                          if [ -f "$up/compose.yaml" ]; then own_compose "$1" || exit 1; fi
                           values=""
                           for f in .encrypted-env-names app.env; do
                             if [ ! -f "$up/$f" ]; then continue; fi
@@ -1045,11 +1054,14 @@ stages:
                             if [ ! -f "$new" ] || [ ! -f "$f" ]; then continue; fi
                             had="$(size_of "$f")"
                             if ! reserve "$new" "$f"; then
-                              for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done
+                              give_back
                               exit 1
                             fi
                             longer="$longer $f:$had"
                           done
+                          if [ -f "$up/compose.yaml" ]; then
+                            { own_compose "$1" && mv -f "$up/compose.yaml" compose.yaml; } || { give_back; exit 1; }
+                          fi
                           for f in $values; do
                             rm -f .start.switched
                             if [ -f "$up/$f.previous" ]; then mv -f "$up/$f.previous" "$f.previous"; elif [ ! -f "$f" ]; then rm -f "$f.previous"; fi
@@ -1871,6 +1883,12 @@ stages:
                         up=.upload
                         uploaded() { (cd "$up" && find . ! -type d) | sed "s,^\\./,,"; }
                         mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
+                        give_back() { for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done; }
+                        own_compose() {
+                          if [ ! -f compose.yaml ] || [ -w compose.yaml ]; then return 0; fi
+                          echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+                          return 1
+                        }
                         place() {
                           set -eu
                           cd "$1"
@@ -1878,10 +1896,7 @@ stages:
                             echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
                             exit 1
                           fi
-                          if [ -f "$up/compose.yaml" ] && [ -f compose.yaml ] && [ ! -w compose.yaml ]; then
-                            echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
-                            exit 1
-                          fi
+                          if [ -f "$up/compose.yaml" ]; then own_compose "$1" || exit 1; fi
                           values=""
                           for f in .encrypted-env-names app.env; do
                             if [ ! -f "$up/$f" ]; then continue; fi
@@ -1908,11 +1923,14 @@ stages:
                             if [ ! -f "$new" ] || [ ! -f "$f" ]; then continue; fi
                             had="$(size_of "$f")"
                             if ! reserve "$new" "$f"; then
-                              for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done
+                              give_back
                               exit 1
                             fi
                             longer="$longer $f:$had"
                           done
+                          if [ -f "$up/compose.yaml" ]; then
+                            { own_compose "$1" && mv -f "$up/compose.yaml" compose.yaml; } || { give_back; exit 1; }
+                          fi
                           for f in $values; do
                             rm -f .start.switched
                             if [ -f "$up/$f.previous" ]; then mv -f "$up/$f.previous" "$f.previous"; elif [ ! -f "$f" ]; then rm -f "$f.previous"; fi
@@ -2493,6 +2511,12 @@ stages:
                         up=.upload
                         uploaded() { (cd "$up" && find . ! -type d) | sed "s,^\\./,,"; }
                         mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
+                        give_back() { for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done; }
+                        own_compose() {
+                          if [ ! -f compose.yaml ] || [ -w compose.yaml ]; then return 0; fi
+                          echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+                          return 1
+                        }
                         place() {
                           set -eu
                           cd "$1"
@@ -2500,10 +2524,7 @@ stages:
                             echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
                             exit 1
                           fi
-                          if [ -f "$up/compose.yaml" ] && [ -f compose.yaml ] && [ ! -w compose.yaml ]; then
-                            echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
-                            exit 1
-                          fi
+                          if [ -f "$up/compose.yaml" ]; then own_compose "$1" || exit 1; fi
                           values=""
                           for f in .encrypted-env-names app.env; do
                             if [ ! -f "$up/$f" ]; then continue; fi
@@ -2530,11 +2551,14 @@ stages:
                             if [ ! -f "$new" ] || [ ! -f "$f" ]; then continue; fi
                             had="$(size_of "$f")"
                             if ! reserve "$new" "$f"; then
-                              for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done
+                              give_back
                               exit 1
                             fi
                             longer="$longer $f:$had"
                           done
+                          if [ -f "$up/compose.yaml" ]; then
+                            { own_compose "$1" && mv -f "$up/compose.yaml" compose.yaml; } || { give_back; exit 1; }
+                          fi
                           for f in $values; do
                             rm -f .start.switched
                             if [ -f "$up/$f.previous" ]; then mv -f "$up/$f.previous" "$f.previous"; elif [ ! -f "$f" ]; then rm -f "$f.previous"; fi
@@ -3215,6 +3239,12 @@ pipelines:
                     up=.upload
                     uploaded() { (cd "$up" && find . ! -type d) | sed "s,^\\./,,"; }
                     mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
+                    give_back() { for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done; }
+                    own_compose() {
+                      if [ ! -f compose.yaml ] || [ -w compose.yaml ]; then return 0; fi
+                      echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+                      return 1
+                    }
                     place() {
                       set -eu
                       cd "$1"
@@ -3222,10 +3252,7 @@ pipelines:
                         echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
                         exit 1
                       fi
-                      if [ -f "$up/compose.yaml" ] && [ -f compose.yaml ] && [ ! -w compose.yaml ]; then
-                        echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
-                        exit 1
-                      fi
+                      if [ -f "$up/compose.yaml" ]; then own_compose "$1" || exit 1; fi
                       values=""
                       for f in .encrypted-env-names app.env; do
                         if [ ! -f "$up/$f" ]; then continue; fi
@@ -3252,11 +3279,14 @@ pipelines:
                         if [ ! -f "$new" ] || [ ! -f "$f" ]; then continue; fi
                         had="$(size_of "$f")"
                         if ! reserve "$new" "$f"; then
-                          for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done
+                          give_back
                           exit 1
                         fi
                         longer="$longer $f:$had"
                       done
+                      if [ -f "$up/compose.yaml" ]; then
+                        { own_compose "$1" && mv -f "$up/compose.yaml" compose.yaml; } || { give_back; exit 1; }
+                      fi
                       for f in $values; do
                         rm -f .start.switched
                         if [ -f "$up/$f.previous" ]; then mv -f "$up/$f.previous" "$f.previous"; elif [ ! -f "$f" ]; then rm -f "$f.previous"; fi
@@ -3815,6 +3845,12 @@ pipelines:
               up=.upload
               uploaded() { (cd "$up" && find . ! -type d) | sed "s,^\\./,,"; }
               mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
+              give_back() { for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done; }
+              own_compose() {
+                if [ ! -f compose.yaml ] || [ -w compose.yaml ]; then return 0; fi
+                echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+                return 1
+              }
               place() {
                 set -eu
                 cd "$1"
@@ -3822,10 +3858,7 @@ pipelines:
                   echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
                   exit 1
                 fi
-                if [ -f "$up/compose.yaml" ] && [ -f compose.yaml ] && [ ! -w compose.yaml ]; then
-                  echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
-                  exit 1
-                fi
+                if [ -f "$up/compose.yaml" ]; then own_compose "$1" || exit 1; fi
                 values=""
                 for f in .encrypted-env-names app.env; do
                   if [ ! -f "$up/$f" ]; then continue; fi
@@ -3852,11 +3885,14 @@ pipelines:
                   if [ ! -f "$new" ] || [ ! -f "$f" ]; then continue; fi
                   had="$(size_of "$f")"
                   if ! reserve "$new" "$f"; then
-                    for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done
+                    give_back
                     exit 1
                   fi
                   longer="$longer $f:$had"
                 done
+                if [ -f "$up/compose.yaml" ]; then
+                  { own_compose "$1" && mv -f "$up/compose.yaml" compose.yaml; } || { give_back; exit 1; }
+                fi
                 for f in $values; do
                   rm -f .start.switched
                   if [ -f "$up/$f.previous" ]; then mv -f "$up/$f.previous" "$f.previous"; elif [ ! -f "$f" ]; then rm -f "$f.previous"; fi
@@ -4558,6 +4594,12 @@ pipelines:
                     up=.upload
                     uploaded() { (cd "$up" && find . ! -type d) | sed "s,^\\./,,"; }
                     mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
+                    give_back() { for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done; }
+                    own_compose() {
+                      if [ ! -f compose.yaml ] || [ -w compose.yaml ]; then return 0; fi
+                      echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+                      return 1
+                    }
                     place() {
                       set -eu
                       cd "$1"
@@ -4565,10 +4607,7 @@ pipelines:
                         echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
                         exit 1
                       fi
-                      if [ -f "$up/compose.yaml" ] && [ -f compose.yaml ] && [ ! -w compose.yaml ]; then
-                        echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
-                        exit 1
-                      fi
+                      if [ -f "$up/compose.yaml" ]; then own_compose "$1" || exit 1; fi
                       values=""
                       for f in .encrypted-env-names app.env; do
                         if [ ! -f "$up/$f" ]; then continue; fi
@@ -4595,11 +4634,14 @@ pipelines:
                         if [ ! -f "$new" ] || [ ! -f "$f" ]; then continue; fi
                         had="$(size_of "$f")"
                         if ! reserve "$new" "$f"; then
-                          for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done
+                          give_back
                           exit 1
                         fi
                         longer="$longer $f:$had"
                       done
+                      if [ -f "$up/compose.yaml" ]; then
+                        { own_compose "$1" && mv -f "$up/compose.yaml" compose.yaml; } || { give_back; exit 1; }
+                      fi
                       for f in $values; do
                         rm -f .start.switched
                         if [ -f "$up/$f.previous" ]; then mv -f "$up/$f.previous" "$f.previous"; elif [ ! -f "$f" ]; then rm -f "$f.previous"; fi
@@ -5114,6 +5156,12 @@ pipelines:
               up=.upload
               uploaded() { (cd "$up" && find . ! -type d) | sed "s,^\\./,,"; }
               mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
+              give_back() { for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done; }
+              own_compose() {
+                if [ ! -f compose.yaml ] || [ -w compose.yaml ]; then return 0; fi
+                echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+                return 1
+              }
               place() {
                 set -eu
                 cd "$1"
@@ -5121,10 +5169,7 @@ pipelines:
                   echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
                   exit 1
                 fi
-                if [ -f "$up/compose.yaml" ] && [ -f compose.yaml ] && [ ! -w compose.yaml ]; then
-                  echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
-                  exit 1
-                fi
+                if [ -f "$up/compose.yaml" ]; then own_compose "$1" || exit 1; fi
                 values=""
                 for f in .encrypted-env-names app.env; do
                   if [ ! -f "$up/$f" ]; then continue; fi
@@ -5151,11 +5196,14 @@ pipelines:
                   if [ ! -f "$new" ] || [ ! -f "$f" ]; then continue; fi
                   had="$(size_of "$f")"
                   if ! reserve "$new" "$f"; then
-                    for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done
+                    give_back
                     exit 1
                   fi
                   longer="$longer $f:$had"
                 done
+                if [ -f "$up/compose.yaml" ]; then
+                  { own_compose "$1" && mv -f "$up/compose.yaml" compose.yaml; } || { give_back; exit 1; }
+                fi
                 for f in $values; do
                   rm -f .start.switched
                   if [ -f "$up/$f.previous" ]; then mv -f "$up/$f.previous" "$f.previous"; elif [ ! -f "$f" ]; then rm -f "$f.previous"; fi
@@ -6068,6 +6116,12 @@ jobs:
           up=.upload
           uploaded() { (cd "$up" && find . ! -type d) | sed "s,^\\./,,"; }
           mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
+          give_back() { for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done; }
+          own_compose() {
+            if [ ! -f compose.yaml ] || [ -w compose.yaml ]; then return 0; fi
+            echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+            return 1
+          }
           place() {
             set -eu
             cd "$1"
@@ -6075,10 +6129,7 @@ jobs:
               echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
               exit 1
             fi
-            if [ -f "$up/compose.yaml" ] && [ -f compose.yaml ] && [ ! -w compose.yaml ]; then
-              echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
-              exit 1
-            fi
+            if [ -f "$up/compose.yaml" ]; then own_compose "$1" || exit 1; fi
             values=""
             for f in .encrypted-env-names app.env; do
               if [ ! -f "$up/$f" ]; then continue; fi
@@ -6105,11 +6156,14 @@ jobs:
               if [ ! -f "$new" ] || [ ! -f "$f" ]; then continue; fi
               had="$(size_of "$f")"
               if ! reserve "$new" "$f"; then
-                for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done
+                give_back
                 exit 1
               fi
               longer="$longer $f:$had"
             done
+            if [ -f "$up/compose.yaml" ]; then
+              { own_compose "$1" && mv -f "$up/compose.yaml" compose.yaml; } || { give_back; exit 1; }
+            fi
             for f in $values; do
               rm -f .start.switched
               if [ -f "$up/$f.previous" ]; then mv -f "$up/$f.previous" "$f.previous"; elif [ ! -f "$f" ]; then rm -f "$f.previous"; fi
@@ -6433,7 +6487,7 @@ jobs:
           put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
           if [ -f .values.before/app.env ]; then { { [ -f app.env ] && put_over .values.before/app.env app.env; } || mv -f .values.before/app.env app.env; } || exit 1; else rm -f app.env || exit 1; fi
           if [ -f .values.before/mask.re ] && [ -f mask.re ]; then
-            mask="$(LC_ALL=C awk 'function add(v) { if (v != "" && !(v in seen)) { seen[v] = 1; items[++n] = v } } $0 != "[^\\\\s\\\\S]" { s = $0; if (substr(s, 1, 1) == "(") s = substr(s, 2, length(s) - 2); v = ""; for (i = 1; i <= length(s); i++) { c = substr(s, i, 1); if (c == "\\\\") { v = v c substr(s, i + 1, 1); i++ } else if (c == "|") { add(v); v = "" } else v = v c }; add(v) } END { for (i = 2; i <= n; i++) { v = items[i]; for (j = i - 1; j > 0 && length(items[j]) < length(v); j--) items[j + 1] = items[j]; items[j + 1] = v }; out = ""; for (i = 1; i <= n; i++) out = out (i > 1 ? "|" : "") items[i]; printf "%s", (n > 0 ? "(" out ")" : "[^\\\\s\\\\S]") }' .values.before/mask.re mask.re)" || exit 1
+            mask="$(LC_ALL=C awk '{ sub(/\\(\\?:\\|*\\)$/, "") } function add(v) { if (v != "" && !(v in seen)) { seen[v] = 1; items[++n] = v } } $0 != "[^\\\\s\\\\S]" { s = $0; if (substr(s, 1, 1) == "(") s = substr(s, 2, length(s) - 2); v = ""; for (i = 1; i <= length(s); i++) { c = substr(s, i, 1); if (c == "\\\\") { v = v c substr(s, i + 1, 1); i++ } else if (c == "|") { add(v); v = "" } else v = v c }; add(v) } END { for (i = 2; i <= n; i++) { v = items[i]; for (j = i - 1; j > 0 && length(items[j]) < length(v); j--) items[j + 1] = items[j]; items[j + 1] = v }; out = ""; for (i = 1; i <= n; i++) out = out (i > 1 ? "|" : "") items[i]; printf "%s", (n > 0 ? "(" out ")" : "[^\\\\s\\\\S]") }' .values.before/mask.re mask.re)" || exit 1
             (umask 077; printf '%s' "$mask" > .values.before/mask.new) && put_over .values.before/mask.new mask.re || exit 1
           elif [ -f .values.before/mask.re ]; then
             mv -f .values.before/mask.re mask.re || exit 1
@@ -7122,6 +7176,12 @@ jobs:
           up=.upload
           uploaded() { (cd "$up" && find . ! -type d) | sed "s,^\\./,,"; }
           mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
+          give_back() { for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done; }
+          own_compose() {
+            if [ ! -f compose.yaml ] || [ -w compose.yaml ]; then return 0; fi
+            echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+            return 1
+          }
           place() {
             set -eu
             cd "$1"
@@ -7129,10 +7189,7 @@ jobs:
               echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
               exit 1
             fi
-            if [ -f "$up/compose.yaml" ] && [ -f compose.yaml ] && [ ! -w compose.yaml ]; then
-              echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
-              exit 1
-            fi
+            if [ -f "$up/compose.yaml" ]; then own_compose "$1" || exit 1; fi
             values=""
             for f in .encrypted-env-names app.env; do
               if [ ! -f "$up/$f" ]; then continue; fi
@@ -7159,11 +7216,14 @@ jobs:
               if [ ! -f "$new" ] || [ ! -f "$f" ]; then continue; fi
               had="$(size_of "$f")"
               if ! reserve "$new" "$f"; then
-                for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done
+                give_back
                 exit 1
               fi
               longer="$longer $f:$had"
             done
+            if [ -f "$up/compose.yaml" ]; then
+              { own_compose "$1" && mv -f "$up/compose.yaml" compose.yaml; } || { give_back; exit 1; }
+            fi
             for f in $values; do
               rm -f .start.switched
               if [ -f "$up/$f.previous" ]; then mv -f "$up/$f.previous" "$f.previous"; elif [ ! -f "$f" ]; then rm -f "$f.previous"; fi
@@ -7464,7 +7524,7 @@ jobs:
           put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
           if [ -f .values.before/app.env ]; then { { [ -f app.env ] && put_over .values.before/app.env app.env; } || mv -f .values.before/app.env app.env; } || exit 1; else rm -f app.env || exit 1; fi
           if [ -f .values.before/mask.re ] && [ -f mask.re ]; then
-            mask="$(LC_ALL=C awk 'function add(v) { if (v != "" && !(v in seen)) { seen[v] = 1; items[++n] = v } } $0 != "[^\\\\s\\\\S]" { s = $0; if (substr(s, 1, 1) == "(") s = substr(s, 2, length(s) - 2); v = ""; for (i = 1; i <= length(s); i++) { c = substr(s, i, 1); if (c == "\\\\") { v = v c substr(s, i + 1, 1); i++ } else if (c == "|") { add(v); v = "" } else v = v c }; add(v) } END { for (i = 2; i <= n; i++) { v = items[i]; for (j = i - 1; j > 0 && length(items[j]) < length(v); j--) items[j + 1] = items[j]; items[j + 1] = v }; out = ""; for (i = 1; i <= n; i++) out = out (i > 1 ? "|" : "") items[i]; printf "%s", (n > 0 ? "(" out ")" : "[^\\\\s\\\\S]") }' .values.before/mask.re mask.re)" || exit 1
+            mask="$(LC_ALL=C awk '{ sub(/\\(\\?:\\|*\\)$/, "") } function add(v) { if (v != "" && !(v in seen)) { seen[v] = 1; items[++n] = v } } $0 != "[^\\\\s\\\\S]" { s = $0; if (substr(s, 1, 1) == "(") s = substr(s, 2, length(s) - 2); v = ""; for (i = 1; i <= length(s); i++) { c = substr(s, i, 1); if (c == "\\\\") { v = v c substr(s, i + 1, 1); i++ } else if (c == "|") { add(v); v = "" } else v = v c }; add(v) } END { for (i = 2; i <= n; i++) { v = items[i]; for (j = i - 1; j > 0 && length(items[j]) < length(v); j--) items[j + 1] = items[j]; items[j + 1] = v }; out = ""; for (i = 1; i <= n; i++) out = out (i > 1 ? "|" : "") items[i]; printf "%s", (n > 0 ? "(" out ")" : "[^\\\\s\\\\S]") }' .values.before/mask.re mask.re)" || exit 1
             (umask 077; printf '%s' "$mask" > .values.before/mask.new) && put_over .values.before/mask.new mask.re || exit 1
           elif [ -f .values.before/mask.re ]; then
             mv -f .values.before/mask.re mask.re || exit 1
@@ -8155,6 +8215,12 @@ jobs:
           up=.upload
           uploaded() { (cd "$up" && find . ! -type d) | sed "s,^\\./,,"; }
           mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
+          give_back() { for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done; }
+          own_compose() {
+            if [ ! -f compose.yaml ] || [ -w compose.yaml ]; then return 0; fi
+            echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+            return 1
+          }
           place() {
             set -eu
             cd "$1"
@@ -8162,10 +8228,7 @@ jobs:
               echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
               exit 1
             fi
-            if [ -f "$up/compose.yaml" ] && [ -f compose.yaml ] && [ ! -w compose.yaml ]; then
-              echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
-              exit 1
-            fi
+            if [ -f "$up/compose.yaml" ]; then own_compose "$1" || exit 1; fi
             values=""
             for f in .encrypted-env-names app.env; do
               if [ ! -f "$up/$f" ]; then continue; fi
@@ -8192,11 +8255,14 @@ jobs:
               if [ ! -f "$new" ] || [ ! -f "$f" ]; then continue; fi
               had="$(size_of "$f")"
               if ! reserve "$new" "$f"; then
-                for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done
+                give_back
                 exit 1
               fi
               longer="$longer $f:$had"
             done
+            if [ -f "$up/compose.yaml" ]; then
+              { own_compose "$1" && mv -f "$up/compose.yaml" compose.yaml; } || { give_back; exit 1; }
+            fi
             for f in $values; do
               rm -f .start.switched
               if [ -f "$up/$f.previous" ]; then mv -f "$up/$f.previous" "$f.previous"; elif [ ! -f "$f" ]; then rm -f "$f.previous"; fi
@@ -8520,7 +8586,7 @@ jobs:
           put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
           if [ -f .values.before/app.env ]; then { { [ -f app.env ] && put_over .values.before/app.env app.env; } || mv -f .values.before/app.env app.env; } || exit 1; else rm -f app.env || exit 1; fi
           if [ -f .values.before/mask.re ] && [ -f mask.re ]; then
-            mask="$(LC_ALL=C awk 'function add(v) { if (v != "" && !(v in seen)) { seen[v] = 1; items[++n] = v } } $0 != "[^\\\\s\\\\S]" { s = $0; if (substr(s, 1, 1) == "(") s = substr(s, 2, length(s) - 2); v = ""; for (i = 1; i <= length(s); i++) { c = substr(s, i, 1); if (c == "\\\\") { v = v c substr(s, i + 1, 1); i++ } else if (c == "|") { add(v); v = "" } else v = v c }; add(v) } END { for (i = 2; i <= n; i++) { v = items[i]; for (j = i - 1; j > 0 && length(items[j]) < length(v); j--) items[j + 1] = items[j]; items[j + 1] = v }; out = ""; for (i = 1; i <= n; i++) out = out (i > 1 ? "|" : "") items[i]; printf "%s", (n > 0 ? "(" out ")" : "[^\\\\s\\\\S]") }' .values.before/mask.re mask.re)" || exit 1
+            mask="$(LC_ALL=C awk '{ sub(/\\(\\?:\\|*\\)$/, "") } function add(v) { if (v != "" && !(v in seen)) { seen[v] = 1; items[++n] = v } } $0 != "[^\\\\s\\\\S]" { s = $0; if (substr(s, 1, 1) == "(") s = substr(s, 2, length(s) - 2); v = ""; for (i = 1; i <= length(s); i++) { c = substr(s, i, 1); if (c == "\\\\") { v = v c substr(s, i + 1, 1); i++ } else if (c == "|") { add(v); v = "" } else v = v c }; add(v) } END { for (i = 2; i <= n; i++) { v = items[i]; for (j = i - 1; j > 0 && length(items[j]) < length(v); j--) items[j + 1] = items[j]; items[j + 1] = v }; out = ""; for (i = 1; i <= n; i++) out = out (i > 1 ? "|" : "") items[i]; printf "%s", (n > 0 ? "(" out ")" : "[^\\\\s\\\\S]") }' .values.before/mask.re mask.re)" || exit 1
             (umask 077; printf '%s' "$mask" > .values.before/mask.new) && put_over .values.before/mask.new mask.re || exit 1
           elif [ -f .values.before/mask.re ]; then
             mv -f .values.before/mask.re mask.re || exit 1
@@ -9487,6 +9553,12 @@ jobs:
           up=.upload
           uploaded() { (cd "$up" && find . ! -type d) | sed "s,^\\./,,"; }
           mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
+          give_back() { for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done; }
+          own_compose() {
+            if [ ! -f compose.yaml ] || [ -w compose.yaml ]; then return 0; fi
+            echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+            return 1
+          }
           place() {
             set -eu
             cd "$1"
@@ -9494,10 +9566,7 @@ jobs:
               echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
               exit 1
             fi
-            if [ -f "$up/compose.yaml" ] && [ -f compose.yaml ] && [ ! -w compose.yaml ]; then
-              echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
-              exit 1
-            fi
+            if [ -f "$up/compose.yaml" ]; then own_compose "$1" || exit 1; fi
             values=""
             for f in .encrypted-env-names app.env; do
               if [ ! -f "$up/$f" ]; then continue; fi
@@ -9524,11 +9593,14 @@ jobs:
               if [ ! -f "$new" ] || [ ! -f "$f" ]; then continue; fi
               had="$(size_of "$f")"
               if ! reserve "$new" "$f"; then
-                for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done
+                give_back
                 exit 1
               fi
               longer="$longer $f:$had"
             done
+            if [ -f "$up/compose.yaml" ]; then
+              { own_compose "$1" && mv -f "$up/compose.yaml" compose.yaml; } || { give_back; exit 1; }
+            fi
             for f in $values; do
               rm -f .start.switched
               if [ -f "$up/$f.previous" ]; then mv -f "$up/$f.previous" "$f.previous"; elif [ ! -f "$f" ]; then rm -f "$f.previous"; fi
@@ -9829,7 +9901,7 @@ jobs:
           put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
           if [ -f .values.before/app.env ]; then { { [ -f app.env ] && put_over .values.before/app.env app.env; } || mv -f .values.before/app.env app.env; } || exit 1; else rm -f app.env || exit 1; fi
           if [ -f .values.before/mask.re ] && [ -f mask.re ]; then
-            mask="$(LC_ALL=C awk 'function add(v) { if (v != "" && !(v in seen)) { seen[v] = 1; items[++n] = v } } $0 != "[^\\\\s\\\\S]" { s = $0; if (substr(s, 1, 1) == "(") s = substr(s, 2, length(s) - 2); v = ""; for (i = 1; i <= length(s); i++) { c = substr(s, i, 1); if (c == "\\\\") { v = v c substr(s, i + 1, 1); i++ } else if (c == "|") { add(v); v = "" } else v = v c }; add(v) } END { for (i = 2; i <= n; i++) { v = items[i]; for (j = i - 1; j > 0 && length(items[j]) < length(v); j--) items[j + 1] = items[j]; items[j + 1] = v }; out = ""; for (i = 1; i <= n; i++) out = out (i > 1 ? "|" : "") items[i]; printf "%s", (n > 0 ? "(" out ")" : "[^\\\\s\\\\S]") }' .values.before/mask.re mask.re)" || exit 1
+            mask="$(LC_ALL=C awk '{ sub(/\\(\\?:\\|*\\)$/, "") } function add(v) { if (v != "" && !(v in seen)) { seen[v] = 1; items[++n] = v } } $0 != "[^\\\\s\\\\S]" { s = $0; if (substr(s, 1, 1) == "(") s = substr(s, 2, length(s) - 2); v = ""; for (i = 1; i <= length(s); i++) { c = substr(s, i, 1); if (c == "\\\\") { v = v c substr(s, i + 1, 1); i++ } else if (c == "|") { add(v); v = "" } else v = v c }; add(v) } END { for (i = 2; i <= n; i++) { v = items[i]; for (j = i - 1; j > 0 && length(items[j]) < length(v); j--) items[j + 1] = items[j]; items[j + 1] = v }; out = ""; for (i = 1; i <= n; i++) out = out (i > 1 ? "|" : "") items[i]; printf "%s", (n > 0 ? "(" out ")" : "[^\\\\s\\\\S]") }' .values.before/mask.re mask.re)" || exit 1
             (umask 077; printf '%s' "$mask" > .values.before/mask.new) && put_over .values.before/mask.new mask.re || exit 1
           elif [ -f .values.before/mask.re ]; then
             mv -f .values.before/mask.re mask.re || exit 1
@@ -10530,6 +10602,12 @@ deploy:
       up=.upload
       uploaded() { (cd "$up" && find . ! -type d) | sed "s,^\\./,,"; }
       mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
+      give_back() { for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done; }
+      own_compose() {
+        if [ ! -f compose.yaml ] || [ -w compose.yaml ]; then return 0; fi
+        echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+        return 1
+      }
       place() {
         set -eu
         cd "$1"
@@ -10537,10 +10615,7 @@ deploy:
           echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
           exit 1
         fi
-        if [ -f "$up/compose.yaml" ] && [ -f compose.yaml ] && [ ! -w compose.yaml ]; then
-          echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
-          exit 1
-        fi
+        if [ -f "$up/compose.yaml" ]; then own_compose "$1" || exit 1; fi
         values=""
         for f in .encrypted-env-names app.env; do
           if [ ! -f "$up/$f" ]; then continue; fi
@@ -10567,11 +10642,14 @@ deploy:
           if [ ! -f "$new" ] || [ ! -f "$f" ]; then continue; fi
           had="$(size_of "$f")"
           if ! reserve "$new" "$f"; then
-            for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done
+            give_back
             exit 1
           fi
           longer="$longer $f:$had"
         done
+        if [ -f "$up/compose.yaml" ]; then
+          { own_compose "$1" && mv -f "$up/compose.yaml" compose.yaml; } || { give_back; exit 1; }
+        fi
         for f in $values; do
           rm -f .start.switched
           if [ -f "$up/$f.previous" ]; then mv -f "$up/$f.previous" "$f.previous"; elif [ ! -f "$f" ]; then rm -f "$f.previous"; fi
@@ -11099,6 +11177,12 @@ rollback:
       up=.upload
       uploaded() { (cd "$up" && find . ! -type d) | sed "s,^\\./,,"; }
       mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
+      give_back() { for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done; }
+      own_compose() {
+        if [ ! -f compose.yaml ] || [ -w compose.yaml ]; then return 0; fi
+        echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+        return 1
+      }
       place() {
         set -eu
         cd "$1"
@@ -11106,10 +11190,7 @@ rollback:
           echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
           exit 1
         fi
-        if [ -f "$up/compose.yaml" ] && [ -f compose.yaml ] && [ ! -w compose.yaml ]; then
-          echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
-          exit 1
-        fi
+        if [ -f "$up/compose.yaml" ]; then own_compose "$1" || exit 1; fi
         values=""
         for f in .encrypted-env-names app.env; do
           if [ ! -f "$up/$f" ]; then continue; fi
@@ -11136,11 +11217,14 @@ rollback:
           if [ ! -f "$new" ] || [ ! -f "$f" ]; then continue; fi
           had="$(size_of "$f")"
           if ! reserve "$new" "$f"; then
-            for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done
+            give_back
             exit 1
           fi
           longer="$longer $f:$had"
         done
+        if [ -f "$up/compose.yaml" ]; then
+          { own_compose "$1" && mv -f "$up/compose.yaml" compose.yaml; } || { give_back; exit 1; }
+        fi
         for f in $values; do
           rm -f .start.switched
           if [ -f "$up/$f.previous" ]; then mv -f "$up/$f.previous" "$f.previous"; elif [ ! -f "$f" ]; then rm -f "$f.previous"; fi
@@ -11885,6 +11969,12 @@ deploy:
       up=.upload
       uploaded() { (cd "$up" && find . ! -type d) | sed "s,^\\./,,"; }
       mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
+      give_back() { for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done; }
+      own_compose() {
+        if [ ! -f compose.yaml ] || [ -w compose.yaml ]; then return 0; fi
+        echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+        return 1
+      }
       place() {
         set -eu
         cd "$1"
@@ -11892,10 +11982,7 @@ deploy:
           echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
           exit 1
         fi
-        if [ -f "$up/compose.yaml" ] && [ -f compose.yaml ] && [ ! -w compose.yaml ]; then
-          echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
-          exit 1
-        fi
+        if [ -f "$up/compose.yaml" ]; then own_compose "$1" || exit 1; fi
         values=""
         for f in .encrypted-env-names app.env; do
           if [ ! -f "$up/$f" ]; then continue; fi
@@ -11922,11 +12009,14 @@ deploy:
           if [ ! -f "$new" ] || [ ! -f "$f" ]; then continue; fi
           had="$(size_of "$f")"
           if ! reserve "$new" "$f"; then
-            for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done
+            give_back
             exit 1
           fi
           longer="$longer $f:$had"
         done
+        if [ -f "$up/compose.yaml" ]; then
+          { own_compose "$1" && mv -f "$up/compose.yaml" compose.yaml; } || { give_back; exit 1; }
+        fi
         for f in $values; do
           rm -f .start.switched
           if [ -f "$up/$f.previous" ]; then mv -f "$up/$f.previous" "$f.previous"; elif [ ! -f "$f" ]; then rm -f "$f.previous"; fi
@@ -12410,6 +12500,12 @@ rollback:
       up=.upload
       uploaded() { (cd "$up" && find . ! -type d) | sed "s,^\\./,,"; }
       mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
+      give_back() { for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done; }
+      own_compose() {
+        if [ ! -f compose.yaml ] || [ -w compose.yaml ]; then return 0; fi
+        echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+        return 1
+      }
       place() {
         set -eu
         cd "$1"
@@ -12417,10 +12513,7 @@ rollback:
           echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
           exit 1
         fi
-        if [ -f "$up/compose.yaml" ] && [ -f compose.yaml ] && [ ! -w compose.yaml ]; then
-          echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
-          exit 1
-        fi
+        if [ -f "$up/compose.yaml" ]; then own_compose "$1" || exit 1; fi
         values=""
         for f in .encrypted-env-names app.env; do
           if [ ! -f "$up/$f" ]; then continue; fi
@@ -12447,11 +12540,14 @@ rollback:
           if [ ! -f "$new" ] || [ ! -f "$f" ]; then continue; fi
           had="$(size_of "$f")"
           if ! reserve "$new" "$f"; then
-            for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done
+            give_back
             exit 1
           fi
           longer="$longer $f:$had"
         done
+        if [ -f "$up/compose.yaml" ]; then
+          { own_compose "$1" && mv -f "$up/compose.yaml" compose.yaml; } || { give_back; exit 1; }
+        fi
         for f in $values; do
           rm -f .start.switched
           if [ -f "$up/$f.previous" ]; then mv -f "$up/$f.previous" "$f.previous"; elif [ ! -f "$f" ]; then rm -f "$f.previous"; fi

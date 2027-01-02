@@ -93,8 +93,9 @@ export function cryptUnlockStep(
 
 /**
  * The first lines of the step that puts an upload in place (`uploads.ts`), in the app's folder, in
- * the same script, so that nothing of a move starts unseen between them and the files. They look
- * again at what the job's own checks saw before the upload, and stop it with nothing changed.
+ * the same script, so that a move has next to no time to start between them and the files (that step
+ * looks once more at who owns `compose.yaml` right before it replaces it). They look again at what
+ * the job's own checks saw before the upload, and stop it with nothing changed.
  *
  * An encrypted plan's: the deploy user takes over the `compose.yaml` that the move into the
  * encrypted volume leaves there. It stays root's until here, so that an older version's upload can't

@@ -3,48 +3,48 @@
 exports[`today's renders stay byte for byte (093 D8) > a Docker app with extra servers 1`] = `
 "secrets: OPSCREW_HOST OPSCREW_SSH_PRIVATE_KEY OPSCREW_SSH_KNOWN_HOSTS OPSCREW_SERVER_DATA_HOST OPSCREW_SERVER_DATA_KNOWN_HOSTS OPSCREW_SERVER_BOX_2_HOST OPSCREW_SERVER_BOX_2_KNOWN_HOSTS OPSCREW_APP_ENV OPSCREW_SERVICE_DB_ENV OPSCREW_SERVICE_DOCS_ENV OPSCREW_SERVICE_ORDERS_ENV OPSCREW_SERVICE_CACHE_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
 .github/workflows/opscrew-deploy.yml sha256:df0ce1817fb2881afcf47c38e2486bbd35425d753606b4beeb965c555d3db2b4
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:1fa5c4e09ced9d3baa79b2213a5846673f8b20e17233dfbde87754821f876e5e
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:1a9bb698fbb312872ddd3ba6664cb733492727cba6d6d1999aac23719031b66e
-opscrew/deploy-steps/deploy-upload.sh sha256:81278ea608e94832b59328a0a34f76bce2b010387ac3141c53a404882cd060da
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:450a0edba40a8c6d31e37a1470d1faa46b2b3b64aa2cd58b899e2e1602e2143d
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:4ea6f2f6039bf1a321daa7ce396db39a15e2f667794be2d530c912e44233190d
+opscrew/deploy-steps/deploy-upload.sh sha256:95d4571134d0fc2f994ee73d02dc0a2917550a518e252a6f3f4f323d62f72f37
 opscrew/deploy-steps/deploy-others.sh sha256:d4c00d55b43677ff1e9baceaaf17644e62d0c7ce5b9c4a5bc6489fd049250c69
 opscrew/deploy-steps/deploy-start.sh sha256:7e93f39225deebbcedebdd11261cfd15706d14eb7104e0e91e8e0afd60876042
-opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:27f063122a9e42b08c1100441f146efa31074ef023244eb947eecdc35a2870f8
+opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:26d3a057df1cc72720a353171a91d4e2171b0068fc2a28dd14cb5d76df406bdd
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
 `;
 
 exports[`today's renders stay byte for byte (093 D8) > a Docker app with extra servers and public SSH closed 1`] = `
 "secrets: OPSCREW_SSH_PRIVATE_KEY OPSCREW_SERVER_DATA_KNOWN_HOSTS OPSCREW_SERVER_BOX_2_KNOWN_HOSTS OPSCREW_APP_ENV OPSCREW_SERVICE_DB_ENV OPSCREW_SERVICE_DOCS_ENV OPSCREW_SERVICE_ORDERS_ENV OPSCREW_SERVICE_CACHE_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
 .github/workflows/opscrew-deploy.yml sha256:cdf5dbac031e614dfc6d47cf0afb26d5ffd0c3938ac61e999a4e756f5b71c57c
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:1fa5c4e09ced9d3baa79b2213a5846673f8b20e17233dfbde87754821f876e5e
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:1a9bb698fbb312872ddd3ba6664cb733492727cba6d6d1999aac23719031b66e
-opscrew/deploy-steps/deploy-upload.sh sha256:128471aaee106a745b9eb2dcbd851bec78ec6a663f3549f75f152460be5a4917
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:450a0edba40a8c6d31e37a1470d1faa46b2b3b64aa2cd58b899e2e1602e2143d
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:4ea6f2f6039bf1a321daa7ce396db39a15e2f667794be2d530c912e44233190d
+opscrew/deploy-steps/deploy-upload.sh sha256:ad40bde891aa4fb5a465547440f340759f81dc15030cf165d9ba954153b15076
 opscrew/deploy-steps/deploy-others.sh sha256:49a54b1079f09294bb6f90ec7f0a965949bc931300cfc75110f53137162b60d6
 opscrew/deploy-steps/deploy-start.sh sha256:a386651197907e74b2939d87bb0726327654e8c321937662c3611fc5828f3a10
-opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:fae61f579a572843b92f443402bf50db1ca96f42fd4a41513a0f833180bc4052
+opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:9d5f05b949fd57b97eeb629124ffee53aff947500c01d3e4c33c9fb36abe577b
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
 `;
 
 exports[`today's renders stay byte for byte (093 D8) > a Docker app with extra servers on Forgejo 1`] = `
 "secrets: OPSCREW_HOST OPSCREW_SSH_PRIVATE_KEY OPSCREW_SSH_KNOWN_HOSTS OPSCREW_SERVER_DATA_HOST OPSCREW_SERVER_DATA_KNOWN_HOSTS OPSCREW_SERVER_BOX_2_HOST OPSCREW_SERVER_BOX_2_KNOWN_HOSTS OPSCREW_REGISTRY_TOKEN OPSCREW_APP_ENV OPSCREW_SERVICE_DB_ENV OPSCREW_SERVICE_DOCS_ENV OPSCREW_SERVICE_ORDERS_ENV OPSCREW_SERVICE_CACHE_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
-.forgejo/workflows/opscrew-deploy.yml sha256:a5dede0674ddfcc7ac5ac8c2150fefce2d7d59b84711dc602cc61430affed47c"
+.forgejo/workflows/opscrew-deploy.yml sha256:93608aaa60c18208595b0dd7fa1553650572d79c2d54808040f7f62aa50c41d8"
 `;
 
 exports[`today's renders stay byte for byte (093 D8) > a Docker app with extra servers on the server's runner 1`] = `
 "secrets: OPSCREW_SSH_PRIVATE_KEY OPSCREW_SERVER_DATA_HOST OPSCREW_SERVER_DATA_KNOWN_HOSTS OPSCREW_SERVER_BOX_2_HOST OPSCREW_SERVER_BOX_2_KNOWN_HOSTS OPSCREW_APP_ENV OPSCREW_SERVICE_DB_ENV OPSCREW_SERVICE_DOCS_ENV OPSCREW_SERVICE_ORDERS_ENV OPSCREW_SERVICE_CACHE_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
 .github/workflows/opscrew-deploy.yml sha256:7eb7b049c5f55279fac9c6afaa4650d53bee3a0387d9e9eaa7fa247e338c7cd6
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:1fa5c4e09ced9d3baa79b2213a5846673f8b20e17233dfbde87754821f876e5e
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:1a9bb698fbb312872ddd3ba6664cb733492727cba6d6d1999aac23719031b66e
-opscrew/deploy-steps/deploy-upload.sh sha256:128471aaee106a745b9eb2dcbd851bec78ec6a663f3549f75f152460be5a4917
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:450a0edba40a8c6d31e37a1470d1faa46b2b3b64aa2cd58b899e2e1602e2143d
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:4ea6f2f6039bf1a321daa7ce396db39a15e2f667794be2d530c912e44233190d
+opscrew/deploy-steps/deploy-upload.sh sha256:ad40bde891aa4fb5a465547440f340759f81dc15030cf165d9ba954153b15076
 opscrew/deploy-steps/deploy-others.sh sha256:49a54b1079f09294bb6f90ec7f0a965949bc931300cfc75110f53137162b60d6
 opscrew/deploy-steps/deploy-start.sh sha256:a386651197907e74b2939d87bb0726327654e8c321937662c3611fc5828f3a10
-opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:fae61f579a572843b92f443402bf50db1ca96f42fd4a41513a0f833180bc4052
+opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:9d5f05b949fd57b97eeb629124ffee53aff947500c01d3e4c33c9fb36abe577b
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
 `;
 
 exports[`today's renders stay byte for byte (093 D8) > a Docker game server 1`] = `
 "secrets: OPSCREW_HOST OPSCREW_SSH_PRIVATE_KEY OPSCREW_SSH_KNOWN_HOSTS OPSCREW_APP_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
-.github/workflows/opscrew-deploy.yml sha256:4f69af7e55290b5f53e197a3219d13e00dd8fba9786f9fdebcca516536f37f9b
-opscrew/deploy-steps/deploy-upload.sh sha256:0b55f58083a41616173e270060329df99ffafc4d14a2cc0efb138e9c1e24178b
+.github/workflows/opscrew-deploy.yml sha256:460d98f935ddcc8c9a48d2d92fc49556f2c7591310bbb9e147cba21ba1374ffd
+opscrew/deploy-steps/deploy-upload.sh sha256:b3721d7bdb44606d0b4f6af00394490794759c5455c40483c7e1c26e90a8aee8
 opscrew/deploy-steps/deploy-start.sh sha256:0e2823a687e296089063a9df3e3c8096b90a92a4803cb32e76a8e63cf5fde6d1
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
 `;
@@ -52,12 +52,12 @@ opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4
 exports[`today's renders stay byte for byte (093 D8) > a Docker game server with extra servers 1`] = `
 "secrets: OPSCREW_HOST OPSCREW_SSH_PRIVATE_KEY OPSCREW_SSH_KNOWN_HOSTS OPSCREW_SERVER_DATA_HOST OPSCREW_SERVER_DATA_KNOWN_HOSTS OPSCREW_SERVER_BOX_2_HOST OPSCREW_SERVER_BOX_2_KNOWN_HOSTS OPSCREW_APP_ENV OPSCREW_SERVICE_DB_ENV OPSCREW_SERVICE_DOCS_ENV OPSCREW_SERVICE_ORDERS_ENV OPSCREW_SERVICE_CACHE_ENV OPSCREW_ORIGIN_TLS OPSCREW_BUILD_ENV OPSCREW_BUILD_SECRETS
 .github/workflows/opscrew-deploy.yml sha256:b96b1a3ffddbfb8e74626cf08d0b05f2abe2debd0774ed36a2aeed9ae24f2016
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:1fa5c4e09ced9d3baa79b2213a5846673f8b20e17233dfbde87754821f876e5e
-opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:1a9bb698fbb312872ddd3ba6664cb733492727cba6d6d1999aac23719031b66e
-opscrew/deploy-steps/deploy-upload.sh sha256:a47a5de0e8662395813c965a8029ac9e8d6d1bd1c030446029e713516d05b28c
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-data.sh sha256:450a0edba40a8c6d31e37a1470d1faa46b2b3b64aa2cd58b899e2e1602e2143d
+opscrew/deploy-steps/deploy-update-the-services-on-the-server-box-2.sh sha256:4ea6f2f6039bf1a321daa7ce396db39a15e2f667794be2d530c912e44233190d
+opscrew/deploy-steps/deploy-upload.sh sha256:43c581c516b639b0a36d8480fde52701adfcb7b3a052743e025aa086002a78a2
 opscrew/deploy-steps/deploy-others.sh sha256:c603f0fbef40637e15e145d0b8636e450e3df45e6e4050836919875daa3a6b9e
 opscrew/deploy-steps/deploy-start.sh sha256:ed8738fcca618260ebdc8e055ae630a9475f9359816fdf4637fdd4dc291f5bbf
-opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:a84322b68388487a1c3b7dd8468e30f29465bc6051b2d86354cda8bb57bb1b7a
+opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh sha256:06a8c9e845ff1d450ed3043328a56f268db3a6608e2b9af254a393e24eb423e6
 opscrew/deploy-steps/.gitattributes sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e"
 `;
 
@@ -1252,6 +1252,12 @@ put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
 up=.upload
 uploaded() { (cd "$up" && find . ! -type d) | sed "s,^\\./,,"; }
 mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
+give_back() { for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done; }
+own_compose() {
+  if [ ! -f compose.yaml ] || [ -w compose.yaml ]; then return 0; fi
+  echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+  return 1
+}
 place() {
   set -eu
   cd "$1"
@@ -1259,10 +1265,7 @@ place() {
     echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
     exit 1
   fi
-  if [ -f "$up/compose.yaml" ] && [ -f compose.yaml ] && [ ! -w compose.yaml ]; then
-    echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
-    exit 1
-  fi
+  if [ -f "$up/compose.yaml" ]; then own_compose "$1" || exit 1; fi
   values=""
   for f in .encrypted-env-names app.env; do
     if [ ! -f "$up/$f" ]; then continue; fi
@@ -1289,11 +1292,14 @@ place() {
     if [ ! -f "$new" ] || [ ! -f "$f" ]; then continue; fi
     had="$(size_of "$f")"
     if ! reserve "$new" "$f"; then
-      for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done
+      give_back
       exit 1
     fi
     longer="$longer $f:$had"
   done
+  if [ -f "$up/compose.yaml" ]; then
+    { own_compose "$1" && mv -f "$up/compose.yaml" compose.yaml; } || { give_back; exit 1; }
+  fi
   for f in $values; do
     rm -f .start.switched
     if [ -f "$up/$f.previous" ]; then mv -f "$up/$f.previous" "$f.previous"; elif [ ! -f "$f" ]; then rm -f "$f.previous"; fi
@@ -2355,6 +2361,12 @@ put_over() { reserve "$1" "$2" && write_over "$1" "$2"; }
 up=.upload
 uploaded() { (cd "$up" && find . ! -type d) | sed "s,^\\./,,"; }
 mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
+give_back() { for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done; }
+own_compose() {
+  if [ ! -f compose.yaml ] || [ -w compose.yaml ]; then return 0; fi
+  echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
+  return 1
+}
 place() {
   set -eu
   cd "$1"
@@ -2362,10 +2374,7 @@ place() {
     echo "The data of this app is being moved into its encrypted volume, or is there already, so this deploy stopped and changed nothing. Merge the pull request that turns encryption on, and deploy that version." >&2
     exit 1
   fi
-  if [ -f "$up/compose.yaml" ] && [ -f compose.yaml ] && [ ! -w compose.yaml ]; then
-    echo "$1/compose.yaml is not the deploy user's, so this deploy stopped and changed nothing. OpsCrew leaves it that way when it moves the app's data into its encrypted volume: deploy the version that has encryption on. If you changed its owner yourself, give it back to the deploy user." >&2
-    exit 1
-  fi
+  if [ -f "$up/compose.yaml" ]; then own_compose "$1" || exit 1; fi
   values=""
   for f in .encrypted-env-names app.env; do
     if [ ! -f "$up/$f" ]; then continue; fi
@@ -2392,11 +2401,14 @@ place() {
     if [ ! -f "$new" ] || [ ! -f "$f" ]; then continue; fi
     had="$(size_of "$f")"
     if ! reserve "$new" "$f"; then
-      for one in $longer; do cut_to "\${one%:*}" "\${one##*:}"; done
+      give_back
       exit 1
     fi
     longer="$longer $f:$had"
   done
+  if [ -f "$up/compose.yaml" ]; then
+    { own_compose "$1" && mv -f "$up/compose.yaml" compose.yaml; } || { give_back; exit 1; }
+  fi
   for f in $values; do
     rm -f .start.switched
     if [ -f "$up/$f.previous" ]; then mv -f "$up/$f.previous" "$f.previous"; elif [ ! -f "$f" ]; then rm -f "$f.previous"; fi
