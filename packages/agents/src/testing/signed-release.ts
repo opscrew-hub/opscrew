@@ -109,7 +109,7 @@ export async function signedWorld(keys: readonly [Key, ...Key[]], plan = signedP
         signed.releases.push(line("started", "-"));
         fakes.lastRun(commit, "running");
         // Not the tag's id: a second signature gives the same release another one.
-        fakes.facts.runId = "f".repeat(40);
+        fakes.facts.runId = `${number}`.padStart(40, "f");
         fakes.facts.runWhat = what;
       } else if (last.includes(" started ") && fakes.facts.runBusy !== "yes") {
         signed.releases.push(line(outcome, text));
