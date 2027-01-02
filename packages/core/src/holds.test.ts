@@ -166,10 +166,36 @@ describe("the rendered checks", () => {
     );
     const proxy = (list: string) =>
       `case "$*" in *service=app-proxy*) echo p1 ;; exec*) echo '${list}' ;; esac`;
-    expect(sh(WAITS, proxy('{"a": {"rollout": {"enabled": true, "targets": []}}}'))).toBe(true);
-    expect(sh(WAITS, proxy('{"a": {"rollout": {"targets": ["canary:80"]}}}'))).toBe(true);
-    expect(sh(WAITS, proxy('{"a": {"rollout": {"enabled": false, "targets": []}}}'))).toBe(false);
-    expect(sh(WAITS, proxy('{"a": {}}'))).toBe(false);
+    expect(sh(WAITS, proxy('{"shop": {"rollout": {"enabled": true, "targets": []}}}'))).toBe(true);
+    expect(sh(WAITS, proxy('{"shop": {"rollout": {"targets": ["canary:80"]}}}'))).toBe(true);
+    expect(sh(WAITS, proxy('{"shop": {"rollout": {"enabled": false, "targets": []}}}'))).toBe(false);
+    expect(sh(WAITS, proxy('{"shop": {}}'))).toBe(false);
+  });
+
+  it("reads only the app's own service where its proxy serves others too (126, finding 41)", () => {
+    const service = (target: string, rollout: object = { enabled: false, targets: [] }) => ({
+      hosts: [],
+      targets: [target],
+      state: "running",
+      rollout: { percentage: 0, allowlist: [], read_targets: [], ...rollout },
+    });
+    const proxy = (list: object) =>
+      `case "$*" in *service=app-proxy*) echo p1 ;; exec*) echo '${JSON.stringify(list, null, 2)}' ;; esac`;
+    // Sorted before and after the app's, as kamal-proxy lists them.
+    const others = {
+      "opscrew-balancer-check": service("127.0.0.1:8081"),
+      "shop-admin-stats": service("stats:3000"),
+    };
+    const among = (shop: object) => {
+      const { "shop-admin-stats": after, ...before } = others;
+      return proxy({ ...before, shop, "shop-admin-stats": after });
+    };
+    expect(sh(WAITS, among(service("app-1:3000")))).toBe(false);
+    expect(sh(WAITS, proxy(others))).toBe(false);
+    expect(sh(WAITS, among(service("app-1:3000", { enabled: true, targets: [] })))).toBe(true);
+    expect(
+      sh(WAITS, among(service("app-1:3000", { enabled: false, targets: ["canary-1:3000"] }))),
+    ).toBe(true);
   });
 
   it("waits when Docker can't say whether a canary runs (#611, finding 1)", () => {
