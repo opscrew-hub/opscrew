@@ -15,6 +15,7 @@ import {
   FAKE_SOPS,
   FakeEngine,
   FakeGitHub,
+  FakeHold,
   FakeSops,
   ownPlan,
   ScriptedRunner,
@@ -618,7 +619,12 @@ describe("opscrew rotate", () => {
       const p = await setup(ownPlan({ access: "tunnel", deployed: true }));
       const sops = new FakeSops();
       await withCopy(p, sops);
-      await withState(p);
+      const paths = await withState(p);
+      // The deploys are kept away on the app's server too.
+      await updateServerAddresses(paths, (current) => ({
+        ...current,
+        own: { host: "192.0.2.50", port: 22, user: "admin", agent: true },
+      }));
       const engine = new FakeEngine({
         changes: [
           {
@@ -634,8 +640,18 @@ describe("opscrew rotate", () => {
           deploy_service_token_client_secret: randomBytes(32).toString("hex"),
         },
       });
+      const hold = new FakeHold();
       const services: CliServices = {
-        provision: { github: new FakeGitHub(), engine: async () => engine },
+        provision: {
+          github: new FakeGitHub(),
+          engine: async () => engine,
+          remote: (host) => ({
+            host,
+            run: async (command, options) =>
+              hold.answer(command, options?.input) ?? { exitCode: 0, stdout: "", stderr: "" },
+          }),
+          sleep: async () => {},
+        },
       };
       const script = (...args: string[]) => {
         const { ctx } = context(p, sops, { approvals: null, services });
@@ -643,6 +659,7 @@ describe("opscrew rotate", () => {
       };
       const first = await script();
       expect(first.code).toBe(1);
+      expect(first.ctx.errors).toContain("--confirm shop added");
       const hash = /--approve ([0-9a-f]{64}) --confirm shop added/.exec(
         first.ctx.errors,
       )?.[1] as string;
@@ -652,6 +669,7 @@ describe("opscrew rotate", () => {
       expect(second.code, second.ctx.errors).toBe(0);
       expect(engine.calls.filter((call) => call === "plan")).toHaveLength(1);
       expect(engine.applied.map((applied) => applied.approval.approvedPlanHash)).toEqual([hash]);
+      expect(hold.line).toBeUndefined();
     },
   );
 
