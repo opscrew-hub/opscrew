@@ -72,6 +72,6 @@ describe("the Job that changes a database's passwords", () => {
     const script = container.command.at(-1) ?? "";
     expect(script).toContain(`-h ${k8sDatabaseName(plan, service)} `);
     expect(script.match(/ALTER ROLE/g)).toHaveLength(container.env.length / 2);
-    expect(script.match(/BEGIN/g)).toHaveLength(1);
+    expect(script.match(/^BEGIN;$/gm)).toHaveLength(1);
   });
 });

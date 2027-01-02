@@ -3,11 +3,11 @@
  * pods in that order, and a run stopped at each of them. The database is a table of its logins, which
  * the one-time Secret's Job changes as the real one does.
  */
-import { readdir, readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { readFile } from "node:fs/promises";
 import type { ApprovalRequest } from "@opscrew/contracts";
 import { findExecutable } from "@opscrew/core";
 import { beforeEach, describe, expect, it } from "vitest";
+import { k8sPlanFile } from "../provision/kubernetes-client";
 import { runProvision } from "../provision/run";
 import { generatedValuesFile } from "../shared/app-secrets";
 import { type FakeK8sCluster, kubernetesProject, testKubernetesPlan } from "../testing";
@@ -187,11 +187,11 @@ describe.skipIf(!findExecutable("git"))("rotating a database's password in the c
     expect(request?.planHash).toBe(result.planHash);
     expect(request?.title).toBe("Change the passwords of db in prod");
     expect(request?.details).toContain("The app's pods are replaced one after another");
-    const state = await readdir(deps.paths.stateDir, { recursive: true, withFileTypes: true });
-    const files = state.filter((file) => file.isFile() && /plan|audit/.test(file.name));
-    expect(files.length).toBeGreaterThan(0);
-    const texts = files.map((file) => readFile(join(file.parentPath, file.name), "utf8"));
-    const shown = [request?.details, ...(await Promise.all(texts))].join("\n");
+    const shown = [
+      request?.details,
+      await readFile(k8sPlanFile(deps.paths, result.planHash), "utf8"),
+      JSON.stringify(deps.audit.entries),
+    ].join("\n");
     for (const value of app.seen.flatMap((one) => Object.values(one))) {
       expect(shown).not.toContain(value);
       expect(shown).not.toContain(Buffer.from(value).toString("base64"));
