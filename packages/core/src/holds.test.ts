@@ -198,6 +198,11 @@ describe("the rendered checks", () => {
     expect(
       sh(WAITS, among(service("app-1:3000", { enabled: false, targets: ["canary-1:3000"] }))),
     ).toBe(true);
+    // An app may have the name of a service's own rollout (finding 49).
+    const rollout = (on: boolean) =>
+      proxy({ ...others, rollout: service("app-1:3000", { enabled: on, targets: [] }) });
+    expect(sh('app_waits "$APP" rollout', rollout(true))).toBe(true);
+    expect(sh('app_waits "$APP" rollout', rollout(false))).toBe(false);
   });
 
   it("waits when Docker can't say whether a canary runs (#611, finding 1)", () => {

@@ -205,14 +205,16 @@ read_proxy_compact() {
     *) fail "kamal-proxy list --json returned invalid JSON on server $SERVER." ;;
   esac
   # The app's own service alone: others beside it (admin paths, the path a load balancer asks) have
-  # targets too. Its rollout comes last in it, and is the only part of it with braces.
-  _own_key='"'"$APP"'":{'
+  # targets too. Its rollout comes last in it, and is the only part of it with braces. A service
+  # starts the list or follows another's end, unlike the rollout within one.
+  _compact="},\${_compact#?}"
+  _own_key='},"'"$APP"'":{'
   _own_end='}'
   case "$_compact" in
     *"$_own_key"*)
       _compact="\${_compact#*"$_own_key"}"
       _compact="\${_compact%%"$_own_end"*}"
-      printf '{%s%s}}}' "$_own_key" "$_compact"
+      printf '{%s}}' "$_compact"
       ;;
     *) printf '{}' ;;
   esac

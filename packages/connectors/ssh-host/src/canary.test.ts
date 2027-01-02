@@ -27,6 +27,7 @@ const DIGEST_B = `ghcr.io/acme/shop@sha256:${"b".repeat(64)}`;
 const DOCKER_SHIM = `#!/bin/sh
 set -eu
 echo "docker $*" >> "$S/docker.log"
+app=$(cat "$S/app" 2>/dev/null || echo shop)
 
 emit_json() {
   active=$(cat "$S/active_target" 2>/dev/null || echo "shop-app-1:3000")
@@ -43,7 +44,7 @@ emit_json() {
   cat <<JSON
 {
   "opscrew-balancer-check": {$other},
-  "shop": {
+  "$app": {
     "hosts": ["shop.example.com"],
     "path_prefixes": ["/"],
     "tls": false,
@@ -66,7 +67,7 @@ JSON
 # docker ps: a container that exited is only listed with -a.
 if [ "$1" = "ps" ]; then
   if [ -f "$S/ps_fails" ]; then echo "Cannot connect to the Docker daemon" >&2; exit 1; fi
-  case "$*" in *"label=com.docker.compose.project=shop"*"label=com.docker.compose.service=canary"*) ;; *) exit 0 ;; esac
+  case "$*" in *"label=com.docker.compose.project=$app"*"label=com.docker.compose.service=canary"*) ;; *) exit 0 ;; esac
   if [ "$(cat "$S/canary_running" 2>/dev/null || echo true)" = false ]; then
     case " $* " in *" -a "*) ;; *) exit 0 ;; esac
   fi
@@ -580,6 +581,34 @@ describe.skipIf(!BASH_AVAILABLE)(
         step: "canary-rollout",
         purpose: "canary",
         previous: { app: "shop", action: "abort" },
+      });
+    });
+
+    it("changes the share of an app named as the list names a rollout (126, finding 49)", async () => {
+      const harness = setup(true);
+      harness.write("/state/app", "rollout");
+      harness.write("/srv/apps/rollout/compose.yaml", "name: rollout\nservices: {}\n");
+      const remote = shellRemote(harness, "root");
+      const change = async (step: { action: "set"; percent: number } | { action: "abort" }) => {
+        const plan = planCanaryRollout({
+          app: "rollout",
+          server: "app",
+          image: DIGEST_A,
+          port: 3000,
+          ...step,
+        });
+        await applyHostPlan(remote, plan, {
+          approvedHash: hostPlanHash(plan),
+          command: `opscrew canary ${step.action}`,
+          verifyLogin: async () => true,
+        });
+        return readCanaryStatus(remote, "rollout");
+      };
+      expect(await change({ action: "set", percent: 25 })).toMatchObject({ rolloutPercentage: 25 });
+      expect(await change({ action: "abort" })).toMatchObject({
+        canaryRunning: false,
+        rolloutEnabled: false,
+        rolloutTargets: [],
       });
     });
 

@@ -2199,12 +2199,14 @@ function appProxyId(plan: DeployPlan, refusal: string): string[] {
  */
 function ownRollout(plan: DeployPlan, from: string, to: string): string[] {
   return [
-    `_own_key='"${plan.app.name}":{'`,
+    // A service starts the list or follows another's end, unlike the rollout within one.
+    `${to}="},\${${from}#?}"`,
+    `_own_key='},"${plan.app.name}":{'`,
     "_own_end='}'",
     `_rollout_key='"rollout":'`,
-    `case "$${from}" in`,
+    `case "$${to}" in`,
     '  *"$_own_key"*"$_rollout_key"*)',
-    `    ${to}="\${${from}#*"$_own_key"}"`,
+    `    ${to}="\${${to}#*"$_own_key"}"`,
     `    ${to}="\${${to}%%"$_own_end"*}"`,
     `    ${to}="\${${to}#*"$_rollout_key"}" ;;`,
     `  *) ${to}='' ;;`,

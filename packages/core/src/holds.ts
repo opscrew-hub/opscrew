@@ -224,8 +224,10 @@ canary_runs() {
   fi
   _cr_list=$(printf '%s' "$_cr_list" | tr -d ' \\t\\r\\n')
   # Only the app's own service: its proxy may serve others beside it (an admin page, the path a load
-  # balancer asks), whose targets are no canary's. A rollout has no braces within.
-  _cr_key="\\"$1\\":{"
+  # balancer asks), whose targets are no canary's. A service starts the list or follows another's end,
+  # so the rollout within one is never taken for an app of that name. A rollout has no braces within.
+  _cr_list="},\${_cr_list#?}"
+  _cr_key="},\\"$1\\":{"
   _cr_end='}'
   case "$_cr_list" in *"$_cr_key"*) ;; *) return 1 ;; esac
   _cr_list="\${_cr_list#*"$_cr_key"}"

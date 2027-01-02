@@ -281,9 +281,9 @@ describe("deploy workflow canary mode and active-rollout guard (058)", () => {
           // A Docker that can't answer: neither Compose nor docker ps lists the proxy.
           `if [ -f '${work.replaceAll("\\", "/")}/fail-ps' ] && { [ "$1" = ps ] || [ "$2" = ps ]; }; then exit 1; fi`,
           'if [ "$1" = "ps" ]; then',
-          '  case "$*" in *label=com.docker.compose.project=shop*label=com.docker.compose.service=app-proxy*) echo cid-proxy ;; esac',
+          '  case "$*" in *label=com.docker.compose.project=*label=com.docker.compose.service=app-proxy*) echo cid-proxy ;; esac',
           // A canary that `docker compose rm` could not remove.
-          `  case "$*" in *label=com.docker.compose.project=shop*label=com.docker.compose.service=canary*label=com.docker.compose.oneoff=False*) if [ -f '${work.replaceAll("\\", "/")}/fail-rm' ]; then echo cid-canary; fi ;; esac`,
+          `  case "$*" in *label=com.docker.compose.project=*label=com.docker.compose.service=canary*label=com.docker.compose.oneoff=False*) if [ -f '${work.replaceAll("\\", "/")}/fail-rm' ]; then echo cid-canary; fi ;; esac`,
           "  exit 0",
           "fi",
           'if [ "$1" = "compose" ] && [ "$2" = "ps" ] && [ "$3" = "-q" ] && [ "$4" = "app-proxy" ]; then',
@@ -350,6 +350,26 @@ describe("deploy workflow canary mode and active-rollout guard (058)", () => {
       write(appFile(".canary.run"), `${RUN}\n`);
       expect(cleanUp(beside(activeRollout)).stdout).toMatch(/^left: the canary container and its/);
       expect(cleanUp(beside(emptyRollout)).stdout).toBe("cleaned");
+    });
+
+    it("finds the share of an app named as the list names a rollout (126, finding 49)", () => {
+      const named = DeployPlanSchema.parse({
+        ...withRelease,
+        app: { ...withRelease.app, name: "rollout" },
+      });
+      write(join(work, "apps", "rollout", ".keep"), "");
+      const other = { targets: ["127.0.0.1:8081"], rollout: { enabled: false, targets: [] } };
+      const attempt = ({ shop }: { shop: object }) =>
+        run(
+          switchCommands(named, []),
+          { "opscrew-balancer-check": other, rollout: shop, "rollout-admin-stats": other },
+          [digest],
+        );
+      const reached = attempt(emptyRollout);
+      expect(reached.status, reached.output).toBe(99);
+      const refused = attempt(activeRollout);
+      expect(refused.status, refused.output).toBe(1);
+      expect(refused.stdout).toContain("opscrew canary abort");
     });
 
     it("refuses a deploy when kamal-proxy can't say whether a rollout is active", () => {
