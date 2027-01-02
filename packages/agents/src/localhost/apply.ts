@@ -14,6 +14,7 @@ import {
   EDGE_PROJECT,
   edgeProxy,
   initStepsFor,
+  KEEP_ENV,
   type LocalhostSite,
   localhostTlsUpload,
   ROTATION_HOLDER,
@@ -382,7 +383,7 @@ export async function switchTo(
   const { exec, local, plan, site, image } = input;
   const inShell = `"$OPSCREW_APPS_DIR"/${shellQuote(plan.app.name)}`;
   await exec.run(
-    `cd ${inShell} && rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi`,
+    `cd ${inShell} && if [ -f .env ]; then ${KEEP_ENV}; else rm -f .env.previous; fi`,
     { timeoutMs: 30_000 },
   );
   const edgeFiles = { originTls: false, additions: input.additions, localhost: site };

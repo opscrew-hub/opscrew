@@ -132,7 +132,7 @@ describe("provision on this computer", () => {
 
     // The build, the saved previous version, then the production start script with the image.
     expect(computer.scripts[0]?.script).toContain("docker build -q -f 'Dockerfile'");
-    expect(computer.scripts[1]?.script).toContain("cp .env .env.previous");
+    expect(computer.scripts[1]?.script).toContain("mv -f .env.previous.new .env.previous");
     const start = startScript(computer);
     expect(start.split("\n").slice(0, 3)).toEqual([
       "set -- 'opscrew-local/shop:0123456789ab'",
