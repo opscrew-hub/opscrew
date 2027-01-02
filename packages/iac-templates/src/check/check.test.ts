@@ -956,10 +956,15 @@ describe("the check of an app in the user's cluster", () => {
       options: { logins: "separate" },
     }));
     const target = { ...plan.target, databaseVolumes: { db: { sizeGb: 10 } } };
-    const withDatabase = DeployPlanSchema.parse({ ...plan, services, target });
+    const withDatabase = DeployPlanSchema.parse({
+      ...plan,
+      externalServices: [],
+      services,
+      target,
+    });
     const files = renderCheck({ plans: [withDatabase], repo: PUBLIC });
     const job = parse(workflowOf(files)).jobs[`pods-${plan.app.name}`];
-    expect(job.steps.at(-2).run).toContain(" --database db --out ");
+    expect(job.steps.at(-2).run).toContain(" --database 'db' --out ");
   });
 
   it.each(["eks", "gke", "aks"] as const)("trades GitHub's token for %s's", (clusterKind) => {
