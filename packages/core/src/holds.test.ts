@@ -278,7 +278,7 @@ describe("who holds the app", () => {
       // It goes forward only: no `--undo`.
       expect(describeHold(parseHold(holdLine("rotation", name)), " --env staging")).toEqual({
         who: "A credential rotation",
-        end: `Finish it with \`opscrew rotate ${name} --env staging\`. Then try again.`,
+        end: `Finish it${name === "edge-origin-token" ? " on the computer that began it" : ""} with \`opscrew rotate ${name} --env staging\`. Then try again.`,
       });
     }
     // No command of this version shows it, so none is named.

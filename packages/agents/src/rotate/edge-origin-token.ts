@@ -21,7 +21,7 @@
  *
  * No deploy runs from the first change to the last (#775, `./services-host`): it writes the snippet
  * anew from the secret it read, so one that read the old token must not end after the edge sends
- * the new one.
+ * the new one. Only the computer that began can go on: no other knows which token the edge sends.
  */
 import { randomBytes as nodeRandomBytes } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
@@ -82,8 +82,14 @@ import { requireOwnPlace } from "../shared/managed-place";
 import { serverShell } from "../status/servers";
 import type { RotationEngineOptions } from "./infra";
 import { platformHost, platformSecretsText } from "./platform-host";
-import { recordRotation } from "./record";
-import { heldDeploysText, lookAtDeploys, withDeploysHeld } from "./services-host";
+import { assertValuesCurrent, recordRotation } from "./record";
+import {
+  endLeftHold,
+  heldDeploysText,
+  leftHold,
+  lookAtDeploys,
+  withDeploysHeld,
+} from "./services-host";
 
 export interface EdgeOriginTokenRotationOptions extends Partial<RotationEngineOptions> {
   /** Edge provider resource id (if omitted, read from Terraform outputs via `resourceIdOutput`). */
@@ -119,9 +125,21 @@ export interface EdgeOriginTokenRotationResult {
 
 const HEX_64 = /^[0-9a-f]{64}$/;
 
-/** Staged next token beside `generated_values.json` (0600) so non-interactive `--approve <hash>` reruns get the same plan hash without mutating `generated_values.json` before approval. */
+/**
+ * Staged next token beside `generated_values.json` (0600) so non-interactive `--approve <hash>`
+ * reruns get the same plan hash without mutating `generated_values.json` before approval. A second
+ * line, {@link BEGUN}, says that this computer's run took the app's hold for it.
+ */
 export function nextEdgeOriginTokenFile(deps: Pick<PhaseDeps, "paths">): string {
   return `${generatedValuesFile(deps)}.edge-origin-token.next`;
+}
+
+const BEGUN = "begun";
+
+/** The staged token, and whether this computer's run took the app's hold for it. */
+async function readStaged(file: string): Promise<{ token?: string; begun: boolean }> {
+  const [token = "", mark] = ((await readTextIfExists(file)) ?? "").trim().split(/\r?\n/);
+  return HEX_64.test(token) ? { token, begun: mark === BEGUN } : { begun: false };
 }
 
 const RELOAD_COMMAND: Record<EdgeProxy, string> = {
@@ -183,10 +201,15 @@ export async function rotateEdgeOriginToken(
   plan: DeployPlan,
   options: EdgeOriginTokenRotationOptions,
 ): Promise<EdgeOriginTokenRotationResult> {
+  const { github, platform } = options;
+  const command = options.command ?? "opscrew rotate edge-origin-token";
+  const shell = options.remote === undefined ? {} : { remote: options.remote };
+  const named = { name: "edge-origin-token", again: command } as const;
   if (!usesSharedOriginHeader(plan)) {
+    const ended = await endLeftHold(deps, plan, options, named, shell);
     throw new OpsCrewError(
       "INVALID_INPUT",
-      "This environment does not use a shared-header edge provider, so there is no edge-origin-token to rotate. Nothing was changed.",
+      `This environment does not use a shared-header edge provider, so there is no edge-origin-token to rotate. ${ended ?? "Nothing was changed."}`,
     );
   }
   const isAwsEc2CloudFront = hasCloudFront(plan.target);
@@ -220,6 +243,7 @@ export async function rotateEdgeOriginToken(
     await requireOwnPlace(deps, plan, { command: "rotate edge-origin-token" });
   }
   await requireMovedBack(deps, plan);
+  await assertValuesCurrent(deps);
   const existing = await readEdgeOriginToken(deps);
   if (existing === undefined) {
     throw new OpsCrewError(
@@ -261,42 +285,56 @@ export async function rotateEdgeOriginToken(
   }
   const proxy = edgeProxy(plan);
   const serverPath = originTokenServerPath(proxy, plan.app.name);
-  const command = options.command ?? "opscrew rotate edge-origin-token";
+
+  const nextFile = nextEdgeOriginTokenFile(deps);
+  const staged = await readStaged(nextFile);
+  const app =
+    github === undefined && platform === undefined
+      ? undefined
+      : await moveShell(deps, plan, shell, APP_SERVER);
+  const left = app === undefined ? undefined : await leftHold(deps, plan, options, named, app);
+  if (left !== undefined && existing.previous === undefined && !staged.begun) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `An earlier run of this rotation began on another computer and has not finished: ${displayName} may already send a token only that computer has. Nothing was changed.`,
+      {
+        hint: `Run \`${command}\` there to finish it, then \`opscrew secrets restore\` here. Only if that computer is lost: ${left.byHand}, then run \`${command}\` here; the app may refuse requests until it has finished.`,
+      },
+    );
+  }
+  // Every value has changed and only the wait for the deploys, or the hold's end, is left.
+  const finishing =
+    left !== undefined &&
+    existing.previous === undefined &&
+    staged.begun &&
+    staged.token === existing.current;
 
   // B4: If an earlier rotation stopped after recording `previous`, resume with that exact pair so
   // the token the edge may still be sending is never dropped. Otherwise stage `next` in a separate
   // 0600 file before approval (without touching `generated_values.json`) so a non-interactive
   // `--approve <hash>` rerun computes the exact same plan hash.
   const resuming = existing.previous !== undefined;
-  const nextFile = nextEdgeOriginTokenFile(deps);
+  const stage = async (token: string, begun: boolean) => {
+    await mkdir(dirname(nextFile), { recursive: true, mode: 0o700 });
+    await writeFileAtomic(nextFile, `${token}\n${begun ? `${BEGUN}\n` : ""}`, { mode: 0o600 });
+  };
   let next: string;
-  if (resuming) {
+  if (resuming || finishing) {
     next = existing.current;
   } else {
-    const kept = (await readTextIfExists(nextFile))?.trim();
-    const validKept =
-      kept !== undefined && HEX_64.test(kept) && kept !== existing.current ? kept : undefined;
-    next = validKept ?? generateEdgeOriginToken(options.randomBytes ?? nodeRandomBytes);
-    if (validKept !== next) {
-      await mkdir(dirname(nextFile), { recursive: true, mode: 0o700 });
-      await writeFileAtomic(nextFile, `${next}\n`, { mode: 0o600 });
-    }
+    const kept = staged.token === existing.current ? undefined : staged.token;
+    next = kept ?? generateEdgeOriginToken(options.randomBytes ?? nodeRandomBytes);
+    if (kept !== next) await stage(next, false);
   }
-  const previous = resuming ? (existing.previous as string) : existing.current;
+  const previous = existing.previous ?? existing.current;
   deps.redactor.addLiteral(next, "edge-origin-token");
   deps.redactor.addLiteral(previous, "edge-origin-token");
 
-  const { github, platform } = options;
   const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   const host =
     platform === undefined ? undefined : await platformHost(deps, plan, platform, options.sleep);
-  const run = { name: "edge-origin-token", again: command, flags } as const;
+  const run = { ...named, flags };
   const unseen = await lookAtDeploys(deps, plan, options, run);
-  const shell = options.remote === undefined ? {} : { remote: options.remote };
-  const app =
-    github === undefined && platform === undefined
-      ? undefined
-      : await moveShell(deps, plan, shell, APP_SERVER);
 
   // Plan and approve BEFORE mutating any local file, server file, GitHub secret, or edge rule.
   const planOriginHeader = connector?.planOriginHeader;
@@ -330,6 +368,8 @@ export async function rotateEdgeOriginToken(
           );
         })();
 
+  // The run that changed every value had the approval, which says that its hold ends.
+  if (!finishing) {
   await requestApproval(deps, {
     kind: "iac-apply",
     title: `Rotate ${headerName} on ${displayName} (${resourceId}) and the server's ${proxy}`,
@@ -351,11 +391,12 @@ export async function rotateEdgeOriginToken(
     hash: edgePlan.hash,
     refused: {
       plan: `${displayName} origin-token rotation`,
-      unchanged: `Nothing was changed locally, on your server, in ${host?.name ?? "GitHub"}, or at the edge provider.`,
+      unchanged: `Nothing was changed locally, on your server, ${secretsOnServer(plan) ? "" : `in ${host?.name ?? "GitHub"}, `}or at the edge provider.`,
       again: command,
     },
   });
   await deps.approvals.assertApprovedPlan(edgePlan.hash);
+  }
 
   const secretPlace =
     github === undefined && host === undefined && !secretsOnServer(plan)
@@ -366,7 +407,7 @@ export async function rotateEdgeOriginToken(
   const nextOnly = formatEdgeOriginTokenSecret({ current: next });
   // On the app's own server (122): both writes approved here, before the first change.
   const store =
-    secretPlace?.on === "server"
+    secretPlace?.on === "server" && !finishing
       ? await approveServerSecrets(deps, plan, {
           values: { [secretPlace.name]: both },
           afterwards: { [secretPlace.name]: nextOnly },
@@ -391,6 +432,7 @@ export async function rotateEdgeOriginToken(
 
   let applied = { applied: false };
   const change = async () => {
+    if (finishing) return;
     // Step 1: Persist { current: next, previous } locally, update deploy secret, and enable dual-accept on server.
     await writeEdgeOriginToken(deps, { current: next, previous });
     if (store !== undefined) await store.first.write();
@@ -474,9 +516,17 @@ export async function rotateEdgeOriginToken(
       plan,
       options,
       options,
-      { ...run, app, unseen: unseen !== undefined },
+      {
+        ...run,
+        app,
+        unseen: unseen !== undefined,
+        // Until the pair is kept, this alone says that the hold is this computer's.
+        ...(staged.begun
+          ? {}
+          : { begins: () => stage(next, true), onUnchanged: () => stage(next, false) }),
+      },
       async () => {
-        if (!secretsOnServer(plan)) await host?.limit();
+        if (!secretsOnServer(plan) && !finishing) await host?.limit();
         await change();
       },
     );
@@ -486,7 +536,7 @@ export async function rotateEdgeOriginToken(
   const copy = await refreshRecoveryCopy(deps, plan);
 
   return {
-    rotated: applied.applied || resuming,
+    rotated: applied.applied || resuming || finishing,
     edgePlanHash: edgePlan.hash,
     serverPath,
     proxy,

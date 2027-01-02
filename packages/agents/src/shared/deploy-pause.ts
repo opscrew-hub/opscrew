@@ -13,6 +13,7 @@ import type { GitHubClient } from "@opscrew/connector-github";
 import {
   canonicalJson,
   durationText,
+  FINISH_NAMED_ROTATION,
   NAMED_ROTATIONS,
   type NamedRotation,
   OpsCrewError,
@@ -242,7 +243,7 @@ export async function rotationWindowText(
   }
   const named = namedPauseOf(hash, deps.paths.environment, plan.app.name);
   if (named !== undefined) {
-    return `${NAMED_WORDS[named]}: \`opscrew rotate ${named}${flags}\` ends it`;
+    return `${NAMED_WORDS[named]}: \`opscrew rotate ${named}${flags}\` ends it${FINISH_NAMED_ROTATION[named]}`;
   }
   const pending = await readPendingRotation(deps);
   if (pending === undefined || pending.hash !== hash || pending.step === "planned") {

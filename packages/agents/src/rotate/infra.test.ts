@@ -61,6 +61,7 @@ import {
   type TestPhaseDeps,
   testPlan,
   withBucket,
+  withServerSecrets,
 } from "../testing";
 import type { VpnServices } from "../vpn/servers";
 import { FakePipelines } from "./__fixtures__/pipelines";
@@ -1213,7 +1214,41 @@ describe("rotateAccessToken", () => {
     await run();
     expect(engine.applied).toHaveLength(1);
     expect(w.log).toEqual([]);
-    expect(w.handler.requests[0]?.details).toContain("they run on the server itself");
+    expect(w.handler.requests[0]?.details).toContain("none reaches the server through Access");
+  });
+
+  it("on GitHub, whose deploys run on the server itself, names no secret and pauses nothing", async () => {
+    const { engine } = replaced();
+    const w = await world(
+      withServerSecrets(ownPlan({ access: "tunnel", deployed: true })),
+      engine,
+    );
+    await rotateAccessToken(w.deps, w.plan, services(w));
+    expect(engine.applied).toHaveLength(1);
+    expect(w.log).toEqual([]);
+    expect(w.handler.requests[0]?.details).toContain("none reaches the server through Access");
+    expect(w.handler.requests[0]?.details).not.toContain("GitHub");
+  });
+
+  it("ends the hold an earlier run left where no deploy uses the token any more, or none is there", async () => {
+    const { engine } = replaced();
+    const gitlab = tunnelOn("gitlab-ci", "server");
+    const { w, host, hold, run } = await onPlatform("gitlab", gitlab, engine);
+    hold.line = "rotation access-token";
+    await run();
+    expect(hold.line).toBeUndefined();
+    expect(w.log).toEqual(["app release"]);
+
+    hold.line = "rotation access-token";
+    const { github: _, ...rest } = services(w);
+    const open = { ...w.plan, target: { ...w.plan.target, access: "public" } } as DeployPlan;
+    const error = await failure(
+      rotateAccessToken(w.deps, open, { ...rest, platform: host.setup() }),
+    );
+    expect(error.message).toContain("has no Cloudflare Access service token");
+    expect(error.message).toContain("OpsCrew ended that, and changed nothing else.");
+    expect(hold.line).toBeUndefined();
+    expect(engine.applied).toHaveLength(1);
   });
 
   it("refuses while a move pauses the deploys", async () => {

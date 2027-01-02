@@ -20,23 +20,24 @@ import {
 } from "@opscrew/core";
 import {
   appDir,
+  checkEnvironmentKey,
   DEPLOY_PAUSED_VARIABLE,
   deploySecretName,
   ROTATE_DROPPING,
   ROTATE_FINISHED,
   ROTATE_STATE,
 } from "@opscrew/iac-templates";
-import { APP_SERVER, type DeployPlan, secretsOnServer } from "@opscrew/plan-schema";
+import { APP_SERVER, type DeployPlan, onOneServer, secretsOnServer } from "@opscrew/plan-schema";
 import { ServerBusyError } from "../benchmark/refusal";
 import type { PhaseDeps } from "../context";
-import { requireNoOtherPause, withDeploysPausedUntilDone } from "../move/deploys";
-import type { MoveShell } from "../move/shells";
+import { requireNoOtherPause, resumeDeploys, withDeploysPausedUntilDone } from "../move/deploys";
+import { type MoveShell, moveShell } from "../move/shells";
 import type { GitHubSetup } from "../provision/credentials";
 import type { GitPlatformSetup } from "../provision/git-platform";
 import { appSetUp, requireKnownValues, requireNewestValues } from "../provision/known-values";
 import { deploySecretPlace, setSecretAt } from "../provision/secrets";
 import type { ProvisionServices } from "../provision/types";
-import { HeldByOtherError, type Holder, releaseHold, takeHold } from "../shared/app-hold";
+import { HeldByOtherError, type Holder, heldSince, releaseHold, takeHold } from "../shared/app-hold";
 import { deployPauseOf, namedPauseHash, waitForDeploys } from "../shared/deploy-pause";
 import { deployWaitMs } from "../shared/deploy-run";
 import { continued, reasonOf } from "../shared/errors";
@@ -351,6 +352,63 @@ export function heldDeploysText({ platform }: RotationRepository, app = true): s
     : paused;
 }
 
+/** What an earlier run of a rotation with a name left behind: the app's hold, GitHub's pause or both. */
+export interface LeftHold {
+  /** How to end them by hand, in the middle of a sentence. */
+  byHand: string;
+  end(): Promise<void>;
+}
+
+/** What keeps the deploys of `plan` away since an earlier run of the rotation `name` (read-only). */
+export async function leftHold(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  { github }: RotationRepository,
+  { name, again }: Pick<NamedRun, "name" | "again">,
+  app: MoveShell | undefined,
+): Promise<LeftHold | undefined> {
+  const holder: Holder = { by: "rotation", what: name, again };
+  const held = app !== undefined && (await heldSince(app, plan, holder)) !== undefined;
+  const pause = github === undefined ? undefined : await deployPauseOf(github, plan);
+  const paused =
+    pause?.reason === "rotation" &&
+    pause.hash === namedPauseHash(name, deps.paths.environment, plan.app.name);
+  if (!held && !paused) return undefined;
+  const key = checkEnvironmentKey(plan);
+  return {
+    byHand: listText([
+      ...(held ? [`delete ${HOLD_FILE} in the app's folder on its server`] : []),
+      ...(paused ? [`remove ${key} from the repository variable ${DEPLOY_PAUSED_VARIABLE}`] : []),
+    ]),
+    end: async () => {
+      if (held) await releaseHold(deps, app, plan, holder);
+      if (paused && github !== undefined) await resumeDeploys(deps, github, plan, "rotation");
+    },
+  };
+}
+
+/**
+ * Ends what an earlier run of the rotation `name` left, for an environment that has no such
+ * credential any more: nothing else would end it. Answers that it did, as a sentence.
+ */
+export async function endLeftHold(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  at: RotationRepository,
+  run: Pick<NamedRun, "name" | "again">,
+  services: Pick<ProvisionServices, "remote">,
+): Promise<string | undefined> {
+  if (at.github === undefined && at.platform === undefined) return undefined;
+  // Without a server this computer knows, only GitHub's pause can be left.
+  const app = onOneServer(plan.target.provider)
+    ? await moveShell(deps, plan, services, APP_SERVER).catch(() => undefined)
+    : undefined;
+  const left = await leftHold(deps, plan, at, run, app);
+  if (left === undefined) return undefined;
+  await left.end();
+  return "An earlier run of this rotation still kept the app's deploys away. OpsCrew ended that, and changed nothing else.";
+}
+
 /** A rotation of what the deploys read at the Git host, and no server's values. */
 export interface NamedRun {
   /** The credential, which its hold says ({@link NAMED_ROTATIONS}). */
@@ -362,6 +420,10 @@ export interface NamedRun {
   app: MoveShell | undefined;
   /** OpsCrew can't see the host's deploys: its approval said so. */
   unseen: boolean;
+  /** Called right before the first pause or hold. */
+  begins?(): Promise<void>;
+  /** Called when it stopped before `window`, and everything this run took is gone again. */
+  onUnchanged?(): Promise<void>;
 }
 
 /**
@@ -379,6 +441,8 @@ export async function withDeploysHeld(
 ): Promise<void> {
   const { name, again, flags, app, unseen } = input;
   const { github, platform } = at;
+  const begins = async () => input.begins?.();
+  const onUnchanged = async () => input.onUnchanged?.();
   const run: HeldRun = {
     hash: name,
     again,
@@ -391,7 +455,7 @@ export async function withDeploysHeld(
     servers: app === undefined ? [] : [app],
     unseen,
     requireCurrent: async () => {},
-    onUnchanged: async () => {},
+    onUnchanged,
   };
   const release = async () => {
     if (app !== undefined)
@@ -417,6 +481,7 @@ export async function withDeploysHeld(
       await idle(stopped);
     };
     await idle("Nothing was changed.");
+    await begins();
     await holdServers(deps, plan, run, () => idleAfterLook("Nothing was changed."));
     const kept = `The app stays held (${HOLD_FILE} in its folder), so deploys stop there until \`${again}\` finishes.`;
     return held(kept, () => idleAfterLook(`It may have read the old secrets. ${kept}`));
@@ -425,23 +490,40 @@ export async function withDeploysHeld(
   if (github === undefined) throw new Error("This rotation needs the repository's host.");
   const idle = (outcome: string) => waitForGitHub(deps, plan, github, waits, run, outcome);
   const kept = `The app's deploys stay paused (${DEPLOY_PAUSED_VARIABLE}) until \`${again}\` finishes.${app === undefined ? "" : ` So does the app's hold on its server (${HOLD_FILE} in its folder).`}`;
-  await withDeploysPausedUntilDone(
-    deps,
-    github,
-    plan,
-    waits,
-    {
-      command: again,
-      hash: namedPauseHash(name, deps.paths.environment, plan.app.name),
-      ...(app === undefined
-        ? {}
-        : {
-            // One with a named image may have started before the hold, whatever the pause says.
-            ready: () => holdServers(deps, plan, run, () => idle("nothing was changed.")),
-          }),
-    },
-    () => held(kept, () => idle(`it may have read the old secrets. ${kept}`)),
-  );
+  // Whether this run's hold may be there, or its window has begun.
+  let took = false;
+  const ready = async () => {
+    took = true;
+    const gone = async () => {
+      took = false;
+    };
+    // One with a named image may have started before the hold, whatever the pause says.
+    await holdServers(deps, plan, { ...run, onUnchanged: gone }, () =>
+      idle("nothing was changed."),
+    );
+  };
+  await begins();
+  try {
+    await withDeploysPausedUntilDone(
+      deps,
+      github,
+      plan,
+      waits,
+      {
+        command: again,
+        hash: namedPauseHash(name, deps.paths.environment, plan.app.name),
+        ...(app === undefined ? {} : { ready }),
+      },
+      () => {
+        took = true;
+        return held(kept, () => idle(`it may have read the old secrets. ${kept}`));
+      },
+    );
+  } catch (error) {
+    const paused = () => deployPauseOf(github, plan).catch(() => "unknown");
+    if (!took && (await paused()) === undefined) await onUnchanged();
+    throw error;
+  }
 }
 
 /**

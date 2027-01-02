@@ -5,7 +5,12 @@ import { join } from "node:path";
 import type { ApprovalRequest, FetchLike, RemoteExec } from "@opscrew/contracts";
 import { fakeSecret } from "@opscrew/core/testing";
 import { checkEnvironmentKey, OPENLITESPEED_COMMAND } from "@opscrew/iac-templates";
-import { DeployPlanSchema, workflowPathFor } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  DeployPlanSchema,
+  workflowPathFor,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import type { PhaseDeps } from "../context";
 import {
@@ -30,6 +35,7 @@ import {
 } from "../testing";
 import { FakePipelines } from "./__fixtures__/pipelines";
 import { nextEdgeOriginTokenFile, rotateEdgeOriginToken } from "./edge-origin-token";
+import { credentialsRecordFile, readCredentialsRecord } from "./record";
 
 const tempDirs: string[] = [];
 const API_KEY = fakeSecret("generic-password", "bunny-rotate-key");
@@ -278,6 +284,19 @@ describe("third-party edge setup and zero-downtime edge-origin-token rotation (0
     expect(await readEdgeOriginToken(deps)).toEqual({ current: initial.current });
   });
 
+  it("names no Git host as unchanged where the app's own server keeps the secret (122)", async () => {
+    const deps = await makeDeps(false);
+    await writeEdgeOriginToken(deps, { current: "11".repeat(32) });
+    const bunny = fakeBunnyApi({ initialToken: "11".repeat(32) });
+    const rotation = rotateEdgeOriginToken(deps, withServerSecrets(bunnyPlan("bunny")), {
+      resourceId: "55",
+      fetch: bunny.fetch,
+    });
+    await expect(rotation).rejects.toThrow(
+      "Nothing was changed locally, on your server, or at the edge provider.",
+    );
+  });
+
   it("B4: a refused rotation changes nothing locally, on the server, or on Bunny", async () => {
     const deps = await makeDeps(false);
     const plan = bunnyPlan("bunny");
@@ -328,17 +347,33 @@ describe("third-party edge setup and zero-downtime edge-origin-token rotation (0
         run: async (command, options) =>
           hold.answer(command, options?.input) ?? edge(address).run(command, options),
       });
-      const run = () =>
-        rotateEdgeOriginToken(deps, at, {
+      const clock = { now: 0, sleep: async (_ms: number): Promise<void> => {} };
+      const runOn = (computer: PhaseDeps, byte = 0x22, on: DeployPlan = at) =>
+        rotateEdgeOriginToken(computer, on, {
           resourceId: "55",
           fetch: bunny.fetch,
           platform: host.setup(),
           remote,
-          sleep: async () => {},
-          now: () => 0,
-          randomBytes: () => Buffer.alloc(32, 0x22),
+          sleep: async (ms) => {
+            clock.now += ms;
+            await clock.sleep(ms);
+          },
+          now: () => clock.now,
+          randomBytes: () => Buffer.alloc(32, byte),
         });
-      return { deps, bunny, host, hold, snippets, run };
+      const run = () => runOn(deps);
+      /** The host refuses the last secret: the edge sends the new token already. */
+      const refuseLast = () => {
+        const store = host.setSecret.bind(host);
+        host.setSecret = async (remote, name, value, options) => {
+          if (!value.includes("\n")) {
+            host.setSecret = store;
+            host.failing = [name];
+          }
+          return store(remote, name, value, options);
+        };
+      };
+      return { deps, at, bunny, host, hold, snippets, clock, refuseLast, run, runOn };
     }
 
     it.each(["forgejo", "gitea"] as const)(
@@ -368,7 +403,9 @@ describe("third-party edge setup and zero-downtime edge-origin-token rotation (0
     );
 
     it("keeps the hold and both tokens after any stop, and goes on with the same pair", async () => {
-      const { deps, bunny, host, hold, run } = await onHost("forgejo", { failUpsertOnce: true });
+      const { deps, bunny, host, hold, refuseLast, run } = await onHost("forgejo", {
+        failUpsertOnce: true,
+      });
       const both = { current: nextToken, previous: oldToken };
       // The host refuses the first secret: the server and the edge still have the old token alone.
       host.failing = ["OPSCREW_EDGE_ORIGIN_TOKEN"];
@@ -381,20 +418,108 @@ describe("third-party edge setup and zero-downtime edge-origin-token rotation (0
       expect(await readEdgeOriginToken(deps)).toEqual(both);
       expect(host.secrets.get("OPSCREW_EDGE_ORIGIN_TOKEN")).toBe(`${nextToken}\n${oldToken}`);
       // The host refuses the last secret: the edge sends the new token, which the server takes.
-      const store = host.setSecret.bind(host);
-      host.setSecret = async (remote, name, value, options) => {
-        if (!value.includes("\n")) host.failing = [name];
-        return store(remote, name, value, options);
-      };
+      refuseLast();
       await expect(run()).rejects.toThrow("The app stays held");
       expect(bunny.getCurrentToken()).toBe(nextToken);
       expect(await readEdgeOriginToken(deps)).toEqual(both);
       expect(hold.line).toBe("rotation edge-origin-token");
-      host.setSecret = store;
       await run();
       expect(hold.line).toBeUndefined();
       expect(host.secrets.get("OPSCREW_EDGE_ORIGIN_TOKEN")).toBe(nextToken);
       expect(await readEdgeOriginToken(deps)).toEqual({ current: nextToken });
+    });
+
+    it("is refused on another computer once it began, which doesn't know the token the edge sends", async () => {
+      const { deps, bunny, hold, refuseLast, run, runOn } = await onHost("forgejo");
+      const other = await makeDeps(true);
+      await writeEdgeOriginToken(other, { current: oldToken });
+      refuseLast();
+      await expect(run()).rejects.toThrow("The app stays held");
+      expect(bunny.getCurrentToken()).toBe(nextToken);
+      const before = [...bunny.events];
+      for (const again of [1, 2]) {
+        await expect(runOn(other, 0x33), String(again)).rejects.toThrow(
+          "An earlier run of this rotation began on another computer",
+        );
+      }
+      // Not one request of a visitor is refused meanwhile: the server still takes the edge's token.
+      expect(bunny.events).toEqual(before);
+      expect(hold.line).toBe("rotation edge-origin-token");
+      expect(await readEdgeOriginToken(other)).toEqual({ current: oldToken });
+      await run();
+      expect(hold.line).toBeUndefined();
+      expect(await readEdgeOriginToken(deps)).toEqual({ current: nextToken });
+    });
+
+    it("is refused before anything is asked where another computer has rotated it since", async () => {
+      const { deps, bunny, run } = await onHost("forgejo");
+      await writeArtifact("credentials", credentialsRecordFile(deps.paths), {
+        schemaVersion: 1,
+        environments: {
+          prod: { "edge-origin-token": { rotatedAt: "2026-11-08T09:00:00.000Z", generation: 2 } },
+        },
+      });
+      await expect(run()).rejects.toThrow("This computer has older values of edge-origin-token");
+      expect(bunny.events).toEqual([]);
+    });
+
+    it("goes on after a run that was killed while it waited under the hold", async () => {
+      const { deps, bunny, hold, clock, run } = await onHost("gitea");
+      const killed = new Promise<void>((resolve) => {
+        clock.sleep = () => {
+          resolve();
+          return new Promise(() => {});
+        };
+      });
+      void run();
+      await killed;
+      expect(hold.line).toBe("rotation edge-origin-token");
+      expect(await readEdgeOriginToken(deps)).toEqual({ current: oldToken });
+      clock.sleep = async () => {};
+      await run();
+      expect(hold.line).toBeUndefined();
+      expect(bunny.getCurrentToken()).toBe(nextToken);
+      expect(await readEdgeOriginToken(deps)).toEqual({ current: nextToken });
+    });
+
+    it("keeps the hold while a deploy that may have read both tokens runs, and then only ends it", async () => {
+      const { deps, bunny, host, hold, clock, run } = await onHost("forgejo");
+      const list = host.listPipelineRuns.bind(host);
+      let ended = false;
+      host.listPipelineRuns = async () => {
+        host.listed = !ended && bunny.getCurrentToken() === nextToken ? ["running"] : ["success"];
+        return list();
+      };
+      await expect(run()).rejects.toThrow("It may have read the old secrets. The app stays held");
+      expect(hold.line).toBe("rotation edge-origin-token");
+      // The secrets have changed: what is left is the wait and the hold.
+      expect(await readEdgeOriginToken(deps)).toEqual({ current: nextToken });
+      bunny.events.length = 0;
+      ended = true;
+      const from = clock.now;
+      await run();
+      expect(clock.now).toBeGreaterThan(from);
+      expect(bunny.events).toEqual(["app release"]);
+      expect(hold.line).toBeUndefined();
+      expect(await readEdgeOriginToken(deps)).toEqual({ current: nextToken });
+      const record = await readCredentialsRecord(deps);
+      expect(record.environments.prod?.["edge-origin-token"]?.generation).toBe(2);
+    });
+
+    it("ends its own hold where the app no longer has such an edge", async () => {
+      const { deps, at, bunny, hold, runOn } = await onHost("forgejo");
+      const without = { ...at, security: { ...at.security, httpAllowedFrom: "any" as const } };
+      const refused = "does not use a shared-header edge provider";
+      await expect(runOn(deps, 0x22, without)).rejects.toThrow(refused);
+      expect(bunny.events).toEqual([]);
+      hold.line = "rotation edge-origin-token";
+      await expect(runOn(deps, 0x22, without)).rejects.toThrow("OpsCrew ended that");
+      expect(bunny.events).toEqual(["app release"]);
+      expect(hold.line).toBeUndefined();
+      // Another operation's stays.
+      hold.line = "rotation access-token";
+      await expect(runOn(deps, 0x22, without)).rejects.toThrow(refused);
+      expect(hold.line).toBe("rotation access-token");
     });
 
     it("changes nothing while something else holds the app", async () => {
@@ -437,8 +562,8 @@ describe("third-party edge setup and zero-downtime edge-origin-token rotation (0
         },
       } as unknown as GitHubApi;
       const edge = fakeRemote(events, []);
-      const run = () =>
-        rotateEdgeOriginToken(deps, plan, {
+      const runOn = (computer: PhaseDeps, on: DeployPlan = plan) =>
+        rotateEdgeOriginToken(computer, on, {
           resourceId: "55",
           fetch: bunny.fetch,
           github: { api, owner: "acme", repo: "shop" },
@@ -453,7 +578,8 @@ describe("third-party edge setup and zero-downtime edge-origin-token rotation (0
           now: () => state.now,
           randomBytes: () => Buffer.alloc(32, 0x22),
         });
-      return { deps, plan, bunny, events, hold, values, state, runs, run };
+      const run = () => runOn(deps);
+      return { deps, plan, bunny, events, hold, values, state, runs, run, runOn };
     }
     const CHANGES = [
       `secret ${SECRET}`,
@@ -533,6 +659,24 @@ describe("third-party edge setup and zero-downtime edge-origin-token rotation (0
       expect(hold.line).toBeUndefined();
       expect(state.variable).toBeUndefined();
       expect(await readEdgeOriginToken(deps)).toEqual({ current: nextToken });
+    });
+
+    it("is refused on another computer by its pause too, and ends both where the edge is gone", async () => {
+      const { plan, events, hold, state, run, runOn } = await onGitHub({ failUpsertOnce: true });
+      const other = await makeDeps(true);
+      await writeEdgeOriginToken(other, { current: oldToken });
+      await expect(run()).rejects.toThrow("stay paused");
+      events.length = 0;
+      for (const line of [hold.line, undefined]) {
+        hold.line = line;
+        await expect(runOn(other)).rejects.toThrow("began on another computer");
+      }
+      expect(events).toEqual([]);
+      expect(state.variable).toBeDefined();
+      const without = { ...plan, security: { ...plan.security, httpAllowedFrom: "any" as const } };
+      await expect(runOn(other, without)).rejects.toThrow("OpsCrew ended that");
+      expect(events).toEqual(["resume"]);
+      expect(state.variable).toBeUndefined();
     });
 
     it("asks nothing and changes nothing while a move pauses the deploys", async () => {

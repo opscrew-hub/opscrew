@@ -435,6 +435,15 @@ export function holdReasonCase(held: string, say: (reason: NotDeployedReason) =>
 export const NAMED_ROTATIONS = ["access-token", "edge-origin-token"] as const;
 export type NamedRotation = (typeof NAMED_ROTATIONS)[number];
 
+/**
+ * Where each is finished, after a verb: nothing where any computer can go on, and the one that
+ * began where only it may know the value in use.
+ */
+export const FINISH_NAMED_ROTATION: Readonly<Record<NamedRotation, string>> = {
+  "access-token": "",
+  "edge-origin-token": " on the computer that began it",
+};
+
 /** What {@link HOLD_FILE} says while `by` with this id holds the app (a rotation: its plan's hash, or its name in {@link NAMED_ROTATIONS}). */
 export function holdLine(by: "rotation" | "move" | "promotion" | "encryption", id: string): string {
   if (!HOLD_ID.test(id)) throw new Error("A hold's id has only letters, digits and . _ : -");
@@ -468,11 +477,12 @@ export function describeHold(
         end: `${first} \`sh snapshot.sh resume\` in the app's folder on its server as the deploy user (where that folder has no snapshot.sh, remove \`${HOLD_FILE}\` in it instead)${start}, then try again.`,
       };
     }
-    case "rotation":
-      if (NAMED_ROTATIONS.some((name) => name === hold.id)) {
+    case "rotation": {
+      const named = NAMED_ROTATIONS.find((name) => name === hold.id);
+      if (named !== undefined) {
         return {
           who: "A credential rotation",
-          end: `Finish it with \`opscrew rotate ${hold.id}${flags}\`. Then try again.`,
+          end: `Finish it${FINISH_NAMED_ROTATION[named]} with \`opscrew rotate ${named}${flags}\`. Then try again.`,
         };
       }
       return {
@@ -482,6 +492,7 @@ export function describeHold(
             ? `On the computer that began it, finish it with \`opscrew rotate <name>${flags}\`, its command, or put the old values back with \`opscrew rotate <name>${flags} --undo\`. Then try again.`
             : `Finish it with \`${o.rotation}\`, or put the old values back with \`${o.rotation} --undo\`. Then try again.`,
       };
+    }
     case "move":
       return {
         who: "A move of the app",

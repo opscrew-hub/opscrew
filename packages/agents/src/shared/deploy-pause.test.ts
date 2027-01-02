@@ -234,13 +234,13 @@ describe("a rotation's pause in words", () => {
   });
 
   it.each([
-    ["access-token", "the Cloudflare Access token's rotation"],
-    ["edge-origin-token", "the edge origin token's rotation"],
-  ] as const)("the pause of %s names its own command, which has no --undo", async (name, what) => {
+    ["access-token", "the Cloudflare Access token's rotation", ""],
+    ["edge-origin-token", "the edge origin token's rotation", " on the computer that began it"],
+  ] as const)("the pause of %s names its own command, which has no --undo", async (name, what, where) => {
     const w = await world();
     const { environment } = w.deps.paths;
     const hash = namedPauseHash(name, environment, w.plan.app.name);
-    const window = `${what}: \`opscrew rotate ${name} --env prod\` ends it`;
+    const window = `${what}: \`opscrew rotate ${name} --env prod\` ends it${where}`;
     expect(await rotationWindowText(w.deps, w.plan, " --env prod", hash)).toBe(window);
     const error = await rotationPauseRefusal(w.deps, {
       plan: w.plan,
