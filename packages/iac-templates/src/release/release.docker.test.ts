@@ -28,6 +28,7 @@ import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { afterAll, describe, expect, it } from "vitest";
 import { docker, hasImage } from "../__fixtures__/docker";
 import { testContext, testPlan } from "../__fixtures__/plans";
+import { serviceSpec } from "../catalog";
 import { IMAGES } from "../pins";
 import { renderCompose, renderEdgeSite, renderRuntimeFiles } from "../runtime";
 import { withBuild } from "../workflow/__fixtures__/plans";
@@ -127,7 +128,19 @@ describe.skipIf(reason !== undefined)("release.sh on a server", () => {
         await new Promise((resolve) => setTimeout(resolve, 1_000));
       }
       const password = randomBytes(16).toString("hex");
-      root(SETUP, `POSTGRES_PASSWORD=${password}\n`);
+      const [service] = plan.services;
+      if (service === undefined) throw new Error("The plan has no database.");
+      const database = serviceSpec(service.kind).environment({
+        plan,
+        service,
+        secretRef: () => password,
+      });
+      root(
+        SETUP,
+        Object.entries(database)
+          .map(([name, value]) => `${name}=${value}\n`)
+          .join(""),
+      );
       root(
         `cat > ${APP}/snapshot.sh && chown deploy:deploy ${APP}/snapshot.sh`,
         `${snapshotScript(plan).join("\n")}\n`,
