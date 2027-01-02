@@ -3,7 +3,14 @@ import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { testContext } from "../__fixtures__/plans";
 import { previewWorkflowPath, renderPreviewWorkflow } from "../workflow/preview";
-import { DIGEST, gitlabPlan, JOB_TOKEN, type Project, runJob, serverOf } from "./__fixtures__/gitlab";
+import {
+  DIGEST,
+  gitlabPlan,
+  JOB_TOKEN,
+  type Project,
+  runJob,
+  serverOf,
+} from "./__fixtures__/gitlab";
 import { envFor, previewPlan } from "./__fixtures__/plans";
 import { commit, PreviewServer, shWorks, TOKEN } from "./__fixtures__/server";
 import { previewRecipeDir, previewTemplatePlan, renderPreviewRecipe } from "./index";
@@ -18,7 +25,12 @@ describe.skipIf(!shWorks())("a merge request's preview on GitLab (#800)", () => 
   it.each<[string, Project, string]>([
     [
       "a project of a group",
-      { path: "acme/shop", host: "gitlab.com", registry: "registry.gitlab.com", plan: gitlabPlan() },
+      {
+        path: "acme/shop",
+        host: "gitlab.com",
+        registry: "registry.gitlab.com",
+        plan: gitlabPlan(),
+      },
       "registry.gitlab.com/acme/shop",
     ],
     [

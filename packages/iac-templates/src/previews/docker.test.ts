@@ -314,21 +314,29 @@ describe.skipIf(reason !== undefined)(
   () => {
     let host: ReturnType<typeof previewHost> | undefined;
     let registry = "";
-    let image = "";
+    /** What this test adds to Docker's images, which it removes. */
+    const images: string[] = [];
 
     afterAll(() => {
       host?.remove();
-      if (image !== "") docker("image", "rm", "-f", `${image}:mr-42`);
       if (registry !== "") docker("rm", "-f", "-v", registry);
+      for (const image of images) docker("image", "rm", "-f", image);
     }, 300_000);
 
     it("starts with the job's own token, never without it, and goes", () => {
       const entry = formatHtpasswdLine("gitlab-ci-token", hashBasicAuthPassword(JOB_TOKEN)).trim();
+      // Pulled by itself first: `run` says so beside the container's id, which is read below.
+      if (docker("image", "inspect", REGISTRY).status !== 0) images.push(REGISTRY);
+      const pulled = docker("pull", "-q", REGISTRY);
+      expect(pulled.status, pulled.out).toBe(0);
       const started = docker(
         ...["run", "-d", "-p", "127.0.0.1::5000", "-e", `LOGIN=${entry}`],
         ...["-e", "REGISTRY_AUTH=htpasswd", "-e", "REGISTRY_AUTH_HTPASSWD_REALM=test"],
         ...["-e", "REGISTRY_AUTH_HTPASSWD_PATH=/tmp/htpasswd", "--entrypoint", "sh", REGISTRY],
-        ...["-c", `printf '%s\\n' "$LOGIN" > /tmp/htpasswd; exec registry serve /etc/distribution/config.yml`],
+        ...[
+          "-c",
+          `printf '%s\\n' "$LOGIN" > /tmp/htpasswd; exec registry serve /etc/distribution/config.yml`,
+        ],
       );
       expect(started.status, started.out).toBe(0);
       registry = started.out.split("\n").at(-1) ?? "";
@@ -352,7 +360,8 @@ describe.skipIf(reason !== undefined)(
         registry: address,
         plan,
       };
-      image = `${address}/acme/web/shop`;
+      const image = `${address}/acme/web/shop`;
+      images.push(`${image}:mr-42`);
       host = previewHost(plan, IMAGES.nginx.ref, undefined, project);
       const { s, left } = host;
       s.write(`${s.work}/job/Dockerfile`, `FROM ${IMAGES.nginx.ref}\n`);
@@ -363,6 +372,7 @@ describe.skipIf(reason !== undefined)(
       expect(up.status, `${up.stdout}\n${up.stderr}\n${upLog()}`).toBe(0);
       expect(upLog()).toContain("Login Succeeded");
       const { random, digest } = s.previewFields(42);
+      images.push(`${image}@${digest}`);
       expect(up.log).toContain(`up 42 ${image}@${digest} `);
       expect(JSON.parse(s.read(`${up.job}/opscrew-preview.json`) ?? "")).toMatchObject({
         url: `https://pr-42-${random}.${BASE}`,

@@ -2183,7 +2183,11 @@ async function provisionFlow(
       site.values,
       previewEnv === undefined
         ? undefined
-        : { templates: previewEnv.templates, imageName: previewImage(), host: sharedRun?.server.plan },
+        : {
+            templates: previewEnv.templates,
+            imageName: previewImage(),
+            host: sharedRun?.server.plan,
+          },
     ),
     ...(dependabot?.action === "write" ? [dependabot.file] : []),
     ...check.files,

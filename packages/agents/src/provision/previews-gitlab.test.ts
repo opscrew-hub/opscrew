@@ -103,7 +103,11 @@ async function projectOnGitLab(o: { url: string; registryHost?: string; containe
   const stray = ".github/workflows/opscrew-preview.yml";
   await mkdir(join(root, dirname(stray)), { recursive: true });
   const { content } = stampMarker(
-    { path: stray, content: "name: OpsCrew preview\n", template: { id: "gha-preview", revision: 3 } },
+    {
+      path: stray,
+      content: "name: OpsCrew preview\n",
+      template: { id: "gha-preview", revision: 3 },
+    },
     "0.2.18",
   );
   await writeFile(join(root, stray), content);

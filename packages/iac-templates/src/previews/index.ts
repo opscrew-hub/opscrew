@@ -215,9 +215,7 @@ function settingsFile(
   o: PreviewRecipeOptions,
 ): string {
   if (!host.imageName.test(o.imageName)) {
-    throw wrongTarget(
-      `The image name ${JSON.stringify(o.imageName)} is not ${host.notIts.image}.`,
-    );
+    throw wrongTarget(`The image name ${JSON.stringify(o.imageName)} is not ${host.notIts.image}.`);
   }
   if (!host.repository.test(o.repository)) {
     throw wrongTarget(`${JSON.stringify(o.repository)} is not ${host.notIts.repository}.`);
@@ -322,6 +320,11 @@ export function renderPreviewRecipe(plan: DeployPlan, o: PreviewRecipeOptions): 
       content: withNumber(path, content),
       kind: "runtime" as const,
     })),
-    { path: `${dir}/bin/opscrew-preview`, content: previewScript(host.login), kind: "runtime", mode: 0o755 },
+    {
+      path: `${dir}/bin/opscrew-preview`,
+      content: previewScript(host.login),
+      kind: "runtime",
+      mode: 0o755,
+    },
   ];
 }

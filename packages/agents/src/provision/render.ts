@@ -71,11 +71,7 @@ import {
   serverlessName,
 } from "../shared";
 import { firstBootPackages } from "../shared/encrypted-files";
-import {
-  appImageName,
-  requireGitPlatformRemote,
-  requirePlanRemote,
-} from "../shared/git-platform";
+import { appImageName, requireGitPlatformRemote, requirePlanRemote } from "../shared/git-platform";
 import { githubClientFromToken } from "../shared/github";
 import { readOwnServerRecord, requireOwnServerRecord } from "../shared/own-server";
 import { siteForProbeRule } from "../shared/wordpress-site";

@@ -160,7 +160,9 @@ describe("feature 049 (Option B): per-app kamal-proxy and network isolation", ()
   });
 
   it("removes preview Caddy site and reloads Caddy before cleaning legacy shared route and tearing down preview project", () => {
-    const script = previewScript(PIPELINE_FACTS["gitlab-ci"].previews?.login as PreviewRegistryLogin);
+    const script = previewScript(
+      PIPELINE_FACTS["gitlab-ci"].previews?.login as PreviewRegistryLogin,
+    );
     const removeFn = script.slice(script.indexOf("remove() {"));
     const rmSite = removeFn.indexOf('rm -f "$EDGE_DIR/sites/$NAME.caddy"');
     const reloadCaddy = removeFn.indexOf("edge exec -T caddy curl");
