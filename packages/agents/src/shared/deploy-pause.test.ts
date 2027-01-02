@@ -176,6 +176,7 @@ describe("the deploy pause", () => {
   it("answers paused, not paused or unknown for any environment with one read", async () => {
     const staging = DeployPlanSchema.parse({
       ...testPlan(),
+      app: { ...testPlan().app, name: "shop-staging" },
       environment: { name: "staging", deploySource: { from: "main" }, runner: "github" },
     });
     const w = await world(`{${STAGING}}`);

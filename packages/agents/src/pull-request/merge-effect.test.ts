@@ -261,7 +261,14 @@ describe("mergeEffect", () => {
   describe("on a Git host without a path filter", () => {
     const gitlab = (environment: NonNullable<DeployPlan["environment"]>, workflowPath: string) => {
       const plan = on(environment, workflowPath);
-      return { ...plan, cicd: { ...plan.cicd, provider: "gitlab-ci" as const } };
+      return {
+        ...plan,
+        cicd: {
+          ...plan.cicd,
+          provider: "gitlab-ci" as const,
+          registry: "gitlab-registry" as const,
+        },
+      };
     };
     const main = { deploySource: { from: "main" as const }, runner: "github" as const };
 

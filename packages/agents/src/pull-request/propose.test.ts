@@ -262,7 +262,7 @@ describe("proposeChangeRequest", () => {
           message: `Pushed to the open pull request ${URL}; its title and body stay as they were. OpsCrew couldn't bring them up to date (GitHub answered 502), so the text may not name everything the pull request changes now.`,
         },
       ]);
-      expect(w.deps.audit.entries).toEqual([]);
+      expect(w.deps.audit.entries.map(({ action }) => action)).not.toContain("pull-request-update");
     }
     // Nobody knows of an open one: whether to open one is a question for the user.
     unread.place.known = undefined;

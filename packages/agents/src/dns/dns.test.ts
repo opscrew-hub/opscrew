@@ -260,7 +260,7 @@ describe.skipIf(!findExecutable("git"))("runDns", () => {
     await runDns(deps, { domain: "shop.example.com", services });
     const text = github.pulls[1]?.body ?? "";
     expect(text).toContain(
-      "Deploys are paused after a rollback, so merging this doesn't deploy the app until `opscrew rollback --resume --deploy` resumes them.",
+      "The deploys of `prod` are paused after a rollback, so merging this doesn't deploy the app until `opscrew rollback --resume --deploy` resumes them.",
     );
     expect(text).not.toContain("Merging this deploys the app.");
   });

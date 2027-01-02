@@ -475,6 +475,16 @@ describe.skipIf(!findExecutable("git"))("updateWorkflows on a promoted environme
       environment: { deploySource: { from: "promote", source: "staging" }, runner: "github" },
     });
     const project = await createProject(plan);
+    await writeArtifact(
+      "plan",
+      join(project.root, "opscrew/environments/staging/plan.yaml"),
+      DeployPlanSchema.parse({
+        ...testPlan(),
+        app: { ...testPlan().app, name: "shop-staging" },
+        environment: { name: "staging", deploySource: { from: "main" }, runner: "github" },
+        cicd: { ...testPlan().cicd, workflowPath: undefined },
+      }),
+    );
     const github = new FakeGitHub();
     const deps = await createTestPhaseDeps({
       root: project.root,

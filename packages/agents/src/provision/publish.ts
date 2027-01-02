@@ -63,7 +63,7 @@ import { planProvider, providerProfile } from "../providers";
 import { type BranchFacts, branchFacts, gitOutput, stagedFacts } from "../pull-request/facts";
 import { OUTSIDE_CHECK_WORKFLOW_PATH, ownWorkflows } from "../pull-request/files";
 import { mergeEffect, previewsNext } from "../pull-request/merge-effect";
-import { forgetNewValues, newValuesLine } from "../pull-request/new-values";
+import { forgetNewValues, newValuesLine, valuesPlace } from "../pull-request/new-values";
 import { pausedMerge, placeOfPlan, samePlan } from "../pull-request/paused";
 import { type CommandWords, deploymentProposal, type Proposal } from "../pull-request/proposal";
 import { proposeChangeRequest } from "../pull-request/propose";
@@ -87,6 +87,7 @@ import {
   type RefreshRecoveryOptions,
   refreshRecoveryCopy,
 } from "../secrets";
+import { oldCommitsNote } from "../secrets/copy";
 import { appBranchNames, numberedBranches } from "../shared/app-branches";
 import { type PauseAnswer, type PauseLookup, pauseAnswers } from "../shared/deploy-pause";
 import { reasonOf } from "../shared/errors";
@@ -1420,9 +1421,12 @@ export async function branchProposal(
     options.notes ??
     (await readProvisionNotes(deps.paths, (commit) => facts.commits.includes(commit)));
   const others = await otherSetups(deps, plan, facts);
-  // The plan file may be on the base branch already, as `opscrew adapt` commits it.
-  if (isFirstSetup(plan, facts)) {
+  // The plan file may be on the base branch already, as `opscrew adapt` commits it. Another command
+  // alone on its branch sets nothing up: it writes a deployed environment's missing workflow again.
+  if (isFirstSetup(plan, facts) && !(own !== undefined && facts.onlyThisRun)) {
     const known = notes ?? NO_NOTES;
+    const newKey = facts.rotated.get(valuesPlace(deps.paths))?.includes("recovery-key") === true;
+    const intro = [...(own?.intro ?? []), ...(newKey ? [oldCommitsNote(copy)] : [])];
     const held =
       options.merge ??
       [await pausedMerge(deps, { plan, facts, flag, paused: await options.paused(plan) })].filter(
@@ -1435,7 +1439,7 @@ export async function branchProposal(
     });
     const write = (body: string) =>
       deps.redactor.redact(
-        [...(own?.intro ?? []).flatMap((line) => [line, ""]), ...others]
+        [...intro.flatMap((line) => [line, ""]), ...others]
           .concat(held.length === 0 ? [] : [`**For now:** ${held.join(" ")}`, ""], body)
           .join("\n"),
       );

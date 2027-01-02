@@ -522,7 +522,10 @@ describe.skipIf(!findExecutable("git"))("another command on the first setup's br
     const { first, update } = await rotated();
     expect(update?.title).toBe("OpsCrew: deployment infrastructure for shop");
     const body = update?.body ?? "";
-    expect(body).toContain("Until the merge its old key opens it, then only the new one does");
+    expect(body).toContain(
+      "moves the encrypted recovery copy of this app's secrets to a new age key. The backup key is dropped.",
+    );
+    expect(body).toContain("Older commits of opscrew/secrets.sops.json can still be opened");
     expect(body).toContain("**Before merging:** the app needs a `/health` page.");
     expect(body).toContain(
       "**Before merging, run `opscrew provision` in a terminal in the project directory.**",
@@ -557,6 +560,7 @@ describe.skipIf(!findExecutable("git"))("another command on the first setup's br
     const workflowPath = ".github/workflows/opscrew-deploy-staging.yml";
     const staging = DeployPlanSchema.parse({
       ...p.plan,
+      app: { ...p.plan.app, name: "shop-staging" },
       environment: { name: "staging", deploySource: { from: "main" }, runner: "github" },
       cicd: { ...p.plan.cicd, workflowPath },
     });
