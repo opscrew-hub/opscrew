@@ -323,6 +323,7 @@ export function renderRestoreJob(
             emptyDir: { sizeLimit: `${Math.ceil(bytes / 1024 ** 2) + 64}Mi` },
           },
           ...fetchVolumes(metadata.name),
+          ...databases.map(({ service }) => tmpOf(service)),
         ],
       },
     ),

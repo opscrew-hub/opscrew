@@ -10,9 +10,12 @@ import { clusterPlan, databaseOf } from "./__fixtures__/stores";
 import {
   KUBERNETES_DATABASES,
   renderKubernetesDatabases,
+  renderKubernetesDrill,
   renderPasswordsJob,
   renderRestoreEndJob,
   renderRestoreJob,
+  renderRestoreLookJob,
+  renderSnapshotJob,
 } from "./index";
 
 const spec = (object: { spec?: unknown } | undefined) =>
@@ -96,6 +99,30 @@ describe.each(KUBERNETES_DATABASE_KINDS.map((kind) => ({ kind })))(
       expect(`${save}${drop}`).not.toMatch(/\n|`/);
       for (const step of ["aside", "back", "done"] as const) {
         expect(facts.restore[step]("db", "opscrew_before_r1")).toContain("opscrew_before_r1");
+      }
+    });
+
+    it("has every volume its containers mount, in each of its Jobs", () => {
+      const addresses = new Map([["db", "10.42.0.7"]]);
+      const drill = renderKubernetesDrill(plan, { run: "r1", files });
+      const pods = [
+        podOf(kind),
+        ...[
+          renderSnapshotJob(plan, "manual"),
+          renderPasswordsJob(plan, [service]),
+          renderRestoreLookJob(plan, service, { run: "r1" }),
+          renderRestoreJob(plan, { run: "r1", files }),
+          renderRestoreEndJob(plan, { run: "r1", keep: "before", addresses }),
+          drill.fetch,
+          ...drill.checks.map(({ job }) => job),
+        ].map((job) => spec(job).template.spec),
+      ];
+      for (const { initContainers = [], containers, volumes } of pods) {
+        // The StatefulSet's `data` comes from its claim.
+        const has = ["data", ...(volumes ?? []).map(({ name }) => name)];
+        for (const { name, volumeMounts } of [...initContainers, ...containers]) {
+          for (const mount of volumeMounts ?? []) expect(has, name).toContain(mount.name);
+        }
       }
     });
 

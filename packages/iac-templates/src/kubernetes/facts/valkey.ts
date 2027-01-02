@@ -16,9 +16,9 @@ const NAMES = APP * 2;
 const OWN_PORT = 6380;
 
 const cli = (host: string, more = "") => `valkey-cli -h ${host}${more}`;
-/** Lua that runs as one change, which the server's log has whole or not at all. It answers `OK`. */
+/** Lua that runs as one change, which the server's log has whole or not at all. */
 const change = (host: string, lua: string, ...args: string[]) =>
-  `[ "$(${cli(host)} EVAL "${lua} return 'OK'" 0 ${args.join(" ")})" = OK ]`;
+  `said="$(${cli(host)} EVAL "${lua} return 'OK'" 0 ${args.join(" ")} 2>&1)"; [ "$said" = OK ] || { echo "ERROR: $said" >&2; false; }`;
 
 const IS_ASIDE = `redis.call('SELECT', ${NAMES}) if redis.call('EXISTS', ARGV[1]) == 1 then`;
 const FORGET = `redis.call('SELECT', ${NAMES}) redis.call('DEL', ARGV[1]) end`;
