@@ -210,6 +210,7 @@ export {
   releaseVersionsScript,
   VALUES_END,
 } from "./release/run";
+export * from "./release/signed";
 export * from "./release-task";
 export * from "./render";
 export type { RubyBuiltApp } from "./ruby/dockerfile";

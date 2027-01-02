@@ -18,7 +18,7 @@ export const SCAN_FROM_DOCKER = `docker run --rm -v /var/run/docker.sock:/var/ru
  * build's own folder. `memoryMb` is the most the scan's container takes: over it only the scan
  * ends, never the Docker service it shares its memory with.
  */
-export function scanFromArchive(memoryMb: number): string {
+export function scanFromArchive(memoryMb: number | string): string {
   return `{ mkdir -p "$SCAN_DIR" && docker save -o "$SCAN_DIR/image.tar" "$IMAGE" && chmod -R a+rX "$SCAN_DIR" && docker run --rm --memory ${memoryMb}m -v "$SCAN_DIR:/scan:ro" ${IMAGES.trivy.ref} image ${FLAGS} --input ${SCANNED_FILE}; }`;
 }
 

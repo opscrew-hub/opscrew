@@ -49,6 +49,7 @@ import { ACTIONS, type PinArch, TOOLS, toolDownloadUrl } from "../pins";
 import { originCertificateFolder, usesSharedOriginHeader } from "../predicates";
 import { previousValueVariables } from "../previous-values";
 import { renderReleaseScript } from "../release";
+import { renderSignedRunScript } from "../release/signed";
 import {
   AWS_CLOUDFRONT_ORIGIN_HEADER,
   certbotHosts,
@@ -2968,13 +2969,17 @@ function renderGitHubWorkflowFiles(
 
 /**
  * The deploy workflow and every repository script it runs; with `environment.runner: none` no
- * pipeline deploys, and the release script is in its place ({@link renderReleaseScript}).
+ * pipeline deploys, and the release script is in its place ({@link renderReleaseScript}), with the one
+ * the server runs for a signed release when the plan has any ({@link renderSignedRunScript}).
  */
 export function renderWorkflowFiles(
   plan: DeployPlan,
   ctx: RuntimeContext,
 ): [RenderedFile, ...RenderedFile[]] {
-  if (releasedByUser(plan)) return [renderReleaseScript(plan, ctx)];
+  if (releasedByUser(plan)) {
+    const signed = plan.environment?.signedReleases !== undefined;
+    return [renderReleaseScript(plan, ctx), ...(signed ? [renderSignedRunScript(plan)] : [])];
+  }
   if (linuxGsmOf(plan) !== undefined) checkGameServerAgent(plan);
   const files = PIPELINES[plan.cicd.provider].render(plan, ctx, {
     deploy: renderGitHubWorkflowFiles,

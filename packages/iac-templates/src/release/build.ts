@@ -43,6 +43,14 @@ export function buildTag(plan: Pick<DeployPlan, "app">, id: string): string {
   return `${buildRepository(plan)}:${id}`;
 }
 
+/** What a build on the server may use. */
+export interface BuildLimits {
+  /** In MB, or the shell's variable that holds it, in braces. */
+  memoryMb: number | `\${${string}}`;
+  /** The shell's variable with the most minutes it may take; absent: as long as it takes. */
+  minutes?: string;
+}
+
 /** What a release's build makes of the plan, for whichever Docker runs it. */
 export interface ReleaseBuild {
   /** The Dockerfile's path in the commit. */
@@ -155,32 +163,55 @@ export function buildPathLines(plan: Pick<DeployPlan, "app">): string[] {
   ];
 }
 
-/** Builds the image of `run`'s commit within `memoryMb` and leaves it as `$IMAGE_ID`, under its release's name. */
+/**
+ * Builds the image of `run`'s commit within its limits and leaves it as `$IMAGE_ID`, under its
+ * release's name. `run` has checked words, or the shell's variables that hold them.
+ */
 export function serverBuildLines(
   plan: DeployPlan,
   run: { id: string; commit: string },
-  memoryMb: number,
+  { memoryMb, minutes }: BuildLimits,
 ): string[] {
   const { platform, seal, label, scan } = releaseBuild(plan, run.commit);
   const { builder, container } = builderNames(plan);
-  const tag = buildTag(plan, run.id);
+  const tag = `${buildRepository(plan)}:${run.id}`;
   const secrets = storedValues(plan, releaseBuildValues(plan));
   const hasSecrets = releaseBuildValues(plan).length > 0 && secrets !== undefined;
-  const need = memoryMb + BUILD_RESERVE_MB;
-  const build = `docker buildx build --builder ${builder} --platform ${platform} --pull --load --provenance=false --progress=plain -f "$_dockerfile" "$@" --label ${label} --tag ${tag} "$_context"`;
+  const need =
+    typeof memoryMb === "number"
+      ? memoryMb + BUILD_RESERVE_MB
+      : `$((${memoryMb} + ${BUILD_RESERVE_MB}))`;
+  // A signed release can't be given options: its limit is in the plan.
+  const [more, elsewhere] =
+    minutes === undefined
+      ? [
+          "Release again with a higher --build-memory, or with --build computer.",
+          "Release again with --build computer.",
+        ]
+      : [
+          "Raise environment.signedReleases.buildMemoryMb in opscrew/plan.yaml and run opscrew provision, or build on your computer: opscrew release --build computer.",
+          "Sign it again later, or build on your computer: opscrew release --build computer.",
+        ];
+  const within = minutes === undefined ? "" : `timeout -k 30 "$((${minutes} * 60))" `;
+  const build = `${within}docker buildx build --builder ${builder} --platform ${platform} --pull --load --provenance=false --progress=plain -f "$_dockerfile" "$@" --label ${label} --tag ${tag} "$_context"`;
   const failed = [
     // The kernel ends the build's process, or the builder itself, which then can't be asked any more:
     // Docker's events tell of both.
     `_memory="$(docker exec ${container} cat /sys/fs/cgroup/memory.events 2> /dev/null || true)"`,
     `_ended="$(docker events --since "$_began" --until "$(($(date +%s) + 2))" --filter container=${container} --filter event=oom --filter event=die --format '{{.Action}}={{index .Actor.Attributes "exitCode"}}' 2> /dev/null || true)"`,
     'case "$_memory $_ended" in',
-    `  *"oom_kill "[1-9]* | *"oom="* | *"die=137"*) stop "The build needs more than its ${memoryMb} MB of memory, and the limit kept the app safe from it. Release again with a higher --build-memory, or with --build computer." ;;`,
+    `  *"oom_kill "[1-9]* | *"oom="* | *"die=137"*) stop "The build needs more than its ${memoryMb} MB of memory, and the limit kept the app safe from it. ${more}" ;;`,
     "esac",
+    ...(minutes === undefined
+      ? []
+      : [
+          `if [ "$(($(date +%s) - _began))" -ge "$((${minutes} * 60))" ]; then stop "The build took longer than ${minutes} minutes, the most it may take here, so it was ended."; fi`,
+        ]),
     'stop "The image could not be built. The lines above say why."',
   ];
   return [
     `_free="$(awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo)"`,
-    `if [ "\${_free:-0}" -lt ${need} ]; then stop "The server has only \${_free:-0} MB of memory free now, and the build needs ${need} MB (${memoryMb} MB for itself and ${BUILD_RESERVE_MB} MB for the app). Release again with --build computer."; fi`,
+    `if [ "\${_free:-0}" -lt ${need} ]; then stop "The server has only \${_free:-0} MB of memory free now, and the build needs ${need} MB (${memoryMb} MB for itself and ${BUILD_RESERVE_MB} MB for the app). ${elsewhere}"; fi`,
     ...buildPathLines(plan),
     ...(seal.length === 0
       ? []
