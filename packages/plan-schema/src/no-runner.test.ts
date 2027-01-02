@@ -96,6 +96,18 @@ describe("what the first version can't release from the user's computer (123)", 
       "remove scaling.pool",
     ],
     [
+      "a provider's load balancer",
+      { scaling: { loadBalancer: { kind: "provider" } } },
+      "a cloud provider's load balancer",
+      "remove scaling.loadBalancer",
+    ],
+    [
+      "one that is still being taken away",
+      { deployment: { loadBalancer: { stage: "rollback", id: "42", canaryFront: true } } },
+      "a cloud provider's load balancer",
+      "until the balancer is gone",
+    ],
+    [
       "a shared server",
       { target: { provider: "own", shares } },
       "another app's server",

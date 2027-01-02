@@ -131,6 +131,22 @@ describe("setEnvironment --runner none (123)", () => {
     expect(refused.hint).toContain("opscrew env remove preview");
   });
 
+  it("refuses it behind a provider's load balancer, and until that is gone (126)", async () => {
+    const plan = testPlan({ domain: "shop.example.com" });
+    const loadBalancer = { stage: "rollback", id: "42" } as const;
+    for (const edit of [
+      { scaling: { loadBalancer: { kind: "provider" } } },
+      { deployment: { ...plan.deployment, loadBalancer } },
+    ]) {
+      const deps = await withPlan(DeployPlanSchema.parse({ ...plan, ...edit }));
+      const before = await readFile(deps.paths.files.plan, "utf8");
+      const refused = await failure(setEnvironment(deps, NONE));
+      expect(refused.message).toContain("cloud provider's load balancer");
+      expect(refused.message).toMatch(/Nothing was changed\.$/);
+      expect(await readFile(deps.paths.files.plan, "utf8")).toBe(before);
+    }
+  });
+
   it("refuses it while the app moves, naming what finishes or aborts the move (finding 37)", async () => {
     const deps = await withPlan(movingPlan());
     const before = await readFile(deps.paths.files.plan, "utf8");
@@ -157,6 +173,9 @@ describe("what needs a pipeline yet (123, T12305)", () => {
     expect(refused.message).toContain("OpsCrew can't move the app to another server yet");
     expect(refused.message).toContain("Nothing was changed.");
     expect(refused.hint).toContain("opscrew env set prod --runner server");
+    // So is a move off a lost main server, before its own checks (105, 126).
+    const lost = await failure(runRetarget(deps, { to: "own", serverLost: "app" } as never));
+    expect(lost.message).toBe(refused.message);
     expect(await readFile(deps.paths.files.plan, "utf8")).toBe(before);
     await requirePipeline(deps.paths, testPlan(), "move the app");
   });

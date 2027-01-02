@@ -245,7 +245,8 @@ OpsCrew refuses these, says why, and changes nothing.
 
 For an app without a pipeline:
 
-- extra servers, copies of the app on other servers, and another app on the same server;
+- extra servers, copies of the app on other servers, a cloud provider's load balancer, and another app on the
+  same server;
 - [canary releases](scaling.md#canary-and-percentage-rollouts-opscrew-canary), the
   [automatic rollback on a crash loop](rollback.md#automatic-rollback-on-a-crash-loop), and
   [autoscaling](scaling.md) of the app or its workers;

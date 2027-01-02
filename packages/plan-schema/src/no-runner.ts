@@ -29,12 +29,15 @@ export interface NoRunnerFields {
   readonly scaling?:
     | {
         readonly pool?: unknown;
+        readonly loadBalancer?: { readonly kind?: string | undefined } | undefined;
         readonly canary?: unknown;
         readonly crashLoopRollback?: unknown;
         readonly autoscale?: unknown;
         readonly workerAutoscale?: unknown;
       }
     | undefined;
+  /** What is set up: a provider's load balancer also while it is being taken away. */
+  readonly deployment?: { readonly loadBalancer?: unknown } | undefined;
   readonly dataEncryption?: unknown;
   readonly gameServer?: { readonly runtime?: string | undefined } | undefined;
   readonly mailServer?: unknown;
@@ -87,6 +90,11 @@ export function noRunnerRefusals(plan: NoRunnerFields): string[] {
   if (scaling?.pool !== undefined) {
     reasons.push(
       `can't be "none" with copies on servers OpsCrew creates (scaling.pool) yet: a release reaches the app's own server only; remove scaling.pool and its poolMode: "on-demand", or ${KEEP_PIPELINE}`,
+    );
+  }
+  if (scaling?.loadBalancer?.kind === "provider" || plan.deployment?.loadBalancer !== undefined) {
+    reasons.push(
+      `can't be "none" with a cloud provider's load balancer (scaling.loadBalancer) yet: turning it on or off takes a pipeline's deploy between its steps; remove scaling.loadBalancer, run \`opscrew provision\` and let it deploy until the balancer is gone, or ${KEEP_PIPELINE}`,
     );
   }
   for (const part of BY_REGISTRY) {
