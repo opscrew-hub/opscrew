@@ -3,7 +3,8 @@
 Read `spec.md`, `plan.md` and `research.md` first, then 122's. Wave 1 is one pull request, `claude/123-release`. Test first. Values that
 look like secrets are made in the test. Container tests run on GitHub, never on Windows.
 
-Wave 2's tasks are written once the founder has approved the words in `constitution-proposal.md`. Nothing of it is built before.
+Wave 2 is a second pull request, `claude/123-signed`, after wave 1 is merged. The founder approved its words in the constitution on
+2027-01-02 (1.20.0).
 
 ## Wave 1: no runner, releases from the user's computer
 
@@ -68,3 +69,59 @@ Wave 2's tasks are written once the founder has approved the words in `constitut
 - [ ] T12308 A live release on a real server (in the founder's queue: it costs money)
   - **Accept:** a move off a runner, a release built in each place, one that fails and goes back, a rollback and a changed value, on
     a server with 2 GB and one with 4 GB. The steps are in `docs/e2e.md`.
+
+## Wave 2: signed releases that the server picks up
+
+- [ ] T12309 (shared: plan-schema, contracts) The ADR, the setting and the read key
+  - **Owns:** `docs/adr/` (the next free number), `packages/plan-schema/src/plan.ts` and the schema files beside it,
+    `packages/contracts/src/git-platform.ts` and the adapters of GitHub, GitLab, Forgejo and Gitea, with tests.
+  - **Depends:** wave 1 merged.
+  - **Accept:** the ADR names the trust boundary, each bound of Principle I's bullet and where the server enforces it. FR-12309's list
+    of public keys, each with a name, only with `runner: none`; a private key in the field is refused and never repeated in the
+    message. A Git host outside GitHub, GitLab, Forgejo and Gitea is refused with the reason. Read-only deploy keys can be added,
+    found again and removed on all four, and a conformance test holds each adapter to "read-only".
+  - **Effort:** high.
+- [ ] T12310 The program on the server
+  - **Owns:** `packages/iac-templates/src/release/signed/**`, with tests.
+  - **Depends:** T12309.
+  - **Accept:** D6, D7, D8, FR-12310, FR-12311, FR-12312. One fixed script, no value of the user's in its text. Container tests on
+    Linux against a hostile Git host for each line of SC-12301, and also: a tag whose inner name or number differs; a lightweight
+    tag; a tag on a tag, a tree or a file; an SSH signature with another namespace; GPG and X.509 signatures; a key that was taken
+    out; another deployment's id; an expired tag, and a server whose clock is wrong; a thousand tags; a repository too large for the
+    disk; names with control characters, spaces and a leading dash; a fetch that never ends; two runs at once; power lost right
+    after the number is written. Nothing of a commit runs, and nothing of it is read as Git configuration, before the check passes.
+    The running version stays in every case.
+  - **Effort:** xhigh.
+- [ ] T12311 Setting it up, changing keys, turning it off
+  - **Owns:** `packages/connectors/ssh-host/src/**` (the step), `packages/agents/src/release/signed/**`, with tests.
+  - **Depends:** T12310.
+  - **Accept:** FR-12309, FR-12314, FR-12315, FR-12316. A host plan approved by hash installs the program, the keys and the timer and
+    shows each key's fingerprint and name; nothing else changes them. The plan is offered only after a test signature passed the
+    same check as on the server. A key is replaced with the Git host switched off. Turning it off removes the program, the timer,
+    the read key on both sides and its folder, and wave 1's `release` works on. A rebuilt or moved server gets a new deployment id.
+    Stopped at each step and run again.
+  - **Effort:** xhigh.
+- [ ] T12312 `opscrew release --sign`, `rollback --sign`, `status`, `secure`, `drift`
+  - **Owns:** `packages/agents/src/release/**`, `packages/agents/src/{rollback,status,secure,drift}/**`,
+    `packages/cli/src/commands/{release,rollback}.ts`, with tests.
+  - **Depends:** T12311.
+  - **Accept:** FR-12312, FR-12313, D9. The same list as `release`, then the tag made by the user's own Git with their key and pushed.
+    It follows the deploy when the computer reaches the server, and says how to look when it doesn't. A release over SSH and one
+    from a tag can't run at once, and neither makes the other's number invalid. `status` shows a refused tag's reason and key's
+    name; `secure` and `drift` notice a changed program, key list, timer or configuration. The audit log has every signed tag.
+  - **Effort:** xhigh.
+- [ ] T12313 The guide
+  - **Owns:** `docs/guide/**`, `plugin/skills/**`, `docs/e2e.md`, `docs/e2e-coverage.md`.
+  - **Depends:** T12312.
+  - **Accept:** the guide says what a signed tag proves and what it doesn't (a stolen computer, a commit the user signed without
+    reading), how to make a key that needs a touch, what to do when a key is lost or stolen, and how to release without OpsCrew
+    (`git tag -s`). SC-12303 for wave 2, with the Git host's fake read-only.
+  - **Effort:** medium.
+- [ ] T12314 A review by someone who tries to break it
+  - **Depends:** T12312.
+  - **Accept:** a fresh reviewer who wrote none of it, with the constitution's bullet, the ADR and a running container, tries to make the
+    server run something the user didn't sign, run something twice, or stop releases for good. Every finding is fixed before the merge.
+  - **Effort:** xhigh.
+- [ ] T12315 A live signed release (in the founder's queue: it costs money)
+  - **Accept:** on a real server and a real repository: a signed release, an unsigned and a replayed tag that are refused, a rollback
+    and a replaced key. The steps are in `docs/e2e.md`.
