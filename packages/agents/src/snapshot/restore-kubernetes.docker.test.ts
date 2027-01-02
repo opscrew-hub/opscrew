@@ -153,6 +153,7 @@ describe.skipIf(SKIP !== undefined)("a restore of a database in a real cluster",
   ])(
     "is ended by --undo when it was cut %s",
     async (_when, last, orders) => {
+      app.asApp("delete from orders where id > 7");
       await refusal(restore(id, await app.cutAt(last)));
       expect(left().join("\n")).toContain("ConfigMap shop-hold");
       // Nothing else may change the app meanwhile.
