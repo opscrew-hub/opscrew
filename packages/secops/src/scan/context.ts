@@ -76,8 +76,7 @@ async function readGitTracked(
  */
 async function trackedToolFiles(root: string, tracked: Iterable<string>): Promise<string[]> {
   const candidates = [...tracked].filter(
-    (file) =>
-      inToolFolder(file) && !file.split("/").some((name) => SKIPPED_DIRECTORIES.has(name)),
+    (file) => inToolFolder(file) && !file.split("/").some((name) => SKIPPED_DIRECTORIES.has(name)),
   );
   const found = await mapConcurrent(candidates, 16, async (file) => {
     const info = await lstat(path.join(root, file)).catch(() => undefined);

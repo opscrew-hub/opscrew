@@ -106,9 +106,7 @@ function repositoryOf(folder: string): { dir: string; linked: boolean } | undefi
     return undefined;
   }
   const named = /^gitdir: ([^\r\n]+)/.exec(readSmall(dotGit) ?? "")?.[1];
-  return named === undefined
-    ? undefined
-    : { dir: real(path.resolve(folder, named)), linked: true };
+  return named === undefined ? undefined : { dir: real(path.resolve(folder, named)), linked: true };
 }
 
 /** True when `file` is below `folder`. */

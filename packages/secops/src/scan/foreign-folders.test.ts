@@ -17,7 +17,8 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-const dsn = () => `<?php $dsn = "postgres://shop:${fakeSecret("generic-password")}@db.internal/shop";\n`;
+const dsn = () =>
+  `<?php $dsn = "postgres://shop:${fakeSecret("generic-password")}@db.internal/shop";\n`;
 const settings = () => JSON.stringify({ env: { GITHUB_TOKEN: fakeSecret("github-pat") } });
 
 async function write(files: Record<string, string>): Promise<void> {
@@ -73,11 +74,7 @@ describe("with a real repository", () => {
       ".claude/mine.json": settings(),
     });
     const found = await scan(isolatedGit(root));
-    expect(found.files).toEqual([
-      ".claude/settings.local.json",
-      "Dockerfile",
-      "src/pay.php",
-    ]);
+    expect(found.files).toEqual([".claude/settings.local.json", "Dockerfile", "src/pay.php"]);
     expect(found.secrets).toEqual(
       expect.arrayContaining([
         [".claude/settings.local.json", expect.any(String)],
@@ -106,7 +103,9 @@ it("reads an agent's folder and every clone in a folder without a repository", a
     "one/pay.php": dsn(),
   });
   const found = await scan(failingRunner);
-  expect(found.files).toEqual(expect.arrayContaining([".claude/settings.local.json", "one/pay.php"]));
+  expect(found.files).toEqual(
+    expect.arrayContaining([".claude/settings.local.json", "one/pay.php"]),
+  );
   expect(found.warnings).toEqual([]);
 });
 

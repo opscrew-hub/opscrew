@@ -114,11 +114,7 @@ export async function listProjectFiles(
     rootMatchers.push(createMatcher(".", options.extraIgnores));
   }
 
-  async function walk(
-    dir: string,
-    inherited: readonly Matcher[],
-    found: string[],
-  ): Promise<void> {
+  async function walk(dir: string, inherited: readonly Matcher[], found: string[]): Promise<void> {
     let entries: Dirent[];
     try {
       entries = await readdir(toFsPath(root, dir), { withFileTypes: true });

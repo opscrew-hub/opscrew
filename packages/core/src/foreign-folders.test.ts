@@ -2,8 +2,8 @@ import { execFileSync } from "node:child_process";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { executeBuiltinTool, readOpenedFiles } from "./index";
 import { inToolFolder, nestedCheckouts } from "./foreign-folders";
+import { executeBuiltinTool, readOpenedFiles } from "./index";
 import { tempDir } from "./testing/temp-dir";
 
 async function write(root: string, files: Record<string, string>): Promise<void> {
@@ -100,7 +100,11 @@ describe("nestedCheckouts", () => {
   });
 
   it("goes on with a folder that holds tracked files, whatever its case", async () => {
-    const root = await project({ ...repository("."), ...repository("src/app"), ...repository("x") });
+    const root = await project({
+      ...repository("."),
+      ...repository("src/app"),
+      ...repository("x"),
+    });
     const isNested = nestedCheckouts(root, new Set(["Src/App/deep/index.js", "xy/index.js"]));
     expect(isNested("src/app")).toBe(false);
     expect(isNested("x")).toBe(true);

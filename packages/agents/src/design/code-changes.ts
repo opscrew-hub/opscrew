@@ -581,7 +581,8 @@ export function deriveCodeChanges(
     const isSecret = SECRET_RULE_PREFIXES.some((prefix) => finding.ruleId.startsWith(prefix));
     if (!isSecret || finding.file === undefined || isDotenvFile(finding.file)) continue;
     if (!RepoPathSchema.safeParse(finding.file).success) continue;
-    if (inToolFolder(finding.file) || inFolders(signals.foreignFolders ?? [], finding.file)) continue;
+    if (inToolFolder(finding.file) || inFolders(signals.foreignFolders ?? [], finding.file))
+      continue;
     const titles = secretFiles.get(finding.file) ?? new Set<string>();
     titles.add(finding.title);
     secretFiles.set(finding.file, titles);

@@ -96,7 +96,11 @@ describe("gitleaks", () => {
   });
 
   it("reports the files of an agent's folder that the secret scan reads, and no others there", async () => {
-    const leak = (file: string) => ({ RuleID: "github-pat", File: `${ROOT}/${file}`, StartLine: 1 });
+    const leak = (file: string) => ({
+      RuleID: "github-pat",
+      File: `${ROOT}/${file}`,
+      StartLine: 1,
+    });
     const settings = ".claude/settings.local.json";
     const found = [leak(settings), leak(".claude/worktrees/other/src/config.ts")];
     const { runner } = scriptedRunner([ok(JSON.stringify(found))]);
