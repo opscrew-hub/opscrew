@@ -67,12 +67,22 @@ function isPrivateField(field: string): boolean {
   return PRIVATE_WORD.test(name) || PRIVATE_ID.test(name);
 }
 
-/** Whether `text` holds an IP address, an email address or a login, wherever it is. */
+/** Whether `text` holds an IP address, an email address, a login or a user's folder, wherever. */
 function looksPrivate(text: string): boolean {
   if (/[^\s@]+@[^\s@]+\.[^\s@]+/.test(text)) return true;
+  // A hosting account's or server's folder has its user's name in it.
+  if (/(?:^|[^\w.-])\/(?:home\d*|Users)\/[^\s/]/.test(text)) return true;
+  if ((text.match(/(?<![\d.])\d+(?:\.\d+){3}(?![\d.])/g) ?? []).some((ip) => isIP(ip) !== 0)) {
+    return true;
+  }
+  // An IPv6 address, also with a name before it, a port or a path after it.
   return text
     .split(/[\s,;"'()[\]{}=/|]+/)
-    .some((part) => isIP(part) !== 0 || isIP(part.replace(/:\d+$/, "")) !== 0);
+    .some((part) =>
+      [part, part.replace(/:$/, ""), part.replace(/^[^:]*:/, ""), part.replace(/:\d+$/, "")].some(
+        (each) => isIP(each) !== 0,
+      ),
+    );
 }
 
 function isPrivateValue(value: unknown, redact: (text: string) => string): boolean {

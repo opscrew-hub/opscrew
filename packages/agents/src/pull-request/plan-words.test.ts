@@ -154,6 +154,13 @@ describe("settings", () => {
     ]);
   });
 
+  it("shows what only looks like an address or a user's folder", () => {
+    for (const value of ["tool --version 1.2.3", "cp /var/home-page/a b", "./run/home/x"]) {
+      const [line] = settings({ app: { releaseCommand: "x" } }, { app: { releaseCommand: value } });
+      expect(line).toContain(value);
+    }
+  });
+
   it("never shows an address, an email address or a secret that is somewhere it isn't expected", () => {
     const secret = fakeSecret("github-pat");
     for (const value of [
@@ -162,6 +169,12 @@ describe("settings", () => {
       "http://203.0.113.7:8080/x",
       "ada@shop.example",
       `run --with ${secret}`,
+      "mount 10.0.0.5:/vol",
+      "db:10.0.0.5",
+      "127.0.0.1:8080:80",
+      "db:fd00::5",
+      "fd00::5:/vol",
+      "php /home/ada/opscrew/shop-prod/current/artisan schedule:run",
     ]) {
       const text = settings(
         { app: { releaseCommand: "x" }, processes: { workers: [] } },

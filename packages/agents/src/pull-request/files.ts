@@ -6,12 +6,15 @@ import {
   OUTSIDE_CHECK_WORKFLOW_FILE,
   previewWorkflowPath,
 } from "@opscrew/iac-templates";
-import { type DeployPlan, isKubernetesTarget } from "@opscrew/plan-schema";
+import { CICD_HOSTS, type DeployPlan, isKubernetesTarget } from "@opscrew/plan-schema";
 import { planFile } from "../runners/words";
 import { SOPS_CONFIG_PATH } from "../secrets";
 
 /** The scheduled check's workflow, one per repository. */
 const CHECK_WORKFLOW_PATH = `.github/workflows/${CHECK_WORKFLOW_FILE}`;
+
+/** What it runs, one folder per repository too. */
+const CHECK_FOLDER = "opscrew/check/";
 
 /** The outside check's workflow: one per repository, which every app of it at home shares. */
 export const OUTSIDE_CHECK_WORKFLOW_PATH = `.github/workflows/${OUTSIDE_CHECK_WORKFLOW_FILE}`;
@@ -74,13 +77,34 @@ const RECORD_FILES = [
 export const isAnyRecoveryCopy = (path: string): boolean =>
   /^opscrew\/(?:.*\/)?secrets\.sops\.json$/.test(path);
 
+/** The folders each Git host's pipeline files of every app and environment are in. */
+const PIPELINE_FOLDERS = [
+  ...new Set(
+    Object.values(CICD_HOSTS).map(({ workflowPath }) => posix.dirname(workflowPath(["any"]))),
+  ),
+].filter((folder) => folder !== ".");
+
+/**
+ * Whether `path` is a file OpsCrew sets a repository up with outside its own folder: an app's or
+ * environment's pipeline, on `plan`'s Git host or one it left, or Dependabot's configuration.
+ */
+function isSetupFile(plan: DeployPlan, path: string): boolean {
+  if (/^\.github\/dependabot\.ya?ml$/.test(path)) return true;
+  // The first app's prod may have the one file its host starts from.
+  if (path === CICD_HOSTS[plan.cicd.provider].workflowPath([])) return true;
+  return (
+    PIPELINE_FOLDERS.includes(posix.dirname(path)) &&
+    /^opscrew-[\w.-]+\.ya?ml$/.test(posix.basename(path))
+  );
+}
+
 /** What the file at `path` is in `plan`'s deployment, whose recovery copy is at `copy`. */
 export function fileKind(plan: DeployPlan, copy: string, path: string): FileKind {
   const file = planFile(plan);
   if (path.startsWith("opscrew/infra/") || path.startsWith(`${posix.dirname(plan.infra.dir)}/`)) {
     return "infrastructure";
   }
-  if (path === CHECK_WORKFLOW_PATH) return "scheduled-check";
+  if (path === CHECK_WORKFLOW_PATH || path.startsWith(CHECK_FOLDER)) return "scheduled-check";
   if (path === OUTSIDE_CHECK_WORKFLOW_PATH) return "outside-check";
   if (ownWorkflows(plan).includes(path)) return "pipeline";
   if (isKubernetesTarget(plan.target) && path.startsWith(`${k8sManifestDir(plan)}/`)) {
@@ -92,7 +116,5 @@ export function fileKind(plan: DeployPlan, copy: string, path: string): FileKind
   if (path.startsWith("opscrew/") && RECORD_FILES.includes(posix.basename(path))) return "records";
   if (path.startsWith("opscrew/") && path.endsWith(".md")) return "reports";
   if (path.startsWith("opscrew/")) return "runtime";
-  // The set-up files OpsCrew writes outside its folder: other apps' workflows, Dependabot's.
-  if (/^\.github\/(?:workflows\/opscrew-[\w.-]+|dependabot)\.ya?ml$/.test(path)) return "pipeline";
-  return "other";
+  return isSetupFile(plan, path) ? "pipeline" : "other";
 }
