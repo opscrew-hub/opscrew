@@ -178,6 +178,17 @@ Read on 2027-01-02, for wave 2's program.
   fetch has a limit of size.
 - **One pack for each fetch.** From `fetch.unpackLimit` objects on, Git stores one pack (<https://git-scm.com/docs/git-config>). With
   1, the limit on a file's size limits the whole fetch.
+- **A server that lacks history.** With `--depth=1`, a commit comes without its parents, and Git notes that in the repository's `shallow`
+  file (<https://git-scm.com/docs/shallow>). A push sends what it takes the server to need, by the refs the server shows
+  (<https://git-scm.com/docs/gitprotocol-pack>), and `receive.hideRefs` keeps a ref from being shown
+  (<https://git-scm.com/docs/git-config>). Without that, the program's container test shows the push refused for "missing necessary
+  objects".
+- **What the host can write into Git's messages.** Git puts `remote: ` before each line that comes over the side band, and ends with
+  `fatal: remote error: ` and the host's text, line breaks included, for an `ERR` line
+  (<https://git-scm.com/docs/gitprotocol-common>, <https://git-scm.com/docs/gitprotocol-pack>). What the host's own shell writes comes
+  through SSH unchanged, so SSH's messages are kept in another file, and only the first `fatal:` line counts.
+- **Cleaning up.** `git gc --prune=<date>` removes what no ref names and is older (<https://git-scm.com/docs/git-gc>). After a push, Git
+  cleans up by itself, in the background unless `gc.autoDetach` is off (<https://git-scm.com/docs/git-config>).
 - **SHA-1.** Git has detected the known collision attack since 2.13
   (<https://git-scm.com/docs/hash-function-transition>). A new attack would let a host swap a file of a signed commit in a
   repository with SHA-1 ids. Repositories with SHA-256 ids don't have that question.

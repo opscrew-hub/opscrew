@@ -63,6 +63,7 @@ no value of the user's in it. What it goes by:
 | This deployment | the random id, made anew by each plan that installs it, so no tag of an earlier period counts |
 | A number higher than every one tried | the number file, written and flushed to the disk before the attempt; a missing or broken file stops everything |
 | Not expired | the server's clock, which must also be past the moment the tag was made |
+| It doesn't undo a newer release | the tag's own time is compared with when the newest release from the user's computer began, before the number is used and again under the lock (D5) |
 | Checked before anything of the commit runs | the order in D3 |
 | The running version stays when a check or the deploy fails | a check changes nothing; a deploy is wave 1's, with its own rollback |
 | Each release and each refusal is recorded with its reason | `releases` and `refusals` in `/var/lib/opscrew/releases/<app>/` |
@@ -75,8 +76,21 @@ no value of the user's in it. What it goes by:
 ### D5. What a hostile host can still do
 
 It can read the code, delete it, and hold releases back. It can't make one of its own, repeat one, send staging's to production, or
-fill the disk: every answer has a limit of size, memory and time. At most ten tags are looked at in a minute, the highest numbers
-first, and a refused one isn't looked at again. So a flood of tags delays a release, and ends when the tags are deleted.
+fill the disk: every answer has a limit of size, memory and time. Until a signature is good, Git gets 256 MB, enough for the list of a
+repository with 200,000 tags (measured in the program's container test), and the kernel ends it before the app when memory runs out.
+At most ten tags are looked at in a minute, the highest numbers first, and a refused one isn't looked at again. So a flood of tags
+delays a release, and ends when the tags are deleted.
+
+**It chooses when a release runs.** It can show a signed tag only later, until the tag expires. Two rules keep that from undoing
+anything newer: a lower number than the last one tried never counts, and neither does a tag made before the newest release from the
+user's computer began. What remains:
+
+- The tag's time comes from the signer's clock, the release's from the server's. The plan that installs the program refuses clocks
+  more than two minutes apart, but they can drift later, and then the order of two releases made that close together can be wrong.
+- A tag made after the newest release runs whenever the host shows it, or never.
+
+**It chooses what the program reads.** The program records only its own words. It refuses a tag for good only when its own Git found
+the tag broken or too large, so a host can have a tag signed again by serving a broken one under its id, and no more than that.
 
 ### D6. Who can get past the check anyway
 
@@ -119,6 +133,12 @@ Those that give a server a key for one repository that only reads, added through
 - A release needs one command and a signature. A push no longer deploys.
 - A clock that is behind the tag's own date holds the release back. One that is behind, but past that date, can't be told from a
   right one: an expired tag then counts once more, if its number was never tried.
+- Whoever writes to the app's repository on the server holds the lock of the app's releases, a push from the user's computer
+  included. So what a killed Git left there can be removed safely.
+- The commits of signed releases have a ref of their own, hidden from a push, since their history often isn't there. Those that no
+  ref names any more go with the next signed release, an hour after they came, so a rollback's list shows an older one without its
+  first line.
+- A release that hangs is ended an hour after its build's limit. What runs then can be either version: `opscrew status` says which.
 - A tag is tried once. When the fetch of its commit fails, or the server goes off in the middle, the user signs again.
 - A rollback by a signed tag takes the deployment files of the commit it names, as the signature says; wave 1's takes those that
   run now. Both use the kept image when it is there.
