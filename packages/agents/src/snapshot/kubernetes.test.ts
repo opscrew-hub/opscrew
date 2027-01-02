@@ -3,125 +3,32 @@
  * What the Job does in a real cluster is `kubernetes.docker.test.ts` and, for its scripts,
  * iac-templates' own tests.
  */
-import { generateAgeIdentity, OpsCrewError } from "@opscrew/core";
-import { fakeSecret } from "@opscrew/core/testing";
-import { IMAGES, renderSnapshotJob } from "@opscrew/iac-templates";
-import {
-  type DeployPlan,
-  DeployPlanSchema,
-  readArtifact,
-  writeArtifact,
-} from "@opscrew/plan-schema";
+import { generateAgeIdentity } from "@opscrew/core";
+import { renderSnapshotJob } from "@opscrew/iac-templates";
+import { type DeployPlan, readArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { kubernetesStatusReport } from "../status/kubernetes";
+import { TEST_K8S_IMAGE, TEST_K8S_IMAGE_PREV } from "../testing";
+import { OFFSITE_ENV, OFFSITE_KEY } from "./__fixtures__/bucket";
 import {
-  createTestPhaseDeps,
-  FakeK8sCluster,
-  type FakeK8sClusterOptions,
-  ScriptedApprovalHandler,
-  TEST_K8S_IMAGE,
-  TEST_K8S_IMAGE_PREV,
-  testKubernetesPlan,
-} from "../testing";
-import { FakeBucket, OFFSITE_ENV, OFFSITE_KEY } from "./__fixtures__/bucket";
-import { fakeRuns, gitRemote } from "./__fixtures__/world";
+  about,
+  clusterPlan,
+  failure,
+  ID,
+  logOf,
+  OFFSITE,
+  RECIPIENT,
+  said,
+  shown,
+  world,
+} from "./__fixtures__/cluster";
 import { deleteSnapshot } from "./delete";
 import { drillSnapshot } from "./drill";
 import { snapshotBeforeClusterRelease } from "./kubernetes";
 import { listSnapshots, snapshotListLines } from "./list";
 import { snapshotOffsiteOff, snapshotOffsiteOn } from "./offsite";
-import { restoreSnapshot } from "./restore";
 import { snapshotScheduleOff, snapshotScheduleOn } from "./schedule";
 import { takeSnapshot } from "./take";
-
-const OFFSITE = { provider: "hetzner" as const, bucket: "shop-backups", region: "fsn1" };
-const ID = "20261106T190000Z";
-const RECIPIENT = generateAgeIdentity().recipient;
-
-const about = (id = ID, kind = "manual") => ({
-  id,
-  kind,
-  taken: `${id.slice(0, 4)}-${id.slice(4, 6)}-${id.slice(6, 8)}T19:00:00Z`,
-  version: TEST_K8S_IMAGE.split("@")[1],
-  services: [
-    { name: "db", kind: "postgres", file: "db.dump", size: 4096, image: IMAGES.postgres.ref },
-  ],
-});
-const logOf = (record: object) => `dump done\nopscrew-snapshot ${JSON.stringify(record)}\n`;
-
-const clusterPlan = (snapshots?: object, database = true): DeployPlan =>
-  DeployPlanSchema.parse({
-    ...testKubernetesPlan({
-      deployed: true,
-      ...(database ? { database: { sizeGb: 10 } } : {}),
-    }),
-    ...(snapshots === undefined ? {} : { snapshots }),
-  });
-
-/** The error `promise` rejects with. */
-async function failure(promise: Promise<unknown>): Promise<OpsCrewError> {
-  const error = await promise.then(
-    () => undefined,
-    (caught: unknown) => caught,
-  );
-  if (!(error instanceof OpsCrewError)) throw new Error(`expected an OpsCrewError, got ${error}`);
-  return error;
-}
-const said = ({ message, hint = "" }: OpsCrewError) => `${message} ${hint}`;
-
-/** A cluster that runs the app and, with `ready`, holds what a snapshot needs. */
-async function world(
-  options: { plan?: DeployPlan; ready?: boolean; cluster?: FakeK8sClusterOptions } = {},
-) {
-  const plan = options.plan ?? clusterPlan({ offsite: OFFSITE });
-  const approvals = new ScriptedApprovalHandler(() => true);
-  const bucket = new FakeBucket(OFFSITE.bucket);
-  const deps = await createTestPhaseDeps({
-    approvalHandler: approvals,
-    env: { ...OFFSITE_ENV },
-    runner: bucket.runner(gitRemote()),
-  });
-  deps.streams = bucket.streams();
-  await writeArtifact("plan", deps.paths.files.plan, plan);
-  const cluster = new FakeK8sCluster({
-    namespace: "shop-prod",
-    releaseJobLogs: logOf(about()),
-    ...options.cluster,
-  });
-  const secret = (name: string, values: Record<string, string>) =>
-    cluster.put({
-      apiVersion: "v1",
-      kind: "Secret",
-      metadata: { name, namespace: "shop-prod" },
-      data: Object.fromEntries(
-        Object.entries(values).map(([key, value]) => [key, Buffer.from(value).toString("base64")]),
-      ),
-    });
-  const password = fakeSecret("generic-password", "db");
-  if (options.ready !== false) {
-    secret("shop-db-db", { POSTGRES_PASSWORD: password });
-    secret("shop-offsite", {
-      OPSCREW_OFFSITE_ENDPOINT: "https://fsn1.example.com",
-      ...OFFSITE_ENV,
-      OPSCREW_OFFSITE_RECIPIENT: RECIPIENT,
-    });
-  }
-  const services = {
-    github: fakeRuns(),
-    kubernetes: {
-      client: cluster.createClient(deps.redactor),
-      wait: { intervalMs: 1, timeoutMs: 5_000 },
-    },
-  };
-  const jobs = () => [...cluster.objects.values()].filter(({ kind }) => kind === "Job");
-  return { plan, deps, cluster, bucket, approvals, services, jobs, password };
-}
-
-/** The reporter's lines of `deps`. */
-const shown = (deps: { reporter: unknown }) =>
-  (deps.reporter as { lines: { message: string }[] }).lines
-    .map(({ message }) => message)
-    .join("\n");
 
 describe("opscrew snapshot in a cluster", () => {
   it("runs a Job there, says what it took, and shows no password or key", async () => {
@@ -262,14 +169,11 @@ describe("the snapshots of a cluster's database in their bucket", () => {
     expect([...bucket.objects.keys()]).toEqual([]);
   });
 
-  it("can't be put back or drilled yet, and says how to open one", async () => {
+  it("can't be drilled yet, and says how to open one", async () => {
     const { deps, services } = await withCopy();
-    for (const run of [
-      restoreSnapshot(deps, ID, { services }),
-      drillSnapshot(deps, ID, { services }),
-    ]) {
-      expect(said(await failure(run))).toContain("`age --decrypt` opens one");
-    }
+    expect(said(await failure(drillSnapshot(deps, ID, { services })))).toContain(
+      "`age --decrypt` opens one",
+    );
   });
 });
 

@@ -95,6 +95,7 @@ import {
   type RestoreSnapshotOptions,
   snapshotVersion,
 } from "./restore-checks";
+import { restoreInCluster, undoInCluster } from "./restore-kubernetes";
 import { restoreMailServer } from "./restore-mail-server";
 import {
   type BucketAbout,
@@ -1035,6 +1036,7 @@ export async function restoreSnapshot(
       again: `opscrew restore ${id}${run.flags}`,
     });
   }
+  if (target === "cluster") return restoreInCluster(run, services, id, options);
   if (options.from === "offsite") requireOffsite(run, id, options);
   await requireNoDeployOrMove(run, "restore a snapshot");
   if (run.plan.mailServer !== undefined) {
@@ -1046,19 +1048,20 @@ export async function restoreSnapshot(
 }
 
 /**
- * `opscrew restore --undo`: ends a restore at a cloud that was cut, with the data the app had before
- * it. On a server, in Portainer and on a hosting account a restore undoes itself when it fails.
- * @throws OpsCrewError `PHASE_PRECONDITION` elsewhere, and as {@link undoAtCloud} says.
+ * `opscrew restore --undo`: ends a restore at a cloud or in a Kubernetes cluster that was cut. On a server, in Portainer and on a hosting account a restore undoes itself when it fails.
+ * @throws OpsCrewError `PHASE_PRECONDITION` elsewhere, and as {@link undoAtCloud} and {@link undoInCluster} say.
  */
 export async function undoRestore(
   deps: PhaseDeps,
   options: Pick<RestoreSnapshotOptions, "services"> = {},
 ): Promise<UndoneRestore> {
-  const run = await snapshotRun(deps, options.services ?? {}, "restore");
+  const services = options.services ?? {};
+  const run = await snapshotRun(deps, services, "restore");
   if (snapshotsAtCloud(run)) return undoAtCloud(run);
+  if (snapshotTarget(run) === "cluster") return undoInCluster(run, services);
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
-    `Only a restore on AWS, Azure or Google Cloud is undone with --undo. ${NOTHING_CHANGED}`,
+    `Only a restore on AWS, Azure or Google Cloud, or in a Kubernetes cluster, is undone with --undo. ${NOTHING_CHANGED}`,
     {
       hint: `Elsewhere a restore takes a snapshot of the data first and names it: \`opscrew restore <its id>${run.flags}\` puts that back.`,
     },

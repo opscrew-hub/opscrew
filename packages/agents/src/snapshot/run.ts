@@ -94,9 +94,9 @@ function clusterRefusal(
       "Back up and restore the app's external database where its provider keeps it.",
     );
   }
-  if (need === "snapshots") return undefined;
+  if (need !== "drill") return undefined;
   return refuse(
-    `${where}, where OpsCrew ${need === "restore" ? "can't put a snapshot back" : "can't drill a restore"} yet.`,
+    `${where}, where OpsCrew can't drill a restore yet.`,
     `Each copy is the database's own dump, encrypted to the recovery copy's age key. \`opscrew snapshot list${flags}\` shows them; \`age --decrypt\` opens one.`,
   );
 }

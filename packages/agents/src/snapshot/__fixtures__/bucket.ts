@@ -100,8 +100,10 @@ export class FakeBucket {
     return {
       open: (command, args, options): StreamProcess => {
         const rclone = this.record(command, args, options?.env);
-        const path = rclone?.[0] === "cat" ? this.path(rclone[1]) : undefined;
-        const data = path === undefined ? undefined : this.objects.get(path);
+        const path = rclone?.[0] === "cat" ? this.path(rclone.at(-1)) : undefined;
+        const count = rclone?.indexOf("--count") ?? -1;
+        const whole = path === undefined ? undefined : this.objects.get(path);
+        const data = count === -1 ? whole : whole?.subarray(0, Number(rclone?.[count + 1]));
         // A download that never ends on its own, as a stalled one: only a kill ends it.
         let sent = false;
         const readable = this.endless

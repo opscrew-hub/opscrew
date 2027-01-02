@@ -38,7 +38,7 @@ interface RestoreFlags extends AppEnvFlags {
   approve?: string[];
   /** `--files`: at a cloud, the app's files go back too. */
   files?: boolean;
-  /** `--undo`: puts back what the app had before a restore at a cloud that was cut. */
+  /** `--undo`: ends a restore at a cloud or in a Kubernetes cluster that was cut. */
   undo?: boolean;
   /** `--drill`: restore the snapshot into a throwaway copy to prove it, never the app's data. */
   drill?: boolean;
@@ -275,6 +275,10 @@ export function register(program: Command, ctx: CliContext): void {
         "ended. Cut anywhere, the same command goes on, and --undo puts back what the app had",
         "where that is still there.",
         "",
+        "In your Kubernetes cluster, a restore needs --from offsite --key-file <path>: the",
+        "snapshots are only there, and your key stays on this computer. If one is cut, --undo ends",
+        "it: the app gets the data from before back, or keeps the snapshot's once that is whole.",
+        "",
         "On AWS, Azure and Google Cloud, a drill makes a throwaway database server, which costs",
         "money while it runs (the approval shows the price), reads every table of it and deletes",
         "it. It doesn't start the app. --remove deletes one that a stopped drill left.",
@@ -313,7 +317,7 @@ export function register(program: Command, ctx: CliContext): void {
     )
     .option(
       "--undo",
-      "On AWS, Azure and Google Cloud: put back what the app had before a restore that was cut, and delete what that one left",
+      "On AWS, Azure and Google Cloud, and in your Kubernetes cluster: put back what the app had before a restore that was cut, and delete what that one left",
     )
     .option("--keep", "With --drill: keep the copy for you to look at")
     .option("--remove", "With --drill: remove a copy kept with --keep, or left at a cloud")
@@ -343,7 +347,7 @@ export function register(program: Command, ctx: CliContext): void {
         "  opscrew restore <id> --from offsite --key-file <path>   from the copy off the server",
         "  opscrew restore <id> --files                  at a cloud: the database and the app's files",
         "  opscrew restore <id or time> --only files     at a cloud: the app's files alone",
-        "  opscrew restore --undo                        undo a restore at a cloud that was cut",
+        "  opscrew restore --undo                        undo a restore that was cut (a cloud, Kubernetes)",
         "  opscrew restore --server <id>                 rebuild the server from it",
         "  opscrew restore --drill                       prove the latest snapshot restores",
         "  opscrew restore --drill --remove              remove a copy kept with --keep",
