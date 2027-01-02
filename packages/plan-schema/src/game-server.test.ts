@@ -1553,8 +1553,11 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
             out[key] = { ...runner, enum: runners.filter((one) => one !== "none") };
             continue;
           }
-          // Feature 123 (T12309): the keys that may sign its releases.
-          if (key === "signedReleases" && "deploySource" in node) continue;
+          // Feature 123 (T12309, T12311): the keys that may sign its releases, and the id of the
+          // server's deployment that they sign for.
+          if (key === "signedReleases" && ("deploySource" in node || "lastApplyAt" in node)) {
+            continue;
+          }
           // Feature 113 (T11320): optional `scaling.swarmAutoscale`.
           if (key === "swarmAutoscale" && "autoscale" in node && "workerAutoscale" in node)
             continue;

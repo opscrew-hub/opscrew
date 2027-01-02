@@ -415,6 +415,27 @@ describe("publishing to a git platform (feature 102)", () => {
     expect(last?.body).toEqual({ ...spec.body, ...("orgBody" in spec ? spec.orgBody : {}) });
   });
 
+  /** Feature 123: the app's server reads the repository over SSH. */
+  it.each(Object.keys(PUBLISHING))("%s: says a repository's SSH address", async (id) => {
+    const spec = PUBLISHING[id as keyof typeof PUBLISHING];
+    const platform = gitPlatform(id);
+    const sshUrl = `git@${platform.defaultHost}:acme/shop.git`;
+    const field = id === "gitlab" ? "ssh_url_to_repo" : "ssh_url";
+    const remote = { host: `${platform.defaultHost}`, owner: "acme", repo: "shop" };
+    for (const [fields, expected] of [
+      [{ [field]: sshUrl }, sshUrl],
+      [{}, undefined],
+    ] as const) {
+      const { fetch } = fakeFetch(
+        { [`GET ${spec.repo}`]: { body: { ...spec.created, ...fields } } },
+        { base: spec.base },
+      );
+      const { client } = platform.createConnector({ token: "x", host: remote.host, fetch });
+      const repo = await client?.getRepo({ ...remote, fullPath: "acme/shop" });
+      expect(repo?.sshUrl).toBe(expected);
+    }
+  });
+
   it.each(Object.keys(PUBLISHING))("%s: says plainly why it created nothing", async (id) => {
     const { own, taken, takenText, scope } = PUBLISHING[id as keyof typeof PUBLISHING];
     const refused = clientOf(id, { [own]: [taken, { status: 403, body: { message: "no" } }] });

@@ -3,8 +3,13 @@
  * host's API says it, and the host's SSH key, which the plan pins. Only an installation asks the host; a
  * change of the keys goes by what the server has.
  */
+
+import type {
+  GitPlatformClient,
+  GitPlatformDefinition,
+  GitPlatformRemote,
+} from "@opscrew/contracts";
 import { errorText, listText, OpsCrewError } from "@opscrew/core";
-import type { GitPlatformClient, GitPlatformDefinition, GitPlatformRemote } from "@opscrew/contracts";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../../context";
 import type { ProvisionServices } from "../../provision/types";

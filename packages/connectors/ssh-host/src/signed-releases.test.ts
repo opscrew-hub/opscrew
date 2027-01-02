@@ -195,7 +195,9 @@ describe("a plan for a server that has them (123)", () => {
     const look = { ...inPlace, texts: { allowedSigners: line(old) } };
     expect(installedSigners(look)).toEqual([`old ${keyFingerprint("ssh-ed25519 BBBB")}`]);
     const reason = only(planSignedReleases(desired, { ...look, sums: {} })).reason;
-    expect(reason).toContain(`From now on laptop ${print("L")} and token ${print("T")} can release`);
+    expect(reason).toContain(
+      `From now on laptop ${print("L")} and token ${print("T")} can release`,
+    );
     expect(reason).toContain(
       `old ${keyFingerprint("ssh-ed25519 BBBB")} can no longer release, nor can a tag`,
     );

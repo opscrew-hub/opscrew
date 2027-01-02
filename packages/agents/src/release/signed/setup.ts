@@ -31,12 +31,7 @@ import {
   signedReleaseFiles,
   signedReleaseState,
 } from "@opscrew/iac-templates";
-import {
-  APP_SERVER,
-  type DeployPlan,
-  type SigningKey,
-  signingKeyBody,
-} from "@opscrew/plan-schema";
+import { APP_SERVER, type DeployPlan, type SigningKey, signingKeyBody } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../../context";
 import { heldKeyFingerprint } from "../../provision/off-pipeline";
@@ -288,16 +283,19 @@ export async function ensureSignedReleases(
   const signed = plan.environment?.signedReleases;
   if (signed === undefined) return { plan };
   const app = appOf(plan);
-  const host =
-    input.host === "ask" ? await repositoryHost(deps, plan, input.services) : undefined;
+  const host = input.host === "ask" ? await repositoryHost(deps, plan, input.services) : undefined;
   if (host !== undefined && host.client.addReadKey === undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `OpsCrew can't add a read-only key on ${host.platform.displayName}, so the app's server can't read the repository. Nothing was changed.`,
-      { hint: "Remove environment.signedReleases from the plan and release with `opscrew release`." },
+      {
+        hint: "Remove environment.signedReleases from the plan and release with `opscrew release`.",
+      },
     );
   }
-  deps.reporter.step("Looking at the signed releases on the app's server, and who can log in there");
+  deps.reporter.step(
+    "Looking at the signed releases on the app's server, and who can log in there",
+  );
   const server = await signedReleasesServer(deps, plan, input.services);
   const { look } = server;
   const fresh = needsNewDeployment(look);
@@ -319,7 +317,9 @@ export async function ensureSignedReleases(
   const tested = added.length === 0 ? undefined : await tryKeys(deps, signed.keys, fresh);
 
   const id =
-    fresh || look.deployment === undefined ? await pendingId(deps, input.services) : look.deployment;
+    fresh || look.deployment === undefined
+      ? await pendingId(deps, input.services)
+      : look.deployment;
   const files = signedReleaseFiles(plan, {
     repository: repository.url,
     knownHosts: repository.knownHosts,
@@ -567,7 +567,8 @@ export async function endSignedReleases(
     ...(outcome.approval === undefined ? {} : { approval: outcome.approval }),
   };
   // Kept in the plan while a key may be left at the Git host: the next provision tries again.
-  if (!(await removeReadKeys(deps, plan, input, { readKey: server.look.readKey }))) return { plan, ...approved };
+  if (!(await removeReadKeys(deps, plan, input, { readKey: server.look.readKey })))
+    return { plan, ...approved };
   const { signedReleases: _ended, ...deployment } = plan.deployment;
   return { plan: { ...plan, deployment }, ...approved };
 }

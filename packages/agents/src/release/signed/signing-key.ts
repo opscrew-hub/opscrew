@@ -102,7 +102,9 @@ function notSigned(result: CommandResult): OpsCrewError {
 
 /** The public key in an SSH signature (OpenSSH's PROTOCOL.sshsig): after the magic and the version. */
 function keyInSignature(tag: string): string | undefined {
-  const armored = /-----BEGIN SSH SIGNATURE-----([\s\S]+?)-----END SSH SIGNATURE-----/.exec(tag)?.[1];
+  const armored = /-----BEGIN SSH SIGNATURE-----([\s\S]+?)-----END SSH SIGNATURE-----/.exec(
+    tag,
+  )?.[1];
   const blob = Buffer.from((armored ?? "").replace(/\s/g, ""), "base64");
   const field = (at: number) => {
     if (at + 4 > blob.length) return undefined;
@@ -139,7 +141,12 @@ export async function testSignature(
     const repository = `--git-dir=${join(folder, "repo")}`;
     const git = async (
       args: string[],
-      options: { runner?: CommandRunner; env?: Record<string, string>; input?: string; timeoutMs?: number } = {},
+      options: {
+        runner?: CommandRunner;
+        env?: Record<string, string>;
+        input?: string;
+        timeoutMs?: number;
+      } = {},
     ) => {
       const { runner = deps.runner, env, input, timeoutMs = 60_000 } = options;
       return runner.run("git", args, {

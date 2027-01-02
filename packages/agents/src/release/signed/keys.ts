@@ -7,8 +7,8 @@ import { resolve } from "node:path";
 import { listText, OpsCrewError, readTextIfExists } from "@opscrew/core";
 import { type DeployPlan, DeployPlanSchema, type SigningKey } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../../context";
-import { writePlanIfChanged } from "../../shared/plan-file";
 import { withApprovals } from "../../shared/approvals";
+import { writePlanIfChanged } from "../../shared/plan-file";
 import { asLastProvisioned, provisionedPlanSha256 } from "../../shared/provisioned-plan";
 import { type ReleasedEnvironment, releasedEnvironment } from "../environment";
 import { refuse } from "../follow";
@@ -146,9 +146,7 @@ export async function changeSigningKeys(
   const keys = change.off === true ? [] : await keysAfter(environment, change);
   const next = withKeys(plan, keys);
   for (const { name, publicKey } of keys) {
-    deps.reporter.info(
-      `Can release: ${name}${needsTouch(publicKey) ? ", a security key" : ""}`,
-    );
+    deps.reporter.info(`Can release: ${name}${needsTouch(publicKey) ? ", a security key" : ""}`);
   }
   const planOnly = change.planOnly === true;
   const save = (to: DeployPlan) => writePlanIfChanged(deps, to);

@@ -108,9 +108,7 @@ describe("the Git host's key (123)", () => {
 
   it("is named with its port, and is refused when none was shown", async () => {
     const far = { ...at, port: 2222 };
-    expect((await pin([ed], [], undefined, far)).lines).toEqual([
-      `[git.example.com]:2222 ${ed}`,
-    ]);
+    expect((await pin([ed], [], undefined, far)).lines).toEqual([`[git.example.com]:2222 ${ed}`]);
     await expect(pin([], [])).rejects.toThrow(/showed this computer no SSH host key/);
   });
 });

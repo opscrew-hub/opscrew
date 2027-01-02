@@ -49,9 +49,7 @@ const lines = (all: readonly string[]) => `${all.join("\n")}\n`;
  * that the key made for something else is no release.
  */
 export const allowedSigners = (keys: readonly SigningKey[]): string =>
-  lines(
-    keys.map(({ name, publicKey }) => `${name} namespaces="git" ${signingKeyBody(publicKey)}`),
-  );
+  lines(keys.map(({ name, publicKey }) => `${name} namespaces="git" ${signingKeyBody(publicKey)}`));
 
 /**
  * The files of {@link signedReleaseDir} that the approved plan writes, each by its name there. The read

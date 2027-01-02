@@ -194,7 +194,8 @@ export const AREA_TITLES: Readonly<Record<HostStepId, string>> = {
     "Bare-metal LinuxGSM game server (its user, /srv/gamesrv, linuxgsm.sh and systemd unit)",
   "steam-login": "The game user's Steam login",
   "deploy-secrets": "The app's deploy secrets on its server",
-  "signed-releases": "The program that releases signed tags (/usr/local/sbin/opscrew-signed-release)",
+  "signed-releases":
+    "The program that releases signed tags (/usr/local/sbin/opscrew-signed-release)",
   "mailcow-install": "mailcow (its folder, release and containers)",
   "mailcow-admin": "mailcow's admin password and mail domain",
   "mailcow-open": "mailcow's ports",

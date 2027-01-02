@@ -198,7 +198,10 @@ function registerKeys(release: Command, ctx: CliContext): void {
       ].join("\n"),
     )
     .option("--add <name>", "Let a key release, under this name, such as laptop")
-    .option("--key <file>", "The .pub file of the key to add (default: the key Git signs with here)")
+    .option(
+      "--key <file>",
+      "The .pub file of the key to add (default: the key Git signs with here)",
+    )
     .option("--remove <name>", "No longer let this key release")
     .option("--off", "End the signed releases; `opscrew release` works on")
     .option("--plan-only", "Show the host plan and its SHA-256 hash without changing anything")
@@ -237,7 +240,8 @@ function registerKeys(release: Command, ctx: CliContext): void {
     if (result === undefined) return;
     ctx.stdout(`${result.summary}\n`);
     if (result.changed) ctx.report?.addChange(result.summary);
-    const steps = result.nextSteps.length > 0 ? result.nextSteps : [`run \`opscrew status${flag}\`.`];
+    const steps =
+      result.nextSteps.length > 0 ? result.nextSteps : [`run \`opscrew status${flag}\`.`];
     for (const step of steps) ctx.report?.addNextStep(step);
     printNextSteps(ctx, steps);
   });
