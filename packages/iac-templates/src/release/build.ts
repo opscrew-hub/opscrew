@@ -32,6 +32,12 @@ export const BUILD_RESERVE_MB = 512;
 /** The free disk a build needs for its layers, its packages and the finished image. */
 export const BUILD_DISK_MB = 5120;
 
+/** The most minutes that Docker may take to start the builder where nobody is there to end it. */
+const BUILDER_MINUTES = 10;
+
+/** And the image's scan, which downloads its list of vulnerabilities first. */
+const SCAN_MINUTES = 15;
+
 /** The repository of {@link buildTag}'s names, which no release runs. */
 export function buildRepository(plan: Pick<DeployPlan, "app">): string {
   return `localhost/opscrew-build/${plan.app.name}`;
@@ -47,7 +53,7 @@ export function buildTag(plan: Pick<DeployPlan, "app">, id: string): string {
 export interface BuildLimits {
   /** In MB, or the shell's variable that holds it, in braces. */
   memoryMb: number | `\${${string}}`;
-  /** The shell's variable with the most minutes it may take; absent: as long as it takes. */
+  /** The shell's variable with the most minutes it may take; absent: as long as it takes, as every step. */
   minutes?: string;
 }
 
@@ -193,6 +199,7 @@ export function serverBuildLines(
           "Sign it again later, or build on your computer: opscrew release --build computer.",
         ];
   const within = minutes === undefined ? "" : `timeout -k 30 "$((${minutes} * 60))" `;
+  const create = `docker buildx create --name ${builder} --driver docker-container --driver-opt image=${IMAGES.buildkit.ref} --driver-opt memory=${memoryMb}m --driver-opt memory-swap=${memoryMb}m --driver-opt cpu-shares=512 --bootstrap > /dev/null`;
   const build = `${within}docker buildx build --builder ${builder} --platform ${platform} --pull --load --provenance=false --progress=plain -f "$_dockerfile" "$@" --label ${label} --tag ${tag} "$_context"`;
   const failed = [
     // The kernel ends the build's process, or the builder itself, which then can't be asked any more:
@@ -226,7 +233,9 @@ export function serverBuildLines(
     ),
     `echo "Building on the server, with at most ${memoryMb} MB of memory."`,
     '_began="$(date +%s)"',
-    `docker buildx create --name ${builder} --driver docker-container --driver-opt image=${IMAGES.buildkit.ref} --driver-opt memory=${memoryMb}m --driver-opt memory-swap=${memoryMb}m --driver-opt cpu-shares=512 --bootstrap > /dev/null`,
+    minutes === undefined
+      ? create
+      : `if ! timeout -k 30 ${BUILDER_MINUTES * 60} ${create}; then stop "Docker could not start the builder, or not within ${BUILDER_MINUTES} minutes, so nothing was built. Lines above may say why. Look at the server's Docker, then sign the release again."; fi`,
     // Buildx's own setting would start it again with the server.
     `docker update --restart=no ${container} > /dev/null`,
     ...(hasSecrets
@@ -247,7 +256,12 @@ export function serverBuildLines(
     ...(scan
       ? [
           'SCAN_DIR="$run/scan"',
-          ...imageScanLines('"$IMAGE_ID"', scanFromArchive(memoryMb)),
+          ...imageScanLines(
+            '"$IMAGE_ID"',
+            minutes === undefined
+              ? scanFromArchive(memoryMb)
+              : `IMAGE="$IMAGE" SCAN_DIR="$SCAN_DIR" timeout -k 30 ${SCAN_MINUTES * 60} sh -c ${shellQuote(scanFromArchive("$1"))} sh "${memoryMb}"`,
+          ),
           'rm -rf "$SCAN_DIR"',
         ]
       : [`echo ${shellQuote(NOT_SCANNED)}`]),

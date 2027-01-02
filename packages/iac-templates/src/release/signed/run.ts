@@ -17,7 +17,8 @@ import type { RenderedFile } from "../../types";
 import { planFilePath } from "../../workflow/shared";
 import { serverBuildLines } from "../build";
 import { RELEASE_HOME } from "../local-image";
-import { HISTORY, runLines, STARTS, tagImageLine, VALUES_END } from "../run";
+import { HISTORY } from "../repository";
+import { runLines, STARTS, tagImageLine, VALUES_END } from "../run";
 
 /** The script's name, beside `release.sh`. */
 export const SIGNED_RUN_SCRIPT = "release-signed.sh";
@@ -33,7 +34,11 @@ export function signedRunPath(plan: DeployPlan): string {
   return `${runtimeDir(plan)}/${SIGNED_RUN_SCRIPT}`;
 }
 
-/** Leaves the version's image as `$IMAGE_ID`: for a rollback the one that is still there, if any. */
+/**
+ * Leaves the version's image as `$IMAGE_ID`: for a rollback the one that is still there, if any. Only one
+ * that a release made here counts: the version from `before` came from a pipeline, and its label is the
+ * only word for its commit.
+ */
 function imageLines(plan: DeployPlan): string[] {
   const needed = plan.app.env.filter(
     (value) => isBuildValue(value) && !value.secret && value.optional !== true,
@@ -41,7 +46,7 @@ function imageLines(plan: DeployPlan): string[] {
   return [
     "IMAGE_ID=",
     'if [ "$ACTION" = rollback ]; then',
-    `  for _kept in $(awk -v commit="$COMMIT" '$4 == commit { print $3 }' ${appDir(plan)}/${HISTORY} 2> /dev/null); do`,
+    `  for _kept in $(awk -v commit="$COMMIT" '$2 == "release" && $4 == commit { print $3 }' ${appDir(plan)}/${HISTORY} 2> /dev/null); do`,
     `    if docker image inspect "$_kept" > /dev/null 2>&1; then IMAGE_ID="$_kept"; fi`,
     "  done",
     "fi",
@@ -103,6 +108,7 @@ export function renderSignedRunScript(plan: DeployPlan): RenderedFile {
         builds: true,
         starting: "$STARTING",
         mode: '"$ACTION"',
+        signed: true,
       },
     ),
     "OPSCREW_RELEASE",
