@@ -37,6 +37,8 @@ export interface BalancedWorldOptions extends Omit<CopiesWorldOptions, "from"> {
   /** Where the balancer stands (default: it serves the visitors). */
   stage?: "prepare" | "active" | "rollback";
   autoscale?: boolean;
+  /** Who may reach the app (default: everyone). */
+  allowedFrom?: DeployPlan["security"]["httpAllowedFrom"];
   /** `id`: the balancer isn't made yet; `kind`: the plan turns it off. */
   without?: "id" | "kind";
   /** What the plan that makes the new server does around the balancer (default: {@link swapped}). */
@@ -126,6 +128,7 @@ export async function balancedWorld(options: BalancedWorldOptions = {}) {
     provider = "hetzner",
     stage = "active",
     autoscale = false,
+    allowedFrom = "any",
     without,
     around = swapped,
     change,
@@ -144,7 +147,7 @@ export async function balancedWorld(options: BalancedWorldOptions = {}) {
       return {
         ...plan,
         dns: { ...plan.dns, proxied: true },
-        security: { ...plan.security, httpAllowedFrom: "any" },
+        security: { ...plan.security, httpAllowedFrom: allowedFrom },
         scaling: ScalingSchema.parse({
           loadBalancer: {
             kind: without === "kind" || stage === "rollback" ? "edge" : "provider",

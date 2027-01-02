@@ -47,10 +47,10 @@ import {
   APP_COPY_PROXY_PORT,
   allocateLoadBalancerPrivateIps,
   balancerCheck,
-  mayHaveCanaryFront,
   type LoadBalancerStage,
   loadBalancerCertificateName,
   loadBalancerFacts,
+  mayHaveCanaryFront,
   siteHosts,
   usesManagedLoadBalancer,
 } from "@opscrew/iac-templates";
@@ -701,7 +701,7 @@ export async function detectLoadBalancerProbeCidr(
   deps: PhaseDeps,
   plan: DeployPlan,
   stage: LoadBalancerStage,
-  services: ProvisionServices,
+  services: Pick<ProvisionServices, "detectPublicIpv4">,
 ): Promise<string | undefined> {
   if (stage !== "prepare") return undefined;
   if (!isCloudProvider(plan.target.provider)) return undefined;

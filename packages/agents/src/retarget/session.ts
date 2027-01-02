@@ -52,6 +52,7 @@ import {
 import { serverAgentOf } from "../provision/agent";
 import { portainerCloudflare } from "../provision/credentials";
 import { setupThirdPartyEdge, type ThirdPartyEdgeSetup } from "../provision/edge-origin-token";
+import { detectLoadBalancerProbeCidr } from "../provision/load-balancer";
 import { recordedEdge, withCloudflareZone } from "../provision/render";
 import { planWhere } from "../runners/words";
 import {
@@ -80,6 +81,7 @@ import {
 } from "../shared";
 import { withAppliedWebPorts } from "../shared/provisioned-plan";
 import { oldSideTarget } from "./layouts";
+import { balancerStage } from "./lost-balancer";
 import type { CopiesRelease } from "./lost-balancer-steps";
 import {
   loadMoveServers,
@@ -406,6 +408,13 @@ export async function openSession(
   for (const key of [thirdPartyEdge, thirdPartyEdge?.dnsProvider]) {
     if (key !== undefined) env[key.envVar] = key.apiKey;
   }
+  // A balancer that is prepared lets this computer's address in for its check, as provision left it.
+  const stage = plan.retarget?.lost === undefined ? undefined : balancerStage(plan);
+  const probe =
+    stage === undefined
+      ? undefined
+      : await detectLoadBalancerProbeCidr(deps, plan, stage, services);
+  if (probe !== undefined) env.TF_VAR_lb_probe_cidrs = JSON.stringify([probe]);
   const dir = join(deps.paths.root, plan.infra.dir);
   // Read only when the local record lacks an address; `init` first where the state was copied.
   const servers =

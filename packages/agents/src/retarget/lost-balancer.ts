@@ -122,6 +122,9 @@ function attributesOf(planJson: unknown, address: string) {
 }
 
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+const BALANCER = "module.load_balancer.";
+/** A range of addresses that may reach the balancer, such as `192.0.2.0/24`: no target. */
+const isRange = (value: unknown): boolean => typeof value === "string" && value.includes("/");
 const isId = (value: unknown): value is string | number =>
   typeof value === "string" || typeof value === "number";
 
@@ -153,15 +156,18 @@ function touched(change: ResourceChange, planJson: unknown, bounds: BalancerBoun
   const read = attributesOf(planJson, change.address);
   if (read === undefined) return ["OpsCrew can't read what changes in it"];
   const { before, after, unknown } = read;
+  const idle = !bounds.serves && change.address.startsWith(BALANCER);
   return [...new Set([...Object.keys(before), ...Object.keys(after)])].filter((name) => {
     const was = before[name];
-    if (Array.isArray(was) && was.every(isId)) {
+    if (Array.isArray(was) && was.every(isId) && !(idle && was.every(isRange))) {
       const wholly = unknown[name] === true;
       const now = after[name];
       if (!wholly && same(was, now)) return false;
       const list = wholly ? undefined : Array.isArray(now) ? now : [];
       return !listKeepsServing(was, list, bounds);
     }
+    // Before the domain leads to the balancer, its own settings stop no visitor.
+    if (idle) return false;
     // A figure the provider computes anew is no change of OpsCrew's.
     return !same(was, after[name]) && unknown[name] !== true;
   });
@@ -188,7 +194,7 @@ export function balancerChange(
   if (serving !== undefined && action !== "create" && isServerResource(change)) {
     return `${serving} serves your visitors now`;
   }
-  const balancer = address.startsWith("module.load_balancer.");
+  const balancer = address.startsWith(BALANCER);
   if (!balancer && !address.startsWith("module.private_network.")) return undefined;
   const server = serverOfResource(address);
   if (server === APP_SERVER) return true;

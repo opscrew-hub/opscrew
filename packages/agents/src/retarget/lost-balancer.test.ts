@@ -65,6 +65,10 @@ describe.skipIf(!git || !SH_AVAILABLE)("a lost server behind its provider's load
     // The other server got the new database's address once the new one served.
     expect(w.redeployed).toEqual([release("a")]);
     expect(w.hosts.host(WEB2_IPV4)).toMatchObject({ app: true, marker: undefined });
+    // Only the balancer may use the app's port on the new server; the other one stays as it was.
+    const filters = (ip: string) => w.net.facts[ip]?.network?.filters.map(({ name }) => name) ?? [];
+    expect(filters(NEW)).toContain("lb-private");
+    expect(filters(WEB2_IPV4)).not.toContain("lb-private");
     const plan = await planOf(w);
     expect(plan.deployment.loadBalancer).toMatchObject({ id: "lb-42", stage: "active" });
     expect(await finish(w)).toMatchObject({ done: true });
@@ -153,6 +157,20 @@ describe.skipIf(!git || !SH_AVAILABLE)("a lost server behind its provider's load
       expect(await finish(w)).toMatchObject({ done: true });
     },
   );
+
+  it("keeps letting this computer check a balancer that is prepared", async () => {
+    const w = await world({ provider: "digitalocean", stage: "prepare", allowedFrom: "edge" });
+    w.services.detectPublicIpv4 = async () => "192.0.2.44";
+    const given = new Set<string | undefined>();
+    const { plan } = w.engine;
+    w.engine.plan = (dir, file, options) => {
+      // The read that proves the server gone changes nothing, so it needs no address.
+      if (options?.refreshOnly !== true) given.add(options?.env?.TF_VAR_lb_probe_cidrs);
+      return plan.call(w.engine, dir, file, options);
+    };
+    expect(await w.settle({ ...w.lose })).toMatchObject({ done: true });
+    expect([...given]).toEqual(['["192.0.2.44/32"]']);
+  });
 
   it("waits until the balancer calls the new server healthy, and goes on with the same command", async () => {
     const w = await world();

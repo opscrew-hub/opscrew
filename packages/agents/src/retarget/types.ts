@@ -61,6 +61,7 @@ export interface RetargetServices
       | "engine"
       | "cloudflare"
       | "tcpConnect"
+      | "detectPublicIpv4"
       | "remote"
       | "askEnv"
       | "askEnvBatch"

@@ -6,7 +6,7 @@
  * they need something on the new one. Each can stop and run again.
  */
 import { join } from "node:path";
-import type { RemoteExec } from "@opscrew/contracts";
+import type { LoadBalancerHealth, RemoteExec } from "@opscrew/contracts";
 import { errorText, listText, OpsCrewError, writeFileAtomic } from "@opscrew/core";
 import {
   APP_COPY_HEALTH_GATE_PORT,
@@ -16,7 +16,13 @@ import {
   loadBalancerHealthPortActive,
   RELEASE_RECORD,
 } from "@opscrew/iac-templates";
-import { APP_SERVER, type DeployPlan, requireWebProcess, servicesOn } from "@opscrew/plan-schema";
+import {
+  APP_SERVER,
+  type DeployPlan,
+  requireWebProcess,
+  servicesOn,
+  webServers,
+} from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
@@ -253,6 +259,25 @@ function checkedAt(plan: DeployPlan): { port: number; path: string; host: string
 }
 
 /**
+ * Whether the provider calls the new server healthy. Each names a target its own way: by the
+ * server's id, by its name in the plan, or by its private address, with or without the port. One
+ * that names them in no way OpsCrew knows has to call as many healthy as the plan has.
+ */
+export function newServerHealthy(
+  health: Pick<LoadBalancerHealth, "targets" | "allHealthy">,
+  server: { id: string | undefined; address: string | undefined },
+  servers: number,
+): boolean {
+  const names = new Set([server.id, server.address, APP_SERVER]);
+  const targets = health.targets.filter(
+    ({ targetId }) => names.has(targetId) || names.has(targetId.replace(/:\d+$/, "")),
+  );
+  if (targets.length > 0) return targets.every(({ healthy }) => healthy);
+  // A provider that reports the balancer as a whole names no server.
+  return health.allHealthy && (health.targets.length === 0 || health.targets.length >= servers);
+}
+
+/**
  * Waits until the new server takes its part of the visitors: the app answers there where the
  * balancer's check asks, and the provider calls it healthy, where it says so server by server. The
  * domain alone proves nothing, since the other servers answer there too. Returns what is wrong.
@@ -266,7 +291,7 @@ export async function awaitBalanced(session: MoveSession): Promise<string | unde
     allocateLoadBalancerPrivateIps(plan)?.[APP_SERVER] ??
     plan.deployment.privateNetwork?.servers[APP_SERVER];
   const server = serverOfProvider(await stateOutputs(session), moveProvider(plan.target));
-  const mine = new Set([server?.id, address].filter((each) => each !== undefined));
+  const servers = webServers(plan).length;
   const remote = remoteFor(
     deps,
     services,
@@ -287,13 +312,7 @@ export async function awaitBalanced(session: MoveSession): Promise<string | unde
         }
         if (api === undefined) return true;
         const health = await api.health(id);
-        const targets = health.targets.filter(({ targetId }) => mine.has(targetId));
-        // A provider that reports the balancer as a whole names no server.
-        const healthy =
-          targets.length > 0
-            ? targets.every((target) => target.healthy)
-            : health.targets.length === 0 && health.allHealthy;
-        if (healthy) return true;
+        if (newServerHealthy(health, { id: server?.id, address }, servers)) return true;
         problem = "the load balancer does not call the new server healthy yet";
       } catch (error) {
         problem = `the load balancer's health could not be read (${deps.redactor.redact(errorText(error))})`;

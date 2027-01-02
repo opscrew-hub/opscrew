@@ -5,6 +5,7 @@
 import type { ResourceChange } from "@opscrew/contracts";
 import { describe, expect, it } from "vitest";
 import { type BalancerBounds, balancerChange } from "./lost-balancer";
+import { newServerHealthy } from "./lost-balancer-steps";
 
 const BOUNDS: BalancerBounds = {
   serves: true,
@@ -110,6 +111,19 @@ describe("the plan for a new server behind the load balancer", () => {
     );
   });
 
+  it("may change who reaches a balancer that no visitor uses yet, and no target of it", () => {
+    const prepared = { ...BOUNDS, serves: false };
+    const sources = {
+      before: { allowed_cidrs: ["192.0.2.0/24", "198.51.100.7/32"], firewall: [{ allow: ["a"] }] },
+      after: { allowed_cidrs: ["192.0.2.0/24"], firewall: [{ allow: [] }] },
+    };
+    expect(list([5001, 5002, 5003], [5009, 5002, 5003], prepared, sources)).toBe(true);
+    expect(list([5001, 5002, 5003], [5009, 5002, 5003], BOUNDS, sources)).toBe(
+      "it changes the load balancer: allowed_cidrs, firewall",
+    );
+    expect(list([5001, 5002, 5003], [5009, 5002], prepared, sources)).toContain("targets");
+  });
+
   describe("with its servers in one list", () => {
     it("may put the new server in the lost one's place", () => {
       expect(list([5001, 5002, 5003], [5009, 5002, 5003])).toBe(true);
@@ -147,5 +161,40 @@ describe("the plan for a new server behind the load balancer", () => {
         "can't read what changes in it",
       );
     });
+  });
+});
+
+describe("whether the provider calls the new server healthy", () => {
+  const server = { id: "5009", address: "10.10.1.10" };
+  const says = (targets: Record<string, boolean>) =>
+    newServerHealthy(
+      {
+        allHealthy: Object.values(targets).every((healthy) => healthy),
+        targets: Object.entries(targets).map(([targetId, healthy]) => ({
+          targetId,
+          healthy,
+          status: healthy ? "UP" : "DOWN",
+        })),
+      },
+      server,
+      2,
+    );
+
+  it.each([
+    ["its id", "5009", "5002"],
+    ["its private address", "10.10.1.10", "10.10.1.11"],
+    ["that address with the port", "10.10.1.10:18090", "10.10.1.11:18090"],
+    ["its name in the plan", "app", "web2"],
+  ])("finds it by %s", (_what, mine, other) => {
+    expect(says({ [mine]: true, [other]: false })).toBe(true);
+    expect(says({ [mine]: false, [other]: true })).toBe(false);
+  });
+
+  it("without a name it knows, needs every server healthy", () => {
+    expect(says({ "target-1": true, "target-2": true })).toBe(true);
+    expect(says({ "target-1": true, "target-2": false })).toBe(false);
+    // The balancer doesn't have the new one yet.
+    expect(says({ "target-2": true })).toBe(false);
+    expect(says({})).toBe(true);
   });
 });
