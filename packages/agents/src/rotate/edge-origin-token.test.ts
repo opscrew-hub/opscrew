@@ -30,6 +30,7 @@ import {
   FakeEngine,
   FakeSecretStore,
   ScriptedApprovalHandler,
+  type TestPhaseDeps,
   withServerSecrets,
   writeFakeState,
 } from "../testing";
@@ -46,7 +47,10 @@ afterEach(async () => {
   }
 });
 
-async function makeDeps(approve: boolean, env: Record<string, string> = {}): Promise<PhaseDeps> {
+async function makeDeps(
+  approve: boolean,
+  env: Record<string, string> = {},
+): Promise<TestPhaseDeps> {
   const root = await mkdtemp(join(tmpdir(), "opscrew-edge-rotate-"));
   tempDirs.push(root);
   const deps = await createTestPhaseDeps({
