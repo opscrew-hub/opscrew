@@ -2,6 +2,7 @@ import type {
   FetchLike,
   GitPlatformChangeRequest,
   GitPlatformClient,
+  GitPlatformDeployKey,
   GitPlatformEnvironmentCapability,
   GitPlatformPipelineJob,
   GitPlatformPipelineRun,
@@ -12,7 +13,7 @@ import type {
   GitPlatformSecretOptions,
   ProviderRedactor,
 } from "@opscrew/contracts";
-import { OpsCrewError, Redactor, tokenRefused } from "@opscrew/core";
+import { ensureReadKey, OpsCrewError, Redactor, tokenRefused } from "@opscrew/core";
 import { z } from "zod";
 import { type ForgeFlavor, normalizeForgeHost } from "./remote";
 
@@ -65,6 +66,13 @@ const RunnersResponseSchema = z.union([
   z.array(RunnerSchema),
   z.object({ runners: z.array(RunnerSchema).optional() }),
 ]);
+/** `DeployKey`, the same in https://code.forgejo.org/swagger.v1.json and Gitea's v1_json.tmpl. */
+const DeployKeySchema = z.object({
+  id: z.number(),
+  title: z.string(),
+  key: z.string(),
+  read_only: z.boolean(),
+});
 const RunItemSchema = z.object({
   id: z.number(),
   status: z.string().optional(),
@@ -133,6 +141,10 @@ function toRepoInfo(repo: z.infer<typeof RepoSchema>): GitPlatformRepoInfo {
     visibility: repo.private ? "private" : "public",
     webUrl: repo.html_url,
   };
+}
+
+function toDeployKey(key: z.infer<typeof DeployKeySchema>): GitPlatformDeployKey {
+  return { id: key.id, title: key.title, key: key.key, readOnly: key.read_only };
 }
 
 function repoWebUrl(remote: GitPlatformRemote): string {
@@ -732,5 +744,47 @@ export class ForgejoGiteaClient implements GitPlatformClient {
   async deleteRunner(remote: GitPlatformRemote, id: number): Promise<void> {
     this.assertHost(remote);
     await this.request("DELETE", `${repoBase(remote)}/actions/runners/${id}`, undefined, [404]);
+  }
+
+  async deployKeys(remote: GitPlatformRemote): Promise<GitPlatformDeployKey[]> {
+    this.assertHost(remote);
+    const keys = new Map<number, GitPlatformDeployKey>();
+    // An instance may lower the page size, so only a page with nothing new is the last one.
+    for (let page = 1; ; page += 1) {
+      const { data } = await this.request(
+        "GET",
+        `${repoBase(remote)}/keys?page=${page}&limit=${PAGE}`,
+      );
+      const before = keys.size;
+      for (const key of this.parsePayload(z.array(DeployKeySchema), data, "deploy keys list")) {
+        keys.set(key.id, toDeployKey(key));
+      }
+      if (keys.size === before) return [...keys.values()];
+    }
+  }
+
+  async addReadKey(
+    remote: GitPlatformRemote,
+    input: { title: string; publicKey: string },
+  ): Promise<GitPlatformDeployKey> {
+    return ensureReadKey(input.publicKey, {
+      platform: this.displayName,
+      repository: remote.fullPath,
+      list: () => this.deployKeys(remote),
+      add: async () => {
+        const { data } = await this.request("POST", `${repoBase(remote)}/keys`, {
+          title: input.title,
+          key: input.publicKey,
+          read_only: true,
+        });
+        return toDeployKey(this.parsePayload(DeployKeySchema, data, "new deploy key"));
+      },
+      remove: (id) => this.removeDeployKey(remote, id),
+    });
+  }
+
+  async removeDeployKey(remote: GitPlatformRemote, id: number): Promise<void> {
+    this.assertHost(remote);
+    await this.request("DELETE", `${repoBase(remote)}/keys/${id}`, undefined, [404]);
   }
 }

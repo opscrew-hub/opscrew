@@ -141,6 +141,16 @@ export interface GitPlatformRunnerToken {
   runnerUuid?: string;
 }
 
+/** A deploy key: an SSH key that opens one repository, and nothing else of its owner's. */
+export interface GitPlatformDeployKey {
+  id: number;
+  title: string;
+  /** The public key as the platform keeps it: its type, its base64 body and maybe a comment. */
+  key: string;
+  /** False when the key can change the repository too. */
+  readOnly: boolean;
+}
+
 /** Unified platform API implemented by each git platform package. */
 export interface GitPlatformClient {
   whoAmI(): Promise<string>;
@@ -268,6 +278,24 @@ export interface GitPlatformClient {
     options?: { description?: string; labels?: readonly string[] },
   ): Promise<GitPlatformRunnerToken>;
   deleteRunner(remote: GitPlatformRemote, id: number): Promise<void>;
+
+  /**
+   * The repository's deploy keys, all of them. A platform has all three calls for deploy keys or none:
+   * none where an app's server can't be given a key that only reads this one repository
+   * (`noReadKey` in `@opscrew/plan-schema`).
+   */
+  deployKeys?(remote: GitPlatformRemote): Promise<GitPlatformDeployKey[]>;
+  /**
+   * Lets `publicKey` (an OpenSSH public key line) read the repository, under `title`, and answers the
+   * key; one that is there already is answered as it is.
+   * @throws OpsCrewError when the platform says that the key can write.
+   */
+  addReadKey?(
+    remote: GitPlatformRemote,
+    input: { title: string; publicKey: string },
+  ): Promise<GitPlatformDeployKey>;
+  /** Removes the deploy key `id`; one that is already gone is no error. */
+  removeDeployKey?(remote: GitPlatformRemote, id: number): Promise<void>;
 }
 
 /** Dependencies OpsCrew passes when constructing a git platform connector. */

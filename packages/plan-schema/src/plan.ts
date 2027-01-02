@@ -139,6 +139,7 @@ import { RUBY_BUILD_FIELDS, rubyBuildIssues } from "./ruby-runtime";
 import { RunnerLabelsSchema } from "./runner-labels";
 import { secretsOnServer, serverSecretsRefusals } from "./server-secrets";
 import { checkServiceVariablesUnique, serviceVariableEntries } from "./service-variables";
+import { SignedReleasesSchema, signedReleasesRefusals } from "./signed-releases";
 import { checkSingleWeb, SingleWebSchema } from "./single-web";
 import { StorageServerSchema } from "./storage-server";
 import {
@@ -1114,6 +1115,11 @@ export const EnvironmentSchema = z.strictObject({
    * serverSecretsRefusals} allows it.
    */
   secrets: z.enum(["environment", "prefixed", "server"]).optional(),
+  /**
+   * The server deploys by itself what one of these keys signed (feature 123, ADR 0048), only with
+   * `runner: none`. Absent: a release goes only through `opscrew release`.
+   */
+  signedReleases: SignedReleasesSchema.optional(),
   /** Set for a preview environment only: its previews' bounds, base name and seed. */
   previews: PreviewsSchema.optional(),
   /**
@@ -2394,6 +2400,11 @@ function checkEnvironment(
   } else if (secretsOnServer(plan)) {
     for (const message of serverSecretsRefusals(plan)) {
       ctx.addIssue({ code: "custom", path: ["environment", "secrets"], message });
+    }
+  }
+  if (environment.signedReleases !== undefined) {
+    for (const message of signedReleasesRefusals(plan)) {
+      ctx.addIssue({ code: "custom", path: ["environment", "signedReleases"], message });
     }
   }
   if (runner === "local" && provider !== "localhost") {

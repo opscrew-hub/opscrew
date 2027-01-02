@@ -88,6 +88,11 @@ export interface CicdHost {
    * have another limit, which OpsCrew doesn't see.
    */
   readonly jobMinutes: number;
+  /**
+   * Why an app's server can't be given a key of its own that only reads this repository, which it needs
+   * to pick up signed releases (`environment.signedReleases`); absent where OpsCrew adds one.
+   */
+  readonly noReadKey?: string;
   /** What a plan is refused with the platform's name, since only GitHub has it. */
   readonly refuses: readonly GitHubOnlyFeature[];
 }
@@ -189,6 +194,9 @@ export const CICD_HOSTS: Readonly<Record<CicdProvider, CicdHost>> = {
     // https://learn.microsoft.com/azure/devops/pipelines/process/phases (a private
     // project's free jobs end after 60 minutes)
     jobMinutes: 360,
+    // https://learn.microsoft.com/azure/devops/repos/git/use-ssh-keys-to-authenticate
+    noReadKey:
+      "an SSH key there belongs to a user's profile, so the server's key could do all that the user can",
     refuses: ["dataEncryption"],
   },
   "bitbucket-pipelines": {
@@ -208,6 +216,7 @@ export const CICD_HOSTS: Readonly<Record<CicdProvider, CicdHost>> = {
     kubernetes: false,
     // https://support.atlassian.com/bitbucket-cloud/docs/step-options/ (`max-time`)
     jobMinutes: 720,
+    noReadKey: "OpsCrew can't add the server's read-only key there yet",
     refuses: ["dataEncryption"],
   },
 };

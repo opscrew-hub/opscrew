@@ -96,6 +96,37 @@
           "type": "string",
           "enum": ["environment", "prefixed", "server"]
         },
+        "signedReleases": {
+          "type": "object",
+          "properties": {
+            "keys": {
+              "minItems": 1,
+              "maxItems": 20,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$"
+                  },
+                  "publicKey": {
+                    "type": "string"
+                  }
+                },
+                "required": ["name", "publicKey"],
+                "additionalProperties": false
+              }
+            },
+            "buildMemoryMb": {
+              "type": "integer",
+              "minimum": 512,
+              "maximum": 65536
+            }
+          },
+          "required": ["keys"],
+          "additionalProperties": false
+        },
         "previews": {
           "type": "object",
           "properties": {

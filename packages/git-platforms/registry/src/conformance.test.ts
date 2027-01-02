@@ -1,7 +1,7 @@
 import { GIT_PLATFORM_CONTRACT_VERSION } from "@opscrew/contracts";
 import { isForbidden } from "@opscrew/core";
 import { fakeFetch, fakeSecret } from "@opscrew/core/testing";
-import { DeployPlanSchema } from "@opscrew/plan-schema";
+import { CICD_HOSTS, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import {
   detectGitPlatform,
@@ -454,5 +454,144 @@ describe("publishing to a git platform (feature 102)", () => {
     await expect(gitea.create({ owner: "acme", name: "shop" })).rejects.toThrow(
       /no organisation acme/,
     );
+  });
+});
+
+/** Feature 123: each API's deploy keys, where a key that only reads one repository is possible. */
+const DEPLOY_KEYS = {
+  github: {
+    base: "https://api.github.com",
+    path: "/repos/acme/shop/keys",
+    asks: { read_only: true },
+    answer: (readOnly: boolean) => ({ read_only: readOnly }),
+  },
+  gitlab: {
+    base: "https://gitlab.com/api/v4",
+    path: "/projects/acme%2Fshop/deploy_keys",
+    asks: { can_push: false },
+    answer: (readOnly: boolean) => ({ can_push: !readOnly }),
+  },
+  forgejo: {
+    base: "https://codeberg.org/api/v1",
+    path: "/repos/acme/shop/keys",
+    asks: { read_only: true },
+    answer: (readOnly: boolean) => ({ read_only: readOnly }),
+  },
+  gitea: {
+    base: "https://gitea.com/api/v1",
+    path: "/repos/acme/shop/keys",
+    asks: { read_only: true },
+    answer: (readOnly: boolean) => ({ read_only: readOnly }),
+  },
+} as const;
+
+describe("a key that only reads the repository (feature 123)", () => {
+  const title = "opscrew shop-prod reads releases";
+  const publicKey = `ssh-ed25519 ${"A".repeat(68)}`;
+
+  /** The platform's client on a host with these deploy keys, which makes each new one `readOnly`. */
+  const on = (id: string, there: object[], readOnly = true) => {
+    const spec = DEPLOY_KEYS[id as keyof typeof DEPLOY_KEYS];
+    const platform = gitPlatform(id);
+    const keys = [...there];
+    const calls: { method: string; path: string; body: unknown }[] = [];
+    const { client } = platform.createConnector({
+      token: fakeSecret("generic-password", id),
+      host: platform.defaultHost,
+      fetch: async (url, init) => {
+        const { pathname, search } = new URL(String(url));
+        const path = `https://${new URL(String(url)).host}${pathname}`.slice(spec.base.length);
+        const method = init?.method ?? "GET";
+        const body = init?.body === undefined ? undefined : JSON.parse(String(init.body));
+        calls.push({ method, path, body });
+        const json = (data: unknown, status = 200) =>
+          new Response(JSON.stringify(data), { status });
+        if (method === "GET" && path === spec.path) {
+          return json(/[?&]page=([2-9])/.test(search) ? [] : keys);
+        }
+        if (method === "POST" && path === spec.path) {
+          const key = { id: 42, title: body.title, key: body.key, ...spec.answer(readOnly) };
+          keys.push(key);
+          return json(key, 201);
+        }
+        const gone = keys.findIndex((key) => path === `${spec.path}/${(key as { id: number }).id}`);
+        if (method === "DELETE" && gone >= 0) {
+          keys.splice(gone, 1);
+          return new Response(null, { status: 204 });
+        }
+        return json({ message: "Not Found" }, 404);
+      },
+    });
+    if (!client?.deployKeys || !client.addReadKey || !client.removeDeployKey) {
+      throw new Error(`${id} has no deploy keys`);
+    }
+    const remote = {
+      host: platform.defaultHost,
+      owner: "acme",
+      repo: "shop",
+      fullPath: "acme/shop",
+    };
+    return {
+      spec,
+      keys,
+      calls,
+      displayName: platform.displayName,
+      list: () => client.deployKeys?.(remote),
+      add: () => client.addReadKey?.(remote, { title, publicKey }),
+      remove: (key: number) => client.removeDeployKey?.(remote, key),
+    };
+  };
+
+  it("is there exactly where a plan may have signed releases", () => {
+    for (const platform of GIT_PLATFORMS) {
+      const { client } = platform.createConnector({
+        token: "x",
+        fetch: async () => new Response(),
+      });
+      const has = platform.id in DEPLOY_KEYS;
+      for (const call of ["deployKeys", "addReadKey", "removeDeployKey"] as const) {
+        expect(client?.[call] !== undefined, `${platform.id} ${call}`).toBe(has);
+      }
+      const host = Object.values(CICD_HOSTS).find((row) => row.platformId === platform.id);
+      expect(host?.noReadKey === undefined, platform.id).toBe(has);
+    }
+  });
+
+  it.each(Object.keys(DEPLOY_KEYS))("%s: is added, found again and removed", async (id) => {
+    const { spec, calls, keys, list, add, remove } = on(id, []);
+    const key = { id: 42, title, key: publicKey, readOnly: true };
+    expect(await add()).toEqual(key);
+    expect(calls.filter((call) => call.method === "POST")).toEqual([
+      { method: "POST", path: spec.path, body: { title, key: publicKey, ...spec.asks } },
+    ]);
+    expect(await list()).toEqual([key]);
+    // The host may keep the key's comment; the key is the same.
+    Object.assign(keys[0] ?? {}, { key: `${publicKey} root@server` });
+    expect(await add()).toMatchObject({ id: 42, readOnly: true });
+    expect(calls.filter((call) => call.method === "POST")).toHaveLength(1);
+    await remove(42);
+    expect(await list()).toEqual([]);
+    await remove(42);
+  });
+
+  it.each(Object.keys(DEPLOY_KEYS))("%s: never leaves one that can write", async (id) => {
+    const made = on(id, [], false);
+    await expect(made.add()).rejects.toMatchObject({
+      code: "PROVIDER_ERROR",
+      message: expect.stringContaining("can write"),
+    });
+    expect(made.keys).toEqual([]);
+
+    const spec = DEPLOY_KEYS[id as keyof typeof DEPLOY_KEYS];
+    const mine = { id: 7, title: "mine", key: publicKey, ...spec.answer(false) };
+    const there = on(id, [mine]);
+    expect(await there.list()).toEqual([{ id: 7, title: "mine", key: publicKey, readOnly: false }]);
+    await expect(there.add()).rejects.toMatchObject({
+      message: expect.stringContaining('The deploy key "mine" of acme/shop'),
+      hint: expect.stringContaining(there.displayName),
+    });
+    // It is the user's, so only they take it away.
+    expect(there.keys).toHaveLength(1);
+    expect(there.calls.every((call) => call.method === "GET")).toBe(true);
   });
 });

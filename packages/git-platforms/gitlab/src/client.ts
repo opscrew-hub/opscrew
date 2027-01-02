@@ -2,6 +2,7 @@ import type {
   FetchLike,
   GitPlatformChangeRequest,
   GitPlatformClient,
+  GitPlatformDeployKey,
   GitPlatformEnvironmentCapability,
   GitPlatformEnvironmentProbeOptions,
   GitPlatformPipelineJob,
@@ -14,7 +15,7 @@ import type {
   GitPlatformSetSecretResult,
   ProviderRedactor,
 } from "@opscrew/contracts";
-import { OpsCrewError, Redactor, tokenRefused } from "@opscrew/core";
+import { ensureReadKey, OpsCrewError, Redactor, tokenRefused } from "@opscrew/core";
 import { z } from "zod";
 
 const UserSchema = z.looseObject({ username: z.string().min(1) });
@@ -75,6 +76,13 @@ export function isGitLabMaskable(value: string): boolean {
 }
 
 const JobSchema = z.object({ name: z.string(), status: z.string() });
+/** https://docs.gitlab.com/api/deploy_keys/ */
+const DeployKeySchema = z.looseObject({
+  id: z.number(),
+  title: z.string(),
+  key: z.string(),
+  can_push: z.boolean(),
+});
 
 function mapPipelineStatus(status: string): GitPlatformPipelineRun["status"] {
   switch (status) {
@@ -111,6 +119,10 @@ function toPipelineRun(p: z.infer<typeof PipelineSchema>): GitPlatformPipelineRu
     ...(p.sha !== undefined ? { sha: p.sha } : {}),
     ...(p.created_at !== undefined ? { createdAt: p.created_at } : {}),
   };
+}
+
+function toDeployKey(key: z.infer<typeof DeployKeySchema>): GitPlatformDeployKey {
+  return { id: key.id, title: key.title, key: key.key, readOnly: !key.can_push };
 }
 
 function toRepoInfo(project: z.infer<typeof ProjectSchema>): GitPlatformRepoInfo {
@@ -807,5 +819,55 @@ export class GitLabClient implements GitPlatformClient {
       host: remote.host,
       ok: [404],
     });
+  }
+
+  async deployKeys(remote: GitPlatformRemote): Promise<GitPlatformDeployKey[]> {
+    const what = `list the deploy keys of ${remote.fullPath}`;
+    const keys: GitPlatformDeployKey[] = [];
+    for (let page = 1; ; page += 1) {
+      const { json } = await this.#request(
+        "GET",
+        `/projects/${this.#project(remote)}/deploy_keys?per_page=${PAGE}&page=${page}`,
+        what,
+        { host: remote.host },
+      );
+      const found = this.#parse(z.array(DeployKeySchema), json, what);
+      keys.push(...found.map(toDeployKey));
+      if (found.length < PAGE) return keys;
+    }
+  }
+
+  async addReadKey(
+    remote: GitPlatformRemote,
+    input: { title: string; publicKey: string },
+  ): Promise<GitPlatformDeployKey> {
+    return ensureReadKey(input.publicKey, {
+      platform: "GitLab",
+      repository: remote.fullPath,
+      list: () => this.deployKeys(remote),
+      add: async () => {
+        const what = `add a deploy key to ${remote.fullPath}`;
+        const { json } = await this.#request(
+          "POST",
+          `/projects/${this.#project(remote)}/deploy_keys`,
+          what,
+          {
+            host: remote.host,
+            body: { title: input.title, key: input.publicKey, can_push: false },
+          },
+        );
+        return toDeployKey(this.#parse(DeployKeySchema, json, what));
+      },
+      remove: (id) => this.removeDeployKey(remote, id),
+    });
+  }
+
+  async removeDeployKey(remote: GitPlatformRemote, id: number): Promise<void> {
+    await this.#request(
+      "DELETE",
+      `/projects/${this.#project(remote)}/deploy_keys/${id}`,
+      `remove the deploy key ${id} of ${remote.fullPath}`,
+      { host: remote.host, ok: [404] },
+    );
   }
 }

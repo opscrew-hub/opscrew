@@ -393,6 +393,14 @@ export {
   ServiceVariablesSchema,
   serviceVariableNames,
 } from "./service-variables";
+export {
+  SIGNING_KEY_TYPES,
+  type SignedReleases,
+  SignedReleasesSchema,
+  type SigningKey,
+  signedReleasesRefusals,
+  signingKeyBody,
+} from "./signed-releases";
 export { type SingleWebRefusal, SingleWebSchema, singleWebRefusal } from "./single-web";
 export { type StorageServer, StorageServerSchema } from "./storage-server";
 export {
