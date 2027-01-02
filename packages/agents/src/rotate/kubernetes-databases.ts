@@ -29,6 +29,7 @@ import {
   k8sPasswordsSecret,
   k8sReleaseSecretName,
   k8sTunnelSecretName,
+  kubernetesDatabaseFacts,
   kubernetesTarget,
   releaseVariables,
   renderPasswordsJob,
@@ -224,7 +225,7 @@ async function secretsWith(
 }
 
 /** What the approval says besides the cluster's plan. */
-function steps(
+export function rotationSteps(
   plan: DeployPlan,
   services: readonly PlanService[],
   side: keyof ValuePair,
@@ -233,9 +234,17 @@ function steps(
   const { namespace } = kubernetesTarget(plan);
   const names = listText(services.map(({ name }) => name));
   const { passwords } = SIDE_WORDS[side];
+  const inClear = services
+    .filter((service) => kubernetesDatabaseFacts(service).loginsInClear === true)
+    .map(({ name }) => name);
   return [
     `${services.map((service) => `${serviceSpec(service.kind).title} ${service.name}`).join(", ")}: the ${passwords} come in three steps.`,
-    `1. A Job in namespace "${namespace}" logs in to ${names} and sets the ${passwords}, all of a database's at once. If it fails, the database keeps the ones it has. It reads them from a Secret of its own; both are deleted after step 2, and stay if it stops before.`,
+    `1. A Job in namespace "${namespace}" logs in to ${names} and sets the ${passwords}. If it fails, the database keeps the ones it has; one cut off in the middle may have some of the others, and the command goes on from there. It reads them from a Secret of its own; both are deleted after step 2, and stay if it stops before.`,
+    ...(inClear.length === 0
+      ? []
+      : [
+          `   A login to ${listText(inClear)} sends the password as it is over the cluster's network, which isn't encrypted: the Job's do, as the app's own do each time they connect.`,
+        ]),
     `2. The namespace's Secrets get the ${passwords}.`,
     "3. The app's pods are replaced one after another and start with them.",
     ...(side === "new" ? [`Then ${recoveryCopyText(plan)}`] : []),
@@ -393,7 +402,7 @@ export async function rotateKubernetesDatabases(
   // Kept before the approval, so a run approved by the hash shown has the same values.
   await keepPendingRotation(deps, pending);
   const details = deps.redactor.redact(
-    [...steps(plan, services, side, again), describeK8sPlan(planned, plan)].join("\n"),
+    [...rotationSteps(plan, services, side, again), describeK8sPlan(planned, plan)].join("\n"),
   );
   deps.reporter.info(details);
   const approval = await deps.approvals.request({

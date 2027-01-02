@@ -75,6 +75,7 @@ import {
 import type { ApprovalDecision, ApprovalHandler, ApprovalRequest, Clock } from "@opscrew/contracts";
 import {
   approvalDecision,
+  errorText,
   exists,
   isPlanHash,
   listText,
@@ -780,7 +781,9 @@ async function rotateInCluster(
       );
     } catch (error) {
       // The databases have their new passwords all the same.
-      await propose();
+      await propose().catch((other: unknown) =>
+        deps.reporter.warn(deps.redactor.redact(errorText(other))),
+      );
       throw error;
     }
   }

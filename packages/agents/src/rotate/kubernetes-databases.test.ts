@@ -6,6 +6,7 @@
 import { readFile, rm, writeFile } from "node:fs/promises";
 import type { ApprovalRequest } from "@opscrew/contracts";
 import { findExecutable } from "@opscrew/core";
+import type { PlanService } from "@opscrew/plan-schema";
 import { beforeEach, describe, expect, it } from "vitest";
 import { k8sPlanFile } from "../provision/kubernetes-client";
 import { runProvision } from "../provision/run";
@@ -21,7 +22,7 @@ import {
   testKubernetesPlan,
 } from "../testing";
 import { rotateKubernetesSecrets } from "./kubernetes";
-import { rotateKubernetesDatabases } from "./kubernetes-databases";
+import { rotateKubernetesDatabases, rotationSteps } from "./kubernetes-databases";
 import { pendingRotationFile, readPendingRotation } from "./values-pending";
 
 type Values = Record<string, string>;
@@ -180,6 +181,18 @@ const STOPS: [string, Match][] = [
   ["before the release's Secret", writes("secrets/shop-release-env")],
   ["before the app's pods", writes("deployments/shop-web")],
 ];
+
+describe("the approval of new passwords", () => {
+  it("says of a database that its logins send the password unencrypted, and of no other", () => {
+    const [database] = plan.services;
+    if (database === undefined) throw new Error("The plan has no database.");
+    const said = (services: PlanService[]) =>
+      rotationSteps(plan, services, "new", "opscrew rotate").join("\n");
+    const cache = { ...database, name: "cache", kind: "valkey" } as PlanService;
+    expect(said([database, cache])).toContain("A login to cache sends the password as it is");
+    expect(said([database])).not.toContain("sends the password");
+  });
+});
 
 describe.skipIf(!findExecutable("git"))("rotating a database's password in the cluster", () => {
   let app: Awaited<ReturnType<typeof rotating>>;
