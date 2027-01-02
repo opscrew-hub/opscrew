@@ -5,6 +5,7 @@
  * first: its own kamal-proxy answers the balancer's check with an error until the balancer stopped
  * sending, and the other servers serve meanwhile. Nothing asks the provider anything.
  */
+import { goesOnAlone } from "@opscrew/core";
 import {
   APP_SERVER,
   BALANCER_CHECK_PATH,
@@ -123,6 +124,13 @@ export function canaryFrontLines(
     `for id in $_front_ids; do _front_has="$(docker inspect --format '{{index .Config.Labels "${CANARY_FRONT_LABEL}"}}' "$id")"; done`,
     "_front_left=0",
     'if [ "$_front_want" != "$_front_has" ]; then',
+    // Between the old container and the new one nobody answers the balancer here: a lost connection
+    // must not leave it so (#671).
+    ...goesOnAlone(
+      `echo ${shellQuote(`What answers the load balancer on the server ${server} changes: from here on this goes on to its end, also when the connection is lost.`)}`,
+      ".start.said",
+      7,
+    ).map((line) => `  ${line}`),
     ...(bind === undefined
       ? []
       : [
