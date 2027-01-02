@@ -117,6 +117,7 @@ export class GitHubPlatformClient implements GitPlatformClient {
       title: pr.title ?? "",
       head: pr.head ?? head,
       base: pr.base ?? base ?? "",
+      ...(pr.body !== undefined ? { body: pr.body } : {}),
     };
   }
 

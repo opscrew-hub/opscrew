@@ -85,6 +85,13 @@ export const definition: GitPlatformDefinition = {
     tokenFixHint:
       "Set GITHUB_TOKEN (or run `gh auth login`) with Contents, Pull requests, Actions, Secrets and Workflows permissions on this repository.",
   },
+  changeRequestText: {
+    maxLength: 65_536,
+    undocumented:
+      'GitHub documents no limit; its API refuses more: "body is too long (maximum is 65536 characters)".',
+    comments: "html",
+    folds: true,
+  },
   parseRemote: (url) => parseGitHubRemote(url),
   containerImage: githubContainerImage,
   resolveToken: resolveGitHubToken,

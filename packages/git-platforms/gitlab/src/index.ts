@@ -144,6 +144,8 @@ export const definition: GitPlatformDefinition = {
     tokenFixHint:
       "Set GITLAB_TOKEN (with `api` scope; add `create_runner` for a self-hosted runner) or run `glab auth login`.",
   },
+  // https://docs.gitlab.com/api/merge_requests/ ("Limited to 1,048,576 characters").
+  changeRequestText: { maxLength: 1_048_576, comments: "html", folds: true },
   planning: { hostVariable: "GITLAB_HOST", rootPipeline: true, promotesNothing: true },
   runs: {
     wholeRepository: true,

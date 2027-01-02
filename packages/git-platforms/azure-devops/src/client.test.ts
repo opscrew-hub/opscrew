@@ -183,8 +183,11 @@ describe("AzureDevOpsClient requests", () => {
       title: "Deploy",
       description: "Adds the pipeline.",
     });
-    expect(await client.findOpenChangeRequest(remote, "opscrew/deploy", "main")).toEqual(created);
-    const find = api.calls.at(-1);
+    expect(await client.findOpenChangeRequest(remote, "opscrew/deploy", "main")).toEqual({
+      ...created,
+      body: "Adds the pipeline.",
+    });
+    const find = api.calls.at(-2);
     expect(find?.query.get("searchCriteria.status")).toBe("active");
     expect(find?.query.get("searchCriteria.sourceRefName")).toBe("refs/heads/opscrew/deploy");
     const updated = await client.updateChangeRequest(remote, created.number, {
@@ -194,6 +197,26 @@ describe("AzureDevOpsClient requests", () => {
     expect(updated.title).toBe("Deploy v2");
     expect(api.calls.at(-1)?.method).toBe("PATCH");
     expect(api.calls.at(-1)?.body).toEqual({ title: "Deploy v2", description: "Again." });
+  });
+
+  it("reads a pull request's whole text, never a list's shortened one, and says when it can't", async () => {
+    const { api, client } = setup();
+    const body = "a".repeat(1_500);
+    const { number } = await client.createChangeRequest(remote, {
+      title: "Deploy",
+      body,
+      head: "opscrew/deploy",
+      base: "main",
+    });
+    expect((await client.findOpenChangeRequest(remote, "opscrew/deploy"))?.body).toBe(body);
+    const pull = api.state.pullRequests[0];
+    if (pull === undefined) throw new Error("no pull request");
+    Object.assign(pull, { description: undefined });
+    expect((await client.findOpenChangeRequest(remote, "opscrew/deploy"))?.body).toBe("");
+    api.reply(`GET /Shop/_apis/git/repositories/web/pullrequests/${number}`, { status: 404 });
+    const unread = await client.findOpenChangeRequest(remote, "opscrew/deploy");
+    expect(unread).toMatchObject({ number, title: "Deploy" });
+    expect(unread).not.toHaveProperty("body");
   });
 
   it("uses the preview versions only where plan D2 says", async () => {

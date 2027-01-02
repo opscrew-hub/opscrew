@@ -38,6 +38,7 @@ const PullSchema = z.object({
   number: z.number(),
   html_url: z.string().min(1),
   title: z.string(),
+  body: z.string().nullable().optional(),
   head: z.object({ ref: z.string().optional(), label: z.string().optional() }).optional(),
   base: z.object({ ref: z.string().optional() }).optional(),
 });
@@ -367,6 +368,7 @@ export class ForgejoGiteaClient implements GitPlatformClient {
       title: match.title,
       head: match.head?.ref ?? head,
       base: match.base?.ref ?? base ?? "",
+      ...(match.body !== undefined ? { body: match.body ?? "" } : {}),
     };
   }
 

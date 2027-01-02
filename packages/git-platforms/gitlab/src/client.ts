@@ -31,6 +31,7 @@ const MergeRequestSchema = z.looseObject({
   iid: z.number(),
   web_url: z.string(),
   title: z.string(),
+  description: z.string().nullable().optional(),
   source_branch: z.string(),
   target_branch: z.string(),
 });
@@ -347,6 +348,7 @@ export class GitLabClient implements GitPlatformClient {
       title: first.title,
       head: first.source_branch,
       base: first.target_branch,
+      ...(first.description !== undefined ? { body: first.description ?? "" } : {}),
     };
   }
 

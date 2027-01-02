@@ -78,6 +78,7 @@ const RepoSchema = z.looseObject({
 const PullRequestSchema = z.looseObject({
   id: z.number(),
   title: z.string(),
+  description: z.string().nullable().optional(),
   links: z
     .looseObject({
       html: z.looseObject({ href: z.string().min(1) }).optional(),
@@ -441,6 +442,7 @@ export class BitbucketClient implements GitPlatformClient {
       title: match.title,
       head: match.source?.branch?.name ?? head,
       base: match.destination?.branch?.name ?? base ?? "",
+      ...(match.description !== undefined ? { body: match.description ?? "" } : {}),
     };
   }
 

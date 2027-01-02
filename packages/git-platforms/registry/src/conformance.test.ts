@@ -259,6 +259,77 @@ describe("@opscrew/git-platforms registry conformance", () => {
     });
   });
 
+  it("knows of each platform what a change request's text may be", () => {
+    const facts = GIT_PLATFORMS.map(({ id, changeRequestText }) => [
+      id,
+      changeRequestText.maxLength,
+      changeRequestText.undocumented === undefined ? "documented" : "undocumented",
+      changeRequestText.comments,
+      changeRequestText.folds ? "folds" : "no folds",
+    ]);
+    expect(facts).toEqual([
+      ["github", 65_536, "undocumented", "html", "folds"],
+      ["gitlab", 1_048_576, "documented", "html", "folds"],
+      ["forgejo", 65_536, "undocumented", "html", "folds"],
+      ["gitea", 65_536, "undocumented", "html", "folds"],
+      ["azure-devops", 4_000, "documented", "html", "no folds"],
+      ["bitbucket", 32_768, "undocumented", "reference", "no folds"],
+    ]);
+  });
+
+  it("reads an open change request's whole text on every platform, and says when it isn't there", async () => {
+    for (const platform of GIT_PLATFORMS) {
+      const owner = platform.id === "azure-devops" ? "acme/Shop" : "acme";
+      const remote = {
+        host: platform.defaultHost,
+        owner,
+        repo: "shop",
+        fullPath: `${owner}/shop`,
+      };
+      const find = async (text: object) => {
+        // Every platform's own names for the same things: each client takes the ones it knows.
+        const pull = {
+          ...{ number: 7, iid: 7, id: 7, pullRequestId: 7, title: "Deploy" },
+          ...{ html_url: "https://git.example/7", web_url: "https://git.example/7" },
+          ...{ source_branch: "opscrew/deploy", target_branch: "main" },
+          ...{ sourceRefName: "refs/heads/opscrew/deploy", targetRefName: "refs/heads/main" },
+          head: { ref: "opscrew/deploy" },
+          base: { ref: "main" },
+          source: { branch: { name: "opscrew/deploy" } },
+          destination: { branch: { name: "main" } },
+          ...text,
+        };
+        const repo = {
+          ...{ id: "1", name: "shop", webUrl: "https://git.example/shop" },
+          project: { id: "1", name: "Shop" },
+        };
+        const list = platform.id === "azure-devops" || platform.id === "bitbucket";
+        const { client } = platform.createConnector({
+          token: "the-token",
+          host: platform.defaultHost,
+          remote,
+          fetch: async (url) => {
+            const one = { ...pull, repository: repo };
+            const many = list ? { value: [one], values: [one] } : [one];
+            if (/\/7(\?|$)/.test(String(url))) return new Response(JSON.stringify(one));
+            return new Response(
+              JSON.stringify(/pull|merge_requests/.test(String(url)) ? many : repo),
+            );
+          },
+        });
+        return client?.findOpenChangeRequest(remote, "opscrew/deploy", "main");
+      };
+      const whole = "What changes\n".repeat(200);
+      expect(await find({ body: whole, description: whole }), platform.id).toMatchObject({
+        number: 7,
+        body: whole,
+      });
+      expect((await find({ body: null, description: null }))?.body, platform.id).toBe("");
+      if (platform.id === "azure-devops") continue; // It leaves an empty one out.
+      expect(await find({}), platform.id).not.toHaveProperty("body");
+    }
+  });
+
   it("throws INVALID_INPUT for unknown platform or CI/CD provider ids", () => {
     expect(() => gitPlatform("unknown")).toThrow(/does not support the git platform "unknown"/);
     expect(() => gitPlatformByCicdProvider("unknown-ci")).toThrow(

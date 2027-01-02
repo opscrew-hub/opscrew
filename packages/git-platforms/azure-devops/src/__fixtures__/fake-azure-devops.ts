@@ -205,7 +205,13 @@ export function fakeAzureDevOps(options: { base: string; project: string }) {
             (q.get("searchCriteria.targetRefName") === null ||
               pr.targetRefName === q.get("searchCriteria.targetRefName")),
         );
-        return { body: list(found.map((pr) => ({ ...pr, repository: state.repo }))) };
+        // A list has only the start of a description.
+        const shown = ({ description, ...pr }: (typeof found)[number]) => ({
+          ...pr,
+          ...(description ? { description: description.slice(0, 400) } : {}),
+          repository: state.repo,
+        });
+        return { body: list(found.map(shown)) };
       }
       if (method === "POST") {
         const pr = {
@@ -220,9 +226,10 @@ export function fakeAzureDevOps(options: { base: string; project: string }) {
         return { status: 201, body: { ...pr, repository: state.repo } };
       }
     }
-    if ((m = /^\/git\/repositories\/([^/]+)\/pullrequests\/(\d+)$/.exec(p)) && method === "PATCH") {
+    if ((m = /^\/git\/repositories\/([^/]+)\/pullrequests\/(\d+)$/.exec(p))) {
       const pr = state.pullRequests.find((x) => x.pullRequestId === Number(m?.[2]));
       if (!pr) return { status: 404 };
+      if (method === "GET") return { body: { ...pr, repository: state.repo } };
       Object.assign(pr, { title: b.title, description: b.description });
       return { body: { ...pr, repository: state.repo } };
     }
