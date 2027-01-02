@@ -122,14 +122,9 @@ export function removeBuildLines(plan: DeployPlan): string[] {
  */
 const HIDE_SECRETS = [
   "hide_secrets() {",
+  // The longest first: a short one within a long one would leave the rest of it.
+  `  _hidden="$(awk '{ sub(/\\r$/, "") } length($0) >= ${MIN_MASKED_LENGTH} { print length($0) "\\t" $0 }' "$BUILD_SECRETS_DIR"/* 2> /dev/null | sort -rn | cut -f 2-)"`,
   "  set -f",
-  "  _hidden=",
-  '  for _secret_file in $(ls "$BUILD_SECRETS_DIR" 2> /dev/null); do',
-  '    while IFS= read -r _secret || [ -n "$_secret" ]; do',
-  `      _secret="\${_secret%"$(printf '\\r')"}"`,
-  `      if [ "\${#_secret}" -ge ${MIN_MASKED_LENGTH} ]; then _hidden="$_hidden$_secret$_newline"; fi`,
-  '    done < "$BUILD_SECRETS_DIR/$_secret_file"',
-  "  done",
   '  while IFS= read -r _line || [ -n "$_line" ]; do',
   '    IFS="$_newline"',
   "    for _secret in $_hidden; do",
@@ -174,8 +169,8 @@ export function serverBuildLines(
   const need = memoryMb + BUILD_RESERVE_MB;
   const build = `docker buildx build --builder ${builder} --platform ${platform} --pull --load --provenance=false --progress=plain -f "$_dockerfile" "$@" --label ${label} --tag ${tag} "$_context"`;
   const failed = [
-    // The kernel ends the build's process, or the builder itself, which then starts again and counts
-    // from nothing: Docker's events tell of both.
+    // The kernel ends the build's process, or the builder itself, which then can't be asked any more:
+    // Docker's events tell of both.
     `_memory="$(docker exec ${container} cat /sys/fs/cgroup/memory.events 2> /dev/null || true)"`,
     `_ended="$(docker events --since "$_began" --until "$(($(date +%s) + 2))" --filter container=${container} --filter event=oom --filter event=die --format '{{.Action}}={{index .Actor.Attributes "exitCode"}}' 2> /dev/null || true)"`,
     'case "$_memory $_ended" in',

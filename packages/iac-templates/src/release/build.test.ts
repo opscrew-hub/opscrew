@@ -233,6 +233,8 @@ describe.skipIf(!POSIX)("the server's shell", () => {
     inFolder((folder) => {
       const value = ["a*b c", "x".repeat(20), "abc"].join("\r\n");
       writeFileSync(join(folder, "NPM_TOKEN"), value);
+      // Part of it is another secret.
+      writeFileSync(join(folder, "A_SHORT_ONE"), "xxxx\n");
       const log = `1 a*b c a*b c.\n2 \\n %s ${"x".repeat(25)}\n  3 abc aXb c\n4 end`;
       const shown = sh(
         [...lines.split("\n"), `BUILD_SECRETS_DIR=${folder}`, 'printf "%s" "$LOG" | hide_secrets'],
@@ -241,7 +243,7 @@ describe.skipIf(!POSIX)("the server's shell", () => {
       );
       expect(shown.stderr).toBe("");
       // A line of three characters would hide parts of every other one.
-      expect(shown.stdout).toBe("1 *** ***.\n2 \\n %s ***xxxxx\n  3 abc aXb c\n4 end\n");
+      expect(shown.stdout).toBe("1 *** ***.\n2 \\n %s ******x\n  3 abc aXb c\n4 end\n");
     });
   });
 

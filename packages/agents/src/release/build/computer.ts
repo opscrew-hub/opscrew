@@ -5,7 +5,13 @@
 import { appendFile, mkdir, realpath, stat } from "node:fs/promises";
 import { join, sep } from "node:path";
 import { OpsCrewError } from "@opscrew/core";
-import { buildTag, NOT_SCANNED, releaseBuild, scanArchiveArgs } from "@opscrew/iac-templates";
+import {
+  buildTag,
+  MIN_MASKED_LENGTH,
+  NOT_SCANNED,
+  releaseBuild,
+  scanArchiveArgs,
+} from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../../context";
 import type { Commits } from "../commit";
@@ -14,6 +20,19 @@ import { archivedImageIds } from "./archive";
 import type { BuildInputs } from "./values";
 
 const HOUR_MS = 60 * 60_000;
+
+/**
+ * Replaces each line of the secrets in `line`, as the server does in its build's log: a build can print
+ * the secrets it gets, and a value of several lines one at a time.
+ */
+function maskSecrets(values: readonly string[]): (line: string) => string {
+  const hidden = values
+    .flatMap((value) => value.split(/\r?\n/))
+    .filter((line) => line.length >= MIN_MASKED_LENGTH)
+    // A short one within a long one would leave the rest of it.
+    .sort((a, b) => b.length - a.length);
+  return (line) => hidden.reduce((shown, secret) => shown.replaceAll(secret, "***"), line);
+}
 
 /** An image this computer built, saved to be sent. */
 export interface BuiltImage {
@@ -68,13 +87,16 @@ export async function buildOnComputer(
   }
   if (build.seal.length > 0) await appendFile(dockerfile, `\n${build.seal.join("\n")}\n`);
 
+  const mask = maskSecrets(Object.values(inputs.secret));
   const docker = (args: readonly string[], env: Record<string, string> = {}, shown = false) =>
     deps.runner.run("docker", args, {
       env: { ...deps.env, ...env },
       timeoutMs: 6 * HOUR_MS,
-      // A build can print the secrets it gets.
       ...(shown
-        ? { onLine: (line: string) => deps.reporter.info(harmless(deps.redactor.redact(line))) }
+        ? {
+            onLine: (line: string) =>
+              deps.reporter.info(harmless(deps.redactor.redact(mask(line)))),
+          }
         : {}),
     });
   const failed = (what: string, detail: string, hint: string) =>
