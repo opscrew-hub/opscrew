@@ -538,6 +538,8 @@ describe.each(HOSTS)("an app deployed from $name", (host) => {
   });
 
   it("refuses to rotate what exists only for a repository on GitHub, and says why (#775)", () => {
+    // Only GitLab's pipeline runs previews.
+    const previews = planOn(host).cicd.provider === "gitlab-ci";
     const refused = (what: { kind: string; name?: string }) => {
       try {
         requireRotationOnGitHub(planOn(host), what, "");
@@ -549,6 +551,7 @@ describe.each(HOSTS)("an app deployed from $name", (host) => {
     for (const what of [
       { kind: "key", name: "check-key" },
       { kind: "key", name: "unlock-key" },
+      ...(previews ? [] : [{ kind: "key", name: "preview-key" }]),
       { kind: "data-key" },
       { kind: "preview-token" },
       { kind: "token", name: "github" },
@@ -566,8 +569,8 @@ describe.each(HOSTS)("an app deployed from $name", (host) => {
     for (const what of [
       { kind: "services" },
       { kind: "key", name: "deploy-key" },
-      // Refused where the environment has no previews, on any host (`requireKey`).
-      { kind: "key", name: "preview-key" },
+      // Refused where the environment has no previews (`requireKey`).
+      ...(previews ? [{ kind: "key", name: "preview-key" }] : []),
       { kind: "access-token" },
       { kind: "edge-origin-token" },
       { kind: "storage-links" },

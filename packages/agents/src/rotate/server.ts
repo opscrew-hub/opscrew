@@ -143,6 +143,8 @@ const noEncryption = (host: string) =>
 const ONLY_ON_GITHUB: Readonly<Record<string, (host: string) => string>> = {
   "check-key": (host) =>
     `Only the scheduled check in GitHub Actions logs in with a check key. This repository is on ${host}, so it has none.`,
+  "preview-key": (host) =>
+    `A preview key belongs to a preview environment. This repository is on ${host}, where OpsCrew runs no previews, so it has none.`,
   "data-key": noEncryption,
   "unlock-key": noEncryption,
   "preview-token": (host) =>

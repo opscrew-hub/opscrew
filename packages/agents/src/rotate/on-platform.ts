@@ -56,8 +56,8 @@ export interface RotationOf {
  * services, the app's secrets and a device's login at a service on servers, where the app's hold
  * keeps the deploys away, as it does for the token of the tunnel's login and the edge's; the deploy
  * key, the registry login and a storage server's keys where a deploy followed there proves them; the
- * preview key wherever the environment has previews, whose server proves it (`requireKey` refuses
- * one without); the token of ntfy where the Cloudflare uptime Worker holds it; and everything that needs nothing of the
+ * preview key where the host's pipeline runs previews, whose server proves it (`requireKey` refuses
+ * an environment without); the token of ntfy where the Cloudflare uptime Worker holds it; and everything that needs nothing of the
  * Git host. The rest exists only for a repository on GitHub (`requireRotationOnGitHub`).
  */
 export function rotatesAtHost(
@@ -67,7 +67,8 @@ export function rotatesAtHost(
   if (onGitHub(plan.cicd)) return true;
   if (kind === "services" || kind === "grant") return onOneServer(plan.target.provider);
   if (kind === "key") {
-    return name === "preview-key" || (name === "deploy-key" && rotatesOnPlatform(plan));
+    if (name === "preview-key") return PIPELINES[plan.cicd.provider].previewJobs !== undefined;
+    return name === "deploy-key" && rotatesOnPlatform(plan);
   }
   if (kind === "token") {
     if (name === "ntfy") return usesUptimeWorker(plan);
