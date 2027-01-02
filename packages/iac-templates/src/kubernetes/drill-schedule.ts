@@ -186,7 +186,8 @@ const guardScript = (copy: DatabaseCopy) => {
     "else reason=alone",
     "fi",
     "trap '' TERM",
-    ': > "$proof/off"',
+    // A folder, since no link that is there instead can lead it elsewhere.
+    'mkdir "$proof/off" 2> /dev/null',
     "tries=0 removal=failed",
     'while [ "$removal" = failed ] && [ "$tries" -lt 10 ]; do',
     `  rm -rf ${part.file} ${data} 2> /dev/null`,
