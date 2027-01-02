@@ -111,7 +111,8 @@ export async function requireClusterValues(
   };
   const app = decodedSecret(await get("Secret", k8sAppSecretName(plan)));
   const releaseName = k8sReleaseSecretName(plan);
-  const release = releaseName === undefined ? undefined : decodedSecret(await get("Secret", releaseName));
+  const release =
+    releaseName === undefined ? undefined : decodedSecret(await get("Secret", releaseName));
   const keptOf = await keptGeneratedValues(deps, plan);
   const sets = new Set(input.sets ?? []);
   const cut = await cutRotation(deps, plan, app, (variable) => keptOf({ variable }));

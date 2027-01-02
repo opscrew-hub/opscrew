@@ -12,7 +12,7 @@ import { hasDeployment } from "../shared";
 import { clusterSnapshotStatus } from "../snapshot/kubernetes";
 import { newestClusterCopy } from "../snapshot/list";
 import { clusterPauseReport, type DeployState } from "./deploys";
-import { awaitsFirstImage, kubernetesHealth } from "./kubernetes-health";
+import { awaitsFirstImage, HELD_TEXT, kubernetesHealth } from "./kubernetes-health";
 import type { ComponentStatusOptions } from "./run";
 
 /**
@@ -73,6 +73,8 @@ export function formatKubernetesStatusLines(
 ): string[] {
   const target = kubernetesTarget(plan);
   const lines: string[] = [`Kubernetes namespace "${snapshot.namespace}" (${target.clusterKind}):`];
+  // The health below says it too.
+  if (snapshot.held === true && plan.app.healthCheck === undefined) lines.push(`  ! ${HELD_TEXT}`);
   if (snapshot.deployments.length > 0) {
     if (plan.app.healthCheck !== undefined) {
       const { facts, problems } = kubernetesHealth(snapshot);

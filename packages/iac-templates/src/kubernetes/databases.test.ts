@@ -231,7 +231,15 @@ describe("a database in the app's namespace", () => {
                   {
                     key: K8S_LABELS.component,
                     operator: "In",
-                    values: ["web", "worker", "cron", "release", "snapshot", "restore", "passwords"],
+                    values: [
+                      "web",
+                      "worker",
+                      "cron",
+                      "release",
+                      "snapshot",
+                      "restore",
+                      "passwords",
+                    ],
                   },
                 ],
               },

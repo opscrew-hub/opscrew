@@ -11,6 +11,7 @@
  */
 import {
   applyK8s,
+  assertNotHeld,
   type K8sClient,
   type K8sPlanSecretInput,
   type K8sResource,
@@ -53,12 +54,7 @@ import { PlanRefusedError } from "../shared/approvals";
 import { continued } from "../shared/errors";
 import { refuseConflicts, rolledDeployments } from "./kubernetes";
 import { assertValuesCurrent } from "./record";
-import {
-  completePendingRotation,
-  newRotationValues,
-  serviceSides,
-  swapAppRecord,
-} from "./values";
+import { completePendingRotation, newRotationValues, serviceSides, swapAppRecord } from "./values";
 import {
   beganElsewhere,
   dropPendingRotation,
@@ -223,9 +219,7 @@ async function secretsWith(
   }
   return {
     planSecrets,
-    secretValues: Object.fromEntries(
-      planSecrets.map(({ name, values: of }) => [name, { ...of }]),
-    ),
+    secretValues: Object.fromEntries(planSecrets.map(({ name, values: of }) => [name, { ...of }])),
     aggregateHash: k8sSecretAggregateHash(valueKey, inHash),
   };
 }
@@ -274,8 +268,7 @@ export async function rotateKubernetesDatabases(
   const provision = `opscrew provision${flags}`;
 
   const existing = await readPendingRotation(deps);
-  const reused =
-    existing !== undefined && sameNames(existing.names, named) ? existing : undefined;
+  const reused = existing !== undefined && sameNames(existing.names, named) ? existing : undefined;
   if (existing !== undefined && existing.step !== "planned") {
     if (reused === undefined) throw unfinishedRotation(existing, environment, flags);
     if (existing.target !== "kubernetes") throw beganElsewhere(existing, "kubernetes", again);
@@ -291,6 +284,7 @@ export async function rotateKubernetesDatabases(
   }
 
   const { client, contextName } = await resolveK8sClient(deps, plan, k8sServices);
+  await assertNotHeld(client, namespace, { app: plan.app.name, environment });
   let compared: SeenSecrets = {};
   if (began === undefined) {
     await assertValuesCurrent(deps);
@@ -323,12 +317,17 @@ export async function rotateKubernetesDatabases(
       },
     );
   }
-  await requireRunning(deps, plan, client, services, flags, `${again}${side === "old" ? " --undo" : ""}`);
+  await requireRunning(
+    deps,
+    plan,
+    client,
+    services,
+    flags,
+    `${again}${side === "old" ? " --undo" : ""}`,
+  );
 
   const { title, passwords: words } = SIDE_WORDS[side];
-  deps.reporter.step(
-    `Planning the ${words} of ${listText(named)} in namespace "${namespace}"`,
-  );
+  deps.reporter.step(`Planning the ${words} of ${listText(named)} in namespace "${namespace}"`);
   const valueKey = await ensureK8sValueKey(deps, k8sServices?.randomBytes);
   const { planSecrets, secretValues, aggregateHash } = await secretsWith(
     deps,

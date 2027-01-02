@@ -1,5 +1,6 @@
 import { OpsCrewError } from "@opscrew/core";
 import { type ObservedDatabase, observeDatabases } from "./database-status";
+import { readK8sHold } from "./hold";
 import { readWorkloadContainers } from "./plan";
 import {
   K8S_NAMESPACE_PATTERN,
@@ -92,6 +93,8 @@ export interface NamespaceStatusSnapshot {
   readonly hpas: readonly ObservedHpa[];
   readonly cronJobs: readonly ObservedCronJob[];
   readonly warningEvents: readonly ObservedWarningEvent[];
+  /** A restore holds the app: its pods are stopped, and nothing deploys until it ends. */
+  readonly held?: true;
   /** Undefined: OpsCrew's login may not see databases there. */
   readonly databases?: readonly ObservedDatabase[];
 }
@@ -160,6 +163,7 @@ export async function observeNamespaceStatus(
   ]);
 
   const databases = await observeDatabases(client, namespace, labelSelector, rawPods, now());
+  const hold = await readK8sHold(client, namespace, filter);
 
   const deployments: ObservedDeployment[] = rawDeployments.map((dep) => {
     const spec = asRec(dep.spec);
@@ -311,6 +315,7 @@ export async function observeNamespaceStatus(
     hpas,
     cronJobs,
     warningEvents,
+    ...(hold !== undefined && { held: true as const }),
     ...(databases !== undefined && { databases }),
   };
 }

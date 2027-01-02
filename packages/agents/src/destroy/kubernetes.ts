@@ -2,6 +2,7 @@ import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
   applyK8s,
+  assertNotHeld,
   K8S_VOLUME_CLAIM,
   type K8sPlan,
   type K8sResourceRef,
@@ -201,6 +202,7 @@ export async function destroyKubernetes(
     `Planning Kubernetes teardown in namespace "${namespace}" (OpsCrew-labeled resources only)`,
   );
   const { client } = await resolveK8sClient(deps, plan, services.kubernetes);
+  await assertNotHeld(client, namespace, { app: appName, environment: deps.paths.environment });
   const planned = await planK8s(client, {
     action: "destroy",
     app: appName,

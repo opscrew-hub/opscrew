@@ -412,7 +412,9 @@ export async function applyK8s(
   }
   await assertSameVolumes(client, valid.namespace, valid, valid.deleteVolumes ?? []);
   await assertOwnResources(client, valid.namespace, valid, [
-    ...[...valid.secrets, valid.passwords?.secret ?? []].flat().map(({ name }) => ({ apiVersion: "v1", kind: "Secret", name })),
+    ...[...valid.secrets, valid.passwords?.secret ?? []]
+      .flat()
+      .map(({ name }) => ({ apiVersion: "v1", kind: "Secret", name })),
     ...valid.manifests.map(({ apiVersion, kind, metadata }) => ({
       apiVersion,
       kind,

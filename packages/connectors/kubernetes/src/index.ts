@@ -125,9 +125,9 @@ export {
   planK8s,
   probeMetricsServer,
   readWorkloadContainers,
+  referencedSecretNames,
   type SeenSecrets,
   secretVersion,
-  referencedSecretNames,
   stripContainerImages,
 } from "./plan";
 export {

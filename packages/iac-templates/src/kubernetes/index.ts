@@ -82,15 +82,12 @@ import {
 } from "./workloads";
 
 export {
-  type DatabasePasswords,
-  k8sPasswordsName,
-  k8sPasswordsSecret,
-  renderPasswordsJob,
   assertHpaContainerRequests,
   assertPinnedImageDigest,
   commonLabels,
   containerResources,
   containerSecurityContext,
+  type DatabasePasswords,
   DEFAULT_K8S_MEMORY_MB,
   firstDeployImage,
   isPlaceholderImageDigest,
@@ -113,6 +110,8 @@ export {
   k8sHoldName,
   k8sManifestDir,
   k8sOffsiteSecretName,
+  k8sPasswordsName,
+  k8sPasswordsSecret,
   k8sRegistrySecretName,
   k8sReleaseJobName,
   k8sReleaseSecretName,
@@ -132,6 +131,7 @@ export {
   renderIngress,
   renderKubernetesDatabases,
   renderNetworkPolicy,
+  renderPasswordsJob,
   renderPodDisruptionBudget,
   renderReleaseJob,
   renderRestoreEndJob,

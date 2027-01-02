@@ -3,6 +3,7 @@ import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
   applyK8s,
+  assertNotHeld,
   type K8sClient,
   type K8sPlanSecretInput,
   type K8sResource,
@@ -225,6 +226,7 @@ export async function rotateKubernetesSecrets(
   if (unfinished !== undefined) throw unfinishedRotation(unfinished, environment, flags);
   deps.reporter.step(`Planning Kubernetes secret rotation in namespace "${target.namespace}"`);
   const { client, contextName } = await resolveK8sClient(deps, plan, k8sServices);
+  await assertNotHeld(client, target.namespace, { app: plan.app.name, environment });
 
   const resolvedTunnelToken =
     target.tunnel === "cloudflare"

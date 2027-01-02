@@ -555,10 +555,7 @@ export async function planK8s(client: K8sClient, input: PlanK8sInput): Promise<P
 
   // 4. Build keyed HMAC-SHA-256 secret metadata (NEVER plaintext or unkeyed SHA-256).
   const inputSecrets = input.secrets ?? [];
-  if (
-    (inputSecrets.length > 0 || input.passwords !== undefined) &&
-    input.valueKey === undefined
-  ) {
+  if ((inputSecrets.length > 0 || input.passwords !== undefined) && input.valueKey === undefined) {
     throw new OpsCrewError(
       "INVALID_INPUT",
       "A local valueKey (>= 16 bytes) is required to compute keyed HMAC-SHA-256 secret fingerprints for K8sPlan.",

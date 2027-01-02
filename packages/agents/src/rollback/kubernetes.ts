@@ -1,5 +1,6 @@
 import {
   applyK8s,
+  assertNotHeld,
   type K8sClient,
   type K8sResource,
   observeNamespaceStatus,
@@ -183,6 +184,10 @@ export async function rollbackKubernetes(run: RollbackRun): Promise<RollbackResu
     const paused = github === undefined ? undefined : await deployPauseOf(github, plan);
     return { kind: "list", versions, ...(paused !== undefined && { paused }), leftOut: [] };
   }
+  await assertNotHeld(client, target.namespace, {
+    app: plan.app.name,
+    environment: deps.paths.environment,
+  });
   if (github !== undefined) {
     await requireNoOtherPause(run, github);
     await requireNoDeployRunning(run, github);

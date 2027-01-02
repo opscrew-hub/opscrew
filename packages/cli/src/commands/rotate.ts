@@ -860,7 +860,14 @@ async function rotate(
   }
   // On AWS, Azure and Google Cloud the app's secrets are in the cloud's own store: no repository.
   if (plan.target.provider === "kubernetes") {
-    return rotateInCluster(ctx, deps, plan, request, { undo, all: flags.all === true, planOnly: flags.planOnly === true, hashes, flag, provision });
+    return rotateInCluster(ctx, deps, plan, request, {
+      undo,
+      all: flags.all === true,
+      planOnly: flags.planOnly === true,
+      hashes,
+      flag,
+      provision,
+    });
   }
   if (isManagedCloudTarget(plan.target) && request.kind === "services") {
     const engine = await provision.engine?.(plan.infra.engine);
