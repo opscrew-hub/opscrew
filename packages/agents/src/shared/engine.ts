@@ -23,12 +23,14 @@ import {
   stateKeyName,
   tofuEncryptionEnv,
 } from "@opscrew/iac-engine";
+import { certificateInState, STATE_CERTIFICATE_VARIABLES } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { CLOUD_PROVIDERS, cloudProvider } from "@opscrew/providers";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { vpsConnector } from "../providers";
+import { readOriginTlsValues } from "../provision/origin-tls";
 import {
   ensureStatePassphrase,
   nextStatePassphraseFile,
@@ -350,14 +352,37 @@ function setRootVariables(
 /** What {@link projectEngine} needs from the phase. */
 export type ProjectEngineDeps = EngineDeps & Pick<PhaseDeps, "fetch" | "version" | "reporter">;
 
-/** The plan as {@link projectEngine} reads it: its engine settings and, when there is one, its target. */
-export type EnginePlan = Pick<DeployPlan, "infra"> & { target?: DeployPlan["target"] };
+/**
+ * The plan as {@link projectEngine} reads it: its engine settings and, when there is one, its target
+ * and load balancer.
+ */
+export type EnginePlan = Pick<DeployPlan, "infra"> &
+  Partial<Pick<DeployPlan, "target" | "scaling" | "deployment">>;
+
+/**
+ * Gives the engine the load balancer's certificate and key from this computer, for a provider that
+ * takes them only with the balancer's own resource (FR-12612), and says whether it has them. Only
+ * for OpenTofu with an encrypted state: the state keeps the key. Without them the balancer's module
+ * refuses to plan, so a computer that lacks them changes nothing.
+ */
+export async function setStateCertificate(
+  deps: Pick<EngineDeps, "paths" | "redactor">,
+  plan: EnginePlan,
+  { engine, env }: Pick<ProjectEngine, "engine" | "env">,
+): Promise<boolean> {
+  if (!plan.infra.stateEncryption || engine.info.name !== "tofu") return false;
+  const { ORIGIN_TLS_CERT: certificate, ORIGIN_TLS_KEY: key } = await readOriginTlsValues(deps);
+  if (certificate === undefined || key === undefined) return false;
+  env[`TF_VAR_${STATE_CERTIFICATE_VARIABLES.certificate}`] = certificate;
+  env[`TF_VAR_${STATE_CERTIFICATE_VARIABLES.key}`] = key;
+  return true;
+}
 
 /**
  * The project's IaC engine and its environment, after the check of the provider that creates the
  * plan's own server when there is one ({@link requireCreatorCredentials}, said and kept as
  * `creator`): every engine run of such a plan (provision, destroy, drift and the others) starts
- * with it. Then {@link engineSetup}.
+ * with it. Then {@link engineSetup}, and the load balancer's certificate where the state keeps it.
  */
 export async function projectEngine(
   deps: ProjectEngineDeps,
@@ -366,6 +391,7 @@ export async function projectEngine(
 ): Promise<ProjectEngine> {
   const creator = await requireCreatorCredentials(deps, plan, options.services?.provider);
   const setup = await engineSetup(deps, plan, options);
+  if (certificateInState(plan)) await setStateCertificate(deps, plan, setup);
   return creator === undefined ? setup : { ...setup, creator };
 }
 

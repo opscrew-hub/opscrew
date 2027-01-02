@@ -80,6 +80,11 @@ import {
 import { requireNoOtherApps } from "../shares/guard";
 import { offsiteCopiesLeft } from "../snapshot/offsite";
 import {
+  approveBalancerCertificateRemoval,
+  planBalancerCertificateRemoval,
+  removeBalancerCertificate,
+} from "./balancer-certificate";
+import {
   cancelDates,
   cancelFailedHint,
   cancelledIn,
@@ -931,6 +936,8 @@ async function destroyDeployment(
   // pause runs).
   const uptime = await planUptimeTeardown(deps, plan, { services, github, command: COMMAND });
   if (uptime !== undefined) ctx.uptime = uptime;
+  // The load balancer's certificate at the provider, which no infrastructure state knows.
+  const certificate = planBalancerCertificateRemoval(deps, plan, services);
   // The user's own extra servers go after the infrastructure, so a run that stopped between the two
   // finishes them on the next run.
   const ownLeft = extraOwnServers(plan).length > 0 && plan.deployment.destroyedAt === undefined;
@@ -939,6 +946,7 @@ async function destroyDeployment(
     address === undefined &&
     cloudflarePlan === undefined &&
     !ownLeft &&
+    certificate === undefined &&
     (await readPoolRecord(deps.paths)) === undefined
   ) {
     throw nothingDeployed(plan);
@@ -973,6 +981,7 @@ async function destroyDeployment(
   const mailDns = await planMailDnsRemoval(deps, plan, services, address);
   const mailDnsText = mailDnsRemovalText(mailDns);
   if (mailDnsText !== undefined) deps.reporter.info(mailDnsText);
+  if (certificate?.delete !== undefined) deps.reporter.info(certificate.text);
   const { recordedSizes, offsiteCopyDates } = await readStorageRemovalContext(deps, plan, services);
   const servers = serverLines(plan, snapshots, {
     changes: preview.changes,
@@ -1092,9 +1101,12 @@ async function destroyDeployment(
   let ownApprovals: ApprovalRecord[] = [];
   let monitoringApprovals: ApprovalRecord[] = [];
   let mailDnsApproval: ApprovalRecord | undefined;
+  let certificateApproval: ApprovalRecord | undefined;
   let serverGone = false;
   let names: Awaited<ReturnType<typeof removeNamesBeforeEdge>>;
   try {
+    // Asked first, done last: the load balancer uses it until the infrastructure is gone.
+    certificateApproval = await approveBalancerCertificateRemoval(deps, certificate, command);
     // An edge in front of OpsCrew Managed DNS (#599): no name may be left at an edge that is gone.
     names = await removeNamesBeforeEdge(deps, plan, {
       client: services.dnssrv,
@@ -1168,6 +1180,8 @@ async function destroyDeployment(
   } finally {
     if (bucket !== undefined) await discardBucketDeletion(bucket);
   }
+  // 7b2. The load balancer that used it is gone.
+  const certificateLeft = await removeBalancerCertificate(deps, certificate);
   const { destroyed, approval: destroyApproval, tunnelApproval, cancelled } = deleted;
   const snapshotId = snapshotIds[APP_SERVER];
 
@@ -1190,6 +1204,7 @@ async function destroyDeployment(
     ...poolApprovals,
     ...monitoringApprovals,
     mailDnsApproval,
+    certificateApproval,
     ...ownApprovals,
     bucketDeleted?.approval,
     protection.approval,
@@ -1249,6 +1264,7 @@ async function destroyDeployment(
   remaining.push(...extraServersRemaining(plan, snapshotIds, earlier, snapshots));
   remaining.push(...bucketStillListed(bucketDeleted));
   remaining.push(...(await offsiteCopiesLeft(deps, plan, async () => engine)));
+  remaining.push(...certificateLeft);
   remaining.push(...dnsLeft, ...(mailDns?.before ?? []), ...(mailDns?.left ?? []));
   // The cancelled servers, billed until their contracts end.
   remaining.unshift(...(cancelled ?? []));

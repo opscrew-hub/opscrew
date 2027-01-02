@@ -20,6 +20,17 @@ describe("OVHcloud's declaration", () => {
         ],
         setup: expect.stringContaining("only the actions that OpsCrew's guide on OVHcloud lists"),
       },
+      loadBalancer: {
+        defaultSize: "SMALL",
+        sizes: ["SMALL", "MEDIUM", "LARGE", "XL"],
+        priceKey: "ovhcloud-lb",
+        currency: "EUR",
+        minHealthIntervalSeconds: 5,
+        sourceFiltering: true,
+        checkPort: "own",
+        join: { restart: "none", interface: "host-plan" },
+        certificate: "api",
+      },
       volume: {
         minGb: 10,
         maxGb: 12000,

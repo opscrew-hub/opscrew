@@ -20,10 +20,13 @@ import {
 import { edgeProvider } from "@opscrew/edge-providers";
 import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import {
+  APP_COPY_PROXY_PORT,
   additionsPath,
   agentVariables,
   allocateLoadBalancerPrivateIps,
+  assignedNetwork,
   type CloudInitInputs,
+  certificateInState,
   certificateLaterHosts,
   checkEnvironmentKey,
   checkGameServerAgent,
@@ -240,6 +243,7 @@ import {
   serverAddress,
   serverInstallFile,
   serverlessDnsByProvision,
+  setStateCertificate,
   stringOutput,
   trackedFiles,
   updateApprovedArtifact,
@@ -430,16 +434,24 @@ import {
 } from "./linuxgsm";
 import {
   applyLoadBalancerPrivateFilters,
+  balancerServerChanges,
   deleteLoadBalancerOriginCertificate,
   detectLoadBalancerProbeCidr,
   ensureLoadBalancerOriginCertificate,
+  finishedLoadBalancer,
+  hasPrivateFilters,
   type LoadBalancerCertResult,
   loadBalancerApprovalNote,
   loadBalancerCertificateDeletionHash,
+  loadBalancerCertificateUploadHashes,
   loadBalancerHealthGateStageForRun,
   loadBalancerNextStepNote,
   loadBalancerStageForRun,
+  preparesAgainNote,
   recordedLoadBalancer,
+  removedLoadBalancer,
+  replacedRuleNotes,
+  uploadsCertificate,
   verifyLoadBalancerGateReady,
   verifyLoadBalancerHealthy,
   verifyReadyToDestroyLoadBalancer,
@@ -540,6 +552,16 @@ import {
   postgresTargetCommitted,
   stagePostgres,
 } from "./postgres-rebuild-stage";
+import {
+  applyPrivateInterfaces,
+  joinApprovalNote,
+  joinNextStepNote,
+  joinRun,
+  joinTurn,
+  withAssigned,
+  withJoined,
+  withJoining,
+} from "./private-network";
 import { promotionNotRecorded, publishPromotionDuringMove } from "./promotion";
 import {
   pinnedAddressNote,
@@ -842,19 +864,21 @@ async function namesHostOrLocalPlan(deps: PhaseDeps, hash: string): Promise<bool
  * applied as the removal; the host or stack plan's hash is granted by the approval handler. On
  * every target, the saved plan of the `storage` root (the app's bucket) is kept apart as `storage`,
  * and the `backups` root's (the off-server copies' bucket) as `backups`.
- * A hash that names a saved host plan or local plan is left out.
+ * A hash that names a saved host plan or local plan is left out, and so are the `uploads` of the
+ * load balancer's certificate.
  */
 async function savedInfrastructureHashes(
   deps: PhaseDeps,
   options: ProvisionOptions,
   plan: DeployPlan,
   cloudflare: readonly string[] = [],
+  uploads: readonly string[] = [],
 ): Promise<SavedInfrastructureHashes> {
   const found: SavedInfrastructureHashes = {};
   const others: string[] = [];
   const saved = new Map<string, SavedPlan>();
   for (const hash of (options.approveHashes ?? []).filter(
-    (hash) => !cloudflare.includes(hash.toLowerCase()),
+    (hash) => !cloudflare.includes(hash.toLowerCase()) && !uploads.includes(hash.toLowerCase()),
   )) {
     const savedPlan = await findSavedPlan(deps.paths, hash);
     // A credential rotation's saved plan is only ever applied by that rotation.
@@ -882,6 +906,10 @@ async function savedInfrastructureHashes(
     const unapplied = others.find((hash) => saved.has(hash) && !saved.get(hash)?.appliedAt);
     if (unapplied !== undefined) return { ...found, apply: unapplied };
     if (others.some((hash) => saved.has(hash))) return found;
+    // The run before this one stopped at the load balancer's certificate, before any plan was saved:
+    // another hash given with it is an earlier Cloudflare plan's, and the infrastructure is planned
+    // (and asked for) now.
+    if (options.approveHashes?.some((hash) => uploads.includes(hash.toLowerCase()))) return found;
     return others[0] === undefined ? found : { ...found, apply: others[0] };
   }
   const applied = plan.deployment.lastPlanHash?.toLowerCase();
@@ -1642,18 +1670,26 @@ async function provisionFlow(
     if (!planOnly) left = undefined;
     return outcome;
   };
-  // Likewise the deletion of a certificate the app's load balancer used.
+  // Likewise the deletion of a certificate the app's load balancer used, and the upload of its own.
   const recordedLb = plan.deployment.loadBalancer;
   const certificateHash =
     recordedLb === undefined ? undefined : loadBalancerCertificateDeletionHash(plan, recordedLb);
+  const uploadHashes =
+    ownServer || previews ? [] : await loadBalancerCertificateUploadHashes(deps, plan);
   // The saved infrastructure plans the `--approve` hashes name (applied instead of planning again).
-  const saved = await savedInfrastructureHashes(deps, options, plan, [
-    ...cloudflarePlanHashes(shared),
-    ...uptimeHashes,
-    ...dnssrvHashes,
-    ...(left?.planHash === undefined ? [] : [left.planHash]),
-    ...(certificateHash === undefined ? [] : [certificateHash]),
-  ]);
+  const saved = await savedInfrastructureHashes(
+    deps,
+    options,
+    plan,
+    [
+      ...cloudflarePlanHashes(shared),
+      ...uptimeHashes,
+      ...dnssrvHashes,
+      ...(left?.planHash === undefined ? [] : [left.planHash]),
+      ...(certificateHash === undefined ? [] : [certificateHash]),
+    ],
+    uploadHashes,
+  );
   const approveHash = saved.apply;
   const approvedPlan =
     approveHash === undefined ? undefined : await findSavedPlan(deps.paths, approveHash);
@@ -2031,9 +2067,54 @@ async function provisionFlow(
   // Each `opscrew provision` executes AT MOST ONE cutover stage (`prepare` -> deploy -> `active`,
   // or `rollback` -> deploy + DNS TTL -> `edge`).
   const previousLb = plan.deployment.loadBalancer;
-  const lbStage = !ownServer && !previews ? loadBalancerStageForRun(plan) : undefined;
-  const lbHealthGate =
-    !ownServer && !previews ? loadBalancerHealthGateStageForRun(plan) : undefined;
+  let lbCutover = !ownServer && !previews ? loadBalancerStageForRun(plan) : undefined;
+  // Before the balancer, a running server that can't join its private network without a restart
+  // joins it, one a run (126, FR-12605).
+  const lbOutputsBefore = () =>
+    infrastructureOutputs(deps, plan, { engine: async () => engine, engineEnv });
+  // Nothing waits for a server that isn't there: the run that makes it again would never start.
+  const lbServerChanges = async () => {
+    const { provider } = plan.target;
+    const servers =
+      services.provider !== undefined || !isCloudProvider(provider)
+        ? services.provider?.servers
+        : vpsConnector(provider, deps).servers;
+    return balancerServerChanges(plan, await lbOutputsBefore(), servers, serverRecord.lostServers);
+  };
+  if (lbCutover === "active" && previousLb?.stage === "prepare") {
+    const changes = await lbServerChanges();
+    if (changes.missing.length + changes.removed.length > 0) {
+      lbCutover = "prepare";
+      deps.reporter.info(preparesAgainNote(changes));
+    }
+  }
+  const joining = lbCutover === undefined ? undefined : await joinTurn(plan, lbOutputsBefore);
+  const joinStep =
+    joining === undefined
+      ? undefined
+      : joinRun(deps, {
+          plan,
+          turn: joining,
+          record: async () => {
+            plan = withJoining(plan, joining);
+            await writePlanIfChanged(deps, persisted(plan));
+          },
+          services,
+          command,
+          phase,
+        });
+  await joinStep?.check();
+  if (options.planOnly !== true) await joinStep?.resume();
+  const lbStage = joining === undefined ? lbCutover : "join";
+  if (
+    joining === undefined &&
+    !ownServer &&
+    !previews &&
+    assignedNetwork(plan.target.provider) !== undefined
+  ) {
+    plan = withAssigned(plan, await lbOutputsBefore());
+  }
+  let lbHealthGate = !ownServer && !previews ? loadBalancerHealthGateStageForRun(plan) : undefined;
   const lbManaged = lbStage !== undefined && (lbStage !== "edge" || previousLb !== undefined);
   if (lbStage === "active" && previousLb?.stage === "prepare") {
     const lbOutputs =
@@ -2042,14 +2123,35 @@ async function provisionFlow(
     const lbIpv4 = stringOutput(lbOutputs, "load_balancer_ipv4");
     await verifyLoadBalancerHealthy(deps, plan, previousLb, lbIpv4, services, command);
   }
-  if (lbStage === "active" && lbHealthGate === "active" && previousLb?.stage === "active") {
-    await verifyLoadBalancerGateReady(deps, plan, previousLb, services, command);
+  // Only the switch of the check waits for every server's gate: a balancer that checks it already
+  // takes a server that doesn't answer out itself.
+  if (
+    lbStage === "active" &&
+    lbHealthGate === "active" &&
+    previousLb?.stage === "active" &&
+    previousLb.healthGate !== "active"
+  ) {
+    const { missing } = await lbServerChanges();
+    if (missing.length > 0) {
+      lbHealthGate = "prepare";
+      deps.reporter.info(
+        `The load balancer keeps checking port ${APP_COPY_PROXY_PORT} in this run, which makes ${listText(missing)} again first.`,
+      );
+    } else {
+      await verifyLoadBalancerGateReady(deps, plan, previousLb, services, command);
+    }
   }
-  if (lbStage === "edge" && previousLb !== undefined) {
-    await verifyReadyToDestroyLoadBalancer(deps, plan, previousLb, services, command);
+  if (lbStage === "edge" && previousLb?.id !== undefined) {
+    const { missing } = await lbServerChanges();
+    await verifyReadyToDestroyLoadBalancer(deps, plan, previousLb, services, command, missing);
   }
   let lbCert: LoadBalancerCertResult | undefined;
-  if (lbStage !== undefined && usesManagedLoadBalancer(plan)) {
+  if (
+    lbStage !== undefined &&
+    lbStage !== "join" &&
+    usesManagedLoadBalancer(plan) &&
+    uploadsCertificate(plan)
+  ) {
     lbCert = await ensureLoadBalancerOriginCertificate(deps, plan, services, {
       command,
       phase,
@@ -2070,6 +2172,23 @@ async function provisionFlow(
       );
       await writePlanIfChanged(deps, persisted(plan));
     }
+  }
+  // A provider that takes the certificate only with the balancer itself (FR-12612): the run may have
+  // issued it after the engine was set up.
+  if (
+    lbStage !== undefined &&
+    lbStage !== "join" &&
+    lbStage !== "edge" &&
+    certificateInState(plan) &&
+    !(await setStateCertificate(deps, plan, { engine, env: engineEnv }))
+  ) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "The load balancer ends HTTPS with a Cloudflare origin certificate, and this computer doesn't have it with its key. Nothing was changed.",
+      {
+        hint: `Ensure CLOUDFLARE_API_TOKEN has "Zone -> SSL and Certificates -> Edit" and dns.proxied is true, or bring the app's values from the recovery copy (\`opscrew secrets restore\`), then run \`${command}\` again.`,
+      },
+    );
   }
   const lbProbeCidr =
     lbStage !== undefined
@@ -2155,6 +2274,7 @@ async function provisionFlow(
       serverAgent: agent.serverAgent,
       hadGameAgent,
       ...(lbContextStage !== undefined ? { loadBalancerStage: lbContextStage } : {}),
+      ...(joining !== undefined ? { privateNetworkJoin: joining.joins } : {}),
       ...(lbHealthGate !== undefined ? { loadBalancerHealthGate: lbHealthGate } : {}),
     })),
     ...(pinnedTarget !== undefined ? { pinnedTarget } : {}),
@@ -2289,14 +2409,16 @@ async function provisionFlow(
   const lbStageNote =
     lbStage === undefined || !lbManaged
       ? undefined
-      : loadBalancerApprovalNote(
-          lbStage,
-          lbCert,
-          lbProbeCidr,
-          previousLb,
-          plan.target.provider,
-          lbHealthGate,
-        );
+      : joining !== undefined
+        ? joinApprovalNote(plan, joining)
+        : loadBalancerApprovalNote(
+            lbStage,
+            lbCert,
+            lbProbeCidr,
+            previousLb,
+            plan.target.provider,
+            lbHealthGate,
+          );
   const publicPortWarnings = previews ? [] : publicPortsWarnings(plan);
   for (const warning of publicPortWarnings) deps.reporter.warn(warning);
   const adminPageNotes = previews ? [] : adminPageApprovalNotes(plan);
@@ -2556,6 +2678,7 @@ async function provisionFlow(
           ...(await lostNotes(saved)),
           ...first.hooks.approvalNotes(saved),
           ...edgeApprovalNotes(plan, saved.changes, left),
+          ...replacedRuleNotes(saved.changes),
           ...(ownDns === undefined ? [] : [ownDns]),
           ...newEdge,
           ...seen,
@@ -2626,6 +2749,7 @@ async function provisionFlow(
           command: rerun,
         });
         await markApplyStarted(deps, plan, saved);
+        await joinStep?.beforeApply();
       },
       // The servers the apply cancelled and the infra apply approval: recorded immediately after
       // apply succeeds so a subsequent firewall host-plan failure never loses the approval record.
@@ -2639,6 +2763,7 @@ async function provisionFlow(
             persisted({ ...plan, approvals: [...plan.approvals, ...approvals] }),
           );
         }
+        await joinStep?.afterApply();
       },
       // A server the plan cancels stays billed until its term ends: no cost change is claimed.
       withoutCostDelta: (saved) => cancelledByPlan(plan, saved).length > 0,
@@ -2654,6 +2779,8 @@ async function provisionFlow(
     }
     const stop = first.stopped(error);
     throw certificateAdded ? afterCertificate(stop) : stop;
+  } finally {
+    await joinStep?.start();
   }
   // A plan that asked for no approval (`--plan-only`, or nothing to change) said nothing of it yet.
   if (ownDns !== undefined && !ownDnsSaid) deps.reporter.warn(ownDns);
@@ -3131,7 +3258,16 @@ async function provisionFlow(
       await writePlanIfChanged(deps, persisted(withoutFilledCaps(plan, uncapped)));
     }
     let lbCertDeletePlanHash: string | undefined;
-    if (lbStage === "prepare") {
+    if (joining !== undefined && joining.last !== true) {
+      const next = joining.after[0];
+      follows(deps, later, {
+        plan:
+          next === undefined
+            ? "the load balancer"
+            : `server ${next} joining the private network, then the load balancer`,
+        why: `Each running server joins the private network in a run of its own, because that restarts it: run \`${command}\` again after this plan is applied.`,
+      });
+    } else if (lbStage === "prepare") {
       follows(deps, later, {
         plan: "the switch of the traffic to the load balancer",
         why: "Managed load balancer cutover run 2 (health gate + DNS cutover) follows on a later `opscrew provision` after this prepare plan is applied and the deploy publishes port 18090.",
@@ -3257,7 +3393,25 @@ async function provisionFlow(
   // `active`, `rollback`, or `edge` removal + deleting the uploaded provider certificate).
   // Public balancer IPv4 stays in OpenTofu outputs (never persisted in `opscrew/plan.yaml`).
   let lbServerPrivateIps: Record<string, string> = previousLb?.serverPrivateIps ?? {};
-  if (lbStage !== undefined && lbManaged) {
+  if (joining !== undefined && joinStep !== undefined) {
+    const outputs = await currentOutputs(applied, engine, dir, engineEnv);
+    await recordExtraServers(deps, plan, outputs);
+    const restarted = await joinStep.restart(applied.applied, outputs);
+    if (restarted !== undefined) approvals.push(approvalEntry(restarted));
+    const interfaces = await applyPrivateInterfaces(
+      deps,
+      plan,
+      joining.privateIp === undefined ? {} : { [joining.server]: joining.privateIp },
+      outputs,
+      { plan, services, ownRun, extraOwn, command, phase, planOnly: false },
+    );
+    for (const { approval } of interfaces) {
+      if (approval !== undefined) approvals.push(approvalEntry(approval));
+    }
+    await joinStep.healthy();
+    plan = withJoined(plan, "join", outputs, joining.joins);
+    await writePlanIfChanged(deps, persisted(plan));
+  } else if (lbStage !== undefined && lbManaged) {
     if (lbStage === "edge" && previousLb !== undefined) {
       const certDel = await deleteLoadBalancerOriginCertificate(deps, plan, previousLb, services, {
         command,
@@ -3268,7 +3422,8 @@ async function provisionFlow(
       const hadCert =
         previousLb.certificateId !== undefined || previousLb.certificateName !== undefined;
       if (applied.applied || certDel.deleted || !hadCert) {
-        plan = withLoadBalancerRecord(plan, undefined);
+        // The servers' filters go later in this run; one that stops there goes on with them next time.
+        plan = withLoadBalancerRecord(plan, removedLoadBalancer(previousLb));
         await writePlanIfChanged(deps, persisted(plan));
       }
     } else {
@@ -3285,13 +3440,16 @@ async function provisionFlow(
           certificateName:
             lbCert?.certificateName ??
             previousLb?.certificateName ??
-            (usesManagedLoadBalancer(plan) ? loadBalancerCertificateName(plan) : undefined),
+            (usesManagedLoadBalancer(plan) && uploadsCertificate(plan)
+              ? loadBalancerCertificateName(plan)
+              : undefined),
           certificateSha256: lbCert?.certificateSha256 ?? previousLb?.certificateSha256,
           serverPrivateIps: lbServerPrivateIps,
           rollbackAt: lbStage === "rollback" ? deps.clock.now().toISOString() : undefined,
           healthGate: lbHealthGate,
         }),
       );
+      plan = withJoined(plan, lbStage, stageOutputs);
       await writePlanIfChanged(deps, persisted(plan));
     }
   }
@@ -3622,6 +3780,18 @@ async function provisionFlow(
     command,
     services,
   });
+  // The balancer's private network on each server that leaves its interface to OpsCrew (126, D12),
+  // before the filter on its address and before a deploy publishes a port on it.
+  const interfacePlans =
+    lbStage === "prepare" || lbStage === "active"
+      ? await applyPrivateInterfaces(
+          deps,
+          plan,
+          lbServerPrivateIps,
+          await currentOutputs(applied, engine, dir, engineEnv),
+          { ...serverPlansInput, plan, planOnly: false },
+        )
+      : [];
   const lbFilterPlans =
     lbStage === "prepare" || lbStage === "active"
       ? await applyLoadBalancerPrivateFilters(deps, plan, "install", lbServerPrivateIps, {
@@ -3629,7 +3799,7 @@ async function provisionFlow(
           plan,
           planOnly: false,
         })
-      : lbStage === "edge" && previousLb?.id !== undefined
+      : lbStage === "edge" && hasPrivateFilters(previousLb)
         ? await applyLoadBalancerPrivateFilters(deps, plan, "remove", lbServerPrivateIps, {
             ...serverPlansInput,
             plan,
@@ -3666,6 +3836,7 @@ async function provisionFlow(
     ...baseServerPlans,
     ...tuningPlans,
     ...storageServerResult.outcomes,
+    ...interfacePlans,
     ...lbFilterPlans,
     ...(await monitoringHostPlans(deps, plan, { ...serverPlansInput, planOnly: false })),
   ];
@@ -4077,6 +4248,21 @@ async function provisionFlow(
     }
   }
 
+  // Everything of the load balancer's stage is done but the files the deploy needs: the plan they are
+  // published with has a finished record, and a run that can't publish them does the stage again.
+  const lbUnpublished = plan.deployment.loadBalancer;
+  plan = finishedLoadBalancer(plan);
+  const publishing = async <T>(publish: () => Promise<T>): Promise<T> => {
+    try {
+      return await publish();
+    } catch (error) {
+      if (lbUnpublished?.unfinished === true) {
+        await writePlanIfChanged(deps, persisted(withLoadBalancerRecord(plan, lbUnpublished)));
+      }
+      throw error;
+    }
+  };
+
   // What this run provisioned, as it is committed, and with which OpsCrew, which
   // `opscrew workflows update` compares the plan with. For games, also record the deployed game
   // runtime so the migration guard can trust it directly without looking at HEAD (#632).
@@ -4120,33 +4306,37 @@ async function provisionFlow(
     : undefined;
   const published =
     gitPlatform !== undefined
-      ? await publishPlatformDeployment(deps, {
-          git,
-          setup: gitPlatform,
-          plan: persisted(plan),
-          files: publishPaths,
-          push: options.push !== false,
-          secretsStored,
-          phase,
-          ...(recovery !== undefined ? { recovery } : {}),
-          ...(recoveryCopy !== undefined ? { recoveryCopy } : {}),
-          ...(firstKey?.store !== undefined ? { firstKey: firstKey.store } : {}),
-          agentNote: agentPullRequestParagraph(agent, connectionNames ?? agentVariables(plan)),
-        })
-      : await publishDeployment(deps, {
-          git,
-          github: github as GitHubSetup,
-          plan: persisted(plan),
-          files: publishPaths,
-          push: options.push !== false,
-          secretsStored,
-          phase,
-          branch: deployBranch,
-          dependabot,
-          ...(recovery !== undefined ? { recovery } : {}),
-          ...(recoveryCopy !== undefined ? { recoveryCopy } : {}),
-          agentNote: agentPullRequestParagraph(agent, connectionNames),
-        });
+      ? await publishing(() =>
+          publishPlatformDeployment(deps, {
+            git,
+            setup: gitPlatform,
+            plan: persisted(plan),
+            files: publishPaths,
+            push: options.push !== false,
+            secretsStored,
+            phase,
+            ...(recovery !== undefined ? { recovery } : {}),
+            ...(recoveryCopy !== undefined ? { recoveryCopy } : {}),
+            ...(firstKey?.store !== undefined ? { firstKey: firstKey.store } : {}),
+            agentNote: agentPullRequestParagraph(agent, connectionNames ?? agentVariables(plan)),
+          }),
+        )
+      : await publishing(() =>
+          publishDeployment(deps, {
+            git,
+            github: github as GitHubSetup,
+            plan: persisted(plan),
+            files: publishPaths,
+            push: options.push !== false,
+            secretsStored,
+            phase,
+            branch: deployBranch,
+            dependabot,
+            ...(recovery !== undefined ? { recovery } : {}),
+            ...(recoveryCopy !== undefined ? { recoveryCopy } : {}),
+            agentNote: agentPullRequestParagraph(agent, connectionNames),
+          }),
+        );
   plan = published.plan;
   // No first deploy for a preview environment: its previews come from pull requests.
   const pushPaths = previews
@@ -4229,8 +4419,10 @@ async function provisionFlow(
       services,
     );
   }
-  if (lbStage !== undefined && lbManaged) {
-    const nextStep = loadBalancerNextStepNote(lbStage, command, lbHealthGate);
+  if (joining !== undefined) {
+    deps.reporter.info(joinNextStepNote(joining, command));
+  } else if (lbStage !== undefined && lbManaged) {
+    const nextStep = loadBalancerNextStepNote(lbStage, command, lbHealthGate, plan);
     if (nextStep !== undefined) deps.reporter.info(nextStep);
   }
   return {

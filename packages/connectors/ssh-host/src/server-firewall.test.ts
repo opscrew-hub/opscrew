@@ -94,6 +94,7 @@ describe("serverFirewallRulesFile and serverFirewallNetworksJson", () => {
         { ssh: [], web: [], wireguardPort: 51821 },
         { ssh: [], web: WORLD, meshSshPort: 22 },
         { ssh: NARROWED, web: [], publicPorts: ["25565/tcp", "19132/udp"] },
+        { ssh: NARROWED, web: CLOUDFLARE, balancerSource: "10.126.1.0/24" },
       ];
       for (const params of cases) {
         const rendered = template
@@ -102,6 +103,7 @@ describe("serverFirewallRulesFile and serverFirewallNetworksJson", () => {
           .replace("${wireguard_port}", params.wireguardPort ? String(params.wireguardPort) : "")
           .replace("${mesh_ssh_port}", params.meshSshPort ? String(params.meshSshPort) : "")
           .replace("${public_ports}", (params.publicPorts ?? []).join(" "))
+          .replace("${balancer_cidr}", params.balancerSource ?? "")
           .replace(/\nopscrew_server_firewall\s*$/, "\nopscrew_firewall_rules\n");
         const h = new ShellHarness();
         const res = h.run(rendered);
@@ -383,6 +385,39 @@ esac`,
       expect(networksPosix).toContain("firewall-networks.json");
     },
   );
+
+  it("lets a provider's load balancer in from its network, and takes the rule out again (126)", async () => {
+    const fake = dockerFake();
+    const before = { ssh: WORLD, web: WORLD };
+    const wanted = { ...before, balancerSource: "10.126.1.0/24" };
+    fake.files.set(SERVER_FIREWALL_RULES, serverFirewallRulesFile(before));
+    fake.files.set(SERVER_FIREWALL_NETWORKS_FILE, serverFirewallNetworksJson(before));
+    fake.serverFirewall.table = serverFirewallListing(before);
+    const rootImage = `caddy@sha256:${"a".repeat(64)}`;
+    const change = async (from: typeof before, to: typeof before) => {
+      const plan = planServerFirewall(
+        await inspectHost(fake, { rootImage }),
+        { app: "shop", serverFirewall: to, current: { schemaVersion: 1, ...from } },
+        COMMAND,
+      );
+      expect(plan.steps[0]?.state).toBe("change");
+      await applyHostPlan(fake, plan, {
+        approvedHash: hostPlanHash(plan),
+        command: COMMAND,
+        verifyLogin: async () => true,
+        rootImage,
+      });
+      expect(fake.files.get(SERVER_FIREWALL_RULES)).toBe(serverFirewallRulesFile(to));
+      expect(fake.files.get(SERVER_FIREWALL_NETWORKS_FILE)).toBe(serverFirewallNetworksJson(to));
+      expect(fake.serverFirewall.table).toBe(serverFirewallListing(to));
+      return plan.steps[0]?.reason;
+    };
+    expect(sameServerFirewallNetworks(before, wanted)).toBe(false);
+    expect(await change(before, wanted)).toContain("the load balancer: 10.126.1.0/24");
+    expect(serverFirewallRulesFile(wanted)).toContain("{ 18090, 18091 } ip saddr 10.126.1.0/24");
+    await change(wanted, before);
+    expect(serverFirewallRulesFile(before)).not.toContain("18090");
+  });
 
   it("renders, applies, and validates plan-declared publicPorts in server-firewall", async () => {
     const fake = dockerFake();

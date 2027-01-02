@@ -47,6 +47,7 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "cloudflare-move/switch.ts": { elsewhere: 1 },
   "cloudflare-move/zone.ts": { elsewhere: 1 },
   "crypt/unlock.ts": { elsewhere: 1 },
+  "destroy/balancer-certificate.ts": { elsewhere: 1 },
   "destroy/common.ts": { elsewhere: 2 },
   // A server that leaves the plan: its delete protection is lifted before the plan can be made.
   "destroy/deletion.ts": { stops: 1 },
@@ -134,6 +135,8 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "provision/postgres-rebuild-execute.ts": { planned: 1 },
   "provision/postgres-rebuild-retire.ts": { elsewhere: 1 },
   "provision/postgres-rebuild-stage.ts": { planned: 1 },
+  // The restart is of a server that just joined, in the run that applies; its interface is planned.
+  "provision/private-network.ts": { planned: 1, applying: 1 },
   // Publishing a promotion during a Cloudflare move: its hash is in the result (`promotion`).
   "provision/promotion.ts": { planned: 1 },
   "provision/publish.ts": { applying: 1 },

@@ -17,6 +17,7 @@ import { controllerStatusLines } from "../status/controllers-report";
 import { createProject, createTestPhaseDeps, testPlan } from "../testing";
 import { autoscaleApprovalDetails, desiredAutoscaleOf } from "./autoscale";
 import {
+  finishedLoadBalancer,
   loadBalancerApprovalNote,
   loadBalancerHealthGateStageForRun,
   loadBalancerNextStepNote,
@@ -238,10 +239,13 @@ describe("feature 112 (T11204): provision, design, and status", () => {
 
     // Run 2 (healthGate: "prepare" recorded) -> stage advances to "active" ONLY after verifying
     // port 18091 is listening on EVERY web server!
-    const readyForRun2 = DeployPlanSchema.parse({
+    const stoppedRun1 = DeployPlanSchema.parse({
       ...existingActiveLb,
       deployment: { ...existingActiveLb.deployment, loadBalancer: afterRun1 },
     });
+    // A run that stopped before it published the gate's files does the first stage again.
+    expect(loadBalancerHealthGateStageForRun(stoppedRun1)).toBe("prepare");
+    const readyForRun2 = finishedLoadBalancer(stoppedRun1);
     expect(loadBalancerHealthGateStageForRun(readyForRun2)).toBe("active");
 
     const project = await createProject();

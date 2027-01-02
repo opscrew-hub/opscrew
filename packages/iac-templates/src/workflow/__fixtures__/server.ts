@@ -81,6 +81,8 @@ if [ "$1" = inspect ]; then
   esac
   exit 0
 fi
+# Behind a load balancer the proxy has a second address, and Compose names only the first.
+if [ "$1" = port ]; then printf '%s\\n' \${FAKE_BALANCER_ADDRESS:-} "$FAKE_COPY_ADDRESS"; exit 0; fi
 [ "$1" = compose ] || exit 0
 shift
 while [ $# -gt 0 ]; do case "$1" in -p | -f | --profile) shift 2 ;; *) break ;; esac; done
@@ -108,7 +110,7 @@ case "$cmd" in
       *"kamal-proxy list --json"*) echo '{"shop":{"rollout":{"enabled":false,"percentage":0,"targets":[]}}}' ;;
       *"kamal-proxy list"*) echo "shop shop-app-1:3000 running" ;;
     esac ;;
-  port) echo "$FAKE_COPY_ADDRESS" ;;
+  port) echo "\${FAKE_BALANCER_ADDRESS:-$FAKE_COPY_ADDRESS}" ;;
 esac
 exit 0`,
     };

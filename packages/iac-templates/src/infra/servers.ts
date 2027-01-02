@@ -550,6 +550,7 @@ export function extraServerModules(
     serverFirewallArg?: readonly [string, string];
     serverFirewallExtraArgs?: readonly (readonly [string, string])[];
   },
+  privateNetworkArguments?: (module: string) => readonly (readonly [string, string])[],
 ): string[] {
   const kept = keptInRoot(layout);
   const roots = new Set([
@@ -600,6 +601,7 @@ export function extraServerModules(
                   ["http_allowed_cidrs", '["0.0.0.0/0", "::/0"]'] as const,
                 ]),
             ...lbFirewallArg,
+            ...(privateNetworkArguments?.(call.module) ?? []),
             ...wireguardArgument(plan, call.name),
             ...meshSshArgument(plan, call.provider),
             ["ssh_key_id", shared.sshKeyId],

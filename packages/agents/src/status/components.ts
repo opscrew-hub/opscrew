@@ -2,11 +2,14 @@ import type { RemoteExec } from "@opscrew/contracts";
 import { listText, OpsCrewError, upperFirst } from "@opscrew/core";
 import {
   APP_KAMAL_PROXY_SERVICE,
+  CANARY_FRONT_SERVICE,
   COMPANION_FOLDERS_SERVICE,
   EDGE_PROJECT,
   hostSettingsServices,
   linuxGsmService,
+  mayHaveCanaryFront,
   serviceSpec,
+  usesCanaryFront,
 } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
@@ -20,6 +23,7 @@ import {
   publicAdminPortsOf,
   replicasOn,
   webProcessOf,
+  webServers,
 } from "@opscrew/plan-schema";
 import { hasExtraServers } from "../shared/servers";
 import { AGENT_SERVICES } from "./agent";
@@ -183,6 +187,11 @@ export interface ComponentStatus extends StartScriptState {
    * (present only when true).
    */
   missingAppProxy?: boolean;
+  /**
+   * True when the container that the load balancer sends its visitors to on this web server, with
+   * canary rollouts on (126), does not run (present only when true).
+   */
+  missingCanaryFront?: boolean;
 }
 
 /** One container of the app's Compose project, by its Compose service. */
@@ -276,7 +285,8 @@ export function componentStatus(
         !planned.has(service) &&
         !oneShot.has(service) &&
         !AGENT_SERVICES.has(service) &&
-        !(expectsAppProxy && service === APP_KAMAL_PROXY_SERVICE),
+        !(expectsAppProxy && service === APP_KAMAL_PROXY_SERVICE) &&
+        !(service === CANARY_FRONT_SERVICE && mayHaveCanaryFront(plan)),
     )
     .sort();
   const onEdgeNetwork = [...onEdge].sort();
@@ -287,11 +297,18 @@ export function componentStatus(
     appPresent &&
     ((proxyCount !== undefined && proxyCount.running === 0) ||
       (hasNetworkFacts && (proxyCount?.running ?? 0) === 0));
+  const missingCanaryFront =
+    usesCanaryFront(plan) &&
+    plan.deployment.loadBalancer?.canaryFront === true &&
+    webServers(plan).includes(server) &&
+    appPresent &&
+    (counts.get(CANARY_FRONT_SERVICE)?.running ?? 0) === 0;
   return {
     components,
     others,
     ...(onEdgeNetwork.length > 0 ? { onEdgeNetwork } : {}),
     ...(missingAppProxy ? { missingAppProxy: true } : {}),
+    ...(missingCanaryFront ? { missingCanaryFront: true } : {}),
   };
 }
 
@@ -363,6 +380,11 @@ export function componentStatusLines(
     ...(status.missingAppProxy === true
       ? [
           `  Proxy (${APP_KAMAL_PROXY_SERVICE}): not running; re-run the deploy workflow to start the app's proxy`,
+        ]
+      : []),
+    ...(status.missingCanaryFront === true
+      ? [
+          `  Canary rollouts (${CANARY_FRONT_SERVICE}): not running, so the load balancer sends no visitors to this server; re-run the deploy workflow to start it`,
         ]
       : []),
   ];

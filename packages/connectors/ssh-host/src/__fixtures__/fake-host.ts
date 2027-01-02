@@ -62,6 +62,7 @@ import { GAME_AGENT_HOST_DIR } from "../game-agent";
 import { NETWORK_DROP_IN, networkPort } from "../network";
 import { NETWORK_FILTER_SCRIPT_PREFIX, NETWORK_FILTER_UNIT, networkFilterDropInPath } from "../network-filter";
 import { EXIT_MARK, SECTION_MARK } from "../parse";
+import { PRIVATE_INTERFACE_FILE } from "../private-interface";
 import { platformRunnerUnitText } from "../platform-runner";
 import { runnerUnitText } from "../runner-unit";
 import {
@@ -498,6 +499,8 @@ export class FakeHost implements RemoteExec {
   /** Pending dead-man switches: step -> restore. */
   timers = new Map<string, () => void>();
   armedSeconds: number[] = [];
+  /** Addresses on the provider's private network by the interface's MAC address (feature 126). */
+  privateInterfaces = new Map<string, string | null>();
   /** The server's own firewall (`firewallCheck: "server"`, issue #62). */
   serverFirewall: { table: string | null; unitInstalled: boolean; reloads: number } = {
     table: null,
@@ -1839,7 +1842,7 @@ export class FakeHost implements RemoteExec {
     if (!root && !(loginAddon && p.RUN_AS === "login")) {
       return result("", 1, "Permission denied\n");
     }
-    const deadMan = /^deadman\.(arm|cancel|trigger)\.(sshd|ufw|ssh-firewall|server-firewall)$/.exec(name);
+    const deadMan = /^deadman\.(arm|cancel|trigger)\.(sshd|ufw|ssh-firewall|server-firewall|private-interface)$/.exec(name);
     if (deadMan?.[1] && deadMan[2]) return this.deadMan(deadMan[1], deadMan[2], p);
     switch (name) {
       // docker
@@ -2037,6 +2040,22 @@ export class FakeHost implements RemoteExec {
             })
           : this.verify(ok, p);
       }
+      // private-interface
+      case "private-interface.check":
+      case "private-interface.verify": {
+        const ok = this.privateInterfaces.get(p.MAC ?? "") === p.ADDRESS;
+        return name === "private-interface.check" ? this.check(ok, {}) : this.verify(ok, p);
+      }
+      case "private-interface.apply": {
+        if (!this.privateInterfaces.has(p.MAC ?? "")) {
+          return fail(`The private network's interface (${p.MAC}) did not show up on this server.`);
+        }
+        this.files.set(p.FILE ?? "", Buffer.from(p.FILE_B64 ?? "", "base64").toString("utf8"));
+        this.fileModes.set(p.FILE ?? "", "0:0:600");
+        this.privateInterfaces.set(p.MAC ?? "", p.ADDRESS ?? "");
+        return result();
+      }
+
       case "server-firewall.apply": {
         if (!this.nftInstalled) return fail("The nft command (from the nftables package) is not installed.");
         if (!this.serverFirewall.unitInstalled) {
@@ -3940,6 +3959,16 @@ export class FakeHost implements RemoteExec {
             this.sshFirewall = firewall;
           }
           this.timers.delete("ssh-firewall");
+        });
+      } else if (step === "private-interface") {
+        // The undo puts OpsCrew's file from before back, or takes it and the address away.
+        const file = this.files.get(PRIVATE_INTERFACE_FILE);
+        const interfaces = new Map(this.privateInterfaces);
+        this.timers.set("private-interface", () => {
+          if (file === undefined) this.files.delete(PRIVATE_INTERFACE_FILE);
+          else this.files.set(PRIVATE_INTERFACE_FILE, file);
+          this.privateInterfaces = interfaces;
+          this.timers.delete("private-interface");
         });
       } else if (step === "server-firewall") {
         // The undo puts both firewall.nft and firewall-networks.json (or its absence) back and reloads.

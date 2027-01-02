@@ -86,6 +86,17 @@ export function cloudflaredService(fields: object, internal = false): object {
   };
 }
 
+/**
+ * The Caddyfile lines that give a visitor without one the random `kamal-rollout` cookie (058), by
+ * whose hash kamal-proxy picks the canary or the release. `secure`: visitors use HTTPS.
+ */
+export function rolloutCookieLines(secure: boolean): string[] {
+  return [
+    "\t@no_rollout_cookie not header Cookie *kamal-rollout=*",
+    `\theader @no_rollout_cookie +Set-Cookie "kamal-rollout={http.request.uuid}; Path=/; HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}"`,
+  ];
+}
+
 const TUNNEL_NOTE =
   "# Served through a Cloudflare Tunnel: Cloudflare terminates TLS, Caddy serves plain HTTP.";
 
@@ -505,14 +516,8 @@ function siteBlock(site: CaddySite, hosts: readonly string[], first: readonly st
           '\trespond @opscrew_admin_denied "403 Forbidden" 403',
         ]
       : [];
-  const rolloutSecure = hsts || site.local !== undefined ? "; Secure" : "";
   const rolloutCookie =
-    site.rolloutCookie === true
-      ? [
-          "\t@no_rollout_cookie not header Cookie *kamal-rollout=*",
-          `\theader @no_rollout_cookie +Set-Cookie "kamal-rollout={http.request.uuid}; Path=/; HttpOnly; SameSite=Lax${rolloutSecure}"`,
-        ]
-      : [];
+    site.rolloutCookie === true ? rolloutCookieLines(hsts || site.local !== undefined) : [];
   const unlockedBody = [
     ...allowedCidrsLines,
     ...basicAuthLines,

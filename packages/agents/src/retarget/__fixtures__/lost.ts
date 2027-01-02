@@ -68,7 +68,7 @@ const FENCED = "2026-10-13T11:00:05.000Z";
 
 type PlanWithoutNetwork = Omit<DeployPlan, "network">;
 
-export interface LostWorldOptions extends Pick<MoveHarnessOptions, "dns" | "edgeDns" | "interactive"> {
+export interface LostWorldOptions extends Pick<MoveHarnessOptions, "dns" | "edgeDns" | "interactive" | "to"> {
   /**
    * What the app ran on, and lost (default: the user's own server). A cloud provider's: OpsCrew
    * created the server, and its provider deleted it (`w.listed` changes what it says).
@@ -85,6 +85,11 @@ export interface LostWorldOptions extends Pick<MoveHarnessOptions, "dns" | "edge
    * --server-lost worker1` asks.
    */
   worker?: boolean | CloudProvider;
+  /**
+   * The app's other servers, which run copies of it and still answer: each one's address by its
+   * name. They are at the provider of the lost one.
+   */
+  copies?: Readonly<Record<string, string>>;
   /** Changes the plan the app was deployed with. */
   change?: (plan: PlanWithoutNetwork) => PlanWithoutNetwork;
 }
@@ -104,6 +109,7 @@ export async function lostWorld(options: LostWorldOptions = {}) {
     ...(options.edgeDns !== undefined ? { edgeDns: options.edgeDns } : {}),
     ...(options.interactive !== undefined ? { interactive: options.interactive } : {}),
     ...(isCloudProvider(from) ? { from } : {}),
+    ...(options.to !== undefined ? { to: options.to } : {}),
   });
   const { network: _none, ...live } = h.plan;
   const base: PlanWithoutNetwork = {
@@ -138,8 +144,25 @@ export async function lostWorld(options: LostWorldOptions = {}) {
           replicas: { db: { server: "app", major: 17, fencedAt: FENCED } },
         },
       };
-  const changed = options.change?.(placed) ?? placed;
-  const { plan, privateKeys } = promoted
+  const copies = options.copies ?? {};
+  const copiesRun = Object.keys(copies).length > 0;
+  const { edge: _edge, ...beside } = placed.target as Record<string, unknown>;
+  const copied: PlanWithoutNetwork =
+    !copiesRun
+      ? placed
+      : {
+          ...placed,
+          app: { ...placed.app, servers: Object.keys(copies) },
+          servers: [
+            ...(placed.servers ?? []),
+            ...Object.keys(copies).map((name) => ({
+              name,
+              target: beside as unknown as NonNullable<DeployPlan["servers"]>[number]["target"],
+            })),
+          ],
+        };
+  const changed = options.change?.(copied) ?? copied;
+  const { plan, privateKeys } = promoted || copiesRun
     ? networked(changed, { app: { udpPortsInUse: [], wireguardInterfaces: [] } })
     : { plan: DeployPlanSchema.parse(changed), privateKeys: {} };
   await writeArtifact("plan", h.paths.files.plan, plan);
@@ -153,9 +176,10 @@ export async function lostWorld(options: LostWorldOptions = {}) {
   await updateServerAddresses(h.paths, (current) => ({
     ...current,
     deployment: address,
-    ...(promoted || worker
+    ...(promoted || worker || copiesRun
       ? {
           servers: {
+            ...Object.fromEntries(Object.entries(copies).map(([name, ipv4]) => [name, { ipv4 }])),
             ...(promoted ? { data: { ipv4: DATA_IPV4 } } : {}),
             ...(worker ? { worker1: { ipv4: WORKER_IPV4 } } : {}),
           },
@@ -188,7 +212,9 @@ export async function lostWorld(options: LostWorldOptions = {}) {
   }
   await writeFile(
     h.paths.files.knownHosts,
-    `${OLD_IPV4} ssh-ed25519 ${ED25519}\n${NEW_IPV4} ssh-ed25519 ${ED25519}\n`,
+    [OLD_IPV4, NEW_IPV4, ...Object.values(copies)]
+      .map((ip) => `${ip} ssh-ed25519 ${ED25519}\n`)
+      .join(""),
   );
   await writeFile(
     `${h.paths.projectHomeDir}/generated_values.json`,
@@ -211,7 +237,9 @@ export async function lostWorld(options: LostWorldOptions = {}) {
     const values = await ensureLocalOriginMtlsValues(h.deps, plan);
     h.edgeApi.install(values.ORIGIN_PULL_CERT, values.ORIGIN_TLS_CA_CERT);
   }
-  if (promoted) await recordGeneratedEntries(h.deps, "network", privateKeys);
+  if (Object.keys(privateKeys).length > 0) {
+    await recordGeneratedEntries(h.deps, "network", privateKeys);
+  }
 
   // A server OpsCrew created is in the infrastructure state, with what else its module made. Any
   // other old side is no module there, and the app's records name its address.
@@ -312,10 +340,11 @@ export async function lostWorld(options: LostWorldOptions = {}) {
     return fetch(input, init);
   };
 
+  const factsOf = (name: string) =>
+    cloudFacts({ publicKey: plan.network?.members.find((member) => member.name === name)?.publicKey });
   const net = cloudHosts({
-    [DATA_IPV4]: cloudFacts({
-      publicKey: plan.network?.members.find((member) => member.name === "data")?.publicKey,
-    }),
+    [DATA_IPV4]: factsOf("data"),
+    ...Object.fromEntries(Object.entries(copies).map(([name, ip]) => [ip, factsOf(name)])),
   });
   const guarded = <T extends { inspect: unknown; apply: unknown }>(adapter: T): T =>
     new Proxy(adapter, {

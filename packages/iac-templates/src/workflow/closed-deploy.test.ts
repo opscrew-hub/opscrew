@@ -33,6 +33,8 @@ const balanced = (): DeployPlan => ({
 });
 
 const CLOSED = { closedAt: "2026-12-24T10:00:00Z", runId: "local-0123456789ab" };
+/** The address of the copy's proxy for the balancer, which Compose names instead of the copy's own. */
+const BALANCER = { FAKE_BALANCER_ADDRESS: "10.10.1.11:18090" };
 /** How a copy server's step names the app server's marker to its script. */
 const WORD = `${CLOSED.closedAt}/${CLOSED.runId}`;
 const close = (host: Host, services: string[]) =>
@@ -194,8 +196,10 @@ describe.skipIf(!SH_OK)("deploys of an app closed for maintenance (107)", () => 
     it("shows the page behind a load balancer before its web copy starts", () => {
       const host = new Host({});
       host.write(".closed-page/page.html", "<h1>Back soon</h1>");
-      const res = host.run(copyServerSwitchCommands(balanced(), "web-2"), [NEW, WORD]);
+      const res = host.run(copyServerSwitchCommands(balanced(), "web-2"), [NEW, WORD], BALANCER);
       expect(res.status, res.stdout + res.stderr).toBe(0);
+      // Its proxy is published as it should be: nothing makes it again.
+      expect(host.calls().filter((call) => call.includes("--force-recreate"))).toEqual([]);
       const at = (text: string) => host.calls().findIndex((call) => call.includes(text));
       expect(at("run -d --name shop-closed-page")).toBeGreaterThan(-1);
       expect(at("kamal-proxy deploy shop-closed ")).toBeGreaterThan(at("run -d --name"));
@@ -269,6 +273,7 @@ exec sh -c "$(printf '%s ' "$@" | sed "s|/srv/apps|$root/apps|g")"
           ...process.env,
           PATH: `${temp}:${process.env.PATH}`,
           RUNNER_TEMP: temp,
+          ...(of.scaling?.loadBalancer?.kind === "provider" ? BALANCER : {}),
           ...Object.fromEntries(values),
         },
       });
@@ -323,6 +328,7 @@ exec sh -c "$(printf '%s ' "$@" | sed "s|/srv/apps|$root/apps|g")"
       const res = deploy(balanced(), "web-2", app, copy);
       expect(res.status, res.stdout + res.stderr).toBe(0);
       expect(copy.read(".closed-page/page.html")).toBe("<h1>Back at 10</h1>");
+      expect(copy.calls().filter((call) => call.includes("--force-recreate"))).toEqual([]);
       expect(runs(copy)).toEqual([]);
     });
   });

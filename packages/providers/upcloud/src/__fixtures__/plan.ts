@@ -32,6 +32,8 @@ export interface UpcloudPlanOptions {
   wireguardPort?: number;
   /** The SSH port the mesh reaches on `tailscale0`, or none. */
   meshSshPort?: number;
+  /** The network of UpCloud's load balancer, or none. */
+  balancerCidr?: string;
   /** Whether the boothook holds the server firewall's step (as the module writes it). */
   firewallStep?: boolean;
   /** The cloud-config part; by default a stub, which the checks don't read. */
@@ -58,6 +60,7 @@ export function userData(options: UpcloudPlanOptions = {}): string {
           mesh_ssh_port: options.meshSshPort === undefined ? "" : String(options.meshSshPort),
           // The module's public_ports, none in these plans.
           public_ports: "",
+          balancer_cidr: options.balancerCidr ?? "",
         });
   return [
     `Content-Type: multipart/mixed; boundary="${MIME_BOUNDARY}"`,

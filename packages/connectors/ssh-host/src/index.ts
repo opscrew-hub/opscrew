@@ -935,6 +935,7 @@ export {
   planNextTunnelConnector,
   planNextTunnelConnectorRemoval,
   planPortainer,
+  planPrivateInterface,
   planPublicSsh,
   planRunner,
   planRunnerHost,
@@ -945,6 +946,7 @@ export {
   planTunnelToken,
   planUndo,
   planUptimeReport,
+  privateInterfaceCheck,
 } from "./plan";
 export {
   POOL_CONTROLLER_VERSION,
@@ -972,6 +974,13 @@ export {
   postgresColdFencePlan,
   postgresColdFenceScripts,
 } from "./postgres-cold-fence";
+export {
+  PRIVATE_INTERFACE_FILE,
+  type PrivateInterfaceParams,
+  PrivateInterfaceParamsSchema,
+  privateInterfaceFile,
+  readPrivateInterface,
+} from "./private-interface";
 export type { HostPrivilege } from "./privilege";
 export {
   PublicSshInterfaceSchema,

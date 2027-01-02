@@ -1,0 +1,1458 @@
+{
+  "version": 4,
+  "terraform_version": "1.13.1",
+  "serial": 4,
+  "lineage": "00000000-0000-4000-8000-000000000000",
+  "outputs": {},
+  "resources": [
+    {
+      "mode": "managed",
+      "type": "ovh_cloud_ssh_key",
+      "name": "deploy",
+      "provider": "provider[\"registry.opentofu.org/hashicorp/ovh\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "created_at": "2027-01-02T09:00:00Z",
+            "name": "shop-deploy",
+            "public_key": "ssh-ed25519 AAAA shop",
+            "service_name": "0123456789abcdef0123456789abcdef",
+            "updated_at": "2027-01-02T09:00:00Z"
+          },
+          "sensitive_attributes": []
+        }
+      ]
+    },
+    {
+      "module": "module.load_balancer",
+      "mode": "managed",
+      "type": "ovh_cloud_floating_ip",
+      "name": "this",
+      "provider": "provider[\"registry.opentofu.org/ovh/ovh\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "availability_zone": null,
+            "checksum": "1",
+            "created_at": "2027-01-02T09:00:00Z",
+            "current_state": {
+              "associated_resource": null,
+              "description": "shop-lb",
+              "id": "",
+              "ip": "",
+              "location": {
+                "availability_zone": "",
+                "region": "GRA11"
+              },
+              "network": null,
+              "status": ""
+            },
+            "current_tasks": [],
+            "description": "shop-lb",
+            "id": "198.51.100.88",
+            "region": "GRA11",
+            "resource_status": "READY",
+            "service_name": "0123456789abcdef0123456789abcdef",
+            "updated_at": "2027-01-02T09:00:00Z"
+          },
+          "sensitive_attributes": []
+        }
+      ]
+    },
+    {
+      "module": "module.load_balancer",
+      "mode": "managed",
+      "type": "ovh_cloud_gateway",
+      "name": "this",
+      "provider": "provider[\"registry.opentofu.org/ovh/ovh\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "availability_zone": null,
+            "checksum": "1",
+            "created_at": "2027-01-02T09:00:00Z",
+            "current_state": {
+              "description": "",
+              "external_gateway": {
+                "enabled": true,
+                "model": "S"
+              },
+              "external_ip": "",
+              "location": {
+                "availability_zone": "",
+                "region": "GRA11"
+              },
+              "name": "shop-lb",
+              "status": "",
+              "subnets": [
+                {
+                  "id": "00000000-0000-4000-8000-000000000007"
+                }
+              ]
+            },
+            "description": null,
+            "external_gateway": {
+              "enabled": true,
+              "model": "S"
+            },
+            "id": "00000000-0000-4000-8000-000000000009",
+            "name": "shop-lb",
+            "region": "GRA11",
+            "resource_status": "READY",
+            "service_name": "0123456789abcdef0123456789abcdef",
+            "subnet_ids": [
+              "00000000-0000-4000-8000-000000000007"
+            ],
+            "updated_at": "2027-01-02T09:00:00Z"
+          },
+          "sensitive_attributes": [],
+          "dependencies": [
+            "module.load_balancer.ovh_cloud_network_private_vrack.public",
+            "module.load_balancer.ovh_cloud_network_private_vrack_subnet.public"
+          ]
+        }
+      ]
+    },
+    {
+      "module": "module.load_balancer",
+      "mode": "managed",
+      "type": "ovh_cloud_loadbalancer",
+      "name": "this",
+      "provider": "provider[\"registry.opentofu.org/ovh/ovh\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "availability_zone": null,
+            "checksum": "1",
+            "created_at": "2027-01-02T09:00:00Z",
+            "current_state": {
+              "availability_zone": "",
+              "description": "",
+              "flavor": {
+                "id": "SMALL"
+              },
+              "name": "shop-lb",
+              "network": {
+                "addresses": null,
+                "id": "00000000-0000-4000-8000-000000000005",
+                "subnet_id": "00000000-0000-4000-8000-000000000007"
+              },
+              "operating_status": "ONLINE",
+              "provisioning_status": "ACTIVE",
+              "region": "GRA11"
+            },
+            "description": null,
+            "flavor_name": "SMALL",
+            "id": "00000000-0000-4000-8000-000000000010",
+            "name": "shop-lb",
+            "network": {
+              "id": "00000000-0000-4000-8000-000000000005",
+              "ip": "198.51.100.88",
+              "subnet_id": "00000000-0000-4000-8000-000000000007"
+            },
+            "region": "GRA11",
+            "resource_status": "READY",
+            "service_name": "0123456789abcdef0123456789abcdef",
+            "updated_at": "2027-01-02T09:00:00Z"
+          },
+          "sensitive_attributes": [],
+          "dependencies": [
+            "module.load_balancer.ovh_cloud_floating_ip.this",
+            "module.load_balancer.ovh_cloud_gateway.this",
+            "module.load_balancer.ovh_cloud_network_private_vrack.public",
+            "module.load_balancer.ovh_cloud_network_private_vrack_subnet.public"
+          ]
+        }
+      ]
+    },
+    {
+      "module": "module.load_balancer",
+      "mode": "managed",
+      "type": "ovh_cloud_loadbalancer_listener",
+      "name": "https",
+      "provider": "provider[\"registry.opentofu.org/ovh/ovh\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "allowed_cidrs": [
+              "173.245.48.0/20"
+            ],
+            "checksum": "1",
+            "connection_limit": null,
+            "created_at": "2027-01-02T09:00:00Z",
+            "current_state": {
+              "allowed_cidrs": [
+                "173.245.48.0/20"
+              ],
+              "availability_zone": "",
+              "connection_limit": null,
+              "default_pool_id": "00000000-0000-4000-8000-000000000011",
+              "default_tls_container_ref": "https://key-manager.example/v1/containers/1",
+              "description": "",
+              "insert_headers": {
+                "x_forwarded_for": true,
+                "x_forwarded_port": true,
+                "x_forwarded_proto": true,
+                "x_ssl_client_dn": false,
+                "x_ssl_client_has_cert": false,
+                "x_ssl_client_verify": false
+              },
+              "name": "shop-https",
+              "operating_status": "ONLINE",
+              "protocol": "TERMINATED_HTTPS",
+              "protocol_port": 443,
+              "provisioning_status": "ACTIVE",
+              "region": "",
+              "sni_container_refs": null,
+              "timeout_client_data": null,
+              "timeout_member_connect": null,
+              "timeout_member_data": null,
+              "timeout_tcp_inspect": null,
+              "tls_versions": [
+                "TLSv1.2",
+                "TLSv1.3"
+              ]
+            },
+            "default_pool_id": "00000000-0000-4000-8000-000000000011",
+            "default_tls_container_ref": "https://key-manager.example/v1/containers/1",
+            "description": null,
+            "id": "00000000-0000-4000-8000-000000000013",
+            "insert_headers": {
+              "x_forwarded_for": true,
+              "x_forwarded_port": true,
+              "x_forwarded_proto": true,
+              "x_ssl_client_dn": false,
+              "x_ssl_client_has_cert": false,
+              "x_ssl_client_verify": false
+            },
+            "loadbalancer_id": "00000000-0000-4000-8000-000000000010",
+            "name": "shop-https",
+            "protocol": "TERMINATED_HTTPS",
+            "protocol_port": 443,
+            "resource_status": "READY",
+            "service_name": "0123456789abcdef0123456789abcdef",
+            "sni_container_refs": null,
+            "timeout_client_data": null,
+            "timeout_member_connect": null,
+            "timeout_member_data": null,
+            "timeout_tcp_inspect": null,
+            "tls_versions": [
+              "TLSv1.2",
+              "TLSv1.3"
+            ],
+            "updated_at": "2027-01-02T09:00:00Z"
+          },
+          "sensitive_attributes": [],
+          "dependencies": [
+            "module.load_balancer.data.ovh_cloud_key_manager_container.certificate",
+            "module.load_balancer.ovh_cloud_floating_ip.this",
+            "module.load_balancer.ovh_cloud_gateway.this",
+            "module.load_balancer.ovh_cloud_loadbalancer.this",
+            "module.load_balancer.ovh_cloud_loadbalancer_pool.web",
+            "module.load_balancer.ovh_cloud_network_private_vrack.public",
+            "module.load_balancer.ovh_cloud_network_private_vrack_subnet.public"
+          ]
+        }
+      ]
+    },
+    {
+      "module": "module.load_balancer",
+      "mode": "managed",
+      "type": "ovh_cloud_loadbalancer_pool",
+      "name": "web",
+      "provider": "provider[\"registry.opentofu.org/ovh/ovh\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "algorithm": "ROUND_ROBIN",
+            "checksum": "1",
+            "created_at": "2027-01-02T09:00:00Z",
+            "current_state": {
+              "algorithm": "ROUND_ROBIN",
+              "description": "",
+              "health_monitor": {
+                "delay": 15,
+                "domain_name": "shop.example.com",
+                "expected_codes": "200",
+                "http_method": "GET",
+                "http_version": "1.1",
+                "id": "",
+                "max_retries": 3,
+                "max_retries_down": 3,
+                "name": "shop-web",
+                "operating_status": "",
+                "provisioning_status": "",
+                "timeout": 5,
+                "type": "HTTP",
+                "url_path": "/health"
+              },
+              "name": "shop-web",
+              "operating_status": "ONLINE",
+              "persistence": null,
+              "protocol": "HTTP",
+              "provisioning_status": "ACTIVE"
+            },
+            "description": null,
+            "health_monitor": {
+              "delay": 15,
+              "domain_name": "shop.example.com",
+              "expected_codes": "200",
+              "http_method": "GET",
+              "http_version": "1.1",
+              "max_retries": 3,
+              "max_retries_down": 3,
+              "name": "shop-web",
+              "timeout": 5,
+              "type": "HTTP",
+              "url_path": "/health"
+            },
+            "id": "00000000-0000-4000-8000-000000000011",
+            "loadbalancer_id": "00000000-0000-4000-8000-000000000010",
+            "name": "shop-web",
+            "persistence": null,
+            "protocol": "HTTP",
+            "resource_status": "READY",
+            "service_name": "0123456789abcdef0123456789abcdef",
+            "updated_at": "2027-01-02T09:00:00Z"
+          },
+          "sensitive_attributes": [],
+          "dependencies": [
+            "module.load_balancer.ovh_cloud_floating_ip.this",
+            "module.load_balancer.ovh_cloud_gateway.this",
+            "module.load_balancer.ovh_cloud_loadbalancer.this",
+            "module.load_balancer.ovh_cloud_network_private_vrack.public",
+            "module.load_balancer.ovh_cloud_network_private_vrack_subnet.public"
+          ]
+        }
+      ]
+    },
+    {
+      "module": "module.load_balancer",
+      "mode": "managed",
+      "type": "ovh_cloud_loadbalancer_pool_member",
+      "name": "web",
+      "provider": "provider[\"registry.opentofu.org/ovh/ovh\"]",
+      "instances": [
+        {
+          "index_key": "app",
+          "schema_version": 0,
+          "attributes": {
+            "address": "10.126.1.10",
+            "backup": null,
+            "checksum": "1",
+            "created_at": "2027-01-02T09:00:00Z",
+            "current_state": {
+              "address": "10.126.1.10",
+              "backup": false,
+              "monitor": null,
+              "name": "app",
+              "operating_status": "ONLINE",
+              "protocol_port": 18090,
+              "provisioning_status": "ACTIVE",
+              "subnet_id": "00000000-0000-4000-8000-000000000008",
+              "weight": 0
+            },
+            "id": "00000000-0000-4000-8000-000000000012",
+            "loadbalancer_id": "00000000-0000-4000-8000-000000000010",
+            "monitor": null,
+            "name": "app",
+            "pool_id": "00000000-0000-4000-8000-000000000011",
+            "protocol_port": 18090,
+            "resource_status": "READY",
+            "service_name": "0123456789abcdef0123456789abcdef",
+            "subnet_id": "00000000-0000-4000-8000-000000000008",
+            "updated_at": "2027-01-02T09:00:00Z",
+            "weight": null
+          },
+          "sensitive_attributes": [],
+          "dependencies": [
+            "module.load_balancer.ovh_cloud_floating_ip.this",
+            "module.load_balancer.ovh_cloud_gateway.this",
+            "module.load_balancer.ovh_cloud_loadbalancer.this",
+            "module.load_balancer.ovh_cloud_loadbalancer_pool.web",
+            "module.load_balancer.ovh_cloud_network_private_vrack.public",
+            "module.load_balancer.ovh_cloud_network_private_vrack_subnet.public",
+            "module.private_network.ovh_cloud_network_private_vrack.this",
+            "module.private_network.ovh_cloud_network_private_vrack_subnet.this"
+          ]
+        },
+        {
+          "index_key": "web2",
+          "schema_version": 0,
+          "attributes": {
+            "address": "10.126.1.11",
+            "backup": null,
+            "checksum": "1",
+            "created_at": "2027-01-02T09:00:00Z",
+            "current_state": {
+              "address": "10.126.1.11",
+              "backup": false,
+              "monitor": null,
+              "name": "web2",
+              "operating_status": "ONLINE",
+              "protocol_port": 18090,
+              "provisioning_status": "ACTIVE",
+              "subnet_id": "00000000-0000-4000-8000-000000000008",
+              "weight": 0
+            },
+            "id": "00000000-0000-4000-8000-000000000014",
+            "loadbalancer_id": "00000000-0000-4000-8000-000000000010",
+            "monitor": null,
+            "name": "web2",
+            "pool_id": "00000000-0000-4000-8000-000000000011",
+            "protocol_port": 18090,
+            "resource_status": "READY",
+            "service_name": "0123456789abcdef0123456789abcdef",
+            "subnet_id": "00000000-0000-4000-8000-000000000008",
+            "updated_at": "2027-01-02T09:00:00Z",
+            "weight": null
+          },
+          "sensitive_attributes": [],
+          "dependencies": [
+            "module.load_balancer.ovh_cloud_floating_ip.this",
+            "module.load_balancer.ovh_cloud_gateway.this",
+            "module.load_balancer.ovh_cloud_loadbalancer.this",
+            "module.load_balancer.ovh_cloud_loadbalancer_pool.web",
+            "module.load_balancer.ovh_cloud_network_private_vrack.public",
+            "module.load_balancer.ovh_cloud_network_private_vrack_subnet.public",
+            "module.private_network.ovh_cloud_network_private_vrack.this",
+            "module.private_network.ovh_cloud_network_private_vrack_subnet.this"
+          ]
+        }
+      ]
+    },
+    {
+      "module": "module.load_balancer",
+      "mode": "managed",
+      "type": "ovh_cloud_network_private_vrack",
+      "name": "public",
+      "provider": "provider[\"registry.opentofu.org/ovh/ovh\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "checksum": "1",
+            "created_at": "2027-01-02T09:00:00Z",
+            "current_state": {
+              "description": "OpsCrew's network of shop's load balancer, with its way to the internet.",
+              "location": {
+                "region": "GRA11"
+              },
+              "name": "shop-lb",
+              "vlan_id": null
+            },
+            "description": "OpsCrew's network of shop's load balancer, with its way to the internet.",
+            "id": "00000000-0000-4000-8000-000000000005",
+            "name": "shop-lb",
+            "region": "GRA11",
+            "resource_status": "READY",
+            "service_name": "0123456789abcdef0123456789abcdef",
+            "updated_at": "2027-01-02T09:00:00Z",
+            "vlan_id": null
+          },
+          "sensitive_attributes": []
+        }
+      ]
+    },
+    {
+      "module": "module.load_balancer",
+      "mode": "managed",
+      "type": "ovh_cloud_network_private_vrack_subnet",
+      "name": "public",
+      "provider": "provider[\"registry.opentofu.org/ovh/ovh\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "allocation_pools": null,
+            "availability_zone": null,
+            "checksum": "1",
+            "cidr": "10.126.2.0/24",
+            "created_at": "2027-01-02T09:00:00Z",
+            "current_state": {
+              "allocation_pools": null,
+              "cidr": "10.126.2.0/24",
+              "description": null,
+              "dhcp_enabled": null,
+              "dns_nameservers": null,
+              "gateway_ip": "10.126.2.1",
+              "host_routes": null,
+              "location": {
+                "availability_zone": null,
+                "region": "GRA11"
+              },
+              "name": "shop-lb"
+            },
+            "current_tasks": [],
+            "description": null,
+            "dhcp_enabled": null,
+            "dns_nameservers": null,
+            "gateway_ip": "10.126.2.1",
+            "host_routes": [],
+            "id": "00000000-0000-4000-8000-000000000007",
+            "name": "shop-lb",
+            "network_id": "00000000-0000-4000-8000-000000000005",
+            "region": "GRA11",
+            "resource_status": "READY",
+            "service_name": "0123456789abcdef0123456789abcdef",
+            "updated_at": "2027-01-02T09:00:00Z"
+          },
+          "sensitive_attributes": [],
+          "dependencies": [
+            "module.load_balancer.ovh_cloud_network_private_vrack.public"
+          ]
+        }
+      ]
+    },
+    {
+      "module": "module.private_network",
+      "mode": "managed",
+      "type": "ovh_cloud_network_private_vrack",
+      "name": "this",
+      "provider": "provider[\"registry.opentofu.org/ovh/ovh\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "checksum": "1",
+            "created_at": "2027-01-02T09:00:00Z",
+            "current_state": {
+              "description": "OpsCrew's private network of shop's servers.",
+              "location": {
+                "region": "GRA11"
+              },
+              "name": "shop-servers",
+              "vlan_id": null
+            },
+            "description": "OpsCrew's private network of shop's servers.",
+            "id": "00000000-0000-4000-8000-000000000006",
+            "name": "shop-servers",
+            "region": "GRA11",
+            "resource_status": "READY",
+            "service_name": "0123456789abcdef0123456789abcdef",
+            "updated_at": "2027-01-02T09:00:00Z",
+            "vlan_id": null
+          },
+          "sensitive_attributes": []
+        }
+      ]
+    },
+    {
+      "module": "module.private_network",
+      "mode": "managed",
+      "type": "ovh_cloud_network_private_vrack_subnet",
+      "name": "this",
+      "provider": "provider[\"registry.opentofu.org/ovh/ovh\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "allocation_pools": [
+              {
+                "end": "10.126.1.254",
+                "start": "10.126.1.129"
+              }
+            ],
+            "availability_zone": null,
+            "checksum": "1",
+            "cidr": "10.126.1.0/24",
+            "created_at": "2027-01-02T09:00:00Z",
+            "current_state": {
+              "allocation_pools": [
+                {
+                  "end": "10.126.1.254",
+                  "start": "10.126.1.129"
+                }
+              ],
+              "cidr": "10.126.1.0/24",
+              "description": null,
+              "dhcp_enabled": false,
+              "dns_nameservers": null,
+              "gateway_ip": null,
+              "host_routes": null,
+              "location": {
+                "availability_zone": null,
+                "region": "GRA11"
+              },
+              "name": "shop-servers"
+            },
+            "current_tasks": [],
+            "description": null,
+            "dhcp_enabled": false,
+            "dns_nameservers": null,
+            "gateway_ip": null,
+            "host_routes": [],
+            "id": "00000000-0000-4000-8000-000000000008",
+            "name": "shop-servers",
+            "network_id": "00000000-0000-4000-8000-000000000006",
+            "region": "GRA11",
+            "resource_status": "READY",
+            "service_name": "0123456789abcdef0123456789abcdef",
+            "updated_at": "2027-01-02T09:00:00Z"
+          },
+          "sensitive_attributes": [],
+          "dependencies": [
+            "module.private_network.ovh_cloud_network_private_vrack.this"
+          ]
+        }
+      ]
+    },
+    {
+      "module": "module.server",
+      "mode": "managed",
+      "type": "ovh_cloud_instance",
+      "name": "this",
+      "provider": "provider[\"registry.opentofu.org/ovh/ovh\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "availability_zone": null,
+            "checksum": "1",
+            "created_at": "2027-01-02T09:00:00Z",
+            "current_state": {
+              "flavor": {
+                "disk": 0,
+                "ephemeral": 0,
+                "id": "flavor-1",
+                "name": "",
+                "ram": 0,
+                "swap": 0,
+                "vcpus": 0
+              },
+              "group": null,
+              "host_id": "",
+              "image": {
+                "deprecated": false,
+                "id": "image-1",
+                "name": "",
+                "size": 0,
+                "status": ""
+              },
+              "location": {
+                "availability_zone": "",
+                "region": "GRA11"
+              },
+              "locked": false,
+              "name": "shop",
+              "networks": [
+                {
+                  "addresses": [
+                    {
+                      "ip": "203.0.113.4",
+                      "mac": "fa:16:3e:00:00:04",
+                      "type": "FIXED",
+                      "version": 4
+                    }
+                  ],
+                  "gateway_id": "",
+                  "id": "",
+                  "subnet_id": ""
+                },
+                {
+                  "addresses": [
+                    {
+                      "ip": "10.126.1.10",
+                      "mac": "fa:16:3e:00:01:04",
+                      "type": "FIXED",
+                      "version": 4
+                    }
+                  ],
+                  "gateway_id": "",
+                  "id": "00000000-0000-4000-8000-000000000006",
+                  "subnet_id": "00000000-0000-4000-8000-000000000008"
+                }
+              ],
+              "power_state": "ACTIVE",
+              "project_id": "",
+              "security_groups": [
+                {
+                  "id": "00000000-0000-4000-8000-000000000001"
+                }
+              ],
+              "shares": [],
+              "ssh_key_name": "shop-deploy",
+              "user_id": "",
+              "volumes": []
+            },
+            "flavor_id": "flavor-1",
+            "group_id": null,
+            "id": "00000000-0000-4000-8000-000000000004",
+            "image_id": "image-1",
+            "name": "shop",
+            "networks": [
+              {
+                "auto_assign_public_ip": true,
+                "ip": null,
+                "network_id": null,
+                "subnet_id": null
+              },
+              {
+                "auto_assign_public_ip": null,
+                "ip": "10.126.1.10",
+                "network_id": "00000000-0000-4000-8000-000000000006",
+                "subnet_id": "00000000-0000-4000-8000-000000000008"
+              }
+            ],
+            "power_state": "ACTIVE",
+            "region": "GRA11",
+            "resource_status": "READY",
+            "security_group_ids": [
+              "00000000-0000-4000-8000-000000000001"
+            ],
+            "service_name": "0123456789abcdef0123456789abcdef",
+            "shares": null,
+            "ssh_key_name": "shop-deploy",
+            "updated_at": "2027-01-02T09:00:00Z",
+            "user_data": "e30=",
+            "volume_ids": null
+          },
+          "sensitive_attributes": [
+            [
+              {
+                "type": "get_attr",
+                "value": "user_data"
+              }
+            ]
+          ],
+          "dependencies": [
+            "module.private_network.ovh_cloud_network_private_vrack.this",
+            "module.private_network.ovh_cloud_network_private_vrack_subnet.this",
+            "module.server.data.ovh_cloud_instance_flavors.this",
+            "module.server.data.ovh_cloud_instance_images.this",
+            "module.server.ovh_cloud_security_group.this",
+            "module.server.ovh_cloud_ssh_key.deploy",
+            "ovh_cloud_ssh_key.deploy"
+          ]
+        }
+      ]
+    },
+    {
+      "module": "module.server",
+      "mode": "managed",
+      "type": "ovh_cloud_security_group",
+      "name": "this",
+      "provider": "provider[\"registry.opentofu.org/ovh/ovh\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "checksum": "1",
+            "created_at": "2027-01-02T09:00:00Z",
+            "current_state": {
+              "default_rules": null,
+              "description": "OpsCrew's firewall of shop.",
+              "location": {
+                "region": "GRA11"
+              },
+              "name": "opscrew-shop",
+              "rules": [
+                {
+                  "description": "SSH",
+                  "direction": "INGRESS",
+                  "ethernet_type": "IPV4",
+                  "id": "",
+                  "port_range_max": 22,
+                  "port_range_min": 22,
+                  "protocol": "TCP",
+                  "remote_group_id": "",
+                  "remote_ip_prefix": "0.0.0.0/0"
+                },
+                {
+                  "description": "SSH",
+                  "direction": "INGRESS",
+                  "ethernet_type": "IPV6",
+                  "id": "",
+                  "port_range_max": 22,
+                  "port_range_min": 22,
+                  "protocol": "TCP",
+                  "remote_group_id": "",
+                  "remote_ip_prefix": "::/0"
+                },
+                {
+                  "description": "HTTP",
+                  "direction": "INGRESS",
+                  "ethernet_type": "IPV4",
+                  "id": "",
+                  "port_range_max": 80,
+                  "port_range_min": 80,
+                  "protocol": "TCP",
+                  "remote_group_id": "",
+                  "remote_ip_prefix": "173.245.48.0/20"
+                },
+                {
+                  "description": "HTTP",
+                  "direction": "INGRESS",
+                  "ethernet_type": "IPV6",
+                  "id": "",
+                  "port_range_max": 80,
+                  "port_range_min": 80,
+                  "protocol": "TCP",
+                  "remote_group_id": "",
+                  "remote_ip_prefix": "2400:cb00::/32"
+                },
+                {
+                  "description": "HTTPS",
+                  "direction": "INGRESS",
+                  "ethernet_type": "IPV4",
+                  "id": "",
+                  "port_range_max": 443,
+                  "port_range_min": 443,
+                  "protocol": "TCP",
+                  "remote_group_id": "",
+                  "remote_ip_prefix": "173.245.48.0/20"
+                },
+                {
+                  "description": "HTTPS",
+                  "direction": "INGRESS",
+                  "ethernet_type": "IPV6",
+                  "id": "",
+                  "port_range_max": 443,
+                  "port_range_min": 443,
+                  "protocol": "TCP",
+                  "remote_group_id": "",
+                  "remote_ip_prefix": "2400:cb00::/32"
+                },
+                {
+                  "description": "HTTP/3",
+                  "direction": "INGRESS",
+                  "ethernet_type": "IPV4",
+                  "id": "",
+                  "port_range_max": 443,
+                  "port_range_min": 443,
+                  "protocol": "UDP",
+                  "remote_group_id": "",
+                  "remote_ip_prefix": "173.245.48.0/20"
+                },
+                {
+                  "description": "HTTP/3",
+                  "direction": "INGRESS",
+                  "ethernet_type": "IPV6",
+                  "id": "",
+                  "port_range_max": 443,
+                  "port_range_min": 443,
+                  "protocol": "UDP",
+                  "remote_group_id": "",
+                  "remote_ip_prefix": "2400:cb00::/32"
+                },
+                {
+                  "description": "Ping",
+                  "direction": "INGRESS",
+                  "ethernet_type": "IPV4",
+                  "id": "",
+                  "port_range_max": null,
+                  "port_range_min": null,
+                  "protocol": "ICMP",
+                  "remote_group_id": "",
+                  "remote_ip_prefix": "0.0.0.0/0"
+                },
+                {
+                  "description": "Ping",
+                  "direction": "INGRESS",
+                  "ethernet_type": "IPV6",
+                  "id": "",
+                  "port_range_max": null,
+                  "port_range_min": null,
+                  "protocol": "ICMPV6",
+                  "remote_group_id": "",
+                  "remote_ip_prefix": "::/0"
+                },
+                {
+                  "description": "Load balancer 18090",
+                  "direction": "INGRESS",
+                  "ethernet_type": "IPV4",
+                  "id": "",
+                  "port_range_max": 18090,
+                  "port_range_min": 18090,
+                  "protocol": "TCP",
+                  "remote_group_id": "",
+                  "remote_ip_prefix": "10.126.1.128/25"
+                }
+              ]
+            },
+            "description": "OpsCrew's firewall of shop.",
+            "id": "00000000-0000-4000-8000-000000000001",
+            "name": "opscrew-shop",
+            "region": "GRA11",
+            "resource_status": "READY",
+            "rule": [
+              {
+                "description": "SSH",
+                "direction": "INGRESS",
+                "ethernet_type": "IPV4",
+                "port_range_max": 22,
+                "port_range_min": 22,
+                "protocol": "TCP",
+                "remote_group_id": null,
+                "remote_ip_prefix": "0.0.0.0/0"
+              },
+              {
+                "description": "SSH",
+                "direction": "INGRESS",
+                "ethernet_type": "IPV6",
+                "port_range_max": 22,
+                "port_range_min": 22,
+                "protocol": "TCP",
+                "remote_group_id": null,
+                "remote_ip_prefix": "::/0"
+              },
+              {
+                "description": "HTTP",
+                "direction": "INGRESS",
+                "ethernet_type": "IPV4",
+                "port_range_max": 80,
+                "port_range_min": 80,
+                "protocol": "TCP",
+                "remote_group_id": null,
+                "remote_ip_prefix": "173.245.48.0/20"
+              },
+              {
+                "description": "HTTP",
+                "direction": "INGRESS",
+                "ethernet_type": "IPV6",
+                "port_range_max": 80,
+                "port_range_min": 80,
+                "protocol": "TCP",
+                "remote_group_id": null,
+                "remote_ip_prefix": "2400:cb00::/32"
+              },
+              {
+                "description": "HTTPS",
+                "direction": "INGRESS",
+                "ethernet_type": "IPV4",
+                "port_range_max": 443,
+                "port_range_min": 443,
+                "protocol": "TCP",
+                "remote_group_id": null,
+                "remote_ip_prefix": "173.245.48.0/20"
+              },
+              {
+                "description": "HTTPS",
+                "direction": "INGRESS",
+                "ethernet_type": "IPV6",
+                "port_range_max": 443,
+                "port_range_min": 443,
+                "protocol": "TCP",
+                "remote_group_id": null,
+                "remote_ip_prefix": "2400:cb00::/32"
+              },
+              {
+                "description": "HTTP/3",
+                "direction": "INGRESS",
+                "ethernet_type": "IPV4",
+                "port_range_max": 443,
+                "port_range_min": 443,
+                "protocol": "UDP",
+                "remote_group_id": null,
+                "remote_ip_prefix": "173.245.48.0/20"
+              },
+              {
+                "description": "HTTP/3",
+                "direction": "INGRESS",
+                "ethernet_type": "IPV6",
+                "port_range_max": 443,
+                "port_range_min": 443,
+                "protocol": "UDP",
+                "remote_group_id": null,
+                "remote_ip_prefix": "2400:cb00::/32"
+              },
+              {
+                "description": "Ping",
+                "direction": "INGRESS",
+                "ethernet_type": "IPV4",
+                "port_range_max": null,
+                "port_range_min": null,
+                "protocol": "ICMP",
+                "remote_group_id": null,
+                "remote_ip_prefix": "0.0.0.0/0"
+              },
+              {
+                "description": "Ping",
+                "direction": "INGRESS",
+                "ethernet_type": "IPV6",
+                "port_range_max": null,
+                "port_range_min": null,
+                "protocol": "ICMPV6",
+                "remote_group_id": null,
+                "remote_ip_prefix": "::/0"
+              },
+              {
+                "description": "Load balancer 18090",
+                "direction": "INGRESS",
+                "ethernet_type": "IPV4",
+                "port_range_max": 18090,
+                "port_range_min": 18090,
+                "protocol": "TCP",
+                "remote_group_id": null,
+                "remote_ip_prefix": "10.126.1.128/25"
+              }
+            ],
+            "service_name": "0123456789abcdef0123456789abcdef",
+            "updated_at": "2027-01-02T09:00:00Z"
+          },
+          "sensitive_attributes": []
+        }
+      ]
+    },
+    {
+      "module": "module.server_web2",
+      "mode": "managed",
+      "type": "ovh_cloud_instance",
+      "name": "this",
+      "provider": "provider[\"registry.opentofu.org/ovh/ovh\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "availability_zone": null,
+            "checksum": "1",
+            "created_at": "2027-01-02T09:00:00Z",
+            "current_state": {
+              "flavor": {
+                "disk": 0,
+                "ephemeral": 0,
+                "id": "flavor-1",
+                "name": "",
+                "ram": 0,
+                "swap": 0,
+                "vcpus": 0
+              },
+              "group": null,
+              "host_id": "",
+              "image": {
+                "deprecated": false,
+                "id": "image-1",
+                "name": "",
+                "size": 0,
+                "status": ""
+              },
+              "location": {
+                "availability_zone": "",
+                "region": "GRA11"
+              },
+              "locked": false,
+              "name": "shop-web2",
+              "networks": [
+                {
+                  "addresses": [
+                    {
+                      "ip": "203.0.113.3",
+                      "mac": "fa:16:3e:00:00:03",
+                      "type": "FIXED",
+                      "version": 4
+                    }
+                  ],
+                  "gateway_id": "",
+                  "id": "",
+                  "subnet_id": ""
+                },
+                {
+                  "addresses": [
+                    {
+                      "ip": "10.126.1.11",
+                      "mac": "fa:16:3e:00:01:03",
+                      "type": "FIXED",
+                      "version": 4
+                    }
+                  ],
+                  "gateway_id": "",
+                  "id": "00000000-0000-4000-8000-000000000006",
+                  "subnet_id": "00000000-0000-4000-8000-000000000008"
+                }
+              ],
+              "power_state": "ACTIVE",
+              "project_id": "",
+              "security_groups": [
+                {
+                  "id": "00000000-0000-4000-8000-000000000002"
+                }
+              ],
+              "shares": [],
+              "ssh_key_name": "shop-deploy",
+              "user_id": "",
+              "volumes": []
+            },
+            "flavor_id": "flavor-1",
+            "group_id": null,
+            "id": "00000000-0000-4000-8000-000000000003",
+            "image_id": "image-1",
+            "name": "shop-web2",
+            "networks": [
+              {
+                "auto_assign_public_ip": true,
+                "ip": null,
+                "network_id": null,
+                "subnet_id": null
+              },
+              {
+                "auto_assign_public_ip": null,
+                "ip": "10.126.1.11",
+                "network_id": "00000000-0000-4000-8000-000000000006",
+                "subnet_id": "00000000-0000-4000-8000-000000000008"
+              }
+            ],
+            "power_state": "ACTIVE",
+            "region": "GRA11",
+            "resource_status": "READY",
+            "security_group_ids": [
+              "00000000-0000-4000-8000-000000000002"
+            ],
+            "service_name": "0123456789abcdef0123456789abcdef",
+            "shares": null,
+            "ssh_key_name": "shop-deploy",
+            "updated_at": "2027-01-02T09:00:00Z",
+            "user_data": "e30=",
+            "volume_ids": null
+          },
+          "sensitive_attributes": [
+            [
+              {
+                "type": "get_attr",
+                "value": "user_data"
+              }
+            ]
+          ],
+          "dependencies": [
+            "module.private_network.ovh_cloud_network_private_vrack.this",
+            "module.private_network.ovh_cloud_network_private_vrack_subnet.this",
+            "module.server_web2.data.ovh_cloud_instance_flavors.this",
+            "module.server_web2.data.ovh_cloud_instance_images.this",
+            "module.server_web2.ovh_cloud_security_group.this",
+            "module.server_web2.ovh_cloud_ssh_key.deploy",
+            "ovh_cloud_ssh_key.deploy"
+          ]
+        }
+      ]
+    },
+    {
+      "module": "module.server_web2",
+      "mode": "managed",
+      "type": "ovh_cloud_security_group",
+      "name": "this",
+      "provider": "provider[\"registry.opentofu.org/ovh/ovh\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "checksum": "1",
+            "created_at": "2027-01-02T09:00:00Z",
+            "current_state": {
+              "default_rules": null,
+              "description": "OpsCrew's firewall of shop-web2.",
+              "location": {
+                "region": "GRA11"
+              },
+              "name": "opscrew-shop-web2",
+              "rules": [
+                {
+                  "description": "SSH",
+                  "direction": "INGRESS",
+                  "ethernet_type": "IPV4",
+                  "id": "",
+                  "port_range_max": 22,
+                  "port_range_min": 22,
+                  "protocol": "TCP",
+                  "remote_group_id": "",
+                  "remote_ip_prefix": "0.0.0.0/0"
+                },
+                {
+                  "description": "SSH",
+                  "direction": "INGRESS",
+                  "ethernet_type": "IPV6",
+                  "id": "",
+                  "port_range_max": 22,
+                  "port_range_min": 22,
+                  "protocol": "TCP",
+                  "remote_group_id": "",
+                  "remote_ip_prefix": "::/0"
+                },
+                {
+                  "description": "HTTP",
+                  "direction": "INGRESS",
+                  "ethernet_type": "IPV4",
+                  "id": "",
+                  "port_range_max": 80,
+                  "port_range_min": 80,
+                  "protocol": "TCP",
+                  "remote_group_id": "",
+                  "remote_ip_prefix": "173.245.48.0/20"
+                },
+                {
+                  "description": "HTTP",
+                  "direction": "INGRESS",
+                  "ethernet_type": "IPV6",
+                  "id": "",
+                  "port_range_max": 80,
+                  "port_range_min": 80,
+                  "protocol": "TCP",
+                  "remote_group_id": "",
+                  "remote_ip_prefix": "2400:cb00::/32"
+                },
+                {
+                  "description": "HTTPS",
+                  "direction": "INGRESS",
+                  "ethernet_type": "IPV4",
+                  "id": "",
+                  "port_range_max": 443,
+                  "port_range_min": 443,
+                  "protocol": "TCP",
+                  "remote_group_id": "",
+                  "remote_ip_prefix": "173.245.48.0/20"
+                },
+                {
+                  "description": "HTTPS",
+                  "direction": "INGRESS",
+                  "ethernet_type": "IPV6",
+                  "id": "",
+                  "port_range_max": 443,
+                  "port_range_min": 443,
+                  "protocol": "TCP",
+                  "remote_group_id": "",
+                  "remote_ip_prefix": "2400:cb00::/32"
+                },
+                {
+                  "description": "HTTP/3",
+                  "direction": "INGRESS",
+                  "ethernet_type": "IPV4",
+                  "id": "",
+                  "port_range_max": 443,
+                  "port_range_min": 443,
+                  "protocol": "UDP",
+                  "remote_group_id": "",
+                  "remote_ip_prefix": "173.245.48.0/20"
+                },
+                {
+                  "description": "HTTP/3",
+                  "direction": "INGRESS",
+                  "ethernet_type": "IPV6",
+                  "id": "",
+                  "port_range_max": 443,
+                  "port_range_min": 443,
+                  "protocol": "UDP",
+                  "remote_group_id": "",
+                  "remote_ip_prefix": "2400:cb00::/32"
+                },
+                {
+                  "description": "Ping",
+                  "direction": "INGRESS",
+                  "ethernet_type": "IPV4",
+                  "id": "",
+                  "port_range_max": null,
+                  "port_range_min": null,
+                  "protocol": "ICMP",
+                  "remote_group_id": "",
+                  "remote_ip_prefix": "0.0.0.0/0"
+                },
+                {
+                  "description": "Ping",
+                  "direction": "INGRESS",
+                  "ethernet_type": "IPV6",
+                  "id": "",
+                  "port_range_max": null,
+                  "port_range_min": null,
+                  "protocol": "ICMPV6",
+                  "remote_group_id": "",
+                  "remote_ip_prefix": "::/0"
+                },
+                {
+                  "description": "Load balancer 18090",
+                  "direction": "INGRESS",
+                  "ethernet_type": "IPV4",
+                  "id": "",
+                  "port_range_max": 18090,
+                  "port_range_min": 18090,
+                  "protocol": "TCP",
+                  "remote_group_id": "",
+                  "remote_ip_prefix": "10.126.1.128/25"
+                }
+              ]
+            },
+            "description": "OpsCrew's firewall of shop-web2.",
+            "id": "00000000-0000-4000-8000-000000000002",
+            "name": "opscrew-shop-web2",
+            "region": "GRA11",
+            "resource_status": "READY",
+            "rule": [
+              {
+                "description": "SSH",
+                "direction": "INGRESS",
+                "ethernet_type": "IPV4",
+                "port_range_max": 22,
+                "port_range_min": 22,
+                "protocol": "TCP",
+                "remote_group_id": null,
+                "remote_ip_prefix": "0.0.0.0/0"
+              },
+              {
+                "description": "SSH",
+                "direction": "INGRESS",
+                "ethernet_type": "IPV6",
+                "port_range_max": 22,
+                "port_range_min": 22,
+                "protocol": "TCP",
+                "remote_group_id": null,
+                "remote_ip_prefix": "::/0"
+              },
+              {
+                "description": "HTTP",
+                "direction": "INGRESS",
+                "ethernet_type": "IPV4",
+                "port_range_max": 80,
+                "port_range_min": 80,
+                "protocol": "TCP",
+                "remote_group_id": null,
+                "remote_ip_prefix": "173.245.48.0/20"
+              },
+              {
+                "description": "HTTP",
+                "direction": "INGRESS",
+                "ethernet_type": "IPV6",
+                "port_range_max": 80,
+                "port_range_min": 80,
+                "protocol": "TCP",
+                "remote_group_id": null,
+                "remote_ip_prefix": "2400:cb00::/32"
+              },
+              {
+                "description": "HTTPS",
+                "direction": "INGRESS",
+                "ethernet_type": "IPV4",
+                "port_range_max": 443,
+                "port_range_min": 443,
+                "protocol": "TCP",
+                "remote_group_id": null,
+                "remote_ip_prefix": "173.245.48.0/20"
+              },
+              {
+                "description": "HTTPS",
+                "direction": "INGRESS",
+                "ethernet_type": "IPV6",
+                "port_range_max": 443,
+                "port_range_min": 443,
+                "protocol": "TCP",
+                "remote_group_id": null,
+                "remote_ip_prefix": "2400:cb00::/32"
+              },
+              {
+                "description": "HTTP/3",
+                "direction": "INGRESS",
+                "ethernet_type": "IPV4",
+                "port_range_max": 443,
+                "port_range_min": 443,
+                "protocol": "UDP",
+                "remote_group_id": null,
+                "remote_ip_prefix": "173.245.48.0/20"
+              },
+              {
+                "description": "HTTP/3",
+                "direction": "INGRESS",
+                "ethernet_type": "IPV6",
+                "port_range_max": 443,
+                "port_range_min": 443,
+                "protocol": "UDP",
+                "remote_group_id": null,
+                "remote_ip_prefix": "2400:cb00::/32"
+              },
+              {
+                "description": "Ping",
+                "direction": "INGRESS",
+                "ethernet_type": "IPV4",
+                "port_range_max": null,
+                "port_range_min": null,
+                "protocol": "ICMP",
+                "remote_group_id": null,
+                "remote_ip_prefix": "0.0.0.0/0"
+              },
+              {
+                "description": "Ping",
+                "direction": "INGRESS",
+                "ethernet_type": "IPV6",
+                "port_range_max": null,
+                "port_range_min": null,
+                "protocol": "ICMPV6",
+                "remote_group_id": null,
+                "remote_ip_prefix": "::/0"
+              },
+              {
+                "description": "Load balancer 18090",
+                "direction": "INGRESS",
+                "ethernet_type": "IPV4",
+                "port_range_max": 18090,
+                "port_range_min": 18090,
+                "protocol": "TCP",
+                "remote_group_id": null,
+                "remote_ip_prefix": "10.126.1.128/25"
+              }
+            ],
+            "service_name": "0123456789abcdef0123456789abcdef",
+            "updated_at": "2027-01-02T09:00:00Z"
+          },
+          "sensitive_attributes": []
+        }
+      ]
+    }
+  ],
+  "check_results": [
+    {
+      "object_kind": "var",
+      "config_addr": "module.server.var.public_ports",
+      "status": "pass",
+      "objects": [
+        {
+          "object_addr": "module.server.var.public_ports",
+          "status": "pass"
+        }
+      ]
+    },
+    {
+      "object_kind": "resource",
+      "config_addr": "module.server_web2.ovh_cloud_instance.this",
+      "status": "pass",
+      "objects": [
+        {
+          "object_addr": "module.server_web2.ovh_cloud_instance.this",
+          "status": "pass"
+        }
+      ]
+    },
+    {
+      "object_kind": "var",
+      "config_addr": "module.server_web2.var.public_ports",
+      "status": "pass",
+      "objects": [
+        {
+          "object_addr": "module.server_web2.var.public_ports",
+          "status": "pass"
+        }
+      ]
+    },
+    {
+      "object_kind": "resource",
+      "config_addr": "module.load_balancer.data.ovh_cloud_key_manager_container.certificate",
+      "status": "unknown",
+      "objects": [
+        {
+          "object_addr": "module.load_balancer.data.ovh_cloud_key_manager_container.certificate",
+          "status": "unknown"
+        }
+      ]
+    },
+    {
+      "object_kind": "resource",
+      "config_addr": "module.server.ovh_cloud_instance.this",
+      "status": "pass",
+      "objects": [
+        {
+          "object_addr": "module.server.ovh_cloud_instance.this",
+          "status": "pass"
+        }
+      ]
+    }
+  ]
+}

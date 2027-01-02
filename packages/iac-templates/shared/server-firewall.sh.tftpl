@@ -3,9 +3,11 @@
 # server firewall: on. The server's own nftables firewall (OpsCrew's table inet opscrew-firewall,
 # IPv4 and IPv6) drops what comes from outside the server unless the plan allows it: SSH from the
 # plan's networks, the web ports as the plan says, and the private network's WireGuard port.
-# Docker's published ports are held to the same web rule. Traffic from inside the server (Docker's
-# networks, the private network) passes, as a cloud firewall never sees it: ufw filters it, as on
-# every server; but a packet from outside routed straight to a container's address is dropped.
+# Docker's published ports are held to the same web rule, and the port that a provider's load
+# balancer asks (and its health check's) answers only the balancer's network. Traffic from inside
+# the server (Docker's networks, the private network) passes, as a cloud firewall never sees it: ufw
+# filters it, as on every server; but a packet from outside routed straight to a container's address
+# is dropped.
 # The rules go in /etc/opscrew/firewall.nft, which OpsCrew's own unit, opscrew-firewall.service,
 # loads at every boot before the network and Docker. It replaces only OpsCrew's table; it is never
 # nftables.service, whose stop, restart and reload flush every table, Docker's and ufw's too.
@@ -18,6 +20,7 @@ web_sources='${web_sources}'
 wireguard_port='${wireguard_port}'
 mesh_ssh_port='${mesh_ssh_port}'
 public_ports='${public_ports}'
+balancer_cidr='${balancer_cidr}'
 opscrew_fail() {
   echo "opscrew: $*" >&2
   exit 1
@@ -108,6 +111,10 @@ opscrew_firewall_rules() {
       printf '\t\tct direction original ct status dnat meta l4proto %s %s accept\n' "$dnat" "$match"
     done
   done
+  if [ -n "$balancer_cidr" ]; then
+    match=$(opscrew_source "$balancer_cidr")
+    printf '\t\tct direction original ct status dnat meta l4proto tcp ct original proto-dst { 18090, 18091 } %s accept\n' "$match"
+  fi
   for entry in $public_ports; do
     opscrew_public_port "$entry"
     printf '\t\tct direction original ct status dnat meta l4proto %s ct original proto-dst %s accept\n' "$opscrew_proto" "$opscrew_port"

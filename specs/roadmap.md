@@ -205,8 +205,9 @@ live passes of 074 to 077 are left.
   [specs/127-encrypted-files-deploys/](127-encrypted-files-deploys/).
 
 **The order from here** (2027-01-02): #763, 122, 124, 127, #774, #775, #776, #778, #779, #781,
-#783, #784, #785, #786, #789, #790 and #791 (merged), 123's first part,
-125, 126, and 123's second part once its words are approved.
+#783, #784, #785, #786, #789, #790, #791 and 126's load balancers (merged), #799, 123's first
+part, #800, #803, #804, 126's last small points (T12608), 125, and 123's second part (its words
+were approved on 2027-01-02).
 
 - **Completed release blocker (2026-11-29).** The fix for [#96](https://github.com/opscrew-hub/opscrew/issues/96) landed
   before further feature work. GitHub rejected affected deploy workflows before starting
