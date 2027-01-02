@@ -19,7 +19,7 @@ import { testPlan } from "../../__fixtures__/plans";
 import { withBuild } from "../../workflow/__fixtures__/plans";
 import { skipReason } from "../../workflow/__fixtures__/sh";
 import { RELEASE_HOME } from "../local-image";
-import { HISTORY } from "../run";
+import { HISTORY } from "../repository";
 import {
   releaseTagMessage,
   releaseTagName,
@@ -195,7 +195,7 @@ printf 'Host *\\n  ProxyCommand /owner/pwned\\n' > /root/.ssh/config
 # The program as it is, but it waits 5 seconds where it would wait 2 or 30 minutes, or hours.
 sed -e 's/^  fetch look 16384 120 /  fetch look 16384 5 /' -e 's/^fetch commit "$room" 1800 /fetch commit "$room" 5 /' -e 's/^run_limit=.*/run_limit=5/' ${SIGNED_RELEASE_PROGRAM} > /usr/local/sbin/hurry
 chmod 755 /usr/local/sbin/hurry
-[ "$(diff ${SIGNED_RELEASE_PROGRAM} /usr/local/sbin/hurry | grep -c '^>')" -ge 2 ]
+[ "$(diff ${SIGNED_RELEASE_PROGRAM} /usr/local/sbin/hurry | grep -c '^>')" = 3 ]
 `;
 
 const EVIL_CONFIG = `[core]

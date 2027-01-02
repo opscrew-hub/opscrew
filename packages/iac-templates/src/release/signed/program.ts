@@ -5,6 +5,7 @@
  */
 
 import { RELEASE_HOME } from "../local-image";
+import { HISTORY, REPOSITORY_LINES, SIGNED_REF } from "../repository";
 
 /** Where the program is installed. */
 export const SIGNED_RELEASE_PROGRAM = "/usr/local/sbin/opscrew-signed-release";
@@ -21,8 +22,9 @@ export const SIGNED_RELEASE_SCRIPT = String.raw`#!/bin/sh
 #   2. its name inside is its name in the repository, opscrew/<app>/<environment>/<number>,
 #   3. it points to a commit,
 #   4. it is for this deployment, by its random id,
-#   5. its number is higher than every number tried before, and
-#   6. it has not expired.
+#   5. its number is higher than every number tried before,
+#   6. it has not expired, and
+#   7. it was made after the newest release from the owner's computer began.
 # Until then none of the commit's files are even fetched. Then the number is written down, and the user
 # deploy builds and releases the commit with the script that is in it.
 #
@@ -45,6 +47,9 @@ work=$state/work
 # ---- The record. It never holds text that the Git host chose. ------------------------------------
 
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+
+# at SECONDS: that time, as now writes it.
+at() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
 
 # keep FILE LINES: its input becomes the file, which everyone may read, with no more than its last LINES.
 keep() {
@@ -107,16 +112,20 @@ git_setting core.packedGitWindowSize 32m
 git_setting core.packedGitLimit 256m
 git_setting core.bigFileThreshold 64m
 git_setting pack.threads 1
-# Only the read key, and only the host key in the approved plan, which the host can't change.
+# Only the read key, and only the host key in the approved plan, which the host can't change. What SSH
+# says is kept apart: the host can write there whatever it likes.
 export GIT_SSH_COMMAND="ssh -F none -i $approved/read_key -o IdentitiesOnly=yes -o IdentityAgent=none \
 -o UserKnownHostsFile=$approved/known_hosts -o GlobalKnownHostsFile=/dev/null \
 -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o CheckHostIP=no -o BatchMode=yes \
--o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
+-o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 2> $work/ssh"
 
-# limited KB SECONDS COMMAND...: with a limit on the size of a file, on the memory and on the time.
+# limited KB SECONDS COMMAND...: with a limit on the size of a file, on the memory and on the time. When
+# the server runs out of memory, this is ended before the app.
+memory=262144 # KB, until a signature is good.
 limited() (
   trap '' XFSZ # So Git itself says that a file grew too large.
-  ulimit -f "$(($1 * 2))" && ulimit -v 2097152 || exit 1
+  ulimit -f "$(($1 * 2))" && ulimit -v "$memory" || exit 1
+  { echo 500 > /proc/self/oom_score_adj; } 2> /dev/null || true
   _seconds=$2
   shift 2
   exec timeout -k 10 "$_seconds" "$@"
@@ -133,24 +142,32 @@ fetch() {
       -- "$repository" "+refs/tags/$tags/$number:refs/opscrew/tag" 2> "$work/said"
 }
 
-# unreadable: why the Git host could not be read, in this program's words.
+# unreadable [list]: why the Git host could not be read, in this program's words. Only when the list is
+# asked for does SSH's own word count: once the host was let in, what stands there can be the host's.
 unreadable() {
-  if grep -q "Host key verification failed" "$work/said"; then
-    echo "The Git host showed another SSH host key than the approved one, so nothing was read. If the host really has a new key, run opscrew provision to approve it."
-  elif grep -q "Permission denied" "$work/said"; then
+  if [ "$*" = list ] && grep -q "Host key verification failed" "$work/ssh"; then
+    echo "The Git host said or showed another SSH host key than the approved one, so nothing was read. If the host really has a new key, run opscrew provision to approve it."
+  elif [ "$*" = list ] && grep -q "Permission denied" "$work/ssh"; then
     echo "The Git host refused this server's read-only key, so nothing was read. Run opscrew provision to add it again."
   else
     echo "The Git host could not be read: it did not answer in time, or not as a Git host does. The server tries again each minute."
   fi
 }
 
-# as_deploy SCRIPT ARGUMENTS...: runs it as the user deploy, with nothing of this program's.
+# as_deploy SECONDS SCRIPT ARGUMENTS...: runs it as the user deploy, with nothing of this program's.
 as_deploy() {
-  _script=$1
-  shift
-  runuser -u deploy -- env -i LC_ALL=C PATH="$PATH" USER=deploy LOGNAME=deploy \
+  _seconds=$1 _script=$2
+  shift 2
+  timeout -k 30 "$_seconds" runuser -u deploy -- env -i LC_ALL=C PATH="$PATH" USER=deploy LOGNAME=deploy \
     HOME="$(getent passwd deploy | cut -d : -f 6)" sh -c "$_script" sh "$@" 9>&-
 }
+
+# For awk: when the newest release began that no signed tag started, from the history in the app's folder.
+# A signed one's place is its number's. The version from before the first release is none.
+newest_start='
+BEGIN { at = 0 }
+$2 != "before" && $6 != "signed" && $5 ~ /^[0-9]+$/ && length($5) < 11 && $5 + 0 > at + 0 { at = $5 }
+END { print at }'
 
 # ---- What the approved plan says -----------------------------------------------------------------
 
@@ -188,7 +205,7 @@ esac
 # ---- Which tag is a release ----------------------------------------------------------------------
 
 limited 16384 60 git ls-remote --refs --tags -- "$repository" "refs/tags/$tags/*" \
-  > "$work/list" 2> "$work/said" || stop "$(unreadable)"
+  > "$work/list" 2> "$work/said" || stop "$(unreadable list)"
 
 # Lines of number, tag id and rules: only names of the one form, above the last number, not refused
 # before. The ten highest are looked at now, so a flood of tags costs little.
@@ -205,6 +222,9 @@ head -n 10 "$work/new" > "$work/highest"
 look=$work/look
 found=
 result="Nothing new to release."
+if grep -aqE "^[0-9a-f]+[[:blank:]]refs/tags/$tags/[1-9][0-9]{9,}\$" "$work/list"; then
+  result="Nothing new to release. A tag whose number has ten or more digits is never a release: sign with the next number, $((last + 1))."
+fi
 while read -r number tag _; do
   signer=-
   format=sha1
@@ -214,24 +234,27 @@ while read -r number tag _; do
   fetched=0
   fetch look 16384 120 --filter=tree:0 || fetched=$?
   if [ "$fetched" -ne 0 ]; then
-    if grep -Eq "fsck error|File too large" "$work/said"; then
-      refuse "could not be read alone: Git refuses it as broken, or the Git host sent more than 16 MB with it. On your own Forgejo or Gitea, partial clones must be allowed."
+    # The first thing that went wrong, and only in Git's own words: the host's come after "remote".
+    if grep -m 1 "^fatal: " "$work/said" |
+      grep -Exq "fatal: (fsck error in pack(ed object| objects)|write error: File too large|Out of memory.*)"; then
+      refuse "could not be read alone: Git refuses it as broken, or the Git host sent more than 16 MB with it. On your own Forgejo or Gitea, partial clones must be allowed. Sign the release again."
     else
       result=$(unreadable)
     fi
     continue
   fi
   # The host changed it since the list.
-  [ "$(git --git-dir="$look" rev-parse --verify --quiet refs/opscrew/tag)" = "$tag" ] || continue
+  look_git() { limited 1024 60 git --git-dir="$look" "$@"; }
+  [ "$(look_git rev-parse --verify --quiet refs/opscrew/tag)" = "$tag" ] || continue
 
-  kind=$(git --git-dir="$look" cat-file -t "$tag")
+  kind=$(look_git cat-file -t "$tag")
   [ "$kind" = tag ] || { refuse "is not signed: it is only a name for a $kind."; continue; }
-  [ "$(git --git-dir="$look" cat-file -s "$tag")" -le 65536 ] || { refuse "is too long for a release."; continue; }
-  git --git-dir="$look" cat-file tag "$tag" > "$work/tag"
+  [ "$(look_git cat-file -s "$tag")" -le 65536 ] || { refuse "is too long for a release."; continue; }
+  look_git cat-file tag "$tag" > "$work/tag"
 
   # 1. Signed by one of the keys.
   signed=yes
-  limited 1024 60 git --git-dir="$look" verify-tag "$tag" > "$work/said" 2>&1 || signed=
+  look_git verify-tag "$tag" > "$work/said" 2>&1 || signed=
   key=$(sed -nE 's/^Good "git" signature for ([a-z0-9-]+) with .*$/\1/p' "$work/said")
   if [ -z "$signed" ] || [ -z "$key" ]; then
     key=$(sed -nE 's|^Good "git" signature with [A-Za-z0-9-]+ key (SHA256:[A-Za-z0-9+/=]+)$|\1|p' "$work/said")
@@ -277,6 +300,13 @@ while read -r number tag _; do
     refuse "expired at $(word expires), and this server's clock says $(now). If that is wrong, set the clock right. Then sign the release again."
     continue
   fi
+  # 7. The host chooses when a tag is found: one it held back must not undo what the owner did since.
+  newest=$(as_deploy 20 '[ ! -e "$1" ] || awk "$2" "$1"' "/srv/apps/$app/${HISTORY}" "$newest_start") ||
+    stop "Release $number waits: the list of this server's releases could not be read."
+  if [ -n "$newest" ] && [ "$made" -lt "$newest" ]; then
+    refuse "was signed at $(at "$made") by the clock of the computer that signed it, and a newer release began here at $(at "$newest") by this server's clock. To release it all the same, sign it again."
+    continue
+  fi
   action=$(word action)
   found=yes
   break
@@ -289,13 +319,15 @@ fi
 
 # ---- The release ---------------------------------------------------------------------------------
 
+memory=2097152
+
 # What needs no new signature is asked before the number is used up.
 free=$(df -Pk "$state" "/srv/apps/$app" /var/lib/docker /var/lib/containerd 2> /dev/null |
   awk 'NR > 1 && (least == "" || $4 + 0 < least) { least = $4 + 0 } END { print least + 0 }')
 # 5 GB for the build. The commit takes up to four times its packed size: twice here, and in the app's folder.
 room=$(((free - 5242880) / 4))
 [ "$room" -ge 65536 ] || stop "Release $number waits: this server has only $((free / 1024)) MB of disk free, and a release needs 5376 MB. Free some, such as with docker builder prune."
-as_deploy 'lock=/srv/apps/$1/${RELEASE_HOME}/lock; [ ! -e "$lock" ] || flock -n "$lock" true' "$app" ||
+as_deploy 20 'lock=/srv/apps/$1/${RELEASE_HOME}/lock; [ ! -e "$lock" ] || flock -n "$lock" true' "$app" ||
   stop "Release $number waits: another release of $app is under way."
 
 # From here on this number is used up, also when the power goes off.
@@ -319,37 +351,53 @@ echo "$commit" | limited "$room" 1800 git --git-dir="$work/commit" pack-objects 
 rm -rf "$work/commit" "$look"
 
 # As the user deploy: adds the commit to the app's own repository, and runs the script that is in it, all
-# under the lock that opscrew release takes too.
+# under the lock that opscrew release takes too. It ends with 0, 1 when the script failed, 75 when another
+# release came first, and 76 before the script ran. Git and the script say why in this unit's journal.
+# The build has a limit of its own, and the release gets an hour more, for a Docker that hangs.
+run_limit=$(((build_minutes + 60) * 60))
 code=0
-as_deploy '
+as_deploy "$run_limit" '
 set -eu
 umask 077
-home=/srv/apps/$1/${RELEASE_HOME} tag=$2 commit=$3 format=$4 script=$5
-shift 5
+home=/srv/apps/$1/${RELEASE_HOME} tag=$2 commit=$3 format=$4 script=$5 made=$6 newest_start=$7
+shift 7
+ended=76
+trap "exit \$ended" EXIT
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_NO_REPLACE_OBJECTS=1 GIT_DIR=$home/repo.git
 mkdir -p "$home"
 exec 5>> "$home/lock"
-flock -n 5 || exit 75
+flock -n 5 || { ended=75; exit; }
+# One may have begun and ended while the commit was on its way.
+if [ -e "$home/history" ] && [ "$(awk "$newest_start" "$home/history")" -gt "$made" ]; then ended=75; exit; fi
 if ! git rev-parse --git-dir > /dev/null 2>&1; then
   rm -rf "$GIT_DIR"
   git init --quiet --bare --template= --object-format="$format"
 fi
-git config receive.shallowUpdate true
+${REPOSITORY_LINES.join("\n")}
 git index-pack --stdin > /dev/null
-# Its history stayed at the Git host, unless an earlier release brought it.
-git rev-list --max-count=2 "$commit" > /dev/null 2>&1 || echo "$commit" >> "$GIT_DIR/shallow"
-git update-ref refs/opscrew/release "$commit"
+# Its history stayed at the Git host, unless earlier releases brought all of it.
+git -c core.commitGraph=false rev-list --objects --quiet "$commit" > /dev/null 2>&1 || echo "$commit" >> "$GIT_DIR/shallow"
+git update-ref ${SIGNED_REF} "$commit"
+# What earlier releases brought goes, except within the last hour. The release does not wait for more.
+(
+  ulimit -v 1048576
+  exec timeout -k 10 600 git -c pack.threads=1 -c pack.windowMemory=64m -c core.packedGitLimit=256m \
+    -c core.bigFileThreshold=64m gc --quiet --prune=1.hour.ago
+) > /dev/null 2>&1 || echo "The commits of earlier releases could not be removed from $GIT_DIR." >&2
 git cat-file blob "$commit:$script" > "$home/release-signed.sh"
 unset GIT_DIR
-exec sh "$home/release-signed.sh" "$tag" "$commit" "$@"
-' "$app" "$tag" "$commit" "$format" "$script" "$action" "$build_memory" "$build_minutes" < "$work/pack" || code=$?
+ended=0
+sh "$home/release-signed.sh" "$tag" "$commit" "$@" || ended=1
+' "$app" "$tag" "$commit" "$format" "$script" "$made" "$newest_start" "$action" "$build_memory" "$build_minutes" < "$work/pack" || code=$?
 
 case "$code" in
   0)
     release released "-"
     looked "Release $number is running."
     ;;
-  75) fail "Another release began at the same moment, so this one changed nothing. Sign it again." ;;
-  *) fail "The server could not build or start it. The reason is in /srv/apps/$app/${RELEASE_HOME}/run/log." ;;
+  1) fail "The server could not build or start it. The reason is in /srv/apps/$app/${RELEASE_HOME}/run/log." ;;
+  75) fail "Another release began before this one could, so this one changed nothing. Sign it again." ;;
+  124 | 137) fail "It took longer than $((run_limit / 60)) minutes, so it was ended. What it did last is in /srv/apps/$app/${RELEASE_HOME}/run/log. See what runs now with opscrew status." ;;
+  *) fail "The commit could not be put into the app's own repository on the server, so nothing changed. The reason is in journalctl -u opscrew-signed-release@$app. Then sign the release again." ;;
 esac
 `;

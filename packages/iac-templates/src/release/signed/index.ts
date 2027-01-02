@@ -94,7 +94,7 @@ After=network-online.target docker.service
 [Service]
 Type=oneshot
 ExecStart=${SIGNED_RELEASE_PROGRAM} %i
-# The program ends each of its own steps; a release that began is never cut off.
+# The program has limits of its own for each of its steps, and for a release that hangs.
 TimeoutStartSec=infinity
 `,
   "opscrew-signed-release@.timer": `[Unit]

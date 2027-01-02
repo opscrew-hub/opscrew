@@ -28,7 +28,8 @@ import { renderWorkflowFiles } from "../../workflow";
 import { withBuild } from "../../workflow/__fixtures__/plans";
 import { skipReason, write } from "../../workflow/__fixtures__/sh";
 import { LOCAL_MARK, localImageBase, RELEASE_HOME } from "../local-image";
-import { HISTORY, releaseFollowScript, releaseRepositoryScript } from "../run";
+import { HISTORY } from "../repository";
+import { releaseFollowScript, releaseRepositoryScript } from "../run";
 import { BUILD_VALUES, renderSignedRunScript, signedRunPath } from "./index";
 
 const reason = skipReason();
