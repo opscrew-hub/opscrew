@@ -37,11 +37,12 @@ export async function requirePipelineStopsAtHold(
       : marker === undefined
         ? `${workflowPath} on ${branch} doesn't say which version of OpsCrew wrote it`
         : `${workflowPath} on ${branch} is from OpsCrew ${marker.generator}`;
+  const provision = `\`opscrew provision${input.flags}\` and merge what it opens`;
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
     `${why}, and a deploy by an older pipeline on ${input.host} changes the app's settings on the server before it notices that a rotation is under way. Nothing was changed.`,
     {
-      hint: `Run \`opscrew provision${input.flags}\` and merge what it opens${shown.exitCode === 0 ? "" : `, or run \`git fetch origin ${branch}\` if that is done`}, then run \`${input.again}\` again.`,
+      hint: `${fetched.exitCode === 0 ? `Run ${provision}.` : `\`git fetch origin ${branch}\` failed, so OpsCrew looked at what was fetched last. If a newer pipeline is merged there, get that command to work first; if not, run ${provision}.`} Then run \`${input.again}\` again.`,
     },
   );
 }

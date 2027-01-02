@@ -92,7 +92,8 @@ make sure yourself that no deploy runs.
 On GitLab, Azure DevOps and Bitbucket, a pipeline that OpsCrew 0.2.18 or older wrote meets the hold
 only after it has written the app's settings. The rotation reads the pipeline on the deploy branch and
 stops before any change when it is that old: run `npx opscrew provision`, merge its pull request, then
-rotate.
+rotate. While a rotation runs, start a new deploy instead of retrying one from before that update: a
+retry runs the old pipeline.
 
 **Names that need more of the Git host:**
 
@@ -105,9 +106,8 @@ rotate.
 
 A deploy proves a new key or token only when its deploy job ran and passed. On GitLab, Forgejo, Gitea
 and Bitbucket OpsCrew reads that job's own result, since a run that skipped it can still count as
-passed.
-An older Forgejo or Gitea can't say it, so there both names stop before anything changes, with the
-version you need.
+passed. An older Forgejo or Gitea can't say it, so there both names stop before anything changes, with
+the version you need.
 
 **What stops before anything changes:** services and app secrets in your Portainer or of a site without
 a server, and on all five hosts
