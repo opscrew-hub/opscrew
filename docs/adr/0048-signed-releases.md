@@ -90,6 +90,30 @@ The plan, design's summary and the guide say so plainly.
 Those that give a server a key for one repository that only reads, added through OpsCrew: GitHub, GitLab, Forgejo and Gitea
 (`noReadKey` in `cicd-hosts.ts` says why another isn't there). An SSH key on Azure DevOps belongs to a user's profile.
 
+### D8. Setting it up, changing it and ending it
+
+- **Two ways in, one plan.** `opscrew provision` sets the signed releases up as its last step, and `opscrew release keys` changes who
+  may sign. Both end in one host plan with one step, approved by its hash, that holds every text it writes.
+- **The server must show that nobody gets past the signatures.** The plan that starts a deployment is refused while the look finds a
+  runner (of any Git host, by its service, program, container or folder), the deploy key that a Git host had, any other key
+  that opens the login `deploy` and isn't OpsCrew's, or a clock more than two minutes off this computer's. The apply compares who can log in
+  with what the plan saw. A clock that nobody keeps right, a key that can only run one command, and where sshd takes keys that OpsCrew
+  can't see are named in the plan.
+- **A change of the keys is never refused for that,** and asks the Git host nothing: the repository's address and the host's SSH key
+  come from the server's own files. A stolen key has to go at once, also when the host is off or is the thief's. The plan then says what
+  isn't in order.
+- **A test signature first.** Git itself signs a tag on this computer, in a throwaway repository with the project's own settings, and it
+  is checked with the settings that the server uses. An installation needs one by a key of the plan. A key of another person's
+  can't be tried here, so the approval names it.
+- **The deployment's id is recorded in the plan** (`deployment.signedReleases.id`) before the server has anything. So another
+  computer can sign for it, and a setting that somebody deleted from the plan is still taken off the server. Every installation has a new
+  id and starts at number 0: a second period on the same server, and a server that was built anew, too.
+- **The number comes last.** An installation that stops anywhere leaves a program that releases nothing, and the next run goes on.
+- **The Git host's half is found by its title.** The read key is added once the server has made it, and the key of a server before it
+  goes. When the host can't remove a key, its private half is gone already, and the next run tries again.
+- **Ending it comes first in a provision** whose plan has the setting no more, before a runner could come back, and first when the app
+  is removed.
+
 ## Consequences
 
 - A release needs one command and a signature. A push no longer deploys.

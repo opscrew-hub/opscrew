@@ -181,3 +181,23 @@ Read on 2027-01-02, for wave 2's program.
 - **SHA-1.** Git has detected the known collision attack since 2.13
   (<https://git-scm.com/docs/hash-function-transition>). A new attack would let a host swap a file of a signed commit in a
   repository with SHA-1 ids. Repositories with SHA-256 ids don't have that question.
+
+## R11. What setting it up rests on
+
+Read on 2027-01-02.
+
+- **The repository's SSH address** comes from the host's API, never built from a name, since a self-hosted one often has another port or
+  host for SSH: `ssh_url` at GitHub (<https://docs.github.com/en/rest/repos/repos>) and in Forgejo's API
+  (<https://code.forgejo.org/swagger.v1.json>; Gitea's has the same field), `ssh_url_to_repo` at GitLab
+  (<https://docs.gitlab.com/api/projects/>).
+- **The key that Git signs with.** With `gpg.format=ssh`, it is the one in `user.signingKey` (a key or a path to one) or the first that
+  `gpg.ssh.defaultKeyCommand` prints (<https://git-scm.com/docs/git-config>). OpsCrew doesn't work that out itself: Git signs a test
+  tag, and the public key is read out of the signature, which has to contain it
+  (<https://github.com/openssh/openssh-portable/blob/master/PROTOCOL.sshsig>).
+- **The project's settings in another repository.** `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>` add settings to
+  one run of Git (same page, "Environment"), so the test tag is made outside the project.
+- **The timer.** When `OnBootSec=` is already over as the timer is started, its unit starts at once
+  (<https://www.freedesktop.org/software/systemd/man/latest/systemd.timer.html>).
+- **Whether the clock is kept right** is `NTPSynchronized`, which shows whether the kernel reports the time as synchronized
+  (<https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.timedate1.html>). It doesn't say how far off the clock
+  is, so the server's time is compared with this computer's too.
