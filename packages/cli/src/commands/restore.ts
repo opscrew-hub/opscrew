@@ -325,7 +325,10 @@ export function register(program: Command, ctx: CliContext): void {
       "On AWS, Azure and Google Cloud, and in your Kubernetes cluster: put back what the app had before a restore that was cut, and delete what that one left",
     )
     .option("--keep", "With --drill: keep the copy for you to look at")
-    .option("--remove", "With --drill: remove a copy kept with --keep, or left at a cloud or in your cluster")
+    .option(
+      "--remove",
+      "With --drill: remove a copy kept with --keep, or left at a cloud or in your cluster",
+    )
     .option("--json", "With --drill: print the drill's report as JSON")
     .option(
       "--confirm <name>",

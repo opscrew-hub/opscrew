@@ -3,6 +3,7 @@
  * profile, and the bucket its snapshots go to: rclone's own S3 server in another namespace, whose
  * address only the cluster's Secret has. Tests only.
  */
+import { createHash } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -195,16 +196,18 @@ export class AppInK3s {
     return Buffer.from(this.inPlace(`base64 -w0 ${ROOT}/${path}`), "base64");
   }
 
-  /** Puts `bytes` as the object `path`. */
+  /** Puts `bytes` as the object `path`, in pieces that fit a command line. */
   putObject(path: string, bytes: Buffer): void {
     const file = `${ROOT}/${path}`;
-    this.cluster.kubectl(
-      [
-        ...["exec", "-i", "-n", PLACES, "place", "--", "sh", "-c"],
-        `mkdir -p "$(dirname ${file})" && base64 -d > ${file}`,
-      ],
-      bytes.toString("base64"),
-    );
+    this.inPlace(`mkdir -p "$(dirname ${file})" && : > ${file}`);
+    for (let at = 0; at < bytes.length; at += 60_000) {
+      const piece = bytes.subarray(at, at + 60_000).toString("base64");
+      this.inPlace(`echo ${piece} | base64 -d >> ${file}`);
+    }
+    const there = this.inPlace(`sha256sum < ${file}`).split(" ")[0];
+    if (there !== createHash("sha256").update(bytes).digest("hex")) {
+      throw new Error(`${path} didn't reach the bucket whole.`);
+    }
   }
 
   /** The object `path` opened with the age key, as a server's restore opens it. */
