@@ -39,6 +39,8 @@ export interface BalancedWorldOptions extends Omit<CopiesWorldOptions, "from"> {
   provider?: CloudProvider;
   /** Where the balancer stands (default: it serves the visitors). */
   stage?: "prepare" | "active" | "rollback";
+  /** Whether the domain leads to it (default: as the stage says). */
+  leads?: boolean;
   autoscale?: boolean;
   /** Who may reach the app (default: everyone). */
   allowedFrom?: DeployPlan["security"]["httpAllowedFrom"];
@@ -132,6 +134,7 @@ export async function balancedWorld(options: BalancedWorldOptions = {}) {
   const {
     provider = "hetzner",
     stage = "active",
+    leads = stage === "active",
     autoscale = false,
     allowedFrom = "any",
     without,
@@ -339,10 +342,10 @@ export async function balancedWorld(options: BalancedWorldOptions = {}) {
     },
   };
   // The app's domain leads to the balancer.
-  if (stage === "active") w.github.checkFromOutside = () => ask() !== undefined;
+  if (leads) w.github.checkFromOutside = () => ask() !== undefined;
   const fetch = w.deps.fetch;
   w.deps.fetch = async (input, init) => {
-    if (new URL(String(input)).hostname !== DOMAIN || stage !== "active") return fetch(input, init);
+    if (new URL(String(input)).hostname !== DOMAIN || !leads) return fetch(input, init);
     w.events.push({ type: "fetch", url: String(input) });
     const ok = ask() !== undefined;
     return new Response(ok ? "ok" : "no healthy target", { status: ok ? 200 : 503 });

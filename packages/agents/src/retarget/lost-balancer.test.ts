@@ -169,6 +169,7 @@ describe.skipIf(!git || !SH_AVAILABLE)("a lost server behind its provider's load
     let recorded = false;
     const w = await world({
       stage: "prepare",
+      leads: true,
       around: (...ids) => [
         ...swapped(...ids),
         ...(recorded
