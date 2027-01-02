@@ -656,7 +656,7 @@ jobs:
           }
           snapshot_running() {
             if [ -f .env ]; then
-              sed -n 's/^APP_IMAGE=.*[@:]sha256[:-]\\([0-9a-f]\\{64\\}\\)$/\\1/p' .env
+              sed -n 's/^APP_IMAGE=.*@sha256:\\([0-9a-f]\\{64\\}\\)$/\\1/p' .env
             elif [ -f .running ]; then
               sed -n 's/^[^=]*@sha256:\\([0-9a-f]\\{64\\}\\)$/\\1/p' .running
             fi
@@ -1700,7 +1700,7 @@ jobs:
           target="\${1##*@sha256:}"
           snapshot_running() {
             if [ -f .env ]; then
-              sed -n 's/^APP_IMAGE=.*[@:]sha256[:-]\\([0-9a-f]\\{64\\}\\)$/\\1/p' .env
+              sed -n 's/^APP_IMAGE=.*@sha256:\\([0-9a-f]\\{64\\}\\)$/\\1/p' .env
             elif [ -f .running ]; then
               sed -n 's/^[^=]*@sha256:\\([0-9a-f]\\{64\\}\\)$/\\1/p' .running
             fi

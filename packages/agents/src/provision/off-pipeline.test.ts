@@ -509,6 +509,8 @@ describe.skipIf(!findExecutable("git"))("the way back to a pipeline (123, FR-123
       expect(w.runner.facts.runners).toHaveLength(1);
       expect(await exists(join(w.root, released.cicd.workflowPath))).toBe(true);
       expect(await exists(script)).toBe(false);
+      // Its first deploy finds no digest of the user's own release to take a snapshot under.
+      expect(w.said()).toContain("run `opscrew snapshot` before you merge");
       expect(await exists(join(w.deps.paths.projectHomeDir, "pipeline_key.json"))).toBe(false);
       await merge(w);
       pipelineDeploys(w);

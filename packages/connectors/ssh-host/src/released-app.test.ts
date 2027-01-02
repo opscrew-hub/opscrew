@@ -79,13 +79,13 @@ describe("an app its user releases", () => {
     const ids = (desired: DesiredHost) =>
       planHost(facts, desired, "opscrew provision")
         .steps.map((step) => step.id)
-        .filter((id) => id.startsWith("runner"));
+        .filter((id) => id.includes("runner"));
     expect(ids(host({ releasedByUser: true, keepsRunner: true }))).toEqual([]);
-    expect(ids(host({ releasedByUser: true }))).toContain("runner-install");
+    expect(ids(host({ releasedByUser: true }))).toEqual(["github-runner"]);
 
     const cloud = { ...facts, prepared: true };
-    const input = { app: "shop", drillImage: "drill" };
+    const input = { app: "shop", drillImage: `postgres:17@sha256:${"d".repeat(64)}` };
     expect(planRunner(cloud, { ...input, keepsRunner: true }).steps).toEqual([]);
-    expect(planRunner(cloud, input).steps.map((step) => step.id)).toContain("runner-install");
+    expect(planRunner(cloud, input).steps.map((step) => step.id)).toContain("github-runner");
   });
 });

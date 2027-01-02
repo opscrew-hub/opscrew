@@ -438,6 +438,11 @@ describe.skipIf(!RUN)("opscrew release over SSH (123)", () => {
         generatedValuesFile(deps),
         JSON.stringify({ env: { SESSION_SECRET: session } }),
       );
+      // The move left no deploy secret at the Git host, which nothing here asks.
+      await writeFile(
+        deps.paths.files.deploySecrets,
+        JSON.stringify({ repo: "acme/shop", names: [] }),
+      );
       await keepStoreVersion(deps.paths, {
         version: STORE_VERSION,
         updatedAt: new Date().toISOString(),

@@ -3912,7 +3912,7 @@ function approvalCheck(plan: DeployPlan, others: boolean, othersAt: number): str
     `rm -f ${DATABASE_CHANGED}`,
     "database=keep",
     `target="${versionHex(plan, "1")}"`,
-    ...snapshotRunning(),
+    ...snapshotRunning(plan),
     'running="$(snapshot_running)"',
     `if [ "$MODE" = rollback ] && [ "\${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ] && [ -f ${file} ]; then`,
     ...readApproval(file).map((line) => `  ${line}`),

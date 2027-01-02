@@ -346,7 +346,7 @@ exports[`the deploy job on a runner machine > runs on the environment's label an
           }
           snapshot_running() {
             if [ -f .env ]; then
-              sed -n 's/^APP_IMAGE=.*[@:]sha256[:-]\\([0-9a-f]\\{64\\}\\)$/\\1/p' .env
+              sed -n 's/^APP_IMAGE=.*@sha256:\\([0-9a-f]\\{64\\}\\)$/\\1/p' .env
             elif [ -f .running ]; then
               sed -n 's/^[^=]*@sha256:\\([0-9a-f]\\{64\\}\\)$/\\1/p' .running
             fi
@@ -1390,7 +1390,7 @@ exports[`the deploy job on a runner machine > runs on the environment's label an
           target="\${1##*@sha256:}"
           snapshot_running() {
             if [ -f .env ]; then
-              sed -n 's/^APP_IMAGE=.*[@:]sha256[:-]\\([0-9a-f]\\{64\\}\\)$/\\1/p' .env
+              sed -n 's/^APP_IMAGE=.*@sha256:\\([0-9a-f]\\{64\\}\\)$/\\1/p' .env
             elif [ -f .running ]; then
               sed -n 's/^[^=]*@sha256:\\([0-9a-f]\\{64\\}\\)$/\\1/p' .running
             fi

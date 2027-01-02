@@ -25,8 +25,13 @@ import {
   upperFirst,
   writeFileAtomic,
 } from "@opscrew/core";
-import { noteDeployedScript, releaseScriptPath, splitDashboardBlock } from "@opscrew/iac-templates";
-import { type DeployPlan, releasedByUser } from "@opscrew/plan-schema";
+import {
+  noteDeployedScript,
+  releaseScriptPath,
+  snapshotParts,
+  splitDashboardBlock,
+} from "@opscrew/iac-templates";
+import { type DeployPlan, releasedByUser, snapshotsOn } from "@opscrew/plan-schema";
 import { z } from "zod";
 import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
@@ -434,6 +439,19 @@ export async function removeReleaseScript(deps: PhaseDeps, plan: DeployPlan): Pr
   if ((await trackedFiles(deps, [path])).length === 0) return [];
   await rm(join(deps.paths.root, path), { force: true });
   return [path];
+}
+
+/**
+ * After {@link removeReleaseScript}: what the pipeline's first deploy can't do for a version the user
+ * released, whose image only the server has and no registry. Its script, like every pipeline's, reads
+ * a version by its digest in one.
+ */
+export function wayBackText(plan: DeployPlan, flags: string): string {
+  const snapshot =
+    snapshotsOn(plan) && snapshotParts(plan).length > 0
+      ? ` That deploy takes no snapshot of the data before it starts: run \`opscrew snapshot${flags}\` before you merge.`
+      : "";
+  return `The pipeline deploys ${plan.environment?.name ?? "prod"} again once its pull request is merged. If your own release runs until then:${snapshot} \`opscrew rollback\` can't go back to it after that deploy, but a deploy that fails still returns to it by itself.`;
 }
 
 /** Where {@link stillReachable} may ask; what it can't ask, it says. */

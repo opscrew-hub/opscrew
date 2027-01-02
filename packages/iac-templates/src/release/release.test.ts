@@ -9,14 +9,13 @@ import { renderCompose, renderRuntimeFiles } from "../runtime";
 import { runtimeDir } from "../runtime-dir";
 import { renderWorkflowFiles } from "../workflow";
 import { fakeBin, runSh, shWorks, write } from "../workflow/__fixtures__/sh";
-import { snapshotRunning } from "../workflow/snapshots";
 import { RELEASE_BUSY_CODE, releaseScriptPath, renderReleaseScript } from "./index";
 import {
   LOCAL_IMAGE_FUNCTION,
   localImageBase,
-  VERSION_MARK,
   versionedImage,
   versionHex,
+  versionMark,
 } from "./local-image";
 
 const ID = "a".repeat(64);
@@ -99,6 +98,7 @@ describe("the version of an image", () => {
     const plan = released(web, "server");
     expect(versionedImage(plan)).toBe("*@sha256:*");
     expect(versionHex(plan, "1")).toBe(`\${1##*@sha256:}`);
+    expect(versionMark(plan)).toBe("@sha256:");
   });
 });
 
@@ -118,29 +118,12 @@ describe.skipIf(!shWorks())("release.sh in a shell", () => {
       const said = runSh(
         [
           `case "$1" in ${versionedImage(plan)}) echo "${versionHex(plan, "1")}" ;; esac`,
-          `echo "$1" | sed 's/^.*${VERSION_MARK}//'`,
+          `echo "$1" | sed 's/^.*${versionMark(plan)}//'`,
         ],
         [image],
         { WORK: work },
       );
       expect(said.stdout.split("\n")).toEqual([ID, ID]);
-    }
-  });
-
-  it("names the release that runs to a pipeline's first deploy after the way back", () => {
-    const base = localImageBase(web);
-    for (const image of [`${base}:sha256-${ID}`, `ghcr.io/acme/shop@sha256:${ID}`, `${base}:1`]) {
-      const said = runSh(
-        [
-          'cd "$WORK"',
-          `printf 'APP_IMAGE=%s\\n' "$1" > .env`,
-          ...snapshotRunning(),
-          "snapshot_running",
-        ],
-        [image],
-        { WORK: work },
-      );
-      expect(said.stdout).toBe(image.endsWith(ID) ? ID : "");
     }
   });
 

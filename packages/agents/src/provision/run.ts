@@ -463,6 +463,7 @@ import {
   removeReleaseScript,
   stillReachable,
   takePipelineAway,
+  wayBackText,
 } from "./off-pipeline";
 import { requireOfferedRuntime, warnDroppedRuntime } from "./offered-runtime";
 import { checkOffsiteWriteOnServers } from "./offsite-check";
@@ -4170,6 +4171,7 @@ async function provisionFlow(
 
   // 10. Commit, push and open the pull/merge request (with the user's additions, which the deploy
   // uploads, and the recovery copy when this computer's files changed).
+  const releaseScript = await removeReleaseScript(deps, plan);
   const publishPaths = [
     ...files.map((f) => f.path),
     ...(ctx.additions === true ? [additionsPath(plan)] : []),
@@ -4182,7 +4184,7 @@ async function provisionFlow(
       plan,
       files.map((f) => f.path),
     )),
-    ...(await removeReleaseScript(deps, plan)),
+    ...releaseScript,
     // Out of home with the repository's last app there: the outside check's workflow goes.
     ...(await removeUnusedOutsideCheck(deps, plan)),
     // Without OpsCrew's agent, its committed script and proxy settings go.
@@ -4234,6 +4236,7 @@ async function provisionFlow(
         pushPaths === undefined ? {} : { pushPaths },
       );
   if (secretsStored && merge !== undefined) deps.reporter.info(merge);
+  if (releaseScript.length > 0) deps.reporter.warn(wayBackText(plan, flags));
   // A server OpsCrew creates: the certificate trust and the CA's fingerprint its creator's check
   // found before the engine ran.
   const createdBy = createdTarget(plan)?.provider;

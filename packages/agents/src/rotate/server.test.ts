@@ -643,7 +643,8 @@ describe("rotateServices on one server", () => {
         return {
           ...shell,
           run: async (command, options) => {
-            if (command !== releaseBusyScript(w.plan)) return shell.run(command, options);
+            // The rotation's own shell wraps it: it goes to the app's folder, as the deploy user.
+            if (!command.includes(releaseBusyScript(w.plan))) return shell.run(command, options);
             w.log.push("look");
             const runs = w.log.includes("app hold") && busy-- > 0;
             return ok(`release=${runs ? "c".repeat(40) : "none"}\n`);

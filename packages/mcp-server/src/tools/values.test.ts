@@ -145,7 +145,10 @@ async function connect(
     // What provision stored where the deploys read it.
     await writeFile(
       path.join(home, "deploy_secrets.json"),
-      JSON.stringify({ repo: "acme/shop", names: ["OPSCREW_APP_ENV"] }),
+      JSON.stringify({
+        repo: "acme/shop",
+        names: options.store === undefined ? ["OPSCREW_APP_ENV"] : [],
+      }),
     );
     if (options.store !== undefined) {
       await writeFile(

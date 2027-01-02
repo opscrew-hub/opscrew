@@ -5,8 +5,7 @@
  * `localhost/opscrew/<app>:sha256-<64 hex of the id>`: a tag resolves in both of Docker's image
  * stores and keeps the image from `docker image prune`, and the version is read from it as from a
  * digest. The version that a pipeline deployed before the change stays `<name>@sha256:<hex>`, so a
- * script of such a plan reads both. For any other plan {@link versionedImage} and
- * {@link versionHex} are what they always were.
+ * script of such a plan reads both. For any other plan each text here is what it always was.
  */
 import { type DeployPlan, releasedByUser } from "@opscrew/plan-schema";
 
@@ -36,12 +35,10 @@ export function versionHex(plan: Released, name: string): string {
   return releasedByUser(plan) ? `\${${name}##*[@:]sha256[:-]}` : `\${${name}##*@sha256:}`;
 }
 
-/**
- * sed's text for what stands before those digits in the image that runs, for every plan: after a
- * return to a pipeline the image its first deploy replaces is still the user's own release, and
- * that deploy's snapshot needs its version too.
- */
-export const VERSION_MARK = "[@:]sha256[:-]";
+/** sed's text for what stands before those digits in an image reference. */
+export function versionMark(plan: Released): string {
+  return releasedByUser(plan) ? "[@:]sha256[:-]" : "@sha256:";
+}
 
 /**
  * `image_local NAME VALUE BASE` refuses anything but {@link localImageBase}'s image under its own
