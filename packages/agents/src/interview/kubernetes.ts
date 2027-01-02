@@ -11,7 +11,6 @@ import {
 import { listText, OpsCrewError } from "@opscrew/core";
 import { serviceSpec } from "@opscrew/iac-templates";
 import {
-  isKubernetesDatabaseKind,
   KUBERNETES_CLUSTER_KINDS,
   KUBERNETES_DATABASE_KINDS,
   type KubernetesClusterKind,
@@ -21,8 +20,11 @@ import {
   type Question,
   type Requirements,
   readArtifact,
+  type ServiceKind,
+  ServiceKindSchema,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { clusterDatabase } from "../design/components";
 import {
   type KubernetesConnection,
   readKubernetesConnection,
@@ -292,24 +294,25 @@ export function kubernetesDatabaseQuestions(
   facts: ProjectFacts,
   keep: Requirements["keepExternalServices"],
 ): KubernetesDatabaseQuestion[] {
-  return KUBERNETES_DATABASE_KINDS.filter((kind) =>
-    facts.services.some((service) => service.kind === kind),
-  ).map((kind) => {
-    const { title, memory } = serviceSpec(kind);
-    return {
+  return ServiceKindSchema.options.flatMap((kind) => {
+    const runs = clusterDatabase(kind, facts);
+    if (runs === undefined || !facts.services.some((service) => service.kind === kind)) return [];
+    const { title, memory } = serviceSpec(runs);
+    const question: KubernetesDatabaseQuestion = {
       id: `keepExternalServices.${kind}`,
-      prompt: `Keep the app's ${title} outside the cluster?`,
+      prompt: `Keep the app's ${kind === "redis" ? "Redis" : title} outside the cluster?`,
       help: `Yes (recommended, and the choice for an app that can't be down) uses a hosted one or one you already run, and you set its address. No lets OpsCrew run ${title} in the app's namespace, with ${memory.defaultMb} MB of memory and a volume of your cluster: one copy, down for a short time at every restart and node drain, with no automatic failover. You move existing data yourself.`,
       kind: "confirm",
       default: keep[kind] ?? true,
       required: false,
     };
+    return [question];
   });
 }
 
 /** What stops an answer that wants OpsCrew to run `kind` in the cluster; `undefined` for none. */
-export const notInCluster = (kind: string): string | undefined =>
-  isKubernetesDatabaseKind(kind)
+export const notInCluster = (kind: ServiceKind): string | undefined =>
+  clusterDatabase(kind) !== undefined
     ? undefined
     : kind === "s3"
       ? "OpsCrew creates no bucket for an app in your Kubernetes cluster; answer yes and use a hosted one"

@@ -362,12 +362,14 @@ export async function drillInCluster(
       const size = files.find((file) => file.service === service)?.size ?? 0;
       if (end.end === "loaded") {
         done.parts.push({ name: service, size, seconds: end.seconds });
-        done.tables.push({
-          service,
-          ...(end.tables === undefined ? {} : { count: end.tables }),
-        });
+        if (end.tables !== "no such thing") {
+          done.tables.push({
+            service,
+            ...(end.tables === undefined ? {} : { count: end.tables }),
+          });
+        }
       }
-      if (end.end === "broken" || (end.tables ?? 0) === 0) bad ??= service;
+      if (end.end === "broken" || !end.tables) bad ??= service;
     }
     return bad === undefined ? { result: "healthy" } : { result: "not-restored", reason: bad };
   };

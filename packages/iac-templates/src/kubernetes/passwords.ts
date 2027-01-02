@@ -13,6 +13,7 @@ import {
   kubernetesDatabaseFacts,
 } from "./databases";
 import { k8sDatabaseName, k8sWorkloadName, sanitizeK8sName } from "./names";
+import { tmpOf } from "./snapshots";
 import {
   commonLabels,
   containerResources,
@@ -27,8 +28,6 @@ import {
 
 /** The change is one short transaction; the rest is the time a node needs to get the image. */
 const PASSWORDS_MINUTES = 10;
-/** A shell and one client of the database at a time. */
-const PASSWORDS_MEMORY_MB = 64;
 
 /** The name of the Job that changes the databases' passwords, and of the Secret only it reads. */
 export const k8sPasswordsName = (plan: DeployPlan): string =>
@@ -105,7 +104,7 @@ export function renderPasswordsJob(
           ...(arch === undefined ? {} : { nodeSelector: { "kubernetes.io/arch": arch } }),
           ...waitForDatabases(plan),
           containers: services.map((service) => {
-            const { passwords, user } = kubernetesDatabaseFacts(service);
+            const { passwords, user, clientMemoryMb } = kubernetesDatabaseFacts(service);
             const variables = secretVariables(plan, service).map(({ variable }) => variable);
             return {
               name: `passwords-${sanitizeK8sName(service.name)}`,
@@ -117,14 +116,16 @@ export function renderPasswordsJob(
                   valueFrom: { secretKeyRef: { name, key: keyOf(service, variable, form) } },
                 })),
               ),
-              resources: containerResources(PASSWORDS_MEMORY_MB),
+              resources: containerResources(clientMemoryMb),
               securityContext: {
                 ...containerSecurityContext(),
                 ...user,
                 readOnlyRootFilesystem: true,
               },
+              volumeMounts: [{ name: tmpOf(service).name, mountPath: "/tmp" }],
             };
           }),
+          volumes: services.map(tmpOf),
         },
       },
     },

@@ -35,6 +35,7 @@ import {
   jobSecurity,
   k8sDrillSchedule,
   k8sOffsiteSecretName,
+  tmpOf,
   uploadEnvironment,
   uploadScript,
 } from "./snapshots";
@@ -169,11 +170,13 @@ const guardScript = (copy: DatabaseCopy) => {
     "if [ -e stop ]; then",
     "  read -r result reason < stop",
     `elif [ -e ${name}.end ]; then`,
-    `  set -- $(line ${name}.end 'loaded [0-9]{1,9}( [0-9]{1,9})?|broken [0-9]{1,9}|disk|timeout|stopped')`,
+    `  set -- $(line ${name}.end 'loaded [0-9]{1,9}( ([0-9]{1,9}|-))?|broken [0-9]{1,9}|disk|timeout|stopped')`,
     '  case "${1:-start}" in',
     "    loaded)",
-    `      parts="${service.name}:$(wc -c < ${part.file}):$2" tables="${service.name}:\${3:-failed}"`,
-    `      if [ "\${3:-0}" -gt 0 ]; then result=healthy; else result=not-restored reason=${service.name}; fi`,
+    `      parts="${service.name}:$(wc -c < ${part.file}):$2" result=healthy`,
+    // A store without tables has only its answer.
+    `      [ "\${3:-}" = - ] || tables="${service.name}:\${3:-failed}"`,
+    `      case "\${3:-0}" in *[!0]*) ;; *) result=not-restored reason=${service.name} ;; esac`,
     "      ;;",
     `    broken) result=not-restored reason=${service.name} ;;`,
     '    *) reason="${1:-start}" ;;',
@@ -221,7 +224,7 @@ const proofScript = () =>
   ].join("\n");
 
 /** The load of one database into a server of its own, whose data goes before the next one's. */
-const loadScript = (plan: DeployPlan, copy: DatabaseCopy) => {
+const loadScript = (plan: DeployPlan, copy: DatabaseCopy, folder: string) => {
   const name = fileOf(copy);
   return [
     ...DUE,
@@ -237,7 +240,7 @@ const loadScript = (plan: DeployPlan, copy: DatabaseCopy) => {
     "}",
     `: > ${name}.began`,
     `: > ${name}.out`,
-    within(checkScript(plan, copy, `${RUN}/${copy.part.file}`), ` > ${name}.out`),
+    within(checkScript(plan, copy, `${RUN}/${copy.part.file}`, folder), ` > ${name}.out`),
   ].join("\n");
 };
 
@@ -432,7 +435,7 @@ export function renderDrillSchedule(
             user: user(copy),
             env: [{ name: "ROOM_KB", value: String(copy.sizeGb * 1024 * 1024) }],
             envFrom: [{ secretRef: { name: k8sDatabaseName(plan, copy.service) } }],
-            volumeMounts: [scratch],
+            volumeMounts: [scratch, { name: tmpOf(copy.service).name, mountPath: "/tmp" }],
           },
         ),
       ),
@@ -473,6 +476,7 @@ export function renderDrillSchedule(
       { name: "hold", configMap: { name: k8sHoldName(plan), optional: true } },
       { name: "tools", emptyDir: {} },
       { name: "tmp", emptyDir: {} },
+      ...databases.map(({ service }) => tmpOf(service)),
     ],
   });
 
@@ -492,19 +496,19 @@ export function renderDrillSchedule(
     const facts = kubernetesDatabaseFacts(service);
     const [dataDir] = dataDirs(serviceSpec(service.kind));
     if (dataDir === undefined) throw new Error(`${service.name} keeps no data.`);
-    const [, mountPath] = dataDir;
+    const folder = `${dataDir[1]}/${dataOf(copy)}`;
     return {
       container: container(
         `load-${fileOf(copy)}`,
         databaseImageOf(service, images),
-        loadScript(plan, copy),
+        loadScript(plan, copy, folder),
         {
-          memoryMb: service.memoryMb,
+          memoryMb: service.memoryMb + facts.loadMemoryMb(service),
           user: facts.user,
-          env: databaseEnvironment(plan, service, `${mountPath}/${dataOf(copy)}`),
+          env: databaseEnvironment(plan, service, folder),
           volumeMounts: [
             scratch,
-            { name: "drill", mountPath },
+            { name: "drill", mountPath: dataDir[1] },
             ...facts.writable.map((path, k) => ({ name: `scratch-${i}-${k}`, mountPath: path })),
           ],
         },

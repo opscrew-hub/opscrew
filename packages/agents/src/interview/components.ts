@@ -153,7 +153,7 @@ export function applyComponentAnswers(
   }
   if (rest.provider === "kubernetes") {
     for (const [kind, kept] of Object.entries(keep)) {
-      const problem = kept === false ? notInCluster(kind) : undefined;
+      const problem = kept === false ? notInCluster(kind as ServiceKind) : undefined;
       if (problem !== undefined) problems.push(`${KEEP}.${kind}: ${problem}`);
     }
   }

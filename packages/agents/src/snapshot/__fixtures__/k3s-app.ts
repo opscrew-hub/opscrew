@@ -42,18 +42,20 @@ const SECRET = {
   OPSCREW_OFFSITE_RECIPIENT: AGE.recipient,
 };
 
-/** The app's plan: no web process, a release command that makes a table, and the copies. */
-function appPlan(): DeployPlan {
-  const base = testKubernetesPlan({
-    namespace: NAMESPACE,
-    env: [
-      { name: "POSTGRES_HOST_AUTH_METHOD", secret: false, source: "user" },
-      { name: "DATABASE_URL", secret: true, source: "derived" },
-    ],
-    database: { sizeGb: 1 },
-    releaseCommand:
-      'psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "create table if not exists orders(id int primary key, note text)"',
-  });
+/** What of an app differs from one test file to the next. */
+export interface InK3s {
+  plan: DeployPlan;
+  image: string;
+  /** The user of its Dockerfile. */
+  user: number;
+  /** The user's own values. */
+  values: string;
+  /** Gives it its first data. */
+  fill: (app: AppInK3s) => void | Promise<void>;
+}
+
+/** An app of which only the copies are the same: no web process, and a command as its health. */
+export function copiedPlan(base: DeployPlan, health: string): DeployPlan {
   const { port: _port, healthPath: _path, ...app } = base.app;
   return DeployPlanSchema.parse({
     ...base,
@@ -65,15 +67,39 @@ function appPlan(): DeployPlan {
     app: {
       ...app,
       memoryMb: 256,
-      healthCheck: {
-        kind: "command",
-        command: "pg_isready -q -h 127.0.0.1",
-        startPeriodSeconds: 5,
-      },
+      healthCheck: { kind: "command", command: health, startPeriodSeconds: 5 },
     },
-    services: base.services.map((service) => ({ ...service, memoryMb: 256 })),
   });
 }
+
+/** The PostgreSQL app's plan: a release command that makes a table, and the copies. */
+function appPlan(): DeployPlan {
+  const base = testKubernetesPlan({
+    namespace: NAMESPACE,
+    env: [
+      { name: "POSTGRES_HOST_AUTH_METHOD", secret: false, source: "user" },
+      { name: "DATABASE_URL", secret: true, source: "derived" },
+    ],
+    database: { sizeGb: 1 },
+    releaseCommand:
+      'psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "create table if not exists orders(id int primary key, note text)"',
+  });
+  return copiedPlan(
+    { ...base, services: base.services.map((service) => ({ ...service, memoryMb: 256 })) },
+    "pg_isready -q -h 127.0.0.1",
+  );
+}
+
+const withPostgres = (): InK3s => ({
+  plan: appPlan(),
+  image: APP,
+  user: 70,
+  values: "POSTGRES_HOST_AUTH_METHOD=trust\n",
+  fill: (app) =>
+    void app.asApp(
+      "insert into orders select g, md5(g::text) || md5((g * 7)::text) from generate_series(1, 20000) g",
+    ),
+});
 
 /** The S3 server the copies go to. */
 const PLACE = [
@@ -121,7 +147,7 @@ const PLACE = [
   },
 ];
 
-/** The cluster with the app in it, its 20000 orders, and what the tests do there. */
+/** The cluster with the app in it, its data (20000 orders by default), and what the tests do there. */
 export class AppInK3s {
   /** What this computer's rclone sees of the bucket, as {@link lookInBucket} last found it. */
   private readonly seen = new FakeBucket("theirs/shop-prod");
@@ -129,20 +155,26 @@ export class AppInK3s {
   private constructor(
     readonly cluster: K3s,
     readonly deps: TestPhaseDeps,
-    readonly plan: DeployPlan,
+    private readonly app: InK3s,
   ) {
     deps.runner = this.seen.runner(gitRemote());
     deps.streams = this.seen.streams();
   }
 
-  static async start(options: Parameters<typeof startK3s>[0] = {}): Promise<AppInK3s> {
+  get plan(): DeployPlan {
+    return this.app.plan;
+  }
+
+  static async start(
+    options: Parameters<typeof startK3s>[0] = {},
+    of = withPostgres(),
+  ): Promise<AppInK3s> {
     const cluster = await startK3s(options);
     try {
-      const plan = appPlan();
       const deps = await createTestPhaseDeps({
         approvalHandler: new ScriptedApprovalHandler(() => true),
       });
-      const app = new AppInK3s(cluster, deps, plan);
+      const app = new AppInK3s(cluster, deps, of);
       await app.install();
       return app;
     } catch (error) {
@@ -152,7 +184,7 @@ export class AppInK3s {
   }
 
   private async install(): Promise<void> {
-    const { cluster, deps, plan } = this;
+    const { cluster, deps, plan, app } = this;
     // The Pod is refused until its new namespace has its service account.
     await until("the bucket's server", () => {
       cluster.kubectl(
@@ -161,9 +193,9 @@ export class AppInK3s {
       );
       return true;
     });
-    await writeFile(join(deps.paths.root, "Dockerfile"), `FROM ${APP}\nUSER 70\n`);
+    await writeFile(join(deps.paths.root, "Dockerfile"), `FROM ${app.image}\nUSER ${app.user}\n`);
     const values = join(deps.paths.root, ".env.values");
-    await writeFile(values, "POSTGRES_HOST_AUTH_METHOD=trust\n");
+    await writeFile(values, app.values);
     deps.env.OPSCREW_APP_ENV_FILE = values;
     cluster.kubectl(["apply", "-f", "-"], renderKubernetesBootstrapFile(plan).content);
     cluster.kubectl([
@@ -173,14 +205,13 @@ export class AppInK3s {
     Object.assign(deps.env, cluster.environment(NAMESPACE, "opscrew-deployer"));
     await writeArtifact("plan", deps.paths.files.plan, plan);
     await this.provision();
-    this.asApp(
-      "insert into orders select g, md5(g::text) || md5((g * 7)::text) from generate_series(1, 20000) g",
-    );
+    await app.fill(this);
     await until("the bucket", () => this.objects() === "");
   }
 
   provision(plan: DeployPlan = this.plan) {
-    return provisionKubernetes(this.deps, plan, { image: APP }, { offsite: async () => SECRET });
+    const { image } = this.app;
+    return provisionKubernetes(this.deps, plan, { image }, { offsite: async () => SECRET });
   }
 
   inPlace(script: string): string {
