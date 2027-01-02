@@ -348,6 +348,12 @@ interface CreatedWords {
   stays: string;
 }
 
+/** Whether the teardown of `plan` deletes its server, which OpsCrew created for it, with its data. */
+export function deletesItsServer(plan: DeployPlan): boolean {
+  const created = sharesOf(plan) === undefined ? createdTarget(plan) : undefined;
+  return created !== undefined && !adoptsServers(created.provider);
+}
+
 /** {@link CreatedWords} of the server `created` OpsCrew made (or adopted) for the app `name`. */
 function createdWords(created: CreatedTarget, name: string): CreatedWords {
   const provider = cloudProvider(created.provider);

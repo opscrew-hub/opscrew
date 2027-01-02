@@ -141,7 +141,7 @@ import { removeDeploymentRecords, removeNamesBeforeEdge, withoutNames } from "./
 import { destroyKubernetes } from "./kubernetes";
 import { mailDnsRemovalText, planMailDnsRemoval, removeMailDns, withoutMailDns } from "./mail-dns";
 import { leaveSharedMonitoring, requireNoMonitoringSenders } from "./monitoring";
-import { destroyOwnServer, offsiteCopiesStay } from "./own";
+import { deletesItsServer, destroyOwnServer, offsiteCopiesStay } from "./own";
 import { destroyOwnSwarm } from "./own-swarm";
 import { destroyCommands, poolScriptLine, removePoolOnly } from "./pool";
 import { destroyPortainer } from "./portainer";
@@ -760,8 +760,14 @@ async function destroyDeployment(
   const where = await planWhere(deps.paths.root, plan);
   const here = `opscrew destroy${where.flag}`;
   await requireNoSharedPreviews(deps.paths, `destroying ${deps.paths.environment}`, here);
-  // Nor while the data that stays may have either password of an unfinished rotation.
-  if (["own", "portainer"].includes(plan.target.provider) && options.deleteData !== true) {
+  // Nor while the data that stays may have either password of an unfinished rotation. A move's old
+  // side is past that: the app runs elsewhere, so no rotation there can go on or back.
+  const dataStays =
+    ["own", "portainer"].includes(plan.target.provider) &&
+    options.deleteData !== true &&
+    options.moved !== true &&
+    !deletesItsServer(plan);
+  if (dataStays) {
     const rotation = await readPendingRotation(deps);
     if (rotation !== undefined && rotationBegan(rotation)) {
       throw unfinishedRotation(
@@ -769,6 +775,7 @@ async function destroyDeployment(
         deps.paths.environment,
         where.flag,
         "and the app's data, which stays, may have its old or its new passwords. Nothing was changed.",
+        ` Or delete the data with the app: \`${here} --delete-data\`.`,
       );
     }
   }

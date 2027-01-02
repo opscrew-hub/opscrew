@@ -188,13 +188,14 @@ export function rotateCommand(names: readonly string[], flags: string): string {
 /**
  * The refusal while `existing`, the environment's unfinished rotation, is another one than the
  * command's: "The rotation of … in … is unfinished, " then `after`, with how to finish it or to
- * undo it (never once it switched, nor an add-on's: they only go forward).
+ * undo it (never once it switched, nor an add-on's: they only go forward), and `or`, another way out.
  */
 export function unfinishedRotation(
   existing: PendingRotation,
   environment: string,
   flags: string,
   after = "so OpsCrew starts no other one. Nothing was changed.",
+  or = "",
 ): OpsCrewError {
   const theirs = rotateCommand(existing.names, flags);
   const forward = existing.step === "switched" || existing.hash === ADDON_ROTATION_HASH;
@@ -202,7 +203,7 @@ export function unfinishedRotation(
     "PHASE_PRECONDITION",
     `The rotation of ${listText(existing.names)} in ${environment} is unfinished, ${after}`,
     {
-      hint: `Finish it with \`${theirs}\`${forward ? "" : `, or put the old values back with \`${theirs} --undo\``}, then run this command again.`,
+      hint: `Finish it with \`${theirs}\`${forward ? "" : `, or put the old values back with \`${theirs} --undo\``}, then run this command again.${or}`,
     },
   );
 }

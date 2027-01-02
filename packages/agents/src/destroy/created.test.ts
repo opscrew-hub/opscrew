@@ -17,6 +17,7 @@ import { createdPlan } from "../design/created";
 import { splitPlan } from "../network/__fixtures__/plans";
 import { nativeServersPlan } from "../provision/__fixtures__/native-servers";
 import { runProvision } from "../provision/run";
+import { keepPendingRotation } from "../rotate/values-pending";
 import { serverRunnerName } from "../runners";
 import { readCreatedServer, readOwnServer, recordCreatedServer } from "../shared/server-record";
 import {
@@ -346,6 +347,18 @@ describe.skipIf(!findExecutable("git"))("opscrew destroy of an own server OpsCre
       expect(line).toMatch(/module\.server\.|cloudflare_/);
     }
   });
+  it("isn't stopped by an unfinished rotation: the data goes with the server (#775)", async () => {
+    const p = await provisioned();
+    await keepPendingRotation(p.deps, {
+      hash: "ab".repeat(32),
+      step: "started",
+      names: ["db"],
+      services: {},
+    });
+    await destroy(p).run;
+    expect(p.events).toContain("engine destroy");
+  });
+
   it("finishes a run stopped after the VM's deletion without reaching the deleted VM", async () => {
     const p = await provisioned((request) => request.kind !== "github-secrets");
     await expect(destroy(p).run).rejects.toMatchObject({ code: "APPROVAL_REFUSED" });

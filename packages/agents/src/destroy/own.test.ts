@@ -329,6 +329,7 @@ describe.skipIf(!findExecutable("git"))("runDestroy on a server the user owns", 
     const error = await expectError(runDestroy(s.deps, options), "PHASE_PRECONDITION");
     expect(error.message).toContain("may have its old or its new passwords. Nothing was changed.");
     expect(error.hint).toContain("`opscrew rotate db --undo`");
+    expect(error.hint).toContain("`opscrew destroy --delete-data`");
     expect(s.handler.requests).toHaveLength(before);
 
     await runDestroy(s.deps, { ...options, deleteData: true });
