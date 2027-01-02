@@ -83,6 +83,8 @@ export interface GitHostPipeline extends GitHostFacts {
   forgeRunRecord?: ForgeRunRecord;
   /** The deploy job; absent where a run that skipped a job is no success. */
   deployJob?: DeployJobFacts;
+  /** The jobs that use a preview environment's key, by their names; absent without previews there. */
+  previewJobs?(plan: DeployPlan): readonly string[];
   /**
    * Since when a deploy stops at the app's hold (`HOLD_FILE`) before it writes the app's new settings
    * to the server; an earlier pipeline leaves them there for the version that runs (#775). Absent
@@ -124,6 +126,7 @@ export const PIPELINES: Readonly<Record<CicdProvider, GitHostPipeline>> = {
   "gitlab-ci": {
     ...PIPELINE_FACTS["gitlab-ci"],
     deployJob: { name: (plan) => gitlabJobId(plan, "deploy") },
+    previewJobs: (plan) => ["preview_up", "preview_down"].map((id) => gitlabJobId(plan, id)),
     checksHoldSince: { template: "gitlab-deploy", revision: 29 },
     render: (plan, ctx) => [renderGitLabPipeline(plan, ctx)],
     image: (plan, repository) => {

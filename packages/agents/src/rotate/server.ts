@@ -138,8 +138,6 @@ import {
 
 const noEncryption = (host: string) =>
   `OpsCrew encrypts an app's data at rest only for a repository on GitHub, whose scheduled run unlocks it after a restart. This one is on ${host}, so it has no such key.`;
-const noPreviews = (host: string) =>
-  `OpsCrew makes preview environments only for a repository on GitHub. This one is on ${host}, so it has no such credential.`;
 
 /** Why a repository on `host`, which isn't GitHub, has no such credential (#775). */
 const ONLY_ON_GITHUB: Readonly<Record<string, (host: string) => string>> = {
@@ -147,8 +145,8 @@ const ONLY_ON_GITHUB: Readonly<Record<string, (host: string) => string>> = {
     `Only the scheduled check in GitHub Actions logs in with a check key. This repository is on ${host}, so it has none.`,
   "data-key": noEncryption,
   "unlock-key": noEncryption,
-  "preview-key": noPreviews,
-  "preview-token": noPreviews,
+  "preview-token": (host) =>
+    `A preview token belongs to previews on a Docker Swarm in a Portainer, which OpsCrew deploys to only from GitHub. This repository is on ${host}, so it has none.`,
   github: (host) =>
     `OpsCrew uses a GitHub token only for a repository on GitHub, and this one is on ${host}.`,
   ghcr: (host) =>

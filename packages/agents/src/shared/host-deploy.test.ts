@@ -548,7 +548,6 @@ describe.each(HOSTS)("an app deployed from $name", (host) => {
     };
     for (const what of [
       { kind: "key", name: "check-key" },
-      { kind: "key", name: "preview-key" },
       { kind: "key", name: "unlock-key" },
       { kind: "data-key" },
       { kind: "preview-token" },
@@ -567,6 +566,8 @@ describe.each(HOSTS)("an app deployed from $name", (host) => {
     for (const what of [
       { kind: "services" },
       { kind: "key", name: "deploy-key" },
+      // Refused where the environment has no previews, on any host (`requireKey`).
+      { kind: "key", name: "preview-key" },
       { kind: "access-token" },
       { kind: "edge-origin-token" },
       { kind: "storage-links" },

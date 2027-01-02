@@ -302,6 +302,23 @@ describe("PIPELINES", () => {
     }
   });
 
+  it("names the jobs that use a preview environment's key, where previews run (#775)", () => {
+    const base = planOn("gitlab-ci");
+    const plan = {
+      ...base,
+      environment: {
+        name: "preview",
+        deploySource: { from: "main" as const },
+        runner: "github" as const,
+        previews: { cap: 3, lifetimeDays: 7, domain: "preview.example.com", seed: null },
+      },
+    };
+    const [pipeline] = renderWorkflowFiles(plan, context());
+    const jobs = PIPELINES["gitlab-ci"].previewJobs?.(plan) ?? [];
+    expect(jobs).toHaveLength(2);
+    for (const job of jobs) expect(pipeline?.content).toContain(`\n${job}:\n`);
+  });
+
   it("provides manualDeployHint (and manualDeployCommand on GitHub) for every CicdProvider", () => {
     for (const provider of CICD_PROVIDERS) {
       const plan = planOn(provider);
