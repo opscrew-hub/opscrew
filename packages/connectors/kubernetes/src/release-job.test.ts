@@ -778,9 +778,12 @@ describe("runSnapshotJob (feature 125)", () => {
 
   it("waits for a schedule's before a release, within its own minutes, when asked to", async () => {
     const first = cluster("Complete", {}, {});
-    const other = { ...structuredClone(first.job), status: { active: 1 } as object };
+    const other = {
+      ...structuredClone(first.job),
+      status: { active: 1 } as Record<string, unknown>,
+    };
     other.metadata.name = "shop-snapshot-29012345";
-    const attempt = async (endsAt: number) => {
+    const attempt = async (endsAt: number, intervalMs = 60_000) => {
       const { made, job, transport } = cluster("Complete", {}, {});
       job.spec = { ...(job.spec as object), activeDeadlineSeconds: 3600 };
       let now = 0;
@@ -792,7 +795,7 @@ describe("runSnapshotJob (feature 125)", () => {
         job,
         words,
         {
-          intervalMs: 60_000,
+          intervalMs,
           now: () => now,
           sleep: async (ms) => {
             now += ms;
@@ -814,12 +817,22 @@ describe("runSnapshotJob (feature 125)", () => {
     expect(waited.error).toBeUndefined();
     // Twenty of its sixty minutes are gone.
     expect(waited.made[0]?.spec).toMatchObject({ activeDeadlineSeconds: 2400 });
+    // With less than half of them left it starts none that would be cut off.
     const late = await attempt(2 * 3_600_000);
     expect(late.error).toMatchObject({
-      message: expect.stringContaining('(Job "shop-snapshot-29012345"), so this one did not start'),
+      message: expect.stringMatching(
+        /did not start: it waited 30 minutes for the Job "shop-snapshot-29012345", and less than half of its own (60 minutes|1 hour) were left\. The app and its databases were NOT changed\.$/,
+      ),
+      hint: expect.stringContaining("Wait until it has ended, then run `opscrew snapshot` again"),
     });
-    expect(late.now).toBe(3_600_000);
+    expect(late.now).toBe(30 * 60_000);
     expect(late.made).toEqual([]);
+    const tooLate = await attempt(35 * 60_000, 40 * 60_000);
+    expect(tooLate.error).toMatchObject({
+      message: expect.stringContaining("it waited 40 minutes"),
+      hint: expect.stringContaining("run `opscrew snapshot` again"),
+    });
+    expect(tooLate.made).toEqual([]);
   });
 
   it("doesn't start beside another snapshot of the app, a schedule's too", async () => {

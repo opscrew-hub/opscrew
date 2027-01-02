@@ -100,8 +100,8 @@ export interface ReleaseJobWaitOptions {
   /** Called with the Job once the cluster has it, such as to make the Secret its pod waits for. */
   readonly created?: (job: K8sResource) => Promise<void>;
   /**
-   * Waits for another one of the app that runs, which is refused without it: within the Job's own
-   * deadline, and the Job gets what is left of that. Called once with the other's name.
+   * Waits for another one of the app that runs, which is refused without it. The Job gets what is left
+   * of its own deadline, and doesn't start once that is less than half. Called once with the other's name.
    */
   readonly waitForOther?: (other: string) => void;
 }
@@ -507,19 +507,35 @@ async function runJob(
   const timing = { now, sleep, intervalMs };
   const waitMs = options.waitForOther === undefined ? 0 : (deadline ?? 0);
   let other = await otherRelease(client, namespace, namespacedManifest, words);
-  if (other !== undefined && waitMs > 0) options.waitForOther?.(other.metadata.name);
-  while (other !== undefined) {
-    if (now() - startedAt >= waitMs) throw besideOther(namespace, other, words);
+  if (other !== undefined && waitMs === 0) throw besideOther(namespace, other, words);
+  if (other !== undefined) options.waitForOther?.(other.metadata.name);
+  let waitedFor = other;
+  while (other !== undefined && now() - startedAt < waitMs / 2) {
     await sleep(intervalMs);
     try {
       other = await otherRelease(client, namespace, namespacedManifest, words);
     } catch (error) {
       if (!isPassing(error)) throw error;
     }
-    const left = Math.ceil((startedAt + waitMs - now()) / 1000);
+    waitedFor = other ?? waitedFor;
+  }
+  if (waitedFor !== undefined) {
+    const waited = now() - startedAt;
+    if (other !== undefined || waited > waitMs / 2) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `The ${words.title} "${jobName}" did not start: it waited ${durationText(waited)} for the Job "${waitedFor.metadata.name}", and less than half of its own ${durationText(waitMs)} were left. ${words.unchanged}`,
+        {
+          hint:
+            other !== undefined
+              ? waitHint(namespace, other, words)
+              : `That Job has ended: ${words.again}.`,
+        },
+      );
+    }
     namespacedManifest.spec = {
       ...(namespacedManifest.spec as Record<string, unknown>),
-      activeDeadlineSeconds: Math.max(1, left),
+      activeDeadlineSeconds: Math.ceil((waitMs - waited) / 1000),
     };
   }
   const made = await createReleaseJob(client, namespace, namespacedManifest, timing, words);
