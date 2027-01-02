@@ -129,7 +129,9 @@ PostgreSQL's SIGTERM waits for all clients to leave; SIGINT ("fast") aborts them
 ([shutdown](https://www.postgresql.org/docs/current/server-shutdown.html)). The official image sets
 `STOPSIGNAL SIGINT` ([Dockerfile](https://github.com/docker-library/postgres/tree/master/17)); that the
 cluster's runtime honours it is unconfirmed. Suitable grace periods for MySQL, MariaDB, MongoDB, Valkey
-and Redis: unconfirmed, no number found.
+and Redis: unconfirmed, no number found in the official pages. Measured on k3s with little data
+(2027-01-02): MySQL 3 s, MariaDB, MongoDB and Valkey 1 s each. The periods chosen in `plan.md` (D4) are far
+longer, for writing a large memory to disk.
 
 **Restricted Pod Security**
 ([standard](https://kubernetes.io/docs/concepts/security/pod-security-standards/)) requires `runAsNonRoot`,
