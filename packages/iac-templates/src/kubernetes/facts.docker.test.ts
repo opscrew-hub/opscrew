@@ -118,7 +118,7 @@ const CONTENT: Record<KubernetesDatabaseKind, Content> = {
   })(),
   valkey: {
     fill: (rows) =>
-      `export REDISCLI_AUTH="$VALKEY_PASSWORD"; valkey-cli EVAL "for i = 1, ${rows} do redis.call('SET', 'order:' .. i, i) end redis.call('SELECT', 3) redis.call('HSET', 'a key \\0 with\\nall', 'f', 'v') redis.call('SET', 'soon', 1, 'EX', 100000)" 0`,
+      `export REDISCLI_AUTH="$VALKEY_PASSWORD"; valkey-cli EVAL "for i = 1, ${rows} do redis.call('SET', 'order:' .. i, i) end redis.call('SELECT', 3) redis.call('HSET', 'a key \\0 with\\nall', 'f', 'v') redis.call('SET', 'soon', 1, 'EX', 99999)" 0`,
     trim: (rows) =>
       `export REDISCLI_AUTH="$VALKEY_PASSWORD"; valkey-cli EVAL "for i = ${rows + 1}, 9999 do redis.call('DEL', 'order:' .. i) end" 0`,
     look: `export REDISCLI_AUTH="$VALKEY_PASSWORD"; echo "$(valkey-cli DBSIZE) $(valkey-cli -n 3 DBSIZE) $(valkey-cli -n 3 TTL soon | cut -c 1-2)"`,
@@ -465,6 +465,16 @@ describe.skipIf(reason !== undefined).each(KUBERNETES_DATABASE_KINDS.map((kind) 
           }
         }
         expect(rotate(passwords, next)).toMatchObject({ ok: true });
+        if (kind === "mongodb") {
+          const logsIn = [next, passwords].flatMap((side) =>
+            ["SCRAM-SHA-1", "SCRAM-SHA-256"].map((mechanism) =>
+              inside(
+                `mongosh --quiet --nodb --eval 'const c = connect("mongodb://127.0.0.1:27017/admin?directConnection=true"); let ok = 0; try { ok = c.auth({ user: "app", pwd: "${side[0]?.value}", mechanism: "${mechanism}" }).ok; } catch {} print(ok);'`,
+              ),
+            ),
+          );
+          expect(logsIn).toEqual(["1", "1", "0", "0"]);
+        }
         // The old ones are gone, so a second try finds the new ones in place.
         expect(rotate(passwords, next)).toMatchObject({ ok: true });
         expect(rotate(passwords, wrong).ok).toBe(false);
