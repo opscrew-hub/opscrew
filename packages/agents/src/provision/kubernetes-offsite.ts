@@ -110,7 +110,8 @@ export async function clusterOffsite(
     });
     if (applied.plan !== undefined && applied.plan.changes.length > 0) {
       backupsPlanHash = applied.planHash;
-      if (!applied.applied) waits = "the key of the snapshots' bucket, so it comes once that exists";
+      if (!applied.applied)
+        waits = "the key of the snapshots' bucket, so it comes once that exists";
     }
   }
   if (planOnly && waits === undefined && (await knownRecipients(deps.paths)) === undefined) {

@@ -104,7 +104,15 @@ const PLACE = [
         {
           name: "main",
           image: IMAGES.rclone.ref,
-          args: ["serve", "s3", "/data", "--addr", ":8333", "--auth-key", `${KEY.id},${KEY.secret}`],
+          args: [
+            "serve",
+            "s3",
+            "/data",
+            "--addr",
+            ":8333",
+            "--auth-key",
+            `${KEY.id},${KEY.secret}`,
+          ],
           volumeMounts: [{ name: "data", mountPath: "/data" }],
         },
       ],
@@ -220,7 +228,9 @@ describe.skipIf(SKIP !== undefined)("the snapshots of a database in a real clust
       );
       await until("the rows", () => asApp("select count(*) from orders") === "20000");
       // The app's own login still works on them, and is no owner.
-      expect(asApp("select tableowner from pg_tables where tablename = 'orders'")).toBe("app_owner");
+      expect(asApp("select tableowner from pg_tables where tablename = 'orders'")).toBe(
+        "app_owner",
+      );
     },
     15 * MINUTES,
   );

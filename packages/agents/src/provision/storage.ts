@@ -1270,8 +1270,7 @@ export async function offsiteSetup(
   } else if (recipient === undefined && input.makeCopy !== undefined) {
     recoveryCopy = await input.makeCopy();
     recipient =
-      recoveryCopy.recipients?.[0] ??
-      (await sealingRecipients(deps, input.recovery?.given))?.[0];
+      recoveryCopy.recipients?.[0] ?? (await sealingRecipients(deps, input.recovery?.given))?.[0];
   }
   if (recipient === undefined) {
     throw noAgeKey(

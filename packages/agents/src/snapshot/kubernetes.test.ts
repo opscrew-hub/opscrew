@@ -119,7 +119,9 @@ async function world(
 
 /** The reporter's lines of `deps`. */
 const shown = (deps: { reporter: unknown }) =>
-  (deps.reporter as { lines: { message: string }[] }).lines.map(({ message }) => message).join("\n");
+  (deps.reporter as { lines: { message: string }[] }).lines
+    .map(({ message }) => message)
+    .join("\n");
 
 describe("opscrew snapshot in a cluster", () => {
   it("runs a Job there, says what it took, and shows no password or key", async () => {
@@ -184,7 +186,9 @@ describe("opscrew snapshot in a cluster", () => {
 
   it("stops when the log doesn't say what it took", async () => {
     const { deps, services } = await world({ cluster: { releaseJobLogs: "done\n" } });
-    expect(said(await failure(takeSnapshot(deps, { services })))).toContain("opscrew snapshot list");
+    expect(said(await failure(takeSnapshot(deps, { services })))).toContain(
+      "opscrew snapshot list",
+    );
   });
 });
 
@@ -259,7 +263,10 @@ describe("the snapshots of a cluster's database in their bucket", () => {
 
   it("can't be put back or drilled yet, and says how to open one", async () => {
     const { deps, services } = await withCopy();
-    for (const run of [restoreSnapshot(deps, ID, { services }), drillSnapshot(deps, ID, { services })]) {
+    for (const run of [
+      restoreSnapshot(deps, ID, { services }),
+      drillSnapshot(deps, ID, { services }),
+    ]) {
       expect(said(await failure(run))).toContain("`age --decrypt` opens one");
     }
   });
@@ -330,7 +337,9 @@ describe("opscrew status of a cluster's snapshots", () => {
   it("warns of a later one that failed, with its reason", async () => {
     const made = await world({
       cluster: {
-        podLogs: { "two-pod": { current: "OpsCrew: the dump of db doesn't fit: it got to 5 MiB." } },
+        podLogs: {
+          "two-pod": { current: "OpsCrew: the dump of db doesn't fit: it got to 5 MiB." },
+        },
       },
     });
     made.cluster.put(ended(made.plan, "one", "Complete", "2026-11-06T19:01:00Z"));

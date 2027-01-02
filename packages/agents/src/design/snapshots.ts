@@ -311,10 +311,10 @@ export function snapshotDesignLines(plan: DeployPlan, flags: string): string[] {
       : plan.target.provider === "kubernetes"
         ? "your cluster"
         : onSwarm(plan)
-        ? "the Swarm manager data node (systemd timer)"
-        : plan.target.provider === "portainer"
-          ? "the Portainer host"
-          : "the server";
+          ? "the Swarm manager data node (systemd timer)"
+          : plan.target.provider === "portainer"
+            ? "the Portainer host"
+            : "the server";
   if (snapshots.schedule !== undefined) {
     lines.push(
       `Scheduled snapshots of the app's data (snapshots.schedule): ${scheduleText(plan)}, on ${where}; \`opscrew snapshot schedule off${flags}\` turns them off.`,
