@@ -19,7 +19,7 @@ import { randomBytes } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { applyHostPlan } from "@opscrew/connector-ssh-host";
+import { applyHostPlan, readSignedReleases } from "@opscrew/connector-ssh-host";
 import type { GitPlatformClient, GitPlatformDeployKey, RemoteExec } from "@opscrew/contracts";
 import { NodeCommandRunner } from "@opscrew/core";
 import {
@@ -247,6 +247,16 @@ async function setUp() {
   server(SETUP, `${key.publicKeyOpenSsh.trim()}\n${randomBytes(16).toString("hex")}\n`);
   const hostKey = server("cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub");
   await writeFile(deps.paths.files.knownHosts, `${SERVER_IP} ${hostKey}\n`);
+  // Root through Docker, and the look itself, with what the server says when one of them fails.
+  const remote: RemoteExec = {
+    run: async (command, options) => {
+      const args = ["exec", "-i", "-u", "deploy", SERVER, "sh", "-c", command];
+      const { status, stdout, stderr } = docker(args, options?.input);
+      if (status !== 0) console.warn(`${command.slice(0, 200)} ended with ${status}: ${stderr}`);
+      return { exitCode: status, stdout, stderr };
+    },
+  } as RemoteExec;
+  await readSignedReleases(remote, APP, { rootImage: IMAGES.caddy.ref });
   const services: SignedReleasesServices = { gitPlatform: host.client };
   const remove = async () => {
     await project.remove();
