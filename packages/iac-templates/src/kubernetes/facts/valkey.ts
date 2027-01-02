@@ -77,7 +77,7 @@ export const VALKEY: KubernetesDatabase = {
   // The copy in a server of its own, while it is sent.
   loadMemoryMb: ({ memoryMb }) => memoryMb + 64,
   login: () => 'export REDISCLI_AUTH="$VALKEY_PASSWORD"',
-  // A login of Valkey's sends the password as it is: the app's own do so every time they connect.
+  loginsInClear: true,
   passwords: (host) => {
     const answers = (side: string) =>
       `[ "$(printf 'AUTH default %s\\n' "$${side}_VALKEY_PASSWORD" | ${cli(host)} 2>&1)" = OK ]`;
