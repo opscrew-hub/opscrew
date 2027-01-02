@@ -1,7 +1,7 @@
 import { UPTIME_RESOURCES } from "@opscrew/connector-cloudflare";
 import type { GitHubClient } from "@opscrew/connector-github";
 import { checkDiskVia, checkHosts, checksPods, podsUnreadable } from "@opscrew/iac-templates";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, kubernetesDatabases } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { githubClientFromToken } from "../shared/github";
 import { reportDesignLines } from "./reports";
@@ -163,7 +163,9 @@ export function checkDesignText(
       ? ["whether / shows Cloudflare Access's login page"]
       : []),
     ...(checksPods(plan, repository.defaultBranch)
-      ? ["whether the app's pods are ready and the last run of each scheduled job succeeded"]
+      ? [
+          `whether the app's pods${kubernetesDatabases(plan).length > 0 ? " and its databases" : ""} are ready and the last run of each scheduled job succeeded`,
+        ]
       : []),
     ...(noDisk === undefined ? ["the server's free disk"] : []),
   ];

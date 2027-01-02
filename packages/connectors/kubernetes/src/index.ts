@@ -30,6 +30,7 @@ export {
   OPSCREW_DATABASE_LABEL,
   waitForStatefulSet,
 } from "./database";
+export type { ObservedDatabase } from "./database-status";
 export {
   ARGOCD_FIELD_MANAGERS,
   assertNoGitOps,

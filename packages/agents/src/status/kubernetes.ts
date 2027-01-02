@@ -4,7 +4,7 @@ import {
 } from "@opscrew/connector-kubernetes";
 import { errorText, isUserFacingError } from "@opscrew/core";
 import { kubernetesTarget } from "@opscrew/iac-templates";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, kubernetesDatabases } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { resolveK8sClient } from "../provision/kubernetes-client";
@@ -14,6 +14,57 @@ import { newestClusterCopy } from "../snapshot/list";
 import { clusterPauseReport, type DeployState } from "./deploys";
 import { awaitsFirstImage, kubernetesHealth } from "./kubernetes-health";
 import type { ComponentStatusOptions } from "./run";
+
+/**
+ * The databases of the plan in the namespace, and the volumes of ones it dropped. A problem comes
+ * with what to check.
+ */
+function databaseLines(plan: DeployPlan, { databases }: NamespaceStatusSnapshot): string[] {
+  const planned = kubernetesDatabases(plan);
+  if (databases === undefined) {
+    return planned.length === 0
+      ? []
+      : [
+          "  Databases: OpsCrew's login may not see them in this namespace yet. `opscrew provision` says what the cluster's admin has to run.",
+        ];
+  }
+  const missing = planned.filter(
+    ({ name }) => !databases.some(({ database, state }) => database === name && state !== "kept"),
+  );
+  if (databases.length === 0 && missing.length === 0) return [];
+  return [
+    "  Databases:",
+    ...missing.map(
+      ({ name }) => `    ! ${name}: isn't in the namespace. \`opscrew provision\` starts it.`,
+    ),
+    ...databases.flatMap(({ database, name, state, image, node, problem, volume }) => {
+      const size = volume?.size === undefined ? "" : ` of ${volume.size}`;
+      if (state === "kept") {
+        // The line above says what starts it.
+        if (missing.some((service) => service.name === database)) {
+          return [`      Its volume ${name}${size} is there, with its data.`];
+        }
+        return [
+          `    ${database}: stopped; the plan doesn't have it. Its volume ${name}${size} stays, with its data. Put it back in the plan and run \`opscrew provision\` to use it again.`,
+        ];
+      }
+      const facts = [
+        ...(volume === undefined
+          ? []
+          : [
+              `volume ${name}${size}${volume.storageClassName === undefined ? "" : ` (class ${volume.storageClassName})`}`,
+            ]),
+        ...(node === undefined ? [] : [`node ${node}`]),
+        ...(image === undefined ? [] : [`image ${image}`]),
+      ].join(", ");
+      const detail = problem?.detail === undefined ? "" : ` (${problem.detail})`;
+      return [
+        `    ${problem === undefined ? "" : "! "}${database}: ${problem === undefined ? "ready" : `${problem.text}${detail}`}; ${facts}`,
+        ...(problem?.hint === undefined ? [] : [`      ${problem.hint}`]),
+      ];
+    }),
+  ];
+}
 
 /** Formats a {@link NamespaceStatusSnapshot} into plain-English lines (all redacted). */
 export function formatKubernetesStatusLines(
@@ -85,6 +136,8 @@ export function formatKubernetesStatusLines(
     }
   }
 
+  lines.push(...databaseLines(plan, snapshot));
+
   // HorizontalPodAutoscalers
   if (snapshot.hpas.length > 0) {
     lines.push("  HorizontalPodAutoscalers:");
@@ -130,8 +183,8 @@ export function formatKubernetesStatusLines(
 
 /**
  * Read-only Kubernetes namespace status report for `opscrew status` and MCP `opscrew_status`
- * (`FR-11109`). Reports Deployments, Pods (with waiting/terminated reasons), HPAs, CronJobs,
- * Warning events, and whether a rollback paused the app's deploys.
+ * (`FR-11109`). Reports Deployments, Pods (with waiting/terminated reasons), databases with their
+ * volume and node, HPAs, CronJobs, Warning events, and whether a rollback paused the app's deploys.
  */
 export async function kubernetesStatusReport(
   deps: PhaseDeps,
@@ -142,10 +195,12 @@ export async function kubernetesStatusReport(
   deps.reporter.step(`Reading Kubernetes workloads in namespace "${target.namespace}" (read-only)`);
   try {
     const { client } = await resolveK8sClient(deps, plan, options.services?.kubernetes);
-    const snapshot = await observeNamespaceStatus(client, target.namespace, {
-      app: plan.app.name,
-      environment: deps.paths.environment,
-    });
+    const snapshot = await observeNamespaceStatus(
+      client,
+      target.namespace,
+      { app: plan.app.name, environment: deps.paths.environment },
+      () => deps.clock.now().getTime(),
+    );
     await deps.audit.append({
       kind: "provider-call",
       actor: "opscrew",

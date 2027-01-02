@@ -290,6 +290,14 @@ describe("the check of an app in the user's cluster", () => {
     },
   );
 
+  it("looks at the databases in the cluster, also of an app with an address", () => {
+    const plan = withCheck(
+      testKubernetesPlan({ domain: "shop.example.com", database: { sizeGb: 1 } }),
+    );
+    const said = checkDesignText(plan, undefined, { public: true }).lines.join("\n");
+    expect(said).toContain("whether the app's pods and its databases are ready");
+  });
+
   it("says that it can't read prod's pods when prod deploys from another branch than the default", () => {
     const plan = withCheck(testKubernetesPlan({ workers: [worker] }));
     const said = (defaultBranch: string) =>

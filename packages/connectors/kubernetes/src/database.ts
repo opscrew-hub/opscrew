@@ -4,6 +4,7 @@
  */
 import { durationText, listText, OpsCrewError, realSleep } from "@opscrew/core";
 import type { K8sWaitOptions } from "./apply";
+import { lostNode, type PodProblem, podProblem, problemText } from "./pod-problem";
 import {
   K8sApiError,
   type K8sClient,
@@ -156,71 +157,6 @@ const STUCK_MS = 2 * 60_000;
 const DEFAULT_TIMEOUT_MS = 10 * 60_000;
 const DEFAULT_INTERVAL_MS = 2_000;
 
-interface ContainerStatus {
-  name?: string;
-  ready?: boolean;
-  image?: string;
-  state?: { waiting?: { reason?: string; message?: string } };
-  lastState?: { terminated?: { exitCode?: number; reason?: string; message?: string } };
-}
-
-/** How much of a stopped container's log an error quotes. */
-const LOG_LINES = 3;
-
-/** What is wrong with a database's Pod. `stuck`: waiting longer won't help. */
-function podProblem(pod: K8sResource): { text: string; stuck: boolean } | undefined {
-  const status = (pod.status ?? {}) as {
-    conditions?: { type?: string; status?: string; message?: string }[];
-    initContainerStatuses?: ContainerStatus[];
-    containerStatuses?: ContainerStatus[];
-  };
-  for (const container of [
-    ...(status.initContainerStatuses ?? []),
-    ...(status.containerStatuses ?? []),
-  ]) {
-    const waiting = container.state?.waiting;
-    const why = waiting?.message === undefined ? "" : ` (${waiting.message})`;
-    switch (waiting?.reason) {
-      case "ErrImagePull":
-      case "ImagePullBackOff":
-      case "InvalidImageName":
-        return { text: `its image ${container.image} can't be pulled${why}`, stuck: true };
-      case "CreateContainerConfigError":
-      case "CreateContainerError":
-      case "RunContainerError":
-        return { text: `its container "${container.name}" can't start${why}`, stuck: true };
-      case "CrashLoopBackOff": {
-        const last = container.lastState?.terminated;
-        const exit =
-          last === undefined
-            ? ""
-            : last.reason === "OOMKilled"
-              ? ", as it needs more memory than the plan gives it"
-              : `, last with exit code ${last.exitCode}`;
-        // The end of its log, which Kubernetes keeps for the containers that ask for it.
-        const log = last?.message?.trim().split("\n").slice(-LOG_LINES).join("\n");
-        return {
-          text: `its container "${container.name}" keeps stopping${exit}${log ? ` (${log})` : ""}`,
-          stuck: true,
-        };
-      }
-    }
-  }
-  const unscheduled = status.conditions?.find(
-    (condition) => condition.type === "PodScheduled" && condition.status === "False",
-  );
-  if (unscheduled !== undefined) {
-    return {
-      text: `no node can take its Pod (${unscheduled.message ?? "the cluster gives no reason"})`,
-      stuck: false,
-    };
-  }
-  const notReady = status.containerStatuses?.find((container) => container.ready === false);
-  return notReady === undefined
-    ? undefined
-    : { text: `its container "${notReady.name}" runs but isn't ready`, stuck: false };
-}
-
 /**
  * Waits until a database's StatefulSet runs the version just applied and its one Pod is ready. A Pod
  * that can't start ends the wait after two minutes, with what is wrong with it.
@@ -235,7 +171,7 @@ export async function waitForStatefulSet(
   const sleep = options.sleep ?? realSleep;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const startedAt = now();
-  let problem: { text: string; stuck: boolean } | undefined;
+  let problem: PodProblem | undefined;
   let stuckSince: number | undefined;
 
   for (;;) {
@@ -251,26 +187,29 @@ export async function waitForStatefulSet(
     ) {
       return;
     }
-    // Until the Pod is of this version, what it says is about the one before.
     const pod = observed
       ? await client.getResource(namespace, { apiVersion: "v1", kind: "Pod", name: `${name}-0` })
       : undefined;
-    const current =
-      pod?.metadata.labels?.["controller-revision-hash"] === status.updateRevision
-        ? pod
-        : undefined;
-    problem = current === undefined ? undefined : podProblem(current);
+    // Until the Pod is of this version, what it says is about the one before. Only a lost node
+    // matters then: the old Pod never goes.
+    const current = pod?.metadata.labels?.["controller-revision-hash"] === status.updateRevision;
+    problem =
+      pod === undefined ? undefined : current ? podProblem(pod, now()) : lostNode(pod, now());
     stuckSince = problem?.stuck === true ? (stuckSince ?? now()) : undefined;
 
     const waited = now() - startedAt;
     const stuck = stuckSince !== undefined && now() - stuckSince >= STUCK_MS;
     if (stuck || waited >= timeoutMs) {
-      const why = problem === undefined ? "its Pod isn't ready" : client.redact(problem.text);
+      const why =
+        problem === undefined ? "its Pod isn't ready" : client.redact(problemText(problem));
       throw new OpsCrewError(
         "COMMAND_FAILED",
         `The database "${name}" in namespace "${namespace}" didn't start within ${durationText(waited)}: ${why}. Its volume is untouched.`,
         {
-          hint: "If the last change to the plan broke it, take that change back and run `opscrew provision` again: the cluster then replaces the Pod, on the same volume. Otherwise see `opscrew status` and `opscrew logs`.",
+          hint:
+            problem?.stuck === true && problem.hint !== undefined
+              ? problem.hint
+              : `${problem?.hint === undefined ? "" : `${problem.hint} `}If the last change to the plan broke it, take that change back and run \`opscrew provision\` again: the cluster then replaces the Pod, on the same volume. Otherwise see \`opscrew status\`, and \`opscrew logs --service <the database's name>\`.`,
         },
       );
     }

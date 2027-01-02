@@ -113,6 +113,42 @@ describe("the health of an app in a cluster", () => {
   });
 });
 
+describe("the health of a database in the cluster", () => {
+  const database = {
+    database: "db",
+    name: "jobs-db-db",
+    state: "problem" as const,
+    node: "node-1",
+    problem: { text: "its node doesn't answer", detail: "node node-1", hint: "Look at it." },
+  };
+
+  it("is a problem of the app's, without the cluster's own words", () => {
+    const { problems } = kubernetesHealth({ ...snapshot(), databases: [database] });
+    expect(problems).toEqual(["The database db needs a look: its node doesn't answer."]);
+  });
+
+  it("is judged before the app's first deploy too", () => {
+    const image = firstDeployImage("ghcr.io/acme/jobs");
+    const waiting = { ...snapshot({ ready: 0, image }), databases: [database] };
+    expect(kubernetesHealth(waiting)).toMatchObject({
+      awaitingFirstDeploy: true,
+      problems: [expect.stringContaining("The database db")],
+    });
+  });
+
+  it("is good when it is ready, and a kept volume is no problem", () => {
+    const { facts, problems } = kubernetesHealth({
+      ...snapshot(),
+      databases: [
+        { database: "db", name: "jobs-db-db", state: "ready" },
+        { database: "old", name: "jobs-old-db", state: "kept" },
+      ],
+    });
+    expect(problems).toEqual([]);
+    expect(facts).toEqual(["The database db is ready", "jobs-web: 1 of 1 pod ready"]);
+  });
+});
+
 describe("what the scheduled check reads", () => {
   const app = { namespace: "jobs-prod", app: "jobs", environment: "prod" };
   const deployment = (readyReplicas: number) => ({
