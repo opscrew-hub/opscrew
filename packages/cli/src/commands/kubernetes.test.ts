@@ -708,7 +708,7 @@ describe("Kubernetes CLI commands (T11112)", () => {
         };
         const ran = jobs().length;
         const patches = cluster.patchCalls.length;
-        const release = ["--release-job", "opscrew/k8s/release-job.yaml"];
+        const release = ["--release-job", "snapshot-job.yaml"];
         const held = await deploy("deploy", TEST_K8S_IMAGE_PREV, ...release);
         expect(held.code).toBe(1);
         expect(held.text).toContain("so nothing was deployed");
