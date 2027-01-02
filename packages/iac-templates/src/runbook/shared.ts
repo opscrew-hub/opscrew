@@ -9,6 +9,7 @@ import {
   type PlanService,
   postgresLogins,
   publicPortsOf,
+  releasedByUser,
   secretsOnServer,
   serverOfService,
   serviceOf,
@@ -18,6 +19,7 @@ import {
 import { cloudProvider } from "@opscrew/providers";
 import { checkEnvironmentKey } from "../check";
 import { appDir } from "../edge";
+import { localImageBase } from "../release/local-image";
 import { garageFolder } from "../runtime/components";
 import { linuxgsmIdleSeconds, linuxgsmInstallSeconds } from "../runtime/healthcheck";
 import { hasSupportingServices, linuxGsmService, nativeRemoteServices } from "../runtime/linuxgsm";
@@ -162,7 +164,7 @@ export function environmentRows(
     const names =
       environment.name === undefined ? "" : `, named \`${deploySecretName(plan, "OPSCREW_…")}\``;
     const where = secretsOnServer(plan)
-      ? `on the server, in \`${appDir(plan)}/${SECRET_STORE.folder}\`, which only the login \`deploy\` reads, and not at the Git host. Whoever can change what the runner runs can still read them`
+      ? `on the server, in \`${appDir(plan)}/${SECRET_STORE.folder}\`, which only the login \`deploy\` reads, and not at the Git host.${releasedByUser(plan) ? "" : " Whoever can change what the runner runs can still read them"}`
       : githubEnvironment(plan) === undefined
         ? `repository secrets${names}`
         : `the GitHub environment \`${githubEnvironment(plan)}\`${names}; the build values are repository secrets`;
@@ -187,6 +189,12 @@ export function deployRows(plan: DeployPlan, repo: string): string[] {
     return [
       `| Game service | \`${linuxGsmService(plan)}\` |`,
       `| Workflow | \`${cell(plan.cicd.workflowPath)}\` on \`${cell(plan.cicd.branch)}\` |`,
+    ];
+  }
+  if (releasedByUser(plan)) {
+    return [
+      "| Deploys | only with `opscrew release`, from your own computer; no push deploys |",
+      `| Image | \`${localImageBase(plan)}\`, on the server only: no registry has it |`,
     ];
   }
   const source = plan.environment?.deploySource;
@@ -283,10 +291,17 @@ export function deploySections(
           "   digest; `--yes` never approves a promotion.",
           `2. The workflow's verify job, on GitHub's machines, checks the image's build again${plan.supplyChain.sign ? " and its cosign signature" : ""}. Nothing is rebuilt.`,
         ]
-      : [
-          `1. You push to \`${branch}\` (or run the "${workflowName(plan)}" workflow by hand in GitHub → Actions).`,
-          "2. GitHub Actions builds the Docker image from your Dockerfile and pushes it to GitHub Container Registry.",
-        ];
+      : releasedByUser(plan)
+        ? [
+            `1. You run \`${opscrew(plan, "release", environments)}\` on your computer. It shows the commit and what changes, and starts nothing`,
+            "   before you approve it.",
+            "2. The server builds the Docker image from your Dockerfile. When it has too little memory, your computer does and sends",
+            "   the image over SSH.",
+          ]
+        : [
+            `1. You push to \`${branch}\` (or run the "${workflowName(plan)}" workflow by hand in GitHub → Actions).`,
+            "2. GitHub Actions builds the Docker image from your Dockerfile and pushes it to GitHub Container Registry.",
+          ];
   const runner = selfHosted(plan)
     ? [
         `   The deploy job runs on ${plan.environment?.runner === "local" ? "this computer's runner" : "the server's own runner"} (label \`${runnerLabel(plan)}\`), so GitHub never connects`,
@@ -383,6 +398,19 @@ export function pauseByHand(plan: DeployPlan, image: string): string[] {
  */
 function rollbackSection(plan: DeployPlan, environments: readonly string[] | undefined): string[] {
   const rollback = opscrew(plan, "rollback", environments);
+  if (releasedByUser(plan)) {
+    return [
+      "## Roll back",
+      "",
+      `- **The version before:** \`${rollback}\` starts the image that ran before, which the server still has. Nothing is`,
+      "  rebuilt and the release command does not run: the data, the database schema and the app's settings and secrets stay",
+      `  as they are now, so the earlier version must work with them. \`${rollback} --list\` shows the versions there.`,
+      "- **When its image is gone:** the server keeps the running version's image and the one before it, and",
+      `  \`docker image prune -a\` deletes the latter. \`${opscrew(plan, "release <commit>", environments)}\` builds that version again.`,
+      fixForward(plan, environments),
+      "",
+    ];
+  }
   return [
     "## Roll back",
     "",
@@ -533,7 +561,10 @@ export function ownServerLines(plan: DeployPlan, environments?: readonly string[
  * The last bullet of "Roll back": the fix pushed to the branch, then for a promoted environment
  * deployed by its source and promoted; otherwise a revert the workflow deploys.
  */
-export function fixForward(plan: DeployPlan): string {
+export function fixForward(plan: DeployPlan, environments?: readonly string[]): string {
+  if (releasedByUser(plan)) {
+    return `- **With git:** revert the bad commit, then \`${opscrew(plan, "release", environments)}\`.`;
+  }
   const branch = plan.cicd.branch;
   const source = plan.environment?.deploySource;
   return source?.from === "promote"
@@ -691,8 +722,10 @@ export function settingsSection(
           `- For changes to the game service, review the host plan with \`${opscrew(plan, "provision", environments)}\`.`,
         ]
       : [
-          `- **App environment variables:** run \`${opscrew(plan, "provision", environments)}\` again; it updates the ${deploySecretsNamed(plan)}. Then re-run the`,
-          "  deploy workflow so the server picks them up.",
+          `- **App environment variables:** run \`${opscrew(plan, "provision", environments)}\` again; it updates the ${deploySecretsNamed(plan)}. Then ${releasedByUser(plan) ? "run" : "re-run the"}`,
+          releasedByUser(plan)
+            ? `  \`${opscrew(plan, "release --again", environments)}\` so the app gets them.`
+            : "  deploy workflow so the server picks them up.",
         ]),
     ...bullets,
     `- **Infrastructure code:** \`${infra}/\` is plain Terraform/OpenTofu that you own. You can run it yourself; state is`,
@@ -756,7 +789,9 @@ export function troubleshooting(
   return [
     "## If something is wrong",
     "",
-    `1. Open the latest "${workflowName(plan)}" run in GitHub → Actions and read the failed step.`,
+    releasedByUser(plan)
+      ? `1. Run \`${opscrew(plan, "status", environments)}\` to see what runs and whether the last release failed.`
+      : `1. Open the latest "${workflowName(plan)}" run in GitHub → Actions and read the failed step.`,
     hasWeb
       ? `2. Run \`${opscrew(plan, "verify", environments)}\` to see which check fails (DNS, certificate, health endpoint …).`
       : `2. Run \`${opscrew(plan, "verify", environments)}\` to check the app's container and health status.`,
