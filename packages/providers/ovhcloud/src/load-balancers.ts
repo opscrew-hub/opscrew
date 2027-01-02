@@ -184,8 +184,23 @@ export function ovhcloudLoadBalancerApi(
       }
       await remove("container", idOrName);
       // The key last of all: with the container gone nothing refers to it.
+      const left: string[] = [];
+      let cause: unknown;
       for (const { secret } of container.currentState?.secretRefs ?? []) {
-        await remove("secret", encodeURIComponent(secret.id));
+        try {
+          await remove("secret", encodeURIComponent(secret.id));
+        } catch (error) {
+          left.push(secret.id);
+          cause = error;
+        }
+      }
+      if (left.length > 0) {
+        const reason = cause instanceof Error ? cause.message : String(cause);
+        throw new OpsCrewError(
+          "PROVIDER_ERROR",
+          `The certificate is out of OVHcloud's Key Manager, but not all it was made of: ${reason}`,
+          { hint: `Delete these secrets there by hand: ${left.join(", ")}.`, cause },
+        );
       }
       return true;
     },

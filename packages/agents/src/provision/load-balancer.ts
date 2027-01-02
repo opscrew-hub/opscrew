@@ -173,10 +173,10 @@ export function loadBalancerHealthGateStageForRun(
 }
 
 /** Resolves the typed LoadBalancerApi from services or the cloud provider connector. */
-function resolveLoadBalancerApi(
+export function resolveLoadBalancerApi(
   deps: PhaseDeps,
   plan: DeployPlan,
-  services: ProvisionServices,
+  services: Pick<ProvisionServices, "loadBalancers" | "provider">,
 ): LoadBalancerApi | undefined {
   return (
     services.loadBalancers ??
@@ -405,7 +405,7 @@ export interface LoadBalancerCertDeleteResult {
 }
 
 /** The deletion of the certificate uploaded for the load balancer `recorded`, if it has one. */
-function loadBalancerCertificateDeletion(plan: DeployPlan, recorded: RecordedLoadBalancer) {
+export function loadBalancerCertificateDeletion(plan: DeployPlan, recorded: RecordedLoadBalancer) {
   const target = recorded.certificateId ?? recorded.certificateName;
   if (target === undefined || target === "") return undefined;
   return {

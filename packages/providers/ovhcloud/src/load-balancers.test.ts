@@ -57,7 +57,7 @@ function api(answers: Record<string, unknown>) {
           ? found.shift()?.answer
           : found;
     if (answer === undefined) return Response.json({ message: "Not found" }, { status: 404 });
-    return Response.json(answer);
+    return answer instanceof Response ? answer : Response.json(answer);
   };
   const client = new OvhcloudClient({
     credentials: CREDENTIALS,
@@ -250,5 +250,18 @@ describe("the certificate of an OVHcloud load balancer", () => {
     ]);
     expect(await api({}).balancers.deleteCertificate?.(CONTAINER)).toBe(false);
     expect(await api({}).balancers.deleteCertificate?.("shop-lb-origin")).toBe(false);
+  });
+
+  it("still deletes the key when another part of it stays, and names that part", async () => {
+    const { balancers, calls } = api({
+      [`GET ${CONTAINERS}/${CONTAINER}`]: container(),
+      [`DELETE ${CONTAINERS}/${CONTAINER}`]: { id: CONTAINER, resourceStatus: "DELETING" },
+      [`DELETE ${SECRETS}/${CERTIFICATE_SECRET}`]: () =>
+        Response.json({ message: "not allowed" }, { status: 403 }),
+    });
+    await expect(balancers.deleteCertificate?.(CONTAINER)).rejects.toMatchObject({
+      hint: `Delete these secrets there by hand: ${CERTIFICATE_SECRET}.`,
+    });
+    expect(calls.at(-1)).toMatchObject({ method: "DELETE", path: `${SECRETS}/${KEY_SECRET}` });
   });
 });

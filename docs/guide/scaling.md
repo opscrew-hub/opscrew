@@ -334,6 +334,9 @@ price line in `plan.cost` before you approve any plan):
        longer bound on any web server, destroys the idle load balancer (with destroy confirmation),
        removes the `lb-private` filter, and deletes the uploaded origin certificate from your
        provider.
+   - **Removing the whole app:** `npx opscrew destroy` deletes the load balancer, then the certificate
+     OpsCrew uploaded for it, with its private key. Both are listed and approved first. If the
+     certificate can't be deleted, it says which one to delete by hand.
 
 - **What still stops if `app` fails:** Moving visitors behind a managed load balancer keeps web
   requests flowing to surviving copy servers, but deploys, scheduled jobs (cron and single

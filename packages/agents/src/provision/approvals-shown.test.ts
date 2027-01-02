@@ -47,6 +47,7 @@ const APPROVALS: Record<string, Partial<Record<Shown, number>>> = {
   "cloudflare-move/switch.ts": { elsewhere: 1 },
   "cloudflare-move/zone.ts": { elsewhere: 1 },
   "crypt/unlock.ts": { elsewhere: 1 },
+  "destroy/balancer-certificate.ts": { elsewhere: 1 },
   "destroy/common.ts": { elsewhere: 2 },
   // A server that leaves the plan: its delete protection is lifted before the plan can be made.
   "destroy/deletion.ts": { stops: 1 },
