@@ -63,7 +63,7 @@ Wave 2's tasks are written once the founder has approved the words in `constitut
   - **Accept:** FR-12308. The guide says what the feature stops and what it doesn't (research R8), that a server which may be altered
     already should be replaced, and how long a release takes in each place. SC-12303 with the Git host's fake switched off.
     From #795's review: the MCP environment tools accept `none`; the guide says that `docker image prune -a` deletes the image a
-    rollback needs, and that a build which prints a secret shows it, unless the log is masked by then.
+    rollback needs, and that a secret under 4 characters, or one that a build prints in another form, isn't masked in its log.
   - **Effort:** high.
 - [ ] T12308 A live release on a real server (in the founder's queue: it costs money)
   - **Accept:** a move off a runner, a release built in each place, one that fails and goes back, a rollback and a changed value, on
