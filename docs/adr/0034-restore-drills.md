@@ -49,6 +49,12 @@ OpsCrew runs: anyone who can push a branch runs code there.
   enforces: only its own names, only the latest snapshot, no outbound network, removes what it made
   (and a crashed run's leftovers), the app's lock (a deploy or snapshot running means skip), enough
   disk and memory or skip, a 30-minute limit.
+  **In a Kubernetes cluster** (feature 125, since constitution 1.20.0) the same bounds hold, with three
+  CronJobs that a manifest plan installs, at a slot of their own. No key that opens the copies may be in
+  the cluster, so each run takes a snapshot of its own, uploads it, and loads the dumps it just made into
+  throwaway databases; only a drill by hand opens a copy from the bucket. The pod that loads them has no
+  login of the cluster, and must prove that it reaches nothing before it opens a dump. Where the cluster
+  doesn't enforce network policies, the run ends there.
 - **D6. Every run is recorded on the target** and shown by `opscrew status`; the three outcomes are
   told apart (the backup didn't restore; restored but the app didn't start without the internet or
   production values; restored and healthy) and a skip is never a failure. On servers, the
