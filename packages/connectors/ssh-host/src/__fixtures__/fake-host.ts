@@ -499,9 +499,9 @@ export class FakeHost implements RemoteExec {
   /** Pending dead-man switches: step -> restore. */
   timers = new Map<string, () => void>();
   armedSeconds: number[] = [];
-  /** The server's own firewall (`firewallCheck: "server"`, issue #62). */
   /** Addresses on the provider's private network by the interface's MAC address (feature 126). */
   privateInterfaces = new Map<string, string | null>();
+  /** The server's own firewall (`firewallCheck: "server"`, issue #62). */
   serverFirewall: { table: string | null; unitInstalled: boolean; reloads: number } = {
     table: null,
     unitInstalled: true,

@@ -1543,8 +1543,8 @@ ${FILE_IS}`,
   [ ! -e "$FILE" ] || file_is "$FILE" "$FILE_SHA256" || return 1
   ! systemctl is-active --quiet opscrew-undo-private-interface.timer`,
     snapshot: `if [ -f "$FILE" ]; then echo prev.file=present; else echo prev.file=absent; fi`,
-    apply: `command -v netplan >/dev/null 2>&1 || fail 'This server does not set its network up with netplan, so OpsCrew did not change it.'
-systemctl is-active --quiet systemd-networkd || fail 'systemd-networkd does not run on this server, so OpsCrew did not change its network.'
+    apply: `command -v netplan >/dev/null 2>&1 || fail 'This server does not set its network up with netplan, so OpsCrew did not change it. Use a server with Ubuntu, which does, or set scaling.loadBalancer.kind to edge in opscrew/plan.yaml, then run opscrew provision again.'
+systemctl is-active --quiet systemd-networkd || fail 'systemd-networkd does not run on this server, so OpsCrew did not change its network. Start it there as root (systemctl enable --now systemd-networkd), then run opscrew provision again.'
 tries=0
 until iface=$(interface_of_mac); do
   tries=$((tries + 1))
