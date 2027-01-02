@@ -255,7 +255,11 @@ describe("a database in the app's namespace", () => {
     );
     expect(app?.spec?.podSelector).toMatchObject({
       matchExpressions: [
-        { key: K8S_LABELS.component, operator: "NotIn", values: ["database", "drill-check"] },
+        {
+          key: K8S_LABELS.component,
+          operator: "NotIn",
+          values: ["database", "drill-check", "drill-load"],
+        },
       ],
     });
   });

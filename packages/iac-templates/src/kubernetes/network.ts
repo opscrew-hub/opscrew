@@ -1,6 +1,5 @@
 import { type DeployPlan, kubernetesDatabases, webProcessOf } from "@opscrew/plan-schema";
 import { environmentName } from "../workflow/shared";
-import { k8sDrillSchedule } from "./snapshots";
 import {
   commonLabels,
   K8S_LABELS,
@@ -77,11 +76,8 @@ export function renderNetworkPolicy(plan: DeployPlan): K8sObject | undefined {
                 {
                   key: K8S_LABELS.component,
                   operator: "NotIn",
-                  values: [
-                    "database",
-                    "drill-check",
-                    ...(k8sDrillSchedule(plan) === undefined ? [] : ["drill-load" as const]),
-                  ] satisfies K8sComponent[],
+                  // Whatever the schedule of the plan: one that goes may have a drill running.
+                  values: ["database", "drill-check", "drill-load"] satisfies K8sComponent[],
                 },
               ],
             }),

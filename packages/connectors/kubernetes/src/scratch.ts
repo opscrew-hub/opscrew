@@ -1,15 +1,94 @@
 /**
- * The scratch volume of an app's scheduled restore drills (feature 125, D9), the one volume an `apply`
- * may delete. Several things must say that it is one, so that no label on a database's volume is enough.
+ * How an app's schedule of restore drills goes (feature 125, D9). Its scratch volume is the one volume an
+ * `apply` may delete: several things must say that it is one, so that no label on a database's volume is
+ * enough. Its network policy goes last, since a pod it closes off may have the app's data open.
  */
-import { OpsCrewError } from "@opscrew/core";
+import { OpsCrewError, realSleep } from "@opscrew/core";
+import type { K8sWaitOptions } from "./apply";
 import { K8S_VOLUME_CLAIM, OPSCREW_DATABASE_LABEL } from "./database";
 import { SCRATCH_NAME } from "./hash";
 import { isOwnResource, type K8sResourceOwner, ownerSelector } from "./ownership";
-import { K8sApiError, type K8sClient, type K8sResource, OPSCREW_COMPONENT_LABEL } from "./types";
+import {
+  K8sApiError,
+  type K8sClient,
+  type K8sResource,
+  type K8sResourceRef,
+  OPSCREW_COMPONENT_LABEL,
+} from "./types";
 
 /** The `opscrew.dev/component` of what a schedule of restore drills keeps in the namespace. */
 export const OPSCREW_DRILL_SCHEDULE_COMPONENT = "drill-schedule";
+
+const ofSchedule = (owner: K8sResourceOwner): string =>
+  `${ownerSelector(owner)},${OPSCREW_COMPONENT_LABEL}=${OPSCREW_DRILL_SCHEDULE_COMPONENT}`;
+
+/** How long the pods of a drill may take to end: they have 30 seconds, and a busy node a while more. */
+const DRILL_END_MS = 3 * 60_000;
+
+/**
+ * Ends the drills whose network policy is in `prune`, the schedule first, and returns once no pod is left
+ * that the policy closes off: without it, such a pod would have a network beside the data it opened.
+ * `remove` deletes one of `prune`.
+ * @throws OpsCrewError `PHASE_PRECONDITION` when a pod still runs after {@link DRILL_END_MS}.
+ */
+export async function endDrills(
+  client: K8sClient,
+  namespace: string,
+  owner: K8sResourceOwner,
+  prune: readonly K8sResourceRef[],
+  remove: (ref: K8sResourceRef) => Promise<void>,
+  options: K8sWaitOptions = {},
+): Promise<void> {
+  const labelSelector = ofSchedule(owner);
+  const list = (apiVersion: string, kind: string, selector = labelSelector) =>
+    client.listResources(namespace, apiVersion, kind, { labelSelector: selector });
+  const gone = async (kind: string) => {
+    const refs = prune.filter((ref) => ref.kind === kind);
+    const [first] = refs;
+    const live = first === undefined ? [] : await list(first.apiVersion, kind);
+    return live.flatMap((resource) => {
+      const ref = refs.find(({ name }) => name === resource.metadata.name);
+      return ref === undefined ? [] : [{ ref, spec: resource.spec }];
+    });
+  };
+  const policies = await gone("NetworkPolicy");
+  if (policies.length === 0) return;
+  for (const { ref } of await gone("CronJob")) await remove(ref);
+  const closed = policies.map(({ spec }) => {
+    const { matchLabels = {} } =
+      (spec as { podSelector?: { matchLabels?: object } }).podSelector ?? {};
+    const labels = Object.entries(matchLabels).map(([key, value]) => `${key}=${value}`);
+    return [ownerSelector(owner), ...labels].join(",");
+  });
+  const now = options.now ?? Date.now;
+  const sleep = options.sleep ?? realSleep;
+  const startedAt = now();
+  for (;;) {
+    const jobs = await list("batch/v1", "Job");
+    for (const { metadata } of jobs) {
+      const job = { apiVersion: "batch/v1", kind: "Job", name: metadata.name };
+      await client.deleteResource(namespace, job, { propagationPolicy: "Background" });
+    }
+    const running: string[] = [];
+    for (const selector of closed) {
+      for (const { metadata, status } of await list("v1", "Pod", selector)) {
+        const { phase = "" } = (status ?? {}) as { phase?: string };
+        if (!["Succeeded", "Failed"].includes(phase)) running.push(metadata.name);
+      }
+    }
+    if (jobs.length + running.length === 0) return;
+    if (now() - startedAt >= Math.min(options.timeoutMs ?? DRILL_END_MS, DRILL_END_MS)) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `A restore drill was told to end, and its pod ${running.join(", ")} may still run in namespace "${namespace}". It may have the app's data open, and only the drills' network policy keeps it off the network, so that one stays. No other drill starts, and nothing else was changed.`,
+        {
+          hint: `Its node may not answer: \`kubectl get nodes\` and \`kubectl -n ${namespace} get pod -o wide\` show it. Run the command again once the pod is gone.`,
+        },
+      );
+    }
+    await sleep(options.intervalMs ?? 2_000);
+  }
+}
 
 /** The volumes a StatefulSet's Pods use, by name. */
 function volumesOf({ spec }: K8sResource): string[] {
@@ -29,7 +108,7 @@ export async function scratchVolumes(
   namespace: string,
   owner: K8sResourceOwner,
 ): Promise<K8sResource[]> {
-  const labelSelector = `${ownerSelector(owner)},${OPSCREW_COMPONENT_LABEL}=${OPSCREW_DRILL_SCHEDULE_COMPONENT}`;
+  const labelSelector = ofSchedule(owner);
   const { apiVersion, kind } = K8S_VOLUME_CLAIM;
   try {
     const found = await client.listResources(namespace, apiVersion, kind, { labelSelector });

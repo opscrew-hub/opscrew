@@ -888,6 +888,93 @@ describe("the scratch volume of scheduled restore drills", () => {
     }
   });
 
+  const policy = object("networking.k8s.io/v1", "NetworkPolicy", "shop-drill-load", {
+    spec: { podSelector: { matchLabels: { "app.kubernetes.io/component": "drill-load" } } },
+  });
+  const cron = object("batch/v1", "CronJob", "shop-drill-load", { spec: {} });
+  for (const one of [policy, cron]) one.metadata.labels = scratch().metadata.labels;
+  const job = object("batch/v1", "Job", "shop-drill-load-1", { spec: {} });
+  job.metadata.labels = scratch().metadata.labels;
+  const pod = (phase: string) => {
+    const made = object("v1", "Pod", "shop-drill-load-1-x", { status: { phase } });
+    made.metadata.labels = {
+      ...ownerLabels(OWNER),
+      "app.kubernetes.io/component": "drill-load",
+    };
+    return made;
+  };
+  const waited = (objects: Map<string, K8sResource>, ends: boolean) => {
+    let at = 0;
+    return {
+      now: () => at,
+      sleep: async (ms: number) => {
+        at += ms;
+        if (ends && at > 10_000) objects.delete("Pod/shop-drill-load-1-x");
+      },
+    };
+  };
+
+  it.each(["apply", "destroy"] as const)(
+    "goes, in an %s, after a drill that runs has ended, and its network policy with it",
+    async (action) => {
+      const { client, objects, changes } = namespaceWith([
+        scratch(),
+        web(),
+        policy,
+        cron,
+        job,
+        pod("Running"),
+      ]);
+      const planned = await planK8s(
+        client,
+        action === "apply" ? off : input({ action, manifests: [], secrets: [] }),
+      );
+      const wait = waited(objects, true);
+      const sleep = async (ms: number) => {
+        // While a pod may have the data open, nothing but the schedule is gone.
+        expect(changes).toEqual(["delete CronJob/shop-drill-load", "delete Job/shop-drill-load-1"]);
+        await wait.sleep(ms);
+      };
+      await applyK8s(client, planned.plan, {
+        approvedHash: planned.hash,
+        allowDestroy: true,
+        confirmPhrase: NAMESPACE,
+        wait: { ...wait, sleep },
+      });
+      expect(changes).toContain("delete NetworkPolicy/shop-drill-load");
+      expect(changes.filter((change) => change === "delete CronJob/shop-drill-load")).toHaveLength(
+        1,
+      );
+      expect(objects.has(`PersistentVolumeClaim/${SCRATCH}`)).toBe(false);
+    },
+  );
+
+  it("stays with its network policy while a drill's pod doesn't end", async () => {
+    const { client, objects } = namespaceWith([scratch(), web(), policy, cron, pod("Unknown")]);
+    const planned = await planK8s(client, off);
+    const { message, hint } = await refusal(
+      applyK8s(client, planned.plan, {
+        approvedHash: planned.hash,
+        allowDestroy: true,
+        confirmPhrase: NAMESPACE,
+        wait: waited(objects, false),
+      }),
+    );
+    expect(message).toContain("its pod shop-drill-load-1-x may still run");
+    expect(hint).toContain("kubectl get nodes");
+    expect([...objects.keys()]).toEqual(
+      expect.arrayContaining([
+        "NetworkPolicy/shop-drill-load",
+        `PersistentVolumeClaim/${SCRATCH}`,
+        "Pod/shop-drill-load-1-x",
+      ]),
+    );
+    // One whose pods have ended goes at once.
+    objects.set("Pod/shop-drill-load-1-x", pod("Succeeded"));
+    await apply(client, await planK8s(client, off));
+    expect([...objects.keys()]).not.toContain("NetworkPolicy/shop-drill-load");
+  });
+
   it("is new without a word about a database that starts empty", async () => {
     const { client } = namespaceWith([claim(), web()]);
     const planned = await planK8s(client, { ...off, manifests: [web(), scratch()] });

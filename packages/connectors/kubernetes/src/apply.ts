@@ -37,7 +37,7 @@ import {
   runPasswordsJob,
   runReleaseJob,
 } from "./release-job";
-import { assertScratchVolumes } from "./scratch";
+import { assertScratchVolumes, endDrills } from "./scratch";
 import {
   K8sApiError,
   type K8sClient,
@@ -449,6 +449,25 @@ export async function applyK8s(
     begun = true;
   };
 
+  const pruned: K8sResourceRef[] = [];
+  const prune = async (ref: K8sResourceRef) => {
+    if (pruned.includes(ref)) return;
+    if (ref.kind === "Namespace") {
+      throw new OpsCrewError("PHASE_PRECONDITION", "Refusing to delete a Namespace resource.");
+    }
+    const deleteQuery =
+      ref.apiVersion === "batch/v1" && ref.kind === "Job"
+        ? { propagationPolicy: "Background" }
+        : undefined;
+    changing();
+    const outcome = await client.deleteResource(valid.namespace, ref, deleteQuery);
+    if (outcome === "deleted") {
+      pruned.push(ref);
+    }
+  };
+  // A drill that runs ends first: what follows changes the policies of its network.
+  await endDrills(client, valid.namespace, valid, valid.prune, prune, options.wait);
+
   // 6. Upsert managed Secrets in memory over TLS (base64 data never logged or returned).
   const secretResource = (
     plannedSecret: K8sPlanSecret,
@@ -614,21 +633,6 @@ export async function applyK8s(
   }
 
   // 10. Prune / delete listed resources (NEVER deleting Namespace).
-  const pruned: K8sResourceRef[] = [];
-  const prune = async (ref: K8sResourceRef) => {
-    if (ref.kind === "Namespace") {
-      throw new OpsCrewError("PHASE_PRECONDITION", "Refusing to delete a Namespace resource.");
-    }
-    const deleteQuery =
-      ref.apiVersion === "batch/v1" && ref.kind === "Job"
-        ? { propagationPolicy: "Background" }
-        : undefined;
-    changing();
-    const outcome = await client.deleteResource(valid.namespace, ref, deleteQuery);
-    if (outcome === "deleted") {
-      pruned.push(ref);
-    }
-  };
   // A volume goes after the database that uses it, and its passwords only after the volume: a run
   // that stops in between leaves the data readable.
   const volumes = valid.deleteVolumes ?? [];
