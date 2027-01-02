@@ -138,10 +138,13 @@ export {
 } from "./rbac";
 export {
   fetchJobPodLogs,
+  type JobWords,
   K8sReleaseJobError,
   type ReleaseJobResult,
   type ReleaseJobWaitOptions,
   runReleaseJob,
+  runSnapshotJob,
+  snapshotJobWords,
 } from "./release-job";
 export {
   buildExecEnv,
